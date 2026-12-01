@@ -28,6 +28,8 @@ float readBatteryVoltage();
 float readBatteryVoltageNow();  // uncached, for the low-battery samples
 float readChipTemperature();
 void updatemsdata();
+// Rebuilds the advertisement from the last sensor readings without polling a sensor.
+void updatemsdataFromCache();
 void initio();
 void initDataBuses();
 /** True when ANY configured DataBus record is a usable I2C bus (pin_1/pin_2 not 0xFF). */
