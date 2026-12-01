@@ -1070,6 +1070,10 @@ add_executable(od_deep_sleep_test deep_sleep_test.c)
 target_link_libraries(od_deep_sleep_test od_shared)
 add_test(NAME deep_sleep COMMAND od_deep_sleep_test)
 
+add_executable(od_wake_info_test wake_info_test.c)
+target_link_libraries(od_wake_info_test od_shared)
+add_test(NAME wake_info COMMAND od_wake_info_test)
+
 add_executable(od_sleep_hold_test sleep_hold_test.c)
 target_link_libraries(od_sleep_hold_test od_shared)
 add_test(NAME sleep_hold COMMAND od_sleep_hold_test)
@@ -2771,6 +2775,7 @@ add_executable(od_esp32_main_loop_test esp32_main_loop_test.cpp
     ../../shared/core/od_txq.c
     ../../targets/esp32-idf/src/link_owner.cpp
     ../../targets/esp32-idf/src/low_battery.cpp
+    ../../shared/core/od_wake_info.c
     ../../targets/esp32-idf/src/main.cpp
     ../../targets/esp32-idf/src/wake_action.cpp
     od_log_test_stub.c)
@@ -2785,7 +2790,8 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+foreach(loop_test IN ITEMS refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault
+        wake_info_sensor wake_info_wake_action wake_info_claim wake_info_slide)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 

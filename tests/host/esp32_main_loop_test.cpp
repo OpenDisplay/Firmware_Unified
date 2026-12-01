@@ -32,6 +32,7 @@
 #include "od_sec2.h"
 #include "od_sensor_bq27220.h"
 #include "od_smp.h"
+#include "od_wake_info.h"
 #include "od_watchdog_app.h"
 #include "power_latch.h"
 #include "rtc_pcf8563.h"
@@ -48,6 +49,7 @@ void enterDeepSleep(bool force, uint32_t overrideSleepSeconds);
 extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
 extern struct od_config globalConfig;
+extern uint8_t dynamicreturndata[11];
 
 namespace {
 
@@ -65,6 +67,13 @@ const uint8_t wakeAction[] = {
     OD_EFF_DISPLAY_SLOT, 1, 0, 0,
     OD_EFF_DISPLAY_SLOT, 2, 0, 0,
 };
+// A one-minute TIMER slideshow of two slots, the same size as wakeAction.
+const uint8_t timerSlides[] = {
+    14, OD_TRIG_TIMER, 1, 0, 1, 2,
+    OD_EFF_DISPLAY_SLOT, 1, 0, 0,
+    OD_EFF_DISPLAY_SLOT, 2, 0, 0,
+};
+static_assert(sizeof timerSlides == sizeof wakeAction, "one table entry serves both");
 const od_cfg_entry_t actionTable = {OD_PKT_ACTION_TABLE, 0, 0, 0, sizeof wakeAction};
 
 enum class Admission { None, AfterWakePosted, DuringRefresh };
@@ -85,6 +94,16 @@ bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
 unsigned sessionAborts;
+uint32_t sleepTimeoutMs = wakeWindowMs;
+bool noActions;
+bool useTimerSlides;
+bool wakeInfo;
+constexpr uint8_t wakeSlot = 4u;
+// An SHT40-style sensor in dynamic[0] whose reading changes every time it is polled, at most once
+// per 30 s (the driver's refresh period).
+bool sensorChurn;
+uint32_t lastSensorPollMs;
+unsigned sensorReadings, cachedPublishes;
 
 struct DeepSleep {};
 
@@ -288,6 +307,101 @@ void testHostAdmission(Admission timing, unsigned expectedRefreshes)
     CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
 }
 
+uint8_t wakeSleepIn() { return dynamicreturndata[wakeSlot + 1u]; }
+
+// Sensor readings that change on every refresh must not hold the wake window open: the countdown
+// republishes from cached readings, so only the advertisement's own refresh polls the sensor.
+void testWakeInfoSensorRefresh()
+{
+    wakeInfo = noActions = sensorChurn = true;
+    sleepTimeoutMs = 45000u;
+    setup();
+    const uint32_t start = now;
+    CHECK(dynamicreturndata[wakeSlot] == OD_WAKE_CAUSE_TIMER);
+    CHECK(wakeSleepIn() == 45u);
+    CHECK(dynamicreturndata[wakeSlot + 2u] == regularSleepSeconds % 256u &&
+          dynamicreturndata[wakeSlot + 3u] == regularSleepSeconds / 256u);
+    const unsigned readingsAtBoot = sensorReadings;
+    uint8_t lastSleepIn = wakeSleepIn();
+    bool slept = false;
+    while (!slept && now - start < 3u * sleepTimeoutMs) {
+        try {
+            loop();
+        } catch (const DeepSleep &) {
+            slept = true;
+        }
+        CHECK(wakeSleepIn() <= lastSleepIn);
+        lastSleepIn = wakeSleepIn();
+    }
+    CHECK(slept && wakeTimerUs == regularSleepSeconds * 1000000ull);
+    CHECK(now - start >= sleepTimeoutMs && now - start < sleepTimeoutMs + 1000u);
+    CHECK(lastSleepIn == 0u && cachedPublishes >= 44u && sensorReadings == readingsAtBoot);
+}
+
+// A posted WAKE keeps the device awake until its refresh is done; the countdown reads "no sleep
+// scheduled" for that long, then 0 on the pass that sleeps.
+void testWakeInfoWakeAction()
+{
+    wakeInfo = true;
+    startTimerWake();
+    CHECK(wakeSleepIn() == wakeWindowMs / 1000u);
+    expireWindow();
+    loop();
+    CHECK(refreshes == 1u && od_action_busy());
+    CHECK(wakeSleepIn() == OD_WAKE_INFO_SLEEP_IN_NONE);
+    expectSleep(regularSleepSeconds);
+    CHECK(refreshes == 2u && wakeSleepIn() == 0u);
+}
+
+// A TIMER slideshow waiting for its next slide holds sleep; the countdown resumes once it ends.
+void testWakeInfoSlideWait()
+{
+    wakeInfo = useTimerSlides = true;
+    sleepTimeoutMs = 65000u;   // outlasts the one-minute TIMER period
+    setup();
+    const uint32_t start = now;
+    while (!od_action_waiting_for_slide(now) && now - start < sleepTimeoutMs) loop();
+    CHECK(od_action_waiting_for_slide(now) && refreshes == 1u);
+    const uint32_t waitStart = now;
+    while (od_action_waiting_for_slide(now) && now - waitStart < 2000u) loop();
+    CHECK(od_action_waiting_for_slide(now) && wakeSleepIn() == OD_WAKE_INFO_SLEEP_IN_NONE);
+    bool slept = false;
+    while (!slept && now - start < 4u * sleepTimeoutMs) {
+        try {
+            loop();
+        } catch (const DeepSleep &) {
+            slept = true;
+        }
+    }
+    CHECK(slept && refreshes == 2u && wakeSleepIn() == 0u);
+}
+
+// The claim budget holds sleep with no end the countdown can name.
+void testWakeInfoClaimHold()
+{
+    wakeInfo = true;
+    startTimerWake();
+    admitClient();
+    loop();
+    now += 1000u;   // past the once-a-second publish limit
+    loop();
+    CHECK(linkIsOwner(client) && wakeSleepIn() == OD_WAKE_INFO_SLEEP_IN_NONE);
+    od_bc_controller claim = {};
+    claim.budget.count = 1;
+    claim.budget.history[0].started = now;
+    od_claim_app_reserve(&claim);
+    od_claim_app_reserve(nullptr);
+    linkRelease(client);
+    client = {};
+    loop();
+    now += wakeWindowMs;
+    loop();
+    CHECK(claimBlocksDeepSleep() && wakeSleepIn() == OD_WAKE_INFO_SLEEP_IN_NONE);
+    now = claim.budget.history[0].started + OD_BC_WINDOW_MS;
+    expectSleep(regularSleepSeconds);
+    CHECK(wakeSleepIn() == 0u);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -302,6 +416,10 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
+    else if (std::strcmp(argv[1], "wake_info_sensor") == 0) testWakeInfoSensorRefresh();
+    else if (std::strcmp(argv[1], "wake_info_wake_action") == 0) testWakeInfoWakeAction();
+    else if (std::strcmp(argv[1], "wake_info_claim") == 0) testWakeInfoClaimHold();
+    else if (std::strcmp(argv[1], "wake_info_slide") == 0) testWakeInfoSlideWait();
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
 }
@@ -354,7 +472,7 @@ void displayServicePendingSlot()
 {
     if (pendingSlot < 0) return;
 
-    CHECK(batterySamples == 3u);  // The expiry sample precedes either slot refresh.
+    CHECK(useTimerSlides || batterySamples == 3u);  // The expiry sample precedes either slot refresh.
     CHECK(pendingSlot == static_cast<int>(refreshes + 1u));
     pendingSlot = -1;
     epdRefreshInProgress = true;
@@ -386,12 +504,12 @@ void od_action_app_unlock(uint32_t) {}
 
 const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth)
 {
-    return type == actionTable.type && nth == 0u ? &actionTable : nullptr;
+    return !noActions && type == actionTable.type && nth == 0u ? &actionTable : nullptr;
 }
 uint32_t od_cfg_read(const od_cfg_entry_t *entry, uint16_t offset, uint8_t *out, uint16_t len)
 {
     if (entry != &actionTable || offset + len > sizeof wakeAction) return 0u;
-    std::memcpy(out, wakeAction + offset, len);
+    std::memcpy(out, (useTimerSlides ? timerSlides : wakeAction) + offset, len);
     return len;
 }
 void full_config_init()
@@ -399,7 +517,11 @@ void full_config_init()
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
     globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
-    globalConfig.power_option.sleep_timeout_ms = wakeWindowMs;
+    globalConfig.power_option.sleep_timeout_ms = sleepTimeoutMs;
+    if (wakeInfo) {
+        globalConfig.power_option.sleep_flags |= OD_SLEEP_FLAG_ADV_WAKE_INFO;
+        globalConfig.power_option.wake_info_byte_index = wakeSlot;
+    }
     od_action_reload(now);
 }
 
@@ -503,7 +625,14 @@ bool od_sd_esp_quiesce()
     ++sdQuiesceAttempts;
     return !sdReleaseFailed;
 }
-void updatemsdata() {}
+void updatemsdata()
+{
+    if (!sensorChurn || (sensorReadings != 0u && now - lastSensorPollMs < 30000u)) return;
+    lastSensorPollMs = now;
+    ++sensorReadings;
+    ++dynamicreturndata[0];
+}
+void updatemsdataFromCache() { ++cachedPublishes; }
 void initButtons() {}
 void processButtonEvents() {}
 void initTouchInput() {}

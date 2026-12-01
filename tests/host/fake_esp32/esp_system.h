@@ -1,6 +1,7 @@
 #pragma once
 
 typedef enum {
+    ESP_RST_UNKNOWN,
     ESP_RST_POWERON = 1,
     ESP_RST_EXT,
     ESP_RST_SW,

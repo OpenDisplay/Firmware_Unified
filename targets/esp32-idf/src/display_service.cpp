@@ -1057,13 +1057,21 @@ float readChipTemperature() {
     return od_hal_adc_die_temp_c();
 }
 
-void updatemsdata(){
+// pollSensors false rebuilds from the readings the last poll took, leaving the sensor slots in
+// dynamicreturndata as they are.
+static void buildMsd(bool pollSensors) {
+    static bool haveReadings = false;
+    static float batteryVoltage = -1.0f;
+    static float chipTemperature = 0.0f;
     // od_log_debug("updatemsdata() called (mloopcounter: %u)", mloopcounter);
-    pollAht20SensorsForMsd();
-    od_sensor_sht40_poll(&globalConfig, od_hal_uptime_ms());
-    od_sensor_bq27220_poll(&globalConfig, od_hal_uptime_ms());
-    float batteryVoltage = readBatteryVoltage();
-    float chipTemperature = readChipTemperature();
+    if (pollSensors || !haveReadings) {
+        pollAht20SensorsForMsd();
+        od_sensor_sht40_poll(&globalConfig, od_hal_uptime_ms());
+        od_sensor_bq27220_poll(&globalConfig, od_hal_uptime_ms());
+        batteryVoltage = readBatteryVoltage();
+        chipTemperature = readChipTemperature();
+        haveReadings = true;
+    }
     // The 16 bytes are encoded by shared/core/od_advert.c, not here. What stays in this file is
     // ACQUISITION -- the sensor polls above and the two conversions below -- because that is the
     // part that is genuinely this target's: readBatteryVoltage() returns volts from an ADC this
@@ -1116,6 +1124,9 @@ void updatemsdata(){
 #endif
     mloopcounter = od_advert_advance_counter(mloopcounter);
 }
+
+void updatemsdata() { buildMsd(true); }
+void updatemsdataFromCache() { buildMsd(false); }
 
 /* --- od_xfer_app ------------------------------------------------------------------------------
  *
