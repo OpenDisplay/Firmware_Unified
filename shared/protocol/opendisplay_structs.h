@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.14  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.16  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-01
  *
@@ -66,9 +66,52 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.14)
+ *   Unreleased (since 2.16)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.16 (2026-12-01)  -- wake cause and sleep timing in the MSD (issue #15)
+ *     - MINOR, additive: SleepFlags bit 1 OD_SLEEP_FLAG_ADV_WAKE_INFO (carved
+ *       from the reserved bits 1-7) and PowerOption.reserved[0] becomes
+ *       wake_info_byte_index (reserved shrinks to 3, the struct stays 30).
+ *       With the bit set, the device publishes a 4-byte MsdWakeInfo block in
+ *       MsdAdvertisement.dynamic starting at that index (0..7). Opt-in: a
+ *       config that zeroed the reserved bytes has the bit clear and publishes
+ *       nothing, and a reader on 2.15 ignores the byte.
+ *     - New: MsdWakeInfo (4 bytes, not a config packet): WakeCause in bits
+ *       0-3 of byte 0 with WakeInfoFlags in bits 4-7, seconds until sleep in
+ *       byte 1, and the length of the coming sleep in bytes 2-3 (SleepSpan:
+ *       seconds up to 32767, minutes above that, so the 7-day extended 0x0053
+ *       cycle fits).
+ *
+ *   2.15 (2026-12-01)  -- the OpenDisplay standard (protocol.h 2.9 SECTION 11)
+ *     - MINOR, additive: ManufacturerData.reserved[0] (0x02 byte 16) becomes
+ *       firmware_flags (FirmwareFlags): bit 0 OD_FW_FLAG_THIRD_PARTY (the
+ *       display does not run OpenDisplay firmware; the vendor is
+ *       manufacturer_id), bit 1 OD_FW_FLAG_CONFIG_READ_ONLY (0x0041/0x0042
+ *       are refused with OD_ERR_CONFIG_READ_ONLY). reserved shrinks to 5, the
+ *       struct stays 22. Old readers keep the byte opaque.
+ *     - MINOR, additive: DisplayPanelFlags bit 2 OD_PANEL_FLAG_GRAY4_MAP:
+ *       DisplayPanelHead.code_map is the GRAY4 level -> code map. Without it
+ *       GRAY4 uses the fallback (3,2,1,0) for panel_ic 0x0028 / 0x0048 and
+ *       (3,1,2,0) otherwise (every 0xB1 stored before 2.15 holds the BWRY
+ *       default 00 01 02 03, which would invert GRAY4). code_map scope is now
+ *       written down: BWRY always, GRAY4 only with the bit, no other scheme.
+ *     - MINOR, additive: DeviceFlags bit 6 OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW
+ *       (pwr_pin switches the panel rail on when driven LOW; Firmware_Unified
+ *       esp32-idf and telink-tlsr already honour it, commit 9350b7b).
+ *     - Doc: TransmissionModes bit 1 ZIP is a deprecated alias of bit 0: a
+ *       display accepts a compressed START when bit 0 or bit 1 is set;
+ *       writers set bit 0. Its "full window" meaning is retired (every
+ *       inflater takes at most a 9-bit window).
+ *     - Doc: SinglePacketHeader(Ex).number is the instance index (readers
+ *       ignore it), not a sequential index. OuterPacketHeader.length: writers
+ *       SHOULD fill in the real total; readers MUST NOT rely on it.
+ *     - Doc: MsdAdvertisement.chip_temperature is (T degC + 40) x 2, 0.5 degC
+ *       steps from -40 degC (0 = -40.0, 255 = +87.5).
+ *     - Doc: ColorScheme 8 is refused by Firmware_Unified from 3.2 (the entry
+ *       said "from 3.0"; Firmware_NRF 3.0.1 still accepts it). Conforming
+ *       clients refuse it.
  *
  *   2.14 (2026-12-01)  -- manufacturer ids 6-8
  *     - MINOR, additive: ManufacturerId 6 OD_MANUFACTURER_GOOD_DISPLAY and
@@ -389,11 +432,11 @@
  *   (4) BITFIELDS number from bit 0 = LSB. Unused bits MUST be 0.
  *
  *   Two more file-wide notes:
- *     - OuterPacketHeader.length FOLLOWUP: the leading u16 `length` is populated
+ *     - OuterPacketHeader.length: the leading u16 `length` is populated
  *       inconsistently across encoders -- the website toolbox patches it to the
  *       real total, but some encoders leave it as a zero pad. The CRC is ALWAYS
- *       computed as if `length` were 0x0000 regardless. Do not rely on `length`
- *       until the contract is pinned; see OuterPacketHeader below.
+ *       computed as if `length` were 0x0000 regardless. Writers SHOULD fill in
+ *       the real total; readers MUST NOT rely on it (2.15).
  *     - Silicon-specific pin ENCODINGS (e.g. nRF54 (port<<4)|pin, Silabs 0xPN)
  *       are target-defined: every pin field here is a raw u8; its bit encoding
  *       is decided by the receiving firmware, not by this header.
@@ -458,8 +501,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       14u
-#define OD_STRUCTS_VERSION_STR         "2.14"
+#define OD_STRUCTS_VERSION_MINOR       16u
+#define OD_STRUCTS_VERSION_STR         "2.16"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -513,13 +556,13 @@
 
 /** @packet outer  @doc "Wraps the whole transfer: a length+version header, then a
  *  sequence of single_packet entries, then a trailing CRC (NOT part of this
- *  struct -- it is the last 2 bytes of the outer packet). FOLLOWUP: `length` is
- *  populated inconsistently (the website toolbox patches it to the real total incl.
- *  CRC; some encoders leave it a zero pad -> [00 00][version]...). The CRC is always
- *  computed as if `length` were 0x0000. Verify whether any receiver relies on
- *  `length` before firmware depends on it." */
+ *  struct -- it is the last 2 bytes of the outer packet). `length` is populated
+ *  inconsistently (the website toolbox patches it to the real total incl. CRC; some
+ *  encoders leave it a zero pad -> [00 00][version]...). The CRC is always computed
+ *  as if `length` were 0x0000. Writers SHOULD fill in the real total; readers MUST
+ *  NOT rely on it." */
 struct OuterPacketHeader {
-    uint16_t length;  /**< @endian le @doc "total outer-packet length INCLUDING the trailing CRC. Inconsistently populated -- may be a real total or a zero pad; the CRC is computed as if this were 0x0000 either way." */
+    uint16_t length;  /**< @endian le @doc "total outer-packet length INCLUDING the trailing CRC. Writers SHOULD fill in the real total; readers MUST NOT rely on it (some encoders leave a zero pad). The CRC is computed as if this were 0x0000 either way." */
     uint8_t  version; /**< @enum OD_CONFIG_VERSION @doc "config-format MAJOR version = OD_CONFIG_VERSION (1). The minor is not carried in the header." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct OuterPacketHeader) == 3, "OuterPacketHeader wire size");
@@ -529,7 +572,7 @@ OD_STATIC_ASSERT(sizeof(struct OuterPacketHeader) == 3, "OuterPacketHeader wire 
  *  are determined entirely by `id` (see ConfigPacketType); there is no per-packet
  *  length field -- sizeof the selected struct IS the payload length." */
 struct SinglePacketHeader {
-    uint8_t number; /**< @doc "0-based sequential packet index within the outer packet." */
+    uint8_t number; /**< @doc "instance index of the packet (e.g. the display instance for repeatable packets); readers ignore it and use the payload's own instance field. Not a sequential index." @changed "2.15: documented as the instance index; was described as a sequential index." */
     uint8_t id;     /**< @enum ConfigPacketType @doc "packet-type id selecting the payload struct." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct SinglePacketHeader) == 2, "SinglePacketHeader wire size");
@@ -553,7 +596,7 @@ OD_STATIC_ASSERT(sizeof(struct SinglePacketHeader) == 2, "SinglePacketHeader wir
  *  (e.g. a hypothetical 0xA0 superset of 0x20): old readers use the legacy one,
  *  new readers prefer the long form." */
 struct SinglePacketHeaderEx {
-    uint8_t  number; /**< @doc "0-based sequential packet index within the outer packet (continues the legacy numbering)." */
+    uint8_t  number; /**< @doc "instance index of the packet, as SinglePacketHeader.number; readers ignore it." @changed "2.15: documented as the instance index; was described as a sequential index." */
     uint8_t  id;     /**< @enum ConfigPacketType @doc "packet-type id, 0x80-0xFF (length-prefixed range)." */
     uint16_t length; /**< @endian le @doc "body length in bytes, EXCLUDING this header. A reader skips an unknown type by advancing 4 + length." */
 } __attribute__((packed));
@@ -658,13 +701,14 @@ enum ManufacturerId {
 #define OD_COMM_MODE_OEPL              (1u << 1) /* @doc "OEPL (OpenEPaperLink) transfer supported" */
 #define OD_COMM_MODE_WIFI              (1u << 2) /* @doc "WiFi transfer supported" */
 
-/* SystemConfig.device_flags @bits DeviceFlags (bit 6 reserved). */
+/* SystemConfig.device_flags @bits DeviceFlags. */
 #define OD_DEVICE_FLAG_PWR_PIN         (1u << 0) /* @doc "device has external power management for the display etc." */
 #define OD_DEVICE_FLAG_XIAO_INIT       (1u << 1) /* @doc "apply Seeed XIAO low-power init" */
 #define OD_DEVICE_FLAG_WS_PP_INIT      (1u << 2) /* @doc "apply Waveshare PhotoPainter low-power init" */
 #define OD_DEVICE_FLAG_PWR_LATCH       (1u << 3) /* @doc "self-holding MOSFET latch on pwr_pin_2; optional long-press shutdown button on pwr_pin_3" */
 #define OD_DEVICE_FLAG_PWR_LATCH_DFF   (1u << 4) /* @doc "74AHC1G79 D-FF latch: pwr_pin_2=D (hold), pwr_pin_3=CP (clock); command 0x0052 releases latch" */
 #define OD_DEVICE_FLAG_NM420_INIT      (1u << 5) /* @doc "apply RockBase NM-EPD-420 low-power init: default peripheral and ADC enable pins LOW; hold them LOW in deep sleep" @since 2.6 */
+#define OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW (1u << 6) /* @doc "pwr_pin switches the panel rail on when driven LOW (P-MOSFET high-side switch, e.g. Heltec Wireless Paper, Telink tags); clear = active HIGH" @since 2.15 */
 #define OD_DEVICE_FLAG_CHANNEL_SOUNDING (1u << 7) /* @doc "BLE Channel Sounding reflector: advertise the RAS service and answer ranging procedures on connect (needs a CS-capable radio; ignored elsewhere)" @since 2.7 */
 
 /** @struct SystemConfig  @packet 0x01  @required
@@ -687,6 +731,10 @@ OD_STATIC_ASSERT(sizeof(struct SystemConfig) == 22, "SystemConfig wire size");
  * 0x02  manufacturer_data
  * ----------------------------------------------------------------------- */
 
+/* ManufacturerData.firmware_flags @bits FirmwareFlags (bits 2-7 reserved) @since 2.15 */
+#define OD_FW_FLAG_THIRD_PARTY         (1u << 0) /* @doc "the display does not run OpenDisplay firmware; the firmware comes from manufacturer_id. A third-party display reports it from firmware on every CONFIG_READ, whatever was written. OpenDisplay firmware refuses a config write that sets it." */
+#define OD_FW_FLAG_CONFIG_READ_ONLY    (1u << 1) /* @doc "the config can only be read: CONFIG_WRITE / CONFIG_CHUNK are refused with OD_ERR_CONFIG_READ_ONLY, CONFIG_CLEAR with a bare NACK. On OpenDisplay firmware a lock that only a factory reset or a reflash clears." */
+
 /** @struct ManufacturerData  @packet 0x02  @required
  *  @doc "Manufacturer id, board identity, and the 'simple config' preset indices
  *  the website UI applied. Required singleton. 22 bytes." */
@@ -698,7 +746,8 @@ struct ManufacturerData {
     uint16_t simple_config_display_index;  /**< @endian le @doc "simple-config display preset index (1-based; 0 = not set)." */
     uint16_t simple_config_power_index;    /**< @endian le @doc "simple-config power preset index (1-based; 0 = not set)." */
     uint8_t  simple_config_configured_at[6]; /**< @endian le @unit s @doc "48-bit little-endian Unix time (seconds) when simple config was last applied." */
-    uint8_t  reserved[6];                  /**< @reserved @doc "future use; must be 0." */
+    uint8_t  firmware_flags;               /**< @bits FirmwareFlags @doc "byte 16: who runs the display and whether its config may be written (opendisplay_protocol.h SECTION 11.7). READ_IDENT fw_target outranks it: with fw_target 0x01-0x06 a client ignores THIRD_PARTY. A client writing 0x02 back to the same device keeps this byte as read." @since 2.15 */
+    uint8_t  reserved[5];                  /**< @reserved @doc "future use; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct ManufacturerData) == 22, "ManufacturerData wire size");
 
@@ -723,9 +772,10 @@ enum CapacityEstimator {
     OD_CAPACITY_EST_SEEED_LI_ION     = 5  /**< @doc "1S Li-ion, Seeed reTerminal E-series discharge curve" */
 };
 
-/* PowerOption.sleep_flags @bits SleepFlags (bits 1-7 reserved).
+/* PowerOption.sleep_flags @bits SleepFlags (bits 2-7 reserved).
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
 #define OD_SLEEP_FLAG_BUTTON_WAKE_DISABLE   (1u << 0) /* @doc "opt out of button wake from timer deep sleep (buttons sharing wake-hostile pads)" */
+#define OD_SLEEP_FLAG_ADV_WAKE_INFO         (1u << 1) /* @doc "publish MsdWakeInfo (4 bytes) in MsdAdvertisement.dynamic at PowerOption.wake_info_byte_index" @since 2.16 */
 
 /* PowerOption.battery_sense_flags @bits BatterySenseFlags (bits 1-7 reserved).
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
@@ -756,7 +806,8 @@ struct PowerOption {
     uint8_t  charger_flags;            /**< @bits ChargerFlags @doc "charger polarity flags (bitfield)." */
     uint16_t min_wake_time_seconds;    /**< @endian le @unit s @doc "min awake window after first boot / button wake; 0 = default 120 s." */
     uint8_t  screen_timeout_seconds;   /**< @unit s @min 0 @max 30 @doc "EPD keep-alive: seconds the panel stays powered after a refresh before shutdown (values >30 clamped; 0 = power off immediately; forced 0 when an AXP2101 PMIC is present)." */
-    uint8_t  reserved[4];              /**< @reserved @doc "future use; must be 0." */
+    uint8_t  wake_info_byte_index;     /**< @min 0 @max 7 @doc "first MsdAdvertisement.dynamic index of the 4-byte MsdWakeInfo block. Read only when sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO; a value above 7 publishes nothing. Keep it clear of the button, touch and sensor slots." @since 2.16 */
+    uint8_t  reserved[3];              /**< @reserved @doc "future use; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct PowerOption) == 30, "PowerOption wire size");
 
@@ -802,7 +853,7 @@ enum ColorScheme {
     OD_COLOR_SCHEME_GRAY4        = 5,   /**< @doc "2bpp 4-level gray" */
     OD_COLOR_SCHEME_GRAY16       = 6,   /**< @doc "4bpp 16-level gray" */
     OD_COLOR_SCHEME_SEVEN_COLOR  = 7,   /**< @doc "7-color (Spectra/ACeP 7, config.yaml '7color')" @changed "2.0: value 7 is SEVEN_COLOR; the former COLOR_SCHEME_GRAY8=7 was a mistake (gray8 is not a real scheme) and is removed -- not renumbered." */
-    OD_COLOR_SCHEME_BWGBRY_SPLIT = 8,   /**< @doc "RETIRED: Spectra 6 nibbles, left-half plane then right-half plane. Write BWGBRY (4) with DisplayConfig.frame_split = OD_FRAME_SPLIT_HALVES instead; readers from 3.0 refuse 8 in DisplayConfig. The value stays reserved and is never reused." @changed "2.5: retired in favour of frame_split." */
+    OD_COLOR_SCHEME_BWGBRY_SPLIT = 8,   /**< @doc "RETIRED: Spectra 6 nibbles, left-half plane then right-half plane. Write BWGBRY (4) with DisplayConfig.frame_split = OD_FRAME_SPLIT_HALVES instead; Firmware_Unified refuses 8 in DisplayConfig from 3.2 (Firmware_NRF 3.0.1 still accepts it); conforming clients refuse it. The value stays reserved and is never reused." @changed "2.5: retired in favour of frame_split. 2.15: refused from firmware 3.2, not 3.0." */
     OD_COLOR_SCHEME_BWRY16       = 10,  /**< @doc "BWRY packing with a 16-colour multi-pass palette. Packs IDENTICALLY to BWRY(3): 2bpp, one plane; the number of frames comes from the display_mode (0xAE) pass count, not from this value. Exists so a host image pipeline can select the 16-entry palette (display_calibration 0xB0). MUST NOT be written into DisplayConfig.color_scheme -- the PANEL's scheme stays BWRY(3); 16-colour is a property of a MODE (display_mode.color_scheme). Value 9 is SKIPPED on purpose: epaper-dithering uses 9 for a library-local Grayscale8 that is deliberately not a wire value." @since 1.6 */
     OD_COLOR_SCHEME_RGB565       = 100, /**< @doc "RGB565 (non-epaper)" */
     OD_COLOR_SCHEME_RGB888       = 101, /**< @doc "RGB888 (non-epaper)" */
@@ -936,8 +987,8 @@ enum PanelIC {
 
 /* DisplayConfig.transmission_modes @bits TransmissionModes (bits 5-6 reserved --
  * named as placeholders below; bit7 is defined above the gap). */
-#define OD_TRANSMISSION_MODE_STREAMING_DECOMPRESSION (1u << 0) /* @doc "streaming zlib inflate, 512-byte DEFLATE window (requires zip). Canonical name resolves the Firmware/Silabs ZIPXL vs NRF54/yaml streaming_decompression split." */
-#define OD_TRANSMISSION_MODE_ZIP                     (1u << 1) /* @doc "zip-compressed transfer (full window)" */
+#define OD_TRANSMISSION_MODE_STREAMING_DECOMPRESSION (1u << 0) /* @doc "the display inflates a compressed CMD_DIRECT_WRITE_START: zlib (RFC 1950), window at most 512 bytes (CINFO <= 1), no preset dictionary. The Compression extension's signal; writers set this bit. Canonical name resolves the Firmware/Silabs ZIPXL vs NRF54/yaml streaming_decompression split." */
+#define OD_TRANSMISSION_MODE_ZIP                     (1u << 1) /* @deprecated @doc "deprecated alias of bit 0: a display accepts a compressed START when bit 0 OR bit 1 is set, and clients compress when either is set; writers leave it clear. The former 'full window' meaning is retired (no firmware takes more than a 9-bit window)." @changed "2.15: alias of bit 0." */
 #define OD_TRANSMISSION_MODE_G5                      (1u << 2) /* @doc "Group 5 compression (not yet implemented)" */
 #define OD_TRANSMISSION_MODE_DIRECT_WRITE            (1u << 3) /* @doc "direct-write mode (bufferless)" */
 #define OD_TRANSMISSION_MODE_PIPE_WRITE              (1u << 4) /* @doc "PIPE-write mode: faster transfer via sliding-window pipeline" */
@@ -1519,9 +1570,10 @@ enum DriveTempPolicy {
     OD_DRIVE_TEMP_REJECT     = 2  /**< @doc "NACK with OD_ERR_DRIVE_TEMP_RANGE; nothing is driven." */
 };
 
-/* DisplayPanelHead.panel_flags @bits DisplayPanelFlags (bits 2-7 reserved). */
+/* DisplayPanelHead.panel_flags @bits DisplayPanelFlags (bits 3-7 reserved). */
 #define OD_PANEL_FLAG_BUSY_USABLE   (1u << 0) /* @doc "the BUSY line can be polled; else use busy_fixed_delay_ms blind waits." */
 #define OD_PANEL_FLAG_LUT_SUPPORTED (1u << 1) /* @doc "panel honours a custom waveform (display_lut slots are meaningful)." */
+#define OD_PANEL_FLAG_GRAY4_MAP     (1u << 2) /* @doc "code_map is valid for GRAY4: code = code_map[level], level 0 black .. 3 white, plane 0 = code bit 0, plane 1 = code bit 1. Clear: GRAY4 uses (3,2,1,0) for panel_ic 0x0028 / 0x0048 and (3,1,2,0) for every other panel, since every 0xB1 written before 2.15 holds the BWRY default 00 01 02 03. Presets for new GRAY4 panels set it; third-party GRAY4 displays MUST." @since 2.15 */
 
 /* DisplayCalibrationHead.cal_flags @bits DriveCalFlags (bits 4-7 reserved). */
 #define OD_DRIVE_CAL_FLAG_MEASURED  (1u << 0) /* @doc "lab[] values were photometrically measured on THIS unit; 0 = borrowed/nominal placeholder." */
@@ -1680,11 +1732,11 @@ OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationEntry) == 8, "DisplayCalibratio
  *  display_mode.seq)." */
 struct DisplayPanelHead {
     uint8_t  instance_number;     /**< @doc "display instance this describes." */
-    uint8_t  panel_flags;         /**< @bits DisplayPanelFlags @doc "BUSY trust + waveform support." */
+    uint8_t  panel_flags;         /**< @bits DisplayPanelFlags @doc "BUSY trust, waveform support, GRAY4 code map." */
     uint8_t  busy_idle_level;     /**< @min 0 @max 1 @doc "pin level meaning not-busy (UC81xx idles high, SSD16xx low)." */
     uint16_t busy_timeout_ms;     /**< @endian le @unit ms @doc "poll ceiling when BUSY is usable." */
     uint16_t busy_fixed_delay_ms; /**< @endian le @unit ms @doc "blind wait when it is not (OD_PANEL_FLAG_BUSY_USABLE clear)." */
-    uint8_t  code_map[4];         /**< @doc "logical colour index -> panel 2-bit code, for the 4-colour path. NEVER apply to display_calibration codes (already panel codes)." */
+    uint8_t  code_map[4];         /**< @doc "logical colour or level -> panel 2-bit code. Scope: BWRY always (index 0 K, 1 W, 2 Y, 3 R); GRAY4 only when panel_flags has OD_PANEL_FLAG_GRAY4_MAP (index = level 0 black .. 3 white); no other scheme. NEVER apply to display_calibration codes (already panel codes)." @changed "2.15: scope stated; GRAY4 with OD_PANEL_FLAG_GRAY4_MAP." */
     uint8_t  mode_count;          /**< @doc "how many display_mode packets belong to this display." */
     uint8_t  sleep_seq_len;       /**< @doc "byte length of the sleep_seq[] tail; 0 = no sleep sequence." */
 } __attribute__((packed));
@@ -1980,9 +2032,10 @@ OD_STATIC_ASSERT(sizeof(struct ActionInfoResponse) == 8, "ActionInfoResponse wir
  * ==========================================================================
  * The 16-byte manufacturer-specific data record broadcast in BLE advertisements
  * AND returned by CMD_READ_MSD 0x0044. The 11-byte `dynamic` area holds
- * config-driven slots (button / touch / SHT40 / BQ27220) at the indices those
- * config packets specify (SensorData.msd_data_start_byte,
- * BinaryInputs.button_data_byte_index, TouchController.touch_data_start_byte).
+ * config-driven slots (button / touch / SHT40 / BQ27220 / wake info) at the
+ * indices those config packets specify (SensorData.msd_data_start_byte,
+ * BinaryInputs.button_data_byte_index, TouchController.touch_data_start_byte,
+ * PowerOption.wake_info_byte_index).
  * Verified against OD App Models/AdvertisementData.swift.
  * ========================================================================== */
 
@@ -2005,11 +2058,59 @@ OD_STATIC_ASSERT(sizeof(struct ActionInfoResponse) == 8, "ActionInfoResponse wir
  *  9th bit is status bit0; the 10th is implied 0 / reserved by firmware." */
 struct MsdAdvertisement {
     uint16_t company_id;         /**< @endian le @doc "BLE company identifier." */
-    uint8_t  dynamic[11];        /**< @doc "config-driven dynamic area: button/touch/SHT40/BQ27220 slots at indices set by the relevant config packets." */
-    uint8_t  chip_temperature;   /**< @unit C @doc "MCU chip temperature (signed degrees C, firmware-defined offset)." */
+    uint8_t  dynamic[11];        /**< @doc "config-driven dynamic area: button/touch/SHT40/BQ27220/MsdWakeInfo slots at indices set by the relevant config packets." */
+    uint8_t  chip_temperature;   /**< @doc "temperature as (T degC + 40) x 2, unsigned: 0.5 degC steps from -40 degC (0 = -40.0, 255 = +87.5), clamped to the byte." @changed "2.15: encoding documented; was 'firmware-defined offset'." */
     uint8_t  battery_voltage_low; /**< @unit 10mV @doc "low 8 bits of the 10-bit battery voltage (10 mV units); high bit in status bit0." */
     uint8_t  status;             /**< @bits MsdStatusBits @doc "status flags + battery voltage MSB + main-loop counter nibble." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct MsdAdvertisement) == 16, "MsdAdvertisement wire size");
+
+/** @enum WakeCause  @width 1  @since 2.16
+ *  @doc "Why the device is awake (MsdWakeInfo.cause_flags bits 0-3). Fixed at
+ *  boot for the whole wake window. Values 10-14 are reserved; a reader shows
+ *  them as unknown." */
+enum WakeCause {
+    OD_WAKE_CAUSE_UNKNOWN      = 0,  /**< @doc "the target could not tell" */
+    OD_WAKE_CAUSE_POWER_ON     = 1,  /**< @doc "cold power-on: battery in, USB plugged, power switch or rocker turned on" */
+    OD_WAKE_CAUSE_TIMER        = 2,  /**< @doc "the deep-sleep timer ran out (MCU timer)" */
+    OD_WAKE_CAUSE_BUTTON       = 3,  /**< @doc "a button or other GPIO woke it from deep sleep" */
+    OD_WAKE_CAUSE_RTC_POWER_ON = 4,  /**< @doc "an external RTC (e.g. PCF8563) switched the power back on after a power-off sleep" */
+    OD_WAKE_CAUSE_RESET_PIN    = 5,  /**< @doc "the reset pin" */
+    OD_WAKE_CAUSE_SOFTWARE     = 6,  /**< @doc "software reset: reboot command, OTA, config write" */
+    OD_WAKE_CAUSE_WATCHDOG     = 7,  /**< @doc "watchdog, panic or CPU lockup" */
+    OD_WAKE_CAUSE_BROWNOUT     = 8,  /**< @doc "supply brownout" */
+    OD_WAKE_CAUSE_NFC_FIELD    = 9,  /**< @doc "an NFC field woke it" */
+    OD_WAKE_CAUSE_OTHER        = 15  /**< @doc "a cause the target knows but this list does not name" */
+};
+
+/* MsdWakeInfo.cause_flags @bits WakeInfoFlags. Bits 0-3 hold the WakeCause,
+ * bits 4-5 are flags, bits 6-7 are reserved and sent as 0. */
+#define OD_WAKE_INFO_CAUSE_MASK          0x0Fu    /* @doc "mask for the bits 0-3 WakeCause" */
+#define OD_WAKE_INFO_FLAG_EXTERNAL_POWER (1u << 4) /* @doc "on external power (USB / mains); the device is not counting down to sleep" */
+#define OD_WAKE_INFO_FLAG_SLEEP_OVERRIDE (1u << 5) /* @doc "next_sleep comes from a CMD_DEEP_SLEEP 0x0053 override or a non-persisted cycle, not the stored deep_sleep_time_seconds" */
+
+/* MsdWakeInfo.next_sleep (SleepSpan): bit 15 picks the unit of bits 0-14.
+ * Writers use seconds when the value fits in 15 bits (up to 32767 s, 9.1 h)
+ * and minutes, rounded up, above that (up to 32766 min, 22.7 days; covers
+ * the 7-day OD_DEEP_SLEEP_MAX_SECONDS). 32767 min is not used: with the unit
+ * bit it reads 0xFFFF, OD_SLEEP_SPAN_UNKNOWN. */
+#define OD_SLEEP_SPAN_UNIT_MINUTES       0x8000u  /* @doc "bit 15: bits 0-14 count minutes, not seconds" */
+#define OD_SLEEP_SPAN_VALUE_MASK         0x7FFFu  /* @doc "mask for the 15-bit count" */
+#define OD_SLEEP_SPAN_NO_TIMED_WAKE      0x0000u  /* @doc "the next sleep has no timed wake (button or power-on only)" */
+#define OD_SLEEP_SPAN_UNKNOWN            0xFFFFu  /* @doc "not going to sleep, or the length is not known" */
+#define OD_WAKE_INFO_SLEEP_IN_NONE       0xFFu    /* @doc "MsdWakeInfo.sleep_in_s: no sleep scheduled (external power, a host connected, deep sleep off, unknown)" */
+
+/** @struct MsdWakeInfo  @since 2.16
+ *  @doc "4-byte block a device publishes in MsdAdvertisement.dynamic when
+ *  PowerOption.sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO, at
+ *  PowerOption.wake_info_byte_index. It is in every advertisement of the wake
+ *  window (passive scanners miss a last-moment burst). A host computes the
+ *  next wake as (time it saw sleep_in_s) + sleep_in_s + next_sleep." */
+struct MsdWakeInfo {
+    uint8_t  cause_flags;  /**< @bits WakeInfoFlags @doc "bits 0-3 WakeCause, bit 4 EXTERNAL_POWER, bit 5 SLEEP_OVERRIDE, bits 6-7 reserved (0)." */
+    uint8_t  sleep_in_s;   /**< @unit s @doc "seconds until the device sleeps, 0-254, counting down through the window. 0xFF (OD_WAKE_INFO_SLEEP_IN_NONE) = no sleep scheduled; it reads 0xFF while a host is connected and resumes counting when the host leaves." */
+    uint16_t next_sleep;   /**< @endian le @doc "length of the coming sleep (SleepSpan): bit 15 = minutes, else seconds; 0x0000 = no timed wake; 0xFFFF = unknown / not sleeping." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct MsdWakeInfo) == 4, "MsdWakeInfo wire size");
 
 #endif /* OPENDISPLAY_STRUCTS_H */
