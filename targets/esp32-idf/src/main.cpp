@@ -37,6 +37,8 @@
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
 #include "driver/gpio.h"
+#include "esp_rom_sys.h"
+#include "od_controller_esp.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_sleep_hold.h"
@@ -1355,6 +1357,23 @@ static void configureDisplayPinsLowPower() {
     }
 }
 
+// Where the IT8951 board supply enable is also the display reset pin (M5Paper GPIO23), raising
+// that pin switches the whole IT8951 board on. A hard step charges its input capacitance in one
+// surge that can pull the 3.3 V rail under the ESP32 brownout level, so the gate is ramped up
+// with a rising duty cycle (about 12 ms) before it is held on.
+static void softStartSupplyGate(uint8_t pin) {
+    static const uint32_t kPeriodUs = 500u;
+    static const uint32_t kSteps = 24u;
+    od_hal_gpio_config_output(pin, false);
+    for (uint32_t i = 1; i <= kSteps; i++) {
+        const uint32_t onUs = (kPeriodUs * i) / (kSteps + 1u);
+        gpio_set_level((gpio_num_t)pin, 1);
+        esp_rom_delay_us(onUs);
+        gpio_set_level((gpio_num_t)pin, 0);
+        esp_rom_delay_us(kPeriodUs - onUs);
+    }
+}
+
 void pwrmgm(bool onoff){
     if(globalConfig.display_count == 0){
         od_log_warn("No display configured");
@@ -1428,6 +1447,10 @@ void pwrmgm(bool onoff){
             od_hal_delay_ms(100);
         } else {
             if (disp.reset_pin != 0xFF) {
+                const struct od_controller_desc *ctrl = od_controller_esp();
+                if (ctrl->cls == OD_CTRL_CLASS_IT8951 && ctrl->en_pin == disp.reset_pin) {
+                    softStartSupplyGate(disp.reset_pin);
+                }
                 od_hal_gpio_config_output(disp.reset_pin, true);
             }
             od_hal_delay_ms(200);
