@@ -596,6 +596,10 @@ add_executable(od_deep_sleep_test deep_sleep_test.c)
 target_link_libraries(od_deep_sleep_test od_shared)
 add_test(NAME deep_sleep COMMAND od_deep_sleep_test)
 
+add_executable(od_wake_info_test wake_info_test.c)
+target_link_libraries(od_wake_info_test od_shared)
+add_test(NAME wake_info COMMAND od_wake_info_test)
+
 add_executable(od_sleep_hold_test sleep_hold_test.c)
 target_link_libraries(od_sleep_hold_test od_shared)
 add_test(NAME sleep_hold COMMAND od_sleep_hold_test)

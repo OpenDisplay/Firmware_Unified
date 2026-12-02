@@ -41,6 +41,7 @@
 #include "od_hal_sleep.h"
 #include "od_sleep_hold.h"
 #include "low_battery.h"
+#include "od_wake_info.h"
 
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
@@ -108,6 +109,44 @@ static const char* resetReasonName(esp_reset_reason_t reason) {
 // Defined with the sleep helpers below loop()'s activity poller; setup() logs
 // the window length when arming the button-wake hold.
 static uint32_t minWakeTimeMs();
+
+// Defined after the activity poller; setup() publishes the first wake-info block.
+static void wakeInfoTick(bool force);
+
+// MsdWakeInfo.cause for this boot. Set once in setup(); the whole wake window reports it.
+static uint8_t s_wakeCause = OD_WAKE_CAUSE_UNKNOWN;
+// False until setup() has armed the sleep timers; until then no countdown is published.
+static bool s_wakeInfoTimed = false;
+
+static uint8_t wakeCauseFor(esp_reset_reason_t reset, esp_sleep_wakeup_cause_t wakeup,
+                            bool rtcPowerOffWake, bool wokeByButton) {
+    // The RTC alarm also fires when the rail never dropped (USB power): then the ESP32's own
+    // timer did the wake, so the RTC counts only on a cold boot, as in setup().
+    if (rtcPowerOffWake && wakeup == ESP_SLEEP_WAKEUP_UNDEFINED) return OD_WAKE_CAUSE_RTC_POWER_ON;
+    if (wakeup != ESP_SLEEP_WAKEUP_UNDEFINED) {
+        if (wokeByButton) return OD_WAKE_CAUSE_BUTTON;
+        switch (wakeup) {
+            case ESP_SLEEP_WAKEUP_TIMER:    return OD_WAKE_CAUSE_TIMER;
+            case ESP_SLEEP_WAKEUP_EXT0:
+            case ESP_SLEEP_WAKEUP_EXT1:
+            case ESP_SLEEP_WAKEUP_GPIO:
+            case ESP_SLEEP_WAKEUP_TOUCHPAD: return OD_WAKE_CAUSE_BUTTON;
+            default:                        return OD_WAKE_CAUSE_OTHER;
+        }
+    }
+    switch (reset) {
+        case ESP_RST_POWERON:   return OD_WAKE_CAUSE_POWER_ON;
+        case ESP_RST_EXT:       return OD_WAKE_CAUSE_RESET_PIN;
+        case ESP_RST_SW:        return OD_WAKE_CAUSE_SOFTWARE;
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:       return OD_WAKE_CAUSE_WATCHDOG;
+        case ESP_RST_BROWNOUT:  return OD_WAKE_CAUSE_BROWNOUT;
+        case ESP_RST_UNKNOWN:   return OD_WAKE_CAUSE_UNKNOWN;
+        default:                return OD_WAKE_CAUSE_OTHER;
+    }
+}
 
 /* One heap report, two lines, DRAM and PSRAM measured identically.
  *
@@ -258,6 +297,7 @@ void setup() {
         rebootFlag = 0;
         od_log_info("=== WOKE FROM RTC POWER-OFF ===");
     }
+    s_wakeCause = wakeCauseFor(reset_reason, wakeup_reason, rtc_power_off_wake, woke_by_button);
     if (is_deep_sleep_wake) { od_log_info("[wake] << full_config_init >> initio"); od_log_flush(); }
     initio();
     if (rtc_power_off_wake) od_esp_reset_note_rtc_wake();
@@ -298,6 +338,7 @@ void setup() {
             // Historical order: build the manufacturer data into the advertisement
             // BEFORE the first start(), since setAdvertisementData() must be the
             // last data call before start() (see ble_transport_esp32.cpp).
+            wakeInfoTick(true);   // the first advertisement already carries the cause
             updatemsdata();
             ble.startAdvertising();
             od_log_info("Device ready: %s", bleDeviceName);
@@ -346,6 +387,8 @@ void setup() {
     if (!is_deep_sleep_wake && !od_claim_mode_active()) od_action_trigger(OD_TRIG_BOOT, 0u);
     // Both sleep paths measure quiet time from here, not from power-on.
     lastActivityMs = od_hal_uptime_ms();
+    s_wakeInfoTimed = true;
+    wakeInfoTick(true);
     od_log_info("=== Setup completed successfully ===");
     logHeapUsage("(setup done)");
 }
@@ -448,6 +491,12 @@ static void pollActivity() {
     const bool lanSession = false;
 #endif
 
+    // The wake-info countdown changes every second by itself; it is not activity.
+    uint8_t dynamicNow[sizeof(dynamicreturndata)];
+    memcpy(dynamicNow, dynamicreturndata, sizeof(dynamicNow));
+    const uint8_t wakeSlot = od_wake_info_slot(&globalConfig.power_option);
+    if (wakeSlot != OD_WAKE_INFO_NO_SLOT) memset(dynamicNow + wakeSlot, 0, OD_WAKE_INFO_LEN);
+
     if (!activityPrimed) {
         activityPrimed = true;
     } else if (commandHead != prevCommandHead ||
@@ -455,7 +504,7 @@ static void pollActivity() {
                connCount != prevConnCount ||
                lanSession != prevLanSession ||
                // Button presses and touch events land here before advertising.
-               memcmp(prevDynamic, dynamicreturndata, sizeof(prevDynamic)) != 0 ||
+               memcmp(prevDynamic, dynamicNow, sizeof(prevDynamic)) != 0 ||
                // Set by onDisconnect and cleared further down this loop, so it is
                // the only trace of a connect+drop that lands entirely between two
                // passes — connCount reads 0 on both sides of such a blip.
@@ -470,7 +519,61 @@ static void pollActivity() {
     prevResponseHead = responseHead;
     prevConnCount = connCount;
     prevLanSession = lanSession;
-    memcpy(prevDynamic, dynamicreturndata, sizeof(prevDynamic));
+    memcpy(prevDynamic, dynamicNow, sizeof(prevDynamic));
+}
+
+// Time left before one of the two idle paths calls enterDeepSleep(), or false when no sleep is
+// coming: the same gates as those paths and enterDeepSleep(), read without side effects.
+static bool wakeInfoSleepIn(uint32_t* ms) {
+    if (!s_wakeInfoTimed) return false;
+    const PowerOption& po = globalConfig.power_option;
+    if (po.power_mode != 1) return false;
+    if (po.deep_sleep_time_seconds == 0 && !lowBatterySleepPending()) return false;
+    if (ble.isConnected() || od_claim_mode_active() || od_smp_upload_held()) return false;
+#ifdef OPENDISPLAY_HAS_WIFI
+    if (wifiInitialized && wifiLanClientConnected()) return false;
+#endif
+    const uint32_t now = od_hal_uptime_ms();
+    const uint32_t hold = po.sleep_timeout_ms ? po.sleep_timeout_ms : DEFAULT_IDLE_HOLD_MS;
+    const uint32_t idle = now - lastActivityMs;
+    uint32_t left = idle >= hold ? 0u : hold - idle;
+    if (minWakeWindowActive) {
+        const uint32_t held = now - minWakeWindowStartMs;
+        const uint32_t minLeft = held >= minWakeTimeMs() ? 0u : minWakeTimeMs() - held;
+        if (minLeft > left) left = minLeft;
+    }
+    *ms = left;
+    return true;
+}
+
+// Publishes MsdWakeInfo when PowerOption asks for it. Rebuilds the advertisement at most once a
+// second, and only when the four bytes changed; force skips the rate limit.
+static void wakeInfoTick(bool force) {
+    const uint8_t slot = od_wake_info_slot(&globalConfig.power_option);
+    if (slot == OD_WAKE_INFO_NO_SLOT) return;
+    static uint32_t lastTickMs = 0;
+    const uint32_t now = od_hal_uptime_ms();
+    if (!force && now - lastTickMs < 1000u) return;
+    lastTickMs = now;
+
+    const PowerOption& po = globalConfig.power_option;
+    struct od_wake_info_inputs in;
+    memset(&in, 0, sizeof in);
+    in.cause = s_wakeCause;
+    in.external_power = (po.power_mode == 2);
+    in.sleep_scheduled = wakeInfoSleepIn(&in.sleep_in_ms);
+    if (po.power_mode == 1 && !lowBatterySleepPending() && po.deep_sleep_time_seconds != 0) {
+        // The cycle enterDeepSleep() will use. A low-battery sleep has its own length and a
+        // short-form 0x0053 override sleeps at once, so neither is published.
+        in.next_sleep_known = true;
+        in.sleep_override = (deep_sleep_rtc_cycle_s != 0);
+        in.next_sleep_s = deep_sleep_rtc_cycle_s ? deep_sleep_rtc_cycle_s : po.deep_sleep_time_seconds;
+    }
+    uint8_t block[OD_WAKE_INFO_LEN];
+    od_wake_info_encode(&in, block);
+    if (memcmp(dynamicreturndata + slot, block, sizeof block) == 0) return;
+    memcpy(dynamicreturndata + slot, block, sizeof block);
+    updatemsdata();
 }
 
 // The BLE session helpers below are portable as of Phase 3: both targets now
@@ -874,6 +977,7 @@ static void serviceBleRx() {
 // merge it. Returns true when the pass is finished and loop() must return.
 static bool platformLoopPrologue() {
     pollActivity();
+    wakeInfoTick(false);
     // THIS IS THE MAIN (FIRST) LOOP FOR A DEEP SLEEP ENABLED ESP32
     if (woke_from_deep_sleep && advertising_timeout_active) {
         // An ADMITTED client, not merely a physical link. ble.isConnected() is the
