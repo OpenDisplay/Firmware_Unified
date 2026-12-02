@@ -115,10 +115,14 @@ static void wakeInfoTick(bool force);
 
 // MsdWakeInfo.cause for this boot. Set once in setup(); the whole wake window reports it.
 static uint8_t s_wakeCause = OD_WAKE_CAUSE_UNKNOWN;
+// False until setup() has armed the sleep timers; until then no countdown is published.
+static bool s_wakeInfoTimed = false;
 
 static uint8_t wakeCauseFor(esp_reset_reason_t reset, esp_sleep_wakeup_cause_t wakeup,
                             bool rtcPowerOffWake, bool wokeByButton) {
-    if (rtcPowerOffWake) return OD_WAKE_CAUSE_RTC_POWER_ON;
+    // The RTC alarm also fires when the rail never dropped (USB power): then the ESP32's own
+    // timer did the wake, so the RTC counts only on a cold boot, as in setup().
+    if (rtcPowerOffWake && wakeup == ESP_SLEEP_WAKEUP_UNDEFINED) return OD_WAKE_CAUSE_RTC_POWER_ON;
     if (wakeup != ESP_SLEEP_WAKEUP_UNDEFINED) {
         if (wokeByButton) return OD_WAKE_CAUSE_BUTTON;
         switch (wakeup) {
@@ -334,6 +338,7 @@ void setup() {
             // Historical order: build the manufacturer data into the advertisement
             // BEFORE the first start(), since setAdvertisementData() must be the
             // last data call before start() (see ble_transport_esp32.cpp).
+            wakeInfoTick(true);   // the first advertisement already carries the cause
             updatemsdata();
             ble.startAdvertising();
             od_log_info("Device ready: %s", bleDeviceName);
@@ -382,6 +387,7 @@ void setup() {
     if (!is_deep_sleep_wake && !od_claim_mode_active()) od_action_trigger(OD_TRIG_BOOT, 0u);
     // Both sleep paths measure quiet time from here, not from power-on.
     lastActivityMs = od_hal_uptime_ms();
+    s_wakeInfoTimed = true;
     wakeInfoTick(true);
     od_log_info("=== Setup completed successfully ===");
     logHeapUsage("(setup done)");
@@ -519,6 +525,7 @@ static void pollActivity() {
 // Time left before one of the two idle paths calls enterDeepSleep(), or false when no sleep is
 // coming: the same gates as those paths and enterDeepSleep(), read without side effects.
 static bool wakeInfoSleepIn(uint32_t* ms) {
+    if (!s_wakeInfoTimed) return false;
     const PowerOption& po = globalConfig.power_option;
     if (po.power_mode != 1) return false;
     if (po.deep_sleep_time_seconds == 0 && !lowBatterySleepPending()) return false;
