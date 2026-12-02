@@ -37,8 +37,6 @@
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
 #include "driver/gpio.h"
-#include "esp_rom_sys.h"
-#include "od_controller_esp.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_sleep_hold.h"
@@ -46,6 +44,14 @@
 
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
+#if defined(CONFIG_IDF_TARGET_ESP32) && CONFIG_ESP_BROWNOUT_USE_INTR
+#include "freertos/FreeRTOS.h"
+#include "od_controller_esp.h"
+#include "esp_timer.h"
+#include "hal/brownout_ll.h"
+#include "hal/gpio_ll.h"
+#include "soc/rtc_cntl_reg.h"
+#endif
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
 #endif
@@ -1357,22 +1363,44 @@ static void configureDisplayPinsLowPower() {
     }
 }
 
-// Where the IT8951 board supply enable is also the display reset pin (M5Paper GPIO23), raising
-// that pin switches the whole IT8951 board on. A hard step charges its input capacitance in one
-// surge that can pull the 3.3 V rail under the ESP32 brownout level, so the gate is ramped up
-// with a rising duty cycle (about 12 ms) before it is held on.
-static void softStartSupplyGate(uint8_t pin) {
-    static const uint32_t kPeriodUs = 500u;
-    static const uint32_t kSteps = 24u;
-    od_hal_gpio_config_output(pin, false);
-    for (uint32_t i = 1; i <= kSteps; i++) {
-        const uint32_t onUs = (kPeriodUs * i) / (kSteps + 1u);
-        gpio_set_level((gpio_num_t)pin, 1);
-        esp_rom_delay_us(onUs);
-        gpio_set_level((gpio_num_t)pin, 0);
-        esp_rom_delay_us(kPeriodUs - onUs);
+#if defined(CONFIG_IDF_TARGET_ESP32) && CONFIG_ESP_BROWNOUT_USE_INTR
+// On the M5Paper, GPIO23 is both the display reset pin and the IT8951 board supply switch, which
+// has no inrush limit. On a cold rail-up the board's input capacitance pulls the 3.3 V rail under
+// the brownout level for about a millisecond (measured below it from 0.46 to 1.26 ms after the
+// edge), and the brownout interrupt resets the chip. The interrupt and its flash and RF power-down
+// are masked across that edge, with this core in IRAM and its interrupts off, and restored once
+// the detector has read clear for 2 ms. A dip still present after 20 ms is left to the detector,
+// which resets as it would have.
+static portMUX_TYPE s_railUpMux = portMUX_INITIALIZER_UNLOCKED;
+
+static void IRAM_ATTR railUpBrownoutMasked(uint8_t pin) {
+    static const int64_t kClearUs = 2000;
+    static const int64_t kMaxUs = 20000;
+    portENTER_CRITICAL(&s_railUpMux);
+    brownout_ll_intr_enable(false);
+    brownout_ll_enable_flash_suspend(false);
+    brownout_ll_enable_rf_power_down(false);
+    const int64_t t0 = esp_timer_get_time();
+    int64_t lastLow = t0;
+    gpio_ll_set_level(&GPIO, pin, 1);
+    for (;;) {
+        const int64_t now = esp_timer_get_time();
+        if (REG_GET_BIT(RTC_CNTL_BROWN_OUT_REG, RTC_CNTL_BROWN_OUT_DET)) {
+            lastLow = now;
+        } else if (now - lastLow >= kClearUs) {
+            break;
+        }
+        if (now - t0 >= kMaxUs) {
+            break;
+        }
     }
+    brownout_ll_enable_flash_suspend(true);
+    brownout_ll_enable_rf_power_down(true);
+    brownout_ll_intr_clear();
+    brownout_ll_intr_enable(true);
+    portEXIT_CRITICAL(&s_railUpMux);
 }
+#endif
 
 void pwrmgm(bool onoff){
     if(globalConfig.display_count == 0){
@@ -1447,10 +1475,13 @@ void pwrmgm(bool onoff){
             od_hal_delay_ms(100);
         } else {
             if (disp.reset_pin != 0xFF) {
+#if defined(CONFIG_IDF_TARGET_ESP32) && CONFIG_ESP_BROWNOUT_USE_INTR
                 const struct od_controller_desc *ctrl = od_controller_esp();
                 if (ctrl->cls == OD_CTRL_CLASS_IT8951 && ctrl->en_pin == disp.reset_pin) {
-                    softStartSupplyGate(disp.reset_pin);
+                    od_hal_gpio_config_output(disp.reset_pin, false);
+                    railUpBrownoutMasked(disp.reset_pin);
                 }
+#endif
                 od_hal_gpio_config_output(disp.reset_pin, true);
             }
             od_hal_delay_ms(200);
