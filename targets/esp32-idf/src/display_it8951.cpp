@@ -154,6 +154,10 @@ static uint16_t s_cal_y;
 /* The rectangle, in panel coordinates, and whether its stream starts with an old plane. */
 static uint16_t s_px, s_py, s_pw, s_ph;
 static bool s_rect_old;
+/* The rectangles of a STREAM_PARTIAL stream ({x, y, w, h}; one unless od_it8951_rects_begin)
+ * and which of them s_px..s_ph hold: the one whose rows arrive, or the one being drawn. */
+static uint16_t s_rects[OD_IT8951_RECTS_MAX][4];
+static uint8_t s_rect_n, s_rect_i;
 
 /* The frame being loaded: its kind, depth, row pitch and progress. */
 static uint8_t s_kind;
@@ -698,6 +702,32 @@ static uint32_t stream_rows(void)
     return s_kind == STREAM_PARTIAL ? (s_rect_old ? 2u : 1u) * (uint32_t)s_ph : s_h;
 }
 
+static void rect_select(uint8_t i)
+{
+    s_rect_i = i;
+    s_px = s_rects[i][0];
+    s_py = s_rects[i][1];
+    s_pw = s_rects[i][2];
+    s_ph = s_rects[i][3];
+}
+
+static uint16_t rect_pitch(uint16_t w)
+{
+    return (uint16_t)(s_stream_gray16 ? w / 2u : w / 8u);
+}
+
+/* Bytes the open stream still takes: the rest of this rectangle or frame, then the rectangles
+ * after it. */
+static uint32_t stream_left(void)
+{
+    uint32_t n = (stream_rows() - s_rows_sent) * s_pitch - s_row_fill;
+
+    for (uint32_t i = s_rect_i + 1u; s_kind == STREAM_PARTIAL && i < s_rect_n; i++) {
+        n += (uint32_t)s_rects[i][3] * rect_pitch(s_rects[i][2]);
+    }
+    return n;
+}
+
 /* Waveforms are chosen by temperature, so this is sent before every refresh. */
 static void apply_temperature(void)
 {
@@ -721,6 +751,11 @@ static void flush_row(void)
         }
         s_rows_sent++;
         s_row_fill = 0u;
+        if (s_rows_sent == stream_rows() && s_rect_i + 1u < s_rect_n) {
+            rect_select((uint8_t)(s_rect_i + 1u));
+            s_pitch = rect_pitch(s_pw);
+            s_rows_sent = 0u;
+        }
         return;
     }
     if (s_stream_gray16) {
@@ -808,7 +843,7 @@ static void stream_open(uint8_t kind, bool gray16)
     s_stream_gray16 = gray16;
     s_cal_have = false;
     if (kind == STREAM_PARTIAL) {
-        s_pitch = (uint16_t)(gray16 ? s_pw / 2u : s_pw / 8u);
+        s_pitch = rect_pitch(s_pw);
         set_running(true);
         wait_lut();
     } else {
@@ -846,15 +881,10 @@ static void stream_append(const uint8_t *data, uint32_t len)
 /* The streamed rectangle, refreshed alone. The record under it follows the glass, so its
  * validity is unchanged. */
 /* Draws the loaded image in the rectangle with `waveform`, then with `then` unless it is
- * OD_IT8951_WAVE_NONE: the image buffer still holds the frame.
- *
- * The first DPY_AREA waits for HRDY and DPY_SETTLE_MS more: issued straight after the load and
- * the TEMP command, it can draw noise or nothing on the E1003's controller. */
-static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t waveform,
+ * OD_IT8951_WAVE_NONE: the image buffer still holds the frame. */
+static void draw_area(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t waveform,
                       uint8_t then)
 {
-    wait_hrdy();
-    panel_delay_ms(DPY_SETTLE_MS);
     if (s_setup_worker && (s_timed_out || s_setup_fault || native_setup_stopped())) {
         s_setup_fault = true;
         return;
@@ -869,6 +899,18 @@ static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t wa
     }
 }
 
+/* draw_area as the first DPY_AREA after a load: it waits for HRDY and DPY_SETTLE_MS more, because
+ * issued straight after the load and the TEMP command it can draw noise or nothing on the
+ * E1003's controller. */
+static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t waveform,
+                      uint8_t then)
+{
+    wait_hrdy();
+    panel_delay_ms(DPY_SETTLE_MS);
+    draw_area(x, y, w, h, waveform, then);
+}
+
+/* Each rectangle of the stream, in table order; only the first follows the load directly. */
 static bool rect_refresh(uint8_t waveform, uint8_t then)
 {
     if (!s_streaming || s_kind != STREAM_PARTIAL || s_row_fill != 0u ||
@@ -879,7 +921,14 @@ static bool rect_refresh(uint8_t waveform, uint8_t then)
     /* The rectangle sits in the image buffer at 8 bpp: the 1-bit read mode must be off. */
     write_reg(REG_UP1SR + 2u, (uint16_t)(read_reg(REG_UP1SR + 2u) & ~(1u << 2)));
     apply_temperature();
-    draw_rect(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+    for (uint8_t i = 0u; i < s_rect_n && !s_timed_out && !s_setup_fault; i++) {
+        rect_select(i);
+        if (i == 0u) {
+            draw_rect(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+        } else {
+            draw_area(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+        }
+    }
     return !s_timed_out;
 }
 
@@ -1019,8 +1068,7 @@ extern "C" bool od_it8951_stream_write(const uint8_t *data, uint32_t len)
     if (data == NULL || len == 0u) {
         return true;
     }
-    if (!s_hw_ready || !s_streaming ||
-        len > (stream_rows() - s_rows_sent) * s_pitch - s_row_fill) {
+    if (!s_hw_ready || !s_streaming || len > stream_left()) {
         return false;
     }
     stream_append(data, len);
@@ -1121,21 +1169,49 @@ extern "C" bool od_it8951_state_commit(void)
 
 /* Memory bursts move 16-bit words, so the rectangle's memory columns must be even: x and w
  * multiples of the depth's pixels per byte, and even (mirroring keeps that on an even panel). */
+static bool rect_ok(const uint16_t r[4], bool gray16)
+{
+    const uint16_t align = gray16 ? 2u : 8u;
+    const uint16_t x = r[0], y = r[1], w = r[2], h = r[3];
+
+    return w != 0u && h != 0u && (x % align) == 0u && (w % align) == 0u &&
+           (uint32_t)x + w <= s_w && (uint32_t)y + h <= s_h &&
+           !(s_mirrored && ((s_w - x - w) & 1u) != 0u);
+}
+
 extern "C" bool od_it8951_rect_begin(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool gray16,
                                      bool with_old)
 {
-    const uint16_t align = gray16 ? 2u : 8u;
+    const uint16_t r[4] = { x, y, w, h };
 
-    if (w == 0u || h == 0u || (x % align) != 0u || (w % align) != 0u ||
-        (uint32_t)x + w > s_w || (uint32_t)y + h > s_h ||
-        (s_mirrored && ((s_w - x - w) & 1u) != 0u) || !hw_ready()) {
+    if (!rect_ok(r, gray16) || !hw_ready()) {
         return false;
     }
-    s_px = x;
-    s_py = y;
-    s_pw = w;
-    s_ph = h;
+    memcpy(s_rects[0], r, sizeof r);
+    s_rect_n = 1u;
+    rect_select(0u);
     s_rect_old = with_old;
+    stream_open(STREAM_PARTIAL, gray16);
+    return true;
+}
+
+extern "C" bool od_it8951_rects_begin(const uint16_t (*rects)[4], uint8_t count, bool gray16)
+{
+    if (rects == NULL || count == 0u || count > OD_IT8951_RECTS_MAX) {
+        return false;
+    }
+    for (uint8_t i = 0u; i < count; i++) {
+        if (!rect_ok(rects[i], gray16)) {
+            return false;
+        }
+    }
+    if (!hw_ready()) {
+        return false;
+    }
+    memcpy(s_rects, rects, (size_t)count * sizeof rects[0]);
+    s_rect_n = count;
+    rect_select(0u);
+    s_rect_old = false;
     stream_open(STREAM_PARTIAL, gray16);
     return true;
 }

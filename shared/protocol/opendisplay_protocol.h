@@ -2274,11 +2274,15 @@
  *                          stream is each listed rectangle's frame in table
  *                          order, packed as for RECT; size = sum of
  *                          bytes(w,h). Each is drawn with the mode; the rest
- *                          of the glass, the bounding box included, is left
- *                          as it is. One END and new_etag. A multi-pass or
- *                          SEQUENCE mode, or a target that cannot draw a
- *                          list: UNSUPPORTED. All checked at START before any
- *                          panel I/O or change to the displayed etag.
+ *                          of the glass keeps its image (a target may refresh
+ *                          the bounding box in one pass, redrawing what it
+ *                          already shows). One END and new_etag. A multi-pass,
+ *                          SEQUENCE or load-state mode, or a target that
+ *                          cannot draw a list: UNSUPPORTED. All checked at
+ *                          START before any panel I/O. A list refused for its
+ *                          table (count, or a listed rectangle) or because its
+ *                          mode or target cannot draw one leaves the displayed
+ *                          etag as it was; other refusals act as for RECT.
  *                          Firmware without it refuses bit6 BAD_ARGS as
  *                          reserved, so a host may fall back to one RECT over
  *                          the bounding box with the same old_etag.

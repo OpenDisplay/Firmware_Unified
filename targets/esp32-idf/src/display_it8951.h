@@ -74,6 +74,11 @@ bool od_it8951_state_commit(void);
  * rectangle's old plane, which goes into the record. od_it8951_refresh draws it. */
 bool od_it8951_rect_begin(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool gray16,
                           bool with_old);
+/* Up to OD_IT8951_RECTS_MAX rectangles ({x, y, w, h}, each as od_it8951_rect_begin takes it,
+ * without an old plane) in one stream: each rectangle's rows in turn, in table order.
+ * od_it8951_refresh draws each rectangle alone, nothing between them. */
+#define OD_IT8951_RECTS_MAX 16u
+bool od_it8951_rects_begin(const uint16_t (*rects)[4], uint8_t count, bool gray16);
 /* A 0x0076 rectangle: a 1-bit rect_begin with the old plane, so the refresh is DU whether or not
  * the controller was powered off; GC16 when the record's location is unknown. */
 bool od_it8951_partial_begin(uint16_t x, uint16_t y, uint16_t w, uint16_t h);

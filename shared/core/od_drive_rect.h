@@ -15,8 +15,12 @@
  * temp_policy SUBSTITUTE refuses instead, and a built-in controller asks rather than falling
  * back to a full refresh.
  *
+ * Flag RECT_LIST carries several rectangles in one write: the RECT field is their bounding box,
+ * checked as above, and the stream is each listed rectangle's frame in table order. Only a
+ * built-in controller draws a list (od_drive_app.h); other targets refuse it UNSUPPORTED.
+ *
  * The RECT flag is opendisplay_protocol.h 2.6; the 0xAE tail fields and mode flags are
- * opendisplay_structs.h 2.9.
+ * opendisplay_structs.h 2.9. RECT_LIST is a proposal, not yet in the canonical header.
  */
 #ifndef OD_DRIVE_RECT_H
 #define OD_DRIVE_RECT_H
@@ -44,6 +48,18 @@ typedef struct {
     uint16_t h;
 } od_drive_rect_t;
 
+/* RECT_LIST: [count:1] then count rectangles laid out as the RECT field, after it. */
+#define OD_DRIVE_RECT_LIST_COUNT_LEN 1u
+
+typedef struct {
+    uint8_t count;
+    od_drive_rect_t r[OD_DRIVE_RECT_LIST_MAX];
+} od_drive_rect_list_t;
+
+OD_STATIC_ASSERT(OD_DRIVE_RECT_LIST_MAX <= UINT8_MAX, "RECT_LIST count is one byte");
+OD_STATIC_ASSERT(OD_DRIVE_RECT_LIST_COUNT_LEN + OD_DRIVE_RECT_LIST_MAX * OD_DRIVE_RECT_LEN == 129u,
+                 "RECT_LIST table wire size");
+
 typedef struct {
     uint8_t flags;   /* OD_DRIVE_MODE_FLAG_*; 0 without a v1 tail */
     uint8_t align;   /* rect_align, OD_DRIVE_RECT_ALIGN_DEFAULT when 0 or absent */
@@ -51,6 +67,15 @@ typedef struct {
 
 /* The flag bits a RECT-capable handler accepts besides its own; RESERVED still refuses the rest. */
 #define OD_DRIVE_FLAG_RESERVED_NO_RECT (DRIVE_WRITE_FLAG_RESERVED & (uint8_t)~DRIVE_WRITE_FLAG_RECT)
+
+/* OD_DRIVE_RECT_LEN bytes at p. */
+static inline void od_drive_rect_read(const uint8_t *p, od_drive_rect_t *r)
+{
+    r->x = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+    r->y = (uint16_t)(p[2] | ((uint16_t)p[3] << 8));
+    r->w = (uint16_t)(p[4] | ((uint16_t)p[5] << 8));
+    r->h = (uint16_t)(p[6] | ((uint16_t)p[7] << 8));
+}
 
 /* Consumes the rectangle from *tail when flags carry RECT. Returns false on a short body. */
 static inline bool od_drive_rect_take(uint8_t flags, od_span_t *tail, od_drive_rect_t *r,
@@ -63,11 +88,30 @@ static inline bool od_drive_rect_take(uint8_t flags, od_span_t *tail, od_drive_r
     if (tail->p == NULL || tail->n < OD_DRIVE_RECT_LEN) {
         return false;
     }
-    r->x = (uint16_t)(tail->p[0] | ((uint16_t)tail->p[1] << 8));
-    r->y = (uint16_t)(tail->p[2] | ((uint16_t)tail->p[3] << 8));
-    r->w = (uint16_t)(tail->p[4] | ((uint16_t)tail->p[5] << 8));
-    r->h = (uint16_t)(tail->p[6] | ((uint16_t)tail->p[7] << 8));
+    od_drive_rect_read(tail->p, r);
     *tail = od_span_drop(*tail, OD_DRIVE_RECT_LEN);
+    return true;
+}
+
+/* Consumes a RECT_LIST table from *tail. Returns false on a short body or a count outside
+ * 1..OD_DRIVE_RECT_LIST_MAX. */
+static inline bool od_drive_rect_list_take(od_span_t *tail, od_drive_rect_list_t *l)
+{
+    uint32_t n;
+
+    if (tail->p == NULL || tail->n < OD_DRIVE_RECT_LIST_COUNT_LEN) {
+        return false;
+    }
+    l->count = tail->p[0];
+    n = OD_DRIVE_RECT_LIST_COUNT_LEN + (uint32_t)l->count * OD_DRIVE_RECT_LEN;
+    if (l->count == 0u || l->count > OD_DRIVE_RECT_LIST_MAX || tail->n < n) {
+        return false;
+    }
+    for (uint8_t i = 0u; i < l->count; i++) {
+        od_drive_rect_read(&tail->p[OD_DRIVE_RECT_LIST_COUNT_LEN + (uint32_t)i * OD_DRIVE_RECT_LEN],
+                           &l->r[i]);
+    }
+    *tail = od_span_drop(*tail, n);
     return true;
 }
 
@@ -117,6 +161,13 @@ od_drive_mode_ext_t od_drive_mode_ext(uint8_t instance, uint8_t mode);
 uint8_t od_drive_rect_geometry(const struct DisplayConfig *d, uint8_t scheme,
                                const od_drive_rect_t *r, const od_drive_mode_ext_t *x,
                                bool old_plane, od_color_geometry_t *g);
+/* The stream of a RECT_LIST write, built where OD_DRIVE_NATIVE is set: every listed rectangle
+ * non-empty, on the mode's alignment and inside `bbox` (itself checked by
+ * od_drive_rect_geometry), and *bytes the sum of their frames at `scheme`. Returns 0 or
+ * OD_ERR_DRIVE_*. */
+uint8_t od_drive_rect_list_bytes(uint8_t scheme, const od_drive_rect_t *bbox,
+                                 const od_drive_rect_list_t *l, const od_drive_mode_ext_t *x,
+                                 uint32_t *bytes);
 
 #ifdef __cplusplus
 }
