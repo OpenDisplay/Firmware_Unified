@@ -2136,6 +2136,7 @@
  *            [0x00][0x85][mode:1][refresh:1][flags:1][rsv:2]
  *              [old_etag:4 BE]            present IFF flags bit3 ETAG (2.5)
  *              [x:2][y:2][w:2][h:2] LE    present IFF flags bit4 RECT (2.6)
+ *              [count:1][x:2 y:2 w:2 h:2]*count  present IFF flags bit6 RECT_LIST
  *              [uncompressed_size:4 LE]   present IFF flags bit0 COMPRESSED
  *              [first data bytes...]
  *            STORE_ONLY (2.13): never a frame of its own. It travels in
@@ -2263,7 +2264,25 @@
  *                          Pre-2.5 parsers can ignore it and draw the tail
  *                          as pixels. Never use
  *                          marked START as discovery; see 11.8.
- *         bits6-7 reserved, must be 0.
+ *         bit6 RECT_LIST   (proposed) several rectangles in one write.
+ *                          Requires ETAG and RECT (else BAD_ARGS); the RECT
+ *                          field is their bounding box, checked as a RECT.
+ *                          [count:1] then count x [x,y,w,h] u16 LE follow it,
+ *                          1 <= count <= OD_DRIVE_RECT_LIST_MAX; each listed
+ *                          rectangle non-empty, on the mode's rect_align and
+ *                          inside the bounding box (else BAD_ARGS). The
+ *                          stream is each listed rectangle's frame in table
+ *                          order, packed as for RECT; size = sum of
+ *                          bytes(w,h). Each is drawn with the mode; the rest
+ *                          of the glass, the bounding box included, is left
+ *                          as it is. One END and new_etag. A multi-pass or
+ *                          SEQUENCE mode, or a target that cannot draw a
+ *                          list: UNSUPPORTED. All checked at START before any
+ *                          panel I/O or change to the displayed etag.
+ *                          Firmware without it refuses bit6 BAD_ARGS as
+ *                          reserved, so a host may fall back to one RECT over
+ *                          the bounding box with the same old_etag.
+ *         bit7 reserved, must be 0.
  * @rsv:   Live: 2 bytes, zero unless INLINE_LUT. Marked: H and P.
  * @state: Live START that takes ownership aborts any in-flight transfer.
  *         Accepted marked END finishes locally before START admission.
@@ -2389,7 +2408,11 @@
 #define DRIVE_WRITE_FLAG_ETAG          0x08u   /* old_etag:4 BE after the header (2.5) */
 #define DRIVE_WRITE_FLAG_RECT          0x10u   /* x,y,w,h:2 LE each after old_etag (2.6) */
 #define DRIVE_WRITE_FLAG_STORE_ONLY    0x20u   /* multi-pass image storage (2.13) */
-#define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* live parser rejection mask; route STORE_ONLY first */
+#define DRIVE_WRITE_FLAG_RECT_LIST     0x40u   /* count + count x [x,y,w,h] after the RECT field (proposed) */
+#define DRIVE_WRITE_FLAG_RESERVED      0xA0u   /* live parser rejection mask; route STORE_ONLY first */
+
+/* Most rectangles a RECT_LIST write carries. */
+#define OD_DRIVE_RECT_LIST_MAX         16u
 
 /* ==========================================================================
  * SECTION 2 -- RESPONSE / STATUS BYTES (8-bit)
