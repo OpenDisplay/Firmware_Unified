@@ -125,6 +125,7 @@ void fake_esp32_reset(void)
     fake_esp32_gpio_calls = fake_esp32_gpio_reads = 0u;
     fake_esp32_gpio_write_count = 0u;
     fake_esp32_pull_at_read = GPIO_FLOATING;
+    fake_esp32_no_psram = false;
     fake_esp32_log_clear();
     s_it_on = false;
 }
@@ -674,9 +675,13 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t d, spi_transaction_t *
     return ESP_OK;
 }
 
+bool fake_esp32_no_psram;
+
 void *heap_caps_malloc(size_t size, uint32_t caps)
 {
-    (void)caps;
+    if (fake_esp32_no_psram && (caps & MALLOC_CAP_SPIRAM) != 0u) {
+        return NULL;
+    }
     for (unsigned i = 0; i < MAX_BLOCKS; i++) {
         if (s_blk[i].p == NULL) {
             uint8_t *p = (uint8_t *)malloc(size + GUARD);

@@ -874,8 +874,8 @@ static unsigned draw_list(const uint16_t (*r)[4], unsigned count, bool gray16, u
 
 /* While the image buffer holds the glass, a rectangle list is drawn with one DPY_AREA over the
  * rectangles' bounding box (mirrored like a rectangle), which leaves the buffer holding the glass
- * for the next list. After a 1-bit frame (packed, not an 8 bpp image) or a power cut it is drawn
- * rectangle by rectangle. */
+ * for the next list. After a 1-bit frame (packed, not an 8 bpp image) or a power cut without
+ * PSRAM it is drawn rectangle by rectangle. */
 static void test_rect_list_one_refresh(void)
 {
     static const uint16_t gray[3][4] = { { 6u, 1u, 6u, 2u }, { 20u, 3u, 10u, 2u },
@@ -908,8 +908,69 @@ static void test_rect_list_one_refresh(void)
     power_cycle();
 
     model(true, 8u);
+    fake_esp32_no_psram = true;
     pic_random(false);
     CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    cold();
+    CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 3u);
+    CHECK(glass_is_pic(true) && fake_it8951_oob == 0u);
+    power_cycle();
+}
+
+/* A power cut loses the image buffer. The 16-gray copy of the glass reloads it, mirrored as a
+ * frame is, so a list after the cut is still one DPY_AREA and the glass between the rectangles
+ * keeps what it showed, including a rectangle drawn before the cut. A 1-bit frame or a
+ * geometry change leaves no copy, and the list is drawn rectangle by rectangle. */
+static void test_copy_reload(void)
+{
+    static const uint16_t gray[3][4] = { { 6u, 1u, 6u, 2u }, { 20u, 3u, 10u, 2u },
+                                         { 34u, 5u, 8u, 1u } };
+    static const uint16_t between[1][4] = { { 14u, 2u, 4u, 2u } };
+    uint16_t areas[4][5];
+
+    for (unsigned m = 0; m < 2u; m++) {
+        const bool mirrored = m == 0u;
+
+        model(true, 8u, mirrored);
+        pic_random(false);
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        CHECK(draw_list(between, 1u, true, OD_IT8951_WAVE_GL16, areas) == 1u);
+        cold();
+        CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 1u);
+        CHECK(areas[0][0] == (mirrored ? MW - 42u : 6u) && areas[0][1] == 1u &&
+              areas[0][2] == 36u && areas[0][3] == 5u);
+        for (unsigned y = 0; y < MH; y++) {
+            for (unsigned x = 0; x < MW; x++) {
+                const uint32_t mx = mirrored ? MW - 1u - x : x;
+
+                CHECK(*fake_it8951_mem(IMG_BUF + y * MW + mx) == (uint8_t)(g_pic[y][x] << 4));
+            }
+        }
+        CHECK(fake_it8951_ghosts == 0u && glass_is_pic(mirrored));
+        CHECK(fake_it8951_oob == 0u && fake_esp32_guards_intact());
+        power_cycle();
+    }
+
+    model(true, 8u);
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    pic_random(true);
+    CHECK(draw(false, OD_IT8951_WAVE_GC16));
+    cold();
+    CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 3u);
+    CHECK(glass_is_pic(true));
+    power_cycle();
+
+    model(true, 8u);
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    {
+        const size_t blocks = fake_esp32_live_blocks();
+
+        panel(MW + 8u, MH, true);
+        CHECK(fake_esp32_live_blocks() == blocks - 1u);
+    }
+    panel(MW, MH, true);
     cold();
     CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 3u);
     CHECK(glass_is_pic(true) && fake_it8951_oob == 0u);
@@ -1079,6 +1140,7 @@ int main(void)
     test_rect();
     test_rect_list();
     test_rect_list_one_refresh();
+    test_copy_reload();
     test_refresh_then();
     test_whole_after_rect_cold();
     test_state_validity();

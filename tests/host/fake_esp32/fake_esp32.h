@@ -74,7 +74,9 @@ extern unsigned fake_it8951_refreshes;
 extern unsigned fake_it8951_oob;           /* memory accesses outside the model */
 extern unsigned fake_it8951_garbled;       /* refreshes with a UP1SR bit other than 2 changed */
 
-/* Allocations: each block carries guard bytes after its requested size. */
+/* Allocations: each block carries guard bytes after its requested size. With no_psram set (until
+ * the next reset) a MALLOC_CAP_SPIRAM request fails, as on a board without PSRAM. */
+extern bool fake_esp32_no_psram;
 size_t fake_esp32_live_blocks(void);
 bool fake_esp32_guards_intact(void);
 void fake_esp32_reset(void);

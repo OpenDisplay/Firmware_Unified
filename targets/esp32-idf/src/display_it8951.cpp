@@ -152,6 +152,16 @@ static bool s_state_valid;
  * open stream started. */
 static bool s_img_valid;
 static bool s_img_was_valid;
+/* What the glass shows at 16 gray, rows as streamed (before mirroring), pitch gray_pitch(), so a
+ * controller that lost its image buffer can be reloaded before a rectangle list. It lives in
+ * ESP32 RAM and survives the controller's supply going off. 1872 x 1404 takes 1.3 MB, so it is
+ * taken from PSRAM only: without PSRAM the allocation fails and the copy is never used. Valid
+ * after a completed 16-gray whole-frame refresh and after a completed 16-gray rectangle refresh
+ * that started valid; cleared when a stream starts writing the image buffer. s_copy_was_valid is
+ * its value when the open stream started. */
+static uint8_t *s_copy;
+static bool s_copy_valid;
+static bool s_copy_was_valid;
 /* One non-uniform row of the frame being loaded, as sent, for state_calibrate. */
 static uint8_t *s_cal;
 static size_t s_cal_cap;
@@ -673,6 +683,41 @@ static void load_end(void)
     write_cmd(CMD_LD_IMG_END);
 }
 
+/* A streamed 16-gray row as the controller loads it: reversed with each byte's nibbles swapped
+ * on a mirrored panel, as-is otherwise. */
+static void gray_row_order(uint8_t *row, uint32_t pitch)
+{
+    for (uint32_t a = 0u, b = pitch - 1u; s_mirrored && a <= b && b < pitch; a++, b--) {
+        const uint8_t x = (uint8_t)((row[a] >> 4) | (row[a] << 4));
+
+        row[a] = (uint8_t)((row[b] >> 4) | (row[b] << 4));
+        row[b] = x;
+        if (a == b) {
+            break;
+        }
+    }
+}
+
+/* The whole image buffer from s_copy, loaded as a 16-gray frame is. */
+static void copy_reload(void)
+{
+    const uint32_t pitch = gray_pitch();
+    const int64_t start = esp_timer_get_time();
+
+    load_begin(FMT_4BPP, s_w, s_h);
+    for (uint32_t y = 0u; y < s_h; y++) {
+        memcpy(s_row, s_copy + y * pitch, pitch);
+        gray_row_order(s_row, pitch);
+        send_row_bytes(s_row, pitch);
+        if ((y & 7u) == 7u) {
+            taskYIELD();
+        }
+    }
+    load_end();
+    od_log_info("it8951: image buffer reloaded from the copy of the glass in %u ms",
+                (unsigned)((esp_timer_get_time() - start) / 1000));
+}
+
 static void display_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t mode)
 {
     write_cmd(CMD_DPY_AREA);
@@ -771,6 +816,9 @@ static void flush_row(void)
         const bool old = s_rect_old && s_rows_sent < s_ph;
         const uint32_t y = s_py + (s_rect_old && !old ? s_rows_sent - s_ph : s_rows_sent);
 
+        if (!old && s_stream_gray16 && s_copy != NULL) {
+            memcpy(s_copy + y * gray_pitch() + s_px / 2u, s_row, s_pw / 2u);
+        }
         if (!old || s_state_gap >= 0) {
             expand_rect_row(s_row, s_wide, old);
             mem_write((old ? state_base() : s_img_buf) + y * s_w + rect_mem_x(), s_wide, s_pw);
@@ -784,16 +832,11 @@ static void flush_row(void)
         }
         return;
     }
+    if (s_kind == STREAM_IMAGE && s_stream_gray16 && s_copy != NULL) {
+        memcpy(s_copy + s_rows_sent * gray_pitch(), s_row, s_pitch);
+    }
     if (s_stream_gray16) {
-        for (uint32_t a = 0u, b = s_pitch - 1u; s_mirrored && a <= b && b < s_pitch; a++, b--) {
-            const uint8_t x = (uint8_t)((s_row[a] >> 4) | (s_row[a] << 4));
-
-            s_row[a] = (uint8_t)((s_row[b] >> 4) | (s_row[b] << 4));
-            s_row[b] = x;
-            if (a == b) {
-                break;
-            }
-        }
+        gray_row_order(s_row, s_pitch);
     } else if (s_mirrored) {
         for (uint32_t a = 0u, b = s_pitch - 1u; a < b; a++, b--) {
             const uint8_t x = s_row[a];
@@ -847,6 +890,9 @@ static void stream_close(void)
                 mem_write(state_base() + s_rows_sent * s_w, s_wide, s_w);
             } else {
                 memset(s_row, 0xFF, s_pitch);
+                if (s_stream_gray16 && s_copy != NULL) {
+                    memset(s_copy + s_rows_sent * gray_pitch(), 0xFF, s_pitch);
+                }
                 send_row_bytes(s_row, s_pitch);
             }
             s_rows_sent++;
@@ -869,8 +915,19 @@ static void stream_open(uint8_t kind, bool gray16)
     s_stream_gray16 = gray16;
     s_cal_have = false;
     s_img_was_valid = s_img_valid;
+    s_copy_was_valid = s_copy_valid;
     if (kind != STREAM_STATE) {
         s_img_valid = false;
+        s_copy_valid = false;
+    }
+    if (kind == STREAM_IMAGE && gray16 && s_copy == NULL) {
+        s_copy = (uint8_t *)heap_caps_malloc((size_t)gray_pitch() * s_h, MALLOC_CAP_SPIRAM);
+    }
+    /* Only a list gains from a valid image buffer (rect_refresh). */
+    if (kind == STREAM_PARTIAL && gray16 && s_rect_n > 1u && !s_img_was_valid &&
+        s_copy_was_valid) {
+        copy_reload();
+        s_img_was_valid = !s_timed_out;
     }
     if (kind == STREAM_PARTIAL) {
         s_pitch = rect_pitch(s_pw);
@@ -967,6 +1024,7 @@ static bool rect_refresh(uint8_t waveform, uint8_t then)
         }
     }
     s_img_valid = s_img_was_valid && !s_timed_out && !s_setup_fault;
+    s_copy_valid = s_copy_was_valid && s_stream_gray16 && !s_timed_out && !s_setup_fault;
     return !s_timed_out;
 }
 
@@ -990,6 +1048,7 @@ static void refresh(uint8_t waveform, uint8_t then)
     draw_rect(0u, 0u, s_w, s_h, waveform, then);
     if (!s_timed_out && !s_setup_fault) {
         s_img_valid = gray16;
+        s_copy_valid = gray16 && s_copy != NULL;
         s_state_valid = true;
         if (!s_setup_worker) state_calibrate(gray16);
     }
@@ -1025,6 +1084,9 @@ extern "C" void od_it8951_set_panel(int mosi, int miso, int sclk, int cs_pin,
         s_state_gap = -1;
         s_state_valid = false;
         s_img_valid = false;
+        s_copy_valid = false;
+        heap_caps_free(s_copy);
+        s_copy = NULL;
     }
     s_w = width;
     s_h = height;
