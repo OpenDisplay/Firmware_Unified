@@ -145,6 +145,13 @@ static int s_state_gap = -1;
 /* The record matches the glass: set by every whole-frame refresh and by a load-state frame,
  * cleared whenever the controller's supply goes off. */
 static bool s_state_valid;
+/* The image buffer holds what the glass shows, as an 8 bpp image: set by a completed 16-gray
+ * whole-frame refresh (a 1-bit frame stays packed eight pixels to a byte) and by a completed
+ * rectangle refresh that started from a valid buffer; cleared when a stream starts writing the
+ * buffer and whenever the controller's supply goes off. s_img_was_valid is its value when the
+ * open stream started. */
+static bool s_img_valid;
+static bool s_img_was_valid;
 /* One non-uniform row of the frame being loaded, as sent, for state_calibrate. */
 static uint8_t *s_cal;
 static size_t s_cal_cap;
@@ -461,6 +468,7 @@ static bool hw_ready(void)
     }
     if (!s_hw_ready) {
         s_state_valid = false;
+        s_img_valid = false;
         s_failed = !init_controller() || !ensure_row();
         s_hw_ready = !s_failed;
     } else if (!ensure_row()) {
@@ -711,6 +719,24 @@ static void rect_select(uint8_t i)
     s_ph = s_rects[i][3];
 }
 
+/* s_px..s_ph become the bounding box of the stream's rectangles. */
+static void rect_select_bounds(void)
+{
+    uint32_t x1 = 0u, y1 = 0u;
+
+    s_px = s_py = UINT16_MAX;
+    for (uint8_t i = 0u; i < s_rect_n; i++) {
+        const uint16_t *r = s_rects[i];
+
+        s_px = r[0] < s_px ? r[0] : s_px;
+        s_py = r[1] < s_py ? r[1] : s_py;
+        x1 = (uint32_t)r[0] + r[2] > x1 ? (uint32_t)r[0] + r[2] : x1;
+        y1 = (uint32_t)r[1] + r[3] > y1 ? (uint32_t)r[1] + r[3] : y1;
+    }
+    s_pw = (uint16_t)(x1 - s_px);
+    s_ph = (uint16_t)(y1 - s_py);
+}
+
 static uint16_t rect_pitch(uint16_t w)
 {
     return (uint16_t)(s_stream_gray16 ? w / 2u : w / 8u);
@@ -842,6 +868,10 @@ static void stream_open(uint8_t kind, bool gray16)
     s_kind = kind;
     s_stream_gray16 = gray16;
     s_cal_have = false;
+    s_img_was_valid = s_img_valid;
+    if (kind != STREAM_STATE) {
+        s_img_valid = false;
+    }
     if (kind == STREAM_PARTIAL) {
         s_pitch = rect_pitch(s_pw);
         set_running(true);
@@ -910,7 +940,9 @@ static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t wa
     draw_area(x, y, w, h, waveform, then);
 }
 
-/* Each rectangle of the stream, in table order; only the first follows the load directly. */
+/* Each rectangle of the stream, in table order; only the first follows the load directly. The
+ * controller runs one DPY_AREA after another, so when the rest of the image buffer holds the
+ * glass, several rectangles are drawn as one DPY_AREA over their bounding box instead. */
 static bool rect_refresh(uint8_t waveform, uint8_t then)
 {
     if (!s_streaming || s_kind != STREAM_PARTIAL || s_row_fill != 0u ||
@@ -921,14 +953,20 @@ static bool rect_refresh(uint8_t waveform, uint8_t then)
     /* The rectangle sits in the image buffer at 8 bpp: the 1-bit read mode must be off. */
     write_reg(REG_UP1SR + 2u, (uint16_t)(read_reg(REG_UP1SR + 2u) & ~(1u << 2)));
     apply_temperature();
-    for (uint8_t i = 0u; i < s_rect_n && !s_timed_out && !s_setup_fault; i++) {
-        rect_select(i);
-        if (i == 0u) {
-            draw_rect(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
-        } else {
-            draw_area(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+    if (s_img_was_valid && s_rect_n > 1u) {
+        rect_select_bounds();
+        draw_rect(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+    } else {
+        for (uint8_t i = 0u; i < s_rect_n && !s_timed_out && !s_setup_fault; i++) {
+            rect_select(i);
+            if (i == 0u) {
+                draw_rect(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+            } else {
+                draw_area(rect_mem_x(), s_py, s_pw, s_ph, waveform, then);
+            }
         }
     }
+    s_img_valid = s_img_was_valid && !s_timed_out && !s_setup_fault;
     return !s_timed_out;
 }
 
@@ -951,6 +989,7 @@ static void refresh(uint8_t waveform, uint8_t then)
     apply_temperature();
     draw_rect(0u, 0u, s_w, s_h, waveform, then);
     if (!s_timed_out && !s_setup_fault) {
+        s_img_valid = gray16;
         s_state_valid = true;
         if (!s_setup_worker) state_calibrate(gray16);
     }
@@ -985,6 +1024,7 @@ extern "C" void od_it8951_set_panel(int mosi, int miso, int sclk, int cs_pin,
         s_row_fill = 0u;
         s_state_gap = -1;
         s_state_valid = false;
+        s_img_valid = false;
     }
     s_w = width;
     s_h = height;
@@ -1046,6 +1086,7 @@ static void power_down(void)
     supplies_off();
     s_hw_ready = false;
     s_state_valid = false;
+    s_img_valid = false;
 }
 
 extern "C" void od_it8951_sleep(void) { power_down(); }
@@ -1142,6 +1183,7 @@ extern "C" void od_it8951_mark_hw_deinitialized(void)
     s_streaming = false;
     s_running = false;
     s_state_valid = false;
+    s_img_valid = false;
 }
 
 extern "C" bool od_it8951_state_known(void) { return s_state_gap >= 0; }
