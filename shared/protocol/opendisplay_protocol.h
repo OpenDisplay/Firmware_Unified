@@ -1468,6 +1468,7 @@
  * @request:  [0x00][0x85][mode:1][refresh:1][flags:1][rsv:2]
  *              [old_etag:4 BE]            present IFF flags bit3 ETAG (2.5)
  *              [x:2][y:2][w:2][h:2] LE    present IFF flags bit4 RECT (2.6)
+ *              [count:1][x:2 y:2 w:2 h:2]*count  present IFF flags bit5 RECT_LIST
  *              [uncompressed_size:4 LE]   present IFF flags bit0 COMPRESSED
  *              [first data bytes...]
  * @response: [0x00][0x85][mode:1][passes:1][temp_c:1] on accept.
@@ -1567,7 +1568,24 @@
  *                          Firmware from 2.5 refuses bit4 BAD_ARGS as
  *                          reserved, so trying it is safe on any device that
  *                          takes ETAG.
- *         bits5-7 reserved, must be 0; refused BAD_ARGS from 2.5 on, so a
+ *         bit5 RECT_LIST   (proposed) several rectangles in one write.
+ *                          Requires ETAG and RECT (else BAD_ARGS); the RECT
+ *                          field is their bounding box, checked as a RECT.
+ *                          [count:1] then count x [x,y,w,h] u16 LE follow it,
+ *                          1 <= count <= OD_DRIVE_RECT_LIST_MAX; each listed
+ *                          rectangle non-empty, on the mode's rect_align and
+ *                          inside the bounding box (else BAD_ARGS). The
+ *                          stream is each listed rectangle's frame in table
+ *                          order, packed as for RECT; size = sum of
+ *                          bytes(w,h). Each is drawn with the mode; the rest
+ *                          of the glass, the bounding box included, is left
+ *                          as it is. One END and new_etag. A multi-pass or
+ *                          SEQUENCE mode, or a target that cannot draw a
+ *                          list: UNSUPPORTED. All checked at START before any
+ *                          panel I/O. Firmware without it refuses bit5
+ *                          BAD_ARGS as reserved, so a host may fall back to
+ *                          one RECT over the bounding box.
+ *         bits6-7 reserved, must be 0; refused BAD_ARGS from 2.5 on, so a
  *                          later flag cannot be misread by this firmware.
  * @rsv:   2 bytes, must be 0 unless INLINE_LUT. (Per-upload temperature was a candidate here;
  *         resolved instead by device-side temp_policy enforcement + the ACK's
@@ -1590,7 +1608,11 @@
 #define DRIVE_WRITE_FLAG_PIPELINED     0x02u   /* Firmware target only */
 #define DRIVE_WRITE_FLAG_ETAG          0x08u   /* old_etag:4 BE after the header (2.5) */
 #define DRIVE_WRITE_FLAG_RECT          0x10u   /* x,y,w,h:2 LE each after old_etag (2.6) */
-#define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* bits 5-7: refused BAD_ARGS (2.5) */
+#define DRIVE_WRITE_FLAG_RECT_LIST     0x20u   /* count + count x [x,y,w,h] after the RECT field (proposed) */
+#define DRIVE_WRITE_FLAG_RESERVED      0xC0u   /* bits 6-7: refused BAD_ARGS (2.5) */
+
+/* Most rectangles a RECT_LIST write carries. */
+#define OD_DRIVE_RECT_LIST_MAX         16u
 
 /* ==========================================================================
  * SECTION 2 -- RESPONSE / STATUS BYTES (8-bit)

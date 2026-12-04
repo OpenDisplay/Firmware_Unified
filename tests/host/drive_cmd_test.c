@@ -131,8 +131,11 @@ bool od_drive_app_native_ready(uint8_t *waveform, bool needs_record, bool prior_
 }
 static bool g_native_has_rect;
 static od_drive_rect_t g_native_rect;
+static bool g_native_has_list;
+static od_drive_rect_list_t g_native_list;
 bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint8_t scheme, uint8_t clear,
-                               uint8_t waveform, const od_drive_rect_t *rect)
+                               uint8_t waveform, const od_drive_rect_t *rect,
+                               const od_drive_rect_list_t *list)
 {
     g_native_adopts++;
     g_native_scheme = scheme;
@@ -143,11 +146,16 @@ bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint8_t scheme,
     if (rect != NULL) {
         g_native_rect = *rect;
     }
+    g_native_has_list = list != NULL;
+    if (list != NULL) {
+        g_native_list = *list;
+    }
     return true;
 }
 #endif
 
-/* od_xfer's target seam: DATA lands in the drive stream, as on Nordic. */
+/* od_xfer's target seam: DATA lands in the drive stream, as on Nordic; on a built-in controller
+ * it lands in the controller, which takes no more than the adopted frame. */
 void od_inflate_app_reset(uint32_t expected) { od_zlib_stream_reset(expected); }
 od_zlib_status_t od_inflate_app_push(od_span_t input, bool final)
 { return od_zlib_stream_push(input.p, input.n, final); }
@@ -160,6 +168,11 @@ void od_xfer_app_prepare_start(void) {}
 bool od_xfer_app_begin_full(const od_color_geometry_t *g) { (void)g; return false; }
 uint32_t od_xfer_app_write(uint32_t o, od_span_t d)
 {
+#if OD_DRIVE_NATIVE
+    if (g_native) {
+        return (uint64_t)o + d.n <= g_native_bytes ? (uint32_t)d.n : 0u;
+    }
+#endif
     if (!g_streaming || !od_epd_cfg_stream_write(&g_stream, o, d.p, d.n, NULL)) {
         return 0u;
     }
@@ -361,6 +374,23 @@ static size_t rect_start(uint8_t *b, uint8_t mode, uint8_t flags, uint32_t etag,
     return n;
 }
 #define RECT_CLAIM (DRIVE_WRITE_FLAG_ETAG | DRIVE_WRITE_FLAG_RECT)
+#define LIST_CLAIM (RECT_CLAIM | DRIVE_WRITE_FLAG_RECT_LIST)
+
+/* rect_start with `box` as the RECT field, then [count] and `count` rectangles of `r` (LE u16). */
+static size_t list_start(uint8_t *b, uint8_t mode, uint8_t flags, uint32_t etag,
+                         const uint16_t box[4], uint8_t count, const uint16_t (*r)[4])
+{
+    size_t n = rect_start(b, mode, flags, etag, box[0], box[1], box[2], box[3]);
+
+    b[n++] = count;
+    for (unsigned i = 0; i < count; i++) {
+        for (unsigned k = 0; k < 4u; k++) {
+            b[n++] = (uint8_t)r[i][k];
+            b[n++] = (uint8_t)(r[i][k] >> 8);
+        }
+    }
+    return n;
+}
 
 /* -------------------------------------------------------------------------------- tests -- */
 
@@ -1009,6 +1039,53 @@ static void test_start_rect(void)
     od_xfer_reset();
 }
 
+/* RECT_LIST where display 0 is not on a built-in controller (every build here, the native one
+ * included): refused before the displayed etag is touched, so the host can fall back. */
+static void test_start_rect_list_refused(void)
+{
+    static const uint16_t box[4] = { 0u, 0u, 16u, 4u };
+    static const uint16_t r[2][4] = { { 0u, 0u, 8u, 1u }, { 8u, 2u, 8u, 2u } };
+    uint8_t b[64];
+    size_t n;
+
+    store_rect_cfg();
+    g_temp = OD_DRIVE_TEMP_UNKNOWN;
+    CASE("rect list: not on a built-in controller is UNSUPPORTED, nothing touched, etag kept");
+    {
+        const unsigned ups = g_ups, aborts = g_aborts;
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, 2u, r);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_UNSUPPORTED, 1u)));
+        CHECK(g_ups == ups && g_aborts == aborts && fx_cmd_count == 0u);
+        CHECK(g_displayed_etag == 0x11223344u);
+#if OD_EPD_WITH_WINDOW
+        n = rect_start(b, 1u, RECT_CLAIM, 0x11223344u, 0u, 0u, 16u, 4u);
+        CHECK(start(b, n) == OD_CMD_OK);                  /* the fallback: one RECT, same claim */
+#endif
+    }
+    CASE("rect list: without RECT, or RECT without a claim: BAD_ARGS");
+    {
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 1u, DRIVE_WRITE_FLAG_ETAG | DRIVE_WRITE_FLAG_RECT_LIST, 0x11223344u,
+                       box, 2u, r);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        n = list_start(b, 1u, DRIVE_WRITE_FLAG_RECT | DRIVE_WRITE_FLAG_RECT_LIST, 0u, box, 2u, r);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        n = list_start(b, 1u, LIST_CLAIM, 0u, box, 2u, r);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        CHECK(g_displayed_etag == 0x11223344u);
+    }
+    CASE("flag bits 6-7 are still reserved: BAD_ARGS");
+    {
+        const uint8_t b6[5] = { 0, 0, 0x40, 0, 0 };
+        const uint8_t b7[5] = { 0, 0, 0x80, 0, 0 };
+        CHECK(start(b6, 5u) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 0u)));
+        CHECK(start(b7, 5u) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 0u)));
+    }
+    od_drive_app_abort();
+    od_xfer_reset();
+}
+
 #if OD_DRIVE_NATIVE
 /* 16x4 MONO display 0 on a built-in controller: no 0xB1, modes with no sequence whose
  * lut_slot[0] is the waveform. 0 "gc16" (inherit, wave 2, AREA), 1 "gray" (GRAY16, wave 3,
@@ -1252,12 +1329,166 @@ static void test_native(void)
     od_xfer_reset();
     g_native = false;
 }
+
+/* RECT_LIST on the built-in controller of store_native_cfg (16x4). */
+static void test_native_rect_list(void)
+{
+    static const uint16_t box[4] = { 0u, 0u, 16u, 4u };
+    /* 16-gray, 2-pixel alignment: 2 + 6 + 8 bytes. */
+    static const uint16_t gray[3][4] = { { 2u, 0u, 4u, 1u }, { 8u, 1u, 6u, 2u },
+                                         { 0u, 3u, 16u, 1u } };
+    static const uint16_t mono[2][4] = { { 0u, 0u, 8u, 1u }, { 8u, 2u, 8u, 2u } };
+    uint8_t b[200];
+    size_t n;
+
+    store_native_cfg();
+    g_native = true;
+    g_temp = OD_DRIVE_TEMP_UNKNOWN;
+    g_state_valid = true;
+
+    CASE("native list: accepted; the target gets the box and the table, the stream their sum");
+    {
+        const uint8_t ack[5] = { RESP_ACK, RESP_DRIVE_WRITE_START, 1u, 1u, 0x7Fu };
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, 3u, gray);
+        CHECK(start(b, n) == OD_CMD_OK && reply_is(ack, 5u));
+        CHECK(g_native_scheme == OD_COLOR_SCHEME_GRAY16 && g_native_wave == 3u);
+        CHECK(g_native_bytes == 16u && g_native_has_rect && g_native_has_list);
+        CHECK(g_native_rect.x == 0u && g_native_rect.w == 16u && g_native_rect.h == 4u);
+        CHECK(g_native_list.count == 3u);
+        for (unsigned i = 0; i < 3u; i++) {
+            CHECK(g_native_list.r[i].x == gray[i][0] && g_native_list.r[i].y == gray[i][1] &&
+                  g_native_list.r[i].w == gray[i][2] && g_native_list.r[i].h == gray[i][3]);
+        }
+        CHECK(g_displayed_etag == 0u && od_xfer_active());
+    }
+    CASE("native list: a 1-bit mode on the 8-pixel default alignment: 1 + 2 bytes");
+    {
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 0u, LIST_CLAIM, 0x11223344u, box, 2u, mono);
+        CHECK(start(b, n) == OD_CMD_OK && g_native_bytes == 3u && g_native_list.count == 2u);
+    }
+    CASE("native list: a single RECT still reaches the target without a list");
+    {
+        g_displayed_etag = 0x11223344u;
+        n = rect_start(b, 0u, RECT_CLAIM, 0x11223344u, 8u, 1u, 8u, 2u);
+        CHECK(start(b, n) == OD_CMD_OK && g_native_has_rect && !g_native_has_list);
+    }
+    CASE("native list: the stream is the sum: inline bytes up to it land, one more is BAD_SIZE");
+    {
+        size_t m;
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, 3u, gray);
+        memset(&b[n], 0x5A, 17u);
+        CHECK(start(b, n + 16u) == OD_CMD_OK);
+        g_displayed_etag = 0x11223344u;
+        CHECK(start(b, n + 17u) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_SIZE, 1u)));
+        /* compressed: uncompressed_size follows the table */
+        g_displayed_etag = 0x11223344u;
+        m = list_start(b, 1u, LIST_CLAIM | DRIVE_WRITE_FLAG_COMPRESSED, 0x11223344u, box, 3u,
+                       gray);
+        b[m++] = 16u; b[m++] = 0u; b[m++] = 0u; b[m++] = 0u;
+        CHECK(start(b, m) == OD_CMD_OK && g_native_bytes == 16u);
+    }
+    CASE("native list: count 0, count past the maximum, or a table cut short: BAD_ARGS, etag kept");
+    {
+        static uint16_t many[OD_DRIVE_RECT_LIST_MAX + 1u][4];
+        const unsigned adopts = g_native_adopts;
+        for (unsigned i = 0; i <= OD_DRIVE_RECT_LIST_MAX; i++) {
+            many[i][0] = 0u; many[i][1] = 0u; many[i][2] = 2u; many[i][3] = 1u;
+        }
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, 0u, gray);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box,
+                       (uint8_t)(OD_DRIVE_RECT_LIST_MAX + 1u), many);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, 3u, gray);
+        CHECK(start(b, n - 1u) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        n = rect_start(b, 1u, LIST_CLAIM, 0x11223344u, 0u, 0u, 16u, 4u);   /* no count byte */
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        CHECK(g_native_adopts == adopts && g_displayed_etag == 0x11223344u);
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, (uint8_t)OD_DRIVE_RECT_LIST_MAX,
+                       many);
+        CHECK(start(b, n) == OD_CMD_OK && g_native_list.count == OD_DRIVE_RECT_LIST_MAX);
+    }
+    CASE("native list: a rectangle outside the box, empty, or off the alignment: BAD_ARGS");
+    {
+        static const uint16_t inner[4] = { 2u, 1u, 10u, 2u };
+        static const uint16_t bad[][4] = {
+            { 0u, 1u, 4u, 1u },     /* left of the box */
+            { 2u, 0u, 4u, 1u },     /* above it */
+            { 8u, 1u, 6u, 1u },     /* past its right edge */
+            { 2u, 2u, 4u, 2u },     /* past its bottom */
+            { 4u, 1u, 0u, 1u },     /* empty */
+            { 4u, 1u, 2u, 0u },
+            { 3u, 1u, 4u, 1u },     /* x off the 2-pixel alignment */
+            { 4u, 1u, 3u, 1u },     /* w off it */
+        };
+        const unsigned adopts = g_native_adopts;
+        for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            const uint16_t ok_then_bad[2][4] = { { 2u, 1u, 2u, 1u },
+                                                 { bad[i][0], bad[i][1], bad[i][2], bad[i][3] } };
+            g_displayed_etag = 0x11223344u;
+            n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, inner, 2u, ok_then_bad);
+            CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        }
+        /* The box itself is checked as a RECT. */
+        {
+            static const uint16_t off[4] = { 0u, 0u, 18u, 4u };
+            g_displayed_etag = 0x11223344u;
+            n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, off, 1u, gray);
+            CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 1u)));
+        }
+        CHECK(g_native_adopts == adopts);
+    }
+    CASE("native list: a sequence, load-state or flagless mode, or PIPELINED: UNSUPPORTED");
+    {
+        const uint8_t modes[3] = { 3u, 7u, 8u };
+        const unsigned adopts = g_native_adopts;
+        for (unsigned i = 0; i < 3u; i++) {
+            g_displayed_etag = 0x11223344u;
+            n = list_start(b, modes[i], LIST_CLAIM, 0x11223344u, box, 2u, mono);
+            CHECK(start(b, n) == OD_CMD_NACK &&
+                  reply_is(NACK(OD_ERR_DRIVE_UNSUPPORTED, modes[i])));
+        }
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 0u, LIST_CLAIM | DRIVE_WRITE_FLAG_PIPELINED, 0x11223344u, box, 2u, mono);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_UNSUPPORTED, 0u)));
+        CHECK(g_native_adopts == adopts);
+    }
+    CASE("native list: as a RECT, never substituted, and FAST with the record lost asks");
+    {
+        g_temp = 20;
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 2u, LIST_CLAIM, 0x11223344u, box, 2u, mono);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_TEMP_RANGE, 2u)));
+        g_temp = OD_DRIVE_TEMP_UNKNOWN;
+        g_state_valid = false;
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 1u, LIST_CLAIM, 0x11223344u, box, 3u, gray);
+        CHECK(start(b, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_ETAG_MISMATCH, 1u)));
+        CHECK(g_displayed_etag == 0x11223344u);
+        g_state_valid = true;
+    }
+    CASE("native list: a two-waveform mode passes both");
+    {
+        g_displayed_etag = 0x11223344u;
+        n = list_start(b, 9u, LIST_CLAIM, 0x11223344u, box, 2u, mono);
+        CHECK(start(b, n) == OD_CMD_OK && g_native_wave == 2u && g_native_clear == 0u &&
+              g_native_has_list);
+    }
+    od_drive_app_abort();
+    od_xfer_reset();
+    g_native = false;
+}
 #endif
 
 int main(void)
 {
 #if OD_DRIVE_NATIVE
     test_native();
+    test_native_rect_list();
 #endif
     test_start_args();
     test_start_temperature();
@@ -1265,6 +1496,7 @@ int main(void)
     test_start_sizes();
     test_start_etag();
     test_start_rect();
+    test_start_rect_list_refused();
     test_spi_raw();
     printf("drive_cmd: %u known bugs\n", fx_xfail_count);
 #if OD_DRIVE_NATIVE

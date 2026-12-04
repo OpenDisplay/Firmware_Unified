@@ -60,7 +60,9 @@ int8_t od_drive_app_temp_c(void);
  * the frame the glass shows in the load-state mode (lut_slot[0] = OD_DRIVE_NATIVE_LOAD_STATE),
  * claiming the same old_etag and naming it again as END new_etag, and retries. A host that sent a
  * stale prior is refused again on the load-state write, so a wrong record is never loaded. A
- * START that claims nothing is drawn with a full refresh instead. */
+ * START that claims nothing is drawn with a full refresh instead.
+ *
+ * Every built-in controller behind this seam draws a RECT_LIST (od_drive_rect.h). */
 /* OD_DRIVE_NATIVE_LOAD_STATE / OD_DRIVE_NATIVE_NONE: opendisplay_structs.h 2.9 (via od_drive_rect.h). */
 #ifndef OD_DRIVE_NATIVE
 #define OD_DRIVE_NATIVE 0
@@ -79,9 +81,13 @@ bool od_drive_app_native_ready(uint8_t *waveform, bool needs_record, bool prior_
                                bool may_substitute);
 /* Panel up and the transfer state taken over for one frame of `frame`, drawn at END with `clear`
  * (unless it is OD_DRIVE_NATIVE_NONE) and then `waveform`: the whole panel, or `rect` (NULL =
- * whole panel), whose frame `frame` describes. False leaves the panel down. */
+ * whole panel), whose frame `frame` describes. With `list` (RECT_LIST, NULL for none), `rect` is
+ * the list's bounding box, the stream is each listed rectangle's frame in table order
+ * (frame->total_bytes their sum), and each listed rectangle is drawn alone. False leaves the
+ * panel down. */
 bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint8_t color_scheme,
-                               uint8_t clear, uint8_t waveform, const od_drive_rect_t *rect);
+                               uint8_t clear, uint8_t waveform, const od_drive_rect_t *rect,
+                               const od_drive_rect_list_t *list);
 #endif
 
 #ifdef __cplusplus

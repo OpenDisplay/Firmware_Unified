@@ -570,6 +570,281 @@ static void test_rect(void)
     power_cycle();
 }
 
+/* The DPY_AREAs sent since the last log clear, as { x, y, w, h, mode }. Returns how many. */
+static unsigned dpy_areas(uint16_t (*out)[5], unsigned cap)
+{
+    const uint32_t n = fake_esp32_word_count < FAKE_ESP32_WORDS_MAX ? fake_esp32_word_count
+                                                                     : FAKE_ESP32_WORDS_MAX;
+    unsigned found = 0u;
+
+    for (uint32_t k = 0u; k + 12u <= n; k++) {
+        if (fake_esp32_words[k] == 0x6000u && fake_esp32_words[k + 1u] == 0x0034u) {
+            if (found < cap) {
+                for (unsigned a = 0u; a < 5u; a++) {
+                    out[found][a] = fake_esp32_words[k + 3u + 2u * a];
+                }
+            }
+            found++;
+        }
+    }
+    return found;
+}
+
+static bool in_rects(const uint16_t (*r)[4], unsigned count, unsigned x, unsigned y)
+{
+    for (unsigned i = 0; i < count; i++) {
+        if (x >= r[i][0] && x < (unsigned)r[i][0] + r[i][2] && y >= r[i][1] &&
+            y < (unsigned)r[i][1] + r[i][3]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A rectangle list at either depth, mirrored or not: each rectangle's rows land at its own place
+ * in the image buffer, and the refresh sends one DPY_AREA per rectangle, in table order, with the
+ * waveform. A stream that was started and abandoned first leaves the image buffer not matching
+ * the glass, which is what makes the driver draw rectangle by rectangle. The image buffer outside
+ * the rectangles is poisoned too: drawing any of it would show on the glass. */
+static void test_rect_list(void)
+{
+    static const uint16_t gray[3][4] = { { 2u, 0u, 6u, 2u }, { 20u, 3u, 10u, 3u },
+                                         { 40u, 7u, 24u, 1u } };
+    static const uint16_t mono[2][4] = { { 8u, 0u, 8u, 2u }, { 24u, 4u, 16u, 3u } };
+
+    for (unsigned c = 0; c < 4u; c++) {
+        const bool gray16 = (c & 1u) == 0u;
+        const bool mirrored = c < 2u;
+        const uint16_t (*r)[4] = gray16 ? gray : mono;
+        const unsigned count = gray16 ? 3u : 2u;
+        uint16_t areas[4][5];
+        size_t n = 0u;
+
+        model(gray16, 8u, mirrored);
+        pic_random(!gray16);
+        CHECK(draw(gray16, OD_IT8951_WAVE_GC16));
+        CHECK(od_it8951_rects_begin(r, (uint8_t)count, gray16));
+        CHECK(od_it8951_stream_write(g_data, 1u));
+        for (unsigned i = 0; i < count; i++) {
+            pic_rect(r[i][0], r[i][1], r[i][2], r[i][3], !gray16);
+            if (gray16) {
+                pack_rect16(r[i][0], r[i][1], r[i][2], r[i][3], g_data, &n);
+            } else {
+                pack_rect(r[i][0], r[i][1], r[i][2], r[i][3], g_data, &n);
+            }
+        }
+        CHECK(od_it8951_rects_begin(r, (uint8_t)count, gray16));
+        /* Chunks that do not end on a row or a rectangle. */
+        CHECK(od_it8951_stream_write(g_data, 3u));
+        CHECK(od_it8951_stream_write(g_data + 3u, (uint32_t)n - 4u));
+        CHECK(od_it8951_stream_write(g_data + n - 1u, 1u));
+        CHECK(!od_it8951_stream_write(g_data, 1u));
+
+        for (unsigned y = 0; y < MH; y++) {
+            for (unsigned x = 0; x < MW; x++) {
+                uint8_t *p = fake_it8951_mem(IMG_BUF + y * MW + (mirrored ? MW - 1u - x : x));
+
+                if (in_rects(r, count, x, y)) {
+                    CHECK(*p == (uint8_t)(g_pic[y][x] << 4));
+                } else {
+                    *p = (uint8_t)((15u - g_pic[y][x]) << 4);
+                }
+            }
+        }
+        fake_esp32_log_clear();
+        od_it8951_refresh(OD_IT8951_WAVE_GL16);
+        CHECK(od_it8951_wait_refresh(30));
+        CHECK(dpy_areas(areas, 4u) == count);
+        for (unsigned i = 0; i < count; i++) {
+            const uint16_t mx = mirrored ? (uint16_t)(MW - r[i][0] - r[i][2]) : r[i][0];
+
+            CHECK(areas[i][0] == mx && areas[i][1] == r[i][1] && areas[i][2] == r[i][2] &&
+                  areas[i][3] == r[i][3] && areas[i][4] == OD_IT8951_WAVE_GL16);
+        }
+        CHECK(fake_it8951_ghosts == 0u && glass_is_pic(mirrored));
+        CHECK(od_it8951_state_valid());
+        CHECK(fake_it8951_oob == 0u && fake_esp32_guards_intact());
+        power_cycle();
+    }
+
+    /* A clear waveform first, after an abandoned stream: two DPY_AREAs per rectangle. */
+    {
+        size_t n = 0u;
+
+        model(true, 8u);
+        pic_random(false);
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        CHECK(od_it8951_rects_begin(gray, 3u, true));
+        for (unsigned i = 0; i < 3u; i++) {
+            pic_rect(gray[i][0], gray[i][1], gray[i][2], gray[i][3], false);
+            pack_rect16(gray[i][0], gray[i][1], gray[i][2], gray[i][3], g_data, &n);
+        }
+        CHECK(od_it8951_rects_begin(gray, 3u, true));
+        CHECK(od_it8951_stream_write(g_data, (uint32_t)n));
+        {
+            const unsigned refreshes = fake_it8951_refreshes;
+
+            od_it8951_refresh_then(OD_IT8951_WAVE_INIT, OD_IT8951_WAVE_GC16);
+            CHECK(od_it8951_wait_refresh(30));
+            CHECK(fake_it8951_refreshes == refreshes + 6u);
+        }
+        CHECK(glass_is_pic(true) && fake_it8951_oob == 0u);
+        power_cycle();
+    }
+
+    /* A stream that stops inside a later rectangle draws nothing; a bad table is refused. */
+    {
+        static const uint16_t bad[2][4] = { { 2u, 0u, 6u, 2u }, { 3u, 3u, 10u, 3u } };
+        static uint16_t many[OD_IT8951_RECTS_MAX + 1u][4];
+
+        model(true, 8u);
+        pic_random(false);
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        CHECK(od_it8951_rects_begin(gray, 3u, true));
+        CHECK(od_it8951_stream_write(g_data, 6u + 5u));
+        fake_esp32_log_clear();
+        od_it8951_refresh(OD_IT8951_WAVE_GL16);
+        CHECK(fake_esp32_last_dpy_mode() == -1);
+        CHECK(!od_it8951_rects_begin(bad, 2u, true));
+        CHECK(!od_it8951_rects_begin(gray, 0u, true));
+        for (unsigned i = 0; i <= OD_IT8951_RECTS_MAX; i++) {
+            many[i][0] = 0u; many[i][1] = 0u; many[i][2] = 2u; many[i][3] = 1u;
+        }
+        CHECK(!od_it8951_rects_begin(many, (uint8_t)(OD_IT8951_RECTS_MAX + 1u), true));
+        CHECK(od_it8951_rects_begin(many, (uint8_t)OD_IT8951_RECTS_MAX, true));
+        power_cycle();
+    }
+}
+
+/* Streams new pixels into each rectangle of the list and refreshes it; returns how many
+ * DPY_AREAs the refresh sent (0 if it failed). */
+static unsigned draw_list(const uint16_t (*r)[4], unsigned count, bool gray16, uint8_t waveform,
+                          uint16_t (*areas)[5])
+{
+    size_t n = 0u;
+
+    for (unsigned i = 0; i < count; i++) {
+        pic_rect(r[i][0], r[i][1], r[i][2], r[i][3], !gray16);
+        if (gray16) {
+            pack_rect16(r[i][0], r[i][1], r[i][2], r[i][3], g_data, &n);
+        } else {
+            pack_rect(r[i][0], r[i][1], r[i][2], r[i][3], g_data, &n);
+        }
+    }
+    if (!od_it8951_rects_begin(r, (uint8_t)count, gray16) ||
+        !od_it8951_stream_write(g_data, (uint32_t)n)) {
+        return 0u;
+    }
+    fake_esp32_log_clear();
+    od_it8951_refresh(waveform);
+    return od_it8951_wait_refresh(30) ? dpy_areas(areas, 4u) : 0u;
+}
+
+/* While the image buffer holds the glass, a rectangle list is drawn with one DPY_AREA over the
+ * rectangles' bounding box (mirrored like a rectangle), which leaves the buffer holding the glass
+ * for the next list. After a 1-bit frame (packed, not an 8 bpp image) or a power cut without
+ * PSRAM it is drawn rectangle by rectangle. */
+static void test_rect_list_one_refresh(void)
+{
+    static const uint16_t gray[3][4] = { { 6u, 1u, 6u, 2u }, { 20u, 3u, 10u, 2u },
+                                         { 34u, 5u, 8u, 1u } };
+    static const uint16_t mono[2][4] = { { 8u, 0u, 8u, 2u }, { 32u, 4u, 16u, 3u } };
+    uint16_t areas[4][5];
+
+    for (unsigned m = 0; m < 2u; m++) {
+        const bool mirrored = m == 0u;
+
+        model(true, 8u, mirrored);
+        pic_random(false);
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        for (unsigned k = 0; k < 2u; k++) {
+            CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GL16, areas) == 1u);
+            CHECK(areas[0][0] == (mirrored ? MW - 42u : 6u) && areas[0][1] == 1u &&
+                  areas[0][2] == 36u && areas[0][3] == 5u &&
+                  areas[0][4] == OD_IT8951_WAVE_GL16);
+            CHECK(fake_it8951_ghosts == 0u && glass_is_pic(mirrored));
+        }
+        CHECK(fake_it8951_oob == 0u && fake_esp32_guards_intact());
+        power_cycle();
+    }
+
+    model(false, 8u);
+    pic_random(true);
+    CHECK(draw(false, OD_IT8951_WAVE_GC16));
+    CHECK(draw_list(mono, 2u, false, OD_IT8951_WAVE_DU, areas) == 2u);
+    CHECK(fake_it8951_ghosts == 0u && glass_is_pic(true));
+    power_cycle();
+
+    model(true, 8u);
+    fake_esp32_no_psram = true;
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    cold();
+    CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 3u);
+    CHECK(glass_is_pic(true) && fake_it8951_oob == 0u);
+    power_cycle();
+}
+
+/* A power cut loses the image buffer. The 16-gray copy of the glass reloads it, mirrored as a
+ * frame is, so a list after the cut is still one DPY_AREA and the glass between the rectangles
+ * keeps what it showed, including a rectangle drawn before the cut. A 1-bit frame or a
+ * geometry change leaves no copy, and the list is drawn rectangle by rectangle. */
+static void test_copy_reload(void)
+{
+    static const uint16_t gray[3][4] = { { 6u, 1u, 6u, 2u }, { 20u, 3u, 10u, 2u },
+                                         { 34u, 5u, 8u, 1u } };
+    static const uint16_t between[1][4] = { { 14u, 2u, 4u, 2u } };
+    uint16_t areas[4][5];
+
+    for (unsigned m = 0; m < 2u; m++) {
+        const bool mirrored = m == 0u;
+
+        model(true, 8u, mirrored);
+        pic_random(false);
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        CHECK(draw_list(between, 1u, true, OD_IT8951_WAVE_GL16, areas) == 1u);
+        cold();
+        CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 1u);
+        CHECK(areas[0][0] == (mirrored ? MW - 42u : 6u) && areas[0][1] == 1u &&
+              areas[0][2] == 36u && areas[0][3] == 5u);
+        for (unsigned y = 0; y < MH; y++) {
+            for (unsigned x = 0; x < MW; x++) {
+                const uint32_t mx = mirrored ? MW - 1u - x : x;
+
+                CHECK(*fake_it8951_mem(IMG_BUF + y * MW + mx) == (uint8_t)(g_pic[y][x] << 4));
+            }
+        }
+        CHECK(fake_it8951_ghosts == 0u && glass_is_pic(mirrored));
+        CHECK(fake_it8951_oob == 0u && fake_esp32_guards_intact());
+        power_cycle();
+    }
+
+    model(true, 8u);
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    pic_random(true);
+    CHECK(draw(false, OD_IT8951_WAVE_GC16));
+    cold();
+    CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 3u);
+    CHECK(glass_is_pic(true));
+    power_cycle();
+
+    model(true, 8u);
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    {
+        const size_t blocks = fake_esp32_live_blocks();
+
+        panel(MW + 8u, MH, true);
+        CHECK(fake_esp32_live_blocks() == blocks - 1u);
+    }
+    panel(MW, MH, true);
+    cold();
+    CHECK(draw_list(gray, 3u, true, OD_IT8951_WAVE_GC16, areas) == 3u);
+    CHECK(glass_is_pic(true) && fake_it8951_oob == 0u);
+    power_cycle();
+}
+
 /* The record is valid only while the controller keeps its supply; a geometry change forgets
  * where it is. */
 static void test_state_validity(void)
@@ -687,6 +962,9 @@ int main(void)
     test_load_state();
     test_partial();
     test_rect();
+    test_rect_list();
+    test_rect_list_one_refresh();
+    test_copy_reload();
     test_refresh_then();
     test_whole_after_rect_cold();
     test_state_validity();

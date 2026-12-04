@@ -79,6 +79,11 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (!od_drive_rect_take(body.p[2], &payload, &rect, &has_rect) || (has_rect && !claimed)) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
     }
+    /* RECT_LIST needs a built-in controller (od_drive_rect.h); refused with the etag kept, so
+     * the host can fall back to one RECT. */
+    if ((body.p[2] & DRIVE_WRITE_FLAG_RECT_LIST) != 0u) {
+        return nack(ctx, has_rect ? OD_ERR_DRIVE_UNSUPPORTED : OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
+    }
     /* From here the glass may change: only END's new_etag names what it shows next. */
     od_xfer_app_set_displayed_etag(0u);
 
