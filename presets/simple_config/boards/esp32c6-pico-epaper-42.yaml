@@ -1,0 +1,33 @@
+index: 45
+name: "ESP32-C6 + Waveshare Pico-ePaper-4.2 V2 (DIY wiring)"
+target: "esp32"
+connector_pins: [24]
+defaults:
+  display: "ep42-400x300"
+  power: "usb"
+install:
+  type: "esp32"
+  board: "c6-n4"
+  firmwareLetter: "O"
+  githubRepo: "https://github.com/OpenDisplay/Firmware_Unified"
+system_config:
+  ic_type: 4
+  communication_modes: 0x01
+  device_flags: 0x00
+  pwr_pin: 0xff
+manufacturer_data:
+  manufacturer_id: 0
+  board_type: 0
+  board_revision: 0x00
+display:
+  reset_pin: 0
+  busy_pin: 20
+  dc_pin: 19
+  cs_pin: 1
+  data_pin: 5
+  clk_pin: 6
+  transmission_modes: 25
+power_defaults:
+  battery_sense_pin: 0xff
+  battery_sense_enable_pin: 0xff
+  voltage_scaling_factor: 0x00

@@ -5236,6 +5236,95 @@
     "bytes": 2844,
     "with_options": 3202
    }
+  },
+  {
+   "id": "esp32c6-pico-epaper-42",
+   "index": 45,
+   "name": "ESP32-C6 + Waveshare Pico-ePaper-4.2 V2 (DIY wiring)",
+   "target": "esp32",
+   "drive_class": "default",
+   "config_cap": 4096,
+   "connector_pins": [
+    24
+   ],
+   "supports_encryption": true,
+   "defaults": {
+    "display": "ep42-400x300",
+    "power": "usb"
+   },
+   "install": {
+    "type": "esp32",
+    "board": "c6-n4",
+    "firmwareLetter": "O",
+    "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 4,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 0,
+     "board_type": 0,
+     "board_revision": 0
+    },
+    "display": {
+     "reset_pin": 0,
+     "busy_pin": 20,
+     "dc_pin": 19,
+     "cs_pin": 1,
+     "data_pin": 5,
+     "clk_pin": 6,
+     "transmission_modes": 25
+    },
+    "power_defaults": {
+     "battery_sense_pin": 255,
+     "battery_sense_enable_pin": 255,
+     "voltage_scaling_factor": 0
+    }
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "04000100ff0000000000000000000000000000000000"
+    },
+    {
+     "id": 2,
+     "body_hex": "00000000000000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "ep154-152x152",
+    "ep154-200x200",
+    "ep154yr-200x200",
+    "ep213-122x250",
+    "ep213r-122x250",
+    "ep215yr-160x296",
+    "ep266yr-184x360",
+    "ep29-128x296",
+    "ep293-128x296",
+    "ep29r-128x296",
+    "ep29yr-168x384",
+    "ep35yr-184x384",
+    "ep37yr-240x416",
+    "ep397-800x480",
+    "ep397yr-800x480",
+    "ep42-400x300",
+    "ep426-800x480",
+    "ep42r-400x300",
+    "ep42yr-400x300",
+    "ep579yr-792x272",
+    "ep583-648x480",
+    "ep75-800x480",
+    "ep75-bwry-800x480"
+   ],
+   "largest_config": {
+    "display": "ep29yr-168x384",
+    "bytes": 2788,
+    "with_options": 3146
+   }
   }
  ],
  "displays": [
@@ -11047,5 +11136,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1047
+ "combinations": 1081
 }
