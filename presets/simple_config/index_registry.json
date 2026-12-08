@@ -43,7 +43,8 @@
     "nrf54l15-xiao-driver": 41,
     "paperlesspaper-openpaper-7": 42,
     "paperlesspaper-openpaper-l": 43,
-    "heltec-wireless-paper": 44
+    "heltec-wireless-paper": 44,
+    "esp32c6-pico-epaper-42": 45
   },
   "displays": {
     "ep154-200x200": 1,
