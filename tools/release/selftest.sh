@@ -30,6 +30,7 @@ mk_esp32() {
   cat > "$d/opendisplay-$b-manifest.json" <<EOF
 {"name":"OpenDisplay Firmware","version":"3.0.0","home_assistant_domain":"open_display",
  "new_install_prompt_erase":false,"new_install_improv_wait_time":0,
+ "opendisplay":{"factory_config":{"offset":4120576,"size":8192}},
  "builds":[{"chipFamily":"ESP32-C3","parts":[
   {"path":"opendisplay-$b-bootloader.bin","offset":0},
   {"path":"opendisplay-$b-partition-table.bin","offset":32768},
@@ -84,6 +85,7 @@ b = {x["board"]: x for x in m["boards"]}
 assert set(b) == {"c3-n4", "xiao_nrf52840", "xiao_nrf54l15", "bg22"}, set(b)
 assert b["c3-n4"]["flows"]["usb-update"]["erases_config"] is False
 assert b["c3-n4"]["flows"]["usb-install"]["erases_config"] is True
+assert b["c3-n4"]["flows"]["usb-install"]["factory_config"] == {"offset": 4120576, "size": 8192}
 assert b["xiao_nrf52840"]["flows"]["usb-install"]["files"][0].endswith("usb-1-sd-erase.zip")
 assert "ble-ota-from-2x" in b["bg22"]["flows"]
 a = {x["file"]: x for x in m["artefacts"]}

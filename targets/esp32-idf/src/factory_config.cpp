@@ -1,6 +1,7 @@
 #include "factory_config.h"
 #include "communication.h"
 #include "od_log.h"
+#include "esp_partition.h"
 #include <string.h>
 
 static uint16_t toolboxOuterCrc(const uint8_t* data, uint32_t bodyLen) {
@@ -57,4 +58,42 @@ bool tryProvisionFactoryEmbed(void) {
     od_log_error("Factory embed present but saveConfig failed");
 #endif
     return false;
+}
+
+bool tryProvisionFactoryPartition(bool configStored) {
+    const esp_partition_t* part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)FACTORY_PARTITION_SUBTYPE,
+        FACTORY_PARTITION_NAME);
+    uint32_t magic = 0;
+    if (part == nullptr || part->size < sizeof(factory_flash_cfg_t) ||
+        esp_partition_read(part, 0, &magic, sizeof(magic)) != ESP_OK || magic != FACTORY_CFG_MAGIC) {
+        return false;
+    }
+
+    bool saved = false;
+    if (!configStored) {
+        const void* map = nullptr;
+        esp_partition_mmap_handle_t handle = 0;
+        if (esp_partition_mmap(part, 0, sizeof(factory_flash_cfg_t), ESP_PARTITION_MMAP_DATA,
+                               &map, &handle) == ESP_OK) {
+            const factory_flash_cfg_t* fc = static_cast<const factory_flash_cfg_t*>(map);
+            if (!factoryEmbedPresent(fc)) {
+                od_log_error("Factory partition record is not a valid config packet");
+            } else if (saveConfig(const_cast<uint8_t*>(fc->data), fc->len)) {
+                od_log_info("Config imported from the factory partition");
+                saved = true;
+            } else {
+                od_log_error("Factory partition record present but saveConfig failed");
+            }
+            esp_partition_munmap(handle);
+        }
+    }
+
+    if (esp_partition_erase_range(part, 0, part->size) != ESP_OK) {
+        /* Clearing the magic's bits needs no erase and is enough to retire the record. */
+        const uint32_t retired = 0;
+        od_log_error("Factory partition erase failed");
+        (void)esp_partition_write(part, 0, &retired, sizeof(retired));
+    }
+    return saved;
 }
