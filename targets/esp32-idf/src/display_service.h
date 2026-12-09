@@ -16,7 +16,7 @@
 // DEFINED in main.h next to displayPowerState and externed in display_service.cpp.
 // PWR_OFF must be 0: BSS-zero after boot / ESP32 deep-sleep wake == rail off.
 enum PwrMgmState : uint8_t { PWR_OFF = 0, PWR_WARM = 1, PWR_ACTIVE = 2 };
-#define EPD_KEEPALIVE_MAX_S 30   // hard cap on power_option.screen_timeout_seconds (clamped, not rejected)
+#define EPD_KEEPALIVE_MAX_S 30   // cap on power_option.screen_timeout_seconds except on USB power (clamped)
 
 // EPD panel power session (keep-alive) cross-TU API, implemented in od_display_esp.cpp, which
 // owns the ACTIVE<->WARM transitions.

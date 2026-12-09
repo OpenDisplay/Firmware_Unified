@@ -69,8 +69,9 @@ static bool axp2101_configured(void)
     return false;
 }
 
-/* screen_timeout_seconds, clamped to EPD_KEEPALIVE_MAX_S. 0 powers the panel straight down.
- * Forced to 0 on AXP2101 boards (PMIC warm idle draw unmeasured). */
+/* screen_timeout_seconds, clamped to EPD_KEEPALIVE_MAX_S unless USB powered, where warm idle
+ * costs no battery and a display pushed every minute stays warm. 0 powers the panel straight
+ * down. Forced to 0 on AXP2101 boards (PMIC warm idle draw unmeasured). */
 static uint32_t keep_alive_window_ms(void)
 {
     uint8_t s = globalConfig.power_option.screen_timeout_seconds;
@@ -78,7 +79,7 @@ static uint32_t keep_alive_window_ms(void)
     if (axp2101_configured()) {
         return 0u;
     }
-    if (s > EPD_KEEPALIVE_MAX_S) {
+    if (s > EPD_KEEPALIVE_MAX_S && globalConfig.power_option.power_mode != OD_POWER_MODE_USB) {
         s = EPD_KEEPALIVE_MAX_S;
     }
     return (uint32_t)s * 1000u;
