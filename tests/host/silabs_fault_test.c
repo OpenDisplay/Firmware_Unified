@@ -978,6 +978,21 @@ static void test_drive_rect_wire(void)
     od_xfer_app_set_displayed_etag(0u);
     CHECK(drive_start(body, sizeof body) == OD_CMD_NACK);
     CHECK(!od_test_drive_has_rect);
+
+    /* RECT_LIST: refused before the display half, the displayed etag kept for a RECT fallback. */
+    {
+        uint8_t list[sizeof rect + 9u];
+
+        memcpy(list, rect, sizeof rect);
+        list[2] = (uint8_t)(flags | DRIVE_WRITE_FLAG_RECT_LIST);
+        list[sizeof rect] = 1u;
+        memcpy(&list[sizeof rect + 1u], &rect[9], 8u);
+        setup();
+        authenticate();
+        od_xfer_app_set_displayed_etag(0x11223344u);
+        CHECK(drive_start(list, sizeof list) == OD_CMD_NACK);
+        CHECK(!od_test_drive_has_rect && od_xfer_app_displayed_etag() == 0x11223344u);
+    }
 }
 
 int main(void)

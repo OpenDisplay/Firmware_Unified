@@ -1265,7 +1265,8 @@ extern "C" bool od_drive_app_native_ready(uint8_t *waveform, bool needs_record,
 
 extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint8_t color_scheme,
                                           uint8_t clear, uint8_t waveform,
-                                          const od_drive_rect_t *rect) {
+                                          const od_drive_rect_t *rect,
+                                          const od_drive_rect_list_t *list) {
     if (frame == nullptr || frame->total_bytes == 0u) return false;
     touchSuspendForUpload();
     nativeXfer.mode = NATIVE_XFER_DRIVE;
@@ -1280,7 +1281,7 @@ extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint
         nativeXfer.width = rect->w;
         nativeXfer.height = rect->h;
     }
-    if (!native_drive_begin(color_scheme, waveform, rect) || native_init_failed()) {
+    if (!native_drive_begin(color_scheme, waveform, rect, list) || native_init_failed()) {
         od_log_error("display: drive frame refused, built-in driver not ready");
         memset(&nativeXfer, 0, sizeof(nativeXfer));
         displayRailRelease(false);

@@ -213,10 +213,23 @@ bool native_drive_ready(uint8_t *waveform, bool needs_record, bool prior_claimed
     return true;
 }
 
-bool native_drive_begin(uint8_t color_scheme, uint8_t waveform, const od_drive_rect_t *rect) {
+bool native_drive_begin(uint8_t color_scheme, uint8_t waveform, const od_drive_rect_t *rect,
+                        const od_drive_rect_list_t *list) {
+    static_assert(OD_IT8951_RECTS_MAX >= OD_DRIVE_RECT_LIST_MAX, "IT8951 holds every list");
     if (!is_it8951()) return false;
     it8951_load();
     const bool gray16 = color_scheme == OD_COLOR_SCHEME_GRAY16;
+    if (list != nullptr) {
+        uint16_t r[OD_IT8951_RECTS_MAX][4];
+        for (uint8_t i = 0; i < list->count && i < OD_IT8951_RECTS_MAX; i++) {
+            r[i][0] = list->r[i].x;
+            r[i][1] = list->r[i].y;
+            r[i][2] = list->r[i].w;
+            r[i][3] = list->r[i].h;
+        }
+        return waveform != OD_DRIVE_NATIVE_LOAD_STATE &&
+               od_it8951_rects_begin(r, list->count, gray16);
+    }
     if (rect != nullptr) {
         return waveform != OD_DRIVE_NATIVE_LOAD_STATE &&
                od_it8951_rect_begin(rect->x, rect->y, rect->w, rect->h, gray16, false);

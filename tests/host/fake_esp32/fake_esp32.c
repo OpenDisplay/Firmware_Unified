@@ -47,6 +47,7 @@ void fake_esp32_reset(void)
     pins_init();
     fake_esp32_input_level = 1;
     fake_esp32_rx_word = 0u;
+    fake_esp32_no_psram = false;
     fake_esp32_log_clear();
     s_it_on = false;
 }
@@ -413,9 +414,13 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t d, spi_transaction_t *
     return ESP_OK;
 }
 
+bool fake_esp32_no_psram;
+
 void *heap_caps_malloc(size_t size, uint32_t caps)
 {
-    (void)caps;
+    if (fake_esp32_no_psram && (caps & MALLOC_CAP_SPIRAM) != 0u) {
+        return NULL;
+    }
     for (unsigned i = 0; i < MAX_BLOCKS; i++) {
         if (s_blk[i].p == NULL) {
             uint8_t *p = (uint8_t *)malloc(size + GUARD);

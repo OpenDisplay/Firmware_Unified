@@ -6,7 +6,7 @@
  * targets/efr32bg22-slc/od_cmd_drive.c, which keeps its own copy over its own panel adapter.
  * With OD_DRIVE_NATIVE, a display on a built-in controller driver takes the native branch
  * instead: its modes name a controller waveform (od_drive_app.h), not a sequence. Flag RECT
- * draws a mode on a rectangle (od_drive_rect.h).
+ * draws a mode on a rectangle, RECT_LIST on several (od_drive_rect.h).
  */
 #include "od_cmd_app.h"
 
@@ -60,6 +60,9 @@ static uint8_t pass_error(int rc)
 
 #if OD_DRIVE_NATIVE
 
+/* A RECT_LIST table, read at START; the target copies what it keeps. */
+static od_drive_rect_list_t s_rect_list;
+
 typedef struct {
     uint8_t color_scheme;
     uint8_t waveform;
@@ -107,8 +110,9 @@ static bool native_temp_ok(const native_mode_t *m, int8_t t)
 
 /* temp_policy as od_epd_cfg_select_policy() applies it to sequence modes. */
 static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16_t inline_len,
-                            bool prior_claimed, const od_drive_rect_t *rect, uint8_t *mode,
-                            uint8_t *passes, int8_t *temp_c, od_color_geometry_t *geom)
+                            bool prior_claimed, const od_drive_rect_t *rect,
+                            const od_drive_rect_list_t *list, uint8_t *mode, uint8_t *passes,
+                            int8_t *temp_c, od_color_geometry_t *geom)
 {
     native_mode_t m;
     od_drive_mode_ext_t x;
@@ -125,7 +129,8 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
     }
     rc = native_mode(d->instance_number, *mode, &m);
     if (rc != 0u) {
-        return rc;
+        /* A list is drawn in one pass of a mode without a sequence. */
+        return list != NULL && rc == OD_ERR_DRIVE_SEQ_UNSUPPORTED ? OD_ERR_DRIVE_UNSUPPORTED : rc;
     }
     *temp_c = od_drive_app_temp_c();
     if (!native_temp_ok(&m, *temp_c)) {
@@ -153,6 +158,9 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
     }
     if (rect != NULL) {
         rc = od_drive_rect_geometry(d, scheme, rect, &x, false, geom);
+        if (rc == 0u && list != NULL) {
+            rc = od_drive_rect_list_bytes(scheme, rect, list, &x, &geom->total_bytes);
+        }
         if (rc != 0u) {
             return rc;
         }
@@ -166,7 +174,7 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
                                    prior_claimed, rect == NULL)) {
         return OD_ERR_DRIVE_ETAG_MISMATCH;
     }
-    if (!od_drive_app_native_adopt(geom, scheme, m.clear, m.waveform, rect)) {
+    if (!od_drive_app_native_adopt(geom, scheme, m.clear, m.waveform, rect, list)) {
         od_drive_app_abort();
         return OD_ERR_DRIVE_NO_CONFIG;
     }
@@ -175,9 +183,22 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
 }
 #endif
 
+/* Only a built-in controller draws a RECT_LIST; asked before the displayed etag is cleared, so a
+ * host can fall back to one RECT claiming the same prior. */
+static bool draws_list(void)
+{
+#if OD_DRIVE_NATIVE
+    return od_drive_app_display() != NULL && od_drive_app_native();
+#else
+    return false;
+#endif
+}
+
+/* `list` is non-NULL only where draws_list(). */
 static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od_span_t tail,
-                           bool prior_claimed, const od_drive_rect_t *rect, uint8_t *passes,
-                           int8_t *temp_c, od_color_geometry_t *geom)
+                           bool prior_claimed, const od_drive_rect_t *rect,
+                           const od_drive_rect_list_t *list, uint8_t *passes, int8_t *temp_c,
+                           od_color_geometry_t *geom)
 {
     const struct DisplayConfig *d = od_drive_app_display();
     const uint8_t asked = *mode;
@@ -189,11 +210,12 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         if (od_drive_app_panel_busy()) {
             return OD_ERR_DRIVE_PANEL_BUSY;
         }
-        return native_begin(d, flags, inline_len, prior_claimed, rect, mode, passes, temp_c,
+        return native_begin(d, flags, inline_len, prior_claimed, rect, list, mode, passes, temp_c,
                             geom);
     }
 #endif
     (void)prior_claimed;
+    (void)list;
 
     /* The windowed path is not implemented for a config-declared mode. */
     if ((flags & DRIVE_WRITE_FLAG_PIPELINED) != 0u) {
@@ -290,6 +312,7 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     bool prior_claimed;
     bool has_rect;
     od_drive_rect_t rect;
+    const od_drive_rect_list_t *list = NULL;
     uint32_t shown;
     uint8_t r[5];
 
@@ -318,13 +341,28 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
         (has_rect && !prior_claimed)) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
     }
+    /* RECT_LIST follows the RECT field, its bounding box. */
+    if ((body.p[2] & DRIVE_WRITE_FLAG_RECT_LIST) != 0u) {
+        if (!has_rect) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
+        }
+        if (!draws_list()) {
+            return nack(ctx, OD_ERR_DRIVE_UNSUPPORTED, body.p[0]);
+        }
+#if OD_DRIVE_NATIVE
+        if (!od_drive_rect_list_take(&tail, &s_rect_list)) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
+        }
+        list = &s_rect_list;
+#endif
+    }
 
     /* From here the glass may change (drive_begin aborts whatever was running): only END's
      * new_etag names what it shows next, accepted or refused. */
     shown = od_xfer_app_displayed_etag();
     od_xfer_app_set_displayed_etag(0u);
     err = drive_begin(&mode, body.p[2], inline_len, tail, prior_claimed,
-                      has_rect ? &rect : NULL, &passes, &temp_c, &geom);
+                      has_rect ? &rect : NULL, list, &passes, &temp_c, &geom);
     if (err != 0u) {
         /* A native controller asking for the prior it lost: the claim matched and nothing was
          * drawn, so the glass still shows it. Keeping the etag lets the host prove that by
