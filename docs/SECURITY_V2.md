@@ -1041,7 +1041,7 @@ or LOCKED device never enters claim mode (§ 7.6).
 
 | Kind | Condition |
 |---|---|
-| **FRESH** | `OS2S.FRESH = 1`, **or** the device is virgin. Virgin means: OS2S not valid, OS2K not valid, and either no config record or only a config provisioned this boot from factory data (ESP32 `tryProvisionFactoryEmbed`, Nordic `factory_config.c`). A config an installer wrote to the ESP32 `odfactory` partition does not count: that device is not virgin and enters claim mode only by the gesture. A virgin device first writes `OS2S {FRESH, MIGRATED}` |
+| **FRESH** | `OS2S.FRESH = 1`, **or** the device is virgin. Virgin means: OS2S not valid, OS2K not valid, and either no config record or only a config provisioned this boot from factory data (ESP32 `tryProvisionFactoryEmbed`, Nordic `factory_config.c`). A config an installer wrote to the ESP32 `odfactory` partition or put in the Nordic second image slot (`tryProvisionFactorySlot`) does not count: that device is not virgin and enters claim mode only by the gesture. A virgin device first writes `OS2S {FRESH, MIGRATED}` |
 | **GESTURE** | this boot's reset cause is counted (§ 7.2) and `OS2S.short_boots ≥ 1` |
 | **CONTINUE** | the reset cause is SOFTWARE and a valid OS2C record is in retained RAM. This is the same session after a planned reboot (§ 7.3) |
 

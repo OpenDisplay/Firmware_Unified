@@ -234,6 +234,19 @@ def _signing_from_nordic_manifest(d: Path) -> str:
     return "debug-key"
 
 
+def _factory_from_nordic_manifest(d: Path) -> dict:
+    """board -> {"offset", "size"} from the FACTORY-CONFIG lines targets/nordic-zephyr/build.sh
+    writes: where an installer may put the first-boot config record (factory_config.h)."""
+    out = {}
+    txt = d / "MANIFEST-nordic-zephyr.txt"
+    if txt.is_file():
+        for line in txt.read_text(encoding="utf-8", errors="replace").splitlines():
+            cells = line.split()
+            if len(cells) == 4 and cells[0] == "FACTORY-CONFIG:":
+                out[cells[1]] = {"offset": int(cells[2], 0), "size": int(cells[3], 0)}
+    return out
+
+
 MCUBOOT_MAGIC = 0x96F3B83D
 
 
@@ -267,6 +280,7 @@ def fragment_nordic(d: Path) -> dict:
         elif name.startswith("opendisplay-xiao_nrf52840") and name.endswith(".uf2"):
             _drop(d, name, "no UF2 for the MCUboot layout")
     boards, artefacts = [], []
+    factory = _factory_from_nordic_manifest(d)
     for board, chip in NORDIC_CHIP.items():
         hexf = f"opendisplay-{board}-merged.hex"
         if not (d / hexf).is_file():
@@ -314,6 +328,8 @@ def fragment_nordic(d: Path) -> dict:
                 "requires": "Firmware_NRF54 1.1.x (same partition map and MCUboot key); "
                             "UNTESTED on hardware",
             }
+        if board in factory:
+            flows["usb-install"]["factory_config"] = factory[board]
         boards.append({"board": board, "target": "nordic-zephyr", "chip": chip,
                        "legacy_names": LEGACY_NAMES.get(board, []), "flows": flows})
     if not boards:

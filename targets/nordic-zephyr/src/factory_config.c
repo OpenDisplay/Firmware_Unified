@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <zephyr/kernel.h>
+#include <zephyr/storage/flash_map.h>
+
 #include "opendisplay_config_storage.h"
 
 /*
@@ -77,4 +80,54 @@ bool tryProvisionFactoryEmbed(void)
   od_log_error("Factory embed present but saveConfig failed");
 #endif
   return false;
+}
+
+bool tryProvisionFactorySlot(bool config_stored)
+{
+#ifdef PM_MCUBOOT_SECONDARY_ID
+  const struct flash_area *fa;
+  struct {
+    uint32_t magic;
+    uint32_t len;
+  } head;
+  bool saved = false;
+
+  if (flash_area_open(PM_MCUBOOT_SECONDARY_ID, &fa) != 0) {
+    return false;
+  }
+  if (flash_area_read(fa, 0, &head, sizeof(head)) != 0 || head.magic != FACTORY_CFG_MAGIC) {
+    flash_area_close(fa);
+    return false;
+  }
+
+  if (!config_stored) {
+    uint32_t cap = 0u;
+    /* Read to where the stored record keeps its payload, so the save does not copy it. */
+    uint8_t *packet = opendisplay_config_workspace(&cap) + FACTORY_SLOT_PAYLOAD_AT;
+
+    if (head.len < 4u || head.len > OD_CONFIG_MAX_SIZE || head.len + FACTORY_SLOT_PAYLOAD_AT > cap ||
+        flash_area_read(fa, sizeof(head), packet, head.len) != 0 ||
+        !factory_packet_valid(packet, head.len)) {
+      od_log_error("Factory slot record is not a valid config packet");
+    } else if (saveConfig(packet, head.len)) {
+      od_log_info("Config imported from the factory slot record");
+      saved = true;
+    } else {
+      od_log_error("Factory slot record present but saveConfig failed");
+    }
+  }
+
+  if (flash_area_erase(fa, 0, FACTORY_SLOT_BYTES) != 0) {
+    /* Clearing the magic's bits needs no erase and is enough to retire the record. */
+    const uint32_t retired = 0u;
+
+    od_log_error("Factory slot record erase failed");
+    (void)flash_area_write(fa, 0, &retired, sizeof(retired));
+  }
+  flash_area_close(fa);
+  return saved;
+#else
+  ARG_UNUSED(config_stored);
+  return false;
+#endif
 }
