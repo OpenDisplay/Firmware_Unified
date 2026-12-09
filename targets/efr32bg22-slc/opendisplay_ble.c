@@ -1665,6 +1665,10 @@ void opendisplay_ble_reload_config_from_nvm(void)
   od_buttons_init_from_config();
   opendisplay_display_park_pins();
   opendisplay_led_init();
+  /* A live config change is a reboot as far as a host is concerned, as on nordic-zephyr and
+   * esp32-idf: the flag tells a scanner that kept the config to read it again. The advertisement
+   * picks it up when advertising restarts after this connection closes. */
+  reboot_flag = 1u;
   /* Not while claim mode owns the panel, nor while a power-cycle pattern holds the boot screen
    * back: the loop requests it once the pattern can no longer continue. */
   if (!od_claim_mode_active() && !s_boot_screen_deferred) {
