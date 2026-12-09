@@ -24,6 +24,10 @@
 #include "od_hal_time.h"
 #include "od_adv_control.h"
 #include "od_adv_app.h"
+/* power_option.power_mode picks the idle advertising interval. */
+#include "od_config.h"
+
+extern struct od_config globalConfig;
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -226,9 +230,12 @@ bool od_ble_service_advertising(bool start_allowed);
 /* Advertising interval policy, as the Firmware 2.x fleet runs it: idle at 160-1000 ms, and for
  * 3 s after a button event at 20-30 ms so a ~230 ms press reaches a passive scanner. The boost
  * ends early on connect and on an advertising restart, so a later restart never inherits it.
- * Units are 0.625 ms. Loop-task only, like s_adv. */
+ * On USB power idle is 100-150 ms: it costs no battery, and a host connecting every minute finds
+ * the display in one scan. Units are 0.625 ms. Loop-task only, like s_adv. */
 #define OD_ADV_IDLE_ITVL_MIN  0x0100u   /* 160 ms */
 #define OD_ADV_IDLE_ITVL_MAX  0x0640u   /* 1000 ms */
+#define OD_ADV_USB_ITVL_MIN   0x00A0u   /* 100 ms */
+#define OD_ADV_USB_ITVL_MAX   0x00F0u   /* 150 ms */
 #define OD_ADV_BOOST_ITVL_MIN 0x0020u   /* 20 ms */
 #define OD_ADV_BOOST_ITVL_MAX 0x0030u   /* 30 ms */
 #define OD_ADV_BOOST_MS       3000u
@@ -727,8 +734,9 @@ static int od_ble_start_now(void)
     adv.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv.disc_mode = BLE_GAP_DISC_MODE_GEN;
     const bool fast = od_adv_boost_active(od_hal_uptime_ms());
-    adv.itvl_min = fast ? OD_ADV_BOOST_ITVL_MIN : OD_ADV_IDLE_ITVL_MIN;
-    adv.itvl_max = fast ? OD_ADV_BOOST_ITVL_MAX : OD_ADV_IDLE_ITVL_MAX;
+    const bool usb = globalConfig.power_option.power_mode == OD_POWER_MODE_USB;
+    adv.itvl_min = fast ? OD_ADV_BOOST_ITVL_MIN : usb ? OD_ADV_USB_ITVL_MIN : OD_ADV_IDLE_ITVL_MIN;
+    adv.itvl_max = fast ? OD_ADV_BOOST_ITVL_MAX : usb ? OD_ADV_USB_ITVL_MAX : OD_ADV_IDLE_ITVL_MAX;
 
     struct od_ble_identity id;
     if (!od_ble_read_identity(&id)) {
