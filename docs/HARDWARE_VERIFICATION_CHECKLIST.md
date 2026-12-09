@@ -54,6 +54,9 @@ Nordic's 0x0085 was on glass before the move to shared code; nothing below has r
 - [ ] ESP32 SPI-panel board with drive packets: 0x0085 on glass
 - [ ] ESP32: CMD_SPI_RAW sub-opcodes, and refusal on a FastEPD/IT8951 board
 - [ ] ESP32: ordinary bb_epaper upload still works after a drive or raw session
+- [ ] Nordic `xiao_nrf52840` 7.3in Spectra 6 (`0x0023`): a compressed `colour24` START outside
+      its window answers `FF 85 06 00` with nothing driven (was `FF 85 04 09`); the same START
+      uncompressed is ACKed `00 85 00 01 <temp>`; inside the window it is ACKed as mode 9
 
 ### Generated drive data reported on glass (`panels/glass_reports.yaml`)
 

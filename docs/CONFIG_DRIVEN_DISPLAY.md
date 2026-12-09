@@ -58,7 +58,22 @@ current reading under `REJECT` or `SUBSTITUTE` (`ADVISORY` runs anyway), is not 
 - CMD_DRIVE_WRITE_START under `SUBSTITUTE` substitutes **mode 0**, and only when mode 0's own
   window covers the reading; otherwise `OD_ERR_DRIVE_TEMP_RANGE`. (Was "the lowest mode whose
   window covers it", which could land on a windowless mode such as "fast" at 50 C.) The ACK's
-  mode byte reports the substitution; a NACK echoes the requested mode.
+  mode byte reports the substitution; a NACK echoes the requested mode, with one exception below.
+
+**A substitution a compressed START cannot take.** A compressed START carries
+`uncompressed_size` and its first zlib bytes, both made for the requested mode. When mode 0's
+stream is a different size (fewer passes, as with a 3-pass Spectra `colour24`, or another
+scheme) and the declared size is the requested mode's, the device answers
+`[FF 85 06 00]`: `OD_ERR_DRIVE_TEMP_RANGE` with the mode byte naming **mode 0**, the mode it
+would have run, before any panel I/O. That mode byte differs from the request only in this
+case, so a host reads it as "substituted, nothing driven" rather than "no mode covers the
+reading" (which still echoes the request). The ACK the uncompressed START gets is not used
+here: an ACK opens a transfer, and the stream this START has already begun belongs to the
+other mode. A declared size that is mode 0's is accepted as mode 0, as before; one that is
+neither stays `BAD_SIZE`. Uncompressed STARTs, which declare no size, are unchanged: they
+are ACKed with mode 0, which is how py-opendisplay 8.13.1 retries after the old `0x04`.
+`shared/core/od_drive_subst.h`; tests `tests/host/drive_cmd_test.c`
+(`test_start_substitute_compressed`, native GRAY16 case), `silabs_fault_test.c`.
 
 **The mode-0 invariant.** For every display: an 0xAE with `mode_index` 0 exists, has a sequence,
 is single-pass, and its `color_scheme` is 0xFF or equal to 0x20's `color_scheme` -- so its frame

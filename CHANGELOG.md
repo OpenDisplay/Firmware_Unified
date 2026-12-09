@@ -34,6 +34,11 @@ required for now: a version without one is released with notes that say so.
   2.12. The SEC2 values are canonical there now, unchanged; `shared/core/od_sec2_wire.h` only
   includes the two headers, and the RECT / mode-tail fallbacks in `od_drive_rect.h` and
   `od_drive_app.h` are gone. READ_IDENT reports `proto_minor` 8 (was 5). No other wire change.
+- CMD_DRIVE_WRITE_START (0x0085): a compressed START for a `SUBSTITUTE` mode outside its window,
+  sized for the requested mode's passes, is refused `OD_ERR_DRIVE_TEMP_RANGE` (0x06) with the
+  mode byte naming mode 0, the mode the device would have run. It was refused `BAD_SIZE`
+  (0x04) naming the requested mode, so a host could not tell it was substituted. Nothing is
+  driven either way; uncompressed STARTs are unchanged (ACK naming mode 0).
 
 ### Removed
 
