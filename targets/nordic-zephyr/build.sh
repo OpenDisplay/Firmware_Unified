@@ -303,6 +303,15 @@ fi
 if [[ -n "${UF2}" ]]; then
   cp "${UF2}" "${RELEASE_DIR}/opendisplay-${BOARD_TAG}${PROFILE_SUFFIX}.uf2"
 fi
+# Where an installer may put the first-boot config record (src/factory_config.h): the start of
+# the MCUboot secondary slot, read from this build's partition map for the release index.
+if [[ -n "${REL_LINE}" && "${OD_USES_MCUBOOT}" == 1 && -f "${BUILD_DIR}/partitions.yml" ]]; then
+  od_slot1="$(awk '/^mcuboot_secondary:/{f=1;next} /^[^ ]/{f=0} f&&$1=="address:"{print $2}' \
+      "${BUILD_DIR}/partitions.yml")"
+  if [[ -n "${od_slot1}" ]]; then
+    REL_LINE+=$'\n'"FACTORY-CONFIG: ${BOARD_TAG}${PROFILE_SUFFIX} ${od_slot1} 0x2000"
+  fi
+fi
 if [[ -n "${REL_LINE}" ]]; then
   if [[ -n "${OD_MANIFEST_APPEND:-}" ]]; then
     echo "${REL_LINE}" >> "${OD_MANIFEST_APPEND}"      # --all collects, writes header once

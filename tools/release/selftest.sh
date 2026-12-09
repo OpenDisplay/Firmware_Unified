@@ -49,7 +49,7 @@ mk_nordic() {
   blob "$d/opendisplay-xiao_nrf52840-usb-1-sd-erase.zip" 32
   blob "$d/opendisplay-xiao_nrf52840-usb-2-install.zip" 64
   blob "$d/opendisplay-xiao_nrf52840-adafruit.uf2" 16
-  printf 'SIGNING: MCUboot DEBUG key (published; anyone can sign images)\n' \
+  printf 'SIGNING: MCUboot DEBUG key (published; anyone can sign images)\nFACTORY-CONFIG: xiao_nrf52840 0x7b000 0x2000\n' \
     > "$d/MANIFEST-nordic-zephyr.txt"
 }
 
@@ -87,6 +87,8 @@ assert b["c3-n4"]["flows"]["usb-update"]["erases_config"] is False
 assert b["c3-n4"]["flows"]["usb-install"]["erases_config"] is True
 assert b["c3-n4"]["flows"]["usb-install"]["factory_config"] == {"offset": 4120576, "size": 8192}
 assert b["xiao_nrf52840"]["flows"]["usb-install"]["files"][0].endswith("usb-1-sd-erase.zip")
+assert b["xiao_nrf52840"]["flows"]["usb-install"]["factory_config"] == {"offset": 0x7B000, "size": 0x2000}
+assert "factory_config" not in b["xiao_nrf54l15"]["flows"]["usb-install"]
 assert "ble-ota-from-2x" in b["bg22"]["flows"]
 a = {x["file"]: x for x in m["artefacts"]}
 assert a["opendisplay-c3-n4-app.bin"]["offset"] == 65536
