@@ -202,12 +202,18 @@ def fragment_esp32(d: Path) -> dict:
             _artefact(d, upd.name, board, "web-manifest-update"),
             _artefact(d, install_name, board, "web-manifest-install"),
         ]
+        usb_install = {"files": [merged], "web_manifest": install_name, "erases_config": True}
+        # Where an installer may write the first-boot config record (factory_config.h), taken
+        # from the build's partition table by web_flash_parts.py.
+        factory = m.get("opendisplay", {}).get("factory_config")
+        if factory is not None:
+            usb_install["factory_config"] = {"offset": int(factory["offset"]),
+                                             "size": int(factory["size"])}
         boards.append({
             "board": board, "target": "esp32-idf", "chip": chip,
             "legacy_names": LEGACY_NAMES.get(board, []),
             "flows": {
-                "usb-install": {"files": [merged], "web_manifest": install_name,
-                                "erases_config": True},
+                "usb-install": usb_install,
                 "usb-update": {"files": parts, "web_manifest": upd.name,
                                "erases_config": False, "requires": "device runs 3.x"},
                 "ble-ota": {"files": [app], "protocol": "mcumgr-smp",

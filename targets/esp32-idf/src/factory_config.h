@@ -20,4 +20,16 @@ extern const factory_flash_cfg_t g_factory_embed;
 
 bool tryProvisionFactoryEmbed(void);
 
+// Install-time config: the same record (magic, len, outer config packet, all little-endian) at
+// offset 0 of this data partition, written by the web installer next to the firmware. A
+// partition table without it has no record.
+#define FACTORY_PARTITION_NAME    "odfactory"
+#define FACTORY_PARTITION_SUBTYPE 0x40
+
+// Consumes the record on the first boot that finds one: saved as the stored config, replacing
+// one already there, and the partition is erased whether or not the save worked, so a
+// factory reset does not bring the config back and no copy of it stays outside NVS. Returns
+// true only if a config was written. Unlike the embed, it does not start claim mode.
+bool tryProvisionFactoryPartition(void);
+
 #endif

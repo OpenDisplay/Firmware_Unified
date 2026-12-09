@@ -1539,6 +1539,8 @@ sec2_boot_count_independent_of_screen() {
 check "sec2: boot count independent of the panel refresh" sec2_boot_count_independent_of_screen
 check "release: in-source version defaults agree" tools/release/version.sh --check
 check "release: artefact collector selftest" bash tools/release/selftest.sh
+check "esp32: factory partition in every table, manifest lookup" \
+    python3 targets/esp32-idf/tools/web_flash_parts.py --selftest
 
 # ============================================================================== wire corpus ==
 # The cross-repo wire contract: the same vectors decoded by this repo's C core and by the
