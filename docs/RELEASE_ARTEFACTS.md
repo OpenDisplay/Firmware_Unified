@@ -287,8 +287,8 @@ Field rules:
   `{"offset", "size"}` in bytes: where an installer may write a first-boot config after the
   install. The record is `u32` magic `0xFAC70A5A`, `u32` length, then the outer config packet with
   its own length field filled in (the firmware checks it against the record's length), all
-  little-endian. The first boot stores it when no config is stored
-  and erases the area in every case; it does not start claim mode. The update manifest carries
+  little-endian. The first boot stores it, replacing a config
+  already on the device, and erases the area in every case; it does not start claim mode. The update manifest carries
   the same pair under `"opendisplay": {"factory_config": …}`.
 - A consumer that does not find the flow it wants must offer nothing. It must not fall back to
   another flow.

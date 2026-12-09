@@ -60,7 +60,7 @@ bool tryProvisionFactoryEmbed(void) {
     return false;
 }
 
-bool tryProvisionFactoryPartition(bool configStored) {
+bool tryProvisionFactoryPartition(void) {
     const esp_partition_t* part = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)FACTORY_PARTITION_SUBTYPE,
         FACTORY_PARTITION_NAME);
@@ -71,22 +71,20 @@ bool tryProvisionFactoryPartition(bool configStored) {
     }
 
     bool saved = false;
-    if (!configStored) {
-        const void* map = nullptr;
-        esp_partition_mmap_handle_t handle = 0;
-        if (esp_partition_mmap(part, 0, sizeof(factory_flash_cfg_t), ESP_PARTITION_MMAP_DATA,
-                               &map, &handle) == ESP_OK) {
-            const factory_flash_cfg_t* fc = static_cast<const factory_flash_cfg_t*>(map);
-            if (!factoryEmbedPresent(fc)) {
-                od_log_error("Factory partition record is not a valid config packet");
-            } else if (saveConfig(const_cast<uint8_t*>(fc->data), fc->len)) {
-                od_log_info("Config imported from the factory partition");
-                saved = true;
-            } else {
-                od_log_error("Factory partition record present but saveConfig failed");
-            }
-            esp_partition_munmap(handle);
+    const void* map = nullptr;
+    esp_partition_mmap_handle_t handle = 0;
+    if (esp_partition_mmap(part, 0, sizeof(factory_flash_cfg_t), ESP_PARTITION_MMAP_DATA,
+                           &map, &handle) == ESP_OK) {
+        const factory_flash_cfg_t* fc = static_cast<const factory_flash_cfg_t*>(map);
+        if (!factoryEmbedPresent(fc)) {
+            od_log_error("Factory partition record is not a valid config packet");
+        } else if (saveConfig(const_cast<uint8_t*>(fc->data), fc->len)) {
+            od_log_info("Config imported from the factory partition");
+            saved = true;
+        } else {
+            od_log_error("Factory partition record present but saveConfig failed");
         }
+        esp_partition_munmap(handle);
     }
 
     if (esp_partition_erase_range(part, 0, part->size) != ESP_OK) {

@@ -346,7 +346,7 @@ void full_config_init() {
         configLoaded = loadGlobalConfig();
         s_factoryProvisioned = configLoaded;
     }
-    if (tryProvisionFactoryPartition(configLoaded)) {
+    if (tryProvisionFactoryPartition()) {
         configLoaded = loadGlobalConfig();
     }
     s_configLoaded = configLoaded;
