@@ -33,6 +33,10 @@ static bool s_started;
 
 /* Visible so a test can assert the handler reported what the mode declared. */
 uint8_t od_test_drive_last_mode;
+/* Set non-zero, the display half refuses with -od_test_drive_refuse, reporting
+ * od_test_drive_refuse_mode as the mode it selected (a refused substitution names mode 0). */
+uint8_t od_test_drive_refuse;
+uint8_t od_test_drive_refuse_mode;
 /* The rectangle the wire half handed over, and whether it handed one. */
 bool od_test_drive_has_rect;
 od_drive_rect_t od_test_drive_rect;
@@ -52,6 +56,12 @@ int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8_t flags,
         return -OD_ERR_DRIVE_UNSUPPORTED;
     }
 
+    if (od_test_drive_refuse != 0u) {
+        if (mode_out != NULL) {
+            *mode_out = od_test_drive_refuse_mode;
+        }
+        return -(int)od_test_drive_refuse;
+    }
     s_started = true;
     od_test_drive_last_mode = mode;
     od_test_drive_has_rect = rect != NULL;

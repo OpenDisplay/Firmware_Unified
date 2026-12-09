@@ -33,8 +33,8 @@ static od_txq_status_t reply(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint
     return od_reply(ctx->r, &ctx->rp, frame, len);
 }
 
-/* [0xFF][0x85][err][mode] -- the mode byte is the one the host ASKED for, so a NACK is
- * attributable even when the device would have substituted a different mode. */
+/* [0xFF][0x85][err][mode] -- the mode byte is the one the host ASKED for, except TEMP_RANGE for a
+ * substitution the compressed START was sized against (od_drive_subst.h), which names mode 0. */
 static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t err, uint8_t mode)
 {
     const uint8_t r[4] = { RESP_NACK, RESP_DRIVE_WRITE_START, err, mode };
@@ -88,7 +88,8 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
                                       has_rect ? &rect : NULL,
                                       &passes, &mode_used, &temp_c);
     if (rc != 0) {
-        return nack(ctx, (uint8_t)(-rc), body.p[0]);
+        return nack(ctx, (uint8_t)(-rc),
+                    rc == -(int)OD_ERR_DRIVE_TEMP_RANGE ? mode_used : body.p[0]);
     }
 
     /* The panel is up at the chosen mode and the app knows passes*frame; hand that to the

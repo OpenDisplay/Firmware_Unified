@@ -6,7 +6,8 @@
  * targets/efr32bg22-slc/od_cmd_drive.c, which keeps its own copy over its own panel adapter.
  * With OD_DRIVE_NATIVE, a display on a built-in controller driver takes the native branch
  * instead: its modes name a controller waveform (od_drive_app.h), not a sequence. Flag RECT
- * draws a mode on a rectangle (od_drive_rect.h).
+ * draws a mode on a rectangle (od_drive_rect.h). A substitution a compressed START cannot take
+ * is refused TEMP_RANGE naming the substituted mode (od_drive_subst.h).
  */
 #include "od_cmd_app.h"
 
@@ -20,6 +21,7 @@
 #include "od_xfer.h"
 #include "od_drive_etag.h"
 #include "od_drive_rect.h"
+#include "od_drive_subst.h"
 #include "od_xfer_app.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
@@ -107,10 +109,12 @@ static bool native_temp_ok(const native_mode_t *m, int8_t t)
 
 /* temp_policy as od_epd_cfg_select_policy() applies it to sequence modes. */
 static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16_t inline_len,
-                            bool prior_claimed, const od_drive_rect_t *rect, uint8_t *mode,
-                            uint8_t *passes, int8_t *temp_c, od_color_geometry_t *geom)
+                            od_span_t tail, bool prior_claimed, const od_drive_rect_t *rect,
+                            uint8_t *mode, uint8_t *passes, int8_t *temp_c,
+                            od_color_geometry_t *geom)
 {
     native_mode_t m;
+    uint8_t asked_scheme;
     od_drive_mode_ext_t x;
     uint8_t scheme;
     uint8_t rc;
@@ -128,6 +132,7 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
         return rc;
     }
     *temp_c = od_drive_app_temp_c();
+    asked_scheme = m.color_scheme == 0xFFu ? d->color_scheme : m.color_scheme;
     if (!native_temp_ok(&m, *temp_c)) {
         if (m.temp_policy == OD_DRIVE_TEMP_REJECT) {
             return OD_ERR_DRIVE_TEMP_RANGE;
@@ -159,6 +164,15 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
     } else if (od_color_display_geometry(d, scheme, geom) != OD_COLOR_OK) {
         return OD_ERR_DRIVE_NO_CONFIG;
     }
+    if (scheme != asked_scheme) {
+        od_color_geometry_t g;
+
+        if (od_color_display_geometry(d, asked_scheme, &g) == OD_COLOR_OK &&
+            od_drive_subst_refused((flags & DRIVE_WRITE_FLAG_COMPRESSED) != 0u, tail,
+                                   g.total_bytes, geom->total_bytes)) {
+            return OD_ERR_DRIVE_TEMP_RANGE;
+        }
+    }
     /* The caller has already cleared the displayed etag, as a mismatch must. A rectangle is
      * never redrawn as a full refresh: it asks. */
     if (m.waveform != OD_DRIVE_NATIVE_LOAD_STATE &&
@@ -182,6 +196,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     const struct DisplayConfig *d = od_drive_app_display();
     const uint8_t asked = *mode;
     od_epd_cfg_mode_t hdr;
+    od_epd_cfg_mode_t asked_hdr = { 0 };
     uint8_t scheme;
 
 #if OD_DRIVE_NATIVE
@@ -189,7 +204,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         if (od_drive_app_panel_busy()) {
             return OD_ERR_DRIVE_PANEL_BUSY;
         }
-        return native_begin(d, flags, inline_len, prior_claimed, rect, mode, passes, temp_c,
+        return native_begin(d, flags, inline_len, tail, prior_claimed, rect, mode, passes, temp_c,
                             geom);
     }
 #endif
@@ -213,6 +228,9 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     }
 
     *temp_c = od_drive_app_temp_c();
+    /* The requested mode's shape, for a substitution the START's declared size cannot take.
+     * select_policy() selects again, so the mode that runs is still the active one. */
+    (void)od_epd_cfg_select(asked, &asked_hdr);
     {
         const uint8_t err = od_epd_cfg_select_policy(mode, *temp_c, &hdr);
         if (err != 0u) {
@@ -227,6 +245,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         uint8_t rc;
 
         if (*mode != asked) {
+            *mode = asked;   /* a rectangle is never substituted: the refusal names the request */
             return OD_ERR_DRIVE_TEMP_RANGE;
         }
         if (fast && hdr.passes != 1u) {
@@ -245,6 +264,17 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
 #endif
     } else if (od_color_display_geometry(d, scheme, geom) != OD_COLOR_OK) {
         return OD_ERR_DRIVE_NO_CONFIG;
+    } else if (*mode != asked) {
+        const uint8_t asked_scheme = asked_hdr.color_scheme == 0xFFu ? d->color_scheme
+                                                                     : asked_hdr.color_scheme;
+        od_color_geometry_t g;
+
+        if (od_color_display_geometry(d, asked_scheme, &g) == OD_COLOR_OK &&
+            od_drive_subst_refused((flags & DRIVE_WRITE_FLAG_COMPRESSED) != 0u, tail,
+                                   g.total_bytes * asked_hdr.passes + inline_len,
+                                   geom->total_bytes * hdr.passes + inline_len)) {
+            return OD_ERR_DRIVE_TEMP_RANGE;
+        }
     }
     if (inline_len != 0u) {
         /* Pass 0 needs the inline tables, which arrive in the stream: check what can be checked
@@ -332,7 +362,9 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
         if (err == OD_ERR_DRIVE_ETAG_MISMATCH && prior_claimed) {
             od_xfer_app_set_displayed_etag(shown);
         }
-        return nack(ctx, err, body.p[0]);
+        /* TEMP_RANGE names the mode the device would run: the request, or mode 0 when a
+         * substitution was refused because the compressed stream was sized for the request. */
+        return nack(ctx, err, err == OD_ERR_DRIVE_TEMP_RANGE ? mode : body.p[0]);
     }
     expected = geom.total_bytes * passes + inline_len;
     geom.total_bytes = expected;

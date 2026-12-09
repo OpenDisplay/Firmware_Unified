@@ -269,9 +269,11 @@ static od_cmd_result_t raw(const uint8_t *b, size_t n)
 
 static uint8_t g_b[700];
 static bool g_with_sleep;   /* store_cfg: give the panel a sleep sequence [2][0x07][0xA5] END */
+static bool g_with_multi;   /* store_cfg: add mode 4 "multi" */
 
 /* 16x4 MONO display 0 with modes: 0 "full" [10..30 REJECT], 1 "cold" [-20..0 SUBSTITUTE],
- * 2 "pins" (SET_PIN: unsupported by FX_BUS), 3 "busy" (waits on BUSY before the image). */
+ * 2 "pins" (SET_PIN: unsupported by FX_BUS), 3 "busy" (waits on BUSY before the image), and with
+ * g_with_multi 4 "multi" (3 passes, [25..30] SUBSTITUTE, a Spectra colour mode's shape). */
 static void store_cfg(bool with_drive)
 {
     static const uint8_t seq_ok[] = { 1, 0x12, 0, 3, 2, 0x22, 0xF7, 0, 1 };
@@ -286,19 +288,21 @@ static void store_cfg(bool with_drive)
     fx_cfg_legacy_head(&c, &g_disp);
     if (with_drive) {
         fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, g_with_sleep ? 18u : 13u);
-        const struct { const char *name; int8_t lo, hi; uint8_t pol; const uint8_t *s; uint16_t n; }
+        const struct { const char *name; int8_t lo, hi; uint8_t pol, passes; const uint8_t *s;
+                       uint16_t n; }
         m[] = {
-            { "full", 10, 30, OD_DRIVE_TEMP_REJECT, seq_ok, sizeof seq_ok },
-            { "cold", -20, 0, OD_DRIVE_TEMP_SUBSTITUTE, seq_ok, sizeof seq_ok },
-            { "pins", 0, 0, 0, seq_pin, sizeof seq_pin },
-            { "busy", 0, 0, 0, seq_busy, sizeof seq_busy },
+            { "full", 10, 30, OD_DRIVE_TEMP_REJECT, 1u, seq_ok, sizeof seq_ok },
+            { "cold", -20, 0, OD_DRIVE_TEMP_SUBSTITUTE, 1u, seq_ok, sizeof seq_ok },
+            { "pins", 0, 0, 0, 1u, seq_pin, sizeof seq_pin },
+            { "busy", 0, 0, 0, 1u, seq_busy, sizeof seq_busy },
+            { "multi", 25, 30, OD_DRIVE_TEMP_SUBSTITUTE, 3u, seq_ok, sizeof seq_ok },
         };
-        for (uint8_t i = 0; i < 4u; i++) {
+        for (uint8_t i = 0; i < (g_with_multi ? 5u : 4u); i++) {
             memset(g_b, 0, 37u);
             g_b[1] = i;
             strncpy((char *)&g_b[2], m[i].name, 12u);
             g_b[14] = 0xFFu;
-            g_b[15] = 1u;
+            g_b[15] = m[i].passes;
             g_b[16] = (uint8_t)m[i].lo;
             g_b[17] = (uint8_t)m[i].hi;
             g_b[18] = m[i].pol;
@@ -450,6 +454,64 @@ static void test_start_temperature(void)
     g_temp = OD_DRIVE_TEMP_UNKNOWN;
     CHECK(start(b0, 5u) == OD_CMD_OK);
     CHECK(reply_is((const uint8_t[]){ RESP_ACK, RESP_DRIVE_WRITE_START, 0u, 1u, 0x7Fu }, 5u));
+}
+
+/* A compressed START declares passes * frame of the mode it asks for. When SUBSTITUTE swaps in
+ * mode 0 with fewer passes, that stream cannot become mode 0's: the device says it would have
+ * substituted (TEMP_RANGE naming mode 0) instead of BAD_SIZE naming the request, before any panel
+ * I/O. An uncompressed START, which declares no size, is still ACKed with mode 0. */
+static void test_start_substitute_compressed(void)
+{
+    /* 16x4 MONO: one frame is 8 bytes, mode 4 declares 3 passes = 24. */
+    const uint8_t c24[5 + 4] = { 4, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 24, 0, 0, 0 };
+    const uint8_t c8[5 + 4] = { 4, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 8, 0, 0, 0 };
+    const uint8_t c17[5 + 4] = { 4, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 17, 0, 0, 0 };
+    const uint8_t plain[5] = { 4, 0, 0, 0, 0 };
+
+    g_with_multi = true;
+    store_cfg(true);
+
+    CASE("compressed multi-pass START substituted: TEMP_RANGE naming mode 0, nothing driven");
+    g_temp = 21;
+    {
+        const unsigned ups = g_ups;
+        CHECK(start(c24, sizeof c24) == OD_CMD_NACK &&
+              reply_is(NACK(OD_ERR_DRIVE_TEMP_RANGE, 0u)));
+        CHECK(g_ups == ups && !g_up && fx_cmd_count == 0u && !od_xfer_active());
+    }
+    CASE("the same START uncompressed (py-opendisplay's retry): ACK naming mode 0, 1 pass");
+    CHECK(start(plain, sizeof plain) == OD_CMD_OK);
+    CHECK(reply_is((const uint8_t[]){ RESP_ACK, RESP_DRIVE_WRITE_START, 0u, 1u, 21u }, 5u));
+    od_xfer_reset();
+    od_drive_app_abort();
+
+    CASE("compressed and sized for mode 0: ACK naming mode 0, the stream is mode 0's");
+    CHECK(start(c8, sizeof c8) == OD_CMD_OK);
+    CHECK(reply_is((const uint8_t[]){ RESP_ACK, RESP_DRIVE_WRITE_START, 0u, 1u, 21u }, 5u));
+    CHECK(od_xfer_active() && g_stream.total_bytes == 8u);
+    od_xfer_reset();
+    od_drive_app_abort();
+
+    CASE("compressed and sized for neither mode: BAD_SIZE naming the request");
+    CHECK(start(c17, sizeof c17) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_SIZE, 4u)));
+    CHECK(!g_up && !od_xfer_active());
+
+    CASE("inside the window: the compressed 3-pass START is ACKed as asked");
+    g_temp = 27;
+    CHECK(start(c24, sizeof c24) == OD_CMD_OK);
+    CHECK(reply_is((const uint8_t[]){ RESP_ACK, RESP_DRIVE_WRITE_START, 4u, 3u, 27u }, 5u));
+    CHECK(g_stream.total_bytes == 24u);
+    od_xfer_reset();
+    od_drive_app_abort();
+
+    CASE("mode 0 does not cover the reading either: TEMP_RANGE naming the request");
+    g_temp = 50;
+    CHECK(start(c24, sizeof c24) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_TEMP_RANGE, 4u)));
+    CHECK(!g_up);
+
+    g_temp = OD_DRIVE_TEMP_UNKNOWN;
+    g_with_multi = false;
+    store_cfg(true);
 }
 
 static void test_start_panel_failures(void)
@@ -1015,7 +1077,8 @@ static void test_start_rect(void)
  * FAST, align 2), 2 "warm" (wave 1, [25..30] SUBSTITUTE, FAST), 3 "seq" (carries a sequence),
  * 4 "bwr" (BWR), 5 "wave9" (waveform 9), 6 "du" (wave 1, FAST), 7 "load" (load-state),
  * 8 "notail" (wave 1, no tail: needs no record), 9 "clean" (wave 2 after clear 0, AREA),
- * 10 "clearload" (clear load-state), 11 "loadclear" (load-state after clear 2). */
+ * 10 "clearload" (clear load-state), 11 "loadclear" (load-state after clear 2), 12 "gwarm"
+ * (GRAY16, wave 3, [25..30] SUBSTITUTE). */
 static void store_native_cfg(void)
 {
     const struct { const char *name; uint8_t scheme, wave; int8_t lo, hi; uint8_t pol; uint8_t seq;
@@ -1033,6 +1096,8 @@ static void store_native_cfg(void)
         { "clean", 0xFFu, 2u, 0, 0, 0, 0u, AREA, 0u, 0u },
         { "clearload", 0xFFu, 2u, 0, 0, 0, 0u, 0xFFu, 0u, OD_DRIVE_NATIVE_LOAD_STATE },
         { "loadclear", 0xFFu, OD_DRIVE_NATIVE_LOAD_STATE, 0, 0, 0, 0u, 0xFFu, 0u, 2u },
+        { "gwarm", OD_COLOR_SCHEME_GRAY16, 3u, 25, 30, OD_DRIVE_TEMP_SUBSTITUTE, 0u, 0xFFu, 0u,
+          0xFFu },
     };
     fx_cfg_t c;
 
@@ -1093,6 +1158,21 @@ static void test_native(void)
         CHECK(g_native_wave == 2u);
         g_temp = 27;
         CHECK(start(b, 5u) == OD_CMD_OK && g_native_wave == 1u);
+        g_temp = OD_DRIVE_TEMP_UNKNOWN;
+    }
+    CASE("native: a compressed START sized for a substituted GRAY16 mode names mode 0");
+    {
+        const uint8_t c32[5 + 4] = { 12, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 32, 0, 0, 0 };
+        const uint8_t c8[5 + 4] = { 12, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 8, 0, 0, 0 };
+        const uint8_t ack[5] = { RESP_ACK, RESP_DRIVE_WRITE_START, 0u, 1u, 20u };
+        const unsigned adopts = g_native_adopts;
+        g_temp = 20;
+        CHECK(start(c32, sizeof c32) == OD_CMD_NACK &&
+              reply_is(NACK(OD_ERR_DRIVE_TEMP_RANGE, 0u)));
+        CHECK(g_native_adopts == adopts && !od_xfer_active());
+        CHECK(start(c8, sizeof c8) == OD_CMD_OK && reply_is(ack, 5u) && g_native_bytes == 8u);
+        g_temp = 27;
+        CHECK(start(c32, sizeof c32) == OD_CMD_OK && g_native_bytes == 32u);
         g_temp = OD_DRIVE_TEMP_UNKNOWN;
     }
     CASE("native: a mode with a sequence is SEQ_UNSUPPORTED, an unknown mode BAD_MODE");
@@ -1261,6 +1341,7 @@ int main(void)
 #endif
     test_start_args();
     test_start_temperature();
+    test_start_substitute_compressed();
     test_start_panel_failures();
     test_start_sizes();
     test_start_etag();

@@ -980,12 +980,45 @@ static void test_drive_rect_wire(void)
     CHECK(!od_test_drive_has_rect);
 }
 
+extern uint8_t od_test_drive_refuse;
+extern uint8_t od_test_drive_refuse_mode;
+
+/* A NACK from the display half after it selected another mode: TEMP_RANGE names the selected mode
+ * (a substitution the compressed START was sized against), every other refusal the request. */
+static void check_drive_nack(uint8_t err, uint8_t selected, uint8_t want_mode)
+{
+    const uint8_t body[] = { 4u, 0u, DRIVE_WRITE_FLAG_COMPRESSED, 0u, 0u, 0x80u, 0x5Eu, 0u, 0u };
+    uint8_t plain[OD_TX_FRAME_MAX];
+    uint16_t plain_n = 0u;
+
+    setup();
+    authenticate();
+    od_test_drive_refuse = err;
+    od_test_drive_refuse_mode = selected;
+    CHECK(drive_start(body, sizeof body) == OD_CMD_NACK);
+    od_test_drive_refuse = 0u;
+    CHECK(od_txq_process() == 1u);
+    CHECK(fake_silabs_sent_n == 1u);
+    CHECK(sec2c_open(&C, fake_silabs_sent[0].data, fake_silabs_sent[0].len, plain, &plain_n));
+    CHECK(plain_n == 4u && plain[0] == RESP_NACK && plain[1] == RESP_DRIVE_WRITE_START);
+    CHECK(plain[2] == err && plain[3] == want_mode);
+}
+
+static void test_drive_substitute_nack(void)
+{
+    CASE("drive START: a refused substitution's TEMP_RANGE names mode 0, other NACKs the request");
+    check_drive_nack(OD_ERR_DRIVE_TEMP_RANGE, 0u, 0u);
+    check_drive_nack(OD_ERR_DRIVE_TEMP_RANGE, 4u, 4u);
+    check_drive_nack(OD_ERR_DRIVE_SEQ_UNSUPPORTED, 0u, 4u);
+}
+
 int main(void)
 {
     test_read_ident();
     test_config_persist_before_queue();
     test_nfc_exact_limit();
     test_drive_rect_wire();
+    test_drive_substitute_nack();
     ref_run_table();
     test_direct_end_barrier();
     test_transport_deadlines();

@@ -18,6 +18,7 @@
 #include "od_caps.h"
 #include "od_color.h"
 #include "od_drive_rect.h"
+#include "od_drive_subst.h"
 #include "od_epd.h"
 #include "od_epd_shim.h"
 #include "od_xfer.h"
@@ -62,7 +63,9 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
 {
     const struct DisplayConfig *d = opendisplay_display_config();
     od_epd_shim_mode_t hdr;
+    od_epd_shim_mode_t asked_hdr;
     od_color_geometry_t geom;
+    const uint8_t asked = mode;
     uint8_t scheme;
     int8_t temp_c;
 
@@ -102,6 +105,7 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
         return -OD_ERR_DRIVE_BAD_MODE;
     }
 
+    asked_hdr = hdr;
     /* TEMP POLICY SITS HERE, between selection and powering the glass: selecting the mode is
      * what loaded its window, and under SUBSTITUTE the mode that runs is not the one asked for.
      * The ACK reports whichever ran, which is why a host must read the mode back. */
@@ -152,6 +156,26 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
     } else if (od_color_display_geometry(d, scheme, &geom) != OD_COLOR_OK) {
         opendisplay_display_power(false);
         return -OD_ERR_DRIVE_NO_CONFIG;
+    } else if (mode != asked) {
+        /* A compressed START sized for the mode asked for cannot become mode 0's transfer: refuse
+         * it naming mode 0 (od_drive_subst.h), before the glass is driven. */
+        const uint8_t asked_scheme = asked_hdr.color_scheme == 0xFFu ? d->color_scheme
+                                                                     : asked_hdr.color_scheme;
+        od_color_geometry_t g;
+
+        if (od_color_display_geometry(d, asked_scheme, &g) == OD_COLOR_OK &&
+            od_drive_subst_refused((flags & DRIVE_WRITE_FLAG_COMPRESSED) != 0u,
+                                   od_span_make(payload, payload_len),
+                                   g.total_bytes * asked_hdr.passes,
+                                   geom.total_bytes * hdr.passes)) {
+            OD_DIAG("[OD] drive: compressed START sized for mode %u, mode 0 would run\r\n",
+                   (unsigned)asked);
+            opendisplay_display_power(false);
+            if (mode_out != nullptr) {
+                *mode_out = mode;
+            }
+            return -OD_ERR_DRIVE_TEMP_RANGE;
+        }
     }
 
     if (!od_epd_shim_begin_pass(0u)) {

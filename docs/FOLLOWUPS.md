@@ -1980,3 +1980,22 @@ writes it back from host data, so the host must be able to send the frame the gl
   w*h/2 + w*h/4), and the nRF52/nRF54 parts have no parallel bus peripheral. On ESP32 their
   description can move to `0xB3`/`0xAF` while the drive engine stays in the target. A new nRF
   design should use an IT8951-class controller.
+
+## CMD_DRIVE_WRITE_START — the substitution NACK on a compressed START, outside this repo
+
+Firmware now refuses a compressed 0x0085 START that `SUBSTITUTE` would turn into mode 0 with
+`[FF 85 06 00]` — TEMP_RANGE naming mode 0 — instead of `[FF 85 04 <requested>]`
+(`shared/core/od_drive_subst.h`, `docs/CONFIG_DRIVEN_DISPLAY.md` § Fallback to mode 0). verified
+by `tests/host/drive_cmd_test.c`; not yet on glass (checklist § ESP32 + Nordic shared `od_epd_cfg`).
+Still to do elsewhere:
+
+- `opendisplay-protocol`: the 0x0085 `@errors` line and the `OD_ERR_DRIVE_TEMP_RANGE` comment say
+  the NACK mode byte echoes the request and 0x06 means policy REJECT; add "or SUBSTITUTE whose
+  mode 0 the compressed START was not sized for: the mode byte then names mode 0", and the same
+  sentence in `OD_DRIVE_TEMP_SUBSTITUTE`'s doc ("The ACK's mode byte reports the substitution").
+- `py-opendisplay` (8.13.1, `device/drive_write.py`): maps 0x06 to `DriveModeTemperatureError`.
+  Read a 0x06 whose mode byte differs from the request as `DriveModeSubstitutedError(actual=0)`;
+  the uncompressed retry after 0x04 can stay for older firmware. Until then the user sees a
+  temperature error rather than "substituted", which is still correct and drives nothing.
+- opendisplay.org (`httpdocs/js/ble-common.js`): already words 0x06 with the window and the last
+  temperature; it may name mode 0 when the mode byte differs from the request.
