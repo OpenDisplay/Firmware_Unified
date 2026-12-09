@@ -82,7 +82,7 @@ bool tryProvisionFactoryEmbed(void)
   return false;
 }
 
-bool tryProvisionFactorySlot(bool config_stored)
+bool tryProvisionFactorySlot(void)
 {
 #ifdef PM_MCUBOOT_SECONDARY_ID
   const struct flash_area *fa;
@@ -100,21 +100,19 @@ bool tryProvisionFactorySlot(bool config_stored)
     return false;
   }
 
-  if (!config_stored) {
-    uint32_t cap = 0u;
-    /* Read to where the stored record keeps its payload, so the save does not copy it. */
-    uint8_t *packet = opendisplay_config_workspace(&cap) + FACTORY_SLOT_PAYLOAD_AT;
+  uint32_t cap = 0u;
+  /* Read to where the stored record keeps its payload, so the save does not copy it. */
+  uint8_t *packet = opendisplay_config_workspace(&cap) + FACTORY_SLOT_PAYLOAD_AT;
 
-    if (head.len < 4u || head.len > OD_CONFIG_MAX_SIZE || head.len + FACTORY_SLOT_PAYLOAD_AT > cap ||
-        flash_area_read(fa, sizeof(head), packet, head.len) != 0 ||
-        !factory_packet_valid(packet, head.len)) {
-      od_log_error("Factory slot record is not a valid config packet");
-    } else if (saveConfig(packet, head.len)) {
-      od_log_info("Config imported from the factory slot record");
-      saved = true;
-    } else {
-      od_log_error("Factory slot record present but saveConfig failed");
-    }
+  if (head.len < 4u || head.len > OD_CONFIG_MAX_SIZE || head.len + FACTORY_SLOT_PAYLOAD_AT > cap ||
+      flash_area_read(fa, sizeof(head), packet, head.len) != 0 ||
+      !factory_packet_valid(packet, head.len)) {
+    od_log_error("Factory slot record is not a valid config packet");
+  } else if (saveConfig(packet, head.len)) {
+    od_log_info("Config imported from the factory slot record");
+    saved = true;
+  } else {
+    od_log_error("Factory slot record present but saveConfig failed");
   }
 
   if (flash_area_erase(fa, 0, FACTORY_SLOT_BYTES) != 0) {
@@ -127,7 +125,6 @@ bool tryProvisionFactorySlot(bool config_stored)
   flash_area_close(fa);
   return saved;
 #else
-  ARG_UNUSED(config_stored);
   return false;
 #endif
 }

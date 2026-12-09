@@ -40,14 +40,14 @@ bool tryProvisionFactoryEmbed(void);
  * a USB install. The installer puts it there with the firmware; MCUboot sees no
  * image in it. Layouts without a secondary slot have no record.
  *
- * Consumes the record on the first boot that finds one: saved as the stored config
- * when `config_stored` is false, dropped otherwise, and its flash is erased either
- * way, so a factory reset does not bring the config back and no copy of it stays
+ * Consumes the record on the first boot that finds one: saved as the stored config,
+ * replacing one already there, and its flash is erased whether or not the save
+ * worked, so a factory reset does not bring the config back and no copy of it stays
  * outside settings. Returns true only if a config was written. Unlike the embed, it
  * does not start claim mode.
  */
 #define FACTORY_SLOT_BYTES 0x2000u    /* whole 4 KiB pages covering the largest record */
 #define FACTORY_SLOT_PAYLOAD_AT 16u   /* OD_CONFIG_STORE_HEADER_SIZE */
-bool tryProvisionFactorySlot(bool config_stored);
+bool tryProvisionFactorySlot(void);
 
 #endif

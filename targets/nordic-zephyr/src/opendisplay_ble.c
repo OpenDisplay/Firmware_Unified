@@ -1118,7 +1118,7 @@ void opendisplay_ble_init(void)
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 		factory_provisioned = config_loaded;
 	}
-	if (tryProvisionFactorySlot(config_loaded)) {
+	if (tryProvisionFactorySlot()) {
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 #if OD_CAP_IMGSTORE
