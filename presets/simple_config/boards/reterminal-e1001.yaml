@@ -33,12 +33,15 @@ power_defaults:
   voltage_scaling_factor: 2000  # 2:1 divider: ratio x1000
   deep_sleep_current_ua: 0
   capacity_estimator: 5
+# GPIO6 is the one user LED (green, lit when low). GPIO38 is the microphone power enable and
+# GPIO16 the SD card power enable; the red LED is driven by the charger, not a GPIO.
 led:
   - instance_number: 0x00
     led_type: 0
-    led_1_r: 38
+    led_1_r: 0xff
     led_2_g: 6
-    led_3_b: 16
+    led_3_b: 0xff
+    led_4: 0xff
     led_flags: 2
 binary_inputs:
   - instance_number: 0x00
