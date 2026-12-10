@@ -1117,7 +1117,7 @@
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
-     "board_type": 8,
+     "board_type": 18,
      "board_revision": 1
     },
     "display": {
@@ -1169,7 +1169,7 @@
     },
     {
      "id": 2,
-     "body_hex": "01000801000000000000000000000000000000000000"
+     "body_hex": "01001201000000000000000000000000000000000000"
     },
     {
      "id": 35,
