@@ -84,6 +84,11 @@ int main(void)
 #else
 	od_log_info("OpenDisplay %s starting", od_board_name());
 #endif
+#if defined(SHA)
+	od_log_info("Git SHA: %s", SHA);
+#else
+	od_log_info("Git SHA: (not set)");
+#endif
 	/* Before anything can touch the panel: this decides whether the previous run ended in a
 	 * watchdog reset, and whether three of them in a row mean this boot must skip the panel
 	 * entirely. Arming comes after, so a hang inside boot_init cannot be masked by a reset. */
