@@ -315,6 +315,14 @@ if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
     message(FATAL_ERROR "od: board name '${OD_IDENT_BOARD}' is not [a-z0-9_-]+ (READ_IDENT)")
 endif()
 
+# The commit this image is built from: reported by 0x0043 and logged at boot (src/main.cpp).
+include(${CMAKE_CURRENT_LIST_DIR}/../../../shared/git_sha.cmake)
+od_git_sha(OD_GIT_SHA)
+if(NOT "${OD_GIT_SHA}" STREQUAL "")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE SHA=\"${OD_GIT_SHA}\")
+    message(STATUS "OpenDisplay git SHA: ${OD_GIT_SHA}")
+endif()
+
 # Board defines from boards/<board>.cmake. These are the surviving half of the source repo's
 # build_flags: the -D flags that are genuinely application configuration, as opposed to the
 # Arduino/PlatformIO plumbing (ARDUINO_USB_*, board_build.*) which became sdkconfig instead.
