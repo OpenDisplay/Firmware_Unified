@@ -59,6 +59,7 @@ list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_SHARED_SOURCES_APP_
 # The 0xB2 action table (od_action + CMD_ACTION_INFO / CMD_ACTION_FIRE); effects in
 # src/od_action_app_esp.cpp.
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_ACTION})
+list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_IMGSTORE})
 
 # ble/od_ble_rx.cpp is GONE, not forgotten. It held od_ble_on_write(): the bounds check,
 # the RX hex log and the enqueue. All three now live in src/command_queue.cpp's
@@ -245,6 +246,7 @@ idf_component_register(
         # include/opendisplay_protocol.h behind. The list comes from shared/sources.cmake so
         # this target cannot drift from the host build's view of shared/.
         ${OD_SHARED_INCLUDE_DIRS}
+    PRIV_REQUIRES esp_partition
     REQUIRES
         app_update bt nvs_flash esp_timer driver esp_wifi esp_event mbedtls spiffs vfs esp_adc
         # esp_lcd: FastEPD drives the S3 LCD peripheral for parallel e-paper
