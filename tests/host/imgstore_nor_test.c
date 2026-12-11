@@ -482,6 +482,47 @@ static void test_power_cut(void)
 #endif
 }
 
+static void test_reformat_power_cut(void)
+{
+    static uint8_t old_media[64u * 1024u];
+    od_imgstore_slot_t slot;
+
+    CASE("interrupted reformat never mounts a stale slot under the new geometry");
+    sim_power_on(sizeof old_media, 0x10u);
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    const uint8_t count = od_imgstore_status()->slot_count;
+    for (uint8_t i = 0; i < count; i++) {
+        CHECK(put_image(i, i, 100u, 100u, NULL));
+    }
+    od_imgstore_unmount();
+    memcpy(old_media, s_mem, sizeof old_media);
+
+    /* Operations are the superblock erase, each slot-header erase, and the
+     * superblock program. Cut before, during and after each operation. */
+    for (long op = 0; op <= count + 1L; op++) {
+        uint32_t len = op == count + 1L ? 32u : 4096u;
+        const uint32_t cuts[] = { 0u, 1u, len / 2u, len };
+        for (size_t i = 0; i < sizeof cuts / sizeof cuts[0]; i++) {
+            sim_power_on(sizeof old_media, 0x10u);
+            memcpy(s_mem, old_media, sizeof old_media);
+            s_cut_op = op;
+            s_cut_byte = cuts[i];
+            CHECK(!od_imgstore_mount(&PINS, GEOM ^ 1u, PAYLOAD_MAX));
+            CHECK(!od_imgstore_status()->mounted);
+            od_imgstore_unmount();
+
+            s_dead = false;
+            s_cut_op = -1;
+            CHECK(od_imgstore_mount(&PINS, GEOM ^ 1u, PAYLOAD_MAX));
+            CHECK(od_imgstore_status()->slot_count == count);
+            for (uint8_t j = 0; j < count; j++) {
+                CHECK(od_imgstore_slot(j, &slot) && slot.state == OD_SLOT_FREE);
+            }
+            od_imgstore_unmount();
+        }
+    }
+}
+
 static void test_4byte_alias(void)
 {
     CASE("NOR-4BYTE: a 32 MiB part does not mount, so no slot can alias onto the superblock");
@@ -497,6 +538,7 @@ int main(void)
     test_nor();
     test_store_basics();
     test_power_cut();
+    test_reformat_power_cut();
     test_4byte_alias();
     printf("imgstore_nor (write-once header %d): %u known bugs\n", OD_IMGSTORE_WRITE_ONCE_HEADER,
            fx_xfail_count);

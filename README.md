@@ -196,8 +196,11 @@ Release mechanics:
 - the per-target steps are [docs/UPGRADING.md](docs/UPGRADING.md), including installing
   without a browser (esptool, adafruit-nrfutil, SWD).
 
-A tag builds every target with that version stamped in and creates a **draft** release; a
-maintainer publishes it. 3.x is published only from this repository, under names no 2.x
+release-please keeps one release PR open on `main` with the next version and its changelog,
+worked out from the Conventional Commit subjects since the last release. Merging that PR tags
+the commit and publishes the release, and CI then builds every target with that version
+stamped in and attaches the assets, which takes some minutes. `version.txt` is release-please's
+own record; no build reads it. 3.x is published only from this repository, under names no 2.x
 updater matches.
 
 A release records **which targets were built and hardware-verified at that tag**. Targets are
