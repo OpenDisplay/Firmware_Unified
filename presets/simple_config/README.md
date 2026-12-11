@@ -50,8 +50,8 @@ New devices and presets are added here, in a pull request to this repository.
 Field names are the struct field names of `shared/protocol/opendisplay_structs.h`; values are
 integers (YAML `0x1f` is an int). A field not given is 0, or 0xFF where the header marks it
 `@default 0xFF`. A name the header does not have is an error. `reserved` may be given as a list
-of bytes, written from its first byte, where firmware reads bytes the structs still reserve
-(FlashConfig: `reserved[0..2]` = MISO, WP, HOLD pin).
+of bytes, written from its first byte, where firmware reads bytes the structs still reserve.
+Set FlashConfig's MISO, WP and HOLD pins with `miso_pin`, `wp_pin` and `hold_pin`.
 
 **Board** (`boards/<id>.yaml`):
 
@@ -108,7 +108,7 @@ On a 2.x firmware a host writes `panel_ic_type_2x` and no drive packets. A displ
 `drive.<class>` for the board's class is not offered on 3.x for that board (`no_drive` says
 why, where known).
 
-## `presets/generated/simple_config_presets.json` -- schema v1
+## `presets/generated/simple_config_presets.json` -- schema v2
 
 Published with every firmware release as `simple_config_presets.json` (next to
 `drive_presets.json`, listed in `manifest.json` `presets[]` with type `simple-config-presets`
@@ -118,7 +118,7 @@ changed field bumps `schema_version`.
 ```jsonc
 {
   "schema": "opendisplay.simple_config_presets",
-  "schema_version": 1,
+  "schema_version": 2,
   "schema_minor": 0,
   "generator": "presets/tools/gen_simple_config.py",
   "sources": {"drive_presets_json_sha256": "…", "drive_presets_nrf52811_json_sha256": "…",

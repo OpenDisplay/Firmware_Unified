@@ -253,7 +253,7 @@ and keeps its bundled copy only as the offline fallback.
       "type": "simple-config-presets",
       "ident_targets": [],
       "schema": "opendisplay.simple_config_presets",
-      "schema_version": 1,
+      "schema_version": 2,
       "schema_minor": 0,
       "size": 380567,
       "sha256": "<64-hex>"
