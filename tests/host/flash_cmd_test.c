@@ -1,4 +1,5 @@
 /* Slot-command replies over the raw store and each target's flash hooks. */
+#include "od_cmd_test_ctx.h"
 #include "od_check.h"
 
 #include <string.h>
@@ -185,7 +186,8 @@ bool od_display_from_slot_arm(uint8_t index)
 
 int main(void)
 {
-    od_cmd_ctx_t ctx = { 0 };
+    const od_reply_t rp = { 0 };
+    od_cmd_ctx_t ctx = od_test_cmd_ctx(rp, NULL, 0u, false);
     uint8_t index = 3u;
     const od_span_t operand = od_span_make(&index, 1u);
     const od_span_t empty = od_span_make(NULL, 0u);

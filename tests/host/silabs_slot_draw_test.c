@@ -7,6 +7,7 @@
  * fakes below record where each byte went; the panel shim, the image store and the target
  * glue are fakes, the display file is the production one. */
 
+#include "od_cmd_test_ctx.h"
 #include "opendisplay_display.h"
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
@@ -262,7 +263,8 @@ static void test_slot_draw_preserves_preload(void)
     (void)store_frame(OD_COLOR_SCHEME_BWR, 200u, 40u);
 
     od_tx_reservation_t reservation;
-    od_cmd_ctx_t ctx = { .r = &reservation, .rp = { .origin = OD_ORIGIN_LAN_PLAIN } };
+    const od_reply_t rp = { .origin = OD_ORIGIN_LAN_PLAIN };
+    od_cmd_ctx_t ctx = od_test_cmd_ctx(rp, &reservation, 0u, false);
     const uint8_t target = 1u;
     const uint8_t source = 0u;
     const bool reserved = od_txq_reserve(2u, &reservation) == OD_TXQ_OK;
