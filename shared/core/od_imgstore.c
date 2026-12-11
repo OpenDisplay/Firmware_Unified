@@ -6,9 +6,10 @@
 #include "od_config_store.h"
 #include "od_flash_nor.h"
 #include "od_log.h"
+#include "opendisplay_protocol.h"
 
 #define SB_MAGIC   0x53494449u      /* "IDIS" little-endian */
-#define SB_VERSION 1u
+#define SB_VERSION 2u
 #define SB_SECTORS 1u               /* the superblock owns the first sector */
 
 #define HDR_MAGIC  0x4C53444Fu      /* "ODSL" */
@@ -32,7 +33,6 @@
 #define PROGRAM_TIMEOUT_MS 20u
 
 static od_imgstore_info_t s_info;
-static uint32_t s_geometry_hash;
 
 /* In-flight write. No payload buffer -- see the header. */
 static struct {
@@ -80,7 +80,7 @@ static bool erase_range(uint32_t addr, uint32_t bytes)
     return true;
 }
 
-static bool write_superblock(void)
+static bool write_superblock(uint32_t identity_crc)
 {
     uint8_t sb[32];
 
@@ -89,12 +89,12 @@ static bool write_superblock(void)
     sb[4] = SB_VERSION;
     sb[5] = s_info.slot_count;
     put32(&sb[8], s_info.slot_stride);
-    put32(&sb[12], s_geometry_hash);
+    put32(&sb[12], identity_crc);
 
     return od_flash_nor_program_page_sync(0u, sb, sizeof sb, PROGRAM_TIMEOUT_MS);
 }
 
-bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
+bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                        uint32_t slot_payload_max)
 {
     uint8_t sb[32];
@@ -102,7 +102,6 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
 
     memset(&s_info, 0, sizeof s_info);
     memset(&s_w, 0, sizeof s_w);
-    s_geometry_hash = geometry_hash;
 
     if (!od_flash_nor_init(pins, &nor) || slot_payload_max == 0u) {
         return false;
@@ -117,8 +116,8 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
 
     const uint32_t usable = nor.size_bytes - (SB_SECTORS * OD_NOR_SECTOR_SIZE);
     uint32_t n = usable / s_info.slot_stride;
-    if (n > OD_IMGSTORE_MAX_SLOTS) {
-        n = OD_IMGSTORE_MAX_SLOTS;
+    if (n > OD_FLASH_SLOT_COUNT_MAX) {
+        n = OD_FLASH_SLOT_COUNT_MAX;
     }
     if (n == 0u) {
         od_log_warn("imgstore: %u B payload does not fit %u B of flash",
@@ -131,7 +130,7 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
         return false;
     }
     const bool fresh = get32(&sb[0]) != SB_MAGIC;
-    const bool stale = !fresh && (get32(&sb[12]) != geometry_hash ||
+    const bool stale = !fresh && (sb[4] != SB_VERSION || get32(&sb[12]) != identity_crc ||
                                   get32(&sb[8]) != s_info.slot_stride ||
                                   sb[5] != s_info.slot_count);
     if (fresh || stale) {
@@ -150,7 +149,7 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
             }
         }
         /* Publish the new geometry only after every slot header has been erased. */
-        if (!write_superblock()) {
+        if (!write_superblock(identity_crc)) {
             return false;
         }
     }
@@ -221,11 +220,31 @@ bool od_imgstore_erase_all(void)
         return false;
     }
     for (uint8_t i = 0; i < s_info.slot_count; i++) {
-        if (!od_imgstore_erase(i)) {
+        if (!erase_range(slot_addr(i), OD_NOR_SECTOR_SIZE)) {
             return false;
         }
     }
     return true;
+}
+
+bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins)
+{
+    od_flash_nor_info_t nor;
+    const uint32_t start = SB_SECTORS * OD_NOR_SECTOR_SIZE;
+    bool ok = false;
+
+    if (s_w.active) {
+        return false;
+    }
+    s_info.mounted = false;
+    if (!od_flash_nor_init(pins, &nor)) {
+        goto cleanup;
+    }
+    ok = erase_range(start, nor.size_bytes - start);
+
+cleanup:
+    od_flash_nor_deinit();
+    return ok;
 }
 
 bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,

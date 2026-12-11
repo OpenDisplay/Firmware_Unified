@@ -8,6 +8,9 @@
  * glue are fakes, the display file is the production one. */
 
 #include "od_cmd_test_ctx.h"
+#include "od_cmd_app.h"
+#include "od_store.h"
+#include "od_xfer_internal.h"
 #include "opendisplay_display.h"
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
@@ -215,6 +218,7 @@ static uint32_t store_frame(uint8_t scheme, uint16_t w, uint16_t h)
 static void draw_slot0(void)
 {
     check(od_display_from_slot_arm(0u), "slot 0 is armed");
+    check(opendisplay_display_config_busy(), "queued draw holds config commits busy");
     opendisplay_display_service();
 }
 
@@ -284,12 +288,70 @@ static void test_slot_draw_preserves_preload(void)
     bool complete = false;
     check(od_color_direct_geometry(OD_COLOR_SCHEME_BWR, 200u, 40u, &geometry) == OD_COLOR_OK,
           "upload geometry");
-    check(od_xfer_app_begin_full(&geometry) && s_upload_active, "upload opens slot 1");
+    check(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&ctx.rp), &geometry) && s_upload_active, "upload opens slot 1");
     check(od_xfer_app_write(0u, od_span_make(s_stored, s_slot.payload_len)) == s_slot.payload_len,
           "upload writes to slot 1");
     check(od_xfer_app_refresh(0u, &complete) && complete, "upload commits slot 1");
     check(s_begin_calls == 1u && s_finish_calls == 1u &&
           memcmp(s_upload, s_stored, s_slot.payload_len) == 0, "upload bypasses the panel");
+}
+
+static unsigned s_config_saves;
+
+bool saveConfig(uint8_t *data, uint32_t len)
+{
+    (void)data;
+    (void)len;
+    ++s_config_saves;
+    return true;
+}
+
+void opendisplay_ble_reload_config_from_nvm(void) { }
+
+static void check_config_write(od_cmd_result_t expected, const char *what)
+{
+    od_tx_reservation_t reservation;
+    const od_reply_t owner = { .origin = OD_ORIGIN_LAN_PLAIN };
+    const uint8_t config = 1u;
+    const bool reserved = od_txq_reserve(1u, &reservation) == OD_TXQ_OK;
+
+    check(reserved, "reserve config write reply");
+    if (reserved) {
+        const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner, &reservation, sizeof config + 2u, false);
+        const unsigned saves = s_config_saves;
+        check(od_cmd_app_config_write(&ctx, od_span_make(&config, sizeof config)) == expected, what);
+        check(s_config_saves == saves + (expected == OD_CMD_OK), "config persistence matches verdict");
+        od_txq_release(&reservation);
+        (void)od_txq_process();
+    }
+}
+
+static void test_config_commit_busy(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+
+    opendisplay_display_boot_request();
+    check_config_write(OD_CMD_OK, "a deferred boot draw allows a config commit");
+
+    /* These are the shared state transitions used by PIPE START and a DATA NACK. */
+    const od_reply_t owner = { .origin = OD_ORIGIN_BLE };
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner, NULL, 0u, false);
+    check(od_xfer_pipe_arm_full(&ctx, s_slot.payload_len, false) == OD_XFER_START_OK,
+          "arm a shared frame transfer");
+    check_config_write(OD_CMD_NACK, "an active frame transfer blocks a config commit");
+    od_xfer_pipe_enter_fatal();
+    check(od_xfer_active() && !od_xfer_owns_hardware(), "fatal transfer has released the hardware");
+    check_config_write(OD_CMD_OK, "a fatal transfer allows a config commit");
+    od_xfer_reset();
+
+    check(od_store_begin(1u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, s_slot.payload_len),
+          "open a store transaction");
+    check_config_write(OD_CMD_NACK, "a store transaction blocks a config commit");
+    od_store_abort();
+
+    check(od_display_from_slot_arm(0u), "queue a slot draw");
+    check_config_write(OD_CMD_NACK, "a queued slot draw blocks a config commit");
 }
 
 int main(void)
@@ -300,6 +362,7 @@ int main(void)
     test_single_plane_slot_draw_unchanged();
     test_slot_draw_leaves_display_idle();
     test_slot_draw_preserves_preload();
+    test_config_commit_busy();
 
     printf("silabs slot draw: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures == 0u ? 0 : 1;

@@ -5,6 +5,10 @@
 #include "od_reply.h"
 #include "opendisplay_protocol.h"
 
+#if OD_CAP_IMGSTORE && OD_CAP_PIPE
+#include "od_flash_app.h"
+#endif
+
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -854,6 +858,14 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
         od_xfer_stream_reset(total);
     }
     return OD_XFER_START_OK;
+}
+#endif
+
+#if OD_CAP_IMGSTORE && OD_CAP_PIPE
+bool od_xfer_pipe_begin_store(uint8_t slot)
+{
+    od_xfer_log_start();
+    return od_xfer_app_begin_store(slot, &s_xfer.geometry);
 }
 #endif
 

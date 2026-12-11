@@ -244,3 +244,46 @@ void od_cfg_gray4_code_map(uint8_t instance, uint16_t panel_ic, uint8_t out[4])
         return;
     }
 }
+
+uint32_t od_cfg_frame_identity(const struct DisplayConfig *d)
+{
+    uint16_t width = 0u;
+    uint16_t stride = 0u;
+    uint8_t map[4] = { 0u, 0u, 0u, 0u };
+
+    if (d->frame_split == OD_FRAME_SPLIT_HALVES) {
+        width = d->part_width != 0u ? d->part_width : d->pixel_width / 2u;
+        stride = d->part_stride != 0u ? d->part_stride : width;
+    }
+    if (d->color_scheme == OD_COLOR_SCHEME_GRAY4) {
+        od_cfg_gray4_code_map(d->instance_number, d->panel_ic_type, map);
+    } else if (d->color_scheme == OD_COLOR_SCHEME_BWRY) {
+        struct DisplayPanelHead head;
+
+        map[1] = 1u;
+        map[2] = 2u;
+        map[3] = 3u;
+        if (od_cfg_index_build() >= 0) {
+            for (int i = 0; i < s_count; i++) {
+                const od_cfg_entry_t *e = &s_index[i];
+
+                if (e->type == OD_PKT_DISPLAY_PANEL && e->instance == d->instance_number) {
+                    if (od_cfg_read(e, 0u, (uint8_t *)&head, sizeof head) == sizeof head) {
+                        memcpy(map, head.code_map, sizeof map);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    const uint8_t identity[] = {
+        (uint8_t)d->pixel_width, (uint8_t)(d->pixel_width >> 8),
+        (uint8_t)d->pixel_height, (uint8_t)(d->pixel_height >> 8),
+        (uint8_t)width, (uint8_t)(width >> 8), (uint8_t)stride, (uint8_t)(stride >> 8),
+        d->color_scheme, d->frame_split, d->frame_scan, d->plane_invert, d->pixel_pack, d->row_order,
+        (uint8_t)((map[0] & 3u) | ((map[1] & 3u) << 2) | ((map[2] & 3u) << 4) | ((map[3] & 3u) << 6)),
+    };
+
+    _Static_assert(sizeof identity == 15u, "ODF identity size");
+    return od_config_store_crc32_update(0u, identity, sizeof identity);
+}
