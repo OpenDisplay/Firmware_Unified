@@ -170,6 +170,8 @@ void od_imgstore_unmount(void)
 
 const od_imgstore_info_t *od_imgstore_status(void) { return &s_info; }
 
+bool od_imgstore_storing(void) { return s_w.active; }
+
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 {
     uint8_t h[HDR_SIZE];

@@ -378,7 +378,8 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     ${SRC_DIR}/platform/nrf52840/od_pin_codec_nrf52840.c
     ${SRC_DIR}/od_hal_spi.c
     ${SRC_DIR}/od_cmd_flash.c
-    ${OD_SHARED_SOURCES_APP_IMGSTORE})
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW})
 elseif(CONFIG_SOC_NRF54LM20A)
   target_sources(app PRIVATE
     ${SRC_DIR}/platform/nrf54/od_board_nrf54lm20a.c

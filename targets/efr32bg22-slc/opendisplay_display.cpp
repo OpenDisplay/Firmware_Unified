@@ -10,7 +10,7 @@
 #include "od_epd_shim.h"
 #include "od_epd.h"
 #include "od_cmd_flash.h"
-#include "od_imgstore.h"
+#include "od_store.h"
 #include "od_boot_payload.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
@@ -761,7 +761,7 @@ extern "C" void opendisplay_display_abort(void)
     opendisplay_display_spi_raw_close();
   }
   if (s_xfer_app.to_flash) {
-    od_imgstore_abort();
+    od_store_abort();
   }
   od_cmd_flash_clear_arm();
   if (s_xfer_app.panel_up) {
@@ -784,7 +784,7 @@ static bool xfer_app_write_full(uint32_t stream_offset, od_span_t data)
     /* Sequential by construction: od_imgstore streams and keeps no buffer, so it cannot
      * honour an out-of-order chunk. The transfer layer delivers in order; refusing a gap is
      * better than programming one image's bytes at another's offset. */
-    return od_imgstore_write(data.p, (uint32_t)data.n);
+    return od_store_write(data.p, (uint32_t)data.n);
   }
 
   while (off < data.n) {
@@ -1117,7 +1117,7 @@ extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
    * bound for flash never spins the rail up or costs a refresh. */
   uint8_t slot = 0u;
   if (od_cmd_flash_take_arm(&slot)) {
-    if (!od_imgstore_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
+    if (!od_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
                            1u, geometry->total_bytes)) {
       return false;
     }
@@ -1195,7 +1195,7 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   }
   if (s_xfer_app.to_flash) {
     uint32_t digest = 0u;
-    const bool stored = od_imgstore_finish(&digest);
+    const bool stored = od_store_finish(&digest);
     memset(&s_xfer_app, 0, sizeof(s_xfer_app));
     *completed = stored;
     return true;
@@ -1248,12 +1248,12 @@ extern "C" void od_xfer_app_set_displayed_etag(uint32_t etag)
 extern "C" bool od_display_from_slot_arm(uint8_t index)
 {
   const struct DisplayConfig *d = display_cfg();
-  od_imgstore_slot_t slot;
+  od_store_slot_t slot;
 
   if (d == nullptr || s_xfer_app.mode != XFER_APP_IDLE) {
     return false;
   }
-  if (!od_imgstore_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
+  if (!od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
     return false;
   }
   /* A stored plane set is only meaningful for the panel it was rendered for. Refusing a
@@ -1294,9 +1294,9 @@ extern "C" void opendisplay_display_service(void)
   s_pending_slot = -1;
 
   const struct DisplayConfig *d = display_cfg();
-  od_imgstore_slot_t slot;
+  od_store_slot_t slot;
   od_color_geometry_t geometry;
-  if (d == nullptr || !od_imgstore_slot(index, &slot) || slot.state != OD_SLOT_VALID
+  if (d == nullptr || !od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID
       || s_xfer_app.mode != XFER_APP_IDLE) {
     return;
   }
@@ -1328,7 +1328,7 @@ extern "C" void opendisplay_display_service(void)
     if (n > OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE) {
       n = OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE;
     }
-    ok = od_imgstore_read(index, off, s_decompression_chunk, n)
+    ok = od_store_read(index, off, s_decompression_chunk, n)
       && xfer_app_write_full(off, od_span_make(s_decompression_chunk, n));
     off += n;
   }
