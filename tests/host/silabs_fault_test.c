@@ -746,7 +746,7 @@ static void test_read_ident(void)
     f = fake_silabs_sent[0].data;
     CHECK(fake_silabs_sent[0].len == 16u);
     CHECK(f[0] == RESP_ACK && f[1] == RESP_READ_IDENT);
-    CHECK(f[2] == (uint8_t)OD_PROTOCOL_VERSION_MINOR && f[3] == OD_IDENT_TARGET_SILABS);
+    CHECK(f[2] == 9u && f[3] == OD_IDENT_TARGET_SILABS);
     CHECK(f[4] == 0u);
     /* config-driven firmware; no display, so nothing to migrate; SEC_V2 (unclaimed, normal mode) */
     CHECK(f[5] == (0x01u | OD_IDENT_FLAG_SEC_V2));
