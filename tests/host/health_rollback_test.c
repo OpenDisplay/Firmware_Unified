@@ -165,14 +165,17 @@ static void test_before_sleep(void)
     CHECK(od_health_before_sleep(&h, 0u) == OD_HEALTH_NONE);    /* confirmed: sleep freely */
 }
 
-/* An updater target (BG22) never confirms and never holds sleep. */
-static void test_updater_kind_ignores_trust_calls(void)
+/* An updater target (BG22) confirms only by a served write and never holds sleep. */
+static void test_updater_kind_confirms_by_served_only(void)
 {
     struct od_health h;
 
-    od_health_init(&h, 0u);
-    CHECK(od_health_served(&h) == OD_HEALTH_NONE);
+    od_health_init(&h, 0u, false);
     CHECK(od_health_poll(&h, OD_HEALTH_CONFIRM_FALLBACK_MS) == OD_HEALTH_NONE);
+    od_health_confirmed_externally(&h);
+    CHECK(!h.confirmed);
+    CHECK(od_health_served(&h) == OD_HEALTH_CONFIRM);
+    CHECK(od_health_served(&h) == OD_HEALTH_NONE);
     CHECK(od_health_before_sleep(&h, 0u) == OD_HEALTH_NONE);
     /* served counts as ATT evidence: the link is healthy */
     od_health_link_opened(&h, 0u);
@@ -225,7 +228,7 @@ int main(void)
     test_confirm_failure_retries();
     test_external_confirm();
     test_before_sleep();
-    test_updater_kind_ignores_trust_calls();
+    test_updater_kind_confirms_by_served_only();
     test_fallback_needs_advertising_when_expected();
     if (failures != 0) {
         fprintf(stderr, "health_rollback: %d failure(s)\n", failures);

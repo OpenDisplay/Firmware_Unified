@@ -350,13 +350,7 @@ bool od_sec2_needs_session(void)
 
 bool od_sec2_dfu_needs_unlock(void)
 {
-    struct od_sec2_claim_mode cm;
-
-    if (s.state != OD_SEC2_UNCLAIMED) {
-        return true;
-    }
-    od_sec2_app_claim_mode(&cm);
-    return cm.active;
+    return true;
 }
 
 static bool legacy_secrets_open(void)

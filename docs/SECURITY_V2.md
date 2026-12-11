@@ -1,6 +1,6 @@
 # OpenDisplay Secure Session v2 ("SEC2") — normative specification
 
-Status: **DRAFT revision 5 for maintainer and expert review, 2026-11-11.** Implemented on
+Status: **DRAFT revision 6 for maintainer and expert review, 2026-12-11.** Implemented on
 `v3/head` for all three targets and host-tested. Parts were run on two devices (one ESP32-S3
 reTerminal Sticky, one EFR32BG22 M3 Pro); § 19.1 says exactly which, and lists what has never run
 on hardware. Nordic has not run on hardware at all. Every opcode, status byte, error code, flag
@@ -17,6 +17,16 @@ The words MUST, MUST NOT, SHOULD and MAY are used in the RFC 2119 sense.
 ---
 
 ## Changelog
+
+### Revision 6 (2026-12-11)
+
+Inputs: maintainer decisions of 2026-12-11. Host-tested; nothing of revision 6 has run on
+hardware.
+
+| What changed | Why |
+|---|---|
+| **Firmware updates only on claimed devices.** An unclaimed device has no update path over the air, in normal mode as in claim mode: ENTER_DFU answers the new refusal `[FF][51][FC]` CLAIM_FIRST and every DFU transport stays shut (§ 3.4, § 6, § 6.1). A claimed device is unchanged: the sealed ENTER_DFU unlocks as before (decision 11) | maintainer decision; an open device could be given firmware by anyone in range, which then outlives any later claim |
+| **BG22: the health-forced AppLoader entry is open only while the running image is unproven**, i.e. has never served a GATT write since it was installed. Claimed and unclaimed alike (§ 6.1) | three silent links from any peer put a claimed device into an updater that takes unsigned images |
 
 ### Revision 5 (2026-11-11)
 
@@ -140,7 +150,8 @@ Made by the maintainer on 2026-11-10/11 and not re-argued here:
    un-updatable `Firmware_NRF` fleet.
 2. **A device without a key is open, as today, in normal mode.** There is no physical-presence
    requirement for ordinary commands and no claim window after an ordinary boot. Claim mode
-   (decision 6) is the only exception, and it is entered only physically.
+   (decision 6) is the only exception, and it is entered only physically. *(Revision 6: a
+   device without a key takes no firmware update over the air, § 6.1.)*
 3. **Works through ESPHome Bluetooth proxies.** Application layer only: no BLE pairing or
    bonding. Small MTU. Write-with-response, write-without-response and notify, as today. *(Revision
    1 said "write-with-response only"; that was wrong, see § 9.5.)* **One key per device.**
@@ -249,9 +260,10 @@ renders per session (§ 7.5), each 10⁻⁶. Conditions:
 This design does **not** protect against the following. Clients and docs must not imply that it
 does. § 1.5 says the same in plain language.
 
-1. **Unclaimed devices in normal mode** are fully open (decision 2): anyone in range can read and
-   write config, draw on the panel, run SPI_RAW, enter DFU, and upload firmware. They cannot be
-   given *new* secrets (decision 9). A device upgraded from 2.x may still hold a WiFi password or
+1. **Unclaimed devices in normal mode** are open (decision 2): anyone in range can read and
+   write config, draw on the panel and run SPI_RAW. They cannot be given *new* secrets
+   (decision 9), and since revision 6 they cannot be given firmware over the air (§ 6.1): to
+   update a device, claim it first. A device upgraded from 2.x may still hold a WiFi password or
    FindMy keys readable by anyone until it is claimed (decision 14, § 10.5).
 2. **Firmware authenticity: this is the ceiling of the scheme.** BG22 GBL and ESP32 OTA images
    are unsigned, and nRF images use the public MCUboot debug key. After the owner (or HA's
@@ -262,8 +274,13 @@ does. § 1.5 says the same in plain language.
    - Nordic: SMP stays unlocked for the next connection, or 120 s if none opens (§ 6.1).
 
    Firmware pushed through it reads K_dev and the WiFi password from plaintext NVS/NVM3, answers
-   SEC_AUTH correctly, and impersonates the device indefinitely. On an open device the update
-   path is open anyway.
+   SEC_AUTH correctly, and impersonates the device indefinitely. That window after the owner's
+   ENTER_DFU is the remaining radio path to foreign firmware. An unclaimed device has none
+   (revision 6), and a BG22 no longer opens its AppLoader on a peer's silence once the running
+   image has served (§ 6.1). What stays on BG22: an image that has never served a GATT write
+   since it was installed, claimed or not, enters the AppLoader after three silent links of 8 s,
+   and the AppLoader takes any image; and the firmware enters it by itself when the Bluetooth
+   stack refuses a boot-time or advertising call.
 3. **Physical access.** This covers flash readout, SWD/JTAG, USB serial reflash, desoldering,
    power-cycling (the gesture), and holding the reset pin (the intended recovery path). K_dev is
    stored in plaintext flash. "Secure erase" on NVS / NVM3 / Zephyr NVS is best effort: old
@@ -313,8 +330,8 @@ does. § 1.5 says the same in plain language.
     when its backend fails, but entropy quality (e.g. ESP32 with RF off) is not re-verified here.
 18. **An attacker who induces two brown-outs with the right timing** on a weak battery of an
     nRF52 device (where brown-out and power-on cannot be told apart, § 7.2) can put an
-    *unclaimed* device into claim mode remotely and claim it. Such a device was open, and so
-    reflashable, anyway.
+    *unclaimed* device into claim mode remotely and claim it, and as its owner update its
+    firmware.
 19. **Physical access to the power supply is a factory reset** (§ 7.10). Whoever can switch a
     display's power five times in a row, or a supply that fails in exactly that rhythm, erases
     its key, WiFi password, FindMy keys, images and config, and leaves it FRESH and claimable by
@@ -352,8 +369,9 @@ For release notes, the website and the HA documentation. Keep the wording simple
 - **Every app you give the key to can do everything.** Any connection that knows the key can
   read the key itself, your WiFi password and your FindMy keys. Backups contain them. Give the
   key only to apps you trust, and rotate it when you stop trusting one.
-- **An unclaimed display is open.** Anyone nearby can change its picture, its settings and its
-  firmware. It will not accept a WiFi password or FindMy keys until it is claimed. A display
+- **An unclaimed display is open.** Anyone nearby can change its picture and its settings. Its
+  firmware can only be updated over Bluetooth once it is claimed. It will not accept a WiFi
+  password or FindMy keys until it is claimed. A display
   updated from 2.x may still hold them openly until you claim it. After claiming, change your
   WiFi password if the display was ever unclaimed with it stored.
 - **The code only helps if you read it from the display.** Type the code that is on the
@@ -617,6 +635,7 @@ Rules (normative, A18.4):
 | `[00][cmd_lo][FF]` | v1 decrypt failure (existing, 2.x/v1 only; not sent by 3.0) | — |
 | `[FF][cmd_lo][FE]` | frame too long (existing, `od_dispatch.c` `refuse_oversize`). **Sealed** when a session is live on this connection and the opcode is gated; plaintext when no session is live, and always for a plaintext-set opcode (§ 6 rule 1) | dispatcher |
 | **`[FF][cmd_lo][FD]`** | **CLAIM_MODE: refused because the device is in claim mode** (new, provisional, `OD_GATE_CLAIM_MODE`) | dispatcher gate, plaintext on an unclaimed device and sealed after the claim |
+| **`[FF][51][FC]`** | **CLAIM_FIRST: ENTER_DFU on an unclaimed device in normal mode** (revision 6, provisional, `OD_GATE_CLAIM_FIRST` in `shared/core/od_sec2_wire.h` until the canonical header carries it). The client offers to claim the device, then repeats ENTER_DFU sealed | dispatcher gate, plaintext |
 | `[FF][cmd_lo][F1..F3]` inside a sealed D->H frame | RECORD / REPLAY / INTEGRITY (§ 9.5) | record layer |
 | `[FF][cmd_lo][sub][err]` | SEC opcode error (§ 3.2) | SEC handlers |
 
@@ -927,7 +946,7 @@ Values:
 | 0x0046 | READ_IDENT | open | open | open | **plaintext** | open | SEC bits (§ 5.2) |
 | 0x0047..0x004D | FLASH_* / ACTION_* | open | **FD** | FE | sealed | FE | image store and actions can put pixels on the panel |
 | 0x0050 | AUTHENTICATE (v1) | `[00][50][03]` NOT_CONFIG | `[00][50][03]` | `[00][50][05]` V2_REQUIRED | `[00][50][05]` (plaintext; no teardown) | `[00][50][05]` | the v1 machine is deleted |
-| 0x0051 | ENTER_DFU | open | **FD**, and SMP is refused too (§ 6.1) | FE | sealed | FE | |
+| 0x0051 | ENTER_DFU | **FC** CLAIM_FIRST, and every DFU transport is refused (§ 6.1) | **FD**, and SMP is refused too (§ 6.1) | FE | sealed | FE | |
 | 0x0052 | POWER_OFF | open | **FD** | FE | sealed | FE | claim mode stays awake |
 | 0x0053 | DEEP_SLEEP | open | **FD** | FE | sealed | FE | |
 | 0x0054 | SEC_STATUS | open | open | open | **plaintext** | open | |
@@ -1002,24 +1021,47 @@ Rules:
    What this costs: a claimed device's sensor values and battery are public, which they already
    were over the air (§ 1.4).
 
-### 6.1 DFU (decided: as today)
+### 6.1 DFU (claimed devices only since revision 6)
 
-- **Claimed device**: DFU is reachable only after a **sealed** ENTER_DFU.
-  - esp32-idf SMP then stays unlocked for **any peer until reboot**, as today
-    (`targets/esp32-idf/src/od_smp.cpp:445`, `od_smp_unlock` `:542`).
+- **Claimed device**: DFU is reachable only after a **sealed** ENTER_DFU, as before.
+  - esp32-idf SMP then stays unlocked for **any peer until reboot**
+    (`targets/esp32-idf/src/od_smp.cpp`, `od_smp_unlock`).
   - nordic-zephyr SMP is unlocked for **any peer, for one session** (maintainer, 2026-11-15,
     revising Q6 for Nordic: review H3 option (b)). ENTER_DFU drops the link that sent it, so
     the unlock covers the next connection. It ends when that link closes, or after 120 s if no
     link opens. An open session is never cut. `targets/nordic-zephyr/src/od_smp_lock.h`.
   - efr32bg22-slc reboots into the Gecko AppLoader, which accepts any peer and any unsigned GBL.
+  - telink-tlsr opens its updater for the link and the session that sent ENTER_DFU.
   - No connection binding (maintainer Q6 = (a)), and no time limit on ESP32 and BG22.
     Residual: § 1.4 item 2, review R2.
-- **Unclaimed device in normal mode**: every DFU path is open, as today. ESP32 `od_smp.cpp:445`
-  refuses SMP only when `od_smp_encryption_on()`. On 3.0 that predicate means "claimed", taken
-  from the security state, never from the 0x27 bytes at rest.
-- **Claim mode**: ENTER_DFU answers FD, and SMP requests are refused (`RC_DENIED`) as on a
-  claimed device without unlock. The predicate becomes `claimed ? unlocked : !claim_mode`. A
-  user who wants to update first cancels claim mode (SEC_CLAIM EXIT).
+- **Unclaimed device, normal mode and claim mode alike** (revision 6, maintainer decision): **no
+  update over the air.** One predicate, `od_sec2_dfu_needs_unlock()`, is now true in every
+  security state, and only a sealed ENTER_DFU unlocks. An unclaimed device cannot be sent one:
+  - ENTER_DFU in normal mode answers `[FF][51][FC]` CLAIM_FIRST (§ 3.4) and the handler does
+    not run; in claim mode it answers FD as before;
+  - esp32-idf refuses every SMP request (`RC_DENIED`);
+  - nordic-zephyr MCUboot builds unregister the SMP service before advertising starts, so it
+    is never in the GATT table of an unclaimed device;
+  - the nRF52840 composition without MCUboot (Adafruit bootloader) does not reboot into the
+    serial bootloader on ENTER_DFU. The bootloader stays reachable by double-tapping reset,
+    which is physical access (§ 1.4 item 3);
+  - efr32bg22-slc does not enter the AppLoader on ENTER_DFU;
+  - telink-tlsr refuses every updater operation except STATUS.
+
+  A client that gets CLAIM_FIRST tells the user that the display must be claimed before it can
+  be updated, and offers the claim (§ 13). A LOCKED device answers FE and is updated after a
+  factory reset and a claim, or by wire.
+- **BG22, the health-forced AppLoader entry** (revision 6). The firmware enters the AppLoader
+  by itself when it judges that the running image cannot serve GATT (`shared/core/od_health.h`:
+  a stack heap failure on a link without ATT, or three consecutive links of at least 8 s without
+  ATT). A peer produces the second by connecting and staying silent, and the AppLoader takes
+  any unsigned image from any peer. So the entry is open **only while the running image is
+  unproven**: it has never served a GATT write since it was installed. The first write a peer
+  sends to the OpenDisplay characteristic stores a "proven" marker (one NVM3 object holding an
+  id of the image's version and build strings, so an update starts unproven again), and from
+  then on the verdict is never acted on, on a claimed and an unclaimed device alike. The
+  opt-in power-cycle escape (`OD_HEALTH_UPDATE_PATTERN_SHORT_BOOTS`, off in every build)
+  follows the same rule. What remains: § 1.4 item 2.
 - No firmware signing in 3.0 (maintainer Q5 = (a)).
 
 ---
@@ -2642,7 +2684,7 @@ Clients treat `SEC_V2 = 0` on firmware ≥ 3 as "this display cannot be claimed 
 | Corrupt key record | LOCKED; gesture ignored; factory reset |
 | Factory reset by five quick power-cycles | **normative since revision 3** (§ 7.10), on every device; the reset pin stays |
 | Factory reset's end | FRESH claim mode. Its RESET screen doubles as the SETUP screen (§ 7.8) |
-| DFU | as today on claimed and open devices; refused in claim mode |
+| DFU | as today on claimed devices; refused on unclaimed ones, in normal and in claim mode (revision 6, § 6.1) |
 | Old clients | § 13.6 |
 | Core devices | § 13.7 |
 | Advertising, privacy | MSD bit 2 during claim mode only (§ 5.3) |

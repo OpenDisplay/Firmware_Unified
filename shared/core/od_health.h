@@ -9,8 +9,8 @@
  * this module decides WHEN to take it, and the target takes it:
  *
  *   recovery kind               target           RECOVER means                       CONFIRM means
- *   OD_HEALTH_RECOVERY_UPDATER  efr32bg22-slc    enter the Gecko AppLoader (its own  (nothing to confirm:
- *                                                image, own RAM, takes a .gbl)        no rollback slot)
+ *   OD_HEALTH_RECOVERY_UPDATER  efr32bg22-slc    enter the Gecko AppLoader (its own  store the "proven" marker
+ *                                                image, own RAM, takes a .gbl)        of the running image
  *   OD_HEALTH_RECOVERY_ROLLBACK nordic-zephyr    reset while unconfirmed: MCUboot    boot_write_img_confirmed()
  *                                                swaps the previous image back
  *                               esp32-idf        esp_ota_mark_app_invalid_rollback_  esp_ota_mark_app_valid_
@@ -29,10 +29,16 @@
  * request out at 30 s, so OD_HEALTH_DEAD_LINKS consecutive links of 8 s with no ATT at all are not
  * something a busy radio environment produces. Overlapping links are not judged.
  *
- * ROLLBACK TARGETS ONLY: TRUST. A freshly installed image starts UNCONFIRMED.
+ * TRUST, EVERY TARGET. A freshly installed image starts UNCONFIRMED.
  *   SERVED     a GATT write from a peer reached the OpenDisplay characteristic and was
  *              accepted                                                  -> CONFIRM
- *   link close the verdict above, while unconfirmed                      -> RECOVER (revert)
+ *   link close the verdict above, while unconfirmed                      -> RECOVER
+ * A confirmed image never recovers. On a rollback target there is nothing to revert to. On the
+ * updater target the way back is an updater that accepts any unsigned image from any peer, and
+ * the verdict is made from what a peer does on the link (it only has to stay silent), so it is
+ * open only while the running image has never served: SECURITY_V2 section 6.1.
+ *
+ * ROLLBACK TARGETS ONLY:
  *              any dead link at all also disables the fallback below
  *   FALLBACK   OD_HEALTH_CONFIRM_FALLBACK_MS of uptime with no dead link  -> CONFIRM
  *              (and, on a target that opted in with od_health_expect_advertising(), only
@@ -47,13 +53,13 @@
  * later) would silently undo the update. After a day of uptime with no link that failed to carry
  * ATT, the image has given no evidence against itself. A GATT-dead image that nobody tries to use
  * for a day is confirmed too -- the accepted residual -- but the first three hosts that try within
- * the day revert it. An image that is already confirmed (a normal boot) never recovers: there is
- * nothing to revert to, so the verdict on a confirmed image is reported as NONE.
+ * the day revert it. The verdict on a confirmed image is reported as NONE.
  *
- * UPDATER TARGET (BG22): there is no confirmation; the verdict itself is the action, at most
- * OD_HEALTH_FORCED_MAX times per power-on (the count lives in the target's retained RAM, a power
- * cycle clears it). Each entry needs fresh evidence, and the updater leaves only by an update or a
- * reset, so there is no unattended loop.
+ * UPDATER TARGET (BG22): CONFIRM is "store the proven marker", keyed to the running image so a
+ * newly installed one starts unproven; there is no fallback and no sleep rule. While unproven
+ * the verdict itself is the action, at most OD_HEALTH_FORCED_MAX times per power-on (the count
+ * lives in the target's retained RAM, a power cycle clears it). Each entry needs fresh evidence,
+ * and the updater leaves only by an update or a reset, so there is no unattended loop.
  *
  * Pure logic, no HAL: the target feeds it events and acts on the returned action.
  * CONTEXT: single loop/main task. Host tests: tests/host/health_test.c (both kinds). */
@@ -133,15 +139,15 @@ struct od_health {
     bool     link_att;         /* the current link carried ATT */
     bool     link_heap_fail;   /* the stack failed a heap allocation during the current link */
     bool     gatt_proven;      /* some link this boot carried ATT */
-    bool     confirmed;        /* rollback targets: the running image is trusted */
+    bool     confirmed;        /* the running image is trusted (updater kind: proven) */
     bool     dead_seen;        /* some link this boot was dead (or a verdict was RECOVER) */
     bool     expect_adv;       /* the target reports advertising: FALLBACK needs adv_seen */
     bool     adv_seen;         /* advertising started, or a link opened, this boot */
 };
 
 /* Updater kind (BG22). forced_so_far: the target's retained count for this power-on (0 after a
- * power cycle). */
-void od_health_init(struct od_health *h, uint8_t forced_so_far);
+ * power cycle). already_proven: the stored marker names the running image. */
+void od_health_init(struct od_health *h, uint8_t forced_so_far, bool already_proven);
 /* Rollback kind (Nordic, ESP32). already_confirmed: the bootloader's view of the running image
  * (a normal boot is confirmed; the first boot of a test/OTA image is not). */
 void od_health_init_rollback(struct od_health *h, bool already_confirmed);
@@ -155,7 +161,7 @@ void od_health_stack_heap_failure(struct od_health *h, uint32_t n);
 enum od_health_action od_health_link_closed(struct od_health *h, uint32_t now_ms);
 
 /* A GATT write from a peer reached the application and was accepted (also counts as ATT).
- * CONFIRM once on a rollback target whose image is unconfirmed; otherwise NONE. */
+ * CONFIRM once while the image is unconfirmed; otherwise NONE. */
 enum od_health_action od_health_served(struct od_health *h);
 /* From the loop, any rate: CONFIRM by the 24 h fallback, otherwise NONE. */
 enum od_health_action od_health_poll(struct od_health *h, uint32_t uptime_ms);
@@ -179,7 +185,8 @@ void od_health_confirmed_externally(struct od_health *h);
 /* The opt-in escape: true when this boot ends the update pattern. short_boots is
  * od_security_boot_report.short_boots; `unclaimed` is state == OD_SEC2_UNCLAIMED. The target asks
  * once the boot has lived past OD_CM_T_CLEAR_MS (the pattern can no longer continue). Counts as a
- * forced entry. Always false when OD_HEALTH_UPDATE_PATTERN_SHORT_BOOTS is 0. */
+ * forced entry. Always false when OD_HEALTH_UPDATE_PATTERN_SHORT_BOOTS is 0, and on an image
+ * that is proven. */
 bool od_health_update_pattern(struct od_health *h, uint8_t short_boots, bool unclaimed);
 
 #ifdef __cplusplus

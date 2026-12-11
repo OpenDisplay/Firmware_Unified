@@ -11,6 +11,7 @@
 #include "od_span.h"
 #include "od_txq.h"
 #include "od_xfer.h"
+#include "opendisplay_ble.h"
 #include "opendisplay_display.h"
 
 #include "sl_component_catalog.h"
@@ -215,6 +216,7 @@ static void dispatch_write(const uint8_t *data, uint16_t len)
   rp.origin = OD_ORIGIN_BLE;
   rp.tag = s_connection_epoch;
   outcome = od_dispatch_frame(&rp, od_span_make(data, len));
+  opendisplay_ble_health_served();
   od_core_frame_done(&rp, outcome);
   (void)od_txq_process();
 }

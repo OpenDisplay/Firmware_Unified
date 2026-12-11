@@ -5,7 +5,8 @@
  * transport and claim mode, whether the frame runs and with which body:
  *
  *   LOCKED                         FE, every origin
- *   UNCLAIMED, BLE or LAN          plaintext; in claim mode FD unless allow-listed
+ *   UNCLAIMED, BLE or LAN          plaintext; in claim mode FD unless allow-listed; ENTER_DFU
+ *                                  is FC outside it (an update needs a claim)
  *   CLAIMED, LAN TLS               plaintext (TLS protects it; K_lan is the PSK)
  *   CLAIMED, LAN plain             FE
  *   CLAIMED, BLE, no live session  FE

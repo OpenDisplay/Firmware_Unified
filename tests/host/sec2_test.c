@@ -427,9 +427,9 @@ static void test_boot(void)
     fake_reset();
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
     CHECK(!od_sec2_needs_session());
-    CHECK(!od_sec2_dfu_needs_unlock());            /* unclaimed, normal mode: DFU open (6.1) */
+    CHECK(od_sec2_dfu_needs_unlock());             /* unclaimed: no update over the air (6.1) */
     g_cm.active = true;
-    CHECK(od_sec2_dfu_needs_unlock());             /* claim mode: SMP refused (6.1) */
+    CHECK(od_sec2_dfu_needs_unlock());             /* claim mode: likewise */
     g_cm.active = false;
 
     CASE("boot row 4: a 2.x key migrates, OS2S first");
@@ -984,6 +984,30 @@ static void test_plaintext_set(void)
     }
 }
 
+#include "od_sec2_wire.h"
+
+/* SECURITY_V2 6.1 through the dispatcher: ENTER_DFU reaches its hook only sealed, so only on a
+ * claimed device. */
+static void test_enter_dfu(void)
+{
+    const uint8_t d[2] = { 0x00u, (uint8_t)CMD_ENTER_DFU };
+    const uint8_t fc[3] = { 0xFFu, (uint8_t)CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST };
+    const uint8_t fe[3] = { 0x00u, (uint8_t)CMD_ENTER_DFU, 0xFEu };
+    const uint8_t ok[3] = { 0x00u, (uint8_t)CMD_ENTER_DFU, 0x00u };
+
+    CASE("ENTER_DFU, unclaimed: [FF][51][FC], the hook does not run");
+    setup(false);
+    CHECK(send(&BLE, d, 2u) == 1u && plain_is(fc, 3u) && g_hook_calls == 0u);
+    CHECK(send(&LAN, d, 2u) == 1u && plain_is(fc, 3u) && g_hook_calls == 0u);
+
+    CASE("ENTER_DFU, claimed: FE without a session, the hook with one");
+    setup(true);
+    CHECK(send(&BLE, d, 2u) == 1u && plain_is(fe, 3u) && g_hook_calls == 0u);
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+    CHECK(send_sealed(CMD_ENTER_DFU, NULL, 0u) == 1u && reply_is(ok, 3u));
+    CHECK(g_hook_calls == 1u && g_hook_cmd == CMD_ENTER_DFU && g_hook_sealed);
+}
+
 static void test_claim(void)
 {
     struct od_sec2_key_rec k;
@@ -1300,6 +1324,7 @@ int main(void)
     test_fragments();
     test_records_layer();
     test_plaintext_set();
+    test_enter_dfu();
     test_claim();
     test_sec_key();
     test_ident_and_klan();

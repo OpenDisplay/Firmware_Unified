@@ -20,6 +20,7 @@
 #include "od_adv_app.h"
 #include "od_hal_time.h"
 #include "od_health.h"
+#include "nvm3_default.h"
 #include "sl_memory_manager.h"
 #include "app.h"
 #include "app_assert.h"
@@ -285,6 +286,59 @@ static void health_retain_exhausted(uint32_t heap, uint32_t other)
 
   s_health_ret.exhausted = sat_add16(e & 0xFFFFu, heap) | (sat_add16(e >> 16, other) << 16);
   health_ret_seal();
+}
+
+/* The "proven" marker (od_health.h, SECURITY_V2 6.1): one NVM3 object holding the id of the image
+ * that last served a GATT write. The id covers the version and build strings, so an update
+ * starts unproven. Beside the od_hal_secret keys; a factory reset leaves it, it says nothing
+ * about the owner. */
+#ifndef OPENDISPLAY_BUILD_ID
+#define OPENDISPLAY_BUILD_ID "bg22-dev"
+#endif
+#define OD_NVM3_PROVEN_KEY ((nvm3_ObjectKey_t)0x0F4420u)
+static bool s_health_proven_due;
+
+static uint32_t health_image_id(void)
+{
+  static const char id[] = OD_FW_VERSION "|" OPENDISPLAY_BUILD_ID;
+  uint32_t h = 2166136261u;   /* FNV-1a */
+  size_t i;
+
+  for (i = 0u; i < sizeof id; i++) {
+    h = (h ^ (uint8_t)id[i]) * 16777619u;
+  }
+  return h;
+}
+
+static bool health_proven_load(void)
+{
+  uint32_t stored = 0u;
+
+  return (nvm3_defaultHandle->hasBeenOpened || nvm3_initDefault() == SL_STATUS_OK) &&
+         nvm3_readData(nvm3_defaultHandle, OD_NVM3_PROVEN_KEY, &stored, sizeof stored) ==
+             SL_STATUS_OK &&
+         stored == health_image_id();
+}
+
+void opendisplay_ble_health_served(void)
+{
+  if (od_health_served(&od_bg22_health) == OD_HEALTH_CONFIRM) {
+    s_health_proven_due = true;
+  }
+}
+
+/* From the loop: the flash write stays out of the BGAPI event that carried the frame. */
+static void health_proven_store(void)
+{
+  const uint32_t id = health_image_id();
+
+  if (!s_health_proven_due) {
+    return;
+  }
+  s_health_proven_due = false;
+  if (nvm3_writeData(nvm3_defaultHandle, OD_NVM3_PROVEN_KEY, &id, sizeof id) != SL_STATUS_OK) {
+    od_health_confirm_failed(&od_bg22_health);
+  }
 }
 
 /* Any gatt (class 0x09) or gatt_server (class 0x0a) event means ATT traffic reached the
@@ -1940,7 +1994,7 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   sl_status_t sc;
   uint16_t selected_mtu = 0u;
 
-  od_health_init(&od_bg22_health, health_retained_load());
+  od_health_init(&od_bg22_health, health_retained_load(), health_proven_load());
   if (s_health_ret.forced != 0u || s_health_ret.exhausted != 0u) {
     OD_DIAG("[OD] since power-on: %u forced updater entries (last reason %u), stack heap "
             "failures %lu, other stack resource failures %lu\r\n",
@@ -2219,6 +2273,7 @@ void opendisplay_ble_process(void)
 {
   opendisplay_pipe_process();
   opendisplay_led_process();
+  health_proven_store();
   od_claim_mode_tick();
   if (s_config_changed) {
     s_config_changed = false;

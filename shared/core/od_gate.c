@@ -5,6 +5,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_sec2_wire.h"
 
 /* [00][cmd_lo][FE] SESSION_REQUIRED. Always plaintext: the peer has no session to read a sealed
  * one with. */
@@ -77,7 +78,8 @@ bool od_gate_no_ack(uint16_t cmd)
     return cmd == CMD_PIPE_WRITE_DATA || cmd == CMD_DEEP_SLEEP;
 }
 
-/* Claim-mode refusal (FD) or admission of an already opened / plaintext body. */
+/* Claim-mode refusal (FD), ENTER_DFU on an unclaimed device (FC), or admission of an already
+ * opened / plaintext body. */
 static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint16_t cmd,
                               od_span_t body, bool sealed)
 {
@@ -88,6 +90,9 @@ static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint
     if (cm.active && !od_gate_claim_mode_allows(cmd, cm.fresh, cm.config_locked,
                                                 sealed && od_sec2_state() == OD_SEC2_CLAIMED)) {
         return refuse(r, rp, cmd, OD_GATE_CLAIM_MODE, OD_FRAME_HANDLER_NACK);
+    }
+    if (cmd == CMD_ENTER_DFU && od_sec2_state() == OD_SEC2_UNCLAIMED) {
+        return refuse(r, rp, cmd, OD_GATE_CLAIM_FIRST, OD_FRAME_HANDLER_NACK);
     }
     g.outcome = OD_FRAME_ACCEPTED;
     g.body = body;

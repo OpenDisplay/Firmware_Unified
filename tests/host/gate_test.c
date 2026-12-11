@@ -16,6 +16,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_sec2_wire.h"
 #include "sec2_client.h"
 #include "session_fake.h"
 
@@ -230,6 +231,55 @@ static void test_unclaimed(void)
     clear_sent();
     g = admit(&BLE, CMD_CONFIG_READ, PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
     CHECK(g.outcome == OD_FRAME_ACCEPTED && g_sent_n == 0u);
+}
+
+/* SECURITY_V2 6.1: an update needs a claim. Every target's ENTER_DFU handler sits behind this
+ * gate, and od_sec2_dfu_needs_unlock() keeps the transports shut without it. */
+static void test_enter_dfu_needs_a_claim(void)
+{
+    od_gate_result_t g;
+
+    CASE("UNCLAIMED, normal mode: ENTER_DFU is [FF][51][FC] plaintext, on BLE and LAN");
+    setup(UNCLAIMED);
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+    clear_sent();
+    g = admit(&LAN, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+
+    CASE("UNCLAIMED, claim mode: ENTER_DFU keeps the claim-mode refusal");
+    clear_sent();
+    g_cm.active = true;
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_MODE));
+
+    CASE("CLAIMED, no session: FE, and the transports stay shut");
+    setup(CLAIMED);
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_AUTH_REQUIRED);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_ACK, CMD_ENTER_DFU, RESP_AUTH_REQUIRED));
+
+    CASE("CLAIMED, sealed ENTER_DFU: admitted, as before");
+    setup(LIVE);
+    {
+        uint8_t f[64];
+        const uint16_t n = sec2c_seal(&C, CMD_ENTER_DFU, NULL, 0u, f);
+
+        g = admit(&BLE, CMD_ENTER_DFU, f + 2, (uint16_t)(n - 2u), g_scratch, sizeof g_scratch);
+    }
+    CHECK(g.outcome == OD_FRAME_ACCEPTED && g.sealed && g_sent_n == 0u);
+
+    CASE("LOCKED: FE");
+    setup_locked();
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_AUTH_REQUIRED);
 }
 
 static void test_claimed_without_a_session(void)
@@ -473,6 +523,7 @@ int main(void)
 {
     test_locked();
     test_unclaimed();
+    test_enter_dfu_needs_a_claim();
     test_claimed_without_a_session();
     test_open_ok();
     test_open_record();
