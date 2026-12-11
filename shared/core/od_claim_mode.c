@@ -18,9 +18,21 @@
 OD_STATIC_ASSERT(OD_CM_MAX_RENDERS >= 1u && OD_CM_MAX_RENDERS < 0xFFu, "render cap");
 OD_STATIC_ASSERT(OD_CM_MAX_RESTARTS < 0xFFu, "restart cap");
 
-/* OS2C, in retained RAM: "OS2C" | ver 1 | kind | renders | restarts | config_locked | 0 0 0 |
- * crc32 = 16 bytes. Lost on power loss, which is what ends a session on a power cut. */
-#define OS2C_VER 0x01u
+/* OS2C, in retained RAM: "OS2C" | ver 1 | kind | renders | restarts | config_locked | entry |
+ * 0 0 | crc32 = 16 bytes. Lost on power loss, which is what ends a session on a power cut.
+ * `entry` = 1 marks the reset that a button hold made to enter kind HOLD: the boot that reads it
+ * is the session's first, not a restart.
+ * The same 16 bytes hold the quarantine instead, when no session is running: kind = OS2C_QUAR,
+ * bytes 10..11 = seconds left (LE16), the rest 0. */
+#define OS2C_VER  0x01u
+#define OS2C_QUAR 0xF0u
+
+/* OS2B, in od_hal_secret: "OS2B" | ver 1 | n | 8 x (pin, flags) | crc32 = 26 bytes. The buttons
+ * of the config as of the last counted boot (SECURITY_V2 7.11). */
+#define OS2B_VER 0x01u
+#define OS2B_LEN 26u
+#define OS2B_MAX 8u
+OD_STATIC_ASSERT(OD_CM_HOLD_BUTTONS <= OS2B_MAX, "OS2B holds 8 buttons");
 
 static struct {
     /* boot history */
@@ -47,6 +59,26 @@ static struct {
     uint32_t end_at;
     uint32_t boost_until;    /* ENTER + OD_CM_BOOST_MS */
     uint32_t boost_next;     /* next re-arm */
+
+    /* quarantine */
+    bool     quar;
+    uint32_t quar_until;
+
+    /* the button hold */
+    bool     entry;          /* this session's OS2C is the hold's own reset, not a restart yet */
+    bool     accept;         /* the accept window is open */
+#if OD_CM_HOLD_BUTTONS > 0
+    bool     link;           /* a link was open at the last sample */
+    bool     carry;          /* a button that woke the device may still be in its hold */
+    bool     sampled;
+    uint8_t  nb;             /* buttons in btn[] */
+    uint32_t accept_until;
+    uint32_t blank_until;
+    uint32_t carry_until;
+    uint32_t sample_at;
+    struct od_hold_button btn[OD_CM_HOLD_BUTTONS];   /* snapshot buttons still in the config */
+    struct od_hold_pin    pin[OD_CM_HOLD_BUTTONS];
+#endif
 } c;
 
 static uint32_t now_ms(void)
@@ -68,50 +100,108 @@ bool od_claim_cause_counted(uint32_t cause)
 
 /* ------------------------------------------------------------------------- OS2C --- */
 
-static void os2c_put(void)
+static void put_crc(uint8_t *r, uint32_t n)
+{
+    const uint32_t crc = od_config_store_crc32(r, n);
+
+    r[n] = (uint8_t)(crc & 0xFFu);
+    r[n + 1u] = (uint8_t)((crc >> 8) & 0xFFu);
+    r[n + 2u] = (uint8_t)((crc >> 16) & 0xFFu);
+    r[n + 3u] = (uint8_t)(crc >> 24);
+}
+
+static bool crc_ok(const uint8_t *r, uint32_t n)
+{
+    const uint32_t crc = (uint32_t)r[n] | ((uint32_t)r[n + 1u] << 8) |
+                         ((uint32_t)r[n + 2u] << 16) | ((uint32_t)r[n + 3u] << 24);
+
+    return crc == od_config_store_crc32(r, n);
+}
+
+static bool retained_put(uint8_t kind, const uint8_t body[6])
 {
     uint8_t r[OD_HAL_RETAINED_LEN];
-    uint32_t crc;
 
-    memset(r, 0, sizeof r);
-    r[0] = 'O';
-    r[1] = 'S';
-    r[2] = '2';
-    r[3] = 'C';
+    memcpy(r, "OS2C", 4u);
     r[4] = OS2C_VER;
-    r[5] = (uint8_t)c.kind;
-    r[6] = c.renders;
-    r[7] = c.restarts;
-    r[8] = c.config_locked ? 1u : 0u;
-    crc = od_config_store_crc32(r, 12u);
-    r[12] = (uint8_t)(crc & 0xFFu);
-    r[13] = (uint8_t)((crc >> 8) & 0xFFu);
-    r[14] = (uint8_t)((crc >> 16) & 0xFFu);
-    r[15] = (uint8_t)(crc >> 24);
-    (void)od_hal_retained_write(r);
+    r[5] = kind;
+    memcpy(&r[6], body, 6u);
+    put_crc(r, 12u);
+    return od_hal_retained_write(r);
+}
+
+/* The retained record, if it is a valid one: its kind byte, and bytes 6..11 in `body`. */
+static bool retained_get(uint8_t *kind, uint8_t body[6])
+{
+    uint8_t r[OD_HAL_RETAINED_LEN];
+
+    if (!od_hal_retained_read(r) || memcmp(r, "OS2C", 4u) != 0 || r[4] != OS2C_VER ||
+        !crc_ok(r, 12u)) {
+        return false;
+    }
+    *kind = r[5];
+    memcpy(body, &r[6], 6u);
+    return true;
+}
+
+static bool os2c_put(void)
+{
+    const uint8_t b[6] = { c.renders, c.restarts, (uint8_t)(c.config_locked ? 1u : 0u),
+                           (uint8_t)(c.entry ? 1u : 0u), 0u, 0u };
+
+    return retained_put((uint8_t)c.kind, b);
 }
 
 static bool os2c_get(void)
 {
-    uint8_t r[OD_HAL_RETAINED_LEN];
-    uint32_t crc;
+    uint8_t kind;
+    uint8_t b[6];
 
-    if (!od_hal_retained_read(r)) {
+    if (!retained_get(&kind, b) ||
+        (kind != (uint8_t)OD_CLAIM_KIND_FRESH && kind != (uint8_t)OD_CLAIM_KIND_GESTURE &&
+         kind != (uint8_t)OD_CLAIM_KIND_HOLD) ||
+        b[0] > OD_CM_MAX_RENDERS || b[2] > 1u || b[3] > 1u || b[4] != 0u || b[5] != 0u) {
         return false;
     }
-    crc = (uint32_t)r[12] | ((uint32_t)r[13] << 8) | ((uint32_t)r[14] << 16) |
-          ((uint32_t)r[15] << 24);
-    if (r[0] != 'O' || r[1] != 'S' || r[2] != '2' || r[3] != 'C' || r[4] != OS2C_VER ||
-        crc != od_config_store_crc32(r, 12u) ||
-        (r[5] != (uint8_t)OD_CLAIM_KIND_FRESH && r[5] != (uint8_t)OD_CLAIM_KIND_GESTURE) ||
-        r[6] > OD_CM_MAX_RENDERS || r[8] > 1u) {
-        return false;
-    }
-    c.kind = (enum od_claim_kind)r[5];
-    c.renders = r[6];
-    c.restarts = r[7];
-    c.config_locked = r[8] != 0u;
+    c.kind = (enum od_claim_kind)kind;
+    c.renders = b[0];
+    c.restarts = b[1];
+    c.config_locked = b[2] != 0u;
+    c.entry = b[3] != 0u;
     return true;
+}
+
+/* ------------------------------------------------------------------- quarantine --- */
+
+/* Section 7.12. Retained RAM only: a power cycle ends it. */
+static void quar_put(void)
+{
+    const uint32_t left = before(now_ms(), c.quar_until) ? c.quar_until - now_ms() : 0u;
+    const uint32_t sec = (left + 999u) / 1000u;
+    const uint8_t b[6] = { 0u, 0u, 0u, 0u, (uint8_t)(sec & 0xFFu), (uint8_t)(sec >> 8) };
+
+    (void)retained_put(OS2C_QUAR, b);
+}
+
+/* Milliseconds of quarantine the retained record carries, 0 when it is not one. */
+static uint32_t quar_get(void)
+{
+    uint8_t kind;
+    uint8_t b[6];
+    uint32_t sec;
+
+    if (!retained_get(&kind, b) || kind != OS2C_QUAR) {
+        return 0u;
+    }
+    sec = (uint32_t)b[4] | ((uint32_t)b[5] << 8);
+    return (sec > OD_CM_QUARANTINE_MS / 1000u ? OD_CM_QUARANTINE_MS / 1000u : sec) * 1000u;
+}
+
+static void quar_start(void)
+{
+    c.quar = true;
+    c.quar_until = now_ms() + OD_CM_QUARANTINE_MS;
+    quar_put();
 }
 
 /* ---------------------------------------------------------------------- the count --- */
@@ -152,6 +242,270 @@ static void clear_fresh(void)
     }
 }
 
+/* ---------------------------------------------------------------- the button hold --- */
+
+#if OD_CM_HOLD_BUTTONS > 0
+
+/* The stored snapshot, 0 buttons when there is none. */
+static uint8_t os2b_get(struct od_hold_button *b)
+{
+    uint8_t r[OS2B_LEN];
+    uint8_t i;
+    uint8_t n;
+
+    if (!od_hal_secret_read(OD_HAL_SECRET_BUTTONS, r, OS2B_LEN) || memcmp(r, "OS2B", 4u) != 0 ||
+        r[4] != OS2B_VER || r[5] > OS2B_MAX || !crc_ok(r, OS2B_LEN - 4u)) {
+        return 0u;
+    }
+    n = r[5] > OD_CM_HOLD_BUTTONS ? (uint8_t)OD_CM_HOLD_BUTTONS : r[5];
+    for (i = 0u; i < n; ++i) {
+        b[i].pin = r[6u + 2u * i];
+        b[i].flags = r[7u + 2u * i];
+    }
+    return n;
+}
+
+static void os2b_put(const struct od_hold_button *b, uint8_t n)
+{
+    uint8_t r[OS2B_LEN];
+    uint8_t i;
+
+    if (n == 0u) {
+        (void)od_hal_secret_erase(OD_HAL_SECRET_BUTTONS);
+        return;
+    }
+    memset(r, 0, sizeof r);
+    memcpy(r, "OS2B", 4u);
+    r[4] = OS2B_VER;
+    r[5] = n;
+    for (i = 0u; i < n; ++i) {
+        r[6u + 2u * i] = b[i].pin;
+        r[7u + 2u * i] = b[i].flags;
+    }
+    put_crc(r, OS2B_LEN - 4u);
+    (void)od_hal_secret_write(OD_HAL_SECRET_BUTTONS, r, OS2B_LEN);
+}
+
+static bool btn_in(const struct od_hold_button *set, uint8_t n, const struct od_hold_button *b)
+{
+    uint8_t i;
+
+    for (i = 0u; i < n; ++i) {
+        if (set[i].pin == b->pin && set[i].flags == b->flags) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The config's buttons, at most OD_CM_HOLD_BUTTONS. */
+static uint8_t live_buttons(struct od_hold_button *live)
+{
+    uint8_t n;
+
+    memset(live, 0, OD_CM_HOLD_BUTTONS * sizeof *live);
+    n = od_claim_app_buttons(live, (uint8_t)OD_CM_HOLD_BUTTONS);
+    return n > OD_CM_HOLD_BUTTONS ? (uint8_t)OD_CM_HOLD_BUTTONS : n;
+}
+
+static bool btn_pressed(uint8_t i)
+{
+    const int lvl = od_claim_app_pin_read(c.btn[i].pin);
+
+    return lvl >= 0 && (lvl == 0) == ((c.btn[i].flags & OD_HOLD_BTN_ACTIVE_LOW) != 0u);
+}
+
+/* Drop every button the config in use no longer has, and start each pattern over. With `wake`,
+ * a button that is down now is taken as held from now. */
+static void hold_reset(bool wake)
+{
+    struct od_hold_button live[OD_CM_HOLD_BUTTONS];
+    const uint8_t n = live_buttons(live);
+    uint8_t i;
+    uint8_t k = 0u;
+
+    for (i = 0u; i < c.nb; ++i) {
+        if (btn_in(live, n, &c.btn[i])) {
+            c.btn[k++] = c.btn[i];
+        }
+    }
+    c.nb = k;
+    c.carry = false;
+    for (i = 0u; i < c.nb; ++i) {
+        const bool down = wake && btn_pressed(i);
+
+        od_hold_pin_init(&c.pin[i], down);
+        c.carry = c.carry || down;
+    }
+    c.sampled = false;
+}
+
+/* The snapshot: on a counted boot it becomes the config's buttons (written only when it
+ * changed); on any other boot the stored one is used. Either way only buttons the config still
+ * has count, so a button added over the radio is not usable until someone cycles the power. */
+static void hold_boot(uint32_t cause)
+{
+    struct od_hold_button live[OD_CM_HOLD_BUTTONS];
+    struct od_hold_button snap[OD_CM_HOLD_BUTTONS];
+    const uint8_t n = live_buttons(live);
+    uint8_t ns;
+    uint8_t i;
+    bool same;
+
+    memset(snap, 0, sizeof snap);
+    ns = os2b_get(snap);
+    if (c.counted) {
+        same = n == ns;
+        for (i = 0u; same && i < n; ++i) {
+            same = live[i].pin == snap[i].pin && live[i].flags == snap[i].flags;
+        }
+        if (!same) {
+            os2b_put(live, n);
+        }
+        memcpy(c.btn, live, sizeof c.btn);
+        c.nb = n;
+    } else {
+        memcpy(c.btn, snap, sizeof c.btn);
+        c.nb = ns;
+    }
+    if ((cause & OD_HAL_RESET_SLEEP_WAKE) != 0u && c.nb != 0u) {
+        /* The target sets its buttons up after this call, and the wake read needs them now. */
+        for (i = 0u; i < c.nb; ++i) {
+            (void)od_claim_app_pin_input(c.btn[i].pin,
+                                         (c.btn[i].flags & OD_HOLD_BTN_PULL_UP) != 0u,
+                                         (c.btn[i].flags & OD_HOLD_BTN_PULL_DOWN) != 0u);
+        }
+        od_claim_app_wait_ms(5u);
+    }
+    hold_reset((cause & OD_HAL_RESET_SLEEP_WAKE) != 0u);
+    c.carry_until = now_ms() + OD_HOLD_MAX_MS + OD_HOLD_POST_MS + 1000u;
+}
+
+static bool hold_armed(void)
+{
+    return c.nb != 0u && od_sec2_state() == OD_SEC2_UNCLAIMED;
+}
+
+#if OD_CM_HOLD_NEEDS_LINK
+static bool carrying(void)
+{
+    return c.carry && before(now_ms(), c.carry_until);
+}
+#endif
+
+static void accept_open(void)
+{
+    const uint32_t t = now_ms();
+
+    c.accept = true;
+    c.accept_until = t + OD_CM_ACCEPT_MS;
+    c.blank_until = t + OD_CM_HOLD_BLANK_MS;
+    if (before(c.deadline, c.accept_until)) {
+        c.deadline = c.accept_until;
+    }
+    od_claim_app_signal(OD_CLAIM_SIG_NONE, 0u);   /* an indicator would blank every sample */
+    hold_reset(false);
+    OD_SEC2_TRACE("claim verified: waiting %u ms for the accept hold on %u button(s)",
+                  (unsigned)OD_CM_ACCEPT_MS, (unsigned)c.nb);
+}
+
+/* The hold that enters claim mode completed: kind HOLD starts with a software reset, like a
+ * session continuing, so the whole device starts from a known state. Without the retained
+ * record there would be no session after the reset, so then there is no reset either. */
+static void hold_enter(void)
+{
+    c.kind = OD_CLAIM_KIND_HOLD;
+    c.renders = 0u;
+    c.restarts = 0u;
+    c.config_locked = true;
+    c.entry = true;
+    if (!os2c_put()) {
+        c.entry = false;
+        c.kind = OD_CLAIM_KIND_NONE;
+        return;
+    }
+    count_disarm();
+    od_log_info("claim mode: button hold, restarting into kind HOLD");
+    od_hal_reset_reboot();
+}
+
+bool od_claim_mode_hold_wanted(void)
+{
+    if (c.nb == 0u || c.ending) {
+        return false;
+    }
+    if (c.active) {
+        return c.accept;
+    }
+    if (od_sec2_state() != OD_SEC2_UNCLAIMED) {
+        return false;
+    }
+#if OD_CM_HOLD_NEEDS_LINK
+    return carrying() || od_claim_app_link_open();
+#else
+    return true;
+#endif
+}
+
+static void hold_tick(uint32_t t)
+{
+    bool blank = false;
+    bool done = false;
+    bool link = true;
+    uint8_t i;
+
+    if (!od_claim_mode_hold_wanted()) {
+        c.link = false;
+        return;
+    }
+#if OD_CM_HOLD_NEEDS_LINK
+    if (!c.active) {
+        link = od_claim_app_link_open();
+        if (link && !c.link && !carrying()) {
+            hold_reset(false);           /* the whole pattern happens on this link */
+        }
+        c.link = link;
+    }
+#endif
+    if (c.sampled && (uint32_t)(t - c.sample_at) < OD_FR_SAMPLE_MS) {
+        return;
+    }
+    if (c.accept) {
+        if (od_claim_app_hold_blank() ||
+            (c.sampled && (uint32_t)(t - c.sample_at) > OD_CM_HOLD_GAP_MS)) {
+            c.blank_until = t + OD_CM_HOLD_BLANK_MS;
+        }
+        blank = before(t, c.blank_until);
+    }
+    c.sampled = true;
+    c.sample_at = t;
+    for (i = 0u; i < c.nb; ++i) {
+        if (od_hold_pin_step(&c.pin[i], btn_pressed(i), blank, t) == OD_HOLD_DONE) {
+            done = true;
+        }
+    }
+    if (!done) {
+        return;
+    }
+    if (c.accept) {
+        c.accept = false;
+        OD_SEC2_TRACE("accept hold completed");
+        (void)od_sec2_claim_accept();
+    } else if (!c.active && link) {
+        hold_enter();
+    }
+}
+
+#else /* no buttons on this target */
+
+static void hold_boot(uint32_t cause) { (void)cause; }
+static bool hold_armed(void) { return false; }
+static void accept_open(void) { }
+static void hold_tick(uint32_t t) { (void)t; }
+bool od_claim_mode_hold_wanted(void) { return false; }
+
+#endif
+
 /* -------------------------------------------------------------------- the session --- */
 
 static void end_session(enum od_claim_end why)
@@ -164,7 +518,12 @@ static void end_session(enum od_claim_end why)
     c.setup_due = false;
     c.code_due = false;
     c.end_at = now_ms() + OD_CM_END_FLUSH_MS;
-    od_hal_retained_clear();
+    c.accept = false;
+    if (why == OD_CLAIM_END_CLAIMED) {
+        od_hal_retained_clear();
+    } else {
+        quar_start();                    /* in place of the session record */
+    }
     clear_fresh();                       /* Q15: whatever the reason */
     od_log_info("claim mode ends: reason %u", (unsigned)why);
     OD_SEC2_TRACE("claim mode END reason=%u (1 CLAIMED 2 TIMEOUT 3 CANCEL 4 ATTEMPTS 5 RESTART_CAP) "
@@ -176,6 +535,7 @@ static void enter(enum od_claim_kind kind, bool resumed)
 {
     c.active = true;
     c.kind = kind;
+    c.quar = false;
     if (!resumed) {
         c.renders = 0u;
         c.restarts = 0u;
@@ -188,7 +548,8 @@ static void enter(enum od_claim_kind kind, bool resumed)
     od_claim_app_signal(OD_CLAIM_SIG_CM_WAITING, 0u);
     od_log_info("claim mode: kind %u%s", (unsigned)kind, resumed ? " (continued)" : "");
     OD_SEC2_TRACE("claim mode ENTER kind=%s%s renders=%u restarts=%u config_locked=%u window=%u ms",
-                  kind == OD_CLAIM_KIND_FRESH ? "FRESH" : "GESTURE", resumed ? " (CONTINUE)" : "",
+                  kind == OD_CLAIM_KIND_FRESH ? "FRESH" :
+                  kind == OD_CLAIM_KIND_HOLD ? "HOLD" : "GESTURE", resumed ? " (CONTINUE)" : "",
                   (unsigned)c.renders, (unsigned)c.restarts, (unsigned)c.config_locked,
                   (unsigned)OD_CM_WINDOW_MS);
 }
@@ -197,9 +558,12 @@ void od_claim_mode_status(struct od_sec2_claim_mode *out)
 {
     memset(out, 0, sizeof *out);
     if (!c.active) {
+        out->hold = hold_armed();
+        out->quarantined = c.quar;
         return;
     }
     out->active = true;
+    out->hold = c.kind == OD_CLAIM_KIND_HOLD;
     out->fresh = c.kind == OD_CLAIM_KIND_FRESH;
     out->config_locked = c.config_locked || c.ending;
     out->renders_left = (uint8_t)(c.renders >= OD_CM_MAX_RENDERS ? 0u : OD_CM_MAX_RENDERS - c.renders);
@@ -234,8 +598,12 @@ void od_claim_mode_event(enum od_sec2_claim_event ev, uint32_t arg)
                       (unsigned)OD_CM_MAX_RENDERS, (unsigned)OD_CM_CODE_FLUSH_MS);
         break;
     }
+    case OD_SEC2_EV_ACCEPT:
+        accept_open();
+        break;
     case OD_SEC2_EV_DISCARDED:
         OD_SEC2_TRACE("claim discarded (nonced=%u), renders=%u", (unsigned)arg, (unsigned)c.renders);
+        c.accept = false;
         if (c.renders >= OD_CM_MAX_RENDERS) {
             end_session(OD_CLAIM_END_ATTEMPTS);
         } else {
@@ -253,6 +621,7 @@ void od_claim_mode_event(enum od_sec2_claim_event ev, uint32_t arg)
     case OD_SEC2_EV_CLAIMED:
         OD_SEC2_TRACE("claim CONFIRMED: device CLAIMED (still in claim mode until it ends)");
         c.claimed = true;
+        c.accept = false;
         c.code_due = false;
         od_claim_app_signal(OD_CLAIM_SIG_CM_CLAIMED, 0u);
         break;
@@ -414,15 +783,25 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         od_hal_retained_clear();
     } else if (rep.cause == OD_HAL_RESET_SOFTWARE && os2c_get()) {
         rep.continued = true;
-        ++c.restarts;
+        if (c.entry) {
+            c.entry = false;             /* the hold's own reset: the session starts here */
+        } else {
+            ++c.restarts;
+        }
         enter(c.kind, true);
         if (c.restarts > OD_CM_MAX_RESTARTS) {
             end_session(OD_CLAIM_END_RESTART_CAP);
         } else {
-            os2c_put();
+            (void)os2c_put();
         }
     } else {
-        od_hal_retained_clear();
+        /* A quarantine outlives every reset but the ones a person makes at the power switch. */
+        const uint32_t quar = c.counted ? 0u : quar_get();
+
+        c.entry = false;
+        if (quar == 0u) {
+            od_hal_retained_clear();
+        }
         if (!st_valid && (!config_present || factory_provisioned)) {
             /* virgin */
             (void)od_sec2_os2s_put((uint8_t)(st.flags | OD_SEC2_OS2S_FRESH | OD_SEC2_OS2S_MIGRATED),
@@ -434,7 +813,17 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         } else if (rep.pattern == OD_PATTERN_CLAIM) {
             enter(OD_CLAIM_KIND_GESTURE, false);
         }
+        if (quar != 0u) {
+            if (c.active) {
+                od_hal_retained_clear();
+            } else {
+                c.quar = true;
+                c.quar_until = now_ms() + quar;
+                od_log_info("quarantine: %u s left", (unsigned)(quar / 1000u));
+            }
+        }
     }
+    hold_boot(rep.cause);
     rep.kind = c.active ? c.kind : OD_CLAIM_KIND_NONE;
     OD_SEC2_TRACE("boot decision: state=%u (0 UNCLAIMED 1 CLAIMED 2 LOCKED) os2s_valid=%u flags=0x%02x "
                   "key_gen=%u fr=%u claim_kind=%u history=%u arm_due=%u",
@@ -480,7 +869,13 @@ void od_claim_mode_tick(void)
     const uint32_t t = now_ms();
 
     od_claim_mode_tick_count();
+    hold_tick(t);
     if (!c.active) {
+        if (c.quar && !before(t, c.quar_until)) {
+            c.quar = false;
+            od_hal_retained_clear();
+            od_log_info("quarantine over");
+        }
         return;
     }
     if (c.ending) {
@@ -491,6 +886,14 @@ void od_claim_mode_tick(void)
         }
         return;
     }
+#if OD_CM_HOLD_BUTTONS > 0
+    if (c.accept && !before(t, c.accept_until)) {
+        OD_SEC2_TRACE("accept window closed without a hold");
+        c.accept = false;
+        od_sec2_claim_accept_expired();
+        return;
+    }
+#endif
     if (!before(t, c.deadline)) {
         end_session(c.claimed ? OD_CLAIM_END_CLAIMED : OD_CLAIM_END_TIMEOUT);
         return;
@@ -524,10 +927,12 @@ bool od_claim_mode_before_reboot(void)
             od_hal_retained_clear();
             clear_fresh();
         } else {
-            os2c_put();
+            (void)os2c_put();
             OD_SEC2_TRACE("planned reboot in claim mode: OS2C written (renders=%u restarts=%u)",
                           (unsigned)c.renders, (unsigned)c.restarts);
         }
+    } else if (!c.active && c.quar) {
+        quar_put();                      /* the time already served is not served again */
     }
     return true;
 }
@@ -538,6 +943,9 @@ bool od_claim_mode_before_sleep(void)
         return false;
     }
     count_disarm();
+    if (c.quar) {
+        quar_put();
+    }
     return true;
 }
 

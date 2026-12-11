@@ -1,4 +1,5 @@
 #include "od_sec2.h"
+#include "od_claim_app.h"
 #include "od_claim_mode.h"
 #include "od_diag.h"
 #include "od_fmt.h"
@@ -11,6 +12,7 @@
 #include "od_net_a.h"
 #include "od_net_g.h"
 #include "od_imgstore.h"
+#include "od_xfer.h"
 #include "od_action.h"
 #include "od_color.h"
 #include "opendisplay_led.h"
@@ -561,8 +563,9 @@ static void od_button_irq_callback(uint8_t int_no, void *context)
   dynamic_return[st->byte_index] = encoded;
   s_button_msd_dirty = true;
   /* Press edge only. A release is a separate trigger the table can ask for, and
-   * firing both on one entry would run every button action twice. */
-  if (logical_state != 0u) {
+   * firing both on one entry would run every button action twice. Not in claim mode, which
+   * runs none of the device's own content and reads the buttons itself (SECURITY_V2 7.11). */
+  if (logical_state != 0u && !od_claim_mode_active()) {
     od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << st->button_id));
   }
   app_proceed();
@@ -675,6 +678,87 @@ static void od_buttons_init_from_config(void)
     }
   }
   OD_DIAG("[OD][BTN] init done active_buttons=%u\r\n", (unsigned)s_button_count);
+}
+
+/* SECURITY_V2 7.11: the buttons od_buttons_init_from_config() registers from the config in
+ * use, by the same rules, without any the config flags as a power-off button. */
+uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap)
+{
+  const struct GlobalConfig *cfg = &s_od_global_config;
+  uint8_t registered = 0u;
+  uint8_t n = 0u;
+  uint8_t i;
+  uint8_t bi;
+
+  for (i = 0u; i < cfg->binary_input_count; i++) {
+    const struct BinaryInputs *input = &cfg->binary_inputs[i];
+    const uint8_t local_pins[8] = {
+      input->input_pin_1, input->input_pin_2, input->input_pin_3, input->input_pin_4,
+      input->input_pin_5, input->input_pin_6, input->input_pin_7, input->input_pin_8
+    };
+
+    if (input->input_type != 1u || input->button_data_byte_index >= sizeof(dynamic_return)) {
+      continue;
+    }
+    for (bi = 0u; bi < 8u && registered < (uint8_t)(sizeof(s_buttons) / sizeof(s_buttons[0])); bi++) {
+      const uint8_t bit = (uint8_t)(1u << bi);
+
+      if ((input->pins_used & bit) == 0u || local_pins[bi] == GPIO_PIN_UNUSED) {
+        continue;
+      }
+      registered++;
+      if ((input->power_off_flags & bit) != 0u) {
+        continue;
+      }
+      if (n >= cap) {
+        return n;
+      }
+      out[n].pin = local_pins[bi];
+      out[n].flags = (uint8_t)(((input->invert & bit) != 0u ? OD_HOLD_BTN_ACTIVE_LOW : 0u) |
+                               ((input->pullups & bit) != 0u ? OD_HOLD_BTN_PULL_UP : 0u) |
+                               ((input->pulldowns & bit) != 0u ? OD_HOLD_BTN_PULL_DOWN : 0u));
+      n++;
+    }
+  }
+  return n;
+}
+
+/* The refresh itself blocks the loop, which the hold sees as a gap in its samples. */
+bool od_claim_app_hold_blank(void)
+{
+  return od_xfer_active() || opendisplay_led_running();
+}
+
+bool od_claim_app_link_open(void)
+{
+  return g_connection != 0xFFu;
+}
+
+/* The superloop sleeps between events: while a claim hold is being watched, this timer wakes it
+ * every 10 ms so od_claim_mode_tick() samples the buttons. Off otherwise. */
+static sl_sleeptimer_timer_handle_t s_hold_timer;
+static bool s_hold_timer_on;
+
+static void hold_timer_cb(sl_sleeptimer_timer_handle_t *handle, void *data)
+{
+  (void)handle;
+  (void)data;
+  app_proceed();
+}
+
+static void hold_timer_service(void)
+{
+  const bool want = od_claim_mode_hold_wanted();
+
+  if (want == s_hold_timer_on) {
+    return;
+  }
+  if (want) {
+    (void)sl_sleeptimer_start_periodic_timer_ms(&s_hold_timer, 10u, hold_timer_cb, NULL, 0u, 0u);
+  } else {
+    (void)sl_sleeptimer_stop_timer(&s_hold_timer);
+  }
+  s_hold_timer_on = want;
 }
 
 static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
@@ -2275,6 +2359,7 @@ void opendisplay_ble_process(void)
   opendisplay_led_process();
   health_proven_store();
   od_claim_mode_tick();
+  hold_timer_service();
   if (s_config_changed) {
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();

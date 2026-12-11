@@ -168,6 +168,13 @@ bool od_sec2_dfu_needs_unlock(void);
  * this reply target. */
 bool od_sec2_session_live(const od_reply_t *rp);
 
+/* Kind HOLD (section 8.9). The accept hold completed: persist the claim that answered
+ * ACCEPT_PENDING. false = nothing was waiting, or the key could not be stored (the claim is
+ * then discarded as a failed one). The client's next CONFIRM collects the reply. */
+bool od_sec2_claim_accept(void);
+/* The accept window closed without the hold: the waiting claim is a failed claim. */
+void od_sec2_claim_accept_expired(void);
+
 /* Drop the session, the pending claim / handshake / rotation, reassembly and fragment output.
  * For disconnect and od_core_reset(). */
 void od_sec2_disconnect(void);

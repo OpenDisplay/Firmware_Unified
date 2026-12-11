@@ -53,6 +53,9 @@ struct od_sec2_claim_mode {
     bool     config_locked;  /* a code was rendered, or kind GESTURE */
     uint8_t  renders_left;   /* 3..0 */
     uint16_t window_s;       /* floor(remaining_ms / 1000) */
+    /* The two below are also reported while claim mode is not active. */
+    bool     hold;           /* kind HOLD; outside claim mode: the hold entry is armed */
+    bool     quarantined;    /* a session ended without a claim less than 10 minutes ago */
 };
 
 void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out);
@@ -63,7 +66,8 @@ enum od_sec2_claim_event {
     OD_SEC2_EV_EXHAUSTED,   /* ATTEMPTS_EXHAUSTED was answered: END(ATTEMPTS) */
     OD_SEC2_EV_EXIT,        /* SEC_CLAIM EXIT was answered: END(CANCEL) or END(CLAIMED) */
     OD_SEC2_EV_CLAIMED,     /* CONFIRM persisted the key */
-    OD_SEC2_EV_DISCONNECTED /* od_sec2_disconnect(): the application connection is gone */
+    OD_SEC2_EV_DISCONNECTED,/* od_sec2_disconnect(): the application connection is gone */
+    OD_SEC2_EV_ACCEPT       /* kind HOLD: CONFIRM verified, the claim waits for the accept hold */
 };
 
 void od_sec2_app_claim_event(enum od_sec2_claim_event ev, uint32_t arg);

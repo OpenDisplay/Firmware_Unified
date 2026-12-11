@@ -1,8 +1,10 @@
-/* od_hal_secret.h -- three small security records kept OUTSIDE the config record.
+/* od_hal_secret.h -- four small security records kept OUTSIDE the config record.
  *
- * SECURITY_V2 section 4.1: OS2K (the device key, 28 B), OS2S (state, 16 B) and OS2R (the factory
- * reset marker, 12 B). The record bytes, their magic and CRC are built and checked in shared code
- * (od_sec2_rec.c); the target only stores opaque blobs under three ids.
+ * SECURITY_V2 section 4.1: OS2K (the device key, 28 B), OS2S (state, 16 B), OS2R (the factory
+ * reset marker, 12 B) and OS2B (the claim-button snapshot, 26 B). The record bytes, their magic
+ * and CRC are built and checked in shared code (od_sec2_rec.c, od_claim_mode.c); the target only
+ * stores opaque blobs of at most 32 bytes under four ids. A target without buttons may refuse
+ * OS2B.
  *
  * READS SAY ONLY "GOT EXACTLY len BYTES" OR NOT. A missing object, a short one, a read error and a
  * backend that silently dropped a corrupt entry are deliberately the same answer: the boot decision
@@ -12,7 +14,7 @@
  * blob or the new one, never a mix. Erase of an absent id succeeds.
  *
  * Media: ESP32 NVS namespace "od_sec"; Nordic its own NVS ids (see the target file for the
- * H13 caveat); BG22 three NVM3 keys outside the config object.
+ * H13 caveat); BG22 NVM3 keys outside the config object.
  *
  * CONTEXT: main loop only, like od_hal_nvs. May block for a flash write.
  */
@@ -29,7 +31,8 @@ extern "C" {
 enum od_hal_secret_id {
     OD_HAL_SECRET_KEY = 0,     /* OS2K */
     OD_HAL_SECRET_STATE = 1,   /* OS2S */
-    OD_HAL_SECRET_MARKER = 2   /* OS2R */
+    OD_HAL_SECRET_MARKER = 2,  /* OS2R */
+    OD_HAL_SECRET_BUTTONS = 3  /* OS2B */
 };
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len);

@@ -27,6 +27,8 @@ hardware.
 |---|---|
 | **Firmware updates only on claimed devices.** An unclaimed device has no update path over the air, in normal mode as in claim mode: ENTER_DFU answers the new refusal `[FF][51][FC]` CLAIM_FIRST and every DFU transport stays shut (§ 3.4, § 6, § 6.1). A claimed device is unchanged: the sealed ENTER_DFU unlocks as before (decision 11) | maintainer decision; an open device could be given firmware by anyone in range, which then outlives any later claim |
 | **BG22: the health-forced AppLoader entry is open only while the running image is unproven**, i.e. has never served a GATT write since it was installed. Claimed and unclaimed alike (§ 6.1) | three silent links from any peer put a claimed device into an updater that takes unsigned images |
+| **Button claim, kind HOLD** (§ 7.11, § 8.9, § 13.3a): on a device whose stored config has a button, holding it for 3-8 s while a connection is open enters claim mode, and a second hold accepts the claim after the code check. Decisions 6 and 7 are revised for this kind only; devices without a button are unchanged. New: `OD_CLAIM_KIND_HOLD`, `OD_SEC_ERR_ACCEPT_PENDING` 0x10, dflags bit 4 HOLD, the OS2B record | maintainer decision; a claim that needs a hand on the device twice, without a power switch |
+| **Quarantine** (§ 7.12): for 10 minutes after any claim-mode session that ended without a claim, an unclaimed device refuses drawing and config writes with `[FF][cmd][FB]` QUARANTINED. A power cycle ends it | whoever made a claim fail cannot use the open device at once to draw a false code or change its config |
 
 ### Revision 5 (2026-11-11)
 
@@ -164,7 +166,9 @@ Made by the maintainer on 2026-11-10/11 and not re-argued here:
 6. **Claiming happens only in claim mode.** Claim mode is entered only by:
    - (a) a fresh device (first boot after flashing: no config, never claimed) or a factory-reset
      device;
-   - (b) a deliberate gesture: two quick power-cycles in a row.
+   - (b) a deliberate gesture: two quick power-cycles in a row;
+   - (c) *(revision 6)* on a device whose stored config has a button: holding that button for
+     3-8 s while a connection is open (§ 7.11).
 
    In claim mode:
    - external panel writes are refused;
@@ -174,7 +178,9 @@ Made by the maintainer on 2026-11-10/11 and not re-argued here:
 
    A 6-digit code derived from the key-exchange transcript is shown on the e-paper and **typed**
    into the client. This applies to every client, the website included.
-7. **No button press to accept a claim.**
+7. **No button press to accept a claim**, except in the button claim. *(Revision 6: a claim-mode
+   session entered by a button hold, kind HOLD, completes only after a second hold on the
+   device, § 8.9. FRESH and GESTURE sessions are unchanged: CONFIRM completes them.)*
 8. **No write-only secrets** on a claimed device. A sealed CONFIG_READ returns the full config,
    including the 0x27 key, the WiFi password and the FindMy keys (§ 10.3).
 9. **Secrets need a key.** An unclaimed device refuses to store a WiFi password or FindMy key
@@ -350,6 +356,35 @@ does. § 1.5 says the same in plain language.
     never appears on the SETUP, CODE or RESET screens (§ 7.8), so the claim's code check is
     unaffected. What this does not change: a radio-only attacker without sight of the panel gains
     nothing.
+21. **The button claim's residuals** (revision 6, § 7.11):
+    - **The first hold proves a hand on a button, not whose client is connected.** It counts on
+      any open connection. A peer that holds the one connection while the owner presses the
+      button is the peer in claim mode. The code check and the accept hold are what the owner
+      still controls: the code on the panel does not match a client that is not the owner's,
+      and the owner does not hold the button again for a code that does not match.
+    - **The accept hold does not say which claim it accepts.** It completes the claim that is
+      pending on the device. A MITM who relays the owner's claim is still caught only by the
+      code (as in every kind). An owner who holds the button without comparing the code accepts
+      whatever is pending.
+    - **The button set can be changed over the radio, then armed by a power cycle.** On an
+      unclaimed device anyone can write a config that adds or moves a button. Such a button
+      counts only after the next counted boot (the snapshot), which needs a person at the power
+      switch, or on nRF52 the brown-outs of item 18. A config that declares a pin an attacker
+      can drive electrically (a sensor line, a floating pad) as a button turns that pin into
+      the claim button after the owner's next power cycle.
+    - **A button on a long or exposed wire** is physical access by wire.
+    - **Electrical noise.** A refresh, an LED or a buzzer can couple into a button line. The
+      accept hold ignores samples taken during such activity and for a second after; the entry
+      hold does not, because the device's own activity cannot be told from a peer drawing
+      on purpose, and a false entry costs one claim-mode session and a quarantine, not a claim.
+    - **The quarantine is not a lock** (§ 7.12): reads, the claim handshake and the power
+      commands still run, the device's own content sources (the action table, a stored image
+      rotation) keep running, and it ends with a power cycle or after 10 minutes. It does not
+      survive power loss, and it starts over from 10 minutes after a reset that had no chance
+      to store the time served (watchdog, lock-up).
+    - **Denial of service**: a peer that holds the connection through the accept window makes
+      that claim fail (three per session), and each failed session quarantines the device for
+      10 minutes. Recovery is a power cycle.
 
 ### 1.5 In plain words: what this does not protect
 
@@ -579,6 +614,7 @@ error     [0xFF][cmd_lo][sub:1][err:1]                         4 bytes, always p
 | 0x0D | ATTEMPTS_EXHAUSTED | (new) The third code of this claim-mode session was used. Claim mode ends and the device reboots into normal mode. Gesture again to retry. |
 | 0x0E | LOCKED | (new) The key record is unreadable while the device has evidence of a claim (§ 10.1). Factory reset required. Unauthenticated, so treat it as advisory. |
 | 0x0F | WRONG_TRANSPORT | (new) A SEC_CLAIM, SEC_AUTH or SEC_KEY frame arrived over LAN (§ 12). |
+| 0x10 | **ACCEPT_PENDING** | (revision 6, provisional, in `shared/core/od_sec2_wire.h` until the canonical header carries it) CONFIRM on a kind-HOLD session: the tag was right, nothing is stored yet. The user holds the button on the device; the client sends the same CONFIRM again (§ 8.9). Not a failure and not counted. |
 
 ### 3.3 Handshake fragmentation (CLAIM and AUTH only)
 
@@ -636,6 +672,7 @@ Rules (normative, A18.4):
 | `[FF][cmd_lo][FE]` | frame too long (existing, `od_dispatch.c` `refuse_oversize`). **Sealed** when a session is live on this connection and the opcode is gated; plaintext when no session is live, and always for a plaintext-set opcode (§ 6 rule 1) | dispatcher |
 | **`[FF][cmd_lo][FD]`** | **CLAIM_MODE: refused because the device is in claim mode** (new, provisional, `OD_GATE_CLAIM_MODE`) | dispatcher gate, plaintext on an unclaimed device and sealed after the claim |
 | **`[FF][51][FC]`** | **CLAIM_FIRST: ENTER_DFU on an unclaimed device in normal mode** (revision 6, provisional, `OD_GATE_CLAIM_FIRST` in `shared/core/od_sec2_wire.h` until the canonical header carries it). The client offers to claim the device, then repeats ENTER_DFU sealed | dispatcher gate, plaintext |
+| **`[FF][cmd_lo][FB]`** | **QUARANTINED: an unclaimed device whose last claim-mode session ended without a claim less than 10 minutes ago** (revision 6, provisional, `OD_GATE_QUARANTINED`, same header). Sent for drawing and config writes (§ 7.12). The client tells the user to wait, to power-cycle the device, or to start a claim | dispatcher gate, plaintext |
 | `[FF][cmd_lo][F1..F3]` inside a sealed D->H frame | RECORD / REPLAY / INTEGRITY (§ 9.5) | record layer |
 | `[FF][cmd_lo][sub][err]` | SEC opcode error (§ 3.2) | SEC handlers |
 
@@ -661,7 +698,7 @@ are adopted (plan WP0).
 
 ### 4.1 Persistent and volatile state
 
-Three small records live **outside** the config record, through the new secret-record HAL (plan
+Four small records live **outside** the config record, through the new secret-record HAL (plan
 WP2):
 
 | Record | Layout | Written |
@@ -669,6 +706,7 @@ WP2):
 | **OS2K** key | `"OS2K"(4) \| ver 0x02 \| origin (1: 0x01 CLAIMED, 0x02 LEGACY) \| gen (2 LE) \| K_dev (16) \| crc32 (4)` = 28 B | claim, migration, rotation; erased by UNCLAIM and factory reset |
 | **OS2S** state | `"OS2S"(4) \| ver 0x01 \| flags (1) \| short_boots (1) \| reserved (1) \| key_gen (2 LE) \| reserved (2) \| crc32 (4)` = 16 B. flags: bit0 FRESH, bit1 LEGACY_SECRETS (accepted at the first 3.0 boot), bit2 MIGRATED (first 3.0 boot done), bit3 PURGE (superseded secrets still in the raw medium, § 10.4a; revision 4, internal), others 0 | first 3.0 boot; the gesture counter (§ 7.2); claim-mode end (clears FRESH); key_gen on claim/rotation; set FRESH by factory reset |
 | **OS2R** reset marker | FACTORY_RESET.md § 5.2 | factory reset only |
+| **OS2B** button snapshot (revision 6) | `"OS2B"(4) \| ver 0x01 \| n (1, 0..8) \| 8 x { pin (1), flags (1: bit0 pressed-is-low, bit1 pull-up, bit2 pull-down) } \| crc32 (4)` = 26 B | at a counted boot, and only when the config's buttons differ from it; erased when the config has none (§ 7.11). Not on a target without buttons |
 
 crc32 is ISO-HDLC, as in `od_config_store`, over all preceding bytes of the record. A record
 whose magic, version, length or CRC is wrong, or whose read fails, or that is missing, is **NOT
@@ -732,7 +770,8 @@ address) is independent of the uid. It is the only identity drawn on setup scree
 | 1 | HAS_RESET_PIN | the reset pin is enabled in 0x27 |
 | 2 | KEY_LEGACY | K_dev's origin is LEGACY, i.e. migrated from 2.x. **Always 0 in a claim transcript** |
 | 3 | CLAIM_MODE_FRESH | in a claim transcript: this claim-mode session is FRESH (config writes were allowed). 0 in auth |
-| 4-7 | reserved | 0 |
+| 4 | HOLD | (revision 6, provisional, `OD_SEC2_DFLAG_HOLD`) in a claim transcript: this claim-mode session is kind HOLD, so CONFIRM answers ACCEPT_PENDING until the accept hold (§ 8.9). In SEC_STATUS: the same in claim mode; outside claim mode on an unclaimed device, the button hold is armed (the device has a usable button, § 7.11). 0 in auth and on a claimed device |
+| 5-7 | reserved | 0 |
 
 Both sides use the dflags byte **received in this handshake** (the device's reply) for Tc / Ta
 (A18.11).
@@ -1086,6 +1125,7 @@ or LOCKED device never enters claim mode (§ 7.6).
 | **FRESH** | `OS2S.FRESH = 1`, **or** the device is virgin. Virgin means: OS2S not valid, OS2K not valid, and either no config record or only a config provisioned this boot from factory data (ESP32 `tryProvisionFactoryEmbed`, Nordic `factory_config.c`). A config an installer wrote to the ESP32 `odfactory` partition or put in the Nordic second image slot (`tryProvisionFactorySlot`) does not count: that device is not virgin and enters claim mode only by the gesture. A virgin device first writes `OS2S {FRESH, MIGRATED}` |
 | **GESTURE** | this boot's reset cause is counted (§ 7.2) and `OS2S.short_boots ≥ 1` |
 | **CONTINUE** | the reset cause is SOFTWARE and a valid OS2C record is in retained RAM. This is the same session after a planned reboot (§ 7.3) |
+| **HOLD** (revision 6) | not evaluated at boot: in normal mode, the button hold of § 7.11 writes an OS2C record of kind HOLD and resets, and that boot takes the CONTINUE row as the session's first |
 
 Consequences:
 
@@ -1212,7 +1252,9 @@ ENTER(kind)
   FRESH / GESTURE:  new session  renders_used = 0, restarts_used = 0,
                                   config_locked = (kind == GESTURE)
   CONTINUE:         session from OS2C; restarts_used += 1
+                    (not for the reset that the button hold itself made, § 7.11)
                     if restarts_used > 3: END(RESTART_CAP) without drawing
+  HOLD:             always through CONTINUE; config_locked = 1 from the start
   deadline = now + 600 s
   draw the SETUP screen (§ 7.8) if HAS_PANEL, else start the LED/buzzer pattern (§ 7.7)
   start BLE; MSD status bit 2 = 1; do NOT start WiFi; action runner off; no deep sleep;
@@ -1226,6 +1268,10 @@ IN CLAIM MODE (device unclaimed)
      (a pending claim extends the deadline to its own CONFIRM timeout, § 17)
   CMD_REBOOT, or the reboot that applies a config write               -> write OS2C; software reset (-> CONTINUE)
   CONFIRM ok + persisted                                             -> CLAIMED, still in claim mode
+  kind HOLD: CONFIRM ok                                              -> ACCEPT_PENDING, accept window (§ 8.9)
+     the accept hold                                                 -> persisted: CLAIMED, still in claim mode
+     the window closes, or the link drops                            -> the claim ended without success
+  every END without a claim                                          -> quarantine (§ 7.12)
 
 IN CLAIM MODE (device now claimed; the claiming connection holds a session)
   the CM refusals of § 6 still apply (sealed FD); config writes are allowed in the session
@@ -1606,6 +1652,85 @@ REWRITE_ALLOWED is not reused; `OD_SECURITY_FLAG_NO_RESET_PATTERN` in
 - **On (the default).** Physical access to the power supply is a factory reset: a DoS, never a
   data leak (§ 1.4 item 19).
 
+### 7.11 The button claim: kind HOLD (revision 6)
+
+For a device whose stored config has a button, and for nothing else: a device without one, and
+a target without buttons (Telink), behaves as before.
+
+**The pattern**, on one button: released for at least 1 s, then held for at least 3 s and less
+than 8 s, then released for at least 0.5 s. It is sampled every 10 ms and debounced over 5
+samples (50 ms), with the machine of the reset pin (FACTORY_RESET.md § 3.1). A button still
+down at 8 s is **stuck**: it is ignored until the attempt starts over (the next connection for
+the entry hold, the next accept window for the accept hold). Every button is judged on its
+own; one completed pattern is enough.
+
+**Which buttons.** A button counts only if it is in both:
+- the **snapshot** OS2B (§ 4.1): the config's buttons as of the last *counted* boot (power-on
+  or the reset pin, § 7.2), stored beside OS2S and rewritten only when it changed;
+- the config in use now, with the same pin, polarity and pulls.
+
+So a button removed from the config stops counting at once, and a button added or changed over
+the radio starts counting only after a person has cycled the power. A button that switches the
+device off (the `power_off` flag of 0x25, or the button of a power latch) is never a claim
+button, so the hold cannot switch the device off. At most 8 buttons are watched.
+
+**Entry.** An UNCLAIMED device in normal mode that completes the pattern **while a BLE
+connection is open** enters claim mode, kind HOLD. The whole pattern must happen on that
+connection: the machines start over when a connection opens (compile-time
+`OD_CM_HOLD_NEEDS_LINK`, default 1; 0 lets the hold count without a connection). The device
+samples only while that is so, so an idle device pays nothing. Entry samples are **not**
+blanked by the device's own activity (§ 1.4 item 21).
+
+Entry is a software reset: the device writes an OS2C record of kind HOLD to retained RAM and
+resets, and the boot takes the CONTINUE row of § 7.1. That boot is the session's first: it is
+not counted as a restart. If the record cannot be written, nothing happens. The connection
+drops with the reset; the client reconnects and finds claim mode (MSD bit 2, SEC_STATUS).
+`config_locked` is 1 from the start, as in GESTURE: config writes are refused.
+
+**After a wake by button.** When the reset cause is a wake from deep sleep, System OFF or EM4
+and a snapshot button is down at boot, that button's hold starts at boot: the released-first
+second is skipped, and it is sampled without a connection for up to 9.5 s. A connection must
+still be open when the pattern completes. A button that is also the 0x27 reset pin is read
+by the reset-pin check first (FACTORY_RESET.md § 3.1): a hold from a wake is consumed there,
+and 5 s of it is a factory reset. For the claim, such a button is pressed once the device runs.
+
+**Otherwise a HOLD session is a claim-mode session**: the allow-list of § 7.4, the 10 minutes,
+three code renders and three restarts are the same, and BEGIN and NONCE are unchanged. What
+differs is the end of the claim (§ 8.9), and that the claim counts toward the caps when the
+accept hold does not come.
+
+The client learns the kind from dflags bit 4 (§ 4.4): in SEC_STATUS before it starts, and in
+the BEGIN reply, which is in the transcript.
+
+### 7.12 Quarantine (revision 6)
+
+Every claim-mode session that ends **without a claim** (EXIT, three failed codes, the timeout,
+the restart cap), of every kind, puts the device in quarantine for 10 minutes
+(`OD_CM_QUARANTINE_MS`). The device is unclaimed and in normal mode, and refuses with
+`[FF][cmd][FB]` (§ 3.4):
+
+- everything claim mode refuses (§ 7.4): uploads, LED, buzzer, NFC, and the rest of that list;
+- config writes (CONFIG_WRITE, CONFIG_CHUNK, CONFIG_CLEAR).
+
+It still runs CONFIG_READ, REBOOT, SEC_STATUS, the SEC opcodes, FIRMWARE_VERSION, READ_MSD and,
+unlike claim mode, POWER_OFF and DEEP_SLEEP. ENTER_DFU keeps its own refusal (FC, § 6.1).
+
+Why: the peer that made the claim fail (by holding the connection, by sending wrong tags, by
+EXIT) would otherwise have an open device a few seconds later, with the owner still looking at
+it: it could draw a screen that imitates the CODE screen, or rewrite the drive configuration.
+
+The quarantine lives in retained RAM, in the OS2C record's place (kind byte 0xF0, the seconds
+left). It continues after every reset that is not counted (software, watchdog, lock-up, a
+wake), with the time left as last stored: at its start, and before a planned reboot or sleep.
+It ends:
+- after its 10 minutes;
+- at a counted boot (a person at the power switch or the reset pin), and with any loss of
+  power;
+- when claim mode is entered again, by a new button hold or the gesture. That session is a
+  normal one, and if it ends without a claim the 10 minutes start again.
+
+A claimed device is never quarantined. Limits: § 1.4 item 21.
+
 ## 8. Claim protocol — `CMD_SEC_CLAIM` 0x0055
 
 ### 8.1 Messages
@@ -1777,6 +1902,7 @@ display stays blank" for every preset tried:
 
 - Each sub is accepted once per pending claim, in the order BEGIN → NONCE → CONFIRM. A repeated
   NONCE or CONFIRM is BAD_STATE and discards the claim, so W is computed exactly once per k_wrap.
+  The one exception is CONFIRM in a kind-HOLD session, which is repeated by design (§ 8.9).
 - One pending claim at a time, on the one connection. **A new BEGIN discards the pending claim and
   generates a new K_new.** A pending claim is also discarded on:
   - disconnect;
@@ -1808,6 +1934,7 @@ display stays blank" for every preset tried:
 | CONFIRM more than 300 s after the NONCE reply | EXPIRED (discards) |
 | CONFIRM with a wrong tag | AUTH_FAILED (discards; counts in the rate limiter) |
 | CONFIRM, OS2K persist fails | STORAGE_ERROR (discards; unclaimed) |
+| kind HOLD: CONFIRM with the right tag, before the accept hold | ACCEPT_PENDING (nothing discarded, not counted; § 8.9) |
 | ABORT with nothing pending | empty reply |
 | ECC/RNG failure at any step | CRYPTO_ERROR (discards) |
 | a display pass or flash erase holds the device | BUSY (counts in the rate limiter, revision 4) |
@@ -1823,6 +1950,46 @@ display stays blank" for every preset tried:
 - Why BUSY counts: otherwise a peer can repeat BEGIN/HELLO during every refresh without limit.
   A well-behaved client retries a BUSY after the pass (a few seconds), so the ten-per-minute
   budget is not reached in normal use.
+
+### 8.9 Kind HOLD: accept pending (revision 6)
+
+In a claim-mode session of kind HOLD (dflags bit 4 in the BEGIN reply), a CONFIRM with the right
+tag does **not** complete the claim:
+
+1. The device verifies tag_c as always. A wrong tag is AUTH_FAILED and discards the claim.
+2. With the right tag it stores nothing, answers the error frame
+   `[FF][55][03][10]` **ACCEPT_PENDING**, and opens the **accept window**: 60 s
+   (`OD_CM_ACCEPT_MS`), tied to this connection. The claim-mode deadline is extended to cover
+   it. The 300 s NONCE→CONFIRM limit no longer applies to this claim.
+3. The user, who has compared the code, holds a claim button on the device: the pattern of
+   § 7.11. During the window the device stops its claim-mode LED pattern and suppresses button
+   feedback. Samples taken while the device drives its panel, an LED or its buzzer, and for 1 s
+   after (and for 1 s after the window opens), are ignored: the pattern starts over. A pause of
+   more than 100 ms between samples counts as such activity.
+4. When the pattern completes, the device persists the claim exactly as CONFIRM does in the
+   other kinds (§ 8.2): OS2K, OS2S, CLAIMED, the 0x27 at rest. It sends nothing by itself.
+5. The client **sends the same CONFIRM again**, with the same tag_c, until it gets an answer
+   other than ACCEPT_PENDING. One request every 1-2 s is enough. Before the hold the answer is
+   ACCEPT_PENDING again, and nothing is counted. After it, the answer is the normal CONFIRM
+   reply `[tag_d][timeout_s]`, and the session is live. That reply is given once, to the
+   connection that claimed.
+
+The claim ends **without success**, as a failed claim that counts toward the three renders
+(§ 7.5), when:
+- the window closes before the pattern completes. The next CONFIRM answers BAD_STATE, or
+  ATTEMPTS_EXHAUSTED if it was the third code;
+- the connection drops while the claim is pending;
+- a CONFIRM with a wrong tag, an ABORT, or a new BEGIN arrives;
+- the key cannot be stored when the hold completes (the next CONFIRM answers BAD_STATE).
+
+If the connection drops **after** the hold and before the client collected the reply, the
+device is claimed and the client holds K_new as a candidate (§ 8.8): it authenticates with
+SEC_AUTH, which confirms the key. A CONFIRM on another connection gets ALREADY_CLAIMED. A client
+therefore keeps K_new as a candidate from the first ACCEPT_PENDING on, exactly as it does from
+the moment it sends CONFIRM in the other kinds.
+
+No new SEC_CLAIM sub is used. A client that does not know ACCEPT_PENDING reports a failed
+claim; the device then times the window out, which costs one of the three codes.
 
 ### 8.8 Client key retention (normative for every client, review A2)
 
@@ -2620,6 +2787,27 @@ user has just seen the device draw.
 4. The device enters GESTURE claim mode, with config writes refused, and draws SETUP.
 5. Steps 7-11 of § 13.1.
 
+### 13.3a Claiming with a button (kind HOLD, revision 6)
+
+For a configured, unclaimed device with a button (SEC_STATUS dflags bit 4 set in normal mode).
+The power-cycle gesture of § 13.3 keeps working on such a device.
+
+1. The client connects and reads SEC_STATUS: UNCLAIMED, not in claim mode, dflags bit 4.
+2. It asks the user to hold the button for about 5 seconds and let go, and keeps the connection
+   open.
+3. The device resets into claim mode, kind HOLD, and draws SETUP. The connection drops; the
+   client reconnects (MSD bit 2) and reads SEC_STATUS: claim mode, CONFIG_LOCKED, dflags bit 4.
+4. BEGIN, NONCE; the device draws the code; the user types it; the client sends CONFIRM.
+5. The device answers ACCEPT_PENDING. The client stores K_new as a candidate and asks the user
+   to hold the button again for about 5 seconds. It repeats CONFIRM every 1-2 s.
+6. After the hold, CONFIRM returns `[tag_d][timeout_s]`. The client verifies tag_d, confirms the
+   key, and continues as in § 13.1 from step 9.
+7. Unhappy paths: no hold within 60 s, or a dropped connection before it, is a failed claim
+   (the client may start again with BEGIN while codes are left); a dropped connection after it
+   leaves a claimed device that the candidate key opens (§ 8.9). A session that ends without a
+   claim leaves the device quarantined for 10 minutes (§ 7.12): the client says so when it
+   sees `[FF][cmd][FB]`, and offers a new hold or a power cycle.
+
 ### 13.4 Upgrading from 2.x to 3.0: when is the gesture needed?
 
 | 2.x device | After the 3.0 OTA | Drive packets | Gesture needed? |
@@ -2793,6 +2981,9 @@ plaintext without a session:
 | bad tags per session | 3 → teardown |
 | counters | 1 .. 0xFFFFFFFE per direction; then teardown and a new HELLO |
 | END reply flush before the reboot | ≤ 500 ms |
+| button hold (§ 7.11) | released ≥ 1 000 ms, held ≥ 3 000 ms and < 8 000 ms, released ≥ 500 ms; 10 ms samples, 50 ms debounce |
+| accept window (§ 8.9) | 60 s from the first ACCEPT_PENDING; accept samples ignored during panel, LED or buzzer activity and for 1 000 ms after |
+| quarantine (§ 7.12) | 600 s after a claim-mode session that ended without a claim; ends at a counted boot |
 | factory-reset pattern | the fifth counted power-on after four on-periods of 2 000-9 999 ms (§ 7.10) |
 | BEGIN / HELLO during a display pass | answered at once with BUSY (0x0C); nothing pending changes; **counts one rate-limit event** (revision 4). The client retries after the pass (a few seconds). **Only observable on a link that is already open**: on BG22 a new client sees no adverts for the length of the refresh instead (next row) |
 | BG22: advertising during a refresh with no link open | connectable advertising is paused for the refresh, **about 24 s** on the M3 Pro 2.9in BWRY after a config write or at boot (measured). A client allows at least 30 s to find the device again after a config write, or retries |
@@ -2987,9 +3178,11 @@ boards that need it).
 
 ### B.2 Button press to accept a claim
 
-Excluded by the maintainer (decision 7). It would turn first-claimer-wins from "detected" into
-"prevented" on reset-pin boards (review R1). Claim mode narrows the exposure to a physically
-started window instead.
+**Adopted in revision 6 for kind HOLD only** (§ 7.11, § 8.9): a claim-mode session entered by a
+button hold completes only after a second hold. For FRESH and GESTURE sessions it stays
+excluded (decision 7): those are entered at the power switch, and a device without a button
+has no other way. Where it applies, it turns first-claimer-wins from "detected" into
+"prevented" for an attacker who cannot touch the device (review R1).
 
 ### B.3 Binding the DFU unlock to the unlocking connection
 

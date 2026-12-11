@@ -233,3 +233,8 @@ void opendisplay_led_process(void)
   s_timer_due = false;
   led_pump();
 }
+
+bool opendisplay_led_running(void)
+{
+  return s_running;
+}

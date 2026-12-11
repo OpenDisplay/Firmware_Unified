@@ -111,7 +111,7 @@ bool od_cmd_mutates_config(uint16_t cmd) { (void)cmd; return false; }
 static uint32_t g_now_ms = 1000u;
 static const struct SecurityConfig *g_app_sec;
 static struct od_sec2_claim_mode g_cm;
-static unsigned g_ev[6];
+static unsigned g_ev[7];
 static bool g_busy;
 static uint32_t g_ev_code;
 static bool g_scrub_ok = true;
@@ -1008,6 +1008,128 @@ static void test_enter_dfu(void)
     CHECK(g_hook_calls == 1u && g_hook_cmd == CMD_ENTER_DFU && g_hook_sealed);
 }
 
+/* Kind HOLD (SECURITY_V2 8.9): a verified CONFIRM waits for the accept hold. */
+static void hold_setup(void)
+{
+    setup(false);
+    g_cm.active = true;
+    g_cm.hold = true;
+    g_cm.config_locked = true;
+    g_cm.renders_left = 3u;
+}
+
+static void test_claim_hold(void)
+{
+    struct od_sec2_key_rec k;
+    const uint8_t ok[3] = { 0x00u, (uint8_t)CMD_REBOOT, 0x00u };
+    uint8_t s[2] = { 0x00u, (uint8_t)CMD_SEC_STATUS };
+
+    CASE("HOLD: a valid CONFIRM answers ACCEPT_PENDING and persists nothing");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    CHECK((C.dflags & OD_SEC2_DFLAG_HOLD) != 0u);          /* in the transcript */
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && !g_secret[0].present);
+    CHECK(!od_sec2_session_live(&BLE));
+    CHECK(g_ev[OD_SEC2_EV_ACCEPT] == 1u && g_ev[OD_SEC2_EV_CLAIMED] == 0u);
+    CHECK(send(&BLE, s, 2u) == 1u && f0[3] == OD_SEC2_STATE_CLAIM_PENDING);
+    CHECK((f0[17] & OD_SEC2_DFLAG_HOLD) != 0u);
+
+    CASE("HOLD: the same CONFIRM again, before the hold: ACCEPT_PENDING, no second event");
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ACCEPT_PENDING);
+    live_advance(OD_SEC2_NONCE_TO_CONFIRM_MS + 1000u);     /* the accept window is the app's */
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ACCEPT_PENDING);
+    CHECK(g_ev[OD_SEC2_EV_ACCEPT] == 1u && od_sec2_state() == OD_SEC2_UNCLAIMED);
+    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 0u);
+
+    CASE("HOLD: the accept hold persists; the repeated CONFIRM collects the reply and the session");
+    CHECK(od_sec2_claim_accept());
+    CHECK(od_sec2_state() == OD_SEC2_CLAIMED && g_ev[OD_SEC2_EV_CLAIMED] == 1u);
+    CHECK(g_rest_syncs == 1u && !od_sec2_session_live(&BLE));
+    CHECK(!od_sec2_claim_accept());                        /* once */
+    CHECK(sec2c_claim_confirm(&C, &BLE) == 0);
+    CHECK(od_sec2_session_live(&BLE));
+    CHECK(od_sec2_os2k_decode(g_secret[0].data, &k) && k.origin == OD_SEC2_ORIGIN_CLAIMED &&
+          memcmp(k.key, C.k_dev, 16u) == 0);
+    CHECK(send_sealed(CMD_REBOOT, NULL, 0u) == 1u && reply_is(ok, 3u));
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ALREADY_CLAIMED);   /* collected once */
+
+    CASE("HOLD: the reply is lost with the link, the key authenticates");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    CHECK(od_sec2_claim_accept());
+    od_sec2_disconnect();
+    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 0u);
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ALREADY_CLAIMED);
+    memcpy(C.k_dev, C.p_knew, 16u);
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+
+    CASE("HOLD: only the claiming connection collects");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    CHECK(od_sec2_claim_accept());
+    CHECK(sec2c_claim_confirm(&C, &BLE2) == OD_SEC_ERR_ALREADY_CLAIMED);
+    CHECK(sec2c_claim_confirm(&C, &BLE) == 0);
+
+    CASE("HOLD: the window closes without a hold: a failed claim, counted, nothing stored");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    od_sec2_claim_accept_expired();
+    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u && od_sec2_state() == OD_SEC2_UNCLAIMED);
+    CHECK(!g_secret[0].present && !od_sec2_claim_accept());
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_BAD_STATE);
+    od_sec2_claim_accept_expired();                        /* nothing waiting: nothing happens */
+    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u);
+
+    CASE("HOLD: a disconnect while waiting is a failed claim");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    od_sec2_disconnect();
+    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u && !od_sec2_claim_accept());
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+
+    CASE("HOLD: the third pending claim that fails answers nothing more: ATTEMPTS_EXHAUSTED");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    od_sec2_claim_accept_expired();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    od_sec2_claim_accept_expired();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    CHECK(g_cm.renders_left == 0u && g_ev[OD_SEC2_EV_EXHAUSTED] == 0u);
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ACCEPT_PENDING);   /* still collectable */
+    od_sec2_claim_accept_expired();
+    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 3u && g_ev[OD_SEC2_EV_EXHAUSTED] == 1u);
+
+    CASE("HOLD: a wrong tag is AUTH_FAILED before any wait; a wrong tag while waiting ends the claim");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, true) == OD_SEC_ERR_AUTH_FAILED);
+    CHECK(g_ev[OD_SEC2_EV_ACCEPT] == 0u);
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    C.p_tag[3] ^= 1u;
+    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_AUTH_FAILED);
+    CHECK(!od_sec2_claim_accept() && od_sec2_state() == OD_SEC2_UNCLAIMED);
+
+    CASE("HOLD: a storage failure at the accept hold discards the claim");
+    hold_setup();
+    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
+    g_secret_fail_after = 0;
+    CHECK(!od_sec2_claim_accept());
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && g_ev[OD_SEC2_EV_DISCARDED] == 1u);
+
+    CASE("HOLD armed, outside claim mode: SEC_STATUS carries the bit, a claimed device never");
+    setup(false);
+    g_cm.hold = true;
+    CHECK(send(&BLE, s, 2u) == 1u && (f0[17] & OD_SEC2_DFLAG_HOLD) != 0u);
+    g_cm.hold = false;
+    CHECK(send(&BLE, s, 2u) == 1u && (f0[17] & OD_SEC2_DFLAG_HOLD) == 0u);
+
+    CASE("the other kinds are unchanged: CONFIRM persists at once");
+    setup(false);
+    g_cm.active = true;
+    g_cm.renders_left = 3u;
+    CHECK(sec2c_claim(&C, &BLE, false) == 0);
+    CHECK((C.dflags & OD_SEC2_DFLAG_HOLD) == 0u && g_ev[OD_SEC2_EV_ACCEPT] == 0u);
+}
+
 static void test_claim(void)
 {
     struct od_sec2_key_rec k;
@@ -1326,6 +1448,7 @@ int main(void)
     test_plaintext_set();
     test_enter_dfu();
     test_claim();
+    test_claim_hold();
     test_sec_key();
     test_ident_and_klan();
     printf("sec2: %u checks, %u failures\n", g_checks, g_failures);
