@@ -250,7 +250,7 @@ add_executable(od_xfer_info_test xfer_test.c)
 target_link_libraries(od_xfer_info_test od_shared)
 add_test(NAME xfer_info COMMAND od_xfer_info_test)
 
-add_executable(od_xfer_silabs_test xfer_silabs_test.c)
+add_executable(od_xfer_silabs_test xfer_silabs_test.c imgstore_app_test_stub.c)
 target_link_libraries(od_xfer_silabs_test od_shared_silabs)
 add_test(NAME xfer_silabs COMMAND od_xfer_silabs_test)
 
@@ -283,6 +283,7 @@ target_link_libraries(od_pipe_w16_test od_shared_pipe_w16)
 add_test(NAME pipe_w16 COMMAND od_pipe_w16_test)
 
 add_executable(od_pipe_off_test
+    imgstore_app_test_stub.c
     pipe_off_test.c od_xfer_app_test_stub.c)
 target_link_libraries(od_pipe_off_test od_shared_silabs)
 add_test(NAME pipe_off COMMAND od_pipe_off_test)
@@ -328,6 +329,12 @@ add_test(NAME config_store COMMAND od_config_store_test)
 add_executable(od_config_store_cap_test config_store_test.c)
 target_link_libraries(od_config_store_cap_test od_shared_silabs)
 add_test(NAME config_store_cap COMMAND od_config_store_cap_test)
+
+add_executable(od_odf_test odf_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ../../shared/core/od_cfg_index.c)
+target_link_libraries(od_odf_test od_shared)
+add_test(NAME odf COMMAND od_odf_test)
 
 # i2c_contract: shared/hal/od_hal_i2c.h as an EXECUTABLE contract. The assertions are about
 # framing and bus selection -- where STOPs fall, and which pins an operation reaches -- because
@@ -461,6 +468,7 @@ add_test(NAME silabs_purge COMMAND od_silabs_purge_test)
 add_executable(od_silabs_slot_draw_test
     silabs_slot_draw_test.c
     silabs_slot_draw_stubs.c
+    ../../targets/efr32bg22-slc/od_cmd_silabs.c
     ${OD_SHARED_SOURCES_APP_FLASH_RAW}
     ../../targets/efr32bg22-slc/od_cmd_flash.c
     nvs_empty_test_stub.c
@@ -475,7 +483,10 @@ target_include_directories(od_silabs_slot_draw_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
     ../../targets/efr32bg22-slc
     ../../third_party)
-target_compile_definitions(od_silabs_slot_draw_test PRIVATE OD_BG22_DIAG=0)
+target_compile_definitions(od_silabs_slot_draw_test PRIVATE
+    OD_BG22_DIAG=0 OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS)
+target_compile_options(od_silabs_slot_draw_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_slot_draw_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_slot_draw_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_slot_draw COMMAND od_silabs_slot_draw_test)
 
@@ -485,19 +496,40 @@ foreach(target IN ITEMS silabs nordic)
     add_executable(${flash_test}
         flash_cmd_test.c
         ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+        ${OD_SHARED_SOURCES_APP_XFER}
+        ../../shared/core/od_cmd.c
+        ../../shared/core/od_reply.c
+        ../../shared/core/od_txq.c
+        ../../shared/core/od_config_asm.c
         ../../shared/core/od_color.c
         ../../shared/core/od_config_store.c
-        ../../shared/core/od_imgstore.c)
+        ../../shared/core/od_imgstore.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_config_tlv.c
+        nvs_empty_test_stub.c)
     target_include_directories(${flash_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
     if(target STREQUAL "silabs")
-        target_sources(${flash_test} PRIVATE ../../targets/efr32bg22-slc/od_cmd_flash.c)
-        target_compile_definitions(${flash_test} PRIVATE ${OD_PROFILE_SILABS} OD_TEST_NORDIC=0)
+        target_sources(${flash_test} PRIVATE
+            ../../targets/efr32bg22-slc/od_cmd_flash.c
+            ../../targets/efr32bg22-slc/od_cmd_silabs.c
+            ../../targets/efr32bg22-slc/opendisplay_pipe.c
+            fake_silabs/fake_silabs_bgapi.c)
+        target_include_directories(${flash_test} PRIVATE
+            ../../targets/efr32bg22-slc fake_silabs)
+        target_compile_definitions(${flash_test} PRIVATE ${OD_PROFILE_SILABS} OD_TEST_NORDIC=0
+            OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS)
     else()
         target_sources(${flash_test} PRIVATE
             ../../targets/nordic-zephyr/src/od_cmd_flash.c
-            ../../targets/nordic-zephyr/src/opendisplay_display.c)
+            ../../targets/nordic-zephyr/src/od_cmd_config.c
+            ../../targets/nordic-zephyr/src/opendisplay_display.c
+            ../../targets/nordic-zephyr/src/opendisplay_pipe.c
+            ../../targets/nordic-zephyr/src/od_inflate_app.c
+            ${OD_SHARED_SOURCES_APP_RXQ}
+            ${OD_SHARED_SOURCES_APP_INFLATE}
+            ../../shared/core/od_zlib_inflate.c)
         target_include_directories(${flash_test} PRIVATE
-            ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
+            ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
             OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)

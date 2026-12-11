@@ -360,45 +360,39 @@ static uint8_t s_button_count;
 static volatile bool s_button_msd_dirty;
 
 static sl_status_t build_and_apply_adv(uint8_t adv_set, const char *name, bool quick);
-/* Mount the image store. Geometry-hashed so a board re-provisioned onto a different panel
- * reformats rather than serving plane sets that would render as noise. */
-static void od_mount_imgstore(void)
+static bool od_imgstore_pins(od_hal_spi_pins_t *pins)
 {
-  const struct DisplayConfig *d0 =
-      (s_od_global_config.display_count > 0u) ? &s_od_global_config.displays[0] : NULL;
-  const struct FlashConfig *fc = NULL;
   for (uint8_t i = 0; i < s_od_global_config.flash_config_count; i++) {
-    const struct FlashConfig *record = &s_od_global_config.flash_configs[i];
-    if (record->flash_ic_type == OD_FLASH_IC_AUTO &&
-        (record->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
-      fc = record;
-      break;
-    }
-  }
-  if (d0 != NULL && fc != NULL) {
-    od_color_geometry_t g;
-    if (od_color_display_geometry(d0, d0->color_scheme, &g)
-        == OD_COLOR_OK) {
-      const od_hal_spi_pins_t pins = {
+    const struct FlashConfig *fc = &s_od_global_config.flash_configs[i];
+    if (fc->flash_ic_type == OD_FLASH_IC_AUTO && (fc->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
+      *pins = (od_hal_spi_pins_t){
         .mosi = fc->mosi_pin, .miso = fc->miso_pin,
         .sck = fc->sck_pin, .cs = fc->cs_pin,
       };
-      const uint32_t ghash = ((uint32_t)d0->pixel_width << 16) ^
-                             ((uint32_t)d0->pixel_height << 4) ^
-                             (uint32_t)d0->color_scheme;
-      (void)od_imgstore_mount(&pins, ghash, g.total_bytes);
+      return true;
     }
+  }
+  return false;
+}
+
+static void od_mount_imgstore(void)
+{
+  od_hal_spi_pins_t pins;
+  od_color_geometry_t g;
+  const struct DisplayConfig *d = &s_od_global_config.displays[0];
+
+  if (s_od_global_config.display_count > 0u && od_imgstore_pins(&pins) &&
+      od_color_display_geometry(d, d->color_scheme, &g) == OD_COLOR_OK &&
+      !od_imgstore_mount(&pins, od_cfg_frame_identity(d), g.total_bytes)) {
+    od_imgstore_unmount();
   }
 }
 
-/* FACTORY_RESET.md R5a: every slot. A store that is not configured or does not mount has
- * nothing to erase. */
 bool opendisplay_ble_erase_images(void)
 {
-  if (!od_imgstore_status()->mounted) {
-    od_mount_imgstore();
-  }
-  return !od_imgstore_status()->mounted || od_imgstore_erase_all();
+  od_hal_spi_pins_t pins;
+
+  return !od_imgstore_pins(&pins) || od_imgstore_erase_part(&pins);
 }
 
 static sl_status_t od_apply_advertising_timing(uint8_t adv_handle, uint32_t now_ms);
@@ -1643,6 +1637,7 @@ const struct GlobalConfig *opendisplay_get_global_config(void)
 
 void opendisplay_ble_reload_config_from_nvm(void)
 {
+  od_imgstore_unmount();
   if (!loadGlobalConfig(&s_od_global_config)) {
     OD_DIAG("[OD] config: reload after save failed\r\n");
   }
@@ -1666,6 +1661,7 @@ void opendisplay_ble_reload_config_from_nvm(void)
 
   od_buttons_init_from_config();
   opendisplay_display_park_pins();
+  od_mount_imgstore();
   opendisplay_led_init();
   /* A live config change is a reboot as far as a host is concerned, as on nordic-zephyr and
    * esp32-idf: the flag tells a scanner that kept the config to read it again. The advertisement

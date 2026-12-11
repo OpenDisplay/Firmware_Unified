@@ -61,18 +61,7 @@ void od_claim_app_wait_ms(uint32_t ms)
 bool od_claim_app_erase_images(void)
 {
 #if OD_CAP_IMGSTORE
-	bool ok;
-
-	if (!od_imgstore_status()->mounted) {
-		od_flash_store_mount();
-	}
-	if (!od_imgstore_status()->mounted) {
-		return true;
-	}
-	od_flash_store_wake();
-	ok = od_imgstore_erase_all();
-	od_flash_store_sleep();
-	return ok;
+	return od_flash_store_erase_part();
 #else
 	return true;
 #endif

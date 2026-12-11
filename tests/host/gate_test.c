@@ -362,26 +362,32 @@ static void test_open_crypto_error_and_no_room(void)
 {
     od_gate_result_t g;
 
-    CASE("OPEN_CRYPTO_ERROR: an engine fault is a sealed [FF][cmd][00], no strike");
-    setup(LIVE);
-    g_force_status = OD_HAL_CRYPTO_ERROR;
-    g_force_after = (int32_t)g_hal_calls;
-    g_force_once = true;
-    g = admit_sealed(0x0071u);
-    CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
-    CHECK(g_sent_n == 1u && sent_sealed_nack(0u, 0x0071u, 0x00u));
-    CHECK(od_sec2_session_live(&BLE));
+    static const uint16_t commands[] = {
+        CMD_DIRECT_WRITE_DATA, CMD_FLASH_ERASE, CMD_FLASH_PRELOAD, CMD_FLASH_DISPLAY,
+    };
 
-    CASE("OPEN_NO_ROOM: a scratch too small for the payload is a sealed [FF][cmd][00]");
-    setup(LIVE);
-    {
+    for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) {
+        const uint16_t cmd = commands[i];
+
+        CASE("OPEN_CRYPTO_ERROR: an engine fault is a sealed [FF][cmd][00], no strike");
+        setup(LIVE);
+        g_force_status = OD_HAL_CRYPTO_ERROR;
+        g_force_after = (int32_t)g_hal_calls;
+        g_force_once = true;
+        g = admit_sealed(cmd);
+        CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
+        CHECK(g_sent_n == 1u && sent_sealed_nack(0u, cmd, 0x00u));
+        CHECK(od_sec2_session_live(&BLE));
+
+        CASE("OPEN_NO_ROOM: a scratch too small for the payload is a sealed [FF][cmd][00]");
+        setup(LIVE);
         uint8_t f[64];
         uint8_t tiny[2];
-        const uint16_t n = sec2c_seal(&C, 0x0071u, PAYLOAD, sizeof PAYLOAD, f);
-        g = admit(&BLE, 0x0071u, f + 2, (uint16_t)(n - 2u), tiny, sizeof tiny);
+        const uint16_t n = sec2c_seal(&C, cmd, PAYLOAD, sizeof PAYLOAD, f);
+        g = admit(&BLE, cmd, f + 2, (uint16_t)(n - 2u), tiny, sizeof tiny);
+        CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
+        CHECK(g_sent_n == 1u && sent_sealed_nack(0u, cmd, 0x00u));
     }
-    CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
-    CHECK(g_sent_n == 1u && sent_sealed_nack(0u, 0x0071u, 0x00u));
 
     CASE("a NULL scratch likewise");
     clear_sent();

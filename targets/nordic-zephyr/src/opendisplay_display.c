@@ -264,7 +264,6 @@ static void xfer_app_clear(void)
     od_flash_store_abort();
   }
   s_to_flash = false;
-  od_cmd_flash_clear_arm();
   s_pending_slot = -1;
 #endif
   xfer_app_clear_panel();
@@ -629,6 +628,30 @@ static bool begin_full_panel(const od_color_geometry_t *geometry)
   return display_started(od_display_begin_full(geometry), "full upload");
 }
 
+bool opendisplay_display_config_busy(void)
+{
+#if OD_CAP_IMGSTORE
+  if (od_store_storing() || s_pending_slot >= 0) {
+    return true;
+  }
+#endif
+  return od_xfer_owns_hardware() || od_display_active() || od_boot_render_gate_busy() || s_boot_pending;
+}
+
+#if OD_CAP_IMGSTORE
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+{
+  const struct DisplayConfig *d = display_cfg();
+
+  if (d == NULL || !od_flash_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
+                                         geometry->total_bytes)) {
+    return false;
+  }
+  s_to_flash = true;
+  return true;
+}
+#endif
+
 bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
 {
   const struct DisplayConfig *d = display_cfg();
@@ -636,21 +659,6 @@ bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
   if (d == NULL || geometry == NULL || geometry->total_bytes == 0u) {
     return false;
   }
-#if OD_CAP_IMGSTORE
-  /* Checked before the rail comes up, so a stored upload costs no refresh. */
-  {
-    uint8_t slot = 0u;
-
-    if (od_cmd_flash_take_arm(&slot)) {
-      if (!od_flash_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
-                                geometry->total_bytes)) {
-        return false;
-      }
-      s_to_flash = true;
-      return true;
-    }
-  }
-#endif
   return begin_full_panel(geometry);
 }
 

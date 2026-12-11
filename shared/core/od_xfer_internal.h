@@ -169,6 +169,9 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
                                                 uint16_t x, uint16_t y, uint16_t width,
                                                 uint16_t height, uint8_t *err_out);
 #endif
+#if OD_CAP_IMGSTORE
+bool od_xfer_pipe_begin_store(uint8_t slot);
+#endif
 bool od_xfer_pipe_activate(void);
 od_xfer_stream_result_t od_xfer_pipe_consume(od_span_t payload);
 od_xfer_stream_result_t od_xfer_pipe_finalize(void);

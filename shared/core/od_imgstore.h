@@ -27,18 +27,11 @@
 extern "C" {
 #endif
 
-#define OD_IMGSTORE_MAX_SLOTS 32u
-
 typedef od_store_slot_t od_imgstore_slot_t;
 typedef od_store_info_t od_imgstore_info_t;
 
-/* Mount, or format if the superblock is absent or describes a different panel.
- *
- * `geometry_hash` fingerprints (width, height, colour_scheme, pass_count). A stored plane set
- * is meaningful only for the panel it was rendered for, and a board can be re-provisioned onto
- * a different one -- so a mismatch drops the store rather than displaying a 4.2" frame on a
- * 2.6" panel, which looks like a corrupt driver rather than a stale cache. */
-bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
+/* Mount, or format if the superblock does not match the full replay identity. */
+bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                        uint32_t slot_payload_max);
 
 void od_imgstore_unmount(void);
@@ -51,7 +44,10 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out);
 /* Erase one slot, or every slot. Blocking: a sector erase is tens of ms and a slot is
  * several sectors. Called from command handling, never from a refresh path. */
 bool od_imgstore_erase(uint8_t index);
-bool od_imgstore_erase_all(void);
+bool od_imgstore_erase_all(void); /* Only slot header sectors. */
+
+/* Probe and scrub all sectors after the superblock, independent of mount state. */
+bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins);
 
 /* Streaming write. begin -> write* -> finish, and abort if anything goes wrong in between.
  * `payload_len` must be known up front: it sizes the erase and is written into the header
