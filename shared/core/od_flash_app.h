@@ -2,6 +2,9 @@
 #ifndef OD_FLASH_APP_H
 #define OD_FLASH_APP_H
 
+#include "od_color.h"
+#include "od_txq.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -9,9 +12,16 @@
 extern "C" {
 #endif
 
-/* Consume the arm when a host upload is directed to a slot. */
-bool od_cmd_flash_take_arm(uint8_t *slot_out);
-void od_cmd_flash_clear_arm(void);
+enum { OD_FLASH_ARM_NONE = -1, OD_FLASH_ARM_INVALID = -2 };
+
+/* Return a slot or one of the arm states above. Taking spends either kind of arm. */
+int od_cmd_flash_take_arm(const od_reply_t *owner);
+void od_cmd_flash_clear_arm(const od_reply_t *owner);
+void od_cmd_flash_invalidate_arms(void);
+void od_cmd_flash_drop_closed_ble_arm(uint32_t live_tag);
+
+/* Open and bind the store to the transfer before acknowledging START. */
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry);
 
 /* Bracket command I/O. Cached status needs no wake, and an upload owns its own wake/sleep. */
 void od_flash_store_wake(void);

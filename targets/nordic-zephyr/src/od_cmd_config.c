@@ -11,6 +11,8 @@
 #include "od_config_read.h"
 #include "od_dispatch.h"   /* od_cmd_mutates_config */
 #include "od_log.h"
+#include "od_flash_app.h"
+#include "opendisplay_display.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_config_parser.h"
 #include "od_config_store.h"
@@ -57,10 +59,18 @@ od_cmd_result_t od_cmd_app_config_clear(const od_cmd_ctx_t *ctx, od_span_t body)
   uint8_t err[] = { 0xFFu, RESP_CONFIG_CLEAR, 0x00u, 0x00u };
 
   (void)body;
+  if (opendisplay_display_config_busy()) {
+    err[2] = OD_ERR_CONFIG_WRITE_BUSY;
+    (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
+    return OD_CMD_NACK;
+  }
   if (!clearStoredConfig()) {
     (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
     return OD_CMD_NACK;
   }
+#if OD_CAP_IMGSTORE
+  od_cmd_flash_invalidate_arms();
+#endif
   /* SEALED BEFORE THE RELOAD, same rule as the config-write acks. Reloading an erased config
    * turns security OFF, after which od_reply takes its plaintext shortcut -- so replying second
    * silently downgrades an ack that the session which sent the command could still protect. */
@@ -119,6 +129,28 @@ od_cmd_result_t od_cmd_app_config_read(const od_cmd_ctx_t *ctx, od_span_t body)
   }
 }
 
+static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
+                                      uint8_t *data, uint32_t len, const char *where)
+{
+  uint8_t ack[] = { RESP_ACK, response, 0u, 0u };
+  uint8_t err[] = { RESP_NACK, response, 0u, 0u };
+
+  if (opendisplay_display_config_busy()) {
+    err[2] = OD_ERR_CONFIG_WRITE_BUSY;
+  } else if (saveConfig(data, len)) {
+#if OD_CAP_IMGSTORE
+    od_cmd_flash_invalidate_arms();
+#endif
+    cfg_ack(ctx, ack, sizeof(ack), where);
+    opendisplay_ble_reload_config_from_nvm();
+    return OD_CMD_OK;
+  } else {
+    err[2] = od_config_store_save_error();
+  }
+  (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
+  return OD_CMD_NACK;
+}
+
 od_cmd_result_t od_cmd_app_config_write(const od_cmd_ctx_t *ctx, od_span_t body)
 {
   const uint8_t *data = body.p;
@@ -172,20 +204,10 @@ od_cmd_result_t od_cmd_app_config_write(const od_cmd_ctx_t *ctx, od_span_t body)
     }
 
     if (s_cfg_chunk.received_size >= s_cfg_chunk.total_size) {
-      if (saveConfig(s_cfg_chunk.buffer, s_cfg_chunk.received_size)) {
-        /* The ack is queued before the reload, so it is final before the config changes. */
-        cfg_ack(ctx, ack, sizeof(ack), "write");
-        opendisplay_ble_reload_config_from_nvm();
-        rc = OD_CMD_OK;
-      } else {
-        err[2] = od_config_store_save_error();
-        (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
-        rc = OD_CMD_NACK;
-      }
+      rc = persist_config(ctx, RESP_CONFIG_WRITE, s_cfg_chunk.buffer,
+                          s_cfg_chunk.received_size, "write");
       od_cmd_config_reset();
-      /* The verdict is CARRIED, not re-derived: both branches answer, and which one ran is the
-       * only thing that distinguishes an accepted write from a refused one by the time control
-       * reaches here. */
+      /* Carry the commit verdict through reset because both outcomes have already replied. */
       return rc;
     }
 
@@ -199,16 +221,8 @@ od_cmd_result_t od_cmd_app_config_write(const od_cmd_ctx_t *ctx, od_span_t body)
     return OD_CMD_OK;
   }
 
-  if (saveConfig((uint8_t *)(void *)data, len)) {
-    /* Sealed and queued before the reload -- see the note on the chunked branch above. */
-    cfg_ack(ctx, ack, sizeof(ack), "write");
-    opendisplay_ble_reload_config_from_nvm();
-  } else {
-    err[2] = od_config_store_save_error();
-    (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
-    return OD_CMD_NACK;
-  }
-  return OD_CMD_OK;
+  od_cmd_config_reset();
+  return persist_config(ctx, RESP_CONFIG_WRITE, (uint8_t *)(void *)data, len, "write");
 }
 
 od_cmd_result_t od_cmd_app_config_chunk(const od_cmd_ctx_t *ctx, od_span_t body)
@@ -258,16 +272,8 @@ od_cmd_result_t od_cmd_app_config_chunk(const od_cmd_ctx_t *ctx, od_span_t body)
       (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
       return OD_CMD_NACK;
     }
-    if (saveConfig(s_cfg_chunk.buffer, s_cfg_chunk.received_size)) {
-      /* Sealed and queued before the reload -- see the note on od_cmd_app_config_write(). */
-      cfg_ack(ctx, ack, sizeof(ack), "chunk");
-      opendisplay_ble_reload_config_from_nvm();
-      rc = OD_CMD_OK;
-    } else {
-      err[2] = od_config_store_save_error();
-      (void)od_cmd_reply_refusal(ctx, err, sizeof(err));
-      rc = OD_CMD_NACK;
-    }
+    rc = persist_config(ctx, RESP_CONFIG_CHUNK, s_cfg_chunk.buffer,
+                        s_cfg_chunk.received_size, "chunk");
     od_cmd_config_reset();
     return rc;
   }

@@ -250,3 +250,5 @@ void opendisplay_pipe_reset_transport(void)
 void sl_bt_run(void) { }
 #endif
 void NVIC_SystemReset(void) { ++fake_silabs_resets; }
+
+bool opendisplay_display_config_busy(void) { return false; }

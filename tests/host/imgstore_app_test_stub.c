@@ -12,6 +12,7 @@
  */
 #include "od_caps.h"
 #include "od_cmd_app.h"
+#include "od_flash_app.h"
 
 #if OD_CAP_IMGSTORE
 
@@ -26,5 +27,21 @@ STUB(od_cmd_app_flash_preload)
 STUB(od_cmd_app_flash_display)
 STUB(od_cmd_app_action_info)
 STUB(od_cmd_app_action_fire)
+
+int od_cmd_flash_take_arm(const od_reply_t *owner)
+{
+    (void)owner;
+    return OD_FLASH_ARM_NONE;
+}
+
+void od_cmd_flash_clear_arm(const od_reply_t *owner) { (void)owner; }
+void od_cmd_flash_invalidate_arms(void) { }
+
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+{
+    (void)slot;
+    (void)geometry;
+    return false;
+}
 
 #endif

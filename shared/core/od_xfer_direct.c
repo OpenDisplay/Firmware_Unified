@@ -1,5 +1,9 @@
 #include "od_xfer_internal.h"
 
+#if OD_CAP_IMGSTORE
+#include "od_flash_app.h"
+#endif
+
 #include "opendisplay_protocol.h"
 
 #include <limits.h>
@@ -32,6 +36,10 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
     uint32_t expected;
     const uint8_t ack[] = { RESP_ACK, RESP_DIRECT_WRITE_START_ACK };
 
+#if OD_CAP_IMGSTORE
+    const int slot = ctx != NULL ? od_cmd_flash_take_arm(&ctx->rp) : OD_FLASH_ARM_NONE;
+#endif
+    od_xfer_replace_active();
     /* 1-3 bytes are neither the plain START nor a compressed header. */
     if (ctx == NULL || !od_span_valid(body) || body.n > UINT32_MAX
         || (body.n > 0u && body.n < 4u)) {
@@ -40,7 +48,6 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return OD_CMD_NACK;
     }
 
-    od_xfer_replace_active();
     od_xfer_app_prepare_start();
     memset(&panel, 0, sizeof panel);
     if (od_xfer_app_panel_info(&panel) && panel.needs_migration) {
@@ -83,7 +90,20 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
 
     od_xfer_log_start();
     (void)od_xfer_take_start_error();
+#if OD_CAP_IMGSTORE
+    bool began;
+    if (slot != OD_FLASH_ARM_NONE) {
+        began = slot >= 0 && od_xfer_app_begin_store((uint8_t)slot, &state->geometry);
+        if (!began) {
+            od_xfer_app_note_start_error(OD_ERR_STORE_FAILED);
+        }
+    } else {
+        began = od_xfer_app_begin_full(&state->geometry);
+    }
+    if (!began) {
+#else
     if (!od_xfer_app_begin_full(&state->geometry)) {
+#endif
         const uint8_t err = od_xfer_take_start_error();
 
         od_xfer_fail_active(OD_XFER_TERM_PANEL_PREPARATION, "START", -1, 0u, 0u,

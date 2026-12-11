@@ -420,6 +420,42 @@ static void test_gray4_code_map(void)
     CHECK(got[0] == 3u && got[1] == 2u && got[2] == 1u && got[3] == 0u);
 }
 
+static void test_frame_identity(void)
+{
+    fx_cfg_t c;
+    struct DisplayConfig d = fx_display(0u, 400u, 300u, OD_COLOR_SCHEME_BWRY);
+    struct DisplayPanelHead head = { .code_map = { 0u, 1u, 2u, 3u } };
+    uint8_t expected[15] = { 0x90u, 1u, 0x2cu, 1u, 0, 0, 0, 0,
+                             OD_COLOR_SCHEME_BWRY, 0, 0, 0, 0, 0, 0xe4u };
+
+    CASE("replay identity matches the ODF byte order and the effective code map");
+    od_hal_nvs_erase();
+    const uint32_t identity = od_cfg_frame_identity(&d);
+    CHECK(identity == od_config_store_crc32_update(0u, expected, sizeof expected));
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_legacy_head(&c, &d);
+    head.code_map[2] = 3u;
+    head.code_map[3] = 2u;
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, (const uint8_t *)&head, sizeof head);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    expected[14] = 0xb4u;
+    CHECK(od_cfg_frame_identity(&d) == od_config_store_crc32_update(0u, expected, sizeof expected));
+    CHECK(od_cfg_frame_identity(&d) != identity);
+
+    CASE("the identity changes with layout and normalizes implicit split dimensions");
+    d.frame_scan = OD_FRAME_SCAN_MIRROR_X;
+    expected[10] = OD_FRAME_SCAN_MIRROR_X;
+    CHECK(od_cfg_frame_identity(&d) == od_config_store_crc32_update(0u, expected, sizeof expected));
+    d.frame_split = OD_FRAME_SPLIT_HALVES;
+    const uint32_t implicit_split = od_cfg_frame_identity(&d);
+    d.part_width = 200u;
+    d.part_stride = 200u;
+    CHECK(od_cfg_frame_identity(&d) == implicit_split);
+    d.part_stride = 196u;
+    CHECK(od_cfg_frame_identity(&d) != implicit_split);
+}
+
 static void test_two_displays(void)
 {
     fx_cfg_t c;
@@ -549,6 +585,7 @@ int main(void)
     test_duplicates();
     test_two_displays();
     test_gray4_code_map();
+    test_frame_identity();
     test_caps();
     test_index_full();
     test_cfg_read();

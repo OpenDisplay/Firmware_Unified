@@ -11,54 +11,198 @@
 #include "od_imgstore.h"
 #include "od_reply.h"
 #include "od_store.h"
+#include "od_config_asm.h"
+#include "od_pipe.h"
+#include "od_sec2.h"
+#include "od_xfer.h"
+#include "od_xfer_app.h"
+#include "od_zlib_pump.h"
+#include "od_config_read.h"
+#include "opendisplay_display.h"
+#include "opendisplay_pipe.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
 #if OD_TEST_NORDIC
+#include "od_board.h"
 #include "od_boot_render_gate.h"
 #include "od_cmd_flash.h"
 #include "od_display.h"
+#include "od_epd_cfg.h"
 #include "od_epd_spi.h"
+#include "od_gpio.h"
 #include "od_log.h"
 #include "od_watchdog_app.h"
 #include "od_zephyr_compat.h"
-#include "od_xfer.h"
-#include "od_xfer_app.h"
 #include "opendisplay_ble.h"
-#include "opendisplay_display.h"
 #include "opendisplay_config_parser.h"
 #include "opendisplay_touch.h"
 #endif
 
 #define STORE_BYTES (33u * OD_NOR_SECTOR_SIZE)
 
-static uint8_t s_nor[STORE_BYTES];
+static uint8_t s_nor[512u * OD_NOR_SECTOR_SIZE];
 static bool s_awake;
 static uint32_t s_fail_read = UINT32_MAX;
+static uint32_t s_fail_erase = UINT32_MAX;
+static uint32_t s_capacity = STORE_BYTES;
 static unsigned s_wakes, s_sleeps;
-static uint8_t s_reply[3u + 32u * 6u];
+enum { LIST_BYTES = 3u + OD_FLASH_MAX_SLOTS * 6u };
+static uint8_t s_reply[LIST_BYTES + OD_SEC2_D2H_OVERHEAD];
 static uint16_t s_reply_len;
 static unsigned s_reply_calls;
-static od_txq_status_t s_reply_status = OD_TXQ_OK;
+static bool s_live = true;
+static bool s_sealed;
+static uint16_t s_mtu = 247u;
+static unsigned s_dropped;
+static unsigned s_saves, s_reloads;
+#if !OD_TEST_NORDIC
+static bool s_barrier_blocks;
+#endif
+static bool s_check_store_before_ack;
+#if OD_CAP_PIPE
+static bool s_cancel_before_pipe_commit;
+static uint8_t s_pipe_replies[3][2];
+static uint16_t s_pipe_reply_lengths[3];
+#endif
 
-od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
-                         const uint8_t *frame, uint16_t len)
+bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
-    (void)r;
-    (void)rp;
+    (void)origin;
+    (void)tag;
+    return s_live;
+}
+
+void od_txq_app_dropped(const od_reply_t *owner, uint16_t len, od_radio_result_t why)
+{
+    (void)owner;
+    (void)len;
+    CHECK(why == OD_RADIO_ERROR);
+    ++s_dropped;
+}
+
+od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
+                                  const uint8_t *frame, uint16_t len)
+{
+    (void)origin;
+    (void)tag;
+    if (len > s_mtu - 3u) {
+        return OD_RADIO_ERROR;
+    }
     ++s_reply_calls;
     s_reply_len = len;
-    CHECK(len <= sizeof s_reply);
-    if (len <= sizeof s_reply) {
-        memcpy(s_reply, frame, len);
+#if OD_CAP_PIPE
+    if (s_reply_calls <= 3u && len >= 2u) {
+        memcpy(s_pipe_replies[s_reply_calls - 1u], frame, 2u);
+        s_pipe_reply_lengths[s_reply_calls - 1u] = len;
     }
-    return s_reply_status;
+    if (s_cancel_before_pipe_commit && frame[0] == RESP_ACK && frame[1] == 0x82u) {
+        od_xfer_app_abort(OD_XFER_ABORT_RESET);
+    }
+#endif
+    CHECK(len <= sizeof s_reply);
+    memcpy(s_reply, frame, len);
+    if (s_check_store_before_ack && frame[0] == RESP_ACK &&
+        (frame[1] == RESP_DIRECT_WRITE_START_ACK || frame[1] == 0x80u)) {
+        CHECK(od_store_storing());
+    }
+    return OD_RADIO_SENT;
 }
+
+enum od_sec2_state od_sec2_state(void)
+{
+    return s_sealed ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED;
+}
+
+bool od_sec2_session_live(const od_reply_t *owner)
+{
+    (void)owner;
+    return s_sealed;
+}
+
+/* The record-layer fixture exposes the inner frame after checking its actual wire budget. */
+enum od_sec2_seal od_sec2_seal(od_span_t plaintext, uint8_t *out, size_t cap,
+                             uint16_t *out_len)
+{
+    *out_len = (uint16_t)(plaintext.n + OD_SEC2_D2H_OVERHEAD);
+    CHECK(*out_len <= cap);
+    memset(out, 0, *out_len);
+    out[0] = OD_SEC2_SEALED_STATUS;
+    memcpy(out + OD_SEC2_D2H_OVERHEAD, plaintext.p, plaintext.n);
+    return OD_SEC2_SEAL_OK;
+}
+
+static od_cmd_result_t run(od_cmd_result_t (*handler)(const od_cmd_ctx_t *, od_span_t),
+                           const od_reply_t *owner, od_span_t body)
+{
+    od_tx_reservation_t reservation;
+
+    CHECK(od_txq_reserve((handler == od_pipe_end || handler == od_pipe_data) ? 3u : 2u, &reservation) == OD_TXQ_OK);
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(*owner, &reservation, (uint16_t)(body.n + 2u), s_sealed);
+    const od_cmd_result_t result = handler(&ctx, body);
+
+    od_txq_release(&reservation);
+    (void)od_txq_process();
+    return result;
+}
+
+bool saveConfig(uint8_t *data, uint32_t len)
+{
+    (void)data;
+    (void)len;
+    ++s_saves;
+    return true;
+}
+bool clearStoredConfig(void) { ++s_saves; return true; }
+void opendisplay_ble_reload_config_from_nvm(void) { ++s_reloads; }
+
+#if !OD_TEST_NORDIC
+void od_zlib_pump_reset(uint32_t len) { (void)len; }
+od_zlib_pump_status_t od_zlib_pump_push(od_span_t in, bool final, od_mut_span_t scratch,
+                                      od_zlib_sink_fn sink, void *context)
+{
+    (void)in;
+    (void)final;
+    (void)scratch;
+    (void)sink;
+    (void)context;
+    CHECK(false);
+    return OD_ZLIB_PUMP_ERROR;
+}
+#endif
+
+void od_core_reset(void)
+{
+    od_xfer_reset();
+    od_txq_reset();
+}
+
+od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
+{
+    (void)owner;
+    (void)frame;
+    CHECK(false);
+    return OD_FRAME_UNKNOWN_OPCODE;
+}
+
+#if OD_TEST_NORDIC
+od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
+void od_sec2_pump(void) { }
+#else
+void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
+
+static void open_silabs_link(void)
+{
+    sl_bt_msg_t event = { .header = sl_bt_evt_connection_opened_id };
+    event.data.evt_connection_opened.connection = 7u;
+    opendisplay_pipe_handle_gatt_event(&event);
+}
+#endif
 
 bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out)
 {
     (void)pins;
-    *out = (od_flash_nor_info_t){ .size_bytes = STORE_BYTES, .present = true };
+    *out = (od_flash_nor_info_t){ .size_bytes = s_capacity, .present = true };
     s_awake = true;
     return true;
 }
@@ -77,7 +221,10 @@ bool od_flash_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
 bool od_flash_nor_erase_sector_sync(uint32_t addr, uint32_t timeout_ms)
 {
     (void)timeout_ms;
-    if (!s_awake || addr >= sizeof s_nor || addr % OD_NOR_SECTOR_SIZE != 0u) {
+    if (s_check_store_before_ack) {
+        CHECK(od_txq_depth() == 0u);
+    }
+    if (!s_awake || addr == s_fail_erase || addr >= s_capacity || addr % OD_NOR_SECTOR_SIZE != 0u) {
         return false;
     }
     memset(&s_nor[addr], 0xFF, OD_NOR_SECTOR_SIZE);
@@ -125,6 +272,25 @@ int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx
 void od_hal_delay_us(uint32_t us) { (void)us; }
 void od_msleep(int32_t ms) { (void)ms; }
 bool od_boot_render_gate_busy(void) { return false; }
+void od_gpio_park(uint8_t pin) { (void)pin; }
+void od_gpio_configure_output(uint8_t pin, bool high) { (void)pin; (void)high; }
+void od_gpio_configure_input(uint8_t pin, bool up, bool down)
+{ (void)pin; (void)up; (void)down; }
+void od_board_prepare_epd_rail(void) { }
+bool od_board_epd_requires_cold_cycle(void) { return false; }
+void od_epd_cfg_sleep(void) { }
+bool od_display_partial_available(void) { return false; }
+od_display_rc_t od_display_begin_partial(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                         uint32_t plane_bytes)
+{
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)plane_bytes;
+    CHECK(false);
+    return OD_DISPLAY_OK;
+}
 bool od_display_needs_migration(void) { return false; }
 bool od_display_active(void) { return s_panel_active; }
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
@@ -153,10 +319,16 @@ bool od_epd_spi_fault_reset(void) { return true; }
 void opendisplay_touch_resume_after_refresh(void) { }
 void od_watchdog_app_phase(uint8_t phase) { (void)phase; }
 bool od_watchdog_app_safe_mode(void) { return false; }
-bool od_xfer_active(void) { return false; }
-uint16_t od_txq_depth(void) { return 0u; }
-void od_xfer_note_refresh_stored(void) { }
-void od_xfer_app_note_start_error(uint8_t error) { (void)error; }
+uint32_t od_hal_uptime_ms(void) { return 0u; }
+void od_cmd_flush_before_refresh(void) { (void)od_txq_process(); }
+od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
+{
+    return od_reply(ctx->r, &ctx->rp, frame, len);
+}
+od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
+{
+    return od_reply_refusal(ctx->r, &ctx->rp, frame, len);
+}
 const struct SecurityConfig *od_get_parsed_security(void) { return NULL; }
 od_display_rc_t od_display_boot(const struct od_config *cfg, const struct SecurityConfig *sec,
                                 const struct od_boot_bufs *bufs)
@@ -173,66 +345,127 @@ bool od_display_from_slot_arm(uint8_t index)
 {
     return index == 5u;
 }
+static struct od_config_asm s_assembler;
+static bool s_draw;
+struct od_config_asm *opendisplay_config_assembler(void) { return &s_assembler; }
+bool opendisplay_display_config_busy(void) { return od_xfer_active() || od_store_storing(); }
+void od_xfer_app_prepare_start(void) { }
+bool od_xfer_app_panel_info(od_xfer_panel_info_t *out)
+{
+    return od_color_direct_geometry(OD_COLOR_SCHEME_MONO, 8u, 2u, &out->geometry) == OD_COLOR_OK;
+}
+bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
+{
+    CHECK(geometry->total_bytes == 2u);
+    s_draw = true;
+    return true;
+}
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+{
+    return od_store_begin(slot, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, geometry->total_bytes);
+}
+uint32_t od_xfer_app_write(uint32_t offset, od_span_t data)
+{
+    (void)offset;
+    return s_draw || od_store_write(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+}
+od_mut_span_t od_xfer_app_inflate_scratch(void) { return od_mut_span_make(NULL, 0u); }
+void od_xfer_app_abort(od_xfer_abort_reason_t reason)
+{
+    (void)reason;
+    od_store_abort();
+    s_draw = false;
+}
+od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
+{
+    (void)owner;
+    (void)od_txq_process();
+    return s_barrier_blocks ? OD_XFER_BARRIER_ABORT : OD_XFER_BARRIER_PROCEED;
+}
+void od_xfer_app_barrier_abort(const od_reply_t *owner) { (void)owner; od_store_abort(); }
+bool od_xfer_app_refresh(uint8_t mode, bool *completed)
+{
+    (void)mode;
+    if (od_store_storing()) {
+        od_xfer_note_refresh_stored();
+        *completed = od_store_finish(NULL);
+    } else {
+        *completed = s_draw;
+        s_draw = false;
+    }
+    return true;
+}
+uint32_t od_xfer_app_now_ms(void) { return 0u; }
+uint32_t od_xfer_app_displayed_etag(void) { return 0u; }
+void od_xfer_app_set_displayed_etag(uint32_t etag) { (void)etag; }
 #endif
 
 #define EXPECT(handler, body, result, ...)                                      \
     do {                                                                        \
         const uint8_t expected[] = { __VA_ARGS__ };                              \
         s_reply_calls = 0u;                                                      \
-        CHECK(handler(&ctx, body) == (result));                                  \
+        CHECK(run(handler, &rp, body) == (result));                                  \
         CHECK(s_reply_calls == 1u && s_reply_len == sizeof expected &&           \
               memcmp(s_reply, expected, sizeof expected) == 0);                  \
     } while (0)
 
 int main(void)
 {
-    const od_reply_t rp = { 0 };
-    od_cmd_ctx_t ctx = od_test_cmd_ctx(rp, NULL, 0u, false);
+    od_reply_t rp = { .origin = OD_ORIGIN_BLE };
     uint8_t index = 3u;
     const od_span_t operand = od_span_make(&index, 1u);
     const od_span_t empty = od_span_make(NULL, 0u);
     const od_span_t invalid = od_span_make(NULL, 1u);
-    uint8_t consumed = 0u;
+    const od_hal_spi_pins_t pins = { 0 };
 
     memset(s_nor, 0xFF, sizeof s_nor);
 #if OD_TEST_NORDIC
+    rp.tag = od_pipe_conn_gen();
     od_flash_store_mount();
 #else
-    const od_hal_spi_pins_t pins = { 0 };
+    open_silabs_link();
+    rp.tag = opendisplay_pipe_connection_tag();
     CHECK(od_imgstore_mount(&pins, 0u, 2u));
 #endif
     CHECK(od_store_status()->slot_count == 32u);
 
     CASE("mounted INFO and full LIST ignore trailing bytes");
     EXPECT(od_cmd_app_flash_info, operand, OD_CMD_OK, 0, 0x47, 1, 32, 0, 0x10, 0, 0, 0, 0x10, 2, 0);
-    CHECK(od_cmd_app_flash_list(&ctx, empty) == OD_CMD_OK && s_reply_len == sizeof s_reply);
+    CHECK(run(od_cmd_app_flash_list, &rp, empty) == OD_CMD_OK && s_reply_len == LIST_BYTES);
     CHECK(s_reply[0] == 0 && s_reply[1] == 0x48 && s_reply[2] == 32u);
     for (uint8_t i = 0; i < 32u; ++i) {
         const uint8_t record[] = { i, 0xFF, 0, 0, 0, 0 };
         CHECK(memcmp(&s_reply[3u + i * sizeof record], record, sizeof record) == 0);
     }
-    uint8_t full_list[sizeof s_reply];
+    uint8_t full_list[LIST_BYTES];
     memcpy(full_list, s_reply, sizeof full_list);
-    index = 32u;
-    CHECK(od_cmd_app_flash_list(&ctx, operand) == OD_CMD_OK);
+    index = 0u;
+    CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
     CHECK(s_reply_len == sizeof full_list && memcmp(s_reply, full_list, sizeof full_list) == 0);
+    index = 16u;
+    CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
+    CHECK(s_reply_len == 99u && s_reply[2] == 16u && s_reply[3] == 16u && s_reply[93] == 31u);
+    index = 32u;
+    EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 0);
+    index = 0u;
     s_fail_read = 2u * OD_NOR_SECTOR_SIZE;
     EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1, 0, 0xFF, 0, 0, 0, 0);
     s_fail_read = UINT32_MAX;
 
     CASE("short or invalid operands, invalid index, and erase-all");
+    index = 32u;
     EXPECT(od_cmd_app_flash_erase, empty, OD_CMD_NACK, 0xFF, 0x49);
     EXPECT(od_cmd_app_flash_preload, empty, OD_CMD_NACK, 0xFF, 0x4A);
     EXPECT(od_cmd_app_flash_display, empty, OD_CMD_NACK, 0xFF, 0x4B);
     EXPECT(od_cmd_app_flash_erase, invalid, OD_CMD_NACK, 0xFF, 0x49);
     EXPECT(od_cmd_app_flash_preload, invalid, OD_CMD_NACK, 0xFF, 0x4A);
     EXPECT(od_cmd_app_flash_display, invalid, OD_CMD_NACK, 0xFF, 0x4B);
-    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49, 32);
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
     EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_NACK, 0xFF, 0x4A);
-    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B, 32);
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B);
     index = 0xFFu;
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, 0xFF);
-    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_NACK, 0xFF, 0x4A);
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A);
     index = 3u;
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, 3);
 
@@ -242,9 +475,9 @@ int main(void)
     const unsigned wakes = s_wakes, sleeps = s_sleeps;
     EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 1, 32, 0, 0x10, 0, 0, 0, 0x10, 2, 0);
     EXPECT(od_cmd_app_flash_list, empty, OD_CMD_NACK, 0xFF, 0x48);
-    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49, 3);
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
     index = 0xFFu;
-    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49, 0xFF);
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
     CHECK(s_wakes == wakes && s_sleeps == sleeps && s_awake);
     od_store_abort();
     od_flash_store_sleep();
@@ -255,10 +488,10 @@ int main(void)
     EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 2);
     index = 3u;
     EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
-    index = 0xFFu;
+    index = 0xF0u;
     EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_NACK, 0xFF, 0x4A);
-    CHECK(od_cmd_flash_take_arm(&consumed) && consumed == 3u);
-    CHECK(!od_cmd_flash_take_arm(&consumed));
+    CHECK(od_cmd_flash_take_arm(&rp) == 3);
+    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
 
     CASE("DISPLAY preserves the armed slot for the next upload");
     const uint8_t frame[] = { 0xA5, 0x27 };
@@ -266,7 +499,7 @@ int main(void)
     CHECK(od_store_begin(5u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
     CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
     od_flash_store_sleep();
-    CHECK(od_cmd_app_flash_list(&ctx, empty) == OD_CMD_OK && s_reply_len == sizeof s_reply);
+    CHECK(run(od_cmd_app_flash_list, &rp, empty) == OD_CMD_OK && s_reply_len == LIST_BYTES);
     const uint8_t valid_record[] = { 5u, 0xFCu, 0x38u, 0xEFu, 0xA3u, 0x37u };
     CHECK(memcmp(&s_reply[3u + 5u * sizeof valid_record], valid_record, sizeof valid_record) == 0);
     index = 3u;
@@ -276,7 +509,8 @@ int main(void)
 #if OD_TEST_NORDIC
     EXPECT(od_cmd_app_action_info, empty, OD_CMD_NACK, 0xFF, 0x4C);
     EXPECT(od_cmd_app_action_fire, empty, OD_CMD_NACK, 0xFF, 0x4D);
-    CHECK(s_refreshes == 0u);
+    CHECK(s_refreshes == 0u && opendisplay_display_config_busy());
+    EXPECT(od_cmd_app_config_clear, empty, OD_CMD_NACK, 0xFF, 0x45, 1, 0);
     opendisplay_display_service();
     CHECK(s_refreshes == 1u && !s_awake);
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
@@ -286,7 +520,7 @@ int main(void)
     od_color_geometry_t geometry;
     bool completed = false;
     CHECK(od_color_direct_geometry(OD_COLOR_SCHEME_MONO, 8u, 2u, &geometry) == OD_COLOR_OK);
-    CHECK(od_xfer_app_begin_full(&geometry) && od_store_storing());
+    CHECK(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&rp), &geometry) && od_store_storing());
     CHECK(od_xfer_app_write(0u, od_span_make(frame, sizeof frame)) == sizeof frame);
     CHECK(od_xfer_app_refresh(0u, &completed) && completed && !od_store_storing());
     od_flash_store_wake();
@@ -294,7 +528,7 @@ int main(void)
     CHECK(od_store_read(3u, 0u, stored, sizeof stored) && memcmp(stored, frame, sizeof frame) == 0);
     od_flash_store_sleep();
 #else
-    CHECK(od_cmd_flash_take_arm(&consumed) && consumed == 3u);
+    CHECK(od_cmd_flash_take_arm(&rp) == 3);
 #endif
 
     CASE("unmounted INFO clears cached geometry");
@@ -303,11 +537,290 @@ int main(void)
     EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     EXPECT(od_cmd_app_flash_list, empty, OD_CMD_NACK, 0xFF, 0x48);
     index = 3u;
-    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49, 3);
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
     EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_NACK, 0xFF, 0x4A);
-    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B, 3);
-    s_reply_status = OD_TXQ_GONE;
-    EXPECT(od_cmd_app_flash_info, empty, OD_CMD_NACK, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B);
+    index = 0xFFu;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A);
+
+    CASE("format marker, full-size pages, and interrupted reformat");
+    s_capacity = sizeof s_nor;
+    memset(s_nor, 0xff, sizeof s_nor);
+    CHECK(od_imgstore_mount(&pins, 1u, 5000u));
+    CHECK(od_store_status()->slot_count == OD_FLASH_SLOT_COUNT_MAX);
+    CHECK(od_store_begin(239u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    CHECK(od_imgstore_mount(&pins, 1u, 5000u));
+    od_store_slot_t slot;
+    CHECK(od_store_slot(239u, &slot) && slot.state == OD_SLOT_VALID);
+    s_nor[4] = 1u;
+    s_fail_erase = 3u * OD_NOR_SECTOR_SIZE;
+    CHECK(!od_imgstore_mount(&pins, 1u, 5000u));
+    CHECK(s_nor[0] == 0xFFu && !od_store_status()->mounted);
+    s_fail_erase = UINT32_MAX;
+    CHECK(od_imgstore_mount(&pins, 1u, 5000u));
+    CHECK(od_store_slot(239u, &slot) && slot.state == OD_SLOT_FREE);
+    CHECK(od_store_begin(239u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    CHECK(od_imgstore_mount(&pins, 2u, 5000u));
+    CHECK(od_store_slot(239u, &slot) && slot.state == OD_SLOT_FREE);
+
+    for (unsigned start = 0u; start < OD_FLASH_SLOT_COUNT_MAX; start += OD_FLASH_MAX_SLOTS) {
+        index = (uint8_t)start;
+        const unsigned count = start == 224u ? 16u : 32u;
+        CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
+        CHECK(s_reply_len == 3u + 6u * count && s_reply[2] == count);
+        CHECK(s_reply[3] == start && s_reply[s_reply_len - 6u] == start + count - 1u);
+    }
+    index = 224u;
+    s_fail_read = (1u + 2u * 239u) * OD_NOR_SECTOR_SIZE;
+    CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK && s_reply[2] == 15u);
+    s_fail_read = UINT32_MAX;
+    index = 0xFFu;
+    EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 0);
+
+
+    CASE("LIST fits exactly at ATT MTU 198 and 215 with the SEC2 record overhead");
+    for (unsigned sealed = 0; sealed < 2u; ++sealed) {
+        s_sealed = sealed != 0u;
+        s_mtu = (uint16_t)(198u + sealed * OD_SEC2_D2H_OVERHEAD);
+        index = 32u;
+        s_reply_calls = 0u;
+        CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
+        const size_t overhead = sealed * OD_SEC2_D2H_OVERHEAD;
+        CHECK(s_reply_calls == 1u && s_reply_len == LIST_BYTES + overhead);
+        CHECK(s_reply[overhead] == 0u && s_reply[overhead + 1u] == 0x48u &&
+              s_reply[overhead + 2u] == OD_FLASH_MAX_SLOTS && s_reply[overhead + 3u] == index);
+        const unsigned dropped = s_dropped;
+        --s_mtu;
+        s_reply_calls = 0u;
+        CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
+        CHECK(s_reply_calls == 0u && s_dropped == dropped + 1u);
+
+        s_mtu = 247u;
+        index = 0xf0u;
+        CHECK(run(od_cmd_app_flash_erase, &rp, operand) == OD_CMD_NACK);
+        CHECK(s_reply_len == 2u + overhead && s_reply[overhead] == 0xffu &&
+              s_reply[overhead + 1u] == 0x49u);
+        CHECK(run(od_cmd_app_flash_preload, &rp, operand) == OD_CMD_NACK);
+        CHECK(s_reply_len == 2u + overhead && s_reply[overhead] == 0xffu &&
+              s_reply[overhead + 1u] == 0x4au);
+        CHECK(run(od_cmd_app_flash_display, &rp, operand) == OD_CMD_NACK);
+        CHECK(s_reply_len == 2u + overhead && s_reply[overhead] == 0xffu &&
+              s_reply[overhead + 1u] == 0x4bu);
+    }
+    s_sealed = false;
+
+    CASE("config BUSY leaves the transaction and arm intact and ends chunk assembly");
+    index = 1u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 1);
+    s_check_store_before_ack = true;
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_OK, 0, 0x70);
+    s_check_store_before_ack = false;
+    CHECK(od_store_storing());
+    index = 3u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    EXPECT(od_cmd_app_config_write, operand, OD_CMD_NACK, 0xFF, 0x41, 1, 0);
+    EXPECT(od_cmd_app_config_clear, empty, OD_CMD_NACK, 0xFF, 0x45, 1, 0);
+    uint8_t chunk[CONFIG_CHUNK_SIZE_WITH_PREFIX] = { CONFIG_CHUNK_SIZE + 1u, 0u };
+    const od_span_t staging = od_span_make(chunk, sizeof chunk);
+    EXPECT(od_cmd_app_config_write, staging, OD_CMD_OK, 0, 0x41, 0, 0);
+    EXPECT(od_cmd_app_config_chunk, operand, OD_CMD_NACK, 0xFF, 0x42, 1, 0);
+    CHECK(s_saves == 0u && s_reloads == 0u && od_store_storing());
+    EXPECT(od_cmd_app_config_chunk, operand, OD_CMD_NACK, 0xFF, 0x42, 0, 0);
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_OK, 0, 0x70);
+    const uint8_t excess[] = { 0xa5u, 0x27u, 0xffu };
+    EXPECT(od_xfer_data, od_span_make(excess, sizeof excess), OD_CMD_OK, 0, 0x71);
+    CHECK(run(od_xfer_end, &rp, empty) == OD_CMD_OK);
+    CHECK(s_reply_len == 2u && s_reply[0] == 0u && s_reply[1] == 0x73u);
+    CHECK(!od_store_storing() && !opendisplay_display_config_busy());
+    od_flash_store_wake();
+    CHECK(od_store_slot(3u, &slot) && slot.state == OD_SLOT_VALID && slot.payload_len == 2u);
+    od_flash_store_sleep();
+
+    CASE("committed config invalidates the arm and ordinary validation precedes 0x0A");
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    EXPECT(od_cmd_app_config_write, operand, OD_CMD_OK, 0, 0x41, 0, 0);
+    CHECK(s_saves == 1u && s_reloads == 1u);
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_NACK, 0xFF, 0x70, 0x0A, 0);
+    CHECK(!od_store_storing() && !od_xfer_active());
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    EXPECT(od_cmd_app_config_clear, empty, OD_CMD_OK, 0, 0x45, 0, 0);
+    EXPECT(od_xfer_direct_start, operand, OD_CMD_NACK, 0xFF, 0x70);
+    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
+
+    CASE("lost PRELOAD reply, disarm, and ownership by connection instance");
+    s_live = false;
+    CHECK(run(od_cmd_app_flash_preload, &rp, operand) == OD_CMD_NACK);
+    s_live = true;
+    index = 0xFFu;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A);
+    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
+    index = 3u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    const od_reply_t wrong_origin = { OD_ORIGIN_LAN_TLS, rp.tag };
+    CHECK(od_cmd_flash_take_arm(&wrong_origin) == OD_FLASH_ARM_NONE);
+    const od_reply_t old_owner = rp;
+    opendisplay_pipe_on_connection_closed();
+#if OD_TEST_NORDIC
+    opendisplay_pipe_process();
+    rp.tag = od_pipe_conn_gen();
+#else
+    CHECK(opendisplay_pipe_connection() == 0xFFu);
+    open_silabs_link();
+    rp.tag = opendisplay_pipe_connection_tag();
+#endif
+    CHECK(rp.tag != old_owner.tag);
+    CHECK(od_cmd_flash_take_arm(&old_owner) == OD_FLASH_ARM_NONE);
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_OK, 0, 0x70);
+    CHECK(!od_store_storing());
+    od_xfer_replace_active();
+
+    CASE("opening an armed slot fails before ACK and never starts a panel upload");
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    s_fail_erase = (1u + 2u * 3u) * OD_NOR_SECTOR_SIZE;
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_NACK, 0xFF, 0x70, 0x0A, 0);
+    CHECK(!od_xfer_active() && !od_store_storing());
+    s_fail_erase = UINT32_MAX;
+
+#if OD_CAP_PIPE
+    CASE("PIPE classifies before taking an arm or replacing a transfer");
+    uint8_t pipe_start[] = { PIPE_VERSION, 0u, 1u, 1u, 244u, 0u, 2u, 0u, 0u, 0u };
+    const od_span_t request = od_span_make(pipe_start, sizeof pipe_start);
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    CHECK(run(od_pipe_start, &rp, request) == OD_CMD_OK && od_store_storing());
+    index = 4u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    CHECK(run(od_pipe_start, &wrong_origin, request) == OD_CMD_NACK && od_store_storing());
+
+    EXPECT(od_pipe_start, od_span_make(pipe_start, 1u), OD_CMD_NACK, 0xFF, 0x80, 1, 0);
+    CHECK(!od_xfer_active() && !od_store_storing());
+    pipe_start[0] = 99u;
+    EXPECT(od_pipe_start, request, OD_CMD_NACK, 0xFF, 0x80, 1, 0);
+    pipe_start[0] = PIPE_VERSION;
+    CHECK(od_cmd_flash_take_arm(&rp) == 4);
+
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    pipe_start[1] = PIPE_FLAG_PARTIAL;
+    EXPECT(od_pipe_start, od_span_make(pipe_start, 2u), OD_CMD_NACK, 0xFF, 0x80, 1, 0);
+    CHECK(od_cmd_flash_take_arm(&rp) == 4);
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    pipe_start[1] = 0x80u;
+    EXPECT(od_pipe_start, request, OD_CMD_NACK, 0xFF, 0x80, 2, 0);
+    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
+    pipe_start[1] = 0u;
+
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    od_cmd_flash_invalidate_arms();
+    EXPECT(od_pipe_start, request, OD_CMD_NACK, 0xFF, 0x80, 0x0A, 0);
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    s_fail_erase = (1u + 2u * 4u) * OD_NOR_SECTOR_SIZE;
+    EXPECT(od_pipe_start, request, OD_CMD_NACK, 0xFF, 0x80, 0x0A, 0);
+    s_fail_erase = UINT32_MAX;
+
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    s_check_store_before_ack = true;
+    CHECK(run(od_pipe_start, &rp, request) == OD_CMD_OK && od_store_storing());
+    index = 6u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 6);
+    CHECK(run(od_pipe_start, &rp, request) == OD_CMD_OK && od_store_storing());
+    s_check_store_before_ack = false;
+    const uint8_t pipe_data[] = { 0u, 0xa5u, 0x27u };
+    s_reply_calls = 0u;
+    CHECK(run(od_pipe_data, &rp, od_span_make(pipe_data, sizeof pipe_data)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 3u && s_pipe_reply_lengths[1] == 2u && s_pipe_reply_lengths[2] == 2u);
+    CHECK(s_pipe_replies[1][0] == RESP_ACK && s_pipe_replies[1][1] == 0x82u);
+    CHECK(s_pipe_replies[2][0] == RESP_ACK && s_pipe_replies[2][1] == 0x73u);
+    CHECK(!od_store_storing());
+    od_flash_store_wake();
+    CHECK(od_store_slot(6u, &slot) && slot.state == OD_SLOT_VALID);
+    od_flash_store_sleep();
+
+    CASE("compressed stored PIPE waits for END and commits the inflated image");
+    /* Sequence zero followed by zlib data with a 512-byte window. */
+    const uint8_t compressed_data[] = { 0u, 0x18u, 0x95u, 0x5bu, 0xaau, 0x0eu, 0x00u,
+                                       0x01u, 0x73u, 0x00u, 0xcdu };
+    const od_span_t compressed = od_span_make(compressed_data, sizeof compressed_data);
+    pipe_start[1] = PIPE_FLAG_COMPRESSED;
+    index = 7u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 7);
+    CHECK(run(od_pipe_start, &rp, request) == OD_CMD_OK);
+    s_reply_calls = 0u;
+    CHECK(run(od_pipe_data, &rp, compressed) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u && s_reply[0] == RESP_ACK && s_reply[1] == 0x81u);
+    CHECK(od_store_storing());
+    s_reply_calls = 0u;
+    CHECK(run(od_pipe_end, &rp, empty) == OD_CMD_OK);
+    CHECK(s_reply_calls == 3u && s_pipe_reply_lengths[1] == 2u && s_pipe_reply_lengths[2] == 2u);
+    CHECK(s_pipe_replies[1][0] == RESP_ACK && s_pipe_replies[1][1] == 0x82u);
+    CHECK(s_pipe_replies[2][0] == RESP_ACK && s_pipe_replies[2][1] == 0x73u);
+    CHECK(!od_store_storing());
+    od_flash_store_wake();
+    uint8_t inflated[sizeof frame];
+    CHECK(od_store_slot(7u, &slot) && slot.state == OD_SLOT_VALID && slot.payload_len == sizeof inflated);
+    CHECK(od_store_read(7u, 0u, inflated, sizeof inflated) && memcmp(inflated, frame, sizeof inflated) == 0);
+    od_flash_store_sleep();
+
+    CASE("a late PIPE NACK after END ACK leaves the slot invalid");
+    index = 8u;
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 8);
+    CHECK(run(od_pipe_start, &rp, request) == OD_CMD_OK);
+    CHECK(run(od_pipe_data, &rp, compressed) == OD_CMD_OK);
+    s_cancel_before_pipe_commit = true;
+    s_reply_calls = 0u;
+    CHECK(run(od_pipe_end, &rp, empty) == OD_CMD_NACK);
+    CHECK(s_reply_calls == 3u && s_reply_len == 2u && s_reply[0] == 0xFFu && s_reply[1] == 0x82u);
+    s_cancel_before_pipe_commit = false;
+    od_flash_store_wake();
+    CHECK(od_store_slot(8u, &slot) && slot.state != OD_SLOT_VALID);
+    od_flash_store_sleep();
+#else
+    CASE("a barrier refusal after END ACK aborts store completion");
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 3);
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_OK, 0, 0x70);
+    EXPECT(od_xfer_data, od_span_make(frame, sizeof frame), OD_CMD_OK, 0, 0x71);
+    s_barrier_blocks = true;
+    EXPECT(od_xfer_end, empty, OD_CMD_NACK, 0, 0x72);
+    CHECK(!od_store_storing());
+    s_barrier_blocks = false;
+#endif
+
+    CASE("reserved operands and application refusal for slot zero");
+    index = 0u;
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B);
+    od_flash_store_wake();
+    CHECK(od_store_begin(0u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
+    od_store_abort();
+    od_flash_store_sleep();
+    for (unsigned reserved = 0xF0u; reserved <= 0xFFu; ++reserved) {
+        index = (uint8_t)reserved;
+        EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B);
+        if (index != 0xFFu) {
+            EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
+            EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_NACK, 0xFF, 0x4A);
+        }
+    }
+
+    CASE("header erase and whole-part scrub have distinct coverage");
+    s_nor[OD_NOR_SECTOR_SIZE] = 0u;
+    s_nor[2u * OD_NOR_SECTOR_SIZE] = 0u;
+    s_nor[3u * OD_NOR_SECTOR_SIZE] = 0u;
+    s_nor[sizeof s_nor - 1u] = 0u;
+    index = 0xFFu;
+    s_fail_erase = 3u * OD_NOR_SECTOR_SIZE;
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
+    CHECK(s_nor[OD_NOR_SECTOR_SIZE] == 0xffu && s_nor[3u * OD_NOR_SECTOR_SIZE] == 0u);
+    s_fail_erase = UINT32_MAX;
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, 0xFF);
+    CHECK(s_nor[3u * OD_NOR_SECTOR_SIZE] == 0xffu);
+    CHECK(s_nor[2u * OD_NOR_SECTOR_SIZE] == 0u && s_nor[sizeof s_nor - 1u] == 0u);
+    CHECK(od_imgstore_erase_part(&pins));
+    CHECK(!od_store_status()->mounted);
+    s_nor[sizeof s_nor - 1u] = 0u;
+    CHECK(od_imgstore_erase_part(&pins));
+    CHECK(s_nor[0] != 0xFFu && s_nor[2u * OD_NOR_SECTOR_SIZE] == 0xffu &&
+          s_nor[sizeof s_nor - 1u] == 0xffu);
 
     return OD_CHECK_REPORT("flash commands");
 }

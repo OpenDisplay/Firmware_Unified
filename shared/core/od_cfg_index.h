@@ -95,6 +95,10 @@ bool od_cfg_has_drive_data(uint8_t instance, uint8_t color_scheme);
  * flag holds the BWRY identity map, which read as a GRAY4 map would invert the panel. */
 void od_cfg_gray4_code_map(uint8_t instance, uint16_t panel_ic, uint8_t out[4]);
 
+struct DisplayConfig;
+/* CRC of the 15 ODF replay-identity bytes for a validated display layout. */
+uint32_t od_cfg_frame_identity(const struct DisplayConfig *d);
+
 #ifdef __cplusplus
 }
 #endif

@@ -12,6 +12,7 @@
 #include "od_cmd_config.h"
 #include "od_config_read.h"
 #include "od_core.h"
+#include "od_flash_app.h"
 #include "od_dispatch.h"
 #include "od_log.h"
 #include "od_rxq.h"
@@ -105,6 +106,9 @@ void opendisplay_pipe_process(void)
   uint8_t drained;
 
   if (atomic_cas(&s_close_pending, 1, 0)) {
+#if OD_CAP_IMGSTORE
+    od_cmd_flash_drop_closed_ble_arm(od_pipe_conn_gen());
+#endif
     od_core_reset();
     od_cmd_config_reset();
 #if OD_CAP_SPI_RAW
