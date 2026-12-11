@@ -52,7 +52,7 @@ bool od_store_slot(uint8_t index, od_store_slot_t *out);
 /* Erase one slot, or every slot. Blocking: a sector erase is tens of ms and a slot is
  * several sectors. Called from command handling, never from a refresh path. */
 bool od_store_erase(uint8_t index);
-bool od_store_erase_all(void);
+bool od_store_erase_all(void); /* Raw stores erase only slot header sectors. */
 
 /* Streaming write. begin -> write* -> finish, and abort if anything goes wrong in between.
  * `payload_len` must be known up front: it sizes the erase and is written into the header

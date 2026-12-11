@@ -9,11 +9,26 @@
 #ifndef OD_TEST_FAKE_ZEPHYR_KERNEL_H
 #define OD_TEST_FAKE_ZEPHYR_KERNEL_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Connection generation and deferred-close flag in the single-threaded transport test. */
+typedef int32_t atomic_t;
+static inline atomic_t atomic_get(const atomic_t *value) { return *value; }
+static inline void atomic_set(atomic_t *value, atomic_t next) { *value = next; }
+static inline void atomic_inc(atomic_t *value) { ++*value; }
+static inline bool atomic_cas(atomic_t *value, atomic_t expected, atomic_t next)
+{
+    if (*value != expected) {
+        return false;
+    }
+    *value = next;
+    return true;
+}
 
 /* Total milliseconds asked for since the last fake_zephyr_reset(). */
 extern uint32_t fake_k_sleep_ms;

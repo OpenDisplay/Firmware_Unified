@@ -20,6 +20,7 @@ void opendisplay_display_power_off(void);
 
 /* Runs a queued display-from-slot refresh. Called from the superloop, because the
  * refresh is seconds long and must not sit inside a command handler. */
+bool opendisplay_display_config_busy(void);
 void opendisplay_display_service(void);
 
 /* --- config-driven drive path (CMD_DRIVE_WRITE_START 0x0085) ---------------------------------

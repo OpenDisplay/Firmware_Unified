@@ -13,6 +13,7 @@ extern "C" {
 
 /* Mount for the configured panel, then put the flash back into deep power-down. */
 void od_flash_store_mount(void);
+bool od_flash_store_erase_part(void);
 
 /* The flash is awake from a successful begin until finish or abort. */
 bool od_flash_store_begin(uint8_t slot, uint16_t w, uint16_t h, uint8_t scheme, uint32_t len);

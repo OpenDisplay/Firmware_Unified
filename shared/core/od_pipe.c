@@ -5,6 +5,10 @@
 #include "od_xfer.h"
 #include "od_xfer_internal.h"
 
+#if OD_CAP_IMGSTORE
+#include "od_flash_app.h"
+#endif
+
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -336,7 +340,7 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
     od_xfer_start_cause_t cause;
     uint8_t response[8];
 
-    if (ctx == NULL || !od_span_valid(body)) {
+    if (ctx == NULL) {
         od_xfer_log_start_refused("PIPE", OD_XFER_START_MALFORMED,
                                   OD_ERR_PIPE_START_BAD_HEADER, false);
         pipe_send_start_nack(ctx, OD_ERR_PIPE_START_BAD_HEADER);
@@ -346,8 +350,13 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return pipe_refuse_origin(ctx, 0x80u, OD_ERR_PIPE_START_BAD_HEADER);
     }
 
+    const bool classified = od_span_valid(body) && body.n >= 2u && body.p[0] == PIPE_VERSION;
+#if OD_CAP_IMGSTORE
+    const int slot = classified && (body.p[1] & PIPE_FLAG_PARTIAL) == 0u
+        ? od_cmd_flash_take_arm(&ctx->rp) : OD_FLASH_ARM_NONE;
+#endif
     od_xfer_replace_active();
-    if (body.n < sizeof(struct PipeStartRequest) || body.p[0] != PIPE_VERSION) {
+    if (!classified || body.n < sizeof(struct PipeStartRequest)) {
         od_xfer_log_start_refused("PIPE", OD_XFER_START_MALFORMED,
                                   OD_ERR_PIPE_START_BAD_HEADER, false);
         pipe_send_start_nack(ctx, OD_ERR_PIPE_START_BAD_HEADER);
@@ -415,6 +424,17 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return OD_CMD_NACK;
     }
 
+#if OD_CAP_IMGSTORE
+    if (slot != OD_FLASH_ARM_NONE) {
+        if (slot < 0 || !od_xfer_pipe_begin_store((uint8_t)slot)) {
+            od_xfer_fail_active(OD_XFER_TERM_PANEL_PREPARATION, "START", -1, 0u, 0u,
+                                OD_XFER_ABORT_START_FAILED, false);
+            pipe_send_start_nack(ctx, OD_ERR_STORE_FAILED);
+            return OD_CMD_NACK;
+        }
+    }
+#endif
+
     s_pipe.open = true;
     s_pipe.partial = partial;
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_INFO
@@ -451,7 +471,12 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
                  partial ? "partial" : "full", (unsigned)s_pipe.window,
                  (unsigned)s_pipe.ack_every, (unsigned)s_pipe.frame_eff);
 #endif
-    (void)od_xfer_pipe_activate();
+#if OD_CAP_IMGSTORE
+    if (slot == OD_FLASH_ARM_NONE)
+#endif
+    {
+        (void)od_xfer_pipe_activate();
+    }
     return OD_CMD_OK;
 }
 

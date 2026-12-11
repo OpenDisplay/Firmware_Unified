@@ -4,6 +4,8 @@
 #include "od_cmd_app.h"
 
 #include "od_config_read.h"
+#include "od_flash_app.h"
+#include "opendisplay_display.h"
 #include "od_dispatch.h"
 #include "od_ident_app.h"
 #include "od_reply.h"
@@ -49,12 +51,21 @@ static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
   uint8_t err[] = { RESP_NACK, response, 0u, 0u };
   od_txq_status_t qrc;
 
+  if (opendisplay_display_config_busy()) {
+    err[2] = OD_ERR_CONFIG_WRITE_BUSY;
+    (void)reply_refusal(ctx, err, sizeof(err));
+    return OD_CMD_NACK;
+  }
+
   /* Persistence is the commit point. A success response must never get ahead of it. */
   if (!saveConfig((uint8_t *)(uintptr_t)data, len)) {
     err[2] = od_config_store_save_error();
     (void)reply_refusal(ctx, err, sizeof(err));
     return OD_CMD_NACK;
   }
+#if OD_CAP_IMGSTORE
+  od_cmd_flash_invalidate_arms();
+#endif
   /* Queued (and sealed, on a claimed device) before the reload. A config save does not end the
    * session: the key is not in the config record (SECURITY_V2 9.6), so the v1 rule "keep the
    * session only if 0x27 is byte-identical" (v3/reconnect-fix) has no SEC2 counterpart. */
@@ -206,10 +217,18 @@ od_cmd_result_t od_cmd_app_config_clear(const od_cmd_ctx_t *ctx, od_span_t body)
   od_txq_status_t qrc;
 
   (void)body;
+  if (opendisplay_display_config_busy()) {
+    err[2] = OD_ERR_CONFIG_WRITE_BUSY;
+    (void)reply_refusal(ctx, err, sizeof(err));
+    return OD_CMD_NACK;
+  }
   if (!clearStoredConfig()) {
     (void)reply_refusal(ctx, err, sizeof(err));
     return OD_CMD_NACK;
   }
+#if OD_CAP_IMGSTORE
+  od_cmd_flash_invalidate_arms();
+#endif
   od_config_asm_reset(opendisplay_config_assembler());
   qrc = reply(ctx, ok, sizeof(ok));
   opendisplay_ble_reload_config_from_nvm();

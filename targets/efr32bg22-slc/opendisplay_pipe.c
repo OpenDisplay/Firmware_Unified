@@ -6,6 +6,7 @@
 #include "od_cmd.h"
 #include "od_config_read.h"
 #include "od_core.h"
+#include "od_flash_app.h"
 #include "od_dispatch.h"
 #include "od_sec2.h"
 #include "od_span.h"
@@ -157,6 +158,11 @@ void opendisplay_pipe_set_characteristic(uint16_t pipe_value_handle)
 
 void opendisplay_pipe_on_connection_closed(void)
 {
+#if OD_CAP_IMGSTORE
+  const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = s_connection_epoch };
+
+  od_cmd_flash_clear_arm(&owner);
+#endif
   s_notify = false;
   s_connection = 0xFFu;
   opendisplay_pipe_reset_transport();

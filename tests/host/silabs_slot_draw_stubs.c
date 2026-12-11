@@ -7,6 +7,7 @@
 #include "opendisplay_pipe.h"
 #include "opendisplay_ble.h"
 #include "od_cfg_index.h"
+#include "od_config_asm.h"
 #include "em_cmu.h"
 #include "em_system.h"
 #include "sl_sleeptimer.h"
@@ -61,3 +62,9 @@ uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
 void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) { (void)clock; (void)enable; }
 uint64_t SYSTEM_GetUnique(void) { return 0x0102030405060708ull; }
 void sl_sleeptimer_delay_millisecond(uint16_t time_ms) { s_now_ms += time_ms; }
+
+struct od_config_asm *opendisplay_config_assembler(void)
+{
+    static struct od_config_asm assembler;
+    return &assembler;
+}

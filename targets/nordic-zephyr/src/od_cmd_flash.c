@@ -2,6 +2,7 @@
 #include "od_cmd_flash.h"
 
 #include "od_cmd_app.h"
+#include "od_cfg_index.h"
 #include "od_color.h"
 #include "od_hal_spi.h"
 #include "od_hal_time.h"
@@ -64,17 +65,19 @@ void od_flash_store_mount(void)
         return;
     }
     /* mount wakes the part itself and leaves the bus open. */
-    if (od_imgstore_mount(&s_pins,
-                          ((uint32_t)d->pixel_width << 16) ^ ((uint32_t)d->pixel_height << 4) ^
-                              (uint32_t)d->color_scheme,
-                          g.total_bytes)) {
-        s_awake = true;
-        od_flash_store_sleep();
-    } else {
-        s_awake = true;
-        od_flash_store_sleep();
+    if (!od_imgstore_mount(&s_pins, od_cfg_frame_identity(d), g.total_bytes)) {
         od_log_warn("flash: image store not available");
     }
+    s_awake = true;
+    od_flash_store_sleep();
+}
+
+bool od_flash_store_erase_part(void)
+{
+    const bool ok = od_imgstore_erase_part(&s_pins);
+
+    s_awake = false;
+    return ok;
 }
 
 bool od_flash_store_begin(uint8_t slot, uint16_t w, uint16_t h, uint8_t scheme, uint32_t len)
