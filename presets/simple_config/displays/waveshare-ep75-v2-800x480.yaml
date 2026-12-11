@@ -1,0 +1,12 @@
+index: 57
+name: "7.5\" Waveshare V2 Monochrome (800×480)"
+connector_pins: [24]
+drive: "0x004F"
+display:
+  pixel_width: 800
+  pixel_height: 480
+  active_width_mm: 163
+  active_height_mm: 98
+  partial_update_support: 0
+  color_scheme: 0
+  full_update_mC: 42

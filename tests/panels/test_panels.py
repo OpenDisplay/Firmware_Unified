@@ -97,7 +97,7 @@ class Schema(unittest.TestCase):
             with self.subTest(key=key):
                 modes = {m["name"] for m in PRESETS["panels"][r["use"]]["modes"]}
                 self.assertTrue(set(r["modes"]) <= modes | {"gray4"}, (r, modes))
-        self.assertEqual(len(IDS), 78)
+        self.assertEqual(len(IDS), 79)
         self.assertNotIn("0x0041", IDS)
 
     def test_entries(self):
@@ -447,7 +447,7 @@ class Untested(unittest.TestCase):
 
     def test_untested_entries(self):
         ents = {k: e for k, e in yaml_entries().items() if e.get("status") == "untested"}
-        self.assertEqual(set(ents), {"0x0033"})
+        self.assertEqual(set(ents), {"0x0033", "0x004F"})
         for key in ents:
             e = PRESETS["panels"][key]
             with self.subTest(key=key):
@@ -456,6 +456,24 @@ class Untested(unittest.TestCase):
                 self.assertNotIn(key, GLASS)
                 for cls in CLASSES:
                     self.assertEqual(e["targets"][cls]["status"], "untested", cls)
+
+
+class Waveshare75V2(unittest.TestCase):
+    def test_full_and_sleep_match_the_hardware_workaround(self):
+        # Sequence bytes read back after a working full refresh (issue #177).
+        full = bytes.fromhex(
+            "0506171728170501070728170104000564000171000100051400"
+            "02001f0561032001e002150003501307026022011300030112"
+            "0005640001710001000514000000"
+        )
+        sleep = bytes.fromhex("0250f7010200051400017100010207a50000")
+        for cls, view in PRESETS["panels"]["0x004F"]["targets"].items():
+            with self.subTest(target_class=cls):
+                self.assertEqual([m["name"] for m in view["modes"]], ["full"])
+                self.assertEqual([p["id"] for p in view["packets"]], [177, 174])
+                panel, mode = (bytes.fromhex(p["body_hex"]) for p in view["packets"])
+                self.assertEqual(P.mode_seq(mode)[0], full)
+                self.assertEqual(panel[13:], sleep)
 
 
 class SplitFrame(unittest.TestCase):

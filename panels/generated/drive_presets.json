@@ -9,7 +9,7 @@
    "opendisplay.org_2": "a1216df",
    "Firmware_Silabs": "fd3bae8"
   },
-  "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62"
+  "panels_yaml_sha256": "ce733d49bd5f27437db362dcaad635349cff4917d4528c74adc08bc81d4698cf"
  },
  "caps": {
   "bg22": 3120,
@@ -75,7 +75,8 @@
   "EP397_800x480": "0x0045",
   "EP40_SPECTRA_400x600": "0x004A",
   "EP42R3_400x300": "0x004D",
-  "EP579YR_792x272": "0x004E"
+  "EP579YR_792x272": "0x004E",
+  "WAVESHARE_EP75_V2_800x480": "0x004F"
  },
  "panels": {
   "0x0002": {
@@ -11731,6 +11732,187 @@
      ],
      "framed_hex": "00b1150000010160ea00000001020301080202000207a5000000aeac00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000008700000102e00101a5000102a2010300072902a20002a2020300032902a20007010700267824260406c0c0c00250970561018c011005650000000002e37702ffa509ef011e061e0e1c121002db0002cf0002df0002fd0102e80302dc0002dd0a02de3c02ffe302e9010104000102a20101100007000202a20201100007010202a20002120100010000",
      "drive_bytes": 201,
+     "fits_config": true,
+     "fits": {
+      "bg22": true,
+      "esp32": true,
+      "nordic": true
+     },
+     "equivalence": null,
+     "glass_reports": []
+    }
+   },
+   "fits_target": {
+    "default": true,
+    "bg22": true
+   }
+  },
+  "0x004F": {
+   "panel_ic_type": 79,
+   "name": "WAVESHARE_EP75_V2_800x480",
+   "aliases": [],
+   "notes": [
+    "no 2.x driver; driven from panels.yaml only",
+    "hand-written panels.yaml sequences, not on glass yet",
+    "DOUBT: 0xB1 code_map is carried but od_epd_cfg never applies it"
+   ],
+   "differences": [
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5"
+   ],
+   "width": 800,
+   "height": 480,
+   "controller": "UC81xx",
+   "bbep_flags": [],
+   "legacy": {
+    "panel_ic_type": 79,
+    "color_scheme": 0,
+    "pixel_width": null,
+    "pixel_height": null,
+    "presets": []
+   },
+   "color_scheme": 0,
+   "status": "untested",
+   "verified": "untested",
+   "blocked_on": [],
+   "blocked_detail": {},
+   "modes": [
+    {
+     "index": 0,
+     "name": "full",
+     "refresh": "full",
+     "passes": 1,
+     "color_scheme": 0,
+     "seq_bytes": 65,
+     "steps": 20,
+     "fits": {
+      "default": true,
+      "bg22": true
+     },
+     "verified": "untested"
+    }
+   ],
+   "modes_blocked": [],
+   "requires_escapes": [],
+   "packets": [
+    {
+     "id": 177,
+     "number": 0,
+     "body_hex": "00010160ea00000001020301120250f7010200051400017100010207a50000"
+    },
+    {
+     "id": 174,
+     "number": 0,
+     "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000"
+    }
+   ],
+   "framed_hex": "00b11f0000010160ea00000001020301120250f7010200051400017100010207a5000000ae6600000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000",
+   "drive_bytes": 141,
+   "fits": {
+    "bg22": true,
+    "esp32": true,
+    "nordic": true
+   },
+   "equivalence": null,
+   "glass_reports": [],
+   "targets": {
+    "default": {
+     "limits": {
+      "seq_max": 512,
+      "max_steps": 128,
+      "window": true
+     },
+     "status": "untested",
+     "verified": "untested",
+     "blocked_on": [],
+     "blocked_detail": {},
+     "modes_blocked": [],
+     "requires_escapes": [],
+     "notes": [],
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 0,
+       "seq_bytes": 65,
+       "steps": 20,
+       "fits": {
+        "default": true,
+        "bg22": true
+       },
+       "verified": "untested"
+      }
+     ],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea00000001020301120250f7010200051400017100010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000"
+      }
+     ],
+     "framed_hex": "00b11f0000010160ea00000001020301120250f7010200051400017100010207a5000000ae6600000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000",
+     "drive_bytes": 141,
+     "fits_config": true,
+     "fits": {
+      "bg22": true,
+      "esp32": true,
+      "nordic": true
+     },
+     "glass_reports": []
+    },
+    "bg22": {
+     "limits": {
+      "seq_max": 512,
+      "max_steps": 128,
+      "window": true
+     },
+     "status": "untested",
+     "verified": "untested",
+     "blocked_on": [],
+     "blocked_detail": {},
+     "modes_blocked": [],
+     "requires_escapes": [],
+     "notes": [],
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 0,
+       "seq_bytes": 65,
+       "steps": 20,
+       "fits": {
+        "default": true,
+        "bg22": true
+       },
+       "verified": "untested"
+      }
+     ],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea00000001020301120250f7010200051400017100010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000"
+      }
+     ],
+     "framed_hex": "00b11f0000010160ea00000001020301120250f7010200051400017100010207a5000000ae6600000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000",
+     "drive_bytes": 141,
      "fits_config": true,
      "fits": {
       "bg22": true,

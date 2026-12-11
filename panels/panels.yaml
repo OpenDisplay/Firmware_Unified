@@ -830,6 +830,59 @@ panels:
         - "12 01"               # DRF
         - "@busy"
 
+  # Waveshare 7.5" V2 monochrome with the separate e-Paper Driver HAT.
+  # DDX=11 lets the standard 1bpp frame drive DTM2 directly, with 1 = white.
+  # https://github.com/OpenDisplay/Firmware_Unified/issues/177
+  - id: 0x004F
+    status: untested
+    name: WAVESHARE_EP75_V2_800x480
+    part: Waveshare 7.5in e-Paper V2
+    controller: UC81xx
+    geometry: { width: 800, height: 480 }
+    colour:
+      scheme: MONO
+      plane_format: 1bpp
+      code_map: [0, 1, 2, 3]
+    busy:
+      usable: true
+      idle_level: 1
+      timeout_ms: 60000
+    lut:
+      supported: false
+    sleep_sequence:
+      - "50 F7"               # CDI before power-off
+      - "02"                  # POF
+      - "@delay 20"
+      - "71"                  # status request before BUSY
+      - "@busy"
+      - "07 A5"               # deep sleep
+    modes:
+      - name: full
+        init: full
+        passes: 1
+        color_scheme: 0
+    init_sequences:
+      full:
+        - "06 17 17 28 17"      # BTST
+        - "01 07 07 28 17"      # PWR
+        - "04"                  # PON
+        - "@delay 100"
+        - "71"
+        - "@busy"
+        - "@delay 20"
+        - "00 1F"               # PSR
+        - "61 03 20 01 E0"      # TRES 800x480
+        - "15 00"
+        - "50 13 07"            # CDI: single-plane monochrome
+        - "60 22"               # TCON
+        - "13"                  # DTM2
+        - "@image"
+        - "12"                  # DRF
+        - "@delay 100"
+        - "71"
+        - "@busy"
+        - "@delay 20"
+
   # ---------------------------------------------------------------------------
   # PROVISIONAL -- not glass-verified, not on the website, id not assigned by
   # ../opendisplay-protocol. The 2.0" 200x152 BWRY glass of the legacy firmware
