@@ -47,7 +47,7 @@ led:
     led_1_r: 0xff
     led_2_g: 0x10
     led_3_b: 0xff
-    led_4: 0x00
+    led_4: 0xff
     led_flags: 0x02
 binary_inputs:
   - instance_number: 0x00
