@@ -19,7 +19,7 @@ system_config:
   pwr_pin_3: 0xfe
 manufacturer_data:
   manufacturer_id: 1
-  board_type: 8
+  board_type: 18
   board_revision: 0x01
 display:
   reset_pin: 0x26
