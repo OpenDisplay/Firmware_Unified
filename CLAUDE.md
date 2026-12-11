@@ -23,8 +23,8 @@ A reviewer reads every line of the diff. Keep it to lines that need reading.
   stay out of the repository. Do not add new files under `docs/` unless the user asks for one.
 - **Do not record progress in this file.** It holds rules, not status. Change it only when the
   user asks.
-- **`CHANGELOG.md`:** do not edit it. The maintainer writes it; put what a user would notice in
-  the PR description.
+- **`CHANGELOG.md`:** do not edit it. release-please writes it from the commit subjects on
+  `main`.
 - **Generated files** (`presets/generated/*`, generated JSON under `panels/`, the committed
   `targets/efr32bg22-slc/autogen/`) change only when their source changed, and are regenerated
   with the tool, never hand-edited. A PR that regenerates must not carry unrelated regenerated
@@ -33,8 +33,27 @@ A reviewer reads every line of the diff. Keep it to lines that need reading.
 - **Hardware evidence** goes in the PR description: board, firmware commit, what was seen. Glass
   reports for presets go in `presets/simple_config/glass_reports.yaml`. Add a row to
   `docs/HARDWARE_VERIFICATION_CHECKLIST.md` only for a release gate.
-- **Commits:** a subject that says what changed, a body only when the reason is not obvious. No
-  story of how you got there.
+- **Commits and PR titles: Conventional Commits.** release-please reads the commit subjects on
+  `main` to pick the next version and to write `CHANGELOG.md`. A squash merge uses the PR title
+  as the subject, so the title follows the same form.
+  - Form: `type(scope): what changed`, lower-case type, no full stop. Examples:
+    `fix(esp32): boot hang on the Waveshare ESP32 driver board`,
+    `feat(nordic): import a config written at install time`, `ci: add release-please`.
+  - `fix:` is a fix with no observable wire change (patch). `feat:` is a new backward-compatible
+    capability: an opcode handler, a config packet, a panel or a board (minor). `feat!:` or
+    `fix!:`, or a `BREAKING CHANGE:` footer, is a breaking wire or stored-config change (major)
+    and needs the maintainer's word first.
+  - `docs:`, `test:`, `ci:`, `build:`, `chore:`, `refactor:`, `perf:`, `revert:` are valid too.
+    Apart from `perf:` and `revert:` they do not appear in the changelog and release nothing.
+  - Scope is the target or area: `esp32`, `nordic`, `bg22`, `telink`, `shared`, `protocol`,
+    `presets`, `panels`, `drive`, `release`. Leave it out when the change is repo-wide.
+  - A `feat:` or `fix:` subject becomes the changelog line: say what a user notices, not what
+    the code does. A subject without a known type (`esp32: ...`, `Add ...`) is invisible to the
+    release.
+  - A body only when the reason is not obvious. No story of how you got there.
+- **The release PR** (`chore: release X.Y.Z`, opened by release-please) is generated. Do not
+  push to it or edit `version.txt` or `.release-please-manifest.json`; the maintainer merges it
+  to cut a release.
 - **PR description:** what changed, why, how it was tested, what was not tested. A few lines.
   Say plainly when a build or test was not run.
 - **Wire and config format changes** (`shared/protocol/`, packet layouts, preset JSON schema) are
