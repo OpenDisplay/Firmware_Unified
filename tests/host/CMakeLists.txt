@@ -1485,6 +1485,16 @@ else()
                    "UNFUZZED in this build")
 endif()
 
+# Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
+add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp
+    ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    nvs_empty_test_stub.c
+    od_log_test_stub.c)
+target_include_directories(od_esp32_imgstore_test PRIVATE fake_esp32)
+target_link_libraries(od_esp32_imgstore_test od_shared)
+add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
+
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
 # allocation, and a failed init must switch the panel supplies off. fake_esp32's IT8951 model
