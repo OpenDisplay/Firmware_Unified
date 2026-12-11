@@ -329,6 +329,12 @@ add_executable(od_config_store_cap_test config_store_test.c)
 target_link_libraries(od_config_store_cap_test od_shared_silabs)
 add_test(NAME config_store_cap COMMAND od_config_store_cap_test)
 
+add_executable(od_odf_test odf_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ../../shared/core/od_cfg_index.c)
+target_link_libraries(od_odf_test od_shared)
+add_test(NAME odf COMMAND od_odf_test)
+
 # i2c_contract: shared/hal/od_hal_i2c.h as an EXECUTABLE contract. The assertions are about
 # framing and bus selection -- where STOPs fall, and which pins an operation reaches -- because
 # those are what an engine gets wrong while still returning plausible bytes. Bound here to a

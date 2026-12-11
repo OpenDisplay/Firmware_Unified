@@ -337,6 +337,11 @@ set(OD_SHARED_SOURCES_APP_FLASH_RAW
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_raw.c"
 )
 
+# ODF headers use the config index and config-store CRC. Only the host tests take this tier.
+set(OD_SHARED_SOURCES_APP_ODF
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_odf.c"
+)
+
 # APP_ACTION is the trigger -> effect table: the generalisation of the
 # OD_LED_FLAG_BUTTON_PRESS / NFC flag bits, which spent three of LedFlags' four
 # spare bits on single-purpose reactions. Needs od_action_app.h from the target
