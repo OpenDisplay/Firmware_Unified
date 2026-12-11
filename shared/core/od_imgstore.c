@@ -91,8 +91,7 @@ static bool write_superblock(void)
     put32(&sb[8], s_info.slot_stride);
     put32(&sb[12], s_geometry_hash);
 
-    return erase_range(0u, SB_SECTORS * OD_NOR_SECTOR_SIZE) &&
-           od_flash_nor_program_page_sync(0u, sb, sizeof sb, PROGRAM_TIMEOUT_MS);
+    return od_flash_nor_program_page_sync(0u, sb, sizeof sb, PROGRAM_TIMEOUT_MS);
 }
 
 bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
@@ -140,15 +139,19 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
          * different slot geometry cannot be reconciled with the slots behind it, and a
          * mismatched plane set rendered on this panel looks like a broken driver. */
         od_log_info("imgstore: formatting (%s)", fresh ? "no superblock" : "geometry changed");
-        if (!write_superblock()) {
+        /* Invalidate the old geometry before erasing anything it may still reference. */
+        if (!erase_range(0u, SB_SECTORS * OD_NOR_SECTOR_SIZE)) {
             return false;
         }
-        /* Slot headers are left erased: 0xFF is OD_SLOT_FREE by construction, so formatting
-         * costs one sector erase rather than one per slot. */
+        /* Erase the header sector of each slot so it reads FREE. */
         for (uint8_t i = 0; i < s_info.slot_count; i++) {
             if (!erase_range(slot_addr(i), OD_NOR_SECTOR_SIZE)) {
                 return false;
             }
+        }
+        /* Publish the new geometry only after every slot header has been erased. */
+        if (!write_superblock()) {
+            return false;
         }
     }
 
