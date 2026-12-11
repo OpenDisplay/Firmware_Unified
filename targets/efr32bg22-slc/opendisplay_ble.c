@@ -368,8 +368,10 @@ static void od_mount_imgstore(void)
       (s_od_global_config.display_count > 0u) ? &s_od_global_config.displays[0] : NULL;
   const struct FlashConfig *fc = NULL;
   for (uint8_t i = 0; i < s_od_global_config.flash_config_count; i++) {
-    if ((s_od_global_config.flash_configs[i].flags & OD_FLASH_FLAG_ENABLED) != 0u) {
-      fc = &s_od_global_config.flash_configs[i];
+    const struct FlashConfig *record = &s_od_global_config.flash_configs[i];
+    if (record->flash_ic_type == OD_FLASH_IC_AUTO &&
+        (record->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
+      fc = record;
       break;
     }
   }
@@ -377,10 +379,8 @@ static void od_mount_imgstore(void)
     od_color_geometry_t g;
     if (od_color_display_geometry(d0, d0->color_scheme, &g)
         == OD_COLOR_OK) {
-      /* MISO is reserved[0]: canonical FlashConfig stops at `mode`, and the toolbox writes
-       * miso/wp/hold into the first three reserved bytes. */
       const od_hal_spi_pins_t pins = {
-        .mosi = fc->mosi_pin, .miso = fc->reserved[0],
+        .mosi = fc->mosi_pin, .miso = fc->miso_pin,
         .sck = fc->sck_pin, .cs = fc->cs_pin,
       };
       const uint32_t ghash = ((uint32_t)d0->pixel_width << 16) ^
@@ -1566,8 +1566,10 @@ static void od_flash_autoinit_from_config(const struct GlobalConfig *cfg)
     return;
   }
   for (i = 0u; i < cfg->flash_config_count; i++) {
-    if ((cfg->flash_configs[i].flags & 0x01u) != 0u) {
-      flash_cfg = &cfg->flash_configs[i];
+    const struct FlashConfig *record = &cfg->flash_configs[i];
+    if (record->flash_ic_type == OD_FLASH_IC_AUTO &&
+        (record->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
+      flash_cfg = record;
       break;
     }
   }

@@ -114,7 +114,7 @@ class TestGenerated(unittest.TestCase):
     def test_shape(self):
         out = Fixture.load().out
         self.assertEqual(out["schema"], "opendisplay.simple_config_presets")
-        self.assertEqual(out["schema_version"], 1)
+        self.assertEqual(out["schema_version"], 2)
         for sec in ("boards", "displays", "power"):
             idx = [x["index"] for x in out[sec]]
             self.assertEqual(idx, sorted(idx), sec)
@@ -130,6 +130,20 @@ class TestGenerated(unittest.TestCase):
                 for m in v["modes"]:
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
+
+    def test_nor_flash_config_bodies(self):
+        expected = {
+            "m3-nrf": "00 00 FF 01 0F 0E 0C FF 00 00 00 00 0D FF FF 00",
+            "m3-pro-silabs": "00 00 00 01 21 22 23 FF 01 00 00 00 20 FF FF 00",
+            "m3-core-silabs": "00 00 00 01 21 22 23 FF 01 00 00 00 20 FF FF 00",
+            "nrf54lm20-xiao": "00 00 00 01 22 21 25 FF 01 00 00 00 24 23 20 00",
+        }
+        boards = {board["id"]: board for board in Fixture.load().out["boards"]}
+        for board_id, first_16_bytes in expected.items():
+            with self.subTest(board=board_id):
+                bodies = [bytes.fromhex(packet["body_hex"])
+                          for packet in boards[board_id]["packets"] if packet["id"] == 0x2B]
+                self.assertEqual(bodies, [bytes.fromhex(first_16_bytes) + bytes(16)])
 
 
 class TestEncoder(unittest.TestCase):
