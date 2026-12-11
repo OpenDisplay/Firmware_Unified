@@ -7,11 +7,14 @@
  * fakes below record where each byte went; the panel shim, the image store and the target
  * glue are fakes, the display file is the production one. */
 
+#include "od_cmd_test_ctx.h"
 #include "opendisplay_display.h"
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
 #include "od_color.h"
 #include "od_cmd_flash.h"
+#include "od_txq.h"
+#include "od_xfer_app.h"
 #include "opendisplay_constants.h"
 #include "opendisplay_runtime.h"
 
@@ -132,6 +135,50 @@ bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len
     return true;
 }
 
+static uint8_t s_upload[MAX_STREAM];
+static uint32_t s_upload_len;
+static bool s_upload_active;
+
+const od_imgstore_info_t *od_imgstore_status(void)
+{
+    static const od_imgstore_info_t info = { .mounted = true, .slot_count = 2u };
+    return &info;
+}
+
+bool od_imgstore_storing(void) { return s_upload_active; }
+bool od_imgstore_erase(uint8_t index) { (void)index; return false; }
+bool od_imgstore_erase_all(void) { return false; }
+
+bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
+                       uint8_t passes, uint32_t payload_len)
+{
+    s_upload_len = 0u;
+    s_upload_active = index == 1u && w == s_slot.width && h == s_slot.height
+                      && scheme == s_slot.colour_scheme && passes == 1u
+                      && payload_len == s_slot.payload_len;
+    return s_upload_active;
+}
+
+bool od_imgstore_write(const uint8_t *data, uint32_t len)
+{
+    if (!s_upload_active || len > sizeof s_upload - s_upload_len) {
+        return false;
+    }
+    memcpy(s_upload + s_upload_len, data, len);
+    s_upload_len += len;
+    return true;
+}
+
+bool od_imgstore_finish(uint32_t *digest_out)
+{
+    (void)digest_out;
+    const bool complete = s_upload_active && s_upload_len == s_slot.payload_len;
+    s_upload_active = false;
+    return complete;
+}
+
+void od_imgstore_abort(void) { s_upload_active = false; }
+
 /* ---- the scenario ---- */
 
 static void set_panel(uint8_t scheme, uint16_t w, uint16_t h)
@@ -210,6 +257,41 @@ static void test_slot_draw_leaves_display_idle(void)
     opendisplay_display_service();
 }
 
+static void test_slot_draw_preserves_preload(void)
+{
+    set_panel(OD_COLOR_SCHEME_BWR, 200u, 40u);
+    (void)store_frame(OD_COLOR_SCHEME_BWR, 200u, 40u);
+
+    od_tx_reservation_t reservation;
+    const od_reply_t rp = { .origin = OD_ORIGIN_LAN_PLAIN };
+    od_cmd_ctx_t ctx = od_test_cmd_ctx(rp, &reservation, 0u, false);
+    const uint8_t target = 1u;
+    const uint8_t source = 0u;
+    const bool reserved = od_txq_reserve(2u, &reservation) == OD_TXQ_OK;
+    check(reserved, "reserve PRELOAD and DISPLAY replies");
+    if (!reserved) {
+        return;
+    }
+    check(od_cmd_app_flash_preload(&ctx, od_span_make(&target, 1u)) == OD_CMD_OK,
+          "PRELOAD arms slot 1");
+    check(od_cmd_app_flash_display(&ctx, od_span_make(&source, 1u)) == OD_CMD_OK,
+          "DISPLAY queues slot 0");
+    check(od_txq_process() == 2u, "drain replies before slot replay");
+    opendisplay_display_service();
+    check(s_begin_calls == 1u && s_finish_calls == 1u && s_plane_len[0] == 1000u,
+          "slot 0 goes to the panel");
+    od_color_geometry_t geometry;
+    bool complete = false;
+    check(od_color_direct_geometry(OD_COLOR_SCHEME_BWR, 200u, 40u, &geometry) == OD_COLOR_OK,
+          "upload geometry");
+    check(od_xfer_app_begin_full(&geometry) && s_upload_active, "upload opens slot 1");
+    check(od_xfer_app_write(0u, od_span_make(s_stored, s_slot.payload_len)) == s_slot.payload_len,
+          "upload writes to slot 1");
+    check(od_xfer_app_refresh(0u, &complete) && complete, "upload commits slot 1");
+    check(s_begin_calls == 1u && s_finish_calls == 1u &&
+          memcmp(s_upload, s_stored, s_slot.payload_len) == 0, "upload bypasses the panel");
+}
+
 int main(void)
 {
     test_two_plane_slot_draw(OD_COLOR_SCHEME_BWR, "BWR is two 1000-byte planes");
@@ -217,6 +299,7 @@ int main(void)
     test_two_plane_slot_draw(OD_COLOR_SCHEME_GRAY4, "GRAY4 is two 1000-byte planes");
     test_single_plane_slot_draw_unchanged();
     test_slot_draw_leaves_display_idle();
+    test_slot_draw_preserves_preload();
 
     printf("silabs slot draw: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures == 0u ? 0 : 1;

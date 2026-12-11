@@ -461,6 +461,8 @@ add_test(NAME silabs_purge COMMAND od_silabs_purge_test)
 add_executable(od_silabs_slot_draw_test
     silabs_slot_draw_test.c
     silabs_slot_draw_stubs.c
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+    ../../targets/efr32bg22-slc/od_cmd_flash.c
     nvs_empty_test_stub.c
     session_fake.c
     aes128.c
@@ -476,6 +478,35 @@ target_include_directories(od_silabs_slot_draw_test PRIVATE
 target_compile_definitions(od_silabs_slot_draw_test PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_silabs_slot_draw_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_slot_draw COMMAND od_silabs_slot_draw_test)
+
+# Slot-command replies with each NOR profile, using the production raw backend and target hooks.
+foreach(target IN ITEMS silabs nordic)
+    set(flash_test od_flash_cmd_${target}_test)
+    add_executable(${flash_test}
+        flash_cmd_test.c
+        ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+        ../../shared/core/od_color.c
+        ../../shared/core/od_config_store.c
+        ../../shared/core/od_imgstore.c)
+    target_include_directories(${flash_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    if(target STREQUAL "silabs")
+        target_sources(${flash_test} PRIVATE ../../targets/efr32bg22-slc/od_cmd_flash.c)
+        target_compile_definitions(${flash_test} PRIVATE ${OD_PROFILE_SILABS} OD_TEST_NORDIC=0)
+    else()
+        target_sources(${flash_test} PRIVATE
+            ../../targets/nordic-zephyr/src/od_cmd_flash.c
+            ../../targets/nordic-zephyr/src/opendisplay_display.c)
+        target_include_directories(${flash_test} PRIVATE
+            ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
+        target_compile_definitions(${flash_test} PRIVATE
+            OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
+            OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+    endif()
+    target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
+    # flash_cmd_nordic links the real opendisplay_display.c and needs --gc-sections to drop unused code.
+    target_link_options(${flash_test} PRIVATE -Wl,--gc-sections)
+    add_test(NAME flash_cmd_${target} COMMAND ${flash_test})
+endforeach()
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in

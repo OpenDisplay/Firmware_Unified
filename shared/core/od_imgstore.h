@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "od_hal_spi.h"
+#include "od_store.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,38 +29,8 @@ extern "C" {
 
 #define OD_IMGSTORE_MAX_SLOTS 32u
 
-/* STATE VALUES ARE A BIT LATTICE, NOT LABELS. A NOR program can only clear bits, so each
- * state must be reachable from the one before it by clearing bits alone -- otherwise the
- * header would need an erase to advance, and an erase cannot be atomic with the payload it
- * is meant to validate. FREE is the erased value, and
- *
- *     FREE 0xFF  ->  WRITING 0xFE  ->  VALID 0xFC  ->  BAD 0x00
- *
- * is monotonically decreasing in set bits. Picking a memorable constant like 0xA5 for VALID
- * instead silently ANDs with 0xFE and stores 0xA4, which reads back as no state at all. */
-enum {
-    OD_SLOT_FREE = 0xFFu,
-    OD_SLOT_WRITING = 0xFEu,
-    OD_SLOT_VALID = 0xFCu,
-    OD_SLOT_BAD = 0x00u
-};
-
-typedef struct {
-    uint8_t  state;
-    uint16_t width;
-    uint16_t height;
-    uint8_t  colour_scheme;
-    uint8_t  pass_count;
-    uint32_t payload_len;
-    uint32_t digest;          /* CRC-32 over the stored payload */
-} od_imgstore_slot_t;
-
-typedef struct {
-    bool     mounted;
-    uint8_t  slot_count;
-    uint32_t slot_stride;     /* bytes, a multiple of the sector size */
-    uint32_t capacity;
-} od_imgstore_info_t;
+typedef od_store_slot_t od_imgstore_slot_t;
+typedef od_store_info_t od_imgstore_info_t;
 
 /* Mount, or format if the superblock is absent or describes a different panel.
  *
@@ -73,6 +44,7 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t geometry_hash,
 void od_imgstore_unmount(void);
 
 const od_imgstore_info_t *od_imgstore_status(void);
+bool od_imgstore_storing(void);
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out);
 

@@ -331,6 +331,12 @@ set(OD_SHARED_SOURCES_APP_IMGSTORE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_imgstore.c"
 )
 
+# Slot commands and the raw backend for targets with a NOR image store.
+set(OD_SHARED_SOURCES_APP_FLASH_RAW
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_flash.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_raw.c"
+)
+
 # APP_ACTION is the trigger -> effect table: the generalisation of the
 # OD_LED_FLAG_BUTTON_PRESS / NFC flag bits, which spent three of LedFlags' four
 # spare bits on single-purpose reactions. Needs od_action_app.h from the target
