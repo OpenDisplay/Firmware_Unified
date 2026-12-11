@@ -12,9 +12,8 @@
  * It replaces src/opendisplay_structs.h, which was a hand-written 319-line SUBSET of the
  * canonical 1242-line contract: 14 wire structs re-declared by hand, plus these two RAM-only
  * aggregates, plus unprefixed spellings of flag macros the canonical header carries with an OD_
- * prefix. Every one of those re-declarations was a copy that could drift silently -- and three
- * had: FlashConfig gained miso_pin/wp_pin/hold_pin names for bytes canonical still reserves,
- * DisplayConfig kept tag_type where canonical renamed it legacy_tag_type, and BinaryInputs kept
+ * prefix. Every one of those re-declarations was a copy that could drift silently -- and two
+ * had: DisplayConfig kept tag_type where canonical renamed it legacy_tag_type, and BinaryInputs kept
  * reserved_pin_N where canonical named them input_pin_N.
  *
  * The adoption was verified, not assumed: all 14 shared structs compile to identical sizes, and

@@ -1,13 +1,13 @@
 {
  "schema": "opendisplay.simple_config_presets",
- "schema_version": 1,
+ "schema_version": 2,
  "schema_minor": 0,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
   "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
   "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62",
-  "structs_h_sha256": "3d859939d6fc7aea0230190c334a3fa6a1a41daa0bbbf5b06610518dd536e8e1"
+  "structs_h_sha256": "3f22cb64939e6fc55474acc604b4789c115e9c6ba88ea6a0ce4c92379fc5fecd"
  },
  "targets": {
   "esp32": {
@@ -1778,11 +1778,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       13,
-       255,
-       255
-      ]
+      "miso_pin": 13,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2051,11 +2049,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       32,
-       255,
-       255
-      ]
+      "miso_pin": 32,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2227,11 +2223,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       32,
-       255,
-       255
-      ]
+      "miso_pin": 32,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -3104,11 +3098,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       36,
-       35,
-       32
-      ]
+      "miso_pin": 36,
+      "wp_pin": 35,
+      "hold_pin": 32
      }
     ]
    },

@@ -8,6 +8,7 @@
 #include "od_cmd.h"
 #include "encryption.h"   // getChipIdHex(), getAuthDeviceIdBytes(), OD_CHIP_ID_HEX_LEN
 #include "od_sec2.h"
+#include "od_protocol_impl.h"
 #include "structs.h"
 #include "od_log.h"
 #include "ble_transport.h"
@@ -798,6 +799,9 @@ static void restartLanService(void) {
     snprintf(idhex, sizeof(idhex), "%02x%02x%02x%02x", did[0], did[1], did[2], did[3]);
     const char* mac = advertisedBleMacLower();
     const char* tls = (od_sec2_state() == OD_SEC2_CLAIMED) ? "1" : "0";
+    char pv[8];
+    snprintf(pv, sizeof(pv), "%u.%u", (unsigned)OD_PROTOCOL_VERSION_MAJOR,
+             (unsigned)OD_IMPLEMENTED_PROTOCOL_MINOR);
 
     // Value pointers need only outlive the call -- the component copies both key and
     // value into its own record storage.
@@ -807,7 +811,7 @@ static void restartLanService(void) {
         { "fw",  fw     },   // RECOMMENDED
         { "cm",  cm     },   // RECOMMENDED
         { "id",  idhex  },   // OPTIONAL
-        { "pv",  OD_PROTOCOL_VERSION_STR },  // OPTIONAL
+        { "pv",  pv     },   // OPTIONAL, the revision READ_IDENT reports
     };
     err = mdns_service_add(NULL, OD_MDNS_SERVICE, OD_MDNS_PROTO, port,
                            txt, sizeof(txt) / sizeof(txt[0]));

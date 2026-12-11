@@ -32,7 +32,7 @@ OUT = REPO / "presets" / "generated" / "simple_config_presets.json"
 sys.path.insert(0, str(PANELS / "tools"))
 
 SCHEMA = "opendisplay.simple_config_presets"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA_MINOR = 0
 
 # Board target -> drive class (the interpreter the drive data must suit) and config cap.

@@ -11,6 +11,7 @@
 #include "od_config_asm.h"
 #include "od_epd.h"
 #include "od_ident_app.h"
+#include "od_protocol_impl.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "opendisplay_protocol.h"
@@ -21,9 +22,7 @@
 
 #if OD_CAP_READ_IDENT
 
-/* Raise this when the firmware implements the revision reported by READ_IDENT. */
-#define IDENT_IMPLEMENTED_MINOR 9u
-OD_STATIC_ASSERT(IDENT_IMPLEMENTED_MINOR <= OD_PROTOCOL_VERSION_MINOR, "READ_IDENT exceeds protocol headers");
+OD_STATIC_ASSERT(OD_IMPLEMENTED_PROTOCOL_MINOR <= OD_PROTOCOL_VERSION_MINOR, "READ_IDENT exceeds protocol headers");
 
 #define IDENT_HDR 5u
 #define IDENT_REC 7u
@@ -65,7 +64,7 @@ od_cmd_result_t od_cmd_app_read_ident(const od_cmd_ctx_t *ctx, od_span_t body)
     (void)body;
     rsp[0] = RESP_ACK;
     rsp[1] = RESP_READ_IDENT;
-    rsp[2] = IDENT_IMPLEMENTED_MINOR;
+    rsp[2] = OD_IMPLEMENTED_PROTOCOL_MINOR;
     rsp[3] = (uint8_t)OD_IDENT_TARGET;
     if (cfg != NULL && cfg->loaded) {
         for (uint8_t i = 0u; i < cfg->display_count && i < OD_CONFIG_MAX_DISPLAYS; i++) {
