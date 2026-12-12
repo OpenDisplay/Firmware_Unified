@@ -593,7 +593,7 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 11
+     "pwr_pin": 255
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -677,7 +677,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010b0000000000000000000000000000000000"
+     "body_hex": "02000101ff0000000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -762,7 +762,7 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 11
+     "pwr_pin": 255
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -846,7 +846,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010b0000000000000000000000000000000000"
+     "body_hex": "02000101ff0000000000000000000000000000000000"
     },
     {
      "id": 2,

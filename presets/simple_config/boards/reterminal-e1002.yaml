@@ -14,7 +14,7 @@ system_config:
   ic_type: 2
   communication_modes: 0x01
   device_flags: 0x01
-  pwr_pin: 11
+  pwr_pin: 0xff
 manufacturer_data:
   manufacturer_id: 1
   board_type: 13

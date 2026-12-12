@@ -138,6 +138,16 @@ class TestGenerated(unittest.TestCase):
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
 
+    def test_reterminal_e1001_e1002_power_pin(self):
+        boards = {board["id"]: board for board in Fixture.load().out["boards"]}
+        for board_id in ("reterminal-e1001", "reterminal-e1002"):
+            with self.subTest(board=board_id):
+                board = boards[board_id]
+                system_config = next(packet for packet in board["packets"] if packet["id"] == 0x01)
+                self.assertEqual(odcfg.decode(0x01, bytes.fromhex(system_config["body_hex"]))["pwr_pin"],
+                                 0xFF)
+                self.assertEqual(board["fields"]["display"]["dc_pin"], 11)
+
     def test_nor_flash_config_bodies(self):
         expected = {
             "m3-nrf": "00 00 FF 01 0F 0E 0C FF 00 00 00 00 0D FF FF 00",
