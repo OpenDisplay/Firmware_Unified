@@ -383,8 +383,7 @@ bool opendisplay_display_boot_apply(void)
   for (unsigned attempt = 1; attempt <= 2; attempt++) {
     OD_SEC2_TRACE("draw NORMAL boot screen (attempt %u) at %u ms", attempt,
                   (unsigned)od_hal_uptime_ms());
-    const od_display_rc_t rc = od_display_boot(opendisplay_get_global_config(),
-                                               od_get_parsed_security(), &bufs);
+    const od_display_rc_t rc = od_display_boot(opendisplay_get_global_config(), &bufs);
     OD_SEC2_TRACE("NORMAL boot screen rc=%d at %u ms", (int)rc, (unsigned)od_hal_uptime_ms());
 
     od_epd_spi_deinit();

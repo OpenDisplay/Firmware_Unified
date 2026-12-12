@@ -821,6 +821,8 @@ class TestFirmwareParse(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--sticky-draw":
         _, default, shipped = sticky_configs()
-        subprocess.run([sys.argv[2], "--sticky"], input=odcfg.blob(default) + odcfg.blob(shipped), check=True)
+        probe_only = default + [p for p in shipped if p[0] == G.PKT_DISPLAY_CANDIDATE]
+        configs = b"".join(odcfg.blob(packets) for packets in (default, probe_only, shipped))
+        subprocess.run([sys.argv[2], "--sticky"], input=configs, check=True)
     else:
         unittest.main(verbosity=2)

@@ -305,7 +305,7 @@ bool od_display_refresh(uint8_t refresh_mode)
 
 /* --- boot screen ---------------------------------------------------------------------------- */
 
-static od_display_rc_t boot_pass(const struct od_config *cfg, const struct SecurityConfig *sec,
+static od_display_rc_t boot_pass(const struct od_config *cfg,
                                  enum od_setup_screen kind, uint32_t code,
                                  const struct od_boot_bufs *bufs)
 {
@@ -334,8 +334,17 @@ static od_display_rc_t boot_pass(const struct od_config *cfg, const struct Secur
         return rc;
     }
     s_boot_offset = 0u;
-    ok = kind == OD_SETUP_SCREEN_NORMAL ? od_boot_screen_render(cfg, sec, bufs)
-                                        : od_boot_screen_render_setup(cfg, kind, code, bufs);
+    if (kind == OD_SETUP_SCREEN_NORMAL) {
+#if OD_CAP_PANEL_CANDIDATES
+        const bool partial_available = g.partial_supported && od_epd_cfg_drive_resolved() &&
+                                       od_epd_cfg_find_mode("partial") >= 0;
+#else
+        const bool partial_available = true;
+#endif
+        ok = od_boot_screen_render(cfg, partial_available, bufs);
+    } else {
+        ok = od_boot_screen_render_setup(cfg, kind, code, bufs);
+    }
     /* A short frame would refresh whatever the controller RAM held in the rest. */
     if (!ok || s_boot_offset != g.total_bytes) {
         od_log_error("display: boot render %s (%u of %u B)", ok ? "short" : "failed",
@@ -349,10 +358,10 @@ static od_display_rc_t boot_pass(const struct od_config *cfg, const struct Secur
     return ok ? OD_DISPLAY_OK : OD_DISPLAY_PANEL;
 }
 
-od_display_rc_t od_display_boot(const struct od_config *cfg, const struct SecurityConfig *sec,
+od_display_rc_t od_display_boot(const struct od_config *cfg,
                                 const struct od_boot_bufs *bufs)
 {
-    return boot_pass(cfg, sec, OD_SETUP_SCREEN_NORMAL, 0u, bufs);
+    return boot_pass(cfg, OD_SETUP_SCREEN_NORMAL, 0u, bufs);
 }
 
 od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_setup_screen kind,
@@ -361,7 +370,7 @@ od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_set
     if (kind == OD_SETUP_SCREEN_NORMAL) {
         return OD_DISPLAY_BAD_MODE;
     }
-    return boot_pass(cfg, NULL, kind, code, bufs);
+    return boot_pass(cfg, kind, code, bufs);
 }
 
 /* The renderer's panel half of od_boot_app.h. The target still supplies the identity half

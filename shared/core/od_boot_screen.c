@@ -472,9 +472,8 @@ static bool bootConstPlane(uint8_t *row, int pitch, uint8_t fill, const od_color
 }
 
 bool od_boot_screen_render(const struct od_config *cfg,
-                           const struct SecurityConfig *security,
+                           bool partial_available,
                            const struct od_boot_bufs *bufs) {
-    (void)security;   /* the key comes from od_boot_screen_key(), never the 0x27 at rest */
     if (cfg == NULL || cfg->display_count == 0u || bufs == NULL ||
         bufs->row == NULL || bufs->qr == NULL) {
       return false;
@@ -734,7 +733,7 @@ bool od_boot_screen_render(const struct od_config *cfg,
         if (useHighResLayout) {
             formatBootColorSchemeText(colorScheme, footerSchemeStr, sizeof(footerSchemeStr));
             footerSegs[numFooterSegs++] = footerSchemeStr;
-            if (cfg->displays[0].partial_update_support) {
+            if (partial_available && cfg->displays[0].partial_update_support) {
                 footerSegs[numFooterSegs++] = "+Partial Refresh";
             }
             snprintf(footerResStr, sizeof(footerResStr), "%ux%u",

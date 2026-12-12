@@ -87,6 +87,8 @@ bool    od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *b
 bool    od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
 /* True once a drive load starts, including while the panel is being brought up. */
 bool    od_epd_cfg_drive_view(void);
+/* After a successful drive load: no probe was configured, or the probe returned a result. */
+bool    od_epd_cfg_drive_resolved(void);
 /* True only during the probe panel-up, sequence and panel-down. */
 bool    od_epd_cfg_probing(void);
 /* Forget the loaded display's outcome after a failed presence check. */

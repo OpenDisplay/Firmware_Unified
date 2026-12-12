@@ -76,6 +76,7 @@ static uint8_t s_instance;
 static int s_alt_slot_limit;
 static bool s_probing;
 static bool s_drive_view;
+static bool s_drive_resolved;
 static uint32_t s_probe_gen;
 /* Two bits per display instance, keyed by the config generation. */
 static uint8_t s_probe_outcomes[64];
@@ -98,6 +99,11 @@ static void set_probe_outcome(probe_outcome_t outcome)
 bool od_epd_cfg_drive_view(void)
 {
     return s_drive_view;
+}
+
+bool od_epd_cfg_drive_resolved(void)
+{
+    return s_drive_resolved;
 }
 
 bool od_epd_cfg_probing(void)
@@ -705,6 +711,7 @@ static int bound_alt_limit(const struct DisplayConfig *d, const od_cfg_entry_t *
     const uint32_t gen = od_config_store_generation();
     const int limit = od_cfg_alt_slot_limit(s_instance);
 
+    s_drive_resolved = candidate->len == 0u;
     if (candidate->len == 0u || limit == 0
 #if OD_IDENT_NATIVE_PANELS
         || od_ident_app_native_panel(d)
@@ -729,6 +736,7 @@ static int bound_alt_limit(const struct DisplayConfig *d, const od_cfg_entry_t *
                         outcome == PROBE_MATCH ? "alternate" : "default");
         }
     }
+    s_drive_resolved = outcome == PROBE_MATCH || outcome == PROBE_NO_MATCH;
     return outcome == PROBE_MATCH ? limit : 0;
 }
 

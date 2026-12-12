@@ -2,7 +2,6 @@
 #include "boot_screen.h"
 #include "display_native.h"
 #include "display_service.h"
-#include "encryption_state.h"
 #include "od_boot_screen.h"
 #include "od_config.h"
 #include "od_display.h"
@@ -30,8 +29,6 @@ static od_epd_cfg_bus_t bus = FX_BUS;
 static bool panel_open;
 static bool unswitched_sd;
 static unsigned probe_reads;
-static SecurityConfig security;
-SecurityConfig &securityConfig = security;
 
 void pwrmgm(bool on)
 {
@@ -80,7 +77,7 @@ void od_xfer_app_set_displayed_etag(uint32_t) {}
 void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
 const struct od_boot_bufs *bootScreenBufs() { return nullptr; }
-bool od_boot_screen_render(const struct od_config *, const SecurityConfig *, const struct od_boot_bufs *)
+bool od_boot_screen_render(const struct od_config *, bool, const struct od_boot_bufs *)
 {
     return false;
 }

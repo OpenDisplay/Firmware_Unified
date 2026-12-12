@@ -40,7 +40,6 @@ extern "C" {
 #endif
 
 struct od_config;
-struct SecurityConfig;
 struct od_boot_bufs;
 
 typedef enum {
@@ -86,7 +85,7 @@ bool od_display_active(void);
 
 /* The boot screen through the same path: mode 0 (temp_policy REJECT degrades to advisory -- an
  * unreadable boot screen beats none), rendered row by row by od_boot_screen_render(). */
-od_display_rc_t od_display_boot(const struct od_config *cfg, const struct SecurityConfig *sec,
+od_display_rc_t od_display_boot(const struct od_config *cfg,
                                 const struct od_boot_bufs *bufs);
 
 /* A setup-family screen (SECURITY_V2 7.8; kind SETUP / CODE / RESET) through the same mode-0 pass,

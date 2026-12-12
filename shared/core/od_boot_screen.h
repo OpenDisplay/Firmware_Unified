@@ -19,10 +19,10 @@ struct od_boot_bufs {
   size_t qr_len;
 };
 
-/* The NORMAL boot screen. `security` is unused (kept for the callers): what the key lines and the
- * QR say comes only from od_boot_screen_key() (od_boot_payload.h, SECURITY_V2 10.7). */
+/* The normal boot screen. Pass true to use the configured partial-update flag alone.
+ * The key lines and QR use od_boot_screen_key(). */
 bool od_boot_screen_render(const struct od_config *cfg,
-                           const struct SecurityConfig *security,
+                           bool partial_available,
                            const struct od_boot_bufs *bufs);
 
 /* One screen of the setup family (SECURITY_V2 7.8: SETUP, CODE, RESET) into the same sink. A

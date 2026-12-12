@@ -698,9 +698,7 @@ static void test_needs_migration(void)
     uint8_t row[680];
     uint8_t qr[256];
     const struct od_boot_bufs bufs = { row, sizeof row, qr, sizeof qr };
-    struct SecurityConfig sec;
 
-    memset(&sec, 0, sizeof sec);
 
     CASE("no stored record at all: needs migration, nothing driven");
     display(16, 8, OD_COLOR_SCHEME_MONO);
@@ -708,7 +706,7 @@ static void test_needs_migration(void)
     CHECK(od_display_needs_migration());
     g = geom();
     CHECK(od_display_begin_full(&g) == OD_DISPLAY_NEEDS_MIGRATION);
-    CHECK(od_display_boot(&g_cfg, &sec, &bufs) == OD_DISPLAY_NEEDS_MIGRATION);
+    CHECK(od_display_boot(&g_cfg, &bufs) == OD_DISPLAY_NEEDS_MIGRATION);
     CHECK(g_panel_up == 0u && g_nops == 0u);
     CHECK(!od_display_partial_available());
 
@@ -740,9 +738,7 @@ static void test_temperature(void)
     uint8_t row[680];
     uint8_t qr[256];
     const struct od_boot_bufs bufs = { row, sizeof row, qr, sizeof qr };
-    struct SecurityConfig sec;
 
-    memset(&sec, 0, sizeof sec);
     CASE("temp_policy REJECT out of window: refused before power-up");
     display(128, 64, OD_COLOR_SCHEME_MONO);
     store_reset();
@@ -755,7 +751,7 @@ static void test_temperature(void)
     CHECK(g_panel_up == 0u && g_nops == 0u);
 
     CASE("the boot screen treats REJECT as advisory");
-    CHECK(od_display_boot(&g_cfg, &sec, &bufs) == OD_DISPLAY_OK);
+    CHECK(od_display_boot(&g_cfg, &bufs) == OD_DISPLAY_OK);
     CHECK(data_after(0x24, 0, NULL) == 128 / 8 * 64);
 
     CASE("an unreadable sensor skips the policy");
@@ -772,9 +768,7 @@ static void boot_case(uint16_t w, uint16_t h, uint8_t scheme, const uint8_t *seq
     uint8_t row[680];
     uint8_t qr[256];
     const struct od_boot_bufs bufs = { row, sizeof row, qr, sizeof qr };
-    struct SecurityConfig sec;
 
-    memset(&sec, 0, sizeof sec);
     CASE(name);
     display(w, h, scheme);
     store_reset();
@@ -782,7 +776,7 @@ static void boot_case(uint16_t w, uint16_t h, uint8_t scheme, const uint8_t *seq
     mode_packet(0u, "full", 0xFFu, 1u, 0, 0, 0u, seq, seq_len);
     store_commit();
     g = geom();
-    CHECK(od_display_boot(&g_cfg, &sec, &bufs) == OD_DISPLAY_OK);
+    CHECK(od_display_boot(&g_cfg, &bufs) == OD_DISPLAY_OK);
     CHECK(!od_display_active() && g_panel_down == 1u);
     if (cmd1 == 0u) {
         CHECK(data_after(cmd0, 0, NULL) == (long)g.total_bytes);
@@ -862,7 +856,6 @@ static void test_ssd2677_boot(void)
     uint8_t qr[256];
     uint8_t value = 0u;
     const struct od_boot_bufs bufs = { row, sizeof row, qr, sizeof qr };
-    const struct SecurityConfig sec = { 0 };
 
     CASE("SSD2677 boot screen uses the full mono drive sequence");
     display(800u, 480u, OD_COLOR_SCHEME_MONO);
@@ -872,7 +865,7 @@ static void test_ssd2677_boot(void)
     mode_packet(1u, "partial", 0xFFu, 1u, 0, 0, 0u, partial, sizeof partial);
     store_commit();
     g_temp = 11;
-    CHECK(od_display_boot(&g_cfg, &sec, &bufs) == OD_DISPLAY_OK);
+    CHECK(od_display_boot(&g_cfg, &bufs) == OD_DISPLAY_OK);
     CHECK(data_after(0xE6, 0u, &value) == 1 && value == 0xEB);
     CHECK(data_after(0x10, 0u, NULL) == 96000);
     CHECK(count_cmd(0x12) == 1u && !g_ops_overflow);
