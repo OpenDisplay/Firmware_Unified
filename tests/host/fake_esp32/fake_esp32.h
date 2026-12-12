@@ -22,6 +22,9 @@ extern uint16_t fake_esp32_rx_word;
 extern int fake_esp32_input_level;
 /* Last level written per pin (-1 never written). */
 int fake_esp32_pin_level(int pin);
+/* Output level when gpio_hold_dis() was called, or -1 if never released as an output. */
+int fake_esp32_output_level_at_release(int pin);
+bool fake_esp32_hold_released(int pin);
 
 /* SPI log since the last reset / log_clear: bulk (pixel) bytes, the first of them, and every
  * 16-bit command/data word. */
