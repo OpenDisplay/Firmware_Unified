@@ -183,6 +183,10 @@ void serviceBleAuthAbuseDisconnect(void) {
 static void reloadConfigAfterSave(void) {
     // A config write is newer than any host-set RTC cycle: its stored interval applies again.
     deepSleepClearRtcCycle();
+    // Power down a warm panel before reload replaces its pin assignments and controller.
+    if (epdSessionIsWarm()) {
+        epdSessionForceOff();
+    }
     const bool loaded = loadGlobalConfig();
     displayReloadStore();
     if (!loaded) {
@@ -191,11 +195,6 @@ static void reloadConfigAfterSave(void) {
         return;
     }
     od_log_info("Config reloaded from storage after save");
-    // A warm panel was brought up under the old config, whose pins and drive packets may no
-    // longer describe it: power it down now rather than at the stale deadline.
-    if (epdSessionIsWarm()) {
-        epdSessionForceOff();
-    }
     // A boot screen skipped for want of drive packets is shown once a config brings them.
     // Not in claim mode: it owns the panel until the reboot that ends it (SECURITY_V2 7.3).
     if (!od_claim_mode_active()) {

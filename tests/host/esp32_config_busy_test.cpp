@@ -43,6 +43,10 @@ static bool queued_boot;
 static bool raw;
 static bool reply_fails;
 static bool write_flushed;
+static bool reload_fails;
+static uint8_t reloaded_power_pin = OD_PIN_UNUSED;
+static unsigned force_off_calls;
+static uint8_t powered_off_pin = OD_PIN_UNUSED;
 static unsigned rtc_cycle_clears;
 static unsigned saved;
 static unsigned cleared;
@@ -75,8 +79,15 @@ bool od_xfer_owns_hardware(void) { return transfer; }
 bool od_store_storing(void) { return storing; }
 bool od_display_active(void) { return display; }
 bool opendisplay_display_spi_raw_is_open(void) { return raw; }
-bool epdSessionIsWarm(void) { return false; }
-void epdSessionForceOff(void) {}
+bool epdSessionIsWarm(void) { return pwrmgmState == PWR_WARM; }
+void epdSessionForceOff(void)
+{
+    ++force_off_calls;
+    if (pwrmgmState != PWR_OFF && globalConfig.display_count != 0) {
+        powered_off_pin = globalConfig.system_config.pwr_pin;
+        pwrmgmState = PWR_OFF;
+    }
+}
 const struct od_controller_desc *od_controller_esp(void)
 {
     static const struct od_controller_desc controller = {};
@@ -176,6 +187,13 @@ bool loadGlobalConfig(bool reset_slideshow)
     (void)reset_slideshow;
     assert(invalidated == remounted + 1);
     assert(reply_fails || write_flushed);
+    if (reload_fails) {
+        globalConfig = {};
+        return false;
+    }
+    if (reloaded_power_pin != OD_PIN_UNUSED) {
+        globalConfig.system_config.pwr_pin = reloaded_power_pin;
+    }
     return true;
 }
 bool clearStoredConfig(void) { ++cleared; return true; }
@@ -312,4 +330,29 @@ int main()
     displayServicePendingSlot();
     assert(!displaySlotPending() && refreshed == 2u && slot_done == 4u);
     assert(panel_slot == OD_SLIDESHOW_NONE && completed_slot == OD_SLIDESHOW_NONE);
+
+    constexpr uint8_t old_pin = 4;
+    constexpr uint8_t new_pin = 5;
+    force_off_calls = 0;
+    reloaded_power_pin = new_pin;
+    globalConfig.system_config.pwr_pin = old_pin;
+    assert(pwrmgmState == PWR_OFF);
+    assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_OK);
+    assert(force_off_calls == 0u && pwrmgmState == PWR_OFF);
+    assert(globalConfig.system_config.pwr_pin == new_pin);
+
+    globalConfig.system_config.pwr_pin = old_pin;
+    pwrmgmState = PWR_WARM;
+    assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_OK);
+    assert(force_off_calls == 1u && pwrmgmState == PWR_OFF);
+    assert(powered_off_pin == old_pin);
+    assert(globalConfig.system_config.pwr_pin == new_pin);
+
+    pwrmgmState = PWR_WARM;
+    reload_fails = true;
+    queued_boot = false;
+    assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_OK);
+    assert(globalConfig.display_count == 0u && !queued_boot);
+    assert(force_off_calls == 2u && pwrmgmState == PWR_OFF);
+    assert(powered_off_pin == new_pin);
 }
