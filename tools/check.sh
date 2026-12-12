@@ -1395,9 +1395,11 @@ check "host: NFC capability-off link proof" nfc_off_link_proof
 # and od_sec2, whose inputs an unauthenticated peer controls. halt_on_error is not decoration:
 # UBSan's default is to print a diagnostic and carry on with status 0.
 host_sanitizers() {
-    local dir="$BUILD_ROOT/host-asan"
+    local dir="$BUILD_ROOT/host-asan-gcc"
+    local flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
     cmake -S tests/host -B "$dir" \
-          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+          -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+          -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" >/dev/null \
         && cmake --build "$dir" -j"$(nproc)" \
         && UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
