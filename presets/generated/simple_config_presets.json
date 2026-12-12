@@ -2588,7 +2588,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n32r8",
+    "board": "s3-n32r8-extuart",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
