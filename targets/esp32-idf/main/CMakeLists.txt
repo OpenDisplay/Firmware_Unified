@@ -247,7 +247,7 @@ idf_component_register(
         # include/opendisplay_protocol.h behind. The list comes from shared/sources.cmake so
         # this target cannot drift from the host build's view of shared/.
         ${OD_SHARED_INCLUDE_DIRS}
-    PRIV_REQUIRES esp_partition
+    PRIV_REQUIRES esp_partition fatfs esp_driver_sdspi
     REQUIRES
         app_update bt nvs_flash esp_timer driver esp_wifi esp_event mbedtls spiffs vfs esp_adc
         # esp_lcd: FastEPD drives the S3 LCD peripheral for parallel e-paper

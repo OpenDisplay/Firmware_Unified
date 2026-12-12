@@ -1,6 +1,7 @@
 #include "od_config.h"
 #include "od_hal_gpio.h"
 #include "od_log.h"
+#include "od_sd_esp.h"
 #include "od_sleep_hold.h"
 
 #include "driver/gpio.h"
@@ -22,6 +23,7 @@ void sleepHoldBoot() {
         uint8_t pin;
         bool high;
         if (!od_sleep_hold_entry(&globalConfig.system_config, i, &pin, &high)) continue;
+        if (od_sd_esp_owns_idle_pin(pin)) continue;
         if (!sleepHoldPinUsable(pin)) {
             od_log_warn("sleep_hold_pins[%u]: GPIO%u is not an output pin", i, pin);
             continue;
@@ -32,12 +34,12 @@ void sleepHoldBoot() {
 }
 
 void sleepHoldForSleep() {
-    if (!globalConfig.loaded) return;
     bool any = false;
-    for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; i++) {
+    for (uint8_t i = 0; globalConfig.loaded && i < OD_SLEEP_HOLD_MAX; i++) {
         uint8_t pin;
         bool high;
         if (!od_sleep_hold_entry(&globalConfig.system_config, i, &pin, &high)) continue;
+        if (od_sd_esp_owns_idle_pin(pin)) continue;
         if (!sleepHoldPinUsable(pin)) continue;
         gpio_hold_dis((gpio_num_t)pin);
         od_hal_gpio_config_output(pin, high);
@@ -49,4 +51,5 @@ void sleepHoldForSleep() {
 #else
     (void)any;
 #endif
+    od_sd_esp_hold_for_sleep();
 }

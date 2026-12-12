@@ -1579,15 +1579,26 @@ target_compile_definitions(od_esp32_panel_read_test PRIVATE OD_EPD_WITH_PIN_CHEC
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
 
-add_executable(od_esp32_sd_park_test esp32_sd_park_test.cpp fake_esp32/fake_esp32.c
-    ../../targets/esp32-idf/src/od_display_esp.cpp od_log_test_stub.c)
-target_include_directories(od_esp32_sd_park_test PRIVATE
-    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_esp32_sd_park_test PRIVATE
-    CONFIG_IDF_TARGET_ESP32S3=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
-target_compile_options(od_esp32_sd_park_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_esp32_sd_park_test PRIVATE -Wl,--gc-sections)
-add_test(NAME esp32_sd_park COMMAND od_esp32_sd_park_test)
+foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
+    add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
+        ../../targets/esp32-idf/src/od_display_esp.cpp
+        ../../targets/esp32-idf/src/od_sd_esp.cpp
+        ${OD_SHARED_SOURCES_APP_SD_RECORD}
+        od_log_test_stub.c)
+    target_include_directories(${sd_test_target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${sd_test_target} PRIVATE
+        OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
+    target_compile_options(${sd_test_target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections)
+endforeach()
+target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
+add_test(NAME esp32_sd_records COMMAND od_esp32_sd_test records)
+add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)
+add_test(NAME esp32_sd_mount COMMAND od_esp32_sd_test mount)
+add_test(NAME esp32_sd_detect COMMAND od_esp32_sd_test detect)
+add_test(NAME esp32_sd_panel COMMAND od_esp32_sd_test panel)
+add_test(NAME esp32_sd_sleep COMMAND od_esp32_sd_test sleep)
 
 add_executable(od_esp32_sleep_hold_test esp32_sleep_hold_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/sleep_hold.cpp od_log_test_stub.c)
