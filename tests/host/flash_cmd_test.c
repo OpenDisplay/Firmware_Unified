@@ -62,6 +62,8 @@ static bool s_barrier_blocks;
 static bool s_check_store_before_ack;
 #if OD_CAP_PIPE
 static bool s_cancel_before_pipe_commit;
+static bool s_lose_start_reply;
+static bool s_store_open_at_reply;
 static uint8_t s_pipe_replies[3][2];
 static uint16_t s_pipe_reply_lengths[3];
 #endif
@@ -70,6 +72,12 @@ bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
     (void)origin;
     (void)tag;
+#if OD_CAP_PIPE
+    if (s_lose_start_reply) {
+        s_store_open_at_reply = od_store_storing();
+        return false;
+    }
+#endif
     return s_live;
 }
 
@@ -717,6 +725,16 @@ int main(void)
     s_fail_erase = (1u + 2u * 4u) * OD_NOR_SECTOR_SIZE;
     EXPECT(od_pipe_start, request, OD_CMD_NACK, 0xFF, 0x80, 0x0A, 0);
     s_fail_erase = UINT32_MAX;
+    CHECK(!od_xfer_active() && !od_store_storing());
+
+    CASE("PIPE START aborts the open store when the ACK cannot be queued");
+    EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
+    s_reply_calls = 0u;
+    s_lose_start_reply = true;
+    CHECK(run(od_pipe_start, &rp, request) == OD_CMD_NACK);
+    s_lose_start_reply = false;
+    CHECK(s_store_open_at_reply && s_reply_calls == 0u);
+    CHECK(!od_xfer_active() && !od_store_storing());
 
     EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4A, 4);
     s_check_store_before_ack = true;

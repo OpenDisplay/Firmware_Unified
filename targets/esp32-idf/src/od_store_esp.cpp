@@ -1,0 +1,139 @@
+#include "od_store_esp.h"
+
+#include "esp_heap_caps.h"
+#include "esp_partition.h"
+
+#include "od_config.h"
+#include "od_flash_app.h"
+#include "od_imgstore.h"
+#include "od_odf.h"
+#include "od_sd_record.h"
+#include "od_watchdog_app.h"
+
+static uint8_t s_backend;
+static uint32_t s_frame_size;
+static const od_store_info_t s_unmounted = {};
+static const od_store_info_t s_sd_unmounted = {false, 0, OD_FLASH_BACKEND_SD_CARD, 0, 0};
+
+static bool frame_fits(uint32_t size)
+{
+    return size != 0u &&
+           (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) >= size ||
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= size);
+}
+
+uint8_t *od_store_esp_alloc_frame(uint32_t frame_size)
+{
+    void *frame = heap_caps_malloc(frame_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (frame == nullptr) {
+        frame = heap_caps_malloc(frame_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    return static_cast<uint8_t *>(frame);
+}
+
+void od_store_esp_reload(const struct od_config &config, uint32_t frame_size)
+{
+    od_imgstore_unmount();
+    s_backend = 0u;
+    s_frame_size = frame_size;
+    if (!config.loaded) {
+        return;
+    }
+
+    const struct FlashConfig *sd;
+    if (od_sd_record_select(config.flash_configs, config.flash_config_count, &sd) != OD_SD_RECORD_NONE) {
+        s_backend = OD_FLASH_BACKEND_SD_CARD;
+        return;
+    }
+
+    uint8_t odf[OD_ODF_HEADER_SIZE];
+    if (config.display_count != 0u && frame_fits(frame_size) &&
+        od_odf_build(&config.displays[0], 0u, od_mut_span_make(odf, sizeof odf))) {
+        const uint32_t identity = od_odf_identity_crc(od_span_make(odf, sizeof odf));
+        (void)od_imgstore_mount(nullptr, identity, frame_size);
+    }
+}
+
+bool od_store_esp_erase_partition(void)
+{
+    od_imgstore_unmount();
+    const esp_partition_t *partition =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
+    if (partition == nullptr) {
+        return false;
+    }
+
+    // Bound each blocking erase so the loop watchdog can be fed on large partitions.
+    constexpr size_t chunk_size = 64u * 1024u;
+    for (size_t offset = 0; offset < partition->size;) {
+        const size_t remaining = partition->size - offset;
+        const size_t len = remaining < chunk_size ? remaining : chunk_size;
+        if (esp_partition_erase_range(partition, offset, len) != ESP_OK) {
+            return false;
+        }
+        offset += len;
+        od_watchdog_app_service();
+    }
+    return true;
+}
+
+const od_store_info_t *od_store_status(void)
+{
+    if (s_backend == OD_FLASH_BACKEND_SD_CARD) {
+        return &s_sd_unmounted;
+    }
+    const od_store_info_t *info = od_imgstore_status();
+    return info->mounted && frame_fits(s_frame_size) ? info : &s_unmounted;
+}
+
+bool od_store_storing(void)
+{
+    return s_backend == 0u && od_imgstore_storing();
+}
+
+bool od_store_slot(uint8_t index, od_store_slot_t *out)
+{
+    return s_backend == 0u && od_imgstore_slot(index, out);
+}
+
+bool od_store_erase(uint8_t index)
+{
+    return s_backend == 0u && od_imgstore_erase(index);
+}
+
+bool od_store_erase_all(void)
+{
+    return s_backend == 0u && od_imgstore_erase_all();
+}
+
+bool od_store_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
+                    uint8_t passes, uint32_t payload_len)
+{
+    return od_store_status()->mounted && payload_len == s_frame_size &&
+           od_imgstore_begin(index, w, h, scheme, passes, payload_len);
+}
+
+bool od_store_write(const uint8_t *data, uint32_t len)
+{
+    return s_backend == 0u && od_imgstore_write(data, len);
+}
+
+bool od_store_finish(uint32_t *digest_out)
+{
+    return s_backend == 0u && od_imgstore_finish(digest_out);
+}
+
+void od_store_abort(void)
+{
+    if (s_backend == 0u) {
+        od_imgstore_abort();
+    }
+}
+
+bool od_store_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
+{
+    return s_backend == 0u && od_imgstore_read(index, offset, dst, len);
+}
+
+void od_flash_store_wake(void) {}
+void od_flash_store_sleep(void) {}

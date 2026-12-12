@@ -326,6 +326,7 @@ void setup() {
     }
     if (is_deep_sleep_wake) { od_log_info("[wake] >> initTouchInput"); od_log_flush(); }
     initTouchInput();
+    displayReloadStore();
     if (is_deep_sleep_wake) {
         // Arm the awake window LAST so buttons/GT911 bring-up doesn't shrink the
         // host's connection window. Without this, loop() falls into the idle
@@ -990,6 +991,7 @@ void loop() {
         (void)od_action_service(od_hal_uptime_ms());   // at most one step; every step yields
     }
     epdSessionTick();   // od_hal_uptime_ms()-poll: power the panel down screen_timeout_seconds after last release
+    displayServicePendingSlot();
     displayServiceDeferredBoot();   // boot screen owed by a config write that brought drive packets
     buzzerService();
     lowBatteryTick(epdRefreshInProgress);

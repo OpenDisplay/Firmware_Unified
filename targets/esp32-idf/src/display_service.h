@@ -48,6 +48,9 @@ void initAXP2101(uint8_t busId);
 void readAXP2101Data();
 void powerDownAXP2101();
 void initDisplay();
+void displayReloadStore(void);
+bool displayConfigBusy(void);
+void displayServicePendingSlot(void);
 void writeTextAndFill(const char* text);
 // True while shared transfer hardware is active.
 bool transferActive(void);

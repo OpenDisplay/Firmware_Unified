@@ -1488,12 +1488,33 @@ endif()
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
 add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp
     ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+    ../../targets/esp32-idf/src/od_store_esp.cpp
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_APP_FLASH}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ${OD_SHARED_SOURCES_APP_SD_RECORD}
+    ../../shared/core/od_cfg_index.c
     nvs_empty_test_stub.c
     od_log_test_stub.c)
-target_include_directories(od_esp32_imgstore_test PRIVATE fake_esp32)
+target_include_directories(od_esp32_imgstore_test PRIVATE fake_esp32 ../../targets/esp32-idf/src)
+target_compile_definitions(od_esp32_imgstore_test PRIVATE OD_CAP_IMGSTORE=1 OD_STORE_REPORT_BACKEND=1)
 target_link_libraries(od_esp32_imgstore_test od_shared)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
+
+add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp
+    ../../targets/esp32-idf/src/communication.cpp
+    ../../targets/esp32-idf/src/display_service.cpp
+    ../../targets/esp32-idf/src/od_cmd_reply.cpp
+    ../../shared/core/od_config_asm.c
+    ../../shared/core/od_color.c
+    ../../shared/core/od_txq.c
+    od_log_test_stub.c)
+target_include_directories(od_esp32_config_busy_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_config_busy_test PRIVATE OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1)
+target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
 
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an

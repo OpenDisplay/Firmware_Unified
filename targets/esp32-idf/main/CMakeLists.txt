@@ -59,7 +59,8 @@ list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_SHARED_SOURCES_APP_
 # The 0xB2 action table (od_action + CMD_ACTION_INFO / CMD_ACTION_FIRE); effects in
 # src/od_action_app_esp.cpp.
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_ACTION})
-list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_IMGSTORE})
+list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_IMGSTORE} ${OD_SHARED_SOURCES_APP_FLASH}
+                           ${OD_SHARED_SOURCES_APP_ODF} ${OD_SHARED_SOURCES_APP_SD_RECORD})
 
 # ble/od_ble_rx.cpp is GONE, not forgotten. It held od_ble_on_write(): the bounds check,
 # the RX hex log and the enqueue. All three now live in src/command_queue.cpp's
@@ -343,7 +344,8 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_DRIVE_NATIVE=1
     OD_CAP_SPI_RAW=1
     OD_CAP_READ_IDENT=1
-    # 0xB2 action table without an image store: DISPLAY_SLOT entries load as inactive.
+    OD_CAP_IMGSTORE=1
+    OD_STORE_REPORT_BACKEND=1
     OD_CAP_ACTION=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
     # READ_IDENT release board: the release manifest's boards[].board (set below).

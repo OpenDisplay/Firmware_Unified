@@ -1,6 +1,7 @@
 /* ESP32 half of shared/core/od_claim_app.h (except od_claim_app_draw, boot_screen side) and
  * shared/hal/od_hal_reset.h. */
 
+#include "od_store_esp.h"
 #include "od_claim_app.h"
 #include "od_hal_reset.h"
 
@@ -127,10 +128,9 @@ extern "C" void od_claim_app_wait_ms(uint32_t ms)
 
 /* ------------------------------------------------------------------ factory reset --- */
 
-/* No image store on this target. */
 extern "C" bool od_claim_app_erase_images(void)
 {
-    return true;
+    return od_store_esp_erase_partition();
 }
 
 /* FACTORY_RESET.md R5b: bonds and extras. NimBLE here persists no bonds, but NVS is
