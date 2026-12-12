@@ -101,12 +101,12 @@ void expect(Handler handler, std::initializer_list<uint8_t> body, const Bytes &r
     assert(!replies.empty() && replies.back() == reply);
 }
 
-Bytes image()
+Bytes image(const uint8_t (&pixels)[sizeof frame] = frame)
 {
     Bytes file(OD_ODF_HEADER_SIZE);
-    assert(od_odf_build(&globalConfig.displays[0], od_config_store_crc32(frame, sizeof frame),
+    assert(od_odf_build(&globalConfig.displays[0], od_config_store_crc32(pixels, sizeof pixels),
                         od_mut_span_make(file.data(), file.size())));
-    file.insert(file.end(), std::begin(frame), std::end(frame));
+    file.insert(file.end(), std::begin(pixels), std::end(pixels));
     return file;
 }
 
@@ -514,6 +514,32 @@ void cache()
     idle();
 }
 
+void remount()
+{
+    for (const auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
+        setup();
+        put(slot3, image());
+        assert(od_slideshow_step(effect));
+        displayServicePendingSlot();
+        assert(draws == 1);
+        idle();
+
+        const unsigned mount_count = mounts;
+        calls.clear();
+        assert(!od_slideshow_step(effect));
+        const std::vector<std::string> unchanged_calls = calls;
+        assert(mounts == mount_count + 1);
+        idle();
+
+        const uint8_t replacement[] = {0x81, 0x43};
+        put(slot3, image(replacement));
+        assert(od_slideshow_step(effect));
+        assert(displaySlotPending() && od_slideshow_cursor() == 3 && mounts == mount_count + 2);
+        assert((unchanged_calls == std::vector<std::string>{"stat", "open", "read", "close"}));
+        idle();
+    }
+}
+
 od_cmd_result_t config_write()
 {
     return command([](const od_cmd_ctx_t *ctx, od_span_t) {
@@ -747,6 +773,7 @@ int main(int argc, char **argv)
     else if (test == "upload") upload();
     else if (test == "display") display();
     else if (test == "cache") cache();
+    else if (test == "remount") remount();
     else if (test == "reset") reset_store();
     else if (test == "interrupted") panel_interrupts_upload();
     else if (test == "read_only") erase_read_only();

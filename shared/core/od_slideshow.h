@@ -26,6 +26,7 @@ void od_slideshow_slot_changed(uint8_t slot);
 void od_slideshow_media_changed(void);
 void od_slideshow_reset(void);
 uint8_t od_slideshow_cursor(void);
+uint8_t od_slideshow_panel_slot(void);
 void od_slideshow_restore(uint8_t cursor);
 #endif
 
