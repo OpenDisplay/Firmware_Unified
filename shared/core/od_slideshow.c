@@ -80,6 +80,11 @@ uint8_t od_slideshow_cursor(void)
     return s_cursor;
 }
 
+uint8_t od_slideshow_panel_slot(void)
+{
+    return s_panel_known ? s_cursor : OD_SLIDESHOW_NONE;
+}
+
 void od_slideshow_restore(uint8_t cursor)
 {
     od_slideshow_reset();

@@ -40,6 +40,8 @@ uint32_t s_serial;
 uint32_t s_changes;
 bool s_cache_valid;
 
+bool read_slot(uint8_t index, od_store_slot_t &slot);
+
 void invalidate()
 {
     s_cache_valid = false;
@@ -88,6 +90,15 @@ bool open_card(bool upload, bool *no_store = nullptr)
                       static_cast<uint32_t>(std::min<uint64_t>(capacity, UINT32_MAX))};
         }
     }
+#if OD_CAP_SLIDESHOW
+    // The same FAT volume can hold a replacement for the panel slot.
+    const uint8_t panel_slot = od_slideshow_panel_slot();
+    if (panel_slot != OD_SLIDESHOW_NONE) {
+        od_store_slot_t slot;
+        const bool ok = panel_slot < s_info.slot_count && read_slot(panel_slot, slot);
+        od_slideshow_observe_slot(panel_slot, ok ? &slot : nullptr);
+    }
+#endif
     return true;
 }
 
@@ -199,6 +210,11 @@ bool open_slot(uint8_t index, od_store_slot_t &slot)
     }
     const FRESULT closed = f_close(s_file);
     return read && closed == FR_OK;
+}
+
+bool read_slot(uint8_t index, od_store_slot_t &slot)
+{
+    return open_slot(index, slot) && (slot.state != OD_SLOT_VALID || f_close(s_file) == FR_OK);
 }
 
 void observe(uint8_t index, const od_store_slot_t *slot)
@@ -329,8 +345,7 @@ bool od_cardstore_slot(uint8_t index, od_store_slot_t *out)
     Access access;
     if (od_cardstore_storing() || !access.mounted() || index >= s_info.slot_count) return false;
 
-    bool ok = open_slot(index, *out);
-    if (ok && out->state == OD_SLOT_VALID) ok = f_close(s_file) == FR_OK;
+    const bool ok = read_slot(index, *out);
     observe(index, ok ? out : nullptr);
     return ok;
 }

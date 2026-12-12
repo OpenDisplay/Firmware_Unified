@@ -1697,7 +1697,7 @@ target_compile_definitions(od_esp32_cardstore_test PRIVATE
 target_compile_options(od_esp32_cardstore_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_cardstore_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_esp32_cardstore_test PRIVATE od_shared)
-foreach(card_test IN ITEMS list upload display cache reset interrupted deferred_boot read_only display_heap)
+foreach(card_test IN ITEMS list upload display cache remount reset interrupted deferred_boot read_only display_heap)
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
 endforeach()
 
