@@ -9,7 +9,7 @@ struct sdspi_device_config_t {
     gpio_num_t gpio_cs, gpio_cd, gpio_wp;
 };
 #define SDSPI_DEVICE_CONFIG_DEFAULT() {SPI2_HOST, 13, -1, -1}
-#define SDSPI_HOST_DEFAULT() {SPI2_HOST}
+#define SDSPI_HOST_DEFAULT() {SPI2_HOST, nullptr}
 
 esp_err_t sdspi_host_init();
 esp_err_t sdspi_host_init_device(const sdspi_device_config_t *, sdspi_dev_handle_t *);

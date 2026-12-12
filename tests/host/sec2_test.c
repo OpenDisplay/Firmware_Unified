@@ -13,6 +13,7 @@
 
 #include "od_dispatch.h"
 
+#include "od_claim_app.h"
 #include "od_cmd_app.h"
 #include "od_config_read.h"
 #include "od_gate.h"
@@ -115,6 +116,13 @@ static unsigned g_ev[6];
 static bool g_busy;
 static uint32_t g_ev_code;
 static bool g_scrub_ok = true;
+static unsigned g_image_erases;
+
+bool od_claim_app_erase_images(void)
+{
+    ++g_image_erases;
+    return true;
+}
 static unsigned g_rest_syncs;
 
 uint32_t od_sec2_app_now_ms(void) { return g_now_ms; }
@@ -1173,7 +1181,8 @@ static void test_sec_key(void)
     CHECK(send_sealed(CMD_SEC_KEY, p, 3u) == 1u);
     CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4u && r[3] == OD_SEC_ERR_MALFORMED);
 
-    CASE("UNCLAIM: OS2K erased, tombstone written, open afterwards");
+    CASE("UNCLAIM: OS2K erased, tombstone written, image store untouched");
+    const unsigned erases_before_unclaim = g_image_erases;
     p[1] = 0xA5u;
     CHECK(send_sealed(CMD_SEC_KEY, p, 3u) == 1u);
     CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 3u && r[0] == 0x00u);
@@ -1184,6 +1193,7 @@ static void test_sec_key(void)
         CHECK((st.flags & OD_SEC2_OS2S_PURGE) != 0u);
     }
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    CHECK(g_image_erases == erases_before_unclaim);
 }
 
 static void test_ident_and_klan(void)

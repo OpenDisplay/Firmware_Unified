@@ -350,7 +350,8 @@ void securityBoot(void) {
 }
 
 void serviceSecurityPolicyReload(void) {
-    if (s_configChanged) {
+    // A secrets scrub leaves the socket config in use until its open file is closed.
+    if (s_configChanged && !od_sd_esp_transaction_active()) {
         s_configChanged = false;
         s_configLoaded = loadGlobalConfig();
     }

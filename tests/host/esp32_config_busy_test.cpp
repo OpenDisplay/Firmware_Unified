@@ -19,6 +19,7 @@
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
 #include "od_hal_gpio.h"
+#include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_reply.h"
@@ -29,9 +30,11 @@
 #include "od_store_esp.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
+#include "sdmmc_cmd.h"
 #include "touch_input.h"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 
@@ -82,6 +85,15 @@ void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 
 bool od_xfer_owns_hardware(void) { return transfer; }
 bool od_store_storing(void) { return storing; }
+void od_cardstore_before_unmount() { assert(false); }
+bool od_store_esp_frame_fits(uint32_t) { return true; }
+void od_hal_gpio_config_input(uint8_t, bool, bool) { std::abort(); }
+void od_hal_delay_us(uint32_t) { std::abort(); }
+int od_hal_gpio_read(uint8_t) { std::abort(); }
+esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *, size_t, size_t) { std::abort(); }
+esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t) { std::abort(); }
+void od_flash_store_wake() {}
+void od_flash_store_sleep() {}
 bool od_display_active(void) { return display; }
 bool opendisplay_display_spi_raw_is_open(void) { return raw; }
 bool epdSessionIsWarm(void) { return pwrmgmState == PWR_WARM; }

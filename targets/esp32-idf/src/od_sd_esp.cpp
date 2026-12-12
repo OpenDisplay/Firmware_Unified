@@ -10,12 +10,12 @@
 #include "esp_private/esp_gpio_reserve.h"
 #include "ff.h"
 #include "diskio_impl.h"
-#include "diskio_sdmmc.h"
 #include "sdmmc_cmd.h"
 #include "sd_protocol_defs.h"
 
 #include "display_native.h"
 #include "display_service.h"
+#include "od_cardstore.h"
 #include "od_config.h"
 #include "od_controller_esp.h"
 #include "od_display.h"
@@ -46,6 +46,10 @@ struct CardMount {
     FATFS fs;
     char drive[3];
     BYTE disk = FF_DRV_NOT_USED;
+    uint64_t capacity = 0u;
+    uint32_t serial;
+    bool lost = false;
+    bool transaction;
 };
 
 enum class Detect : uint8_t { Unknown, Absent, Present };
@@ -169,6 +173,120 @@ void note_spi_ready()
     if (wired(s_socket->card_detect_pin) && s_stable == Detect::Unknown) {
         s_stable = Detect::Present;
     }
+}
+
+bool card_detect_lost()
+{
+    if (!s_mount->lost && wired(s_socket->card_detect_pin) && !sample_present()) {
+        s_mount->lost = true;
+        ++s_card_changes;
+        s_sample = s_stable = Detect::Absent;
+        s_spi_ready = false;
+    }
+    return s_mount->lost;
+}
+
+DSTATUS disk_status(BYTE)
+{
+    return card_detect_lost() ? STA_NOINIT : 0;
+}
+
+bool disk_range(DWORD sector, UINT count)
+{
+    const uint64_t end = static_cast<uint64_t>(sector) + count;
+    if (end > s_mount->card.csd.capacity) return false;
+    const auto &fs = s_mount->fs;
+    return s_mount->capacity == 0u ||
+           (sector >= fs.volbase && end <= fs.volbase + s_mount->capacity / 512u);
+}
+
+// FatFs may walk many FAT sectors in one allocation or unlink.
+DRESULT card_read(BYTE, BYTE *buf, DWORD sector, UINT count)
+{
+    if (!disk_range(sector, count)) return RES_PARERR;
+    constexpr UINT chunk = 8u;
+    while (count != 0u) {
+        od_watchdog_app_service();
+        const UINT step = count < chunk ? count : chunk;
+        if (card_detect_lost() ||
+            sdmmc_read_sectors(&s_mount->card, buf, sector, step) != ESP_OK) return RES_ERROR;
+        buf += step * 512u;
+        sector += step;
+        count -= step;
+    }
+    return RES_OK;
+}
+
+DRESULT card_write(BYTE, const BYTE *buf, DWORD sector, UINT count)
+{
+    if (!disk_range(sector, count)) return RES_PARERR;
+    while (count != 0u) {
+        od_watchdog_app_service();
+        if (card_detect_lost() ||
+            sdmmc_write_sectors(&s_mount->card, buf, sector, 1u) != ESP_OK) return RES_ERROR;
+        buf += 512u;
+        ++sector;
+        --count;
+    }
+    return RES_OK;
+}
+
+DRESULT card_ioctl(BYTE, BYTE cmd, void *buf)
+{
+    if (cmd == CTRL_SYNC) return RES_OK;
+    if (cmd == GET_SECTOR_SIZE) {
+        *static_cast<WORD *>(buf) = 512u;
+        return RES_OK;
+    }
+    if (cmd == GET_SECTOR_COUNT) {
+        *static_cast<DWORD *>(buf) = s_mount->card.csd.capacity;
+        return RES_OK;
+    }
+    return RES_PARERR;
+}
+
+const ff_diskio_impl_t kCardDisk = {disk_status, disk_status, card_read, card_write, card_ioctl};
+
+esp_err_t card_command(int device, sdmmc_command_t *cmd)
+{
+    od_watchdog_app_service();
+    return sdspi_host_do_transaction(device, cmd);
+}
+
+uint32_t le32(const BYTE *p)
+{
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+bool writable_card(CardMount &mount)
+{
+    sdmmc_command_t cmd = {};
+    cmd.opcode = MMC_SEND_CSD;
+    cmd.flags = SCF_CMD_READ | SCF_CMD_ADTC | SCF_RSP_R1;
+    cmd.data = mount.fs.win;
+    cmd.datalen = 16u;
+    cmd.timeout_ms = 1000u;
+    // CSD bits 13 and 12 are permanent and temporary write protection.
+    return card_command(mount.bus.device, &cmd) == ESP_OK &&
+           (mount.fs.win[14] & 0x30u) == 0u;
+}
+
+bool volume_info(CardMount &mount)
+{
+    auto &fs = mount.fs;
+    // Reuse the sector window before any files are open. It no longer caches a FAT sector.
+    fs.winsect = static_cast<LBA_t>(-1);
+    if (card_read(mount.disk, fs.win, fs.volbase, 1u) != RES_OK) return false;
+    const auto *bpb = fs.win;
+    const uint32_t short_count = bpb[19] | (static_cast<uint32_t>(bpb[20]) << 8);
+    const uint32_t sectors = short_count != 0u ? short_count : le32(bpb + 32);
+    if (sectors == 0u || static_cast<uint64_t>(fs.volbase) + sectors > mount.card.csd.capacity) {
+        return false;
+    }
+    mount.capacity = static_cast<uint64_t>(sectors) * 512u;
+    mount.serial = le32(bpb + (fs.fs_type == FS_FAT16 ? 39 : 67));
+    return true;
 }
 
 bool native_panel()
@@ -303,7 +421,10 @@ void od_sd_esp_poll(uint32_t now_ms)
     const Detect reading = sample_present() ? Detect::Present : Detect::Absent;
     if (reading == s_sample && reading != s_stable) {
         if (s_stable != Detect::Unknown) {
-            if (reading == Detect::Absent) ++s_card_changes;
+            if (reading == Detect::Absent) {
+                ++s_card_changes;
+                if (s_mount != nullptr) s_mount->lost = true;
+            }
             s_spi_ready = false;
         }
         s_stable = reading;
@@ -326,6 +447,7 @@ const char *od_sd_esp_mount(bool store_transaction)
 
     auto *mount = new (std::nothrow) CardMount;
     if (mount == nullptr) return nullptr;
+    mount->transaction = store_transaction;
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     BYTE disk;
 
@@ -336,11 +458,12 @@ const char *od_sd_esp_mount(bool store_transaction)
     od_watchdog_app_service();
     if (!open_bus(mount->bus)) goto cleanup;
     host.slot = mount->bus.device;
+    host.do_transaction = card_command;
     if (sdmmc_card_init(&host, &mount->card) != ESP_OK) goto cleanup;
     note_spi_ready();
 
     // Reject GPT, including a hybrid MBR exposing a FAT partition to FatFs.
-    if (mount->card.csd.sector_size != 512 ||
+    if (mount->card.csd.sector_size != 512 || !writable_card(*mount) ||
         sdmmc_read_sectors(&mount->card, mount->fs.win, 1, 1) != ESP_OK ||
         std::memcmp(mount->fs.win, "EFI PART", 8u) == 0 ||
         ff_diskio_get_drive(&disk) != ESP_OK) goto cleanup;
@@ -349,23 +472,49 @@ const char *od_sd_esp_mount(bool store_transaction)
     mount->drive[0] = '0' + disk;
     mount->drive[1] = ':';
     mount->drive[2] = '\0';
-    ff_diskio_register_sdmmc(disk, &mount->card);
-    if (f_mount(&mount->fs, mount->drive, 1) != FR_OK ||
-        (mount->fs.fs_type != FS_FAT16 && mount->fs.fs_type != FS_FAT32)) goto cleanup;
-
     s_mount = mount;
+    ff_diskio_register(disk, &kCardDisk);
+    if (f_mount(&mount->fs, mount->drive, 1) != FR_OK ||
+        (mount->fs.fs_type != FS_FAT16 && mount->fs.fs_type != FS_FAT32) ||
+        !volume_info(*mount)) goto cleanup;
+
     return mount->drive;
 
 cleanup:
     close_mount(mount);
+    s_mount = nullptr;
     return nullptr;
 }
 
 void od_sd_esp_yield()
 {
     if (s_mount == nullptr) return;
+    od_cardstore_before_unmount();
     close_mount(s_mount);
     s_mount = nullptr;
+}
+
+void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
+{
+    capacity = s_mount->capacity;
+    serial = s_mount->serial;
+}
+
+bool od_sd_esp_mounted_present()
+{
+    if (s_mount == nullptr || card_detect_lost()) return false;
+    od_watchdog_app_service();
+    if (sdmmc_get_status(&s_mount->card) != ESP_OK) {
+        s_mount->lost = true;
+        s_spi_ready = false;
+        ++s_card_changes;
+    }
+    return !s_mount->lost;
+}
+
+bool od_sd_esp_transaction_active()
+{
+    return s_mount != nullptr && s_mount->transaction;
 }
 
 void od_sd_esp_prepare_panel()

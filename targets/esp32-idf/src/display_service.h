@@ -48,6 +48,7 @@ void initAXP2101(uint8_t busId);
 void readAXP2101Data();
 void powerDownAXP2101();
 void initDisplay();
+void displayServiceDeferredStartup(bool &pending);
 void displayReloadStore(void);
 bool displayConfigBusy(void);
 void displayServicePendingSlot(void);

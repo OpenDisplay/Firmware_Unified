@@ -12,10 +12,13 @@ void od_sd_esp_reload();
 void od_sd_esp_poll(uint32_t now_ms);
 uint32_t od_sd_esp_card_changes();
 
-/* Open the card afresh. The caller closes all FatFs objects before yielding.
+/* Open the card afresh. Yield aborts an open store upload. Close other FatFs objects first.
  * The returned drive prefix remains valid until yield. */
 const char *od_sd_esp_mount(bool store_transaction);
 void od_sd_esp_yield();
+void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial);
+bool od_sd_esp_mounted_present();
+bool od_sd_esp_transaction_active();
 
 void od_sd_esp_prepare_panel();
 bool od_sd_esp_cut_unprimed_native_panel();
