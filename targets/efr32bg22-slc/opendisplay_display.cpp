@@ -12,6 +12,7 @@
 #include "od_cmd_flash.h"
 #include "od_store.h"
 #include "od_boot_payload.h"
+#include "od_action_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 #include "od_claim_app.h"
@@ -1097,6 +1098,18 @@ extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t 
   s_xfer_app.mode = XFER_APP_STORE;
   s_xfer_app.geometry = *geometry;
   return true;
+}
+
+extern "C" bool od_action_app_display_busy(void)
+{
+  // Refresh and action service run synchronously on the same loop.
+  return s_pending_slot >= 0 || s_boot_defer.pending;
+}
+
+extern "C" void od_action_app_invalidate(bool reset_slideshow)
+{
+  (void)reset_slideshow;
+  s_pending_slot = -1;
 }
 
 extern "C" bool opendisplay_display_config_busy(void)

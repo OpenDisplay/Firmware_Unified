@@ -488,6 +488,15 @@ int main(void)
     test_no_ack_opcodes_are_silent();
     test_claim_mode_allow_list();
 
+    CASE("claim mode refuses ACTION_FIRE at admission with FD");
+    setup(UNCLAIMED);
+    g_cm.active = true;
+    g_cm.fresh = true;
+    const od_gate_result_t fire = admit(&BLE, CMD_ACTION_FIRE, PAYLOAD, 1u,
+                                        g_scratch, sizeof g_scratch);
+    CHECK(fire.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ACTION_FIRE, OD_GATE_CLAIM_MODE));
+
     printf("gate: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

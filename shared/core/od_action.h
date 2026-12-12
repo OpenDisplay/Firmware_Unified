@@ -102,7 +102,7 @@ typedef struct {
     uint8_t tables;         /* 0xB2 packets in the config; only the first is run */
 } od_action_stats_t;
 
-/* Re-read the table. Call after any config write, and once at boot.
+/* Reload after a config commit or at runtime, invalidating current action work.
  *
  * STRUCTURAL FAULTS ARE REJECTED, UNKNOWN TYPES ARE NOT. An entry running past the
  * packet, a step count that disagrees with entry_len, or a step argument naming a
@@ -111,6 +111,14 @@ typedef struct {
  * is newer, not broken, and a firmware update should activate it without the host
  * rewriting anything. */
 void od_action_reload(void);
+/* Start-up reload when slideshow state can be retained across sleep. */
+void od_action_reload_retained(void);
+
+/* Main-loop transition. Entry clears transient work and blocks event publishing. */
+void od_action_set_claim_mode(bool active);
+
+/* Running sequence, held event, queued display or refresh. Main-loop only. */
+bool od_action_busy(void);
 
 const od_action_stats_t *od_action_stats(void);
 

@@ -25,11 +25,54 @@ static struct {
  * request rather than started immediately because a trigger can arrive from a
  * GPIO edge, and starting an effect there would run panel or LED work inside an
  * interrupt-adjacent path. */
-static struct {
-    bool     pending;
-    uint8_t  trigger;
+typedef struct {
+    uint8_t trigger;       /* OD_TRIG_NONE means the slot is empty */
     uint16_t arg;
-} s_pend;
+} action_event_t;
+
+static action_event_t s_held;
+static bool s_claim_mode;
+
+/* All work invalidated here shares the publishing lock. The runner and the
+ * display queue are otherwise owned by the main loop. */
+static void invalidate(bool reset_slideshow)
+{
+    s_held.trigger = OD_TRIG_NONE;
+    s_run.running = false;
+    od_action_app_invalidate(reset_slideshow);
+}
+
+void od_action_set_claim_mode(bool active)
+{
+    const uint32_t key = od_action_app_lock();
+    if (active && !s_claim_mode) {
+        invalidate(false);
+    }
+    s_claim_mode = active;
+    od_action_app_unlock(key);
+}
+
+static bool event_held(void)
+{
+    const uint32_t key = od_action_app_lock();
+    const bool held = s_held.trigger != OD_TRIG_NONE;
+    od_action_app_unlock(key);
+    return held;
+}
+
+bool od_action_busy(void)
+{
+    return s_run.running || event_held() || od_action_app_display_busy();
+}
+
+static action_event_t take_event(void)
+{
+    const uint32_t key = od_action_app_lock();
+    const action_event_t event = s_held;
+    s_held.trigger = OD_TRIG_NONE;
+    od_action_app_unlock(key);
+    return event;
+}
 
 static const od_cfg_entry_t *table(void)
 {
@@ -138,7 +181,7 @@ static void temp_poll(uint32_t now_ms)
     bool ok = false;
     while (n < OD_ACTION_TEMP_MAX && (len = entry_at(e, off, h, &ok)) != 0u) {
         const uint8_t trig = h[1];
-        if (ok && (trig == OD_TRIG_TEMP_ENTER || trig == OD_TRIG_TEMP_EXIT)) {
+        if (ok && h[5] != 0u && (trig == OD_TRIG_TEMP_ENTER || trig == OD_TRIG_TEMP_EXIT)) {
             const uint16_t bit = (uint16_t)(1u << n);
             const uint16_t arg = (uint16_t)(h[2] | ((uint16_t)h[3] << 8));
             const bool was_in = (s_temp.inside & bit) != 0u;
@@ -160,13 +203,14 @@ static void temp_poll(uint32_t now_ms)
 /* Walk the table once, counting. Also the validator: a fault found here drops one
  * entry, never the table, so one bad entry cannot silence the rest -- unless its entry_len
  * cannot be trusted to find the next one (entry_at), which ends the walk. */
-void od_action_reload(void)
+static void reload(bool reset_slideshow)
 {
-    const od_cfg_entry_t *e = table();
+    const uint32_t key = od_action_app_lock();
+    invalidate(reset_slideshow);
+    od_action_app_unlock(key);
 
+    const od_cfg_entry_t *e = table();
     memset(&s_stats, 0, sizeof s_stats);
-    memset(&s_run, 0, sizeof s_run);
-    memset(&s_pend, 0, sizeof s_pend);
     memset(&s_temp, 0, sizeof s_temp);
 
     if (e == NULL) {
@@ -228,6 +272,9 @@ void od_action_reload(void)
                 (unsigned)s_stats.inactive, (unsigned)s_stats.rejected);
 }
 
+void od_action_reload(void) { reload(true); }
+void od_action_reload_retained(void) { reload(false); }
+
 const od_action_stats_t *od_action_stats(void) { return &s_stats; }
 
 void od_action_trigger(uint8_t trigger, uint16_t arg)
@@ -235,11 +282,11 @@ void od_action_trigger(uint8_t trigger, uint16_t arg)
     if (trigger == OD_TRIG_NONE) {
         return;
     }
-    /* Last trigger wins, and one already running is not interrupted -- see the
-     * drop rule in od_action_service. */
-    s_pend.pending = true;
-    s_pend.trigger = trigger;
-    s_pend.arg = arg;
+    const uint32_t key = od_action_app_lock();
+    if (!s_claim_mode) {
+        s_held = (action_event_t){ .trigger = trigger, .arg = arg };
+    }
+    od_action_app_unlock(key);
 }
 
 /* Find the first enabled entry matching a trigger. Returns its body offset, or
@@ -263,7 +310,7 @@ static int32_t find_entry(uint8_t trigger, uint16_t arg, uint8_t *steps_out)
          * any button in it; every other trigger matches its arg exactly. */
         const bool arg_ok = targ == 0u || targ == arg
                             || (trigger == OD_TRIG_BUTTON_PRESS && (targ & arg) != 0u);
-        if (ok && enabled && h[1] == trigger && arg_ok) {
+        if (ok && h[5] != 0u && enabled && h[1] == trigger && arg_ok) {
             *steps_out = h[5];
             return (int32_t)off;
         }
@@ -283,7 +330,7 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
         s_run.running = false;
         return;
     }
-    switch (st[0]) {
+    switch (effect_known(st[0]) ? st[0] : OD_EFF_NONE) {
     case OD_EFF_LED:          od_action_app_led(st[1], st[2]); break;
     case OD_EFF_LED_STOP:     od_action_app_led_stop();        break;
     case OD_EFF_DISPLAY_SLOT: od_action_app_display_slot(st[1]); break;
@@ -297,26 +344,26 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
 
 uint32_t od_action_service(uint32_t now_ms)
 {
+    if (s_claim_mode) {
+        return OD_ACTION_IDLE;
+    }
     temp_poll(now_ms);
 
-    if (s_pend.pending && !s_run.running) {
-        uint8_t steps = 0u;
-        const int32_t off = find_entry(s_pend.trigger, s_pend.arg, &steps);
-        s_pend.pending = false;
-        if (off >= 0 && steps > 0u) {
-            s_run.running = true;
-            s_run.entry_off = (uint16_t)off;
-            s_run.step = 0u;
-            s_run.step_count = steps;
-            s_run.next_ms = now_ms;
-            s_stats.last_trigger = s_pend.trigger;
-            s_stats.fire_count++;
+    if (!s_run.running && !od_action_app_display_busy()) {
+        const action_event_t event = take_event();
+        if (event.trigger != OD_TRIG_NONE) {
+            uint8_t steps = 0u;
+            const int32_t off = find_entry(event.trigger, event.arg, &steps);
+            if (off >= 0) {
+                s_run.running = true;
+                s_run.entry_off = (uint16_t)off;
+                s_run.step = 0u;
+                s_run.step_count = steps;
+                s_run.next_ms = now_ms;
+                s_stats.last_trigger = event.trigger;
+                s_stats.fire_count++;
+            }
         }
-    } else if (s_pend.pending) {
-        /* DROPPED, not queued. A one-deep queue produces the "why did it do that
-         * twice, ten seconds later" behaviour that makes these systems feel
-         * broken; a press during a running sequence is better ignored. */
-        s_pend.pending = false;
     }
 
     if (!s_run.running) {
@@ -347,7 +394,7 @@ uint32_t od_action_service(uint32_t now_ms)
     s_run.step++;
     if (s_run.step >= s_run.step_count) {
         s_run.running = false;
-        return OD_ACTION_IDLE;
+        return event_held() && !od_action_app_display_busy() ? 0u : OD_ACTION_IDLE;
     }
     /* Always a bounded return, never 0 forever: even an all-zero-delay table
      * yields between steps and finishes in step_count passes. */

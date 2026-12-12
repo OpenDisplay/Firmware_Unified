@@ -58,8 +58,16 @@ foreach(img IN ITEMS 1 0)
     add_executable(od_action${sfx}_test action_test.c od_log_test_stub.c
         ${OD_SHARED_CORE}/od_action.c ${OD_SHARED_CORE}/od_cmd_action.c
         ${OD_SHARED_CORE}/od_cfg_index.c)
-    target_link_libraries(od_action${sfx}_test od_shared)
+    target_link_libraries(od_action${sfx}_test od_session_fake)
     target_compile_definitions(od_action${sfx}_test PRIVATE OD_CAP_IMGSTORE=${img} OD_CAP_ACTION=1)
+    if(NOT img)
+        set(esp32_dir ${CMAKE_CURRENT_LIST_DIR}/../../targets/esp32-idf)
+        target_sources(od_action${sfx}_test PRIVATE esp32_low_battery_test.cpp
+            ${esp32_dir}/src/low_battery.cpp)
+        target_include_directories(od_action${sfx}_test PRIVATE fake_esp32
+            ${esp32_dir}/src ${esp32_dir}/hal)
+        target_compile_definitions(od_action${sfx}_test PRIVATE OD_ESP32_LOW_BATTERY=1)
+    endif()
     add_test(NAME action${sfx} COMMAND od_action${sfx}_test)
 endforeach()
 

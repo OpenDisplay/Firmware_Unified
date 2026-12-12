@@ -10,6 +10,7 @@
 
 #include <limits.h>
 
+#include "em_core.h"
 #include "em_emu.h"
 
 #include "od_cmd_flash.h"
@@ -44,6 +45,16 @@ void od_action_app_display_slot(uint8_t slot)
      * superloop runs the refresh, which is the whole reason an action can name a
      * display effect without stalling every later step behind it. */
     (void)od_display_from_slot_arm(slot);
+}
+
+uint32_t od_action_app_lock(void)
+{
+    return CORE_EnterCritical();
+}
+
+void od_action_app_unlock(uint32_t key)
+{
+    CORE_ExitCritical(key);
 }
 
 void od_action_app_buzzer(uint8_t melody)

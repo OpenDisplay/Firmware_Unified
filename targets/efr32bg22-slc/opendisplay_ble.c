@@ -2030,9 +2030,9 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
 
   od_mount_imgstore();
 
+  od_action_reload();
   /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */
   if (!od_claim_mode_active()) {
-    od_action_reload();
     od_action_trigger(OD_TRIG_BOOT, 0u);
   }
 
