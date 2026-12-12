@@ -3,6 +3,7 @@
 #include "od_flash_app.h"
 #include "od_log.h"
 #include "od_reply.h"
+#include "od_slideshow.h"
 #include "od_store.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
@@ -139,7 +140,14 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
         return nack(ctx, CMD_FLASH_ERASE);
     }
     od_flash_store_wake();
-    ok = body.p[0] == FLASH_ERASE_ALL ? od_store_erase_all() : od_store_erase(body.p[0]);
+    if (body.p[0] == FLASH_ERASE_ALL) {
+#if OD_CAP_SLIDESHOW
+        od_slideshow_reset();
+#endif
+        ok = od_store_erase_all();
+    } else {
+        ok = od_store_erase(body.p[0]);
+    }
     od_flash_store_sleep();
     return ok ? ack_slot(ctx, CMD_FLASH_ERASE, body.p[0]) : nack(ctx, CMD_FLASH_ERASE);
 }
@@ -175,6 +183,9 @@ od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body
         !od_display_from_slot_arm(body.p[0])) {
         return nack(ctx, CMD_FLASH_DISPLAY);
     }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_slot(body.p[0]);
+#endif
     /* Acknowledged before the refresh, which outlasts the host's command timeout. */
     return ack_slot(ctx, CMD_FLASH_DISPLAY, body.p[0]);
 }

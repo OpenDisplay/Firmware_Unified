@@ -11,6 +11,7 @@
 #include "od_imgstore.h"
 #include "od_reply.h"
 #include "od_store.h"
+#include "od_slideshow.h"
 #include "od_config_asm.h"
 #include "od_pipe.h"
 #include "od_sec2.h"
@@ -435,25 +436,28 @@ int main(void)
     rp.tag = opendisplay_pipe_connection_tag();
     CHECK(od_imgstore_mount(&pins, 0u, 2u));
 #endif
-    CHECK(od_store_status()->slot_count == 32u);
+    const uint8_t initial_count = OD_TEST_NORDIC ? 32u : 8u;
+    const uint16_t initial_list_bytes = 3u + 6u * initial_count;
+    CHECK(od_store_status()->slot_count == initial_count);
 
     CASE("mounted INFO and full LIST ignore trailing bytes");
-    EXPECT(od_cmd_app_flash_info, operand, OD_CMD_OK, 0, 0x47, 1, 32, 0, 0x10, 0, 0, 0, 0x10, 2, 0);
-    CHECK(run(od_cmd_app_flash_list, &rp, empty) == OD_CMD_OK && s_reply_len == LIST_BYTES);
-    CHECK(s_reply[0] == 0 && s_reply[1] == 0x48 && s_reply[2] == 32u);
-    for (uint8_t i = 0; i < 32u; ++i) {
+    EXPECT(od_cmd_app_flash_info, operand, OD_CMD_OK, 0, 0x47, 1, initial_count, 0, 0x10, 0, 0, 0, 0x10, 2, 0);
+    CHECK(run(od_cmd_app_flash_list, &rp, empty) == OD_CMD_OK && s_reply_len == initial_list_bytes);
+    CHECK(s_reply[0] == 0 && s_reply[1] == 0x48 && s_reply[2] == initial_count);
+    for (uint8_t i = 0; i < initial_count; ++i) {
         const uint8_t record[] = { i, 0xFF, 0, 0, 0, 0 };
         CHECK(memcmp(&s_reply[3u + i * sizeof record], record, sizeof record) == 0);
     }
     uint8_t full_list[LIST_BYTES];
-    memcpy(full_list, s_reply, sizeof full_list);
+    memcpy(full_list, s_reply, initial_list_bytes);
     index = 0u;
     CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
-    CHECK(s_reply_len == sizeof full_list && memcmp(s_reply, full_list, sizeof full_list) == 0);
-    index = 16u;
+    CHECK(s_reply_len == initial_list_bytes && memcmp(s_reply, full_list, initial_list_bytes) == 0);
+    index = initial_count / 2u;
     CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
-    CHECK(s_reply_len == 99u && s_reply[2] == 16u && s_reply[3] == 16u && s_reply[93] == 31u);
-    index = 32u;
+    CHECK(s_reply_len == 3u + 6u * index && s_reply[2] == index && s_reply[3] == index &&
+          s_reply[s_reply_len - 6u] == initial_count - 1u);
+    index = initial_count;
     EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 0);
     index = 0u;
     s_fail_read = 2u * OD_NOR_SECTOR_SIZE;
@@ -461,7 +465,7 @@ int main(void)
     s_fail_read = UINT32_MAX;
 
     CASE("short or invalid operands, invalid index, and erase-all");
-    index = 32u;
+    index = initial_count;
     EXPECT(od_cmd_app_flash_erase, empty, OD_CMD_NACK, 0xFF, 0x49);
     EXPECT(od_cmd_app_flash_preload, empty, OD_CMD_NACK, 0xFF, 0x4A);
     EXPECT(od_cmd_app_flash_display, empty, OD_CMD_NACK, 0xFF, 0x4B);
@@ -481,7 +485,7 @@ int main(void)
     od_flash_store_wake();
     CHECK(od_store_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, 2u));
     const unsigned wakes = s_wakes, sleeps = s_sleeps;
-    EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 1, 32, 0, 0x10, 0, 0, 0, 0x10, 2, 0);
+    EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 1, initial_count, 0, 0x10, 0, 0, 0, 0x10, 2, 0);
     EXPECT(od_cmd_app_flash_list, empty, OD_CMD_NACK, 0xFF, 0x48);
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
     index = 0xFFu;
@@ -507,7 +511,7 @@ int main(void)
     CHECK(od_store_begin(5u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
     CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
     od_flash_store_sleep();
-    CHECK(run(od_cmd_app_flash_list, &rp, empty) == OD_CMD_OK && s_reply_len == LIST_BYTES);
+    CHECK(run(od_cmd_app_flash_list, &rp, empty) == OD_CMD_OK && s_reply_len == initial_list_bytes);
     const uint8_t valid_record[] = { 5u, 0xFCu, 0x38u, 0xEFu, 0xA3u, 0x37u };
     CHECK(memcmp(&s_reply[3u + 5u * sizeof valid_record], valid_record, sizeof valid_record) == 0);
     index = 3u;
@@ -541,7 +545,7 @@ int main(void)
 
     CASE("unmounted INFO clears cached geometry");
     od_imgstore_unmount();
-    CHECK(!od_store_status()->mounted && od_store_status()->slot_count == 32u);
+    CHECK(!od_store_status()->mounted && od_store_status()->slot_count == initial_count);
     EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     EXPECT(od_cmd_app_flash_list, empty, OD_CMD_NACK, 0xFF, 0x48);
     index = 3u;
@@ -555,50 +559,91 @@ int main(void)
     s_capacity = sizeof s_nor;
     memset(s_nor, 0xff, sizeof s_nor);
     CHECK(od_imgstore_mount(&pins, 1u, 5000u));
-    CHECK(od_store_status()->slot_count == OD_FLASH_SLOT_COUNT_MAX);
-    CHECK(od_store_begin(239u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    const uint8_t slot_count = OD_TEST_NORDIC ? OD_FLASH_SLOT_COUNT_MAX : 8u;
+    const uint8_t last = slot_count - 1u;
+    CHECK(od_store_status()->slot_count == slot_count);
+    CHECK(od_store_begin(last, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
     CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
     CHECK(od_imgstore_mount(&pins, 1u, 5000u));
     od_store_slot_t slot;
-    CHECK(od_store_slot(239u, &slot) && slot.state == OD_SLOT_VALID);
+    CHECK(od_store_slot(last, &slot) && slot.state == OD_SLOT_VALID);
+#if !OD_TEST_NORDIC
+    CASE("an old 240-slot superblock reformats once to eight slots");
+    s_nor[5] = OD_FLASH_SLOT_COUNT_MAX;
+    od_imgstore_unmount();
+    CHECK(od_imgstore_mount(&pins, 1u, 5000u));
+    CHECK(od_store_status()->slot_count == 8u && s_nor[5] == 8u);
+    CHECK(od_store_slot(last, &slot) && slot.state == OD_SLOT_FREE);
+    CHECK(od_store_begin(last, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    od_imgstore_unmount();
+    CHECK(od_imgstore_mount(&pins, 1u, 5000u));
+    CHECK(od_store_slot(last, &slot) && slot.state == OD_SLOT_VALID);
+#endif
+
+    CASE("interrupted reformat clears stale geometry");
     s_nor[4] = 1u;
     s_fail_erase = 3u * OD_NOR_SECTOR_SIZE;
     CHECK(!od_imgstore_mount(&pins, 1u, 5000u));
     CHECK(s_nor[0] == 0xFFu && !od_store_status()->mounted);
     s_fail_erase = UINT32_MAX;
     CHECK(od_imgstore_mount(&pins, 1u, 5000u));
-    CHECK(od_store_slot(239u, &slot) && slot.state == OD_SLOT_FREE);
-    CHECK(od_store_begin(239u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_slot(last, &slot) && slot.state == OD_SLOT_FREE);
+    CHECK(od_store_begin(last, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
     CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
     CHECK(od_imgstore_mount(&pins, 2u, 5000u));
-    CHECK(od_store_slot(239u, &slot) && slot.state == OD_SLOT_FREE);
+    CHECK(od_store_slot(last, &slot) && slot.state == OD_SLOT_FREE);
 
-    for (unsigned start = 0u; start < OD_FLASH_SLOT_COUNT_MAX; start += OD_FLASH_MAX_SLOTS) {
+    for (unsigned start = 0u; start < slot_count; start += OD_FLASH_MAX_SLOTS) {
         index = (uint8_t)start;
-        const unsigned count = start == 224u ? 16u : 32u;
+        const unsigned remaining = slot_count - start;
+        const unsigned count = remaining < OD_FLASH_MAX_SLOTS ? remaining : OD_FLASH_MAX_SLOTS;
         CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
         CHECK(s_reply_len == 3u + 6u * count && s_reply[2] == count);
         CHECK(s_reply[3] == start && s_reply[s_reply_len - 6u] == start + count - 1u);
     }
-    index = 224u;
-    s_fail_read = (1u + 2u * 239u) * OD_NOR_SECTOR_SIZE;
-    CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK && s_reply[2] == 15u);
+    index = last - 1u;
+    s_fail_read = (1u + 2u * last) * OD_NOR_SECTOR_SIZE;
+    CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK && s_reply[2] == 1u &&
+          s_reply[3] == index);
     s_fail_read = UINT32_MAX;
     index = 0xFFu;
     EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 0);
 
+#if !OD_TEST_NORDIC
+    CASE("raw playable mask includes slot 7 and partial ERASE_ALL resets the cursor");
+    od_flash_store_wake();
+    CHECK(od_store_begin(last, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    uint8_t mask;
+    CHECK(od_store_playable(od_mut_span_make(&mask, sizeof mask)) == 8u && mask == 0x80u);
+    CHECK(od_store_begin(0u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    od_flash_store_sleep();
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(last);
+    s_fail_erase = 3u * OD_NOR_SECTOR_SIZE;
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
+    CHECK(od_slideshow_cursor() == OD_SLIDESHOW_NONE);
+    od_flash_store_wake();
+    CHECK(od_store_slot(0u, &slot) && slot.state == OD_SLOT_FREE);
+    CHECK(od_store_slot(last, &slot) && slot.state == OD_SLOT_VALID);
+    s_fail_erase = UINT32_MAX;
+    CHECK(od_store_erase(last));
+    od_flash_store_sleep();
+#endif
 
-    CASE("LIST fits exactly at ATT MTU 198 and 215 with the SEC2 record overhead");
+    CASE("LIST fits exactly at the ATT MTU with and without SEC2 record overhead");
     for (unsigned sealed = 0; sealed < 2u; ++sealed) {
         s_sealed = sealed != 0u;
-        s_mtu = (uint16_t)(198u + sealed * OD_SEC2_D2H_OVERHEAD);
-        index = 32u;
+        s_mtu = (uint16_t)(initial_list_bytes + 3u + sealed * OD_SEC2_D2H_OVERHEAD);
+        index = OD_TEST_NORDIC ? OD_FLASH_MAX_SLOTS : 0u;
         s_reply_calls = 0u;
         CHECK(run(od_cmd_app_flash_list, &rp, operand) == OD_CMD_OK);
         const size_t overhead = sealed * OD_SEC2_D2H_OVERHEAD;
-        CHECK(s_reply_calls == 1u && s_reply_len == LIST_BYTES + overhead);
+        CHECK(s_reply_calls == 1u && s_reply_len == initial_list_bytes + overhead);
         CHECK(s_reply[overhead] == 0u && s_reply[overhead + 1u] == 0x48u &&
-              s_reply[overhead + 2u] == OD_FLASH_MAX_SLOTS && s_reply[overhead + 3u] == index);
+              s_reply[overhead + 2u] == initial_count && s_reply[overhead + 3u] == index);
         const unsigned dropped = s_dropped;
         --s_mtu;
         s_reply_calls = 0u;

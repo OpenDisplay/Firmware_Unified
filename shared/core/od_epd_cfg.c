@@ -6,6 +6,7 @@
 #include "od_epd.h"
 #include "od_epd_lut.h"
 #include "od_log.h"
+#include "od_slideshow.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
@@ -801,6 +802,9 @@ bool od_epd_cfg_finish_with_tail(uint8_t mode)
     if (!s_in_pass) {
         return false;
     }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     s_last_rc = od_epd_finish_with_tail(&s_epd, mode);   /* still held: the tail is read from storage */
     set_in_pass(false);
     return s_last_rc == OD_EPD_RC_OK && !bus_faulted();
@@ -846,6 +850,9 @@ bool od_epd_cfg_finish(void)
     if (!s_in_pass) {
         return false;
     }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     s_last_rc = od_epd_finish_pass(&s_epd);   /* still held: the tail is read from storage */
     set_in_pass(false);
     return s_last_rc == OD_EPD_RC_OK && !bus_faulted();

@@ -17,6 +17,13 @@ bool od_store_slot(uint8_t index, od_store_slot_t *out)
     return od_imgstore_slot(index, out);
 }
 
+#if OD_CAP_SLIDESHOW
+uint8_t od_store_playable(od_mut_span_t mask)
+{
+    return od_imgstore_playable(mask);
+}
+#endif
+
 bool od_store_erase(uint8_t index)
 {
     return od_imgstore_erase(index);

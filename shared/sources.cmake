@@ -294,8 +294,8 @@ set(OD_SHARED_SOURCES_APP_EPD
 # on the device identity. Only BG22 takes this tier today; the others answer false from
 # od_hal_adv2_supported() and link none of it.
 # APP_DRIVE binds od_epd to the stored config (od_epd_cfg) and carries the CMD_DRIVE_WRITE_START
-# handler over it. Needs APP_EPD and the od_drive_app.h seam. BG22 has its own adapter and
-# handler and does not take this tier.
+# handler over it. Needs APP_EPD, the od_drive_app.h seam and, when OD_CAP_SLIDESHOW is set,
+# APP_ACTION to track panel identity. BG22 has its own adapter and handler.
 set(OD_SHARED_SOURCES_APP_DRIVE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_drive.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_epd_cfg.c"
@@ -361,6 +361,7 @@ set(OD_SHARED_SOURCES_APP_ODF
 set(OD_SHARED_SOURCES_APP_ACTION
     "${CMAKE_CURRENT_LIST_DIR}/core/od_action.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_action.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_slideshow.c"
 )
 
 set(OD_SHARED_SOURCES_APP_NET_A

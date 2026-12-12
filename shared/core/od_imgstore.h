@@ -40,6 +40,9 @@ const od_imgstore_info_t *od_imgstore_status(void);
 bool od_imgstore_storing(void);
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out);
+#if OD_CAP_SLIDESHOW
+uint8_t od_imgstore_playable(od_mut_span_t mask);
+#endif
 
 /* Erase one slot, or every slot. Blocking: a sector erase is tens of ms and a slot is
  * several sectors. Called from command handling, never from a refresh path. */

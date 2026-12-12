@@ -30,9 +30,9 @@ to set one gets the same nothing it got before.
 **ESP32 runs the same table** (`OD_CAP_ACTION`, `src/od_action_app_esp.cpp`) and
 does act on the two canonical bits. There the table takes precedence: a config
 carrying a `0xB2` routes a button press to the table's `BUTTON_PRESS` entry, and
-the LED/buzzer flag bits apply only to a config without one. `DISPLAY_SLOT`
-(no image store) and `BUZZER` (no melody table) entries load as inactive there;
-`BOOT` fires on power-on or reset, not on a deep-sleep wake.
+the LED/buzzer flag bits apply only to a config without one. ESP32 supports the
+image-store effects. `BUZZER` entries load as inactive there because there is
+no melody table. `BOOT` fires on power-on or reset, not on a deep-sleep wake.
 
 ## Shape
 
@@ -56,6 +56,7 @@ One length-prefixed config packet, **`0xB2`**, holding a sequence of entries:
 | 5 `HOST` | host's own id, fired by `0x004D` |
 | 6 `TEMP_ENTER` | low byte = min °C, high = max °C (signed) |
 | 7 `TEMP_EXIT` | same window |
+| 8 `TIMER` | period in minutes, 0 = disabled |
 
 | effect | args |
 |---|---|
@@ -64,6 +65,13 @@ One length-prefixed config packet, **`0xB2`**, holding a sequence of entries:
 | 2 `LED_STOP` | — |
 | 3 `DISPLAY_SLOT` | image-store slot |
 | 4 `BUZZER` | melody id |
+| 5 `DISPLAY_NEXT` | next playable image-store slot |
+| 6 `DISPLAY_SHUFFLE` | random playable slot, once per round |
+| 7 `DISPLAY_PREV` | previous playable slot in display history |
+
+BG22 exposes up to eight image slots in `FLASH_INFO`. The first mount of an
+existing store with more than eight slots reformats it, clearing the saved
+images. Upload those images again to use them with this firmware.
 
 **One packet, not one per entry.** `OD_CFG_INDEX_MAX` is 32 and the index walk
 *stops* when it fills — and the drive packets sort last, so an over-full index

@@ -8,6 +8,7 @@
 #include "od_caps.h"
 #include "od_cfg_index.h"
 #include "od_log.h"
+#include "od_slideshow.h"
 
 static od_action_stats_t s_stats;
 
@@ -168,6 +169,10 @@ static bool effect_known(uint8_t e)
         return true;
     case OD_EFF_DISPLAY_SLOT:
         return OD_CAP_IMGSTORE != 0;   /* no image store, no slot to show */
+    case OD_ACTION_EFF_DISPLAY_NEXT:
+    case OD_ACTION_EFF_DISPLAY_SHUFFLE:
+    case OD_ACTION_EFF_DISPLAY_PREV:
+        return OD_CAP_SLIDESHOW != 0;
     case OD_EFF_BUZZER:
         return od_action_app_has_buzzer();
     default:
@@ -403,7 +408,21 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
     switch (effect_known(st[0]) ? st[0] : OD_EFF_NONE) {
     case OD_EFF_LED:          od_action_app_led(st[1], st[2]); break;
     case OD_EFF_LED_STOP:     od_action_app_led_stop();        break;
-    case OD_EFF_DISPLAY_SLOT: queued = od_action_app_display_slot(st[1]); break;
+    case OD_EFF_DISPLAY_SLOT:
+        queued = od_action_app_display_slot(st[1]);
+#if OD_CAP_SLIDESHOW
+        if (queued) {
+            od_slideshow_note_slot(st[1]);
+        }
+#endif
+        break;
+#if OD_CAP_SLIDESHOW
+    case OD_ACTION_EFF_DISPLAY_NEXT:
+    case OD_ACTION_EFF_DISPLAY_SHUFFLE:
+    case OD_ACTION_EFF_DISPLAY_PREV:
+        queued = od_slideshow_step(st[0]);
+        break;
+#endif
     case OD_EFF_BUZZER:       od_action_app_buzzer(st[1]);     break;
     default: break;           /* OD_EFF_NONE, and anything unknown: delay only */
     }

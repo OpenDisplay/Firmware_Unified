@@ -13,6 +13,9 @@
 extern "C" {
 #endif
 
+struct od_config;
+void od_flash_store_mount(const struct od_config *cfg);
+
 od_cmd_result_t od_cmd_app_flash_info(const od_cmd_ctx_t *ctx, od_span_t body);
 od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body);
 od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body);

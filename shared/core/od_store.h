@@ -2,6 +2,14 @@
 #ifndef OD_STORE_H
 #define OD_STORE_H
 
+#include "od_caps.h"
+#include "od_span.h"
+#include "opendisplay_protocol.h"
+
+#ifndef OD_STORE_SLOT_MAX
+#define OD_STORE_SLOT_MAX OD_FLASH_SLOT_COUNT_MAX
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -49,6 +57,12 @@ const od_store_info_t *od_store_status(void);
 bool od_store_storing(void);
 
 bool od_store_slot(uint8_t index, od_store_slot_t *out);
+
+#if OD_CAP_SLIDESHOW
+/* Read the playable bits into mask (LSB first), and return the number of slots.
+ * Call while the backend is awake and idle. A missing store returns zero. */
+uint8_t od_store_playable(od_mut_span_t mask);
+#endif
 
 /* Erase one slot, or every slot. Blocking: a sector erase is tens of ms and a slot is
  * several sectors. Called from command handling, never from a refresh path. */

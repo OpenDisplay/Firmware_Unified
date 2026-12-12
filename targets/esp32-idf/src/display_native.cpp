@@ -7,6 +7,7 @@
 #include "od_drive_app.h"
 #include "od_log.h"
 #include "od_sensor_sht40.h"
+#include "od_slideshow.h"
 #include "structs.h"
 #if defined(OPENDISPLAY_FASTEPD)
 #include "display_fastepd.h"
@@ -105,6 +106,9 @@ void native_epaper_begin(void) {
 }
 
 void native_full_update(void) {
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     if (is_it8951()) { it8951_update_temperature(); od_it8951_full_update(); return; }
     PARALLEL(fastepd_full_update());
 }

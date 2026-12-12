@@ -22,9 +22,19 @@
 #include "od_config.h"
 #include "od_config_asm.h"
 #include "od_epd_cfg.h"
+#include "od_slideshow.h"
 
 void _od_log(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 void od_config_log_dump(const struct od_config *cfg) { (void)cfg; }
+
+#if OD_CAP_SLIDESHOW
+void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
+{
+    (void)from_slot;
+    (void)slot;
+    (void)digest;
+}
+#endif
 
 static uint8_t g_blob[65536];
 

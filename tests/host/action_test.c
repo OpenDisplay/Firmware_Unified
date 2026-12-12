@@ -15,6 +15,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_slideshow.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 #include "session_fake.h"
@@ -97,6 +98,17 @@ bool od_display_from_slot_arm(uint8_t slot)
     return g_queue_slot;
 }
 bool od_action_app_display_slot(uint8_t slot) { return od_display_from_slot_arm(slot); }
+#if OD_CAP_SLIDESHOW
+static uint8_t g_slideshow_effect;
+static bool g_next_playable;
+
+void od_slideshow_note_slot(uint8_t slot) { (void)slot; }
+bool od_slideshow_step(uint8_t effect)
+{
+    g_slideshow_effect = effect;
+    return g_next_playable && od_display_from_slot_arm(5u);
+}
+#endif
 bool od_action_app_display_busy(void) { return g_queued || g_refreshing; }
 uint32_t od_action_app_lock(void)
 {
@@ -951,6 +963,39 @@ static void test_timer_slot_steps(void)
 }
 #endif
 
+#if OD_CAP_SLIDESHOW
+static void test_timer_next(void)
+{
+    const uint8_t next[][4] = { { OD_ACTION_EFF_DISPLAY_NEXT, 0u, 0u, 0u } };
+    tbl_t t = { .n = 0u };
+    ent(&t, OD_TRIG_TIMER, 1u, true, 1u, next);
+    store(&t);
+
+    CASE("TIMER NEXT restarts immediately when skipped or refused");
+    CHECK(od_action_service(MINUTE_MS) == MINUTE_MS);
+    CHECK(od_action_stats()->fire_count == 1u && g_slot_attempts == 0u && !g_queued);
+    g_next_playable = true;
+    CHECK(od_action_service(2u * MINUTE_MS - 1u) == 1u);
+    CHECK(od_action_service(2u * MINUTE_MS) == MINUTE_MS);
+    CHECK(od_action_stats()->fire_count == 2u && g_slot_attempts == 1u && !g_queued);
+
+    CASE("TIMER NEXT starts its period at completion when accepted");
+    g_queue_slot = true;
+    CHECK(od_action_service(3u * MINUTE_MS - 1u) == 1u);
+    (void)od_action_service(3u * MINUTE_MS);
+    CHECK(od_action_stats()->fire_count == 3u && g_slot_attempts == 2u && g_queued);
+    const uint32_t done = 5u * MINUTE_MS + 123u;
+    (void)od_action_service(done);
+    CHECK(od_action_stats()->fire_count == 3u && g_slot_attempts == 2u);
+    g_queued = false;
+    od_action_slot_done(done);
+    CHECK(od_action_service(done + MINUTE_MS - 1u) == 1u && !g_queued);
+    (void)od_action_service(done + MINUTE_MS);
+    CHECK(od_action_stats()->fire_count == 4u && g_slot_attempts == 3u && g_queued);
+    g_next_playable = g_queue_slot = false;
+}
+#endif
+
 static void check_support(uint8_t trigger, uint8_t effect, bool supported)
 {
     tbl_t t = { .n = 0u };
@@ -967,9 +1012,9 @@ static void test_support(void)
     CASE("ACTION_INFO probes a candidate independent of enable and step count");
     check_support(OD_TRIG_HOST, OD_EFF_LED, true);
     check_support(OD_TRIG_HOST, OD_EFF_DISPLAY_SLOT, OD_CAP_IMGSTORE != 0);
-    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_NEXT, false);
-    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_SHUFFLE, false);
-    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_PREV, false);
+    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_NEXT, OD_CAP_SLIDESHOW != 0);
+    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_SHUFFLE, OD_CAP_SLIDESHOW != 0);
+    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_PREV, OD_CAP_SLIDESHOW != 0);
     check_support(OD_ACTION_TRIG_TIMER, OD_EFF_LED, true);
     check_support(OD_ACTION_TRIG_WAKE, OD_EFF_LED, false);
 
@@ -986,7 +1031,7 @@ static void test_support(void)
 
     CASE("zero steps never shadow a match, an unsupported effect still does");
     tbl_t t = { .n = 0u };
-    const uint8_t steps[][4] = { { OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 2 }, { OD_EFF_NONE, 0, 0, 0 } };
+    const uint8_t steps[][4] = { { 0xFFu, 0, 0, 2 }, { OD_EFF_NONE, 0, 0, 0 } };
     ent(&t, OD_TRIG_HOST, 0u, true, 0u, NULL);
     ent(&t, OD_TRIG_HOST, 5u, true, 2u, steps);
     ent(&t, OD_TRIG_HOST, 5u, true, 1u, ST_LED);
@@ -995,6 +1040,20 @@ static void test_support(void)
     CHECK(od_action_service(6000u) == 20u);
     CHECK(od_action_stats()->fire_count == 1u && g_led == 0u && g_slot == 0u);
     CHECK(od_action_service(6020u) == OD_ACTION_IDLE);
+
+    CASE("all slideshow effects dispatch with a store and yield normally without one");
+    for (uint8_t effect = OD_ACTION_EFF_DISPLAY_NEXT; effect <= OD_ACTION_EFF_DISPLAY_PREV; ++effect) {
+        const uint8_t slide[][4] = { { effect, 0xFFu, 0xFFu, 2 }, { OD_EFF_NONE, 0, 0, 0 } };
+        t.n = 0u;
+        ent(&t, OD_TRIG_HOST, 5u, true, 2u, slide);
+        store(&t);
+        od_action_trigger(OD_TRIG_HOST, 5u);
+        CHECK(od_action_service(7000u) == 20u);
+#if OD_CAP_SLIDESHOW
+        CHECK(g_slideshow_effect == effect);
+#endif
+        CHECK(od_action_service(7020u) == OD_ACTION_IDLE);
+    }
 }
 
 #if OD_ESP32_LOW_BATTERY
@@ -1021,6 +1080,9 @@ int main(void)
 #if OD_CAP_IMGSTORE
     test_timer_slot();
     test_timer_slot_steps();
+#endif
+#if OD_CAP_SLIDESHOW
+    test_timer_next();
 #endif
 #if OD_ESP32_LOW_BATTERY
     CASE("ESP32 runtime low-battery sleep waits for a held action");

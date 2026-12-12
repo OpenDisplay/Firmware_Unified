@@ -13,6 +13,7 @@
 #include "od_caps.h"
 #include "od_cmd_app.h"
 #include "od_flash_app.h"
+#include "od_slideshow.h"
 
 #if OD_CAP_IMGSTORE
 
@@ -44,4 +45,13 @@ bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
     return false;
 }
 
+#endif
+
+#if OD_CAP_SLIDESHOW
+void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
+{
+    (void)from_slot;
+    (void)slot;
+    (void)digest;
+}
 #endif

@@ -8,6 +8,7 @@
 #include "od_imgstore.h"
 #include "od_odf.h"
 #include "od_sd_record.h"
+#include "od_slideshow.h"
 #include "od_watchdog_app.h"
 
 static uint8_t s_backend;
@@ -33,16 +34,17 @@ uint8_t *od_store_esp_alloc_frame(uint32_t frame_size)
 
 void od_store_esp_reload(const struct od_config &config, uint32_t frame_size)
 {
-    od_imgstore_unmount();
     s_backend = 0u;
     s_frame_size = frame_size;
     if (!config.loaded) {
+        od_imgstore_unmount();
         return;
     }
 
     const struct FlashConfig *sd;
     if (od_sd_record_select(config.flash_configs, config.flash_config_count, &sd) != OD_SD_RECORD_NONE) {
         s_backend = OD_FLASH_BACKEND_SD_CARD;
+        od_imgstore_unmount();
         return;
     }
 
@@ -50,12 +52,18 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size)
     if (config.display_count != 0u && frame_fits(frame_size) &&
         od_odf_build(&config.displays[0], 0u, od_mut_span_make(odf, sizeof odf))) {
         const uint32_t identity = od_odf_identity_crc(od_span_make(odf, sizeof odf));
-        (void)od_imgstore_mount(nullptr, identity, frame_size);
+        if (od_imgstore_mount(nullptr, identity, frame_size)) {
+            return;
+        }
     }
+    od_imgstore_unmount();
 }
 
 bool od_store_esp_erase_partition(void)
 {
+#if OD_CAP_SLIDESHOW
+    od_slideshow_reset();
+#endif
     od_imgstore_unmount();
     const esp_partition_t *partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
@@ -95,6 +103,13 @@ bool od_store_slot(uint8_t index, od_store_slot_t *out)
 {
     return s_backend == 0u && od_imgstore_slot(index, out);
 }
+
+#if OD_CAP_SLIDESHOW
+uint8_t od_store_playable(od_mut_span_t mask)
+{
+    return od_store_status()->mounted ? od_imgstore_playable(mask) : 0u;
+}
+#endif
 
 bool od_store_erase(uint8_t index)
 {

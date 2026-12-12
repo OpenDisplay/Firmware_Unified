@@ -59,7 +59,7 @@ foreach(img IN ITEMS 1 0)
         ${OD_SHARED_CORE}/od_action.c ${OD_SHARED_CORE}/od_cmd_action.c
         ${OD_SHARED_CORE}/od_cfg_index.c)
     target_link_libraries(od_action${sfx}_test od_session_fake)
-    target_compile_definitions(od_action${sfx}_test PRIVATE OD_CAP_IMGSTORE=${img} OD_CAP_ACTION=1)
+    target_compile_definitions(od_action${sfx}_test PRIVATE OD_CAP_IMGSTORE=${img} OD_CAP_ACTION=1 OD_CAP_SLIDESHOW=${img})
     if(NOT img)
         set(esp32_dir ${CMAKE_CURRENT_LIST_DIR}/../../targets/esp32-idf)
         target_sources(od_action${sfx}_test PRIVATE esp32_low_battery_test.cpp
