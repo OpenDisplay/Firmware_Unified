@@ -17,7 +17,7 @@ system_config:
   pwr_pin: 47
   pwr_pin_2: 45
   pwr_pin_3: 46
-  sleep_hold_pins: [10, 8]
+  sleep_hold_pins: [10, 8, 38]
   sleep_hold_high: 0x00
 manufacturer_data:
   manufacturer_id: 1
