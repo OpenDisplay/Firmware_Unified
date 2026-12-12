@@ -68,21 +68,27 @@ set(OD_FUZZ_DRIVE_SOURCES
     ${OD_FUZZ_CORE}/od_epd_cfg.c
     ${OD_FUZZ_CORE}/od_action.c
     ../host/od_log_test_stub.c)
-add_executable(od_fuzz_config_drive fuzz_config_drive.c ${OD_FUZZ_DRIVE_SOURCES})
-target_link_libraries(od_fuzz_config_drive od_shared)
-target_include_directories(od_fuzz_config_drive PRIVATE ${CMAKE_CURRENT_LIST_DIR}
-                           ${CMAKE_CURRENT_LIST_DIR}/../host)
-target_compile_options(od_fuzz_config_drive PRIVATE ${OD_FUZZ_FLAGS})
-target_link_options(od_fuzz_config_drive PRIVATE ${OD_FUZZ_FLAGS})
-# New units go to a build-tree directory (libFuzzer writes into the FIRST corpus dir), so a
-# gate run never dirties the committed corpus.
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/config_drive_new)
-add_test(NAME fuzz_config_drive
-         COMMAND od_fuzz_config_drive -runs=2000 -print_final_stats=0
-                 ${CMAKE_CURRENT_BINARY_DIR}/config_drive_new
-                 ${CMAKE_CURRENT_LIST_DIR}/corpus/config_drive)
-set_tests_properties(fuzz_config_drive PROPERTIES
-                     ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+foreach(candidates 0 1)
+    set(target config_drive)
+    if(candidates)
+        set(target config_drive_candidates)
+    endif()
+    add_executable(od_fuzz_${target} fuzz_config_drive.c ${OD_FUZZ_DRIVE_SOURCES})
+    target_compile_definitions(od_fuzz_${target} PRIVATE OD_CAP_PANEL_CANDIDATES=${candidates})
+    target_link_libraries(od_fuzz_${target} od_shared)
+    target_include_directories(od_fuzz_${target} PRIVATE ${CMAKE_CURRENT_LIST_DIR}
+                               ${CMAKE_CURRENT_LIST_DIR}/../host)
+    target_compile_options(od_fuzz_${target} PRIVATE ${OD_FUZZ_FLAGS})
+    target_link_options(od_fuzz_${target} PRIVATE ${OD_FUZZ_FLAGS})
+    # libFuzzer writes to the first corpus directory, so each variant uses its own scratch corpus.
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${target}_new)
+    add_test(NAME fuzz_${target}
+             COMMAND od_fuzz_${target} -runs=2000 -print_final_stats=0
+                     ${CMAKE_CURRENT_BINARY_DIR}/${target}_new
+                     ${CMAKE_CURRENT_LIST_DIR}/corpus/config_drive)
+    set_tests_properties(fuzz_${target} PROPERTIES
+                         ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+endforeach()
 
 add_executable(od_fuzz_seed_config_drive seed_config_drive.c
     ${OD_FUZZ_CORE}/od_cfg_index.c ../host/od_log_test_stub.c)

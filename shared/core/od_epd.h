@@ -152,6 +152,8 @@ extern "C" {
  *   window, so a differential waveform leaves it alone). */
 #define OD_EPD_ESC_WINDOW          0x0Cu
 #define OD_EPD_ESC_FILL            0x0Du
+#define OD_EPD_ESC_PIXEL_XFORM     0x0Eu
+#define OD_EPD_ESC_TEMP_PATCH      0x0Fu
 #define OD_EPD_SEQ_END             0x00u
 #define OD_EPD_WAVE_VCOM           0xFFu
 

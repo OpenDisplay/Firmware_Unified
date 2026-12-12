@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od_caps.h"
 #include "opendisplay_structs.h"
 
 #ifdef __cplusplus
@@ -65,6 +66,14 @@ int od_cfg_index_build(void);
 
 int od_cfg_index_count(void);
 const od_cfg_entry_t *od_cfg_index_entry(int i);
+
+#if OD_CAP_PANEL_CANDIDATES
+/* Iterate the shared alternate slots for one display. The limit spans all displays' slots,
+ * or is zero if this display has no available set. Entry returns NULL for other displays'
+ * slots. Returned entries describe the inner packet body. */
+int od_cfg_alt_slot_limit(uint8_t instance);
+const od_cfg_entry_t *od_cfg_alt_entry(uint8_t instance, int i);
+#endif
 
 /* Find the Nth packet of a type (nth is 0-based). NULL when there is no such packet. */
 const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth);

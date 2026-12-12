@@ -670,6 +670,19 @@ add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../s
 target_link_libraries(od_epd_seq_test od_shared)
 add_test(NAME epd_seq COMMAND od_epd_seq_test)
 
+foreach(candidates 0 1)
+    add_executable(od_panel_candidates_${candidates}_test panel_candidates_test.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_epd_cfg.c
+        ../../shared/core/od_epd.c
+        ../../shared/core/od_epd_lut.c
+        od_log_test_stub.c)
+    target_compile_definitions(od_panel_candidates_${candidates}_test PRIVATE
+        OD_CAP_PANEL_CANDIDATES=${candidates})
+    target_link_libraries(od_panel_candidates_${candidates}_test od_shared)
+    add_test(NAME panel_candidates_${candidates} COMMAND od_panel_candidates_${candidates}_test)
+endforeach()
+
 # epd_lut: the 0xAF compressed-slot inflater, the per-family table lint and the waveform cache,
 # against every table in panels/waves (lut_vectors.inc, from gen_lut_vectors.py).
 add_executable(od_epd_lut_test epd_lut_test.c ../../shared/core/od_epd_lut.c)

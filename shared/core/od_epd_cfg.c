@@ -40,6 +40,8 @@ OD_STATIC_ASSERT(offsetof(struct DisplayLutHead, crc16) == LUT_OFF_CRC, "0xAF cr
 OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == PANEL_OFF_SLEEPSEQ, "0xB1 head size");
 OD_STATIC_ASSERT(OD_EPD_ESC_WINDOW == OD_SEQ_ESC_WINDOW, "WINDOW escape value");
 OD_STATIC_ASSERT(OD_EPD_ESC_FILL == OD_SEQ_ESC_FILL, "FILL escape value");
+OD_STATIC_ASSERT(OD_EPD_ESC_PIXEL_XFORM == OD_SEQ_ESC_PIXEL_XFORM, "PIXEL_XFORM escape value");
+OD_STATIC_ASSERT(OD_EPD_ESC_TEMP_PATCH == OD_SEQ_ESC_TEMP_PATCH, "TEMP_PATCH escape value");
 
 #define RAW_BUSY_POLL_MS 2u
 
@@ -60,9 +62,27 @@ static uint8_t s_mode_entry[OD_CFG_INDEX_MAX];
 static uint8_t s_mode_entries;
 static uint8_t s_desc_diag;
 static uint16_t s_inline_expect;
+static uint8_t s_instance;
 
-/* Load-failure stage, for od_epd_desc_diag(). Same packing as BG22: stage in bits 7..5, indexed
- * packet count in bits 4..0; stage 0 is success. */
+#if OD_CAP_PANEL_CANDIDATES
+static int s_alt_slot_limit;
+
+static int drive_count(void)
+{
+    return s_alt_slot_limit != 0 ? s_alt_slot_limit : od_cfg_index_count();
+}
+
+static const od_cfg_entry_t *drive_entry(int i)
+{
+    return s_alt_slot_limit != 0 ? od_cfg_alt_entry(s_instance, i) : od_cfg_index_entry(i);
+}
+#else
+#define drive_count od_cfg_index_count
+#define drive_entry od_cfg_index_entry
+#endif
+
+/* Load-failure stage, for od_epd_desc_diag(). Stage is in bits 7..5 (0 is success),
+ * and the selected view's indexed packet count is in bits 4..0. */
 enum {
     LOAD_OK = 0,
     LOAD_NO_INDEX = 1,
@@ -73,7 +93,16 @@ enum {
 
 static bool load_result(uint8_t stage)
 {
-    const int n = od_cfg_index_count();
+    int n = od_cfg_index_count();
+
+#if OD_CAP_PANEL_CANDIDATES
+    if (s_alt_slot_limit != 0) {
+        n = 0;
+        for (int i = 0; i < s_alt_slot_limit; i++) {
+            n += drive_entry(i) != NULL;
+        }
+    }
+#endif
 
     s_desc_diag = (uint8_t)(((unsigned)stage << 5) | ((unsigned)(n < 0 ? 0 : n) & 0x1Fu));
     return stage == LOAD_OK;
@@ -132,7 +161,7 @@ static void io_delay_ms(uint32_t ms)
 static const od_cfg_entry_t *mode_entry(uint8_t mode)
 {
     for (uint8_t i = 0u; i < s_mode_entries; i++) {
-        const od_cfg_entry_t *e = od_cfg_index_entry((int)s_mode_entry[i]);
+        const od_cfg_entry_t *e = drive_entry((int)s_mode_entry[i]);
 
         if (e != NULL && e->sub == mode) {
             return e;
@@ -276,15 +305,13 @@ static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
 /* Matched on body[0..1] (instance_number, lut_slot): the packet-header byte is a don't-care the
  * host writers disagree about. Slot numbers are per display, so the instance must match too.
  * The slot byte's bits 0..3 are the id a mode names; bit 7 marks a deflated body. */
-static uint8_t s_instance;
-
 static const od_cfg_entry_t *find_lut(uint8_t slot)
 {
     if (slot >= OD_LUT_SLOT_MAX) {
         return NULL;
     }
-    for (int i = 0; i < od_cfg_index_count(); i++) {
-        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+    for (int i = 0; i < drive_count(); i++) {
+        const od_cfg_entry_t *e = drive_entry(i);
 
         if (e != NULL && e->type == OD_PKT_DISPLAY_LUT && e->instance == s_instance &&
             (e->sub & OD_LUT_SLOT_ID_MASK) == slot && (e->sub & 0x70u) == 0u) {
@@ -487,13 +514,26 @@ static void set_in_pass(bool on)
 
 /* --- session -------------------------------------------------------------------------------- */
 
+#if OD_CAP_PANEL_CANDIDATES
 bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+{
+    return od_epd_cfg_load_for_drive(d, bus, false);
+}
+
+bool od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus,
+                               bool alternate_bound)
+#else
+bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+#endif
 {
     const od_cfg_entry_t *panel = NULL;
     uint8_t body[PANEL_OFF_SLEEPSEQ + OD_EPD_SLEEP_SEQ_MAX];
     uint16_t got;
 
     s_loaded = false;
+#if OD_CAP_PANEL_CANDIDATES
+    s_alt_slot_limit = 0;
+#endif
     set_in_pass(false);
     if (d == NULL || bus == NULL || bus->cmd == NULL || bus->data == NULL ||
         bus->reset == NULL || bus->busy_read == NULL || bus->delay_ms == NULL ||
@@ -505,6 +545,9 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     }
     s_bus = bus;
     s_instance = d->instance_number;
+#if OD_CAP_PANEL_CANDIDATES
+    s_alt_slot_limit = alternate_bound ? od_cfg_alt_slot_limit(s_instance) : 0;
+#endif
     s_inline_expect = 0u;
 #if OD_EPD_LUT_CACHE > 0
     /* Inline tables live for one drive; inflated slots are re-made from the config just loaded
@@ -518,8 +561,8 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     s_desc.colour_scheme = d->color_scheme;
     s_desc.frame_parts = d->frame_split == OD_FRAME_SPLIT_HALVES ? 2u : 1u;
 
-    for (int i = 0; i < od_cfg_index_count(); i++) {
-        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+    for (int i = 0; i < drive_count(); i++) {
+        const od_cfg_entry_t *e = drive_entry(i);
         uint8_t instance;
 
         if (e == NULL) {
@@ -675,7 +718,7 @@ int od_epd_cfg_find_mode(const char *name)
         return -1;
     }
     for (uint8_t i = 0u; i < s_mode_entries; i++) {
-        const od_cfg_entry_t *e = od_cfg_index_entry((int)s_mode_entry[i]);
+        const od_cfg_entry_t *e = drive_entry((int)s_mode_entry[i]);
         char n[12];
         size_t k;
 
