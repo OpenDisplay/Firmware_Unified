@@ -16,6 +16,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_sec2_wire.h"
 #include "sec2_client.h"
 #include "session_fake.h"
 
@@ -230,6 +231,117 @@ static void test_unclaimed(void)
     clear_sent();
     g = admit(&BLE, CMD_CONFIG_READ, PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
     CHECK(g.outcome == OD_FRAME_ACCEPTED && g_sent_n == 0u);
+}
+
+/* SECURITY_V2 6.1: an update needs a claim. Every target's ENTER_DFU handler sits behind this
+ * gate, and od_sec2_dfu_needs_unlock() keeps the transports shut without it. */
+static void test_enter_dfu_needs_a_claim(void)
+{
+    od_gate_result_t g;
+
+    CASE("UNCLAIMED, normal mode: ENTER_DFU is [FF][51][FC] plaintext, on BLE and LAN");
+    setup(UNCLAIMED);
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+    clear_sent();
+    g = admit(&LAN, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+
+    CASE("UNCLAIMED, claim mode: ENTER_DFU keeps the claim-mode refusal");
+    clear_sent();
+    g_cm.active = true;
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_MODE));
+
+    CASE("CLAIMED, no session: FE, and the transports stay shut");
+    setup(CLAIMED);
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_AUTH_REQUIRED);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_ACK, CMD_ENTER_DFU, RESP_AUTH_REQUIRED));
+
+    CASE("CLAIMED, sealed ENTER_DFU: admitted, as before");
+    setup(LIVE);
+    {
+        uint8_t f[64];
+        const uint16_t n = sec2c_seal(&C, CMD_ENTER_DFU, NULL, 0u, f);
+
+        g = admit(&BLE, CMD_ENTER_DFU, f + 2, (uint16_t)(n - 2u), g_scratch, sizeof g_scratch);
+    }
+    CHECK(g.outcome == OD_FRAME_ACCEPTED && g.sealed && g_sent_n == 0u);
+
+    CASE("LOCKED: FE");
+    setup_locked();
+    CHECK(od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_AUTH_REQUIRED);
+}
+
+/* SECURITY_V2 7.12: after a claim-mode session that ended without a claim. */
+static void test_quarantine(void)
+{
+    static const uint16_t refused[] = {
+        CMD_DIRECT_WRITE_START, CMD_DIRECT_WRITE_DATA, CMD_DIRECT_WRITE_END,
+        CMD_PARTIAL_WRITE_START, CMD_PIPE_WRITE_START, CMD_PIPE_WRITE_END,
+        CMD_CONFIG_WRITE, CMD_CONFIG_CHUNK, CMD_CONFIG_CLEAR,
+        CMD_LED_ACTIVATE, CMD_BUZZER, CMD_NFC_ENDPOINT };
+    static const uint16_t allowed[] = {
+        CMD_CONFIG_READ, CMD_REBOOT, CMD_SEC_STATUS, CMD_SEC_CLAIM, CMD_POWER_OFF, CMD_DEEP_SLEEP };
+    od_gate_result_t g;
+    unsigned i;
+
+    CASE("quarantined, unclaimed: drawing and config writes are [FF][cmd][FB] plaintext");
+    setup(UNCLAIMED);
+    g_cm.quarantined = true;
+    for (i = 0u; i < sizeof refused / sizeof refused[0]; ++i) {
+        clear_sent();
+        g = admit(&BLE, refused[i], PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
+        CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+        CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, refused[i], OD_GATE_QUARANTINED));
+        CHECK(!od_gate_quarantine_allows(refused[i]));
+    }
+    clear_sent();
+    g = admit(&LAN, CMD_CONFIG_WRITE, PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_CONFIG_WRITE, OD_GATE_QUARANTINED));
+
+    CASE("quarantined: the no-ack upload opcode is refused aloud, as claim mode refuses it");
+    clear_sent();
+    g = admit(&BLE, CMD_PIPE_WRITE_DATA, PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_PIPE_WRITE_DATA, OD_GATE_QUARANTINED));
+
+    CASE("quarantined: discovery, the claim handshake and the power commands still run");
+    for (i = 0u; i < sizeof allowed / sizeof allowed[0]; ++i) {
+        clear_sent();
+        g = admit(&BLE, allowed[i], PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
+        CHECK(g.outcome == OD_FRAME_ACCEPTED && g_sent_n == 0u);
+        CHECK(od_gate_quarantine_allows(allowed[i]));
+    }
+
+    CASE("quarantined: ENTER_DFU keeps its own refusal");
+    clear_sent();
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+
+    CASE("claim mode entered again: its own allow-list and code, not the quarantine's");
+    clear_sent();
+    g_cm.quarantined = false;
+    g_cm.active = true;
+    g_cm.config_locked = true;
+    g = admit(&BLE, CMD_CONFIG_WRITE, PAYLOAD, sizeof PAYLOAD, g_scratch, sizeof g_scratch);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_CONFIG_WRITE, OD_GATE_CLAIM_MODE));
+
+    CASE("the flag means nothing on a claimed device");
+    setup(LIVE);
+    g_cm.quarantined = true;
+    g = admit_sealed(0x0071u);
+    CHECK(g.outcome == OD_FRAME_ACCEPTED && g.sealed);
 }
 
 static void test_claimed_without_a_session(void)
@@ -473,6 +585,8 @@ int main(void)
 {
     test_locked();
     test_unclaimed();
+    test_enter_dfu_needs_a_claim();
+    test_quarantine();
     test_claimed_without_a_session();
     test_open_ok();
     test_open_record();

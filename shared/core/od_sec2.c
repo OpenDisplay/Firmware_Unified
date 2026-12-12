@@ -47,6 +47,8 @@ enum pstep {
     P_NONE = 0,
     P_CLAIM_BEGUN,
     P_CLAIM_NONCED,
+    P_CLAIM_ACCEPT,      /* kind HOLD: tag_c verified, waiting for the accept hold */
+    P_CLAIM_ACCEPTED,    /* kind HOLD: persisted, the CONFIRM reply not yet collected */
     P_AUTH_HELLOED,
     P_ROTATE
 };
@@ -350,13 +352,7 @@ bool od_sec2_needs_session(void)
 
 bool od_sec2_dfu_needs_unlock(void)
 {
-    struct od_sec2_claim_mode cm;
-
-    if (s.state != OD_SEC2_UNCLAIMED) {
-        return true;
-    }
-    od_sec2_app_claim_mode(&cm);
-    return cm.active;
+    return true;
 }
 
 static bool legacy_secrets_open(void)
@@ -489,8 +485,9 @@ static enum od_hal_crypto_status derive_session(const uint8_t prk[16], const uin
  * to claim mode, which counts a rendered one against the session's attempts. */
 static void clear_pending(bool failed)
 {
-    if (failed && (s.pstep == P_CLAIM_BEGUN || s.pstep == P_CLAIM_NONCED)) {
-        od_sec2_app_claim_event(OD_SEC2_EV_DISCARDED, s.pstep == P_CLAIM_NONCED ? 1u : 0u);
+    if (failed && (s.pstep == P_CLAIM_BEGUN || s.pstep == P_CLAIM_NONCED ||
+                   s.pstep == P_CLAIM_ACCEPT)) {
+        od_sec2_app_claim_event(OD_SEC2_EV_DISCARDED, s.pstep == P_CLAIM_BEGUN ? 0u : 1u);
     }
     if (failed && s.pstep == P_AUTH_HELLOED && !s.live) {
         od_hal_crypto_key_clear(SLOT_H2D);
@@ -707,7 +704,7 @@ static uint8_t body_len(uint16_t cmd, uint8_t sub)
  * answered ATTEMPTS_EXHAUSTED and claim mode ends (section 7.5). */
 static uint8_t fail_claim(uint8_t err)
 {
-    const bool rendered = s.pstep == P_CLAIM_NONCED;
+    const bool rendered = s.pstep == P_CLAIM_NONCED || s.pstep == P_CLAIM_ACCEPT;
     struct od_sec2_claim_mode cm;
 
     clear_pending(true);
@@ -746,7 +743,8 @@ static uint8_t claim_begin(const od_reply_t *rp, uint32_t now)
     od_sec2_app_claim_mode(&cm);
     memcpy(tc, "OD2/claim", TC_PFX);
     t[T_VER] = OD_SEC2_VERSION;
-    t[T_DFLAGS] = (uint8_t)(base_dflags() | (cm.fresh ? OD_SEC2_DFLAG_CLAIM_MODE_FRESH : 0u));
+    t[T_DFLAGS] = (uint8_t)(base_dflags() | (cm.fresh ? OD_SEC2_DFLAG_CLAIM_MODE_FRESH : 0u) |
+                            (cm.hold ? OD_SEC2_DFLAG_HOLD : 0u));
     od_sec2_app_uid(&t[T_UID]);
     memcpy(&t[T_QC], qc, sizeof qc);
     if (od_hal_crypto_ecdh_keygen(&t[T_QD]) != OD_HAL_CRYPTO_OK ||
@@ -817,17 +815,57 @@ static uint8_t claim_nonce(uint32_t now)
     return 0u;
 }
 
+/* Store K_new and become CLAIMED. Failures after the key write are repaired at the next boot
+ * (10.1). */
+static uint8_t claim_persist(void)
+{
+    const uint16_t gen = (uint16_t)(s.os2s.key_gen + 1u);
+
+    if (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new)) {
+        return OD_SEC_ERR_STORAGE_ERROR;
+    }
+    s.os2s.key_gen = gen;
+    s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
+    (void)write_os2s();
+    set_key(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new);
+    od_sec2_app_rest_sync();
+    od_sec2_app_claim_event(OD_SEC2_EV_CLAIMED, 0u);
+    return 0u;
+}
+
+bool od_sec2_claim_accept(void)
+{
+    if (s.pstep != P_CLAIM_ACCEPT) {
+        return false;
+    }
+    if (claim_persist() != 0u) {
+        (void)fail_claim(0u);
+        return false;
+    }
+    s.pstep = P_CLAIM_ACCEPTED;
+    return true;
+}
+
+void od_sec2_claim_accept_expired(void)
+{
+    if (s.pstep == P_CLAIM_ACCEPT) {
+        (void)fail_claim(0u);
+    }
+}
+
+/* Kind HOLD answers a verified tag_c with ACCEPT_PENDING until the accept hold has persisted the
+ * claim; the same CONFIRM, repeated, then collects the reply every other kind gets at once. */
 static uint8_t claim_confirm(const od_reply_t *rp, uint32_t now)
 {
     uint8_t *const tc = s.u.c.tc;
+    struct od_sec2_claim_mode cm;
     uint8_t kconf[16];
     uint8_t tag[16];
     uint8_t sid[16];
-    uint16_t gen;
     uint16_t to;
     uint8_t err = 0u;
 
-    if ((uint32_t)(now - s.p_ms) > OD_SEC2_NONCE_TO_CONFIRM_MS) {
+    if (s.pstep == P_CLAIM_NONCED && (uint32_t)(now - s.p_ms) > OD_SEC2_NONCE_TO_CONFIRM_MS) {
         return fail_claim(OD_SEC_ERR_EXPIRED);
     }
     if (od_sec2_kdf(s.u.c.k_new, "OD2/k-conf", &tc[TC_PFX + T_UID], 8u, kconf) !=
@@ -841,19 +879,24 @@ static uint8_t claim_confirm(const od_reply_t *rp, uint32_t now)
         err = fail_claim(OD_SEC_ERR_AUTH_FAILED);
         goto cleanup;
     }
-    gen = (uint16_t)(s.os2s.key_gen + 1u);
-    if (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new)) {
-        err = fail_claim(OD_SEC_ERR_STORAGE_ERROR);
+    if (s.pstep == P_CLAIM_NONCED) {
+        od_sec2_app_claim_mode(&cm);
+        if (cm.hold) {
+            s.pstep = P_CLAIM_ACCEPT;
+            od_sec2_app_claim_event(OD_SEC2_EV_ACCEPT, 0u);
+        } else {
+            err = claim_persist();
+            if (err != 0u) {
+                err = fail_claim(err);
+                goto cleanup;
+            }
+        }
+    }
+    if (s.pstep == P_CLAIM_ACCEPT) {
+        err = OD_SEC_ERR_ACCEPT_PENDING;
         goto cleanup;
     }
-    /* The claim stands from here on. Failures below are repaired at the next boot (10.1). */
-    s.os2s.key_gen = gen;
-    s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
-    (void)write_os2s();
-    set_key(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new);
-    od_sec2_app_rest_sync();
-    od_sec2_app_claim_event(OD_SEC2_EV_CLAIMED, 0u);
-
+    /* The claim stands from here on. */
     if (od_sec2_kdf(kconf, "OD2/claim-d", tc, OD_SEC2_TC_LEN, s.buf) != OD_HAL_CRYPTO_OK ||
         derive_session(s.u.c.prk, tc, OD_SEC2_TC_LEN, sid) != OD_HAL_CRYPTO_OK) {
         od_hal_crypto_key_clear(SLOT_H2D);
@@ -987,7 +1030,8 @@ static void reply_status(od_tx_reservation_t *r, const od_reply_t *rp)
     } else if (s.state == OD_SEC2_CLAIMED) {
         state = OD_SEC2_STATE_CLAIMED;
     } else {
-        state = ((s.pstep == P_CLAIM_BEGUN || s.pstep == P_CLAIM_NONCED) &&
+        state = ((s.pstep == P_CLAIM_BEGUN || s.pstep == P_CLAIM_NONCED ||
+                  s.pstep == P_CLAIM_ACCEPT) &&
                  od_reply_same(rp, &s.p_rp)) ? OD_SEC2_STATE_CLAIM_PENDING
                                              : OD_SEC2_STATE_UNCLAIMED;
     }
@@ -1003,6 +1047,9 @@ static void reply_status(od_tx_reservation_t *r, const od_reply_t *rp)
     } else {
         cm.window_s = 0u;
         cm.renders_left = 0u;
+    }
+    if (cm.hold) {
+        df |= OD_SEC2_DFLAG_HOLD;
     }
     if (od_sec2_session_live(rp)) {
         flags |= OD_SEC2_SFLAG_SESSION_ACTIVE;
@@ -1030,7 +1077,7 @@ static void reply_status(od_tx_reservation_t *r, const od_reply_t *rp)
 }
 
 /* The state-level refusals of sections 8.7 / 9.3, before any reassembly. */
-static uint8_t state_check(uint16_t cmd, uint8_t sub)
+static uint8_t state_check(const od_reply_t *rp, uint16_t cmd, uint8_t sub)
 {
     struct od_sec2_claim_mode cm;
 
@@ -1042,13 +1089,18 @@ static uint8_t state_check(uint16_t cmd, uint8_t sub)
     }
     od_sec2_app_claim_mode(&cm);
     if (s.state == OD_SEC2_CLAIMED) {
+        if (sub == OD_SEC2_CLAIM_CONFIRM && s.pstep == P_CLAIM_ACCEPTED &&
+            od_reply_same(rp, &s.p_rp)) {
+            return 0u;                    /* kind HOLD: the reply of the accepted claim */
+        }
         return (sub == OD_SEC2_CLAIM_EXIT && cm.active) ? 0u : OD_SEC_ERR_ALREADY_CLAIMED;
     }
     if (!cm.active) {
         return OD_SEC_ERR_NOT_IN_CLAIM_MODE;
     }
     if (cm.renders_left == 0u && sub != OD_SEC2_CLAIM_EXIT &&
-        !(sub == OD_SEC2_CLAIM_CONFIRM && s.pstep == P_CLAIM_NONCED)) {
+        !(sub == OD_SEC2_CLAIM_CONFIRM &&
+          (s.pstep == P_CLAIM_NONCED || s.pstep == P_CLAIM_ACCEPT))) {
         clear_pending(true);
         od_sec2_app_claim_event(OD_SEC2_EV_EXHAUSTED, 0u);
         return OD_SEC_ERR_ATTEMPTS_EXHAUSTED;
@@ -1119,7 +1171,8 @@ static uint8_t process(const od_reply_t *rp, uint16_t cmd, uint8_t sub, uint32_t
         }
         return claim_nonce(now);
     case OD_SEC2_CLAIM_CONFIRM:
-        if (s.pstep != P_CLAIM_NONCED || !owner) {
+        if ((s.pstep != P_CLAIM_NONCED && s.pstep != P_CLAIM_ACCEPT &&
+             s.pstep != P_CLAIM_ACCEPTED) || !owner) {
             return fail_claim(OD_SEC_ERR_BAD_STATE);
         }
         return claim_confirm(rp, now);
@@ -1158,7 +1211,7 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
     } else if (body.n < 2u) {
         err = OD_SEC_ERR_MALFORMED;
     } else {
-        err = state_check(cmd, sub);
+        err = state_check(rp, cmd, sub);
         if (err == 0u && (body.p[1] & FRAG_IDX) == 0u && sub == OD_SEC2_CLAIM_BEGIN &&
             od_sec2_app_display_busy()) {
             /* BEGIN (claim) and HELLO (auth) share sub 0x01. A pass is running or queued: say so

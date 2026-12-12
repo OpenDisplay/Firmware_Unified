@@ -203,3 +203,8 @@ void opendisplay_buzzer_process(void)
 	s_step_due = false;
 	buzzer_pump();
 }
+
+bool opendisplay_buzzer_running(void)
+{
+	return s_running;
+}

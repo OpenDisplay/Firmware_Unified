@@ -1,4 +1,5 @@
 #include "od_sec2.h"
+#include "od_claim_app.h"
 #include "od_claim_mode.h"
 #include "od_diag.h"
 #include "od_fmt.h"
@@ -11,6 +12,7 @@
 #include "od_net_a.h"
 #include "od_net_g.h"
 #include "od_imgstore.h"
+#include "od_xfer.h"
 #include "od_action.h"
 #include "od_color.h"
 #include "opendisplay_led.h"
@@ -20,6 +22,7 @@
 #include "od_adv_app.h"
 #include "od_hal_time.h"
 #include "od_health.h"
+#include "nvm3_default.h"
 #include "sl_memory_manager.h"
 #include "app.h"
 #include "app_assert.h"
@@ -287,6 +290,59 @@ static void health_retain_exhausted(uint32_t heap, uint32_t other)
   health_ret_seal();
 }
 
+/* The "proven" marker (od_health.h, SECURITY_V2 6.1): one NVM3 object holding the id of the image
+ * that last served a GATT write. The id covers the version and build strings, so an update
+ * starts unproven. Beside the od_hal_secret keys; a factory reset leaves it, it says nothing
+ * about the owner. */
+#ifndef OPENDISPLAY_BUILD_ID
+#define OPENDISPLAY_BUILD_ID "bg22-dev"
+#endif
+#define OD_NVM3_PROVEN_KEY ((nvm3_ObjectKey_t)0x0F4420u)
+static bool s_health_proven_due;
+
+static uint32_t health_image_id(void)
+{
+  static const char id[] = OD_FW_VERSION "|" OPENDISPLAY_BUILD_ID;
+  uint32_t h = 2166136261u;   /* FNV-1a */
+  size_t i;
+
+  for (i = 0u; i < sizeof id; i++) {
+    h = (h ^ (uint8_t)id[i]) * 16777619u;
+  }
+  return h;
+}
+
+static bool health_proven_load(void)
+{
+  uint32_t stored = 0u;
+
+  return (nvm3_defaultHandle->hasBeenOpened || nvm3_initDefault() == SL_STATUS_OK) &&
+         nvm3_readData(nvm3_defaultHandle, OD_NVM3_PROVEN_KEY, &stored, sizeof stored) ==
+             SL_STATUS_OK &&
+         stored == health_image_id();
+}
+
+void opendisplay_ble_health_served(void)
+{
+  if (od_health_served(&od_bg22_health) == OD_HEALTH_CONFIRM) {
+    s_health_proven_due = true;
+  }
+}
+
+/* From the loop: the flash write stays out of the BGAPI event that carried the frame. */
+static void health_proven_store(void)
+{
+  const uint32_t id = health_image_id();
+
+  if (!s_health_proven_due) {
+    return;
+  }
+  s_health_proven_due = false;
+  if (nvm3_writeData(nvm3_defaultHandle, OD_NVM3_PROVEN_KEY, &id, sizeof id) != SL_STATUS_OK) {
+    od_health_confirm_failed(&od_bg22_health);
+  }
+}
+
 /* Any gatt (class 0x09) or gatt_server (class 0x0a) event means ATT traffic reached the
  * application on this link: the MTU exchange the stack requests at every connect is one. */
 static bool health_is_gatt_event(uint32_t id)
@@ -507,8 +563,9 @@ static void od_button_irq_callback(uint8_t int_no, void *context)
   dynamic_return[st->byte_index] = encoded;
   s_button_msd_dirty = true;
   /* Press edge only. A release is a separate trigger the table can ask for, and
-   * firing both on one entry would run every button action twice. */
-  if (logical_state != 0u) {
+   * firing both on one entry would run every button action twice. Not in claim mode, which
+   * runs none of the device's own content and reads the buttons itself (SECURITY_V2 7.11). */
+  if (logical_state != 0u && !od_claim_mode_active()) {
     od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << st->button_id));
   }
   app_proceed();
@@ -621,6 +678,87 @@ static void od_buttons_init_from_config(void)
     }
   }
   OD_DIAG("[OD][BTN] init done active_buttons=%u\r\n", (unsigned)s_button_count);
+}
+
+/* SECURITY_V2 7.11: the buttons od_buttons_init_from_config() registers from the config in
+ * use, by the same rules, without any the config flags as a power-off button. */
+uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap)
+{
+  const struct GlobalConfig *cfg = &s_od_global_config;
+  uint8_t registered = 0u;
+  uint8_t n = 0u;
+  uint8_t i;
+  uint8_t bi;
+
+  for (i = 0u; i < cfg->binary_input_count; i++) {
+    const struct BinaryInputs *input = &cfg->binary_inputs[i];
+    const uint8_t local_pins[8] = {
+      input->input_pin_1, input->input_pin_2, input->input_pin_3, input->input_pin_4,
+      input->input_pin_5, input->input_pin_6, input->input_pin_7, input->input_pin_8
+    };
+
+    if (input->input_type != 1u || input->button_data_byte_index >= sizeof(dynamic_return)) {
+      continue;
+    }
+    for (bi = 0u; bi < 8u && registered < (uint8_t)(sizeof(s_buttons) / sizeof(s_buttons[0])); bi++) {
+      const uint8_t bit = (uint8_t)(1u << bi);
+
+      if ((input->pins_used & bit) == 0u || local_pins[bi] == GPIO_PIN_UNUSED) {
+        continue;
+      }
+      registered++;
+      if ((input->power_off_flags & bit) != 0u) {
+        continue;
+      }
+      if (n >= cap) {
+        return n;
+      }
+      out[n].pin = local_pins[bi];
+      out[n].flags = (uint8_t)(((input->invert & bit) != 0u ? OD_HOLD_BTN_ACTIVE_LOW : 0u) |
+                               ((input->pullups & bit) != 0u ? OD_HOLD_BTN_PULL_UP : 0u) |
+                               ((input->pulldowns & bit) != 0u ? OD_HOLD_BTN_PULL_DOWN : 0u));
+      n++;
+    }
+  }
+  return n;
+}
+
+/* The refresh itself blocks the loop, which the hold sees as a gap in its samples. */
+bool od_claim_app_hold_blank(void)
+{
+  return od_xfer_active() || opendisplay_led_running();
+}
+
+bool od_claim_app_link_open(void)
+{
+  return g_connection != 0xFFu;
+}
+
+/* The superloop sleeps between events: while a claim hold is being watched, this timer wakes it
+ * every 10 ms so od_claim_mode_tick() samples the buttons. Off otherwise. */
+static sl_sleeptimer_timer_handle_t s_hold_timer;
+static bool s_hold_timer_on;
+
+static void hold_timer_cb(sl_sleeptimer_timer_handle_t *handle, void *data)
+{
+  (void)handle;
+  (void)data;
+  app_proceed();
+}
+
+static void hold_timer_service(void)
+{
+  const bool want = od_claim_mode_hold_wanted();
+
+  if (want == s_hold_timer_on) {
+    return;
+  }
+  if (want) {
+    (void)sl_sleeptimer_start_periodic_timer_ms(&s_hold_timer, 10u, hold_timer_cb, NULL, 0u, 0u);
+  } else {
+    (void)sl_sleeptimer_stop_timer(&s_hold_timer);
+  }
+  s_hold_timer_on = want;
 }
 
 static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
@@ -1940,7 +2078,7 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   sl_status_t sc;
   uint16_t selected_mtu = 0u;
 
-  od_health_init(&od_bg22_health, health_retained_load());
+  od_health_init(&od_bg22_health, health_retained_load(), health_proven_load());
   if (s_health_ret.forced != 0u || s_health_ret.exhausted != 0u) {
     OD_DIAG("[OD] since power-on: %u forced updater entries (last reason %u), stack heap "
             "failures %lu, other stack resource failures %lu\r\n",
@@ -2219,7 +2357,9 @@ void opendisplay_ble_process(void)
 {
   opendisplay_pipe_process();
   opendisplay_led_process();
+  health_proven_store();
   od_claim_mode_tick();
+  hold_timer_service();
   if (s_config_changed) {
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();

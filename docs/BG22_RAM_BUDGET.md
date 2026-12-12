@@ -148,6 +148,11 @@ At each link close:
 | no ATT, shorter | ignored (scanners connect and drop) |
 | overlapped another link | not judged |
 
+The two "enter the AppLoader" verdicts are acted on only while the running image is unproven:
+it has not served a GATT write since it was installed (a marker in NVM3, keyed to the image's
+version and build strings; SECURITY_V2.md § 6.1). An image that has served once is never sent
+there by this gate, because a peer can produce the dead links.
+
 "Enter the AppLoader" is the existing ENTER_DFU path: the bootloader's BOOTLOAD reset reason
 (0x0202/0xF00F) at `__ResetReasonStart__` (0x20000000), then a system reset. The Gecko bootloader
 starts the AppLoader, a separate image (0x00000–0x101A8 with the bootloader) that has its own BLE

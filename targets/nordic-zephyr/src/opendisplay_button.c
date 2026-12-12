@@ -6,6 +6,10 @@
 #include "od_runtime_types.h"
 #include "opendisplay_touch.h"
 #include "od_gpio.h"
+#include "od_claim_app.h"
+#include "od_sec2_app.h"
+#include "opendisplay_buzzer.h"
+#include "opendisplay_led.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -91,6 +95,63 @@ void opendisplay_button_init(void)
              pull_up ? "up" : (pull_down ? "down" : "none"));
     }
   }
+}
+
+/* SECURITY_V2 7.11: the buttons opendisplay_button_init() registers from the config in use, by
+ * the same rules, without any the config flags as a power-off button. Reads the config only, so
+ * it is valid before opendisplay_button_init() has run. */
+uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap)
+{
+  const struct od_config *cfg = opendisplay_get_global_config();
+  uint8_t registered = 0;
+  uint8_t n = 0;
+
+  if (cfg == NULL || !cfg->loaded) {
+    return 0;
+  }
+  for (uint8_t instance_idx = 0; instance_idx < cfg->binary_input_count; instance_idx++) {
+    const struct BinaryInputs *input = &cfg->binary_inputs[instance_idx];
+    const uint8_t instance_pins[8] = {
+      input->input_pin_1, input->input_pin_2, input->input_pin_3, input->input_pin_4,
+      input->input_pin_5, input->input_pin_6, input->input_pin_7, input->input_pin_8,
+    };
+
+    if (input->input_type != 1u || input->button_data_byte_index > 10u) {
+      continue;
+    }
+    for (uint8_t pin_idx = 0; pin_idx < 8u; pin_idx++) {
+      const uint8_t bit = (uint8_t)(1u << pin_idx);
+      const uint8_t pin = instance_pins[pin_idx];
+
+      if ((input->pins_used != 0u && (input->pins_used & bit) == 0u) || pin == 0xFFu ||
+          registered >= MAX_BUTTONS || opendisplay_touch_gpio_is_touch_int(pin)) {
+        continue;
+      }
+      registered++;
+      if ((input->power_off_flags & bit) != 0u) {
+        continue;
+      }
+      if (n >= cap) {
+        return n;
+      }
+      out[n].pin = pin;
+      out[n].flags = (uint8_t)(((input->invert & bit) != 0u ? OD_HOLD_BTN_ACTIVE_LOW : 0u) |
+                               ((input->pullups & bit) != 0u ? OD_HOLD_BTN_PULL_UP : 0u) |
+                               ((input->pulldowns & bit) != 0u ? OD_HOLD_BTN_PULL_DOWN : 0u));
+      n++;
+    }
+  }
+  return n;
+}
+
+bool od_claim_app_hold_blank(void)
+{
+  return od_sec2_app_display_busy() || opendisplay_led_running() || opendisplay_buzzer_running();
+}
+
+bool od_claim_app_link_open(void)
+{
+  return opendisplay_ble_is_connected();
 }
 
 /* Detection is by level comparison on each call, so a press and release that both complete

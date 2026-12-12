@@ -15,9 +15,16 @@
 
 /* ------------------------------------------------------------------ the pin check --- */
 
-void od_fr_pin_init(struct od_fr_pin *p)
+void od_fr_pin_init_ex(struct od_fr_pin *p, uint32_t hold_ms, uint32_t stuck_ms)
 {
     memset(p, 0, sizeof *p);
+    p->hold_ms = hold_ms;
+    p->stuck_ms = stuck_ms;
+}
+
+void od_fr_pin_init(struct od_fr_pin *p)
+{
+    od_fr_pin_init_ex(p, OD_FR_HOLD_MS, OD_FR_STUCK_MS);
 }
 
 enum od_fr_pin_verdict od_fr_pin_step(struct od_fr_pin *p, bool asserted, uint32_t now_ms)
@@ -54,15 +61,15 @@ enum od_fr_pin_verdict od_fr_pin_step(struct od_fr_pin *p, bool asserted, uint32
         if (p->run >= OD_FR_DEBOUNCE_N) {
             const uint32_t held = (uint32_t)(p->t_run - p->t_start);
 
-            return (held >= OD_FR_HOLD_MS && held < OD_FR_STUCK_MS) ? OD_FR_PIN_COMMIT
-                                                                    : OD_FR_PIN_NORMAL;
+            return (held >= p->hold_ms && held < p->stuck_ms) ? OD_FR_PIN_COMMIT
+                                                              : OD_FR_PIN_NORMAL;
         }
-        if ((uint32_t)(now_ms - p->t_start) >= OD_FR_HOLD_MS) {
+        if ((uint32_t)(now_ms - p->t_start) >= p->hold_ms) {
             p->threshold = true;
         }
     }
-    /* Not while a release is being confirmed: a release that began before 30 s commits. */
-    if (p->run == 0u && (uint32_t)(now_ms - p->t_start) >= OD_FR_STUCK_MS) {
+    /* Not while a release is being confirmed: a release that began before stuck_ms commits. */
+    if (p->run == 0u && (uint32_t)(now_ms - p->t_start) >= p->stuck_ms) {
         return OD_FR_PIN_STUCK;
     }
     return OD_FR_PIN_RUNNING;
@@ -114,6 +121,87 @@ enum od_fr_pin_verdict od_fr_pin_check(const struct SecurityConfig *sec)
         od_claim_app_signal(OD_CLAIM_SIG_NONE, 0u);
     }
     return v;
+}
+
+/* ------------------------------------------------------------- the button hold --- */
+
+enum { HOLD_PRE = 0, HOLD_ARMED, HOLD_HELD, HOLD_POST, HOLD_STUCK };
+
+static void hold_restart(struct od_hold_pin *p)
+{
+    p->state = HOLD_PRE;
+    p->rel_valid = false;
+}
+
+static void hold_begin(struct od_hold_pin *p, uint32_t now_ms)
+{
+    od_fr_pin_init_ex(&p->fr, OD_HOLD_MIN_MS, OD_HOLD_MAX_MS);
+    (void)od_fr_pin_step(&p->fr, true, now_ms);
+    p->state = HOLD_HELD;
+}
+
+void od_hold_pin_init(struct od_hold_pin *p, bool held_now)
+{
+    memset(p, 0, sizeof *p);
+    p->state = held_now ? HOLD_ARMED : HOLD_PRE;
+}
+
+enum od_hold_verdict od_hold_pin_step(struct od_hold_pin *p, bool asserted, bool blank,
+                                      uint32_t now_ms)
+{
+    if (p->state == HOLD_STUCK) {
+        return OD_HOLD_STUCK;
+    }
+    if (blank) {
+        hold_restart(p);
+        return OD_HOLD_RUNNING;
+    }
+    switch (p->state) {
+    case HOLD_PRE:
+        if (asserted) {
+            p->rel_valid = false;
+        } else if (!p->rel_valid) {
+            p->rel_valid = true;
+            p->t_rel = now_ms;
+        } else if ((uint32_t)(now_ms - p->t_rel) >= OD_HOLD_PRE_MS) {
+            p->state = HOLD_ARMED;
+        }
+        break;
+    case HOLD_ARMED:
+        if (asserted) {
+            hold_begin(p, now_ms);
+        }
+        break;
+    case HOLD_HELD:
+        switch (od_fr_pin_step(&p->fr, asserted, now_ms)) {
+        case OD_FR_PIN_COMMIT:
+            p->state = HOLD_POST;
+            p->t_rel = p->fr.t_run;          /* the first released sample */
+            break;
+        case OD_FR_PIN_STUCK:
+            p->state = HOLD_STUCK;
+            return OD_HOLD_STUCK;
+        case OD_FR_PIN_NORMAL:               /* too short, or a glitch */
+            hold_restart(p);
+            if (!asserted) {
+                p->rel_valid = true;
+                p->t_rel = now_ms;
+            }
+            break;
+        default:
+            break;
+        }
+        break;
+    default:                                 /* HOLD_POST */
+        if (asserted) {
+            hold_restart(p);
+        } else if ((uint32_t)(now_ms - p->t_rel) >= OD_HOLD_POST_MS) {
+            hold_restart(p);
+            return OD_HOLD_DONE;
+        }
+        break;
+    }
+    return OD_HOLD_RUNNING;
 }
 
 /* --------------------------------------------------------------------- the marker --- */

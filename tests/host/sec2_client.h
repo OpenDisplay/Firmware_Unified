@@ -41,6 +41,9 @@ struct sec2c {
     bool     live;
     uint8_t  last_err;     /* the err byte of the last [FF][cmd][sub][err], else 0 */
     uint32_t code;         /* claim: the code this client computed */
+    /* claim: what CONFIRM needs, kept so sec2c_claim_confirm() can send it again */
+    uint8_t  p_tag[16], p_kconf[16], p_knew[16], p_prk[16], p_tc[179];
+    uint16_t p_tn;
 };
 
 void sec2c_init(struct sec2c *c, const uint8_t k_dev[16], const uint8_t uid[8]);
@@ -61,6 +64,9 @@ int sec2c_auth(struct sec2c *c, const od_reply_t *rp);
 /* BEGIN + NONCE + CONFIRM. On success c->k_dev is the new key and a session is live.
  * corrupt_tag flips one bit of tag_c to drive AUTH_FAILED. */
 int sec2c_claim(struct sec2c *c, const od_reply_t *rp, bool corrupt_tag);
+
+/* Kind HOLD: send the CONFIRM of the last sec2c_claim() again. Same return values. */
+int sec2c_claim_confirm(struct sec2c *c, const od_reply_t *rp);
 
 /* Seal one H->D record: out = [cmd:2][ctr:4 LE][C][T:12]. Returns its length. */
 uint16_t sec2c_seal(struct sec2c *c, uint16_t cmd, const uint8_t *payload, uint16_t n,

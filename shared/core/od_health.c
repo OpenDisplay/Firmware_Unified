@@ -28,7 +28,7 @@ static enum od_health_action force(struct od_health *h, enum od_health_reason wh
 
 static enum od_health_action confirm(struct od_health *h, enum od_health_confirm_reason why)
 {
-    if (!rollback(h) || h->confirmed) {
+    if (h->confirmed) {
         return OD_HEALTH_NONE;
     }
     h->confirmed = true;
@@ -36,11 +36,14 @@ static enum od_health_action confirm(struct od_health *h, enum od_health_confirm
     return OD_HEALTH_CONFIRM;
 }
 
-void od_health_init(struct od_health *h, uint8_t forced_so_far)
+void od_health_init(struct od_health *h, uint8_t forced_so_far, bool already_proven)
 {
     memset(h, 0, sizeof *h);
     h->recovery = (uint8_t)OD_HEALTH_RECOVERY_UPDATER;
     h->forced = forced_so_far;
+    h->confirmed = already_proven;
+    h->confirm_reason = (uint8_t)(already_proven ? OD_HEALTH_CONFIRM_ALREADY
+                                                 : OD_HEALTH_CONFIRM_NONE);
 }
 
 void od_health_init_rollback(struct od_health *h, bool already_confirmed)
@@ -128,8 +131,10 @@ static enum od_health_action judge(struct od_health *h, uint32_t now_ms)
         h->dead_links++;
     }
     h->dead_seen = true;
-    if (rollback(h) && h->confirmed) {
-        return OD_HEALTH_NONE;          /* a confirmed image has nothing to revert to */
+    if (h->confirmed) {
+        /* Rollback: nothing to revert to. Updater: an image that has served is not handed to
+         * an updater that takes any image from any peer on a peer's say-so. */
+        return OD_HEALTH_NONE;
     }
     if (h->link_heap_fail && !h->gatt_proven) {
         return force(h, OD_HEALTH_REASON_STACK_HEAP);
@@ -178,15 +183,15 @@ enum od_health_action od_health_before_sleep(struct od_health *h, uint32_t uptim
 
 void od_health_confirm_failed(struct od_health *h)
 {
-    if (rollback(h)) {
-        h->confirmed = false;
-        h->confirm_reason = (uint8_t)OD_HEALTH_CONFIRM_NONE;
-    }
+    h->confirmed = false;
+    h->confirm_reason = (uint8_t)OD_HEALTH_CONFIRM_NONE;
 }
 
 void od_health_confirmed_externally(struct od_health *h)
 {
-    (void)confirm(h, OD_HEALTH_CONFIRM_EXTERNAL);
+    if (rollback(h)) {
+        (void)confirm(h, OD_HEALTH_CONFIRM_EXTERNAL);
+    }
 }
 
 bool od_health_update_pattern(struct od_health *h, uint8_t short_boots, bool unclaimed)
@@ -197,7 +202,7 @@ bool od_health_update_pattern(struct od_health *h, uint8_t short_boots, bool unc
     (void)unclaimed;
     return false;
 #else
-    if (!unclaimed || short_boots != OD_HEALTH_UPDATE_PATTERN_SHORT_BOOTS) {
+    if (!unclaimed || h->confirmed || short_boots != OD_HEALTH_UPDATE_PATTERN_SHORT_BOOTS) {
         return false;
     }
     return force(h, OD_HEALTH_REASON_PATTERN) == OD_HEALTH_RECOVER;

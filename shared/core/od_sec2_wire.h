@@ -11,4 +11,20 @@
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
+/* Values SECURITY_V2 defines (sections 3.2, 3.4, 4.4, 6.1) that the canonical header does not
+ * carry yet. Guarded, so the header sync that brings them replaces these without a
+ * redefinition. */
+#ifndef OD_GATE_CLAIM_FIRST
+#define OD_GATE_CLAIM_FIRST            0xFCu   /* refused: ENTER_DFU on an unclaimed device */
+#endif
+#ifndef OD_GATE_QUARANTINED
+#define OD_GATE_QUARANTINED            0xFBu   /* refused: a claim-mode session just ended unclaimed */
+#endif
+#ifndef OD_SEC_ERR_ACCEPT_PENDING
+#define OD_SEC_ERR_ACCEPT_PENDING      0x10u   /* CONFIRM verified: hold a button, then repeat it */
+#endif
+#ifndef OD_SEC2_DFLAG_HOLD
+#define OD_SEC2_DFLAG_HOLD             0x10u   /* the button claim: armed, or this session's kind */
+#endif
+
 #endif /* OD_SEC2_WIRE_H */

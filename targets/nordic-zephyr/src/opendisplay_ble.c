@@ -314,8 +314,8 @@ static void od_smp_sync(void)
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 	/* smp_bt_setup() already registers the SVC at boot when dynamic reg is on. */
 	static bool s_smp_visible = true;
-	/* SECURITY_V2 6.1 / 7.4: hidden on a claimed or LOCKED device until ENTER_DFU, and always
-	 * in claim mode. From the security state, never from the 0x27 bytes at rest (10.2); the
+	/* SECURITY_V2 6.1 / 7.4: hidden until a sealed ENTER_DFU, so always on an unclaimed or
+	 * LOCKED device. From the security state, never from the 0x27 bytes at rest (10.2); the
 	 * same predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
 	const bool want = s_ota_unlocked || !od_sec2_dfu_needs_unlock();
 	int err;
