@@ -170,6 +170,10 @@ extern "C" {
 #define OD_EPD_WITH_CANDIDATE_ESC 0
 #endif
 
+#ifndef OD_EPD_WITH_PIN_CHECK
+#define OD_EPD_WITH_PIN_CHECK 0
+#endif
+
 #define OD_EPD_WIN_KIND_LITERAL    0x00u
 #define OD_EPD_WIN_KIND_GEOM       0x01u
 #define OD_EPD_WIN_X0              0u
@@ -287,6 +291,10 @@ typedef struct {
 #if OD_EPD_WITH_CANDIDATE_ESC
     /* TEMP_PATCH: whole degrees C sampled at pass start, or 0x7F when unknown. */
     int8_t (*temperature_c)(void);
+#endif
+#if OD_EPD_WITH_PIN_CHECK
+    /* Optional, no I/O: can this escape use the pin reference with this level or read length? */
+    bool     (*pin_supported)(uint8_t escape, uint8_t ref, uint8_t arg);
 #endif
 } od_epd_io_t;
 

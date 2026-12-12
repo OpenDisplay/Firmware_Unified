@@ -169,7 +169,7 @@ panel sees it once. A failure before the first panel I/O touches nothing, as any
 
 | escape | Nordic | ESP32 | BG22 | notes |
 |---|---|---|---|---|
-| SET_PIN | yes | yes | yes | Nordic and ESP32 use GPIO for level 0/1 (output) and level 2 (input). With the ESP32 SPI bus open, `SET_PIN DATA 2` succeeds without releasing the line. `READ_SCRATCH` releases DATA during the read. Levels 0 and 1 on DATA and any `SET_PIN` on CLK fail the sequence at that step, after earlier steps have been sent. |
+| SET_PIN | yes | yes | yes | Nordic and ESP32 use GPIO for level 0/1 (output) and level 2 (input). On ESP32, `SET_PIN DATA 2` succeeds and leaves DATA under SPI control. `READ_SCRATCH` releases DATA during the read. On ESP32, levels 0 and 1 on DATA or on a GPIO without output capability, any `SET_PIN` on CLK, and references to unwired pins cause validation to refuse the whole sequence. |
 | CS_SELECT | yes | yes | yes | offered only when `cs_pin_2` is wired and distinct |
 | READ_SCRATCH | **no** | yes | yes | ESP32 reads on the display's data pin only, with no pull. The Nordic bus is write-only |
 | WRITE_SCRATCH, LUT, LUT_SLICE, IMAGE_SLICE, SUBST, DELAY, BUSY | yes | yes | yes | LUT steps work after the image marker too |
@@ -179,7 +179,7 @@ panel sees it once. A failure before the first panel I/O touches nothing, as any
 An escape the target does not implement causes it to refuse the whole sequence before sending
 any of its steps (wire: OD_ERR_DRIVE_SEQ_UNSUPPORTED under 0x0085).
 
-On ESP32, a read of any other pin fails at execution. The command and read use separate CS
+On ESP32, a read of any other pin is refused at validation. The command and read use separate CS
 windows. The read holds CS low across all reply bytes with D/C high, samples MSB first on
 rising clock edges, and logs the bytes.
 

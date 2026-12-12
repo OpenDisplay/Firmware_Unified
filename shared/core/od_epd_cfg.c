@@ -489,6 +489,21 @@ static bool io_read_bytes(uint8_t ref, uint8_t *dst, uint8_t n)
     return pin != 0xFFu && s_bus->read_bytes(pin, dst, n);
 }
 
+#if OD_EPD_WITH_PIN_CHECK
+static bool io_pin_supported(uint8_t escape, uint8_t ref, uint8_t arg)
+{
+    const uint8_t pin = resolve_pin_ref(ref);
+    const od_epd_cfg_spi_pins_t pins = {
+        .data_pin = s_named_pins[OD_SEQ_PINREF_DATA - OD_SEQ_PINREF_RESET],
+        .clk_pin = s_named_pins[OD_SEQ_PINREF_CLK - OD_SEQ_PINREF_RESET],
+        .cs_pin = s_named_pins[OD_SEQ_PINREF_CS - OD_SEQ_PINREF_RESET],
+        .dc_pin = s_named_pins[OD_SEQ_PINREF_DC - OD_SEQ_PINREF_RESET],
+    };
+
+    return pin != 0xFFu && s_bus->pin_supported(pins, escape, pin, arg);
+}
+#endif
+
 /* Optional hooks are filled at load from what the bus offers; a NULL one makes od_epd refuse
  * the matching escape at validation with SEQ_UNSUPPORTED before any panel I/O. */
 static od_epd_io_t s_io = {
@@ -646,6 +661,9 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     s_io.cs_select = (bus->cs_select != NULL && d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
                    ? io_cs_select : NULL;
     s_io.read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
+#if OD_EPD_WITH_PIN_CHECK
+    s_io.pin_supported = bus->pin_supported != NULL ? io_pin_supported : NULL;
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     s_io.temperature_c = bus->temperature_c;
 #endif

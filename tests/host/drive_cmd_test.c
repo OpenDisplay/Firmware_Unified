@@ -72,9 +72,10 @@ static int8_t g_temp = OD_DRIVE_TEMP_UNKNOWN;
 static bool g_stuck_busy;
 static od_epd_cfg_stream_t g_stream;
 static bool g_streaming;
+static const od_epd_cfg_bus_t *g_drive_bus = &FX_BUS;
 
 const struct DisplayConfig *od_drive_app_display(void) { return g_have_disp ? &g_disp : NULL; }
-const od_epd_cfg_bus_t *od_drive_app_bus(void) { return &FX_BUS; }
+const od_epd_cfg_bus_t *od_drive_app_bus(void) { return g_drive_bus; }
 void od_drive_app_abort(void)
 {
     g_aborts++;
@@ -1406,8 +1407,139 @@ static void test_native(void)
 }
 #endif
 
+#if OD_EPD_WITH_PIN_CHECK
+static bool pin_supported(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin, uint8_t arg)
+{
+    CHECK(pins.data_pin == g_disp.data_pin && pins.clk_pin == g_disp.clk_pin &&
+          pins.cs_pin == g_disp.cs_pin && pins.dc_pin == g_disp.dc_pin);
+    if (escape == OD_EPD_ESC_READ_SCRATCH) {
+        return pin == pins.data_pin;
+    }
+    return pin != pins.clk_pin && (pin != pins.data_pin || arg == 2u);
+}
+
+static bool accept_pin(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin, uint8_t arg)
+{
+    (void)pins;
+    (void)escape;
+    (void)pin;
+    (void)arg;
+    return true;
+}
+
+static bool pin_write(uint8_t pin, uint8_t level)
+{
+    char line[24];
+
+    snprintf(line, sizeof(line), "PIN %u %u", (unsigned)pin, (unsigned)level);
+    fx_trace_line(line);
+    return true;
+}
+
+static bool read_bytes(uint8_t pin, uint8_t *out, uint8_t n)
+{
+    char line[24];
+
+    snprintf(line, sizeof(line), "READ %u %u", (unsigned)pin, (unsigned)n);
+    fx_trace_line(line);
+    memset(out, 0, n);
+    return true;
+}
+
+static void test_pin_check(void)
+{
+    enum { UNWIRED_MODE = 2, MODE_COUNT };
+    static const uint8_t sequences[][13] = {
+        { 2, 0x70, 0xA5, 1, 0x24, 0, OD_EPD_ESC_IMAGE,
+          0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_CLK, 1, 1, 0x20 },
+        { 2, 0x70, 0xA5, 1, 0x24, 0, OD_EPD_ESC_READ_SCRATCH, OD_SEQ_PINREF_DC, 1,
+          0, OD_EPD_ESC_IMAGE, 1, 0x20 },
+        { 2, 0x70, 0xA5, 1, 0x24, 0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_AUX_1, 1,
+          0, OD_EPD_ESC_IMAGE, 1, 0x20 },
+    };
+    const struct {
+        struct DisplayPanelHead head;
+        uint8_t sleep[9];
+    } panel = {
+        .head = { .mode_count = MODE_COUNT, .sleep_seq_len = 9 },
+        .sleep = { 2, 0x07, 0xA5, 0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_CLK, 2, 0, OD_EPD_SEQ_END },
+    };
+    const uint8_t unwired_req[] = { UNWIRED_MODE, 0, 0, 0, 0 };
+    od_epd_cfg_bus_t bus = FX_BUS;
+    fx_cfg_t c;
+
+    g_disp = fx_display(0u, 8u, 4u, OD_COLOR_SCHEME_MONO);
+    g_disp.aux_pin_1 = 0xFFu;
+    fx_cfg_begin(&c, OD_CONFIG_VERSION);
+    fx_cfg_legacy_head(&c, &g_disp);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, &panel, sizeof(panel));
+    for (uint8_t mode = 0; mode < MODE_COUNT; ++mode) {
+        const struct DisplayModeHead head = {
+            .mode_index = mode, .color_scheme = 0xFFu, .passes = 1u, .lut_slot = { 0xFFu },
+            .seq_len = sizeof(sequences[mode]),
+        };
+        uint8_t body[sizeof(head) + sizeof(sequences[mode])];
+
+        memcpy(body, &head, sizeof(head));
+        memcpy(body + sizeof(head), sequences[mode], head.seq_len);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, body, sizeof(body));
+    }
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    bus.pin_write = pin_write;
+    bus.read_bytes = read_bytes;
+    g_drive_bus = &bus;
+
+    for (uint8_t mode = 0; mode < UNWIRED_MODE; ++mode) {
+        const uint8_t req[] = { mode, 0, 0, 0, 0 };
+        const uint8_t inline_req[] = { mode, 0, DRIVE_WRITE_FLAG_INLINE_LUT, 1, 0 };
+        const unsigned ups = g_ups, downs = g_downs;
+
+        CASE("ordinary drive refuses unsupported pin operations before the mode sends any step");
+        bus.pin_supported = pin_supported;
+        CHECK(start(req, sizeof(req)) == OD_CMD_NACK);
+        CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, mode)));
+        CHECK(fx_trace_n == 0u && g_ups == ups + 1u && g_downs == downs + 1u && !g_up);
+        CHECK(start(inline_req, sizeof(inline_req)) == OD_CMD_NACK);
+        CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, mode)));
+        CHECK(fx_trace_n == 0u && g_ups == ups + 1u && g_downs == downs + 1u && !g_up);
+
+        CASE("the same mode runs to the end with an accepting or absent pin check");
+        for (unsigned check = 0; check < 2u; ++check) {
+            const uint8_t frame[] = { 0x55, 0x55, 0x55, 0x55 };
+
+            bus.pin_supported = check == 0u ? accept_pin : NULL;
+            CHECK(start(req, sizeof(req)) == OD_CMD_OK);
+            CHECK(od_xfer_app_write(0u, od_span_make(frame, sizeof(frame))) == sizeof(frame));
+            CHECK(od_epd_cfg_finish());
+            CHECK(strstr(fx_trace, mode == 0u ? "PIN 6 1\nC 20\n" : "READ 3 1\n") != NULL);
+            CHECK(strstr(fx_trace, "C 20\n") != NULL);
+            od_xfer_reset();
+        }
+    }
+
+    CASE("an unwired pin is refused before any mode step with an accepting bus hook");
+    bus.pin_supported = accept_pin;
+    CHECK(start(unwired_req, sizeof(unwired_req)) == OD_CMD_NACK);
+    CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, UNWIRED_MODE)));
+    CHECK(fx_trace_n == 0u);
+
+    CASE("sleep refuses an unsupported pin operation before the first sleep step");
+    bus.pin_supported = pin_supported;
+    CHECK(od_epd_cfg_load(&g_disp, &bus));
+    fx_bus_clear();
+    od_epd_cfg_sleep();
+    CHECK(fx_trace_n == 0u);
+    g_drive_bus = &FX_BUS;
+}
+#endif
+
 int main(void)
 {
+#if OD_EPD_WITH_PIN_CHECK
+    test_pin_check();
+    return OD_CHECK_REPORT("drive_pin_check");
+#endif
 #if OD_DRIVE_NATIVE
     test_native();
 #endif

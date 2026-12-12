@@ -6,7 +6,9 @@
 extern "C" {
 #endif
 typedef int gpio_num_t;
-#define GPIO_IS_VALID_OUTPUT_GPIO(pin) ((pin) >= 0 && (pin) <= 48 && ((pin) < 22 || (pin) > 25))
+extern int fake_esp32_input_only_pin;
+#define GPIO_IS_VALID_OUTPUT_GPIO(pin) \
+    ((pin) >= 0 && (pin) <= 48 && ((pin) < 22 || (pin) > 25) && (pin) != fake_esp32_input_only_pin)
 typedef enum { GPIO_MODE_INPUT = 1, GPIO_MODE_OUTPUT = 2 } gpio_mode_t;
 typedef enum {
     GPIO_PULLUP_ONLY, GPIO_PULLDOWN_ONLY, GPIO_PULLUP_PULLDOWN, GPIO_FLOATING

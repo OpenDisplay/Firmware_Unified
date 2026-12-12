@@ -178,6 +178,55 @@ static void check_close_and_reopen()
     od_epd_esp_close();
 }
 
+static void check_pin_support()
+{
+    constexpr uint8_t unused = 0xFFu, invalid = sizeof(s_gpio_output), input_only = 10u;
+    constexpr od_epd_cfg_spi_pins_t pins = { DATA, CLK, CS0, DC };
+    const struct {
+        od_epd_cfg_spi_pins_t pins;
+        uint8_t escape, pin, arg;
+        bool allowed;
+    } cases[] = {
+        { pins, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, true },
+        { pins, OD_EPD_ESC_READ_SCRATCH, DC, 1u, false },
+        { pins, OD_EPD_ESC_READ_SCRATCH, CS0, 1u, false },
+        { pins, OD_EPD_ESC_READ_SCRATCH, RESET, 1u, false },
+        { { DATA, unused, CS0, DC }, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, false },
+        { { DATA, CLK, unused, DC }, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, false },
+        { { DATA, CLK, CS0, unused }, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, false },
+        { { DATA, invalid, CS0, DC }, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, false },
+        { { DATA, CLK, invalid, DC }, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, false },
+        { { DATA, CLK, CS0, invalid }, OD_EPD_ESC_READ_SCRATCH, DATA, 1u, false },
+        { pins, OD_EPD_ESC_SET_PIN, DATA, 0u, false },
+        { pins, OD_EPD_ESC_SET_PIN, DATA, 1u, false },
+        { pins, OD_EPD_ESC_SET_PIN, DATA, 2u, true },
+        { pins, OD_EPD_ESC_SET_PIN, CLK, 0u, false },
+        { pins, OD_EPD_ESC_SET_PIN, CLK, 1u, false },
+        { pins, OD_EPD_ESC_SET_PIN, CLK, 2u, false },
+        { pins, OD_EPD_ESC_SET_PIN, RESET, 0u, true },
+        { pins, OD_EPD_ESC_SET_PIN, RESET, 1u, true },
+        { pins, OD_EPD_ESC_SET_PIN, unused, 0u, false },
+        { pins, OD_EPD_ESC_SET_PIN, unused, 1u, false },
+        { pins, OD_EPD_ESC_SET_PIN, unused, 2u, false },
+        { pins, OD_EPD_ESC_SET_PIN, invalid, 0u, false },
+        { pins, OD_EPD_ESC_SET_PIN, invalid, 1u, false },
+        { pins, OD_EPD_ESC_SET_PIN, invalid, 2u, false },
+        { pins, OD_EPD_ESC_SET_PIN, input_only, 0u, false },
+        { pins, OD_EPD_ESC_SET_PIN, input_only, 1u, false },
+        { pins, OD_EPD_ESC_SET_PIN, input_only, 2u, true },
+    };
+
+    fake_esp32_reset();
+    fake_esp32_input_only_pin = input_only;
+    CHECK(od_hal_gpio_pin_valid(input_only));
+    CHECK(bus->pin_supported != nullptr);
+    for (const auto &c : cases) {
+        CHECK(bus->pin_supported(c.pins, c.escape, c.pin, c.arg) == c.allowed);
+    }
+    CHECK(s_events.empty() && !od_epd_esp_is_open());
+    fake_esp32_reset();
+}
+
 int main(int argc, char **argv)
 {
     od_log_init();
@@ -185,6 +234,7 @@ int main(int argc, char **argv)
         check_close_and_reopen();
         return 0;
     }
+    check_pin_support();
     check_read(CS0, 1u, ESP_OK);
     check_read(CS0, 3u, ESP_OK);
     check_read(CS1, OD_EPD_SCRATCH_LEN, ESP_OK);

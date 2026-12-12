@@ -19,6 +19,7 @@
 uint16_t fake_esp32_rx_word;
 int fake_esp32_input_level = 1;
 int fake_esp32_floating_pin = -1;
+int fake_esp32_input_only_pin = -1;
 const spi_device_interface_config_t *fake_esp32_spi_active;
 void (*fake_esp32_spi_observe)(const spi_transaction_t *);
 esp_err_t fake_esp32_spi_rx_result;
@@ -69,6 +70,7 @@ void fake_esp32_reset(void)
     fake_esp32_input_level = 1;
     fake_esp32_rx_word = 0u;
     fake_esp32_floating_pin = -1;
+    fake_esp32_input_only_pin = -1;
     fake_esp32_spi_active = NULL;
     fake_esp32_spi_observe = NULL;
     fake_esp32_spi_rx_result = ESP_OK;
