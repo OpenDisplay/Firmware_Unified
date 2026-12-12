@@ -1382,7 +1382,7 @@ reset (§ 7.10), which works on claimed and LOCKED devices.
 | advertising interval | 20-30 ms for the first 60 s of each ENTER, then the normal interval | § 7.3 |
 | READ_IDENT tail flags | bit 5 CLAIM_MODE | plaintext |
 | SEC_STATUS | flags bit0, bit5 (FRESH), bit6 (config locked); `window_s`; `renders_left` | plaintext, advisory |
-| panel | SETUP screen, then CODE screen (§ 7.8) | only if HAS_PANEL |
+| panel | SETUP screen, then CODE screen (§ 7.8). Kind HOLD skips SETUP until a code has been drawn | only if HAS_PANEL |
 | LED (first LED of packet 0x21, if configured) | waiting: double blink every 2 s · code shown: double blink every 1 s · claimed: 3 long flashes | the same table as FACTORY_RESET.md § 3.3 |
 | buzzer (0x29, if configured) | entering claim mode: two short beeps · claimed: one long beep | |
 
@@ -2795,8 +2795,8 @@ The power-cycle gesture of § 13.3 keeps working on such a device.
 1. The client connects and reads SEC_STATUS: UNCLAIMED, not in claim mode, dflags bit 4.
 2. It asks the user to hold the button for about 5 seconds and let go, and keeps the connection
    open.
-3. The device resets into claim mode, kind HOLD, and draws SETUP. The connection drops; the
-   client reconnects (MSD bit 2) and reads SEC_STATUS: claim mode, CONFIG_LOCKED, dflags bit 4.
+3. The device resets into claim mode, kind HOLD. It draws no SETUP screen, so the panel's first
+   refresh is the code. The connection drops; the client reconnects (MSD bit 2) and reads SEC_STATUS: claim mode, CONFIG_LOCKED, dflags bit 4.
 4. BEGIN, NONCE; the device draws the code; the user types it; the client sends CONFIRM.
 5. The device answers ACCEPT_PENDING. The client stores K_new as a candidate and asks the user
    to hold the button again for about 5 seconds. It repeats CONFIRM every 1-2 s.

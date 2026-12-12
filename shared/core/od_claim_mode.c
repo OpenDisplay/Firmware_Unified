@@ -544,7 +544,9 @@ static void enter(enum od_claim_kind kind, bool resumed)
     c.deadline = now_ms() + OD_CM_WINDOW_MS;
     c.boost_until = now_ms() + OD_CM_BOOST_MS;
     c.boost_next = now_ms();
-    c.setup_due = true;
+    /* HOLD is entered from a connected client that is about to BEGIN, so the panel's first
+     * refresh goes to the code. SETUP is still drawn once a code has been shown, to cover it. */
+    c.setup_due = kind != OD_CLAIM_KIND_HOLD || c.renders != 0u;
     od_claim_app_signal(OD_CLAIM_SIG_CM_WAITING, 0u);
     od_log_info("claim mode: kind %u%s", (unsigned)kind, resumed ? " (continued)" : "");
     OD_SEC2_TRACE("claim mode ENTER kind=%s%s renders=%u restarts=%u config_locked=%u window=%u ms",

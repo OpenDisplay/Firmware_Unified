@@ -1427,7 +1427,7 @@ static void test_hold_entry(void)
     CHECK(cm.active && cm.hold && !cm.fresh && cm.config_locked && cm.renders_left == 3u);
     CHECK(cm.window_s == 600u);
     run_until(100u);
-    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 1u);
+    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);         /* the first refresh is the code */
 
     CASE("HOLD: a planned reboot after the entry is restart 1; the caps are the usual ones");
     CHECK(od_claim_mode_before_reboot());
@@ -1441,6 +1441,21 @@ static void test_hold_entry(void)
     CHECK(od_claim_mode_before_reboot());
     boot(OD_HAL_RESET_SOFTWARE);
     CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_RESTART_CAP);
+
+    CASE("HOLD: after a code was drawn, a restart draws SETUP over the stale code");
+    hold_device();
+    g_link = true;
+    do_hold(1100u, 3200u, 700u);
+    boot(OD_HAL_RESET_SOFTWARE);
+    run_until(100u);
+    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
+    od_claim_mode_event(OD_SEC2_EV_CODE, 424242u);
+    run_until(OD_CM_CODE_FLUSH_MS + 200u);
+    CHECK(g_draws[OD_SETUP_SCREEN_CODE] == 1u && g_last_code == 424242u);
+    CHECK(od_claim_mode_before_reboot());
+    boot(OD_HAL_RESET_SOFTWARE);
+    run_until(100u);
+    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && g_draws[OD_SETUP_SCREEN_SETUP] == 1u);
 
     CASE("HOLD: no entry while claim mode is already active, and a power cut ends the session");
     hold_device();
