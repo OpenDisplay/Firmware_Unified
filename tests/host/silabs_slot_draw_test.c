@@ -7,6 +7,7 @@
  * fakes below record where each byte went; the panel shim, the image store and the target
  * glue are fakes, the display file is the production one. */
 
+#include "fake_silabs.h"
 #include "od_action.h"
 #include "od_cmd_test_ctx.h"
 #include "od_cmd_app.h"
@@ -25,6 +26,7 @@
 #include "od_txq.h"
 #include "od_xfer_app.h"
 #include "opendisplay_constants.h"
+#include "opendisplay_pipe.h"
 #include "opendisplay_runtime.h"
 
 #include <stdio.h>
@@ -140,11 +142,13 @@ void od_epd_shim_raw_busy(uint32_t timeout_ms, uint16_t *elapsed_ms_out, bool *s
 }
 bool od_epd_shim_raw_reset(uint8_t hold_ms) { (void)hold_ms; return false; }
 
-/* ---- image store fake: one valid slot ---- */
+/* ---- image store fake ---- */
 
 static uint8_t s_stored[MAX_STREAM];
 static od_imgstore_slot_t s_slot;
 static uint8_t s_slot_index;
+static bool s_slot1_valid;
+static uint8_t s_read_index;
 static bool s_erase_part_ok;
 static unsigned s_erase_part_calls;
 
@@ -156,7 +160,7 @@ uint8_t od_imgstore_playable(od_mut_span_t mask)
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 {
-    if (index != s_slot_index) {
+    if (index != s_slot_index && !(s_slot1_valid && index == 1u)) {
         return false;
     }
     *out = s_slot;
@@ -164,9 +168,11 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 }
 bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
 {
-    if (index != s_slot_index || offset > s_slot.payload_len || len > s_slot.payload_len - offset) {
+    if ((index != s_slot_index && !(s_slot1_valid && index == 1u)) ||
+        offset > s_slot.payload_len || len > s_slot.payload_len - offset) {
         return false;
     }
+    s_read_index = index;
     memcpy(dst, &s_stored[offset], len);
     return true;
 }
@@ -354,6 +360,119 @@ static void test_slot_draw_preserves_preload(void)
     check(od_xfer_app_refresh(0u, &complete) && complete, "upload commits slot 1");
     check(s_begin_calls == 1u && s_finish_calls == 1u &&
           memcmp(s_upload, s_stored, s_slot.payload_len) == 0, "upload bypasses the panel");
+}
+
+static void send_slot_command(uint8_t opcode, uint8_t slot)
+{
+    sl_bt_msg_t evt = { .header = sl_bt_evt_gatt_server_attribute_value_id };
+    sl_bt_evt_gatt_server_attribute_value_t *write = &evt.data.evt_gatt_server_attribute_value;
+    write->attribute = opendisplay_pipe_characteristic();
+    write->att_opcode = sl_bt_gatt_write_command;
+    write->value.len = 3u;
+    write->value.data[1] = opcode;
+    write->value.data[2] = slot;
+    opendisplay_pipe_handle_gatt_event(&evt);
+}
+
+enum slot_flush_case {
+    SLOT_BACKPRESSURE, SLOT_STACK_BACKLOG, SLOT_TIMEOUT, SLOT_LINK_LOSS,
+    SLOT_REPLACED, SLOT_ERASED, SLOT_INVALIDATED, SLOT_NO_REPORT, SLOT_LOCAL
+};
+static enum slot_flush_case s_flush_case;
+
+static void advance_slot_flush(void)
+{
+    check(s_begin_calls == 0u && opendisplay_display_slot_pending(),
+          "the slot stays queued while the BLE stack runs");
+    if (s_flush_case == SLOT_TIMEOUT) {
+        return;
+    }
+    fake_silabs_run_hook = NULL;
+    if (s_flush_case == SLOT_BACKPRESSURE) {
+        fake_silabs_notify_status = SL_STATUS_OK;
+        return;
+    }
+    /* A lost link can fail the status query before its BGAPI close event is delivered. */
+    fake_silabs_resource_script[1].status =
+        s_flush_case == SLOT_LINK_LOSS ? SL_STATUS_FAIL : SL_STATUS_OK;
+    fake_silabs_resource_script_n = 2u;
+
+    /* Inject changes before the barrier returns to exercise the post-barrier slot checks. */
+    if (s_flush_case == SLOT_REPLACED) {
+        send_slot_command(CMD_FLASH_DISPLAY, 1u);
+    } else if (s_flush_case == SLOT_ERASED) {
+        send_slot_command(CMD_FLASH_ERASE, 0u);
+    } else if (s_flush_case == SLOT_INVALIDATED) {
+        od_action_app_invalidate(false);
+    }
+}
+
+static void test_slot_draw_waits_for_display_reply(void)
+{
+    static const struct {
+        enum slot_flush_case scenario;
+        unsigned runs, reports, acks, draws;
+    } cases[] = {
+        { SLOT_BACKPRESSURE,  1u, 1u, 1u, 1u },
+        { SLOT_STACK_BACKLOG, 1u, 2u, 1u, 1u },
+        { SLOT_TIMEOUT,       2u, 3u, 1u, 1u },
+        { SLOT_LINK_LOSS,     1u, 2u, 1u, 1u },
+        { SLOT_REPLACED,      1u, 2u, 2u, 1u },
+        { SLOT_ERASED,        1u, 2u, 2u, 0u },
+        { SLOT_INVALIDATED,   1u, 2u, 1u, 0u },
+        { SLOT_NO_REPORT,     0u, 0u, 1u, 1u },
+        { SLOT_LOCAL,         0u, 1u, 0u, 1u },
+    };
+
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        s_flush_case = cases[i].scenario;
+        set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+        (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+        s_slot1_valid = s_flush_case == SLOT_REPLACED;
+        s_read_index = 0xFFu;
+
+        fake_silabs_bgapi_reset();
+        opendisplay_pipe_set_characteristic(0x1234u);
+        opendisplay_pipe_set_tx_report_available(s_flush_case != SLOT_NO_REPORT);
+        sl_bt_msg_t open = { .header = sl_bt_evt_connection_opened_id };
+        open.data.evt_connection_opened.connection = 7u;
+        opendisplay_pipe_handle_gatt_event(&open);
+
+        const bool backpressure = s_flush_case == SLOT_BACKPRESSURE;
+        if (backpressure) {
+            fake_silabs_notify_status = SL_STATUS_NO_MORE_RESOURCE;
+        } else if (cases[i].runs != 0u) {
+            fake_silabs_resource_script[0] =
+                (struct fake_silabs_resource_result){ SL_STATUS_OK, 0u, 1u, 3u };
+            fake_silabs_resource_script_n = 1u;
+        }
+        fake_silabs_run_advance_ms = 1000u;
+        fake_silabs_run_hook = advance_slot_flush;
+        if (s_flush_case == SLOT_LOCAL) {
+            check(od_display_from_slot_arm(0u), "a local draw can run with a client connected");
+        } else {
+            send_slot_command(CMD_FLASH_DISPLAY, 0u);
+        }
+        check(opendisplay_display_slot_pending() && od_txq_depth() == (backpressure ? 1u : 0u),
+              "the draw is queued with the expected firmware TX backlog");
+
+        opendisplay_display_service();
+        opendisplay_display_service();
+        check(fake_silabs_run_calls == cases[i].runs &&
+              fake_silabs_resource_calls == cases[i].reports,
+              "the flush advances the stack as needed and respects the deadline");
+        check(od_txq_depth() == 0u && fake_silabs_delivered_n == cases[i].acks,
+              "the requested command replies reached the fake stack");
+        check(s_begin_calls == cases[i].draws && s_finish_calls == cases[i].draws &&
+              !opendisplay_display_slot_pending(), "the service consumes the draw once");
+        check(s_read_index == (cases[i].draws == 0u ? 0xFFu :
+                              s_flush_case == SLOT_REPLACED ? 1u : 0u),
+              "the panel reads the current slot and skips erased or invalidated requests");
+
+        opendisplay_pipe_on_connection_closed();
+    }
+    s_slot1_valid = false;
+    opendisplay_pipe_set_tx_report_available(true);
 }
 
 static void test_slideshow_refresh(void)
@@ -585,6 +704,7 @@ int main(void)
     test_single_plane_slot_draw_unchanged();
     test_slot_draw_leaves_display_idle();
     test_slot_draw_preserves_preload();
+    test_slot_draw_waits_for_display_reply();
     test_slideshow_refresh();
     test_erase_images_resets_slideshow();
     test_reset_warning();
