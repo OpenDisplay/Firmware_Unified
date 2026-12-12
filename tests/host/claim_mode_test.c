@@ -58,6 +58,7 @@ static int g_cut_at = -1;
 static bool g_dead;
 static struct storage g_cut_snap;
 static int g_erase_fail_key;       /* OS2K erases that fail */
+static unsigned g_erase_fail_buttons;
 static unsigned g_image_failures, g_config_failures;
 static unsigned g_image_calls, g_config_erase_calls, g_warning_draws;
 static int g_marker_writes_before_fail = -1;
@@ -99,6 +100,10 @@ bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
     if (id == OD_HAL_SECRET_KEY && g_erase_fail_key > 0) {
         --g_erase_fail_key;
+        return false;
+    }
+    if (id == OD_HAL_SECRET_BUTTONS && g_erase_fail_buttons != 0u) {
+        --g_erase_fail_buttons;
         return false;
     }
     if (!mutate()) { return false; }
@@ -368,6 +373,7 @@ static void wipe_device(void)
     g_dead = false;
     g_mut = 0;
     g_erase_fail_key = 0;
+    g_erase_fail_buttons = 0u;
     g_image_failures = g_config_failures = 0u;
     g_image_calls = g_config_erase_calls = g_warning_draws = 0u;
     g_marker_writes_before_fail = -1;
@@ -2004,6 +2010,39 @@ static void test_hold_snapshot(void)
     CHECK(!od_claim_mode_hold_wanted());
 }
 
+static void test_reset_button_record(void)
+{
+    CASE("factory reset erases the stored button snapshot");
+    hold_device();
+    CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present);
+    g_mut = 0;
+    CHECK(finish_reset(od_fr_start()) == 0u);
+    CHECK(!g_st.sec[OD_HAL_SECRET_BUTTONS].present);
+    const int total = g_mut;
+
+    CASE("factory reset resumes the button snapshot erase across power cuts");
+    for (int cut = 1; cut < total; ++cut) {
+        hold_device();
+        CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present);
+        g_mut = 0;
+        g_cut_at = cut;
+        CHECK(od_fr_start() == OD_FR_REBOOT && g_dead);
+        g_st = g_cut_snap;
+        g_cut_at = -1;
+        g_dead = false;
+        CHECK(od_fr_pending(NULL));
+        CHECK(finish_reset(od_fr_resume()) == 0u);
+        CHECK(!g_st.sec[OD_HAL_SECRET_BUTTONS].present);
+    }
+
+    CASE("button snapshot erase failure does not retry or block factory reset");
+    hold_device();
+    CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present);
+    g_erase_fail_buttons = 1u;
+    CHECK(finish_reset(od_fr_start()) == 0u);
+    CHECK(g_erase_fail_buttons == 0u && g_st.sec[OD_HAL_SECRET_BUTTONS].present);
+}
+
 /* A HOLD session with a verified claim waiting for the accept hold. */
 static void accept_device(void)
 {
@@ -2267,6 +2306,7 @@ int main(void)
     test_session();
     test_pin();
     test_power_cut_everywhere();
+    test_reset_button_record();
     test_marker_codec();
     test_image_retries();
     printf("claim_mode: %u checks, %u failures\n", g_checks, g_failures);
