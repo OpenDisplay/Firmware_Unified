@@ -30,7 +30,8 @@ static struct {
     uint8_t  step;
     uint8_t  step_count;
     uint8_t  timer_state;
-    bool     running;
+    bool     running : 1;
+    bool     has_temp_entries : 1;
 } s_run;
 
 /* Set by od_action_trigger, consumed by the service tick. Kept as a pending
@@ -208,7 +209,7 @@ static bool trigger_known(uint8_t t)
 static struct {
     uint16_t known;
     uint16_t inside;
-    uint32_t next_poll_ms;
+    uint32_t last_poll_ms;
 } s_temp;
 
 /* Inside after sample `t`, given the previous state. */
@@ -223,10 +224,10 @@ static bool temp_inside(int8_t t, uint16_t arg, bool was_inside)
 /* Poll every temperature entry and fire the ones whose window this sample just crossed. */
 static void temp_poll(uint32_t now_ms)
 {
-    if ((int32_t)(now_ms - s_temp.next_poll_ms) < 0) {
+    if (now_ms - s_temp.last_poll_ms < TEMP_POLL_MS) {
         return;
     }
-    s_temp.next_poll_ms = now_ms + TEMP_POLL_MS;
+    s_temp.last_poll_ms = now_ms;
 
     const int8_t t = od_action_app_temperature_c();
     if (t == INT8_MIN) {
@@ -279,7 +280,8 @@ static void reload(bool reset_slideshow, uint32_t now_ms)
     memset(&s_stats, 0, sizeof s_stats);
     s_temp.known = 0u;
     s_temp.inside = 0u;
-    s_temp.next_poll_ms = now_ms;
+    s_temp.last_poll_ms = now_ms - TEMP_POLL_MS;
+    s_run.has_temp_entries = false;
 
     if (e == NULL) {
         return;
@@ -312,6 +314,10 @@ static void reload(bool reset_slideshow, uint32_t now_ms)
             continue;
         }
         s_stats.entries++;
+        if (steps != 0u && (trig == OD_TRIG_TEMP_ENTER || trig == OD_TRIG_TEMP_EXIT) &&
+            (h[4] & 0x01u) != 0u) {
+            s_run.has_temp_entries = true;
+        }
         /* A selected zero period disables TIMER even if a later entry has a period. */
         if (!timer_selected && trig == OD_TRIG_TIMER && steps != 0u && (h[4] & 0x01u) != 0u) {
             s_run.timer_minutes = (uint16_t)(h[2] | ((uint16_t)h[3] << 8));
@@ -438,6 +444,12 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
     s_run.next_ms = now_ms + ((uint32_t)st[3] * 10u);
 }
 
+static uint32_t step_remaining(uint32_t now_ms)
+{
+    const uint32_t remaining = s_run.next_ms - now_ms;
+    return remaining <= UINT8_MAX * 10u ? remaining : 0u;
+}
+
 static uint32_t service_steps(uint32_t now_ms)
 {
     if (!s_run.running && !od_action_app_display_busy()) {
@@ -467,8 +479,9 @@ static uint32_t service_steps(uint32_t now_ms)
          * happens to wake the loop. */
         return TEMP_POLL_MS;
     }
-    if ((int32_t)(now_ms - s_run.next_ms) < 0) {
-        return s_run.next_ms - now_ms;
+    const uint32_t remaining = step_remaining(now_ms);
+    if (remaining != 0u) {
+        return remaining;
     }
 
     const od_cfg_entry_t *e = table();
@@ -493,7 +506,27 @@ static uint32_t service_steps(uint32_t now_ms)
     }
     /* Always a bounded return, never 0 forever: even an all-zero-delay table
      * yields between steps and finishes in step_count passes. */
-    return (s_run.next_ms > now_ms) ? (s_run.next_ms - now_ms) : 0u;
+    return s_run.next_ms - now_ms;
+}
+
+uint32_t od_action_next_delay(uint32_t now_ms)
+{
+    if (s_claim_mode) {
+        return OD_ACTION_IDLE;
+    }
+    uint32_t delay = timer_remaining(now_ms);
+    if (s_run.has_temp_entries) {
+        const uint32_t elapsed = now_ms - s_temp.last_poll_ms;
+        const uint32_t poll = elapsed < TEMP_POLL_MS ? TEMP_POLL_MS - elapsed : 0u;
+        if (poll < delay) {
+            delay = poll;
+        }
+    }
+    if (s_run.running) {
+        const uint32_t step = step_remaining(now_ms);
+        return step < delay ? step : delay;
+    }
+    return event_held() && !od_action_app_display_busy() ? 0u : delay;
 }
 
 uint32_t od_action_service(uint32_t now_ms)

@@ -31,10 +31,21 @@
 #include <stdbool.h>
 #include "sl_core.h"
 #include "sl_main_init.h"
+#include "sl_power_manager.h"
 #include "app.h"
 
 // "Semaphore" indicating that it is required to execute application process action.
-static uint16_t proceed_request;
+static volatile uint16_t proceed_request;
+
+bool app_is_ok_to_sleep(void)
+{
+  return proceed_request == 0u;
+}
+
+sl_power_manager_on_isr_exit_t app_sleep_on_isr_exit(void)
+{
+  return proceed_request != 0u ? SL_POWER_MANAGER_WAKEUP : SL_POWER_MANAGER_IGNORE;
+}
 
 // Application Runtime Init.
 void app_init_bt(void)

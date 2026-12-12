@@ -134,6 +134,11 @@ void od_action_slot_done(uint32_t now_ms);
  * OD_ACTION_IDLE. The caller arms whatever timer it already has. */
 uint32_t od_action_service(uint32_t now_ms);
 
+/* Earliest action deadline in ms after servicing work, or OD_ACTION_IDLE.
+ * Includes the next poll when the table has temperature entries. A target with
+ * queued display work must also schedule its display service. */
+uint32_t od_action_next_delay(uint32_t now_ms);
+
 #ifdef __cplusplus
 }
 #endif

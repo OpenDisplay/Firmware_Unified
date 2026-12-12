@@ -56,7 +56,7 @@ One length-prefixed config packet, **`0xB2`**, holding a sequence of entries:
 | 5 `HOST` | host's own id, fired by `0x004D` |
 | 6 `TEMP_ENTER` | low byte = min °C, high = max °C (signed) |
 | 7 `TEMP_EXIT` | same window |
-| 8 `TIMER` | period in minutes, 0 = disabled |
+| 8 `TIMER` | awake period in minutes, 0 = disabled. BG22 wakes from shallow sleep at the deadline |
 
 | effect | args |
 |---|---|
