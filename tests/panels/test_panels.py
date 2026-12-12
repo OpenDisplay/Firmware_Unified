@@ -145,6 +145,10 @@ class Schema(unittest.TestCase):
         self.assertEqual(len(IDS), 78)
         self.assertNotIn("0x0041", IDS)
 
+    def test_panel_ids_omit_obsolete_nordic_map(self):
+        for key, entry in IDS.items():
+            self.assertNotIn("unified_nordic_map", entry, key)
+
     def test_entries(self):
         for key, e in PRESETS["panels"].items():
             with self.subTest(key=key):
