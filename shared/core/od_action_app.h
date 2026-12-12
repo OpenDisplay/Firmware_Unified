@@ -24,8 +24,8 @@ void od_action_app_led(uint8_t colour, uint8_t brightness);
 void od_action_app_led_stop(void);
 
 /* Queue a stored image for display. Returns immediately -- the refresh is seconds
- * long and belongs to the loop, not to a step. */
-void od_action_app_display_slot(uint8_t slot);
+ * long and belongs to the loop, not to a step. True if queued. */
+bool od_action_app_display_slot(uint8_t slot);
 
 /* Display queued or refreshing. A transfer by itself is not display work. */
 bool od_action_app_display_busy(void);

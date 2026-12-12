@@ -1,6 +1,10 @@
 #include "communication.h"
 #include "config_parser.h"
+#include "display_native.h"
 #include "display_service.h"
+#include "esp_heap_caps.h"
+#include "link_owner.h"
+#include "od_action.h"
 #include "od_cmd_reply.h"
 #include "od_cmd_test_ctx.h"
 #include "od_config.h"
@@ -9,13 +13,18 @@
 #include "od_controller_esp.h"
 #include "od_watchdog_app.h"
 #include "od_display.h"
+#include "od_display_esp.h"
+#include "od_epd_esp.h"
 #include "od_flash_app.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_reply.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
+#include "od_store_esp.h"
 #include "od_xfer.h"
+#include "od_xfer_app.h"
+#include "touch_input.h"
 
 #include <cassert>
 #include <cstring>
@@ -24,6 +33,8 @@
 od_cmd_result_t handleClearConfig(const od_cmd_ctx_t *ctx);
 
 struct od_config globalConfig;
+uint32_t displayed_etag;
+volatile uint8_t pwrmgmState;
 static bool transfer;
 static bool storing;
 static bool display;
@@ -36,7 +47,12 @@ static unsigned saved;
 static unsigned cleared;
 static unsigned invalidated;
 static unsigned remounted;
+static unsigned slot_done;
+static unsigned refreshed;
+static bool slot_read_fails;
 static uint8_t response[4];
+
+void od_action_slot_done(uint32_t) { ++slot_done; }
 
 bool od_xfer_owns_hardware(void) { return transfer; }
 bool od_store_storing(void) { return storing; }
@@ -65,6 +81,65 @@ bool od_store_slot(uint8_t, od_store_slot_t *slot)
     *slot = {OD_SLOT_VALID, 8, 2, OD_COLOR_SCHEME_MONO, 1, 2, 0};
     return true;
 }
+static const uint8_t slot_frame[] = {0x81, 0x42};
+
+uint8_t *od_store_esp_alloc_frame(uint32_t size)
+{
+    return static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_8BIT));
+}
+bool od_store_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
+{
+    assert(index == 0 && offset == 0 && len == sizeof slot_frame);
+    if (slot_read_fails) {
+        return false;
+    }
+    std::memcpy(dst, slot_frame, len);
+    return true;
+}
+od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
+{
+    assert(geometry->total_bytes == sizeof slot_frame);
+    display = true;
+    return OD_DISPLAY_OK;
+}
+bool od_display_write(uint32_t offset, const uint8_t *data, size_t len)
+{
+    assert(display && offset == 0 && len == sizeof slot_frame);
+    assert(std::memcmp(data, slot_frame, len) == 0);
+    return true;
+}
+bool od_display_refresh(uint8_t mode)
+{
+    assert(display && mode == 0);
+    display = false;
+    ++refreshed;
+    return true;
+}
+void od_display_abort(void) { display = false; }
+bool od_epd_esp_faulted(void) { return false; }
+void touchSuspendForEpdRefresh(void) {}
+void touchResumeAfterEpdRefresh(void) {}
+void linkStampRefreshEnd(void) {}
+void requestAdvertisingRestart(void) {}
+void od_watchdog_app_phase(uint8_t) {}
+void od_xfer_app_note_start_error(uint8_t) { assert(false); }
+void od_xfer_note_refresh_stored(void) { assert(false); }
+bool od_store_write(const uint8_t *, uint32_t) { assert(false); return false; }
+bool od_store_finish(uint32_t *) { assert(false); return false; }
+void od_store_abort(void) { assert(false); }
+bool native_init_failed(void) { assert(false); return true; }
+void native_prepare_hardware(void) { assert(false); }
+void native_direct_write_reset(void) { assert(false); }
+bool native_direct_write_chunk(const uint8_t *, uint32_t) { assert(false); return false; }
+bool native_partial_write_chunk(const uint8_t *, uint32_t) { assert(false); return false; }
+bool native_partial_refresh(int) { assert(false); return false; }
+bool native_drive_refresh(uint8_t, uint8_t) { assert(false); return false; }
+bool native_wait_refresh(int) { assert(false); return false; }
+void native_direct_refresh(int) { assert(false); }
+void displayRailAcquire(void) { assert(false); }
+void displayRailRelease(bool) { assert(false); }
+void displayRailReleaseHold(void) { assert(false); }
+
 void displayRequestBootAfterConfigWrite(void) { queued_boot = true; }
 void notifyConfigChangedOverBle(void) {}
 void deepSleepClearRtcCycle(void) { ++rtc_cycle_clears; }
@@ -188,6 +263,7 @@ int main()
     assert(queued_boot);
     assert(od_display_from_slot_arm(0));
     assert(od_display_from_slot_arm(1));
+    assert(slot_done == 1u);
     assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_NACK);
     expect_busy(RESP_CONFIG_WRITE);
     assert(saved == 3 && invalidated == 4 && remounted == 4);
@@ -196,4 +272,17 @@ int main()
     displayDropPendingSlot();
     assert(!displaySlotPending());
     assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_OK);
+
+    transfer = true;
+    assert(!od_display_from_slot_arm(0) && !displaySlotPending());
+    transfer = false;
+
+    assert(od_display_from_slot_arm(0));
+    displayServicePendingSlot();
+    assert(!displaySlotPending() && refreshed == 1u && slot_done == 2u);
+
+    slot_read_fails = true;
+    assert(od_display_from_slot_arm(0));
+    displayServicePendingSlot();
+    assert(!displaySlotPending() && refreshed == 1u && slot_done == 3u);
 }

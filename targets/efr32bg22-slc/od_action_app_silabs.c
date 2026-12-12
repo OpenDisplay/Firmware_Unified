@@ -39,12 +39,12 @@ void od_action_app_led_stop(void)
     (void)opendisplay_led_stop(0u, true);
 }
 
-void od_action_app_display_slot(uint8_t slot)
+bool od_action_app_display_slot(uint8_t slot)
 {
     /* Queued, not driven. od_display_from_slot_arm only records the request; the
      * superloop runs the refresh, which is the whole reason an action can name a
      * display effect without stalling every later step behind it. */
-    (void)od_display_from_slot_arm(slot);
+    return od_display_from_slot_arm(slot);
 }
 
 uint32_t od_action_app_lock(void)

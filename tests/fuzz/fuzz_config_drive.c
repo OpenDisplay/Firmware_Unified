@@ -38,7 +38,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 void od_action_app_led(uint8_t colour, uint8_t brightness) { (void)colour; (void)brightness; }
 void od_action_app_led_stop(void) {}
-void od_action_app_display_slot(uint8_t slot) { (void)slot; }
+bool od_action_app_display_slot(uint8_t slot) { (void)slot; return false; }
 bool od_action_app_display_busy(void) { return false; }
 uint32_t od_action_app_lock(void) { return 0u; }
 void od_action_app_unlock(uint32_t key) { (void)key; }
@@ -225,7 +225,7 @@ static void actions(int8_t temp)
     uint32_t now = 1000u;
 
     s_temp = temp;
-    od_action_reload();
+    od_action_reload(now);
     for (uint8_t t = 1u; t <= 7u; t++) {
         od_action_trigger(t, 0u);
         for (int i = 0; i < 12; i++) {

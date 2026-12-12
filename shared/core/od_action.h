@@ -61,7 +61,8 @@ enum od_action_trigger {
      * the window (hysteresis, see od_action.c), so sensor dither at an edge
      * cannot chatter. */
     OD_TRIG_TEMP_ENTER = 6,
-    OD_TRIG_TEMP_EXIT = 7
+    OD_TRIG_TEMP_EXIT = 7,
+    OD_TRIG_TIMER = OD_ACTION_TRIG_TIMER
 };
 
 enum od_action_effect {
@@ -110,12 +111,12 @@ typedef struct {
  * or effect this firmware simply does not know is kept and marked inactive -- it
  * is newer, not broken, and a firmware update should activate it without the host
  * rewriting anything. */
-void od_action_reload(void);
+void od_action_reload(uint32_t now_ms);
 /* Start-up reload when slideshow state can be retained across sleep. */
-void od_action_reload_retained(void);
+void od_action_reload_retained(uint32_t now_ms);
 
 /* Main-loop transition. Entry clears transient work and blocks event publishing. */
-void od_action_set_claim_mode(bool active);
+void od_action_set_claim_mode(bool active, uint32_t now_ms);
 
 /* Running sequence, held event, queued display or refresh. Main-loop only. */
 bool od_action_busy(void);
@@ -123,8 +124,11 @@ bool od_action_busy(void);
 const od_action_stats_t *od_action_stats(void);
 
 /* Fire any entry matching this trigger. Cheap to call from an interrupt-adjacent
- * path: it only records what to start; nothing is driven here. */
+ * path: it only records what to start; nothing is driven here. TIMER is loop-owned. */
 void od_action_trigger(uint8_t trigger, uint16_t arg);
+
+/* Main loop: a slot request ended, including failure or replacement. */
+void od_action_slot_done(uint32_t now_ms);
 
 /* Advance at most one step. Returns ms until it wants calling again, or
  * OD_ACTION_IDLE. The caller arms whatever timer it already has. */

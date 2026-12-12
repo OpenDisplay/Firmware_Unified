@@ -11,6 +11,7 @@
 #include "od_cfg_index.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
+#include "od_flash_app.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -24,10 +25,11 @@
 
 static char     g_fx[2048];
 static size_t   g_fx_n;
-static unsigned g_led, g_slot, g_buzz;
+static unsigned g_led, g_slot, g_slot_attempts, g_buzz;
 static int8_t   g_temp = 20;
 static bool g_queued, g_refreshing, g_slideshow, g_locked, g_irq_due;
-static bool g_disconnected, g_host_transfer;
+static bool g_disconnected, g_host_transfer, g_queue_slot;
+static uint32_t g_reload_ms;
 static uint8_t g_rep[16];
 static uint16_t g_rep_n;
 
@@ -81,16 +83,20 @@ void od_action_app_led(uint8_t colour, uint8_t brightness)
     g_led++;
 }
 void od_action_app_led_stop(void) { note("S"); }
-void od_action_app_display_slot(uint8_t slot)
+bool od_display_from_slot_arm(uint8_t slot)
 {
+    g_slot_attempts++;
     if (g_host_transfer) {
-        return;
+        return false;
     }
     char b[16];
     snprintf(b, sizeof b, "D%u", (unsigned)slot);
     note(b);
     g_slot++;
+    g_queued |= g_queue_slot;
+    return g_queue_slot;
 }
+bool od_action_app_display_slot(uint8_t slot) { return od_display_from_slot_arm(slot); }
 bool od_action_app_display_busy(void) { return g_queued || g_refreshing; }
 uint32_t od_action_app_lock(void)
 {
@@ -130,7 +136,7 @@ static void fx_reset(void)
 {
     g_fx_n = 0u;
     g_fx[0] = '\0';
-    g_led = g_slot = g_buzz = 0u;
+    g_led = g_slot = g_slot_attempts = g_buzz = 0u;
 }
 
 /* ------------------------------------------------------------------------ table builder -- */
@@ -167,7 +173,7 @@ static void store(const tbl_t *t)
     fx_cfg_finish(&c);
     fx_cfg_store(&c);
     (void)od_cfg_index_build();
-    od_action_reload();
+    od_action_reload(g_reload_ms);
     fx_reset();
 }
 
@@ -526,7 +532,9 @@ static void test_wrap(void)
     CASE("temperature polling keeps running across the wrap");
     t.n = 0u;
     ent(&t, OD_TRIG_TEMP_ENTER, (uint16_t)(20u | (25u << 8)), true, 1u, ST_LED);
+    g_reload_ms = 0xFFFFF000u;
     store(&t);
+    g_reload_ms = 0u;
     CHECK(poll_at(0xFFFFF000u, 30) == 0u);
     CHECK(poll_at(0xFFFFF000u + 2000u, 30) == 0u);
     CHECK(poll_at(0xFFFFF000u + 4000u, 22) == 1u);   /* now = 0x0000_0BA0 */
@@ -642,7 +650,7 @@ static void test_hold_and_invalidate(void)
     CHECK(od_action_service(3000u) == 100u);
     od_action_trigger(OD_TRIG_BOOT, 0u);
     g_queued = g_slideshow = g_irq_due = true;
-    od_action_reload();
+    od_action_reload(3000u);
     CHECK(!g_queued && !g_slideshow && od_action_busy());
     (void)od_action_service(3100u);
     CHECK(g_led == 4u && od_action_stats()->fire_count == 1u);
@@ -653,7 +661,7 @@ static void test_hold_and_invalidate(void)
     CHECK(od_action_service(4000u) == 100u);
     od_action_trigger(OD_TRIG_HOST, 5u);
     g_queued = g_slideshow = true;
-    od_action_reload_retained();
+    od_action_reload_retained(4000u);
     CHECK(!g_queued && g_slideshow && !od_action_busy());
     (void)od_action_service(4100u);
     CHECK(g_led == 4u && od_action_stats()->fire_count == 0u);
@@ -663,10 +671,10 @@ static void test_hold_and_invalidate(void)
     CHECK(od_action_service(5000u) == 100u);
     od_action_trigger(OD_TRIG_BOOT, 0u);
     g_queued = g_irq_due = true;
-    od_action_set_claim_mode(true);
+    od_action_set_claim_mode(true, 5000u);
     CHECK(!g_queued && g_slideshow && !od_action_busy());
     od_action_trigger(OD_TRIG_HOST, 5u);
-    od_action_set_claim_mode(false);
+    od_action_set_claim_mode(false, 5100u);
     (void)od_action_service(5100u);
     CHECK(g_led == 4u && !od_action_busy());
     od_action_trigger(OD_TRIG_HOST, 5u);
@@ -682,7 +690,7 @@ static void test_hold_and_invalidate(void)
         if (clear) {
             CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
             (void)od_cfg_index_build();
-            od_action_reload();
+            od_action_reload(5300u);
         } else {
             store(&t);
         }
@@ -692,6 +700,256 @@ static void test_hold_and_invalidate(void)
         CHECK(g_led == 0u && od_action_stats()->fire_count == 0u);
     }
 }
+
+#define MINUTE_MS 60000u
+
+static void test_timer_selection(void)
+{
+    tbl_t t = { .n = 0u };
+
+    CASE("TIMER selects the first enabled entry with steps and posts its arg");
+    ent(&t, OD_TRIG_TIMER, 0u, true, 0u, NULL);
+    ent(&t, OD_TRIG_TIMER, 0u, false, 1u, ST_LED);
+    const uint32_t selected = t.n;
+    ent(&t, OD_TRIG_TIMER, 2u, true, 1u, ST_LED);
+    ent(&t, OD_TRIG_TIMER, 0u, true, 1u, ST_SLOT);
+    g_reload_ms = 700u;
+    store(&t);
+    (void)od_action_service(700u + MINUTE_MS);
+    CHECK(od_action_stats()->active == (OD_CAP_IMGSTORE ? 4u : 3u));
+    CHECK(od_action_service(700u + 2u * MINUTE_MS - 13u) == 13u);
+    CHECK(g_led == 0u && !od_action_busy());
+    CHECK(od_action_service(700u + 2u * MINUTE_MS) == 2u * MINUTE_MS);
+    CHECK(g_led == 1u && g_slot == 0u && od_action_stats()->last_trigger == OD_TRIG_TIMER);
+
+    CASE("a zero period in the selected entry disables TIMER");
+    t.b[selected + 2u] = 0u;
+    t.b[selected + OD_ACTION_ENTRY_HDR + OD_ACTION_STEP_LEN + 2u] = 1u;
+    store(&t);
+    (void)od_action_service(10u * MINUTE_MS);
+    CHECK(od_action_stats()->fire_count == 0u && !od_action_busy());
+
+    CASE("maximum period uses unsigned elapsed time across wrap");
+    t.b[selected + 2u] = 0xFFu;
+    t.b[selected + 3u] = 0xFFu;
+    const uint32_t start = UINT32_MAX - 500u;
+    const uint32_t period = UINT16_MAX * MINUTE_MS;
+    g_reload_ms = start;
+    store(&t);
+    (void)od_action_service(start);
+    CHECK(od_action_service(start + period / 4u) == 2000u && g_led == 0u);
+    CHECK(od_action_service(start + period - 1u) == 1u && g_led == 0u);
+    CHECK(od_action_service(start + period) == period && g_led == 1u);
+
+    CASE("a retained start-up reload starts a fresh TIMER period");
+    g_reload_ms = start + period + 900u;
+    od_action_reload_retained(g_reload_ms);
+    CHECK(od_action_service(g_reload_ms + period - 1u) == 1u && g_led == 1u);
+    CHECK(od_action_service(g_reload_ms + period) == period && g_led == 2u);
+    g_reload_ms = 0u;
+}
+
+static void test_timer_malformed(void)
+{
+    static const struct {
+        uint8_t len;
+        uint8_t steps;
+        bool found;
+    } cases[] = {
+        { 0u, 1u, false }, { 5u, 1u, false }, { 250u, 1u, false },
+        { 6u, 1u, true }, { 42u, 9u, true },
+    };
+    CASE("TIMER selection and dispatch use the same malformed-entry bounds as ACTION_INFO");
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        tbl_t t = { .n = cases[i].len < OD_ACTION_ENTRY_HDR ||
+                         cases[i].len == 250u ? OD_ACTION_ENTRY_HDR : cases[i].len };
+        t.b[0] = cases[i].len;
+        t.b[1] = OD_TRIG_TIMER;
+        t.b[4] = 1u;
+        t.b[5] = cases[i].steps;
+        ent(&t, OD_TRIG_TIMER, 1u, true, 1u, ST_LED);
+        store(&t);
+        (void)od_action_service(MINUTE_MS);
+        CHECK(od_action_stats()->rejected == 1u);
+        CHECK(od_action_stats()->active == (unsigned)cases[i].found);
+        CHECK(g_led == (unsigned)cases[i].found);
+    }
+
+    CASE("an incomplete trailing header cannot contribute a TIMER entry");
+    tbl_t t = { .n = OD_ACTION_ENTRY_HDR - 1u,
+                .b = { 10u, OD_TRIG_TIMER, 1u, 0u, 1u } };
+    store(&t);
+    (void)od_action_service(MINUTE_MS);
+    CHECK(od_action_stats()->entries == 0u && od_action_stats()->rejected == 0u && g_led == 0u);
+}
+
+static void test_timer_hold(void)
+{
+    tbl_t t = { .n = 0u };
+    const uint8_t boot[][4] = { { OD_EFF_NONE, 0, 0, 10 }, { OD_EFF_LED_STOP, 0, 0, 0 } };
+    ent(&t, OD_TRIG_TIMER, 1u, true, 1u, ST_LED);
+    ent(&t, OD_TRIG_BOOT, 0u, true, 2u, boot);
+    ent(&t, OD_TRIG_HOST, 5u, true, 1u, ST_LED);
+    store(&t);
+
+    CASE("an acknowledged FIRE starts before a TIMER due in the same service pass");
+    const uint8_t id = 5u;
+    CHECK(cmd(od_cmd_app_action_fire, &id, 1u) == OD_CMD_OK);
+    CHECK(g_rep_n == 3u && g_rep[0] == RESP_ACK && g_rep[2] == id);
+    CHECK(od_action_service(MINUTE_MS) == 0u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && g_led == 1u);
+    CHECK(od_action_service(MINUTE_MS) == MINUTE_MS);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_TIMER && g_led == 2u);
+
+    CASE("TIMER is the earliest deadline during a sequence and waits its turn");
+    store(&t);
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    CHECK(od_action_service(MINUTE_MS - 20u) == 20u);
+    CHECK(od_action_service(MINUTE_MS) == 80u && g_led == 0u);
+    CHECK(od_action_service(MINUTE_MS + 80u) == 0u);
+    CHECK(od_action_service(MINUTE_MS + 80u) == MINUTE_MS && g_led == 1u);
+
+    CASE("TIMER holds during a queued display and a refresh, coalescing missed periods");
+    store(&t);
+    g_queued = true;
+    (void)od_action_service(3u * MINUTE_MS);
+    CHECK(od_action_busy() && od_action_stats()->fire_count == 0u);
+    g_queued = false;
+    g_refreshing = true;
+    (void)od_action_service(5u * MINUTE_MS);
+    CHECK(od_action_busy() && od_action_stats()->fire_count == 0u);
+    g_refreshing = false;
+    CHECK(od_action_service(5u * MINUTE_MS) == MINUTE_MS && g_led == 1u);
+    CHECK(od_action_service(5u * MINUTE_MS + 1u) == 2000u && g_led == 1u);
+
+    CASE("a newer event replaces the held TIMER and leaves a fresh period");
+    g_queued = true;
+    (void)od_action_service(6u * MINUTE_MS);
+    od_action_trigger(OD_TRIG_HOST, 5u);
+    g_queued = false;
+    (void)od_action_service(8u * MINUTE_MS);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && g_led == 2u);
+    (void)od_action_service(9u * MINUTE_MS - 1u);
+    CHECK(g_led == 2u);
+    (void)od_action_service(9u * MINUTE_MS);
+    CHECK(g_led == 3u && od_action_stats()->last_trigger == OD_TRIG_TIMER);
+
+    CASE("an IRQ between TIMER publication and dispatch wins and leaves a deadline");
+    g_irq_due = true;
+    CHECK(od_action_service(10u * MINUTE_MS) == MINUTE_MS);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && g_led == 4u);
+}
+
+#if OD_CAP_IMGSTORE
+static void test_timer_slot(void)
+{
+    tbl_t t = { .n = 0u };
+    ent(&t, OD_TRIG_TIMER, 1u, true, 1u, ST_SLOT);
+    ent(&t, OD_TRIG_TIMER, 0u, true, 1u, ST_LED);
+    store(&t);
+
+    CASE("a timer starts during a host transfer and spends a full period");
+    g_queue_slot = true;
+    g_host_transfer = true;
+    CHECK(od_action_service(MINUTE_MS) == MINUTE_MS);
+    CHECK(!od_action_busy() && g_slot_attempts == 1u && g_slot == 0u && g_led == 0u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_TIMER && od_action_stats()->fire_count == 1u);
+    g_host_transfer = false;
+    CHECK(od_action_service(2u * MINUTE_MS - 1u) == 1u && g_slot == 0u);
+
+    CASE("an accepted TIMER draw suspends the period until its completion, including after disconnect");
+    (void)od_action_service(2u * MINUTE_MS);
+    CHECK(g_slot == 1u && g_queued && od_action_busy());
+    g_disconnected = false;
+    od_sec2_disconnect();
+    CHECK(g_disconnected && g_queued);
+    g_queued = false;
+    g_refreshing = true;
+    (void)od_action_service(4u * MINUTE_MS);
+    CHECK(g_slot == 1u && od_action_stats()->fire_count == 2u);
+    g_refreshing = false;
+    const uint32_t done = 4u * MINUTE_MS + 540u;
+    od_action_slot_done(done);
+    CHECK(od_action_service(done + MINUTE_MS - 1u) == 1u && g_slot == 1u);
+    (void)od_action_service(done + MINUTE_MS);
+    CHECK(g_slot == 2u && g_queued);
+
+    CASE("a config reload cancels a TIMER draw and establishes a new period");
+    g_reload_ms = done + MINUTE_MS + 350u;
+    store(&t);
+    CHECK(!g_queued && !od_action_busy());
+    od_action_slot_done(g_reload_ms + 100u);
+    CHECK(od_action_service(g_reload_ms + MINUTE_MS - 1u) == 1u && g_slot == 0u);
+    (void)od_action_service(g_reload_ms + MINUTE_MS);
+    CHECK(g_slot == 1u && g_queued);
+
+    CASE("failed or replaced requests use the same completion path");
+    for (unsigned i = 1u; i <= 2u; i++) {
+        const uint32_t end = g_reload_ms + (i + 1u) * MINUTE_MS + i * 40u;
+        g_queued = false;
+        od_action_slot_done(end);
+        CHECK(od_action_service(end + MINUTE_MS - 1u) == 1u && g_slot == i);
+        (void)od_action_service(end + MINUTE_MS);
+        CHECK(g_slot == i + 1u && g_queued);
+    }
+
+    CASE("claim entry drops the pending TIMER draw and starts a fresh period");
+    const uint32_t claim = g_reload_ms + 4u * MINUTE_MS + 500u;
+    CHECK(g_queued);
+    od_action_set_claim_mode(true, claim);
+    CHECK(!g_queued && !od_action_busy());
+    CHECK(od_action_service(claim + 100u) == OD_ACTION_IDLE && g_slot == 3u);
+    od_action_set_claim_mode(false, claim + 200u);
+    CHECK(od_action_service(claim + MINUTE_MS - 1u) == 1u && g_slot == 3u);
+    (void)od_action_service(claim + MINUTE_MS);
+    CHECK(g_slot == 4u && g_queued);
+
+    g_reload_ms = 0u;
+    g_queue_slot = false;
+}
+
+static void test_timer_slot_steps(void)
+{
+    static const uint8_t led_then_draw[][4] = {
+        { OD_EFF_LED, 0x21, 8, 0 }, { OD_EFF_DISPLAY_SLOT, 3, 0, 0 },
+    };
+    static const uint8_t draw_then_led[][4] = {
+        { OD_EFF_DISPLAY_SLOT, 3, 0, 10 }, { OD_EFF_LED, 0x21, 8, 0 },
+    };
+    tbl_t t = { .n = 0u };
+    const uint32_t done = 3u * MINUTE_MS;
+    g_queue_slot = true;
+
+    CASE("TIMER LED followed by a draw starts its next period at draw completion");
+    ent(&t, OD_TRIG_TIMER, 1u, true, 2u, led_then_draw);
+    store(&t);
+    CHECK(od_action_service(MINUTE_MS) == 0u && strcmp(g_fx, "L21/8 ") == 0);
+    (void)od_action_service(MINUTE_MS);
+    CHECK(g_queued && strcmp(g_fx, "L21/8 D3 ") == 0);
+    (void)od_action_service(done);
+    CHECK(od_action_stats()->fire_count == 1u);
+    g_queued = false;
+    od_action_slot_done(done);
+    CHECK(od_action_service(done + MINUTE_MS - 1u) == 1u && g_led == 1u);
+    CHECK(od_action_service(done + MINUTE_MS) == 0u && g_led == 2u);
+
+    CASE("TIMER delayed LED can run while its draw is pending and leaves the draw deadline");
+    t.n = 0u;
+    ent(&t, OD_TRIG_TIMER, 1u, true, 2u, draw_then_led);
+    store(&t);
+    CHECK(od_action_service(MINUTE_MS) == 100u && g_queued && strcmp(g_fx, "D3 ") == 0);
+    CHECK(od_action_service(MINUTE_MS + 99u) == 1u && g_led == 0u);
+    CHECK(od_action_service(MINUTE_MS + 100u) == OD_ACTION_IDLE);
+    CHECK(g_queued && strcmp(g_fx, "D3 L21/8 ") == 0);
+    (void)od_action_service(done);
+    CHECK(od_action_stats()->fire_count == 1u);
+    g_queued = false;
+    od_action_slot_done(done);
+    CHECK(od_action_service(done + MINUTE_MS - 1u) == 1u && g_slot == 1u);
+    CHECK(od_action_service(done + MINUTE_MS) == 100u && g_slot == 2u);
+    g_queue_slot = false;
+}
+#endif
 
 static void check_support(uint8_t trigger, uint8_t effect, bool supported)
 {
@@ -712,7 +970,7 @@ static void test_support(void)
     check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_NEXT, false);
     check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_SHUFFLE, false);
     check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_PREV, false);
-    check_support(OD_ACTION_TRIG_TIMER, OD_EFF_LED, false);
+    check_support(OD_ACTION_TRIG_TIMER, OD_EFF_LED, true);
     check_support(OD_ACTION_TRIG_WAKE, OD_EFF_LED, false);
 
     CASE("ACTION_INFO entry and support counts each wrap modulo 256");
@@ -757,8 +1015,17 @@ int main(void)
     test_cmd_handlers();
     test_hold_and_invalidate();
     test_support();
+    test_timer_selection();
+    test_timer_malformed();
+    test_timer_hold();
+#if OD_CAP_IMGSTORE
+    test_timer_slot();
+    test_timer_slot_steps();
+#endif
 #if OD_ESP32_LOW_BATTERY
     CASE("ESP32 runtime low-battery sleep waits for a held action");
+    const tbl_t empty = { .n = 0u };
+    store(&empty);
     CHECK(test_esp32_low_battery() == 0);
 #endif
     printf("action: %u known bugs\n", fx_xfail_count);

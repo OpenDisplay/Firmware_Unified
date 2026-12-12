@@ -11,14 +11,25 @@
 
 static od_action_stats_t s_stats;
 
+enum {
+    TIMER_ARMED,
+    TIMER_HELD,
+    TIMER_DRAW,
+};
+
+#define TIMER_MINUTE_MS 60000u
+
 /* The entry currently running. Offsets into the packet body, not a copy: the table
  * stays in flash and is read a step at a time. */
 static struct {
-    bool     running;
+    uint32_t next_ms;
+    uint32_t timer_start_ms;
     uint16_t entry_off;     /* body offset of the entry header */
+    uint16_t timer_minutes;
     uint8_t  step;
     uint8_t  step_count;
-    uint32_t next_ms;
+    uint8_t  timer_state;
+    bool     running;
 } s_run;
 
 /* Set by od_action_trigger, consumed by the service tick. Kept as a pending
@@ -33,6 +44,19 @@ typedef struct {
 static action_event_t s_held;
 static bool s_claim_mode;
 
+static void timer_restart(uint32_t now_ms)
+{
+    s_run.timer_state = TIMER_ARMED;
+    s_run.timer_start_ms = now_ms;
+}
+
+void od_action_slot_done(uint32_t now_ms)
+{
+    if (s_run.timer_state == TIMER_DRAW) {
+        timer_restart(now_ms);
+    }
+}
+
 /* All work invalidated here shares the publishing lock. The runner and the
  * display queue are otherwise owned by the main loop. */
 static void invalidate(bool reset_slideshow)
@@ -42,11 +66,14 @@ static void invalidate(bool reset_slideshow)
     od_action_app_invalidate(reset_slideshow);
 }
 
-void od_action_set_claim_mode(bool active)
+void od_action_set_claim_mode(bool active, uint32_t now_ms)
 {
     const uint32_t key = od_action_app_lock();
     if (active && !s_claim_mode) {
         invalidate(false);
+        if (s_run.timer_state != TIMER_ARMED) {
+            timer_restart(now_ms);
+        }
     }
     s_claim_mode = active;
     od_action_app_unlock(key);
@@ -72,6 +99,39 @@ static action_event_t take_event(void)
     s_held.trigger = OD_TRIG_NONE;
     od_action_app_unlock(key);
     return event;
+}
+
+/* Use elapsed time because a 65535-minute interval exceeds INT32_MAX.
+ * A running TIMER can still queue a draw or restart the period in a later step. */
+static uint32_t timer_remaining(uint32_t now_ms)
+{
+    if (s_run.timer_minutes == 0u || s_run.timer_state != TIMER_ARMED ||
+        (s_run.running && s_stats.last_trigger == OD_TRIG_TIMER)) {
+        return OD_ACTION_IDLE;
+    }
+    const uint32_t period = s_run.timer_minutes * TIMER_MINUTE_MS;
+    const uint32_t elapsed = now_ms - s_run.timer_start_ms;
+    return elapsed < period ? period - elapsed : 0u;
+}
+
+static void timer_poll(uint32_t now_ms)
+{
+    if (s_run.timer_state != TIMER_HELD && timer_remaining(now_ms) != 0u) {
+        return;
+    }
+    const bool can_start = !s_run.running && !od_action_app_display_busy();
+    const uint32_t key = od_action_app_lock();
+    if (s_run.timer_state == TIMER_HELD) {
+        /* A newer event may have replaced the held expiry. */
+        if (s_held.trigger != OD_TRIG_TIMER) {
+            timer_restart(now_ms);
+        }
+    } else if (!can_start || s_held.trigger == OD_TRIG_NONE) {
+        /* Let a ready event start first. The overdue TIMER can post on the next pass. */
+        s_held = (action_event_t){ .trigger = OD_TRIG_TIMER, .arg = s_run.timer_minutes };
+        s_run.timer_state = TIMER_HELD;
+    }
+    od_action_app_unlock(key);
 }
 
 static const od_cfg_entry_t *table(void)
@@ -121,7 +181,8 @@ static bool trigger_known(uint8_t t)
         return od_action_app_temperature_c() != INT8_MIN;
     }
     /* BUTTON_LONG is defined but no target emits it yet: report it inactive, not active. */
-    return t >= OD_TRIG_BOOT && t <= OD_TRIG_HOST && t != OD_TRIG_BUTTON_LONG;
+    return t == OD_TRIG_TIMER ||
+           (t >= OD_TRIG_BOOT && t <= OD_TRIG_HOST && t != OD_TRIG_BUTTON_LONG);
 }
 
 /* Temperature edge state, ONE PAIR OF BITS PER TEMPERATURE ENTRY (by its ordinal among the
@@ -142,7 +203,6 @@ static bool trigger_known(uint8_t t)
 static struct {
     uint16_t known;
     uint16_t inside;
-    bool     polled;
     uint32_t next_poll_ms;
 } s_temp;
 
@@ -158,10 +218,9 @@ static bool temp_inside(int8_t t, uint16_t arg, bool was_inside)
 /* Poll every temperature entry and fire the ones whose window this sample just crossed. */
 static void temp_poll(uint32_t now_ms)
 {
-    if (s_temp.polled && (int32_t)(now_ms - s_temp.next_poll_ms) < 0) {
+    if ((int32_t)(now_ms - s_temp.next_poll_ms) < 0) {
         return;
     }
-    s_temp.polled = true;
     s_temp.next_poll_ms = now_ms + TEMP_POLL_MS;
 
     const int8_t t = od_action_app_temperature_c();
@@ -203,15 +262,19 @@ static void temp_poll(uint32_t now_ms)
 /* Walk the table once, counting. Also the validator: a fault found here drops one
  * entry, never the table, so one bad entry cannot silence the rest -- unless its entry_len
  * cannot be trusted to find the next one (entry_at), which ends the walk. */
-static void reload(bool reset_slideshow)
+static void reload(bool reset_slideshow, uint32_t now_ms)
 {
     const uint32_t key = od_action_app_lock();
     invalidate(reset_slideshow);
+    timer_restart(now_ms);
+    s_run.timer_minutes = 0u;
     od_action_app_unlock(key);
 
     const od_cfg_entry_t *e = table();
     memset(&s_stats, 0, sizeof s_stats);
-    memset(&s_temp, 0, sizeof s_temp);
+    s_temp.known = 0u;
+    s_temp.inside = 0u;
+    s_temp.next_poll_ms = now_ms;
 
     if (e == NULL) {
         return;
@@ -223,6 +286,7 @@ static void reload(bool reset_slideshow)
         s_stats.tables++;
     }
     uint16_t off = 0u;
+    bool timer_selected = false;
     for (;;) {
         uint8_t h[OD_ACTION_ENTRY_HDR] = { 0 };
         bool ok = false;
@@ -243,6 +307,11 @@ static void reload(bool reset_slideshow)
             continue;
         }
         s_stats.entries++;
+        /* A selected zero period disables TIMER even if a later entry has a period. */
+        if (!timer_selected && trig == OD_TRIG_TIMER && steps != 0u && (h[4] & 0x01u) != 0u) {
+            s_run.timer_minutes = (uint16_t)(h[2] | ((uint16_t)h[3] << 8));
+            timer_selected = true;
+        }
 
         bool runnable = trigger_known(trig);
         for (uint8_t i = 0; i < steps && runnable; i++) {
@@ -272,14 +341,14 @@ static void reload(bool reset_slideshow)
                 (unsigned)s_stats.inactive, (unsigned)s_stats.rejected);
 }
 
-void od_action_reload(void) { reload(true); }
-void od_action_reload_retained(void) { reload(false); }
+void od_action_reload(uint32_t now_ms) { reload(true, now_ms); }
+void od_action_reload_retained(uint32_t now_ms) { reload(false, now_ms); }
 
 const od_action_stats_t *od_action_stats(void) { return &s_stats; }
 
 void od_action_trigger(uint8_t trigger, uint16_t arg)
 {
-    if (trigger == OD_TRIG_NONE) {
+    if (trigger == OD_TRIG_NONE || trigger == OD_TRIG_TIMER) {
         return;
     }
     const uint32_t key = od_action_app_lock();
@@ -308,7 +377,7 @@ static int32_t find_entry(uint8_t trigger, uint16_t arg, uint8_t *steps_out)
 
         /* arg 0 on the entry means "any". A BUTTON_PRESS arg is a pin MASK, so it matches
          * any button in it; every other trigger matches its arg exactly. */
-        const bool arg_ok = targ == 0u || targ == arg
+        const bool arg_ok = targ == arg || (trigger != OD_TRIG_TIMER && targ == 0u)
                             || (trigger == OD_TRIG_BUTTON_PRESS && (targ & arg) != 0u);
         if (ok && h[5] != 0u && enabled && h[1] == trigger && arg_ok) {
             *steps_out = h[5];
@@ -330,27 +399,34 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
         s_run.running = false;
         return;
     }
+    bool queued = false;
     switch (effect_known(st[0]) ? st[0] : OD_EFF_NONE) {
     case OD_EFF_LED:          od_action_app_led(st[1], st[2]); break;
     case OD_EFF_LED_STOP:     od_action_app_led_stop();        break;
-    case OD_EFF_DISPLAY_SLOT: od_action_app_display_slot(st[1]); break;
+    case OD_EFF_DISPLAY_SLOT: queued = od_action_app_display_slot(st[1]); break;
     case OD_EFF_BUZZER:       od_action_app_buzzer(st[1]);     break;
     default: break;           /* OD_EFF_NONE, and anything unknown: delay only */
+    }
+    if (s_stats.last_trigger == OD_TRIG_TIMER) {
+        if (queued) {
+            s_run.timer_state = TIMER_DRAW;
+        } else if (s_run.timer_state != TIMER_DRAW) {
+            timer_restart(now_ms);
+        }
     }
     /* 10 ms per unit. The delay applies AFTER the effect, so a one-step entry
      * with a non-zero delay still returns promptly and does not pin the loop. */
     s_run.next_ms = now_ms + ((uint32_t)st[3] * 10u);
 }
 
-uint32_t od_action_service(uint32_t now_ms)
+static uint32_t service_steps(uint32_t now_ms)
 {
-    if (s_claim_mode) {
-        return OD_ACTION_IDLE;
-    }
-    temp_poll(now_ms);
-
     if (!s_run.running && !od_action_app_display_busy()) {
         const action_event_t event = take_event();
+        if (s_run.timer_state == TIMER_HELD) {
+            /* The expiry was consumed or replaced before take_event acquired the lock. */
+            timer_restart(now_ms);
+        }
         if (event.trigger != OD_TRIG_NONE) {
             uint8_t steps = 0u;
             const int32_t off = find_entry(event.trigger, event.arg, &steps);
@@ -392,11 +468,23 @@ uint32_t od_action_service(uint32_t now_ms)
 
     run_step(e, s_run.entry_off, s_run.step, now_ms);
     s_run.step++;
-    if (s_run.step >= s_run.step_count) {
+    if (!s_run.running || s_run.step >= s_run.step_count) {
         s_run.running = false;
         return event_held() && !od_action_app_display_busy() ? 0u : OD_ACTION_IDLE;
     }
     /* Always a bounded return, never 0 forever: even an all-zero-delay table
      * yields between steps and finishes in step_count passes. */
     return (s_run.next_ms > now_ms) ? (s_run.next_ms - now_ms) : 0u;
+}
+
+uint32_t od_action_service(uint32_t now_ms)
+{
+    if (s_claim_mode) {
+        return OD_ACTION_IDLE;
+    }
+    temp_poll(now_ms);
+    timer_poll(now_ms);
+    const uint32_t step_due = service_steps(now_ms);
+    const uint32_t timer_due = timer_remaining(now_ms);
+    return step_due < timer_due ? step_due : timer_due;
 }

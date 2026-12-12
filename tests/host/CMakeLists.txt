@@ -1514,7 +1514,7 @@ target_compile_definitions(od_esp32_imgstore_test PRIVATE OD_CAP_IMGSTORE=1 OD_S
 target_link_libraries(od_esp32_imgstore_test od_shared)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
-add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp
+add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/communication.cpp
     ../../targets/esp32-idf/src/display_service.cpp
     ../../targets/esp32-idf/src/od_cmd_reply.cpp

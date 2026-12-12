@@ -7,6 +7,7 @@
  * fakes below record where each byte went; the panel shim, the image store and the target
  * glue are fakes, the display file is the production one. */
 
+#include "od_action.h"
 #include "od_cmd_test_ctx.h"
 #include "od_cmd_app.h"
 #include "od_store.h"
@@ -24,7 +25,13 @@
 #include <stdio.h>
 #include <string.h>
 
-static unsigned s_checks, s_failures;
+static unsigned s_checks, s_failures, s_slot_done;
+
+void od_action_slot_done(uint32_t now_ms)
+{
+    (void)now_ms;
+    ++s_slot_done;
+}
 
 static void check(int condition, const char *what)
 {
@@ -296,6 +303,27 @@ static void test_slot_draw_preserves_preload(void)
           memcmp(s_upload, s_stored, s_slot.payload_len) == 0, "upload bypasses the panel");
 }
 
+static void test_slot_completion(void)
+{
+    set_panel(OD_COLOR_SCHEME_BWR, 200u, 40u);
+    (void)store_frame(OD_COLOR_SCHEME_BWR, 200u, 40u);
+    const unsigned done = s_slot_done;
+    check(od_display_from_slot_arm(0u), "queue a slot");
+    check(od_display_from_slot_arm(0u) && s_slot_done == done + 1u,
+          "replacing a queued slot completes the previous request");
+    opendisplay_display_abort();
+    check(opendisplay_display_config_busy() && s_slot_done == done + 1u,
+          "transport abort preserves the queued slot");
+    opendisplay_display_service();
+    check(s_finish_calls == 1u && s_slot_done == done + 2u,
+          "the retained slot completes after refresh");
+    check(od_display_from_slot_arm(0u), "queue a slot before it becomes invalid");
+    s_slot.state = OD_SLOT_FREE;
+    opendisplay_display_service();
+    check(s_finish_calls == 1u && s_slot_done == done + 3u,
+          "a failure before refresh still completes the request");
+}
+
 static unsigned s_config_saves;
 
 bool saveConfig(uint8_t *data, uint32_t len)
@@ -362,6 +390,7 @@ int main(void)
     test_single_plane_slot_draw_unchanged();
     test_slot_draw_leaves_display_idle();
     test_slot_draw_preserves_preload();
+    test_slot_completion();
     test_config_commit_busy();
 
     printf("silabs slot draw: %u checks, %u failures\n", s_checks, s_failures);
