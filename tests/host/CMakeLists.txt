@@ -688,6 +688,7 @@ add_test(NAME sleep_hold COMMAND od_sleep_hold_test)
 # on the bench exercises (CS_SELECT, READ/WRITE_SCRATCH) and the refuse-before-any-I/O rule.
 # od_epd.c is compiled in directly: it is the APP_EPD tier, which od_shared does not take.
 add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c)
+target_compile_definitions(od_epd_seq_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1)
 target_link_libraries(od_epd_seq_test od_shared)
 add_test(NAME epd_seq COMMAND od_epd_seq_test)
 
@@ -729,6 +730,7 @@ add_executable(od_display_test display_test.c boot_key_stub.c
     ../../shared/core/od_cfg_index.c
     od_log_test_stub.c
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
+target_compile_definitions(od_display_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1)
 target_link_libraries(od_display_test od_shared)
 add_test(NAME display COMMAND od_display_test)
 

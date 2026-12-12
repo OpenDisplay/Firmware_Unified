@@ -387,6 +387,11 @@ static inline void fx_bus_delay(uint32_t ms)
 static inline uint32_t fx_bus_now(void) { return fx_clock_ms; }
 static inline bool fx_bus_faulted(void) { return fx_bus_fault; }
 
+#if OD_EPD_WITH_CANDIDATE_ESC
+static int8_t fx_temperature_c = OD_EPD_CFG_TEMP_UNKNOWN;
+static inline int8_t fx_bus_temperature(void) { return fx_temperature_c; }
+#endif
+
 static const od_epd_cfg_bus_t FX_BUS = {
     .cmd = fx_bus_cmd,
     .data = fx_bus_data,
@@ -395,6 +400,9 @@ static const od_epd_cfg_bus_t FX_BUS = {
     .delay_ms = fx_bus_delay,
     .now_ms = fx_bus_now,
     .faulted = fx_bus_faulted,
+#if OD_EPD_WITH_CANDIDATE_ESC
+    .temperature_c = fx_bus_temperature,
+#endif
 };
 
 static inline void fx_bus_clear(void)

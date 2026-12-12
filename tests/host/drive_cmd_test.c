@@ -934,6 +934,78 @@ static void store_rect_cfg(void)
     fx_cfg_store(&c);
 }
 
+static void test_candidate_escapes(void)
+{
+    static const uint8_t panel[] = { 0, 1, 1, 100, 0, 0, 0, 0, 1, 2, 3, 0, 0 };
+    static const uint8_t plain[] = { 1, 0x10, 0, 3, 0, 0 };
+    static const uint8_t pixel[] = { 0, 0x0E, 0, 3, 0, 0, 1, 0x10, 0, 3, 0, 0 };
+    static const uint8_t temp[] = { 1, 0x10, 0, 3, 0, 0x0F, 0xE6, 1, 10, 0xE8, 0xEE };
+    static const struct { const uint8_t *seq; uint8_t len; } modes[] = {
+        { plain, sizeof plain }, { pixel, sizeof pixel }, { temp, sizeof temp },
+    };
+    fx_cfg_t c;
+
+    g_disp = fx_display(0u, 16u, 4u, OD_COLOR_SCHEME_MONO);
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_legacy_head(&c, &g_disp);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
+    for (uint8_t i = 0u; i < 3u; i++) {
+        memset(g_b, 0, 37u);
+        g_b[1] = i;
+        g_b[14] = 0xFFu;
+        g_b[15] = 1u;
+        memset(&g_b[19], 0xFF, 8u);
+        g_b[35] = modes[i].len;
+        memcpy(&g_b[37], modes[i].seq, modes[i].len);
+        const uint16_t tail = put_tail(&g_b[37u + modes[i].len], AREA, 0u);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, g_b, 37u + modes[i].len + tail);
+    }
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+
+#if OD_EPD_WITH_CANDIDATE_ESC
+    CASE("one transformed plane has identical START and DATA replies and frame size");
+    const uint8_t frame[8] = { 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5 };
+    od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){ OD_ORIGIN_BLE, 1u }, &g_res, 5u, false);
+    g_temp = 11;
+    for (uint8_t mode = 0u; mode < 2u; mode++) {
+        const uint8_t req[9] = { mode, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 8, 0, 0, 0 };
+        const uint8_t ack[] = { RESP_ACK, RESP_DRIVE_WRITE_START, mode, 1u, 11u };
+        CHECK(start(req, sizeof req) == OD_CMD_OK && reply_is(ack, sizeof ack));
+        const uint8_t data_req[5] = { mode, 0, 0, 0, 0 };
+        CHECK(start(data_req, sizeof data_req) == OD_CMD_OK && reply_is(ack, sizeof ack));
+        CHECK(g_stream.total_bytes == sizeof frame && g_stream.passes == 1u);
+        const uint8_t data_ack[] = { RESP_ACK, RESP_DIRECT_WRITE_DATA_ACK };
+        CHECK(od_xfer_data(&ctx, od_span_make(frame, 3u)) == OD_CMD_OK);
+        CHECK(reply_is(data_ack, sizeof data_ack));
+        CHECK(od_xfer_data(&ctx, od_span_make(frame + 3u, sizeof frame - 3u)) == OD_CMD_OK);
+        CHECK(reply_is(data_ack, sizeof data_ack));
+        CHECK(fx_data_bytes == sizeof frame * (mode == 0u ? 1u : 2u));
+        CHECK(strstr(fx_trace, mode == 0u ? "D a5 a5 a5\n" : "D cc 33 cc 33 cc 33\n") != NULL);
+    }
+    CASE("PIXEL_XFORM refuses a narrowed RECT before sending any step");
+    uint8_t rect[17];
+    g_displayed_etag = 0x11223344u;
+    size_t n = rect_start(rect, 1u, RECT_CLAIM, g_displayed_etag, 8u, 0u, 8u, 4u);
+    CHECK(start(rect, n) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, 1u)));
+    CHECK(fx_cmd_count == 0u && fx_reset_count == 0u);
+    CASE("PIXEL_XFORM accepts a RECT covering the whole panel");
+    g_displayed_etag = 0x11223344u;
+    n = rect_start(rect, 1u, RECT_CLAIM, g_displayed_etag, 0u, 0u, 16u, 4u);
+    CHECK(start(rect, n) == OD_CMD_OK);
+#else
+    CASE("both compiled-out escapes give SEQ_UNSUPPORTED with no sequence I/O");
+    for (uint8_t mode = 1u; mode < 3u; mode++) {
+        const uint8_t req[5] = { mode, 0, 0, 0, 0 };
+        CHECK(start(req, sizeof req) == OD_CMD_NACK);
+        CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, mode)));
+        CHECK(fx_cmd_count == 0u && fx_reset_count == 0u && !od_xfer_active());
+    }
+#endif
+    od_xfer_reset();
+    od_drive_app_abort();
+}
+
 static void test_start_rect(void)
 {
     uint8_t b[24];
@@ -1346,6 +1418,7 @@ int main(void)
     test_start_sizes();
     test_start_etag();
     test_start_rect();
+    test_candidate_escapes();
     test_spi_raw();
     printf("drive_cmd: %u known bugs\n", fx_xfail_count);
 #if OD_DRIVE_NATIVE

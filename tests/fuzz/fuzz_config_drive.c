@@ -180,6 +180,9 @@ static void drive(uint8_t ctl, int8_t temp, unsigned pause_what)
 
     fx_bus_clear();
     fx_busy_level = (ctl & 0x40u) ? 1 : -1;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    fx_temperature_c = temp;
+#endif
 #if OD_CAP_PANEL_CANDIDATES
     if (!od_epd_cfg_load_for_drive(&d, &FX_BUS, (ctl & 0x20u) != 0u)) {
 #else

@@ -646,6 +646,9 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     s_io.cs_select = (bus->cs_select != NULL && d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
                    ? io_cs_select : NULL;
     s_io.read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    s_io.temperature_c = bus->temperature_c;
+#endif
 
     if (od_epd_init(&s_epd, &s_desc, &s_io) != OD_EPD_RC_OK) {
         return load_result(LOAD_INIT);
@@ -810,17 +813,38 @@ bool od_epd_cfg_finish_with_tail(uint8_t mode)
     return s_last_rc == OD_EPD_RC_OK && !bus_faulted();
 }
 
+#if OD_EPD_WITH_CANDIDATE_ESC
+static bool begin_pass(uint8_t pass, bool allow_fast_tail)
+#else
 bool od_epd_cfg_begin_pass(uint8_t pass)
+#endif
 {
     if (!s_loaded) {
         s_last_rc = OD_EPD_RC_ARG;
         return false;
     }
     set_in_pass(true);   /* before the walk reads the stored sequence */
+#if OD_EPD_WITH_CANDIDATE_ESC
+    const int tail_mode = allow_fast_tail ? od_epd_cfg_find_mode("fast") : -1;
+    s_last_rc = od_epd_begin_pass_with_tail(&s_epd, pass, tail_mode);
+#else
     s_last_rc = od_epd_begin_pass(&s_epd, pass);
+#endif
     set_in_pass(s_last_rc == OD_EPD_RC_OK && !bus_faulted());
     return s_in_pass;
 }
+
+#if OD_EPD_WITH_CANDIDATE_ESC
+bool od_epd_cfg_begin_pass(uint8_t pass)
+{
+    return begin_pass(pass, false);
+}
+
+bool od_epd_cfg_begin_pass_with_fast_tail(void)
+{
+    return begin_pass(0u, true);
+}
+#endif
 
 void od_epd_cfg_raw_detach(void)
 {

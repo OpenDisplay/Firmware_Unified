@@ -6,7 +6,14 @@
  */
 #include "od_epd.h"
 #include "od_epd_lut.h"
-#include "opendisplay_structs.h" /* OD_STATIC_ASSERT only */
+#include "opendisplay_structs.h"
+
+#if OD_EPD_WITH_CANDIDATE_ESC
+#include "od_span.h"
+
+OD_STATIC_ASSERT(5u + 2u * OD_SEQ_TEMP_PATCH_MAX <= OD_EPD_SEQ_WINDOW,
+                 "the window must hold a complete TEMP_PATCH step");
+#endif
 
 #include <string.h>
 
@@ -99,6 +106,9 @@ static int esc_arg_bytes(uint8_t esc)
         case OD_EPD_ESC_WRITE_SCRATCH: return 3;
         case OD_EPD_ESC_LUT_SLICE:     return 4;
         case OD_EPD_ESC_FILL:          return 3;
+#if OD_EPD_WITH_CANDIDATE_ESC
+        case OD_EPD_ESC_PIXEL_XFORM:   return 4;
+#endif
         default:                       return -1;
     }
 }
@@ -130,6 +140,9 @@ static void seq_open(od_epd_t *e, uint8_t src, uint8_t mode, uint16_t len)
     e->seq_pos = 0u;
     e->seq_win_off = 0u;
     e->seq_win_n = 0u;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    e->pixel_map_set = false;
+#endif
 }
 
 static bool config_moved(const od_epd_t *e)
@@ -247,7 +260,24 @@ static int step_decode(od_epd_t *e, uint16_t i, step_t *st)
 #endif
         return OD_OK;
     }
-    args = esc_arg_bytes(st->esc);
+#if OD_EPD_WITH_CANDIDATE_ESC
+    if (st->esc == OD_EPD_ESC_TEMP_PATCH) {
+        if (e->io->temperature_c == NULL) {
+            return OD_ERR_UNSUP;
+        }
+        if ((p = seq_at(e, i, 4u, &rc)) == NULL) {
+            return rc;
+        }
+        st->cnt = p[3];
+        if (st->cnt == 0u || st->cnt > OD_SEQ_TEMP_PATCH_MAX) {
+            return OD_ERR_SEQ;
+        }
+        args = 3 + 2 * st->cnt;
+    } else
+#endif
+    {
+        args = esc_arg_bytes(st->esc);
+    }
     if (args < 0) {
         /* Unknown escape -- including the reserved 0x80+ length-carrying range, which this
          * executor does not implement either. Refusing the WHOLE sequence at validation
@@ -284,9 +314,33 @@ static int step_decode(od_epd_t *e, uint16_t i, step_t *st)
         case OD_EPD_ESC_SET_PIN:       return a[1] > 2u ? OD_ERR_SEQ : OD_OK;   /* 0, 1, 2 = Hi-Z */
         case OD_EPD_ESC_FILL:          return ((a[2] & 0x03u) > 2u || (a[2] & 0x7Cu) != 0u)
                                               ? OD_ERR_SEQ : OD_OK;
+#if OD_EPD_WITH_CANDIDATE_ESC
+        case OD_EPD_ESC_PIXEL_XFORM:
+            for (size_t k = 0u; k < sizeof e->pixel_map; k++) {
+                if (a[k] > 3u) {
+                    return OD_ERR_UNSUP;
+                }
+            }
+            return OD_OK;
+        case OD_EPD_ESC_TEMP_PATCH:
+            for (uint8_t k = 1u; k < st->cnt; k++) {
+                if ((int8_t)a[2u * k] >= (int8_t)a[2u * k + 2u]) {
+                    return OD_ERR_SEQ;
+                }
+            }
+            return OD_OK;
+#endif
         default:                       return OD_OK;
     }
 }
+
+#if OD_EPD_WITH_WINDOW || OD_EPD_WITH_CANDIDATE_ESC
+static bool window_is_panel(const od_epd_t *e)
+{
+    return e->win_x == 0u && e->win_y == 0u &&
+           e->win_w == e->desc->width && e->win_h == e->desc->height;
+}
+#endif
 
 int od_epd_validate(od_epd_t *e)
 {
@@ -309,6 +363,11 @@ int od_epd_validate(od_epd_t *e)
     e->seq_tail = 0u;
     uint8_t halves = 0u;
     bool whole_image = false;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    bool pixel_xform = false;
+    bool transformed_marker = false;
+    e->seq_temp_patch = 0u;
+#endif
 
     while (i < e->seq_len) {
         if (++steps > OD_EPD_MAX_SEQ_STEPS) {
@@ -328,6 +387,10 @@ int od_epd_validate(od_epd_t *e)
                     return rc;
                 }
                 cmd = p[1];
+#if OD_EPD_WITH_CANDIDATE_ESC
+            } else if (st.esc == OD_EPD_ESC_TEMP_PATCH) {
+                cmd = st.a[0];
+#endif
             } else if (st.esc == OD_EPD_ESC_WRITE_SCRATCH) {
                 cmd = st.a[0];
             } else if ((st.esc == OD_EPD_ESC_WAVE || st.esc == OD_EPD_ESC_WINDOW) &&
@@ -349,6 +412,21 @@ int od_epd_validate(od_epd_t *e)
             if (st.esc == OD_EPD_SEQ_END) {
                 break;
             }
+#if OD_EPD_WITH_CANDIDATE_ESC
+            if (st.esc == OD_EPD_ESC_PIXEL_XFORM) {
+                if (e->desc == NULL || !window_is_panel(e)) {
+                    return OD_ERR_UNSUP;
+                }
+                pixel_xform = true;
+            } else if (st.esc == OD_EPD_ESC_IMAGE && pixel_xform) {
+                if (transformed_marker) {
+                    return OD_ERR_UNSUP;   /* this executor has no plane buffer */
+                }
+                transformed_marker = true;
+            } else if (st.esc == OD_EPD_ESC_TEMP_PATCH) {
+                e->seq_temp_patch = i;
+            }
+#endif
             if (st.esc == OD_EPD_ESC_IMAGE || st.esc == OD_EPD_ESC_IMAGE_SLICE) {
                 e->seq_tail = i;
                 if (st.esc == OD_EPD_ESC_IMAGE_SLICE && st.a[1] > e->seq_slice_of) {
@@ -503,6 +581,41 @@ static int run_plain(od_epd_t *e, uint16_t i, uint8_t n)
     return OD_OK;
 }
 
+#if OD_EPD_WITH_CANDIDATE_ESC
+static uint8_t temp_patch_value(od_span_t args, uint8_t n, int8_t temp)
+{
+    if (temp == OD_EPD_TEMP_UNKNOWN) {
+        return args.p[args.n - 1u];
+    }
+    uint8_t k = 0u;
+    while (k + 1u < n && temp > (int8_t)args.p[2u * k + 2u]) {
+        k++;
+    }
+    return args.p[2u * k + 3u];
+}
+
+static void write_transformed_image(od_epd_t *e, od_span_t image)
+{
+    uint8_t packed[64];
+    while (!od_span_is_empty(image)) {
+        od_span_t chunk = od_span_take(image, sizeof packed / 2u);
+        for (size_t i = 0u; i < chunk.n; i++) {
+            uint8_t bits = chunk.p[i];
+            for (size_t j = 0u; j < 2u; j++) {
+                uint8_t pixels = 0u;
+                for (unsigned k = 0u; k < 4u; k++) {
+                    pixels = (uint8_t)((pixels << 2) | e->pixel_map[bits >> 7]);
+                    bits <<= 1;
+                }
+                packed[2u * i + j] = pixels;
+            }
+        }
+        e->io->data(packed, 2u * chunk.n);
+        image = od_span_drop(image, chunk.n);
+    }
+}
+#endif
+
 static int run_sequence(od_epd_t *e)
 {
     const uint16_t len = e->seq_len;
@@ -539,6 +652,9 @@ static int run_sequence(od_epd_t *e)
             case OD_EPD_ESC_IMAGE_SLICE:
                 e->img_part = st.esc == OD_EPD_ESC_IMAGE_SLICE ? a[0] : 0u;
                 e->img_of = st.esc == OD_EPD_ESC_IMAGE_SLICE ? a[1] : 1u;
+#if OD_EPD_WITH_CANDIDATE_ESC
+                e->image_transformed = st.esc == OD_EPD_ESC_IMAGE && e->pixel_map_set;
+#endif
                 e->seq_pos = (uint16_t)(i + st.size);
                 return 1;        /* caller streams frame_bytes / img_of bytes, then resumes */
             case OD_EPD_ESC_BUSY:
@@ -593,6 +709,19 @@ static int run_sequence(od_epd_t *e)
                 run_fill(e, a[0], a[1], a[2]);
                 break;
 #endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+            case OD_EPD_ESC_PIXEL_XFORM:
+                memcpy(e->pixel_map, a, sizeof e->pixel_map);
+                e->pixel_map_set = true;
+                break;
+            case OD_EPD_ESC_TEMP_PATCH: {
+                const uint8_t value =
+                    temp_patch_value(od_span_make(a, st.size - 2u), st.cnt, e->pass_temp_c);
+                e->io->cmd(a[0]);
+                e->io->data(&value, 1u);
+                break;
+            }
+#endif
             default:   /* SUBST, WINDOW: one command built from (kind, value) pairs */
                 for (uint8_t k = 0; k < st.cnt; k++) {
                     const uint8_t kind = a[k * 2u];
@@ -633,6 +762,9 @@ int od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io)
     memset(e, 0, sizeof(*e));
     e->desc = d;
     e->io = io;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;
+#endif
     return OD_OK;
 }
 
@@ -693,12 +825,6 @@ void od_epd_set_window(od_epd_t *e, uint16_t x, uint16_t y, uint16_t w, uint16_t
 }
 
 #if OD_EPD_WITH_WINDOW
-static bool window_is_panel(const od_epd_t *e)
-{
-    return e->win_x == 0u && e->win_y == 0u &&
-           e->win_w == e->desc->width && e->win_h == e->desc->height;
-}
-
 /* After od_epd_validate(): whether the sequence can draw the window. */
 static bool window_drawable(const od_epd_t *e)
 {
@@ -744,7 +870,29 @@ int od_epd_check_pass(od_epd_t *e, uint8_t pass)
     return vrc;
 }
 
+#if OD_EPD_WITH_CANDIDATE_ESC
+static bool tail_has_temp_patch(od_epd_t *e, int mode)
+{
+    od_epd_mode_t tail;
+
+    if (mode < 0 || mode >= e->desc->mode_count || mode == e->mode ||
+        e->io->temperature_c == NULL || !e->io->mode_read((uint8_t)mode, &tail)) {
+        return false;
+    }
+    seq_open(e, SRC_MODE, (uint8_t)mode, tail.seq_len);
+    return od_epd_validate(e) == OD_OK && e->seq_tail != 0u &&
+           e->seq_temp_patch > e->seq_tail;
+}
+
 int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
+{
+    return od_epd_begin_pass_with_tail(e, pass, -1);
+}
+
+int od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode)
+#else
+int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
+#endif
 {
     const od_epd_mode_t *m = &e->active;
 
@@ -758,8 +906,15 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
     e->paused = false;
     e->io_started = false;
     e->slept_on_fail = false;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;
+#endif
     e->gen_on = e->io->config_gen != NULL;
     e->gen = e->gen_on ? e->io->config_gen() : 0u;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    /* FAST can replace the tail after upload, so check it before starting the pass. */
+    const bool tail_needs_temp = tail_has_temp_patch(e, tail_mode);
+#endif
     seq_open(e, SRC_MODE, e->mode, m->seq_len);
 
     /* Capability + structure pre-scan BEFORE any panel I/O, over the same reader the walk
@@ -774,6 +929,11 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
 #if OD_EPD_WITH_WINDOW
     if (!window_drawable(e)) {
         return OD_ERR_UNSUP;
+    }
+#endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+    if (e->seq_temp_patch != 0u || tail_needs_temp) {
+        e->pass_temp_c = e->io->temperature_c();
     }
 #endif
     seq_start(e);
@@ -821,6 +981,12 @@ int od_epd_write_image_chunk(od_epd_t *e, const uint8_t *buf, size_t n)
     if (!e->paused) {
         return OD_ERR_STATE;
     }
+#if OD_EPD_WITH_CANDIDATE_ESC
+    if (e->image_transformed) {
+        write_transformed_image(e, od_span_make(buf, n));
+        return OD_OK;
+    }
+#endif
     if (n) {
         e->io->data(buf, n);   /* streamed; never buffered */
     }
@@ -935,6 +1101,9 @@ int od_epd_sleep(od_epd_t *e)
     }
     seq_start(e);
     rc = run_sequence(e);
+#if OD_EPD_WITH_CANDIDATE_ESC
+    e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;
+#endif
     if (rc == 1) {
         return OD_ERR_SEQ;      /* an image marker has no frame to take here */
     }

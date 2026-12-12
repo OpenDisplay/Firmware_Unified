@@ -107,7 +107,8 @@ add_executable(od_drive_cmd_native_test drive_cmd_test.c od_log_test_stub.c imgs
     ${OD_SHARED_CORE}/od_cmd_drive.c ${OD_SHARED_CORE}/od_drive_rect.c ${OD_SHARED_CORE}/od_cmd_spi_raw.c
     ${OD_SHARED_CORE}/od_epd_cfg.c ${OD_SHARED_CORE}/od_epd.c ${OD_SHARED_CORE}/od_epd_lut.c ${OD_SHARED_CORE}/od_cfg_index.c)
 target_link_libraries(od_drive_cmd_native_test od_shared_silabs)
-target_compile_definitions(od_drive_cmd_native_test PRIVATE OD_CAP_SPI_RAW_GPIO=1 OD_DRIVE_NATIVE=1)
+target_compile_definitions(od_drive_cmd_native_test PRIVATE
+    OD_CAP_SPI_RAW_GPIO=1 OD_DRIVE_NATIVE=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 add_test(NAME drive_cmd_native COMMAND od_drive_cmd_native_test)
 
 # Without the WINDOW/FILL escapes (Telink): RECT is refused UNSUPPORTED. This executable's own

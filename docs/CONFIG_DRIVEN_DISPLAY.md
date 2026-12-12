@@ -174,6 +174,7 @@ panel sees it once. A failure before the first panel I/O touches nothing, as any
 | READ_SCRATCH | **no** | yes | yes | ESP32 reads on the display's data pin only, with no pull. The Nordic bus is write-only |
 | WRITE_SCRATCH, LUT, LUT_SLICE, IMAGE_SLICE, SUBST, DELAY, BUSY | yes | yes | yes | LUT steps work after the image marker too |
 | WINDOW, FILL | yes | yes | no | final |
+| PIXEL_XFORM, TEMP_PATCH | no | yes | no | PIXEL_XFORM expands one whole-panel IMAGE from 1 bpp to 2 bpp through the sequence map (two markers are refused). TEMP_PATCH uses the board temperature at the start of the pass and `value_unknown` when there is no reading |
 
 An escape the target does not implement causes it to refuse the whole sequence before sending
 any of its steps (wire: OD_ERR_DRIVE_SEQ_UNSUPPORTED under 0x0085).
@@ -261,7 +262,7 @@ From the panel database's `blocked_on` ids, against this firmware:
 | SET_PIN_RESET | done on Nordic and BG22 (SET_PIN with OD_SEQ_PINREF_RESET) |
 | WINDOW | escape 0x0C (+ FILL 0x0D); the generator does not emit it yet |
 | CS_BOTH | not added, deliberately: the panel database expands every both-CS transfer into a cs0 copy then a cs1 copy (its D6), so no flow needs it. Making CS_SELECT take 2 would be a value BG22 accepts at validation and then fails at runtime |
-| PIXEL_XFORM | missing: firmware-side repacking (SSD2683 1->2 bpp, 4BPP_DATA, Spectra nibble clamp); hosts must send controller format |
+| PIXEL_XFORM | ESP32 expands one 1 bpp plane to 2 bpp on the device with PIXEL_XFORM. `4BPP_DATA` and the Spectra nibble clamp still need host-side conversion. |
 | READBACK | missing: controller detection by register read-back (SSD2677 sticky variant); needs a conditional/branch primitive, and READ_SCRATCH, which Nordic cannot do |
 | IT8951, PARALLEL | out of scope for the sequence language; ESP32 selects a built-in driver by 0xB3 (below) |
 | sleep > 20 B | not seen in the database; the longest is 19 B (0x0002 discharge + bleed DELAY) |
