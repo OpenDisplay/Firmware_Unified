@@ -54,6 +54,11 @@ static void buzzer_set_enable(const BuzzerConfig *b, bool on)
 
 /* -------------------------------------------------------------------- scheduling --- */
 
+bool buzzerActive(void)
+{
+    return s_buzzer_running;
+}
+
 static void buzzer_pump(void)
 {
     const uint32_t now = od_hal_uptime_ms();

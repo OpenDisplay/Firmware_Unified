@@ -145,8 +145,11 @@ exists for.
 
 On a **button wake** the user simply keeps holding the button that woke the device. On a **timer
 wake** the check costs one GPIO read (the pin is not asserted) and the boot continues with no
-delay. The pin is **not** sampled at runtime: a long press while running is an ordinary button
-event (0xB2 BUTTON_LONG actions).
+delay. The pin is **not** sampled at runtime for the reset: a long press while running is an
+ordinary button event (0xB2 BUTTON_LONG actions). If the pin is also a button of 0x25, a 3-8 s
+hold while running, on an unclaimed device with a connection open, is the claim hold
+(SECURITY_V2.md § 7.11); it never resets. At boot this check reads the pin first, so a hold
+that began with a button wake belongs to it, not to the claim.
 
 A reset-pin hold is not a power-cycle and does not count towards the claim gesture or the
 five-cycle pattern (SECURITY_V2 § 7.2). The software reset that ends the factory reset is not

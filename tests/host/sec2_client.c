@@ -216,12 +216,26 @@ int sec2c_claim(struct sec2c *c, const od_reply_t *rp, bool corrupt_tag)
     sec2c_kdf(knew, "OD2/k-conf", c->uid, 8u, kconf);
     sec2c_kdf(kconf, "OD2/claim-c", tc, tn, tag);
     if (corrupt_tag) { tag[0] ^= 0x01u; }
-    n = sec2c_xchg(c, rp, CMD_SEC_CLAIM, OD_SEC2_CLAIM_CONFIRM, tag, 16u, r, sizeof r);
+    memcpy(c->p_tag, tag, 16u);
+    memcpy(c->p_kconf, kconf, 16u);
+    memcpy(c->p_knew, knew, 16u);
+    memcpy(c->p_prk, prk, 16u);
+    memcpy(c->p_tc, tc, sizeof tc);
+    c->p_tn = tn;
+    return sec2c_claim_confirm(c, rp);
+}
+
+int sec2c_claim_confirm(struct sec2c *c, const od_reply_t *rp)
+{
+    uint8_t r[96], tag[16];
+    int n;
+
+    n = sec2c_xchg(c, rp, CMD_SEC_CLAIM, OD_SEC2_CLAIM_CONFIRM, c->p_tag, 16u, r, sizeof r);
     if (n < 0) { return (n == -1000) ? 1000 : -n; }
-    sec2c_kdf(kconf, "OD2/claim-d", tc, tn, tag);
+    sec2c_kdf(c->p_kconf, "OD2/claim-d", c->p_tc, c->p_tn, tag);
     if (n != 18 || memcmp(tag, r, 16u) != 0) { return 1000; }
-    memcpy(c->k_dev, knew, 16u);
-    session_keys(c, prk, tc, tn, &r[16]);
+    memcpy(c->k_dev, c->p_knew, 16u);
+    session_keys(c, c->p_prk, c->p_tc, c->p_tn, &r[16]);
     return 0;
 }
 

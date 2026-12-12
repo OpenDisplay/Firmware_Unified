@@ -76,6 +76,24 @@ extern "C" {
 #ifndef OD_CM_END_FLUSH_MS
 #define OD_CM_END_FLUSH_MS         500u     /* the END reply flush before the reboot */
 #endif
+#ifndef OD_CM_HOLD_BUTTONS
+#define OD_CM_HOLD_BUTTONS         8u       /* buttons watched for the claim hold; 0 = none */
+#endif
+#ifndef OD_CM_HOLD_NEEDS_LINK
+#define OD_CM_HOLD_NEEDS_LINK      1        /* the entry hold counts only on an open connection */
+#endif
+#ifndef OD_CM_ACCEPT_MS
+#define OD_CM_ACCEPT_MS            60000u   /* the accept hold must complete this soon after CONFIRM */
+#endif
+#ifndef OD_CM_HOLD_BLANK_MS
+#define OD_CM_HOLD_BLANK_MS        1000u    /* accept samples stay ignored this long after activity */
+#endif
+#ifndef OD_CM_HOLD_GAP_MS
+#define OD_CM_HOLD_GAP_MS          100u     /* accept: a longer pause between samples is activity */
+#endif
+#ifndef OD_CM_QUARANTINE_MS
+#define OD_CM_QUARANTINE_MS        600000u  /* after a session that ended without a claim */
+#endif
 #ifndef OD_CM_CODE_FLUSH_MS
 #define OD_CM_CODE_FLUSH_MS        500u     /* the NONCE reply flush before the CODE render */
 #endif
@@ -84,6 +102,7 @@ extern "C" {
 #error "the factory-reset pattern must be clearly longer than the claim gesture"
 #endif
 OD_STATIC_ASSERT(OD_CM_T_ARM_MS < OD_CM_T_CLEAR_MS, "an on-period window must not be empty");
+OD_STATIC_ASSERT(OD_CM_QUARANTINE_MS <= 65535u * 1000u, "the quarantine is retained as LE16 seconds");
 
 /* ------------------------------------------------------------------- boot history --- */
 
@@ -104,7 +123,8 @@ enum od_boot_pattern {
 enum od_claim_kind {
     OD_CLAIM_KIND_NONE = 0,
     OD_CLAIM_KIND_FRESH,
-    OD_CLAIM_KIND_GESTURE
+    OD_CLAIM_KIND_GESTURE,
+    OD_CLAIM_KIND_HOLD         /* entered by a button hold; the claim needs a second one (7.11) */
 };
 
 enum od_claim_end {
@@ -150,6 +170,11 @@ bool od_claim_mode_defer_boot_screen(void);
  * back to their idle interval at most 3 s after the last re-arm. Never before the first tick,
  * so the radio is up. Draws (which may block) happen here, never inside a frame handler. */
 void od_claim_mode_tick(void);
+
+/* A button hold is being watched (the entry hold on an unclaimed device with a link open, or the
+ * accept hold of kind HOLD): while this is true the target calls od_claim_mode_tick() at least
+ * every OD_FR_SAMPLE_MS (10 ms), which samples the buttons. Cheap; safe from the loop. */
+bool od_claim_mode_hold_wanted(void);
 
 /* Only the T_ARM / T_CLEAR writes of od_claim_mode_tick(): no draw, no reboot, no session work,
  * so it is safe from inside a long blocking operation of the loop's own task -- a panel refresh

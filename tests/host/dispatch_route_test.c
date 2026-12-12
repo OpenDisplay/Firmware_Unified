@@ -195,7 +195,6 @@ static void test_every_opcode_reaches_its_own_hook(void)
     route(CMD_CONFIG_WRITE,        HOOK_CONFIG_WRITE,     OD_FRAME_ACCEPTED);
     route(CMD_CONFIG_CHUNK,        HOOK_CONFIG_CHUNK,     OD_FRAME_ACCEPTED);
     route(CMD_CONFIG_CLEAR,        HOOK_CONFIG_CLEAR,     OD_FRAME_ACCEPTED);
-    route(CMD_ENTER_DFU,           HOOK_ENTER_DFU,        OD_FRAME_ACCEPTED);
     route(CMD_POWER_OFF,           HOOK_POWER_OFF,        OD_FRAME_ACCEPTED);
     route(CMD_DEEP_SLEEP,          HOOK_DEEP_SLEEP,       OD_FRAME_ACCEPTED);
     route(CMD_DIRECT_WRITE_START,  HOOK_DIRECT_START,     OD_FRAME_ACCEPTED);
@@ -215,6 +214,16 @@ static void test_every_opcode_reaches_its_own_hook(void)
     CASE("FIRMWARE_VERSION and READ_MSD reach their hooks pre-gate and are DISCOVERY");
     route(CMD_FIRMWARE_VERSION,    HOOK_FIRMWARE_VERSION, OD_FRAME_DISCOVERY);
     route(CMD_READ_MSD,            HOOK_READ_MSD,         OD_FRAME_DISCOVERY);
+}
+
+/* SECURITY_V2 6.1: this device is unclaimed, so the gate refuses ENTER_DFU before routing. Its
+ * route to the hook is checked with a session, in sec2_test. */
+static void test_enter_dfu_needs_a_claim(void)
+{
+    CASE("ENTER_DFU on an unclaimed device reaches no hook");
+    setup();
+    CHECK(send_cmd(CMD_ENTER_DFU, 0u) == OD_FRAME_HANDLER_NACK);
+    CHECK(g_hook_calls == 0u);
 }
 
 static void test_authenticate_never_reaches_a_hook(void)
@@ -328,6 +337,7 @@ int main(void)
 {
     test_every_opcode_reaches_its_own_hook();
     test_reply_context_reaches_the_hook_unchanged();
+    test_enter_dfu_needs_a_claim();
     test_authenticate_never_reaches_a_hook();
     test_unknown_opcode_reaches_nothing();
     test_hook_verdicts_map_to_outcomes();

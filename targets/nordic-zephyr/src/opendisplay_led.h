@@ -13,6 +13,8 @@ int opendisplay_led_activate(uint8_t instance, const uint8_t *payload_after_inst
 int opendisplay_led_stop(uint8_t instance, bool instance_given);
 
 void opendisplay_led_process(void);
+/* A pattern is running. */
+bool opendisplay_led_running(void);
 
 
 #endif

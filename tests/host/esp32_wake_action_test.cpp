@@ -277,14 +277,16 @@ static void testStartup()
     expectStartup(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP, false, -1, OD_TRIG_NONE);
     expectStartup(ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON, false, -1, OD_TRIG_NONE);
     expectStartup(ESP_SLEEP_WAKEUP_EXT0, ESP_RST_DEEPSLEEP, false, 0, OD_TRIG_NONE);
-    assert(buttonReports == 4u && chirps == 0u && !wake.canSleep(true, false, false));
+    assert(buttonReports == 4u && ledWrites == 0u && chirps == 0u && !wake.canSleep(true, false, false));
 
     table.len = 0;
     globalConfig.led_count = 1;
     globalConfig.leds[0].led_flags = OD_LED_FLAG_BUTTON_PRESS;
     expectStartup(ESP_SLEEP_WAKEUP_EXT0, ESP_RST_DEEPSLEEP, false, 0, OD_TRIG_NONE);
-    assert(buttonReports == 6u && ledWrites != 0u && chirps == 1u);
+    assert(buttonReports == 6u && ledWrites == 0u && chirps == 0u);
     claim = false;
+    expectStartup(ESP_SLEEP_WAKEUP_EXT0, ESP_RST_DEEPSLEEP, false, 0, OD_TRIG_NONE);
+    assert(buttonReports == 8u && ledWrites != 0u && chirps == 1u);
     const unsigned reads = cursorReads;
     for (const auto reset : {ESP_RST_BROWNOUT, ESP_RST_WDT}) {
         assert(boot(ESP_SLEEP_WAKEUP_UNDEFINED, reset, true) == WakeCause::LatchTimer);

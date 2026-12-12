@@ -68,6 +68,33 @@ int od_claim_app_pin_read(uint8_t pin);
 /* Busy-wait `ms` milliseconds and feed the watchdog. Used only at boot, before the radio. */
 void od_claim_app_wait_ms(uint32_t ms);
 
+/* ------------------------------------------------------------- the claim buttons --- */
+
+/* One button of the stored config that the claim hold (SECURITY_V2 7.11) may use. `pin` is in
+ * the encoding od_claim_app_pin_read() takes. */
+#define OD_HOLD_BTN_ACTIVE_LOW  0x01u   /* pressed reads 0 */
+#define OD_HOLD_BTN_PULL_UP     0x02u
+#define OD_HOLD_BTN_PULL_DOWN   0x04u
+
+struct od_hold_button {
+    uint8_t pin;
+    uint8_t flags;
+};
+
+/* The buttons of the config in use, at most `cap`, in config order: every pin the target reads
+ * as a button, EXCEPT one that switches the device off (a power latch's button). The target has
+ * already configured them as inputs. 0 = none, or a target without buttons. Called at boot from
+ * od_security_boot() (after the config is loaded) and from the loop. */
+uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap);
+
+/* The device is driving its panel, an LED or its buzzer right now. A button sample taken then,
+ * or within a second after, does not count toward the accept hold: a refresh or a buzzer can
+ * couple into a button line. */
+bool od_claim_app_hold_blank(void);
+
+/* A BLE central is connected. */
+bool od_claim_app_link_open(void);
+
 /* ------------------------------------------------------------------ factory reset --- */
 
 /* R5a: erase every image-store slot. true when done, or when no store is configured / mounts. */

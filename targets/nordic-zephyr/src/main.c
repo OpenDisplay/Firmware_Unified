@@ -143,7 +143,10 @@ int main(void)
 			msd_deadline_ms = now_ms + (int64_t)msd_interval_ms;
 		}
 
-		if (od_claim_mode_active() || now_ms < (int64_t)OD_CM_T_CLEAR_MS + 1000) {
+		if (od_claim_mode_hold_wanted()) {
+			/* A button that woke the device may still be in its claim hold. */
+			(void)idle_wait_ms(10u);
+		} else if (od_claim_mode_active() || now_ms < (int64_t)OD_CM_T_CLEAR_MS + 1000) {
 			/* Claim mode's deadline and screens, and the boot-history writes at T_ARM and
 			 * T_CLEAR, are driven from this loop: keep the pass rate up while they are due. */
 			(void)idle_wait_ms(100u);
