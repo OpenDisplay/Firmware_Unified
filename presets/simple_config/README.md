@@ -52,6 +52,8 @@ integers (YAML `0x1f` is an int). A field not given is 0, or 0xFF where the head
 `@default 0xFF`. A name the header does not have is an error. `reserved` may be given as a list
 of bytes, written from its first byte, where firmware reads bytes the structs still reserve.
 Set FlashConfig's MISO, WP and HOLD pins with `miso_pin`, `wp_pin` and `hold_pin`.
+An SD pin may also appear in `sleep_hold_pins` only when it is the card's power pin held
+inactive, or its CS held low with switched power and high with always-on power.
 
 **Board** (`boards/<id>.yaml`):
 

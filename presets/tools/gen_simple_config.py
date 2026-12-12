@@ -83,8 +83,12 @@ POWER_MODE_USB = 2
 DEFAULT_TRANSMISSION_MODES = 9   # bit 0 compression (bit 1 is its deprecated alias) + bit 3 direct write
 DISPLAY_TECHNOLOGY_EPD = 1
 AUX_NONE = 0xFF
+FLASH_CONFIG = odcfg.PACKET_ID["flash_config"]
+OD_FLASH_IC_AUTO = 0
 OD_FLASH_IC_SD_CARD = 1
 OD_FLASH_FLAG_ENABLED = 1 << 0
+SD_SPI_PINS = ("mosi_pin", "sck_pin", "cs_pin", "miso_pin")
+SD_OPTIONAL_PINS = ("power_pin", "card_detect_pin")
 
 
 class PresetError(Exception):
@@ -401,17 +405,35 @@ def _packet(where: str, pid: int, fields: dict, allowed: set[str] | None = None)
         if extra:
             raise PresetError(f"{where}: {odcfg.PACKETS[pid][0]} may not set {', '.join(extra)}")
     try:
-        body = odcfg.encode(pid, fields)
+        return odcfg.encode(pid, fields)
     except ValueError as e:
         raise PresetError(f"{where}: {e}") from None
-    if pid == odcfg.PACKET_ID["flash_config"]:
-        flash = odcfg.decode(pid, body)
-        if flash["flash_ic_type"] == OD_FLASH_IC_SD_CARD and flash["flags"] & OD_FLASH_FLAG_ENABLED:
+
+
+def _check_flash_records(where: str, bodies: list[bytes]) -> list[dict]:
+    if len(bodies) > 2:
+        raise PresetError(f"{where}: flash_config allows at most two records")
+    records = [odcfg.decode(FLASH_CONFIG, body) for body in bodies]
+    if sum(flash["flash_ic_type"] == OD_FLASH_IC_SD_CARD for flash in records) > 1:
+        raise PresetError(f"{where}: flash_config allows at most one SD-type record")
+    for i, flash in enumerate(records):
+        if flash["flash_ic_type"] != OD_FLASH_IC_SD_CARD:
+            continue
+        if flash["flags"] & OD_FLASH_FLAG_ENABLED:
             raise PresetError(f"{where}: flash_config: OD_FLASH_FLAG_ENABLED (bit 0) must be clear for SD")
-    return body
+        field = f"flash_config[{i}]"
+        if flash["mode"] != 0:
+            raise PresetError(f"{where}: {field}.mode must be 0 for SD")
+        for name in SD_SPI_PINS:
+            if flash[name] in (0, 0xFF):
+                raise PresetError(f"{where}: {field}.{name} must name an SD GPIO (got 0x{flash[name]:02X})")
+        pin = flash["power_pin"]
+        if pin not in (0, 0xFF) and flash["power_active"] > 1:
+            raise PresetError(f"{where}: {field}.power_active must be 0 or 1 for GPIO{pin} ({field}.power_pin)")
+    return records
 
 
-def _check_board_pins(where: str, board: dict, powers: dict) -> None:
+def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list[dict]) -> None:
     def add(pins: dict[int, str], prefix: str, fields: dict, names: Sequence[str], *,
             zero_unused: Sequence[str] = (), sources: dict[str, str] | None = None) -> None:
         for name in names:
@@ -428,19 +450,24 @@ def _check_board_pins(where: str, board: dict, powers: dict) -> None:
                 raise PresetError(f"{where}: GPIO{pin} conflict between {field} and {second[pin]}")
 
     body = odcfg.encode(0x01, board["system_config"])
+    system = odcfg.decode(0x01, body)
     hold_field = odcfg.layout(0x01).field("sleep_hold_pins")
-    hold = {pin: f"system_config.sleep_hold_pins[{i}]"
-            for i, pin in enumerate(body[hold_field.offset:hold_field.offset + hold_field.size])
-            if pin not in (0, 0xFF)}
+    hold_entries = [(i, pin, f"system_config.sleep_hold_pins[{i}]")
+                    for i, pin in enumerate(body[hold_field.offset:hold_field.offset + hold_field.size])
+                    if pin not in (0, 0xFF)]
+    hold = {pin: field for _, pin, field in hold_entries}
     power_pins, panel, leds, inputs = {}, {}, {}, {}
     aux_power = ("pwr_pin_2", "pwr_pin_3")
-    add(power_pins, "system_config", odcfg.decode(0x01, body), ("pwr_pin", *aux_power),
-        zero_unused=aux_power)
+    add(power_pins, "system_config", system, ("pwr_pin", *aux_power), zero_unused=aux_power)
 
     # All display options use the board's wiring. Flash/SD can share the panel SPI bus,
     # and a display controller can use the board's D/C pin as MISO.
-    add(panel, "display", odcfg.decode(0x20, odcfg.encode(0x20, board["display"])),
-        PANEL_PINS, zero_unused=AUX_PINS)
+    display = odcfg.decode(0x20, odcfg.encode(0x20, board["display"]))
+    add(panel, "display", display, PANEL_PINS, zero_unused=AUX_PINS)
+    panel_non_bus = {}
+    add(panel_non_bus, "display", display,
+        tuple(name for name in PANEL_PINS if name not in ("clk_pin", "data_pin", "dc_pin")),
+        zero_unused=AUX_PINS)
     for i, item in enumerate(board.get("led", [])):
         add(leds, f"led[{i}]", odcfg.decode(0x21, odcfg.encode(0x21, item)),
             ("led_1_r", "led_2_g", "led_3_b", "led_4"))
@@ -453,13 +480,50 @@ def _check_board_pins(where: str, board: dict, powers: dict) -> None:
         names = [f"input_pin_{n + 1}" for n in range(8) if mask & (1 << n)]
         add(inputs, f"binary_inputs[{i}]", fields, names)
 
-    # The hold list is for enable lines no other packet owns. RGB channels can share
-    # a pin, and a latch board can use pwr_pin_3 as its shutdown button.
+    # RGB channels can share a pin, and a latch board can use pwr_pin_3 as its shutdown button.
     for first, second in ((hold, panel), (hold, leds), (hold, inputs),
                           (leds, panel), (leds, inputs)):
         check(first, second)
     for other in (hold, panel, leds):
         check(other, power_pins)
+
+    storage = {}
+    sd_cs, nor_cs = {}, {}
+    for i, flash in enumerate(flash_records):
+        sd = flash["flash_ic_type"] == OD_FLASH_IC_SD_CARD
+        if not sd and (flash["flash_ic_type"] != OD_FLASH_IC_AUTO or not flash["flags"] & OD_FLASH_FLAG_ENABLED):
+            continue
+        # SPI NOR targets differ in their use of the optional pins and their sleep behavior.
+        names = (*SD_SPI_PINS, *SD_OPTIONAL_PINS) if sd else ("mosi_pin", "sck_pin", "cs_pin")
+        pins = {}
+        for name in names:
+            pin = flash[name]
+            if pin == 0xFF or (sd and pin == 0):
+                continue
+            role = {pin: f"flash_config[{i}].{name}"}
+            check(role, pins)
+            if name in ("cs_pin", *SD_OPTIONAL_PINS):
+                check(role, panel)
+            elif sd:
+                check(role, panel_non_bus)
+            if name == "cs_pin":
+                (sd_cs if sd else nor_cs).update(role)
+            pins.update(role)
+        storage.update(pins)
+        if sd:
+            # The SD driver holds power off and idles CS low with switched power, high otherwise.
+            switched = flash["power_pin"] not in (0, 0xFF)
+            idle = {flash["cs_pin"]: not switched}
+            if switched:
+                idle[flash["power_pin"]] = flash["power_active"] == 0
+            for index, pin, field in hold_entries:
+                high = bool(system["sleep_hold_high"] & (1 << index))
+                if pin in pins and idle.get(pin) != high:
+                    check({pin: pins[pin]}, {pin: field})
+    check(sd_cs, nor_cs)
+    for other in (leds, inputs, power_pins):
+        check(storage, other)
+
     for power_id, power in powers.items():
         pins = {}
         fields, overrides = _power_fields(board, power)
@@ -469,7 +533,7 @@ def _check_board_pins(where: str, board: dict, powers: dict) -> None:
         sources = {name: "board power_defaults override" if name in overrides else "power.yaml"
                    for name in names}
         add(pins, f"power_option[{power_id}]", fields, names, zero_unused=charger, sources=sources)
-        for other in (hold, panel, leds):
+        for other in (hold, panel, leds, storage):
             check(other, pins)
 
 
@@ -520,7 +584,10 @@ def load_sources() -> dict:
     src = {"boards": boards, "displays": displays, "power": power, "registry": registry}
     check_ids(src)
     for bid, board in boards.items():
-        _check_board_pins(f"boards/{bid}.yaml", board, power)
+        where = f"boards/{bid}.yaml"
+        flash = _check_flash_records(where, [odcfg.encode(FLASH_CONFIG, item)
+                                             for item in board.get("flash_config", [])])
+        _check_board_pins(where, board, power, flash)
     return src
 
 

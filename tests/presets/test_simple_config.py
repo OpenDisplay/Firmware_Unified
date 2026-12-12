@@ -195,6 +195,9 @@ class TestGenerated(unittest.TestCase):
 
 
 class TestBoardPins(unittest.TestCase):
+    def sd_flash(self, **fields):
+        return Fixture.load().src["boards"]["reterminal-e1001"]["flash_config"][0] | fields
+
     def build_with_board(self, board_id="reterminal-e1001", *, battery_option=None, **changes):
         load_yaml = G._load_yaml
 
@@ -284,6 +287,114 @@ class TestBoardPins(unittest.TestCase):
 
     def test_led_channels_can_name_the_same_gpio(self):
         self.build_with_board(led=[{"led_1_r": 6, "led_2_g": 6, "led_3_b": 6, "led_4": 0xFF}])
+
+    def test_flash_record_limits(self):
+        sd = self.sd_flash()
+        nor = {"flags": 1, "instance_number": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 17}
+        self.build_with_board(flash_config=[sd, nor])
+        for records, message in (([sd, nor, dict(nor, instance_number=2)], "at most two records"),
+                                 ([sd, dict(sd, instance_number=1)], "at most one SD-type record")):
+            with self.subTest(message=message), self.assertRaisesRegex(
+                    G.PresetError, rf"boards/reterminal-e1001\.yaml: flash_config allows {message}"):
+                self.build_with_board(flash_config=records)
+
+    def test_sd_flash_requires_spi_mode(self):
+        with self.assertRaisesRegex(G.PresetError, r"boards/reterminal-e1001\.yaml: flash_config\[0\]\.mode"):
+            self.build_with_board(flash_config=[self.sd_flash(mode=1)])
+
+    def test_sd_flash_requires_each_spi_pin(self):
+        for field in ("mosi_pin", "sck_pin", "cs_pin", "miso_pin"):
+            for unused in (0, 0xFF):
+                with self.subTest(field=field, unused=unused), self.assertRaisesRegex(
+                        G.PresetError, rf"boards/reterminal-e1001\.yaml: flash_config\[0\]\.{field} .*0x{unused:02X}"):
+                    self.build_with_board(flash_config=[self.sd_flash(**{field: unused})])
+
+    def test_sd_flash_requires_valid_switched_power_polarity(self):
+        with self.assertRaisesRegex(G.PresetError, r"boards/reterminal-e1001\.yaml: flash_config\[0\]"
+                                    r"\.power_active .* GPIO16 \(flash_config\[0\]\.power_pin\)"):
+            self.build_with_board(flash_config=[self.sd_flash(power_active=2)])
+
+    def test_sd_control_pins_conflict_with_panel(self):
+        for field in ("cs_pin", "power_pin", "card_detect_pin"):
+            with self.subTest(field=field):
+                self.assert_conflict(11, f"flash_config[0].{field}", "display.dc_pin",
+                                     flash_config=[self.sd_flash(**{field: 11})])
+
+    def test_sd_bus_pins_conflict_with_non_bus_panel_pins(self):
+        for field, panel_pin in (("mosi_pin", "reset_pin"), ("sck_pin", "busy_pin"),
+                                 ("miso_pin", "cs_pin"), ("miso_pin", "cs_pin_2"),
+                                 ("miso_pin", "aux_pin_1")):
+            with self.subTest(field=field, panel_pin=panel_pin):
+                self.assert_conflict(17, f"flash_config[0].{field}", f"display.{panel_pin}",
+                                     display={"dc_pin": 17, panel_pin: 17},
+                                     flash_config=[self.sd_flash(**{field: 17})])
+
+    def test_sd_pins_conflict_with_other_board_roles(self):
+        for fields in (("mosi_pin", "sck_pin", "miso_pin"), ("cs_pin", "power_pin", "card_detect_pin")):
+            for field, (pin, role, changes) in zip(fields, (
+                (6, "led[0].led_2_g", {}),
+                (3, "binary_inputs[0].input_pin_1", {}),
+                (17, "system_config.pwr_pin_2", {"system_config": {"pwr_pin_2": 17}}),
+            )):
+                with self.subTest(field=field, role=role):
+                    self.assert_conflict(pin, f"flash_config[0].{field}", role,
+                                         flash_config=[self.sd_flash(**{field: pin})], **changes)
+        self.assert_conflict(1, "flash_config[0].mosi_pin", "power_option[battery-2000].battery_sense_pin",
+                             flash_config=[self.sd_flash(mosi_pin=1)])
+        self.assert_conflict(42, "flash_config[0].card_detect_pin",
+                             "power_option[battery-2000].charge_state_pin (from power.yaml)",
+                             flash_config=[self.sd_flash(card_detect_pin=42)],
+                             battery_option={"charge_state_pin": 42})
+
+    def test_sd_pins_conflict_with_each_other(self):
+        self.assert_conflict(14, "flash_config[0].cs_pin", "flash_config[0].card_detect_pin",
+                             flash_config=[self.sd_flash(card_detect_pin=14)])
+
+    def test_sd_sleep_holds_must_match_idle(self):
+        for pin, field, high, flash in (
+            (16, "power_pin", 0x04, self.sd_flash()),
+            (16, "power_pin", 0, self.sd_flash(power_active=0)),
+            (14, "cs_pin", 0x04, self.sd_flash()),
+            (14, "cs_pin", 0, self.sd_flash(power_pin=0)),
+            (15, "card_detect_pin", 0, self.sd_flash()),
+            (8, "miso_pin", 0, self.sd_flash()),
+        ):
+            with self.subTest(field=field, high=high, flash=flash):
+                self.assert_conflict(pin, "system_config.sleep_hold_pins[2]", f"flash_config[0].{field}",
+                                     system_config={"sleep_hold_pins": [0, 0xFF, pin], "sleep_hold_high": high},
+                                     flash_config=[flash])
+
+    def test_sd_sleep_holds_can_match_idle(self):
+        self.build_with_board(system_config={"sleep_hold_pins": [14, 0, 16], "sleep_hold_high": 0x04},
+                              flash_config=[self.sd_flash(power_active=0)])
+        for unused in (0, 0xFF):
+            with self.subTest(unused=unused):
+                self.build_with_board(system_config={"sleep_hold_pins": [0, 14], "sleep_hold_high": 0x02},
+                                      flash_config=[self.sd_flash(power_pin=unused, power_active=2,
+                                                                  card_detect_pin=unused)])
+
+    def test_enabled_nor_cs_conflicts_with_panel(self):
+        nor = {"flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 11}
+        self.assert_conflict(11, "flash_config[0].cs_pin", "display.dc_pin", flash_config=[nor])
+        self.build_with_board(flash_config=[dict(nor, flags=0)])
+
+    def test_sd_and_enabled_nor_cannot_share_cs(self):
+        sd = self.sd_flash()
+        nor = {"flags": 1, "instance_number": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 14}
+        for records in ([sd, nor], [nor, sd]):
+            with self.subTest(first_type=records[0].get("flash_ic_type", 0)):
+                self.assert_conflict(14, "flash_config[0].cs_pin", "flash_config[1].cs_pin",
+                                     flash_config=records)
+        self.build_with_board(flash_config=[sd, dict(nor, flags=0)])
+
+    def test_enabled_nor_gpio_zero_conflicts_with_board_power(self):
+        nor = {"flags": 1, "mosi_pin": 0, "sck_pin": 7, "cs_pin": 17}
+        self.assert_conflict(0, "flash_config[0].mosi_pin", "system_config.pwr_pin",
+                             system_config={"pwr_pin": 0}, flash_config=[nor])
+
+    def test_unknown_flash_type_is_ignored(self):
+        unknown = {"flash_ic_type": 2, "flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 11}
+        self.build_with_board(flash_config=[unknown])
 
     def test_panel_bus_can_be_shared_with_storage_across_display_options(self):
         for flash_ic_type, flags in ((0, 1), (1, 0)):
