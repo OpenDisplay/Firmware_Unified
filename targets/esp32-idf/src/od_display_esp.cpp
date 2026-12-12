@@ -192,10 +192,12 @@ bool epdSessionIsWarm(void)
 /* reTerminal Sticky: the MicroSD slot shares SPI2 with the panel (SCK 13 / MOSI 14 / CS 15).
  * Park the card -- SD_CS GPIO8 high, SD_EN GPIO10 low -- before any panel SPI, or an inserted
  * card can drive the bus. S3 only: on a classic ESP32 GPIO8/10 are SPI flash lines. */
-static void park_shared_sd_card(const struct DisplayConfig *d)
+static void park_shared_sd_card(void)
 {
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    if (d->clk_pin == 13u && d->data_pin == 14u && d->cs_pin == 15u) {
+    constexpr uint8_t kStickyBoardType = 9u;
+    const auto &identity = globalConfig.manufacturer_data;
+    if (identity.manufacturer_id == OD_MANUFACTURER_SEEED && identity.board_type == kStickyBoardType) {
         od_hal_gpio_config_output(8, true);
         od_hal_gpio_config_output(10, false);
     }
@@ -246,7 +248,7 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
         od_log_warn("panel: power-up refused - watchdog safe mode");
         return false;
     }
-    park_shared_sd_card(d);
+    park_shared_sd_card();
     displayRailAcquire();
     od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_BUS);
     if (!od_epd_esp_open(d)) {
