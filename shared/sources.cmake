@@ -343,8 +343,8 @@ set(OD_SHARED_SOURCES_APP_FLASH_RAW
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_raw.c"
 )
 
-set(OD_SHARED_SOURCES_APP_SD_RECORD
-    "${CMAKE_CURRENT_LIST_DIR}/core/od_sd_record.c"
+set(OD_SHARED_SOURCES_APP_FLASH_RECORD
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_flash_record.c"
 )
 
 # ODF headers use the config index and config-store CRC.

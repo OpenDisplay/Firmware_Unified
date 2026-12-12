@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "od_cmd_app.h"
+#include "od_cmd_flash.h"
 #include "od_flash_app.h"
 #include "od_flash_nor.h"
 #include "od_hal_time.h"
@@ -29,7 +30,6 @@
 #include "od_board.h"
 #include "od_boot_render_gate.h"
 #include "od_claim_mode.h"
-#include "od_cmd_flash.h"
 #include "od_display.h"
 #include "od_epd_cfg.h"
 #include "od_epd_nordic.h"
@@ -52,6 +52,8 @@ static uint32_t s_capacity = STORE_BYTES;
 #if !OD_TEST_NORDIC
 static unsigned s_fail_program;          /* countdown to the failing program, zero disables */
 static bool s_program_before_failure;
+static uint8_t s_nor_cs;
+static struct od_config s_cfg;
 #endif
 static unsigned s_wakes, s_sleeps;
 enum { LIST_BYTES = 3u + OD_FLASH_MAX_SLOTS * 6u };
@@ -206,6 +208,7 @@ void od_sec2_pump(void) { }
 void od_claim_mode_tick_wait(void) { }
 void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 #else
+const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
 void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
 void opendisplay_ble_health_served(void) { }
 
@@ -219,7 +222,11 @@ static void open_silabs_link(void)
 
 bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out)
 {
+#if OD_TEST_NORDIC
     (void)pins;
+#else
+    s_nor_cs = pins->cs;
+#endif
     *out = (od_flash_nor_info_t){ .size_bytes = s_capacity, .present = true };
     s_awake = true;
     return true;
@@ -486,6 +493,43 @@ static void test_list_digests(od_reply_t rp, const od_hal_spi_pins_t *pins)
     CHECK(memcmp(&header[16], digest_bytes, sizeof digest_bytes) == 0);
     od_imgstore_unmount();
 }
+
+#if !OD_TEST_NORDIC
+static void test_nor_config_selection(void)
+{
+    s_cfg = (struct od_config){
+        .loaded = true,
+        .display_count = 1u,
+        .displays = {{ .pixel_width = 8u, .pixel_height = 2u, .color_scheme = OD_COLOR_SCHEME_MONO }},
+        .flash_config_count = 2u,
+        .flash_configs = {
+            { .instance_number = 1u, .flags = OD_FLASH_FLAG_ENABLED, .cs_pin = 0x20u },
+            { .instance_number = 0u, .flags = OD_FLASH_FLAG_ENABLED, .cs_pin = 0x21u },
+        },
+    };
+
+    CASE("BG22 raw store mount and whole-part erase use the lowest NOR instance");
+    od_flash_store_mount(&s_cfg);
+    CHECK(od_store_status()->mounted && s_nor_cs == 0x21u);
+    s_nor_cs = 0u;
+    CHECK(opendisplay_ble_erase_images());
+    CHECK(s_nor_cs == 0x21u);
+
+    CASE("BG22 raw store skips NOR access on a conflicting tie");
+    s_cfg.flash_configs[0].instance_number = 0u;
+    s_nor_cs = 0u;
+    od_flash_store_mount(&s_cfg);
+    CHECK(!od_store_status()->mounted && s_nor_cs == 0u);
+    CHECK(!opendisplay_ble_erase_images());
+    CHECK(s_nor_cs == 0u);
+
+    CASE("BG22 whole-part erase succeeds as a no-op without a NOR record");
+    s_cfg.flash_config_count = 0u;
+    s_nor_cs = 0u;
+    CHECK(opendisplay_ble_erase_images());
+    CHECK(s_nor_cs == 0u);
+}
+#endif
 
 int main(void)
 {
@@ -955,5 +999,8 @@ int main(void)
           s_nor[sizeof s_nor - 1u] == 0xffu);
 
     test_list_digests(rp, &pins);
+#if !OD_TEST_NORDIC
+    test_nor_config_selection();
+#endif
     return OD_CHECK_REPORT("flash commands");
 }

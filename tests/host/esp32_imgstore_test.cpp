@@ -14,7 +14,7 @@
 #include "od_hal_time.h"
 #include "od_slideshow.h"
 #include "od_xfer.h"
-#include "od_sd_record.h"
+#include "od_flash_record.h"
 #include "od_store_esp.h"
 #include "od_watchdog_app.h"
 

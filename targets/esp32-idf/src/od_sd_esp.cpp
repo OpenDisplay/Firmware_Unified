@@ -24,7 +24,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_log.h"
-#include "od_sd_record.h"
+#include "od_flash_record.h"
 #include "od_spi_raw_app.h"
 #include "od_watchdog_app.h"
 #include "od_xfer.h"
