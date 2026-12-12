@@ -1583,6 +1583,7 @@ add_executable(od_esp32_wake_action_test esp32_wake_action_test.cpp
     ../../targets/esp32-idf/src/link_owner.cpp
     ../../targets/esp32-idf/src/low_battery.cpp
     ../../targets/esp32-idf/src/od_action_app_esp.cpp
+    ../../targets/esp32-idf/src/od_touch_app.cpp
     ../../targets/esp32-idf/src/rtc_pcf8563.cpp
     ../../targets/esp32-idf/src/wake_action.cpp
     od_log_test_stub.c)

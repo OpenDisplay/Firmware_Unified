@@ -13,6 +13,7 @@
 #include "od_hal_time.h"
 #include "od_touch_gt911.h"
 #include "display_service.h"
+#include "wake_action.h"
 
 #include "esp_attr.h"      // IRAM_ATTR
 #include "driver/gpio.h"    // gpio_hold_*
@@ -115,6 +116,7 @@ void od_touch_app_msd_write(uint8_t index, uint8_t value)
 
 void od_touch_app_msd_publish(void)
 {
+    WakeActions::noteInput();
     updatemsdata();
 }
 

@@ -6,6 +6,7 @@
 #include "power_latch.h"
 #include "buzzer_control.h"
 #include "od_log.h"
+#include "wake_action.h"
 #include "wake_button.h"
 #include <string.h>
 
@@ -229,7 +230,10 @@ static void pollAdcButtons() {
         uint8_t data = (uint8_t)((l->last_button_id & 0x07) |
                                  ((l->press_count & 0x0F) << 3) |
                                  ((state & 0x01) << 7));
-        if (l->byte_index < 11) dynamicreturndata[l->byte_index] = data;
+        if (l->byte_index < 11) {
+            dynamicreturndata[l->byte_index] = data;
+            WakeActions::noteInput();
+        }
         if (state != 0u) od_adv_app_boost();   // before the publish, which picks the interval
         updatemsdata();
         if (state != 0u) buttonPressFeedback(l->last_button_id);
@@ -495,6 +499,7 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     dynamicreturndata[btn->byte_index] = (uint8_t)((btn->button_id & 0x07u) |
                                                    ((btn->press_count & 0x0Fu) << 3) |
                                                    ((btn->current_state & 0x01u) << 7));
+    WakeActions::noteInput();
     od_adv_app_boost();
     updatemsdata();
 }
