@@ -83,6 +83,8 @@ POWER_MODE_USB = 2
 DEFAULT_TRANSMISSION_MODES = 9   # bit 0 compression (bit 1 is its deprecated alias) + bit 3 direct write
 DISPLAY_TECHNOLOGY_EPD = 1
 AUX_NONE = 0xFF
+OD_FLASH_IC_SD_CARD = 1
+OD_FLASH_FLAG_ENABLED = 1 << 0
 
 
 class PresetError(Exception):
@@ -399,9 +401,14 @@ def _packet(where: str, pid: int, fields: dict, allowed: set[str] | None = None)
         if extra:
             raise PresetError(f"{where}: {odcfg.PACKETS[pid][0]} may not set {', '.join(extra)}")
     try:
-        return odcfg.encode(pid, fields)
+        body = odcfg.encode(pid, fields)
     except ValueError as e:
         raise PresetError(f"{where}: {e}") from None
+    if pid == odcfg.PACKET_ID["flash_config"]:
+        flash = odcfg.decode(pid, body)
+        if flash["flash_ic_type"] == OD_FLASH_IC_SD_CARD and flash["flags"] & OD_FLASH_FLAG_ENABLED:
+            raise PresetError(f"{where}: flash_config: OD_FLASH_FLAG_ENABLED (bit 0) must be clear for SD")
+    return body
 
 
 def _check_board_pins(where: str, board: dict, powers: dict) -> None:
