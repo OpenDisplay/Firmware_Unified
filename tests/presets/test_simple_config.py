@@ -163,6 +163,109 @@ class TestGenerated(unittest.TestCase):
                 self.assertEqual(bodies, [bytes.fromhex(first_16_bytes) + bytes(16)])
 
 
+class TestBoardPins(unittest.TestCase):
+    def build_with_board(self, board_id="reterminal-e1001", *, battery_option=None, **changes):
+        load_yaml = G._load_yaml
+
+        def load(path):
+            data = load_yaml(path)
+            if path == G.SRC / "boards" / f"{board_id}.yaml":
+                for section, fields in changes.items():
+                    if isinstance(fields, list):
+                        data[section] = fields
+                    else:
+                        data[section].update(fields)
+            elif path == G.SRC / "power.yaml" and battery_option is not None:
+                data["battery-2000"]["power_option"].update(battery_option)
+            return data
+
+        with patch.object(G, "_load_yaml", side_effect=load):
+            return G.build()
+
+    def assert_conflict(self, pin, *paths, board_id="reterminal-e1001", **changes):
+        with self.assertRaises(G.PresetError) as error:
+            self.build_with_board(board_id, **changes)
+        message = str(error.exception)
+        for part in (f"boards/{board_id}.yaml", f"GPIO{pin} ", *paths):
+            self.assertIn(part, message)
+
+    def test_sleep_hold_conflicts(self):
+        for pin, path in ((11, "display.dc_pin"), (6, "led[0].led_2_g"),
+                          (3, "binary_inputs[0].input_pin_1"),
+                          (1, "power_option[battery-2000].battery_sense_pin (from board power_defaults override)")):
+            with self.subTest(pin=pin):
+                self.assert_conflict(pin, "system_config.sleep_hold_pins[1]", path,
+                                     system_config={"sleep_hold_pins": [0, pin]})
+
+        self.assert_conflict(16, "system_config.sleep_hold_pins[0]", "system_config.pwr_pin_2",
+                             system_config={"pwr_pin_2": 16})
+
+    def test_panel_power_conflicts(self):
+        # The E1001 uses GPIO11 for D/C.
+        for field in ("pwr_pin", "pwr_pin_2", "pwr_pin_3"):
+            with self.subTest(field=field):
+                self.assert_conflict(11, "display.dc_pin", f"system_config.{field}",
+                                     system_config={field: 11})
+        self.assert_conflict(11, "display.dc_pin",
+                             "power_option[battery-2000].battery_sense_enable_pin (from board power_defaults override)",
+                             power_defaults={"battery_sense_enable_pin": 11})
+
+    def test_power_option_conflict_names_source_file(self):
+        with self.assertRaises(G.PresetError) as error:
+            self.build_with_board(battery_option={"charge_enable_pin": 11})
+        self.assertIn("power_option[battery-2000].charge_enable_pin (from power.yaml)", str(error.exception))
+
+    def test_led_conflicts(self):
+        for pin, path in ((11, "display.dc_pin"), (3, "binary_inputs[0].input_pin_1"),
+                          (1, "power_option[battery-2000].battery_sense_pin (from board power_defaults override)")):
+            with self.subTest(pin=pin):
+                self.assert_conflict(pin, "led[0].led_4", path, led=[{"led_4": pin}])
+        self.assert_conflict(6, "led[0].led_2_g", "system_config.pwr_pin",
+                             system_config={"pwr_pin": 6})
+
+    def test_zero_is_a_gpio_where_the_field_defines_it(self):
+        self.assert_conflict(0, "display.data_pin", "system_config.pwr_pin",
+                             display={"data_pin": 0}, system_config={"pwr_pin": 0})
+        for field in ("battery_sense_pin", "battery_sense_enable_pin"):
+            with self.subTest(field=field):
+                self.assert_conflict(0, "display.data_pin", f"power_option[battery-2000].{field}",
+                                     display={"data_pin": 0}, power_defaults={field: 0})
+
+    def test_zero_is_unused_for_charger_pins(self):
+        self.build_with_board(display={"data_pin": 0},
+                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0})
+
+    def test_zero_button_mask_uses_configured_slots_on_esp32_and_zephyr(self):
+        for board_id, pin in (("reterminal-e1001", 6), ("nrf52840-xiao", 0x1e), ("nrf54l15-xiao", 0x20)):
+            with self.subTest(board_id=board_id):
+                self.assert_conflict(pin, "led[0]", "binary_inputs[0].input_pin_1", board_id=board_id,
+                                     binary_inputs=[{"input_type": 1, "input_pin_1": pin, "pins_used": 0}])
+
+    def test_zero_button_mask_disables_slots_on_bg22(self):
+        button = {"input_type": 1, "input_pin_1": 0x25, "pins_used": 0}
+        self.build_with_board("m3-core-silabs", binary_inputs=[button])
+        self.assert_conflict(0x25, "led[0].led_1_r", "binary_inputs[0].input_pin_1", board_id="m3-core-silabs",
+                             binary_inputs=[{**button, "pins_used": 1}])
+
+    def test_unused_pins(self):
+        self.build_with_board(binary_inputs=[{"input_pin_1": 6, "pins_used": 2}])
+        self.build_with_board(display={"aux_pin_1": 0, "aux_pin_2": 0xFF, "data_pin": 0})
+
+    def test_led_channels_can_name_the_same_gpio(self):
+        self.build_with_board(led=[{"led_1_r": 6, "led_2_g": 6, "led_3_b": 6, "led_4": 0xFF}])
+
+    def test_panel_bus_can_be_shared_with_storage_across_display_options(self):
+        for flash_ic_type, flags in ((0, 1), (1, 0)):
+            with self.subTest(flash_ic_type=flash_ic_type):
+                generated = self.build_with_board("reterminal-e1003", flash_config=[{
+                    "flash_ic_type": flash_ic_type, "flags": flags,
+                    "sck_pin": 7, "mosi_pin": 9, "miso_pin": 8, "cs_pin": 15,
+                }])
+                board = next(b for b in generated["boards"] if b["id"] == "reterminal-e1003")
+                self.assertIn("seeed-ed103-1872x1404", board["displays_3x"])
+                self.assertIn("seeed-ed103-1872x1404-4gray", board["displays_3x"])
+
+
 class TestEncoder(unittest.TestCase):
     def test_round_trip(self):
         f = {"ic_type": 6, "communication_modes": 1, "device_flags": 3, "pwr_pin": 0x2B}
