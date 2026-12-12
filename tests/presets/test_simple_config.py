@@ -714,10 +714,30 @@ class TestCandidates(unittest.TestCase):
 class TestFirmwareParse(unittest.TestCase):
     """Every compatible choice, through the firmware's config and drive binding."""
 
+    def check_esp32_pin_ranges(self, board, packets):
+        chip = board["install"]["board"].split("-", 1)[0]
+        limit = {"esp32": 40, "s3": 49, "c3": 22, "c6": 31}[chip]
+        for pid, body in packets:
+            if pid == 0xB3:
+                pins = zip(("miso_pin", "en_pin", "ite_en_pin"), body[8:11])
+            elif pid in odcfg.PACKETS:
+                pins = ((f.name, pin) for f in odcfg.layout(pid).fields
+                        if re.fullmatch(r"(?!reserved)\w*_pin(?:s|_\d+)?|pin_[1-7]|led_[123]_[rgb]|led_4", f.name)
+                        for pin in body[f.offset:f.offset + f.size])
+            else:
+                continue
+            for field, pin in pins:
+                # EE03 carries this unwired auxiliary byte with both latch flags clear.
+                if (board["id"], pid, field, pin) == ("ee03", 0x01, "pwr_pin_3", 0xFE):
+                    self.assertEqual(odcfg.decode(pid, body)["device_flags"], 0)
+                    continue
+                self.assertTrue(pin < limit or pin == 0xFF,
+                                f"{board['install']['board']} {pid:#04x}.{field}: GPIO {pin}")
+
     def test_every_combination(self):
         f = Fixture.load()
         src = f.src
-        board_candidates = {b["id"]: b.get("panel_candidates", {}) for b in f.out["boards"]}
+        generated_boards = {b["id"]: b for b in f.out["boards"]}
         by_class: dict[str, list[tuple[str, bytes, dict | None, dict, int]]] = {}
         for bid, b in src["boards"].items():
             cls = G.TARGETS[b["target"]]["class"]
@@ -725,11 +745,13 @@ class TestFirmwareParse(unittest.TestCase):
                 if not G.compatible(b, d):
                     continue
                 drive = G.drive_for(b, f.views[did])
-                candidates = board_candidates[bid].get(did, [])
+                candidates = generated_boards[bid].get("panel_candidates", {}).get(did, [])
                 wrapped = sum(p["id"] == G.PKT_DISPLAY_ALT for p in candidates)
                 for pid_, p in src["power"].items():
                     pk = G.compose(b, d, p, drive, indexes=(b["index"], d["index"], p["index"]),
                                    candidates=candidates)
+                    if b["target"] == "esp32":
+                        self.check_esp32_pin_ranges(generated_boards[bid], pk)
                     by_class.setdefault(cls, []).append((f"{bid} + {did} + {pid_}", odcfg.blob(pk),
                                                          drive, b, wrapped))
         failures = []

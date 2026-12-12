@@ -29,6 +29,7 @@
 #include "freertos/task.h"
 
 #include "od_log.h"
+#include "od_esp_gpio_range.h"
 
 #define CMD_SYS_RUN      0x0001u
 #define CMD_STANDBY      0x0002u
@@ -86,6 +87,7 @@ static uint16_t s_vcom_mv = VCOM_MV;   /* 0 = keep the controller's stored VCOM 
 
 static spi_device_handle_t s_dev;
 static bool s_bus_up;
+static bool s_pins_refused;
 static bool s_failed;
 static bool s_hw_ready;
 static bool s_running;
@@ -376,6 +378,9 @@ static void supplies_off(void)
 
 static bool hw_ready(void)
 {
+    if (s_pins_refused) {
+        return false;
+    }
     if (!s_hw_ready) {
         s_state_valid = false;
         s_failed = !init_controller() || !ensure_row();
@@ -824,18 +829,28 @@ static void refresh(uint8_t waveform, uint8_t then)
     }
 }
 
-extern "C" void od_it8951_set_panel(int8_t mosi, int8_t miso, int8_t sclk, int8_t cs_pin,
-                                    int8_t busy, int8_t rst, int8_t en, int8_t ite_en,
+extern "C" void od_it8951_set_panel(int mosi, int miso, int sclk, int cs_pin,
+                                    int busy, int rst, int en, int ite_en,
                                     uint16_t width, uint16_t height, bool gray16)
 {
+    s_pins_refused = !od_esp_gpio_in_range(mosi) || !od_esp_gpio_in_range(miso) ||
+                     !od_esp_gpio_in_range(sclk) || !od_esp_gpio_in_range(cs_pin) ||
+                     !od_esp_gpio_in_range(busy) || !od_esp_gpio_in_range(rst);
+    if (s_pins_refused) {
+        od_it8951_sleep();
+        od_it8951_mark_hw_deinitialized();
+        s_failed = true;
+        od_log_warn("it8951: out-of-range GPIO in panel wiring");
+        return;
+    }
     s_mosi = mosi;
     s_miso = miso;
     s_sclk = sclk;
     s_cs = cs_pin;
     s_busy = busy;
     s_rst = rst;
-    s_en = en;
-    s_ite_en = ite_en;
+    s_en = od_esp_gpio_in_range(en) ? en : -1;
+    s_ite_en = od_esp_gpio_in_range(ite_en) ? ite_en : -1;
     if (width != s_w || height != s_h) {
         /* A stream opened for the old geometry cannot be finished with the new one, and the
          * record's offset was found for the old one. */
@@ -872,7 +887,7 @@ extern "C" bool od_it8951_init_failed(void) { return s_failed; }
 
 extern "C" bool od_it8951_accepts(bool gray16, uint8_t waveform)
 {
-    return waveform <= OD_IT8951_WAVE_MAX && (gray16 || (s_w % 8u) == 0u);
+    return !s_pins_refused && waveform <= OD_IT8951_WAVE_MAX && (gray16 || (s_w % 8u) == 0u);
 }
 
 extern "C" void od_it8951_epaper_begin(void)

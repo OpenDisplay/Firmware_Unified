@@ -8,6 +8,7 @@
 #include "od_hal_i2c.h"
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_hal_adc.h"
@@ -256,7 +257,7 @@ static bool wireBeginForOpenDisplay(int sda, int scl, uint32_t hz) {
 // Usable as an I2C bus, asked of a RECORD rather than a position: whether a bus can be driven is
 // a property of its pins, and which bus a device meant is od_config_data_bus()'s question.
 static bool dataBusUsable(const struct DataBus& bus) {
-    return bus.bus_type == 0x01 && bus.pin_1 != 0xFF && bus.pin_2 != 0xFF;
+    return bus.bus_type == 0x01 && od_esp_gpio_in_range(bus.pin_1) && od_esp_gpio_in_range(bus.pin_2);
 }
 
 // The first usable I2C record, or nullptr. For consumers that want "whichever bus exists" rather
@@ -361,7 +362,7 @@ void initDataBuses(){
         struct DataBus* bus = &globalConfig.data_buses[i];
         if(bus->bus_type == 0x01){ // I2C bus
             od_log_info("Initializing I2C bus %u (instance %u)", i, bus->instance_number);
-            if(bus->pin_1 == 0xFF || bus->pin_2 == 0xFF){
+            if (!dataBusUsable(*bus)) {
                 od_log_error("Invalid I2C pins for bus %u (SCL=%u, SDA=%u)", i, bus->pin_1, bus->pin_2);
                 continue;
             }
@@ -970,9 +971,9 @@ static float readBatteryVoltageUncached() {
     if (pmicV >= 0.0f) {
         return pmicV;
     }
-    if (globalConfig.power_option.battery_sense_pin == 0xFF) return -1.0;
     uint8_t sensePin = globalConfig.power_option.battery_sense_pin;
     uint8_t enablePin = globalConfig.power_option.battery_sense_enable_pin;
+    if (!od_esp_gpio_in_range(sensePin)) return -1.0;
     uint16_t scalingFactor = globalConfig.power_option.voltage_scaling_factor;
     if (scalingFactor == 0) return -1.0;
     // voltage_scaling_factor >= kRatioFactorMin is the divider ratio x1000 (a 2:1 divider is

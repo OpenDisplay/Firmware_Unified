@@ -44,7 +44,7 @@ void od_hal_log_flush(void) {}
 uint32_t od_hal_log_cycle_count(void) { return 0u; }
 void od_hal_log_write(char *record, size_t len) { s_log.assign(record, len); }
 
-bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < sizeof(s_gpio_output); }
+bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < GPIO_NUM_MAX && GPIO_IS_VALID_GPIO(pin); }
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
 void od_hal_gpio_config_input(uint8_t pin, bool, bool pull_down)
 {
@@ -57,13 +57,14 @@ void od_hal_gpio_config_input(uint8_t pin, bool, bool pull_down)
 }
 void od_hal_gpio_config_output(uint8_t pin, bool high)
 {
-    CHECK(od_hal_gpio_pin_valid(pin));
+    if (!od_hal_gpio_pin_valid(pin)) return;
     s_gpio_output[pin] = true;
     gpio_set_direction(pin, GPIO_MODE_OUTPUT);
     gpio_set_level(pin, high);
 }
 void od_hal_gpio_write(uint8_t pin, bool high)
 {
+    if (!od_hal_gpio_pin_valid(pin)) return;
     gpio_set_level(pin, high);
     if (pin == DC) {
         s_events += high ? 'D' : 'c';
@@ -187,6 +188,47 @@ static void check_close_and_reopen()
     od_epd_esp_close();
 }
 
+static void check_panel_pin_range()
+{
+    uint8_t DisplayConfig::* const fields[] = {
+        &DisplayConfig::clk_pin, &DisplayConfig::data_pin, &DisplayConfig::cs_pin,
+        &DisplayConfig::cs_pin_2, &DisplayConfig::dc_pin, &DisplayConfig::reset_pin,
+        &DisplayConfig::busy_pin,
+    };
+    for (auto field : fields) {
+        for (int pin : {GPIO_NUM_MAX, 63, 64, 254, GPIO_NUM_MAX - 1, 255}) {
+            DisplayConfig d = {};
+            d.clk_pin = CLK;
+            d.data_pin = DATA;
+            d.cs_pin = CS0;
+            d.cs_pin_2 = CS1;
+            d.dc_pin = DC;
+            d.reset_pin = RESET;
+            d.busy_pin = BUSY;
+            d.*field = static_cast<uint8_t>(pin);
+            fake_esp32_reset();
+            const bool spi_pin = field == &DisplayConfig::clk_pin || field == &DisplayConfig::data_pin;
+            const bool allowed = !spi_pin || pin < GPIO_NUM_MAX || pin == OD_PIN_UNUSED;
+            CHECK(od_epd_esp_open(&d) == allowed);
+            CHECK(od_epd_esp_is_open() == allowed);
+            if (allowed) {
+                s_cs = d.cs_pin;
+                bus->cmd(0x70);
+                CHECK(!bus->faulted());
+            } else {
+                CHECK(fake_esp32_gpio_calls == 0u);
+            }
+            od_epd_esp_close();
+        }
+    }
+    s_events.clear();
+    for (uint8_t pin : {uint8_t{GPIO_NUM_MAX}, uint8_t{63}, uint8_t{64}, uint8_t{254},
+                        uint8_t{OD_PIN_UNUSED}}) {
+        CHECK(!bus->pin_write(pin, 1u));
+    }
+    CHECK(bus->pin_write(GPIO_NUM_MAX - 1, 1u));
+}
+
 static void check_pin_support()
 {
     constexpr uint8_t unused = 0xFFu, invalid = sizeof(s_gpio_output), input_only = 10u;
@@ -243,7 +285,9 @@ int main(int argc, char **argv)
         check_close_and_reopen();
         return 0;
     }
+    check_panel_pin_range();
     check_pin_support();
+    s_busy_pulldown = false;
     s_probing = true;
     open_panel(CS0, true, BUSY);
     CHECK(!s_busy_pulldown);
