@@ -13,8 +13,14 @@
  *   that draws against it does not ghost after a power cut, and that the driver reports the
  *   record lost whenever the controller loses its supply. */
 #include "display_it8951.h"
+#include "display_native.h"
+#include "driver/gpio.h"
 #include "fake_esp32.h"
+#include "od_cfg_index.h"
+#include "od_config.h"
+#include "od_controller_esp.h"
 
+#include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 
@@ -33,6 +39,57 @@ static unsigned g_failures;
 enum { MOSI = 9, MISO = 8, SCLK = 7, CS = 10, BUSY = 13, RST = 12, EN = 11, ITE_EN = 21 };
 
 static uint8_t g_data[8192];
+struct od_config globalConfig;
+static uint8_t controller_packet[] = {0, 0, OD_CTRL_CLASS_IT8951, 0, 0, 0, 0x7F, 0,
+                                      MISO, EN, ITE_EN, 0};
+
+int od_cfg_index_build(void) { return 1; }
+const od_cfg_entry_t *od_cfg_find(uint8_t packet, uint8_t nth)
+{
+    static const od_cfg_entry_t entry = {OD_PKT_DISPLAY_CONTROLLER, 0, 0, 0,
+                                         sizeof controller_packet};
+    return packet == entry.type && nth == 0 ? &entry : nullptr;
+}
+
+uint32_t od_cfg_read(const od_cfg_entry_t *, uint16_t off, uint8_t *dst, uint16_t len)
+{
+    memcpy(dst, controller_packet + off, len);
+    return len;
+}
+
+static void test_configured_pin_range()
+{
+    globalConfig.display_count = 1;
+    auto &d = globalConfig.displays[0];
+    d.pixel_width = 64;
+    d.pixel_height = 8;
+    d.clk_pin = SCLK;
+    d.data_pin = MOSI;
+    d.cs_pin = CS;
+    d.busy_pin = BUSY;
+    d.reset_pin = RST;
+    uint8_t *fields[] = {&d.clk_pin, &d.data_pin, &d.cs_pin, &d.busy_pin, &d.reset_pin,
+                         &controller_packet[8], &controller_packet[9], &controller_packet[10]};
+    for (auto field : fields) {
+        const auto original = *field;
+        const bool supply = field == &controller_packet[9] || field == &controller_packet[10];
+        for (int pin : {GPIO_NUM_MAX, 63, 64, 128, 254, 255, GPIO_NUM_MAX - 1}) {
+            *field = static_cast<uint8_t>(pin);
+            fake_esp32_reset();
+            fake_esp32_rx_word = 0x0400u;
+            od_controller_esp_reload();
+            const bool allowed = supply || pin < GPIO_NUM_MAX || pin == OD_PIN_UNUSED;
+            CHECK(native_drive_accepts(OD_COLOR_SCHEME_MONO, OD_IT8951_WAVE_GC16) == allowed);
+            native_epaper_begin();
+            CHECK(native_init_failed() == !allowed);
+            if (!allowed) CHECK(fake_esp32_gpio_calls == 0u);
+            if (supply && pin < GPIO_NUM_MAX) CHECK(fake_esp32_pin_level(pin) == 1);
+            od_it8951_sleep();
+            od_it8951_release_bus();
+        }
+        *field = original;
+    }
+}
 
 static void panel(uint16_t w, uint16_t h, bool gray16, bool mirrored = true)
 {
@@ -675,6 +732,7 @@ static void test_whole_after_rect_cold(void)
 
 int main(void)
 {
+    test_configured_pin_range();
     test_depth_per_stream();
     test_short_and_overrun();
     test_mono_row_order();

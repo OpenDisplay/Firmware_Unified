@@ -17,6 +17,7 @@
 #include "od_slideshow_esp.h"
 
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_log.h"
@@ -89,7 +90,7 @@ inline void padIsolateAndHold(uint8_t pin) {
 
 // --- configuration -----------------------------------------------------------
 
-bool validPin(uint8_t pin) { return pin != 0 && pin != 0xFF; }
+bool validPin(uint8_t pin) { return pin != 0 && od_esp_gpio_in_range(pin); }
 
 bool dffLatchEnabled() {
     return (globalConfig.system_config.device_flags & DEVICE_FLAG_PWR_LATCH_DFF) &&

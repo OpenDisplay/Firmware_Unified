@@ -5,6 +5,7 @@
 #include "display_service.h"
 #include "od_controller_esp.h"
 #include "od_drive_app.h"
+#include "od_esp_gpio_range.h"
 #include "od_log.h"
 #include "od_sensor_sht40.h"
 #include "od_slideshow.h"
@@ -22,24 +23,15 @@ static int8_t s_sclk = 7;
 static int8_t s_cs = 10;
 static int8_t s_rst = 12;
 static int8_t s_busy = 13;
-static int8_t s_en = 11;
-static int8_t s_ite_en = 21;
 
 static bool is_it8951(void) {
     return globalConfig.display_count > 0 && od_controller_esp()->cls == OD_CTRL_CLASS_IT8951;
 }
 
-/* SCLK/MOSI/CS/BUSY/RST from the DisplayConfig; MISO, EN and ITE_EN from 0xB3. */
-static void it8951_load_pins(const struct DisplayConfig &d) {
-    const struct od_controller_desc *c = od_controller_esp();
-    if (d.clk_pin != 0xFF) s_sclk = (int8_t)d.clk_pin;
-    if (d.data_pin != 0xFF) s_mosi = (int8_t)d.data_pin;
-    if (d.cs_pin != 0xFF) s_cs = (int8_t)d.cs_pin;
-    if (d.reset_pin != 0xFF) s_rst = (int8_t)d.reset_pin;
-    if (d.busy_pin != 0xFF) s_busy = (int8_t)d.busy_pin;
-    if (c->miso_pin != OD_CTRL_PIN_NONE) s_miso = (int8_t)c->miso_pin;
-    s_en = c->en_pin != OD_CTRL_PIN_NONE ? (int8_t)c->en_pin : -1;
-    s_ite_en = c->ite_en_pin != OD_CTRL_PIN_NONE ? (int8_t)c->ite_en_pin : -1;
+static int pin_or_previous(uint8_t pin, int8_t &previous) {
+    if (pin == OD_PIN_UNUSED) return previous;
+    if (od_esp_gpio_in_range(pin)) previous = static_cast<int8_t>(pin);
+    return pin;
 }
 
 /* 4 bpp when 0xB3 says GRAY16 or the scheme is GRAY16; 1 bpp otherwise. */
@@ -52,9 +44,12 @@ static bool it8951_gray16(const struct DisplayConfig &d) {
 static void it8951_load(void) {
     const struct DisplayConfig &d = globalConfig.displays[0];
     const struct od_controller_desc *c = od_controller_esp();
-    it8951_load_pins(d);
     od_it8951_set_layout((c->flags & OD_CTRL_FLAG_MIRRORED) != 0u, c->vcom_mv);
-    od_it8951_set_panel(s_mosi, s_miso, s_sclk, s_cs, s_busy, s_rst, s_en, s_ite_en,
+    od_it8951_set_panel(pin_or_previous(d.data_pin, s_mosi), pin_or_previous(c->miso_pin, s_miso),
+                        pin_or_previous(d.clk_pin, s_sclk), pin_or_previous(d.cs_pin, s_cs),
+                        pin_or_previous(d.busy_pin, s_busy), pin_or_previous(d.reset_pin, s_rst),
+                        c->en_pin == OD_CTRL_PIN_NONE ? -1 : c->en_pin,
+                        c->ite_en_pin == OD_CTRL_PIN_NONE ? -1 : c->ite_en_pin,
                         d.pixel_width, d.pixel_height, it8951_gray16(d));
 }
 

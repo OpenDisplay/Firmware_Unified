@@ -1575,6 +1575,7 @@ add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/f
     ../../targets/esp32-idf/src/sleep_hold.cpp
     ${OD_SHARED_SOURCES_APP_SD_RECORD}
     ../../shared/core/od_config_asm.c
+    ../../shared/core/od_config.c
     ../../shared/core/od_color.c
     ../../shared/core/od_txq.c
     od_log_test_stub.c)
@@ -1588,6 +1589,7 @@ target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fd
 target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
 add_test(NAME esp32_sleep_hold_reload COMMAND od_esp32_config_busy_test sleep_hold)
+add_test(NAME esp32_bus_battery_pin_range COMMAND od_esp32_config_busy_test pins)
 
 add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/od_epd_esp.cpp
@@ -1691,6 +1693,20 @@ target_compile_options(od_esp32_sleep_hold_test PRIVATE -ffunction-sections -fda
 target_link_options(od_esp32_sleep_hold_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
 
+add_executable(od_esp32_pin_range_test esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/hal/od_hal_adc.c
+    ../../targets/esp32-idf/hal/od_hal_gpio.c
+    ../../targets/esp32-idf/src/buzzer_hw.cpp
+    ../../targets/esp32-idf/src/device_control.cpp
+    ../../targets/esp32-idf/src/od_touch_app.cpp
+    ../../targets/esp32-idf/src/power_latch.cpp
+    ../../targets/esp32-idf/src/wake_button.cpp)
+target_include_directories(od_esp32_pin_range_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_pin_range_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_pin_range_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
+
 # ESP32 wake policy with the action runner, slideshow and the ESP32 adapters.
 add_executable(od_esp32_wake_action_test esp32_wake_action_test.cpp
     fake_esp32/retained_slideshow.c
@@ -1724,13 +1740,18 @@ add_test(NAME esp32_wake_admission_wins COMMAND od_esp32_wake_action_test admiss
 # partial's old plane, lost with the supply.
 add_executable(od_esp32_it8951_test esp32_it8951_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_it8951.cpp
+    ../../targets/esp32-idf/src/display_native.cpp
+    ../../targets/esp32-idf/src/od_controller_esp.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_it8951_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_esp32
     ../../targets/esp32-idf/src
-    ../../shared/core)
+    ../../targets/esp32-idf/hal
+    ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_esp32_it8951_test PRIVATE
+    -ffunction-sections -fdata-sections
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+target_link_options(od_esp32_it8951_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_it8951 COMMAND od_esp32_it8951_test)
 
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
@@ -1743,6 +1764,7 @@ target_include_directories(od_esp32_fastepd_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_esp32
     ../../third_party/FastEPD/src
     ../../targets/esp32-idf/src
+    ../../targets/esp32-idf/hal
     ../../shared/core
     ../../shared/hal
     ../../shared/protocol)
