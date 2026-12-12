@@ -162,6 +162,37 @@ class TestGenerated(unittest.TestCase):
                           for packet in boards[board_id]["packets"] if packet["id"] == 0x2B]
                 self.assertEqual(bodies, [bytes.fromhex(first_16_bytes) + bytes(16)])
 
+    def test_sd_flash_config_bodies(self):
+        sticky = bytes.fromhex("00 01 00 00 0E 0D 08 0A 01 00 00 00 0C 00 00 0B") + bytes(16)
+        e100x = bytes.fromhex("00 01 00 08 09 07 0E 10 01 00 00 00 08 00 00 0F") + bytes(16)
+        expected = {
+            "reterminal-sticky": sticky,
+            "reterminal-e1001": e100x,
+            "reterminal-e1002": e100x,
+            "reterminal-e1003": e100x[:7] + bytes([39]) + e100x[8:],
+            "reterminal-e1004": e100x,
+        }
+        boards = {board["id"]: board for board in Fixture.load().out["boards"]}
+        for board_id, body in expected.items():
+            with self.subTest(board=board_id):
+                bodies = [bytes.fromhex(packet["body_hex"])
+                          for packet in boards[board_id]["packets"] if packet["id"] == 0x2B]
+                self.assertEqual(bodies, [body])
+
+    def test_sd_flash_config_refuses_nor_enable_bit(self):
+        src = Fixture.load().src
+        nor = src["boards"]["m3-nrf"]["flash_config"][0]
+        sd = dict(src["boards"]["reterminal-e1001"]["flash_config"][0], instance_number=1, flags=0x09)
+        load_yaml = G._load_yaml
+
+        def load_board(path):
+            fields = load_yaml(path)
+            return dict(fields, flash_config=[nor, sd]) if path.name == "m3-nrf.yaml" else fields
+
+        with patch.object(G, "_load_yaml", side_effect=load_board):
+            with self.assertRaisesRegex(G.PresetError, r"boards/m3-nrf\.yaml: flash_config: OD_FLASH_FLAG_ENABLED"):
+                G.build()
+
 
 class TestBoardPins(unittest.TestCase):
     def build_with_board(self, board_id="reterminal-e1001", *, battery_option=None, **changes):

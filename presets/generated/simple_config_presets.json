@@ -677,6 +677,21 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
@@ -707,6 +722,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -736,8 +755,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2942,
-    "with_options": 3300
+    "bytes": 2976,
+    "with_options": 3334
    }
   },
   {
@@ -851,6 +870,21 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
@@ -881,6 +915,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -911,8 +949,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2942,
-    "with_options": 3300
+    "bytes": 2976,
+    "with_options": 3334
    }
   },
   {
@@ -1052,6 +1090,21 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 39,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
@@ -1086,6 +1139,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e27010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -1094,8 +1151,8 @@
    ],
    "largest_config": {
     "display": "seeed-ed103-1872x1404-4gray",
-    "bytes": 1925,
-    "with_options": 2283
+    "bytes": 1959,
+    "with_options": 2317
    }
   },
   {
@@ -2667,6 +2724,21 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 0,
+      "mosi_pin": 14,
+      "sck_pin": 13,
+      "cs_pin": 8,
+      "power_pin": 10,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 12,
+      "card_detect_pin": 11
+     }
     ]
    },
    "packets": [
@@ -2705,6 +2777,10 @@
     {
      "id": 41,
      "body_hex": "0030ff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "000100000e0d080a010000000c00000b00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -2734,8 +2810,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 3016,
-    "with_options": 3374
+    "bytes": 3050,
+    "with_options": 3408
    }
   },
   {
@@ -3295,6 +3371,21 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
@@ -3321,6 +3412,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -3329,8 +3424,8 @@
    ],
    "largest_config": {
     "display": "ep133a-spectra-1200x1600",
-    "bytes": 899,
-    "with_options": 1257
+    "bytes": 933,
+    "with_options": 1291
    }
   },
   {

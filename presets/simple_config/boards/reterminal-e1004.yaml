@@ -83,3 +83,15 @@ buzzer:
     enable_pin: 0xff
     flags: 0x01
     duty_percent: 0x32
+flash_config:
+  - instance_number: 0
+    flash_ic_type: 1  # OD_FLASH_IC_SD_CARD
+    flags: 0x08  # OD_FLASH_FLAG_CD_EXT_PULL
+    mosi_pin: 9
+    sck_pin: 7
+    cs_pin: 14
+    power_pin: 16
+    power_active: 1
+    mode: 0
+    miso_pin: 8
+    card_detect_pin: 15
