@@ -39,6 +39,7 @@
 #include "od_hal_i2c.h"
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "driver/gpio.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
@@ -1396,6 +1397,7 @@ static void configureDisplayPinsLowPower() {
 static portMUX_TYPE s_railUpMux = portMUX_INITIALIZER_UNLOCKED;
 
 static void IRAM_ATTR railUpBrownoutMasked(uint8_t pin) {
+    if (!od_esp_gpio_in_range(pin)) return;
     static const int64_t kClearUs = 2000;
     static const int64_t kMaxUs = 20000;
     portENTER_CRITICAL(&s_railUpMux);

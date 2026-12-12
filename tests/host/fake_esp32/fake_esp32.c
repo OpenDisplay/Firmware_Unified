@@ -391,7 +391,12 @@ static void it_bulk_rx(uint8_t *b, uint32_t n)
     }
 }
 
-esp_err_t gpio_reset_pin(gpio_num_t pin) { (void)pin; return ESP_OK; }
+static void check_gpio(gpio_num_t pin)
+{
+    if (pin < 0 || pin >= GPIO_NUM_MAX) abort();
+}
+
+esp_err_t gpio_reset_pin(gpio_num_t pin) { check_gpio(pin); return ESP_OK; }
 
 static uint64_t pin_mask(gpio_num_t pin)
 {
@@ -405,6 +410,7 @@ bool fake_esp32_hold_released(int pin)
 
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode)
 {
+    check_gpio(pin);
     ++fake_esp32_gpio_calls;
     pins_init();
     if (pin >= 0 && pin < MAX_PINS) s_mode[pin] = mode;
@@ -417,6 +423,7 @@ esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode)
 
 esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t mode)
 {
+    check_gpio(pin);
     ++fake_esp32_gpio_calls;
     if (pin >= 0 && pin < MAX_PINS) s_pull[pin] = mode;
     fake_esp32_floating_pin = mode == GPIO_FLOATING ? pin : -1;
@@ -425,6 +432,7 @@ esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t mode)
 
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
 {
+    check_gpio(pin);
     ++fake_esp32_gpio_calls;
     if (fake_esp32_gpio_write_count < FAKE_ESP32_GPIO_WRITES_MAX) {
         fake_esp32_gpio_writes[fake_esp32_gpio_write_count++] =
@@ -446,6 +454,7 @@ esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
 
 int gpio_get_level(gpio_num_t pin)
 {
+    check_gpio(pin);
     ++fake_esp32_gpio_calls;
     ++fake_esp32_gpio_reads;
     fake_esp32_pull_at_read = pin >= 0 && pin < MAX_PINS ? s_pull[pin] : GPIO_FLOATING;
@@ -454,6 +463,7 @@ int gpio_get_level(gpio_num_t pin)
 
 esp_err_t gpio_hold_dis(gpio_num_t pin)
 {
+    check_gpio(pin);
     ++fake_esp32_gpio_calls;
     pins_init();
     if (pin >= 0 && pin < MAX_PINS) {
@@ -469,6 +479,7 @@ esp_err_t gpio_hold_dis(gpio_num_t pin)
 
 esp_err_t gpio_hold_en(gpio_num_t pin)
 {
+    check_gpio(pin);
     ++fake_esp32_gpio_calls;
     if (pin >= 0 && pin < MAX_PINS) s_held[pin] = true;
     return ESP_OK;
@@ -484,6 +495,9 @@ static struct fake_spi_dev {
 esp_err_t spi_bus_initialize(spi_host_device_t h, const spi_bus_config_t *c, int d)
 {
     (void)h; (void)d;
+    if (c->mosi_io_num != -1) check_gpio(c->mosi_io_num);
+    if (c->miso_io_num != -1) check_gpio(c->miso_io_num);
+    if (c->sclk_io_num != -1) check_gpio(c->sclk_io_num);
     if (s_spi_bus_up) {
         return ESP_ERR_INVALID_STATE;
     }

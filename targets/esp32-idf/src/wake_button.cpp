@@ -4,6 +4,7 @@
 #include "esp_sleep.h"
 #include "soc/soc_caps.h"
 #include "driver/gpio.h"
+#include "od_esp_gpio_range.h"
 #if SOC_PM_SUPPORT_EXT1_WAKEUP
 #include "driver/rtc_io.h"  // RTC pull retention for ext0/ext1 pads
 #endif
@@ -116,7 +117,7 @@ void armButtonWakeSources() {
             od_log_debug("Wake: pin %u is the D-FF latch clock - not armed", c.pin);
             continue;
         }
-        if (!esp_sleep_is_valid_wakeup_gpio((gpio_num_t)c.pin)) {
+        if (!od_esp_gpio_in_range(c.pin) || !esp_sleep_is_valid_wakeup_gpio((gpio_num_t)c.pin)) {
             od_log_debug("Wake: pin %u not wake-capable on this chip - timer-only for this button", c.pin);
             continue;
         }

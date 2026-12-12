@@ -19,11 +19,14 @@
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
 #include "od_hal_gpio.h"
-#include "od_hal_gpio.h"
+#include "od_hal_adc.h"
+#include "od_hal_i2c_esp.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_reply.h"
 #include "od_sd_esp.h"
+#include "od_sensor_bq27220.h"
+#include "sensor_axp2101.h"
 #include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
@@ -68,6 +71,28 @@ static uint8_t panel_slot = OD_SLIDESHOW_NONE;
 static uint8_t completed_slot = OD_SLIDESHOW_NONE;
 static constexpr uint32_t slot_digest = 0xE4A82715u;
 static uint8_t response[4];
+static bool i2c_up;
+static unsigned i2c_begins, adc_reads;
+
+bool od_hal_i2c_esp_begin(uint8_t sda, uint8_t scl, uint32_t)
+{
+    assert(sda < GPIO_NUM_MAX && scl < GPIO_NUM_MAX);
+    ++i2c_begins;
+    return i2c_up = true;
+}
+bool od_hal_i2c_esp_is_up() { return i2c_up; }
+void od_hal_i2c_esp_deinit() { i2c_up = false; }
+void od_hal_i2c_esp_set_clock(uint32_t) {}
+bool od_sensor_bq27220_is_configured(const struct od_config *) { return false; }
+float od_sensor_bq27220_voltage_volts() { return -1; }
+float axp2101BatteryVoltageVolts(const SensorData *, uint8_t) { return -1; }
+void od_hal_gpio_config_input(uint8_t pin, bool, bool) { gpio_set_direction(pin, GPIO_MODE_INPUT); }
+void od_hal_gpio_write(uint8_t pin, bool high)
+{
+    if (pin < GPIO_NUM_MAX && GPIO_IS_VALID_GPIO(pin)) gpio_set_level(pin, high);
+}
+int od_hal_adc_read_mv(uint8_t pin) { assert(pin < GPIO_NUM_MAX); ++adc_reads; return 1200; }
+int od_hal_adc_read(uint8_t pin) { return od_hal_adc_read_mv(pin); }
 
 void od_action_slot_done(uint32_t)
 {
@@ -87,7 +112,6 @@ bool od_xfer_owns_hardware(void) { return transfer; }
 bool od_store_storing(void) { return storing; }
 void od_cardstore_before_unmount() { assert(false); }
 bool od_store_esp_frame_fits(uint32_t) { return true; }
-void od_hal_gpio_config_input(uint8_t, bool, bool) { std::abort(); }
 void od_hal_delay_us(uint32_t) { std::abort(); }
 int od_hal_gpio_read(uint8_t) { std::abort(); }
 esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *, size_t, size_t) { std::abort(); }
@@ -198,6 +222,7 @@ bool od_claim_mode_active(void) { return false; }
 bool esp_gpio_is_reserved(uint64_t) { return false; }
 void od_hal_gpio_config_output(uint8_t pin, bool high)
 {
+    if (pin >= GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)) return;
     gpio_set_direction(pin, GPIO_MODE_OUTPUT);
     gpio_set_level(pin, high);
 }
@@ -246,7 +271,7 @@ od_radio_result_t od_hal_radio_send(od_origin_t, uint32_t, const uint8_t *frame,
 
 void od_txq_app_dropped(const od_reply_t *, uint16_t, od_radio_result_t) { assert(false); }
 uint32_t od_hal_uptime_ms(void) { return 0; }
-void od_hal_delay_ms(uint32_t) { assert(false); }
+void od_hal_delay_ms(uint32_t ms) { assert(ms == 2u || ms == 10u); }
 void od_watchdog_app_service(void) { assert(false); }
 
 od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *frame,
@@ -390,7 +415,44 @@ static void test_sleep_hold_reload(const Run &run)
     reload_config = nullptr;
 }
 
-int main(int argc, char **)
+static void test_bus_and_battery_pins()
+{
+    globalConfig.data_bus_count = 1;
+    auto &bus = globalConfig.data_buses[0];
+    bus.bus_type = 1u;
+    for (auto field : {&DataBus::pin_1, &DataBus::pin_2}) {
+        for (int pin : {GPIO_NUM_MAX, 63, 64, 254, GPIO_NUM_MAX - 1, 255}) {
+            bus.pin_1 = 4;
+            bus.pin_2 = 5;
+            bus.*field = static_cast<uint8_t>(pin);
+            const bool usable = pin < GPIO_NUM_MAX;
+            i2c_begins = 0;
+            assert(openDisplayI2cBusConfigured() == usable);
+            assert(initOrRestoreWireForBus(0) == usable);
+            assert(i2c_begins == (usable ? 1u : 0u));
+            invalidateOpenDisplayWire();
+        }
+    }
+    auto &power = globalConfig.power_option;
+    power.voltage_scaling_factor = 2000;
+    for (auto field : {&PowerOption::battery_sense_pin, &PowerOption::battery_sense_enable_pin}) {
+        for (int pin : {GPIO_NUM_MAX, 63, 64, 254, GPIO_NUM_MAX - 1, 255}) {
+            power.battery_sense_pin = 4;
+            power.battery_sense_enable_pin = 5;
+            power.*field = static_cast<uint8_t>(pin);
+            const bool usable = power.battery_sense_pin < GPIO_NUM_MAX;
+            fake_esp32_reset();
+            adc_reads = 0;
+            assert((readBatteryVoltageNow() > 0.0f) == usable);
+            assert(adc_reads == (usable ? 10u : 0u));
+            assert(fake_esp32_gpio_write_count ==
+                   (usable && power.battery_sense_enable_pin < GPIO_NUM_MAX ? 2u : 0u));
+            if (!usable) assert(fake_esp32_gpio_calls == 0u);
+        }
+    }
+}
+
+int main(int argc, char **argv)
 {
     const auto run = [](auto handler, auto... args) {
         od_tx_reservation_t reservation = {};
@@ -401,6 +463,10 @@ int main(int argc, char **)
         (void)od_txq_process();
         return result;
     };
+    if (argc > 1 && std::strcmp(argv[1], "pins") == 0) {
+        test_bus_and_battery_pins();
+        return 0;
+    }
     if (argc > 1) {
         test_sleep_hold_reload(run);
         return 0;

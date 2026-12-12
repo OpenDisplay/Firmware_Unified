@@ -9,6 +9,7 @@
  */
 
 #include "od_hal_adc.h"
+#include "od_esp_gpio_range.h"
 #include "od_log.h"
 
 #include "esp_adc/adc_oneshot.h"
@@ -43,7 +44,8 @@ static bool adc_channel_for_pin(uint8_t pin, adc_channel_t *chan_out)
 {
     adc_unit_t unit;
     adc_channel_t chan;
-    if (adc_oneshot_io_to_channel((int)pin, &unit, &chan) != ESP_OK) {
+    if (!od_esp_gpio_in_range(pin) ||
+        adc_oneshot_io_to_channel((int)pin, &unit, &chan) != ESP_OK) {
         return false;
     }
     if (unit != ADC_UNIT_1) {

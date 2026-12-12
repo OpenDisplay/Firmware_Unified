@@ -23,8 +23,8 @@ extern "C" {
 
 /* gray16 is the depth of legacy frames and the boot screen; a drive mode picks its own per
  * stream (od_it8951_stream_begin). */
-void od_it8951_set_panel(int8_t mosi, int8_t miso, int8_t sclk, int8_t cs, int8_t busy, int8_t rst,
-                         int8_t en, int8_t ite_en, uint16_t width, uint16_t height, bool gray16);
+void od_it8951_set_panel(int mosi, int miso, int sclk, int cs, int busy, int rst,
+                        int en, int ite_en, uint16_t width, uint16_t height, bool gray16);
 /* Panel mounting and VCOM. Mirrored (ED103TC2) reverses each row; unmirrored (M5Paper ED047TC1)
  * sends gray rows as-is and bit-reverses 1-bit bytes. vcom_mv 0 keeps the controller's stored
  * VCOM. Defaults: mirrored, 1500 mV. Call before od_it8951_epaper_begin(). */
