@@ -10,6 +10,13 @@
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
+#if OD_CAP_PANEL_CANDIDATES
+#include "od_drive_app.h"
+#if OD_IDENT_NATIVE_PANELS
+#include "od_ident_app.h"
+#endif
+#endif
+
 #include <stddef.h>
 #include <string.h>
 
@@ -67,6 +74,41 @@ static uint8_t s_instance;
 
 #if OD_CAP_PANEL_CANDIDATES
 static int s_alt_slot_limit;
+static bool s_probing;
+static bool s_drive_view;
+static uint32_t s_probe_gen;
+/* Two bits per display instance, keyed by the config generation. */
+static uint8_t s_probe_outcomes[64];
+
+typedef enum {
+    PROBE_NONE = 0,
+    PROBE_MATCH,
+    PROBE_NO_MATCH,
+    PROBE_FAILED,
+} probe_outcome_t;
+
+static void set_probe_outcome(probe_outcome_t outcome)
+{
+    const unsigned shift = (s_instance % 4u) * 2u;
+    uint8_t *byte = &s_probe_outcomes[s_instance / 4u];
+
+    *byte = (uint8_t)((*byte & ~(3u << shift)) | ((unsigned)outcome << shift));
+}
+
+bool od_epd_cfg_drive_view(void)
+{
+    return s_drive_view;
+}
+
+bool od_epd_cfg_probing(void)
+{
+    return s_probing;
+}
+
+void od_epd_cfg_forget_probe(void)
+{
+    set_probe_outcome(PROBE_NONE);
+}
 
 static int drive_count(void)
 {
@@ -82,8 +124,8 @@ static const od_cfg_entry_t *drive_entry(int i)
 #define drive_entry od_cfg_index_entry
 #endif
 
-/* Load-failure stage, for od_epd_desc_diag(). Stage is in bits 7..5 (0 is success),
- * and the selected view's indexed packet count is in bits 4..0. */
+/* Load-failure stage, for od_epd_desc_diag(). Stage is in bits 7..5 (0 is success).
+ * The packet count in bits 4..0 comes from the default index to keep binding private. */
 enum {
     LOAD_OK = 0,
     LOAD_NO_INDEX = 1,
@@ -95,15 +137,6 @@ enum {
 static bool load_result(uint8_t stage)
 {
     int n = od_cfg_index_count();
-
-#if OD_CAP_PANEL_CANDIDATES
-    if (s_alt_slot_limit != 0) {
-        n = 0;
-        for (int i = 0; i < s_alt_slot_limit; i++) {
-            n += drive_entry(i) != NULL;
-        }
-    }
-#endif
 
     s_desc_diag = (uint8_t)(((unsigned)stage << 5) | ((unsigned)(n < 0 ? 0 : n) & 0x1Fu));
     return stage == LOAD_OK;
@@ -528,16 +561,178 @@ static void set_in_pass(bool on)
     od_config_store_hold_writes(on);
 }
 
+static void bind_io(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+{
+    s_aux_pins[0] = d->aux_pin_1;
+    s_aux_pins[1] = d->aux_pin_2;
+    s_aux_pins[2] = d->aux_pin_3;
+    s_aux_pins[3] = d->aux_pin_4;
+    s_aux_pins[4] = d->aux_pin_5;
+    s_aux_pins[5] = d->aux_pin_6;
+    s_named_pins[0] = d->reset_pin;
+    s_named_pins[1] = d->dc_pin;
+    s_named_pins[2] = d->cs_pin;
+    s_named_pins[3] = d->cs_pin_2;
+    s_named_pins[4] = d->data_pin;
+    s_named_pins[5] = d->clk_pin;
+    s_io.set_pin = bus->pin_write != NULL ? io_set_pin : NULL;
+    /* Offered only where a distinct second CS is wired, so a split-controller sequence on a
+     * single-CS board is refused at validation instead of halfway through a pass. */
+    s_io.cs_select = (bus->cs_select != NULL && d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
+                   ? io_cs_select : NULL;
+    s_io.read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
+#if OD_EPD_WITH_PIN_CHECK
+    s_io.pin_supported = bus->pin_supported != NULL ? io_pin_supported : NULL;
+#endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+    s_io.temperature_c = bus->temperature_c;
+#endif
+}
+
 /* --- session -------------------------------------------------------------------------------- */
 
 #if OD_CAP_PANEL_CANDIDATES
-bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+static const od_cfg_entry_t *default_mode(uint8_t mode)
 {
-    return od_epd_cfg_load_for_drive(d, bus, false);
+    for (int i = 0; i < od_cfg_index_count(); ++i) {
+        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+
+        if (e->instance == s_instance && e->type == OD_PKT_DISPLAY_MODE && e->sub == mode) {
+            return e;
+        }
+    }
+    return NULL;
 }
 
-bool od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus,
-                               bool alternate_bound)
+static bool mode_contract(const od_cfg_entry_t *e, uint8_t fields[3])
+{
+    uint8_t head[MODE_OFF_SEQ];
+    uint8_t tail[OD_DRIVE_MODE_EXT_OFF_FLAGS + 1u];
+    const uint8_t flags = OD_DRIVE_MODE_FLAG_AREA | OD_DRIVE_MODE_FLAG_FAST;
+
+    if (od_cfg_read(e, 0u, head, sizeof(head)) != sizeof(head)) {
+        return false;
+    }
+    const uint16_t at = MODE_OFF_SEQ + (rd16(&head[MODE_OFF_SEQLEN]) & OD_MODE_SEQ_LEN_MASK);
+    const uint16_t n = at < e->len ? min16(e->len - at, sizeof(tail)) : 0u;
+    if (n != 0u && od_cfg_read(e, at, tail, n) != n) {
+        return false;
+    }
+    fields[0] = head[MODE_OFF_SCHEME];
+    fields[1] = head[MODE_OFF_PASSES];
+    fields[2] = od_drive_mode_ext_parse(tail, n).flags & flags;
+    return true;
+}
+
+static bool alternate_usable(int limit)
+{
+    bool panel = false;
+    bool mode0 = false;
+
+    for (int i = 0; i < limit; ++i) {
+        const od_cfg_entry_t *e = od_cfg_alt_entry(s_instance, i);
+
+        if (e == NULL) {
+            continue;
+        }
+        if (e->type == OD_PKT_DISPLAY_PANEL) {
+            panel = true;
+        } else if (e->type == OD_PKT_DISPLAY_MODE) {
+            uint8_t alt[3], base[3];
+
+            if (!mode_contract(e, alt) || !mode_contract(default_mode(e->sub), base) ||
+                memcmp(alt, base, sizeof(alt)) != 0) {
+                return false;
+            }
+            mode0 |= e->sub == 0u;
+        }
+    }
+    return panel && mode0;
+}
+
+static probe_outcome_t probe_candidate(const struct DisplayConfig *d, const od_cfg_entry_t *e)
+{
+    struct DisplayCandidateHead head;
+    uint8_t body[UINT8_MAX + 2u * OD_EPD_SCRATCH_LEN];
+    od_span_t seq, tail, expect, mask;
+    probe_outcome_t outcome = PROBE_NONE;
+    bool panel_up = false;
+
+    if (od_cfg_read(e, 0u, (uint8_t *)&head, sizeof(head)) != sizeof(head) ||
+        head.probe_len == 0u || head.match_len == 0u || head.match_len > OD_EPD_SCRATCH_LEN) {
+        return PROBE_NONE;
+    }
+    const uint16_t n = head.probe_len + 2u * head.match_len;
+    if (od_cfg_read(e, sizeof(head), body, n) != n ||
+        !od_span_split(od_span_make(body, n), head.probe_len, &seq, &tail) ||
+        !od_span_split(tail, head.match_len, &expect, &mask) ||
+        !od_epd_check_probe(&s_epd, seq, mask)) {
+        return PROBE_NONE;
+    }
+
+    od_config_store_hold_writes(true);
+    if (!od_cfg_index_current()) {
+        goto cleanup;
+    }
+    s_probing = true;
+    panel_up = od_drive_app_panel_up(d);
+    if (!panel_up) {
+        goto cleanup;
+    }
+    outcome = PROBE_FAILED;
+    if (od_epd_run_probe(&s_epd, seq) != OD_EPD_RC_OK || bus_faulted()) {
+        goto cleanup;
+    }
+    outcome = PROBE_NO_MATCH;
+    for (size_t i = 0; i < mask.n; ++i) {
+        if ((s_epd.scratch[i] & mask.p[i]) != (expect.p[i] & mask.p[i])) {
+            goto cleanup;
+        }
+    }
+    outcome = PROBE_MATCH;
+
+cleanup:
+    if (panel_up) {
+        od_drive_app_panel_down();
+    }
+    s_probing = false;
+    od_config_store_hold_writes(false);
+    return od_cfg_index_current() ? outcome : PROBE_NONE;
+}
+
+static int bound_alt_limit(const struct DisplayConfig *d, const od_cfg_entry_t *candidate)
+{
+    const uint32_t gen = od_config_store_generation();
+    const int limit = od_cfg_alt_slot_limit(s_instance);
+
+    if (candidate->len == 0u || limit == 0
+#if OD_IDENT_NATIVE_PANELS
+        || od_ident_app_native_panel(d)
+#endif
+    ) {
+        return 0;
+    }
+    if (s_probe_gen != gen) {
+        memset(s_probe_outcomes, 0, sizeof(s_probe_outcomes));
+        s_probe_gen = gen;
+    }
+    probe_outcome_t outcome =
+        (s_probe_outcomes[s_instance / 4u] >> ((s_instance % 4u) * 2u)) & 3u;
+    if (outcome == PROBE_NONE && alternate_usable(limit)) {
+        s_epd.io = &s_io;
+        outcome = probe_candidate(d, candidate);
+        if (outcome != PROBE_NONE) {
+            set_probe_outcome(outcome);
+            od_log_info("display %u: panel probe %s, using %s drive set", (unsigned)s_instance,
+                        outcome == PROBE_MATCH ? "matched" :
+                        outcome == PROBE_NO_MATCH ? "did not match" : "failed",
+                        outcome == PROBE_MATCH ? "alternate" : "default");
+        }
+    }
+    return outcome == PROBE_MATCH ? limit : 0;
+}
+
+static bool load_view(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus, bool for_drive)
 #else
 bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
 #endif
@@ -548,6 +743,7 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
 
     s_loaded = false;
 #if OD_CAP_PANEL_CANDIDATES
+    s_drive_view = for_drive;
     s_alt_slot_limit = 0;
 #endif
     set_in_pass(false);
@@ -556,19 +752,31 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
         bus->now_ms == NULL) {
         return false;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    od_cfg_entry_t candidate;
+    if (od_cfg_index_build_for_candidate(d->instance_number, for_drive ? &candidate : NULL) < 0) {
+#else
     if (od_cfg_index_build() < 0) {
+#endif
         return load_result(LOAD_NO_INDEX);
     }
     s_bus = bus;
     s_instance = d->instance_number;
 #if OD_CAP_PANEL_CANDIDATES
-    s_alt_slot_limit = alternate_bound ? od_cfg_alt_slot_limit(s_instance) : 0;
+    bind_io(d, bus);
+    s_alt_slot_limit = for_drive ? bound_alt_limit(d, &candidate) : 0;
+    if (!od_cfg_index_current()) {
+        return load_result(LOAD_NO_INDEX);
+    }
 #endif
     s_inline_expect = 0u;
 #if OD_EPD_LUT_CACHE > 0
     /* Inline tables live for one drive; inflated slots are re-made from the config just loaded
      * (the generation key alone misses a store that bypasses od_config_store). */
     od_lut_cache_clear();
+#if OD_CAP_PANEL_CANDIDATES
+    s_seq_buf_valid = false;
+#endif
 #endif
     memset(&s_desc, 0, sizeof(s_desc));
     s_mode_entries = 0u;
@@ -643,29 +851,8 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
         }
     }
 
-    s_aux_pins[0] = d->aux_pin_1;
-    s_aux_pins[1] = d->aux_pin_2;
-    s_aux_pins[2] = d->aux_pin_3;
-    s_aux_pins[3] = d->aux_pin_4;
-    s_aux_pins[4] = d->aux_pin_5;
-    s_aux_pins[5] = d->aux_pin_6;
-    s_named_pins[0] = d->reset_pin;
-    s_named_pins[1] = d->dc_pin;
-    s_named_pins[2] = d->cs_pin;
-    s_named_pins[3] = d->cs_pin_2;
-    s_named_pins[4] = d->data_pin;
-    s_named_pins[5] = d->clk_pin;
-    s_io.set_pin = bus->pin_write != NULL ? io_set_pin : NULL;
-    /* Offered only where a distinct second CS is wired, so a split-controller sequence on a
-     * single-CS board is refused at validation instead of halfway through a pass. */
-    s_io.cs_select = (bus->cs_select != NULL && d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
-                   ? io_cs_select : NULL;
-    s_io.read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
-#if OD_EPD_WITH_PIN_CHECK
-    s_io.pin_supported = bus->pin_supported != NULL ? io_pin_supported : NULL;
-#endif
-#if OD_EPD_WITH_CANDIDATE_ESC
-    s_io.temperature_c = bus->temperature_c;
+#if !OD_CAP_PANEL_CANDIDATES
+    bind_io(d, bus);
 #endif
 
     if (od_epd_init(&s_epd, &s_desc, &s_io) != OD_EPD_RC_OK) {
@@ -674,6 +861,18 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     s_loaded = true;
     return load_result(LOAD_OK);
 }
+
+#if OD_CAP_PANEL_CANDIDATES
+bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+{
+    return load_view(d, bus, false);
+}
+
+bool od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+{
+    return load_view(d, bus, true);
+}
+#endif
 
 uint8_t od_epd_desc_diag(void)
 {
@@ -818,6 +1017,18 @@ void od_epd_cfg_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8
     od_epd_set_window(&s_epd, x, y, w, h, planes);
 }
 
+#if OD_CAP_PANEL_CANDIDATES
+static void set_pass_result(int rc)
+{
+    s_last_rc = rc;
+    if (rc == OD_EPD_RC_BUSY) {
+        od_epd_cfg_forget_probe();
+    }
+}
+#else
+#define set_pass_result(rc) (s_last_rc = (rc))
+#endif
+
 bool od_epd_cfg_finish_with_tail(uint8_t mode)
 {
     if (!s_in_pass) {
@@ -826,7 +1037,7 @@ bool od_epd_cfg_finish_with_tail(uint8_t mode)
 #if OD_CAP_SLIDESHOW
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
 #endif
-    s_last_rc = od_epd_finish_with_tail(&s_epd, mode);   /* still held: the tail is read from storage */
+    set_pass_result(od_epd_finish_with_tail(&s_epd, mode));   /* still held: the tail is read from storage */
     set_in_pass(false);
     return s_last_rc == OD_EPD_RC_OK && !bus_faulted();
 }
@@ -844,9 +1055,9 @@ bool od_epd_cfg_begin_pass(uint8_t pass)
     set_in_pass(true);   /* before the walk reads the stored sequence */
 #if OD_EPD_WITH_CANDIDATE_ESC
     const int tail_mode = allow_fast_tail ? od_epd_cfg_find_mode("fast") : -1;
-    s_last_rc = od_epd_begin_pass_with_tail(&s_epd, pass, tail_mode);
+    set_pass_result(od_epd_begin_pass_with_tail(&s_epd, pass, tail_mode));
 #else
-    s_last_rc = od_epd_begin_pass(&s_epd, pass);
+    set_pass_result(od_epd_begin_pass(&s_epd, pass));
 #endif
     set_in_pass(s_last_rc == OD_EPD_RC_OK && !bus_faulted());
     return s_in_pass;
@@ -880,7 +1091,7 @@ bool od_epd_cfg_next_plane(void)
     if (!s_in_pass) {
         return false;
     }
-    s_last_rc = od_epd_next_plane(&s_epd);
+    set_pass_result(od_epd_next_plane(&s_epd));
     if (s_last_rc != OD_EPD_RC_OK) {
         set_in_pass(false);        /* the walk is over; nothing reads the config any more */
     }
@@ -895,7 +1106,7 @@ bool od_epd_cfg_finish(void)
 #if OD_CAP_SLIDESHOW
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
 #endif
-    s_last_rc = od_epd_finish_pass(&s_epd);   /* still held: the tail is read from storage */
+    set_pass_result(od_epd_finish_pass(&s_epd));   /* still held: the tail is read from storage */
     set_in_pass(false);
     return s_last_rc == OD_EPD_RC_OK && !bus_faulted();
 }

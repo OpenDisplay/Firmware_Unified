@@ -4,8 +4,8 @@
  * before authentication; every one of these runs on it at boot or at the next START.
  *
  * Input: [ctl:1][temp:1][payload...]. ctl bits pick the display geometry/scheme and whether the
- * overwrite runs; bit 5 selects the alternate drive view when available. temp is the reading the
- * drive temp policy sees (0x7F = none).
+ * overwrite runs; bit 5 allows a probe to select the drive view. temp is the reading the
+ * drive temp policy sees (0x7F = none) and the byte the fake probe reads.
  *
  * od_epd streams each sequence from the stored record, so every input is also driven with the
  * medium misbehaving under the walk: a read error from the k-th NVS read on (every k the clean
@@ -47,6 +47,25 @@ void od_action_app_buzzer(uint8_t melody) { (void)melody; }
 bool od_action_app_has_buzzer(void) { return true; }
 static int8_t s_temp;
 int8_t od_action_app_temperature_c(void) { return s_temp; }
+
+#if OD_CAP_PANEL_CANDIDATES
+bool od_drive_app_panel_up(const struct DisplayConfig *d) { (void)d; return true; }
+void od_drive_app_panel_down(void) {}
+
+static bool probe_pin_write(uint8_t pin, uint8_t level)
+{
+    (void)pin;
+    (void)level;
+    return true;
+}
+
+static bool probe_read(uint8_t pin, uint8_t *out, uint8_t n)
+{
+    (void)pin;
+    memset(out, (uint8_t)fx_temperature_c, n);
+    return true;
+}
+#endif
 
 typedef struct {
     uint8_t  type;
@@ -184,7 +203,12 @@ static void drive(uint8_t ctl, int8_t temp, unsigned pause_what)
     fx_temperature_c = temp;
 #endif
 #if OD_CAP_PANEL_CANDIDATES
-    if (!od_epd_cfg_load_for_drive(&d, &FX_BUS, (ctl & 0x20u) != 0u)) {
+    static od_epd_cfg_bus_t probe_bus;
+    probe_bus = FX_BUS;
+    probe_bus.pin_write = probe_pin_write;
+    probe_bus.read_bytes = probe_read;
+    if (!((ctl & 0x20u) != 0u ? od_epd_cfg_load_for_drive(&d, &probe_bus) :
+                               od_epd_cfg_load(&d, &probe_bus))) {
 #else
     if (!od_epd_cfg_load(&d, &FX_BUS)) {
 #endif

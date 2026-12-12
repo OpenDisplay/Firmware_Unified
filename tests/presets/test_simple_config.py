@@ -76,7 +76,7 @@ def build_harness(cls: str, *, candidates: bool = False) -> Path:
     out = BUILD / f"preset_check-{cls}{'-candidates' if candidates else ''}"
     defs = [f"-D{d}" for d in class_defines(cls)]
     if candidates:
-        defs.append("-DOD_CAP_PANEL_CANDIDATES=1")
+        defs += ["-DOD_CAP_PANEL_CANDIDATES=1", "-DOD_EPD_WITH_CANDIDATE_ESC=1", "-DOD_EPD_WITH_PIN_CHECK=1"]
     subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *defs,
                     f"-I{CORE}", f"-I{REPO / 'shared' / 'protocol'}", f"-I{REPO / 'shared' / 'hal'}",
                     f"-I{REPO / 'shared' / 'compress'}", f"-I{REPO / 'tests' / 'host'}",

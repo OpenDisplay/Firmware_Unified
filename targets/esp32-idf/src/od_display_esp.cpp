@@ -231,6 +231,12 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
     if (d == nullptr || displayUsesNativeDriver()) {
         return false;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    /* A probe must not reclock a bus the raw SPI host owns. */
+    if (od_epd_cfg_probing() && s_spi_raw_open) {
+        return false;
+    }
+#endif
     /* Never bring the rail up in watchdog safe mode: the one refusal point for the boot screen
      * and every pushed image alike. */
     if (od_watchdog_app_safe_mode()) {
@@ -310,7 +316,7 @@ static bool boot_panel_responds(const struct DisplayConfig *d)
 
     if (d->busy_pin == OD_PIN_UNUSED || d->reset_pin == OD_PIN_UNUSED ||
         (d->cs_pin_2 != OD_PIN_UNUSED && d->cs_pin_2 != d->cs_pin) ||
-        !od_epd_cfg_load(d, bus) || !od_epd_cfg_busy_usable()) {
+        !od_epd_cfg_load_for_drive(d, bus) || !od_epd_cfg_busy_usable()) {
         return true;
     }
     if (!od_drive_app_panel_up(d)) {
@@ -326,6 +332,9 @@ static bool boot_panel_responds(const struct DisplayConfig *d)
             return true;
         }
     } while (od_hal_uptime_ms() - start < kBootProbeTimeoutMs);
+#if OD_CAP_PANEL_CANDIDATES
+    od_epd_cfg_forget_probe();
+#endif
     /* Raw rail cut: a sleep sequence would wait on the BUSY that just failed. */
     od_epd_esp_close();
     rail_off();
@@ -434,14 +443,14 @@ extern "C" int opendisplay_display_spi_raw_open(bool run_panel_init)
 
     od_drive_app_abort();
     od_xfer_app_set_displayed_etag(0u);   /* raw SPI may draw anything */
-    if (d == nullptr || displayUsesNativeDriver() || !od_epd_cfg_load(d, od_epd_esp_bus())) {
+    if (d == nullptr || displayUsesNativeDriver() || !od_epd_cfg_load_for_drive(d, od_epd_esp_bus())) {
         return -OD_ERR_SPI_RAW_NO_CONFIG;
     }
     if (!od_drive_app_panel_up(d)) {
         return -OD_ERR_SPI_RAW_PANEL;
     }
     /* run_panel_init stops at the image marker, so the caller owns everything after the
-     * registers. Without it nothing is clocked out and virgin register state is observable. */
+     * registers. A raw open without init clocks out only a panel probe, when one is needed. */
     if (run_panel_init && (!od_epd_cfg_select(0u, nullptr) || !od_epd_cfg_begin_pass(0u))) {
         od_log_warn("spi_raw: panel init failed rc=%d", od_epd_cfg_last_rc());
         od_epd_esp_close();
@@ -485,6 +494,11 @@ extern "C" int opendisplay_display_spi_raw_busy(uint32_t timeout_ms, uint16_t *e
     if (!s_spi_raw_open) {
         return -OD_ERR_SPI_RAW_NOT_OPEN;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    if (!od_epd_cfg_drive_view()) {
+        (void)od_epd_cfg_load_for_drive(display_cfg(), od_epd_esp_bus());
+    }
+#endif
     if (timeout_ms > 90000u) {
         timeout_ms = 90000u;
     }
@@ -509,6 +523,11 @@ extern "C" void opendisplay_display_spi_raw_close(void)
     if (!s_spi_raw_open) {
         return;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    if (!od_epd_cfg_drive_view()) {
+        (void)od_epd_cfg_load_for_drive(display_cfg(), od_epd_esp_bus());
+    }
+#endif
     s_spi_raw_open = false;
     od_epd_cfg_sleep();
     od_epd_esp_close();

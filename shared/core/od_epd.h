@@ -46,6 +46,11 @@
 #ifndef OD_EPD_H
 #define OD_EPD_H
 
+#include "od_caps.h"
+#if OD_CAP_PANEL_CANDIDATES
+#include "od_span.h"
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -172,6 +177,13 @@ extern "C" {
 
 #ifndef OD_EPD_WITH_PIN_CHECK
 #define OD_EPD_WITH_PIN_CHECK 0
+#endif
+
+#if OD_CAP_PANEL_CANDIDATES && !OD_EPD_WITH_CANDIDATE_ESC
+#error "OD_CAP_PANEL_CANDIDATES needs OD_EPD_WITH_CANDIDATE_ESC"
+#endif
+#if OD_CAP_PANEL_CANDIDATES && !OD_EPD_WITH_PIN_CHECK
+#error "OD_CAP_PANEL_CANDIDATES needs OD_EPD_WITH_PIN_CHECK"
 #endif
 
 #define OD_EPD_WIN_KIND_LITERAL    0x00u
@@ -314,6 +326,9 @@ typedef struct {
     uint16_t               seq_pos;
     /* Window over the sequence: seq_win[0..seq_win_n) holds bytes [seq_win_off, +n). */
     uint8_t                seq_win[OD_EPD_SEQ_WINDOW];
+#if OD_CAP_PANEL_CANDIDATES
+    od_span_t              probe_seq;
+#endif
     uint16_t               seq_win_off;
     uint16_t               seq_win_n;
     /* Filled by od_epd_validate(): whether the sequence has a WINDOW step, whether it routes to
@@ -377,6 +392,13 @@ int  od_epd_check_pass(od_epd_t *e, uint8_t pass);
  * OD_ERR_DRIVE_SEQ_UNSUPPORTED. Public so the conformance suite can exercise
  * it directly. */
 int  od_epd_validate(od_epd_t *e);
+
+#if OD_CAP_PANEL_CANDIDATES
+/* Check permitted steps, pin support and masked read coverage without panel I/O. */
+bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask);
+/* Execute a probe that passed od_epd_check_probe(), leaving the result in scratch. */
+int  od_epd_run_probe(od_epd_t *e, od_span_t seq);
+#endif
 
 /* Run a pass up to the image marker: reset, registers, waveform upload. The
  * caller then streams the frame with od_epd_write_image_chunk and calls

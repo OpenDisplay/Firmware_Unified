@@ -1,6 +1,6 @@
 /* Writes the committed seed corpus for fuzz_config_drive: every representative panel config
  * (tests/vectors/drive_panels.inc) as [ctl][temp][payload], under a few ctl/temp choices, plus a
- * 2.x config without drive packets and one carrying an action table. Built with the fuzz
+ * 2.x config without drive packets, an action table and a Sticky controller probe. Built with the fuzz
  * targets, not registered as a test; run by hand when the panel set changes:
  *   build/fuzz/od_fuzz_seed_config_drive tests/fuzz/corpus/config_drive
  */
@@ -78,6 +78,31 @@ int main(int argc, char **argv)
         fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, mode, sizeof mode);
         fx_cfg_finish(&c);
         emit(argv[1], "SSD2677", 0x41u, 11u, &c);
+
+        const uint8_t probe[] = {
+            0, 24, 1, 0, OD_SEQ_ESC_SET_PIN, OD_SEQ_PINREF_RESET, 0,
+            0, OD_SEQ_ESC_DELAY, 20, 0, 0, OD_SEQ_ESC_SET_PIN, OD_SEQ_PINREF_RESET, 1,
+            0, OD_SEQ_ESC_DELAY, 50, 0, 1, 0x70,
+            0, OD_SEQ_ESC_READ_SCRATCH, OD_SEQ_PINREF_DATA, 1, 0, 0, 7, 0xFF,
+        };
+        const uint8_t default_mode[37 + 2] = {
+            [14] = OD_COLOR_SCHEME_MONO, [15] = 1, [19] = 0xFF, [35] = 2,
+            [38] = OD_SEQ_ESC_IMAGE,
+        };
+        uint8_t alt_panel[sizeof(struct DisplayAltHead) + sizeof(panel)] = { 0, OD_PKT_DISPLAY_PANEL };
+        uint8_t alt_mode[sizeof(struct DisplayAltHead) + sizeof(mode)] = { 0, OD_PKT_DISPLAY_MODE };
+
+        memcpy(alt_panel + sizeof(struct DisplayAltHead), panel, sizeof(panel));
+        memcpy(alt_mode + sizeof(struct DisplayAltHead), mode, sizeof(mode));
+        fx_cfg_begin(&c, OD_CONFIG_VERSION);
+        fx_cfg_legacy_head(&c, &d);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof(panel));
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, default_mode, sizeof(default_mode));
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_CANDIDATE, probe, sizeof(probe));
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_ALT, alt_panel, sizeof(alt_panel));
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_ALT, alt_mode, sizeof(alt_mode));
+        fx_cfg_finish(&c);
+        emit(argv[1], "Sticky", 0x60u, 7u, &c);
     }
     return 0;
 }

@@ -400,6 +400,12 @@ static const od_epd_cfg_bus_t FX_BUS = {
     .delay_ms = fx_bus_delay,
     .now_ms = fx_bus_now,
     .faulted = fx_bus_faulted,
+    .pin_write = NULL,
+    .cs_select = NULL,
+    .read_bytes = NULL,
+#if OD_EPD_WITH_PIN_CHECK
+    .pin_supported = NULL,
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     .temperature_c = fx_bus_temperature,
 #endif

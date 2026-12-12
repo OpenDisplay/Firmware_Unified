@@ -80,7 +80,8 @@ if(OD_SHARED_SOURCES)
         ${CMAKE_CURRENT_LIST_DIR}/../../shared/core/od_xfer_direct.c
         ${CMAKE_CURRENT_LIST_DIR}/../../shared/core/od_xfer_partial.c)
     target_include_directories(od_xfer_log_debug PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-    target_compile_definitions(od_xfer_log_debug PRIVATE OD_LOG_LEVEL=OD_LOG_DEBUG)
+    target_compile_definitions(od_xfer_log_debug PUBLIC OD_CAP_PANEL_CANDIDATES=1
+                                                 PRIVATE OD_LOG_LEVEL=OD_LOG_DEBUG)
 
     # PIPE owns its negotiation record and INFO summary counters. Compile that translation unit
     # at DEBUG separately; od_xfer_state_t is log-level invariant, so it safely consumes the
@@ -288,7 +289,8 @@ add_executable(od_xfer_reply_session_test xfer_reply_session_test.c od_log_test_
 target_link_libraries(od_xfer_reply_session_test od_session_fake)
 add_test(NAME xfer_reply_session COMMAND od_xfer_reply_session_test)
 
-add_executable(od_pipe_test pipe_test.c)
+add_executable(od_pipe_test pipe_test.c ../../shared/core/od_xfer.c)
+target_compile_definitions(od_pipe_test PRIVATE OD_CAP_PANEL_CANDIDATES=1)
 target_link_libraries(od_pipe_test od_shared)
 add_test(NAME pipe COMMAND od_pipe_test)
 
@@ -700,10 +702,20 @@ foreach(candidates 0 1)
         ../../shared/core/od_epd_lut.c
         od_log_test_stub.c)
     target_compile_definitions(od_panel_candidates_${candidates}_test PRIVATE
-        OD_CAP_PANEL_CANDIDATES=${candidates})
+        OD_CAP_PANEL_CANDIDATES=${candidates}
+        OD_EPD_WITH_CANDIDATE_ESC=${candidates} OD_EPD_WITH_PIN_CHECK=${candidates})
+    if(candidates)
+        target_compile_definitions(od_panel_candidates_1_test PRIVATE
+            OD_CFG_INDEX_CONTROLLER=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1
+            OD_IDENT_NATIVE_PANELS=1 OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+        target_sources(od_panel_candidates_1_test PRIVATE
+            ../../shared/core/od_cmd_drive.c ../../shared/core/od_cmd_ident.c
+            ../../shared/core/od_display.c ../../shared/core/od_drive_rect.c)
+    endif()
     target_link_libraries(od_panel_candidates_${candidates}_test od_shared)
     add_test(NAME panel_candidates_${candidates} COMMAND od_panel_candidates_${candidates}_test)
 endforeach()
+add_test(NAME panel_candidate_escape_draw COMMAND od_panel_candidates_1_test --escape-draw)
 
 add_executable(od_drive_pin_check_test drive_cmd_test.c od_log_test_stub.c imgstore_app_test_stub.c
     ../../shared/core/od_cmd_drive.c
@@ -1568,7 +1580,9 @@ add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/f
 target_include_directories(od_esp32_config_busy_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_config_busy_test PRIVATE
-    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1)
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_CAP_PANEL_CANDIDATES=1
+    OD_EPD_WITH_CANDIDATE_ESC=1 OD_EPD_WITH_PIN_CHECK=1
+    OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1)
 target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
@@ -1579,9 +1593,36 @@ add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fak
     ../../shared/core/od_log.c)
 target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_esp32_panel_read_test PRIVATE OD_EPD_WITH_PIN_CHECK=1)
+target_compile_definitions(od_esp32_panel_read_test PRIVATE
+    OD_CAP_PANEL_CANDIDATES=1 OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
+
+foreach(candidates 0 1)
+    set(target od_esp32_panel_candidates_${candidates}_test)
+    add_executable(${target} esp32_panel_candidates_test.cpp
+        ../../targets/esp32-idf/src/od_display_esp.cpp
+        ../../shared/core/od_color.c
+        ../../shared/core/od_display.c
+        ../../shared/core/od_drive_rect.c
+        ../../shared/core/od_config_store.c
+        ../../shared/core/od_config_tlv.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_epd_cfg.c
+        ../../shared/core/od_epd.c
+        ../../shared/core/od_epd_lut.c
+        od_log_test_stub.c)
+    target_include_directories(${target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_PANEL_CANDIDATES=${candidates} OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1
+        OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    add_test(NAME esp32_panel_candidates_${candidates} COMMAND ${target})
+endforeach()
+add_test(NAME esp32_raw_busy_during_upload COMMAND od_esp32_panel_candidates_1_test upload-busy)
+add_test(NAME esp32_raw_close_for_unswitched_sd COMMAND od_esp32_panel_candidates_1_test upload-sd)
 
 foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c

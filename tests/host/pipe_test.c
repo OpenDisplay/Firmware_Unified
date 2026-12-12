@@ -173,6 +173,17 @@ bool od_xfer_app_panel_info(od_xfer_panel_info_t *out)
     return od_color_direct_geometry(OD_COLOR_SCHEME_MONO, out->width, out->height,
                                     &out->geometry) == OD_COLOR_OK;
 }
+#if OD_CAP_PANEL_CANDIDATES
+static bool bound_partial_available = true;
+
+bool od_xfer_app_panel_info_for_partial(od_xfer_panel_info_t *out)
+{
+    if (!od_xfer_app_panel_info(out)) return false;
+    out->partial_enabled = bound_partial_available;
+    return true;
+}
+#endif
+
 bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
 {
     (void)geometry;
@@ -728,21 +739,44 @@ static void test_start_failures_and_partial(void)
     }
 }
 
-static void start_partial_and_data(const od_reply_t *owner, uint8_t sb[22])
+static void make_partial_start(uint8_t sb[22])
 {
-    uint8_t data[17] = { 0u };
-    od_cmd_ctx_t start = od_test_cmd_ctx(*owner, &g_reservation, 24u, false);
-    od_cmd_ctx_t data_ctx = od_test_cmd_ctx(*owner, &g_reservation, 19u, false);
-
     (void)start_body(sb, PIPE_FLAG_PARTIAL, 1u, 1u, 244u, 16u);
     sb[10] = 0x44u; sb[11] = 0x33u; sb[12] = 0x22u; sb[13] = 0x11u;
     sb[14] = 0u; sb[15] = 0u;
     sb[16] = 0u; sb[17] = 0u;
     sb[18] = 8u; sb[19] = 0u;
     sb[20] = 8u; sb[21] = 0u;
+}
+
+static void start_partial_and_data(const od_reply_t *owner, uint8_t sb[22])
+{
+    uint8_t data[17] = { 0u };
+    od_cmd_ctx_t start = od_test_cmd_ctx(*owner, &g_reservation, 24u, false);
+    od_cmd_ctx_t data_ctx = od_test_cmd_ctx(*owner, &g_reservation, 19u, false);
+
+    make_partial_start(sb);
     CHECK(od_pipe_start(&start, od_span_make(sb, 22u)) == OD_CMD_OK);
     CHECK(od_pipe_data(&data_ctx, od_span_make(data, sizeof data)) == OD_CMD_OK);
 }
+
+#if OD_CAP_PANEL_CANDIDATES
+static void test_bound_partial_refusal(void)
+{
+    const od_reply_t owner = { OD_ORIGIN_BLE, 7u };
+    od_cmd_ctx_t start = od_test_cmd_ctx(owner, &g_reservation, 24u, false);
+    uint8_t sb[22];
+
+    CASE("PIPE partial START refuses when the bound drive set lacks partial mode");
+    setup();
+    make_partial_start(sb);
+    bound_partial_available = false;
+    CHECK(od_pipe_start(&start, od_span_make(sb, sizeof(sb))) == OD_CMD_NACK);
+    CHECK(g_reply_n == 1u && g_replies[0].bytes[2] == OD_ERR_PIPE_START_PARTIAL_UNSUPPORTED);
+    CHECK(g_begin_partial == 0u);
+    bound_partial_available = true;
+}
+#endif
 
 static void test_completion_failures(void)
 {
@@ -881,6 +915,9 @@ int main(void)
     test_consume_and_reply_failures();
     test_compressed_full();
     test_start_failures_and_partial();
+#if OD_CAP_PANEL_CANDIDATES
+    test_bound_partial_refusal();
+#endif
     test_completion_failures();
     test_summary_width_contract();
     printf("pipe: %u checks, %u failures\n", g_checks, g_failures);

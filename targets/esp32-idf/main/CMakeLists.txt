@@ -342,6 +342,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_DRIVE_WRITE=1
     OD_EPD_WITH_CANDIDATE_ESC=1
     OD_EPD_WITH_PIN_CHECK=1
+    OD_CAP_PANEL_CANDIDATES=1
     # A display on the IT8951 takes drive modes too: each names a controller waveform.
     OD_DRIVE_NATIVE=1
     OD_CAP_SPI_RAW=1

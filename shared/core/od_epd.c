@@ -128,6 +128,9 @@ static void seq_start(od_epd_t *e)
 
 #define SRC_MODE  0u
 #define SRC_SLEEP 1u
+#if OD_CAP_PANEL_CANDIDATES
+#define SRC_PROBE 2u
+#endif
 
 OD_STATIC_ASSERT(OD_EPD_SEQ_WINDOW >= 64u && OD_EPD_SEQ_WINDOW <= 0xFFFFu,
                "the window must hold the largest escape argument run (32 SUBST/WINDOW pairs)");
@@ -163,6 +166,11 @@ static const uint8_t *seq_at(od_epd_t *e, uint16_t at, uint16_t need, int *rc)
         *rc = OD_ERR_SEQ;
         return NULL;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    if (e->seq_src == SRC_PROBE) {
+        return e->probe_seq.p + at;
+    }
+#endif
     if (at >= e->seq_win_off && (uint32_t)(at - e->seq_win_off) + need <= e->seq_win_n) {
         return &e->seq_win[at - e->seq_win_off];
     }
@@ -765,6 +773,74 @@ static int run_sequence(od_epd_t *e)
 }
 
 /* -------------------------------------------------------------------- API */
+
+#if OD_CAP_PANEL_CANDIDATES
+bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
+{
+    uint16_t steps = 0u;
+    uint8_t read_len = 0u;
+    bool compares = false;
+    bool valid = false;
+
+    if (e == NULL || e->io == NULL || !od_span_has(seq, 1u) || seq.n > UINT8_MAX ||
+        !od_span_has(mask, 1u) || mask.n > OD_EPD_SCRATCH_LEN) {
+        return false;
+    }
+    seq_open(e, SRC_PROBE, 0u, (uint16_t)seq.n);
+    e->probe_seq = seq;
+    for (uint16_t i = 0u; i < e->seq_len;) {
+        step_t st;
+
+        if (++steps > OD_EPD_MAX_SEQ_STEPS || step_decode(e, i, &st) != OD_OK) {
+            goto cleanup;
+        }
+        i = (uint16_t)(i + st.size);
+        if (st.n != 0u) {
+            continue;
+        }
+        if (st.esc == OD_EPD_SEQ_END) {
+            break;
+        }
+        if (st.esc != OD_EPD_ESC_DELAY && st.esc != OD_EPD_ESC_SET_PIN &&
+            st.esc != OD_EPD_ESC_READ_SCRATCH) {
+            goto cleanup;
+        }
+        if (!step_pins_supported(e, &st)) {
+            goto cleanup;
+        }
+        if (st.esc == OD_EPD_ESC_READ_SCRATCH && st.a[1] > read_len) {
+            read_len = st.a[1];
+        }
+    }
+    for (size_t i = 0u; i < mask.n; ++i) {
+        if (mask.p[i] != 0u) {
+            if (i >= read_len) {
+                goto cleanup;
+            }
+            compares = true;
+        }
+    }
+    valid = compares;
+
+cleanup:
+    e->probe_seq = (od_span_t){ 0 };
+    return valid;
+}
+
+int od_epd_run_probe(od_epd_t *e, od_span_t seq)
+{
+    int rc = OD_ERR_IO;
+
+    seq_open(e, SRC_PROBE, 0u, (uint16_t)seq.n);
+    e->probe_seq = seq;
+    memset(e->scratch, 0, sizeof(e->scratch));
+    if (e->io->cs_select == NULL || e->io->cs_select(0u)) {
+        rc = run_sequence(e);
+    }
+    e->probe_seq = (od_span_t){ 0 };
+    return rc;
+}
+#endif
 
 int od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io)
 {

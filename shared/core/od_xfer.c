@@ -785,7 +785,7 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
     }
     od_xfer_app_prepare_start();
     memset(&panel, 0, sizeof panel);
-    if (!od_xfer_app_panel_info(&panel)) {
+    if (!od_xfer_app_panel_info_for_partial(&panel)) {
         od_xfer_app_set_displayed_etag(0u);
         return OD_XFER_START_PANEL_GEOMETRY;
     }

@@ -1,4 +1,5 @@
 #include "od_claim_mode.h"
+#include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_esp.h"
 #include "od_hal_gpio.h"
@@ -21,15 +22,20 @@
 } } while (0)
 
 static constexpr uint8_t DATA = 4u, CLK = 5u, DC = 6u, CS0 = 7u, CS1 = 8u, RESET = 9u;
+static constexpr uint8_t BUSY = 10u;
 static uint8_t s_cs;
 static uint8_t s_read_len;
 static bool s_expect_read;
 static bool s_gpio_output[64];
+static bool s_probing;
+static bool s_busy_pulldown;
 static std::string s_events;
 static std::string s_log;
 static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
 
 uint8_t od_epd_cfg_busy_idle_level(void) { return 0u; }
+bool od_epd_cfg_probing(void) { return s_probing; }
+int8_t od_drive_app_temp_c(void) { return OD_DRIVE_TEMP_UNKNOWN; }
 void od_claim_mode_tick_count(void) {}
 void od_hal_delay_ms(uint32_t) {}
 uint32_t od_hal_uptime_ms(void) { return 0u; }
@@ -40,10 +46,13 @@ void od_hal_log_write(char *record, size_t len) { s_log.assign(record, len); }
 
 bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < sizeof(s_gpio_output); }
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
-void od_hal_gpio_config_input(uint8_t pin, bool, bool)
+void od_hal_gpio_config_input(uint8_t pin, bool, bool pull_down)
 {
     CHECK(od_hal_gpio_pin_valid(pin));
     s_gpio_output[pin] = false;
+    if (pin == BUSY) {
+        s_busy_pulldown = pull_down;
+    }
     gpio_set_direction(pin, GPIO_MODE_INPUT);
 }
 void od_hal_gpio_config_output(uint8_t pin, bool high)
@@ -94,7 +103,7 @@ static void observe_transfer(const spi_transaction_t *t)
     }
 }
 
-static void open_panel(uint8_t cs, bool reset_fakes = true)
+static void open_panel(uint8_t cs, bool reset_fakes = true, uint8_t busy_pin = 0xFFu)
 {
     if (reset_fakes) {
         od_epd_esp_close();
@@ -108,7 +117,7 @@ static void open_panel(uint8_t cs, bool reset_fakes = true)
     d.cs_pin = CS0;
     d.cs_pin_2 = CS1;
     d.reset_pin = RESET;
-    d.busy_pin = 0xFFu;
+    d.busy_pin = busy_pin;
     CHECK(od_epd_esp_open(&d));
     s_cs = CS0;
     CHECK(bus->cs_select(cs == CS0 ? 0u : 1u));
@@ -235,6 +244,12 @@ int main(int argc, char **argv)
         return 0;
     }
     check_pin_support();
+    s_probing = true;
+    open_panel(CS0, true, BUSY);
+    CHECK(!s_busy_pulldown);
+    s_probing = false;
+    open_panel(CS0, true, BUSY);
+    CHECK(s_busy_pulldown);
     check_read(CS0, 1u, ESP_OK);
     check_read(CS0, 3u, ESP_OK);
     check_read(CS1, OD_EPD_SCRATCH_LEN, ESP_OK);

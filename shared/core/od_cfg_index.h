@@ -68,6 +68,8 @@ int od_cfg_index_count(void);
 const od_cfg_entry_t *od_cfg_index_entry(int i);
 
 #if OD_CAP_PANEL_CANDIDATES
+/* Also record the first candidate with this instance, or leave candidate->len zero. */
+int od_cfg_index_build_for_candidate(uint8_t instance, od_cfg_entry_t *candidate);
 /* Iterate the shared alternate slots for one display. The limit spans all displays' slots,
  * or is zero if this display has no available set. Entry returns NULL for other displays'
  * slots. Returned entries describe the inner packet body. */

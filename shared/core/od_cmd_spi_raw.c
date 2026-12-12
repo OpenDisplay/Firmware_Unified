@@ -73,8 +73,9 @@ od_cmd_result_t od_cmd_app_spi_raw(const od_cmd_ctx_t *ctx, od_span_t body)
     case SPI_RAW_SUB_OPEN:
         /* The session takes the panel, so an upload in flight ends here: left active with no
          * panel behind it, it would defer the display service until it timed out. The flags
-         * byte is optional and absent means zero: pins and power only, nothing clocked out, so
-         * virgin register state is observable. */
+         * byte is optional and absent means zero: normally pins and power only, nothing
+         * clocked out, so virgin register state is observable.
+         * OPEN can still run a controller probe when binding requires one. */
         od_xfer_replace_active();
         rc = opendisplay_display_spi_raw_open(
             args_len >= 1u && (args[0] & SPI_RAW_OPEN_FLAG_PANEL_INIT) != 0u);
