@@ -194,7 +194,10 @@ static struct od_hold_button g_btn[10];
 static uint8_t g_btn_n;
 static bool g_btn_level_set[256];
 static uint8_t g_btn_level[256];
-static bool g_link;
+static uint32_t g_link;
+static bool g_stack_closed;
+static bool g_waiting;
+static unsigned g_wait_pin_reads;
 static bool g_blank;
 static bool g_retained_fail;
 
@@ -217,6 +220,7 @@ void od_hal_reset_reboot(void) { ++g_reboots; }
 
 bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 {
+    CHECK(!g_waiting);
     ++g_draws[kind];
     g_last_code = code;
     return true;
@@ -231,13 +235,19 @@ uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap)
 {
     uint8_t i;
 
+    CHECK(!g_waiting);
     for (i = 0u; i < g_btn_n && i < cap; ++i) { out[i] = g_btn[i]; }
     return i;
 }
-bool od_claim_app_hold_blank(void) { return g_blank; }
-bool od_claim_app_link_open(void) { return g_link; }
+bool od_claim_app_hold_blank(void) { CHECK(!g_waiting); return g_blank; }
+uint32_t od_claim_app_link_id(bool verify)
+{
+    CHECK(!g_waiting);
+    return verify && g_stack_closed ? 0u : g_link;
+}
 int od_claim_app_pin_read(uint8_t pin)
 {
+    if (g_waiting) { ++g_wait_pin_reads; }
     if (g_btn_level_set[pin]) { return g_btn_level[pin]; }
     if (g_pin_trace == NULL) { return 1; }
     return g_pin_i < g_pin_n ? g_pin_trace[g_pin_i++] : g_pin_trace[g_pin_n - 1u];
@@ -327,6 +337,8 @@ static void wipe_device(void)
     g_btn_n = 0u;
     memset(g_btn_level_set, 0, sizeof g_btn_level_set);
     g_link = false;
+    g_stack_closed = false;
+    g_wait_pin_reads = 0u;
     g_blank = false;
     g_retained_fail = false;
 }
@@ -425,19 +437,18 @@ static void test_history_edges(void)
     run_until(10000u);
     CHECK(short_boots() == 0u);
 
-    CASE("a loop blocked past T_ARM (a panel refresh) still arms at 2 s via tick_count");
+    CASE("the wait hook still arms at 2 s and clears at 10 s");
     wipe_device();
     provision(false, false, 0u, 0xFFu);
     boot(OD_HAL_RESET_POWER_ON);
-    while (g_now < 5600u) {          /* one 5.6 s refresh: only the busy-wait hook runs */
+    while (g_now < 10000u) {
         g_now += 5u;
-        od_claim_mode_tick_count();
-        if (g_now == 2000u) {
+        od_claim_mode_tick_wait();
+        if (g_now == 2000u || g_now == 9950u) {
             CHECK(short_boots() == 1u);
         }
     }
     CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u && g_reboots == 0u);
-    run_until(10000u);
     CHECK(short_boots() == 0u);
 
     CASE("wear: two OS2S writes for a boot that lives past 10 s, one if cut in 2-10 s, none < 2 s");
@@ -1403,6 +1414,149 @@ static bool retained_is(uint8_t kind)
     return memcmp(g_retained, "OS2C", 4u) == 0 && g_retained[5] == kind;
 }
 
+static void wait_ms(uint32_t ms)
+{
+    const uint32_t end = g_now + ms;
+    uint8_t retained[sizeof g_retained];
+
+    memcpy(retained, g_retained, sizeof retained);
+    g_waiting = true;
+    while (g_now < end && g_reboots == 0u) {
+        g_now += 10u;
+        od_claim_mode_tick_wait();
+    }
+    g_waiting = false;
+    CHECK(g_reboots == 0u && memcmp(retained, g_retained, sizeof retained) == 0);
+}
+
+static void refresh_press(uint32_t held, uint32_t refresh)
+{
+    hold_device();
+    g_link = 1u;
+    run_ms(1100u);
+    press(true);
+    if (held < refresh) {
+        wait_ms(held);
+        press(false);
+        wait_ms(refresh - held);
+    } else {
+        wait_ms(refresh);
+        run_ms(held - refresh);
+        press(false);
+    }
+}
+
+static void test_hold_refresh(void)
+{
+    static const uint32_t refreshes[] = { 5000u, 10000u, 25000u };
+    uint32_t held;
+    unsigned i;
+
+    CASE("entry: samples require a connection seen by the loop");
+    hold_device();
+    wait_ms(2000u);
+    CHECK(g_wait_pin_reads == 0u);
+    g_link = 1u;
+    run_ms(10u);
+    press(true);
+    wait_ms(4000u);
+    press(false);
+    wait_ms(1000u);
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+
+    CASE("entry: a refresh samples 4 s and 7 s holds, with the reset outside the wait");
+    for (held = 4000u; held <= 7000u; held += 3000u) {
+        for (i = 0u; i < sizeof refreshes / sizeof refreshes[0]; ++i) {
+            refresh_press(held, refreshes[i]);
+            CHECK(g_wait_pin_reads != 0u);
+            od_claim_mode_tick();
+            if (held + 600u < refreshes[i]) {
+                CHECK(g_reboots == 1u);
+            }
+            run_ms(700u);
+            CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
+        }
+    }
+
+    CASE("entry: even the initial released second can be sampled during a wait");
+    hold_device();
+    g_link = 1u;
+    run_ms(10u);
+    wait_ms(1100u);
+    press(true);
+    wait_ms(4000u);
+    press(false);
+    wait_ms(600u);
+    od_claim_mode_tick();
+    CHECK(g_reboots == 1u);
+
+    CASE("entry: a too-long hold stays stuck during the wait and until reconnect");
+    refresh_press(8500u, 10000u);
+    do_hold(1100u, 4000u, 700u);
+    CHECK(g_reboots == 0u);
+    g_link = 2u;
+    do_hold(1100u, 4000u, 700u);
+    CHECK(g_reboots == 1u);
+
+    CASE("entry: disconnect during the wait discards an apparent completion");
+    hold_device();
+    g_link = 1u;
+    run_ms(1100u);
+    press(true);
+    wait_ms(2000u);
+    g_link = 0u;
+    wait_ms(2000u);
+    press(false);
+    wait_ms(1000u);
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+
+    CASE("entry: a completed hold is lost with its connection, even after reconnect");
+    for (i = 0u; i < 2u; ++i) {
+        refresh_press(4000u, 10000u);
+        g_link = i == 0u ? 0u : 2u;
+        od_claim_mode_tick();
+        CHECK(g_reboots == 0u);
+    }
+
+    CASE("entry: a queued close leaves a cached link that fails stack verification");
+    refresh_press(4000u, 10000u);
+    g_stack_closed = true;
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+
+    CASE("entry: a config commit that removes the button discards the completion");
+    refresh_press(4000u, 10000u);
+    g_btn_n = 0u;
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+
+    CASE("entry: becoming claimed discards the completion");
+    refresh_press(4000u, 10000u);
+    provision(true, false, 0u, 0xFFu);
+    CHECK(od_sec2_boot_ex(NULL, false) == OD_SEC2_CLAIMED);
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+
+    CASE("entry: reboot or sleep takes precedence over the remembered hold");
+    refresh_press(4000u, 10000u);
+    CHECK(od_claim_mode_before_reboot());
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+    refresh_press(4000u, 10000u);
+    CHECK(od_claim_mode_before_sleep());
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u);
+
+    CASE("entry: a boot gesture takes precedence over the remembered hold");
+    refresh_press(4000u, 10000u);
+    CHECK(od_sec2_os2s_put(os2s_flags(), 1u));
+    boot(OD_HAL_RESET_POWER_ON);
+    od_claim_mode_tick();
+    CHECK(g_reboots == 0u && od_claim_mode_kind() == OD_CLAIM_KIND_GESTURE);
+}
+
 static void test_hold_entry(void)
 {
     struct od_sec2_claim_mode cm;
@@ -1566,6 +1720,24 @@ static void test_hold_wake(void)
     run_ms(700u);
     CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
 
+    CASE("wake: losing the link restarts the carried hold");
+    hold_device();
+    press(true);
+    boot(OD_HAL_RESET_SLEEP_WAKE);
+    run_ms(1000u);
+    g_link = 1u;
+    run_ms(1000u);
+    g_link = 0u;
+    run_ms(10u);
+    CHECK(!od_claim_mode_hold_wanted());
+    g_link = 2u;
+    run_ms(1700u);
+    press(false);
+    run_ms(700u);
+    CHECK(g_reboots == 0u);
+    do_hold(500u, 4000u, 700u);
+    CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
+
     CASE("wake: without a link at the end, nothing");
     hold_device();
     press(true);
@@ -1699,6 +1871,20 @@ static void test_hold_accept(void)
     do_hold(2100u, 3200u, 700u);
     CHECK(!od_claim_mode_hold_wanted());     /* od_sec2_claim_accept() was called */
     CHECK(g_reboots == 0u && od_claim_mode_end_reason() == OD_CLAIM_END_NONE);
+
+    CASE("accept: a long wait never samples or completes the hold");
+    accept_device();
+    run_ms(2100u);
+    g_wait_pin_reads = 0u;
+    press(true);
+    wait_ms(4000u);
+    press(false);
+    wait_ms(600u);
+    CHECK(g_wait_pin_reads == 0u);
+    od_claim_mode_tick();
+    CHECK(od_claim_mode_hold_wanted());
+    do_hold(2100u, 3200u, 700u);
+    CHECK(!od_claim_mode_hold_wanted());
 
     CASE("accept: the first second after CONFIRM does not count");
     accept_device();
@@ -1908,6 +2094,7 @@ int main(void)
 {
     test_hold_pin();
     test_hold_entry();
+    test_hold_refresh();
     test_hold_wake();
     test_hold_snapshot();
     test_hold_accept();

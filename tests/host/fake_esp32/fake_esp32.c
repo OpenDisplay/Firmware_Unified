@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
+#include "od_claim_mode.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,8 @@
 #define GUARD_BYTE 0xA5u
 #define MAX_BLOCKS 64u
 #define MAX_PINS 64
+
+__attribute__((weak)) void od_claim_mode_tick_wait(void) {}
 
 uint16_t fake_esp32_rx_word;
 int fake_esp32_input_level = 1;

@@ -184,6 +184,11 @@ bool od_claim_mode_hold_wanted(void);
  * would not count. Same task only: od_claim_mode is not thread-safe. */
 void od_claim_mode_tick_count(void);
 
+/* Keep the boot count and an armed entry hold sampled during a blocking panel operation.
+ * Same task as od_claim_mode_tick(), at least every 10 ms. Entry is committed by the loop
+ * after the operation. Accept holds are sampled only by the ordinary tick. */
+void od_claim_mode_tick_wait(void);
+
 /* The target is about to deep-sleep, power off or reboot for its own reasons (CMD_REBOOT, the
  * reboot that applies a config, an OTA). Clears an armed boot count first (section 7.2) and, in
  * claim mode, writes OS2C so the next boot CONTINUEs -- or, once claimed, ENDs the session.

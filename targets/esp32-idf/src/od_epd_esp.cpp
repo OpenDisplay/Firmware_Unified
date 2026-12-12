@@ -122,6 +122,22 @@ static void bus_data(const uint8_t *d, size_t n)
     xfer(d, n);
 }
 
+void od_epd_esp_delay_ms(uint32_t ms)
+{
+    do {
+        const uint32_t step = ms > 10u ? 10u : ms;
+        od_hal_delay_ms(step);
+        ms -= step;
+        od_claim_mode_tick_wait();
+    } while (ms != 0u);
+}
+
+static void bus_delay_ms(uint32_t ms)
+{
+    cs_release();
+    od_epd_esp_delay_ms(ms);
+}
+
 static void bus_reset(uint32_t hold_ms)
 {
     cs_release();
@@ -129,26 +145,17 @@ static void bus_reset(uint32_t hold_ms)
         return;
     }
     od_hal_gpio_write(s_rst, true);
-    od_hal_delay_ms(hold_ms);
+    bus_delay_ms(hold_ms);
     od_hal_gpio_write(s_rst, false);
-    od_hal_delay_ms(hold_ms);
+    bus_delay_ms(hold_ms);
     od_hal_gpio_write(s_rst, true);
-    od_hal_delay_ms(hold_ms);
+    bus_delay_ms(hold_ms);
 }
 
 static int bus_busy_read(void)
 {
     cs_release();
     return s_busy == PIN_UNUSED ? -1 : (od_hal_gpio_read(s_busy) != 0 ? 1 : 0);
-}
-
-static void bus_delay_ms(uint32_t ms)
-{
-    cs_release();
-    od_hal_delay_ms(ms);
-    /* The refresh waits run on the loop task and can outlast T_ARM: keep the boot count on
-     * time (od_claim_mode.h, SECURITY_V2 7.2). */
-    od_claim_mode_tick_count();
 }
 
 static bool bus_faulted(void)

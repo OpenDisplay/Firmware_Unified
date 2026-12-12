@@ -2,6 +2,7 @@
  * on the slot-draw path except the clock; these only satisfy the link. */
 
 #include "od_hal_radio.h"
+#include "od_epd_io_silabs.h"
 #include "od_sec2_app.h"
 #include "od_txq.h"
 #include "opendisplay_pipe.h"
@@ -17,6 +18,7 @@
 static uint32_t s_now_ms;
 
 uint32_t od_hal_uptime_ms(void) { return s_now_ms; }
+void od_epd_io_silabs_delay_ms(uint32_t ms) { s_now_ms += ms; }
 uint32_t od_sec2_app_now_ms(void) { return s_now_ms; }
 void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x11, 8u); }
 uint8_t od_sec2_app_dflags(void) { return 0u; }

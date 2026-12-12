@@ -92,8 +92,9 @@ uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap);
  * couple into a button line. */
 bool od_claim_app_hold_blank(void);
 
-/* A BLE central is connected. */
-bool od_claim_app_link_open(void);
+/* Identity of the live BLE connection, or zero. When verifying entry, consult the stack if
+ * its close event could still be queued. Called only from the ordinary loop. */
+uint32_t od_claim_app_link_id(bool verify);
 
 /* ------------------------------------------------------------------ factory reset --- */
 

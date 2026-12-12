@@ -14,11 +14,11 @@ extern "C" {
 struct DisplayConfig;
 
 const od_epd_cfg_bus_t *od_epd_nordic_bus(void);
+void od_epd_nordic_delay_ms(uint32_t ms);
 /* Claims D/C, both CS lines, RST and BUSY, pulling BUSY toward the loaded panel's idle level.
  * The SPI bus and the rail are the caller's. */
 void od_epd_nordic_claim_pins(const struct DisplayConfig *d);
-/* Names the calling thread (main.c's superloop) as the one whose panel waits may tick the
- * power-cycle count (od_claim_mode_tick_count). Call once, before the radio starts. */
+/* Names the loop thread that can run the claim-mode wait hook. Call before the radio starts. */
 void od_epd_nordic_bind_loop_thread(void);
 
 #ifdef __cplusplus

@@ -1,4 +1,5 @@
 #include "od_claim_mode.h"
+#include "od_epd_esp.h"
 #include "od_sec2_trace.h"
 #include "config_parser.h"
 #include "od_smp.h"
@@ -1470,7 +1471,7 @@ void pwrmgm(bool onoff){
     if (onoff) {
         if (globalConfig.system_config.pwr_pin != 0xFF) {
             od_hal_gpio_write(globalConfig.system_config.pwr_pin, !pwr_active_low);
-            od_hal_delay_ms(800);
+            od_epd_esp_delay_ms(800u);
         } else {
             od_log_warn("Power pin not set");
         }
@@ -1496,7 +1497,7 @@ void pwrmgm(bool onoff){
             if (disp.busy_pin != 0xFF) {
                 od_hal_gpio_config_input(disp.busy_pin, false, false);
             }
-            od_hal_delay_ms(100);
+            od_epd_esp_delay_ms(100u);
         } else {
             if (disp.reset_pin != 0xFF) {
 #if defined(CONFIG_IDF_TARGET_ESP32) && CONFIG_ESP_BROWNOUT_USE_INTR
@@ -1508,7 +1509,7 @@ void pwrmgm(bool onoff){
 #endif
                 od_hal_gpio_config_output(disp.reset_pin, true);
             }
-            od_hal_delay_ms(200);
+            od_epd_esp_delay_ms(200u);
         }
         initOrRestoreWireForOpenDisplay();
     } else {

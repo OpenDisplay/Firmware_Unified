@@ -68,7 +68,7 @@ static struct {
     bool     entry;          /* this session's OS2C is the hold's own reset, not a restart yet */
     bool     accept;         /* the accept window is open */
 #if OD_CM_HOLD_BUTTONS > 0
-    bool     link;           /* a link was open at the last sample */
+    uint8_t  completed;      /* one-based index of the button that completed the pattern */
     bool     carry;          /* a button that woke the device may still be in its hold */
     bool     sampled;
     uint8_t  nb;             /* buttons in btn[] */
@@ -76,6 +76,7 @@ static struct {
     uint32_t blank_until;
     uint32_t carry_until;
     uint32_t sample_at;
+    uint32_t link;           /* BLE connection that owns the entry samples */
     struct od_hold_button btn[OD_CM_HOLD_BUTTONS];   /* snapshot buttons still in the config */
     struct od_hold_pin    pin[OD_CM_HOLD_BUTTONS];
 #endif
@@ -315,6 +316,12 @@ static bool btn_pressed(uint8_t i)
     return lvl >= 0 && (lvl == 0) == ((c.btn[i].flags & OD_HOLD_BTN_ACTIVE_LOW) != 0u);
 }
 
+static void hold_cancel(void)
+{
+    __atomic_store_n(&c.completed, 0u, __ATOMIC_RELAXED);
+    c.link = 0u;
+}
+
 /* Drop every button the config in use no longer has, and start each pattern over. With `wake`,
  * a button that is down now is taken as held from now. */
 static void hold_reset(bool wake)
@@ -330,6 +337,7 @@ static void hold_reset(bool wake)
         }
     }
     c.nb = k;
+    __atomic_store_n(&c.completed, 0u, __ATOMIC_RELAXED);
     c.carry = false;
     for (i = 0u; i < c.nb; ++i) {
         const bool down = wake && btn_pressed(i);
@@ -429,46 +437,55 @@ static void hold_enter(void)
     od_hal_reset_reboot();
 }
 
+static bool hold_allowed(void)
+{
+    return c.nb != 0u && !c.ending && (c.active ? c.accept : hold_armed());
+}
+
 bool od_claim_mode_hold_wanted(void)
 {
-    if (c.nb == 0u || c.ending) {
-        return false;
-    }
-    if (c.active) {
-        return c.accept;
-    }
-    if (od_sec2_state() != OD_SEC2_UNCLAIMED) {
-        return false;
-    }
 #if OD_CM_HOLD_NEEDS_LINK
-    return carrying() || od_claim_app_link_open();
+    return hold_allowed() && (c.active || carrying() || od_claim_app_link_id(false) != 0u);
 #else
-    return true;
+    return hold_allowed();
 #endif
 }
 
-static void hold_tick(uint32_t t)
+static void hold_commit(uint8_t completed)
+{
+    if (completed == 0u || completed > c.nb) {
+        return;
+    }
+    const uint8_t i = (uint8_t)(completed - 1u);
+
+    if (c.accept) {
+        c.accept = false;
+        OD_SEC2_TRACE("accept hold completed");
+        (void)od_sec2_claim_accept();
+    } else {
+        struct od_hold_button live[OD_CM_HOLD_BUTTONS];
+        const uint8_t n = live_buttons(live);
+
+        if (!btn_in(live, n, &c.btn[i])) {
+            return;
+        }
+#if OD_CM_HOLD_NEEDS_LINK
+        if (od_claim_app_link_id(true) != c.link) {
+            return;
+        }
+#endif
+        hold_enter();
+    }
+}
+
+static uint8_t hold_sample(uint32_t t)
 {
     bool blank = false;
-    bool done = false;
-    bool link = true;
+    uint8_t completed = 0u;
     uint8_t i;
 
-    if (!od_claim_mode_hold_wanted()) {
-        c.link = false;
-        return;
-    }
-#if OD_CM_HOLD_NEEDS_LINK
-    if (!c.active) {
-        link = od_claim_app_link_open();
-        if (link && !c.link && !carrying()) {
-            hold_reset(false);           /* the whole pattern happens on this link */
-        }
-        c.link = link;
-    }
-#endif
     if (c.sampled && (uint32_t)(t - c.sample_at) < OD_FR_SAMPLE_MS) {
-        return;
+        return 0u;
     }
     if (c.accept) {
         if (od_claim_app_hold_blank() ||
@@ -480,19 +497,52 @@ static void hold_tick(uint32_t t)
     c.sampled = true;
     c.sample_at = t;
     for (i = 0u; i < c.nb; ++i) {
-        if (od_hold_pin_step(&c.pin[i], btn_pressed(i), blank, t) == OD_HOLD_DONE) {
-            done = true;
+        if (od_hold_pin_step(&c.pin[i], btn_pressed(i), blank, t) == OD_HOLD_DONE &&
+            completed == 0u) {
+            completed = (uint8_t)(i + 1u);
         }
     }
-    if (!done) {
+    return completed;
+}
+
+static void hold_tick(uint32_t t, bool waiting)
+{
+    if (waiting && c.active) {
         return;
     }
-    if (c.accept) {
-        c.accept = false;
-        OD_SEC2_TRACE("accept hold completed");
-        (void)od_sec2_claim_accept();
-    } else if (!c.active && link) {
-        hold_enter();
+    if (!hold_allowed()) {
+        hold_cancel();
+        return;
+    }
+#if OD_CM_HOLD_NEEDS_LINK
+    if (!c.active) {
+        const uint32_t link = waiting ? c.link : od_claim_app_link_id(false);
+
+        if (link != c.link) {
+            if (c.link != 0u || (link != 0u && !carrying())) {
+                hold_reset(false);
+            }
+            c.link = link;
+        }
+        if (link == 0u && (waiting || !carrying())) {
+            return;
+        }
+    }
+#endif
+    if (__atomic_load_n(&c.completed, __ATOMIC_RELAXED) == 0u) {
+        __atomic_store_n(&c.completed, hold_sample(t), __ATOMIC_RELAXED);
+    }
+#if OD_CM_HOLD_NEEDS_LINK
+    if (!c.active && c.link == 0u) {
+        __atomic_store_n(&c.completed, 0u, __ATOMIC_RELAXED);
+        return;
+    }
+#endif
+    if (!waiting) {
+        /* A reboot request can clear the completion from another task. */
+        const uint8_t completed = __atomic_exchange_n(&c.completed, 0u, __ATOMIC_RELAXED);
+
+        hold_commit(completed);
     }
 }
 
@@ -501,7 +551,8 @@ static void hold_tick(uint32_t t)
 static void hold_boot(uint32_t cause) { (void)cause; }
 static bool hold_armed(void) { return false; }
 static void accept_open(void) { }
-static void hold_tick(uint32_t t) { (void)t; }
+static void hold_tick(uint32_t t, bool waiting) { (void)t; (void)waiting; }
+static void hold_cancel(void) { }
 bool od_claim_mode_hold_wanted(void) { return false; }
 
 #endif
@@ -871,7 +922,7 @@ void od_claim_mode_tick(void)
     const uint32_t t = now_ms();
 
     od_claim_mode_tick_count();
-    hold_tick(t);
+    hold_tick(t, false);
     if (!c.active) {
         if (c.quar && !before(t, c.quar_until)) {
             c.quar = false;
@@ -919,8 +970,15 @@ void od_claim_mode_tick(void)
     }
 }
 
+void od_claim_mode_tick_wait(void)
+{
+    od_claim_mode_tick_count();
+    hold_tick(now_ms(), true);
+}
+
 bool od_claim_mode_before_reboot(void)
 {
+    hold_cancel();
     count_disarm();
     if (c.active && !c.ending) {
         if (c.claimed) {
@@ -944,6 +1002,7 @@ bool od_claim_mode_before_sleep(void)
     if (c.active) {
         return false;
     }
+    hold_cancel();
     count_disarm();
     if (c.quar) {
         quar_put();

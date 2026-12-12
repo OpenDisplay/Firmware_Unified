@@ -8,6 +8,7 @@
 #include "opendisplay_constants.h"
 #include "opendisplay_runtime.h"
 #include "od_epd_shim.h"
+#include "od_epd_io_silabs.h"
 #include "od_epd.h"
 #include "od_cmd_flash.h"
 #include "od_store.h"
@@ -30,7 +31,6 @@
 #include "em_system.h"
 #include "qrcode/qrcode.h"
 #include "od_hal_time.h"
-#include "sl_sleeptimer.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -149,7 +149,7 @@ static void display_power_set(bool on)
   }
   GPIO_PinModeSet(port, pin, gpioModePushPull, on ? 1u : 0u);
   if (on && !s_rail_on) {
-    sl_sleeptimer_delay_millisecond(OD_PANEL_RAIL_SETTLE_MS);
+    od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
   }
   s_rail_on = on;
 }
@@ -1366,6 +1366,7 @@ static void display_slot(uint8_t index)
     ok = od_store_read(index, off, s_decompression_chunk, n)
       && xfer_app_write_full(off, od_span_make(s_decompression_chunk, n));
     off += n;
+    od_claim_mode_tick_wait();
   }
   if (ok && od_epd_shim_finish()) {
     od_slideshow_note_refresh(true, index, slot.digest);

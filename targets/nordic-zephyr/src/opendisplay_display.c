@@ -172,16 +172,16 @@ static bool display_power_set(bool on)
     /* The deployed nRF52840 board needs the donor firmware's one-time cold rail conditioning:
      * BS low, on 50 ms, off 50 ms, BS low, on. nRF54 boards return false. */
     if (!s_epd_rail_conditioned && od_board_epd_requires_cold_cycle()) {
-      od_msleep(50);
+      od_epd_nordic_delay_ms(50u);
       od_gpio_configure_output(p, false);
-      od_msleep(50);
+      od_epd_nordic_delay_ms(50u);
       od_board_prepare_epd_rail();
       od_gpio_configure_output(p, true);
     }
     s_epd_rail_conditioned = true;
     od_log_debug("panel: rail on (pwr_pin=%u), settling %u ms", (unsigned)p,
                  (unsigned)OD_PANEL_RAIL_SETTLE_MS);
-    od_msleep(OD_PANEL_RAIL_SETTLE_MS);
+    od_epd_nordic_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
   }
 
   od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_PINS);
@@ -195,7 +195,7 @@ static bool display_power_set(bool on)
     od_gpio_configure_output(d->clk_pin, false);
     od_gpio_configure_output(d->data_pin, false);
     od_gpio_configure_input(d->busy_pin, false, false);
-    od_msleep(OD_PANEL_PIN_SETTLE_MS);
+    od_epd_nordic_delay_ms(OD_PANEL_PIN_SETTLE_MS);
   }
   return true;
 }
@@ -814,6 +814,7 @@ static void display_pending_slot(void)
     ok = od_store_read(index, off, s_decompression_chunk, n)
         && od_xfer_app_write(off, od_span_make(s_decompression_chunk, n)) == n;
     off += n;
+    od_claim_mode_tick_wait();
   }
   od_flash_store_sleep();
   if (ok) {

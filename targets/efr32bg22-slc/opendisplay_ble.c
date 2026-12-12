@@ -692,9 +692,19 @@ bool od_claim_app_hold_blank(void)
   return od_xfer_active() || opendisplay_led_running();
 }
 
-bool od_claim_app_link_open(void)
+uint32_t od_claim_app_link_id(bool verify)
 {
-  return g_connection != 0xFFu;
+  uint8_t security_mode, key_size, bonding;
+
+  if (g_connection == 0xFFu) {
+    return 0u;
+  }
+  /* sl_bt_step has run the stack, but a close event can still be behind other events. */
+  if (verify && sl_bt_connection_get_security_status(g_connection, &security_mode, &key_size,
+                                                      &bonding) != SL_STATUS_OK) {
+    return 0u;
+  }
+  return opendisplay_pipe_connection_tag();
 }
 
 /* The superloop sleeps between events: while a claim hold is being watched, this timer wakes it
@@ -2325,12 +2335,14 @@ void opendisplay_ble_process(void)
   opendisplay_pipe_process();
   opendisplay_led_process();
   health_proven_store();
-  od_claim_mode_tick();
-  hold_timer_service();
   if (s_config_changed) {
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();
   }
+  if (!s_pending_dfu && !s_pending_deep_sleep) {
+    od_claim_mode_tick();
+  }
+  hold_timer_service();
   if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;
     opendisplay_display_boot_request();
