@@ -15,12 +15,13 @@ static const uint8_t SSD2677_FULL_SEQ[] = {
     2, 0xE0, 0x12,                         /* CCSET: force temperature */
     0, 0x0F, 0xE6, 4, 10, 0xE8, 20, 0xEB, 30, 0xEE, 127, 0xF1, 0xEE,
     1, 0xA5,                               /* Apply the forced temperature. */
+    0, 0x05, 20, 0,
     0, 0x01,
     0, 0x05, 10, 0,
     0, 0x0E, 0, 3, 0, 0,                   /* Expand 1 bpp to 2 bpp. */
     1, 0x10, 0, 0x03,                      /* DTM1 and image */
-    1, 0x04, 0, 0x01,                      /* Power on. */
-    2, 0x12, 0x00, 0, 0x01,                /* Refresh. */
-    2, 0x02, 0x00, 0, 0x01,                /* Power off. */
+    1, 0x04, 0, 0x05, 20, 0, 0, 0x01,      /* Power on. */
+    2, 0x12, 0x00, 0, 0x05, 20, 0, 0, 0x01, /* Refresh. */
+    2, 0x02, 0x00, 0, 0x05, 20, 0, 0, 0x01, /* Power off. */
     0, 0x00,
 };

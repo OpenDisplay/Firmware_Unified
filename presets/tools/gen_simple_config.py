@@ -37,7 +37,7 @@ CANDIDATE_DRIVES = PANELS / "candidates"
 
 SCHEMA = "opendisplay.simple_config_presets"
 SCHEMA_VERSION = 2
-SCHEMA_MINOR = 0
+SCHEMA_MINOR = 1
 
 # Board target -> drive class (the interpreter the drive data must suit) and config cap.
 # nrf52811 is Firmware_NRF's OD_CONFIG_MAX_SIZE; the others are this repo's profiles.

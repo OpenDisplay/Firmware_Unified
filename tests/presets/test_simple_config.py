@@ -85,9 +85,9 @@ def build_harness(cls: str, *, candidates: bool = False) -> Path:
     return out
 
 
-def run_harness(exe: Path, blobs: list[bytes]) -> list[dict]:
+def run_harness(exe: Path, blobs: list[bytes], *args: str) -> list[dict]:
     data = b"".join(struct.pack("<I", len(b)) + b for b in blobs)
-    r = subprocess.run([str(exe)], input=data, capture_output=True, check=True)
+    r = subprocess.run([str(exe), *args], input=data, capture_output=True, check=True)
     rows = []
     for line in r.stdout.decode().splitlines():
         parts = line.split()
@@ -122,6 +122,7 @@ class TestGenerated(unittest.TestCase):
         out = Fixture.load().out
         self.assertEqual(out["schema"], "opendisplay.simple_config_presets")
         self.assertEqual(out["schema_version"], 2)
+        self.assertEqual(out["schema_minor"], 1)
         for sec in ("boards", "displays", "power"):
             idx = [x["index"] for x in out[sec]]
             self.assertEqual(idx, sorted(idx), sec)
@@ -696,7 +697,8 @@ class TestCandidates(unittest.TestCase):
         cap = G.TARGETS[self.board["target"]]["config_cap"]
         oversized = odcfg.blob(pk + [(0xB6, bytes(cap + 1 - len(blob) - 4))])
         truncated = blob[:-3] + blob[-2:]
-        r, over, short = run_harness(build_harness("default", candidates=True), [blob, oversized, truncated])
+        r, over, short = run_harness(build_harness("default", candidates=True),
+                                     [blob, oversized, truncated], "0xA0")
         self.assertEqual((r["parse"], r["loaded"], r["unknown"]), (0, 1, 0))
         self.assertEqual((r["indexed"], r["wrapped"]), (6, 4))
         self.assertEqual((r["load"], r["modes"], r["selected"]), (1, 3, 3))
@@ -710,9 +712,35 @@ class TestCandidates(unittest.TestCase):
             self.assertEqual(tuple(refused[k] for k in fields), (0, 0, 0, 0, 0, -1))
 
 
+def sticky_configs() -> tuple[dict, list[tuple[int, bytes]], list[tuple[int, bytes]]]:
+    out = json.loads(G.OUT.read_text())
+    board = next(b for b in out["boards"] if b["id"] == "reterminal-sticky")
+    display = next(d for d in out["displays"] if d["id"] == board["defaults"]["display"])
+    power = next(p for p in out["power"] if p["id"] == board["defaults"]["power"])
+    args = (board["fields"], display["fields"], power["fields"], display["drive"][board["drive_class"]])
+    indexes = (board["index"], display["index"], power["index"])
+    return (board, G.compose(*args, indexes=indexes),
+            G.compose(*args, indexes=indexes, candidates=board["panel_candidates"][display["id"]]))
+
+
 @unittest.skipUnless(CC, "no C compiler")
 class TestFirmwareParse(unittest.TestCase):
     """Every compatible choice, through the firmware's config and drive binding."""
+
+    def test_sticky_without_candidate_support(self):
+        board, default, shipped = sticky_configs()
+        size = G.check_fit(board, shipped, board["id"])
+        options = [(pid, odcfg.encode(pid, {})) for pid in (0x26, 0x27, 0x2D)]
+        at = next(i for i, (pid, _) in enumerate(default) if pid >= 0x80)
+        default = odcfg.blob(default[:at] + options + default[at:])
+        blob = odcfg.blob(shipped[:at] + options + shipped[at:])
+        self.assertEqual(len(blob), size + G.options_bytes(board))
+        self.assertLessEqual(len(blob), board["config_cap"])
+        legacy, wrapped = run_harness(build_harness("default"), [default, blob])
+        for key in ("parse", "loaded", "unknown", "full", "stored", "modes", "selected"):
+            self.assertEqual(legacy[key], wrapped[key], key)
+        self.assertEqual((wrapped["parse"], wrapped["loaded"], wrapped["modes"], wrapped["selected"]),
+                         (0, 1, 3, 3))
 
     def check_esp32_pin_ranges(self, board, packets):
         chip = board["install"]["board"].split("-", 1)[0]
@@ -791,4 +819,8 @@ class TestFirmwareParse(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    if len(sys.argv) == 3 and sys.argv[1] == "--sticky-draw":
+        _, default, shipped = sticky_configs()
+        subprocess.run([sys.argv[2], "--sticky"], input=odcfg.blob(default) + odcfg.blob(shipped), check=True)
+    else:
+        unittest.main(verbosity=2)

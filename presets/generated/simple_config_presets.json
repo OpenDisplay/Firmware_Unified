@@ -1,7 +1,7 @@
 {
  "schema": "opendisplay.simple_config_presets",
  "schema_version": 2,
- "schema_minor": 0,
+ "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
   "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
@@ -2808,6 +2808,25 @@
     "ep75-800x480",
     "ep75-bwry-800x480"
    ],
+   "panel_candidates": {
+    "ep397-800x480": [
+     {
+      "id": 180,
+      "number": 0,
+      "body_hex": "00180100061000000514000006100100053200017000091401000007ff"
+     },
+     {
+      "id": 181,
+      "number": 0,
+      "body_hex": "00b1000101b88800000001020301120202000005140000010207a50005c8000000"
+     },
+     {
+      "id": 181,
+      "number": 0,
+      "body_hex": "00ae000066756c6c00000000000000000001000000ffffffffffffffff000000000000000075000300270e000105060f8b93c102e7c102300802507709627676765a9d8a76620561032001e002e01005650000000002e901000102e012000fe6040ae814eb1eee7ff1ee01a500051400000100050a00000e000300000110000301040005140000010212000005140000010202000005140000010000"
+     }
+    ]
+   },
    "largest_config": {
     "display": "ep29yr-168x384",
     "bytes": 3050,

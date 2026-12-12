@@ -273,7 +273,7 @@ From the panel database's `blocked_on` ids, against this firmware:
 | WINDOW | escape 0x0C (+ FILL 0x0D); the generator does not emit it yet |
 | CS_BOTH | not added, deliberately: the panel database expands every both-CS transfer into a cs0 copy then a cs1 copy (its D6), so no flow needs it. Making CS_SELECT take 2 would be a value BG22 accepts at validation and then fails at runtime |
 | PIXEL_XFORM | ESP32 expands one 1 bpp plane to 2 bpp on the device with PIXEL_XFORM. `4BPP_DATA` and the Spectra nibble clamp still need host-side conversion. |
-| READBACK | missing: controller detection by register read-back (SSD2677 sticky variant); needs a conditional/branch primitive, and READ_SCRATCH, which Nordic cannot do |
+| READBACK | ESP32 detects alternate controllers using READ_SCRATCH in a 0xB4 probe and binds the matching 0xB5 drive set |
 | IT8951, PARALLEL | out of scope for the sequence language; ESP32 selects a built-in driver by 0xB3 (below) |
 | sleep > 20 B | not seen in the database; the longest is 19 B (0x0002 discharge + bleed DELAY) |
 
@@ -311,7 +311,6 @@ re-creates it, by design):
 - 0x0027 (4.26in SSD1677): the register partial LUT and 0x22=0xDC trigger. The preset has only a
   "full" mode, so partial uploads are not offered on it.
 - EP397 / EP426 partial RAM windows (Y-decrement, X-mirror): need WINDOW from the generator.
-- SSD2677 vs SSD1677 on the Sticky (register 0x70): needs READBACK.
 
 ## Built-in controller drivers (0xB3 display_controller)
 

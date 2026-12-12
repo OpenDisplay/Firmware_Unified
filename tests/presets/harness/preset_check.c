@@ -44,6 +44,7 @@ static bool read_exact(void *p, size_t n) { return fread(p, 1, n, stdin) == n; }
 
 #if OD_CAP_PANEL_CANDIDATES
 static bool g_probed;
+static uint8_t g_probe_reply;
 bool od_drive_app_panel_up(const struct DisplayConfig *d) { (void)d; return true; }
 void od_drive_app_panel_down(void) {}
 
@@ -57,14 +58,20 @@ static bool probe_pin_write(uint8_t pin, uint8_t level)
 static bool probe_read(uint8_t pin, uint8_t *out, uint8_t n)
 {
     (void)pin;
-    memset(out, 0xA0, n); /* The candidate fixture's controller ID. */
+    memset(out, g_probe_reply, n);
     g_probed = true;
     return true;
 }
 #endif
 
-int main(void)
+int main(int argc, char **argv)
 {
+#if OD_CAP_PANEL_CANDIDATES
+    g_probe_reply = argc > 1 ? (uint8_t)strtoul(argv[1], NULL, 0) : 0x07;
+#else
+    (void)argc;
+    (void)argv;
+#endif
     static struct od_config cfg;
     unsigned n = 0;
     uint8_t lenb[4];
