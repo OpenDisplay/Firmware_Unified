@@ -277,6 +277,10 @@ void od_epd_esp_close(void)
 
         if (rc != ESP_OK) {
             od_log_warn("panel: spi_bus_free failed (%s)", esp_err_to_name(rc));
+        } else {
+            // IDF releases the pads with pull-ups on. Hold them low for mode-0 idle until the next open.
+            od_hal_gpio_config_output(s_clk, false);
+            od_hal_gpio_config_output(s_data, false);
         }
     }
     s_bus_up = false;

@@ -24,6 +24,7 @@ static constexpr uint8_t DATA = 4u, CLK = 5u, DC = 6u, CS0 = 7u, CS1 = 8u, RESET
 static uint8_t s_cs;
 static uint8_t s_read_len;
 static bool s_expect_read;
+static bool s_gpio_output[64];
 static std::string s_events;
 static std::string s_log;
 static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
@@ -37,11 +38,18 @@ void od_hal_log_flush(void) {}
 uint32_t od_hal_log_cycle_count(void) { return 0u; }
 void od_hal_log_write(char *record, size_t len) { s_log.assign(record, len); }
 
-bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < 64u; }
+bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < sizeof(s_gpio_output); }
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
-void od_hal_gpio_config_input(uint8_t pin, bool, bool) { gpio_set_direction(pin, GPIO_MODE_INPUT); }
+void od_hal_gpio_config_input(uint8_t pin, bool, bool)
+{
+    CHECK(od_hal_gpio_pin_valid(pin));
+    s_gpio_output[pin] = false;
+    gpio_set_direction(pin, GPIO_MODE_INPUT);
+}
 void od_hal_gpio_config_output(uint8_t pin, bool high)
 {
+    CHECK(od_hal_gpio_pin_valid(pin));
+    s_gpio_output[pin] = true;
     gpio_set_direction(pin, GPIO_MODE_OUTPUT);
     gpio_set_level(pin, high);
 }
@@ -86,10 +94,13 @@ static void observe_transfer(const spi_transaction_t *t)
     }
 }
 
-static void open_panel(uint8_t cs)
+static void open_panel(uint8_t cs, bool reset_fakes = true)
 {
-    od_epd_esp_close();
-    fake_esp32_reset();
+    if (reset_fakes) {
+        od_epd_esp_close();
+        fake_esp32_reset();
+        std::memset(s_gpio_output, 0, sizeof(s_gpio_output));
+    }
     struct DisplayConfig d = {};
     d.data_pin = DATA;
     d.clk_pin = CLK;
@@ -147,9 +158,33 @@ static void check_read(uint8_t cs, uint8_t len, esp_err_t result, bool release_d
     od_epd_esp_close();
 }
 
-int main()
+static void check_close_and_reopen()
+{
+    open_panel(CS0);
+    bus->cmd(0x70);
+    CHECK(gpio_set_level(CLK, 1u) == ESP_OK);
+    CHECK(gpio_set_level(DATA, 1u) == ESP_OK);
+    od_epd_esp_close();
+    CHECK(!od_epd_esp_is_open());
+    CHECK(s_gpio_output[CLK] && fake_esp32_pin_level(CLK) == 0);
+    CHECK(s_gpio_output[DATA] && fake_esp32_pin_level(DATA) == 0);
+    CHECK(fake_esp32_pin_level(CS0) == 1);
+
+    open_panel(CS0, false);
+    const uint8_t data = 0xA5u;
+    bus->cmd(0x70);
+    bus->data(&data, 1u);
+    CHECK(s_events == "c[wDw" && !bus->faulted());
+    od_epd_esp_close();
+}
+
+int main(int argc, char **argv)
 {
     od_log_init();
+    if (argc == 2 && std::strcmp(argv[1], "close") == 0) {
+        check_close_and_reopen();
+        return 0;
+    }
     check_read(CS0, 1u, ESP_OK);
     check_read(CS0, 3u, ESP_OK);
     check_read(CS1, OD_EPD_SCRATCH_LEN, ESP_OK);

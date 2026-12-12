@@ -1561,6 +1561,7 @@ add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fak
 target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
+add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
 
 add_executable(od_esp32_sd_park_test esp32_sd_park_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/od_display_esp.cpp od_log_test_stub.c)
