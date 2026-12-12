@@ -14,7 +14,7 @@ enum {
 
 _Static_assert(SLOT_RECORD_SIZE == 6u, "LIST record wire size");
 
-/* The NOR targets admit one live connection. Keep its generation and origin with the arm. */
+/* Store targets admit one live connection. Keep its generation and origin with the arm. */
 static uint32_t s_arm_tag;
 static uint8_t s_arm_origin;
 static uint8_t s_arm_slot = 0xFFu;
@@ -69,7 +69,12 @@ static void put32(uint8_t *p, uint32_t v)
 od_cmd_result_t od_cmd_app_flash_info(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     const od_store_info_t *st = od_store_status();
+    uint16_t len = 2u + sizeof(struct FlashInfoResponse);
+#if OD_STORE_REPORT_BACKEND
+    uint8_t r[2u + sizeof(struct FlashInfoResponse) + 1u] = { RESP_ACK, (uint8_t)CMD_FLASH_INFO };
+#else
     uint8_t r[2u + sizeof(struct FlashInfoResponse)] = { RESP_ACK, (uint8_t)CMD_FLASH_INFO };
+#endif
 
     (void)body;
     if (st->mounted) {
@@ -78,7 +83,12 @@ od_cmd_result_t od_cmd_app_flash_info(const od_cmd_ctx_t *ctx, od_span_t body)
         put32(&r[4], st->slot_stride);
         put32(&r[8], st->capacity);
     }
-    return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
+#if OD_STORE_REPORT_BACKEND
+    if (st->backend != 0u) {
+        r[len++] = st->backend;
+    }
+#endif
+    return od_reply(ctx->r, &ctx->rp, r, len) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
 }
 
 od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body)

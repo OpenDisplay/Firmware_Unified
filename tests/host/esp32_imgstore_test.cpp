@@ -1,4 +1,16 @@
 #include "esp_partition.h"
+#include "esp_heap_caps.h"
+#include "od_config.h"
+#include "od_cmd_app.h"
+#include "od_cmd_test_ctx.h"
+#include "od_flash_app.h"
+#include "od_reply.h"
+#include "od_odf.h"
+#include "od_sd_record.h"
+#include "od_store_esp.h"
+#include "od_watchdog_app.h"
+
+#include <cstdlib>
 #include "od_flash_nor.h"
 #include "od_imgstore.h"
 
@@ -16,6 +28,37 @@ static esp_partition_t spiffs = {0x3d0000, partition_size, false};
 static uint8_t flash[partition_size + 0x2000]; // spiffs followed immediately by odfactory
 static bool missing;
 static bool io_error;
+static bool track_partition_erase;
+static size_t partition_erase_end;
+static unsigned partition_erases;
+static unsigned watchdog_services;
+static size_t internal_available = payload_size;
+static size_t psram_available;
+static uint8_t info_reply[13];
+static uint16_t info_len;
+
+bool od_display_from_slot_arm(uint8_t) { return false; }
+
+od_txq_status_t od_reply(od_tx_reservation_t *, const od_reply_t *,
+                         const uint8_t *frame, uint16_t len)
+{
+    assert(len <= sizeof info_reply);
+    info_len = len;
+    std::memcpy(info_reply, frame, len);
+    return OD_TXQ_OK;
+}
+
+
+size_t heap_caps_get_largest_free_block(uint32_t caps)
+{
+    assert((caps & MALLOC_CAP_8BIT) != 0);
+    return (caps & MALLOC_CAP_SPIRAM) != 0 ? psram_available : internal_available;
+}
+
+void *heap_caps_malloc(size_t size, uint32_t caps)
+{
+    return size <= heap_caps_get_largest_free_block(caps) ? std::malloc(size) : nullptr;
+}
 
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t type,
                                                 esp_partition_subtype_t subtype,
@@ -62,12 +105,26 @@ esp_err_t esp_partition_write(const esp_partition_t *partition, size_t offset,
 esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t offset, size_t size)
 {
     check_io(partition, offset, size);
-    assert(offset % sector_size == 0 && size == sector_size);
+    assert(offset % sector_size == 0 && size % sector_size == 0);
     if (io_error) {
         return ESP_FAIL;
     }
+    if (track_partition_erase) {
+        assert(offset == partition_erase_end);
+        assert(size <= 64u * 1024u);
+        assert(partition_erases == watchdog_services);
+        partition_erase_end += size;
+        ++partition_erases;
+    }
     std::memset(flash + offset, 0xff, size);
     return ESP_OK;
+}
+
+void od_watchdog_app_service(void)
+{
+    assert(track_partition_erase);
+    assert(partition_erases == watchdog_services + 1);
+    ++watchdog_services;
 }
 
 static void test_flash_contract()
@@ -135,11 +192,137 @@ static void test_last_slot()
     od_imgstore_unmount();
 }
 
+static FlashConfig sd_record(uint8_t instance)
+{
+    FlashConfig record = {};
+    record.instance_number = instance;
+    record.flash_ic_type = OD_FLASH_IC_SD_CARD;
+    record.mosi_pin = 4;
+    record.sck_pin = 5;
+    record.cs_pin = 6;
+    record.miso_pin = 7;
+    return record;
+}
+
+static void test_sd_selection()
+{
+    FlashConfig records[] = {sd_record(2), sd_record(1), sd_record(1)};
+    const FlashConfig *selected;
+    assert(od_sd_record_select(records, 0, &selected) == OD_SD_RECORD_NONE && !selected);
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_SELECTED);
+    assert(selected->instance_number == 1);
+    std::swap(records[0], records[2]);
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_SELECTED);
+    assert(selected == &records[0]);
+    records[0].cs_pin++;
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_CONFLICT && !selected);
+    std::swap(records[0], records[1]);
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_CONFLICT && !selected);
+    records[0].flash_ic_type = OD_FLASH_IC_AUTO;
+    records[0].flags = OD_FLASH_FLAG_ENABLED;
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_SELECTED);
+    assert(selected == &records[1]);
+    records[1].flags = OD_FLASH_FLAG_ENABLED;
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_SELECTED);
+    assert(selected == &records[2]);
+
+    for (auto pin : {&FlashConfig::mosi_pin, &FlashConfig::sck_pin,
+                     &FlashConfig::cs_pin, &FlashConfig::miso_pin}) {
+        for (uint8_t unwired : {0, 255}) {
+            records[2] = sd_record(2);
+            records[2].*pin = unwired;
+            assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_NONE);
+        }
+    }
+    records[2] = sd_record(2);
+    records[2].mode = 1;
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_NONE);
+    records[2].mode = 0;
+    records[2].power_pin = 8;
+    records[2].power_active = 2;
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_NONE);
+    records[2].power_pin = 0xff;
+    assert(od_sd_record_select(records, 3, &selected) == OD_SD_RECORD_SELECTED);
+}
+
+static void test_esp_store()
+{
+    od_config config = {};
+    config.loaded = true;
+    config.display_count = 1;
+    auto &display = config.displays[0];
+    display.pixel_width = 8;
+    display.pixel_height = 2;
+    display.color_scheme = OD_COLOR_SCHEME_MONO;
+    const uint8_t frame[] = {0x12, 0x34};
+    uint8_t readback[sizeof frame];
+    od_store_slot_t slot;
+
+    od_store_esp_reload(config, sizeof frame);
+    assert(od_store_status()->mounted && od_store_status()->backend == 0);
+    od_tx_reservation_t reservation = {};
+    const auto ctx = od_test_cmd_ctx({OD_ORIGIN_BLE, 1}, &reservation, 2, false);
+    const auto empty = od_span_make(nullptr, 0);
+    assert(od_cmd_app_flash_info(&ctx, empty) == OD_CMD_OK);
+    assert(info_len == 12 && info_reply[0] == RESP_ACK && info_reply[2] == 1);
+    assert(od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
+    assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+    od_store_esp_reload(config, sizeof frame);
+    assert(od_store_read(0, 0, readback, sizeof readback));
+    assert(std::memcmp(frame, readback, sizeof frame) == 0);
+    display.row_order ^= 1;
+    od_store_esp_reload(config, sizeof frame);
+    assert(od_store_slot(0, &slot) && slot.state == OD_SLOT_FREE);
+
+    internal_available = 1;
+    od_store_esp_reload(config, sizeof frame);
+    assert(!od_store_status()->mounted);
+    assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
+    assert(od_store_esp_alloc_frame(sizeof frame) == nullptr);
+    psram_available = sizeof frame;
+    od_store_esp_reload(config, sizeof frame);
+    assert(od_store_status()->mounted);
+    uint8_t *allocated = od_store_esp_alloc_frame(sizeof frame);
+    assert(allocated != nullptr);
+    std::free(allocated);
+    psram_available = 0;
+    assert(!od_store_status()->mounted);
+    internal_available = payload_size;
+    assert(od_store_status()->mounted);
+
+    config.flash_configs[0] = sd_record(0);
+    config.flash_config_count = 1;
+    flash[partition_size - 1] = 0;
+    od_store_esp_reload(config, sizeof frame);
+    assert(!od_store_status()->mounted && od_store_status()->backend == OD_FLASH_BACKEND_SD_CARD);
+    assert(od_cmd_app_flash_info(&ctx, empty) == OD_CMD_OK);
+    const uint8_t expected[] = {RESP_ACK, RESP_FLASH_INFO, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                OD_FLASH_BACKEND_SD_CARD};
+    assert(info_len == sizeof expected && std::memcmp(info_reply, expected, sizeof expected) == 0);
+    assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
+    assert(!od_store_erase_all());
+    assert(flash[0] != 0xff && flash[partition_size - 1] == 0);
+    config.flash_configs[1] = sd_record(0);
+    config.flash_configs[1].cs_pin++;
+    config.flash_config_count = 2;
+    od_store_esp_reload(config, sizeof frame);
+    assert(!od_store_status()->mounted && od_store_status()->backend == OD_FLASH_BACKEND_SD_CARD);
+    std::memset(flash, 0, partition_size);
+    track_partition_erase = true;
+    assert(od_store_esp_erase_partition());
+    track_partition_erase = false;
+    assert(partition_erase_end == partition_size);
+    assert(partition_erases == 2 && watchdog_services == partition_erases);
+    assert(std::all_of(flash, flash + partition_size, [](uint8_t byte) { return byte == 0xff; }));
+}
+
 int main()
 {
     std::memset(flash + partition_size, factory_byte, sizeof flash - partition_size);
     test_flash_contract();
     test_last_slot();
+    test_sd_selection();
+    test_esp_store();
     assert(std::all_of(flash + partition_size, flash + sizeof flash,
                        [](uint8_t byte) { return byte == factory_byte; }));
 }

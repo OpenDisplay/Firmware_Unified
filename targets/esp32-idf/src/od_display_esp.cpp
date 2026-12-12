@@ -413,7 +413,7 @@ extern "C" void od_sec2_app_key_screen_changed(void)
 
 extern "C" bool od_action_app_display_busy(void)
 {
-    return s_boot_pending || epdRefreshInProgress;
+    return s_boot_pending || epdRefreshInProgress || displaySlotPending();
 }
 
 void displayServiceDeferredBoot(void)

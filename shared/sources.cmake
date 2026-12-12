@@ -333,13 +333,21 @@ set(OD_SHARED_SOURCES_HAL_SPI_NOR
     "${CMAKE_CURRENT_LIST_DIR}/core/od_flash_nor.c"
 )
 
-# Slot commands and the raw backend for targets with a NOR image store.
-set(OD_SHARED_SOURCES_APP_FLASH_RAW
+# Slot commands shared by the raw and card backends.
+set(OD_SHARED_SOURCES_APP_FLASH
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_flash.c"
+)
+
+set(OD_SHARED_SOURCES_APP_FLASH_RAW
+    ${OD_SHARED_SOURCES_APP_FLASH}
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_raw.c"
 )
 
-# ODF headers use the config index and config-store CRC. Only the host tests take this tier.
+set(OD_SHARED_SOURCES_APP_SD_RECORD
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_sd_record.c"
+)
+
+# ODF headers use the config index and config-store CRC.
 set(OD_SHARED_SOURCES_APP_ODF
     "${CMAKE_CURRENT_LIST_DIR}/core/od_odf.c"
 )
