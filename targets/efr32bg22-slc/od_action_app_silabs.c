@@ -70,6 +70,11 @@ bool od_action_app_has_buzzer(void)
     return false;
 }
 
+bool od_action_app_has_nfc_field(void)
+{
+    return true;
+}
+
 int8_t od_action_app_temperature_c(void)
 {
     /* DIE temperature, the same source the advertisement publishes. It reads

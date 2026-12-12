@@ -138,6 +138,11 @@ extern "C" bool od_action_app_has_buzzer(void)
     return false;
 }
 
+extern "C" bool od_action_app_has_nfc_field(void)
+{
+    return false;
+}
+
 /* Die temperature, the same source readChipTemperature() reports. The classic ESP32 has no
  * usable sensor, so there temperature entries load as inactive. */
 extern "C" int8_t od_action_app_temperature_c(void)

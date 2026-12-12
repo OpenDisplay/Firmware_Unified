@@ -31,6 +31,7 @@ static char     g_fx[2048];
 static size_t   g_fx_n;
 static unsigned g_led, g_slot, g_slot_attempts, g_buzz;
 static int8_t   g_temp = 20;
+static bool g_has_nfc_field = true;
 static bool g_queued, g_refreshing, g_slideshow, g_locked, g_irq_due;
 static bool g_disconnected, g_host_transfer, g_queue_slot;
 static uint32_t g_reload_ms;
@@ -145,6 +146,7 @@ void od_action_app_buzzer(uint8_t melody)
     g_buzz++;
 }
 bool od_action_app_has_buzzer(void) { return true; }
+bool od_action_app_has_nfc_field(void) { return g_has_nfc_field; }
 int8_t od_action_app_temperature_c(void) { return g_temp; }
 
 static void fx_reset(void)
@@ -157,7 +159,7 @@ static void fx_reset(void)
 /* ------------------------------------------------------------------------ table builder -- */
 
 typedef struct {
-    uint8_t b[256u * (OD_ACTION_ENTRY_HDR + OD_ACTION_STEP_LEN)];
+    uint8_t b[OD_CONFIG_MAX_SIZE];
     uint32_t n;
 } tbl_t;
 
@@ -1097,6 +1099,15 @@ static void test_timer_next(void)
 }
 #endif
 
+static void check_info_counts(uint8_t entries, uint8_t active, uint8_t inactive, uint8_t rejected)
+{
+    CHECK(cmd(od_cmd_app_action_info, NULL, 0u) == OD_CMD_OK);
+    CHECK(g_rep_n == 10u);
+    CHECK(g_rep[2] == entries && g_rep[3] == active && g_rep[4] == inactive);
+    CHECK(g_rep[5] == rejected);
+    CHECK(g_rep[2] == (uint8_t)(g_rep[3] + g_rep[4]));
+}
+
 static void check_support(uint8_t trigger, uint8_t effect, bool supported)
 {
     tbl_t t = { .n = 0u };
@@ -1104,8 +1115,87 @@ static void check_support(uint8_t trigger, uint8_t effect, bool supported)
     ent(&t, trigger, 0u, false, 1u, step);
     ent(&t, OD_TRIG_HOST, 0u, true, 0u, NULL);
     store(&t);
-    CHECK(cmd(od_cmd_app_action_info, NULL, 0u) == OD_CMD_OK);
-    CHECK(g_rep[2] == 2u && g_rep[3] == 1u + supported && g_rep[4] == !supported);
+    check_info_counts(2u, (uint8_t)(1u + supported), !supported, 0u);
+}
+
+static void test_trigger_sources(void)
+{
+    CASE("ACTION_INFO counts NFC_FIELD only on builds with a field source");
+    g_has_nfc_field = false;
+    check_support(OD_TRIG_NFC_FIELD, OD_EFF_LED, false);
+    g_has_nfc_field = true;
+    check_support(OD_TRIG_NFC_FIELD, OD_EFF_LED, true);
+}
+
+static void test_temperature_limit(void)
+{
+    tbl_t t = { .n = 0u };
+
+    CASE("16 temperature entries with steps fit, including disabled entries");
+    for (unsigned i = 0u; i < 15u; i++) {
+        ent(&t, OD_TRIG_TEMP_ENTER, 0x0A00u, i % 2u == 0u, 1u, ST_LED);
+    }
+    ent(&t, OD_TRIG_TEMP_ENTER, 0u, true, 0u, NULL);
+    const uint32_t malformed = t.n;
+    ent(&t, OD_TRIG_TEMP_ENTER, 0u, true, 1u, ST_LED);
+    t.b[malformed + 5u] = 2u;
+    ent(&t, OD_TRIG_TEMP_ENTER, 0x1914u, true, 1u, ST_LED);
+    store(&t);
+    check_info_counts(17u, 17u, 0u, 1u);
+
+    CASE("17th temperature entry with steps is inactive and its edge does not fire");
+    ent(&t, OD_TRIG_TEMP_ENTER, 0x231Eu, true, 1u, ST_LED);
+    store(&t);
+    check_info_counts(18u, 17u, 1u, 1u);
+    g_temp = 15;
+    (void)od_action_service(2000u);
+    g_temp = 22;
+    (void)od_action_service(4000u);
+    CHECK(g_led == 1u);
+    g_temp = 33;
+    (void)od_action_service(6000u);
+    CHECK(g_led == 1u);
+
+    CASE("only entries with steps use temperature slots, even after the limit");
+    ent(&t, OD_TRIG_TEMP_EXIT, 0u, true, 0u, NULL);
+    for (unsigned i = 0u; i < 3u; i++) {
+        ent(&t, OD_TRIG_TEMP_EXIT, 0x1914u, i != 1u, 1u, ST_LED);
+    }
+    store(&t);
+    check_info_counts(22u, 18u, 4u, 1u);
+
+    CASE("all temperature entries are inactive without a source");
+    g_temp = INT8_MIN;
+    store(&t);
+    check_info_counts(22u, 0u, 22u, 1u);
+    g_temp = 20;
+
+    CASE("only 16 temperature entries are active in a 300-entry table");
+    const unsigned entries = 300u;
+    t.n = 0u;
+    for (unsigned i = 0u; i < entries; i++) {
+        ent(&t, OD_TRIG_TEMP_ENTER, 0x1914u, true, 1u, ST_LED);
+    }
+    store(&t);
+    check_info_counts((uint8_t)entries, 16u, (uint8_t)(entries - 16u), 0u);
+}
+
+static void test_temperature_wake(void)
+{
+    CASE("a trailing disabled temperature entry leaves the 2 s wake scheduled");
+    tbl_t t = { .n = 0u };
+    ent(&t, OD_TRIG_TEMP_ENTER, 0x1914u, true, 1u, ST_LED);
+    ent(&t, OD_TRIG_TEMP_ENTER, 0x231Eu, false, 1u, ST_LED);
+    g_temp = 15;
+    store(&t);
+    (void)od_action_service(0u);
+    CHECK(od_action_stats()->fire_count == 0u);
+    CHECK(od_action_next_delay(0u) == 2000u);
+
+    g_temp = 20;
+    (void)od_action_service(2000u);
+    CHECK(od_action_stats()->fire_count == 1u && g_led == 1u);
+    CHECK(od_action_next_delay(2000u) == 2000u);
 }
 
 static void test_support(void)
@@ -1175,6 +1265,9 @@ int main(void)
     test_cmd_handlers();
     test_hold_and_invalidate();
     test_support();
+    test_trigger_sources();
+    test_temperature_limit();
+    test_temperature_wake();
     test_timer_selection();
 #if OD_CAP_IMGSTORE
     test_bg22_deadlines();

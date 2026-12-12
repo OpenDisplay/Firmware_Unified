@@ -45,6 +45,7 @@ void od_action_app_unlock(uint32_t key) { (void)key; }
 void od_action_app_invalidate(bool reset_slideshow) { (void)reset_slideshow; }
 void od_action_app_buzzer(uint8_t melody) { (void)melody; }
 bool od_action_app_has_buzzer(void) { return true; }
+bool od_action_app_has_nfc_field(void) { return false; }
 static int8_t s_temp;
 int8_t od_action_app_temperature_c(void) { return s_temp; }
 

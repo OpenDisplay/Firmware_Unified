@@ -41,6 +41,9 @@ void od_action_app_invalidate(bool reset_slideshow);
 void od_action_app_buzzer(uint8_t melody);
 bool od_action_app_has_buzzer(void);
 
+/* Whether this build can emit NFC_FIELD when configured. */
+bool od_action_app_has_nfc_field(void);
+
 /* Device temperature in whole degrees C, or INT8_MIN when this build has no
  * sensor -- which is what makes a temperature entry report inactive at load
  * rather than never firing for a reason nothing records. */
