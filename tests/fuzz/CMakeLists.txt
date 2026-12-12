@@ -74,7 +74,8 @@ foreach(candidates 0 1)
         set(target config_drive_candidates)
     endif()
     add_executable(od_fuzz_${target} fuzz_config_drive.c ${OD_FUZZ_DRIVE_SOURCES})
-    target_compile_definitions(od_fuzz_${target} PRIVATE OD_CAP_PANEL_CANDIDATES=${candidates})
+    target_compile_definitions(od_fuzz_${target} PRIVATE
+        OD_CAP_PANEL_CANDIDATES=${candidates} OD_EPD_WITH_CANDIDATE_ESC=${candidates})
     target_link_libraries(od_fuzz_${target} od_shared)
     target_include_directories(od_fuzz_${target} PRIVATE ${CMAKE_CURRENT_LIST_DIR}
                                ${CMAKE_CURRENT_LIST_DIR}/../host)

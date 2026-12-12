@@ -3,6 +3,10 @@
 #include "od_epd.h"
 #include "od_epd_esp.h"
 
+#if OD_EPD_WITH_CANDIDATE_ESC
+#include "od_drive_app.h"
+#endif
+
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -254,6 +258,9 @@ static const od_epd_cfg_bus_t s_bus = {
     .pin_write = bus_pin_write,
     .cs_select = bus_cs_select,
     .read_bytes = bus_read_bytes,
+#if OD_EPD_WITH_CANDIDATE_ESC
+    .temperature_c = od_drive_app_temp_c,
+#endif
 };
 
 const od_epd_cfg_bus_t *od_epd_esp_bus(void)

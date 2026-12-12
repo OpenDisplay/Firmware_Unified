@@ -15,6 +15,7 @@
 
 #include "od_caps.h"
 #include "od_color.h"
+#include "od_epd.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -27,7 +28,7 @@ extern "C" {
 struct DisplayConfig;
 
 /* "No temperature reading": skips temp_policy. Same value as OD_DRIVE_TEMP_UNKNOWN. */
-#define OD_EPD_CFG_TEMP_UNKNOWN ((int8_t)0x7F)
+#define OD_EPD_CFG_TEMP_UNKNOWN OD_EPD_TEMP_UNKNOWN
 
 typedef struct {
     /* One command byte: D/C low, CS framed around it. */
@@ -53,6 +54,10 @@ typedef struct {
     bool (*cs_select)(uint8_t which);
     /* READ_SCRATCH: clock n bytes in on the panel SCK, sampling `pin` as data-in. */
     bool (*read_bytes)(uint8_t pin, uint8_t *dst, uint8_t n);
+#if OD_EPD_WITH_CANDIDATE_ESC
+    /* TEMP_PATCH: whole degrees C, or OD_EPD_CFG_TEMP_UNKNOWN. */
+    int8_t (*temperature_c)(void);
+#endif
 } od_epd_cfg_bus_t;
 
 typedef struct {
@@ -111,6 +116,9 @@ void    od_epd_cfg_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, ui
 /* Finish the open pass with `mode`'s post-image tail instead of the active mode's own. */
 bool    od_epd_cfg_finish_with_tail(uint8_t mode);
 bool    od_epd_cfg_begin_pass(uint8_t pass);
+#if OD_EPD_WITH_CANDIDATE_ESC
+bool    od_epd_cfg_begin_pass_with_fast_tail(void);
+#endif
 bool    od_epd_cfg_write(const uint8_t *data, size_t len);
 bool    od_epd_cfg_next_plane(void);
 bool    od_epd_cfg_finish(void);

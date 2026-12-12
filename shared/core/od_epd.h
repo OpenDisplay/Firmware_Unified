@@ -154,6 +154,7 @@ extern "C" {
 #define OD_EPD_ESC_FILL            0x0Du
 #define OD_EPD_ESC_PIXEL_XFORM     0x0Eu
 #define OD_EPD_ESC_TEMP_PATCH      0x0Fu
+#define OD_EPD_TEMP_UNKNOWN        ((int8_t)0x7F)
 #define OD_EPD_SEQ_END             0x00u
 #define OD_EPD_WAVE_VCOM           0xFFu
 
@@ -163,6 +164,10 @@ extern "C" {
  * them as OD_EPD_RC_UNSUP, which is the honest wire answer for a target without them. */
 #ifndef OD_EPD_WITH_WINDOW
 #define OD_EPD_WITH_WINDOW 1
+#endif
+
+#ifndef OD_EPD_WITH_CANDIDATE_ESC
+#define OD_EPD_WITH_CANDIDATE_ESC 0
 #endif
 
 #define OD_EPD_WIN_KIND_LITERAL    0x00u
@@ -279,6 +284,10 @@ typedef struct {
      * read and on every resume after the image marker; a difference fails the pass with
      * OD_EPD_RC_STALE instead of walking on into another config's bytes. */
     uint32_t (*config_gen)(void);
+#if OD_EPD_WITH_CANDIDATE_ESC
+    /* TEMP_PATCH: whole degrees C sampled at pass start, or 0x7F when unknown. */
+    int8_t (*temperature_c)(void);
+#endif
 } od_epd_io_t;
 
 typedef struct {
@@ -336,6 +345,13 @@ typedef struct {
      * controller planes of the window's frame. Reset by od_epd_select_mode(). */
     uint16_t               win_x, win_y, win_w, win_h;
     uint8_t                win_planes;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    uint16_t               seq_temp_patch; /* offset just past the last TEMP_PATCH, or 0 */
+    int8_t                 pass_temp_c;
+    uint8_t                pixel_map[4];
+    bool                   pixel_map_set;
+    bool                   image_transformed;
+#endif
 } od_epd_t;
 
 int  od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io);
@@ -358,6 +374,10 @@ int  od_epd_validate(od_epd_t *e);
  * caller then streams the frame with od_epd_write_image_chunk and calls
  * od_epd_finish_pass to run the tail (power-on, refresh, BUSY wait). */
 int  od_epd_begin_pass(od_epd_t *e, uint8_t pass);
+#if OD_EPD_WITH_CANDIDATE_ESC
+/* Include a possible post-image tail in the pass-start temperature check. */
+int  od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode);
+#endif
 /* Any failure after the panel has seen I/O (reset onwards) ends the pass: the sleep sequence
  * (held in the descriptor, not in storage) runs at once, the next od_epd_sleep() is absorbed,
  * and every resume returns OD_EPD_RC_STATE. A sequence refused before I/O sends nothing. */

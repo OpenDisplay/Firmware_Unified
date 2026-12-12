@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "display_presets.inc"
+#include "../vectors/ssd2677_full.inc"
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -44,6 +45,7 @@ static const char *g_case = "(none)";
 static uint8_t g_store[OD_CONFIG_STORE_HEADER_SIZE + 4096u];
 static uint32_t g_store_len;
 static uint32_t g_payload_len;
+static uint32_t g_fail_read_at;
 
 static void store_reset(void)
 {
@@ -51,6 +53,7 @@ static void store_reset(void)
     g_payload_len = 3u;   /* [0x00 0x00][version] */
     g_store[OD_CONFIG_STORE_HEADER_SIZE + 2u] = 1u;
     g_store_len = 0u;
+    g_fail_read_at = 0u;
 }
 
 static void store_packet(uint8_t id, const uint8_t *body, uint16_t len)
@@ -101,6 +104,10 @@ int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
     }
     if (offset > g_store_len || len > g_store_len - offset) {
         return OD_HAL_NVS_E2BIG;
+    }
+    if (g_fail_read_at != 0u && offset == g_fail_read_at) {
+        g_fail_read_at = 0u;
+        return OD_HAL_NVS_EIO;
     }
     memcpy(buf, &g_store[offset], len);
     return OD_HAL_NVS_OK;
@@ -175,6 +182,14 @@ static bool bus_cs(uint8_t which)
     return true;
 }
 
+static unsigned g_temp_reads;
+
+static int8_t bus_temperature(void)
+{
+    g_temp_reads++;
+    return od_drive_app_temp_c();
+}
+
 static od_epd_cfg_bus_t g_bus = {
     .cmd = bus_cmd,
     .data = bus_data,
@@ -184,6 +199,7 @@ static od_epd_cfg_bus_t g_bus = {
     .now_ms = bus_now,
     .pin_write = bus_pin,
     .cs_select = bus_cs,
+    .temperature_c = bus_temperature,
 };
 
 static void ops_reset(void)
@@ -191,6 +207,7 @@ static void ops_reset(void)
     g_nops = 0u;
     g_ops_overflow = false;
     g_cs = 0u;
+    g_temp_reads = 0u;
 }
 
 /* Data bytes sent right after the nth (0-based) occurrence of `cmd`, or -1 if it never came. */
@@ -569,6 +586,7 @@ static void test_mono_real_fast_and_partial(void)
     CHECK(od_display_begin_full(&g) == OD_DISPLAY_OK);
     CHECK(stream(g_frame, plane));
     CHECK(od_display_refresh(1u));
+    CHECK(g_temp_reads == 0u);
     CHECK(count_cmd(0x22) >= 1u);
     {
         long n = -1;
@@ -775,6 +793,107 @@ static void boot_case(uint16_t w, uint16_t h, uint8_t scheme, const uint8_t *seq
     CHECK(!g_ops_overflow);
 }
 
+static void test_fast_tail_temperature(void)
+{
+    static const uint8_t full[] = { 1, 0x10, 0, 3, 1, 0x12 };
+    static const uint8_t fast_head[] = { 0, 0x0F, 0xE6, 1, 30, 0xEA, 0xEE, 0, 3, 1, 0x12 };
+    static const uint8_t fast[] = { 0, 0x0F, 0xE5, 1, 30, 0xEA, 0xEE, 1, 0x10, 0, 3,
+                                   0, 0x0F, 0xE6, 1, 30, 0xEA, 0xEE, 1, 0x12 };
+    uint8_t value = 0u;
+
+    CASE("FAST does not sample for a TEMP_PATCH before the alternate mode's IMAGE");
+    display(16u, 8u, OD_COLOR_SCHEME_MONO);
+    store_reset();
+    panel_packet(2u);
+    mode_packet(0u, "full", 0xFFu, 1u, 0, 0, 0u, full, sizeof full);
+    mode_packet(1u, "fast", 0xFFu, 1u, 0, 0, 0u, fast_head, sizeof fast_head);
+    store_commit();
+    const od_color_geometry_t g = geom();
+    CHECK(od_display_begin_full(&g) == OD_DISPLAY_OK);
+    CHECK(stream(g_frame, g.total_bytes));
+    CHECK(od_display_refresh(1u));
+    CHECK(g_temp_reads == 0u && count_cmd(0xE6) == 0u);
+
+    CASE("a TEMP_PATCH in the selected FAST tail uses the pass-start sample");
+    display(16u, 8u, OD_COLOR_SCHEME_MONO);
+    store_reset();
+    panel_packet(2u);
+    mode_packet(0u, "full", 0xFFu, 1u, 0, 0, 0u, full, sizeof full);
+    mode_packet(1u, "fast", 0xFFu, 1u, 0, 0, 0u, fast, sizeof fast);
+    store_commit();
+    CHECK(od_display_begin_full(&g) == OD_DISPLAY_OK && g_temp_reads == 1u);
+    CHECK(count_cmd(0xE6) == 0u);
+    CHECK(stream(g_frame, g.total_bytes));
+    g_temp = OD_EPD_CFG_TEMP_UNKNOWN;
+    CHECK(od_display_refresh(1u));
+    CHECK(g_temp_reads == 1u);
+    CHECK(data_after(0xE6, 0u, &value) == 1 && value == 0xEA);
+
+    CASE("a FAST tail uses value_unknown when its sequence read fails during the precheck");
+    ops_reset();
+    g_temp = 25;
+    g_fail_read_at = OD_CONFIG_STORE_HEADER_SIZE + g_payload_len - (uint32_t)sizeof fast;
+    CHECK(od_display_begin_full(&g) == OD_DISPLAY_OK);
+    CHECK(g_fail_read_at == 0u && g_temp_reads == 0u);
+    CHECK(stream(g_frame, g.total_bytes));
+    CHECK(od_display_refresh(1u));
+    CHECK(g_temp_reads == 0u);
+    CHECK(data_after(0xE6, 0u, &value) == 1 && value == 0xEE);
+
+    CASE("both TEMP_PATCH steps use the same pass-start sample when FAST is the active mode");
+    display(16u, 8u, OD_COLOR_SCHEME_MONO);
+    store_reset();
+    panel_packet(1u);
+    mode_packet(0u, "fast", 0xFFu, 1u, 0, 0, 0u, fast, sizeof fast);
+    store_commit();
+    CHECK(od_display_begin_full(&g) == OD_DISPLAY_OK && g_temp_reads == 1u);
+    CHECK(data_after(0xE5, 0u, &value) == 1 && value == 0xEA);
+    CHECK(stream(g_frame, g.total_bytes));
+    g_temp = OD_EPD_CFG_TEMP_UNKNOWN;
+    CHECK(od_display_refresh(0u));
+    CHECK(g_temp_reads == 1u);
+    CHECK(data_after(0xE6, 0u, &value) == 1 && value == 0xEA);
+}
+
+static void test_ssd2677_boot(void)
+{
+    const uint8_t partial[] = { 0, 0x0C, 1, 0, 0x44, 0, 0x0E, 0, 3, 0, 0, 1, 0x10, 0, 3 };
+    uint8_t row[100];
+    uint8_t qr[256];
+    uint8_t value = 0u;
+    const struct od_boot_bufs bufs = { row, sizeof row, qr, sizeof qr };
+    const struct SecurityConfig sec = { 0 };
+
+    CASE("SSD2677 boot screen uses the full mono drive sequence");
+    display(800u, 480u, OD_COLOR_SCHEME_MONO);
+    store_reset();
+    panel_packet(2u);
+    mode_packet(0u, "full", 0xFFu, 1u, 0, 0, 0u, SSD2677_FULL_SEQ, sizeof SSD2677_FULL_SEQ);
+    mode_packet(1u, "partial", 0xFFu, 1u, 0, 0, 0u, partial, sizeof partial);
+    store_commit();
+    g_temp = 11;
+    CHECK(od_display_boot(&g_cfg, &sec, &bufs) == OD_DISPLAY_OK);
+    CHECK(data_after(0xE6, 0u, &value) == 1 && value == 0xEB);
+    CHECK(data_after(0x10, 0u, NULL) == 96000);
+    CHECK(count_cmd(0x12) == 1u && !g_ops_overflow);
+    CHECK(!od_display_active() && g_panel_down == 1u);
+
+    CASE("SSD2677 stored-frame playback uses the ordinary full draw path");
+    const od_color_geometry_t g = geom();
+    ops_reset();
+    g_temp = 31;
+    CHECK(od_display_begin_full(&g) == OD_DISPLAY_OK);
+    CHECK(stream(g_frame, g.total_bytes));
+    CHECK(od_display_refresh(0u));
+    CHECK(data_after(0xE6, 0u, &value) == 1 && value == 0xF1);
+    CHECK(data_after(0x10, 0u, NULL) == 96000);
+
+    CASE("PIXEL_XFORM refuses the legacy partial window before executing its mode");
+    ops_reset();
+    CHECK(od_display_begin_partial(0u, 0u, 8u, 4u, 4u) == OD_DISPLAY_SEQ_UNSUPPORTED);
+    CHECK(count_cmd(0x44) == 0u && count_cmd(0x10) == 0u && !od_display_active());
+}
+
 static void test_boot_screens(void)
 {
     static const uint8_t one[] = { 0x01, 0x10, 0x00, 0x03, 0x01, 0x12, 0x00, 0x01, 0x00, 0x00 };
@@ -805,7 +924,9 @@ int main(void)
     test_window_fill_partial();
     test_needs_migration();
     test_temperature();
+    test_fast_tail_temperature();
     test_boot_screens();
+    test_ssd2677_boot();
     printf("display: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

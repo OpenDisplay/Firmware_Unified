@@ -6,6 +6,7 @@
  */
 #include "od_check.h"
 #include "drive_fixture.h"
+#include "../vectors/ssd2677_full.inc"
 
 static void emit(const char *dir, const char *name, uint8_t ctl, uint8_t temp, const fx_cfg_t *c)
 {
@@ -59,6 +60,24 @@ int main(int argc, char **argv)
         fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, table, sizeof table);
         fx_cfg_finish(&c);
         emit(argv[1], "actions", 0x00u, 25u, &c);
+    }
+    {
+        const struct DisplayConfig d = fx_display(0u, 16u, 4u, OD_COLOR_SCHEME_MONO);
+        const uint8_t panel[] = { 0, 1, 1, 100, 0, 0, 0, 0, 1, 2, 3, 0, 0 };
+        uint8_t mode[37 + sizeof SSD2677_FULL_SEQ] = { 0 };
+
+        memcpy(&mode[2], "full", 4u);
+        mode[14] = OD_COLOR_SCHEME_MONO;
+        mode[15] = 1u;
+        memset(&mode[19], 0xFF, 8u);
+        mode[35] = sizeof SSD2677_FULL_SEQ;
+        memcpy(&mode[37], SSD2677_FULL_SEQ, sizeof SSD2677_FULL_SEQ);
+        fx_cfg_begin(&c, 1u);
+        fx_cfg_legacy_head(&c, &d);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, mode, sizeof mode);
+        fx_cfg_finish(&c);
+        emit(argv[1], "SSD2677", 0x41u, 11u, &c);
     }
     return 0;
 }
