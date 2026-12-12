@@ -300,6 +300,8 @@ def glass_packets(entry: dict, website: list | None) -> list[tuple[int, int, byt
         waves = {w: (P.PANELS / "waves" / f"{w}.bin").read_bytes() for w in ("wave_colour", "wave_edit")}
         pal = json.loads((P.PANELS / "palettes" / "palette16_photo_ODBEEBA6.json").read_text())
         return P.yaml_panel_packets(entry, waves, pal)
+    except P.UnsupportedYamlSyntax:
+        raise
     except Exception:
         if website is None:
             raise

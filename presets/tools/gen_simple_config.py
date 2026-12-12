@@ -18,6 +18,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
@@ -30,6 +31,9 @@ SRC = REPO / "presets" / "simple_config"
 PANELS = REPO / "panels"
 OUT = REPO / "presets" / "generated" / "simple_config_presets.json"
 sys.path.insert(0, str(PANELS / "tools"))
+import pdlib as P  # noqa: E402
+
+CANDIDATE_DRIVES = PANELS / "candidates"
 
 SCHEMA = "opendisplay.simple_config_presets"
 SCHEMA_VERSION = 2
@@ -53,7 +57,7 @@ BOARD_REPEATABLE = ("led", "sensor_data", "data_bus", "binary_inputs", "touch_co
                     "buzzer", "nfc_config", "flash_config")
 BOARD_KEYS = {"index", "name", "target", "connector_pins", "supports_encryption", "defaults",
               "install", "system_config", "manufacturer_data", "display", "power_defaults",
-              *BOARD_REPEATABLE}
+              "panel_candidates", *BOARD_REPEATABLE}
 DISPLAY_KEYS = {"index", "name", "connector_pins", "panel_ic_type_2x", "drive", "display", "notes"}
 POWER_KEYS = {"index", "name", "power_option"}
 ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -179,7 +183,6 @@ class DriveSources:
                             for x in e["packets"]]}
 
     def _yaml_view(self, key: str, e: dict) -> dict:
-        import pdlib as P
         waves = {w: (PANELS / "waves" / f"{w}.bin").read_bytes() for w in ("wave_colour", "wave_edit")}
         pal = json.loads((PANELS / "palettes" / "palette16_photo_ODBEEBA6.json").read_text())
         pk = P.yaml_panel_packets(e, waves, pal)
@@ -240,6 +243,11 @@ class DriveSources:
 
 
 PKT_DISPLAY_MODE = 0xAE
+PKT_DISPLAY_CANDIDATE = 0xB4
+PKT_DISPLAY_ALT = 0xB5
+CFG_INDEX_MAX = int(re.search(
+    r"^#define OD_CFG_INDEX_MAX\s+(\d+)u?\b",
+    (REPO / "shared" / "core" / "od_cfg_index.h").read_text(), re.M)[1])
 
 
 def modes_of(packets: list[dict]) -> list[dict]:
@@ -264,12 +272,120 @@ def framed_hex(packets: list[dict]) -> str:
     return out.hex()
 
 
+def _probe_body(candidate: dict) -> bytes:
+    probe = candidate["probe"]
+    if not isinstance(probe, list) or any(not isinstance(s, str) for s in probe):
+        raise ValueError("probe must be a list of sequence step strings")
+    seq = P.encode_yaml_steps(probe, context="probe")
+    steps = P.walk_seq(seq)
+    if (len(seq) > 255 or P.count_steps(steps) > P.MAX_STEPS
+            or any(s[0] not in ("cmd", "delay", "pin", "read_scratch") for s in steps)):
+        raise ValueError("probe exceeds its bounds or uses a step other than command, delay, set pin or read")
+    expect, mask = (bytes.fromhex(candidate[k]) for k in ("expect", "mask"))
+    if not 1 <= len(expect) == len(mask) <= P.SCRATCH_LEN:
+        raise ValueError("expect and mask must have equal lengths of 1 to 16 bytes")
+    read_len = max((s[2] for s in steps if s[0] == "read_scratch"), default=0)
+    if not any(mask) or any(mask[read_len:]):
+        raise ValueError("mask must select at least one bit and only scratch bytes written by the probe")
+    return bytes([0, len(seq), len(expect)]) + seq + expect + mask
+
+
+def _alternate_drive(name: str) -> list[tuple[int, int, bytes]]:
+    if not isinstance(name, str) or not ID_RE.fullmatch(name):
+        raise ValueError("drive must name a lowercase kebab-case file in panels/candidates/")
+    path = CANDIDATE_DRIVES / f"{name}.yaml"
+    entry = _load_yaml(path)
+    _check_keys(str(path), entry, {"busy", "init_sequences", "modes", "sleep_sequence", "lut", "colour", "temp_gate"},
+                required=("modes",))
+    modes = entry["modes"]
+    indices = []
+    for pos, m in enumerate(modes):
+        _check_keys(f"{path}: modes[{pos}]", m,
+                    {"index", "name", "init", "passes", "color_scheme", "lut_per_pass", "vsn1_per_pass", "temp_gate"},
+                    required=("name", "init"))
+        indices.append(m.get("index", pos))
+        passes = m.get("passes", 1)
+        if (not 1 <= passes <= 8 or len(m.get("lut_per_pass") or []) > passes
+                or len(m.get("vsn1_per_pass") or []) > passes):
+            raise ValueError("alternate mode needs 1 to 8 passes and at most one LUT and VSN1 per pass")
+    if (0 not in indices or len(set(indices)) != len(indices) or len(indices) > 32
+            or any(type(i) is not int or not 0 <= i < 255 for i in indices)):
+        raise ValueError("alternate drive needs 1 to 32 unique mode indices including mode 0")
+    wave_names = {w for m in modes for w in (m.get("lut_per_pass") or []) if w}
+    if len(wave_names) > P.MAX_LUT_SLOTS:
+        raise ValueError("alternate drive has more than 8 LUT slots")
+    wave_paths = {p.stem: p for p in (PANELS / "waves").glob("*.bin")}
+    waves = {w: wave_paths[w].read_bytes() for w in wave_names}
+    packets = P.yaml_panel_packets(entry, waves, None)
+    if any(P.count_steps(P.walk_seq(P.mode_seq(body)[0])) > P.MAX_STEPS
+           for _, pid, body in packets if pid == P.PKT_MODE):
+        raise ValueError(f"alternate mode exceeds {P.MAX_STEPS} sequence steps")
+    if packets[0][2][odcfg.layouts()["DisplayPanelHead"].field("sleep_seq_len").offset] > P.SLEEP_MAX:
+        raise ValueError(f"alternate sleep sequence exceeds {P.SLEEP_MAX} bytes")
+    return packets
+
+
+def candidate_packets(candidate: dict, drive: dict) -> list[dict]:
+    """The instance-0 probe and its wrapped alternate drive packets."""
+    if not isinstance(candidate, dict) or set(candidate) != {"drive", "probe", "expect", "mask"}:
+        raise ValueError("a panel candidate must have drive, probe, expect and mask")
+    default_panel = None
+    default_modes = {}
+    for p in drive["packets"]:
+        pid, body = p["id"], bytes.fromhex(p["body_hex"])
+        if pid == P.PKT_CONTROLLER:
+            raise ValueError("candidates require a command-sequence display without 0xB3")
+        if pid == P.PKT_PANEL and body[:1] == b"\0":
+            if default_panel is None:
+                default_panel = body
+        elif pid == P.PKT_MODE and len(body) >= 2 and body[0] == 0:
+            default_modes.setdefault(body[1], body)
+    if default_panel is None or 0 not in default_modes:
+        raise ValueError("candidate needs a default panel and mode 0")
+
+    panel = odcfg.layouts()["DisplayPanelHead"]
+    flags, cmap = panel.field("panel_flags").offset, panel.field("code_map")
+    mode = odcfg.layouts()["DisplayModeHead"]
+    scheme, passes = (mode.field(k).offset for k in ("color_scheme", "passes"))
+    seq_len = mode.field("seq_len").offset
+
+    def tail_offset(body: bytes) -> int:
+        stored = int.from_bytes(body[seq_len:seq_len + 2], "little")
+        end = mode.size + (stored & ~P.SEQ_COMPRESSED)
+        if end > len(body):
+            raise ValueError("mode sequence overruns packet")
+        return end
+
+    out = [{"id": PKT_DISPLAY_CANDIDATE, "number": 0, "body_hex": _probe_body(candidate).hex()}]
+    for number, pid, body in _alternate_drive(candidate["drive"]):
+        if pid == P.PKT_PANEL:
+            if len(default_panel) < panel.size:
+                raise ValueError("short default panel packet")
+            body = bytearray(body)
+            body[flags] = ((body[flags] & ~P.PANEL_FLAG_GRAY4_MAP)
+                           | (default_panel[flags] & P.PANEL_FLAG_GRAY4_MAP))
+            code_map = slice(cmap.offset, cmap.offset + cmap.size)
+            body[code_map] = default_panel[code_map]
+        elif pid == P.PKT_MODE:
+            default = default_modes.get(number)
+            if (default is None or len(default) < mode.size
+                    or (body[scheme], body[passes]) != (default[scheme], default[passes])):
+                raise ValueError(f"alternate mode {number} needs a default with the same stored scheme and passes")
+            tail = default[tail_offset(default):]
+            if (len(tail) >= 2 and tail[0] == 1 and tail[1] & (P.MODE_AREA | P.MODE_FAST)
+                    and any(s[0] == "pixel_xform" for s in P.walk_seq(P.mode_seq(body)[0]))):
+                raise ValueError(f"alternate mode {number} uses PIXEL_XFORM with a rectangle mode")
+            body = body[:tail_offset(body)] + tail
+        out.append({"id": PKT_DISPLAY_ALT, "number": number, "body_hex": (bytes([0, pid]) + body).hex()})
+    return out
+
+
 # ------------------------------------------------------------------------------- sources --
-def _check_keys(where: str, d: dict, allowed: set[str]) -> None:
-    extra = sorted(set(d) - allowed)
+def _check_keys(where: str, d: dict, allowed: set[str], *, required: tuple[str, ...] = ("index", "name")) -> None:
+    extra = sorted(map(str, set(d) - allowed))
     if extra:
         raise PresetError(f"{where}: unknown key(s) {', '.join(extra)}")
-    for k in ("index", "name"):
+    for k in required:
         if k not in d:
             raise PresetError(f"{where}: missing {k}")
 
@@ -301,6 +417,8 @@ def load_sources() -> dict:
         _packet(where, 0x01, b["system_config"])
         _packet(where, 0x02, b["manufacturer_data"])
         _packet(where, 0x20, b["display"], BOARD_DISPLAY_FIELDS)
+        if "panel_candidates" in b and not isinstance(b["panel_candidates"], dict):
+            raise PresetError(f"{where}: panel_candidates must be a mapping keyed by display id")
         if "power_defaults" in b:
             _packet(where, 0x04, b["power_defaults"], set(POWER_OVERLAY))
         for name in BOARD_REPEATABLE:
@@ -372,10 +490,12 @@ def compatible(board: dict, display: dict) -> bool:
 
 
 def compose(board: dict, display: dict, power: dict, drive: dict | None, *,
-            indexes: tuple[int, int, int] | None = None) -> list[tuple[int, bytes]]:
+            indexes: tuple[int, int, int] | None = None,
+            candidates: Sequence[dict] = ()) -> list[tuple[int, bytes]]:
     """The config the setup tool writes for this choice on firmware 3.x, without the user's
     own secrets (Wi-Fi, key, Find My) and with empty data_extended strings.
-    `drive` is the display's drive view for the board's class, or None (no drive data)."""
+    `drive` is the display's drive view for the board's class, or None (no drive data).
+    `candidates` is the board's generated candidate packet list for this display."""
     sysc = board["system_config"]
     man = dict(board["manufacturer_data"])
     if indexes is not None:
@@ -406,8 +526,8 @@ def compose(board: dict, display: dict, power: dict, drive: dict | None, *,
             pk.append((odcfg.PACKET_ID[name], odcfg.encode(odcfg.PACKET_ID[name], it)))
     pk.append((0x2C, odcfg.encode(0x2C, {})))
     pk.sort(key=lambda x: x[0])
-    for p in (drive or {}).get("packets", []):
-        pk.append((p["id"], bytes.fromhex(p["body_hex"])))
+    for packets in ((drive or {}).get("packets", []), candidates):
+        pk.extend((p["id"], bytes.fromhex(p["body_hex"])) for p in packets)
     return pk
 
 
@@ -420,6 +540,21 @@ def options_bytes(board: dict) -> int:
     if board.get("supports_encryption", True) and board["target"] != "nrf52811":
         n += 2 + odcfg.layout(0x27).size + 2 + odcfg.layout(0x2D).size
     return n
+
+
+def check_fit(board: dict, packets: list[tuple[int, bytes]], where: str) -> int:
+    """Return the composed size, after checking both firmware limits."""
+    indexed = sum(0xAE <= pid <= 0xB2 or pid == PKT_DISPLAY_ALT
+                  or (pid == P.PKT_CONTROLLER and board["target"] == "esp32")
+                  for pid, _ in packets)
+    if indexed > CFG_INDEX_MAX:
+        raise PresetError(f"{where}: {indexed} indexed packets exceed OD_CFG_INDEX_MAX ({CFG_INDEX_MAX})")
+    size = 5 + sum((4 if pid >= 0x80 else 2) + len(body) for pid, body in packets)
+    with_options = size + options_bytes(board)
+    cap = TARGETS[board["target"]]["config_cap"]
+    if with_options > cap:
+        raise PresetError(f"{where}: {with_options} bytes with options exceed config cap ({cap})")
+    return size
 
 
 def drive_for(board: dict, views: dict) -> dict | None:
@@ -440,6 +575,7 @@ def build() -> dict:
     ds = DriveSources()
     boards_out, displays_out, power_out = [], [], []
     views_of: dict[str, dict] = {}
+    candidates_of: dict[str, dict[str, list[dict]]] = {}
     for did, d in src["displays"].items():
         try:
             views, why = ds.views(d["drive"])
@@ -472,6 +608,16 @@ def build() -> dict:
         cls = TARGETS[b["target"]]["class"]
         offered = sorted(did for did, d in src["displays"].items()
                          if compatible(b, d) and drive_for(b, views_of[did]) is not None)
+        candidates = {}
+        for did, candidate in b.get("panel_candidates", {}).items():
+            where = f"boards/{bid}.yaml: panel_candidates.{did}"
+            if did not in offered:
+                raise PresetError(f"{where}: no compatible default drive")
+            try:
+                candidates[did] = candidate_packets(candidate, drive_for(b, views_of[did]))
+            except (IndexError, KeyError, TypeError, ValueError, OSError, PresetError) as e:
+                raise PresetError(f"{where}: {e}") from None
+        candidates_of[bid] = candidates
         boards_out.append({
             "id": bid, "index": b["index"], "name": b["name"], "target": b["target"],
             "drive_class": cls, "config_cap": TARGETS[b["target"]]["config_cap"],
@@ -479,6 +625,7 @@ def build() -> dict:
             "supports_encryption": b.get("supports_encryption", b["target"] != "nrf52811"),
             "defaults": b.get("defaults") or {}, "install": b["install"],
             "fields": fields, "packets": packets, "displays_3x": offered,
+            **({"panel_candidates": candidates} if candidates else {}),
         })
     for pid_, p in src["power"].items():
         power_out.append({"id": pid_, "index": p["index"], "name": p["name"],
@@ -495,7 +642,10 @@ def build() -> dict:
             if not compatible(b, d):
                 continue
             v = drive_for(b, views_of[did])
-            n = len(odcfg.blob(compose(b, d, next(iter(src["power"].values())), v)))
+            pk = compose(b, d, next(iter(src["power"].values())), v,
+                         candidates=candidates_of[bid].get(did, []))
+            # Power choices and their overlays all have the same fixed packet size.
+            n = check_fit(b, pk, f"{bid} + {did}")
             combos += 1
             w = worst.setdefault(bid, {"bytes": 0, "display": None})
             if n > w["bytes"]:
@@ -505,7 +655,8 @@ def build() -> dict:
         bo["largest_config"] = {"display": w["display"], "bytes": w["bytes"],
                                 "with_options": w["bytes"] + options_bytes(src["boards"][bo["id"]])}
     return {
-        "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "schema_minor": SCHEMA_MINOR,
+        "schema": SCHEMA, "schema_version": SCHEMA_VERSION,
+        "schema_minor": SCHEMA_MINOR,
         "generator": "presets/tools/gen_simple_config.py",
         "sources": {
             "drive_presets_json_sha256": _sha(PANELS / "generated" / "drive_presets.json"),
