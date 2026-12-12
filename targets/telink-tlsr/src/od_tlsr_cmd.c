@@ -12,12 +12,14 @@
 #include "od_config_asm.h"
 #include "od_config_read.h"
 #include "od_config_store.h"
+#include "od_display.h"
 #include "od_hal_reset.h"
 #include "od_ident_app.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_span.h"
 #include "od_txq.h"
+#include "od_xfer.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
@@ -119,6 +121,12 @@ static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t resp, uint8_t err)
     return OD_CMD_NACK;
 }
 
+static bool config_busy(void)
+{
+    /* A pending boot screen reads the config when it draws. */
+    return od_xfer_owns_hardware() || od_display_active();
+}
+
 static bool save_config(const uint8_t *data, uint32_t len)
 {
     enum od_config_store_result rc;
@@ -138,6 +146,9 @@ static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
     uint8_t ok[] = { RESP_ACK, response, 0u, 0u };
     od_txq_status_t qrc;
 
+    if (config_busy()) {
+        return nack(ctx, response, OD_ERR_CONFIG_WRITE_BUSY);
+    }
     if (!save_config(data, len)) {
         return nack(ctx, response, od_config_store_save_error());
     }
@@ -278,6 +289,9 @@ od_cmd_result_t od_cmd_app_config_clear(const od_cmd_ctx_t *ctx, od_span_t body)
     od_txq_status_t qrc;
 
     (void)body;
+    if (config_busy()) {
+        return nack(ctx, RESP_CONFIG_CLEAR, OD_ERR_CONFIG_WRITE_BUSY);
+    }
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return nack(ctx, RESP_CONFIG_CLEAR, 0u);
     }
