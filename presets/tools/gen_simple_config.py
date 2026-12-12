@@ -62,10 +62,11 @@ DISPLAY_KEYS = {"index", "name", "connector_pins", "panel_ic_type_2x", "drive", 
 POWER_KEYS = {"index", "name", "power_option"}
 ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
+AUX_PINS = tuple(f"aux_pin_{i}" for i in range(1, 7))
+PANEL_PINS = ("reset_pin", "busy_pin", "dc_pin", "cs_pin", "data_pin", "clk_pin", "cs_pin_2",
+              *AUX_PINS)
 # Fields of 0x20 a board may set: its wiring, its transmission modes and its enclosure's rotation.
-BOARD_DISPLAY_FIELDS = {"reset_pin", "busy_pin", "dc_pin", "cs_pin", "data_pin", "clk_pin",
-                        "cs_pin_2", "aux_pin_1", "aux_pin_2", "aux_pin_3", "aux_pin_4", "aux_pin_5",
-                        "aux_pin_6", "transmission_modes", "rotation"}
+BOARD_DISPLAY_FIELDS = {*PANEL_PINS, "transmission_modes", "rotation"}
 # Fields of 0x20 a display may set.
 DISPLAY_FIELDS = {"pixel_width", "pixel_height", "active_width_mm", "active_height_mm",
                   "partial_update_support", "color_scheme", "full_update_mC", "rotation",
@@ -403,6 +404,68 @@ def _packet(where: str, pid: int, fields: dict, allowed: set[str] | None = None)
         raise PresetError(f"{where}: {e}") from None
 
 
+def _check_board_pins(where: str, board: dict, powers: dict) -> None:
+    def add(pins: dict[int, str], prefix: str, fields: dict, names: Sequence[str], *,
+            zero_unused: Sequence[str] = (), sources: dict[str, str] | None = None) -> None:
+        for name in names:
+            pin = fields[name]
+            if pin != 0xFF and (pin != 0 or name not in zero_unused):
+                field = f"{prefix}.{name}"
+                if sources is not None:
+                    field += f" (from {sources[name]})"
+                pins.setdefault(pin, field)
+
+    def check(first: dict[int, str], second: dict[int, str]) -> None:
+        for pin, field in first.items():
+            if pin in second:
+                raise PresetError(f"{where}: GPIO{pin} conflict between {field} and {second[pin]}")
+
+    body = odcfg.encode(0x01, board["system_config"])
+    hold_field = odcfg.layout(0x01).field("sleep_hold_pins")
+    hold = {pin: f"system_config.sleep_hold_pins[{i}]"
+            for i, pin in enumerate(body[hold_field.offset:hold_field.offset + hold_field.size])
+            if pin not in (0, 0xFF)}
+    power_pins, panel, leds, inputs = {}, {}, {}, {}
+    aux_power = ("pwr_pin_2", "pwr_pin_3")
+    add(power_pins, "system_config", odcfg.decode(0x01, body), ("pwr_pin", *aux_power),
+        zero_unused=aux_power)
+
+    # All display options use the board's wiring. Flash/SD can share the panel SPI bus,
+    # and a display controller can use the board's D/C pin as MISO.
+    add(panel, "display", odcfg.decode(0x20, odcfg.encode(0x20, board["display"])),
+        PANEL_PINS, zero_unused=AUX_PINS)
+    for i, item in enumerate(board.get("led", [])):
+        add(leds, f"led[{i}]", odcfg.decode(0x21, odcfg.encode(0x21, item)),
+            ("led_1_r", "led_2_g", "led_3_b", "led_4"))
+    for i, item in enumerate(board.get("binary_inputs", [])):
+        fields = odcfg.decode(0x25, odcfg.encode(0x25, item))
+        mask = fields["pins_used"]
+        # ESP32 and Zephyr accept a zero mask as all configured slots.
+        if mask == 0 and board["target"] in ("esp32", "nrf52840", "nrf54"):
+            mask = 0xFF
+        names = [f"input_pin_{n + 1}" for n in range(8) if mask & (1 << n)]
+        add(inputs, f"binary_inputs[{i}]", fields, names)
+
+    # The hold list is for enable lines no other packet owns. RGB channels can share
+    # a pin, and a latch board can use pwr_pin_3 as its shutdown button.
+    for first, second in ((hold, panel), (hold, leds), (hold, inputs),
+                          (leds, panel), (leds, inputs)):
+        check(first, second)
+    for other in (hold, panel, leds):
+        check(other, power_pins)
+    for power_id, power in powers.items():
+        pins = {}
+        fields, overrides = _power_fields(board, power)
+        fields = odcfg.decode(0x04, odcfg.encode(0x04, fields))
+        charger = ("charge_enable_pin", "charge_state_pin")
+        names = ("battery_sense_pin", "battery_sense_enable_pin", *charger)
+        sources = {name: "board power_defaults override" if name in overrides else "power.yaml"
+                   for name in names}
+        add(pins, f"power_option[{power_id}]", fields, names, zero_unused=charger, sources=sources)
+        for other in (hold, panel, leds):
+            check(other, pins)
+
+
 def load_sources() -> dict:
     boards, displays = {}, {}
     for path in sorted((SRC / "boards").glob("*.yaml")):
@@ -449,6 +512,8 @@ def load_sources() -> dict:
     registry = json.loads((SRC / "index_registry.json").read_text())
     src = {"boards": boards, "displays": displays, "power": power, "registry": registry}
     check_ids(src)
+    for bid, board in boards.items():
+        _check_board_pins(f"boards/{bid}.yaml", board, power)
     return src
 
 
@@ -489,6 +554,15 @@ def compatible(board: dict, display: dict) -> bool:
     return bool(set(board["connector_pins"]) & set(display["connector_pins"]))
 
 
+def _power_fields(board: dict, power: dict) -> tuple[dict, dict]:
+    fields = power["power_option"]
+    overrides = {}
+    if fields.get("power_mode") != POWER_MODE_USB:
+        defaults = board.get("power_defaults", {})
+        overrides = {k: defaults[k] for k in POWER_OVERLAY if k in defaults}
+    return fields | overrides, overrides
+
+
 def compose(board: dict, display: dict, power: dict, drive: dict | None, *,
             indexes: tuple[int, int, int] | None = None,
             candidates: Sequence[dict] = ()) -> list[tuple[int, bytes]]:
@@ -501,11 +575,7 @@ def compose(board: dict, display: dict, power: dict, drive: dict | None, *,
     if indexes is not None:
         man.update(simple_config_driver_index=indexes[0], simple_config_display_index=indexes[1],
                    simple_config_power_index=indexes[2])
-    pw = dict(power["power_option"])
-    if pw.get("power_mode") != POWER_MODE_USB:
-        for k in POWER_OVERLAY:
-            if k in board.get("power_defaults", {}):
-                pw[k] = board["power_defaults"][k]
+    pw, _ = _power_fields(board, power)
     disp = {f"aux_pin_{i}": AUX_NONE for i in range(1, 7)}
     if drive:
         disp.update(drive["frame_layout"])
