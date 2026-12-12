@@ -21,8 +21,8 @@ system_config:
   pwr_pin: 0xff
   pwr_pin_2: 0
   pwr_pin_3: 0
-  # Held LOW through deep sleep: SD_EN, PDM_EN (microphone), EPD_Drive_EN, ITE_VCC_EN (IT8951).
-  sleep_hold_pins: [39, 38, 11, 21]
+  # Held LOW through deep sleep: SD_EN, PDM_EN (microphone), EPD_Drive_EN, ITE_VCC_EN (IT8951), SD_CS.
+  sleep_hold_pins: [39, 38, 11, 21, 14]
   sleep_hold_high: 0x00
 manufacturer_data:
   manufacturer_id: 1

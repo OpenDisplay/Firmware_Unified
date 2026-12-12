@@ -15,6 +15,8 @@ system_config:
   communication_modes: 0x01
   device_flags: 0x01
   pwr_pin: 0xff
+  sleep_hold_pins: [16, 14]
+  sleep_hold_high: 0x00
 manufacturer_data:
   manufacturer_id: 1
   board_type: 12
