@@ -10,6 +10,8 @@
 #include "buzzer_control.h"
 #include "display_service.h"
 #include "od_log.h"
+#include "od_sd_esp.h"
+#include "od_sleep_hold.h"
 
 #include "od_hal_time.h"
 #include "esp_app_desc.h"
@@ -180,12 +182,24 @@ void serviceBleAuthAbuseDisconnect(void) {
     abortToKnownState("auth abuse", true, owner);
 }
 
+void sleepHoldReload(const SystemConfig &previous, uint8_t previous_sd_entries);
+
 static void reloadConfigAfterSave(void) {
     // A config write is newer than any host-set RTC cycle: its stored interval applies again.
     deepSleepClearRtcCycle();
     // Power down a warm panel before reload replaces its pin assignments and controller.
     if (epdSessionIsWarm()) {
         epdSessionForceOff();
+    }
+    SystemConfig previous = {};
+    uint8_t previous_sd_entries = 0;
+    if (globalConfig.loaded) {
+        const auto &system = globalConfig.system_config;
+        memcpy(previous.sleep_hold_pins, system.sleep_hold_pins, sizeof previous.sleep_hold_pins);
+        previous.sleep_hold_high = system.sleep_hold_high;
+        for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; ++i) {
+            if (od_sd_esp_owns_idle_pin(previous.sleep_hold_pins[i])) previous_sd_entries |= 1u << i;
+        }
     }
     const bool loaded = loadGlobalConfig();
     displayReloadStore();
@@ -194,6 +208,7 @@ static void reloadConfigAfterSave(void) {
                     "Reboot may be required.");
         return;
     }
+    sleepHoldReload(previous, previous_sd_entries);
     od_log_info("Config reloaded from storage after save");
     // A boot screen skipped for want of drive packets is shown once a config brings them.
     // Not in claim mode: it owns the panel until the reboot that ends it (SECURITY_V2 7.3).

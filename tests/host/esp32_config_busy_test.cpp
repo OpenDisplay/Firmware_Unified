@@ -2,7 +2,9 @@
 #include "config_parser.h"
 #include "display_native.h"
 #include "display_service.h"
+#include "driver/gpio.h"
 #include "esp_heap_caps.h"
+#include "esp_private/esp_gpio_reserve.h"
 #include "link_owner.h"
 #include "od_action.h"
 #include "od_cmd_reply.h"
@@ -16,9 +18,11 @@
 #include "od_display_esp.h"
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
+#include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_reply.h"
+#include "od_sd_esp.h"
 #include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
@@ -44,6 +48,7 @@ static bool raw;
 static bool reply_fails;
 static bool write_flushed;
 static bool reload_fails;
+static const struct od_config *reload_config;
 static uint8_t reloaded_power_pin = OD_PIN_UNUSED;
 static unsigned force_off_calls;
 static uint8_t powered_off_pin = OD_PIN_UNUSED;
@@ -175,6 +180,12 @@ void deepSleepClearRtcCycle(void) { ++rtc_cycle_clears; }
 void initWiFi(bool) {}
 bool lanTlsSessionEstablished(void) { return false; }
 bool od_claim_mode_active(void) { return false; }
+bool esp_gpio_is_reserved(uint64_t) { return false; }
+void od_hal_gpio_config_output(uint8_t pin, bool high)
+{
+    gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+    gpio_set_level(pin, high);
+}
 bool saveConfig(uint8_t *, uint32_t)
 {
     assert(invalidated == remounted);
@@ -188,12 +199,16 @@ bool loadGlobalConfig(bool reset_slideshow)
     assert(invalidated == remounted + 1);
     assert(reply_fails || write_flushed);
     if (reload_fails) {
-        globalConfig = {};
+        globalConfig = reload_config != nullptr ? *reload_config : od_config{};
+        globalConfig.loaded = false;
+        od_sd_esp_reload();
         return false;
     }
+    if (reload_config != nullptr) globalConfig = *reload_config;
     if (reloaded_power_pin != OD_PIN_UNUSED) {
         globalConfig.system_config.pwr_pin = reloaded_power_pin;
     }
+    od_sd_esp_reload();
     return true;
 }
 bool clearStoredConfig(void) { ++cleared; return true; }
@@ -243,7 +258,124 @@ static void expect_busy(uint8_t op)
     assert(std::memcmp(response, expected, sizeof expected) == 0);
 }
 
-int main()
+static void expect_output(uint8_t pin, int level)
+{
+    assert(fake_esp32_pin_mode(pin) == GPIO_MODE_OUTPUT);
+    assert(fake_esp32_pin_level(pin) == level);
+}
+
+template <typename Run>
+static void test_sleep_hold_reload(const Run &run)
+{
+    struct od_config next = {};
+    next.loaded = true;
+    auto &system = next.system_config;
+    system.pwr_pin = OD_PIN_UNUSED;
+    reload_config = &next;
+    uint8_t payload[] = {0x20};
+    const auto write = [&] { assert(run(handleWriteConfig, payload, sizeof payload) == OD_CMD_OK); };
+    fake_esp32_reset();
+
+    write();
+    assert(fake_esp32_gpio_calls == 0);
+
+    globalConfig.loaded = false;
+    globalConfig.system_config.sleep_hold_pins[0] = 39;
+    globalConfig.system_config.sleep_hold_pins[1] = 17;
+    globalConfig.system_config.sleep_hold_high = 1;
+    system.sleep_hold_pins[0] = 39;
+    system.sleep_hold_high = 1;
+    write();
+    expect_output(39, 1);
+    assert(fake_esp32_pin_mode(17) == 0);
+
+    system.sleep_hold_pins[1] = 46;
+    write();
+    expect_output(46, 0);
+
+    fake_esp32_gpio_calls = 0;
+    write();
+    assert(fake_esp32_gpio_calls == 0);
+    system.sleep_hold_pins[0] = 46;
+    system.sleep_hold_pins[1] = 0xFF;
+    system.sleep_hold_pins[2] = 39;
+    system.sleep_hold_high = 6;
+    write();
+    assert(fake_esp32_gpio_calls == 0);
+
+    fake_esp32_input_only_pin = 18;
+    system.sleep_hold_pins[3] = 24;
+    system.sleep_hold_pins[4] = 64;
+    system.sleep_hold_pins[5] = 254;
+    system.sleep_hold_pins[6] = 18;
+    write();
+    assert(fake_esp32_gpio_calls == 0);
+
+    system.sleep_hold_pins[7] = 39;
+    write();
+    expect_output(39, 0); // Last duplicate overrides the earlier HIGH.
+    assert(fake_esp32_gpio_write_count == 3 && fake_esp32_gpio_writes[2].pin == 39);
+
+    system = {};
+    system.pwr_pin = OD_PIN_UNUSED;
+    system.sleep_hold_pins[0] = 46;
+    fake_esp32_gpio_calls = 0;
+    write();
+    assert(fake_esp32_gpio_calls == 0);
+    expect_output(39, 0);
+    expect_output(46, 0);
+
+    system.sleep_hold_pins[0] = 17;
+    transfer = true;
+    assert(run(handleWriteConfig, payload, sizeof payload) == OD_CMD_NACK);
+    expect_busy(RESP_CONFIG_WRITE);
+    transfer = false;
+    assert(fake_esp32_gpio_calls == 0);
+
+    reload_fails = true;
+    write();
+    reload_fails = false;
+    assert(fake_esp32_gpio_calls == 0 && !globalConfig.loaded);
+    assert(fake_esp32_pin_mode(17) == 0);
+
+    system.sleep_hold_pins[0] = 12;
+    system.sleep_hold_pins[1] = 16;
+    system.sleep_hold_high = 1;
+    write();
+    expect_output(12, 1);
+    expect_output(16, 0);
+
+    next.display_count = 1;
+    next.displays[0].clk_pin = 7;
+    next.displays[0].data_pin = 9;
+    next.flash_config_count = 1;
+    auto &sd = next.flash_configs[0];
+    sd.flash_ic_type = OD_FLASH_IC_SD_CARD;
+    sd.sck_pin = 7;
+    sd.mosi_pin = 9;
+    sd.miso_pin = 14;
+    sd.cs_pin = 12;
+    sd.power_pin = 16;
+    sd.power_active = 1;
+    system.sleep_hold_pins[0] = 0;
+    system.sleep_hold_high = 2;
+    write();
+    assert(od_sd_esp_owns_idle_pin(12) && od_sd_esp_owns_idle_pin(16));
+    expect_output(12, 0); // Removal leaves the new SD CS under the driver's control.
+    expect_output(16, 0); // SD power stays off despite the new HIGH entry.
+
+    system.sleep_hold_pins[0] = 12;
+    write();
+    next.flash_config_count = 0;
+    system.sleep_hold_pins[0] = 0;
+    write();
+    assert(!od_sd_esp_owns_idle_pin(12) && !od_sd_esp_owns_idle_pin(16));
+    expect_output(16, 1); // Same entry, now driven by the hold list.
+    expect_output(12, 0);
+    reload_config = nullptr;
+}
+
+int main(int argc, char **)
 {
     const auto run = [](auto handler, auto... args) {
         od_tx_reservation_t reservation = {};
@@ -254,6 +386,10 @@ int main()
         (void)od_txq_process();
         return result;
     };
+    if (argc > 1) {
+        test_sleep_hold_reload(run);
+        return 0;
+    }
     uint8_t single[] = {0x20};
     uint8_t start[CONFIG_CHUNK_SIZE_WITH_PREFIX] = {CONFIG_CHUNK_SIZE + 1, 0};
     uint8_t final[] = {0};

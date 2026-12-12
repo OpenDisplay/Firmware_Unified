@@ -1558,6 +1558,9 @@ add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/f
     ../../targets/esp32-idf/src/communication.cpp
     ../../targets/esp32-idf/src/display_service.cpp
     ../../targets/esp32-idf/src/od_cmd_reply.cpp
+    ../../targets/esp32-idf/src/od_sd_esp.cpp
+    ../../targets/esp32-idf/src/sleep_hold.cpp
+    ${OD_SHARED_SOURCES_APP_SD_RECORD}
     ../../shared/core/od_config_asm.c
     ../../shared/core/od_color.c
     ../../shared/core/od_txq.c
@@ -1569,6 +1572,7 @@ target_compile_definitions(od_esp32_config_busy_test PRIVATE
 target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
+add_test(NAME esp32_sleep_hold_reload COMMAND od_esp32_config_busy_test sleep_hold)
 
 add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/od_epd_esp.cpp
