@@ -1,11 +1,14 @@
 /* See od_epd_esp.h. */
 #include "od_claim_mode.h"
+#include "od_epd.h"
 #include "od_epd_esp.h"
 
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
 
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
@@ -16,6 +19,7 @@
 #define PIN_UNUSED 0xFFu
 /* The rate every SPI panel on this target has been driven at. */
 #define PANEL_SPI_HZ 8000000
+#define PANEL_READ_HZ 1000000
 /* One constant for the bus's max_transfer_sz and the chunk size below. */
 #define PANEL_MAX_XFER 4096
 
@@ -23,10 +27,13 @@
 #define PANEL_SPI_HOST SPI2_HOST
 
 static spi_device_handle_t s_dev;
+static spi_device_handle_t s_read_dev;
 static bool s_bus_up;
 static bool s_fault;
 
 static uint8_t s_dc = PIN_UNUSED;
+static uint8_t s_data = PIN_UNUSED;
+static uint8_t s_clk = PIN_UNUSED;
 static uint8_t s_cs = PIN_UNUSED;   /* the CS the next cmd/data frames */
 static uint8_t s_cs_pins[2] = { PIN_UNUSED, PIN_UNUSED };
 static uint8_t s_rst = PIN_UNUSED;
@@ -144,13 +151,17 @@ static bool bus_faulted(void)
     return s_fault;
 }
 
-/* SET_PIN: the pin arrives resolved from the DisplayConfig. Level 2 releases it to input. */
+/* SET_PIN: the pin arrives resolved from the DisplayConfig. */
 static bool bus_pin_write(uint8_t pin, uint8_t level)
 {
     if (pin == PIN_UNUSED || level > 2u || !od_hal_gpio_pin_valid(pin)) {
         return false;
     }
     cs_release();
+    if (s_bus_up && (pin == s_data || pin == s_clk)) {
+        // Keep the SPI routing intact. The RX-only phase releases DATA for the read.
+        return pin == s_data && level == 2u;
+    }
     if (level == 2u) {
         od_hal_gpio_config_input(pin, false, false);
     } else {
@@ -170,8 +181,68 @@ static bool bus_cs_select(uint8_t which)
     return true;
 }
 
-/* read_bytes stays NULL: the panel SPI device is write-only (no MISO), so READ_SCRATCH is refused
- * at validation rather than returning garbage. */
+static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
+{
+    cs_release();
+    if (!s_bus_up || s_fault || pin == PIN_UNUSED || pin != s_data || dst == nullptr ||
+        n == 0u || n > OD_EPD_SCRATCH_LEN || s_clk == PIN_UNUSED ||
+        !od_hal_gpio_pin_valid(s_cs) || !od_hal_gpio_pin_valid(s_dc)) {
+        return false;
+    }
+
+    if (s_read_dev == nullptr) {
+        spi_device_interface_config_t cfg = {};
+        cfg.clock_speed_hz = PANEL_READ_HZ;
+        cfg.spics_io_num = -1;
+        cfg.queue_size = 1;
+        cfg.flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE | SPI_DEVICE_NO_DUMMY;
+        // IDF configures the RX-only phase before pre_cb.
+        cfg.pre_cb = [](spi_transaction_t *) { cs_assert(); };
+        const esp_err_t rc = spi_bus_add_device(PANEL_SPI_HOST, &cfg, &s_read_dev);
+        if (rc != ESP_OK) {
+            od_log_error("panel: SPI read device failed (%s)", esp_err_to_name(rc));
+            s_fault = true;
+            return false;
+        }
+    }
+
+    const esp_err_t pull_rc = gpio_set_pull_mode(static_cast<gpio_num_t>(pin), GPIO_FLOATING);
+    if (pull_rc != ESP_OK) {
+        od_log_error("panel: SPI data pin pull setup failed (%s)", esp_err_to_name(pull_rc));
+        s_fault = true;
+        return false;
+    }
+
+    // A word-aligned bounce buffer allows DMA to round up without writing past dst.
+    alignas(uint32_t) uint8_t rx[OD_EPD_SCRATCH_LEN];
+    spi_transaction_t t = {};
+    t.rxlength = n * 8u;
+    t.rx_buffer = rx;
+    pin_level(s_dc, true);
+    const esp_err_t read_rc = spi_device_polling_transmit(s_read_dev, &t);
+    cs_release();
+
+    // Reapply the write device's SPI configuration without sending any clocks.
+    const esp_err_t restore_rc = spi_device_acquire_bus(s_dev, portMAX_DELAY);
+    if (restore_rc == ESP_OK) {
+        spi_device_release_bus(s_dev);
+    }
+    if (read_rc != ESP_OK || restore_rc != ESP_OK) {
+        od_log_error("panel: SPI read failed (%s), write restore (%s)",
+                     esp_err_to_name(read_rc), esp_err_to_name(restore_rc));
+        s_fault = true;
+        return false;
+    }
+
+    memcpy(dst, rx, n);
+    if (OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_INFO) {
+        char line[sizeof("panel: SPI read ") + 3u * OD_EPD_SCRATCH_LEN];
+        od_log_hex_line(line, sizeof(line), "panel: SPI read ", dst, n);
+        od_log_info("%s", line);
+    }
+    return true;
+}
+
 static const od_epd_cfg_bus_t s_bus = {
     .cmd = bus_cmd,
     .data = bus_data,
@@ -182,7 +253,7 @@ static const od_epd_cfg_bus_t s_bus = {
     .faulted = bus_faulted,
     .pin_write = bus_pin_write,
     .cs_select = bus_cs_select,
-    .read_bytes = nullptr,
+    .read_bytes = bus_read_bytes,
 };
 
 const od_epd_cfg_bus_t *od_epd_esp_bus(void)
@@ -193,6 +264,10 @@ const od_epd_cfg_bus_t *od_epd_esp_bus(void)
 void od_epd_esp_close(void)
 {
     cs_release();
+    if (s_read_dev != nullptr) {
+        spi_bus_remove_device(s_read_dev);
+        s_read_dev = nullptr;
+    }
     if (s_dev != nullptr) {
         spi_bus_remove_device(s_dev);
         s_dev = nullptr;
@@ -234,6 +309,8 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
     s_cs_held = PIN_UNUSED;
 
     s_dc = d->dc_pin;
+    s_data = d->data_pin;
+    s_clk = d->clk_pin;
     s_cs_pins[0] = d->cs_pin;
     s_cs_pins[1] = (d->cs_pin_2 != d->cs_pin) ? d->cs_pin_2 : PIN_UNUSED;
     s_cs = s_cs_pins[0];

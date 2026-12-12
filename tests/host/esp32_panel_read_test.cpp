@@ -1,0 +1,183 @@
+#include "od_claim_mode.h"
+#include "od_epd.h"
+#include "od_epd_esp.h"
+#include "od_hal_gpio.h"
+#include "od_hal_log.h"
+#include "od_hal_sleep.h"
+#include "od_hal_time.h"
+#include "od_log.h"
+#include "opendisplay_structs.h"
+
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); std::abort(); \
+} } while (0)
+
+static constexpr uint8_t DATA = 4u, CLK = 5u, DC = 6u, CS0 = 7u, CS1 = 8u, RESET = 9u;
+static uint8_t s_cs;
+static uint8_t s_read_len;
+static bool s_expect_read;
+static std::string s_events;
+static std::string s_log;
+static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
+
+uint8_t od_epd_cfg_busy_idle_level(void) { return 0u; }
+void od_claim_mode_tick_count(void) {}
+void od_hal_delay_ms(uint32_t) {}
+uint32_t od_hal_uptime_ms(void) { return 0u; }
+bool od_hal_log_is_open(void) { return true; }
+void od_hal_log_flush(void) {}
+uint32_t od_hal_log_cycle_count(void) { return 0u; }
+void od_hal_log_write(char *record, size_t len) { s_log.assign(record, len); }
+
+bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < 64u; }
+int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
+void od_hal_gpio_config_input(uint8_t pin, bool, bool) { gpio_set_direction(pin, GPIO_MODE_INPUT); }
+void od_hal_gpio_config_output(uint8_t pin, bool high)
+{
+    gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+    gpio_set_level(pin, high);
+}
+void od_hal_gpio_write(uint8_t pin, bool high)
+{
+    gpio_set_level(pin, high);
+    if (pin == DC) {
+        s_events += high ? 'D' : 'c';
+    }
+    if (pin == CS0 || pin == CS1) {
+        CHECK(pin == s_cs);
+        if (!high && s_expect_read) {
+            CHECK(fake_esp32_spi_active != nullptr);
+            CHECK((fake_esp32_spi_active->flags & SPI_DEVICE_3WIRE) != 0u);
+            CHECK(fake_esp32_floating_pin == DATA);
+        }
+        s_events += high ? ']' : '[';
+    }
+}
+
+static void observe_transfer(const spi_transaction_t *t)
+{
+    CHECK(fake_esp32_pin_level(s_cs) == 0);
+    CHECK(fake_esp32_pin_level(s_cs == CS0 ? CS1 : CS0) == 1);
+    CHECK(fake_esp32_spi_active->spics_io_num == -1);
+    CHECK(fake_esp32_spi_active->mode == 0);
+    if (t->rxlength != 0u) {
+        CHECK(fake_esp32_spi_active->clock_speed_hz == 1000000);
+        CHECK(fake_esp32_pin_level(DC) == 1);
+        CHECK(fake_esp32_floating_pin == DATA);
+        CHECK(fake_esp32_spi_active->flags ==
+              (SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE | SPI_DEVICE_NO_DUMMY));
+        CHECK(t->length == 0u && t->tx_buffer == nullptr && t->flags == 0u);
+        CHECK(t->rxlength == s_read_len * 8u && t->rx_buffer != nullptr);
+        s_events += 'r';
+    } else {
+        CHECK(fake_esp32_spi_active->flags == SPI_DEVICE_HALFDUPLEX);
+        CHECK(fake_esp32_spi_active->clock_speed_hz == 8000000);
+        CHECK(t->length == 8u && t->flags == SPI_TRANS_USE_TXDATA);
+        CHECK(t->tx_data[0] == (fake_esp32_pin_level(DC) == 0 ? 0x70 : 0xA5));
+        s_events += 'w';
+    }
+}
+
+static void open_panel(uint8_t cs)
+{
+    od_epd_esp_close();
+    fake_esp32_reset();
+    struct DisplayConfig d = {};
+    d.data_pin = DATA;
+    d.clk_pin = CLK;
+    d.dc_pin = DC;
+    d.cs_pin = CS0;
+    d.cs_pin_2 = CS1;
+    d.reset_pin = RESET;
+    d.busy_pin = 0xFFu;
+    CHECK(od_epd_esp_open(&d));
+    s_cs = CS0;
+    CHECK(bus->cs_select(cs == CS0 ? 0u : 1u));
+    s_cs = cs;
+    fake_esp32_spi_observe = observe_transfer;
+    fake_esp32_rx_word = 0x07u;
+    s_events.clear();
+    s_log.clear();
+}
+
+static void check_read(uint8_t cs, uint8_t len, esp_err_t result, bool release_data = false)
+{
+    open_panel(cs);
+    fake_esp32_spi_rx_result = result;
+    s_read_len = len;
+    uint8_t dst[OD_EPD_SCRATCH_LEN + 1u];
+    std::memset(dst, 0xFF, sizeof(dst));
+
+    bus->cmd(0x70);
+    const auto *write_device = fake_esp32_spi_active;
+    if (release_data) {
+        CHECK(bus->pin_write(DATA, 2u));
+        CHECK(s_events == "c[wD]");
+    }
+    s_expect_read = true;
+    CHECK(bus->read_bytes(DATA, dst, len) == (result == ESP_OK));
+    s_expect_read = false;
+    const char *read_events = result == ESP_OK ? "c[wD]D[r]" : "c[wD]D";
+    CHECK(s_events == read_events);
+    CHECK(fake_esp32_spi_acquires == 1u && fake_esp32_spi_active == write_device);
+    CHECK(fake_esp32_pin_level(cs) == 1);
+    CHECK(bus->faulted() == (result != ESP_OK));
+    for (size_t i = 0; i < sizeof(dst); ++i) {
+        CHECK(dst[i] == (result == ESP_OK && i < len ? 0x07 : 0xFF));
+    }
+    if (result == ESP_OK) {
+        CHECK(s_log.find("panel: SPI read 07") != std::string::npos);
+    } else {
+        CHECK(s_log.find("panel: SPI read failed") != std::string::npos);
+    }
+
+    const uint8_t data = 0xA5u;
+    bus->data(&data, 1u);
+    CHECK(s_events == std::string(read_events) + "[w");
+    CHECK(spi_bus_free(SPI2_HOST) == ESP_ERR_INVALID_STATE);
+    od_epd_esp_close();
+    od_epd_esp_close();
+}
+
+int main()
+{
+    od_log_init();
+    check_read(CS0, 1u, ESP_OK);
+    check_read(CS0, 3u, ESP_OK);
+    check_read(CS1, OD_EPD_SCRATCH_LEN, ESP_OK);
+    check_read(CS1, 3u, ESP_FAIL);
+    check_read(CS0, 3u, ESP_OK, true);
+
+    open_panel(CS0);
+    CHECK(!bus->pin_write(DATA, 0u));
+    CHECK(!bus->pin_write(DATA, 1u));
+    for (uint8_t level = 0u; level <= 2u; ++level) {
+        CHECK(!bus->pin_write(CLK, level));
+    }
+    CHECK(bus->pin_write(RESET, 0u));
+    CHECK(fake_esp32_pin_level(RESET) == 0);
+    CHECK(bus->pin_write(RESET, 1u));
+    CHECK(fake_esp32_pin_level(RESET) == 1);
+    const uint8_t data = 0xA5u;
+    bus->cmd(0x70);
+    bus->data(&data, 1u);
+    CHECK(s_events == "c[wDw");
+    CHECK(fake_esp32_floating_pin == -1);
+    uint8_t answer = 0xFFu;
+    CHECK(!bus->read_bytes(DC, &answer, 1u));
+    CHECK(!bus->read_bytes(DATA, &answer, 0u));
+    CHECK(!bus->read_bytes(DATA, &answer, OD_EPD_SCRATCH_LEN + 1u));
+    CHECK(!bus->read_bytes(DATA, nullptr, 1u));
+    CHECK(answer == 0xFFu && s_events == "c[wDw]");
+    CHECK(fake_esp32_floating_pin == -1 && !bus->faulted());
+    od_epd_esp_close();
+    CHECK(!bus->read_bytes(DATA, &answer, 1u));
+}
