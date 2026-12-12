@@ -62,6 +62,10 @@
 #define OD_CAP_DRIVE_WRITE 0
 #endif
 
+#ifndef OD_CAP_PANEL_CANDIDATES
+#define OD_CAP_PANEL_CANDIDATES 0
+#endif
+
 /* CMD_SPI_RAW (0x0084): debug/bring-up escape hatch that clocks the panel SPI bus directly.
  *
  * DEFAULT OFF, and the default matters more here than for the other caps. The opcode BYPASSES

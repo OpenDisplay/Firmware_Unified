@@ -13,6 +13,7 @@
 #ifndef OD_EPD_CFG_H
 #define OD_EPD_CFG_H
 
+#include "od_caps.h"
 #include "od_color.h"
 
 #include <stdbool.h>
@@ -66,6 +67,12 @@ typedef struct {
  * session: index entries are offsets and a config write invalidates them. False when the config
  * carries no drive packets for this display. `bus` must outlive the session. */
 bool    od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
+#if OD_CAP_PANEL_CANDIDATES
+/* Drive using a set already selected by the caller. If the alternate view is absent,
+ * load the default set. */
+bool    od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus,
+                                  bool alternate_bound);
+#endif
 bool    od_epd_cfg_loaded(void);
 /* The panel's BUSY idle level, for configuring the pin's pull. Valid after a load. */
 uint8_t od_epd_cfg_busy_idle_level(void);

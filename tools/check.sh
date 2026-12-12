@@ -1421,10 +1421,10 @@ fi
 #
 # A crash writes its input to ./crash-<sha1>. Commit it to the corpus AND pin it as a numbered
 # case in the corresponding ordinary host test, so the regression fails without fuzzing too.
-FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive cfg_policy)
+FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive config_drive_candidates cfg_policy)
 
 fuzz_all() {
-    local dir="$BUILD_ROOT/fuzz" t
+    local dir="$BUILD_ROOT/fuzz" t corpus
     cmake -S tests/host -B "$dir" -DCMAKE_C_COMPILER=clang >/dev/null \
         && cmake --build "$dir" -j"$(nproc)" || return 1
     # If tests/fuzz ever stops being registered -- a renamed guard, a moved directory -- the loop
@@ -1437,10 +1437,14 @@ fuzz_all() {
     done
     for t in "${FUZZ_TARGETS[@]}"; do
         echo "--- $t (${FUZZ_TIME}s)"
+        corpus="$t"
+        if [[ "$t" == config_drive_candidates ]]; then
+            corpus=config_drive
+        fi
         mkdir -p "$dir/new-corpus/$t"
         UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             "$dir/fuzz/od_fuzz_$t" -max_total_time="$FUZZ_TIME" -runs=2000000 \
-            -print_final_stats=1 "$dir/new-corpus/$t" "tests/fuzz/corpus/$t" || return 1
+            -print_final_stats=1 "$dir/new-corpus/$t" "tests/fuzz/corpus/$corpus" || return 1
         echo "    new inputs (not committed): $(find "$dir/new-corpus/$t" -type f | wc -l)"
     done
 }
