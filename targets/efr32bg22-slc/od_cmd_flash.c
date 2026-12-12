@@ -1,4 +1,46 @@
-#include "od_flash_app.h"
+#include "od_cmd_flash.h"
+
+#include "od_cfg_index.h"
+#include "od_color.h"
+#include "od_imgstore.h"
+#include "od_slideshow.h"
+#include "opendisplay_ble.h"
+
+static bool od_imgstore_pins(const struct od_config *cfg, od_hal_spi_pins_t *pins)
+{
+  for (uint8_t i = 0; i < cfg->flash_config_count; i++) {
+    const struct FlashConfig *fc = &cfg->flash_configs[i];
+    if (fc->flash_ic_type == OD_FLASH_IC_AUTO && (fc->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
+      *pins = (od_hal_spi_pins_t){
+        .mosi = fc->mosi_pin, .miso = fc->miso_pin,
+        .sck = fc->sck_pin, .cs = fc->cs_pin,
+      };
+      return true;
+    }
+  }
+  return false;
+}
+
+void od_flash_store_mount(const struct od_config *cfg)
+{
+  od_hal_spi_pins_t pins;
+  od_color_geometry_t g;
+  const struct DisplayConfig *d = &cfg->displays[0];
+
+  if (cfg->display_count > 0u && od_imgstore_pins(cfg, &pins) &&
+      od_color_display_geometry(d, d->color_scheme, &g) == OD_COLOR_OK &&
+      !od_imgstore_mount(&pins, od_cfg_frame_identity(d), g.total_bytes)) {
+    od_imgstore_unmount();
+  }
+}
+
+bool opendisplay_ble_erase_images(void)
+{
+  od_hal_spi_pins_t pins;
+
+  od_slideshow_reset();
+  return !od_imgstore_pins(opendisplay_get_global_config(), &pins) || od_imgstore_erase_part(&pins);
+}
 
 /* The BG22 store keeps the flash available on its dedicated bus. */
 void od_flash_store_wake(void) { }

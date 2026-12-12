@@ -19,6 +19,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_reply.h"
+#include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
 #include "od_store_esp.h"
@@ -50,9 +51,25 @@ static unsigned remounted;
 static unsigned slot_done;
 static unsigned refreshed;
 static bool slot_read_fails;
+static bool refresh_fails;
+static uint8_t panel_slot = OD_SLIDESHOW_NONE;
+static uint8_t completed_slot = OD_SLIDESHOW_NONE;
+static constexpr uint32_t slot_digest = 0xE4A82715u;
 static uint8_t response[4];
 
-void od_action_slot_done(uint32_t) { ++slot_done; }
+void od_action_slot_done(uint32_t)
+{
+    completed_slot = panel_slot;
+    ++slot_done;
+}
+
+void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
+{
+    if (from_slot) {
+        assert(slot == 0u && digest == slot_digest);
+    }
+    panel_slot = from_slot ? slot : OD_SLIDESHOW_NONE;
+}
 
 bool od_xfer_owns_hardware(void) { return transfer; }
 bool od_store_storing(void) { return storing; }
@@ -78,7 +95,7 @@ const od_store_info_t *od_store_status(void)
 }
 bool od_store_slot(uint8_t, od_store_slot_t *slot)
 {
-    *slot = {OD_SLOT_VALID, 8, 2, OD_COLOR_SCHEME_MONO, 1, 2, 0};
+    *slot = {OD_SLOT_VALID, 8, 2, OD_COLOR_SCHEME_MONO, 1, 2, slot_digest};
     return true;
 }
 static const uint8_t slot_frame[] = {0x81, 0x42};
@@ -113,7 +130,8 @@ bool od_display_refresh(uint8_t mode)
     assert(display && mode == 0);
     display = false;
     ++refreshed;
-    return true;
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+    return !refresh_fails;
 }
 void od_display_abort(void) { display = false; }
 bool od_epd_esp_faulted(void) { return false; }
@@ -280,9 +298,18 @@ int main()
     assert(od_display_from_slot_arm(0));
     displayServicePendingSlot();
     assert(!displaySlotPending() && refreshed == 1u && slot_done == 2u);
+    assert(panel_slot == 0u && completed_slot == 0u);
 
     slot_read_fails = true;
     assert(od_display_from_slot_arm(0));
     displayServicePendingSlot();
     assert(!displaySlotPending() && refreshed == 1u && slot_done == 3u);
+    assert(panel_slot == 0u && completed_slot == 0u);
+
+    slot_read_fails = false;
+    refresh_fails = true;
+    assert(od_display_from_slot_arm(0));
+    displayServicePendingSlot();
+    assert(!displaySlotPending() && refreshed == 2u && slot_done == 4u);
+    assert(panel_slot == OD_SLIDESHOW_NONE && completed_slot == OD_SLIDESHOW_NONE);
 }

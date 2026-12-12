@@ -1,3 +1,5 @@
+#include "device_control.h"
+#include "display_service.h"
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
 #include "od_config.h"
@@ -6,6 +8,11 @@
 #include "od_flash_app.h"
 #include "od_reply.h"
 #include "od_odf.h"
+#include "od_action_app.h"
+#include "od_hal_adc.h"
+#include "od_hal_crypto.h"
+#include "od_slideshow.h"
+#include "od_xfer.h"
 #include "od_sd_record.h"
 #include "od_store_esp.h"
 #include "od_watchdog_app.h"
@@ -37,7 +44,30 @@ static size_t psram_available;
 static uint8_t info_reply[13];
 static uint16_t info_len;
 
-bool od_display_from_slot_arm(uint8_t) { return false; }
+static unsigned slot_draws;
+static bool slot_pending;
+
+bool od_display_from_slot_arm(uint8_t index)
+{
+    assert(index == 0);
+    ++slot_draws;
+    slot_pending = true;
+    return true;
+}
+
+void displayDropPendingSlot() { slot_pending = false; }
+void ledActionFlash(uint8_t, uint8_t) { assert(false); }
+void ledActionStop() { assert(false); }
+float od_hal_adc_die_temp_c(void) { return -999.0f; }
+
+bool od_xfer_active(void) { return false; }
+bool od_action_app_display_busy(void) { return false; }
+
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
+{
+    std::memset(buf, 0, len);
+    return OD_HAL_CRYPTO_OK;
+}
 
 od_txq_status_t od_reply(od_tx_reservation_t *, const od_reply_t *,
                          const uint8_t *frame, uint16_t len)
@@ -270,6 +300,34 @@ static void test_esp_store()
     od_store_esp_reload(config, sizeof frame);
     assert(od_store_read(0, 0, readback, sizeof readback));
     assert(std::memcmp(frame, readback, sizeof frame) == 0);
+
+    // An ordinary remount preserves identity, including a valid zero CRC.
+    constexpr unsigned crc_offset = sector_size + 16u;
+    std::memset(flash + crc_offset, 0, sizeof slot.digest);
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    assert(slot_draws == 1 && od_slideshow_cursor() == 0);
+    od_slideshow_note_refresh(true, 0, 0);
+    od_store_esp_reload(config, sizeof frame);
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    assert(slot_draws == 1);
+
+    // A different CRC at the same slot index invalidates the old panel image.
+    flash[crc_offset] = 1;
+    od_store_esp_reload(config, sizeof frame);
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE);
+    assert(slot_draws == 2 && od_slideshow_cursor() == 0);
+
+    assert(od_store_slot(0, &slot));
+    od_slideshow_note_refresh(true, 0, slot.digest);
+    assert(slot_pending);
+    od_action_app_invalidate(false);
+    assert(!slot_pending && od_slideshow_cursor() == 0);
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    assert(od_action_app_display_slot(0));
+    od_action_app_invalidate(true);
+    assert(!slot_pending && od_slideshow_cursor() == OD_SLIDESHOW_NONE);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+
     display.row_order ^= 1;
     od_store_esp_reload(config, sizeof frame);
     assert(od_store_slot(0, &slot) && slot.state == OD_SLOT_FREE);
@@ -310,6 +368,7 @@ static void test_esp_store()
     std::memset(flash, 0, partition_size);
     track_partition_erase = true;
     assert(od_store_esp_erase_partition());
+    assert(od_slideshow_cursor() == OD_SLIDESHOW_NONE);
     track_partition_erase = false;
     assert(partition_erase_end == partition_size);
     assert(partition_erases == 2 && watchdog_services == partition_erases);

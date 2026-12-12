@@ -10,9 +10,9 @@
 #include "od_cfg_index.h"
 #include "od_net_a.h"
 #include "od_net_g.h"
+#include "od_cmd_flash.h"
 #include "od_imgstore.h"
 #include "od_action.h"
-#include "od_color.h"
 #include "opendisplay_led.h"
 #include "opendisplay_pipe.h"
 #include "opendisplay_constants.h"
@@ -360,40 +360,6 @@ static uint8_t s_button_count;
 static volatile bool s_button_msd_dirty;
 
 static sl_status_t build_and_apply_adv(uint8_t adv_set, const char *name, bool quick);
-static bool od_imgstore_pins(od_hal_spi_pins_t *pins)
-{
-  for (uint8_t i = 0; i < s_od_global_config.flash_config_count; i++) {
-    const struct FlashConfig *fc = &s_od_global_config.flash_configs[i];
-    if (fc->flash_ic_type == OD_FLASH_IC_AUTO && (fc->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
-      *pins = (od_hal_spi_pins_t){
-        .mosi = fc->mosi_pin, .miso = fc->miso_pin,
-        .sck = fc->sck_pin, .cs = fc->cs_pin,
-      };
-      return true;
-    }
-  }
-  return false;
-}
-
-static void od_mount_imgstore(void)
-{
-  od_hal_spi_pins_t pins;
-  od_color_geometry_t g;
-  const struct DisplayConfig *d = &s_od_global_config.displays[0];
-
-  if (s_od_global_config.display_count > 0u && od_imgstore_pins(&pins) &&
-      od_color_display_geometry(d, d->color_scheme, &g) == OD_COLOR_OK &&
-      !od_imgstore_mount(&pins, od_cfg_frame_identity(d), g.total_bytes)) {
-    od_imgstore_unmount();
-  }
-}
-
-bool opendisplay_ble_erase_images(void)
-{
-  od_hal_spi_pins_t pins;
-
-  return !od_imgstore_pins(&pins) || od_imgstore_erase_part(&pins);
-}
 
 static sl_status_t od_apply_advertising_timing(uint8_t adv_handle, uint32_t now_ms);
 /* The interval last programmed is the boost one (od_apply_advertising_timing). */
@@ -1661,7 +1627,7 @@ void opendisplay_ble_reload_config_from_nvm(void)
 
   od_buttons_init_from_config();
   opendisplay_display_park_pins();
-  od_mount_imgstore();
+  od_flash_store_mount(&s_od_global_config);
   opendisplay_led_init();
   /* A live config change is a reboot as far as a host is concerned, as on nordic-zephyr and
    * esp32-idf: the flag tells a scanner that kept the config to read it again. The advertisement
@@ -2028,7 +1994,7 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   od_net_g_invalidate();
   od_net_g_sync(od_config_findmy(&s_od_global_config));
 
-  od_mount_imgstore();
+  od_flash_store_mount(&s_od_global_config);
 
   od_action_reload(od_hal_uptime_ms());
   /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */

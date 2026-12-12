@@ -156,6 +156,25 @@ add_executable(od_span_test span_test.c)
 target_link_libraries(od_span_test od_shared)
 add_test(NAME span COMMAND od_span_test)
 
+# shuffle: od_shuffle.h, the bitmask shuffle over image indices. Header-only like od_span, so it
+# is compiled here or nowhere. Checked across hundreds of random streams, because "every image
+# once per round" can hold for one seed and fail for the next.
+add_executable(od_shuffle_test shuffle_test.c)
+target_link_libraries(od_shuffle_test od_shared)
+add_test(NAME shuffle COMMAND od_shuffle_test)
+
+set(slideshow_history_8 OD_SLIDESHOW_HISTORY=8)
+set(slideshow_history_2 OD_SLIDESHOW_HISTORY=2)
+set(slideshow_slots_8 OD_SLIDESHOW_HISTORY=8 OD_STORE_SLOT_MAX=8u)
+foreach(profile IN ITEMS history_8 history_2 slots_8)
+    set(slideshow_test od_slideshow_${profile}_test)
+    add_executable(${slideshow_test} slideshow_test.c ../../shared/core/od_slideshow.c)
+    target_include_directories(${slideshow_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${slideshow_test} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 ${slideshow_${profile}})
+    add_test(NAME slideshow_${profile} COMMAND ${slideshow_test})
+endforeach()
+
 # health: od_health's verdicts (docs/BG22_RAM_BUDGET.md section 4). The shipped default (escape
 # pattern off) links od_shared; the opt-in pattern is compiled into a second executable directly.
 add_executable(od_health_test health_test.c)
@@ -468,6 +487,7 @@ add_test(NAME silabs_purge COMMAND od_silabs_purge_test)
 add_executable(od_silabs_slot_draw_test
     silabs_slot_draw_test.c
     silabs_slot_draw_stubs.c
+    ../../shared/core/od_slideshow.c
     ../../targets/efr32bg22-slc/od_cmd_silabs.c
     ${OD_SHARED_SOURCES_APP_FLASH_RAW}
     ../../targets/efr32bg22-slc/od_cmd_flash.c
@@ -510,6 +530,7 @@ foreach(target IN ITEMS silabs nordic)
     target_include_directories(${flash_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
     if(target STREQUAL "silabs")
         target_sources(${flash_test} PRIVATE
+            ../../shared/core/od_slideshow.c
             ../../targets/efr32bg22-slc/od_cmd_flash.c
             ../../targets/efr32bg22-slc/od_cmd_silabs.c
             ../../targets/efr32bg22-slc/opendisplay_pipe.c
@@ -1500,6 +1521,8 @@ endif()
 
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
 add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp
+    ../../shared/core/od_slideshow.c
+    ../../targets/esp32-idf/src/od_action_app_esp.cpp
     ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
     ../../targets/esp32-idf/src/od_store_esp.cpp
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
@@ -1509,8 +1532,10 @@ add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp
     ../../shared/core/od_cfg_index.c
     nvs_empty_test_stub.c
     od_log_test_stub.c)
-target_include_directories(od_esp32_imgstore_test PRIVATE fake_esp32 ../../targets/esp32-idf/src)
-target_compile_definitions(od_esp32_imgstore_test PRIVATE OD_CAP_IMGSTORE=1 OD_STORE_REPORT_BACKEND=1)
+target_include_directories(od_esp32_imgstore_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+target_compile_definitions(od_esp32_imgstore_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1)
 target_link_libraries(od_esp32_imgstore_test od_shared)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
@@ -1524,7 +1549,8 @@ add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/f
     od_log_test_stub.c)
 target_include_directories(od_esp32_config_busy_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_esp32_config_busy_test PRIVATE OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1)
+target_compile_definitions(od_esp32_config_busy_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1)
 target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)

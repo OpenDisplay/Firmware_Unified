@@ -6,11 +6,16 @@
 #include "od_config_store.h"
 #include "od_flash_nor.h"
 #include "od_log.h"
+#include "od_shuffle.h"
+#include "od_slideshow.h"
 #include "opendisplay_protocol.h"
 
 #define SB_MAGIC   0x53494449u      /* "IDIS" little-endian */
 #define SB_VERSION 2u
 #define SB_SECTORS 1u               /* the superblock owns the first sector */
+
+_Static_assert(OD_STORE_SLOT_MAX >= 1u && OD_STORE_SLOT_MAX <= OD_FLASH_SLOT_COUNT_MAX,
+               "Image store slot cap must fit the protocol slot range");
 
 #define HDR_MAGIC  0x4C53444Fu      /* "ODSL" */
 /* OD_IMGSTORE_WRITE_ONCE_HEADER: for parts that corrupt a byte range programmed twice, measured
@@ -104,7 +109,7 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
     memset(&s_w, 0, sizeof s_w);
 
     if (!od_flash_nor_init(pins, &nor) || slot_payload_max == 0u) {
-        return false;
+        goto cleanup;
     }
 
     /* One slot = header + payload, rounded up to whole sectors so a rewrite erases nothing
@@ -116,52 +121,72 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 
     const uint32_t usable = nor.size_bytes - (SB_SECTORS * OD_NOR_SECTOR_SIZE);
     uint32_t n = usable / s_info.slot_stride;
-    if (n > OD_FLASH_SLOT_COUNT_MAX) {
-        n = OD_FLASH_SLOT_COUNT_MAX;
+    if (n > OD_STORE_SLOT_MAX) {
+        n = OD_STORE_SLOT_MAX;
     }
     if (n == 0u) {
         od_log_warn("imgstore: %u B payload does not fit %u B of flash",
                     (unsigned)slot_payload_max, (unsigned)nor.size_bytes);
-        return false;
+        goto cleanup;
     }
     s_info.slot_count = (uint8_t)n;
 
     if (!od_flash_nor_read(0u, sb, sizeof sb)) {
-        return false;
+        goto cleanup;
     }
     const bool fresh = get32(&sb[0]) != SB_MAGIC;
     const bool stale = !fresh && (sb[4] != SB_VERSION || get32(&sb[12]) != identity_crc ||
                                   get32(&sb[8]) != s_info.slot_stride ||
                                   sb[5] != s_info.slot_count);
     if (fresh || stale) {
+#if OD_CAP_SLIDESHOW
+        od_slideshow_media_changed();
+#endif
         /* Reformat rather than adopt. A superblock describing a different panel or a
          * different slot geometry cannot be reconciled with the slots behind it, and a
          * mismatched plane set rendered on this panel looks like a broken driver. */
         od_log_info("imgstore: formatting (%s)", fresh ? "no superblock" : "geometry changed");
         /* Invalidate the old geometry before erasing anything it may still reference. */
         if (!erase_range(0u, SB_SECTORS * OD_NOR_SECTOR_SIZE)) {
-            return false;
+            goto cleanup;
         }
         /* Erase the header sector of each slot so it reads FREE. */
         for (uint8_t i = 0; i < s_info.slot_count; i++) {
             if (!erase_range(slot_addr(i), OD_NOR_SECTOR_SIZE)) {
-                return false;
+                goto cleanup;
             }
         }
         /* Publish the new geometry only after every slot header has been erased. */
         if (!write_superblock(identity_crc)) {
-            return false;
+            goto cleanup;
         }
     }
 
     s_info.mounted = true;
     od_log_info("imgstore: %u slots x %u B", (unsigned)s_info.slot_count,
                 (unsigned)s_info.slot_stride);
-    return true;
+#if OD_CAP_SLIDESHOW
+    const uint8_t cursor = od_slideshow_cursor();
+    if (cursor != OD_SLIDESHOW_NONE) {
+        od_imgstore_slot_t slot;
+        (void)od_imgstore_slot(cursor, &slot);
+    }
+#endif
+
+cleanup:
+#if OD_CAP_SLIDESHOW
+    if (!s_info.mounted) {
+        od_slideshow_media_changed();
+    }
+#endif
+    return s_info.mounted;
 }
 
 void od_imgstore_unmount(void)
 {
+#if OD_CAP_SLIDESHOW
+    od_slideshow_media_changed();
+#endif
     memset(&s_w, 0, sizeof s_w);
     s_info.mounted = false;
     od_flash_nor_deinit();
@@ -171,7 +196,7 @@ const od_imgstore_info_t *od_imgstore_status(void) { return &s_info; }
 
 bool od_imgstore_storing(void) { return s_w.active; }
 
-bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
+static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
 {
     uint8_t h[HDR_SIZE];
 
@@ -206,11 +231,42 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
     return true;
 }
 
+bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
+{
+    const bool ok = read_slot(index, out);
+#if OD_CAP_SLIDESHOW
+    od_slideshow_observe_slot(index, ok ? out : NULL);
+#endif
+    return ok;
+}
+
+#if OD_CAP_SLIDESHOW
+uint8_t od_imgstore_playable(od_mut_span_t mask)
+{
+    const uint8_t count = s_info.slot_count;
+    if (!s_info.mounted || s_w.active || !od_mut_span_valid(mask) ||
+        mask.n < OD_SHUFFLE_BYTES(count)) {
+        return 0u;
+    }
+    memset(mask.p, 0, OD_SHUFFLE_BYTES(count));
+    for (uint8_t i = 0; i < count; ++i) {
+        od_imgstore_slot_t slot;
+        if (od_imgstore_slot(i, &slot) && slot.state == OD_SLOT_VALID) {
+            mask.p[i >> 3] |= (uint8_t)(1u << (i & 7u));
+        }
+    }
+    return count;
+}
+#endif
+
 bool od_imgstore_erase(uint8_t index)
 {
     if (!s_info.mounted || index >= s_info.slot_count || s_w.active) {
         return false;
     }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_slot_changed(index);
+#endif
     return erase_range(slot_addr(index), s_info.slot_stride);
 }
 
@@ -256,6 +312,9 @@ bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
         payload_len == 0u || payload_len > s_info.slot_stride - HDR_SIZE) {
         return false;
     }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_slot_changed(index);
+#endif
     if (!erase_range(slot_addr(index), s_info.slot_stride)) {
         return false;
     }

@@ -11,6 +11,7 @@
 #include "od_epd.h"
 #include "od_cmd_flash.h"
 #include "od_store.h"
+#include "od_slideshow.h"
 #include "od_boot_payload.h"
 #include "od_action.h"
 #include "od_action_app.h"
@@ -828,6 +829,7 @@ static bool xfer_app_write_full(uint32_t stream_offset, od_span_t data)
         && s_xfer_app.drive_pass + 1u < s_xfer_app.drive_passes
         && stream_offset + off >= (uint32_t)(s_xfer_app.drive_pass + 1u)
                                   * s_xfer_app.frame_bytes) {
+      od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
       if (!od_epd_shim_finish()) {
         OD_DIAG("[OD] drive pass %u refresh failed\r\n", (unsigned)s_xfer_app.drive_pass);
         return false;
@@ -974,6 +976,7 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
   }
   /* finishPass runs the sequence tail: power-on, refresh, BUSY wait. The wait is inside it,
    * so boot cannot proceed while the panel is still refreshing. */
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
   (void)od_epd_shim_finish();
   od_epd_shim_sleep();
   display_power_set(false);
@@ -1109,8 +1112,10 @@ extern "C" bool od_action_app_display_busy(void)
 
 extern "C" void od_action_app_invalidate(bool reset_slideshow)
 {
-  (void)reset_slideshow;
   s_pending_slot = -1;
+  if (reset_slideshow) {
+    od_slideshow_reset();
+  }
 }
 
 extern "C" bool opendisplay_display_config_busy(void)
@@ -1220,6 +1225,7 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
    * sequence tail -- power-on, refresh opcode, BUSY wait -- so there is no separate refresh
    * call and no wait loop here. */
   (void)mode;
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
   ok = od_epd_shim_finish();
   od_epd_shim_sleep();
   display_power_set(false);
@@ -1339,6 +1345,7 @@ static void display_slot(uint8_t index)
     display_power_set(false);
     return;
   }
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
   xfer_app_adopt_full(&geometry);
   /* Streamed in the same 256-byte steps the transport uses, through the same plane split. The
    * decompression scratch is reused as the read buffer: this path owns the panel, so no
@@ -1355,8 +1362,8 @@ static void display_slot(uint8_t index)
       && xfer_app_write_full(off, od_span_make(s_decompression_chunk, n));
     off += n;
   }
-  if (ok) {
-    (void)od_epd_shim_finish();
+  if (ok && od_epd_shim_finish()) {
+    od_slideshow_note_refresh(true, index, slot.digest);
   }
   od_epd_shim_sleep();
   display_power_set(false);

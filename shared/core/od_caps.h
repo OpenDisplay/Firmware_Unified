@@ -47,6 +47,14 @@
 #define OD_CAP_ACTION OD_CAP_IMGSTORE
 #endif
 
+/* Opt in on targets with an image store and a local action runner. */
+#ifndef OD_CAP_SLIDESHOW
+#define OD_CAP_SLIDESHOW 0
+#endif
+#if OD_CAP_SLIDESHOW && (!OD_CAP_ACTION || !OD_CAP_IMGSTORE)
+#error "OD_CAP_SLIDESHOW needs OD_CAP_ACTION and OD_CAP_IMGSTORE"
+#endif
+
 /* CMD_DRIVE_WRITE_START (0x0085): full-frame write naming a config-declared drive mode.
  *
  * DEFAULT OFF for the same reason as OD_CAP_IMGSTORE: it is answerable only by a target whose

@@ -13,6 +13,7 @@ ENTER_DFU. It needs a wired debugger.
    and fails below the floor (section 3); raising `static_ram_max_bytes` in
    `targets/efr32bg22-slc/ram_budget.json` is an explicit, reviewed step
    (`tools/bg22_ram_budget.py --update-baseline`), never a side effect.
+   The static RAM ratchet may also be set by hand up to 32,768 B minus the stack and heap floor.
 2. **Test and trace builds must not grow RAM.** Put their state in RAM the release already
    reserves, or shrink something else by the same amount. A trace build that fails the gate is not
    flashed and not OTA'd.
@@ -96,7 +97,7 @@ the real maximum): ≈ 8.0–8.8 KB.**
 
 **Floor: 9,600 B** = the upper estimate of the one-connection peak (8.8 KB) + 0.8 KB for what is
 not traced. Nothing below 9,728 B has ever been shown to work, so the floor sits just under the
-release figure and leaves this branch 64 B. It comes down only when a high-water mark measured on
+release figure and leaves this branch 32 B. It comes down only when a high-water mark measured on
 hardware (section 5) justifies it.
 
 ### 3.1 The connection count (a maintainer decision, prepared as one line)
@@ -112,8 +113,8 @@ The count is set in exactly one place: `OD_BG22_MAX_CONNECTIONS_DEFAULT` in
 
 | `OD_BG22_MAX_CONNECTIONS` | heap section (build) | stack init reservation for connections (traced sizes) | free heap at the one-link peak (estimate) | status |
 |---:|---:|---:|---:|---|
-| **4** (default, shipped) | 9,664 B | ≈ 1,872 B | ≈ 0.9–1.7 KB | every hardware run so far |
-| 2 | 9,664 B (identical) | ≈ 936 B | ≈ 1.8–2.6 KB (**+≈ 936 B**) | builds (`v3/head2`); never run |
+| **4** (default, shipped) | 9,632 B | ≈ 1,872 B | ≈ 0.9–1.7 KB | every hardware run so far |
+| 2 | 9,632 B (identical) | ≈ 936 B | ≈ 1.8–2.6 KB (**+≈ 936 B**) | builds (`v3/head2`); never run |
 
 The build-time heap section is identical (the reservation happens at run time); the two images
 differ in exactly the two configuration bytes the controller and host read at init. The run-time
@@ -122,9 +123,10 @@ reading `od_bg22_heap_free_at_boot` (section 5) on both images on one unit. Swit
 release-checklist rows D11 and D12 on hardware with that image.
 
 **The release image** (`build-and-flash.sh --release`: RTT off, 4 connections): heap 10,816 B
-against the 9,600 B floor (+1,216 B), stack 2,752 B, static 19,176 B. A developer image with RTT
-(the default without `--release`) has heap 9,664 B (+64 B) and static 20,328 B; that is the image
-the 2026-11-13 six-unit rollout ran, and `static_ram_max_bytes` still admits it.
+against the 9,600 B floor (+1,216 B), stack 2,752 B, static 19,176 B.
+The current developer image with RTT (the default without `--release`) has heap 9,632 B (+32 B),
+stack 2,752 B and static 20,360 B against the 20,416 B static RAM limit. The 2026-11-13 six-unit
+rollout used an RTT image with 9,664 B heap and 20,328 B static RAM.
 
 ## 4. The runtime health gate
 

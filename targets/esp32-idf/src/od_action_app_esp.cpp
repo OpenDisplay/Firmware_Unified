@@ -17,6 +17,7 @@
 #include "display_service.h"
 #include "od_hal_adc.h"
 #include "od_flash_app.h"
+#include "od_slideshow.h"
 
 extern "C" void od_action_app_led(uint8_t colour, uint8_t brightness)
 {
@@ -49,8 +50,14 @@ extern "C" void od_action_app_unlock(uint32_t key)
 
 extern "C" void od_action_app_invalidate(bool reset_slideshow)
 {
-    (void)reset_slideshow;
     displayDropPendingSlot();
+#if OD_CAP_SLIDESHOW
+    if (reset_slideshow) {
+        od_slideshow_reset();
+    }
+#else
+    (void)reset_slideshow;
+#endif
 }
 
 extern "C" void od_action_app_buzzer(uint8_t melody)

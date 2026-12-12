@@ -11,7 +11,10 @@
 #include "od_cmd_test_ctx.h"
 #include "od_cmd_app.h"
 #include "od_store.h"
+#include "od_action_app.h"
+#include "od_slideshow.h"
 #include "od_xfer_internal.h"
+#include "opendisplay_ble.h"
 #include "opendisplay_display.h"
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
@@ -56,6 +59,8 @@ static uint32_t s_plane_len[2];
 static unsigned s_plane;            /* 0 = first image marker, 1 = second */
 static unsigned s_next_plane_calls, s_finish_calls, s_begin_calls;
 static bool s_in_pass;
+static bool s_fail_finish;
+static bool s_fail_write;
 
 bool od_epd_shim_available(const struct DisplayConfig *d) { (void)d; return true; }
 bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index, uint8_t rotation_quarters,
@@ -71,7 +76,7 @@ bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index, uint8_t rot
 }
 bool od_epd_shim_write(const uint8_t *data, uint32_t len)
 {
-    if (!s_in_pass || s_plane_len[s_plane] + len > MAX_STREAM) {
+    if (s_fail_write || !s_in_pass || s_plane_len[s_plane] + len > MAX_STREAM) {
         return false;
     }
     memcpy(&s_plane_bytes[s_plane][s_plane_len[s_plane]], data, len);
@@ -87,7 +92,12 @@ bool od_epd_shim_next_plane(void)
     s_plane = 1u;
     return true;
 }
-bool od_epd_shim_finish(void) { ++s_finish_calls; s_in_pass = false; return true; }
+bool od_epd_shim_finish(void)
+{
+    ++s_finish_calls;
+    s_in_pass = false;
+    return !s_fail_finish;
+}
 void od_epd_shim_sleep(void) { s_in_pass = false; }
 bool od_epd_shim_drive_begin(uint8_t display_instance, uint8_t mode_index,
                              uint8_t rotation_quarters, uint8_t dc, uint8_t reset, uint8_t busy,
@@ -102,7 +112,12 @@ bool od_epd_shim_reselect(uint8_t mode_index, od_epd_shim_mode_t *mode_out)
     (void)mode_index; (void)mode_out;
     return false;
 }
-bool od_epd_shim_begin_pass(uint8_t pass) { (void)pass; return false; }
+bool od_epd_shim_begin_pass(uint8_t pass)
+{
+    (void)pass;
+    s_in_pass = true;
+    return true;
+}
 int od_epd_shim_last_rc(void) { return 0; }
 bool od_epd_shim_raw_begin(uint8_t display_instance, uint8_t rotation_quarters, uint8_t dc,
                            uint8_t reset, uint8_t busy, uint8_t cs, uint8_t data, uint8_t clk,
@@ -127,10 +142,19 @@ bool od_epd_shim_raw_reset(uint8_t hold_ms) { (void)hold_ms; return false; }
 
 static uint8_t s_stored[MAX_STREAM];
 static od_imgstore_slot_t s_slot;
+static uint8_t s_slot_index;
+static bool s_erase_part_ok;
+static unsigned s_erase_part_calls;
+
+uint8_t od_imgstore_playable(od_mut_span_t mask)
+{
+    mask.p[0] = s_slot.state == OD_SLOT_VALID ? (uint8_t)(1u << s_slot_index) : 0u;
+    return 6u;
+}
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 {
-    if (index != 0u) {
+    if (index != s_slot_index) {
         return false;
     }
     *out = s_slot;
@@ -138,7 +162,7 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 }
 bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
 {
-    if (index != 0u || offset > s_slot.payload_len || len > s_slot.payload_len - offset) {
+    if (index != s_slot_index || offset > s_slot.payload_len || len > s_slot.payload_len - offset) {
         return false;
     }
     memcpy(dst, &s_stored[offset], len);
@@ -148,22 +172,43 @@ bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len
 static uint8_t s_upload[MAX_STREAM];
 static uint32_t s_upload_len;
 static bool s_upload_active;
+static uint8_t s_upload_index;
 
 const od_imgstore_info_t *od_imgstore_status(void)
 {
-    static const od_imgstore_info_t info = { .mounted = true, .slot_count = 2u };
+    static const od_imgstore_info_t info = { .mounted = true, .slot_count = 6u };
     return &info;
 }
 
 bool od_imgstore_storing(void) { return s_upload_active; }
-bool od_imgstore_erase(uint8_t index) { (void)index; return false; }
+bool od_imgstore_erase(uint8_t index)
+{
+    if (index != s_slot_index) {
+        return false;
+    }
+    s_slot.state = OD_SLOT_FREE;
+    od_slideshow_slot_changed(index);
+    return true;
+}
 bool od_imgstore_erase_all(void) { return false; }
+
+bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins)
+{
+    ++s_erase_part_calls;
+    check(pins->cs == s_cfg.flash_configs[0].cs_pin, "erase uses the configured NOR pins");
+    check(od_slideshow_cursor() == OD_SLIDESHOW_NONE, "cursor is cleared before part erase");
+    if (s_erase_part_ok) {
+        s_slot.state = OD_SLOT_FREE;
+    }
+    return s_erase_part_ok;
+}
 
 bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
                        uint8_t passes, uint32_t payload_len)
 {
     s_upload_len = 0u;
-    s_upload_active = index == 1u && w == s_slot.width && h == s_slot.height
+    s_upload_index = index;
+    s_upload_active = (index == 1u || index == s_slot_index) && w == s_slot.width && h == s_slot.height
                       && scheme == s_slot.colour_scheme && passes == 1u
                       && payload_len == s_slot.payload_len;
     return s_upload_active;
@@ -184,6 +229,12 @@ bool od_imgstore_finish(uint32_t *digest_out)
     (void)digest_out;
     const bool complete = s_upload_active && s_upload_len == s_slot.payload_len;
     s_upload_active = false;
+    if (complete && s_upload_index == s_slot_index) {
+        memcpy(s_stored, s_upload, s_upload_len);
+        s_slot.state = OD_SLOT_VALID;
+        ++s_slot.digest;
+        od_slideshow_slot_changed(s_upload_index);
+    }
     return complete;
 }
 
@@ -303,6 +354,130 @@ static void test_slot_draw_preserves_preload(void)
           memcmp(s_upload, s_stored, s_slot.payload_len) == 0, "upload bypasses the panel");
 }
 
+static void test_slideshow_refresh(void)
+{
+    s_slot_index = 5u;
+    set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    od_slideshow_reset();
+
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    check(od_slideshow_cursor() == 5u, "NEXT queues lone slot 5");
+    s_fail_finish = true;
+    opendisplay_display_service();
+    s_fail_finish = false;
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    check(od_action_app_display_busy(), "a failed refresh permits retry");
+    opendisplay_display_service();
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    check(!od_action_app_display_busy(), "a successful lone slot draw suppresses NEXT");
+
+    od_tx_reservation_t reservation;
+    const od_reply_t owner = { .origin = OD_ORIGIN_LAN_PLAIN };
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner, &reservation, 0u, false);
+    check(od_txq_reserve(1u, &reservation) == OD_TXQ_OK, "reserve PRELOAD reply");
+    check(od_cmd_app_flash_preload(&ctx, od_span_make(&s_slot_index, 1u)) == OD_CMD_OK,
+          "PRELOAD arms the visible slot");
+    (void)od_txq_process();
+    od_color_geometry_t geometry;
+    bool complete = false;
+    const uint8_t replacement[] = { 0xAAu, 0xBBu };
+    check(od_color_direct_geometry(OD_COLOR_SCHEME_MONO, 8u, 2u, &geometry) == OD_COLOR_OK,
+          "replacement geometry");
+    check(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&ctx.rp), &geometry),
+          "upload writes the visible slot");
+    check(od_xfer_app_write(0u, od_span_make(replacement, sizeof replacement)) ==
+          sizeof replacement, "write replacement pixels");
+    check(od_xfer_app_refresh(0u, &complete) && complete, "store the replacement");
+    s_plane_len[0] = 0u;
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    opendisplay_display_service();
+    check(s_plane_len[0] == sizeof replacement &&
+          memcmp(s_plane_bytes[0], replacement, sizeof replacement) == 0,
+          "NEXT redraws slot 5 with the replacement pixels");
+
+    check(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE),
+          "SHUFFLE skips the lone slot while it is on the panel");
+    const uint8_t shuffled[] = { 0x12u, 0x34u };
+    check(od_store_begin(s_slot_index, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof shuffled) &&
+          od_store_write(shuffled, sizeof shuffled) && od_store_finish(NULL),
+          "overwrite the visible slot again");
+    s_plane_len[0] = 0u;
+    check(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE), "SHUFFLE queues the overwritten slot");
+    opendisplay_display_service();
+    check(s_plane_len[0] == sizeof shuffled &&
+          memcmp(s_plane_bytes[0], shuffled, sizeof shuffled) == 0,
+          "SHUFFLE draws the new pixels");
+
+    check(od_txq_reserve(1u, &reservation) == OD_TXQ_OK, "reserve ERASE reply");
+    check(od_cmd_app_flash_erase(&ctx, od_span_make(&s_slot_index, 1u)) == OD_CMD_OK,
+          "erase the visible slot through the flash command");
+    (void)od_txq_process();
+    check(od_slideshow_cursor() == s_slot_index && !od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE),
+          "erase keeps the cursor and leaves no playable slot");
+    check(od_store_begin(s_slot_index, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof replacement) &&
+          od_store_write(replacement, sizeof replacement) && od_store_finish(NULL),
+          "repopulate the erased slot");
+    s_plane_len[0] = 0u;
+    check(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE), "SHUFFLE queues the repopulated slot");
+    opendisplay_display_service();
+    check(s_plane_len[0] == sizeof replacement &&
+          memcmp(s_plane_bytes[0], replacement, sizeof replacement) == 0,
+          "SHUFFLE redraws the repopulated slot");
+
+    check(opendisplay_display_drive_adopt(&geometry, 2u, 0u, false, NULL, 0u),
+          "adopt a multi-pass panel transfer");
+    s_in_pass = true;
+    const unsigned finishes = s_finish_calls;
+    check(od_xfer_app_write(0u, od_span_make(replacement, sizeof replacement)) ==
+          sizeof replacement && s_finish_calls == finishes + 1u, "first pass refreshed");
+    s_fail_write = true;
+    check(od_xfer_app_write(sizeof replacement, od_span_make(replacement, sizeof replacement)) ==
+          0u, "the second pass fails to stream");
+    od_xfer_app_abort(OD_XFER_ABORT_RESET);
+    s_fail_write = false;
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    check(od_action_app_display_busy(), "partial frame left no panel identity");
+    od_action_app_invalidate(false);
+    check(!od_action_app_display_busy() && od_slideshow_cursor() == 5u,
+          "claim invalidation drops the queued draw and preserves the cursor");
+    od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    od_action_app_invalidate(true);
+    check(!od_action_app_display_busy() && od_slideshow_cursor() == OD_SLIDESHOW_NONE,
+          "reload invalidation drops the queued draw and resets the cursor");
+    s_slot_index = 0u;
+}
+
+static void test_erase_images_resets_slideshow(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    s_cfg.flash_config_count = 1u;
+    s_cfg.flash_configs[0] = (struct FlashConfig){
+        .flash_ic_type = OD_FLASH_IC_AUTO, .flags = OD_FLASH_FLAG_ENABLED, .cs_pin = 7u,
+    };
+
+    for (unsigned attempt = 0; attempt < 2u; ++attempt) {
+        s_slot_index = 5u;
+        (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+        od_slideshow_note_slot(4u);
+        od_slideshow_note_slot(s_slot_index);
+        od_slideshow_note_refresh(true, s_slot_index, s_slot.digest);
+        check(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT), "known image suppresses NEXT");
+        s_erase_part_ok = attempt != 0u;
+        check(opendisplay_ble_erase_images() == s_erase_part_ok, "image erase reports NOR result");
+        check(s_erase_part_calls == attempt + 1u, "image erase reaches the NOR");
+        check(od_slideshow_cursor() == OD_SLIDESHOW_NONE, "image erase resets slideshow cursor");
+        check(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) == !s_erase_part_ok,
+              "a surviving image can be queued after an unsuccessful erase");
+        opendisplay_display_service();
+
+        s_slot_index = 4u;
+        (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+        check(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV), "image erase clears PREV history");
+    }
+    s_slot_index = 0u;
+}
+
 static void test_slot_completion(void)
 {
     set_panel(OD_COLOR_SCHEME_BWR, 200u, 40u);
@@ -390,6 +565,8 @@ int main(void)
     test_single_plane_slot_draw_unchanged();
     test_slot_draw_leaves_display_idle();
     test_slot_draw_preserves_preload();
+    test_slideshow_refresh();
+    test_erase_images_resets_slideshow();
     test_slot_completion();
     test_config_commit_busy();
 

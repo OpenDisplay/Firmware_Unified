@@ -33,6 +33,7 @@
 #include "od_spi_raw_app.h"
 #include "od_store.h"
 #include "od_store_esp.h"
+#include "od_slideshow.h"
 #include "esp_heap_caps.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
@@ -1386,6 +1387,9 @@ extern "C" void od_xfer_app_barrier_abort(const od_reply_t *owner) {
 }
 
 static bool nativeRefresh(uint8_t mode) {
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     bool ok;
     epdRefreshInProgress = true;
     if (nativeXfer.mode == NATIVE_XFER_PARTIAL) {
@@ -1450,22 +1454,22 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     return true;
 }
 
-static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry) {
-    od_store_slot_t slot;
+static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_store_slot_t *slot) {
     if (!od_store_status()->mounted || !fullGeometry(geometry) ||
-        !od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
+        !od_store_slot(index, slot) || slot->state != OD_SLOT_VALID) {
         return false;
     }
     const struct DisplayConfig &d = globalConfig.displays[0];
-    return slot.width == d.pixel_width && slot.height == d.pixel_height &&
-           slot.colour_scheme == d.color_scheme && slot.payload_len == geometry->total_bytes;
+    return slot->width == d.pixel_width && slot->height == d.pixel_height &&
+           slot->colour_scheme == d.color_scheme && slot->payload_len == geometry->total_bytes;
 }
 
 extern "C" bool od_display_from_slot_arm(uint8_t index) {
     od_color_geometry_t geometry;
+    od_store_slot_t slot;
     if (displayHardwareBusy() || od_watchdog_app_safe_mode() ||
         (!displayUsesNativeDriver() && od_display_needs_migration()) ||
-        !compatibleSlot(index, &geometry)) {
+        !compatibleSlot(index, &geometry, &slot)) {
         return false;
     }
     if (pendingSlot >= 0) {
@@ -1490,11 +1494,12 @@ void displayServicePendingSlot(void) {
     const uint8_t index = (uint8_t)pendingSlot;
     pendingSlot = -1;
     od_color_geometry_t geometry;
+    od_store_slot_t slot;
     uint8_t *frame = nullptr;
     uint32_t size;
     bool ok = false;
     bool completed = false;
-    if (!compatibleSlot(index, &geometry)) {
+    if (!compatibleSlot(index, &geometry, &slot)) {
         goto cleanup;
     }
 
@@ -1511,6 +1516,11 @@ void displayServicePendingSlot(void) {
         goto cleanup;
     }
     ok = od_xfer_app_refresh(0u, &completed) && completed;
+#if OD_CAP_SLIDESHOW
+    if (ok) {
+        od_slideshow_note_refresh(true, index, slot.digest);
+    }
+#endif
     if (!ok) {
         displayXferClear(true);
     }
