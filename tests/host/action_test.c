@@ -19,6 +19,9 @@
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 #include "session_fake.h"
+#if OD_CAP_IMGSTORE
+#include "od_app_deadline.h"
+#endif
 
 #include <limits.h>
 
@@ -181,7 +184,9 @@ static void store(const tbl_t *t)
 
     fx_cfg_begin(&c, 1u);
     fx_cfg_legacy_head(&c, &d);
-    fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, t->b, t->n);
+    if (t != NULL) {
+        fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, t->b, t->n);
+    }
     fx_cfg_finish(&c);
     fx_cfg_store(&c);
     (void)od_cfg_index_build();
@@ -444,7 +449,7 @@ static unsigned poll_at(uint32_t now, int8_t c)
 {
     const uint8_t before = od_action_stats()->fire_count;
     g_temp = c;
-    (void)run(now, 4u);
+    (void)od_action_service(now);
     return (uint8_t)(od_action_stats()->fire_count - before);
 }
 
@@ -483,8 +488,11 @@ static void test_temperature(void)
     CASE("polls closer than 2 s apart do not sample");
     now += 2000u;
     (void)poll_at(now, 29);
-    CHECK(poll_at(now + 500u, 25) == 0u);
+    CHECK(od_action_stats()->last_temp_c == 29);
+    CHECK(poll_at(now + 1999u, 25) == 0u);
+    CHECK(od_action_stats()->last_temp_c == 29);
     CHECK(poll_at(now + 2000u, 25) == 1u);
+    CHECK(od_action_stats()->last_temp_c == 25);
     now += 2000u;
 
     CASE("negative window: arg bytes are signed");
@@ -531,11 +539,7 @@ static void test_wrap(void)
     od_action_trigger(OD_TRIG_HOST, 0u);
     const uint32_t t0 = 0xFFFFFF00u;
     const uint32_t r0 = od_action_service(t0);
-    /* next_ms wrapped to 0x2E8; `next > now` is false, so the return reads 0 ("call me now")
-     * instead of 1000. The following call recovers via the signed compare, so the cost is one
-     * spurious wake per wrap (every 49.7 days on BG22, whose uptime is the 64-bit sleeptimer
-     * cast down). Pinned. */
-    CHECK(r0 == 0u);
+    CHECK(r0 == 1000u);
     CHECK(od_action_service(t0 + 1u) == 999u);
     CHECK(g_led == 1u);
     CHECK(od_action_service(t0 + 1000u) == OD_ACTION_IDLE);
@@ -544,12 +548,15 @@ static void test_wrap(void)
     CASE("temperature polling keeps running across the wrap");
     t.n = 0u;
     ent(&t, OD_TRIG_TEMP_ENTER, (uint16_t)(20u | (25u << 8)), true, 1u, ST_LED);
-    g_reload_ms = 0xFFFFF000u;
+    const uint32_t poll_start = UINT32_MAX - 2999u;
+    g_reload_ms = poll_start;
     store(&t);
     g_reload_ms = 0u;
-    CHECK(poll_at(0xFFFFF000u, 30) == 0u);
-    CHECK(poll_at(0xFFFFF000u + 2000u, 30) == 0u);
-    CHECK(poll_at(0xFFFFF000u + 4000u, 22) == 1u);   /* now = 0x0000_0BA0 */
+    CHECK(poll_at(poll_start, 30) == 0u && od_action_stats()->last_temp_c == 30);
+    CHECK(poll_at(poll_start + 2000u, 30) == 0u);
+    CHECK(poll_at(poll_start + 2500u, 22) == 0u && od_action_stats()->last_temp_c == 30);
+    CHECK(poll_at(999u, 22) == 0u && od_action_stats()->last_temp_c == 30);
+    CHECK(poll_at(1000u, 22) == 1u && od_action_stats()->last_temp_c == 22);
 }
 #endif
 
@@ -760,6 +767,100 @@ static void test_timer_selection(void)
     CHECK(od_action_service(g_reload_ms + period) == period && g_led == 2u);
     g_reload_ms = 0u;
 }
+
+#if OD_CAP_IMGSTORE
+static void test_bg22_deadlines(void)
+{
+    const uint32_t start = UINT32_MAX - 1499u;
+    const uint32_t period = UINT16_MAX * MINUTE_MS;
+    const uint32_t max_arm = 131071999u;
+    const uint8_t delayed_slot[][4] = {
+        { OD_EFF_NONE, 0u, 0u, 255u }, { OD_EFF_DISPLAY_SLOT, 3u, 0u, 0u },
+    };
+    tbl_t t = { .n = 0u };
+    g_reload_ms = start;
+
+    CASE("BG22 idles with no action table");
+    store(NULL);
+    CHECK(od_cfg_find(OD_PKT_ACTION_TABLE, 0u) == NULL);
+    (void)od_action_service(start);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == OD_ACTION_IDLE);
+
+    CASE("BG22 idles with only a disabled temperature entry");
+    ent(&t, OD_TRIG_TEMP_ENTER, (uint16_t)(20u | (25u << 8)), false, 1u, ST_LED);
+    store(&t);
+    (void)od_action_service(start);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == OD_ACTION_IDLE);
+
+    CASE("BG22 idles with only a zero-step temperature entry");
+    t.n = 0u;
+    ent(&t, OD_TRIG_TEMP_ENTER, (uint16_t)(20u | (25u << 8)), true, 0u, NULL);
+    store(&t);
+    (void)od_action_service(start);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == OD_ACTION_IDLE);
+
+    CASE("BG22 idles with a host-only table and processes a draw from its final step");
+    t.n = 0u;
+    ent(&t, OD_TRIG_HOST, 4u, true, 2u, delayed_slot);
+    store(&t);
+    g_queue_slot = true;
+    (void)od_action_service(start);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == OD_ACTION_IDLE);
+    od_action_trigger(OD_TRIG_HOST, 4u);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == 0u);
+    CHECK(od_action_service(start) == 2550u);
+    CHECK(od_action_next_delay(start) == 2550u);
+    CHECK(od_app_sleep_delay(start + 1499u, false, max_arm) == 1051u);
+    CHECK(od_action_service(start + 2549u) == 1u && !g_queued);
+    (void)od_action_service(start + 2550u);
+    CHECK(g_queued && od_action_next_delay(start + 2550u) == OD_ACTION_IDLE);
+    CHECK(od_app_sleep_delay(start + 2550u, g_queued, max_arm) == 0u);
+    od_action_trigger(OD_TRIG_HOST, 4u);
+    CHECK(od_action_next_delay(start + 2550u) == OD_ACTION_IDLE);
+    g_queued = false;
+    CHECK(od_app_sleep_delay(start + 2550u, false, max_arm) == 0u);
+
+    CASE("BG22 caps a TIMER-only arm and schedules the maximum period across wrap");
+    t.n = 0u;
+    ent(&t, OD_TRIG_TIMER, UINT16_MAX, true, 1u, ST_LED);
+    store(&t);
+    (void)od_action_service(start);
+    CHECK(od_action_next_delay(start) == period);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == max_arm);
+    const uint32_t near = start + period - 9u;
+    (void)od_action_service(near);
+    CHECK(od_app_sleep_delay(near, false, max_arm) == 9u);
+    CHECK(od_app_sleep_delay(near + 9u, false, max_arm) == 0u);
+    (void)od_action_service(near + 9u);
+    CHECK(g_led == 1u);
+    od_action_set_claim_mode(true, near + 9u);
+    CHECK(od_app_sleep_delay(near + 9u, false, max_arm) == OD_ACTION_IDLE);
+    od_action_set_claim_mode(false, near + 9u);
+
+    CASE("BG22 picks the earliest poll, step or TIMER across wrap");
+    ent(&t, OD_TRIG_HOST, 4u, true, 2u, delayed_slot);
+    ent(&t, OD_TRIG_TEMP_ENTER, (uint16_t)(20u | (25u << 8)), true, 1u, ST_LED);
+    store(&t);
+    g_temp = INT8_MIN;
+    od_action_trigger(OD_TRIG_HOST, 4u);
+    (void)od_action_service(start);
+    CHECK(od_app_sleep_delay(start, false, max_arm) == 2000u);
+    CHECK(od_app_sleep_delay(start + 1499u, false, max_arm) == 501u);
+    CHECK(poll_at(start + 2000u, 22) == 0u && od_action_stats()->last_temp_c == 22);
+    CHECK(od_app_sleep_delay(start + 2000u, false, max_arm) == 550u);
+    (void)od_action_service(start + 2550u);
+    g_queued = false;
+    (void)od_action_service(near);
+    CHECK(od_app_sleep_delay(near, false, max_arm) == 9u);
+
+    g_reload_ms = near;
+    store(NULL);
+    CHECK(od_app_sleep_delay(near, false, max_arm) == OD_ACTION_IDLE);
+    g_reload_ms = 0u;
+    g_queue_slot = false;
+    g_temp = 20;
+}
+#endif
 
 static void test_timer_malformed(void)
 {
@@ -1075,6 +1176,9 @@ int main(void)
     test_hold_and_invalidate();
     test_support();
     test_timer_selection();
+#if OD_CAP_IMGSTORE
+    test_bg22_deadlines();
+#endif
     test_timer_malformed();
     test_timer_hold();
 #if OD_CAP_IMGSTORE

@@ -4,8 +4,8 @@
   "stack_bytes": 2752,
   "static_ram_max_bytes": 20416,
   "recorded": {
-    "heap": 9632,
-    "static": 20360,
+    "heap": 9600,
+    "static": 20392,
     "stack": 2752
   }
 }

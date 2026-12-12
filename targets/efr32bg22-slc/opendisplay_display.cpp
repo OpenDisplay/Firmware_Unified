@@ -1110,6 +1110,11 @@ extern "C" bool od_action_app_display_busy(void)
   return s_pending_slot >= 0 || s_boot_defer.pending;
 }
 
+bool opendisplay_display_slot_pending(void)
+{
+  return s_pending_slot >= 0;
+}
+
 extern "C" void od_action_app_invalidate(bool reset_slideshow)
 {
   s_pending_slot = -1;

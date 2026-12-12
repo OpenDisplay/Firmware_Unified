@@ -33,13 +33,23 @@
 #include "app_assert.h"
 #include "app.h"
 #include "opendisplay_display.h"
-#include "od_action.h"
+#include "od_app_deadline.h"
 #include "od_hal_time.h"
 #include "opendisplay_ble.h"
+#include "sl_sleeptimer.h"
 #include <stdio.h>
 
 // The advertising set handle allocated from Bluetooth stack.
 static uint8_t advertising_set_handle = 0xff;
+
+static sl_sleeptimer_timer_handle_t s_work_timer;
+
+static void work_timer_expired(sl_sleeptimer_timer_handle_t *handle, void *data)
+{
+  (void)handle;
+  (void)data;
+  app_proceed();
+}
 
 // Application Init.
 void app_init(void)
@@ -53,18 +63,21 @@ void app_init(void)
 // Application Process Action.
 void app_process_action(void)
 {
+  (void)app_is_process_required();
   opendisplay_ble_process();
   /* A queued display-from-slot refresh runs HERE, not in the command handler: the panel takes
    * 10-20 s and the ACK has to be on the wire long before that, or a successful display
    * reports to the host as a timeout. */
   opendisplay_display_service();
   (void)od_action_service(od_hal_uptime_ms());
-  if (app_is_process_required()) {
-    /////////////////////////////////////////////////////////////////////////////
-    // Put your additional application code here!                              //
-    // This is will run each time app_proceed() is called.                     //
-    // Do not call blocking functions from here!                               //
-    /////////////////////////////////////////////////////////////////////////////
+  (void)sl_sleeptimer_stop_timer(&s_work_timer);
+  const uint32_t delay = od_app_sleep_delay(od_hal_uptime_ms(),
+                                          opendisplay_display_slot_pending(),
+                                          sl_sleeptimer_get_max_ms32_conversion());
+  if (delay != OD_ACTION_IDLE &&
+      (delay == 0u || sl_sleeptimer_start_timer_ms(&s_work_timer, delay, work_timer_expired,
+                                                  NULL, 0u, 0u) != SL_STATUS_OK)) {
+    app_proceed();
   }
 }
 

@@ -22,6 +22,7 @@ void opendisplay_display_power_off(void);
  * refresh is seconds long and must not sit inside a command handler. */
 bool opendisplay_display_config_busy(void);
 void opendisplay_display_service(void);
+bool opendisplay_display_slot_pending(void);
 
 /* --- config-driven drive path (CMD_DRIVE_WRITE_START 0x0085) ---------------------------------
  *
