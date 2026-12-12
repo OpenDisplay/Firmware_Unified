@@ -6,6 +6,7 @@
 // (the shim was a demolition schedule, not a portability layer), and it
 // names no vendor header at all. That matters beyond the ratchet: this file is a shared/core
 // candidate, and shared/ may call od_hal_* but not esp_* or freertos/*.
+#include "od_flash_app.h"
 #include "od_spi_raw_app.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
@@ -106,6 +107,16 @@ void abortToKnownState(const char* reason, bool dropLink, LinkId ownerId) {
     // 3. Config chunked upload -- previously had no reset function at all, only
     //    open-coded inline assignments, so no teardown or watchdog touched it.
     resetChunkedWriteState();
+    const uint32_t tag = linkIdWord(ownerId);
+    if (ownerId.who == OWNER_BLE) {
+        const od_reply_t reply = {OD_ORIGIN_BLE, tag};
+        od_cmd_flash_clear_arm(&reply);
+    } else if (ownerId.who == OWNER_LAN) {
+        const od_reply_t plain = {OD_ORIGIN_LAN_PLAIN, tag};
+        const od_reply_t tls = {OD_ORIGIN_LAN_TLS, tag};
+        od_cmd_flash_clear_arm(&plain);
+        od_cmd_flash_clear_arm(&tls);
+    }
 
     // 4. Touch: assert the suspend counter reaches 0 even when teardown bypasses the ordinary
     //    completion path, so a partial-path teardown cannot leave touch suspended forever.

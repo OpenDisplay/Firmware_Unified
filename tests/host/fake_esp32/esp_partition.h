@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fake_esp32.h"
+
 enum esp_partition_type_t { ESP_PARTITION_TYPE_DATA = 1 };
 enum esp_partition_subtype_t { ESP_PARTITION_SUBTYPE_ANY = 0xff };
 
@@ -12,9 +14,6 @@ struct esp_partition_t {
     uint32_t size;
     bool encrypted;
 };
-
-enum { ESP_OK = 0, ESP_FAIL = -1 };
-using esp_err_t = int;
 
 extern "C" {
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t type,

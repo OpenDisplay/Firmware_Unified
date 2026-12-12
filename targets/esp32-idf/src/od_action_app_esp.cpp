@@ -1,8 +1,7 @@
 /* od_action_app on ESP32 -- the effects the 0xB2 action runner can drive here.
  *
  * The LED goes through device_control's LED_ACTIVATE path, so an action flash is displaced by a
- * host LED command like any other run. There is no image store, and od_action loads a
- * DISPLAY_SLOT entry as inactive (OD_CAP_IMGSTORE is 0), so display_slot is never reached.
+ * host LED command like any other run. DISPLAY_SLOT uses the same queue as CMD_FLASH_DISPLAY.
  *
  * BUZZER entries load as inactive too: od_action names a melody by id, and no melody table
  * exists for the id to index. The passive-buzzer press chirp stays on its flag bit for a config
@@ -14,6 +13,7 @@
 
 #include "device_control.h"
 #include "od_hal_adc.h"
+#include "od_flash_app.h"
 
 extern "C" void od_action_app_led(uint8_t colour, uint8_t brightness)
 {
@@ -27,7 +27,7 @@ extern "C" void od_action_app_led_stop(void)
 
 extern "C" void od_action_app_display_slot(uint8_t slot)
 {
-    (void)slot;
+    (void)od_display_from_slot_arm(slot);
 }
 
 extern "C" void od_action_app_buzzer(uint8_t melody)

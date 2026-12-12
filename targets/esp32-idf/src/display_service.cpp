@@ -28,6 +28,11 @@
 #include "od_sec2.h"
 #include "touch_input.h"
 #include "od_zlib_pump.h"
+#include "od_flash_app.h"
+#include "od_spi_raw_app.h"
+#include "od_store.h"
+#include "od_store_esp.h"
+#include "esp_heap_caps.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "od_display.h"
@@ -1120,6 +1125,18 @@ struct NativeXferState {
 };
 
 static NativeXferState nativeXfer = {};
+static int pendingSlot = -1;
+
+static bool displayHardwareBusy(void) {
+    return od_xfer_owns_hardware() || od_store_storing() || od_display_active() ||
+           nativeXfer.mode != NATIVE_XFER_IDLE || opendisplay_display_spi_raw_is_open() ||
+           epdRefreshInProgress;
+}
+
+bool displayConfigBusy(void) {
+    // A deferred boot draw reads the config when it runs.
+    return displayHardwareBusy() || pendingSlot >= 0;
+}
 
 /* A GRAY16-flagged controller takes a FastEPD 4-bpp framebuffer whatever the scheme says. */
 static od_color_status_t nativeGeometry(const struct DisplayConfig& d, od_color_geometry_t* geometry) {
@@ -1142,7 +1159,26 @@ static od_color_status_t nativeGeometry(const struct DisplayConfig& d, od_color_
     return od_color_display_geometry(&d, d.color_scheme, geometry);
 }
 
+static bool fullGeometry(od_color_geometry_t *geometry) {
+    if (!globalConfig.loaded || globalConfig.display_count == 0u) return false;
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    if (d.color_scheme == OD_COLOR_SCHEME_GRAY8) return false;
+    const auto status = displayUsesNativeDriver() ? nativeGeometry(d, geometry)
+                                                 : od_color_display_geometry(&d, d.color_scheme, geometry);
+    return status == OD_COLOR_OK;
+}
+
+void displayReloadStore(void) {
+    od_color_geometry_t geometry;
+    const uint32_t size = fullGeometry(&geometry) ? geometry.total_bytes : 0u;
+    od_store_esp_reload(globalConfig, size);
+}
+
 void displayXferClear(bool forceOff) {
+    if (od_store_storing()) {
+        od_store_abort();
+        return;
+    }
     bool nativeActive = false;
     nativeActive = nativeXfer.mode != NATIVE_XFER_IDLE;
     memset(&nativeXfer, 0, sizeof(nativeXfer));
@@ -1159,7 +1195,7 @@ void displayXferClear(bool forceOff) {
 
 extern "C" void od_xfer_app_prepare_start(void) {
     bool busy = od_display_active();
-    busy = busy || nativeXfer.mode != NATIVE_XFER_IDLE;
+    busy = busy || nativeXfer.mode != NATIVE_XFER_IDLE || od_store_storing();
     if (busy) displayXferClear(false);
 }
 
@@ -1209,6 +1245,19 @@ static bool nativeStarted(const char *what) {
     displayRailRelease(false);
     touchResumeAfterUpload();
     return false;
+}
+
+extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry) {
+    if (!globalConfig.loaded || globalConfig.display_count == 0u ||
+        opendisplay_display_spi_raw_is_open() || epdRefreshInProgress) {
+        return false;
+    }
+    if (epdSessionIsWarm()) {
+        epdSessionForceOff();
+    }
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    return od_store_begin(slot, d.pixel_width, d.pixel_height, d.color_scheme, 1u,
+                          geometry->total_bytes);
 }
 
 extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry) {
@@ -1292,6 +1341,9 @@ extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint
 
 extern "C" uint32_t od_xfer_app_write(uint32_t streamOffset, od_span_t data) {
     if (!od_span_valid(data) || data.n == 0u || data.n > UINT32_MAX) return 0u;
+    if (od_store_storing()) {
+        return od_store_write(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+    }
     if (nativeXfer.mode != NATIVE_XFER_IDLE) {
         if (streamOffset > nativeXfer.total_bytes ||
             data.n > nativeXfer.total_bytes - streamOffset) {
@@ -1373,6 +1425,11 @@ static bool nativeRefresh(uint8_t mode) {
 
 extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     if (completed == nullptr) return false;
+    if (od_store_storing()) {
+        *completed = od_store_finish(nullptr);
+        od_xfer_note_refresh_stored();
+        return true;
+    }
     if (nativeXfer.mode != NATIVE_XFER_IDLE) {
         *completed = nativeRefresh(mode);
         requestAdvertisingRestart();
@@ -1390,6 +1447,67 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     requestAdvertisingRestart();
     *completed = ok;
     return true;
+}
+
+static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry) {
+    od_store_slot_t slot;
+    if (!od_store_status()->mounted || !fullGeometry(geometry) ||
+        !od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
+        return false;
+    }
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    return slot.width == d.pixel_width && slot.height == d.pixel_height &&
+           slot.colour_scheme == d.color_scheme && slot.payload_len == geometry->total_bytes;
+}
+
+extern "C" bool od_display_from_slot_arm(uint8_t index) {
+    od_color_geometry_t geometry;
+    if (displayHardwareBusy() || od_watchdog_app_safe_mode() ||
+        (!displayUsesNativeDriver() && od_display_needs_migration()) ||
+        !compatibleSlot(index, &geometry)) {
+        return false;
+    }
+    pendingSlot = index;
+    return true;
+}
+
+void displayServicePendingSlot(void) {
+    if (pendingSlot < 0 || od_txq_depth() != 0u || displayHardwareBusy()) {
+        return;
+    }
+    const uint8_t index = (uint8_t)pendingSlot;
+    pendingSlot = -1;
+    od_color_geometry_t geometry;
+    uint8_t *frame = nullptr;
+    uint32_t size;
+    bool ok = false;
+    bool completed = false;
+    if (!compatibleSlot(index, &geometry)) {
+        goto cleanup;
+    }
+
+    size = geometry.total_bytes;
+    frame = od_store_esp_alloc_frame(size);
+    if (frame == nullptr || !od_store_read(index, 0u, frame, size)) {
+        goto cleanup;
+    }
+
+    od_xfer_app_set_displayed_etag(0u);
+    if (!od_xfer_app_begin_full(&geometry) ||
+        od_xfer_app_write(0u, od_span_make(frame, size)) != size) {
+        displayXferClear(true);
+        goto cleanup;
+    }
+    ok = od_xfer_app_refresh(0u, &completed) && completed;
+    if (!ok) {
+        displayXferClear(true);
+    }
+
+cleanup:
+    heap_caps_free(frame);
+    if (!ok) {
+        od_log_error("flash: display of slot %u failed", (unsigned)index);
+    }
 }
 
 extern "C" uint32_t od_xfer_app_displayed_etag(void) {

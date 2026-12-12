@@ -38,6 +38,7 @@ typedef struct {
 typedef struct {
     bool     mounted;
     uint8_t  slot_count;
+    uint8_t  backend;         /* zero omits the optional INFO backend byte */
     uint32_t slot_stride;     /* bytes, a multiple of the sector size */
     uint32_t capacity;
 } od_store_info_t;
