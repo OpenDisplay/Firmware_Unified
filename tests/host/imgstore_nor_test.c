@@ -391,6 +391,50 @@ static void test_store_basics(void)
     CHECK(!od_imgstore_begin(0u, 1u, 1u, 0u, 1u, 1u));
 }
 
+static void test_slot_digests(void)
+{
+    const uint8_t frame[] = { 0xA5u, 0x27u };
+    const uint32_t crc = 0x37A3EF38u;
+    uint8_t *const header = &s_mem[OD_NOR_SECTOR_SIZE];
+    od_imgstore_slot_t slot;
+
+    CASE("VALID reports the committed digest");
+    sim_power_on(64u * 1024u, 0x10u);
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(od_imgstore_begin(0u, 8u, 2u, 0u, 1u, sizeof frame));
+    CHECK(od_imgstore_write(frame, sizeof frame));
+    CHECK(od_imgstore_finish(NULL));
+    CHECK(od_imgstore_slot(0u, &slot) && slot.state == OD_SLOT_VALID && slot.digest == crc);
+
+    CASE("FREE with digest bytes already programmed");
+    /* A torn header can land magic and digest bits while leaving the state erased. */
+    header[4] = OD_SLOT_FREE;
+    CHECK(od_imgstore_slot(0u, &slot) && slot.state == OD_SLOT_FREE && slot.digest == 0u);
+
+#if OD_IMGSTORE_WRITE_ONCE_HEADER
+    CASE("write-once commit with only one VALID state bit cleared");
+    header[4] = OD_SLOT_WRITING;
+#else
+    CASE("power cut after programming the digest and before programming VALID");
+    CHECK(od_imgstore_begin(0u, 8u, 2u, 0u, 1u, sizeof frame));
+    CHECK(od_imgstore_write(frame, sizeof frame));
+    s_cut_op = (long)s_ops + 1;
+    s_cut_byte = 0u;
+    CHECK(!od_imgstore_finish(NULL) && s_dead);
+    od_imgstore_unmount();
+    s_dead = false;
+    s_cut_op = -1;
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    const uint8_t digest_bytes[] = { 0x38u, 0xEFu, 0xA3u, 0x37u };
+    CHECK(memcmp(&header[16], digest_bytes, sizeof digest_bytes) == 0);
+#endif
+    CHECK(od_imgstore_slot(0u, &slot) && slot.state == OD_SLOT_WRITING &&
+          slot.digest == UINT32_MAX);
+    uint8_t byte;
+    CHECK(!od_imgstore_read(0u, 0u, &byte, sizeof byte));
+    od_imgstore_unmount();
+}
+
 /* Power cut at every byte of every flash op while overwriting slot 0 (image A) with C; slot 1
  * holds B throughout. After "reboot" (remount), slot 0 must be A, C or not VALID, slot 1 must
  * be B, and the store must not have reformatted. */
@@ -537,6 +581,7 @@ int main(void)
 {
     test_nor();
     test_store_basics();
+    test_slot_digests();
     test_power_cut();
     test_reformat_power_cut();
     test_4byte_alias();

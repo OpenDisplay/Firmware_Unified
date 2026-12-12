@@ -47,6 +47,10 @@ static bool s_awake;
 static uint32_t s_fail_read = UINT32_MAX;
 static uint32_t s_fail_erase = UINT32_MAX;
 static uint32_t s_capacity = STORE_BYTES;
+#if !OD_TEST_NORDIC
+static unsigned s_fail_program;          /* countdown to the failing program, zero disables */
+static bool s_program_before_failure;
+#endif
 static unsigned s_wakes, s_sleeps;
 enum { LIST_BYTES = 3u + OD_FLASH_MAX_SLOTS * 6u };
 static uint8_t s_reply[LIST_BYTES + OD_SEC2_D2H_OVERHEAD];
@@ -247,10 +251,20 @@ bool od_flash_nor_program_page_sync(uint32_t addr, const uint8_t *src, uint32_t 
     if (!s_awake || addr >= sizeof s_nor || len > OD_NOR_PAGE_SIZE - addr % OD_NOR_PAGE_SIZE) {
         return false;
     }
+#if !OD_TEST_NORDIC
+    const bool fail = s_fail_program != 0u && --s_fail_program == 0u;
+    if (fail && !s_program_before_failure) {
+        return false;
+    }
+#endif
     for (uint32_t i = 0u; i < len; ++i) {
         s_nor[addr + i] &= src[i];
     }
+#if !OD_TEST_NORDIC
+    return !fail;
+#else
     return true;
+#endif
 }
 
 void _od_log(int level, const char *fmt, ...) { (void)level; (void)fmt; }
@@ -417,6 +431,56 @@ void od_xfer_app_set_displayed_etag(uint32_t etag) { (void)etag; }
         CHECK(s_reply_calls == 1u && s_reply_len == sizeof expected &&           \
               memcmp(s_reply, expected, sizeof expected) == 0);                  \
     } while (0)
+
+static void test_list_digests(od_reply_t rp, const od_hal_spi_pins_t *pins)
+{
+    const uint8_t frame[] = { 0xA5u, 0x27u };
+    const uint8_t digest_bytes[] = { 0x38u, 0xEFu, 0xA3u, 0x37u };
+
+    CHECK(od_imgstore_mount(pins, 2u, sizeof frame));
+    const od_store_info_t *store = od_store_status();
+    const uint8_t index = store->slot_count - 1u;
+    const od_span_t operand = od_span_make(&index, 1u);
+    uint8_t *const header = &s_nor[OD_NOR_SECTOR_SIZE + index * store->slot_stride];
+
+    CASE("LIST reports the committed CRC for VALID");
+    CHECK(od_store_begin(index, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame));
+    CHECK(od_store_finish(NULL));
+    EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1,
+           index, 0xFC, 0x38, 0xEF, 0xA3, 0x37);
+
+    CASE("LIST reports zero for FREE with programmed digest bytes");
+    header[4] = OD_SLOT_FREE;
+    EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1,
+           index, 0xFF, 0, 0, 0, 0);
+
+#if OD_TEST_NORDIC
+    CASE("LIST reports the WRITING digest after a bit-torn write-once commit");
+    header[4] = OD_SLOT_WRITING;
+    EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1,
+           index, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF);
+#else
+    for (unsigned fail_program = 1u; fail_program <= 2u; ++fail_program) {
+        CASE(fail_program == 1u ? "LIST after power loss between digest and VALID programs" :
+                                  "LIST after the VALID program fails");
+        CHECK(od_store_begin(index, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+        CHECK(od_store_write(frame, sizeof frame));
+        s_fail_program = fail_program;
+        s_program_before_failure = fail_program == 1u;
+        CHECK(!od_store_finish(NULL) && s_fail_program == 0u);
+        if (s_program_before_failure) {
+            od_imgstore_unmount();
+            CHECK(od_imgstore_mount(pins, 2u, sizeof frame));
+        }
+        CHECK(memcmp(&header[16], digest_bytes, sizeof digest_bytes) == 0);
+        EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1,
+               index, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF);
+    }
+#endif
+    CHECK(memcmp(&header[16], digest_bytes, sizeof digest_bytes) == 0);
+    od_imgstore_unmount();
+}
 
 int main(void)
 {
@@ -885,5 +949,6 @@ int main(void)
     CHECK(s_nor[0] != 0xFFu && s_nor[2u * OD_NOR_SECTOR_SIZE] == 0xffu &&
           s_nor[sizeof s_nor - 1u] == 0xffu);
 
+    test_list_digests(rp, &pins);
     return OD_CHECK_REPORT("flash commands");
 }
