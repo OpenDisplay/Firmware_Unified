@@ -261,35 +261,28 @@ enum od_boot_key_state od_boot_screen_key(uint8_t key[OD_BOOT_KEY_SIZE])
   return g_key_state;
 }
 
-static void make_case(struct od_config *cfg, struct SecurityConfig *sec,
+static void make_case(struct od_config *cfg,
                       uint16_t width, uint16_t height, uint8_t scheme)
 {
   memset(cfg, 0, sizeof(*cfg));
-  memset(sec, 0, sizeof(*sec));
   cfg->display_count = 1;
   cfg->displays[0].pixel_width = width;
   cfg->displays[0].pixel_height = height;
   cfg->displays[0].color_scheme = scheme;
   cfg->displays[0].legacy_tag_type = 0x1234;
   cfg->manufacturer_data.manufacturer_id = 0x5678;
-  for (unsigned i = 0; i < sizeof(sec->encryption_key); i++) sec->encryption_key[i] = (uint8_t)i;
-  /* A key the device actually demands, and asked to be shown. Both are needed for the renderer
-   * to print it: a key that is not in force is rendered as absent whatever the flag says. */
-  sec->encryption_enabled = 1u;
-  sec->flags = OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
 }
 
-static bool render(struct od_config *cfg, struct SecurityConfig *sec,
+static bool render(struct od_config *cfg,
                    uint8_t *row, size_t row_len, uint8_t *qr, size_t qr_len)
 {
   const struct od_boot_bufs bufs = {row, row_len, qr, qr_len};
-  return od_boot_screen_render(cfg, sec, &bufs);
+  return od_boot_screen_render(cfg, true, &bufs);
 }
 
 int main(void)
 {
   struct od_config cfg;
-  struct SecurityConfig sec;
   uint8_t row[600];
   /* The E1004 glass is natively 1200x1600 (bb_ep.inl:4157) and reaches 1600x1200 by rotation,
    * so pixel_width is 1200 and pitch is computed from the NATIVE width: 1200 at 4 bpp = 600 B.
@@ -298,16 +291,14 @@ int main(void)
   uint8_t qr[256];
 
   reset_fake();
-  make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_MONO);
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  make_case(&cfg, 296, 128, OD_COLOR_SCHEME_MONO);
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_frames == 1 && g_begin_planes == 1 && g_writes == 128);
   assert(g_end_planes == 1 && g_end_frames == 1);
   PIN(0x40A07124u);
 
   /* The three key states, golden renders on both layouts (SECURITY_V2 10.7): 296x128 is the
-   * small layout (two 16-character lines), 400x300 the zone layout (KEY1:/KEY2: lines). The 0x27
-   * passed in is ignored: the same SHOW_KEY + key that rendered HIDDEN above renders the other
-   * two states only because od_boot_screen_key() says so. */
+   * small layout (two 16-character lines), 400x300 the zone layout (KEY1:/KEY2: lines). */
   {
     static const enum od_boot_key_state st[3] = {OD_BOOT_KEY_NOT_SET, OD_BOOT_KEY_HIDDEN,
                                                  OD_BOOT_KEY_SHOWN};
@@ -316,15 +307,15 @@ int main(void)
     for (unsigned k = 0; k < 3u; k++) {
       reset_fake();
       g_key_state = st[k];
-      make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_MONO);
-      assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+      make_case(&cfg, 296, 128, OD_COLOR_SCHEME_MONO);
+      assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
       assert(g_key_calls == 1u);
       small[k] = g_hash;
 
       reset_fake();
       g_key_state = st[k];
-      make_case(&cfg, &sec, 400, 300, OD_COLOR_SCHEME_BWR);
-      assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+      make_case(&cfg, 400, 300, OD_COLOR_SCHEME_BWR);
+      assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
       zone[k] = g_hash;
     }
     assert(small[0] != small[1] && small[1] != small[2] && small[0] != small[2]);
@@ -335,84 +326,76 @@ int main(void)
     g_hash = zone[0]; PIN(0xED4716F5u);
     g_hash = zone[1]; PIN(0x044D10C9u);
     g_hash = zone[2]; PIN(0xB5FEC7E3u);
-
-    /* The 0x27 handed to the renderer changes nothing: no key and no flag, same picture. */
-    reset_fake();
-    g_key_state = OD_BOOT_KEY_SHOWN;
-    make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_MONO);
-    memset(&sec, 0, sizeof sec);
-    assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
-    assert(g_hash == small[2]);
   }
 
   reset_fake();
-  make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_GRAY8);
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  make_case(&cfg, 296, 128, OD_COLOR_SCHEME_GRAY8);
+  assert(!render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_frames == 0 && g_begin_planes == 0 && g_writes == 0);
 
   reset_fake();
-  make_case(&cfg, &sec, 2048, 8, OD_COLOR_SCHEME_MONO);
-  assert(render(&cfg, &sec, row, 256, qr, sizeof(qr)));
+  make_case(&cfg, 2048, 8, OD_COLOR_SCHEME_MONO);
+  assert(render(&cfg, row, 256, qr, sizeof(qr)));
   assert(g_begin_frames == 1);
 
   reset_fake();
-  make_case(&cfg, &sec, 2056, 8, OD_COLOR_SCHEME_MONO);
-  assert(!render(&cfg, &sec, row, 256, qr, sizeof(qr)));
+  make_case(&cfg, 2056, 8, OD_COLOR_SCHEME_MONO);
+  assert(!render(&cfg, row, 256, qr, sizeof(qr)));
   assert(g_begin_frames == 0 && g_writes == 0 && g_end_frames == 0);
 
   reset_fake();
-  make_case(&cfg, &sec, 960, 8, OD_COLOR_SCHEME_GRAY4);
-  assert(!render(&cfg, &sec, row, 256, qr, sizeof(qr)));
+  make_case(&cfg, 960, 8, OD_COLOR_SCHEME_GRAY4);
+  assert(!render(&cfg, row, 256, qr, sizeof(qr)));
   assert(g_begin_frames == 0);
 
   reset_fake();
-  make_case(&cfg, &sec, 960, 8, OD_COLOR_SCHEME_BWGBRY);
-  assert(!render(&cfg, &sec, row, 256, qr, sizeof(qr)));
+  make_case(&cfg, 960, 8, OD_COLOR_SCHEME_BWGBRY);
+  assert(!render(&cfg, row, 256, qr, sizeof(qr)));
   assert(g_begin_frames == 0);
 
   reset_fake();
-  make_case(&cfg, &sec, 304, 16, OD_COLOR_SCHEME_MONO);
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, 1));
+  make_case(&cfg, 304, 16, OD_COLOR_SCHEME_MONO);
+  assert(!render(&cfg, row, sizeof(row), qr, 1));
   assert(g_begin_frames == 0);
 
   reset_fake();
   g_fail_write_at = 3;
-  make_case(&cfg, &sec, 296, 16, OD_COLOR_SCHEME_MONO);
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  make_case(&cfg, 296, 16, OD_COLOR_SCHEME_MONO);
+  assert(!render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_writes == 4 && g_end_planes == 1 && g_end_frames == 1);
 
   reset_fake();
   g_fail_begin_frame = -1;
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(!render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_frames == 1 && g_begin_planes == 0 && g_end_frames == 0);
 
   reset_fake();
   g_fail_begin_plane = -1;
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(!render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 1 && g_writes == 0 && g_end_planes == 0 && g_end_frames == 1);
 
   reset_fake();
   g_fail_end_plane = -1;
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(!render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 1 && g_writes == 16 && g_end_planes == 1 && g_end_frames == 1);
 
   reset_fake();
   g_fail_end_frame = -1;
-  assert(!render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(!render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_end_frames == 1);
 
   /* frame_split HALVES: one plane, each row sent once per part. The pixel stream (write_row
    * calls alone) is the one the two-segment renderer produced for this panel. */
   reset_fake();
-  make_case(&cfg, &sec, 304, 16, OD_COLOR_SCHEME_MONO);
+  make_case(&cfg, 304, 16, OD_COLOR_SCHEME_MONO);
   cfg.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 1 && g_writes == 32 && g_end_planes == 1 && g_end_frames == 1);
   assert(g_data_hash == 0x2612FDC0u);
 
   reset_fake();
-  make_case(&cfg, &sec, 400, 300, OD_COLOR_SCHEME_BWR);
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  make_case(&cfg, 400, 300, OD_COLOR_SCHEME_BWR);
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 2 && g_writes == 600);
   assert(g_bwr_primary_black == 0u);
   assert(g_bwr_primary_color == 1u);
@@ -425,9 +408,9 @@ int main(void)
   /* EP368 0x0048 uses the V2 LUT. The packed swatches are converted back to the
    * controller's stored codes 3,2,1,0 across the two 1bpp planes. */
   reset_fake();
-  make_case(&cfg, &sec, 400, 300, OD_COLOR_SCHEME_GRAY4);
+  make_case(&cfg, 400, 300, OD_COLOR_SCHEME_GRAY4);
   cfg.displays[0].panel_ic_type = 0x0048u;
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 2 && g_writes == 600);
   assert(g_gray4_plane[OD_BOOT_PLANE_PRIMARY][0] == 1u);
   assert(g_gray4_plane[OD_BOOT_PLANE_PRIMARY][1] == 0u);
@@ -440,11 +423,11 @@ int main(void)
 
   /* With OD_PANEL_FLAG_GRAY4_MAP the 0xB1 code_map replaces the fallback, level by level. */
   reset_fake();
-  make_case(&cfg, &sec, 400, 300, OD_COLOR_SCHEME_GRAY4);
+  make_case(&cfg, 400, 300, OD_COLOR_SCHEME_GRAY4);
   cfg.displays[0].panel_ic_type = 0x0048u;
   g_gray4_map_set = true;
   g_gray4_map[0] = 2u; g_gray4_map[1] = 0u; g_gray4_map[2] = 3u; g_gray4_map[3] = 1u;
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 2 && g_writes == 600);
   assert(g_gray4_plane[OD_BOOT_PLANE_PRIMARY][0] == 0u);
   assert(g_gray4_plane[OD_BOOT_PLANE_PRIMARY][1] == 0u);
@@ -459,9 +442,9 @@ int main(void)
    * controller LUT codes. A base-LUT panel distinguishes those two mappings. */
   reset_fake();
   g_direct_2bpp = true;
-  make_case(&cfg, &sec, 400, 300, OD_COLOR_SCHEME_GRAY4);
+  make_case(&cfg, 400, 300, OD_COLOR_SCHEME_GRAY4);
   cfg.displays[0].panel_ic_type = 0x0043u;
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 1 && g_writes == 300);
   assert(g_gray4_direct[0] == 0u && g_gray4_direct[1] == 1u &&
          g_gray4_direct[2] == 2u && g_gray4_direct[3] == 3u);
@@ -471,10 +454,24 @@ int main(void)
    * S2's 154 width, so S1 is taken there as the unconditional fallback whatever the height test
    * says. Logo size selection is unpinned without this case. */
   reset_fake();
-  make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_BWR);
-  assert(render(&cfg, &sec, row, sizeof(row), qr, sizeof(qr)));
+  make_case(&cfg, 800, 480, OD_COLOR_SCHEME_BWR);
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
   assert(g_begin_planes == 2 && g_writes == 960);
   PIN(0xE33DADFEu);
+
+  {
+    const uint32_t without_partial = g_hash;
+    const struct od_boot_bufs bufs = {row, sizeof(row), qr, sizeof(qr)};
+    cfg.displays[0].partial_update_support = 1u;
+    reset_fake();
+    assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
+    const uint32_t with_partial = g_hash;
+    assert(with_partial != without_partial);
+
+    reset_fake();
+    assert(od_boot_screen_render(&cfg, false, &bufs));
+    assert(g_begin_planes == 2 && g_hash == without_partial);
+  }
 
   /* BWGBRY + frame_split HALVES at 1600x1200, the real dual-controller geometry (the E1004's
    * 13.3" Spectra6 glass), which also renders the footer scheme text 400x300 does not. The
@@ -482,18 +479,18 @@ int main(void)
    * pixel stream is pinned: the one the retired scheme 8 renderer produced for this panel with
    * its footer label set to BWGBRY's "6 color". */
   reset_fake();
-  make_case(&cfg, &sec, 1200, 1600, OD_COLOR_SCHEME_BWGBRY);
+  make_case(&cfg, 1200, 1600, OD_COLOR_SCHEME_BWGBRY);
   cfg.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
   cfg.displays[0].rotation = 1;   /* landscape: w_log 1600, h_log 1200 */
-  assert(render(&cfg, &sec, row_wide, sizeof(row_wide), qr, sizeof(qr)));
+  assert(render(&cfg, row_wide, sizeof(row_wide), qr, sizeof(qr)));
   assert(g_begin_planes == 1 && g_writes == 3200 && g_end_frames == 1);
   assert(g_data_hash == 0x056292ABu);
   /* One byte short of the full pitch is refused, not silently half-rendered. */
   reset_fake();
-  make_case(&cfg, &sec, 1200, 1600, OD_COLOR_SCHEME_BWGBRY);
+  make_case(&cfg, 1200, 1600, OD_COLOR_SCHEME_BWGBRY);
   cfg.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
   cfg.displays[0].rotation = 1;
-  assert(!render(&cfg, &sec, row_wide, 599, qr, sizeof(qr)));
+  assert(!render(&cfg, row_wide, 599, qr, sizeof(qr)));
   assert(g_begin_frames == 0 && g_writes == 0);
 
   /* ---- the setup screen family (SECURITY_V2 7.8) ---- */
@@ -505,20 +502,20 @@ int main(void)
 
     /* NORMAL is not a setup screen: refused before any output. */
     reset_fake();
-    make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_MONO);
+    make_case(&cfg, 296, 128, OD_COLOR_SCHEME_MONO);
     assert(!od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_NORMAL, 0u, &bufs));
     assert(g_begin_frames == 0);
 
     for (unsigned k = 0; k < 3u; k++) {
       reset_fake();
-      make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_MONO);
+      make_case(&cfg, 296, 128, OD_COLOR_SCHEME_MONO);
       assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
       assert(g_begin_frames == 1 && g_begin_planes == 1 && g_writes == 128 && g_end_frames == 1);
       assert(cap_black_count() > 0u);
       h296[k] = g_hash;
 
       reset_fake();
-      make_case(&cfg, &sec, 400, 300, OD_COLOR_SCHEME_BWR);
+      make_case(&cfg, 400, 300, OD_COLOR_SCHEME_BWR);
       assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
       /* BWR: the black plane, then the spot plane sent blank */
       assert(g_begin_planes == 2 && g_writes == 600);
@@ -526,7 +523,7 @@ int main(void)
       h400[k] = g_hash;
 
       reset_fake();
-      make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+      make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
       assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
       assert(g_writes == 480);
       h800[k] = g_hash;
@@ -550,18 +547,18 @@ int main(void)
     for (unsigned k = 0; k < 3u; k++) {
       reset_fake();
       g_key_state = OD_BOOT_KEY_SHOWN;
-      make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+      make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
       assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
       assert(g_hash == h800[k] && g_key_calls == 0u);
     }
 
     /* The code is the variable input of CODE, and only of CODE. */
     reset_fake();
-    make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+    make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
     assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_CODE, 654321u, &bufs));
     assert(g_hash != h800[1]);
     reset_fake();
-    make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+    make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
     assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_SETUP, 654321u, &bufs));
     assert(g_hash == h800[0]);
 
@@ -570,7 +567,7 @@ int main(void)
 #if OD_CONFIG_WITH_DATA_EXTENDED
     for (unsigned k = 0; k < 3u; k++) {
       reset_fake();
-      make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+      make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
       cfg.data_extended_loaded = true;
       memcpy(cfg.data_extended.manufacturer_name, "EVIL 000 000", 13);
       memcpy(cfg.data_extended.model_name, "TYPE 999 999", 13);
@@ -583,12 +580,12 @@ int main(void)
 
     /* The QR inputs are the simple-config indices: SETUP / RESET change with them, CODE not. */
     reset_fake();
-    make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+    make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
     cfg.manufacturer_data.simple_config_driver_index = 16u;
     assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_SETUP, 0u, &bufs));
     assert(g_hash != h800[0]);
     reset_fake();
-    make_case(&cfg, &sec, 800, 480, OD_COLOR_SCHEME_MONO);
+    make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
     cfg.manufacturer_data.simple_config_driver_index = 16u;
     assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_CODE, 123456u, &bufs));
     assert(g_hash == h800[1]);
@@ -602,7 +599,7 @@ int main(void)
       for (unsigned i = 0; i < sizeof q / sizeof q[0]; i++) {
         for (unsigned k = 0; k < 3u; k += 2u) {
           reset_fake();
-          make_case(&cfg, &sec, q[i].w, q[i].h, OD_COLOR_SCHEME_MONO);
+          make_case(&cfg, q[i].w, q[i].h, OD_COLOR_SCHEME_MONO);
           cfg.displays[0].rotation = q[i].rot;
           assert(od_boot_screen_render_setup(&cfg, kinds[k], 0u, &bufs));
           if (cap_qr_module() != q[i].module) {
@@ -619,7 +616,7 @@ int main(void)
       static const uint16_t sz[][2] = {{200, 200}, {152, 152}, {128, 296}, {296, 128}, {96, 48}};
       for (unsigned i = 0; i < sizeof sz / sizeof sz[0]; i++) {
         reset_fake();
-        make_case(&cfg, &sec, sz[i][0], sz[i][1], OD_COLOR_SCHEME_MONO);
+        make_case(&cfg, sz[i][0], sz[i][1], OD_COLOR_SCHEME_MONO);
         assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_CODE, 123456u, &bufs));
         assert(cap_black_count() > 0u);
       }
@@ -631,15 +628,15 @@ int main(void)
                                         OD_COLOR_SCHEME_GRAY4, OD_COLOR_SCHEME_GRAY16};
       for (unsigned i = 0; i < sizeof schemes; i++) {
         reset_fake();
-        make_case(&cfg, &sec, 400, 300, schemes[i]);
+        make_case(&cfg, 400, 300, schemes[i]);
         assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_SETUP, 0u, &bufs));
         assert(g_end_frames == 1);
       }
       reset_fake();
-      make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_GRAY8);
+      make_case(&cfg, 296, 128, OD_COLOR_SCHEME_GRAY8);
       assert(!od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_SETUP, 0u, &bufs));
       reset_fake();
-      make_case(&cfg, &sec, 296, 128, OD_COLOR_SCHEME_MONO);
+      make_case(&cfg, 296, 128, OD_COLOR_SCHEME_MONO);
       assert(!od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_SETUP, 0u,
                                           &(const struct od_boot_bufs){row, sizeof(row), qr, 1}));
       assert(g_begin_frames == 0);

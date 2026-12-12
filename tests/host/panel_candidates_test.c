@@ -7,6 +7,7 @@
 #include "od_epd_lut.h"
 
 #if OD_CAP_PANEL_CANDIDATES
+#include "od_boot_app.h"
 #include "od_boot_screen.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
@@ -93,6 +94,7 @@ static const uint8_t sticky_probe[] = {
 };
 static unsigned probe_ups, probe_downs, scratch_reads;
 static bool refuse_power, fail_read, fault_read, allow_xfer_adopt;
+static bool boot_partial_available;
 static uint8_t scratch_reply[OD_EPD_SCRATCH_LEN] = { 7u };
 static struct DisplayConfig display;
 static struct od_config ident_config;
@@ -124,11 +126,19 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *fram
     return true;
 }
 
-bool od_boot_screen_render(const struct od_config *cfg, const struct SecurityConfig *sec,
+bool od_boot_screen_render(const struct od_config *cfg, bool partial_available,
                            const struct od_boot_bufs *bufs)
 {
-    (void)cfg; (void)sec; (void)bufs;
-    return false;
+    const uint8_t row[100] = { 0 };
+
+    (void)bufs;
+    boot_partial_available = partial_available;
+    for (uint16_t y = 0; y < cfg->displays[0].pixel_height; ++y) {
+        if (od_boot_app_write_row(y, 0u, row, sizeof(row)) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool od_boot_screen_render_setup(const struct od_config *cfg, enum od_setup_screen kind,
@@ -993,7 +1003,7 @@ static int check_candidate_escape_draw(void)
     return OD_CHECK_REPORT("panel_candidate_escape_draw");
 }
 
-/* The preset composer sends the default-only config and then the full Sticky config. */
+/* The preset composer sends default-only, probe-only and full Sticky configs. */
 static bool read_sticky_config(void)
 {
     uint8_t blob[OD_CONFIG_MAX_SIZE];
@@ -1071,6 +1081,18 @@ static void sticky_default_draws(uint32_t trace_crc[3])
     }
 }
 
+static void check_sticky_boot(bool partial, unsigned reads)
+{
+    CHECK(od_epd_cfg_load(&display, &probe_bus));
+    fx_bus_clear();
+    boot_partial_available = !partial;
+    CHECK(od_display_boot(&ident_config, NULL) == OD_DISPLAY_OK);
+    CHECK(boot_partial_available == partial);
+    CHECK(scratch_reads == reads && fx_reset_count == 1u);
+    const char *up = strstr(fx_trace, "DRAW UP\n");
+    CHECK(up != NULL && strstr(up + 1, "DRAW UP\n") == NULL);
+}
+
 static int check_shipped_sticky(void)
 {
     uint32_t default_trace[3];
@@ -1084,8 +1106,17 @@ static int check_shipped_sticky(void)
         CHECK(false);
         return OD_CHECK_REPORT("sticky_panel_candidates");
     }
+    fx_busy_level = 0;
+    check_sticky_boot(true, 0);
     sticky_default_draws(default_trace);
     CHECK(scratch_reads == 0u);
+
+    CASE("Sticky boot hides partial text when the probe has no alternate drive set");
+    if (!read_sticky_config()) {
+        CHECK(false);
+        return OD_CHECK_REPORT("sticky_panel_candidates");
+    }
+    check_sticky_boot(false, 0);
 
     CASE("shipped Sticky probe and full sequence");
     if (!read_sticky_config()) {
@@ -1110,6 +1141,9 @@ static int check_shipped_sticky(void)
           memcmp(seq, SSD2677_FULL_SEQ, sizeof(seq)) == 0);
 
     CASE("shipped Sticky with SSD2677");
+    fx_busy_level = 1;
+    check_sticky_boot(false, 1);
+    CHECK(od_epd_cfg_drive_resolved());
     expect_set(true, 1);
     CHECK(scratch_reads == 1u);
     CHECK(od_epd_cfg_mode_count() == 1u);
@@ -1120,7 +1154,6 @@ static int check_shipped_sticky(void)
     CHECK(od_display_begin_partial(8, 8, 16, 8, 16) == OD_DISPLAY_BAD_MODE);
     expect_drive_refusal(2, OD_ERR_DRIVE_BAD_MODE);
 
-    fx_busy_level = 1;
     fx_bus_clear();
     start_sticky_full();
     const unsigned data_before = fx_data_bytes;
@@ -1151,7 +1184,22 @@ static int check_shipped_sticky(void)
         sticky_default_draws(trace);
         CHECK(scratch_reads == i + 2u);
         CHECK(memcmp(trace, default_trace, sizeof(trace)) == 0);
+        check_sticky_boot(true, (unsigned)i + 2u);
     }
+
+    CASE("Sticky boot hides partial text when upload geometry forbids it");
+    display.frame_scan = OD_FRAME_SCAN_MIRROR_X;
+    check_sticky_boot(false, 4);
+    display = ident_config.displays[0];
+
+    CASE("Sticky boot hides partial text when the probe fails");
+    fail_read = true;
+    od_epd_cfg_forget_probe();
+    check_sticky_boot(false, 5);
+    CASE("Sticky boot hides partial text when the probe cannot run");
+    probe_bus.read_bytes = NULL;
+    od_epd_cfg_forget_probe();
+    check_sticky_boot(false, 5);
     return OD_CHECK_REPORT("sticky_panel_candidates");
 }
 #endif

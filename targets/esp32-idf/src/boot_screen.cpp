@@ -4,10 +4,6 @@
 #include "display_native.h"
 #include "display_service.h"
 #include "encryption.h"
-/* securityConfig is a reference to globalConfig.security, not an object of its own. Declaring it
- * here as `extern struct SecurityConfig` would compile and link, and `&securityConfig` would then
- * be the address of the reference's own pointer word rather than of the config. */
-#include "encryption_state.h"
 #include "od_boot_app.h"
 #include "od_boot_screen.h"
 #include "od_xfer_app.h"
@@ -116,7 +112,7 @@ const struct od_boot_bufs *bootScreenBufs(void)
 
 bool writeBootScreenWithQr()
 {
-  return od_boot_screen_render(&globalConfig, &securityConfig, &s_bufs);
+  return od_boot_screen_render(&globalConfig, true, &s_bufs);
 }
 
 /* SECURITY_V2 7.8 / FACTORY_RESET.md 4 (od_claim_app.h): a setup-family screen through the same

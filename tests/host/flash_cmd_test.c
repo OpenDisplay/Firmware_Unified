@@ -358,11 +358,10 @@ od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *ctx, const uint8_t *fra
     return od_reply_refusal(ctx->r, &ctx->rp, frame, len);
 }
 const struct SecurityConfig *od_get_parsed_security(void) { return NULL; }
-od_display_rc_t od_display_boot(const struct od_config *cfg, const struct SecurityConfig *sec,
+od_display_rc_t od_display_boot(const struct od_config *cfg,
                                 const struct od_boot_bufs *bufs)
 {
     (void)cfg;
-    (void)sec;
     (void)bufs;
     CHECK(false);
     return OD_DISPLAY_OK;

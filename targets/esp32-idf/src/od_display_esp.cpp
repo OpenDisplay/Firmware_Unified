@@ -18,7 +18,6 @@
 #include "boot_screen.h"
 #include "display_native.h"
 #include "display_service.h"
-#include "encryption_state.h"
 #include "od_boot_screen.h"
 #include "od_display.h"
 #include "od_display_app.h"
@@ -376,7 +375,7 @@ bool displayBootConfigDriven(void)
     }
     touchSuspendForEpdRefresh();
     od_xfer_app_set_displayed_etag(0u);   /* the boot screen is no host frame */
-    rc = od_display_boot(&globalConfig, &securityConfig, bootScreenBufs());
+    rc = od_display_boot(&globalConfig, bootScreenBufs());
     epdSessionForceOff();   /* boot ends with the rail off, never warm */
     touchResumeAfterEpdRefresh();
     if (rc == OD_DISPLAY_OK) {
