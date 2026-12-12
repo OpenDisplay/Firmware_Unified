@@ -27,6 +27,7 @@
 #include "link_owner.h"
 #include "session_guard.h"
 #include "od_sec2.h"
+#include "od_sec2_trace.h"
 #include "touch_input.h"
 #include "od_zlib_pump.h"
 #include "od_flash_app.h"
@@ -97,6 +98,12 @@ void flashLed(uint8_t color, uint8_t brightness);
 static const uint32_t TRANSFER_WATCHDOG_MS = 900000UL;   // 15 min (upload + refresh window)
 
 void checkTransferTimeouts(void) {
+    const uint32_t now = od_hal_uptime_ms();
+    if (od_store_esp_upload_lost(now)) {
+        od_log_warn("SD card removed during upload");
+        od_xfer_replace_active();
+        return;
+    }
     // No "&& startTime > 0" sentinel on either watchdog: each START sets the active
     // flag and its od_hal_uptime_ms() stamp in straight-line setup with no return between, so
     // the flag already implies a valid stamp. Zero is a legitimate stamp -- treating
@@ -135,7 +142,7 @@ void checkTransferTimeouts(void) {
         (lanOwnsTransfer && owner.who == OWNER_LAN) ||
         (!lanOwnsTransfer && owner.who == OWNER_BLE);
 
-    if (od_xfer_report_timeout(od_hal_uptime_ms(), TRANSFER_WATCHDOG_MS)) {
+    if (od_xfer_report_timeout(now, TRANSFER_WATCHDOG_MS)) {
         abortToKnownState("shared transfer watchdog", dropOwnersLink, owner);
         return;
     }
@@ -929,6 +936,15 @@ void initDisplay(){
     od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
 }
 
+void displayServiceDeferredStartup(bool &pending)
+{
+    if (pending && !od_claim_mode_defer_boot_screen() && !od_store_storing()) {
+        OD_SEC2_TRACE("deferred NORMAL boot screen now due");
+        pending = false;
+        initDisplay();
+    }
+}
+
 /* Bits per pixel the boot renderer draws for the built-in drivers' framebuffers. */
 int displayBootBitsPerPixel(uint8_t colorScheme) {
     if (colorScheme == OD_COLOR_SCHEME_GRAY8) return 0;
@@ -1474,23 +1490,28 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
 }
 
 static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_store_slot_t *slot) {
-    if (!od_store_status()->mounted || !fullGeometry(geometry) ||
+    const od_store_info_t *info = od_store_status();
+    if (!info->mounted || !fullGeometry(geometry) ||
         !od_store_slot(index, slot) || slot->state != OD_SLOT_VALID) {
         return false;
     }
     const struct DisplayConfig &d = globalConfig.displays[0];
     return slot->width == d.pixel_width && slot->height == d.pixel_height &&
-           slot->colour_scheme == d.color_scheme && slot->payload_len == geometry->total_bytes;
+           slot->colour_scheme == d.color_scheme && slot->payload_len == geometry->total_bytes &&
+           (info->backend != OD_FLASH_BACKEND_SD_CARD || od_store_esp_frame_fits(geometry->total_bytes));
 }
 
 extern "C" bool od_display_from_slot_arm(uint8_t index) {
     od_color_geometry_t geometry;
     od_store_slot_t slot;
     if (displayHardwareBusy() || od_watchdog_app_safe_mode() ||
-        (!displayUsesNativeDriver() && od_display_needs_migration()) ||
-        !compatibleSlot(index, &geometry, &slot)) {
+        (!displayUsesNativeDriver() && od_display_needs_migration())) {
         return false;
     }
+    od_flash_store_wake();
+    const bool compatible = compatibleSlot(index, &geometry, &slot);
+    od_flash_store_sleep();
+    if (!compatible) return false;
     if (pendingSlot >= 0) {
         od_action_slot_done(od_hal_uptime_ms());
     }
@@ -1515,18 +1536,18 @@ void displayServicePendingSlot(void) {
     od_color_geometry_t geometry;
     od_store_slot_t slot;
     uint8_t *frame = nullptr;
-    uint32_t size;
+    uint32_t size = 0u;
+    bool loaded = false;
     bool ok = false;
     bool completed = false;
-    if (!compatibleSlot(index, &geometry, &slot)) {
-        goto cleanup;
+    od_flash_store_wake();
+    if (compatibleSlot(index, &geometry, &slot)) {
+        size = geometry.total_bytes;
+        frame = od_store_esp_alloc_frame(size);
+        loaded = frame != nullptr && od_store_read(index, 0u, frame, size);
     }
-
-    size = geometry.total_bytes;
-    frame = od_store_esp_alloc_frame(size);
-    if (frame == nullptr || !od_store_read(index, 0u, frame, size)) {
-        goto cleanup;
-    }
+    od_flash_store_sleep();
+    if (!loaded) goto cleanup;
 
     od_xfer_app_set_displayed_etag(0u);
     if (!od_xfer_app_begin_full(&geometry) ||

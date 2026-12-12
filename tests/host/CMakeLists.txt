@@ -1547,7 +1547,8 @@ else()
 endif()
 
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
-add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp
+add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp
+    ../../targets/esp32-idf/src/od_cardstore.cpp
     ../../shared/core/od_slideshow.c
     ../../targets/esp32-idf/src/od_action_app_esp.cpp
     ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
@@ -1626,8 +1627,12 @@ add_test(NAME esp32_raw_close_for_unswitched_sd COMMAND od_esp32_panel_candidate
 
 foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
+        ../../targets/esp32-idf/src/config_parser.cpp
         ../../targets/esp32-idf/src/od_display_esp.cpp
         ../../targets/esp32-idf/src/od_sd_esp.cpp
+        ../../shared/core/od_config.c
+        ../../shared/core/od_config_log.c
+        ../../shared/core/od_config_tlv.c
         ${OD_SHARED_SOURCES_APP_SD_RECORD}
         od_log_test_stub.c)
     target_include_directories(${sd_test_target} PRIVATE
@@ -1644,6 +1649,39 @@ add_test(NAME esp32_sd_mount COMMAND od_esp32_sd_test mount)
 add_test(NAME esp32_sd_detect COMMAND od_esp32_sd_test detect)
 add_test(NAME esp32_sd_panel COMMAND od_esp32_sd_test panel)
 add_test(NAME esp32_sd_sleep COMMAND od_esp32_sd_test sleep)
+add_test(NAME esp32_sd_bounds COMMAND od_esp32_sd_test bounds)
+add_test(NAME esp32_sd_loss COMMAND od_esp32_sd_test loss)
+add_test(NAME esp32_sd_policy_reload COMMAND od_esp32_sd_test policy_reload)
+
+add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
+    ../../targets/esp32-idf/src/od_inflate_app.cpp
+    ../../targets/esp32-idf/src/od_cardstore.cpp
+    ../../targets/esp32-idf/src/od_store_esp.cpp
+    ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+    ../../targets/esp32-idf/src/display_service.cpp
+    ../../targets/esp32-idf/src/communication.cpp
+    ../../targets/esp32-idf/src/od_cmd_reply.cpp
+    ../../targets/esp32-idf/src/session_guard.cpp
+    ${OD_SHARED_SOURCES_APP_FLASH}
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ${OD_SHARED_SOURCES_APP_SD_RECORD}
+    ${OD_SHARED_SOURCES_APP_XFER}
+    ../../shared/core/od_slideshow.c
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_txq.c
+    nvs_empty_test_stub.c)
+target_include_directories(od_esp32_cardstore_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+target_compile_definitions(od_esp32_cardstore_test PRIVATE
+    OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+    OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_USE_TINFL=0)
+target_compile_options(od_esp32_cardstore_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_cardstore_test PRIVATE -Wl,--gc-sections)
+target_link_libraries(od_esp32_cardstore_test PRIVATE od_shared)
+foreach(card_test IN ITEMS list upload display cache reset interrupted deferred_boot read_only display_heap)
+    add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
+endforeach()
 
 add_executable(od_esp32_sleep_hold_test esp32_sleep_hold_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/sleep_hold.cpp od_log_test_stub.c)

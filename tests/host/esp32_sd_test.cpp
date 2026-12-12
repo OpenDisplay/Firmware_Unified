@@ -1,10 +1,13 @@
+#include "config_parser.h"
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "diskio_impl.h"
-#include "diskio_sdmmc.h"
 #include "display_native.h"
 #include "display_service.h"
+#include "od_action.h"
+#include "od_cardstore.h"
 #include "od_config.h"
+#include "od_config_store.h"
 #include "od_controller_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
@@ -37,6 +40,11 @@ struct od_config globalConfig;
 volatile uint8_t pwrmgmState;
 volatile bool epdRefreshInProgress;
 uint32_t pwrmgmOffDeadlineMs;
+uint8_t activeLedInstance;
+char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
+uint8_t wifiEncryptionType;
+uint16_t wifiServerPort;
+bool wifiConfigured;
 
 namespace {
 constexpr int kOff = 0;
@@ -50,11 +58,15 @@ uint64_t reserved_gpio;
 spi_device_handle_t sd_device;
 FATFS *filesystem;
 bool disk_registered;
+const ff_diskio_impl_t *disk_ops;
+uint32_t volume_start, volume_sectors;
+bool probe_outside_card, status_failed;
+unsigned status_checks, before_unmounts, config_reads;
 unsigned card_inits, cmd0s, root_reads, clocks, detect_reads_before_clock, cmd0s_at_panel_open;
 int card_cs, panel_cs_level, panel_cs2_level, power_at_clock;
 int observed_power_pin;
 int expected_idle_r1;
-bool fail_attach, fail_init, fail_sector_read, fail_mount, gpt;
+bool fail_attach, fail_init, fail_sector_read, fail_mount, gpt, write_protected;
 BYTE fat_type;
 
 const uint8_t nor_record[32] = {0, 0, 0xff, 1, 15, 14, 12, 0xff, 0, 0, 0, 0, 13, 0xff, 0xff};
@@ -97,9 +109,14 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     sd_device = nullptr;
     filesystem = nullptr;
     disk_registered = false;
+    disk_ops = nullptr;
+    volume_start = 0;
+    volume_sectors = 0x10000;
+    probe_outside_card = status_failed = false;
+    status_checks = before_unmounts = config_reads = 0;
     card_inits = cmd0s = root_reads = clocks = cmd0s_at_panel_open = 0;
     observed_power_pin = -1;
-    fail_attach = fail_init = fail_sector_read = fail_mount = gpt = false;
+    fail_attach = fail_init = fail_sector_read = fail_mount = gpt = write_protected = false;
     fat_type = FS_FAT32;
     expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
     fake_esp32_input_level = 0;
@@ -274,7 +291,9 @@ void mount()
     CHECK(od_sd_esp_mount(true) != nullptr);
     CHECK(!display_active && pwrmgmState == kOff && rail_offs == off_before + 1);
     CHECK(clocks > 0 && od_sd_esp_mount(true) == nullptr);
+    CHECK(od_sd_esp_transaction_active());
     od_sd_esp_yield();
+    CHECK(!od_sd_esp_transaction_active() && before_unmounts == 1u);
     check_parked(globalConfig.flash_configs[0]);
     xfer_active = false;
 
@@ -288,13 +307,81 @@ void mount()
     CHECK(od_sd_esp_mount(false) == nullptr);
     check_parked(globalConfig.flash_configs[0]);
     fat_type = FS_FAT32;
-    for (bool *failure : {&fail_attach, &fail_init, &fail_sector_read, &fail_mount, &gpt}) {
+    for (bool *failure : {&fail_attach, &fail_init, &fail_sector_read, &fail_mount, &gpt, &write_protected}) {
         *failure = true;
         CHECK(od_sd_esp_mount(false) == nullptr);
         check_parked(globalConfig.flash_configs[0]);
         *failure = false;
     }
     CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+}
+
+void bounds()
+{
+    setup();
+    volume_start = 8;
+    volume_sectors = 64;
+    probe_outside_card = true;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(false) != nullptr);
+    CHECK(!od_sd_esp_transaction_active());
+    uint64_t capacity;
+    uint32_t serial;
+    od_sd_esp_volume(capacity, serial);
+    CHECK(capacity == 64 * 512 && serial == 123u);
+    BYTE sector[512];
+    CHECK(disk_ops->read(0, sector, volume_start, 1) == RES_OK);
+    CHECK(disk_ops->write(0, sector, volume_start + volume_sectors - 1, 1) == RES_OK);
+    CHECK(disk_ops->read(0, sector, volume_start - 1, 1) == RES_PARERR);
+    CHECK(disk_ops->read(0, sector, volume_start + volume_sectors, 1) == RES_PARERR);
+    CHECK(disk_ops->write(0, sector, volume_start + volume_sectors - 1, 2) == RES_PARERR);
+    od_sd_esp_yield();
+    check_parked(globalConfig.flash_configs[0]);
+
+    // The VBR alone fits, but its volume extends past the end of the card.
+    volume_sectors = 0x10000;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    check_parked(globalConfig.flash_configs[0]);
+}
+
+void loss()
+{
+    setup();
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(true) != nullptr && od_sd_esp_mounted_present());
+    const auto before_detect = od_sd_esp_card_changes();
+    fake_esp32_input_level = 1;
+    CHECK(!od_sd_esp_mounted_present() && status_checks == 1u);
+    CHECK(disk_ops->status(0) == STA_NOINIT);
+    fake_esp32_input_level = 0;
+    CHECK(!od_sd_esp_mounted_present() && od_sd_esp_card_changes() == before_detect + 1u);
+    od_sd_esp_yield();
+
+    setup(unswitched_sd);
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(true) != nullptr && od_sd_esp_mounted_present());
+    const auto before_status = od_sd_esp_card_changes();
+    status_failed = true;
+    CHECK(!od_sd_esp_mounted_present() && status_checks == 2u);
+    status_failed = false;
+    CHECK(!od_sd_esp_mounted_present() && status_checks == 2u);
+    CHECK(od_sd_esp_card_changes() == before_status + 1u);
+    od_sd_esp_yield();
+}
+
+void policy_reload()
+{
+    setup();
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(true) != nullptr);
+    configChangedBySecurityPolicy();
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 0u && globalConfig.loaded && od_sd_esp_transaction_active());
+    od_sd_esp_yield();
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 1u && !globalConfig.loaded);
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 1u);
 }
 
 void detect()
@@ -576,7 +663,14 @@ esp_err_t sdspi_host_remove_device(sdspi_dev_handle_t handle)
 }
 esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
 {
-    CHECK(handle == 11 && cmd->opcode == MMC_GO_IDLE_STATE);
+    CHECK(handle == 11);
+    if (cmd->opcode == MMC_SEND_CSD) {
+        CHECK(cmd->datalen == 16);
+        std::memset(cmd->data, 0, 16);
+        static_cast<uint8_t *>(cmd->data)[14] = write_protected ? 0x10 : 0;
+        return ESP_OK;
+    }
+    CHECK(cmd->opcode == MMC_GO_IDLE_STATE);
     ++cmd0s;
     clock_card(80, false);
     clock_card(48, true);
@@ -588,16 +682,22 @@ esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)
 {
     ++card_inits;
     sdmmc_command_t cmd = {};
-    CHECK(sdspi_host_do_transaction(host->slot, &cmd) == ESP_OK);
+    CHECK(host->do_transaction(host->slot, &cmd) == ESP_OK);
     card->csd.sector_size = 512;
+    card->csd.capacity = 0x10000;
     return fail_init ? ESP_FAIL : ESP_OK;
 }
 esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *buf, size_t lba, size_t count)
 {
-    CHECK(lba == 1 && count == 1);
     if (fail_sector_read) return ESP_FAIL;
+    CHECK(count == 1);
     std::memset(buf, 0, 512);
-    if (gpt) std::memcpy(buf, "EFI PART", 8);
+    if (lba == 1 && gpt) std::memcpy(buf, "EFI PART", 8);
+    if (lba == volume_start) {
+        auto *bpb = static_cast<uint8_t *>(buf);
+        for (unsigned i = 0; i < 4; ++i) bpb[32 + i] = volume_sectors >> (8 * i);
+        bpb[fat_type == FS_FAT16 ? 39 : 67] = 123;
+    }
     return ESP_OK;
 }
 esp_err_t ff_diskio_get_drive(BYTE *disk)
@@ -606,15 +706,22 @@ esp_err_t ff_diskio_get_drive(BYTE *disk)
     *disk = 0;
     return ESP_OK;
 }
-void ff_diskio_register_sdmmc(BYTE disk, sdmmc_card_t *)
+esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t) { return ESP_OK; }
+esp_err_t sdmmc_get_status(sdmmc_card_t *)
 {
-    CHECK(disk == 0 && !disk_registered);
-    disk_registered = true;
+    ++status_checks;
+    return status_failed ? ESP_FAIL : ESP_OK;
 }
-void ff_diskio_unregister(BYTE disk)
+void od_cardstore_before_unmount()
 {
-    CHECK(disk == 0 && disk_registered && filesystem == nullptr);
-    disk_registered = false;
+    CHECK(filesystem != nullptr && disk_registered);
+    ++before_unmounts;
+}
+void ff_diskio_register(BYTE disk, const ff_diskio_impl_t *impl)
+{
+    CHECK(disk == 0 && (impl != nullptr) != disk_registered && filesystem == nullptr);
+    disk_ops = impl;
+    disk_registered = impl != nullptr;
 }
 FRESULT f_mount(FATFS *fs, const char *path, BYTE immediate)
 {
@@ -622,6 +729,10 @@ FRESULT f_mount(FATFS *fs, const char *path, BYTE immediate)
     filesystem = fs;
     if (fs == nullptr) return FR_OK;
     fs->fs_type = fat_type;
+    fs->volbase = volume_start;
+    if (probe_outside_card) {
+        CHECK(disk_ops->read(0, fs->win, 0x10000, 1) == RES_PARERR);
+    }
     return fail_mount ? FR_NO_FILESYSTEM : FR_OK;
 }
 FRESULT f_opendir(FF_DIR *dir, const char *path)
@@ -656,5 +767,17 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "detect") == 0) detect();
     else if (std::strcmp(argv[1], "panel") == 0) panel();
     else if (std::strcmp(argv[1], "sleep") == 0) sleep();
+    else if (std::strcmp(argv[1], "bounds") == 0) bounds();
+    else if (std::strcmp(argv[1], "loss") == 0) loss();
+    else if (std::strcmp(argv[1], "policy_reload") == 0) policy_reload();
     else CHECK(false);
 }
+
+enum od_config_store_result od_config_store_load(uint8_t *, uint32_t *)
+{
+    ++config_reads;
+    return OD_CONFIG_STORE_EMPTY;
+}
+void od_controller_esp_reload() {}
+void od_action_reload(uint32_t) {}
+void od_action_reload_retained(uint32_t) {}

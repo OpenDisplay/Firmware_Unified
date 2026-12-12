@@ -1,0 +1,907 @@
+#include "ble_transport.h"
+#include "communication.h"
+#include "config_parser.h"
+#include "boot_screen.h"
+#include "display_native.h"
+#include "display_service.h"
+#include "esp_heap_caps.h"
+#include "esp_partition.h"
+#include "fake_fatfs.h"
+#include "link_owner.h"
+#include "od_action.h"
+#include "od_action_app.h"
+#include "od_claim_mode.h"
+#include "od_dispatch.h"
+#include "od_log.h"
+#include "od_sec2.h"
+#include "od_sensor_bq27220.h"
+#include "od_sensor_sht40.h"
+#include "od_cmd_app.h"
+#include "od_cmd_test_ctx.h"
+#include "od_config.h"
+#include "od_config_store.h"
+#include "od_config_read.h"
+#include "od_controller_esp.h"
+#include "od_core.h"
+#include "od_display.h"
+#include "od_display_esp.h"
+#include "od_epd_esp.h"
+#include "od_flash_app.h"
+#include "od_hal_crypto.h"
+#include "od_hal_time.h"
+#include "od_hal_sleep.h"
+#include "od_odf.h"
+#include "od_pipe.h"
+#include "od_reply.h"
+#include "od_slideshow.h"
+#include "od_sd_esp.h"
+#include "od_spi_raw_app.h"
+#include "od_store_esp.h"
+#include "od_watchdog_app.h"
+#include "od_xfer.h"
+#include "od_zlib_pump.h"
+#include "session_guard.h"
+#include "touch_input.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstring>
+#include <new>
+#include <utility>
+
+using namespace fake_fatfs;
+using Bytes = std::vector<uint8_t>;
+
+struct od_config globalConfig;
+uint32_t displayed_etag;
+volatile uint8_t pwrmgmState;
+uint8_t decompressionChunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
+
+namespace {
+constexpr uint8_t frame[] = {0x81, 0x42};
+constexpr char slot3[] = "/OD/003.ODF";
+constexpr size_t partition_size = 0x1e000;
+
+Volume card;
+std::vector<Bytes> replies;
+const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
+uint32_t now_ms;
+bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
+unsigned boot_draws;
+unsigned reset_warnings;
+unsigned draws, teardowns, cfg_saves;
+unsigned watchdog_feeds;
+esp_partition_t partition = {0, partition_size, false};
+std::array<uint8_t, partition_size> flash;
+
+using Handler = od_cmd_result_t (*)(const od_cmd_ctx_t *, od_span_t);
+
+void idle()
+{
+    assert(!od_store_storing() && !owns_bus() && !transaction());
+}
+
+od_cmd_result_t command(Handler handler, std::initializer_list<uint8_t> body = {})
+{
+    replies.clear();
+    od_tx_reservation_t reservation = {};
+    assert(od_txq_reserve(3, &reservation) == OD_TXQ_OK);
+    const auto ctx = od_test_cmd_ctx(owner, &reservation, body.size() + 2u, false);
+    const auto rc = handler(&ctx, od_span_make(body.begin(), body.size()));
+    od_txq_release(&reservation);
+    (void)od_txq_process();
+    return rc;
+}
+
+void expect(Handler handler, std::initializer_list<uint8_t> body, const Bytes &reply)
+{
+    command(handler, body);
+    assert(!replies.empty() && replies.back() == reply);
+}
+
+Bytes image()
+{
+    Bytes file(OD_ODF_HEADER_SIZE);
+    assert(od_odf_build(&globalConfig.displays[0], od_config_store_crc32(frame, sizeof frame),
+                        od_mut_span_make(file.data(), file.size())));
+    file.insert(file.end(), std::begin(frame), std::end(frame));
+    return file;
+}
+
+void put(const char *name, Bytes file)
+{
+    card.files["/OD"] = {{}, true};
+    card.files[name] = {std::move(file), false};
+}
+
+void setup()
+{
+    idle();
+    od_xfer_reset();
+    od_cmd_flash_clear_arm(&owner);
+    od_slideshow_reset();
+    displayDropPendingSlot();
+    reset();
+    card = {};
+    inserted = &card;
+    now_ms = 0;
+    draws = boot_draws = reset_warnings = teardowns = cfg_saves = watchdog_feeds = 0;
+    flash.fill(0xff);
+    globalConfig = {};
+    globalConfig.loaded = true;
+    globalConfig.display_count = 1;
+    auto &display = globalConfig.displays[0];
+    display.pixel_width = 8u;
+    display.pixel_height = 2u;
+    display.color_scheme = OD_COLOR_SCHEME_MONO;
+    display.transmission_modes = OD_TRANSMISSION_MODE_STREAMING_DECOMPRESSION;
+
+    globalConfig.flash_config_count = 1;
+    auto &sd = globalConfig.flash_configs[0];
+    sd.flash_ic_type = OD_FLASH_IC_SD_CARD;
+    sd.mosi_pin = 9;
+    sd.sck_pin = 7;
+    sd.cs_pin = 14;
+    sd.miso_pin = 8;
+    displayReloadStore();
+}
+
+void info_unmounted()
+{
+    expect(od_cmd_app_flash_info, {}, {0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+    idle();
+}
+
+uint8_t state(uint8_t index)
+{
+    od_store_slot_t slot;
+    assert(od_store_slot(index, &slot));
+    idle();
+    return slot.state;
+}
+
+void list()
+{
+    setup();
+    assert(command(od_cmd_app_flash_info) == OD_CMD_OK);
+    assert((replies.back() == Bytes{0, 0x47, 1, 240, 0, 16, 0, 0, 255, 255, 255, 255, 1}));
+    assert(mounts == 1 && opens == 0);
+    idle();
+
+    auto valid = image();
+    put("/OD/032.ODF", valid);
+    put("/OD/239.ODF", valid);
+    auto bad = valid;
+    bad[18] ^= 1;
+    put("/OD/033.ODF", bad);
+    put("/OD/1.ODF", {1});
+    put("/OD/100.TXT", {2});
+    put("/OD/240.ODF", {3});
+    card.files["/OD/034.ODF"] = {{}, true};
+    card.files["/OD/034.ODF/KEEP.TXT"] = {{4}, false};
+
+    unsigned before = mounts;
+    assert(command(od_cmd_app_flash_list, {32, 7}) == OD_CMD_OK);
+    const auto &page = replies.back();
+    assert(page.size() == 195 && page[2] == 32 && page[3] == 32);
+    assert(page[4] == OD_SLOT_VALID);
+    assert(std::memcmp(page.data() + 5, valid.data() + 20, 4) == 0);
+    assert(page[10] == OD_SLOT_BAD && page[16] == OD_SLOT_FREE && page[22] == OD_SLOT_FREE);
+    assert(page[194] == 0 && mounts == before + 1u && opens <= 32u);
+    idle();
+    assert(command(od_cmd_app_flash_list) == OD_CMD_OK && replies.back()[3] == 0);
+    assert(command(od_cmd_app_flash_list, {224}) == OD_CMD_OK && replies.back().size() == 99);
+    expect(od_cmd_app_flash_list, {240}, {0, 0x48, 0});
+    expect(od_cmd_app_flash_list, {255}, {0, 0x48, 0});
+
+    for (unsigned i = 0; i < 19u; ++i) {
+        auto changed = valid;
+        changed[i] ^= 1;
+        put(slot3, changed);
+        assert(state(3) == OD_SLOT_BAD);
+    }
+    for (size_t len : {size_t{23}, valid.size() - 1, valid.size() + 1}) {
+        bad = valid;
+        bad.resize(len);
+        put(slot3, bad);
+        const unsigned files_opened = opens;
+        assert(state(3) == OD_SLOT_BAD && opens == files_opened);
+    }
+    auto reserved = valid;
+    reserved[19] = 0xff;
+    put(slot3, reserved);
+    assert(state(3) == OD_SLOT_VALID);
+
+    fail_call = call_count + 2;  // Slot 0 is absent, and the following stat fails.
+    assert(command(od_cmd_app_flash_list) == OD_CMD_OK);
+    assert(replies.back().size() == 9 && replies.back()[2] == 1);
+    idle();
+
+    card.capacity = 2 * 4096 + 512;
+    assert(command(od_cmd_app_flash_info) == OD_CMD_OK);
+    assert((replies.back() == Bytes{0, 0x47, 1, 2, 0, 16, 0, 0, 0, 34, 0, 0, 1}));
+    expect(od_cmd_app_flash_preload, {2}, {255, 0x4a});
+    expect(od_cmd_app_flash_erase, {2}, {255, 0x49});
+    expect(od_cmd_app_flash_display, {2}, {255, 0x4b});
+    expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+    assert(!card.files.count("/OD/239.ODF") && !card.files.count("/OD/032.ODF"));
+    assert(card.files.count("/OD/1.ODF") && card.files.count("/OD/100.TXT") &&
+           card.files.count("/OD/240.ODF") && card.files.count("/OD/034.ODF/KEEP.TXT"));
+
+    card.capacity = 4095u;
+    info_unmounted();
+    card.capacity = UINT64_C(1) << 33;
+    card.usable = false;
+    info_unmounted();
+    card.usable = true;
+    inserted = nullptr;
+    info_unmounted();
+    expect(od_cmd_app_flash_list, {}, {255, 0x48});
+    expect(od_cmd_app_flash_preload, {0}, {255, 0x4a});
+    before = mounts;
+    expect(od_cmd_app_flash_preload, {255}, {0, 0x4a});
+    assert(mounts == before);
+    idle();
+}
+
+struct Transfer {
+    bool pipe;
+    bool compressed = false;
+
+    uint8_t start_op() const { return pipe ? 0x80 : 0x70; }
+    od_cmd_result_t start() const
+    {
+        return pipe ? command(od_pipe_start, {PIPE_VERSION, static_cast<uint8_t>(compressed ? PIPE_FLAG_COMPRESSED : 0u),
+                                               1, 1, 244, 0, 2, 0, 0, 0})
+                    : command(od_xfer_direct_start);
+    }
+    od_cmd_result_t data(bool short_frame = false) const
+    {
+        if (short_frame) return pipe ? command(od_pipe_data, {0, 0x18})
+                                     : command(od_xfer_data, {frame[0]});
+        if (compressed) {
+            return command(od_pipe_data, {0, 0x18, 0x95, 0x6b, 0x74, 0x02, 0, 1, 0x46, 0, 0xc4});
+        }
+        return pipe ? command(od_pipe_data, {0, frame[0], frame[1]})
+                    : command(od_xfer_data, {frame[0], frame[1]});
+    }
+    void end(uint8_t completion) const
+    {
+        command(pipe ? od_pipe_end : od_xfer_end);
+        assert(!replies.empty() && (replies.back() == Bytes{0, completion}));
+        idle();
+    }
+};
+
+void preload()
+{
+    expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, 3});
+    idle();
+}
+
+void upload()
+{
+    for (const auto transfer : {Transfer{false}, Transfer{true, true}}) {
+        setup();
+        put(slot3, image());
+        preload();
+        assert(transfer.start() == OD_CMD_OK && transaction() && od_store_storing());
+        assert(card.files.at(slot3).data.size() == image().size());
+        assert(card.files.at(slot3).data[0] == 0);
+        const unsigned start_calls = call_count;
+        const unsigned mount_count = mounts;
+        assert(command(od_cmd_app_flash_info) == OD_CMD_OK && replies.back()[2] == 1);
+        expect(od_cmd_app_flash_list, {}, {255, 0x48});
+        expect(od_cmd_app_flash_erase, {3}, {255, 0x49});
+        assert(mounts == mount_count && transaction());
+        assert(transfer.data() == OD_CMD_OK && transaction());
+        const unsigned data_calls = call_count;
+        transfer.end(0x73);
+        const unsigned end_calls = call_count;
+        assert(draws == 0 && card.files.at(slot3).data == image());
+
+        for (unsigned failure = 1; failure <= end_calls; ++failure) {
+            setup();
+            put(slot3, image());
+            preload();
+            fail_call = failure;
+            const auto started = transfer.start();
+            if (failure <= start_calls) {
+                assert(started == OD_CMD_NACK);
+                assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+                if (failure > 3u) assert(!card.files.count(slot3));
+            } else {
+                assert(started == OD_CMD_OK);
+                const auto accepted = transfer.data();
+                if (failure > data_calls) {
+                    assert(accepted == OD_CMD_OK);
+                    transfer.end(0x74);
+                }
+                assert(!card.files.count(slot3));
+            }
+            idle();
+            assert(draws == 0);
+        }
+
+        setup();
+        card.writable = OD_ODF_HEADER_SIZE + sizeof frame - 1;
+        preload();
+        assert(transfer.start() == OD_CMD_NACK);
+        assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+        assert(!card.files.count(slot3));
+        idle();
+        assert(command(od_cmd_app_flash_info) == OD_CMD_OK && replies.back()[2] == 1);
+        assert(transfer.start() == OD_CMD_OK && display_active);
+        od_xfer_reset();
+
+        setup();
+        put(slot3, image());
+        preload();
+        no_file_memory = true;
+        assert(transfer.start() == OD_CMD_NACK);
+        no_file_memory = false;
+        assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+        assert(card.files.at(slot3).data == image());
+        idle();
+
+        setup();
+        preload();
+        inserted = nullptr;
+        assert(transfer.start() == OD_CMD_NACK);
+        assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+        idle();
+
+        setup();
+        preload();
+        assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+        inserted = nullptr;
+        transfer.end(0x74);
+        inserted = &card;
+        assert(state(3) == OD_SLOT_BAD);
+
+        for (unsigned ending = 0; ending < 8; ++ending) {
+            setup();
+            preload();
+            if (ending == 7) reject_reply = true;
+            const auto started = transfer.start();
+            reject_reply = false;
+            if (ending == 7) {
+                assert(started == OD_CMD_NACK && !card.files.count(slot3));
+                idle();
+                continue;
+            }
+            assert(started == OD_CMD_OK);
+            assert(transfer.data(true) == OD_CMD_OK);
+            if (ending == 0) {
+                od_xfer_reset();
+            } else if (ending == 1) {
+                abortToKnownState("owner disconnected", false, linkOwnerId());
+                assert(teardowns == 1);
+            } else if (ending == 2) {
+                inserted = nullptr;
+                expect(od_cmd_app_flash_info, {}, {0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+                now_ms += 1000;
+                checkTransferTimeouts();
+                assert(!od_xfer_active());
+                assert(card.files.at(slot3).data[0] == 0);
+                inserted = &card;
+                assert(state(3) == OD_SLOT_BAD);
+            } else if (ending == 3) {
+                now_ms = 900001;
+                checkTransferTimeouts();
+                assert(teardowns == 1 && !od_xfer_active());
+            } else if (ending == 4) {
+                assert(command(transfer.pipe ? od_pipe_end : od_xfer_end) == OD_CMD_NACK);
+            } else if (ending == 5) {
+                fail_call = call_count + 2;  // Fail unlink after abort closes the file.
+                od_xfer_reset();
+                assert(state(3) == OD_SLOT_BAD);
+            } else {
+                inserted = nullptr;
+                command(transfer.pipe ? od_pipe_end : od_xfer_end);
+                assert(std::find(replies.begin(), replies.end(), Bytes{0, 0x73}) == replies.end());
+                inserted = &card;
+                assert(state(3) == OD_SLOT_BAD);
+            }
+            idle();
+            if (ending != 2 && ending != 5 && ending != 6) assert(!card.files.count(slot3));
+        }
+    }
+
+    setup();
+    const Transfer plain_pipe{true};
+    preload();
+    assert(plain_pipe.start() == OD_CMD_OK);
+    assert(plain_pipe.data() == OD_CMD_OK && (replies.back() == Bytes{0, 0x73}));
+    assert(card.files.at(slot3).data == image() && draws == 0);
+    idle();
+}
+
+void display()
+{
+    setup();
+    put(slot3, image());
+    unsigned before = mounts;
+    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+    assert(draws == 0 && displaySlotPending() && mounts == before + 1);
+    idle();
+    displayServicePendingSlot();
+    assert(draws == 1 && mounts == before + 2 && !displaySlotPending());
+    idle();
+
+    card.files.at(slot3).data.back() ^= 1;
+    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+    displayServicePendingSlot();
+    assert(draws == 1 && state(3) == OD_SLOT_VALID);
+
+    put(slot3, image());
+    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+    short_read_call = call_count + 8;  // Payload read after checking the header on replay.
+    displayServicePendingSlot();
+    assert(draws == 1 && call_count > short_read_call);
+    idle();
+
+    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+    no_memory = true;
+    displayServicePendingSlot();
+    no_memory = false;
+    assert(draws == 1);
+    idle();
+
+    card.files.at(slot3).data[0] = 0;
+    expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
+    idle();
+}
+
+bool playable(unsigned index)
+{
+    uint8_t mask[30];
+    assert(od_store_playable(od_mut_span_make(mask, sizeof mask)) == 240);
+    idle();
+    return (mask[index / 8] & (1u << (index % 8))) != 0;
+}
+
+void cache()
+{
+    setup();
+    put(slot3, image());
+    assert(playable(3) && directory_reads == 2);
+    unsigned scans = directory_reads;
+    put("/OD/004.ODF", image());
+    assert(!playable(4) && directory_reads == scans);
+
+    Volume swapped = card;
+    swapped.serial++;
+    inserted = &swapped;
+    assert(playable(4) && directory_reads > scans);
+    scans = directory_reads;
+    swapped.files.erase("/OD/004.ODF");
+    ++changes;
+    assert(!playable(4) && directory_reads > scans);
+    scans = directory_reads;
+
+    inserted = &card;
+    card.serial = swapped.serial;
+    displayReloadStore();  // Config reload and boot/wake use the same entry point.
+    assert(playable(4) && directory_reads > scans);
+    scans = directory_reads;
+    card.files.at(slot3).data[0] = 0;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    assert(od_slideshow_cursor() == 4 && !playable(3) && directory_reads == scans);
+    displayServicePendingSlot();
+    assert(draws == 1);
+
+    const Transfer direct{false};
+    preload();
+    assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+    direct.end(0x73);
+    assert(playable(3) && directory_reads == scans);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+    assert(od_slideshow_cursor() == 3);
+    displayServicePendingSlot();
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV));
+    assert(od_slideshow_cursor() == 4);
+    displayServicePendingSlot();
+    assert(draws == 3);
+    expect(od_cmd_app_flash_erase, {3}, {0, 0x49, 3});
+    assert(!playable(3) && directory_reads == scans);
+    expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+    scans = directory_reads;  // ERASE_ALL walks the directory itself.
+    assert(!playable(4) && directory_reads == scans);
+    idle();
+}
+
+od_cmd_result_t config_write()
+{
+    return command([](const od_cmd_ctx_t *ctx, od_span_t) {
+        uint8_t packet = 0x20;
+        return handleWriteConfig(ctx, &packet, 1);
+    });
+}
+
+void reset_store()
+{
+    setup();
+    put(slot3, image());
+    put("/OD/007.ODF", {0});
+    put("/OD/239.ODF", {1});
+    put("/OD/240.ODF", {2});
+    put("/OD/NOTES.TXT", {3});
+    expect(od_cmd_app_flash_preload, {7}, {0, 0x4a, 7});
+    const Transfer direct{false};
+    assert(direct.start() == OD_CMD_OK);
+    assert(config_write() == OD_CMD_NACK);
+    assert((replies.back() == Bytes{255, 0x41, OD_ERR_CONFIG_WRITE_BUSY, 0}));
+    assert(cfg_saves == 0 && transaction() && card.files.count(slot3));
+    od_xfer_reset();
+    preload();
+    assert(config_write() == OD_CMD_OK && cfg_saves == 1);
+    assert(state(3) == OD_SLOT_BAD && card.files.count(slot3));
+    assert(direct.start() == OD_CMD_NACK);
+    assert((replies.back() == Bytes{255, 0x70, OD_ERR_STORE_FAILED, 0}));
+    idle();
+
+    flash.fill(0);
+    assert(od_store_esp_erase_partition());
+    assert(std::all_of(flash.begin(), flash.end(), [](uint8_t v) { return v == 0xff; }));
+    assert(card.files.size() == 3 && card.files.count("/OD/NOTES.TXT") &&
+           card.files.count("/OD/240.ODF"));
+    card.files.erase("/OD/NOTES.TXT");
+    card.files.erase("/OD/240.ODF");
+    put(slot3, image());
+    inserted = nullptr;
+    assert(od_store_esp_erase_partition() && card.files.count(slot3));
+    inserted = &card;
+    assert(od_store_esp_erase_partition() && card.files.empty());
+    card.files["/OD"] = {{17}, false};
+    assert(od_store_esp_erase_partition() && card.files.at("/OD").data == Bytes{17});
+
+    put(slot3, image());
+    put("/OD/007.ODF", image());
+    fail_call = call_count + 3;  // Fail unlink of slot 3.
+    flash.back() = 0;
+    assert(!od_store_esp_erase_partition());
+    assert(card.files.count(slot3) && !card.files.count("/OD/007.ODF") && flash.back() == 0xff);
+    idle();
+}
+
+void panel_interrupts_upload()
+{
+    for (const auto transfer : {Transfer{false}, Transfer{true, true}}) {
+        setup();
+        preload();
+        assert(transfer.start() == OD_CMD_OK && transfer.data(true) == OD_CMD_OK);
+        initDisplay();
+        const bool ended = !od_xfer_active();
+        assert(transfer.data() == OD_CMD_NACK);
+        assert(command(transfer.pipe ? od_pipe_end : od_xfer_end) == OD_CMD_NACK);
+        const uint8_t end_op = transfer.pipe ? 0x82 : 0x72;
+        assert((replies.back() == Bytes{255, end_op}));
+        assert(ended && boot_draws == 1);
+        assert(abandoned_files == 0u && state(3) == OD_SLOT_FREE);
+        preload();
+        assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+        transfer.end(0x73);
+        assert(state(3) == OD_SLOT_VALID);
+    }
+}
+
+void deferred_boot()
+{
+    for (bool abandon : {false, true}) {
+        setup();
+        const Transfer direct{false};
+        preload();
+        assert(direct.start() == OD_CMD_OK && direct.data(true) == OD_CMD_OK);
+
+        bool pending = true;
+        displayServiceDeferredStartup(pending);
+        assert(pending && boot_draws == 0 && transaction());
+        if (abandon) {
+            now_ms += 900001;
+            checkTransferTimeouts();
+            assert(teardowns == 1 && state(3) == OD_SLOT_FREE);
+        } else {
+            expect(od_xfer_data, {frame[1]}, {0, 0x71});
+            direct.end(0x73);
+        }
+        displayServiceDeferredStartup(pending);
+        assert(!pending && boot_draws == 1);
+        displayServiceDeferredStartup(pending);
+        assert(boot_draws == 1);
+    }
+
+    setup();
+    const Transfer direct{false};
+    assert(direct.start() == OD_CMD_OK && od_xfer_active() && !od_store_storing());
+    bool pending = true;
+    displayServiceDeferredStartup(pending);
+    assert(!pending && boot_draws == 1);
+}
+
+void erase_read_only()
+{
+    setup();
+    put(slot3, image());
+    card.files.at(slot3).read_only = true;
+    expect(od_cmd_app_flash_erase, {3}, {0, 0x49, 3});
+    assert(state(3) == OD_SLOT_FREE);
+
+    put(slot3, image());
+    card.files.at(slot3).read_only = true;
+    const Transfer direct{false};
+    preload();
+    assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+    direct.end(0x73);
+    assert(state(3) == OD_SLOT_VALID && !card.files.at(slot3).read_only);
+
+    for (bool reset : {false, true}) {
+        for (unsigned fail : {0u, 3u, 4u}) { // No failure, f_chmod failure, f_unlink failure.
+            setup();
+            put(slot3, image());
+            put("/OD/007.ODF", image());
+            put("/OD/NOTES.TXT", {0x77});
+            for (auto &entry : card.files) {
+                if (!entry.second.directory) entry.second.read_only = true;
+            }
+            if (fail != 0u) fail_call = call_count + fail;
+            if (reset) {
+                assert(od_store_esp_erase_partition() == !fail);
+                assert(reset_warnings == (fail != 0u ? 1u : 0u));
+            } else if (fail) {
+                expect(od_cmd_app_flash_erase, {255}, {255, 0x49});
+            } else {
+                expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+            }
+            assert(card.files.count(slot3) == (fail ? 1u : 0u));
+            if (fail != 0u) assert(card.files.at(slot3).read_only == (fail == 3u));
+            assert(!card.files.count("/OD/007.ODF"));
+            assert(card.files.at("/OD/NOTES.TXT").read_only);
+            idle();
+        }
+    }
+}
+
+void display_heap()
+{
+    setup();
+    put(slot3, image());
+    tight_draw_heap = true;
+    expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
+    idle();
+    assert(!displaySlotPending());
+    tight_draw_heap = false;
+    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+    displayServicePendingSlot();
+    assert(draws == 1);
+}
+
+} // namespace
+
+void *operator new(size_t size, const std::nothrow_t &) noexcept
+{
+    if (no_file_memory) return nullptr;
+    try {
+        return ::operator new(size);
+    } catch (const std::bad_alloc &) {
+        return nullptr;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    const std::string test = argv[1];
+    if (test == "list") list();
+    else if (test == "upload") upload();
+    else if (test == "display") display();
+    else if (test == "cache") cache();
+    else if (test == "reset") reset_store();
+    else if (test == "interrupted") panel_interrupts_upload();
+    else if (test == "read_only") erase_read_only();
+    else if (test == "deferred_boot") deferred_boot();
+    else if (test == "display_heap") display_heap();
+    else assert(false);
+}
+
+bool od_display_needs_migration() { return false; }
+bool od_display_active() { return display_active; }
+void od_display_abort() { display_active = false; }
+bool opendisplay_display_spi_raw_is_open() { return false; }
+bool epdSessionIsWarm() { return false; }
+void epdSessionForceOff() { display_active = false; }
+const struct od_controller_desc *od_controller_esp()
+{
+    static const struct od_controller_desc controller = {};
+    return &controller;
+}
+bool od_watchdog_app_safe_mode() { return false; }
+void od_watchdog_app_service() { ++watchdog_feeds; }
+void od_watchdog_app_phase(uint8_t) {}
+bool od_epd_esp_faulted() { return false; }
+
+od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
+{
+    idle();
+    assert(!display_active && geometry->total_bytes == sizeof frame);
+    display_active = true;
+    return OD_DISPLAY_OK;
+}
+bool od_display_write(uint32_t offset, const uint8_t *data, size_t len)
+{
+    assert(display_active && offset == 0 && len == sizeof frame);
+    assert(std::memcmp(data, frame, len) == 0);
+    return true;
+}
+bool od_display_refresh(uint8_t mode)
+{
+    assert(display_active && mode == 0);
+    display_active = false;
+    ++draws;
+    return true;
+}
+
+void touchSuspendForUpload() {}
+void touchResumeAfterUpload() {}
+void touchSuspendForEpdRefresh() {}
+void touchResumeAfterEpdRefresh() {}
+void linkStampRefreshEnd() {}
+void requestAdvertisingRestart() {}
+void od_action_slot_done(uint32_t) {}
+bool od_action_app_display_busy() { return displaySlotPending(); }
+bool native_init_failed() { std::abort(); }
+void native_prepare_hardware() { std::abort(); }
+void native_direct_write_reset() { std::abort(); }
+bool native_direct_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
+bool native_partial_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
+bool native_partial_refresh(int) { std::abort(); }
+bool native_drive_refresh(uint8_t, uint8_t) { std::abort(); }
+bool native_wait_refresh(int) { std::abort(); }
+void native_direct_refresh(int) { std::abort(); }
+void displayRailAcquire() { std::abort(); }
+void displayRailRelease(bool) {}
+void displayRailReleaseHold() { std::abort(); }
+
+void displayRequestBootAfterConfigWrite() {}
+void notifyConfigChangedOverBle() {}
+void deepSleepClearRtcCycle() {}
+bool od_sd_esp_owns_idle_pin(uint8_t) { return false; }
+void sleepHoldReload(const SystemConfig &, uint8_t) {}
+void initWiFi(bool) {}
+bool lanTlsSessionEstablished() { return false; }
+bool saveConfig(uint8_t *, uint32_t) { ++cfg_saves; return true; }
+bool loadGlobalConfig(bool)
+{
+    globalConfig.displays[0].row_order ^= 1;
+    return true;
+}
+void od_controller_esp_describe(const struct DisplayConfig *, struct od_controller_desc *out)
+{
+    *out = *od_controller_esp();
+}
+
+bool od_hal_radio_tag_is_live(od_origin_t, uint32_t) { return true; }
+od_radio_result_t od_hal_radio_send(od_origin_t, uint32_t, const uint8_t *data, uint16_t len)
+{
+    if (data[0] == 0 && data[1] == 0x73) idle();
+    replies.emplace_back(data, data + len);
+    return OD_RADIO_SENT;
+}
+void od_txq_app_dropped(const od_reply_t *, uint16_t, od_radio_result_t) { std::abort(); }
+uint32_t od_hal_uptime_ms() { return now_ms; }
+void od_hal_delay_ms(uint32_t ms) { now_ms += ms; }
+
+od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *data,
+                         uint16_t len)
+{
+    if (reject_reply) return OD_TXQ_INVARIANT;
+    return od_txq_commit(r, rp, data, len);
+}
+od_txq_status_t od_reply_refusal(od_tx_reservation_t *r, const od_reply_t *rp,
+                                 const uint8_t *data, uint16_t len)
+{
+    return od_reply(r, rp, data, len);
+}
+od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,
+                               const uint8_t *data, uint16_t len)
+{
+    return od_reply(r, rp, data, len);
+}
+
+LinkId linkOwnerId() { return {OWNER_BLE, 1, 0}; }
+BleTransport ble;
+bool BleTransport::instanceLive(uint16_t, uint16_t) const { return false; }
+bool BleTransport::disconnect(uint16_t, uint16_t) { std::abort(); }
+void wifiLanDropOwnedSocket() { std::abort(); }
+void opendisplay_display_spi_raw_close() {}
+void touchForceResume() {}
+void linkRelease(LinkId)
+{
+    idle();
+    ++teardowns;
+}
+void od_core_reset()
+{
+    od_xfer_reset();
+    od_txq_reset();
+}
+
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
+{
+    std::memset(buf, 0, len);
+    return OD_HAL_CRYPTO_OK;
+}
+
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t,
+                                                esp_partition_subtype_t, const char *)
+{
+    return &partition;
+}
+esp_err_t esp_partition_read(const esp_partition_t *, size_t offset, void *dst, size_t size)
+{
+    std::memcpy(dst, flash.data() + offset, size);
+    return ESP_OK;
+}
+esp_err_t esp_partition_write(const esp_partition_t *, size_t offset, const void *src, size_t size)
+{
+    std::memcpy(flash.data() + offset, src, size);
+    return ESP_OK;
+}
+esp_err_t esp_partition_erase_range(const esp_partition_t *, size_t offset, size_t size)
+{
+    std::memset(flash.data() + offset, 0xff, size);
+    return ESP_OK;
+}
+size_t heap_caps_get_largest_free_block(uint32_t)
+{
+    return tight_draw_heap && owns_bus() && opens != 0 ? sizeof frame - 1 : 1024 * 1024;
+}
+void *heap_caps_malloc(size_t size, uint32_t) { return no_memory ? nullptr : std::malloc(size); }
+void heap_caps_free(void *ptr) { std::free(ptr); }
+
+bool od_display_partial_available() { return false; }
+bool native_partial_supported() { return false; }
+bool native_partial_prepare(uint16_t, uint16_t, uint16_t, uint16_t) { std::abort(); }
+od_display_rc_t od_display_begin_partial(uint16_t, uint16_t, uint16_t, uint16_t, uint32_t)
+{
+    std::abort();
+}
+void od_log_flush() {}
+void _od_log(int level, const char *fmt, ...)
+{
+    if (std::strcmp(fmt, "factory reset: SD slot erase incomplete") == 0) {
+        assert(level == OD_LOG_WARN);
+        ++reset_warnings;
+    }
+}
+
+void od_log_hex_line(char *, size_t, const char *, const uint8_t *, uint16_t) {}
+od_frame_outcome_t od_dispatch_frame(const od_reply_t *, od_span_t) { std::abort(); }
+bool od_claim_mode_active() { return false; }
+bool od_claim_mode_defer_boot_screen() { return false; }
+bool od_sec2_dfu_needs_unlock() { return false; }
+od_txq_status_t od_config_read_start(const od_reply_t *, od_tx_reservation_t *,
+                                     const uint8_t *, uint32_t)
+{
+    std::abort();
+}
+void resetChunkedWriteState() {}
+void od_sensor_bq27220_init(const od_config *) { std::abort(); }
+bool od_sensor_bq27220_is_configured(const od_config *) { std::abort(); }
+void od_sensor_bq27220_poll(const od_config *, uint32_t) { std::abort(); }
+float od_sensor_bq27220_voltage_volts() { std::abort(); }
+void od_sensor_sht40_init(const od_config *) { std::abort(); }
+void od_sensor_sht40_poll(const od_config *, uint32_t) { std::abort(); }
+
+bool displayBootConfigDriven()
+{
+    od_sd_esp_yield();
+    ++boot_draws;
+    return true;
+}
+bool writeBootScreenWithQr() { std::abort(); }
+void native_epaper_begin() { std::abort(); }
+void native_full_update() { std::abort(); }
+void native_mark_hw_deinitialized() { std::abort(); }
+void pwrmgm(bool) { std::abort(); }

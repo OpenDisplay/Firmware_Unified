@@ -183,11 +183,19 @@ bool od_slideshow_step(uint8_t effect)
     if (od_xfer_active() || od_store_storing() || od_action_app_display_busy()) {
         return false;
     }
+#if OD_STORE_REPORT_BACKEND
+    od_flash_store_wake();
+#endif
     if (!od_store_status()->mounted) {
         od_slideshow_media_changed();
+#if OD_STORE_REPORT_BACKEND
+        od_flash_store_sleep();
+#endif
         return false;
     }
+#if !OD_STORE_REPORT_BACKEND
     od_flash_store_wake();
+#endif
     if (effect == OD_ACTION_EFF_DISPLAY_PREV) {
         queued = step_prev();
         goto cleanup;

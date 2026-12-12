@@ -11,6 +11,7 @@
 #include "od_action_app.h"
 #include "od_hal_adc.h"
 #include "od_hal_crypto.h"
+#include "od_hal_time.h"
 #include "od_slideshow.h"
 #include "od_xfer.h"
 #include "od_sd_record.h"
@@ -61,6 +62,7 @@ void ledActionStop() { assert(false); }
 float od_hal_adc_die_temp_c(void) { return -999.0f; }
 
 bool od_xfer_active(void) { return false; }
+void od_xfer_replace_active() { assert(false); }
 bool od_action_app_display_busy(void) { return false; }
 
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
@@ -149,6 +151,8 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t off
     std::memset(flash + offset, 0xff, size);
     return ESP_OK;
 }
+
+uint32_t od_hal_uptime_ms() { return 0; }
 
 void od_watchdog_app_service(void)
 {

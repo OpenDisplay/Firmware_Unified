@@ -67,6 +67,15 @@ static void put32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
+/* The removable store samples geometry on the same mount as the command's I/O. */
+#if OD_STORE_REPORT_BACKEND
+#define status_wake() od_flash_store_wake()
+#define status_sleep() od_flash_store_sleep()
+#else
+#define status_wake() ((void)0)
+#define status_sleep() ((void)0)
+#endif
+
 od_cmd_result_t od_cmd_app_flash_info(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     const od_store_info_t *st = od_store_status();
@@ -94,17 +103,21 @@ od_cmd_result_t od_cmd_app_flash_info(const od_cmd_ctx_t *ctx, od_span_t body)
 
 od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body)
 {
+    status_wake();
     const od_store_info_t *st = od_store_status();
     uint8_t r[LIST_HEADER_SIZE + (OD_FLASH_MAX_SLOTS * SLOT_RECORD_SIZE)];
     uint8_t n = 0u;
 
     const unsigned start = body.n != 0u ? body.p[0] : 0u;
     if (!st->mounted || od_store_storing()) {
+        status_sleep();
         return nack(ctx, CMD_FLASH_LIST);
     }
     r[0] = RESP_ACK;
     r[1] = (uint8_t)CMD_FLASH_LIST;
+#if !OD_STORE_REPORT_BACKEND
     od_flash_store_wake();
+#endif
     for (unsigned i = start; i < st->slot_count && n < OD_FLASH_MAX_SLOTS; i++) {
         od_store_slot_t s;
         uint8_t *e = &r[LIST_HEADER_SIZE + n * SLOT_RECORD_SIZE];
@@ -132,14 +145,18 @@ static od_cmd_result_t ack_slot(const od_cmd_ctx_t *ctx, uint16_t op, uint8_t sl
 
 od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 {
+    status_wake();
     const od_store_info_t *st = od_store_status();
     bool ok;
 
     if (!od_span_valid(body) || body.n < 1u || !st->mounted || od_store_storing() ||
         (body.p[0] != FLASH_ERASE_ALL && body.p[0] >= st->slot_count)) {
+        status_sleep();
         return nack(ctx, CMD_FLASH_ERASE);
     }
+#if !OD_STORE_REPORT_BACKEND
     od_flash_store_wake();
+#endif
     if (body.p[0] == FLASH_ERASE_ALL) {
 #if OD_CAP_SLIDESHOW
         od_slideshow_reset();
@@ -154,7 +171,9 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 
 od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body)
 {
+#if !OD_STORE_REPORT_BACKEND
     const od_store_info_t *st = od_store_status();
+#endif
 
     if (!od_span_valid(body) || body.n < 1u) {
         return nack(ctx, CMD_FLASH_PRELOAD);
@@ -165,6 +184,9 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
         od_cmd_flash_clear_arm(&ctx->rp);
         return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
     }
+#if OD_STORE_REPORT_BACKEND
+    const od_store_info_t *st = od_store_status();
+#endif
     if (!st->mounted || body.p[0] >= st->slot_count) {
         return nack(ctx, CMD_FLASH_PRELOAD);
     }
@@ -177,12 +199,15 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
 
 od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body)
 {
+    status_wake();
     const od_store_info_t *st = od_store_status();
 
     if (!od_span_valid(body) || body.n < 1u || !st->mounted || body.p[0] >= st->slot_count ||
         !od_display_from_slot_arm(body.p[0])) {
+        status_sleep();
         return nack(ctx, CMD_FLASH_DISPLAY);
     }
+    status_sleep();
 #if OD_CAP_SLIDESHOW
     od_slideshow_note_slot(body.p[0]);
 #endif

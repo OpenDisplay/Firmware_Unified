@@ -1,0 +1,270 @@
+#include "fake_fatfs.h"
+
+#include "ff.h"
+#include "od_cardstore.h"
+#include "od_sd_esp.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstring>
+
+namespace fake_fatfs {
+Volume *inserted;
+uint32_t changes;
+unsigned mounts, opens, directory_reads, abandoned_files;
+unsigned fail_call, short_read_call, call_count;
+std::vector<std::string> calls;
+
+namespace {
+Volume *mounted;
+bool uploading;
+unsigned open_files, open_dirs, mount_id;
+
+void validate(const FIL *file)
+{
+    assert(mounted != nullptr && file->entry != nullptr && file->mount_id == mount_id);
+}
+
+bool call(const char *name)
+{
+    assert(mounted != nullptr);
+    calls.emplace_back(name);
+    return ++call_count != fail_call && mounted == inserted;
+}
+
+std::string path(const char *name)
+{
+    assert(std::strncmp(name, "0:/", 3) == 0);
+    return name + 2;
+}
+
+bool directory(const std::string &name)
+{
+    auto entry = mounted->files.find(name);
+    return entry != mounted->files.end() && entry->second.directory;
+}
+
+bool parent_exists(const std::string &name)
+{
+    size_t slash = name.rfind('/');
+    return slash == 0 || directory(name.substr(0, slash));
+}
+
+void fill(FILINFO *info, const std::string &name, const File &file)
+{
+    assert(name.size() < sizeof info->fname);
+    std::strcpy(info->fname, name.c_str());
+    info->fattrib = (file.directory ? AM_DIR : 0) | (file.read_only ? AM_RDO : 0);
+    info->fsize = file.data.size();
+}
+
+size_t room()
+{
+    size_t used = 0;
+    for (const auto &entry : mounted->files) used += entry.second.data.size();
+    return used < mounted->writable ? mounted->writable - used : 0;
+}
+}
+
+bool owns_bus() { return mounted != nullptr; }
+bool transaction() { return uploading; }
+void reset()
+{
+    assert(!owns_bus() && open_files == 0u && open_dirs == 0u);
+    inserted = nullptr;
+    mounts = opens = directory_reads = abandoned_files = 0;
+    fail_call = short_read_call = call_count = 0;
+    calls.clear();
+}
+} // namespace fake_fatfs
+
+using namespace fake_fatfs;
+
+const char *od_sd_esp_mount(bool store_transaction)
+{
+    assert(!owns_bus());
+    ++mounts;
+    if (inserted == nullptr || !inserted->usable) return nullptr;
+    ++mount_id;
+    mounted = inserted;
+    uploading = store_transaction;
+    return "0:";
+}
+
+void od_sd_esp_yield()
+{
+    if (mounted == nullptr) return;
+    od_cardstore_before_unmount();
+    assert(open_dirs == 0);
+    abandoned_files += open_files;
+    open_files = 0;
+    mounted = nullptr;
+    uploading = false;
+}
+
+void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
+{
+    assert(owns_bus());
+    capacity = mounted->capacity;
+    serial = mounted->serial;
+}
+
+bool od_sd_esp_mounted_present() { return owns_bus() && mounted == inserted; }
+uint32_t od_sd_esp_card_changes() { return changes; }
+
+FRESULT f_stat(const char *name, FILINFO *info)
+{
+    if (!call("stat")) return FR_DISK_ERR;
+    auto full = path(name);
+    auto entry = mounted->files.find(full);
+    if (entry == mounted->files.end()) return parent_exists(full) ? FR_NO_FILE : FR_NO_PATH;
+    fill(info, full.substr(full.rfind('/') + 1), entry->second);
+    return FR_OK;
+}
+
+FRESULT f_open(FIL *file, const char *name, BYTE mode)
+{
+    ++opens;
+    if (!call("open")) return FR_DISK_ERR;
+    auto full = path(name);
+    if (!parent_exists(full)) return FR_NO_PATH;
+    auto entry = mounted->files.find(full);
+    if (mode == (FA_WRITE | FA_CREATE_NEW)) {
+        if (entry != mounted->files.end()) return FR_EXIST;
+        entry = mounted->files.emplace(full, File{}).first;
+    }
+    if (entry == mounted->files.end() || entry->second.directory) return FR_NO_FILE;
+    ++open_files;
+    *file = {&entry->second, 0, static_cast<FSIZE_t>(entry->second.data.size()), (mode & FA_WRITE) != 0, mount_id};
+    return FR_OK;
+}
+
+FRESULT f_close(FIL *file)
+{
+    validate(file);
+    assert(open_files != 0 && file->entry != nullptr);
+    --open_files;
+    file->entry = nullptr;
+    return call("close") ? FR_OK : FR_DISK_ERR;
+}
+
+FRESULT f_lseek(FIL *file, FSIZE_t position)
+{
+    validate(file);
+    if (!call("seek")) return FR_DISK_ERR;
+    auto &data = static_cast<File *>(file->entry)->data;
+    if (position > data.size() && file->write) {
+        data.resize(data.size() + std::min(position - data.size(), room()), 0xcc);
+    }
+    file->pos = std::min<size_t>(position, data.size());
+    file->size = data.size();
+    return FR_OK;
+}
+
+FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
+{
+    validate(file);
+    *read = 0;
+    if (!call("read")) return FR_DISK_ERR;
+    auto &data = static_cast<File *>(file->entry)->data;
+    *read = std::min<size_t>(bytes, data.size() - file->pos);
+    std::memcpy(dst, data.data() + file->pos, *read);
+    // Leave matching bytes in the unread tail to exercise the length check independently of CRC.
+    if (call_count == short_read_call && *read != 0) --*read;
+    file->pos += *read;
+    return FR_OK;
+}
+
+FRESULT f_write(FIL *file, const void *src, UINT bytes, UINT *written)
+{
+    validate(file);
+    *written = 0;
+    if (!call("write")) return FR_DISK_ERR;
+    assert(file->write);
+    auto &data = static_cast<File *>(file->entry)->data;
+    const size_t end = std::min(file->pos + static_cast<size_t>(bytes), data.size() + room());
+    *written = end - file->pos;
+    if (end > data.size()) data.resize(end);
+    std::memcpy(data.data() + file->pos, src, *written);
+    file->pos = end;
+    file->size = data.size();
+    return FR_OK;
+}
+
+FRESULT f_sync(FIL *file)
+{
+    validate(file);
+    return call("sync") ? FR_OK : FR_DISK_ERR;
+}
+
+FRESULT f_mkdir(const char *name)
+{
+    if (!call("mkdir")) return FR_DISK_ERR;
+    const auto result = mounted->files.emplace(path(name), File{{}, true});
+    return result.second ? FR_OK : FR_EXIST;
+}
+
+FRESULT f_chmod(const char *name, BYTE attr, BYTE mask)
+{
+    assert(mask == AM_RDO);
+    if (!call("chmod")) return FR_DISK_ERR;
+    auto entry = mounted->files.find(path(name));
+    if (entry == mounted->files.end()) return FR_NO_FILE;
+    entry->second.read_only = (attr & AM_RDO) != 0;
+    return FR_OK;
+}
+
+FRESULT f_unlink(const char *name)
+{
+    if (!call("unlink")) return FR_DISK_ERR;
+    auto full = path(name);
+    auto entry = mounted->files.find(full);
+    if (entry == mounted->files.end()) return parent_exists(full) ? FR_NO_FILE : FR_NO_PATH;
+    if (entry->second.read_only) return FR_DENIED;
+    if (entry->second.directory &&
+        mounted->files.lower_bound(full + "/") != mounted->files.lower_bound(full + "0")) {
+        return FR_DENIED;
+    }
+    mounted->files.erase(entry);
+    return FR_OK;
+}
+
+FRESULT f_opendir(FF_DIR *dir, const char *name)
+{
+    if (!call("opendir")) return FR_DISK_ERR;
+    const auto full = path(name);
+    assert(full == "/OD");
+    if (!directory(full)) return FR_NO_PATH;
+    *dir = {};
+    dir->open = true;
+    ++open_dirs;
+    return FR_OK;
+}
+
+FRESULT f_readdir(FF_DIR *dir, FILINFO *info)
+{
+    assert(dir->open);
+    ++directory_reads;
+    if (!call("readdir")) return FR_DISK_ERR;
+    const std::string prefix = "/OD/";
+    auto after = mounted->files.upper_bound(prefix + dir->after);
+    *info = {};
+    while (after != mounted->files.end() && after->first.compare(0, prefix.size(), prefix) == 0) {
+        auto name = after->first.substr(prefix.size());
+        if (name.find('/') == std::string::npos) {
+            fill(info, name, after->second);
+            std::strcpy(dir->after, info->fname);
+            break;
+        }
+        ++after;
+    }
+    return FR_OK;
+}
+
+FRESULT f_closedir(FF_DIR *dir)
+{
+    assert(dir->open && open_dirs != 0);
+    dir->open = false;
+    --open_dirs;
+    return call("closedir") ? FR_OK : FR_DISK_ERR;
+}

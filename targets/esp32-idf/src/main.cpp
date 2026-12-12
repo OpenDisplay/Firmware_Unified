@@ -994,11 +994,7 @@ void loop() {
 #endif
     od_claim_mode_tick();
     serviceSecurityPolicyReload();
-    if (s_bootScreenDeferred && !od_claim_mode_defer_boot_screen()) {
-        OD_SEC2_TRACE("deferred NORMAL boot screen now due");
-        s_bootScreenDeferred = false;
-        initDisplay();
-    }
+    displayServiceDeferredStartup(s_bootScreenDeferred);
     serviceBleEvents();
     const bool hadPendingWake = s_wakeActions.pending();
     if (hadPendingWake) {
