@@ -25,6 +25,9 @@ esp_err_t fake_esp32_spi_rx_result;
 unsigned fake_esp32_spi_acquires;
 
 static int s_pin[MAX_PINS];
+static int s_output_level_at_release[MAX_PINS];
+static uint64_t s_output_pins;
+static uint64_t s_released_pins;
 static bool s_pins_init;
 static int64_t s_now_us;
 static bool s_it_on;
@@ -39,6 +42,7 @@ static void pins_init(void)
     if (!s_pins_init) {
         for (int i = 0; i < MAX_PINS; i++) {
             s_pin[i] = -1;
+            s_output_level_at_release[i] = -1;
         }
         s_pins_init = true;
     }
@@ -50,10 +54,18 @@ int fake_esp32_pin_level(int pin)
     return pin >= 0 && pin < MAX_PINS ? s_pin[pin] : -1;
 }
 
+int fake_esp32_output_level_at_release(int pin)
+{
+    pins_init();
+    return pin >= 0 && pin < MAX_PINS ? s_output_level_at_release[pin] : -1;
+}
+
 void fake_esp32_reset(void)
 {
     s_pins_init = false;
     pins_init();
+    s_output_pins = 0;
+    s_released_pins = 0;
     fake_esp32_input_level = 1;
     fake_esp32_rx_word = 0u;
     fake_esp32_floating_pin = -1;
@@ -347,9 +359,18 @@ static uint64_t pin_mask(gpio_num_t pin)
     return pin >= 0 && pin < MAX_PINS ? UINT64_C(1) << pin : 0u;
 }
 
+bool fake_esp32_hold_released(int pin)
+{
+    return (s_released_pins & pin_mask(pin)) != 0u;
+}
+
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode)
 {
-    (void)mode;
+    if (mode == GPIO_MODE_OUTPUT) {
+        s_output_pins |= pin_mask(pin);
+    } else {
+        s_output_pins &= ~pin_mask(pin);
+    }
     // GPIO direction setup can break the SPI pad route. A device switch only restores registers.
     if ((s_spi_pin_mask & pin_mask(pin)) != 0u) {
         s_spi_route_lost = true;
@@ -379,6 +400,16 @@ esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
 }
 
 int gpio_get_level(gpio_num_t pin) { (void)pin; return fake_esp32_input_level; }
+
+esp_err_t gpio_hold_dis(gpio_num_t pin)
+{
+    pins_init();
+    if (pin >= 0 && pin < MAX_PINS) {
+        s_released_pins |= pin_mask(pin);
+        s_output_level_at_release[pin] = (s_output_pins & pin_mask(pin)) ? s_pin[pin] : -1;
+    }
+    return ESP_OK;
+}
 
 static struct fake_spi_dev {
     bool in_use;

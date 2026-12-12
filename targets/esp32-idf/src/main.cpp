@@ -41,7 +41,6 @@
 #include "driver/gpio.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
-#include "od_sleep_hold.h"
 #include "low_battery.h"
 
 #include "esp_heap_caps.h"
@@ -1560,49 +1559,6 @@ void nm420HoldForSleep() {
         gpio_hold_en((gpio_num_t)pin);
     }
     gpio_deep_sleep_hold_en();
-#endif
-}
-
-// SystemConfig sleep_hold_pins: enable lines no other packet owns (SD card, microphone, panel
-// rails), which float once the chip sleeps unless the pad is latched. Boot releases the latch
-// first, because a held pad ignores writes, then drives the off level while awake too; the
-// driver that owns a listed pin (the IT8951 rail enables) still switches it later.
-static bool sleepHoldPinUsable(uint8_t pin) {
-    return GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin);
-}
-
-void sleepHoldBoot() {
-    if (!globalConfig.loaded) return;
-    for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; i++) {
-        uint8_t pin;
-        bool high;
-        if (!od_sleep_hold_entry(&globalConfig.system_config, i, &pin, &high)) continue;
-        if (!sleepHoldPinUsable(pin)) {
-            od_log_warn("sleep_hold_pins[%u]: GPIO%u is not an output pin", i, pin);
-            continue;
-        }
-        gpio_hold_dis((gpio_num_t)pin);
-        od_hal_gpio_config_output(pin, high);
-    }
-}
-
-void sleepHoldForSleep() {
-    if (!globalConfig.loaded) return;
-    bool any = false;
-    for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; i++) {
-        uint8_t pin;
-        bool high;
-        if (!od_sleep_hold_entry(&globalConfig.system_config, i, &pin, &high)) continue;
-        if (!sleepHoldPinUsable(pin)) continue;
-        gpio_hold_dis((gpio_num_t)pin);
-        od_hal_gpio_config_output(pin, high);
-        gpio_hold_en((gpio_num_t)pin);
-        any = true;
-    }
-#if !defined(CONFIG_IDF_TARGET_ESP32C6)
-    if (any) gpio_deep_sleep_hold_en();
-#else
-    (void)any;
 #endif
 }
 
