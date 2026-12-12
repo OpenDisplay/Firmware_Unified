@@ -4,9 +4,9 @@
  "schema_minor": 0,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
+  "drive_presets_json_sha256": "338e18c882eb8c2fd4df4600b96bdac751ff86868526a93831a0cda2b89f2437",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62",
+  "panels_yaml_sha256": "ce733d49bd5f27437db362dcaad635349cff4917d4528c74adc08bc81d4698cf",
   "structs_h_sha256": "3d859939d6fc7aea0230190c334a3fa6a1a41daa0bbbf5b06610518dd536e8e1"
  },
  "targets": {
@@ -179,7 +179,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -307,7 +308,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -433,7 +435,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -559,7 +562,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -726,7 +730,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -895,7 +900,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1283,7 +1289,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1384,7 +1391,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1470,7 +1478,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1556,7 +1565,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1642,7 +1652,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2110,7 +2121,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2282,7 +2294,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2407,7 +2420,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2499,7 +2513,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2717,7 +2732,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2846,7 +2862,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2977,7 +2994,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3163,7 +3181,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3398,7 +3417,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3641,7 +3661,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4120,7 +4141,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4559,7 +4581,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4660,7 +4683,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4746,7 +4770,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4832,7 +4857,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4933,7 +4959,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5229,7 +5256,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5318,7 +5346,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "waveshare-ep75-v2-800x480"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -10859,6 +10888,98 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "waveshare-ep75-v2-800x480",
+   "index": 57,
+   "name": "7.5\" Waveshare V2 Monochrome (800×480)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0x004F",
+   "fields": {
+    "display": {
+     "pixel_width": 800,
+     "pixel_height": 480,
+     "active_width_mm": 163,
+     "active_height_mm": 98,
+     "partial_update_support": 0,
+     "color_scheme": 0,
+     "full_update_mC": 42
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x004F",
+     "panel_ic_type": 79,
+     "name": "WAVESHARE_EP75_V2_800x480",
+     "status": "untested",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 0,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea00000001020301120250f7010200051400017100010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000"
+      }
+     ],
+     "framed_hex": "00b11f0000010160ea00000001020301120250f7010200051400017100010207a5000000ae6600000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000",
+     "drive_bytes": 141
+    },
+    "default": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x004F",
+     "panel_ic_type": 79,
+     "name": "WAVESHARE_EP75_V2_800x480",
+     "status": "untested",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 0,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea00000001020301120250f7010200051400017100010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000"
+      }
+     ],
+     "framed_hex": "00b11f0000010160ea00000001020301120250f7010200051400017100010207a5000000ae6600000066756c6c00000000000000000001000000ffffffffffffffff00000000000000004100050617172817050107072817010400056400017100010005140002001f0561032001e0021500035013070260220113000301120005640001710001000514000000",
+     "drive_bytes": 141
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11136,5 +11257,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1081
+ "combinations": 1112
 }
