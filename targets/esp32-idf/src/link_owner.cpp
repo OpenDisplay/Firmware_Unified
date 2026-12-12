@@ -106,6 +106,12 @@ LinkId linkMarkTerminal(void) {
     return linkUnpackWord(prev);
 }
 
+bool linkMarkTerminalIfUnowned(void) {
+    uint32_t expected = 0;
+    return __atomic_compare_exchange_n(&s_ownerWord, &expected, (uint32_t)OD_LINK_WORD_TERMINAL,
+                                       false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
 uint32_t linkOwnerWord(void) {
     return __atomic_load_n(&s_ownerWord, __ATOMIC_ACQUIRE);
 }

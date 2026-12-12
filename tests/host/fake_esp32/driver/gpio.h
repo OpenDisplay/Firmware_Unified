@@ -1,5 +1,6 @@
 #ifndef FAKE_DRIVER_GPIO_H
 #define FAKE_DRIVER_GPIO_H
+#include "esp_attr.h"
 #include "fake_esp32.h"
 #ifdef __cplusplus
 extern "C" {

@@ -24,6 +24,7 @@ void powerLatchHoldForSleep();
 // powerLatchTriggerOff(), which also cuts the MOSFET latch.
 bool powerLatchDffConfigured(void);
 bool powerLatchMosfetConfigured(void);
+bool powerLatchConfigured(void);
 // RTC power-off sleep (MOSFET latch only): drive the hold pin LOW and keep it
 // LOW through sleep. On battery the rail drops inside this call; on USB it
 // stays up and the caller's esp_deep_sleep_start() is the fallback.

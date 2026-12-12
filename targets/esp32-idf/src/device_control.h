@@ -18,7 +18,7 @@ void ledActionFlash(uint8_t colour, uint8_t brightness);
 void ledActionStop(void);
 /** Publish the press that woke the device from deep sleep (press, then release if the button
  *  is already up), with feedback. Call once after initButtons() on a button wake. */
-void buttonWakeDeliverSyntheticClick(void);
+void buttonWakeDeliverSyntheticClick(int idx);
 void flashLed(uint8_t color, uint8_t brightness);
 void processLedFlash();
 void initButtons();

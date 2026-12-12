@@ -11,6 +11,10 @@ extern "C" {
 #define OD_SLIDESHOW_NONE 0xFFu
 
 #if OD_CAP_SLIDESHOW
+#ifdef OD_SLIDESHOW_STORAGE
+/* Clear invalid retained state and report whether it was valid. */
+bool od_slideshow_validate_retained(void);
+#endif
 /* True when the display arm accepted the selected slot. */
 bool od_slideshow_step(uint8_t effect);
 void od_slideshow_note_slot(uint8_t slot);

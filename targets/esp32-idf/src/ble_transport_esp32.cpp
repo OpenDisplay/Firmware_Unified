@@ -414,6 +414,12 @@ bool BleTransport::notifyReady() const {
     return __atomic_load_n(&s_instances[idx].subscribed, __ATOMIC_RELAXED) != 0;
 }
 
+static uint32_t s_wakeReplyOwner;
+
+void BleTransport::logFirstWakeReply(uint32_t owner) {
+    s_wakeReplyOwner = owner;
+}
+
 bool BleTransport::notify(const uint8_t* data, uint16_t len) {
     if (!s_ready) return false;
     // Requirement 3, and a LIVE LEAK FIX rather than a new feature. This used to
@@ -453,7 +459,12 @@ bool BleTransport::notify(const uint8_t* data, uint16_t len) {
     // concurrent client WRITE_NR on this shared RX/TX characteristic cannot
     // corrupt the outgoing frame. On mbuf exhaustion it returns false --
     // backpressure, not failure.
-    return od_ble_notify_handle(id.handle, data, len);
+    const bool sent = od_ble_notify_handle(id.handle, data, len);
+    if (sent && owner == s_wakeReplyOwner) {
+        s_wakeReplyOwner = 0;
+        od_log_debug("First wake reply queued h=%u e=%u", (unsigned)id.handle, (unsigned)id.epoch);
+    }
+    return sent;
 }
 
 bool BleTransport::instanceLive(uint16_t handle, uint16_t epoch) const {

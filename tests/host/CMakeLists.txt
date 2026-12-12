@@ -1562,6 +1562,31 @@ target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 
+# ESP32 wake policy with the action runner, slideshow and the ESP32 adapters.
+add_executable(od_esp32_wake_action_test esp32_wake_action_test.cpp
+    fake_esp32/retained_slideshow.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_batt_low.c
+    ../../shared/core/od_cmd_flash.c
+    ../../shared/core/od_led.c
+    ../../targets/esp32-idf/src/device_control.cpp
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../targets/esp32-idf/src/low_battery.cpp
+    ../../targets/esp32-idf/src/od_action_app_esp.cpp
+    ../../targets/esp32-idf/src/rtc_pcf8563.cpp
+    ../../targets/esp32-idf/src/wake_action.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_wake_action_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_wake_action_test PRIVATE
+    OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1
+    OD_SLIDESHOW_STORAGE= OD_ESP32_LOW_BATTERY=1)
+target_compile_options(od_esp32_wake_action_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_wake_action_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_wake_action COMMAND od_esp32_wake_action_test)
+add_test(NAME esp32_wake_sleep_wins COMMAND od_esp32_wake_action_test sleep)
+add_test(NAME esp32_wake_admission_wins COMMAND od_esp32_wake_action_test admission)
+
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
 # allocation, and a failed init must switch the panel supplies off. fake_esp32's IT8951 model

@@ -9,6 +9,8 @@
 #include "od_odf.h"
 #include "od_sd_record.h"
 #include "od_slideshow.h"
+#include "od_slideshow_esp.h"
+#include "power_latch.h"
 #include "od_watchdog_app.h"
 
 static uint8_t s_backend;
@@ -63,6 +65,9 @@ bool od_store_esp_erase_partition(void)
 {
 #if OD_CAP_SLIDESHOW
     od_slideshow_reset();
+#if OD_CAP_WAKE_ACTION
+    if (powerLatchConfigured()) (void)slideshowSaveCursor();
+#endif
 #endif
     od_imgstore_unmount();
     const esp_partition_t *partition =
@@ -118,6 +123,9 @@ bool od_store_erase(uint8_t index)
 
 bool od_store_erase_all(void)
 {
+#if OD_CAP_WAKE_ACTION && OD_CAP_SLIDESHOW
+    if (powerLatchConfigured()) (void)slideshowSaveCursor();
+#endif
     return s_backend == 0u && od_imgstore_erase_all();
 }
 

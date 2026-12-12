@@ -499,11 +499,7 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     updatemsdata();
 }
 
-void buttonWakeDeliverSyntheticClick(void) {
-    const int idx = wakeButtonFindIndex();
-    if (idx < 0) {
-        return;
-    }
+void buttonWakeDeliverSyntheticClick(int idx) {
     ButtonState* btn = &buttonStates[idx];
     btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
