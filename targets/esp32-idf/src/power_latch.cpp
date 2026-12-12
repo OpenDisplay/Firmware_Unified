@@ -12,6 +12,9 @@
 // an nRF board that DOES get a latch now works without reviving a deleted arm.
 
 #include "power_latch.h"
+#include "od_action.h"
+#include "od_slideshow.h"
+#include "od_slideshow_esp.h"
 
 #include "od_hal_gpio.h"
 #include "od_hal_time.h"
@@ -121,6 +124,9 @@ void dffLatchEngage() {
 }
 
 void dffLatchRelease() {
+#if OD_CAP_SLIDESHOW
+    if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
+#endif
     const uint8_t dPin = globalConfig.system_config.pwr_pin_2;
     const uint8_t cpPin = globalConfig.system_config.pwr_pin_3;
     padHoldDisable(dPin);
@@ -143,6 +149,9 @@ void dffLatchRelease() {
             od_hal_delay_ms(20);
         }
     }
+#if OD_CAP_SLIDESHOW
+    if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
+#endif
     padHoldDisable(latch);
     od_hal_gpio_config_output(latch, false);
     padIsolateAndHold(latch);
@@ -223,6 +232,10 @@ void powerLatchReleaseForRtcSleep() {
 
 bool powerLatchMosfetConfigured(void) {
     return latchEnabled();
+}
+
+bool powerLatchConfigured(void) {
+    return latchEnabled() || dffLatchEnabled();
 }
 
 void powerLatchTriggerOff() {

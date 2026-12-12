@@ -187,7 +187,7 @@ static bool trigger_known(uint8_t t)
         return od_action_app_temperature_c() != INT8_MIN;
     }
     /* BUTTON_LONG is defined but no target emits it yet: report it inactive, not active. */
-    return t == OD_TRIG_TIMER ||
+    return t == OD_TRIG_TIMER || (OD_CAP_WAKE_ACTION && t == OD_ACTION_TRIG_WAKE) ||
            (t >= OD_TRIG_BOOT && t <= OD_TRIG_HOST && t != OD_TRIG_BUTTON_LONG);
 }
 

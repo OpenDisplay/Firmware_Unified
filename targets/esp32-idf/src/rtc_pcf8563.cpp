@@ -18,7 +18,8 @@ extern struct od_config globalConfig;
 #define RTC_REG_TIMER_CTRL 0x0E  // bit7 TE, bits1:0 TD
 #define RTC_REG_TIMER      0x0F
 
-#define RTC_CTRL2_FLAGS    0x0C
+#define RTC_CTRL2_AF       0x08
+#define RTC_CTRL2_TF       0x04
 #define RTC_CTRL2_AIE      0x02
 #define RTC_CTRL2_TIE      0x01
 #define RTC_TIMER_ENABLE   0x80
@@ -85,8 +86,13 @@ bool rtcConsumeWake(void) {
         return false;
     }
     // INT is level mode (TI_TP = 0): it holds the board on until this clears.
-    if (!rtcQuiesce(bus, addr)) od_log_warn("RTC: failed to clear wake flags");
-    return (ctrl2 & RTC_CTRL2_FLAGS) != 0;
+    if (!rtcQuiesce(bus, addr)) {
+        // A flag that cannot be acknowledged may be left over from a previous boot.
+        od_log_error("RTC: failed to clear wake flags");
+        return false;
+    }
+    return (ctrl2 & (RTC_CTRL2_AF | RTC_CTRL2_AIE)) == (RTC_CTRL2_AF | RTC_CTRL2_AIE) ||
+           (ctrl2 & (RTC_CTRL2_TF | RTC_CTRL2_TIE)) == (RTC_CTRL2_TF | RTC_CTRL2_TIE);
 }
 
 bool rtcArmWake(uint32_t seconds) {

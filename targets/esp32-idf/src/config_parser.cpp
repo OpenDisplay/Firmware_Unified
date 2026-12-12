@@ -11,6 +11,8 @@
 #include "od_claim_mode.h"
 #include "od_sec2.h"
 #include "power_latch.h"
+#include "od_slideshow.h"
+#include "od_slideshow_esp.h"
 #include "opendisplay_structs.h"
 #include "wifi_service.h"  // OPENDISPLAY_HAS_WIFI + lanActivePort()/lanTlsEnabled()
 
@@ -107,11 +109,17 @@ bool clearStoredConfig(void) {
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return false;
     }
+#if OD_CAP_SLIDESHOW
+    const bool latch = powerLatchConfigured();
+#endif
     /* One memset, not two: securityConfig is a member of globalConfig now, so zeroing the
      * config zeroes the key as well. */
     od_config_reset(&globalConfig);
     (void)od_cfg_index_build();
     od_action_reload(od_hal_uptime_ms());
+#if OD_CAP_SLIDESHOW
+    if (latch) (void)slideshowSaveCursor();
+#endif
     wifiConfigured = false;
     wifiSsid[0] = '\0';
     wifiPassword[0] = '\0';
@@ -271,6 +279,9 @@ static void logWifiRuntimeState() {
  */
 bool loadGlobalConfig(bool reset_slideshow){
     const auto reloadActions = reset_slideshow ? od_action_reload : od_action_reload_retained;
+#if OD_CAP_SLIDESHOW
+    const bool hadLatch = powerLatchConfigured();
+#endif
     wifiConfigured = false;
     wifiSsid[0] = '\0';
     wifiPassword[0] = '\0';
@@ -282,6 +293,9 @@ bool loadGlobalConfig(bool reset_slideshow){
         od_config_reset(&globalConfig);
         od_controller_esp_reload();
         reloadActions(od_hal_uptime_ms());
+#if OD_CAP_SLIDESHOW
+        if (reset_slideshow && hadLatch) (void)slideshowSaveCursor();
+#endif
         return false;
     }
 
@@ -292,6 +306,9 @@ bool loadGlobalConfig(bool reset_slideshow){
         od_config_parse(&globalConfig, od_span_make(configData, configLen), nullptr);
     od_controller_esp_reload();
     reloadActions(od_hal_uptime_ms());
+#if OD_CAP_SLIDESHOW
+    if (reset_slideshow && (hadLatch || powerLatchConfigured())) (void)slideshowSaveCursor();
+#endif
     if (walk != OD_CFG_TLV_OK) return false;
 
     if (globalConfig.led_count > 0) {

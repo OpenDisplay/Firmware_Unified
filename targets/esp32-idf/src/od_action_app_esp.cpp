@@ -15,9 +15,77 @@
 
 #include "device_control.h"
 #include "display_service.h"
+#include "od_action.h"
 #include "od_hal_adc.h"
 #include "od_flash_app.h"
 #include "od_slideshow.h"
+#include "od_slideshow_esp.h"
+
+#if OD_CAP_WAKE_ACTION && OD_CAP_SLIDESHOW
+#include "nvs.h"
+#include "od_log.h"
+#include "power_latch.h"
+
+static constexpr const char *kSlideshowNamespace = "od_slideshow";
+static constexpr const char *kCursorKey = "cursor";
+
+static esp_err_t readCursor(uint8_t *cursor)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kSlideshowNamespace, NVS_READONLY, &handle);
+    if (err == ESP_OK) {
+        err = nvs_get_u8(handle, kCursorKey, cursor);
+        nvs_close(handle);
+    }
+    return err;
+}
+
+bool slideshowRetainedAtBoot(esp_reset_reason_t reset)
+{
+    const bool valid = od_slideshow_validate_retained();
+    // The bootloader reloads initialized RTC data on every non-deep-sleep reset.
+    return reset == ESP_RST_DEEPSLEEP && valid;
+}
+
+void slideshowRestoreCursorIfLost(bool retained)
+{
+    if (retained || od_action_stats()->tables == 0u || !powerLatchConfigured()) return;
+
+    uint8_t cursor = OD_SLIDESHOW_NONE;
+    const esp_err_t err = readCursor(&cursor);
+    if (err == ESP_OK) {
+        od_slideshow_restore(cursor);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        od_log_warn("Slideshow cursor read failed: %s", esp_err_to_name(err));
+    }
+}
+
+bool slideshowSaveCursor()
+{
+    const uint8_t cursor = od_slideshow_cursor();
+    uint8_t saved = OD_SLIDESHOW_NONE;
+    esp_err_t err = readCursor(&saved);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    // Coalesce cursor changes up to rail cut. An absent key already means no cursor.
+    if (err == ESP_OK && saved != cursor) {
+        nvs_handle_t handle;
+        err = nvs_open(kSlideshowNamespace, NVS_READWRITE, &handle);
+        if (err == ESP_OK) {
+            err = nvs_set_u8(handle, kCursorKey, cursor);
+            if (err == ESP_OK) {
+                err = nvs_commit(handle);
+            }
+            nvs_close(handle);
+        }
+    }
+    if (err != ESP_OK) {
+        od_log_warn("Slideshow cursor write failed: %s", esp_err_to_name(err));
+    }
+    return err == ESP_OK;
+}
+#endif
 
 extern "C" void od_action_app_led(uint8_t colour, uint8_t brightness)
 {

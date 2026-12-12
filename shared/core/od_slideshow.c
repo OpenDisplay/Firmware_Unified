@@ -18,12 +18,19 @@
 _Static_assert(OD_SLIDESHOW_HISTORY >= 2u && OD_SLIDESHOW_HISTORY <= 255u,
                "Slideshow history must remember the current and at least one earlier slot");
 
-static uint8_t s_shown[OD_SHUFFLE_BYTES(OD_STORE_SLOT_MAX)];
-static uint8_t s_history[OD_SLIDESHOW_HISTORY - 1u];
-static uint8_t s_depth;
-static uint8_t s_cursor = OD_SLIDESHOW_NONE;
-static bool s_panel_known;
-static uint32_t s_panel_digest;
+#ifdef OD_SLIDESHOW_STORAGE
+#define OD_SLIDESHOW_RETAINED
+typedef uint8_t panel_known_t; /* Retained bytes can have values other than 0 and 1. */
+#else
+#define OD_SLIDESHOW_STORAGE
+typedef bool panel_known_t;
+#endif
+OD_SLIDESHOW_STORAGE static uint8_t s_shown[OD_SHUFFLE_BYTES(OD_STORE_SLOT_MAX)];
+OD_SLIDESHOW_STORAGE static uint8_t s_history[OD_SLIDESHOW_HISTORY - 1u];
+OD_SLIDESHOW_STORAGE static uint8_t s_depth;
+OD_SLIDESHOW_STORAGE static uint8_t s_cursor = OD_SLIDESHOW_NONE;
+OD_SLIDESHOW_STORAGE static panel_known_t s_panel_known;
+OD_SLIDESHOW_STORAGE static uint32_t s_panel_digest;
 
 void od_slideshow_reset(void)
 {
@@ -32,6 +39,41 @@ void od_slideshow_reset(void)
     s_panel_known = false;
     memset(s_shown, 0, sizeof s_shown);
 }
+
+#ifdef OD_SLIDESHOW_RETAINED
+static bool retained_valid(void)
+{
+    if (s_depth > sizeof s_history || s_panel_known > 1u ||
+        (s_cursor != OD_SLIDESHOW_NONE && s_cursor >= OD_STORE_SLOT_MAX)) {
+        return false;
+    }
+    if (s_cursor == OD_SLIDESHOW_NONE) {
+        if (s_depth != 0u || s_panel_known != 0u) return false;
+        for (size_t i = 0u; i < sizeof s_shown; ++i) {
+            if (s_shown[i] != 0u) return false;
+        }
+    }
+    if (OD_STORE_SLOT_MAX % 8u != 0u &&
+        s_shown[sizeof s_shown - 1u] >> (OD_STORE_SLOT_MAX % 8u) != 0u) {
+        return false;
+    }
+    /* The history tracks transitions. Consecutive slots are always distinct. */
+    uint8_t next = s_cursor;
+    for (uint8_t i = s_depth; i != 0u; --i) {
+        const uint8_t slot = s_history[i - 1u];
+        if (slot >= OD_STORE_SLOT_MAX || slot == next) return false;
+        next = slot;
+    }
+    return true;
+}
+
+bool od_slideshow_validate_retained(void)
+{
+    const bool valid = retained_valid();
+    if (!valid) od_slideshow_reset();
+    return valid;
+}
+#endif
 
 uint8_t od_slideshow_cursor(void)
 {

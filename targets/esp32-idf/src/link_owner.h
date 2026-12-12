@@ -86,6 +86,8 @@ void linkRelease(LinkId id);
 // linkOwnerId() reads terminal, NOT the departing owner, so the abort must not
 // re-derive it. Deep-sleep path only.
 LinkId linkMarkTerminal(void);
+// Sleep commits only if no transport won admission first.
+bool linkMarkTerminalIfUnowned(void);
 
 // One atomic load; callable from ANY task, which is the point.
 LinkId linkOwnerId(void);
