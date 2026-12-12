@@ -6,6 +6,8 @@
  *
  *   <n> parse=<rc> loaded=<0|1> stored=<k> full=<k> notbuilt=<k> unknown=<id> len=<B> cap=<B>
  *       displays=<k> drive=<0|1> load=<0|1> modes=<k> selected=<k>
+ *   With OD_CAP_PANEL_CANDIDATES, these fields follow on the same line.
+ *       indexed=<k> wrapped=<k> alt_load=<0|1> alt_modes=<k> alt_full=<0|1> alt_idle=<level|-1>
  *
  * Built once per target profile (the -D set of shared/profiles.cmake or the target's own build
  * file), so the cap, the instance caps, the packets a build carries and the od_epd limits are the
@@ -78,11 +80,31 @@ int main(void)
                 }
             }
         }
+#if OD_CAP_PANEL_CANDIDATES
+        int indexed = 0, wrapped = 0;
+        int alt_load = 0, alt_modes = 0, alt_full = 0, alt_idle = -1;
+        if (len <= OD_CONFIG_MAX_SIZE && rc == OD_CFG_TLV_OK) {
+            indexed = od_cfg_index_build();
+            wrapped = od_cfg_alt_slot_limit(0);
+            if (wrapped > 0 && cfg.display_count > 0 &&
+                od_epd_cfg_load_for_drive(&cfg.displays[0], &FX_BUS, true)) {
+                alt_load = 1;
+                alt_modes = od_epd_cfg_mode_count();
+                alt_full = od_epd_cfg_select(0, NULL) ? 1 : 0;
+                alt_idle = od_epd_cfg_busy_idle_level();
+            }
+        }
+#endif
         printf("%u parse=%d loaded=%d stored=%u full=%u notbuilt=%u unknown=%u len=%u cap=%u "
-               "displays=%u drive=%d load=%d modes=%d selected=%d\n",
+               "displays=%u drive=%d load=%d modes=%d selected=%d",
                n, (int)rc, cfg.loaded ? 1 : 0, rep.stored, rep.dropped_full,
                rep.dropped_not_built, rep.unknown_id, (unsigned)len, (unsigned)OD_CONFIG_MAX_SIZE,
                cfg.display_count, drive, load, modes, selected);
+#if OD_CAP_PANEL_CANDIDATES
+        printf(" indexed=%d wrapped=%d alt_load=%d alt_modes=%d alt_full=%d alt_idle=%d",
+               indexed, wrapped, alt_load, alt_modes, alt_full, alt_idle);
+#endif
+        putchar('\n');
         n++;
     }
     return 0;

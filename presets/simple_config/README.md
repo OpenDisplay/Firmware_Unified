@@ -62,6 +62,7 @@ Set FlashConfig's MISO, WP and HOLD pins with `miso_pin`, `wp_pin` and `hold_pin
 | `connector_pins` | connector ids; a display is offered when the two lists share one |
 | `supports_encryption` | `false` where the firmware refuses secrets (default: true, false on nrf52811) |
 | `defaults` | optional `display` / `power` preset ids the setup tool preselects |
+| `panel_candidates` | optional alternate controller drive and probe, keyed by display preset id |
 | `install` | opaque to the firmware: what the setup tool needs to install firmware. `type` is the install path; `board` is the board tag of the Firmware_Unified release assets (`docs/RELEASE_ARTEFACTS.md` § 3, `manifest.json` `boards[].board`); `githubRepo` is the repository that publishes them |
 | `system_config`, `manufacturer_data` | 0x01, 0x02 fields |
 | `display` | the board's part of 0x20: `reset_pin` .. `clk_pin`, `cs_pin_2`, `aux_pin_*`, `transmission_modes`, `rotation` (the enclosure's) |
@@ -86,6 +87,49 @@ frame layout fields).
 
 **Power** (`power.yaml`): `<id>: {index, name, power_option: {PowerOption fields}}`.
 
+### Alternate panel controllers
+
+Add one entry per affected display to the board YAML. The display preset supplies the default
+drive set as usual.
+
+```yaml
+panel_candidates:
+  example-display:
+    drive: example-alternate
+    probe:
+      - "@set_pin 10 0"
+      - "@delay 20"
+      - "@set_pin 10 1"
+      - "@delay 50"
+      - "70"
+      - "@read_scratch 14 1"
+    expect: "12"
+    mask: "ff"
+```
+
+Use plain hexadecimal command/data steps, `@delay` in decimal milliseconds,
+`@set_pin <hex pin ref> <0|1|2>` (2 is high impedance), and
+`@read_scratch <hex pin ref> <decimal byte count>`. Pin references are from `DriveSeqPinRef`
+in the wire header (for example, `10` is RESET and `14` is DATA). The generator appends END.
+Use quoted hex strings of equal length for `expect` and `mask` (1–16 bytes). The mask must select
+at least one bit, and each selected byte must have been written by a read. Choose mask bits and
+a read whose response distinguishes the alternate controller.
+
+`drive` names a YAML file in `panels/candidates/` without the `.yaml` suffix. Use the
+`panels.yaml` drive fields `busy`, `init_sequences`, `modes`, optional `sleep_sequence` and
+`lut`. Named `lut_per_pass` entries refer to files in `panels/waves/` without `.bin`. The
+alternate must supply mode 0 and may omit other modes. A mode's optional `index` selects its
+default counterpart (otherwise its zero-based list position). Each must have the default's
+stored `color_scheme` and `passes`, including `0xFF` for inherit where the default uses it.
+The generator copies the default's GRAY4-map flag, code map and mode tails. Both sets use the
+same display layout and default palettes. Built-in controllers (0xB3) cannot have candidates.
+
+Sequences in `panels/candidates/` drive files can use `@pixel_xform 0 3 0 0` for four decimal
+two-bit map values and `@temp_patch 21 -10:82 20:83 84` for a command, ascending signed Celsius
+thresholds with hexadecimal data bytes, and a final hexadecimal byte for unknown temperature.
+PIXEL_XFORM takes one or two subsequent IMAGE steps on the whole panel and cannot be combined
+with IMAGE_SLICE or chip-select 1. TEMP_PATCH takes 1–16 threshold/value pairs.
+
 ## Composition (what a host writes)
 
 For board B, display D, power P on a 3.x firmware, in this packet order:
@@ -103,6 +147,9 @@ For board B, display D, power P on a 3.x firmware, in this packet order:
    0x2B; then 0x2C data_extended (the setup tool fills names; the checks use empty strings).
 6. The user's own 0x26 (Wi-Fi), 0x27 (key), 0x2D (Find My), where B supports them.
 7. `drive.<class>.packets`, in order.
+8. `B.panel_candidates[D.id]` from the generated board, if present, in order. Append these
+   packets after all 0xAE–0xB3 packets. This list carries one 0xB4 probe followed by the 0xB5
+   wrappers. Firmware with candidate support can bind the alternate on a match.
 
 On a 2.x firmware a host writes `panel_ic_type_2x` and no drive packets. A display without
 `drive.<class>` for the board's class is not offered on 3.x for that board (`no_drive` says
@@ -179,6 +226,9 @@ Rules a consumer may rely on:
   `opendisplay_structs.h`. A host may use either.
 - `drive.<class>.packets` are the drive packets for display instance 0, ready to append; the
   instance and slot rules of `panels/README.md` apply.
+- Boards with candidates have a `panel_candidates` mapping from display id to
+  `[{id, number, body_hex}, ...]`. The generator rejects a composition that exceeds the target's
+  packet index or its config cap with the user's options included.
 - A host offers a display on 3.x for a board only if `drive[board.drive_class]` exists and, if
   it has `only_targets`, it lists `board.target`. `verified` is how far it is proven; a host
   warns below `glass`.

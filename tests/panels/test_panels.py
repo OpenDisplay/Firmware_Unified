@@ -54,6 +54,51 @@ KNOWN_ESCAPES = {"SET_PIN", "CS_SELECT"}
 DIFFS = {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9"}
 
 
+class TestCandidateEscapes(unittest.TestCase):
+    def test_sequence_round_trip(self):
+        seq = P.encode_yaml_steps(["@temp_patch a1 -128:00 -1:01 127:fe ff",
+                                   "@pixel_xform 0 3 1 2", "23", "@image"], context="alternate")
+        self.assertEqual(seq, bytes.fromhex(
+            "00 0f a1 03 80 00 ff 01 7f fe ff  00 0e 00 03 01 02  01 23 00 03 00 00"))
+        self.assertEqual(P.encode_steps(P.walk_seq(seq)), seq)
+
+    def test_default_sequences_refuse_candidate_steps(self):
+        for step in ("@set_pin 10 0", "@read_scratch 14 1", "@pixel_xform 0 3 1 2", "@temp_patch a1 0:80 81"):
+            with self.subTest(step=step), self.assertRaisesRegex(ValueError, f"unknown step '{step.split()[0]}'"):
+                P.encode_yaml_steps([step, "@image"])
+
+    def test_default_panel_rejects_candidate_syntax_with_website_fallback(self):
+        entry = {"busy": {"idle_level": 0}, "init_sequences": {"full": ["@image"]},
+                 "modes": [{"name": "full", "init": "full"}]}
+        website = [{"number": 0, "id": P.PKT_PANEL, "body_hex": ""}]
+        for fields, message in (
+            ({"modes": [dict(entry["modes"][0], index=0)]}, "unknown key 'index'"),
+            ({"init_sequences": {"full": ["@pixel_xform 0 3 1 2", "@image"]}}, "unknown step '@pixel_xform'"),
+            ({"sleep_sequence": ["@temp_patch a1 0:80 81"]}, "unknown step '@temp_patch'"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, message):
+                G.glass_packets(entry | fields, website)
+
+    def test_refuses_invalid_pixel_transform(self):
+        for steps in (
+            [("pixel_xform", (0, 1, 2)), ("image",)],
+            [("pixel_xform", (0, 1, 2, 4)), ("image",)],
+            [("pixel_xform", (0, 1, 2, 3))],
+            [("pixel_xform", (0, 1, 2, 3)), *[("image",)] * 3],
+            [("pixel_xform", (0, 1, 2, 3)), ("slice", 0, 2), ("image",)],
+            [("cs", 1), ("pixel_xform", (0, 1, 2, 3)), ("image",)],
+            [("pixel_xform", (0, 1, 2, 3)), ("pixel_xform", (0, 1, 2, 3)), ("image",)],
+        ):
+            with self.subTest(steps=steps), self.assertRaisesRegex(ValueError, "PIXEL_XFORM"):
+                P.encode_steps(steps)
+
+    def test_refuses_invalid_temperature_patch(self):
+        for pairs in ([], [(t, 1) for t in range(17)], [(5, 1), (-5, 1)], [(5, 1), (5, 2)],
+                      [(-129, 1)], [(128, 1)]):
+            with self.subTest(pairs=pairs), self.assertRaisesRegex(ValueError, "TEMP_PATCH"):
+                P.encode_steps([("temp_patch", 0xA1, pairs, 0xFF)])
+
+
 def views(e: dict):
     """(class, view) for every target class of an entry, plus any alternatives (none are emitted
     since schema_minor 2; the field stays in the schema)."""

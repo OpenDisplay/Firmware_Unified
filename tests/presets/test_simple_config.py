@@ -15,6 +15,7 @@ Needs PyYAML; the harness cases need a C compiler.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -22,13 +23,17 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "presets" / "tools"))
 import gen_simple_config as G  # noqa: E402
 import odcfg  # noqa: E402
+import pdlib as P  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "harness"
 BUILD = Path(os.environ.get("OD_PRESETS_BUILD", str(REPO / "build" / "presets")))
@@ -66,10 +71,12 @@ def class_defines(cls: str) -> list[str]:
     raise AssertionError(cls)
 
 
-def build_harness(cls: str) -> Path:
+def build_harness(cls: str, *, candidates: bool = False) -> Path:
     BUILD.mkdir(parents=True, exist_ok=True)
-    out = BUILD / f"preset_check-{cls}"
+    out = BUILD / f"preset_check-{cls}{'-candidates' if candidates else ''}"
     defs = [f"-D{d}" for d in class_defines(cls)]
+    if candidates:
+        defs.append("-DOD_CAP_PANEL_CANDIDATES=1")
     subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *defs,
                     f"-I{CORE}", f"-I{REPO / 'shared' / 'protocol'}", f"-I{REPO / 'shared' / 'hal'}",
                     f"-I{REPO / 'shared' / 'compress'}", f"-I{REPO / 'tests' / 'host'}",
@@ -266,6 +273,188 @@ class TestProfile(unittest.TestCase):
         self.assertEqual([(i, x) for i, x in got if i >= 0x80], want)
 
 
+class TestCandidates(unittest.TestCase):
+    def setUp(self):
+        self.candidate = {
+            "drive": "alternate-test",
+            "probe": ["@set_pin 10 0", "@delay 5", "@set_pin 10 1", "20", "@read_scratch 14 1"],
+            "expect": "a0",
+            "mask": "f0",
+        }
+        fixture = Fixture.load()
+        self.board = dict(fixture.src["boards"]["nrf54lm20-xiao"],
+                          panel_candidates={"test-display": self.candidate})
+        self.display = dict(fixture.src["displays"]["ep29yr-168x384"],
+                            connector_pins=self.board["connector_pins"],
+                            display={"pixel_width": 8, "pixel_height": 8, "color_scheme": 0})
+        self.power = fixture.src["power"]["usb"]
+        self.default_panel = P.panel_body(
+            busy_usable=True, idle=0, timeout=200, fixed=0, code_map=[0, 1, 2, 3],
+            gray4_map=[3, 2, 1, 0], mode_count=3, sleep=b"", lut_supported=False)
+        seq = P.encode_yaml_steps(["22 00"] * 12 + ["10", "@image"])
+        self.default_modes = [
+            P.compress_mode(P.mode_body(0, "full", seq) + bytes.fromhex("01 01 2c ff 10 ff 08")),
+            P.mode_body(1, "partial", seq),
+            P.mode_body(2, "gray", seq, scheme=5) + bytes.fromhex("02 ff 23 45"),
+        ]
+        self.drive = {"panel_ic_type": 0x1234, "frame_layout": {}, "modes": [], "packets": [
+            {"id": 0xB1, "number": 0, "body_hex": self.default_panel.hex()},
+            *({"id": 0xAE, "number": i, "body_hex": b.hex()}
+              for i, b in enumerate(self.default_modes)),
+            {"id": 0xB0, "number": 0, "body_hex": "00000000"},
+            {"id": 0xB2, "number": 0, "body_hex": "0000"},
+        ]}
+        sources = {"boards": {"test-board": self.board}, "displays": {"test-display": self.display},
+                   "power": {"usb": self.power}}
+        self.stubs = (
+            patch.object(G, "CANDIDATE_DRIVES", Path(__file__).with_name("fixtures")),
+            patch.object(G, "load_sources", return_value=sources),
+            patch.object(G, "DriveSources"),
+        )
+        for stub in self.stubs:
+            self.addCleanup(stub.stop)
+        self.stubs[0].start()
+        self.stubs[1].start()
+        drive_source = self.stubs[2].start().return_value
+        drive_source.views.return_value = ({"default": self.drive, "bg22": self.drive}, {})
+        drive_source.unused_reports.return_value = []
+
+    def config(self):
+        out = G.build()
+        self.assertEqual(out["schema_minor"], G.SCHEMA_MINOR)
+        board = out["boards"][0]
+        self.assertEqual(set(board["panel_candidates"]), {"test-display"})
+        candidates = board["panel_candidates"]["test-display"]
+        pk = G.compose(self.board, self.display, self.power, self.drive, candidates=candidates)
+        self.assertEqual(board["largest_config"]["bytes"], len(odcfg.blob(pk)))
+        return pk
+
+    def test_wire_contract(self):
+        pk = self.config()
+        self.assertEqual([pid for pid, _ in pk if pid >= 0x80],
+                         [0xB1, 0xAE, 0xAE, 0xAE, 0xB0, 0xB2, 0xB4, 0xB5, 0xB5, 0xB5, 0xB5])
+        probe, *wraps = [b for pid, b in pk if pid in (0xB4, 0xB5)]
+        self.assertEqual(probe, bytes.fromhex(
+            "00 14 01  00 06 10 00  00 05 05 00  00 06 10 01  01 20  00 09 14 01  00 00  a0 f0"))
+        self.assertEqual([b[:3] for b in wraps], [bytes([0, pid, 0]) for pid in (0xB1, 0xAE, 0xAE, 0xAF)])
+        panel, full, gray, lut = [b[2:] for b in wraps]
+        self.assertEqual(panel[1] & 4, self.default_panel[1] & 4)
+        self.assertEqual(panel[7:11], self.default_panel[7:11])
+        self.assertEqual(panel[2], 1)
+        self.assertEqual(panel[11], 2)
+        self.assertTrue(self.default_modes[0][36] & 0x80)
+        for body, idx in ((full, 0), (gray, 2)):
+            with self.subTest(mode=idx):
+                self.assertEqual(body[1], idx)
+                self.assertEqual(body[14:16], self.default_modes[idx][14:16])
+                self.assertEqual(P.mode_seq(body)[1], P.mode_seq(self.default_modes[idx])[1])
+        self.assertEqual(full[16:19], bytes.fromhex("00 00 00"))
+        self.assertEqual(gray[16:19], bytes.fromhex("f6 14 01"))
+        self.assertEqual(P.mode_seq(gray)[0], bytes.fromhex(
+            "00 0f 21 02 f6 82 14 83 84  00 0e 03 01 02 00  01 10 00 03 01 11 00 03 00 00"))
+        self.assertEqual(int.from_bytes(lut[2:4], "little"), P.crc16_ccitt(lut[4:]))
+
+    def test_copies_clear_gray_flag_and_empty_tail(self):
+        self.drive["packets"][0]["body_hex"] = (
+            self.default_panel[:1] + b"\x01" + self.default_panel[2:]).hex()
+        self.drive["packets"][1]["body_hex"] = P.mode_body(0, "full", b"\0\0").hex()
+        wrapped = [b[2:] for pid, b in self.config() if pid == 0xB5]
+        self.assertEqual(wrapped[0][1] & 4, 0)
+        self.assertEqual(wrapped[0][7:11], self.default_panel[7:11])
+        self.assertEqual(P.mode_seq(wrapped[1])[1], b"")
+
+    def test_rejects_malformed_probes(self):
+        for fields in (
+            {"probe": ["20"]},
+            {"probe": ["@busy", "@read_scratch 14 1"]},
+            {"probe": ["@read_scratch 14 0"]},
+            {"probe": ["@delay 1"] * 63 + ["@read_scratch 14 1"]},
+            {"mask": "00"},
+            {"expect": "a0 00"},
+            {"expect": "a0 00", "mask": "f0 01"},
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(G.PresetError, "panel_candidates"):
+                self.board["panel_candidates"]["test-display"] = self.candidate | fields
+                G.build()
+
+    def test_rejects_unknown_alternate_drive_keys_without_writing_output(self):
+        good = (G.CANDIDATE_DRIVES / "alternate-test.yaml").read_text()
+        for contents, key in (
+            (good + 'sleep_sequences: ["12 00"]\n', "sleep_sequences"),
+            (good.replace("lut_per_pass:", "lut_per_pas:"), "lut_per_pas"),
+        ):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "alternate-test.yaml"
+                path.write_text(contents)
+                out = Path(tmp) / "presets.json"
+                err = io.StringIO()
+                with (patch.object(G, "CANDIDATE_DRIVES", path.parent), patch.object(G, "OUT", out),
+                      patch.object(sys, "argv", ["gen_simple_config.py"]), redirect_stderr(err)):
+                    self.assertEqual(G.main(), 1)
+                self.assertIn(path.name, err.getvalue())
+                self.assertIn(f"unknown key(s) {key}", err.getvalue())
+                self.assertFalse(out.exists())
+
+    def test_rejects_incompatible_modes_and_controllers(self):
+        for pid, byte, value, message in (
+            (0xAE, 14, 0, "stored scheme and passes"),
+            (0xAE, 15, 2, "stored scheme and passes"),
+            (0xB3, 0, 0, "without 0xB3"),
+        ):
+            with self.subTest(pid=pid, offset=byte):
+                packet = self.drive["packets"][1]
+                body = bytearray.fromhex(packet["body_hex"])
+                body[byte] = value
+                with patch.dict(packet, id=pid, body_hex=body.hex()), self.assertRaisesRegex(
+                        G.PresetError, message):
+                    G.build()
+
+    def test_index_refuses_overflow(self):
+        pk = self.config()
+        used = sum(0xAE <= pid <= 0xB2 or pid == 0xB5 for pid, _ in pk)
+        extra = [(0xB2, b"\0\0")] * (G.CFG_INDEX_MAX - used)
+        # Insert before the candidate tail. Legacy and unknown extended packets take no slots.
+        exact = pk[:-5] + extra + [(0xB6, b"\0")] + pk[-5:]
+        self.assertEqual(G.check_fit(self.board, exact, "test"), len(odcfg.blob(exact)))
+        with self.assertRaisesRegex(G.PresetError, "OD_CFG_INDEX_MAX"):
+            G.check_fit(self.board, exact + extra[:1], "test")
+        with patch.dict(self.drive, packets=self.drive["packets"] + [
+                {"id": 0xB2, "number": 0, "body_hex": "0000"}] * (len(extra) + 1)):
+            with self.assertRaisesRegex(G.PresetError, "OD_CFG_INDEX_MAX"):
+                G.build()
+
+    def test_size_refuses_overflow_with_options(self):
+        for target, cap in (("esp32", 4096), ("bg22", 3120)):
+            with self.subTest(target=target):
+                self.board["target"] = target
+                pk = self.config()
+                padding = cap - G.options_bytes(self.board) - len(odcfg.blob(pk)) - 4
+                exact = pk + [(0xB6, bytes(padding))]
+                self.assertEqual(G.check_fit(self.board, exact, "test"), cap - G.options_bytes(self.board))
+                with self.assertRaisesRegex(G.PresetError, f"config cap \\({cap}\\)"):
+                    G.check_fit(self.board, pk + [(0xB6, bytes(padding + 1))], "test")
+
+    @unittest.skipUnless(CC, "no C compiler")
+    def test_generated_config_through_candidate_index(self):
+        pk = self.config()
+        blob = odcfg.blob(pk)
+        cap = G.TARGETS[self.board["target"]]["config_cap"]
+        oversized = odcfg.blob(pk + [(0xB6, bytes(cap + 1 - len(blob) - 4))])
+        truncated = blob[:-3] + blob[-2:]
+        r, over, short = run_harness(build_harness("default", candidates=True), [blob, oversized, truncated])
+        self.assertEqual((r["parse"], r["loaded"], r["unknown"]), (0, 1, 0))
+        self.assertEqual((r["indexed"], r["wrapped"]), (6, 4))
+        self.assertEqual((r["load"], r["modes"], r["selected"]), (1, 3, 3))
+        self.assertEqual((r["alt_load"], r["alt_modes"], r["alt_full"], r["alt_idle"]), (1, 3, 1, 1))
+        self.assertEqual(over["len"], over["cap"] + 1)
+        self.assertEqual(over["parse"], 0)
+        self.assertLessEqual(short["len"], short["cap"])
+        self.assertNotEqual(short["parse"], 0)
+        fields = ("indexed", "wrapped", "alt_load", "alt_modes", "alt_full", "alt_idle")
+        for refused in (over, short):
+            self.assertEqual(tuple(refused[k] for k in fields), (0, 0, 0, 0, 0, -1))
+
+
 @unittest.skipUnless(CC, "no C compiler")
 class TestFirmwareParse(unittest.TestCase):
     """Every compatible choice, through the firmware's config and drive binding."""
@@ -273,23 +462,27 @@ class TestFirmwareParse(unittest.TestCase):
     def test_every_combination(self):
         f = Fixture.load()
         src = f.src
-        by_class: dict[str, list[tuple[str, bytes, dict | None, dict]]] = {}
+        board_candidates = {b["id"]: b.get("panel_candidates", {}) for b in f.out["boards"]}
+        by_class: dict[str, list[tuple[str, bytes, dict | None, dict, int]]] = {}
         for bid, b in src["boards"].items():
             cls = G.TARGETS[b["target"]]["class"]
             for did, d in src["displays"].items():
                 if not G.compatible(b, d):
                     continue
                 drive = G.drive_for(b, f.views[did])
+                candidates = board_candidates[bid].get(did, [])
+                wrapped = sum(p["id"] == G.PKT_DISPLAY_ALT for p in candidates)
                 for pid_, p in src["power"].items():
-                    pk = G.compose(b, d, p, drive, indexes=(b["index"], d["index"], p["index"]))
+                    pk = G.compose(b, d, p, drive, indexes=(b["index"], d["index"], p["index"]),
+                                   candidates=candidates)
                     by_class.setdefault(cls, []).append((f"{bid} + {did} + {pid_}", odcfg.blob(pk),
-                                                         drive, b))
+                                                         drive, b, wrapped))
         failures = []
         total = 0
         for cls, cases in sorted(by_class.items()):
-            exe = build_harness(cls)
+            exe = build_harness(cls, candidates=any(c[4] for c in cases))
             rows = run_harness(exe, [c[1] for c in cases])
-            for (name, blob, drive, b), r in zip(cases, rows):
+            for (name, blob, drive, b, wrapped), r in zip(cases, rows):
                 total += 1
                 cap = G.TARGETS[b["target"]]["config_cap"]
                 why = []
@@ -301,6 +494,10 @@ class TestFirmwareParse(unittest.TestCase):
                     why.append(f"{r['full']} packet(s) dropped at an instance cap")
                 if r["displays"] != 1:
                     why.append(f"displays={r['displays']}")
+                if r.get("wrapped", 0) != wrapped:
+                    why.append(f"wrapped={r.get('wrapped', 0)}/{wrapped}")
+                if wrapped and (r["alt_load"], r["alt_full"]) != (1, 1):
+                    why.append(f"alt_load={r['alt_load']} alt_full={r['alt_full']}")
                 if len(blob) + G.options_bytes(b) > cap:
                     why.append(f"{len(blob)} B + options {G.options_bytes(b)} B > cap {cap} B")
                 if drive is not None and drive["status"] != "native":
