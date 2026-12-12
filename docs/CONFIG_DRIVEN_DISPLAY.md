@@ -290,7 +290,7 @@ Behaviour that is target logic rather than drive data:
 |---|---|---|
 | Rail, AXP2101 bring-up, 800 ms settle; keep-alive window (`screen_timeout_seconds`, max 30 s, 0 on AXP2101) | `pwrmgm()`, `rail_on/rail_release` | board power, not panel |
 | Boot presence probe: reset, BUSY must reach idle within 2 s, else no boot screen and a raw rail cut | `boot_panel_responds()` | skipped for split panels, no BUSY/RST, or a 0xB1 that says BUSY is not usable |
-| reTerminal Sticky SD-card park (SCK 13 / MOSI 14 / CS 15: GPIO8 high, GPIO10 low) before any panel SPI | `park_shared_sd_card()` | a board quirk |
+| reTerminal Sticky SD-card park (GPIO8 high, GPIO10 low) before any panel SPI on ESP32-S3 when the config identifies Seeed (1), board type 9 | `park_shared_sd_card()` | a board quirk |
 | Boot screen deferred after a config write that brings drive packets | `displayServiceDeferredBoot()` from `loop()` | as Nordic |
 | Watchdog fed at every od_display phase change | `od_display_app_phase()` | multi-pass refreshes run inside one write |
 

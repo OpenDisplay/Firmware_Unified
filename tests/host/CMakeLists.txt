@@ -1562,6 +1562,16 @@ target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 
+add_executable(od_esp32_sd_park_test esp32_sd_park_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/od_display_esp.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_sd_park_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_park_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
+target_compile_options(od_esp32_sd_park_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_sd_park_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_sd_park COMMAND od_esp32_sd_park_test)
+
 # ESP32 wake policy with the action runner, slideshow and the ESP32 adapters.
 add_executable(od_esp32_wake_action_test esp32_wake_action_test.cpp
     fake_esp32/retained_slideshow.c
