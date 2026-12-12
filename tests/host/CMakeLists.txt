@@ -1498,6 +1498,20 @@ endif()
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
 # AES/P-256 primitives; the SDK-facing files are not host-compiled.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
+add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
+    ${OD_TLSR_SRC}/od_tlsr_cmd.c
+    ../../shared/core/od_config_asm.c
+    ../../shared/core/od_config.c
+    ../../shared/core/od_config_tlv.c
+    ../../shared/core/od_config_log.c)
+target_include_directories(od_tlsr_config_busy_test PRIVATE ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_tlsr_config_busy_test PRIVATE
+    OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
+add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
+
 add_library(od_fake_tlsr_flash STATIC fake_tlsr/fake_tlsr_flash.c)
 target_include_directories(od_fake_tlsr_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr ${OD_TLSR_SRC})
 target_link_libraries(od_fake_tlsr_flash PUBLIC od_shared)
