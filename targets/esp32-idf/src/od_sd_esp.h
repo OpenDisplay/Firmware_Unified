@@ -13,10 +13,12 @@ void od_sd_esp_poll(uint32_t now_ms);
 uint32_t od_sd_esp_card_changes();
 
 /* Open the card afresh. Yield aborts an open store upload. Close other FatFs objects first.
- * The returned drive prefix remains valid until yield. */
-const char *od_sd_esp_mount(bool store_transaction);
+ * The returned drive prefix remains valid until yield. For factory reset, no_store reports
+ * an absent card or unsupported filesystem separately from a mount failure. */
+const char *od_sd_esp_mount(bool store_transaction, bool *no_store = nullptr);
 void od_sd_esp_yield();
 void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial);
+bool od_sd_esp_read_failed();
 bool od_sd_esp_mounted_present();
 bool od_sd_esp_transaction_active();
 

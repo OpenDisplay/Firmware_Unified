@@ -358,10 +358,12 @@ bool od_setup_content_build(enum od_setup_screen kind, bool full, uint32_t code,
             out->line[n++] = "OpenDisplay";
             out->line[n++] = "FACTORY RESET";
             out->line[n++] = "Settings and key erased";
+            if (code != 0u) out->line[n++] = "Images NOT erased";
             out->line[n++] = out->id_line;
             out->line[n++] = "Scan to set up again";
         } else {
             out->line[n++] = "RESET";
+            if (code != 0u) out->line[n++] = "Images NOT erased";
             out->line[n++] = out->id_line;
         }
     }

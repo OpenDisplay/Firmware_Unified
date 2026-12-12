@@ -15,6 +15,7 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_TIMEOUT 0x107
 
 /* Every 16-bit word the fake SPI device clocks back. */
 extern uint16_t fake_esp32_rx_word;

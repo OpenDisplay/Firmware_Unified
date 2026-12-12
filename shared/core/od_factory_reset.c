@@ -206,6 +206,13 @@ enum od_hold_verdict od_hold_pin_step(struct od_hold_pin *p, bool asserted, bool
 
 /* --------------------------------------------------------------------- the marker --- */
 
+enum {
+    IMAGE_ERASED = OD_FR_MAX_ERASE_FAILS + 1u,
+    IMAGE_WARNING_ATTEMPTED,
+    IMAGE_PROGRESS_TAG = 0xFFu
+};
+OD_STATIC_ASSERT(OD_FR_MAX_ERASE_FAILS <= 3u, "OS2R config erase counter has two bits");
+
 static uint32_t crc32_of(const uint8_t *p, uint32_t n)
 {
     return od_config_store_crc32(p, n);
@@ -223,6 +230,12 @@ void od_fr_marker_encode(const struct od_fr_marker *m, uint8_t out[OD_FR_OS2R_LE
     out[5] = m->stage;
     out[6] = m->draw_attempts;
     out[7] = m->erase_attempts;
+    if (m->stage == OD_FR_STAGE_ERASE_REST && m->image_progress != 0u) {
+        /* Stage 3 no longer uses the draw count. A legacy reader still tries the config
+         * erase and, on failure, increments the tag to zero before retrying. */
+        out[6] = (uint8_t)((m->image_progress << 2) | (m->erase_attempts & 3u));
+        out[7] = IMAGE_PROGRESS_TAG;
+    }
     c = crc32_of(out, 8u);
     out[8] = (uint8_t)(c & 0xFFu);
     out[9] = (uint8_t)((c >> 8) & 0xFFu);
@@ -242,6 +255,15 @@ bool od_fr_marker_decode(const uint8_t in[OD_FR_OS2R_LEN], struct od_fr_marker *
     m->stage = in[5];
     m->draw_attempts = in[6];
     m->erase_attempts = in[7];
+    m->image_progress = 0u;
+    if (m->stage == OD_FR_STAGE_ERASE_REST && in[7] == IMAGE_PROGRESS_TAG) {
+        m->image_progress = in[6] >> 2;
+        if (m->image_progress == 0u || m->image_progress > IMAGE_WARNING_ATTEMPTED) {
+            return false;
+        }
+        m->draw_attempts = 0u;
+        m->erase_attempts = in[6] & 3u;
+    }
     return true;
 }
 
@@ -377,15 +399,34 @@ static enum od_fr_result run(struct od_fr_marker m)
         }
         /* R4 */
         m.stage = OD_FR_STAGE_ERASE_REST;
+        m.erase_attempts = 0u;
         if (!marker_put(&m)) {
             return OD_FR_REBOOT;
         }
     }
-    /* R5a-c: each idempotent. Only the config erase can hold the reset up: the device is already
-     * keyless and secret-free, so after 3 failures it goes on to R6 rather than loop. */
     OD_SEC2_TRACE("factory reset R4: marker stage 3");
-    (void)od_claim_app_erase_images();
-    OD_SEC2_TRACE("factory reset R5a: image store erased");
+    if (m.image_progress < OD_FR_MAX_ERASE_FAILS) {
+        ++m.image_progress;
+        if (!marker_put(&m)) {
+            return OD_FR_REBOOT;
+        }
+        if (od_claim_app_erase_images()) {
+            m.image_progress = IMAGE_ERASED;
+            if (!marker_put(&m)) {
+                return OD_FR_REBOOT;
+            }
+        } else if (m.image_progress < OD_FR_MAX_ERASE_FAILS) {
+            return OD_FR_REBOOT;
+        }
+    }
+    if (m.image_progress == OD_FR_MAX_ERASE_FAILS) {
+        od_log_error("factory reset: image erase incomplete, continuing");
+        m.image_progress = IMAGE_WARNING_ATTEMPTED;
+        if (!marker_put(&m)) {
+            return OD_FR_REBOOT;
+        }
+        (void)od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u);
+    }
     (void)od_claim_app_erase_bonds();
     OD_SEC2_TRACE("factory reset R5b: bonds and extras erased");
     if (od_config_store_clear() != OD_CONFIG_STORE_OK) {
@@ -417,7 +458,7 @@ static enum od_fr_result run(struct od_fr_marker m)
 
 enum od_fr_result od_fr_start(void)
 {
-    struct od_fr_marker m = { OD_FR_STAGE_SCRUB, 0u, 0u };
+    struct od_fr_marker m = { .stage = OD_FR_STAGE_SCRUB };
 
     /* R1. A lost write means no reset happened yet: the user repeats the trigger. */
     if (!marker_put(&m)) {

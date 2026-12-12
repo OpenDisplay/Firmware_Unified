@@ -297,7 +297,7 @@ static int boot_line_step(int scale)
 /* One screen: up to 6 text lines (the `big` one at a larger scale) and an optional QR. Shared by
  * the normal boot screen and the setup family (SECURITY_V2 7.8), whose content comes from
  * od_setup_content_build(); only the layout is target-local. */
-#define BOOT_LINES_MAX 6u
+#define BOOT_LINES_MAX OD_SETUP_LINES_MAX
 #define BOOT_NO_BIG    0xFFu
 
 struct boot_layout {
@@ -356,7 +356,7 @@ static void boot_place(struct boot_layout *L, const char *const *lines, unsigned
 /* qr_first: the reduced setup layout -- the QR at its largest module, text only where it still
  * fits. Otherwise the text scale is tried from 2 down with the QR beside or below it. */
 static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsigned n, unsigned big,
-                        int qr_modules, bool qr_first, struct boot_layout *L)
+                        int qr_modules, bool qr_first, bool warning, struct boot_layout *L)
 {
   bool show[BOOT_LINES_MAX];
   int min_dim = (int)(w < h ? w : h);
@@ -366,7 +366,7 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
     show[i] = i < n;
   }
   for (int s = (w >= 400u && h >= 300u && !qr_first) ? 2 : 1; s >= 1; s--) {
-    int pad = 6 * s;
+    int pad = (warning ? 4 : 6) * s;
     int big_s = s;
     int block_h, max_w;
     if (big != BOOT_NO_BIG) {
@@ -418,6 +418,7 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
       }
     }
   }
+  if (warning) return false;
   if (qr_modules != 0) {
     /* Nothing fits beside it: the QR alone. */
     int module_px = min_dim / qr_modules;
@@ -453,7 +454,7 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
 }
 
 static bool render_screen(const struct DisplayConfig *dc, const char *const *lines, unsigned n,
-                          unsigned big, const char *url, bool qr_first)
+                          unsigned big, const char *url, bool qr_first, bool warning = false)
 {
   static uint8_t qr_buf[256];
   static uint8_t s_boot_row[256];
@@ -474,9 +475,7 @@ static bool render_screen(const struct DisplayConfig *dc, const char *const *lin
     qr_size = qr.size;
     qr_modules = (int)qr_size + 8;
   }
-  if (!boot_layout(w, h, lines, n, big, qr_modules, qr_first, &L)) {
-    return false;
-  }
+  if (!boot_layout(w, h, lines, n, big, qr_modules, qr_first, warning, &L)) return false;
 
   /* Two image planes, from the colour scheme rather than a vendored panel flag: a
    * spot-colour panel takes a second plane even when the boot screen leaves it blank. */
@@ -937,8 +936,8 @@ static bool render_setup_screen(const struct GlobalConfig *cfg, enum od_setup_sc
                               cfg->manufacturer_data.simple_config_power_index, &c)) {
     return false;
   }
-  return render_screen(dc, c.line, c.n, c.big == OD_SETUP_NO_BIG ? BOOT_NO_BIG : c.big,
-                       c.qr ? c.url : nullptr, !full);
+  const bool warning = kind == OD_SETUP_SCREEN_RESET && code != 0u;
+  return render_screen(dc, c.line, c.n, c.big, c.qr ? c.url : nullptr, !full && !warning, warning);
 }
 
 /* One mode-0 pass: NORMAL is the boot screen, anything else a setup-family screen. Blocks for

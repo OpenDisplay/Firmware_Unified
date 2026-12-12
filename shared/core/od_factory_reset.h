@@ -107,6 +107,7 @@ struct od_fr_marker {
     uint8_t stage;
     uint8_t draw_attempts;
     uint8_t erase_attempts;
+    uint8_t image_progress;
 };
 
 #define OD_FR_OS2R_LEN 12u

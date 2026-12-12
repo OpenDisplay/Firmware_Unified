@@ -172,6 +172,16 @@ int main(void)
         CHECK(od_setup_content_build(OD_SETUP_SCREEN_RESET, true, 0u, 1u, 3u, 3u, 0u, 0u,
                                      0u, 0u, 0u, &c));
         CHECK(c.n == 5u && strcmp(c.line[1], "FACTORY RESET") == 0);
+        char reset_url[OD_SETUP_URL_SIZE];
+        memcpy(reset_url, c.url, sizeof reset_url);
+        CHECK(od_setup_content_build(OD_SETUP_SCREEN_RESET, true, 1u, 1u, 3u, 3u, 0u, 0u,
+                                     0u, 0u, 0u, &c));
+        CHECK(c.n == 6u && strcmp(c.line[2], "Settings and key erased") == 0 &&
+              strcmp(c.line[3], "Images NOT erased") == 0 && strcmp(c.url, reset_url) == 0);
+        CHECK(od_setup_content_build(OD_SETUP_SCREEN_RESET, false, 1u, 1u, 3u, 3u, 0u, 0u,
+                                     0u, 0u, 0u, &c));
+        CHECK(c.n == 3u && strcmp(c.line[1], "Images NOT erased") == 0 &&
+              strcmp(c.url, reset_url) == 0);
 
         CHECK(od_setup_content_build(OD_SETUP_SCREEN_LOW_BATTERY, true, 0u, 0x1A2B3Cu, 3u, 3u, 0u,
                                      0u, 0u, 0u, 0u, &c));

@@ -77,7 +77,7 @@ bool od_store_esp_erase_partition(void)
     const esp_partition_t *partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
     if (partition == nullptr) {
-        return false;
+        return card_ok;
     }
 
     // Bound each blocking erase so the loop watchdog can be fed on large partitions.

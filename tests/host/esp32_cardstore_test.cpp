@@ -68,6 +68,7 @@ std::vector<Bytes> replies;
 const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
 uint32_t now_ms;
 bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
+bool no_partition, fail_partition_erase;
 unsigned boot_draws;
 unsigned reset_warnings;
 unsigned draws, teardowns, cfg_saves;
@@ -123,6 +124,7 @@ void setup()
     od_slideshow_reset();
     displayDropPendingSlot();
     reset();
+    no_partition = fail_partition_erase = false;
     card = {};
     inserted = &card;
     now_ms = 0;
@@ -564,6 +566,37 @@ void reset_store()
     assert(!od_store_esp_erase_partition());
     assert(card.files.count(slot3) && !card.files.count("/OD/007.ODF") && flash.back() == 0xff);
     idle();
+
+    setup();
+    no_partition = true;
+    put(slot3, image());
+    card.usable = false;
+    assert(!od_store_esp_erase_partition() && card.files.count(slot3));
+    idle();
+    card.no_filesystem = true;
+    assert(od_store_esp_erase_partition() && card.files.count(slot3));
+    idle();
+    inserted = nullptr;
+    assert(od_store_esp_erase_partition());
+    idle();
+    inserted = &card;
+    card.usable = true;
+    card.no_filesystem = false;
+    assert(od_store_esp_erase_partition() && card.files.empty());
+    idle();
+    no_partition = false;
+    fail_partition_erase = true;
+    put(slot3, image());
+    assert(!od_store_esp_erase_partition() && card.files.empty());
+    idle();
+
+    setup();
+    put(slot3, image());
+    put("/OD/007.ODF", image());
+    card.mount_read_failed = true;
+    const bool erased = od_store_esp_erase_partition();
+    assert(card.files.empty() && !erased && reset_warnings == 1);
+    idle();
 }
 
 void panel_interrupts_upload()
@@ -624,6 +657,12 @@ void erase_read_only()
 {
     setup();
     put(slot3, image());
+    expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+    assert(card.files.size() == 1 && card.files.at("/OD").directory);
+    idle();
+
+    setup();
+    put(slot3, image());
     card.files.at(slot3).read_only = true;
     expect(od_cmd_app_flash_erase, {3}, {0, 0x49, 3});
     assert(state(3) == OD_SLOT_FREE);
@@ -637,6 +676,17 @@ void erase_read_only()
     assert(state(3) == OD_SLOT_VALID && !card.files.at(slot3).read_only);
 
     for (bool reset : {false, true}) {
+        setup();
+        put(slot3, image());
+        card.files.at("/OD").read_only = true;
+        if (reset) {
+            assert(od_store_esp_erase_partition() && reset_warnings == 0);
+        } else {
+            expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+        }
+        assert(card.files.size() == 1 && card.files.at("/OD").read_only);
+        idle();
+
         for (unsigned fail : {0u, 3u, 4u}) { // No failure, f_chmod failure, f_unlink failure.
             setup();
             put(slot3, image());
@@ -836,7 +886,7 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t,
                                                 esp_partition_subtype_t, const char *)
 {
-    return &partition;
+    return no_partition ? nullptr : &partition;
 }
 esp_err_t esp_partition_read(const esp_partition_t *, size_t offset, void *dst, size_t size)
 {
@@ -850,6 +900,7 @@ esp_err_t esp_partition_write(const esp_partition_t *, size_t offset, const void
 }
 esp_err_t esp_partition_erase_range(const esp_partition_t *, size_t offset, size_t size)
 {
+    if (fail_partition_erase) return ESP_FAIL;
     std::memset(flash.data() + offset, 0xff, size);
     return ESP_OK;
 }
