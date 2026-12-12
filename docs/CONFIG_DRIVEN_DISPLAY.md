@@ -224,7 +224,7 @@ Shared handler `shared/core/od_cmd_ident.c` on every target that sets `OD_CAP_RE
 |---|---|---|
 | 0 | 1 | `0x00` ACK |
 | 1 | 1 | `0x46` |
-| 2 | 1 | `proto_minor` (OD_PROTOCOL_VERSION_MINOR) |
+| 2 | 1 | `proto_minor`, implemented protocol minor (`OD_IMPLEMENTED_PROTOCOL_MINOR`) |
 | 3 | 1 | `fw_target`, one per MCU family: `0x01` ESP32, `0x02` nRF54, `0x03` EFR32BG22, `0x04` nRF52811 (legacy, reserved), `0x05` nRF52840 |
 | 4 | 1 | `count` (0..4) |
 | 5 | 7 x count | per display: `panel_ic_type` LE16, `pixel_width` LE16, `pixel_height` LE16, `color_scheme` |

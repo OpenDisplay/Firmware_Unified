@@ -140,8 +140,8 @@ int main(void)
     CHECK(g_rsp[5] == (OD_IDENT_FLAG_CONFIG_DRIVEN | OD_IDENT_FLAG_SEC_V2 | OD_IDENT_FLAG_CLAIMED));
     g_sec_flags = 0u;
 
-    CASE("proto_minor 9: the display meets the standard (SECTION 11)");
-    CHECK(g_rsp[2] == 9u);
+    CASE("READ_IDENT reports protocol minor 10");
+    CHECK(g_rsp[2] == 10u);
 
     CASE("a read-only config reports max_config 0");
     g_cfg.loaded = true;
