@@ -19,6 +19,8 @@ struct Volume {
     size_t writable = std::numeric_limits<size_t>::max();
     uint32_t serial = 1;
     bool usable = true;
+    bool no_filesystem = false;
+    bool mount_read_failed = false;
 };
 
 extern Volume *inserted;

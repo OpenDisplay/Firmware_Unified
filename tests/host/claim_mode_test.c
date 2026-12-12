@@ -46,6 +46,8 @@ struct storage {
     bool          rec_present;
     uint32_t      rec_len;
     uint8_t       rec[OD_CONFIG_STORE_MAX_RECORD];
+    bool          images;
+    bool          bonds;
 };
 static struct storage g_st;
 
@@ -56,6 +58,9 @@ static int g_cut_at = -1;
 static bool g_dead;
 static struct storage g_cut_snap;
 static int g_erase_fail_key;       /* OS2K erases that fail */
+static unsigned g_image_failures, g_config_failures;
+static unsigned g_image_calls, g_config_erase_calls, g_warning_draws;
+static int g_marker_writes_before_fail = -1;
 static unsigned g_os2s_writes;
 static unsigned g_os2b_writes;     /* OS2B writes and erases */
 
@@ -81,6 +86,8 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
     if (!mutate()) { return false; }
+    if (id == OD_HAL_SECRET_MARKER && g_marker_writes_before_fail >= 0 &&
+        g_marker_writes_before_fail-- == 0) { return false; }
     memcpy(g_st.sec[id].data, buf, len);
     g_st.sec[id].len = len;
     g_st.sec[id].present = true;
@@ -125,6 +132,11 @@ int od_hal_nvs_write(const void *rec, uint32_t len)
 int od_hal_nvs_erase(void)
 {
     if (!mutate()) { return OD_HAL_NVS_EIO; }
+    ++g_config_erase_calls;
+    if (g_config_failures != 0u) {
+        --g_config_failures;
+        return OD_HAL_NVS_EIO;
+    }
     g_st.rec_present = false;
     g_st.rec_len = 0u;
     return OD_HAL_NVS_OK;
@@ -221,12 +233,18 @@ void od_hal_reset_reboot(void) { ++g_reboots; }
 bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 {
     CHECK(!g_waiting);
+    if (kind == OD_SETUP_SCREEN_RESET && code != 0u) {
+        CHECK(g_st.rec_present);
+        ++g_warning_draws;
+        if (!mutate()) { return false; }
+    }
     ++g_draws[kind];
     g_last_code = code;
     return true;
 }
 void od_claim_app_signal(enum od_claim_signal sig, uint8_t arg)
 {
+    if (g_dead) { return; }
     ++g_signals[sig];
     if (sig == OD_CLAIM_SIG_PATTERN_COUNT) { g_last_count_arg = arg; }
 }
@@ -253,8 +271,25 @@ int od_claim_app_pin_read(uint8_t pin)
     return g_pin_i < g_pin_n ? g_pin_trace[g_pin_i++] : g_pin_trace[g_pin_n - 1u];
 }
 void od_claim_app_wait_ms(uint32_t ms) { g_now += ms; }
-bool od_claim_app_erase_images(void) { return mutate() || g_dead; }
-bool od_claim_app_erase_bonds(void) { return true; }
+bool od_claim_app_erase_images(void)
+{
+    if (!mutate()) { return false; }
+    ++g_image_calls;
+    if (!g_st.images) { return true; }
+    CHECK(g_st.rec_present);
+    if (g_image_failures != 0u) {
+        --g_image_failures;
+        return false;
+    }
+    g_st.images = false;
+    return true;
+}
+bool od_claim_app_erase_bonds(void)
+{
+    if (g_st.bonds && !mutate()) { return false; }
+    g_st.bonds = false;
+    return true;
+}
 bool od_claim_app_scrub_extras(void) { return true; }
 static unsigned g_purges;
 static bool g_purge_fails;
@@ -333,6 +368,11 @@ static void wipe_device(void)
     g_dead = false;
     g_mut = 0;
     g_erase_fail_key = 0;
+    g_image_failures = g_config_failures = 0u;
+    g_image_calls = g_config_erase_calls = g_warning_draws = 0u;
+    g_marker_writes_before_fail = -1;
+    memset(g_signals, 0, sizeof g_signals);
+    memset(g_draws, 0, sizeof g_draws);
     g_pin_trace = NULL;
     g_btn_n = 0u;
     memset(g_btn_level_set, 0, sizeof g_btn_level_set);
@@ -995,7 +1035,7 @@ static void test_power_cut_everywhere(void)
     provision(true, true, 0u, 0xFFu);
     for (int i = 0; i < 4; ++i) { cycle(3000u); }
     {
-        struct od_fr_marker m = { OD_FR_STAGE_DRAW, 2u, 0u };
+        struct od_fr_marker m = { .stage = OD_FR_STAGE_DRAW, .draw_attempts = 2u };
         uint8_t r[OD_FR_OS2R_LEN];
         od_fr_marker_encode(&m, r);
         CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, r, sizeof r));
@@ -1004,9 +1044,109 @@ static void test_power_cut_everywhere(void)
     CHECK(g_draws[OD_SETUP_SCREEN_RESET] == 0u && g_reboots == 1u);
 }
 
+static unsigned finish_reset(enum od_fr_result result)
+{
+    unsigned reboots = 0;
+
+    while (result == OD_FR_REBOOT && !g_dead && od_fr_pending(NULL) && reboots < 12u) {
+        ++reboots;
+        result = od_fr_resume();
+    }
+    if (!g_dead) {
+        CHECK(result == OD_FR_REBOOT && !od_fr_pending(NULL));
+        CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present && !g_st.bonds);
+        CHECK(g_st.sec[OD_HAL_SECRET_STATE].present && (os2s_flags() & OD_SEC2_OS2S_FRESH) != 0u);
+        CHECK(g_signals[OD_CLAIM_SIG_FR_DONE] == 1u && !g_signals[OD_CLAIM_SIG_FR_LOCKED]);
+    }
+    return reboots;
+}
+
+static void test_image_retries(void)
+{
+    CASE("no store or card: images erased with no retry or warning");
+    wipe_device();
+    CHECK(finish_reset(od_fr_start()) == 0u);
+    CHECK(g_image_calls == 1u && g_warning_draws == 0u);
+
+    CASE("successful image erase is not repeated on a config retry");
+    wipe_device();
+    provision(true, true, 0u, 0xffu);
+    g_st.images = true;
+    g_config_failures = 1u;
+    CHECK(finish_reset(od_fr_start()) == 1u);
+    CHECK(!g_st.images && g_image_calls == 1u && g_config_erase_calls == 2u);
+
+    CASE("image erase succeeds on retry");
+    wipe_device();
+    provision(true, true, 0u, 0xffu);
+    g_st.images = g_st.bonds = true;
+    g_image_failures = 1u;
+    CHECK(od_fr_start() == OD_FR_REBOOT);
+    CHECK(g_st.rec_present && g_st.bonds && g_st.images && g_image_calls == 1u);
+    CHECK(finish_reset(od_fr_resume()) == 0u);
+    CHECK(!g_st.images && g_image_calls == 2u && g_warning_draws == 0u);
+
+    CASE("key, image and config attempts have independent limits");
+    wipe_device();
+    provision(true, true, 0u, 0xffu);
+    g_st.images = g_st.bonds = true;
+    g_erase_fail_key = 2;
+    g_image_failures = 10u;
+    g_config_failures = 2u;
+    CHECK(finish_reset(od_fr_start()) == 6u);
+    CHECK(g_image_calls == 3u && g_config_erase_calls == 3u);
+    CHECK(g_st.images && g_warning_draws == 1u && g_draws[OD_SETUP_SCREEN_RESET] == 2u);
+
+    CASE("a failed checkpoint write leaves the config for the next boot");
+    for (unsigned image_step = 0; image_step < 3u; ++image_step) {
+        struct od_fr_marker m = { .stage = OD_FR_STAGE_ERASE_REST };
+        uint8_t r[OD_FR_OS2R_LEN];
+        wipe_device();
+        provision(false, false, 0u, 0xffu);
+        if (image_step == 2u) m.image_progress = OD_FR_MAX_ERASE_FAILS - 1u;
+        od_fr_marker_encode(&m, r);
+        CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, r, sizeof r));
+        g_st.images = g_st.bonds = true;
+        g_image_failures = image_step == 2u ? 10u : 0u;
+        g_marker_writes_before_fail = image_step == 0u ? 0 : 1;
+        CHECK(od_fr_resume() == OD_FR_REBOOT);
+        CHECK(g_st.rec_present && g_st.bonds && g_warning_draws == 0u);
+        CHECK(g_image_calls == (image_step == 0u ? 0u : 1u));
+        finish_reset(od_fr_resume());
+        CHECK(g_warning_draws == (image_step == 2u ? 1u : 0u));
+    }
+
+    CASE("power loss at every write through image retries, warning and config retries");
+    int total = 0;
+    for (int cut = -1; cut < total || cut < 0; ++cut) {
+        wipe_device();
+        provision(true, true, 0u, 0xffu);
+        g_st.images = g_st.bonds = true;
+        g_image_failures = 10u;
+        g_config_failures = 2u;
+        g_mut = 0;
+        g_cut_at = cut;
+        finish_reset(od_fr_start());
+        if (cut < 0) {
+            total = g_mut;
+        } else {
+            CHECK(g_dead);
+            g_st = g_cut_snap;
+            g_cut_at = -1;
+            g_dead = false;
+            if (od_fr_pending(NULL)) {
+                finish_reset(od_fr_resume());
+            } else {
+                CHECK(cut == 0 && g_st.sec[OD_HAL_SECRET_KEY].present);
+            }
+        }
+        CHECK(g_image_calls <= OD_FR_MAX_ERASE_FAILS && g_warning_draws <= 1u);
+    }
+}
+
 static void test_marker_codec(void)
 {
-    struct od_fr_marker m = { 2u, 1u, 0u }, o;
+    struct od_fr_marker m = { .stage = OD_FR_STAGE_DRAW, .draw_attempts = 1u }, o;
     uint8_t r[OD_FR_OS2R_LEN];
 
     CASE("OS2R: round trip; any flipped bit, a bad stage or version is rejected");
@@ -1022,6 +1162,24 @@ static void test_marker_codec(void)
     od_fr_marker_encode(&m, r);
     CHECK(!od_fr_marker_decode(r, &o));
     m.stage = 0u;
+    od_fr_marker_encode(&m, r);
+    CHECK(!od_fr_marker_decode(r, &o));
+    m.stage = OD_FR_STAGE_ERASE_REST;
+    m.draw_attempts = 250u;
+    m.erase_attempts = 2u;
+    od_fr_marker_encode(&m, r);
+    CHECK(od_fr_marker_decode(r, &o) && o.draw_attempts == 250u &&
+          o.erase_attempts == 2u && o.image_progress == 0u);
+    m.image_progress = 1u;
+    od_fr_marker_encode(&m, r);
+    CHECK(r[4] == 2u && r[5] == OD_FR_STAGE_ERASE_REST && r[6] == 6u && r[7] == 0xffu);
+    CHECK(od_fr_marker_decode(r, &o) && o.stage == m.stage &&
+          o.erase_attempts == 2u && o.image_progress == 1u);
+    m.image_progress = 6u;
+    od_fr_marker_encode(&m, r);
+    CHECK(!od_fr_marker_decode(r, &o));
+    m.image_progress = m.draw_attempts = 0u;
+    m.erase_attempts = 0xffu;
     od_fr_marker_encode(&m, r);
     CHECK(!od_fr_marker_decode(r, &o));
 }
@@ -2110,6 +2268,7 @@ int main(void)
     test_pin();
     test_power_cut_everywhere();
     test_marker_codec();
+    test_image_retries();
     printf("claim_mode: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

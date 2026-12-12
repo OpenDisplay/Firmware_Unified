@@ -1003,7 +1003,7 @@ static void setupBlock(const struct od_setup_content *c, const bool *show, int s
 }
 
 static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h, bool full,
-                        uint16_t qrModules, struct setup_layout *L)
+                        uint16_t qrModules, bool warning, struct setup_layout *L)
 {
     const int hi = full ? bootMiddleScaleHi(w, h, w >= 600 && h >= 400) : 1;
     bool show[OD_SETUP_LINES_MAX];
@@ -1012,7 +1012,7 @@ static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h
     memset(L, 0, sizeof *L);
     for (unsigned i = 0; i < OD_SETUP_LINES_MAX; i++) show[i] = i < c->n;
 
-    if (!full && c->qr) {
+    if (!full && c->qr && !warning) {
         /* Reduced layout: the QR at the largest module the panel allows, the text beside or
          * above it only where it still fits -- the QR wins. */
         const int minDim = (int)(w < h ? w : h);
@@ -1060,7 +1060,7 @@ static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h
 
     for (int attempt = 0; attempt < 2; attempt++) {
         for (s = hi; s >= 1; s--) {
-            const int pad = 6 * s;
+            const int pad = (warning ? 4 : 6) * s;
             int bigS = s;
             int blockH;
             uint16_t maxW;
@@ -1118,6 +1118,7 @@ static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h
                 return true;
             }
         }
+        if (warning) return false;
         /* Nothing fits: the QR wins on SETUP / RESET, the code on CODE. */
         for (unsigned i = 0; i < c->n; i++) {
             show[i] = (c->big != OD_SETUP_NO_BIG && i == c->big);
@@ -1192,9 +1193,8 @@ bool od_boot_screen_render_setup(const struct od_config *cfg, enum od_setup_scre
         qrSize = qr.size;
         qrModules = (uint16_t)(qrSize + 2 * quiet);
     }
-    if (!setupLayout(&content, w_log, h_log, full, qrModules, &L)) {
-        return false;
-    }
+    const bool warning = kind == OD_SETUP_SCREEN_RESET && code != 0u;
+    if (!setupLayout(&content, w_log, h_log, full, qrModules, warning, &L)) return false;
 
     uint8_t *row = bufs->row;
     const bool gray4Split = (colorScheme == OD_COLOR_SCHEME_GRAY4) && !direct2bpp;

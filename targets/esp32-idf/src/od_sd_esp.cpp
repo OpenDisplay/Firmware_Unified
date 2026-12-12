@@ -49,6 +49,7 @@ struct CardMount {
     uint64_t capacity = 0u;
     uint32_t serial;
     bool lost = false;
+    bool read_failed = false;
     bool transaction;
 };
 
@@ -56,6 +57,7 @@ enum class Detect : uint8_t { Unknown, Absent, Present };
 
 const FlashConfig *s_socket;
 CardMount *s_mount;
+bool s_init_silent;
 uint32_t s_last_poll;
 uint32_t s_card_changes;
 Detect s_sample;
@@ -209,7 +211,10 @@ DRESULT card_read(BYTE, BYTE *buf, DWORD sector, UINT count)
         od_watchdog_app_service();
         const UINT step = count < chunk ? count : chunk;
         if (card_detect_lost() ||
-            sdmmc_read_sectors(&s_mount->card, buf, sector, step) != ESP_OK) return RES_ERROR;
+            sdmmc_read_sectors(&s_mount->card, buf, sector, step) != ESP_OK) {
+            s_mount->read_failed = true;
+            return RES_ERROR;
+        }
         buf += step * 512u;
         sector += step;
         count -= step;
@@ -253,6 +258,15 @@ esp_err_t card_command(int device, sdmmc_command_t *cmd)
     return sdspi_host_do_transaction(device, cmd);
 }
 
+esp_err_t init_card_command(int device, sdmmc_command_t *cmd)
+{
+    const esp_err_t result = card_command(device, cmd);
+    // Initialization can skip a failed probe before its final timeout.
+    if (result != ESP_ERR_TIMEOUT &&
+        (result != ESP_OK || (cmd->flags & SCF_RSP_PRESENT) != 0u)) s_init_silent = false;
+    return result;
+}
+
 uint32_t le32(const BYTE *p)
 {
     return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
@@ -261,15 +275,16 @@ uint32_t le32(const BYTE *p)
 
 bool writable_card(CardMount &mount)
 {
+    alignas(4) uint8_t csd[16];
     sdmmc_command_t cmd = {};
     cmd.opcode = MMC_SEND_CSD;
     cmd.flags = SCF_CMD_READ | SCF_CMD_ADTC | SCF_RSP_R1;
-    cmd.data = mount.fs.win;
-    cmd.datalen = 16u;
+    cmd.data = csd;
+    cmd.datalen = sizeof csd;
     cmd.timeout_ms = 1000u;
     // CSD bits 13 and 12 are permanent and temporary write protection.
     return card_command(mount.bus.device, &cmd) == ESP_OK &&
-           (mount.fs.win[14] & 0x30u) == 0u;
+           (csd[14] & 0x30u) == 0u;
 }
 
 bool volume_info(CardMount &mount)
@@ -437,11 +452,24 @@ uint32_t od_sd_esp_card_changes()
     return s_card_changes;
 }
 
-const char *od_sd_esp_mount(bool store_transaction)
+const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
 {
-    if (s_socket == nullptr || s_mount != nullptr || opendisplay_display_spi_raw_is_open() ||
-        epdRefreshInProgress || (!store_transaction && (od_xfer_active() || od_display_active())) ||
-        !present_before_init()) {
+    if (no_store != nullptr) *no_store = false;
+    if (s_socket == nullptr) {
+        if (no_store != nullptr) {
+            const FlashConfig *selected;
+            *no_store = !globalConfig.loaded ||
+                od_sd_record_select(globalConfig.flash_configs, globalConfig.flash_config_count,
+                                    &selected) == OD_SD_RECORD_NONE;
+        }
+        return nullptr;
+    }
+    if (s_mount != nullptr || opendisplay_display_spi_raw_is_open() ||
+        epdRefreshInProgress || (!store_transaction && (od_xfer_active() || od_display_active()))) {
+        return nullptr;
+    }
+    if (!present_before_init()) {
+        if (no_store != nullptr) *no_store = true;
         return nullptr;
     }
 
@@ -450,6 +478,8 @@ const char *od_sd_esp_mount(bool store_transaction)
     mount->transaction = store_transaction;
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     BYTE disk;
+    esp_err_t init;
+    FRESULT fs_result;
 
     // Without detect, a replacement card may see panel clocks during shutdown.
     if (!wired(s_socket->card_detect_pin)) s_spi_ready = false;
@@ -458,15 +488,28 @@ const char *od_sd_esp_mount(bool store_transaction)
     od_watchdog_app_service();
     if (!open_bus(mount->bus)) goto cleanup;
     host.slot = mount->bus.device;
-    host.do_transaction = card_command;
-    if (sdmmc_card_init(&host, &mount->card) != ESP_OK) goto cleanup;
+    s_init_silent = true;
+    host.do_transaction = no_store != nullptr ? init_card_command : card_command;
+    init = sdmmc_card_init(&host, &mount->card);
+    if (init != ESP_OK) {
+        if (no_store != nullptr && !wired(s_socket->card_detect_pin) &&
+            init == ESP_ERR_TIMEOUT && s_init_silent) *no_store = true;
+        goto cleanup;
+    }
     note_spi_ready();
 
     // Reject GPT, including a hybrid MBR exposing a FAT partition to FatFs.
-    if (mount->card.csd.sector_size != 512 || !writable_card(*mount) ||
-        sdmmc_read_sectors(&mount->card, mount->fs.win, 1, 1) != ESP_OK ||
-        std::memcmp(mount->fs.win, "EFI PART", 8u) == 0 ||
-        ff_diskio_get_drive(&disk) != ESP_OK) goto cleanup;
+    if (mount->card.csd.sector_size != 512) {
+        if (no_store != nullptr) *no_store = true;
+        goto cleanup;
+    }
+    if ((no_store == nullptr && !writable_card(*mount)) ||
+        sdmmc_read_sectors(&mount->card, mount->fs.win, 1, 1) != ESP_OK) goto cleanup;
+    if (std::memcmp(mount->fs.win, "EFI PART", 8u) == 0) {
+        if (no_store != nullptr) *no_store = true;
+        goto cleanup;
+    }
+    if (ff_diskio_get_drive(&disk) != ESP_OK) goto cleanup;
 
     mount->disk = disk;
     mount->drive[0] = '0' + disk;
@@ -474,9 +517,20 @@ const char *od_sd_esp_mount(bool store_transaction)
     mount->drive[2] = '\0';
     s_mount = mount;
     ff_diskio_register(disk, &kCardDisk);
-    if (f_mount(&mount->fs, mount->drive, 1) != FR_OK ||
-        (mount->fs.fs_type != FS_FAT16 && mount->fs.fs_type != FS_FAT32) ||
-        !volume_info(*mount)) goto cleanup;
+    // FatFs can continue its partition search after a failed boot sector read.
+    mount->read_failed = false;
+    fs_result = f_mount(&mount->fs, mount->drive, 1);
+    if (fs_result != FR_OK) {
+        if (no_store != nullptr) {
+            *no_store = !mount->read_failed && (fs_result == FR_NO_FILESYSTEM || fs_result == FR_DISK_ERR);
+        }
+        goto cleanup;
+    }
+    if (mount->fs.fs_type != FS_FAT16 && mount->fs.fs_type != FS_FAT32) {
+        if (no_store != nullptr) *no_store = !mount->read_failed;
+        goto cleanup;
+    }
+    if (!volume_info(*mount) || (no_store != nullptr && !writable_card(*mount))) goto cleanup;
 
     return mount->drive;
 
@@ -498,6 +552,11 @@ void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
 {
     capacity = s_mount->capacity;
     serial = s_mount->serial;
+}
+
+bool od_sd_esp_read_failed()
+{
+    return s_mount != nullptr && s_mount->read_failed;
 }
 
 bool od_sd_esp_mounted_present()

@@ -63,13 +63,13 @@ void slot_changed(uint8_t index)
 #endif
 }
 
-bool open_card(bool upload)
+bool open_card(bool upload, bool *no_store = nullptr)
 {
     if (s_drive != nullptr) return true;
     if (s_tried_mount) return false;
     s_tried_mount = true;
     s_info = kUnmounted;
-    s_drive = od_sd_esp_mount(upload);
+    s_drive = od_sd_esp_mount(upload, no_store);
     if (s_drive == nullptr) return false;
 
     uint64_t capacity;
@@ -257,7 +257,8 @@ bool scan_slots(bool erase, bool remove_dir = false)
     }
     const FRESULT closed = f_closedir(&dir);
     if (result != FR_OK || closed != FR_OK || !erased) return false;
-    return !remove_dir || !empty || f_unlink(root.name) == FR_OK;
+    if (remove_dir && empty) (void)f_unlink(root.name);
+    return true;
 }
 
 void end_upload(bool committed)
@@ -367,7 +368,11 @@ bool od_cardstore_factory_reset()
 {
     Access access;
     invalidate();
-    const bool erased = !od_cardstore_storing() && (!open_card(false) || scan_slots(true, true));
+    bool erased = false;
+    if (!od_cardstore_storing() && open_card(false, &erased)) {
+        const bool mount_read_failed = od_sd_esp_read_failed();
+        erased = scan_slots(true, true) && !mount_read_failed;
+    }
     if (!erased) od_log_warn("factory reset: SD slot erase incomplete");
     return erased;
 }

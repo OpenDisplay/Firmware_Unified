@@ -14,6 +14,7 @@ struct sdmmc_command_t {
 #define SCF_CMD_READ 0x10u
 #define SCF_CMD_ADTC 0x0u
 #define SCF_RSP_R0 0u
+#define SCF_RSP_PRESENT 0x1000u
 #define SCF_RSP_R1 0x1C00u
 
 esp_err_t sdmmc_card_init(const sdmmc_host_t *, sdmmc_card_t *);

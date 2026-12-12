@@ -248,9 +248,13 @@ full layout (>= 400x300 logical)          reduced layout (small panels)
 QR: setup URL (k=2)
 ```
 
-When text and QR do not both fit, the QR wins. The screen is drawn **before** the config is
-erased (§ 5.1). E-paper keeps it afterwards. The device then reboots into fresh claim mode with no
-config, so it cannot draw again. The RESET screen therefore stays visible during that claim mode
+When text and QR do not both fit, the QR wins on the initial screen. After a failed image erase,
+one more RESET draw adds `Images NOT erased` after the settings line (under `RESET` in the
+reduced layout). Small panels can shrink the QR to make room. If the text and QR cannot both fit,
+the initial RESET screen stays visible and the error is logged. The URL is the same. Both draws
+happen **before** the config is erased (§ 5.1). E-paper keeps the last screen afterwards. The
+device then reboots into fresh claim mode with no config, so it cannot draw again. The RESET
+screen therefore stays visible during that claim mode
 and serves as its SETUP screen; that is why both carry the same URL and differ only in `k`. The
 next screen the device draws is the SETUP screen of the fresh-install flow, once a config has been
 written. Alternatively, a factory-embedded config re-provisions the device at its next boot and
@@ -274,11 +278,12 @@ Revision 1's `/r/` and revision 2's `/s/` never shipped and are replaced.
 ### 4.3 What the opendisplay.org `/l/` page shows for `k=2`
 
 The page follows SECURITY_V2 § 7.8.1 page rules: strict parsing, no secrets on the page, the
-preselection shown and confirmed, the genuine-domain note, no third-party requests. For `k=2` it
-says (and then runs the same wizard as for `k=1`):
+preselection shown and confirmed, the genuine-domain note, no third-party requests. For `k=2` the
+page should show the following before running the same wizard as for `k=1`:
 
-1. The device name `OD<i>` and the firmware version. *"This display was factory reset. Its
-   settings, its security key and its stored images were erased. It is now waiting to be set up."*
+1. The device name `OD<i>` and the firmware version. *"This display was factory reset and is
+   waiting to be set up. Check the display for an image erase warning. A card removed before
+   reset keeps its images."* The URL carries no erase result.
 2. If `b`/`d`/`p` are present: the board, display and power option names, looked up in
    `firmware/toolbox/simple-config-id-registry.json` (index → string id) and the presets file. A
    button **"Set up this display again"** opens the setup wizard with exactly these preselected
@@ -316,6 +321,12 @@ same secret-record HAL as K_dev (SECURITY_V2 § 4.1), separate from the config r
 stage: 1 SCRUB, 2 DRAW, 3 ERASE_REST, 4 KEY_ERASE_FAILED
 ```
 
+In stage 3, `erase_attempts = 0xFF` tags the image checkpoint. The draw byte then holds image
+progress (attempts started, erased, or warning draw attempted) in its upper six bits and config
+erase failures in its lower two. Other records keep their original meaning. Older firmware
+resumes a tagged marker at stage 3 with its usual erase behavior. If config erase fails, its
+counter wraps to zero and it retries.
+
 | Step | Action | Why here |
 |---|---|---|
 | R0 | trigger accepted (released between 5 and 30 s) | |
@@ -323,8 +334,8 @@ stage: 1 SCRUB, 2 DRAW, 3 ERASE_REST, 4 KEY_ERASE_FAILED
 | **R1b** | **scrub the secrets**: the SECURITY_V2 § 10.4 scrub procedure. One atomic config rewrite zeroes every 0x26 `password` and every 0x2D `eik` / `net_a_adv_key` / `advertisement_key`, and sets 0x27 to the unclaimed form (enabled 0, key 0, marker 0). The display, drive and 0x02 packets are kept for R3. ESP32: erase `nvs.net80211` | review A4. From here on, **every** interruption point leaves either a claimed device without secrets or an unclaimed device without secrets, even if the marker is later lost. With the marker lost after R1b and before R2, the boot decision sees a valid key and an unmarked 0x27, so the device is CLAIMED and the marker is repaired: it stays claimed, without secrets, and the user repeats the reset. This is the same code as SEC_KEY UNCLAIM |
 | R2 | erase the **key record** OS2K (secure erase where the HAL supports it; best effort, SECURITY_V2 § 1.4 item 3), clear OS2C, and tear down any session. If the erase fails: increment `erase_attempts` in the marker and retry at the next boot. At 3 failures, write stage 4 KEY_ERASE_FAILED and stop: the device is **LOCKED** (§ 5.3) and shows the § 3.3 pattern; it never boot-loops | the key is not needed to draw |
 | R3 | write the marker {stage 2, draw_attempts + 1}. If `draw_attempts` ≤ 2 **and** mode 0 is drawable from the config, draw the RESET screen. The result is ignored | the attempt is counted *before* drawing, so a brown-out or watchdog reset during the refresh counts |
-| R4 | write the marker {stage 3} | drawing is over, whether it succeeded or not |
-| R5a | erase the **image store**. On ESP32, erase the internal image partition and delete the slot files from a usable card in the configured socket. Remove `/OD` if empty. | must come before the config erase: the store's SPI pins and geometry come from the config (0x2B, 0x20) |
+| R4 | write the marker {stage 3, erase attempts 0} | config erase gets its own retry budget |
+| R5a | erase the **image store**. ESP32 erases its image partition and deletes slots from a supported card in the configured socket. Removing an empty `/OD` is best effort. A missing card or unsupported filesystem counts as empty. Count each image attempt before starting it. After three attempts without confirmed erasure, log an error, count and attempt one warning draw, then continue | the socket and mode-0 display still need the config |
 | R5b | erase the **BLE bonds** (nordic-zephyr `bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY)`; BG22 `sl_bt_sm_delete_bondings()`, if the SM ever stored any; ESP32 persists none) and the target extras: BG22 FMDN / FindMy runtime NVM3 objects, if any exist outside the config | |
 | R5c | erase the **config record** (`od_config_store_clear()`; on ESP32 via `od_hal_nvs_secure_erase()`) | the last data erase |
 | R6 | write `OS2S {FRESH, MIGRATED, PURGE, short_boots 0, key_gen = previous key_gen + 1}`. The key_gen tombstone means an erased OS2K that a backend brings back is caught (SECURITY_V2 § 10.1 row 1). PURGE makes the next boot remove the superseded copies from the raw storage (SECURITY_V2 § 10.4a) | the device must come back fresh |
@@ -339,7 +350,7 @@ At every boot, after the reset-pin check (§ 3.1 step 4), if a valid marker exis
 |---|---|---|
 | 1 SCRUB | R1b | R1b and R2 are idempotent |
 | 2 DRAW | R3 | if `draw_attempts` is already 2, R3 skips drawing, so a draw that browned out twice will not loop |
-| 3 ERASE_REST | R5a | R5a/b/c are each idempotent. If the config is already gone, R5a had already completed (it comes before R5c), so skipping an unmountable store is correct |
+| 3 ERASE_REST | R5a | Retry within the image budget. Once erasure or the warning draw attempt is recorded, resume at R5b. ESP32's NVS wipe at R5b also removes the marker |
 | 4 KEY_ERASE_FAILED | — | **LOCKED**, overriding the boot decision. Gated commands get FE, SEC_* answer LOCKED, and the radio runs so that a client can read SEC_STATUS. Recovery: a full USB/SWD erase. A storage that cannot erase one record is a hardware fault |
 
 A power failure between any two steps therefore repeats at most one step. The marker write itself
@@ -373,7 +384,7 @@ are left on an open device.
 | secrets in the config (SECURITY_V2 § 10.4: 0x26 `password`, 0x2D `eik` / `net_a_adv_key` / `advertisement_key`, the 0x27 key) | **scrubbed first** (R1b), then erased with the config | claimed: erased, but 0x27 kept at rest; unclaimed: erased | **scrubbed** (before the key is erased) |
 | ESP32 `nvs.net80211` WiFi copy | **erased** (R1b) | erased | erased |
 | config record: every packet (0x01/0x02/0x04 system, 0x20 display, 0x26 WiFi, 0x27, 0x2D FindMy, 0xAE-0xB3 drive data, 0xB2 actions) | **erased** (R5c) | **claimed device**: replaced by a config holding only 0x27 (claim evidence + sticky reset pin, SECURITY_V2 § 10.6); **unclaimed**: erased | kept, except the secrets |
-| image store slots | **erased** (R5a) | kept | kept |
+| image store slots | **erase attempted** (R5a). A removed card keeps its slots | kept | kept |
 | BLE bonds | **erased** (R5b) | kept | kept |
 | FindMy / FMDN runtime state outside the config (if a target keeps any) | **erased** (R5b) | kept | kept |
 | firmware, bootloader, MCUboot secondary slot, factory data (UICR, factory-embedded config) | **kept** | kept | kept |
@@ -383,8 +394,8 @@ It deliberately does **not** remove the key, the claim evidence or the reset pin
 clear can neither leave a claimed device open nor remove the owner's recovery path. It does not
 draw a screen.
 
-A factory reset is CONFIG_CLEAR plus the key, images and bonds, done physically, in the order
-above, and it ends in fresh claim mode.
+A factory reset is CONFIG_CLEAR plus erasure of the key and bonds and an attempt to erase images,
+in the order above. It ends in fresh claim mode.
 
 ## 7. Fallbacks
 

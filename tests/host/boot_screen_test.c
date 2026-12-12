@@ -507,16 +507,17 @@ int main(void)
     assert(g_begin_frames == 0);
 
     for (unsigned k = 0; k < 3u; k++) {
+      const uint32_t arg = k == 1u ? 123456u : 0u;
       reset_fake();
       make_case(&cfg, 296, 128, OD_COLOR_SCHEME_MONO);
-      assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
+      assert(od_boot_screen_render_setup(&cfg, kinds[k], arg, &bufs));
       assert(g_begin_frames == 1 && g_begin_planes == 1 && g_writes == 128 && g_end_frames == 1);
       assert(cap_black_count() > 0u);
       h296[k] = g_hash;
 
       reset_fake();
       make_case(&cfg, 400, 300, OD_COLOR_SCHEME_BWR);
-      assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
+      assert(od_boot_screen_render_setup(&cfg, kinds[k], arg, &bufs));
       /* BWR: the black plane, then the spot plane sent blank */
       assert(g_begin_planes == 2 && g_writes == 600);
       assert(g_bwr_secondary_color == 0u);
@@ -524,7 +525,7 @@ int main(void)
 
       reset_fake();
       make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
-      assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
+      assert(od_boot_screen_render_setup(&cfg, kinds[k], arg, &bufs));
       assert(g_writes == 480);
       h800[k] = g_hash;
     }
@@ -548,7 +549,7 @@ int main(void)
       reset_fake();
       g_key_state = OD_BOOT_KEY_SHOWN;
       make_case(&cfg, 800, 480, OD_COLOR_SCHEME_MONO);
-      assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
+      assert(od_boot_screen_render_setup(&cfg, kinds[k], k == 1u ? 123456u : 0u, &bufs));
       assert(g_hash == h800[k] && g_key_calls == 0u);
     }
 
@@ -573,7 +574,7 @@ int main(void)
       memcpy(cfg.data_extended.model_name, "TYPE 999 999", 13);
       cfg.security.encryption_enabled = 1u;
       memset(cfg.security.encryption_key, 0x5A, 16);
-      assert(od_boot_screen_render_setup(&cfg, kinds[k], 123456u, &bufs));
+      assert(od_boot_screen_render_setup(&cfg, kinds[k], k == 1u ? 123456u : 0u, &bufs));
       assert(g_hash == h800[k]);
     }
 #endif
@@ -620,6 +621,36 @@ int main(void)
         assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_CODE, 123456u, &bufs));
         assert(cap_black_count() > 0u);
       }
+    }
+
+    {
+      static const struct { uint16_t w, h; uint8_t rot; uint32_t hash; } warning[] = {
+          {400, 300, 0, 0xD4A81920u}, {800, 480, 0, 0x7DD8E709u},
+          {200, 200, 0, 0xBD47F492u}, {152, 152, 0, 0x89A0E4FBu},
+          {128, 296, 0, 0x5DE4D94Eu}, {128, 296, 1, 0x21E7520Fu},
+          {296, 128, 0, 0xC48DAF04u},
+      };
+      for (unsigned i = 0; i < sizeof warning / sizeof warning[0]; i++) {
+        reset_fake();
+        make_case(&cfg, warning[i].w, warning[i].h, OD_COLOR_SCHEME_MONO);
+        cfg.displays[0].rotation = warning[i].rot;
+        assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_RESET, 1u, &bufs));
+        assert(cap_qr_module() != 0u);
+        PIN(warning[i].hash);
+      }
+      reset_fake();
+      make_case(&cfg, 1200, 1600, OD_COLOR_SCHEME_BWGBRY);
+      cfg.displays[0].rotation = 1u;
+      cfg.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
+      assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_RESET, 1u, &bufs));
+      PIN(0xE95C2244u);
+
+      reset_fake();
+      make_case(&cfg, 96, 55, OD_COLOR_SCHEME_MONO);
+      assert(od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_RESET, 0u, &bufs));
+      reset_fake();
+      assert(!od_boot_screen_render_setup(&cfg, OD_SETUP_SCREEN_RESET, 1u, &bufs));
+      assert(g_begin_frames == 0);
     }
 
     /* Every packing the normal screen supports renders the family too. */

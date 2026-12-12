@@ -83,11 +83,12 @@ void reset()
 
 using namespace fake_fatfs;
 
-const char *od_sd_esp_mount(bool store_transaction)
+const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
 {
     assert(!owns_bus());
     ++mounts;
-    if (inserted == nullptr || !inserted->usable) return nullptr;
+    if (no_store != nullptr) *no_store = inserted == nullptr || inserted->no_filesystem;
+    if (inserted == nullptr || !inserted->usable || inserted->no_filesystem) return nullptr;
     ++mount_id;
     mounted = inserted;
     uploading = store_transaction;
@@ -112,6 +113,7 @@ void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
     serial = mounted->serial;
 }
 
+bool od_sd_esp_read_failed() { return owns_bus() && mounted->mount_read_failed; }
 bool od_sd_esp_mounted_present() { return owns_bus() && mounted == inserted; }
 uint32_t od_sd_esp_card_changes() { return changes; }
 

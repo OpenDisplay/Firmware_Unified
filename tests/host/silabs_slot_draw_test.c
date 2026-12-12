@@ -19,6 +19,8 @@
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
 #include "od_color.h"
+#include "od_claim_app.h"
+#include "od_config_store.h"
 #include "od_cmd_flash.h"
 #include "od_txq.h"
 #include "od_xfer_app.h"
@@ -451,6 +453,9 @@ static void test_slideshow_refresh(void)
 static void test_erase_images_resets_slideshow(void)
 {
     set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    s_cfg.flash_config_count = 0u;
+    check(opendisplay_ble_erase_images() && s_erase_part_calls == 0u,
+          "no configured NOR completes without probing");
     s_cfg.flash_config_count = 1u;
     s_cfg.flash_configs[0] = (struct FlashConfig){
         .flash_ic_type = OD_FLASH_IC_AUTO, .flags = OD_FLASH_FLAG_ENABLED, .cs_pin = 7u,
@@ -476,6 +481,21 @@ static void test_erase_images_resets_slideshow(void)
         check(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV), "image erase clears PREV history");
     }
     s_slot_index = 0u;
+}
+
+static void test_reset_warning(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 152, 152);
+    s_plane_len[0] = 0u;
+    check(od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u), "RESET warning refreshes");
+    check(od_config_store_crc32(s_plane_bytes[0], s_plane_len[0]) == 0xB9B97A33u,
+          "RESET warning renders on the panel");
+
+    set_panel(OD_COLOR_SCHEME_MONO, 96, 55);
+    s_plane_len[0] = s_finish_calls = 0u;
+    check(od_claim_app_draw(OD_SETUP_SCREEN_RESET, 0u), "initial RESET fits");
+    check(!od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u), "RESET warning requires text and QR");
+    check(s_finish_calls == 1u, "initial RESET stays on the panel");
 }
 
 static void test_slot_completion(void)
@@ -567,6 +587,7 @@ int main(void)
     test_slot_draw_preserves_preload();
     test_slideshow_refresh();
     test_erase_images_resets_slideshow();
+    test_reset_warning();
     test_slot_completion();
     test_config_commit_busy();
 
