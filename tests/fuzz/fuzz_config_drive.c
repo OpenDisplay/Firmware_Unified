@@ -37,6 +37,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 void od_action_app_led(uint8_t colour, uint8_t brightness) { (void)colour; (void)brightness; }
 void od_action_app_led_stop(void) {}
 void od_action_app_display_slot(uint8_t slot) { (void)slot; }
+bool od_action_app_display_busy(void) { return false; }
+uint32_t od_action_app_lock(void) { return 0u; }
+void od_action_app_unlock(uint32_t key) { (void)key; }
+void od_action_app_invalidate(bool reset_slideshow) { (void)reset_slideshow; }
 void od_action_app_buzzer(uint8_t melody) { (void)melody; }
 bool od_action_app_has_buzzer(void) { return true; }
 static int8_t s_temp;

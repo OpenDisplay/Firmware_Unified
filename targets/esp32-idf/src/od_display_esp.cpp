@@ -9,6 +9,7 @@
  * display_service.cpp.
  */
 #include "od_display_esp.h"
+#include "od_action_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 
@@ -408,6 +409,11 @@ extern "C" void od_sec2_app_key_screen_changed(void)
         s_boot_applied = false;
         s_boot_pending = true;
     }
+}
+
+extern "C" bool od_action_app_display_busy(void)
+{
+    return s_boot_pending || epdRefreshInProgress || displaySlotPending();
 }
 
 void displayServiceDeferredBoot(void)

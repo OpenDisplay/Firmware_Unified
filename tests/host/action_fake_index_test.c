@@ -24,11 +24,16 @@ static const char *g_case = "(none)";
 static uint8_t g_body[MAX_TABLES][128];
 static od_cfg_entry_t g_ent[MAX_TABLES];
 static unsigned g_ntables;
+static bool g_post_during_lookup;
 
 const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth)
 {
     if (type != OD_PKT_ACTION_TABLE || nth >= g_ntables) {
         return NULL;
+    }
+    if (g_post_during_lookup) {
+        g_post_during_lookup = false;
+        od_action_trigger(OD_TRIG_BUTTON_PRESS, 2u);
     }
     return &g_ent[nth];
 }
@@ -56,6 +61,10 @@ void od_action_app_led(uint8_t colour, uint8_t brightness)
 }
 void od_action_app_led_stop(void) { }
 void od_action_app_display_slot(uint8_t slot) { (void)slot; }
+bool od_action_app_display_busy(void) { return false; }
+uint32_t od_action_app_lock(void) { return 0u; }
+void od_action_app_unlock(uint32_t key) { (void)key; }
+void od_action_app_invalidate(bool reset_slideshow) { (void)reset_slideshow; }
 void od_action_app_buzzer(uint8_t melody) { (void)melody; }
 bool od_action_app_has_buzzer(void) { return false; }
 int8_t od_action_app_temperature_c(void) { return g_temp; }
@@ -299,6 +308,25 @@ static void test_duplicate_tables(void)
     CHECK(g_led_calls == 1u && g_last_colour == 0x01u);
 }
 
+static void test_event_snapshot(void)
+{
+    CASE("a post during lookup stays held and does not change the current match or stats");
+    table_reset();
+    add_entry(0, OD_TRIG_HOST, 1u, 0x31u);
+    add_entry(0, OD_TRIG_BUTTON_PRESS, 2u, 0x42u);
+    od_action_reload();
+    (void)od_action_service(g_now);
+    g_led_calls = 0u;
+    g_post_during_lookup = true;
+    od_action_trigger(OD_TRIG_HOST, 1u);
+    (void)od_action_service(g_now + 1u);
+    CHECK(g_led_calls == 1u && g_last_colour == 0x31u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && od_action_busy());
+    (void)od_action_service(g_now + 2u);
+    CHECK(g_led_calls == 2u && g_last_colour == 0x42u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_BUTTON_PRESS && !od_action_busy());
+}
+
 int main(void)
 {
     test_temp_hysteresis();
@@ -306,6 +334,7 @@ int main(void)
     test_button_mask();
     test_button_long_inactive();
     test_duplicate_tables();
+    test_event_snapshot();
     printf("action: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

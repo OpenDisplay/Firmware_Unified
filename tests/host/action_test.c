@@ -12,7 +12,11 @@
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_reply.h"
+#include "od_sec2.h"
+#include "od_sec2_app.h"
 #include "opendisplay_protocol.h"
+#include "opendisplay_structs.h"
+#include "session_fake.h"
 
 #include <limits.h>
 
@@ -22,6 +26,41 @@ static char     g_fx[2048];
 static size_t   g_fx_n;
 static unsigned g_led, g_slot, g_buzz;
 static int8_t   g_temp = 20;
+static bool g_queued, g_refreshing, g_slideshow, g_locked, g_irq_due;
+static bool g_disconnected, g_host_transfer;
+static uint8_t g_rep[16];
+static uint16_t g_rep_n;
+
+uint32_t od_sec2_app_now_ms(void) { return 0u; }
+void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0, 8u); }
+uint8_t od_sec2_app_dflags(void) { return 0u; }
+const struct SecurityConfig *od_sec2_app_security(void) { return NULL; }
+void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { memset(out, 0, sizeof *out); }
+void od_sec2_app_claim_event(enum od_sec2_claim_event ev, uint32_t arg)
+{
+    (void)arg;
+    g_disconnected |= ev == OD_SEC2_EV_DISCONNECTED;
+}
+bool od_sec2_app_scrub(void) { return false; }
+void od_sec2_app_rest_sync(void) { }
+
+bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
+{
+    (void)origin; (void)tag;
+    return !g_disconnected;
+}
+od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
+                                   const uint8_t *frame, uint16_t len)
+{
+    (void)origin; (void)tag;
+    g_rep_n = len < sizeof g_rep ? len : (uint16_t)sizeof g_rep;
+    memcpy(g_rep, frame, g_rep_n);
+    return OD_RADIO_SENT;
+}
+void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t reason)
+{
+    (void)rp; (void)len; (void)reason;
+}
 
 static void note(const char *s)
 {
@@ -44,10 +83,38 @@ void od_action_app_led(uint8_t colour, uint8_t brightness)
 void od_action_app_led_stop(void) { note("S"); }
 void od_action_app_display_slot(uint8_t slot)
 {
+    if (g_host_transfer) {
+        return;
+    }
     char b[16];
     snprintf(b, sizeof b, "D%u", (unsigned)slot);
     note(b);
     g_slot++;
+}
+bool od_action_app_display_busy(void) { return g_queued || g_refreshing; }
+uint32_t od_action_app_lock(void)
+{
+    CHECK(!g_locked);
+    g_locked = true;
+    return 0u;
+}
+void od_action_app_unlock(uint32_t key)
+{
+    (void)key;
+    CHECK(g_locked);
+    g_locked = false;
+    if (g_irq_due) {
+        g_irq_due = false;
+        od_action_trigger(OD_TRIG_HOST, 5u);
+    }
+}
+void od_action_app_invalidate(bool reset_slideshow)
+{
+    CHECK(g_locked);
+    g_queued = false;
+    if (reset_slideshow) {
+        g_slideshow = false;
+    }
 }
 void od_action_app_buzzer(uint8_t melody)
 {
@@ -69,7 +136,7 @@ static void fx_reset(void)
 /* ------------------------------------------------------------------------ table builder -- */
 
 typedef struct {
-    uint8_t b[512];
+    uint8_t b[256u * (OD_ACTION_ENTRY_HDR + OD_ACTION_STEP_LEN)];
     uint32_t n;
 } tbl_t;
 
@@ -180,15 +247,17 @@ static void test_each_trigger(void)
      * a hold time compared with == only fires for a press of exactly 2.00 s. Pinned. */
     CHECK(g_slot == 0u);
 
-    CASE("a trigger during a running sequence is dropped, not queued");
+    CASE("only the newest event held during a sequence runs afterward");
     fx_reset();
     od_action_trigger(OD_TRIG_BOOT, 0u);
     CHECK(od_action_service(7000u) == 100u);
+    od_action_trigger(OD_TRIG_HOST, 0x1234u);
     od_action_trigger(OD_TRIG_NFC_FIELD, 0u);
-    CHECK(od_action_service(7010u) == 90u);
-    (void)run(7100u, 10u);
-    (void)run(9000u, 10u);
-    CHECK(g_buzz == 0u);
+    CHECK(od_action_service(7010u) == 90u && g_buzz == 0u && g_slot == 0u);
+    CHECK(od_action_busy());
+    CHECK(od_action_service(7100u) == 0u && g_buzz == 0u);
+    CHECK(od_action_service(7100u) == OD_ACTION_IDLE);
+    CHECK(g_buzz == 1u && g_slot == 0u && !od_action_busy());
 
     CASE("trigger NONE and an unknown trigger do nothing");
     fx_reset();
@@ -306,6 +375,19 @@ static void test_validator_vs_runner(void)
     od_action_trigger(OD_TRIG_HOST, 0u);
     (void)run(6000u, 10u);
     CHECK(g_led == 0u);
+
+    CASE("zero or undersized entry_len stops a walk even if more bytes follow");
+    for (uint8_t len = 0u; len <= 5u; len += 5u) {
+        t.n = 0u;
+        ent(&t, OD_TRIG_HOST, 0u, true, 0u, NULL);
+        t.b[0] = len;
+        ent(&t, OD_TRIG_HOST, 0u, true, 1u, ST_LED);
+        store(&t);
+        od_action_trigger(OD_TRIG_HOST, 0u);
+        (void)od_action_service(6100u);
+        CHECK(od_action_stats()->rejected == 1u && od_action_stats()->entries == 0u);
+        CHECK(g_led == 0u);
+    }
 
     CASE("fewer than six trailing bytes are ignored, not rejected");
     t.n = 0u;
@@ -453,26 +535,19 @@ static void test_wrap(void)
 
 /* ------------------------------------------------------------ CMD_ACTION_INFO / _FIRE -- */
 
-static uint8_t  g_rep[16];
-static uint16_t g_rep_n;
-
-od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *frame,
-                         uint16_t len)
-{
-    (void)r; (void)rp;
-    g_rep_n = len < sizeof g_rep ? len : (uint16_t)sizeof g_rep;
-    memcpy(g_rep, frame, g_rep_n);
-    return OD_TXQ_OK;
-}
-
 static od_cmd_result_t cmd(od_cmd_result_t (*fn)(const od_cmd_ctx_t *, od_span_t),
                            const uint8_t *b, size_t n)
 {
-    static od_tx_reservation_t res;
+    od_tx_reservation_t res;
     const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){ OD_ORIGIN_BLE, 1u }, &res,
                                              (uint16_t)(n + 2u), false);
     g_rep_n = 0u;
-    return fn(&ctx, od_span_make(b, n));
+    g_disconnected = false;
+    CHECK(od_txq_reserve(1u, &res) == OD_TXQ_OK);
+    const od_cmd_result_t result = fn(&ctx, od_span_make(b, n));
+    od_txq_release(&res);
+    (void)od_txq_process();
+    return result;
 }
 
 static void test_cmd_handlers(void)
@@ -521,32 +596,156 @@ static void test_cmd_handlers(void)
     }
 }
 
-#if !OD_CAP_IMGSTORE
-/* Without an image store (ESP32) a DISPLAY_SLOT step makes its entry inactive: it loads, is
- * counted, and never runs. */
-static void test_no_image_store(void)
+static void test_hold_and_invalidate(void)
 {
     tbl_t t = { .n = 0u };
-
-    ent(&t, OD_TRIG_BUTTON_PRESS, 0u, true, 1u, ST_SLOT);
-    ent(&t, OD_TRIG_BOOT, 0u, true, 1u, ST_LED);
+    static const uint8_t start[][4] = { { OD_EFF_NONE, 0, 0, 10 }, { OD_EFF_LED, 1, 1, 0 } };
+    ent(&t, OD_TRIG_BOOT, 0u, true, 2u, start);
+    ent(&t, OD_TRIG_HOST, 5u, true, 1u, ST_LED);
+    ent(&t, OD_TRIG_HOST, 6u, true, 1u, ST_SLOT);
     store(&t);
 
-    CASE("no image store: the DISPLAY_SLOT entry is inactive, the LED entry active");
-    CHECK(od_action_stats()->entries == 2u && od_action_stats()->active == 1u);
-    CHECK(od_action_stats()->inactive == 1u && od_action_stats()->rejected == 0u);
+    CASE("a transfer alone allows the event to start even when it prevents queuing a slot");
+    g_host_transfer = true;
+    od_action_trigger(OD_TRIG_HOST, 6u);
+    (void)od_action_service(900u);
+    CHECK(od_action_stats()->fire_count == 1u && g_slot == 0u && !od_action_busy());
+    g_host_transfer = false;
 
-    /* "Inactive" is what ACTION_INFO reports; the runner does not consult it, so the entry
-     * still starts and the step reaches the seam, which on ESP32 does nothing. Pinned. */
-    CASE("no image store: a press still starts the inactive entry; the slot step hits the seam");
-    od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u);
-    (void)run(1000u, 10u);
-    CHECK(g_slot == 1u && od_action_stats()->fire_count == 1u);
+    CASE("queued display and refresh hold FIRE until display work clears");
+    uint8_t id = 5u;
+    g_queued = true;
+    CHECK(cmd(od_cmd_app_action_fire, &id, 1u) == OD_CMD_OK);
+    (void)od_action_service(1000u);
+    CHECK(g_led == 0u && od_action_busy());
+    g_queued = false;
+    g_refreshing = true;
+    (void)od_action_service(1100u);
+    CHECK(g_led == 0u && od_action_busy());
+    g_refreshing = false;
+    (void)od_action_service(1200u);
+    CHECK(g_led == 1u && !od_action_busy());
+
+    CASE("an acknowledged FIRE held behind a sequence survives SEC2 disconnect");
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    CHECK(od_action_service(2000u) == 100u);
+    CHECK(cmd(od_cmd_app_action_fire, &id, 1u) == OD_CMD_OK);
+    CHECK(g_rep_n == 3u && g_rep[0] == RESP_ACK && g_rep[2] == id);
+    od_sec2_disconnect();
+    CHECK(g_disconnected);
+    CHECK(od_action_service(2100u) == 0u && g_led == 2u);
+    (void)od_action_service(2100u);
+    CHECK(g_led == 3u && od_action_stats()->last_trigger == OD_TRIG_HOST);
+
+    CASE("reload clears old work and retains an IRQ delivered after the boundary");
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    CHECK(od_action_service(3000u) == 100u);
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    g_queued = g_slideshow = g_irq_due = true;
+    od_action_reload();
+    CHECK(!g_queued && !g_slideshow && od_action_busy());
+    (void)od_action_service(3100u);
+    CHECK(g_led == 4u && od_action_stats()->fire_count == 1u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && !od_action_busy());
+
+    CASE("start-up reload drops transient work and preserves retained slideshow state");
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    CHECK(od_action_service(4000u) == 100u);
+    od_action_trigger(OD_TRIG_HOST, 5u);
+    g_queued = g_slideshow = true;
+    od_action_reload_retained();
+    CHECK(!g_queued && g_slideshow && !od_action_busy());
+    (void)od_action_service(4100u);
+    CHECK(g_led == 4u && od_action_stats()->fire_count == 0u);
+
+    CASE("claim entry drops transient work and rejects IRQs during claim mode");
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    CHECK(od_action_service(5000u) == 100u);
+    od_action_trigger(OD_TRIG_BOOT, 0u);
+    g_queued = g_irq_due = true;
+    od_action_set_claim_mode(true);
+    CHECK(!g_queued && g_slideshow && !od_action_busy());
+    od_action_trigger(OD_TRIG_HOST, 5u);
+    od_action_set_claim_mode(false);
+    (void)od_action_service(5100u);
+    CHECK(g_led == 4u && !od_action_busy());
+    od_action_trigger(OD_TRIG_HOST, 5u);
+    (void)od_action_service(5200u);
+    CHECK(g_led == 5u);
+
+    CASE("a committed config replacement and clear both invalidate runner and queue state");
+    for (unsigned clear = 0u; clear < 2u; clear++) {
+        od_action_trigger(OD_TRIG_BOOT, 0u);
+        CHECK(od_action_service(5300u) == 100u);
+        od_action_trigger(OD_TRIG_HOST, 5u);
+        g_queued = g_slideshow = true;
+        if (clear) {
+            CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
+            (void)od_cfg_index_build();
+            od_action_reload();
+        } else {
+            store(&t);
+        }
+        fx_reset();
+        CHECK(!g_queued && !g_slideshow && !od_action_busy());
+        (void)od_action_service(5400u);
+        CHECK(g_led == 0u && od_action_stats()->fire_count == 0u);
+    }
 }
+
+static void check_support(uint8_t trigger, uint8_t effect, bool supported)
+{
+    tbl_t t = { .n = 0u };
+    const uint8_t step[1][4] = { { effect, 0, 0, 0 } };
+    ent(&t, trigger, 0u, false, 1u, step);
+    ent(&t, OD_TRIG_HOST, 0u, true, 0u, NULL);
+    store(&t);
+    CHECK(cmd(od_cmd_app_action_info, NULL, 0u) == OD_CMD_OK);
+    CHECK(g_rep[2] == 2u && g_rep[3] == 1u + supported && g_rep[4] == !supported);
+}
+
+static void test_support(void)
+{
+    CASE("ACTION_INFO probes a candidate independent of enable and step count");
+    check_support(OD_TRIG_HOST, OD_EFF_LED, true);
+    check_support(OD_TRIG_HOST, OD_EFF_DISPLAY_SLOT, OD_CAP_IMGSTORE != 0);
+    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_NEXT, false);
+    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_SHUFFLE, false);
+    check_support(OD_TRIG_HOST, OD_ACTION_EFF_DISPLAY_PREV, false);
+    check_support(OD_ACTION_TRIG_TIMER, OD_EFF_LED, false);
+    check_support(OD_ACTION_TRIG_WAKE, OD_EFF_LED, false);
+
+    CASE("ACTION_INFO entry and support counts each wrap modulo 256");
+    for (unsigned inactive = 0u; inactive < 2u; inactive++) {
+        tbl_t t = { .n = 0u };
+        for (unsigned i = 0u; i < 256u; i++) {
+            ent(&t, inactive ? OD_ACTION_TRIG_WAKE : OD_TRIG_HOST, 0u, true, 1u, ST_LED);
+        }
+        store(&t);
+        CHECK(cmd(od_cmd_app_action_info, NULL, 0u) == OD_CMD_OK);
+        CHECK(g_rep[2] == 0u && g_rep[3] == 0u && g_rep[4] == 0u && g_rep[5] == 0u);
+    }
+
+    CASE("zero steps never shadow a match, an unsupported effect still does");
+    tbl_t t = { .n = 0u };
+    const uint8_t steps[][4] = { { OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 2 }, { OD_EFF_NONE, 0, 0, 0 } };
+    ent(&t, OD_TRIG_HOST, 0u, true, 0u, NULL);
+    ent(&t, OD_TRIG_HOST, 5u, true, 2u, steps);
+    ent(&t, OD_TRIG_HOST, 5u, true, 1u, ST_LED);
+    store(&t);
+    od_action_trigger(OD_TRIG_HOST, 5u);
+    CHECK(od_action_service(6000u) == 20u);
+    CHECK(od_action_stats()->fire_count == 1u && g_led == 0u && g_slot == 0u);
+    CHECK(od_action_service(6020u) == OD_ACTION_IDLE);
+}
+
+#if OD_ESP32_LOW_BATTERY
+int test_esp32_low_battery(void);
 #endif
 
 int main(void)
 {
+    fake_reset();
 #if OD_CAP_IMGSTORE
     test_each_trigger();
     test_button_mask();
@@ -554,10 +753,14 @@ int main(void)
     test_validator_vs_runner();
     test_temperature();
     test_wrap();
-#else
-    test_no_image_store();
 #endif
     test_cmd_handlers();
+    test_hold_and_invalidate();
+    test_support();
+#if OD_ESP32_LOW_BATTERY
+    CASE("ESP32 runtime low-battery sleep waits for a held action");
+    CHECK(test_esp32_low_battery() == 0);
+#endif
     printf("action: %u known bugs\n", fx_xfail_count);
     return OD_CHECK_REPORT_NONEMPTY("action", OD_CAP_IMGSTORE ? 50 : 8);
 }

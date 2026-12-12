@@ -5,6 +5,7 @@
 #if OD_ESP32_LOW_BATTERY
 
 #include "display_service.h"
+#include "od_action.h"
 #include "od_batt_low.h"
 #include "od_claim_app.h"
 #include "od_config.h"
@@ -95,7 +96,7 @@ void lowBatteryTick(bool refreshInProgress)
     static uint32_t last;
     const uint32_t now = od_hal_uptime_ms();
 
-    if (refreshInProgress || (uint32_t)(now - last) < kTickMs) {
+    if (refreshInProgress || (uint32_t)(now - last) < kTickMs || od_action_busy()) {
         return;
     }
     last = now;

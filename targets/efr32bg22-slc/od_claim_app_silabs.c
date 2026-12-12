@@ -1,6 +1,7 @@
 /* BG22 half of shared/core/od_claim_app.h (except od_claim_app_draw, opendisplay_display.cpp)
  * and shared/hal/od_hal_reset.h. */
 
+#include "od_action.h"
 #include "od_claim_app.h"
 #include "od_hal_reset.h"
 
@@ -115,7 +116,9 @@ void od_hal_reset_reboot(void)
 /* The panel is the primary signal; no LED/buzzer pattern on BG22 (flash). */
 void od_claim_app_signal(enum od_claim_signal sig, uint8_t arg)
 {
-  (void)sig;
+  if (sig == OD_CLAIM_SIG_CM_WAITING) {
+    od_action_set_claim_mode(true);
+  }
   (void)arg;
 }
 

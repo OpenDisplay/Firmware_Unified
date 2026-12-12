@@ -51,6 +51,10 @@ void initDisplay();
 void displayReloadStore(void);
 bool displayConfigBusy(void);
 void displayServicePendingSlot(void);
+// A slot draw is queued (od_display_from_slot_arm) and not yet serviced.
+bool displaySlotPending(void);
+// Drops a queued slot draw. A plain store: safe inside a critical section.
+void displayDropPendingSlot(void);
 void writeTextAndFill(const char* text);
 // True while shared transfer hardware is active.
 bool transferActive(void);

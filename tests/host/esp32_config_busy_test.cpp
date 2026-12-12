@@ -78,8 +78,9 @@ bool saveConfig(uint8_t *, uint32_t)
     write_flushed = false;
     return true;
 }
-bool loadGlobalConfig(void)
+bool loadGlobalConfig(bool reset_slideshow)
 {
+    (void)reset_slideshow;
     assert(invalidated == remounted + 1);
     assert(reply_fails || write_flushed);
     return true;
@@ -190,4 +191,9 @@ int main()
     assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_NACK);
     expect_busy(RESP_CONFIG_WRITE);
     assert(saved == 3 && invalidated == 4 && remounted == 4);
+
+    assert(displaySlotPending());
+    displayDropPendingSlot();
+    assert(!displaySlotPending());
+    assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_OK);
 }

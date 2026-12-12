@@ -1471,6 +1471,14 @@ extern "C" bool od_display_from_slot_arm(uint8_t index) {
     return true;
 }
 
+bool displaySlotPending(void) {
+    return pendingSlot >= 0;
+}
+
+void displayDropPendingSlot(void) {
+    pendingSlot = -1;
+}
+
 void displayServicePendingSlot(void) {
     if (pendingSlot < 0 || od_txq_depth() != 0u || displayHardwareBusy()) {
         return;
