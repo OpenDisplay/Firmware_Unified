@@ -406,6 +406,13 @@ esp_err_t spi_bus_free(spi_host_device_t h)
         }
     }
     s_spi_bus_up = false;
+    // IDF disables the bus pad outputs and enables their pull-ups on free.
+    pins_init();
+    for (int pin = 0; pin < MAX_PINS; pin++) {
+        if ((s_spi_pin_mask & pin_mask((gpio_num_t)pin)) != 0u) {
+            s_pin[pin] = 1;
+        }
+    }
     s_spi_pin_mask = 0u;
     return ESP_OK;
 }
