@@ -24,10 +24,18 @@ const spi_device_interface_config_t *fake_esp32_spi_active;
 void (*fake_esp32_spi_observe)(const spi_transaction_t *);
 esp_err_t fake_esp32_spi_rx_result;
 unsigned fake_esp32_spi_acquires;
+unsigned fake_esp32_gpio_calls;
+unsigned fake_esp32_gpio_reads;
+int fake_esp32_pull_at_read;
+struct fake_esp32_gpio_write fake_esp32_gpio_writes[FAKE_ESP32_GPIO_WRITES_MAX];
+unsigned fake_esp32_gpio_write_count;
 
 static int s_pin[MAX_PINS];
+static int s_output_latch[MAX_PINS];
+static bool s_held[MAX_PINS];
+static gpio_mode_t s_mode[MAX_PINS];
+static gpio_pull_mode_t s_pull[MAX_PINS];
 static int s_output_level_at_release[MAX_PINS];
-static uint64_t s_output_pins;
 static uint64_t s_released_pins;
 static bool s_pins_init;
 static int64_t s_now_us;
@@ -43,6 +51,10 @@ static void pins_init(void)
     if (!s_pins_init) {
         for (int i = 0; i < MAX_PINS; i++) {
             s_pin[i] = -1;
+            s_output_latch[i] = -1;
+            s_held[i] = false;
+            s_mode[i] = 0;
+            s_pull[i] = GPIO_FLOATING;
             s_output_level_at_release[i] = -1;
         }
         s_pins_init = true;
@@ -55,17 +67,39 @@ int fake_esp32_pin_level(int pin)
     return pin >= 0 && pin < MAX_PINS ? s_pin[pin] : -1;
 }
 
+gpio_mode_t fake_esp32_pin_mode(int pin)
+{
+    pins_init();
+    return pin >= 0 && pin < MAX_PINS ? s_mode[pin] : 0;
+}
+
+bool fake_esp32_pin_held(int pin)
+{
+    return pin >= 0 && pin < MAX_PINS && s_held[pin];
+}
+
 int fake_esp32_output_level_at_release(int pin)
 {
     pins_init();
     return pin >= 0 && pin < MAX_PINS ? s_output_level_at_release[pin] : -1;
 }
 
+void fake_esp32_wake(void)
+{
+    pins_init();
+    s_released_pins = 0;
+    for (int i = 0; i < MAX_PINS; i++) {
+        s_mode[i] = 0;
+        s_output_latch[i] = -1;
+        s_output_level_at_release[i] = -1;
+        if (!s_held[i]) s_pin[i] = -1;
+    }
+}
+
 void fake_esp32_reset(void)
 {
     s_pins_init = false;
     pins_init();
-    s_output_pins = 0;
     s_released_pins = 0;
     fake_esp32_input_level = 1;
     fake_esp32_rx_word = 0u;
@@ -75,6 +109,9 @@ void fake_esp32_reset(void)
     fake_esp32_spi_observe = NULL;
     fake_esp32_spi_rx_result = ESP_OK;
     fake_esp32_spi_acquires = 0u;
+    fake_esp32_gpio_calls = fake_esp32_gpio_reads = 0u;
+    fake_esp32_gpio_write_count = 0u;
+    fake_esp32_pull_at_read = GPIO_FLOATING;
     fake_esp32_log_clear();
     s_it_on = false;
 }
@@ -368,11 +405,9 @@ bool fake_esp32_hold_released(int pin)
 
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode)
 {
-    if (mode == GPIO_MODE_OUTPUT) {
-        s_output_pins |= pin_mask(pin);
-    } else {
-        s_output_pins &= ~pin_mask(pin);
-    }
+    ++fake_esp32_gpio_calls;
+    pins_init();
+    if (pin >= 0 && pin < MAX_PINS) s_mode[pin] = mode;
     // GPIO direction setup can break the SPI pad route. A device switch only restores registers.
     if ((s_spi_pin_mask & pin_mask(pin)) != 0u) {
         s_spi_route_lost = true;
@@ -382,15 +417,23 @@ esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode)
 
 esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t mode)
 {
+    ++fake_esp32_gpio_calls;
+    if (pin >= 0 && pin < MAX_PINS) s_pull[pin] = mode;
     fake_esp32_floating_pin = mode == GPIO_FLOATING ? pin : -1;
     return ESP_OK;
 }
 
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
 {
+    ++fake_esp32_gpio_calls;
+    if (fake_esp32_gpio_write_count < FAKE_ESP32_GPIO_WRITES_MAX) {
+        fake_esp32_gpio_writes[fake_esp32_gpio_write_count++] =
+            (struct fake_esp32_gpio_write){pin, level != 0u, 0u};
+    }
     pins_init();
     if (pin >= 0 && pin < MAX_PINS) {
-        s_pin[pin] = level ? 1 : 0;
+        s_output_latch[pin] = level ? 1 : 0;
+        if (!s_held[pin]) s_pin[pin] = s_output_latch[pin];
     }
     if (s_it_on && pin == s_it_cs && level == 0u) {
         s_it_word = 0u;
@@ -401,17 +444,37 @@ esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
     return ESP_OK;
 }
 
-int gpio_get_level(gpio_num_t pin) { (void)pin; return fake_esp32_input_level; }
+int gpio_get_level(gpio_num_t pin)
+{
+    ++fake_esp32_gpio_calls;
+    ++fake_esp32_gpio_reads;
+    fake_esp32_pull_at_read = pin >= 0 && pin < MAX_PINS ? s_pull[pin] : GPIO_FLOATING;
+    return fake_esp32_input_level;
+}
 
 esp_err_t gpio_hold_dis(gpio_num_t pin)
 {
+    ++fake_esp32_gpio_calls;
     pins_init();
     if (pin >= 0 && pin < MAX_PINS) {
         s_released_pins |= pin_mask(pin);
-        s_output_level_at_release[pin] = (s_output_pins & pin_mask(pin)) ? s_pin[pin] : -1;
+        s_output_level_at_release[pin] = s_mode[pin] == GPIO_MODE_OUTPUT ? s_output_latch[pin] : -1;
+        if (s_held[pin]) {
+            s_held[pin] = false;
+            s_pin[pin] = s_output_latch[pin];
+        }
     }
     return ESP_OK;
 }
+
+esp_err_t gpio_hold_en(gpio_num_t pin)
+{
+    ++fake_esp32_gpio_calls;
+    if (pin >= 0 && pin < MAX_PINS) s_held[pin] = true;
+    return ESP_OK;
+}
+
+void gpio_deep_sleep_hold_en(void) { ++fake_esp32_gpio_calls; }
 
 static struct fake_spi_dev {
     bool in_use;

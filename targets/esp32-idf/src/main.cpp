@@ -14,6 +14,7 @@
 #include "wake_button.h"
 #include "wake_action.h"
 #include "od_slideshow_esp.h"
+#include "od_sd_esp.h"
 #include "rtc_pcf8563.h"
 #include "touch_input.h"
 #include "encryption.h"
@@ -277,6 +278,9 @@ void setup() {
     if (cause == WakeCause::LatchTimer) od_esp_reset_note_rtc_wake();
     securityBoot();
     lowBatteryBoot(reset_reason, is_deep_sleep_wake);
+#if OD_SD_SELF_CHECK
+    od_sd_esp_self_check();
+#endif
     if (!is_deep_sleep_wake) {
         // Arm here rather than at declaration: this branch is the boot screen
         // redraw, and every real reset (power-on, panic, WDT, SW) clears the
@@ -1010,6 +1014,7 @@ void loop() {
     if (!od_claim_mode_active()) {
         (void)od_action_service(od_hal_uptime_ms());   // at most one step; every step yields
     }
+    od_sd_esp_poll(od_hal_uptime_ms());
     epdSessionTick();   // od_hal_uptime_ms()-poll: power the panel down screen_timeout_seconds after last release
     displayServicePendingSlot();
     displayServiceDeferredBoot();   // boot screen owed by a config write that brought drive packets
@@ -1289,6 +1294,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // every power state including PWR_WARM, whereas the abort deliberately lets a
     // WARM keep-alive panel survive. Sleep is the one transition where no panel may
     // stay powered.
+    od_sd_esp_yield();
     epdSessionForceOff();
     // Sleep quiescing, not session teardown: the abort deliberately leaves buzzer
     // and LED running (they are user-facing effects, and a client that fires a buzz

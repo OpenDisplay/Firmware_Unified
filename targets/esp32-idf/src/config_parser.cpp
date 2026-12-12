@@ -2,6 +2,7 @@
 #include "od_action.h"
 #include "od_hal_time.h"
 #include "od_controller_esp.h"
+#include "od_sd_esp.h"
 #include "factory_config.h"
 #include "structs.h"
 #include "od_log.h"
@@ -114,7 +115,9 @@ bool clearStoredConfig(void) {
 #endif
     /* One memset, not two: securityConfig is a member of globalConfig now, so zeroing the
      * config zeroes the key as well. */
+    od_sd_esp_yield();
     od_config_reset(&globalConfig);
+    od_sd_esp_reload();
     (void)od_cfg_index_build();
     od_action_reload(od_hal_uptime_ms());
 #if OD_CAP_SLIDESHOW
@@ -289,9 +292,11 @@ bool loadGlobalConfig(bool reset_slideshow){
 
     uint8_t* configData = getConfigScratch();
     uint32_t configLen = OD_CONFIG_MAX_SIZE;
+    od_sd_esp_yield();
     if (!loadConfig(configData, &configLen)) {
         od_config_reset(&globalConfig);
         od_controller_esp_reload();
+        od_sd_esp_reload();
         reloadActions(od_hal_uptime_ms());
 #if OD_CAP_SLIDESHOW
         if (reset_slideshow && hadLatch) (void)slideshowSaveCursor();
@@ -305,6 +310,7 @@ bool loadGlobalConfig(bool reset_slideshow){
     const enum od_config_tlv_result walk =
         od_config_parse(&globalConfig, od_span_make(configData, configLen), nullptr);
     od_controller_esp_reload();
+    od_sd_esp_reload();
     reloadActions(od_hal_uptime_ms());
 #if OD_CAP_SLIDESHOW
     if (reset_slideshow && (hadLatch || powerLatchConfigured())) (void)slideshowSaveCursor();

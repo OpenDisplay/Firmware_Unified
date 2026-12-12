@@ -30,6 +30,7 @@
 #include "od_hal_time.h"
 #include "od_ident_app.h"
 #include "od_log.h"
+#include "od_sd_esp.h"
 #include "od_sensor_sht40.h"
 #include "od_spi_raw_app.h"
 #include "od_txq.h"
@@ -137,6 +138,7 @@ static void rail_release(uint32_t min_ms)
 
 void displayRailAcquire(void)
 {
+    od_sd_esp_prepare_panel();
     od_watchdog_app_phase(pwrmgmState == PWR_OFF ? OD_WDT_PHASE_ACQUIRE_COLD
                                                  : OD_WDT_PHASE_ACQUIRE_WARM);
     rail_on();
@@ -165,7 +167,9 @@ void epdSessionForceOff(void)
         od_display_abort();
     }
     if (displayUsesNativeDriver() && pwrmgmState != PWR_OFF) {
-        native_direct_sleep();
+        if (!od_sd_esp_cut_unprimed_native_panel()) {
+            native_direct_sleep();
+        }
         /* The rail is about to drop: the next push must fully re-init the controller. */
         native_mark_hw_deinitialized();
     }
@@ -187,21 +191,6 @@ void epdSessionTick(void)
 bool epdSessionIsWarm(void)
 {
     return pwrmgmState == PWR_WARM;
-}
-
-/* reTerminal Sticky: the MicroSD slot shares SPI2 with the panel (SCK 13 / MOSI 14 / CS 15).
- * Park the card -- SD_CS GPIO8 high, SD_EN GPIO10 low -- before any panel SPI, or an inserted
- * card can drive the bus. S3 only: on a classic ESP32 GPIO8/10 are SPI flash lines. */
-static void park_shared_sd_card(void)
-{
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-    constexpr uint8_t kStickyBoardType = 9u;
-    const auto &identity = globalConfig.manufacturer_data;
-    if (identity.manufacturer_id == OD_MANUFACTURER_SEEED && identity.board_type == kStickyBoardType) {
-        od_hal_gpio_config_output(8, true);
-        od_hal_gpio_config_output(10, false);
-    }
-#endif
 }
 
 /* --- od_display_app / od_drive_app / od_ident_app seams ------------------------------------- */
@@ -248,7 +237,6 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
         od_log_warn("panel: power-up refused - watchdog safe mode");
         return false;
     }
-    park_shared_sd_card();
     displayRailAcquire();
     od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_BUS);
     if (!od_epd_esp_open(d)) {

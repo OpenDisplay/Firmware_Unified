@@ -33,6 +33,7 @@
 #endif
 
 extern struct od_config globalConfig;
+void sleepHoldForSleep();
 
 namespace {
 
@@ -82,6 +83,7 @@ inline void padIsolateAndHold(uint8_t pin) {
     (void)wakePin;
     (void)haveWakePin;
 #endif
+    sleepHoldForSleep();
     esp_deep_sleep_start();
 }
 

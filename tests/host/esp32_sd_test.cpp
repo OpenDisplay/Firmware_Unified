@@ -1,0 +1,660 @@
+#include "driver/gpio.h"
+#include "driver/sdspi_host.h"
+#include "diskio_impl.h"
+#include "diskio_sdmmc.h"
+#include "display_native.h"
+#include "display_service.h"
+#include "od_config.h"
+#include "od_controller_esp.h"
+#include "od_display.h"
+#include "od_display_esp.h"
+#include "od_drive_app.h"
+#include "od_epd_esp.h"
+#include "od_epd_cfg.h"
+#include "od_hal_gpio.h"
+#include "od_hal_sleep.h"
+#include "od_hal_time.h"
+#include "od_sd_esp.h"
+#include "od_sleep_hold.h"
+#include "od_spi_raw_app.h"
+#include "od_watchdog_app.h"
+#include "od_xfer.h"
+#include "od_xfer_app.h"
+#include "sdkconfig.h"
+#include "sd_protocol_defs.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <utility>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); std::abort(); \
+} } while (0)
+
+struct od_config globalConfig;
+volatile uint8_t pwrmgmState;
+volatile bool epdRefreshInProgress;
+uint32_t pwrmgmOffDeadlineMs;
+
+namespace {
+constexpr int kOff = 0;
+constexpr int kWarm = 1;
+constexpr int kActive = 2;
+uint32_t now_ms;
+od_controller_desc controller;
+bool xfer_active, display_active;
+unsigned rail_offs, panel_sessions, native_sleeps;
+uint64_t reserved_gpio;
+spi_device_handle_t sd_device;
+FATFS *filesystem;
+bool disk_registered;
+unsigned card_inits, cmd0s, root_reads, clocks, detect_reads_before_clock, cmd0s_at_panel_open;
+int card_cs, panel_cs_level, panel_cs2_level, power_at_clock;
+int observed_power_pin;
+int expected_idle_r1;
+bool fail_attach, fail_init, fail_sector_read, fail_mount, gpt;
+BYTE fat_type;
+
+const uint8_t nor_record[32] = {0, 0, 0xff, 1, 15, 14, 12, 0xff, 0, 0, 0, 0, 13, 0xff, 0xff};
+const uint8_t nor_record_on_other_bus[32] = {0, 0, 0, 1, 33, 34, 35, 0xff, 1, 0, 0, 0, 32, 0xff, 0xff};
+const uint8_t sticky_sd[32] = {0, 1, 0, 0, 14, 13, 8, 10, 1, 0, 0, 0, 12, 0, 0, 11};
+const uint8_t reterminal_sd[32] = {0, 1, 0, 8, 9, 7, 14, 16, 1, 0, 0, 0, 8, 0, 0, 15};
+const uint8_t unswitched_sd[32] = {0, 1, 0, 0, 9, 7, 14, 0xff, 0, 0, 0, 0, 8};
+
+void record(unsigned slot, const uint8_t (&wire)[32])
+{
+    std::memcpy(&globalConfig.flash_configs[slot], wire, sizeof wire);
+    globalConfig.flash_config_count = slot + 1;
+}
+
+void setup(const uint8_t (&wire)[32] = reterminal_sd)
+{
+    od_sd_esp_yield();
+    fake_esp32_reset();
+    globalConfig = {};
+    globalConfig.loaded = true;
+    globalConfig.display_count = 1;
+    const bool sticky = &wire[0] == &sticky_sd[0];
+    auto &d = globalConfig.displays[0];
+    d.clk_pin = wire[5];
+    d.data_pin = wire[4];
+    d.cs_pin = sticky ? 15 : 10;
+    d.cs_pin_2 = OD_PIN_UNUSED;
+    d.dc_pin = sticky ? 6 : 11;
+    d.busy_pin = sticky ? 7 : 13;
+    d.reset_pin = sticky ? 5 : 38;
+    globalConfig.system_config.pwr_pin = sticky ? 47 : OD_PIN_UNUSED;
+    record(0, wire);
+    controller = {};
+    controller.en_pin = controller.ite_en_pin = controller.miso_pin = OD_PIN_UNUSED;
+    pwrmgmState = kOff;
+    now_ms = 0;
+    rail_offs = panel_sessions = native_sleeps = 0;
+    xfer_active = display_active = epdRefreshInProgress = false;
+    reserved_gpio = 0;
+    sd_device = nullptr;
+    filesystem = nullptr;
+    disk_registered = false;
+    card_inits = cmd0s = root_reads = clocks = cmd0s_at_panel_open = 0;
+    observed_power_pin = -1;
+    fail_attach = fail_init = fail_sector_read = fail_mount = gpt = false;
+    fat_type = FS_FAT32;
+    expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
+    fake_esp32_input_level = 0;
+}
+
+void clock_card(unsigned cycles, bool selected)
+{
+    CHECK(sd_device != nullptr);
+    if (clocks == 0) {
+        const auto &d = globalConfig.displays[0];
+        panel_cs_level = fake_esp32_pin_level(d.cs_pin);
+        panel_cs2_level = fake_esp32_pin_level(d.cs_pin_2);
+        power_at_clock = fake_esp32_pin_level(observed_power_pin);
+        detect_reads_before_clock = fake_esp32_gpio_reads;
+        CHECK(!selected);
+    }
+    gpio_set_level(card_cs, !selected);
+    spi_transaction_t t = {};
+    t.length = cycles;
+    CHECK(spi_device_polling_transmit(sd_device, &t) == ESP_OK);
+    clocks += cycles;
+}
+
+void expect_ignored()
+{
+    od_sd_esp_reload();
+    CHECK(fake_esp32_gpio_calls == 0);
+    od_sd_esp_poll(1000);
+    od_sd_esp_prepare_panel();
+    od_sd_esp_hold_for_sleep();
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    CHECK(fake_esp32_gpio_calls == 0 && clocks == 0);
+}
+
+unsigned first_gpio_write(unsigned start, uint8_t pin, bool high)
+{
+    for (unsigned i = start; i < fake_esp32_gpio_write_count; ++i) {
+        const auto &write = fake_esp32_gpio_writes[i];
+        if (write.pin == pin && write.high == high) return i;
+    }
+    return fake_esp32_gpio_write_count;
+}
+
+void records()
+{
+    setup();
+    globalConfig.flash_config_count = 0;
+    globalConfig.manufacturer_data.manufacturer_id = OD_MANUFACTURER_SEEED;
+    globalConfig.manufacturer_data.board_type = 9;
+    expect_ignored();
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(fake_esp32_gpio_calls == 0);
+
+    for (const auto *wire : {&nor_record, &nor_record_on_other_bus}) {
+        setup();
+        record(0, *wire);
+        expect_ignored();
+    }
+
+    // Reject invalid record fields, unwired bus pins, and unusable or duplicate GPIOs.
+    for (auto change : {std::pair{3, 9}, {11, 1}, {12, 0}, {12, 0xff},
+                         {1, 2}, {5, 0}, {8, 2}, {6, 22}, {6, 99}, {7, 14},
+                         {15, 23}}) {
+        setup();
+        if (change.first == 1) record(0, nor_record);
+        reinterpret_cast<uint8_t *>(&globalConfig.flash_configs[0])[change.first] = change.second;
+        expect_ignored();
+    }
+    setup();
+    reserved_gpio = UINT64_C(1) << 14;
+    expect_ignored();
+
+    // Each octal PSRAM pin is usable for the socket only when octal PSRAM is disabled.
+    for (auto field : {&FlashConfig::power_pin, &FlashConfig::cs_pin,
+                       &FlashConfig::card_detect_pin, &FlashConfig::miso_pin}) {
+        for (uint8_t pin = 33; pin <= 37; ++pin) {
+            setup();
+            auto &sd = globalConfig.flash_configs[0];
+            sd.*field = pin;
+#ifdef CONFIG_SPIRAM_MODE_OCT
+            expect_ignored();
+#else
+            od_sd_esp_reload();
+            CHECK(od_sd_esp_owns_idle_pin(sd.cs_pin));
+#endif
+        }
+    }
+
+    // Check instance selection and conflicting ties in both wire orders.
+    for (unsigned sd_index = 0; sd_index < 2; ++sd_index) {
+        setup();
+        record(0, sd_index == 0 ? reterminal_sd : nor_record);
+        record(1, sd_index == 0 ? nor_record : reterminal_sd);
+        globalConfig.flash_configs[1].instance_number = 1;
+        globalConfig.flash_configs[sd_index].flags |= 2u;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(14));
+        CHECK(!od_sd_esp_owns_idle_pin(12));
+
+        setup();
+        record(0, sd_index == 0 ? reterminal_sd : sticky_sd);
+        record(1, sd_index == 0 ? sticky_sd : reterminal_sd);
+        globalConfig.flash_configs[1 - sd_index].instance_number = 1;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(14));
+        CHECK(!od_sd_esp_owns_idle_pin(10));
+
+        setup();
+        record(0, sd_index == 0 ? reterminal_sd : sticky_sd);
+        record(1, sd_index == 0 ? sticky_sd : reterminal_sd);
+        expect_ignored();
+    }
+    setup();
+    record(1, reterminal_sd);
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_owns_idle_pin(14));
+
+    // A malformed lower instance cannot block the qualifying higher instance.
+    setup();
+    record(1, reterminal_sd);
+    globalConfig.flash_configs[0].flags |= OD_FLASH_FLAG_ENABLED;
+    globalConfig.flash_configs[1].instance_number = 2;
+    globalConfig.flash_configs[1].bus_instance = 9;
+    globalConfig.flash_configs[1].power_on_delay_ms = 0xff;
+    globalConfig.flash_configs[1].power_off_delay_ms = 0xff;
+    globalConfig.flash_configs[1].wp_pin = 47;
+    globalConfig.flash_configs[1].hold_pin = 48;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(false) != nullptr);
+    od_sd_esp_yield();
+    CHECK(fake_esp32_pin_level(47) == -1 && fake_esp32_pin_level(48) == -1);
+
+    setup();
+    globalConfig.displays[0].data_pin = 4;
+    expect_ignored();
+}
+
+void check_parked(const FlashConfig &sd)
+{
+    CHECK(sd_device == nullptr && filesystem == nullptr && !disk_registered);
+    CHECK(fake_esp32_pin_level(sd.sck_pin) == 0);
+    CHECK(fake_esp32_pin_level(sd.mosi_pin) == 0);
+    CHECK(fake_esp32_pin_level(sd.miso_pin) == 0);
+    CHECK(fake_esp32_pin_mode(sd.miso_pin) == GPIO_MODE_OUTPUT);
+    if (sd.power_pin != 0 && sd.power_pin != OD_PIN_UNUSED) {
+        CHECK(fake_esp32_pin_level(sd.power_pin) == !sd.power_active);
+        CHECK(fake_esp32_pin_level(sd.cs_pin) == 0);
+    } else {
+        CHECK(fake_esp32_pin_level(sd.cs_pin) == 1);
+    }
+}
+
+void check_raw_busy();
+
+void mount()
+{
+    setup();
+    od_sd_esp_reload();
+    xfer_active = true;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    xfer_active = false;
+    display_active = true;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    epdRefreshInProgress = true;
+    CHECK(od_sd_esp_mount(true) == nullptr);
+    epdRefreshInProgress = false;
+    check_raw_busy();
+    xfer_active = true;
+    display_active = true;
+    pwrmgmState = kWarm;
+    const unsigned off_before = rail_offs;
+    CHECK(od_sd_esp_mount(true) != nullptr);
+    CHECK(!display_active && pwrmgmState == kOff && rail_offs == off_before + 1);
+    CHECK(clocks > 0 && od_sd_esp_mount(true) == nullptr);
+    od_sd_esp_yield();
+    check_parked(globalConfig.flash_configs[0]);
+    xfer_active = false;
+
+    const auto changes = od_sd_esp_card_changes();
+    fat_type = FS_FAT16;
+    od_sd_esp_self_check();
+    CHECK(root_reads == 1u && od_sd_esp_card_changes() == changes);
+    check_parked(globalConfig.flash_configs[0]);
+
+    fat_type = FS_FAT12;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    check_parked(globalConfig.flash_configs[0]);
+    fat_type = FS_FAT32;
+    for (bool *failure : {&fail_attach, &fail_init, &fail_sector_read, &fail_mount, &gpt}) {
+        *failure = true;
+        CHECK(od_sd_esp_mount(false) == nullptr);
+        check_parked(globalConfig.flash_configs[0]);
+        *failure = false;
+    }
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+}
+
+void detect()
+{
+    // Test either asserted level with either pull source.
+    for (bool active_high : {false, true}) {
+        for (bool external : {false, true}) {
+            setup(external ? reterminal_sd : sticky_sd);
+            auto &sd = globalConfig.flash_configs[0];
+            if (active_high) sd.flags |= OD_FLASH_FLAG_CD_ACTIVE_HIGH;
+            od_sd_esp_reload();
+            fake_esp32_input_level = !active_high;
+            CHECK(od_sd_esp_mount(false) == nullptr);
+            CHECK(card_inits == 0 && clocks == 0 && fake_esp32_gpio_reads == 1);
+            CHECK(fake_esp32_pull_at_read == (external ? GPIO_FLOATING :
+                                            active_high ? GPIO_PULLDOWN_ONLY : GPIO_PULLUP_ONLY));
+            if (!external) CHECK(fake_esp32_floating_pin == sd.card_detect_pin);
+            fake_esp32_input_level = active_high;
+            CHECK(od_sd_esp_mount(false) != nullptr);
+            CHECK(detect_reads_before_clock == 2 && card_inits == 1);
+            od_sd_esp_yield();
+        }
+    }
+
+    setup(sticky_sd);
+    od_sd_esp_reload();
+    const auto changes = od_sd_esp_card_changes();
+    od_sd_esp_poll(999);
+    CHECK(fake_esp32_gpio_reads == 0);
+    od_sd_esp_poll(1000);
+    od_sd_esp_poll(1001);
+    od_sd_esp_poll(2000);
+    CHECK(fake_esp32_gpio_reads == 2 && fake_esp32_floating_pin == 11);
+    fake_esp32_input_level = 1;
+    od_sd_esp_poll(3000);
+    fake_esp32_input_level = 0;
+    od_sd_esp_poll(4000);
+    fake_esp32_input_level = 1;
+    od_sd_esp_poll(5000);
+    CHECK(od_sd_esp_card_changes() == changes);
+    od_sd_esp_poll(6000);
+    od_sd_esp_poll(7000);
+    CHECK(od_sd_esp_card_changes() == changes + 1);
+    fake_esp32_input_level = 0;
+    od_sd_esp_poll(8000);
+    od_sd_esp_poll(9000);
+    CHECK(od_sd_esp_card_changes() == changes + 1);
+}
+
+void panel()
+{
+    for (unsigned i = 0; i < 6; ++i) {
+        setup(i == 0 ? sticky_sd : reterminal_sd);
+        auto &d = globalConfig.displays[0];
+        auto &sd = globalConfig.flash_configs[0];
+        if (i == 1) globalConfig.system_config.pwr_pin = d.dc_pin;
+        if (i == 2) sd.power_active = 0;
+        if (i == 4) {
+            controller.cls = OD_CTRL_CLASS_IT8951;
+            controller.miso_pin = sd.miso_pin;
+            controller.en_pin = 11;
+            controller.ite_en_pin = 21;
+            d.dc_pin = sd.miso_pin;
+            sd.power_pin = 39;
+        }
+        if (i == 5) {
+            d.cs_pin_2 = 2;
+            globalConfig.system_config.pwr_pin = 12;
+        }
+        observed_power_pin = sd.power_pin;
+        od_sd_esp_reload();
+        if (i == 0) {
+            CHECK(fake_esp32_pin_level(10) == 0 && fake_esp32_pin_level(8) == 0);
+        }
+        displayRailAcquire();
+        pwrmgmState = kWarm;
+        const unsigned mount_start = fake_esp32_gpio_write_count;
+        CHECK(od_sd_esp_mount(false) != nullptr);
+        CHECK(pwrmgmState == kOff && rail_offs == 1);
+        CHECK(power_at_clock == sd.power_active);
+        const unsigned power_on = first_gpio_write(mount_start, sd.power_pin, sd.power_active);
+        const unsigned cs_high = first_gpio_write(mount_start, sd.cs_pin, true);
+        CHECK(power_on < cs_high && cs_high < fake_esp32_gpio_write_count);
+        unsigned delay = power_on + 1;
+        while (delay < cs_high && fake_esp32_gpio_writes[delay].delay_ms < 10) ++delay;
+        CHECK(delay < cs_high);
+        CHECK(panel_cs_level == (i >= 1 && i <= 3 ? 1 : 0));
+        if (i == 4) {
+            CHECK(fake_esp32_pin_level(11) == 0 && fake_esp32_pin_level(21) == 0);
+        }
+        if (i == 5) CHECK(panel_cs2_level == 0);
+        od_sd_esp_yield();
+        check_parked(sd);
+        displayRailAcquire();
+        CHECK(fake_esp32_pin_mode(sd.miso_pin) == GPIO_MODE_INPUT);
+        CHECK(pwrmgmState == kActive);
+    }
+
+    // Neither unwired sentinel drives a supply pin or enables detect.
+    for (uint8_t unwired : {0, 0xff}) {
+        setup(unswitched_sd);
+        auto &sd = globalConfig.flash_configs[0];
+        sd.power_pin = sd.card_detect_pin = unwired;
+        sd.power_active = 255;
+        sd.flags = OD_FLASH_FLAG_CD_ACTIVE_HIGH | OD_FLASH_FLAG_CD_EXT_PULL;
+        od_sd_esp_reload();
+        od_sd_esp_poll(10000);
+        CHECK(fake_esp32_gpio_reads == 0);
+        CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+        CHECK(cmd0s == 2 && cmd0s_at_panel_open == 2 && clocks >= 160 && panel_sessions == 1);
+        CHECK(fake_esp32_pin_level(sd.cs_pin) == 1 && fake_esp32_pin_level(0) == -1);
+        CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+        CHECK(cmd0s == 4 && cmd0s_at_panel_open == 4 && panel_sessions == 2);
+        CHECK(od_sd_esp_mount(false) != nullptr);
+        od_sd_esp_yield();
+        check_parked(sd);
+    }
+
+    setup();
+    auto &sd = globalConfig.flash_configs[0];
+    sd.power_pin = OD_PIN_UNUSED;
+    od_sd_esp_reload();
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s == 2);
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s == 2);
+    fake_esp32_input_level = 1;
+    od_sd_esp_poll(1000);
+    od_sd_esp_poll(2000);
+    fake_esp32_input_level = 0;
+    od_sd_esp_poll(3000);
+    od_sd_esp_poll(4000);
+    expected_idle_r1 = 0;  // A response without the idle bit fails to prime the card.
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s == 4 && panel_sessions == 3);
+    CHECK(fake_esp32_pin_level(sd.cs_pin) == 1);
+    expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s == 6 && panel_sessions == 4);
+
+    setup(unswitched_sd);
+    controller.cls = OD_CTRL_CLASS_IT8951;
+    controller.en_pin = 11;
+    controller.ite_en_pin = 21;
+    globalConfig.displays[0].dc_pin = 8;
+    od_sd_esp_reload();
+    pwrmgmState = kWarm;
+    displayRailAcquire();
+    CHECK(native_sleeps == 0 && rail_offs == 1 && cmd0s == 2);
+    CHECK(fake_esp32_pin_level(11) == 0 && fake_esp32_pin_level(21) == 0);
+    epdSessionForceOff();
+    CHECK(native_sleeps == 1);
+
+    displayRailAcquire();
+    pwrmgmState = kWarm;
+    CHECK(od_sd_esp_mount(false) != nullptr);
+    CHECK(native_sleeps == 1 && pwrmgmState == kOff);
+    od_sd_esp_yield();
+}
+
+void sleep()
+{
+    for (bool active_high : {false, true}) {
+        for (bool listed : {false, true}) {
+            setup();
+            auto &sd = globalConfig.flash_configs[0];
+            sd.power_active = active_high;
+            od_sd_esp_reload();
+            auto &sys = globalConfig.system_config;
+            if (listed) {
+                sys.sleep_hold_pins[0] = sd.power_pin;
+                sys.sleep_hold_pins[1] = sd.cs_pin;
+                sys.sleep_hold_high = active_high ? 3 : 2;
+            }
+            for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; ++i) {
+                uint8_t pin;
+                bool high;
+                if (!od_sleep_hold_entry(&sys, i, &pin, &high)) continue;
+                od_hal_gpio_config_output(pin, high);
+                gpio_hold_en(pin);
+            }
+            od_sd_esp_hold_for_sleep();
+            CHECK(fake_esp32_pin_held(sd.power_pin) && fake_esp32_pin_level(sd.power_pin) == !active_high);
+            CHECK(fake_esp32_pin_held(sd.cs_pin) && fake_esp32_pin_level(sd.cs_pin) == 0);
+            fake_esp32_wake();
+            od_sd_esp_reload();
+            CHECK(!fake_esp32_pin_held(sd.power_pin) && !fake_esp32_pin_held(sd.cs_pin));
+            CHECK(fake_esp32_output_level_at_release(sd.power_pin) == !active_high);
+            CHECK(fake_esp32_output_level_at_release(sd.cs_pin) == 0);
+        }
+    }
+
+    setup(unswitched_sd);
+    od_sd_esp_reload();
+    const auto &sd = globalConfig.flash_configs[0];
+    od_hal_gpio_config_output(sd.cs_pin, false);
+    gpio_hold_en(sd.cs_pin);
+    od_sd_esp_hold_for_sleep();
+    CHECK(fake_esp32_pin_held(sd.cs_pin) && fake_esp32_pin_level(sd.cs_pin) == 1);
+    fake_esp32_wake();
+    od_sd_esp_reload();
+    CHECK(!fake_esp32_pin_held(sd.cs_pin) && fake_esp32_output_level_at_release(sd.cs_pin) == 1);
+}
+} // namespace
+
+bool esp_gpio_is_reserved(uint64_t mask) { return (mask & reserved_gpio) != 0; }
+bool displayUsesNativeDriver() { return controller.cls == OD_CTRL_CLASS_IT8951; }
+const struct od_controller_desc *od_controller_esp() { return &controller; }
+bool od_epd_esp_open(const struct DisplayConfig *)
+{
+    cmd0s_at_panel_open = cmd0s;
+    ++panel_sessions;
+    return true;
+}
+void od_epd_esp_close() {}
+bool od_epd_cfg_load(const struct DisplayConfig *, const od_epd_cfg_bus_t *) { return true; }
+const od_epd_cfg_bus_t *od_epd_esp_bus() { return nullptr; }
+bool od_epd_cfg_select(uint8_t, od_epd_cfg_mode_t *) { return true; }
+bool od_epd_cfg_begin_pass(uint8_t) { return true; }
+int od_epd_cfg_last_rc() { return 0; }
+void od_epd_cfg_raw_detach() {}
+void od_epd_cfg_sleep() {}
+void displayXferClear(bool) {}
+void native_direct_sleep() { ++native_sleeps; }
+void native_mark_hw_deinitialized() {}
+void od_xfer_app_set_displayed_etag(uint32_t) {}
+bool od_xfer_active() { return xfer_active; }
+bool od_display_active() { return display_active; }
+void od_display_abort() { display_active = false; }
+bool od_watchdog_app_safe_mode() { return false; }
+void od_watchdog_app_phase(uint8_t) {}
+void od_watchdog_app_service() {}
+uint32_t od_hal_uptime_ms() { return now_ms; }
+void od_hal_delay_us(uint32_t) {}
+void od_hal_delay_ms(uint32_t ms)
+{
+    if (fake_esp32_gpio_write_count < FAKE_ESP32_GPIO_WRITES_MAX) {
+        fake_esp32_gpio_writes[fake_esp32_gpio_write_count++] = {-1, false, ms};
+    }
+}
+void pwrmgm(bool on)
+{
+    if (!on) ++rail_offs;
+    pwrmgmState = on ? kActive : kOff;
+}
+void od_hal_gpio_config_output(uint8_t pin, bool high)
+{
+    gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+    gpio_set_pull_mode(pin, GPIO_FLOATING);
+    gpio_set_level(pin, high);
+}
+void od_hal_gpio_config_input(uint8_t pin, bool, bool)
+{
+    gpio_set_direction(pin, GPIO_MODE_INPUT);
+    gpio_set_pull_mode(pin, GPIO_FLOATING);
+}
+int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
+
+esp_err_t sdspi_host_init() { return ESP_OK; }
+esp_err_t sdspi_host_init_device(const sdspi_device_config_t *cfg, sdspi_dev_handle_t *handle)
+{
+    CHECK(cfg->gpio_cd == -1 && cfg->gpio_wp == -1);
+    if (fail_attach) return ESP_FAIL;
+    CHECK(sd_device == nullptr);
+    card_cs = cfg->gpio_cs;
+    CHECK(fake_esp32_pin_level(card_cs) == 1);
+    spi_device_interface_config_t dev = {};
+    dev.spics_io_num = -1;
+    CHECK(spi_bus_add_device(cfg->host_id, &dev, &sd_device) == ESP_OK);
+    *handle = 11;
+    return ESP_OK;
+}
+esp_err_t sdspi_host_remove_device(sdspi_dev_handle_t handle)
+{
+    CHECK(handle == 11 && !disk_registered);
+    const auto result = spi_bus_remove_device(sd_device);
+    sd_device = nullptr;
+    return result;
+}
+esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
+{
+    CHECK(handle == 11 && cmd->opcode == MMC_GO_IDLE_STATE);
+    ++cmd0s;
+    clock_card(80, false);
+    clock_card(48, true);
+    clock_card(8, false);
+    cmd->response[0] = expected_idle_r1;
+    return ESP_OK;
+}
+esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)
+{
+    ++card_inits;
+    sdmmc_command_t cmd = {};
+    CHECK(sdspi_host_do_transaction(host->slot, &cmd) == ESP_OK);
+    card->csd.sector_size = 512;
+    return fail_init ? ESP_FAIL : ESP_OK;
+}
+esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *buf, size_t lba, size_t count)
+{
+    CHECK(lba == 1 && count == 1);
+    if (fail_sector_read) return ESP_FAIL;
+    std::memset(buf, 0, 512);
+    if (gpt) std::memcpy(buf, "EFI PART", 8);
+    return ESP_OK;
+}
+esp_err_t ff_diskio_get_drive(BYTE *disk)
+{
+    CHECK(!disk_registered);
+    *disk = 0;
+    return ESP_OK;
+}
+void ff_diskio_register_sdmmc(BYTE disk, sdmmc_card_t *)
+{
+    CHECK(disk == 0 && !disk_registered);
+    disk_registered = true;
+}
+void ff_diskio_unregister(BYTE disk)
+{
+    CHECK(disk == 0 && disk_registered && filesystem == nullptr);
+    disk_registered = false;
+}
+FRESULT f_mount(FATFS *fs, const char *path, BYTE immediate)
+{
+    CHECK(disk_registered && std::strcmp(path, "0:") == 0 && (fs != nullptr) == (immediate != 0));
+    filesystem = fs;
+    if (fs == nullptr) return FR_OK;
+    fs->fs_type = fat_type;
+    return fail_mount ? FR_NO_FILESYSTEM : FR_OK;
+}
+FRESULT f_opendir(FF_DIR *dir, const char *path)
+{
+    CHECK(filesystem != nullptr && std::strcmp(path, "0:/") == 0);
+    dir->open = true;
+    return FR_OK;
+}
+FRESULT f_readdir(FF_DIR *dir, FILINFO *entry)
+{
+    CHECK(dir->open);
+    std::strcpy(entry->fname, "OD");
+    ++root_reads;
+    return FR_OK;
+}
+FRESULT f_closedir(FF_DIR *dir) { CHECK(dir->open); dir->open = false; return FR_OK; }
+
+namespace {
+void check_raw_busy()
+{
+    CHECK(opendisplay_display_spi_raw_open(false) == 0);
+    CHECK(od_sd_esp_mount(false) == nullptr && od_sd_esp_mount(true) == nullptr);
+    opendisplay_display_spi_raw_close();
+}
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    if (std::strcmp(argv[1], "records") == 0) records();
+    else if (std::strcmp(argv[1], "mount") == 0) mount();
+    else if (std::strcmp(argv[1], "detect") == 0) detect();
+    else if (std::strcmp(argv[1], "panel") == 0) panel();
+    else if (std::strcmp(argv[1], "sleep") == 0) sleep();
+    else CHECK(false);
+}
