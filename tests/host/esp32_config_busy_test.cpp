@@ -52,6 +52,7 @@ static bool display;
 static bool queued_boot;
 static bool raw;
 static bool reply_fails;
+static bool clear_fails;
 static bool write_flushed;
 static bool reload_fails;
 static const struct od_config *reload_config;
@@ -251,7 +252,12 @@ bool loadGlobalConfig(bool reset_slideshow)
     od_sd_esp_reload();
     return true;
 }
-bool clearStoredConfig(void) { ++cleared; return true; }
+bool clearStoredConfig(void)
+{
+    if (clear_fails) return false;
+    ++cleared;
+    return true;
+}
 void od_cmd_flash_invalidate_arms(void) { ++invalidated; }
 void od_store_esp_reload(const struct od_config &, uint32_t) { ++remounted; }
 uint8_t od_config_store_save_error(void) { return OD_ERR_CONFIG_WRITE_FAILED; }
@@ -493,6 +499,7 @@ int main(int argc, char **argv)
     expect_busy(RESP_CONFIG_WRITE);
     epdRefreshInProgress = false;
     assert(saved == 0 && cleared == 0 && invalidated == 0 && remounted == 0);
+    assert(rtc_cycle_clears == 0);
 
     reply_fails = true;
     assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_NACK);
@@ -503,8 +510,14 @@ int main(int argc, char **argv)
     assert(queued_boot);
     assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_OK);
     assert(rtc_cycle_clears == 3);
-    assert(run(handleClearConfig) == OD_CMD_OK);
+    clear_fails = true;
+    assert(run(handleClearConfig) == OD_CMD_NACK);
+    const uint8_t clear_failure[] = {RESP_NACK, RESP_CONFIG_CLEAR, OD_ERR_CONFIG_WRITE_FAILED, 0};
+    assert(std::memcmp(response, clear_failure, sizeof clear_failure) == 0);
     assert(rtc_cycle_clears == 3);
+    clear_fails = false;
+    assert(run(handleClearConfig) == OD_CMD_OK);
+    assert(rtc_cycle_clears == 4);
     assert(saved == 3 && cleared == 1 && invalidated == 4 && remounted == 4);
 
     globalConfig.loaded = true;

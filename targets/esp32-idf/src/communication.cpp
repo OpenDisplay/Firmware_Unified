@@ -547,6 +547,7 @@ od_cmd_result_t handleClearConfig(const od_cmd_ctx_t *ctx) {
         return OD_CMD_NACK;
     }
 
+    deepSleepClearRtcCycle();
     od_cmd_flash_invalidate_arms();
     displayReloadStore();
     od_log_info("Stored config cleared");
