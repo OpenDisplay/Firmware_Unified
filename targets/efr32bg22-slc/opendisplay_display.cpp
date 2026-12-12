@@ -35,6 +35,7 @@
 #include <string.h>
 
 #define OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE 256u
+#define OD_REFRESH_TX_TIMEOUT_MS 2000u
 
 static bool s_boot_applied;
 static uint8_t s_decompression_chunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
@@ -1193,7 +1194,7 @@ extern "C" void od_xfer_app_abort(od_xfer_abort_reason_t reason)
 
 extern "C" od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
 {
-  const uint32_t deadline = od_xfer_app_now_ms() + 2000u;
+  const uint32_t deadline = od_xfer_app_now_ms() + OD_REFRESH_TX_TIMEOUT_MS;
   return owner != nullptr
       && opendisplay_pipe_flush_before_refresh(owner->tag, deadline)
       ? OD_XFER_BARRIER_PROCEED : OD_XFER_BARRIER_ABORT;
@@ -1295,8 +1296,7 @@ extern "C" bool od_display_from_slot_arm(uint8_t index)
 
 static void display_slot(uint8_t index);
 
-/* Runs from the application loop, not the command handler: the reply has to be queued before
- * the panel takes its 10-20 s, or a successful display reports as a host timeout. */
+/* Let the transport drain replies before the refresh can block the application loop. */
 extern "C" void opendisplay_display_service(void)
 {
   switch (od_panel_defer_poll(&s_boot_defer, opendisplay_pipe_connection() != 0xFFu,
@@ -1313,6 +1313,13 @@ extern "C" void opendisplay_display_service(void)
   case OD_PANEL_DEFER_IDLE:
   case OD_PANEL_DEFER_WAIT:
     break;
+  }
+  if (s_pending_slot < 0) {
+    return;
+  }
+  if (opendisplay_pipe_connection() != 0xFFu) {
+    (void)opendisplay_pipe_flush_before_refresh(opendisplay_pipe_connection_tag(),
+                                               od_hal_uptime_ms() + OD_REFRESH_TX_TIMEOUT_MS);
   }
   if (s_pending_slot < 0) {
     return;

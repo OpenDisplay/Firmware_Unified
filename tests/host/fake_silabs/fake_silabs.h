@@ -42,7 +42,7 @@ extern uint16_t fake_silabs_nfc_write_len;
 #define FAKE_SILABS_NFC_WRITE_MAX 512u
 extern uint8_t  fake_silabs_nfc_write_data[FAKE_SILABS_NFC_WRITE_MAX];
 
-/* BGAPI and clock script used only by the production transport fault suite. */
+/* BGAPI and clock script for the BG22 transport tests. */
 #define FAKE_SILABS_SENT_MAX 32u
 #define FAKE_SILABS_RESOURCE_MAX 16u
 /* Every notification attempt, including NO_MORE_RESOURCE. Recording refused attempts is what lets

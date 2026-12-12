@@ -483,7 +483,7 @@ target_compile_definitions(od_silabs_purge_test PRIVATE OD_BG22_DIAG=2)
 add_test(NAME silabs_purge COMMAND od_silabs_purge_test)
 
 # silabs_slot_draw: the production BG22 display file's draw from a stored image slot (0x004B)
-# over a recording panel shim and a one-slot image store. Proves a two-plane frame (BWR, BWY,
+# over fake BGAPI, a recording panel shim and an image store. Proves a two-plane frame (BWR, BWY,
 # GRAY4) reaches the panel as two planes, split where a 0x0070 upload splits it, and that a
 # single-plane frame streams unchanged.
 add_executable(od_silabs_slot_draw_test
@@ -495,12 +495,15 @@ add_executable(od_silabs_slot_draw_test
     ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     ../../targets/efr32bg22-slc/od_cmd_flash.c
     nvs_empty_test_stub.c
+    od_nfc_app_test_stub.c
     session_fake.c
     aes128.c
     fake_silabs/em_gpio.c
+    fake_silabs/fake_silabs_bgapi.c
     ../../targets/efr32bg22-slc/od_link_policy.c
     ../../targets/efr32bg22-slc/od_inflate_app.c
     ../../third_party/qrcode/qrcode.c
+    ../../targets/efr32bg22-slc/opendisplay_pipe.c
     ../../targets/efr32bg22-slc/opendisplay_display.cpp)
 target_include_directories(od_silabs_slot_draw_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
