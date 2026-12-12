@@ -705,6 +705,19 @@ foreach(candidates 0 1)
     add_test(NAME panel_candidates_${candidates} COMMAND od_panel_candidates_${candidates}_test)
 endforeach()
 
+add_executable(od_drive_pin_check_test drive_cmd_test.c od_log_test_stub.c imgstore_app_test_stub.c
+    ../../shared/core/od_cmd_drive.c
+    ../../shared/core/od_drive_rect.c
+    ../../shared/core/od_cmd_spi_raw.c
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_epd_cfg.c
+    ../../shared/core/od_epd.c
+    ../../shared/core/od_epd_lut.c)
+target_compile_definitions(od_drive_pin_check_test PRIVATE
+    OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1 OD_CAP_PANEL_CANDIDATES=0)
+target_link_libraries(od_drive_pin_check_test od_shared_silabs)
+add_test(NAME drive_pin_check COMMAND od_drive_pin_check_test)
+
 # epd_lut: the 0xAF compressed-slot inflater, the per-family table lint and the waveform cache,
 # against every table in panels/waves (lut_vectors.inc, from gen_lut_vectors.py).
 add_executable(od_epd_lut_test epd_lut_test.c ../../shared/core/od_epd_lut.c)
@@ -1562,6 +1575,7 @@ add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fak
     ../../shared/core/od_log.c)
 target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_panel_read_test PRIVATE OD_EPD_WITH_PIN_CHECK=1)
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
 

@@ -342,6 +342,14 @@ static bool window_is_panel(const od_epd_t *e)
 }
 #endif
 
+#if OD_EPD_WITH_PIN_CHECK
+static bool step_pins_supported(const od_epd_t *e, const step_t *st)
+{
+    return st->n != 0u || (st->esc != OD_EPD_ESC_SET_PIN && st->esc != OD_EPD_ESC_READ_SCRATCH) ||
+           e->io->pin_supported == NULL || e->io->pin_supported(st->esc, st->a[0], st->a[1]);
+}
+#endif
+
 int od_epd_validate(od_epd_t *e)
 {
     uint16_t i = 0;
@@ -377,6 +385,11 @@ int od_epd_validate(od_epd_t *e)
         if (rc != OD_OK) {
             return rc;
         }
+#if OD_EPD_WITH_PIN_CHECK
+        if (!step_pins_supported(e, &st)) {
+            return OD_ERR_UNSUP;
+        }
+#endif
         if (family != 0u) {
             int cmd = -1;
 

@@ -155,6 +155,31 @@ static bool bus_faulted(void)
     return s_fault;
 }
 
+#if OD_EPD_WITH_PIN_CHECK
+static bool output_pin_valid(uint8_t pin)
+{
+    return od_hal_gpio_pin_valid(pin) && GPIO_IS_VALID_OUTPUT_GPIO(pin);
+}
+
+static bool bus_pin_supported(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin,
+                              uint8_t arg)
+{
+    if (!od_hal_gpio_pin_valid(pin)) {
+        return false;
+    }
+    if (escape == OD_EPD_ESC_READ_SCRATCH) {
+        return pin == pins.data_pin && GPIO_IS_VALID_OUTPUT_GPIO(pin) &&
+               output_pin_valid(pins.clk_pin) && output_pin_valid(pins.cs_pin) &&
+               output_pin_valid(pins.dc_pin);
+    }
+    if (pin == pins.data_pin || pin == pins.clk_pin) {
+        // The SPI peripheral owns both pads. Its RX-only phase releases DATA.
+        return pin == pins.data_pin && arg == 2u;
+    }
+    return arg == 2u || GPIO_IS_VALID_OUTPUT_GPIO(pin);
+}
+#endif
+
 /* SET_PIN: the pin arrives resolved from the DisplayConfig. */
 static bool bus_pin_write(uint8_t pin, uint8_t level)
 {
@@ -258,6 +283,9 @@ static const od_epd_cfg_bus_t s_bus = {
     .pin_write = bus_pin_write,
     .cs_select = bus_cs_select,
     .read_bytes = bus_read_bytes,
+#if OD_EPD_WITH_PIN_CHECK
+    .pin_supported = bus_pin_supported,
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     .temperature_c = od_drive_app_temp_c,
 #endif

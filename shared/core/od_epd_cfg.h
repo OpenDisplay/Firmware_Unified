@@ -30,6 +30,12 @@ struct DisplayConfig;
 /* "No temperature reading": skips temp_policy. Same value as OD_DRIVE_TEMP_UNKNOWN. */
 #define OD_EPD_CFG_TEMP_UNKNOWN OD_EPD_TEMP_UNKNOWN
 
+#if OD_EPD_WITH_PIN_CHECK
+typedef struct {
+    uint8_t data_pin, clk_pin, cs_pin, dc_pin;
+} od_epd_cfg_spi_pins_t;
+#endif
+
 typedef struct {
     /* One command byte: D/C low, CS framed around it. */
     void (*cmd)(uint8_t c);
@@ -54,6 +60,10 @@ typedef struct {
     bool (*cs_select)(uint8_t which);
     /* READ_SCRATCH: clock n bytes in on the panel SCK, sampling `pin` as data-in. */
     bool (*read_bytes)(uint8_t pin, uint8_t *dst, uint8_t n);
+#if OD_EPD_WITH_PIN_CHECK
+    /* Optional, no I/O: can the resolved pin be used on these SPI pins at this level or read length? */
+    bool (*pin_supported)(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin, uint8_t arg);
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     /* TEMP_PATCH: whole degrees C, or OD_EPD_CFG_TEMP_UNKNOWN. */
     int8_t (*temperature_c)(void);
