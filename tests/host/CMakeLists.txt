@@ -737,6 +737,16 @@ target_include_directories(od_epd_lut_test PRIVATE ../../shared/core ${CMAKE_CUR
 add_test(NAME epd_lut COMMAND od_epd_lut_test)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
+                    RESULT_VARIABLE OD_PRESET_YAML ERROR_QUIET)
+    if(OD_PRESET_YAML EQUAL 0)
+        add_test(NAME sticky_panel_candidates
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_LIST_DIR}/../presets/test_simple_config.py --sticky-draw
+                         $<TARGET_FILE:od_panel_candidates_1_test>)
+    else()
+        message(WARNING "od: PyYAML is not importable by ${Python3_EXECUTABLE} — sticky_panel_candidates NOT registered.")
+    endif()
     add_test(NAME lut_vectors_fresh
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/gen_lut_vectors.py --check)
     add_test(NAME refresh_modes_fresh

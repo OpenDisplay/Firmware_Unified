@@ -168,7 +168,7 @@ changed field bumps `schema_version`.
 {
   "schema": "opendisplay.simple_config_presets",
   "schema_version": 2,
-  "schema_minor": 0,
+  "schema_minor": 1,
   "generator": "presets/tools/gen_simple_config.py",
   "sources": {"drive_presets_json_sha256": "…", "drive_presets_nrf52811_json_sha256": "…",
               "panels_yaml_sha256": "…", "structs_h_sha256": "…"},
@@ -230,7 +230,8 @@ Rules a consumer may rely on:
   instance and slot rules of `panels/README.md` apply.
 - Boards with candidates have a `panel_candidates` mapping from display id to
   `[{id, number, body_hex}, ...]`. The generator rejects a composition that exceeds the target's
-  packet index or its config cap with the user's options included.
+  packet index or its config cap with the user's options included. The display's `verified`
+  field describes its default drive set.
 - A host offers a display on 3.x for a board only if `drive[board.drive_class]` exists and, if
   it has `only_targets`, it lists `board.target`. `verified` is how far it is proven; a host
   warns below `glass`.

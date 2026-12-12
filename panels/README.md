@@ -361,7 +361,7 @@ Escapes a target must implement (`requires_escapes`, not blockers): `SET_PIN` wi
 `OD_SEQ_PINREF_RESET` (a mid-sequence hardware reset, emitted as pin 0 / 20 ms / pin 1 / 20 ms)
 and `CS_SELECT` (dual-controller panels).
 
-Not expressible and therefore only noted, never silently approximated: `PIXEL_XFORM`
-(firmware-side repacking, e.g. the SSD2677 2bpp repack), `READBACK` (runtime controller detection
-by register read, 2.x EP397 SSD1677/SSD2677), a WINDOW geometry byte with a fixed offset
-(EP213ZZ addresses RAM X as x/8 + 1, so its partial mode stays whole-panel).
+The panel generator does not derive `PIXEL_XFORM` steps, controller probes, or WINDOW geometry
+bytes with a fixed offset (EP213ZZ addresses RAM X as x/8 + 1, so its partial mode stays
+whole-panel). Author alternate drive sets in `panels/candidates/` and their probes in the board's
+`panel_candidates`.

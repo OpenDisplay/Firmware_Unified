@@ -17,6 +17,7 @@
 #include "od_reply.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
+#include "../vectors/ssd2677_full.inc"
 #endif
 
 static void alt(fx_cfg_t *c, uint8_t instance, uint8_t id, const void *body, size_t len)
@@ -91,7 +92,7 @@ static const uint8_t sticky_probe[] = {
     1, 0x70, 0, 9, 0x14, 1, 0, 0, 7, 0xFF,
 };
 static unsigned probe_ups, probe_downs, scratch_reads;
-static bool refuse_power, fail_read, fault_read;
+static bool refuse_power, fail_read, fault_read, allow_xfer_adopt;
 static uint8_t scratch_reply[OD_EPD_SCRATCH_LEN] = { 7u };
 static struct DisplayConfig display;
 static struct od_config ident_config;
@@ -117,7 +118,10 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *fram
                        uint32_t expected, bool compressed, od_span_t tail)
 {
     (void)owner; (void)frame; (void)expected; (void)compressed; (void)tail;
-    abort(); /* These START cases are refusals before ownership can change. */
+    if (!allow_xfer_adopt) {
+        abort();
+    }
+    return true;
 }
 
 bool od_boot_screen_render(const struct od_config *cfg, const struct SecurityConfig *sec,
@@ -186,14 +190,21 @@ od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uin
     return od_reply_plain(r, rp, frame, len);
 }
 
-static void expect_drive_refusal(uint8_t mode, uint8_t error)
+static od_cmd_result_t start_drive(uint8_t mode)
 {
     const uint8_t req[] = { mode, 0, 0, 0, 0 };
-    const uint8_t reply[] = { RESP_NACK, RESP_DRIVE_WRITE_START, error, mode };
     const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){ OD_ORIGIN_BLE, 1u }, NULL,
                                            sizeof(req) + 2u, false);
 
-    CHECK(od_cmd_app_drive_write_start(&ctx, od_span_make(req, sizeof(req))) == OD_CMD_NACK);
+    ident_reply_len = 0u;
+    return od_cmd_app_drive_write_start(&ctx, od_span_make(req, sizeof(req)));
+}
+
+static void expect_drive_refusal(uint8_t mode, uint8_t error)
+{
+    const uint8_t reply[] = { RESP_NACK, RESP_DRIVE_WRITE_START, error, mode };
+
+    CHECK(start_drive(mode) == OD_CMD_NACK);
     CHECK(ident_reply_len == sizeof(reply) && memcmp(ident_reply, reply, sizeof(reply)) == 0);
 }
 
@@ -981,6 +992,168 @@ static int check_candidate_escape_draw(void)
     CHECK(fx_data_bytes == 9);
     return OD_CHECK_REPORT("panel_candidate_escape_draw");
 }
+
+/* The preset composer sends the default-only config and then the full Sticky config. */
+static bool read_sticky_config(void)
+{
+    uint8_t blob[OD_CONFIG_MAX_SIZE];
+
+    if (fread(blob, 1u, 2u, stdin) != 2u) {
+        return false;
+    }
+    const size_t len = (size_t)blob[0] | ((size_t)blob[1] << 8);
+    if (len < 5u || len > sizeof(blob) || fread(blob + 2, 1u, len - 2u, stdin) != len - 2u ||
+        od_config_parse(&ident_config, od_span_make(blob, len), NULL) != OD_CFG_TLV_OK ||
+        ident_config.display_count != 1u) {
+        return false;
+    }
+    display = ident_config.displays[0];
+    fx_store_payload(blob, (uint32_t)len);
+    od_epd_cfg_forget_probe();
+    return true;
+}
+
+static void start_sticky_full(void)
+{
+    od_color_geometry_t frame = { 0 };
+
+    CHECK(od_color_display_geometry(&display, display.color_scheme, &frame) == OD_COLOR_OK);
+    CHECK(frame.total_bytes == 48000u);
+    CHECK(od_display_begin_full(&frame) == OD_DISPLAY_OK);
+}
+
+static bool write_sticky_frame(uint32_t size)
+{
+    const uint8_t first[] = { 0xA5, 0x00, 0xFF, 0x81 };
+    static const uint8_t rest[256];
+
+    if (!od_display_write(0, first, sizeof(first))) {
+        return false;
+    }
+    for (uint32_t off = sizeof(first); off < size;) {
+        const uint32_t n = size - off < sizeof(rest) ? size - off : sizeof(rest);
+
+        if (!od_display_write(off, rest, n)) {
+            return false;
+        }
+        off += n;
+    }
+    return true;
+}
+
+static void sticky_default_draws(uint32_t trace_crc[3])
+{
+    fx_busy_level = 0;
+    CHECK(od_display_partial_available_for_drive());
+    CHECK(od_epd_cfg_mode_count() == 3u);
+
+    for (uint8_t mode = 0; mode < 3u; ++mode) {
+        fx_bus_clear();
+        uint32_t bytes = 48000u;
+
+        if (mode == 0u) {
+            start_sticky_full();
+        } else if (mode == 1u) {
+            CHECK(od_display_begin_partial(8, 8, 16, 8, 16) == OD_DISPLAY_OK);
+            bytes = 32u;
+        } else {
+            allow_xfer_adopt = true;
+            CHECK(start_drive(2) == OD_CMD_OK);
+            allow_xfer_adopt = false;
+            CHECK(ident_reply_len == 5u && ident_reply[0] == RESP_ACK &&
+                  ident_reply[1] == RESP_DRIVE_WRITE_START && ident_reply[2] == 2u);
+            bytes = 96000u;
+        }
+        CHECK(write_sticky_frame(bytes));
+        CHECK(od_display_refresh(0));
+        CHECK(!fx_trace_overflow);
+        trace_crc[mode] = od_config_store_crc32((const uint8_t *)fx_trace, (uint32_t)fx_trace_n);
+    }
+}
+
+static int check_shipped_sticky(void)
+{
+    uint32_t default_trace[3];
+    od_cfg_entry_t probe = { 0 };
+    uint8_t probe_body[sizeof(sticky_probe)];
+    uint8_t seq[sizeof(SSD2677_FULL_SEQ)];
+    struct DisplayModeHead hdr = { 0 };
+
+    CASE("Sticky without candidate packets");
+    if (!read_sticky_config()) {
+        CHECK(false);
+        return OD_CHECK_REPORT("sticky_panel_candidates");
+    }
+    sticky_default_draws(default_trace);
+    CHECK(scratch_reads == 0u);
+
+    CASE("shipped Sticky probe and full sequence");
+    if (!read_sticky_config()) {
+        CHECK(false);
+        return OD_CHECK_REPORT("sticky_panel_candidates");
+    }
+    CHECK(od_cfg_index_build_for_candidate(0, &probe) == 4);
+    CHECK(probe.len == sizeof(sticky_probe));
+    CHECK(od_cfg_read(&probe, 0, probe_body, sizeof(probe_body)) == sizeof(probe_body) &&
+          memcmp(probe_body, sticky_probe, sizeof(probe_body)) == 0);
+    CHECK(od_cfg_alt_slot_limit(0) == 2);
+    const od_cfg_entry_t *alt_panel = od_cfg_alt_entry(0, 0);
+    struct DisplayPanelHead panel_hdr = { 0 };
+    CHECK(alt_panel != NULL && alt_panel->type == OD_PKT_DISPLAY_PANEL &&
+          od_cfg_read(alt_panel, 0, (uint8_t *)&panel_hdr, sizeof(panel_hdr)) == sizeof(panel_hdr) &&
+          panel_hdr.busy_idle_level == 1u && panel_hdr.busy_timeout_ms == 35000u);
+    const od_cfg_entry_t *full = od_cfg_alt_entry(0, 1);
+    CHECK(full != NULL && full->type == OD_PKT_DISPLAY_MODE && full->sub == 0u);
+    CHECK(od_cfg_read(full, 0, (uint8_t *)&hdr, sizeof(hdr)) == sizeof(hdr));
+    CHECK(hdr.seq_len == sizeof(SSD2677_FULL_SEQ));
+    CHECK(od_cfg_read(full, sizeof(hdr), seq, sizeof(seq)) == sizeof(seq) &&
+          memcmp(seq, SSD2677_FULL_SEQ, sizeof(seq)) == 0);
+
+    CASE("shipped Sticky with SSD2677");
+    expect_set(true, 1);
+    CHECK(scratch_reads == 1u);
+    CHECK(od_epd_cfg_mode_count() == 1u);
+    if (od_epd_cfg_busy_idle_level() != 1u) {
+        return OD_CHECK_REPORT("sticky_panel_candidates");
+    }
+    CHECK(!od_display_partial_available_for_drive());
+    CHECK(od_display_begin_partial(8, 8, 16, 8, 16) == OD_DISPLAY_BAD_MODE);
+    expect_drive_refusal(2, OD_ERR_DRIVE_BAD_MODE);
+
+    fx_busy_level = 1;
+    fx_bus_clear();
+    start_sticky_full();
+    const unsigned data_before = fx_data_bytes;
+    CHECK(write_sticky_frame(48000u));
+    CHECK(fx_data_bytes - data_before == 96000u);
+    CHECK(od_display_refresh(0));
+    CHECK(!fx_trace_overflow);
+    CHECK(strstr(fx_trace, "C e6\nD ee\nC a5\nW 20\nW 10\nC 10\nD cc 33 00 00 ff ff c0 03\n") != NULL);
+    CHECK(strstr(fx_trace, "C 04\nW 20\nC 12\nD 00\nW 20\nC 02\nD 00\nW 20\n"
+                           "C 02\nD 00\nW 20\nC 07\nD a5\nW 200\n") != NULL);
+    CHECK(fx_busy_reads == 8u);
+
+    CASE("Sticky sleep reload uses the cached binding");
+    CHECK(od_epd_cfg_load(&display, &probe_bus));
+    CHECK(od_epd_cfg_mode_count() == 3u);
+    fx_bus_clear();
+    expect_set(true, 1);
+    od_epd_cfg_sleep();
+    CHECK(strcmp(fx_trace, "C 02\nD 00\nW 20\nC 07\nD a5\nW 200\n") == 0);
+
+    CASE("shipped Sticky probe misses preserve default full, partial and gray4 draws");
+    const uint8_t misses[] = { 0x00, 0xFF, 0x12 };
+    for (size_t i = 0; i < sizeof(misses); ++i) {
+        uint32_t trace[3];
+
+        scratch_reply[0] = misses[i];
+        od_epd_cfg_forget_probe();
+        sticky_default_draws(trace);
+        CHECK(scratch_reads == i + 2u);
+        CHECK(memcmp(trace, default_trace, sizeof(trace)) == 0);
+    }
+    return OD_CHECK_REPORT("sticky_panel_candidates");
+}
 #endif
 
 int main(int argc, char **argv)
@@ -996,6 +1169,9 @@ int main(int argc, char **argv)
     probe_bus.temperature_c = fx_bus_temperature;
     if (argc == 2 && strcmp(argv[1], "--escape-draw") == 0) {
         return check_candidate_escape_draw();
+    }
+    if (argc == 2 && strcmp(argv[1], "--sticky") == 0) {
+        return check_shipped_sticky();
     }
 #endif
     check_views();

@@ -31,6 +31,18 @@ display:
   data_pin: 14
   clk_pin: 13
   transmission_modes: 25
+panel_candidates:
+  ep397-800x480:
+    drive: ssd2677-sticky
+    probe:
+      - "@set_pin 10 0"
+      - "@delay 20"
+      - "@set_pin 10 1"
+      - "@delay 50"
+      - "70"
+      - "@read_scratch 14 1"
+    expect: "07"
+    mask: "ff"
 power_defaults:
   battery_sense_pin: 0xff
   battery_sense_enable_pin: 0xff
