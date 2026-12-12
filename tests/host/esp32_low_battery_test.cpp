@@ -35,7 +35,7 @@ extern "C" int test_esp32_low_battery(void)
     CASE("a held action defers a due low-battery sleep until it has been serviced");
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
-    od_action_reload();
+    od_action_reload(s_now);
     for (unsigned strike = 1u; strike < OD_BATT_LOW_STRIKES; ++strike) {
         s_now += 60000u;
         lowBatteryTick(false);

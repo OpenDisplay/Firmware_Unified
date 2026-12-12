@@ -12,6 +12,7 @@
 #include "od_cmd_flash.h"
 #include "od_store.h"
 #include "od_boot_payload.h"
+#include "od_action.h"
 #include "od_action_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
@@ -1275,9 +1276,14 @@ extern "C" bool od_display_from_slot_arm(uint8_t index)
     return false;
   }
   displayed_etag_forget();
+  if (s_pending_slot >= 0) {
+    od_action_slot_done(od_hal_uptime_ms());
+  }
   s_pending_slot = (int16_t)index;
   return true;
 }
+
+static void display_slot(uint8_t index);
 
 /* Runs from the application loop, not the command handler: the reply has to be queued before
  * the panel takes its 10-20 s, or a successful display reports as a host timeout. */
@@ -1304,6 +1310,12 @@ extern "C" void opendisplay_display_service(void)
   const uint8_t index = (uint8_t)s_pending_slot;
   s_pending_slot = -1;
 
+  display_slot(index);
+  od_action_slot_done(od_hal_uptime_ms());
+}
+
+static void display_slot(uint8_t index)
+{
   const struct DisplayConfig *d = display_cfg();
   od_store_slot_t slot;
   od_color_geometry_t geometry;

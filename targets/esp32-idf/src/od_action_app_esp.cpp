@@ -28,9 +28,9 @@ extern "C" void od_action_app_led_stop(void)
     ledActionStop();
 }
 
-extern "C" void od_action_app_display_slot(uint8_t slot)
+extern "C" bool od_action_app_display_slot(uint8_t slot)
 {
-    (void)od_display_from_slot_arm(slot);
+    return od_display_from_slot_arm(slot);
 }
 
 static portMUX_TYPE s_event_mux = portMUX_INITIALIZER_UNLOCKED;
