@@ -1686,6 +1686,7 @@ add_test(NAME esp32_sd_panel COMMAND od_esp32_sd_test panel)
 add_test(NAME esp32_sd_sleep COMMAND od_esp32_sd_test sleep)
 add_test(NAME esp32_sd_bounds COMMAND od_esp32_sd_test bounds)
 add_test(NAME esp32_sd_loss COMMAND od_esp32_sd_test loss)
+add_test(NAME esp32_sd_read_retry COMMAND od_esp32_sd_test read_retry)
 add_test(NAME esp32_sd_policy_reload COMMAND od_esp32_sd_test policy_reload)
 
 add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
@@ -1714,7 +1715,8 @@ target_compile_definitions(od_esp32_cardstore_test PRIVATE
 target_compile_options(od_esp32_cardstore_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_cardstore_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_esp32_cardstore_test PRIVATE od_shared)
-foreach(card_test IN ITEMS list upload display cache remount reset interrupted deferred_boot read_only display_heap)
+foreach(card_test IN ITEMS list upload display cache remount reset interrupted deferred_boot read_only display_heap
+                           cache_payload_error cache_listed_slot cache_many_read_errors)
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
 endforeach()
 

@@ -4,6 +4,7 @@
 #include "diskio_impl.h"
 #include "display_native.h"
 #include "display_service.h"
+#include "esp_err.h"
 #include "od_action.h"
 #include "od_cardstore.h"
 #include "od_config.h"
@@ -62,6 +63,10 @@ const ff_diskio_impl_t *disk_ops;
 uint32_t volume_start, volume_sectors;
 bool probe_outside_card, status_failed;
 unsigned status_checks, before_unmounts, config_reads;
+unsigned sector_reads, sector_faults;
+size_t last_read_lba, last_read_count;
+esp_err_t sector_error;
+bool pull_on_read;
 unsigned card_inits, cmd0s, root_reads, clocks, detect_reads_before_clock, cmd0s_at_panel_open;
 int card_cs, panel_cs_level, panel_cs2_level, power_at_clock;
 int observed_power_pin;
@@ -118,6 +123,9 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     volume_sectors = 0x10000;
     probe_outside_card = status_failed = false;
     status_checks = before_unmounts = config_reads = 0;
+    sector_reads = sector_faults = 0;
+    sector_error = ESP_OK;
+    pull_on_read = false;
     card_inits = cmd0s = root_reads = clocks = cmd0s_at_panel_open = 0;
     observed_power_pin = -1;
     fail_attach = fail_init = fail_sector_read = fail_mount = gpt = write_protected = false;
@@ -459,6 +467,65 @@ void loss()
     od_sd_esp_yield();
 }
 
+void read_retry()
+{
+    const struct {
+        esp_err_t error;
+        unsigned faults, reads;
+        bool succeeds;
+    } cases[] = {
+        {ESP_ERR_INVALID_CRC, 1, 2, true},
+        {ESP_ERR_INVALID_RESPONSE, 1, 2, true},
+        {ESP_ERR_INVALID_CRC, 2, 2, false},
+        {ESP_ERR_TIMEOUT, 1, 1, false},
+    };
+    BYTE sector[512];
+    for (const auto &test : cases) {
+        setup();
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_mount(false) != nullptr);
+        const unsigned before = sector_reads;
+        sector_error = test.error;
+        sector_faults = test.faults;
+        CHECK(disk_ops->read(0, sector, 2, 1) == (test.succeeds ? RES_OK : RES_ERROR));
+        CHECK(sector_reads == before + test.reads);
+        CHECK(od_sd_esp_read_failed() == !test.succeeds);
+        od_sd_esp_yield();
+    }
+
+    setup(unswitched_sd);
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(false) != nullptr);
+    const unsigned before_retry = sector_reads;
+    const auto changes = od_sd_esp_card_changes();
+    sector_error = ESP_ERR_INVALID_RESPONSE;
+    sector_faults = 1;
+    status_failed = true;
+    BYTE data[2 * 512] = {};
+    CHECK(disk_ops->read(0, data, 2, 2) == RES_OK);
+    CHECK(sector_reads == before_retry + 2);
+    CHECK(last_read_lba == 2);
+    CHECK(last_read_count == 2);
+    for (size_t i = 0; i < sizeof data; ++i) {
+        CHECK(data[i] == 2 + i / 512);
+    }
+    CHECK(status_checks == 0 && od_sd_esp_card_changes() == changes);
+    CHECK(!od_sd_esp_read_failed() && disk_ops->status(0) == 0);
+    od_sd_esp_yield();
+
+    setup();
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(false) != nullptr);
+    const unsigned before_removal = sector_reads;
+    sector_error = ESP_ERR_INVALID_RESPONSE;
+    sector_faults = 1;
+    pull_on_read = true;
+    CHECK(disk_ops->read(0, sector, 2, 1) == RES_ERROR);
+    CHECK(sector_reads == before_removal + 1 && status_checks == 0);
+    CHECK(od_sd_esp_read_failed() && disk_ops->status(0) == STA_NOINIT);
+    od_sd_esp_yield();
+}
+
 void policy_reload()
 {
     setup();
@@ -786,11 +853,22 @@ esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)
 }
 esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *buf, size_t lba, size_t count)
 {
+    ++sector_reads;
+    last_read_lba = lba;
+    last_read_count = count;
+    if (sector_faults != 0u) {
+        --sector_faults;
+        if (pull_on_read) fake_esp32_input_level = 1;
+        return sector_error;
+    }
     if (fail_sector_read || (fail_mount_io && lba == 0) ||
         (fail_partition_read && lba == volume_start) ||
         (fail_fsinfo_read && lba == volume_start + 1)) return ESP_FAIL;
-    CHECK(count == 1);
-    std::memset(buf, 0, 512);
+    for (size_t i = 0; i < count; ++i) {
+        const auto sector = lba + i;
+        std::memset(static_cast<BYTE *>(buf) + i * 512,
+                    sector < 2 || sector == volume_start ? 0 : sector & 0xffu, 512);
+    }
     if (lba == 1 && gpt) std::memcpy(buf, "EFI PART", 8);
     if (lba == volume_start) {
         auto *bpb = static_cast<uint8_t *>(buf);
@@ -874,6 +952,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "sleep") == 0) sleep();
     else if (std::strcmp(argv[1], "bounds") == 0) bounds();
     else if (std::strcmp(argv[1], "loss") == 0) loss();
+    else if (std::strcmp(argv[1], "read_retry") == 0) read_retry();
     else if (std::strcmp(argv[1], "policy_reload") == 0) policy_reload();
     else CHECK(false);
 }

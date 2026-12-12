@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <utility>
@@ -464,6 +465,89 @@ bool playable(unsigned index)
     return (mask[index / 8] & (1u << (index % 8))) != 0;
 }
 
+void list_valid_slot3()
+{
+    assert(command(od_cmd_app_flash_list, {3}) == OD_CMD_OK);
+    const auto &page = replies.back();
+    assert(page.size() >= 9 && page[3] == 3 && page[4] == OD_SLOT_VALID);
+    idle();
+}
+
+void cache_payload_error()
+{
+    for (const auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
+        setup();
+        put(slot3, image());
+        put("/OD/004.ODF", image());
+        card.files.at(slot3).fail_payload_read = true;
+        assert(od_slideshow_step(effect) && od_slideshow_cursor() == 3);
+        displayServicePendingSlot();
+        assert(draws == 0 && !playable(3));
+        assert(od_slideshow_step(effect) && od_slideshow_cursor() == 4);
+        displayServicePendingSlot();
+        for (unsigned step = 0; step < 3; ++step) {
+            assert(!od_slideshow_step(effect) && !displaySlotPending());
+        }
+        assert(draws == 1);
+
+        // PREV can check the dropped slot through history. Its failed draw drops it again.
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && od_slideshow_cursor() == 3);
+        assert(!od_slideshow_step(effect) && displaySlotPending());
+        displayServicePendingSlot();
+        assert(draws == 1 && !playable(3));
+        assert(od_slideshow_step(effect) && od_slideshow_cursor() == 4);
+        displayServicePendingSlot();
+        assert(draws == 2 && !od_slideshow_step(effect));
+
+        card.files.at(slot3).fail_payload_read = false;
+        const unsigned scans = directory_reads;
+        list_valid_slot3();
+        assert(od_slideshow_step(effect) && od_slideshow_cursor() == 3);
+        displayServicePendingSlot();
+        assert(draws == 3 && directory_reads == scans);
+        idle();
+    }
+}
+
+void cache_listed_slot()
+{
+    for (const auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
+        setup();
+        assert(!playable(3));
+        const unsigned scans = directory_reads;
+        put(slot3, image());
+        assert(!od_slideshow_step(effect));
+        list_valid_slot3();
+        assert(od_slideshow_step(effect) && od_slideshow_cursor() == 3);
+        displayServicePendingSlot();
+        assert(draws == 1 && directory_reads == scans);
+        idle();
+    }
+}
+
+void cache_many_read_errors()
+{
+    constexpr unsigned count = 16;
+    for (const auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
+        setup();
+        for (unsigned index = 0; index < count; ++index) {
+            char path[sizeof slot3];
+            std::snprintf(path, sizeof path, "/OD/%03u.ODF", index);
+            put(path, image());
+            card.files.at(path).fail_read = true;
+        }
+        assert(playable(0));
+        const unsigned scans = directory_reads;
+        for (const unsigned expected : {count, 0u, 0u}) {
+            calls.clear();
+            assert(!od_slideshow_step(effect) && !displaySlotPending());
+            assert(std::count(calls.begin(), calls.end(), "read") == expected);
+            assert(directory_reads == scans);
+            idle();
+        }
+    }
+}
+
 void cache()
 {
     setup();
@@ -773,6 +857,9 @@ int main(int argc, char **argv)
     else if (test == "upload") upload();
     else if (test == "display") display();
     else if (test == "cache") cache();
+    else if (test == "cache_payload_error") cache_payload_error();
+    else if (test == "cache_listed_slot") cache_listed_slot();
+    else if (test == "cache_many_read_errors") cache_many_read_errors();
     else if (test == "remount") remount();
     else if (test == "reset") reset_store();
     else if (test == "interrupted") panel_interrupts_upload();
