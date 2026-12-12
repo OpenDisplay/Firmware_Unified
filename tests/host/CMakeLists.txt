@@ -1555,6 +1555,13 @@ target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fd
 target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
 
+add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/od_epd_esp.cpp
+    ../../shared/core/od_log.c)
+target_include_directories(od_esp32_panel_read_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
+
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
 # allocation, and a failed init must switch the panel supplies off. fake_esp32's IT8951 model

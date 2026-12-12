@@ -169,14 +169,18 @@ panel sees it once. A failure before the first panel I/O touches nothing, as any
 
 | escape | Nordic | ESP32 | BG22 | notes |
 |---|---|---|---|---|
-| SET_PIN | yes | yes | yes | Nordic and ESP32 drive the pin as a GPIO output, level 2 releases to input |
+| SET_PIN | yes | yes | yes | Nordic and ESP32 use GPIO for level 0/1 (output) and level 2 (input). With the ESP32 SPI bus open, `SET_PIN DATA 2` succeeds without releasing the line. `READ_SCRATCH` releases DATA during the read. Levels 0 and 1 on DATA and any `SET_PIN` on CLK fail the sequence at that step, after earlier steps have been sent. |
 | CS_SELECT | yes | yes | yes | offered only when `cs_pin_2` is wired and distinct |
-| READ_SCRATCH | **no** | **no** | yes | the Nordic and ESP32 panel buses are write-only (no MISO) |
+| READ_SCRATCH | **no** | yes | yes | ESP32 reads on the display's data pin only, with no pull. The Nordic bus is write-only |
 | WRITE_SCRATCH, LUT, LUT_SLICE, IMAGE_SLICE, SUBST, DELAY, BUSY | yes | yes | yes | LUT steps work after the image marker too |
 | WINDOW, FILL | yes | yes | no | final |
 
-An unsupported escape anywhere in a sequence refuses the whole sequence before the panel is
-touched (wire: OD_ERR_DRIVE_SEQ_UNSUPPORTED under 0x0085).
+An escape the target does not implement causes it to refuse the whole sequence before sending
+any of its steps (wire: OD_ERR_DRIVE_SEQ_UNSUPPORTED under 0x0085).
+
+On ESP32, a read of any other pin fails at execution. The command and read use separate CS
+windows. The read holds CS low across all reply bytes with D/C high, samples MSB first on
+rising clock edges, and logs the bytes.
 
 ## A config without drive packets ("needs migration")
 
@@ -266,8 +270,9 @@ From the panel database's `blocked_on` ids, against this firmware:
 
 `targets/esp32-idf/src/od_display_esp.cpp` implements the od_drive_app / od_display_app /
 od_ident_app seams, CMD_SPI_RAW and the boot policy; `display_service.cpp` the od_xfer_app glue;
-`od_epd_esp.cpp` the panel bus (SPI2, 8 MHz, mode 0, write-only; D/C, CS, CS2, RST, BUSY as
-GPIO). No panel library is linked for SPI panels (`tools/check.sh`: "esp32: no panel library").
+`od_epd_esp.cpp` the panel bus (SPI2, mode 0, 8 MHz writes and 1 MHz 3-wire reads on the data
+pin, with D/C, CS, CS2, RST and BUSY as GPIO). No panel library is linked for SPI panels
+(`tools/check.sh`: "esp32: no panel library").
 
 Build switches (`targets/esp32-idf/main/CMakeLists.txt`), all default 0 elsewhere:
 
