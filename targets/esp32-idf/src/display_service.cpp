@@ -1201,7 +1201,11 @@ extern "C" void od_xfer_app_prepare_start(void) {
     if (busy) displayXferClear(false);
 }
 
+#if OD_CAP_PANEL_CANDIDATES
+static bool panel_info(od_xfer_panel_info_t *out, bool for_partial) {
+#else
 extern "C" bool od_xfer_app_panel_info(od_xfer_panel_info_t *out) {
+#endif
     if (out == nullptr || globalConfig.display_count == 0) return false;
     const struct DisplayConfig& d = globalConfig.displays[0];
     memset(out, 0, sizeof(*out));
@@ -1218,11 +1222,26 @@ extern "C" bool od_xfer_app_panel_info(od_xfer_panel_info_t *out) {
     const bool geometryOk = od_color_display_geometry(&d, d.color_scheme, &out->geometry) == OD_COLOR_OK;
     if (!geometryOk && !out->needs_migration) return false;
     /* Partial needs a "partial" mode to drive it, whatever 0x20 claims. */
-    out->partial_enabled = !out->needs_migration && od_display_partial_available();
+    out->partial_enabled = !out->needs_migration &&
+#if OD_CAP_PANEL_CANDIDATES
+        (for_partial ? od_display_partial_available_for_drive() : od_display_partial_available());
+#else
+        od_display_partial_available();
+#endif
     /* The drive stream walks a split frame by the sequence's IMAGE_SLICE markers, one CS each. */
     out->split_halves_ok = true;
     return true;
 }
+
+#if OD_CAP_PANEL_CANDIDATES
+extern "C" bool od_xfer_app_panel_info(od_xfer_panel_info_t *out) {
+    return panel_info(out, false);
+}
+
+extern "C" bool od_xfer_app_panel_info_for_partial(od_xfer_panel_info_t *out) {
+    return panel_info(out, true);
+}
+#endif
 
 static bool displayStarted(od_display_rc_t rc, const char *what) {
     if (rc != OD_DISPLAY_OK) {

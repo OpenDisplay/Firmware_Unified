@@ -223,7 +223,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     }
     od_xfer_replace_active();
     od_drive_app_abort();
-    if (d == NULL || !od_epd_cfg_load(d, od_drive_app_bus())) {
+    if (d == NULL || !od_epd_cfg_load_for_drive(d, od_drive_app_bus())) {
         return OD_ERR_DRIVE_NO_CONFIG;
     }
 

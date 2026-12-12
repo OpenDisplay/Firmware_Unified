@@ -72,7 +72,7 @@ static od_display_rc_t load(const struct DisplayConfig *d)
     if (d == NULL) {
         return OD_DISPLAY_NO_DISPLAY;
     }
-    if (!od_epd_cfg_load(d, od_drive_app_bus())) {
+    if (!od_epd_cfg_load_for_drive(d, od_drive_app_bus())) {
         if (!od_epd_cfg_has_drive_data(d)) {
             od_log_warn("display: config has no drive packets (0xAE-0xB1); needs migration");
             return OD_DISPLAY_NEEDS_MIGRATION;
@@ -170,16 +170,37 @@ od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
     return open_pass(d, geometry, SESSION_FULL);
 }
 
+#if OD_CAP_PANEL_CANDIDATES
+static bool partial_available(bool for_drive)
+#else
 bool od_display_partial_available(void)
+#endif
 {
     const struct DisplayConfig *d = od_drive_app_display();
 
     if (s_session != SESSION_IDLE || d == NULL || !od_color_layout_is_linear(d) ||
+#if OD_CAP_PANEL_CANDIDATES
+        !(for_drive ? od_epd_cfg_load_for_drive(d, od_drive_app_bus()) :
+                      od_epd_cfg_load(d, od_drive_app_bus()))) {
+#else
         !od_epd_cfg_load(d, od_drive_app_bus())) {
+#endif
         return false;
     }
     return od_epd_cfg_find_usable_mode("partial", od_drive_app_temp_c()) >= 0;
 }
+
+#if OD_CAP_PANEL_CANDIDATES
+bool od_display_partial_available(void)
+{
+    return partial_available(false);
+}
+
+bool od_display_partial_available_for_drive(void)
+{
+    return partial_available(true);
+}
+#endif
 
 od_display_rc_t od_display_begin_partial(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                          uint32_t plane_bytes)

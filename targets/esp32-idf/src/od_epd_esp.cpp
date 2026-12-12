@@ -360,7 +360,11 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
     claim_output(s_cs_pins[0], true);
     claim_output(s_cs_pins[1], true);
     claim_output(s_rst, true);
-    if (s_busy != PIN_UNUSED && od_hal_gpio_pin_valid(s_busy)) {
+    if (
+#if OD_CAP_PANEL_CANDIDATES
+        !od_epd_cfg_probing() &&
+#endif
+        s_busy != PIN_UNUSED && od_hal_gpio_pin_valid(s_busy)) {
         const bool idle_high = od_epd_cfg_busy_idle_level() != 0u;
 
         od_hal_gpio_config_input(s_busy, idle_high, !idle_high);

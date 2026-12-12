@@ -73,6 +73,12 @@ typedef enum {
 
 void od_xfer_app_prepare_start(void);
 bool od_xfer_app_panel_info(od_xfer_panel_info_t *out);
+#if OD_CAP_PANEL_CANDIDATES
+/* Implemented on ESP32. A partial START needs the bound drive set. */
+bool od_xfer_app_panel_info_for_partial(od_xfer_panel_info_t *out);
+#else
+#define od_xfer_app_panel_info_for_partial od_xfer_app_panel_info
+#endif
 bool od_xfer_app_begin_full(const od_color_geometry_t *geometry);
 #if OD_CAP_PARTIAL
 bool od_xfer_app_begin_partial(uint16_t x, uint16_t y, uint16_t width, uint16_t height,

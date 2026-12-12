@@ -42,6 +42,27 @@ static uint8_t g_blob[65536];
 
 static bool read_exact(void *p, size_t n) { return fread(p, 1, n, stdin) == n; }
 
+#if OD_CAP_PANEL_CANDIDATES
+static bool g_probed;
+bool od_drive_app_panel_up(const struct DisplayConfig *d) { (void)d; return true; }
+void od_drive_app_panel_down(void) {}
+
+static bool probe_pin_write(uint8_t pin, uint8_t level)
+{
+    (void)pin;
+    (void)level;
+    return true;
+}
+
+static bool probe_read(uint8_t pin, uint8_t *out, uint8_t n)
+{
+    (void)pin;
+    memset(out, 0xA0, n); /* The candidate fixture's controller ID. */
+    g_probed = true;
+    return true;
+}
+#endif
+
 int main(void)
 {
     static struct od_config cfg;
@@ -85,9 +106,17 @@ int main(void)
         int alt_load = 0, alt_modes = 0, alt_full = 0, alt_idle = -1;
         if (len <= OD_CONFIG_MAX_SIZE && rc == OD_CFG_TLV_OK) {
             indexed = od_cfg_index_build();
-            wrapped = od_cfg_alt_slot_limit(0);
+            for (int i = 0; i < od_cfg_alt_slot_limit(0); ++i) {
+                wrapped += od_cfg_alt_entry(0, i) != NULL;
+            }
+            od_epd_cfg_forget_probe();
+            static od_epd_cfg_bus_t probe_bus;
+            probe_bus = FX_BUS;
+            probe_bus.pin_write = probe_pin_write;
+            probe_bus.read_bytes = probe_read;
+            g_probed = false;
             if (wrapped > 0 && cfg.display_count > 0 &&
-                od_epd_cfg_load_for_drive(&cfg.displays[0], &FX_BUS, true)) {
+                od_epd_cfg_load_for_drive(&cfg.displays[0], &probe_bus) && g_probed) {
                 alt_load = 1;
                 alt_modes = od_epd_cfg_mode_count();
                 alt_full = od_epd_cfg_select(0, NULL) ? 1 : 0;

@@ -49,6 +49,32 @@ static bool read_payload(uint32_t off, void *dst, uint32_t len)
 }
 
 #if OD_CAP_PANEL_CANDIDATES
+static void index_alt_entry(uint8_t type, uint8_t instance, uint8_t sub, uint32_t off, uint16_t len)
+{
+    const uint8_t sub_mask = type == OD_PKT_DISPLAY_PANEL ? 0u :
+                             type == OD_PKT_DISPLAY_LUT ? OD_LUT_SLOT_ID_MASK : 0xFFu;
+
+    if (alt_dropped(instance)) {
+        return;
+    }
+    for (unsigned i = 0; i < s_alt_count; ++i) {
+        const od_cfg_entry_t *e = &s_index[OD_CFG_INDEX_MAX - 1u - i];
+
+        if (e->type == type && e->instance == instance &&
+            (e->sub & sub_mask) == (sub & sub_mask)) {
+            return;
+        }
+    }
+    if (s_count + s_alt_count == OD_CFG_INDEX_MAX) {
+        drop_alt(instance);
+    } else {
+        s_index[OD_CFG_INDEX_MAX - ++s_alt_count] = (od_cfg_entry_t){
+            .type = type, .instance = instance, .sub = sub,
+            .offset = (uint16_t)off, .len = len,
+        };
+    }
+}
+
 static bool index_alt(uint32_t off, uint16_t len)
 {
     struct DisplayAltHead head;
@@ -75,17 +101,13 @@ static bool index_alt(uint32_t off, uint16_t len)
     if (!read_payload(off, inner, sizeof(inner))) {
         return false;
     }
-    if (head.instance_number != inner[0] || alt_dropped(inner[0])) {
+    if (head.instance_number != inner[0]) {
         return true;
     }
-    if (s_count + s_alt_count == OD_CFG_INDEX_MAX) {
-        drop_alt(inner[0]);
-    } else {
-        s_index[OD_CFG_INDEX_MAX - ++s_alt_count] = (od_cfg_entry_t){
-            .type = head.inner_id, .instance = inner[0], .sub = inner[1],
-            .offset = (uint16_t)off, .len = len,
-        };
+    if (head.inner_id == OD_PKT_DISPLAY_LUT && (inner[1] & 0x70u) != 0u) {
+        return true;
     }
+    index_alt_entry(head.inner_id, inner[0], inner[1], off, len);
     return true;
 }
 #endif
@@ -96,7 +118,11 @@ static uint32_t le32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+#if OD_CAP_PANEL_CANDIDATES
+int od_cfg_index_build_for_candidate(uint8_t instance, od_cfg_entry_t *candidate)
+#else
 int od_cfg_index_build(void)
+#endif
 {
     uint8_t  hdr[OD_CONFIG_STORE_HEADER_SIZE];
     uint32_t record_len = 0;
@@ -107,6 +133,9 @@ int od_cfg_index_build(void)
 #if OD_CAP_PANEL_CANDIDATES
     s_alt_count = 0u;
     memset(s_alt_dropped, 0, sizeof(s_alt_dropped));
+    if (candidate != NULL) {
+        candidate->len = 0u;
+    }
 #endif
 
     if (od_hal_nvs_size(&record_len) != OD_HAL_NVS_OK ||
@@ -166,6 +195,7 @@ int od_cfg_index_build(void)
             case OD_PKT_DISPLAY_CONTROLLER:
 #endif
 #if OD_CAP_PANEL_CANDIDATES
+            case OD_PKT_DISPLAY_CANDIDATE:
             case OD_PKT_DISPLAY_ALT:
 #endif
                 break;
@@ -199,7 +229,21 @@ int od_cfg_index_build(void)
             break;      /* body would run into the CRC tail */
         }
 #if OD_CAP_PANEL_CANDIDATES
-        if (ph[1] == OD_PKT_DISPLAY_ALT) {
+        if (ph[1] == OD_PKT_DISPLAY_CANDIDATE) {
+            /* A short body with an instance byte still wins over a later record. */
+            if (candidate != NULL && candidate->len == 0u && bsz != 0u) {
+                if (!read_payload(off + hdr_sz, b2, 1u)) {
+                    break;
+                }
+                if (b2[0] == instance) {
+                    *candidate = (od_cfg_entry_t){
+                        .type = ph[1], .instance = instance,
+                        .offset = (uint16_t)(off + hdr_sz), .len = bsz,
+                    };
+                }
+            }
+            record = false;
+        } else if (ph[1] == OD_PKT_DISPLAY_ALT) {
             if (!index_alt(off + hdr_sz, bsz)) {
                 break;
             }
@@ -250,6 +294,11 @@ const od_cfg_entry_t *od_cfg_index_entry(int i)
 }
 
 #if OD_CAP_PANEL_CANDIDATES
+int od_cfg_index_build(void)
+{
+    return od_cfg_index_build_for_candidate(0u, NULL);
+}
+
 const od_cfg_entry_t *od_cfg_alt_entry(uint8_t instance, int i)
 {
     if (i < 0 || i >= s_alt_count || !od_cfg_index_current() || alt_dropped(instance)) {

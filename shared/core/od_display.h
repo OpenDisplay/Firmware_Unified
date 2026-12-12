@@ -26,6 +26,7 @@
 #ifndef OD_DISPLAY_H
 #define OD_DISPLAY_H
 
+#include "od_caps.h"
 #include "od_color.h"
 #include "od_span.h"
 #include "od_claim_app.h"   /* enum od_setup_screen */
@@ -60,6 +61,9 @@ bool od_display_needs_migration(void);
 /* True when a "partial" mode exists for the configured display. Loads the descriptor, so only
  * call it with no session open (od_xfer_app_panel_info runs after prepare_start). */
 bool od_display_partial_available(void);
+#if OD_CAP_PANEL_CANDIDATES
+bool od_display_partial_available_for_drive(void);
+#endif
 
 /* Ordinary full frame, mode 0. `geometry` is the wire layout of DisplayConfig 0x20's scheme. */
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry);

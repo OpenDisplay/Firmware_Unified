@@ -1,7 +1,8 @@
 # Config-driven display path
 
-Every panel command a device sends comes from the config's drive packets: 0xAE display_mode,
-0xAF display_lut, 0xB1 display_panel (0xB0 calibration is host-only). Firmware holds no panel
+Every panel command on this path comes from the config's drive packets or the optional controller
+probe. The drive packets are 0xAE display_mode, 0xAF display_lut and 0xB1 display_panel
+(0xB0 calibration is host-only). Firmware holds no panel
 table and no framebuffer. This file is the contract between that firmware path, the panel
 database that generates the packets (`panels/` in the panel-data stream), and hosts.
 
@@ -24,6 +25,15 @@ layers. BG22 keeps its own adapter over od_epd for flash. ESP32 additionally kee
 the panels a built-in controller driver drives (IT8951, parallel); see "Built-in controller
 drivers" below.
 
+## Controller probing on ESP32
+
+For an SPI display with a 0xB4 probe and usable 0xB5 alternate drive packets, ESP32 probes on
+the first use of the drive data and selects the alternate set on a match. A config without a
+probe uses its ordinary drive packets. Hosts read the ordinary drive packets for metadata
+and preserve the candidate records when round-tripping the config. See the
+[0xB4–0xB5 packet rules](../shared/protocol/opendisplay_structs.h) when writing or replacing a set.
+The first raw SPI OPEN can run the probe even with the panel-init flag clear.
+
 ## Mode conventions (decided 2026-11-11)
 
 **Identity.** A mode is identified by its 0xAE `mode_index` (body byte 1), never by packet order:
@@ -45,8 +55,8 @@ through CMD_DRIVE_WRITE_START.
   screen use it.
 - **"fast"**: when the 0x0072 refresh byte is FAST (1) on a full upload, mode 0's head and image
   run, then the *tail* of "fast" (the steps after its last image marker).
-- **"partial"** drives 0x0076 / PIPE partial updates. Its existence is what makes
-  `od_xfer_app_panel_info().partial_enabled` true; the 0x20 flag alone does not.
+- **"partial"** drives 0x0076 / PIPE partial updates. A partial START needs a usable mode by
+  that name in the drive set selected for the display. The 0x20 flag alone is insufficient.
 
 **Fallback to mode 0.** A named mode that is absent, or whose temperature window excludes the
 current reading under `REJECT` or `SUBSTITUTE` (`ADVISORY` runs anyway), is not used:

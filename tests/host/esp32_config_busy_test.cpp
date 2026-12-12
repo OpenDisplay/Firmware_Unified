@@ -104,6 +104,9 @@ void od_controller_esp_describe(const struct DisplayConfig *, struct od_controll
 }
 bool od_watchdog_app_safe_mode(void) { return false; }
 bool od_display_needs_migration(void) { return false; }
+bool od_display_partial_available(void) { return true; }
+bool od_display_partial_available_for_drive(void) { return false; }
+bool native_partial_supported(void) { assert(false); return false; }
 const od_store_info_t *od_store_status(void)
 {
     static const od_store_info_t info = {true, 2, 0, 4096, 12288};
@@ -491,4 +494,13 @@ int main(int argc, char **)
     assert(globalConfig.display_count == 0u && !queued_boot);
     assert(force_off_calls == 2u && pwrmgmState == PWR_OFF);
     assert(powered_off_pin == new_pin);
+
+    globalConfig.display_count = 1u;
+    auto &d = globalConfig.displays[0];
+    d.pixel_width = 8u;
+    d.pixel_height = 4u;
+    d.color_scheme = OD_COLOR_SCHEME_MONO;
+    od_xfer_panel_info_t info;
+    assert(od_xfer_app_panel_info(&info) && info.partial_enabled);
+    assert(od_xfer_app_panel_info_for_partial(&info) && !info.partial_enabled);
 }

@@ -83,10 +83,16 @@ typedef struct {
  * carries no drive packets for this display. `bus` must outlive the session. */
 bool    od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
 #if OD_CAP_PANEL_CANDIDATES
-/* Drive using a set already selected by the caller. If the alternate view is absent,
- * load the default set. */
-bool    od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus,
-                                  bool alternate_bound);
+/* Select the drive set, probing if needed. Metadata readers use od_epd_cfg_load(). */
+bool    od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
+/* True once a drive load starts, including while the panel is being brought up. */
+bool    od_epd_cfg_drive_view(void);
+/* True only during the probe panel-up, sequence and panel-down. */
+bool    od_epd_cfg_probing(void);
+/* Forget the loaded display's outcome after a failed presence check. */
+void    od_epd_cfg_forget_probe(void);
+#else
+#define od_epd_cfg_load_for_drive od_epd_cfg_load
 #endif
 bool    od_epd_cfg_loaded(void);
 /* The panel's BUSY idle level, for configuring the pin's pull. Valid after a load. */
