@@ -17,6 +17,8 @@ system_config:
   pwr_pin: 12
   pwr_pin_2: 0
   pwr_pin_3: 0
+  sleep_hold_pins: [16, 14]
+  sleep_hold_high: 0x00
 manufacturer_data:
   manufacturer_id: 1
   board_type: 14

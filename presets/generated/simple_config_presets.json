@@ -593,7 +593,12 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 255
+     "pwr_pin": 255,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -677,7 +682,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "02000101ff0000000000000000000000000000000000"
+     "body_hex": "02000101ff100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -762,7 +767,12 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 255
+     "pwr_pin": 255,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -846,7 +856,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "02000101ff0000000000000000000000000000000000"
+     "body_hex": "02000101ff100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -938,7 +948,8 @@
       39,
       38,
       11,
-      21
+      21,
+      14
      ],
      "sleep_hold_high": 0
     },
@@ -1046,7 +1057,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "02000100ff27260b1500000000000000000000000000"
+     "body_hex": "02000100ff27260b150e000000000000000000000000"
     },
     {
      "id": 2,
@@ -2531,7 +2542,12 @@
      "device_flags": 17,
      "pwr_pin": 47,
      "pwr_pin_2": 45,
-     "pwr_pin_3": 46
+     "pwr_pin_3": 46,
+     "sleep_hold_pins": [
+      10,
+      8
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -2655,7 +2671,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001112f0000000000000000000000000000002d2e"
+     "body_hex": "020001112f0a08000000000000000000000000002d2e"
     },
     {
      "id": 2,
@@ -3193,7 +3209,12 @@
      "device_flags": 1,
      "pwr_pin": 12,
      "pwr_pin_2": 0,
-     "pwr_pin_3": 0
+     "pwr_pin_3": 0,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -3278,7 +3299,7 @@
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010c0000000000000000000000000000000000"
+     "body_hex": "020001010c100e000000000000000000000000000000"
     },
     {
      "id": 2,
