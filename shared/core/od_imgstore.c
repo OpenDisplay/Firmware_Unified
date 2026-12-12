@@ -217,7 +217,12 @@ static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
     out->width         = (uint16_t)(h[8] | (h[9] << 8));
     out->height        = (uint16_t)(h[10] | (h[11] << 8));
     out->payload_len   = get32(&h[12]);
-    out->digest        = get32(&h[16]);
+    /* A torn program can land digest bits before the slot is marked VALID. */
+    if (out->state == OD_SLOT_WRITING) {
+        out->digest = UINT32_MAX;
+    } else if (out->state != OD_SLOT_FREE) {
+        out->digest = get32(&h[16]);
+    }
     /* VALID vouches for the fields beside it only if they all landed. A length that does not
      * fit the slot would make od_imgstore_read() read into the neighbour. */
     if (out->state == OD_SLOT_VALID &&
