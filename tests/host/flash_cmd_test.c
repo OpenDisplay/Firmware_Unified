@@ -28,9 +28,11 @@
 #if OD_TEST_NORDIC
 #include "od_board.h"
 #include "od_boot_render_gate.h"
+#include "od_claim_mode.h"
 #include "od_cmd_flash.h"
 #include "od_display.h"
 #include "od_epd_cfg.h"
+#include "od_epd_nordic.h"
 #include "od_epd_spi.h"
 #include "od_gpio.h"
 #include "od_log.h"
@@ -201,6 +203,8 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 #if OD_TEST_NORDIC
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { }
+void od_claim_mode_tick_wait(void) { }
+void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 #else
 void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
 void opendisplay_ble_health_served(void) { }

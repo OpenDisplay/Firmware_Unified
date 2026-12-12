@@ -149,11 +149,6 @@ bool od_claim_app_hold_blank(void)
   return od_sec2_app_display_busy() || opendisplay_led_running() || opendisplay_buzzer_running();
 }
 
-bool od_claim_app_link_open(void)
-{
-  return opendisplay_ble_is_connected();
-}
-
 /* Detection is by level comparison on each call, so a press and release that both complete
  * between two calls is not reported. The caller sets that window: opendisplay_ble_process() runs
  * every 10 ms while connected, but only every 500 ms to 1 s while idle-advertising, depending on

@@ -1,4 +1,3 @@
-#include "od_claim_mode.h"
 #include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_esp.h"
@@ -36,7 +35,6 @@ static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
 uint8_t od_epd_cfg_busy_idle_level(void) { return 0u; }
 bool od_epd_cfg_probing(void) { return s_probing; }
 int8_t od_drive_app_temp_c(void) { return OD_DRIVE_TEMP_UNKNOWN; }
-void od_claim_mode_tick_count(void) {}
 void od_hal_delay_ms(uint32_t) {}
 uint32_t od_hal_uptime_ms(void) { return 0u; }
 bool od_hal_log_is_open(void) { return true; }

@@ -1534,12 +1534,16 @@ check "release: test-only builds off in every release configuration" sec2_trace_
 # a work queue) from the loop's sliced wait for it. host claim_mode_test covers the shared half.
 sec2_boot_count_independent_of_screen() {
     local rc=0 f
-    for f in targets/esp32-idf/src/od_epd_esp.cpp targets/efr32bg22-slc/od_epd_io_silabs.c \
-             targets/nordic-zephyr/src/opendisplay_ble.c; do
-        if ! grep -q 'od_claim_mode_tick_count()' "$f"; then
-            echo "$f: no od_claim_mode_tick_count() -- a refresh would delay the boot count"; rc=1
+    for f in targets/esp32-idf/src/{od_epd_esp,display_it8951,display_service,od_cardstore}.cpp \
+             targets/efr32bg22-slc/od_epd_io_silabs.c targets/efr32bg22-slc/opendisplay_display.cpp \
+             targets/nordic-zephyr/src/{od_epd_nordic,opendisplay_display}.c; do
+        if ! grep -q 'od_claim_mode_tick_wait()' "$f"; then
+            echo "$f: no od_claim_mode_tick_wait() -- a refresh would delay the boot count"; rc=1
         fi
     done
+    if ! grep -q 'od_claim_mode_tick_count()' targets/nordic-zephyr/src/opendisplay_ble.c; then
+        echo "nordic: the loop must service the boot count while the boot-screen worker draws"; rc=1
+    fi
     return $rc
 }
 check "sec2: boot count independent of the panel refresh" sec2_boot_count_independent_of_screen

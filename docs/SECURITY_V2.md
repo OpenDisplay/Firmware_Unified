@@ -1198,9 +1198,9 @@ windows are compile-time constants (`OD_CM_T_ARM_MS`, `OD_CM_T_CLEAR_MS`,
 - A POR boot of an unclaimed device stays awake at least until T_ARM. Today's boot (boot screen,
   advertising) already does.
 - **The count is written on time, whatever the panel does** (revision 4). A blocking refresh at
-  boot MUST NOT delay the T_ARM write: every blocking panel wait calls
-  `od_claim_mode_tick_count()` at least every 100 ms (ESP32 the EPD busy-wait; BG22 `io_delay_ms`;
-  Nordic the boot-display wait). On the ESP32-S3 Sticky the boot-screen refresh had moved the
+  boot MUST NOT delay the T_ARM write. The panel wait hooks call `od_claim_mode_tick_wait()` in
+  slices of up to 10 ms. While Nordic's boot-screen worker draws, its loop calls
+  `od_claim_mode_tick_count()` directly. On the ESP32-S3 Sticky the boot-screen refresh had moved the
   T_ARM write to 5.66 s, so a 4.25 s on-period failed. With the tick, T_ARM lands at 2.9 s of
   firmware uptime (about 0.9 s of display init does not pass through the busy-wait) and a 4.25 s
   on-period opens claim mode. **Measured window there, two clocks** (round-5 Sticky bench, H6):
@@ -1680,6 +1680,13 @@ connection: the machines start over when a connection opens (compile-time
 `OD_CM_HOLD_NEEDS_LINK`, default 1; 0 lets the hold count without a connection). The device
 samples only while that is so, so an idle device pays nothing. Entry samples are **not**
 blanked by the device's own activity (§ 1.4 item 21).
+
+The button's configured action still fires on press. Entry sampling continues during
+config-driven panel waits and IT8951 refresh waits. The sampler first sees a client that
+connects during a refresh once that refresh finishes. Start the entry hold after the refresh
+in that case. A completed hold waits for the refresh to finish before the reset. Entry is
+dropped if the BLE connection closes or the button no longer matches the config before that
+reset. Reconnecting requires a new hold.
 
 Entry is a software reset: the device writes an OS2C record of kind HOLD to retained RAM and
 resets, and the boot takes the CONTINUE row of § 7.1. That boot is the session's first: it is

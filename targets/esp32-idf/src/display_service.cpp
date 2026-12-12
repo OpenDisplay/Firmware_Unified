@@ -3,6 +3,7 @@
 #include "display_service.h"
 #include "od_cmd_reply.h"
 
+#include <algorithm>
 #include <stdio.h>
 #include <string.h>
 #include "od_hal_i2c.h"
@@ -522,7 +523,7 @@ static uint8_t s_axp2101_bus_id = 0xFF;
 
 void initAXP2101(uint8_t busId){
     od_hal_gpio_config_output(21, false);
-    od_hal_delay_ms(100);
+    od_epd_esp_delay_ms(100u);
     od_hal_gpio_write(21, true);
     od_log_info("=== Initializing AXP2101 PMIC ===");
     // Resolved the same way initOrRestoreWireForBus() resolves it, or these prechecks can pass
@@ -1551,10 +1552,18 @@ void displayServicePendingSlot(void) {
     if (!loaded) goto cleanup;
 
     od_xfer_app_set_displayed_etag(0u);
-    if (!od_xfer_app_begin_full(&geometry) ||
-        od_xfer_app_write(0u, od_span_make(frame, size)) != size) {
+    if (!od_xfer_app_begin_full(&geometry)) {
         displayXferClear(true);
         goto cleanup;
+    }
+    for (uint32_t off = 0u; off < size;) {
+        const uint32_t n = std::min(size - off, (uint32_t)OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
+        if (od_xfer_app_write(off, od_span_make(frame + off, n)) != n) {
+            displayXferClear(true);
+            goto cleanup;
+        }
+        off += n;
+        od_claim_mode_tick_wait();
     }
     ok = od_xfer_app_refresh(0u, &completed) && completed;
 #if OD_CAP_SLIDESHOW

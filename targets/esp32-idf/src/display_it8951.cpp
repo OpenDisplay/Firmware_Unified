@@ -29,6 +29,7 @@
 #include "freertos/task.h"
 
 #include "od_log.h"
+#include "od_claim_mode.h"
 #include "od_esp_gpio_range.h"
 
 #define CMD_SYS_RUN      0x0001u
@@ -139,6 +140,16 @@ static void cs(int level)
     gpio_set_level((gpio_num_t)s_cs, level);
 }
 
+static void panel_delay_ms(uint32_t ms)
+{
+    while (ms != 0u) {
+        const uint32_t step = ms > 10u ? 10u : ms;
+        vTaskDelay(pdMS_TO_TICKS(step));
+        ms -= step;
+        od_claim_mode_tick_wait();
+    }
+}
+
 static void wait_hrdy(void)
 {
     const int64_t start = esp_timer_get_time();
@@ -150,6 +161,7 @@ static void wait_hrdy(void)
             return;
         }
         vTaskDelay(1);
+        od_claim_mode_tick_wait();
     }
 }
 
@@ -238,7 +250,7 @@ static void wait_lut(void)
             s_timed_out = true;
             return;
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        panel_delay_ms(100);
     }
 }
 
@@ -318,14 +330,14 @@ static bool init_controller(void)
     if (!bus_up() || !set_clock(SPI_PROBE_HZ)) {
         return false;
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    panel_delay_ms(100);
     pin_level(s_en, 1);
     pin_level(s_ite_en, 1);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    panel_delay_ms(100);
     gpio_set_level((gpio_num_t)s_rst, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    panel_delay_ms(10);
     gpio_set_level((gpio_num_t)s_rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(50));
+    panel_delay_ms(50);
     wait_hrdy();
 
     write_cmd(CMD_SYS_RUN);
@@ -780,7 +792,7 @@ static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t wa
                       uint8_t then)
 {
     wait_hrdy();
-    vTaskDelay(pdMS_TO_TICKS(DPY_SETTLE_MS));
+    panel_delay_ms(DPY_SETTLE_MS);
     display_rect(x, y, w, h, waveform);
     wait_hrdy();
     wait_lut();

@@ -5,6 +5,7 @@
 #include <new>
 
 #include "ff.h"
+#include "od_claim_mode.h"
 #include "od_config_store.h"
 #include "od_hal_time.h"
 #include "od_log.h"
@@ -471,6 +472,7 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
         const uint32_t step = std::min(len, kIoChunk);
         if (!read_bytes(dst, step)) break;
         crc = od_config_store_crc32_update(crc, dst, step);
+        od_claim_mode_tick_wait();
         dst += step;
         len -= step;
     }

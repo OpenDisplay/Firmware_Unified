@@ -2,11 +2,14 @@
 
 #include "ff.h"
 #include "od_cardstore.h"
+#include "od_claim_mode.h"
 #include "od_sd_esp.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+
+void od_claim_mode_tick_wait(void) {}
 
 namespace fake_fatfs {
 Volume *inserted;

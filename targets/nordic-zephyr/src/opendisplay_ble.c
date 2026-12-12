@@ -1238,11 +1238,11 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
-	od_claim_mode_tick();
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
 	}
+	od_claim_mode_tick();
 	if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
 		s_boot_screen_deferred = false;
 		opendisplay_display_request_boot();
@@ -1332,4 +1332,15 @@ void opendisplay_ble_schedule_deep_sleep(void)
 bool opendisplay_ble_is_connected(void)
 {
 	return s_conn != NULL;
+}
+
+uint32_t od_claim_app_link_id(bool verify)
+{
+	(void)verify;
+	const uint32_t opened = __atomic_load_n(&s_link_opens, __ATOMIC_ACQUIRE);
+
+	/* There is one connection. The stack callbacks publish its lifetime from their own thread. */
+	const uint32_t closed = __atomic_load_n(&s_link_closes, __ATOMIC_ACQUIRE);
+
+	return opened - closed == 1u ? (opened << 1) | 1u : 0u;
 }

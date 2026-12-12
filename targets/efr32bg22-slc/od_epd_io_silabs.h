@@ -22,6 +22,7 @@ void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
 /* The GPIO/SPI half of the vtable. seq_read/lut_info/lut_read are NULL here and
  * are supplied by whoever knows where the config lives. */
 const od_epd_io_t *od_epd_io_silabs(void);
+void od_epd_io_silabs_delay_ms(uint32_t ms);
 
 /* Drive one RAW (port<<4|pin encoded) GPIO for the SET_PIN sequence escape:
  * level 0/1 = push-pull low/high, 2 = release to input/Hi-Z (a bidirectional

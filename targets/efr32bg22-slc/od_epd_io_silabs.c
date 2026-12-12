@@ -204,6 +204,18 @@ static void io_data(const uint8_t *d, size_t n)
     pin_out(s_io.cs, true);
 }
 
+/* Fixed panel delays and BUSY polls keep the entry hold sampled on the superloop. */
+void od_epd_io_silabs_delay_ms(uint32_t ms)
+{
+    while (ms > 0u) {
+        const uint32_t step = ms > 10u ? 10u : ms;
+
+        sl_sleeptimer_delay_millisecond((uint16_t)step);
+        ms -= step;
+        od_claim_mode_tick_wait();
+    }
+}
+
 static void io_reset(uint32_t hold_ms)
 {
     if (s_io.rst == PIN_UNUSED) {
@@ -213,11 +225,11 @@ static void io_reset(uint32_t hold_ms)
         hold_ms = 1u;
     }
     pin_out(s_io.rst, true);
-    sl_sleeptimer_delay_millisecond((uint16_t)hold_ms);
+    od_epd_io_silabs_delay_ms(hold_ms);
     pin_out(s_io.rst, false);
-    sl_sleeptimer_delay_millisecond((uint16_t)hold_ms);
+    od_epd_io_silabs_delay_ms(hold_ms);
     pin_out(s_io.rst, true);
-    sl_sleeptimer_delay_millisecond((uint16_t)hold_ms);
+    od_epd_io_silabs_delay_ms(hold_ms);
 }
 
 static bool io_busy_level(void)
@@ -228,22 +240,6 @@ static bool io_busy_level(void)
         return s_io.busy_idle_high;
     }
     return pin_in(s_io.busy) != 0;
-}
-
-/* The BUSY polls and fixed refresh delays of every pass end up here, on the superloop, which a
- * refresh blocks for 20-35 s. Each slice keeps the power-cycle count on time (T_ARM / T_CLEAR,
- * od_claim_mode_tick_count: writes only, no draw), so a boot screen or setup screen drawn at
- * boot cannot move the count past an on-period the user was told is enough (SECURITY_V2 7.2).
- * Slices of 100 ms bound the lateness without adding a measurable cost to a 5 ms BUSY poll. */
-static void io_delay_ms(uint32_t ms)
-{
-    while (ms > 0u) {
-        const uint32_t step = ms > 100u ? 100u : ms;
-
-        sl_sleeptimer_delay_millisecond((uint16_t)step);
-        ms -= step;
-        od_claim_mode_tick_count();
-    }
 }
 
 void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
@@ -385,7 +381,7 @@ const od_epd_io_t *od_epd_io_silabs(void)
         .data = io_data,
         .reset = io_reset,
         .busy_level = io_busy_level,
-        .delay_ms = io_delay_ms,
+        .delay_ms = od_epd_io_silabs_delay_ms,
         /* The config-backed reads are filled in by the adapter: they are not a
          * property of this chip, they are a property of where the config is
          * stored. Same for set_pin -- the pin_ref SYMBOL table lives in the

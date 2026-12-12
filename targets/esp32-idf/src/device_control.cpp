@@ -26,6 +26,7 @@ void enterDeepSleep(bool force = false, uint32_t overrideSleepSeconds = 0);
 #include "wifi_service.h"      // OPENDISPLAY_HAS_WIFI + opendisplay_lan_teardown()
 
 #include "ble_transport.h"
+#include "link_owner.h"
 
 extern uint8_t rebootFlag;
 extern struct od_config globalConfig;
@@ -734,8 +735,10 @@ extern "C" bool od_claim_app_hold_blank(void) {
     return od_sec2_app_display_busy() || s_led_running || buzzerActive();
 }
 
-extern "C" bool od_claim_app_link_open(void) {
-    return ble.isConnected();
+extern "C" uint32_t od_claim_app_link_id(bool verify) {
+    (void)verify;
+    const auto owner = linkOwnerId();
+    return owner.who == OWNER_BLE && ble.instanceLive(owner.handle, owner.epoch) ? owner.epoch : 0u;
 }
 
 void enterDFUMode() {
