@@ -427,6 +427,8 @@ static enum od_fr_result run(struct od_fr_marker m)
         }
         (void)od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u);
     }
+    /* Best effort, before ESP32 wipes its NVS partition. */
+    (void)od_hal_secret_erase(OD_HAL_SECRET_BUTTONS);
     (void)od_claim_app_erase_bonds();
     OD_SEC2_TRACE("factory reset R5b: bonds and extras erased");
     if (od_config_store_clear() != OD_CONFIG_STORE_OK) {

@@ -336,7 +336,7 @@ counter wraps to zero and it retries.
 | R3 | write the marker {stage 2, draw_attempts + 1}. If `draw_attempts` ≤ 2 **and** mode 0 is drawable from the config, draw the RESET screen. The result is ignored | the attempt is counted *before* drawing, so a brown-out or watchdog reset during the refresh counts |
 | R4 | write the marker {stage 3, erase attempts 0} | config erase gets its own retry budget |
 | R5a | erase the **image store**. ESP32 erases its image partition and deletes slots from a supported card in the configured socket. Removing an empty `/OD` is best effort. A missing card or unsupported filesystem counts as empty. Count each image attempt before starting it. After three attempts without confirmed erasure, log an error, count and attempt one warning draw, then continue | the socket and mode-0 display still need the config |
-| R5b | erase the **BLE bonds** (nordic-zephyr `bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY)`; BG22 `sl_bt_sm_delete_bondings()`, if the SM ever stored any; ESP32 persists none) and the target extras: BG22 FMDN / FindMy runtime NVM3 objects, if any exist outside the config | |
+| R5b | attempt to erase the **claim-button snapshot** (OS2B). Erase the **BLE bonds** (nordic-zephyr `bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY)`; BG22 `sl_bt_sm_delete_bondings()`, if the SM ever stored any; ESP32 persists none) and the target extras: BG22 FMDN / FindMy runtime NVM3 objects, if any exist outside the config | an OS2B erase failure does not delay reset |
 | R5c | erase the **config record** (`od_config_store_clear()`; on ESP32 via `od_hal_nvs_secure_erase()`) | the last data erase |
 | R6 | write `OS2S {FRESH, MIGRATED, PURGE, short_boots 0, key_gen = previous key_gen + 1}`. The key_gen tombstone means an erased OS2K that a backend brings back is caught (SECURITY_V2 § 10.1 row 1). PURGE makes the next boot remove the superseded copies from the raw storage (SECURITY_V2 § 10.4a) | the device must come back fresh |
 | R7 | delete the marker | |
@@ -380,6 +380,7 @@ are left on an open device.
 |---|---|---|---|
 | K_dev (OS2K), claimed state | **erased** (R2) | kept | **erased** |
 | OS2S (FRESH flag, gesture counter, key_gen) | **rewritten as FRESH**, key_gen tombstone (R6) | kept | key_gen tombstone |
+| OS2B (saved claim-button pins and flags) | **erase attempted** (R5b) | kept by the command; cleared on the next counted boot with no configured buttons | kept |
 | pending claim / session / OS2C | dropped | kept (session) | dropped |
 | secrets in the config (SECURITY_V2 § 10.4: 0x26 `password`, 0x2D `eik` / `net_a_adv_key` / `advertisement_key`, the 0x27 key) | **scrubbed first** (R1b), then erased with the config | claimed: erased, but 0x27 kept at rest; unclaimed: erased | **scrubbed** (before the key is erased) |
 | ESP32 `nvs.net80211` WiFi copy | **erased** (R1b) | erased | erased |
@@ -394,8 +395,8 @@ It deliberately does **not** remove the key, the claim evidence or the reset pin
 clear can neither leave a claimed device open nor remove the owner's recovery path. It does not
 draw a screen.
 
-A factory reset is CONFIG_CLEAR plus erasure of the key and bonds and an attempt to erase images,
-in the order above. It ends in fresh claim mode.
+A factory reset is CONFIG_CLEAR plus erasure of the key and bonds and an attempt to erase images
+and the claim-button snapshot, in the order above. It ends in fresh claim mode.
 
 ## 7. Fallbacks
 
