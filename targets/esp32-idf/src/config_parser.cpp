@@ -1,5 +1,6 @@
 #include "config_parser.h"
 #include "od_action.h"
+#include "od_hal_time.h"
 #include "od_controller_esp.h"
 #include "factory_config.h"
 #include "structs.h"
@@ -110,7 +111,7 @@ bool clearStoredConfig(void) {
      * config zeroes the key as well. */
     od_config_reset(&globalConfig);
     (void)od_cfg_index_build();
-    od_action_reload();
+    od_action_reload(od_hal_uptime_ms());
     wifiConfigured = false;
     wifiSsid[0] = '\0';
     wifiPassword[0] = '\0';
@@ -280,7 +281,7 @@ bool loadGlobalConfig(bool reset_slideshow){
     if (!loadConfig(configData, &configLen)) {
         od_config_reset(&globalConfig);
         od_controller_esp_reload();
-        reloadActions();
+        reloadActions(od_hal_uptime_ms());
         return false;
     }
 
@@ -290,7 +291,7 @@ bool loadGlobalConfig(bool reset_slideshow){
     const enum od_config_tlv_result walk =
         od_config_parse(&globalConfig, od_span_make(configData, configLen), nullptr);
     od_controller_esp_reload();
-    reloadActions();
+    reloadActions(od_hal_uptime_ms());
     if (walk != OD_CFG_TLV_OK) return false;
 
     if (globalConfig.led_count > 0) {

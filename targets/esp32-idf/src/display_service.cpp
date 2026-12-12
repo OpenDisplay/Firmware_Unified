@@ -1,3 +1,4 @@
+#include "od_action.h"
 #include "od_claim_mode.h"
 #include "display_service.h"
 #include "od_cmd_reply.h"
@@ -1467,6 +1468,9 @@ extern "C" bool od_display_from_slot_arm(uint8_t index) {
         !compatibleSlot(index, &geometry)) {
         return false;
     }
+    if (pendingSlot >= 0) {
+        od_action_slot_done(od_hal_uptime_ms());
+    }
     pendingSlot = index;
     return true;
 }
@@ -1513,6 +1517,7 @@ void displayServicePendingSlot(void) {
 
 cleanup:
     heap_caps_free(frame);
+    od_action_slot_done(od_hal_uptime_ms());
     if (!ok) {
         od_log_error("flash: display of slot %u failed", (unsigned)index);
     }

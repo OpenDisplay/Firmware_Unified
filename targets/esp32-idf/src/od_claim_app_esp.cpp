@@ -2,6 +2,7 @@
  * shared/hal/od_hal_reset.h. */
 
 #include "od_action.h"
+#include "od_hal_time.h"
 #include "od_store_esp.h"
 #include "od_claim_app.h"
 #include "od_hal_reset.h"
@@ -92,7 +93,7 @@ extern "C" void od_hal_reset_reboot(void)
 extern "C" void od_claim_app_signal(enum od_claim_signal sig, uint8_t arg)
 {
     if (sig == OD_CLAIM_SIG_CM_WAITING) {
-        od_action_set_claim_mode(true);
+        od_action_set_claim_mode(true, od_hal_uptime_ms());
     }
     OD_SEC2_TRACE("signal %u arg %u (LED/buzzer pattern; no-op on this target)", (unsigned)sig,
                   (unsigned)arg);

@@ -1657,7 +1657,7 @@ void opendisplay_ble_reload_config_from_nvm(void)
   od_net_g_sync(od_config_findmy(&s_od_global_config));
   /* After od_cfg_index_build: the table is read through that index, so reloading
    * in the other order would validate against the previous config's offsets. */
-  od_action_reload();
+  od_action_reload(od_hal_uptime_ms());
 
   od_buttons_init_from_config();
   opendisplay_display_park_pins();
@@ -2030,7 +2030,7 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
 
   od_mount_imgstore();
 
-  od_action_reload();
+  od_action_reload(od_hal_uptime_ms());
   /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */
   if (!od_claim_mode_active()) {
     od_action_trigger(OD_TRIG_BOOT, 0u);
