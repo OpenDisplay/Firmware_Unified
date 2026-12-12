@@ -114,5 +114,15 @@ int main()
         std::fprintf(stderr, "empty hold list: expected one SD hold step and no generic holds\n");
         return 1;
     }
+
+    globalConfig.system_config.sleep_hold_pins[0] = GPIO_NUM_MAX;
+    globalConfig.system_config.sleep_hold_pins[1] = 64;
+    globalConfig.system_config.sleep_hold_pins[2] = 254;
+    sleepHoldBoot();
+    sleepHoldForSleep();
+    if (sd_hold_calls != 5 || fake_esp32_gpio_calls != 0) {
+        std::fprintf(stderr, "out-of-range hold list: expected one SD hold step and no generic holds\n");
+        return 1;
+    }
     return 0;
 }

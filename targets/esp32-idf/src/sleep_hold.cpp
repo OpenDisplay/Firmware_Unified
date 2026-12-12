@@ -14,7 +14,7 @@ extern struct od_config globalConfig;
 // held level to the driven one. Boot drives the hold level while awake too, and the driver that
 // owns a listed pin (for example, the IT8951 rail enables) still switches it later.
 static bool sleepHoldPinUsable(uint8_t pin) {
-    return GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin);
+    return pin < GPIO_NUM_MAX && GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin);
 }
 
 void sleepHoldBoot() {
@@ -66,7 +66,7 @@ static SleepHoldPins sleepHoldPins(const SystemConfig &system, uint8_t sd_entrie
         uint8_t pin;
         bool high;
         if (!od_sleep_hold_entry(&system, i, &pin, &high) ||
-            pin >= GPIO_NUM_MAX || !sleepHoldPinUsable(pin)) continue;
+            !sleepHoldPinUsable(pin)) continue;
         const uint64_t bit = UINT64_C(1) << pin;
         pins.listed |= bit;
         // As at boot, the last entry sets the level.
