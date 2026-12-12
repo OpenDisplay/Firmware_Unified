@@ -27,6 +27,7 @@
 #include "opendisplay_sensor_npm1300.h"
 #include "opendisplay_nfc.h"
 #include "od_board.h"
+#include "od_flash_record.h"
 #include "od_advert.h"
 #include "od_adv_app.h"
 
@@ -1009,23 +1010,16 @@ static void flash_powerdown_from_config(void)
 	if (!s_od_global_config.loaded) {
 		return;
 	}
-	for (uint8_t i = 0; i < s_od_global_config.flash_config_count; i++) {
-		const struct FlashConfig *fc = &s_od_global_config.flash_configs[i];
-
-		if (fc->flash_ic_type != OD_FLASH_IC_AUTO ||
-		    (fc->flags & OD_FLASH_FLAG_ENABLED) == 0u) {
-			continue;
-		}
-		if (fc->mosi_pin == 0xFFu || fc->sck_pin == 0xFFu || fc->cs_pin == 0xFFu) {
-			continue;
-		}
-		od_log_info("flash powerdown MOSI=%u SCK=%u CS=%u MISO=%u WP=%u HOLD=%u",
-		       fc->mosi_pin, fc->sck_pin, fc->cs_pin,
-		       fc->miso_pin, fc->wp_pin, fc->hold_pin);
-		od_board_flash_powerdown(fc->mosi_pin, fc->sck_pin, fc->cs_pin,
-					 fc->miso_pin, fc->wp_pin, fc->hold_pin);
-		break;
+	const struct FlashConfig *fc = od_nor_record_select(s_od_global_config.flash_configs,
+							   s_od_global_config.flash_config_count, NULL);
+	if (fc == NULL || fc->mosi_pin == 0xFFu || fc->sck_pin == 0xFFu || fc->cs_pin == 0xFFu) {
+		return;
 	}
+	od_log_info("flash powerdown MOSI=%u SCK=%u CS=%u MISO=%u WP=%u HOLD=%u",
+		    fc->mosi_pin, fc->sck_pin, fc->cs_pin,
+		    fc->miso_pin, fc->wp_pin, fc->hold_pin);
+	od_board_flash_powerdown(fc->mosi_pin, fc->sck_pin, fc->cs_pin,
+				 fc->miso_pin, fc->wp_pin, fc->hold_pin);
 }
 
 void opendisplay_ble_reload_config_from_nvm(void)

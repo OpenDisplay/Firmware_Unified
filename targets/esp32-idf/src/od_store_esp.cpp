@@ -8,7 +8,7 @@
 #include "od_flash_app.h"
 #include "od_imgstore.h"
 #include "od_odf.h"
-#include "od_sd_record.h"
+#include "od_flash_record.h"
 #include "od_slideshow.h"
 #include "od_slideshow_esp.h"
 #include "power_latch.h"

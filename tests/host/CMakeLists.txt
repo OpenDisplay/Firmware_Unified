@@ -492,6 +492,7 @@ add_executable(od_silabs_slot_draw_test
     ../../shared/core/od_slideshow.c
     ../../targets/efr32bg22-slc/od_cmd_silabs.c
     ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     ../../targets/efr32bg22-slc/od_cmd_flash.c
     nvs_empty_test_stub.c
     session_fake.c
@@ -532,6 +533,7 @@ foreach(target IN ITEMS silabs nordic)
     target_include_directories(${flash_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
     if(target STREQUAL "silabs")
         target_sources(${flash_test} PRIVATE
+            ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
             ../../shared/core/od_slideshow.c
             ../../targets/efr32bg22-slc/od_cmd_flash.c
             ../../targets/efr32bg22-slc/od_cmd_silabs.c
@@ -562,6 +564,10 @@ foreach(target IN ITEMS silabs nordic)
     target_link_options(${flash_test} PRIVATE -Wl,--gc-sections)
     add_test(NAME flash_cmd_${target} COMMAND ${flash_test})
 endforeach()
+
+add_executable(od_nor_record_test nor_record_test.c ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+target_include_directories(od_nor_record_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nor_record COMMAND od_nor_record_test)
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
@@ -1566,7 +1572,7 @@ add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp fake_esp32/fake_fa
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_APP_FLASH}
     ${OD_SHARED_SOURCES_APP_ODF}
-    ${OD_SHARED_SOURCES_APP_SD_RECORD}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     ../../shared/core/od_cfg_index.c
     nvs_empty_test_stub.c
     od_log_test_stub.c)
@@ -1583,7 +1589,7 @@ add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/f
     ../../targets/esp32-idf/src/od_cmd_reply.cpp
     ../../targets/esp32-idf/src/od_sd_esp.cpp
     ../../targets/esp32-idf/src/sleep_hold.cpp
-    ${OD_SHARED_SOURCES_APP_SD_RECORD}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     ../../shared/core/od_config_asm.c
     ../../shared/core/od_config.c
     ../../shared/core/od_color.c
@@ -1645,7 +1651,7 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
         ../../shared/core/od_config.c
         ../../shared/core/od_config_log.c
         ../../shared/core/od_config_tlv.c
-        ${OD_SHARED_SOURCES_APP_SD_RECORD}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
         od_log_test_stub.c)
     target_include_directories(${sd_test_target} PRIVATE
         fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
@@ -1677,7 +1683,7 @@ add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_
     ${OD_SHARED_SOURCES_APP_FLASH}
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_APP_ODF}
-    ${OD_SHARED_SOURCES_APP_SD_RECORD}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     ${OD_SHARED_SOURCES_APP_XFER}
     ../../shared/core/od_slideshow.c
     ../../shared/core/od_cfg_index.c

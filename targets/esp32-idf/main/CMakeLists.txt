@@ -60,7 +60,7 @@ list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_SHARED_SOURCES_APP_
 # src/od_action_app_esp.cpp.
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_ACTION})
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_IMGSTORE} ${OD_SHARED_SOURCES_APP_FLASH}
-                           ${OD_SHARED_SOURCES_APP_ODF} ${OD_SHARED_SOURCES_APP_SD_RECORD})
+                           ${OD_SHARED_SOURCES_APP_ODF} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
 
 # ble/od_ble_rx.cpp is GONE, not forgotten. It held od_ble_on_write(): the bounds check,
 # the RX hex log and the enqueue. All three now live in src/command_queue.cpp's

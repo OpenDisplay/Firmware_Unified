@@ -363,6 +363,7 @@ target_sources(app PRIVATE ${OD_SHARED_SOURCES_PURE} ${OD_SHARED_SOURCES_HAL_CRY
                            ${OD_SHARED_SOURCES_APP_DISPLAY}
                            ${OD_SHARED_SOURCES_APP_IDENT}
                            ${OD_SHARED_SOURCES_APP_SPI_RAW}
+                           ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
                            ${OD_SHARED_SOURCES_HAL_LOG})
 
 # The per-source INCLUDE_DIRECTORIES property that used to sit here is GONE, and its removal is

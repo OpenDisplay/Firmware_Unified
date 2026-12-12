@@ -9,6 +9,7 @@
 #include "opendisplay_config_parser.h"
 #include "opendisplay_display.h"
 #include "od_cfg_index.h"
+#include "od_flash_record.h"
 #include "od_net_a.h"
 #include "od_net_g.h"
 #include "od_cmd_flash.h"
@@ -1668,24 +1669,15 @@ static bool od_nfc_write_record_raw(uint8_t rec_type, const uint8_t *data, uint1
 
 static void od_flash_autoinit_from_config(const struct GlobalConfig *cfg)
 {
-  const struct FlashConfig *flash_cfg = NULL;
-  uint8_t i;
-
   s_od_flash_enabled = false;
   if (cfg == NULL || !cfg->loaded || cfg->flash_config_count == 0u) {
     OD_DIAG("[OD][FLASH] no flash config packet (0x2B); flash deep-sleep config disabled\r\n");
     return;
   }
-  for (i = 0u; i < cfg->flash_config_count; i++) {
-    const struct FlashConfig *record = &cfg->flash_configs[i];
-    if (record->flash_ic_type == OD_FLASH_IC_AUTO &&
-        (record->flags & OD_FLASH_FLAG_ENABLED) != 0u) {
-      flash_cfg = record;
-      break;
-    }
-  }
+  const struct FlashConfig *flash_cfg = od_nor_record_select(cfg->flash_configs,
+                                                            cfg->flash_config_count, NULL);
   if (flash_cfg == NULL) {
-    OD_DIAG("[OD][FLASH] flash configs present, but none enabled\r\n");
+    OD_DIAG("[OD][FLASH] no selectable NOR flash config\r\n");
     return;
   }
   if (!od_pin_decode(flash_cfg->mosi_pin, &s_od_flash_mosi_port, &s_od_flash_mosi_pin)
