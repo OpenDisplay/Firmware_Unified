@@ -461,24 +461,23 @@ static void pollActivity() {
 
     if (!activityPrimed) {
         activityPrimed = true;
+        (void)s_wakeActions.notePolledActivity(false, false, false);
     } else {
-        const bool activity = commandHead != prevCommandHead ||
-                              responseHead != prevResponseHead ||
-                              connCount != prevConnCount || lanSession != prevLanSession ||
-                              // Catch link events raised during the WAKE refresh.
-                              (s_wakeActions.posted() && ble.eventPending()) ||
-                              // Button presses and touch events land here before advertising.
-                              memcmp(prevDynamic, dynamicreturndata, sizeof(prevDynamic)) != 0 ||
-                              // A live link or unfinished work is activity in itself, not just its edges.
-                              connCount > 0 || lanSession ||
-                              od_rxq_pending() || od_txq_depth() > 0u;
-        // Set on disconnect by serviceBleEvents() and cleared by the advertising
-        // restart handler when serviced later in the pass. It's the only trace
-        // here of a connect+drop entirely between two passes, when connCount
-        // reads 0 on both sides. The refresh after a WAKE draw also raises it,
-        // re-stamping the idle clock without counting as interaction.
-        if (activity || s_advertisingRestartPending) {
-            s_wakeActions.noteActivity(activity);
+        const bool linkActivity = commandHead != prevCommandHead ||
+                                  responseHead != prevResponseHead ||
+                                  connCount != prevConnCount || lanSession != prevLanSession ||
+                                  // Catch link events raised during the WAKE refresh.
+                                  (s_wakeActions.posted() && ble.eventPending()) ||
+                                  // A live link or unfinished work is activity in itself, not just its edges.
+                                  connCount > 0 || lanSession ||
+                                  od_rxq_pending() || od_txq_depth() > 0u;
+        // Button presses and touch events land here before advertising.
+        const bool dynamicChanged = memcmp(prevDynamic, dynamicreturndata, sizeof(prevDynamic)) != 0;
+        // A disconnect sets the restart flag, and the advertising restart handler clears it
+        // later in the pass. It is the only trace here of a connect and drop between polls,
+        // when connCount reads 0 both times. A WAKE draw's refresh also sets it, which
+        // re-stamps the idle clock without counting as interaction.
+        if (s_wakeActions.notePolledActivity(linkActivity, dynamicChanged, s_advertisingRestartPending)) {
             lastActivityMs = od_hal_uptime_ms();
         }
     }

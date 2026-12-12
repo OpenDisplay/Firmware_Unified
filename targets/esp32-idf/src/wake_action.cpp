@@ -7,6 +7,9 @@
 #include "od_log.h"
 #include "wake_button.h"
 
+// Input publishers and the activity poll share the loop task.
+static bool s_inputPending;
+
 WakeCause nativeWakeCause(esp_sleep_wakeup_cause_t cause)
 {
     if (cause == ESP_SLEEP_WAKEUP_UNDEFINED) return WakeCause::Reset;
@@ -34,6 +37,21 @@ void WakeActions::start(WakeCause cause)
     if (cause == WakeCause::Reset) od_action_trigger(OD_TRIG_BOOT, 0u);
     pending_ = od_action_stats()->tables != 0u &&
                (cause == WakeCause::NativeTimer || cause == WakeCause::LatchTimer);
+}
+
+void WakeActions::noteInput()
+{
+    s_inputPending = true;
+}
+
+bool WakeActions::notePolledActivity(bool linkActivity, bool dynamicChanged, bool advertisingRestartPending)
+{
+    // All dynamic data changes stamp the idle clock. Only input publishers and
+    // link activity can restore the idle wait after WAKE posts.
+    const bool stampIdleClock = linkActivity || dynamicChanged || advertisingRestartPending;
+    if (stampIdleClock) noteActivity(linkActivity || s_inputPending);
+    s_inputPending = false;
+    return stampIdleClock;
 }
 
 void WakeActions::postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHold)

@@ -1,4 +1,5 @@
 #include "ble_transport.h"
+#include "device_control.h"
 #include "low_battery.h"
 #include "nvs.h"
 #include "od_action.h"
@@ -19,6 +20,7 @@
 #include "od_shuffle.h"
 #include "od_slideshow.h"
 #include "od_slideshow_esp.h"
+#include "od_touch_app.h"
 #include "rtc_pcf8563.h"
 #include "structs.h"
 #include "wake_action.h"
@@ -291,6 +293,7 @@ static void testStartup()
     boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
     assert(!wake.pending());
     assert(wake.windowPollDelay(975u, 1000u) == 50u);
+    assert(wake.notePolledActivity(false, true, false));
     assert(!wake.windowReadyForSleep(999u, 1000u, false));
     assert(wake.windowReadyForSleep(1000u, 1000u, false));
 }
@@ -357,7 +360,7 @@ static void testWakeWindow()
     assert(!wake.canSleep(false, false, false)); // Pending slot.
     finishDraw(2000u);
     // The refresh restarts advertising, so pollActivity can report zero idle time here.
-    wake.noteActivity(false);
+    assert(wake.notePolledActivity(false, false, true));
     assert(draws == 3u && wake.windowReadyForSleep(0u, 1000u, false));
     assert(!wake.windowReadyForSleep(0u, 1000u, true));
     connected = 1u;
@@ -381,6 +384,67 @@ static void testWakeWindow()
     wake.postIfExpired(1000u, 1000u, false);
     (void)od_action_service(1000u);
     assert(queued == OD_SLIDESHOW_NONE);
+}
+
+static void testWakeInput()
+{
+    table.len = 0;
+    action(OD_ACTION_TRIG_WAKE, OD_ACTION_EFF_DISPLAY_NEXT);
+    const auto finishWakeDraw = [] {
+        boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
+        assert(!wake.notePolledActivity(false, false, false));
+        wake.postIfExpired(1000u, 1000u, false);
+        (void)od_action_service(1000u);
+        now = 31000u;
+        finishDraw(now);
+        assert(wake.posted());
+        assert(wake.windowReadyForSleep(0u, 1000u, false));
+    };
+
+    // This dynamic byte can be assigned to any of the three publishers.
+    constexpr uint8_t index = 6u;
+    enum class Source { Sensor, Button, Touch };
+    for (const auto source : {Source::Sensor, Source::Button, Source::Touch}) {
+        finishWakeDraw();
+
+        std::memset(dynamicreturndata, 0, sizeof dynamicreturndata);
+        const uint8_t previous[sizeof dynamicreturndata] = {};
+        switch (source) {
+        case Source::Sensor:
+            dynamicreturndata[index] = 1u;
+            break;
+        case Source::Button:
+            buttonStates[0].byte_index = index;
+            buttonWakeDeliverSyntheticClick(0);
+            break;
+        case Source::Touch:
+            od_touch_app_msd_write(index, 1u);
+            od_touch_app_msd_publish();
+            break;
+        }
+        const bool dynamicChanged = std::memcmp(previous, dynamicreturndata, sizeof previous) != 0;
+        assert(dynamicChanged && wake.notePolledActivity(false, dynamicChanged, false));
+        (void)od_action_service(now);
+        assert(wake.windowReadyForSleep(0u, 1000u, false) == (source == Source::Sensor));
+        assert(wake.windowReadyForSleep(999u, 1000u, false) == (source == Source::Sensor));
+        assert(wake.windowReadyForSleep(1000u, 1000u, false));
+    }
+
+    finishWakeDraw();
+    assert(wake.notePolledActivity(true, false, false));
+    assert(!wake.windowReadyForSleep(0u, 1000u, false));
+
+    finishWakeDraw();
+    WakeActions::noteInput();
+    assert(!wake.notePolledActivity(false, false, false));
+    assert(wake.windowReadyForSleep(0u, 1000u, false));
+    assert(wake.notePolledActivity(false, true, false));
+    assert(wake.windowReadyForSleep(0u, 1000u, false));
+
+    finishWakeDraw();
+    WakeActions::noteInput();
+    assert(wake.notePolledActivity(false, false, true));
+    assert(!wake.windowReadyForSleep(0u, 1000u, false));
 }
 
 static void testLowBattery()
@@ -527,6 +591,7 @@ int main(int argc, char **argv)
     testFlashAfterFailedConfigInit();
     testStartup();
     testWakeWindow();
+    testWakeInput();
     testLowBattery();
     testRetainedState();
     testRtc();

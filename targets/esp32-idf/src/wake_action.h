@@ -15,6 +15,8 @@ public:
     bool pending() const { return pending_; }
     bool posted() const { return posted_; }
     void noteActivity(bool interaction) { if (interaction) posted_ = false; }
+    static void noteInput();
+    bool notePolledActivity(bool linkActivity, bool dynamicChanged, bool advertisingRestartPending);
     void postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHold);
     LinkId finishOnConnection(bool &windowActive);
 
