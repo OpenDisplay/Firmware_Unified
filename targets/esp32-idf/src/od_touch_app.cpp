@@ -9,6 +9,7 @@
 #include "touch_input.h"
 
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_touch_gt911.h"
@@ -132,13 +133,13 @@ static bool touch_enable_pin_used(uint8_t pin) { return pin != 0u && pin != 0xFF
 
 static void touch_pad_hold_disable(uint8_t pin)
 {
-    if (pin == 0xFFu) return;
+    if (!od_esp_gpio_in_range(pin)) return;
     gpio_hold_dis((gpio_num_t)pin);
 }
 
 static void touch_pad_hold(uint8_t pin)
 {
-    if (pin == 0xFFu) return;
+    if (!od_esp_gpio_in_range(pin)) return;
 #if !defined(CONFIG_IDF_TARGET_ESP32C6)
     gpio_deep_sleep_hold_en();
 #endif

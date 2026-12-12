@@ -8,4 +8,6 @@ typedef unsigned portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0u
 #define portENTER_CRITICAL(mux) ((void)(mux))
 #define portEXIT_CRITICAL(mux) ((void)(mux))
+#define portDISABLE_INTERRUPTS() ((void)0)
+#define portENABLE_INTERRUPTS() ((void)0)
 #endif

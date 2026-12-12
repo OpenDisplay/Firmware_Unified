@@ -14,6 +14,7 @@ void enterDeepSleep(bool force = false, uint32_t overrideSleepSeconds = 0);
 
 #include <esp_system.h>
 #include "driver/gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_adc.h"
 #include "od_hal_gpio.h"
 #include "od_action.h"
@@ -145,7 +146,7 @@ static int classifyAdcLadder(int adc, const AdcLadder* l) {
 }
 
 static void registerAdcLadder(const struct BinaryInputs* input) {
-    if (adcLadderCount >= MAX_ADC_LADDERS) return;
+    if (adcLadderCount >= MAX_ADC_LADDERS || !od_esp_gpio_in_range(input->input_pin_1)) return;
     uint8_t n = input->reserved[0];                        // num_buttons
     if (n == 0 || n > MAX_LADDER_BUTTONS) {
         od_log_warn("ADC ladder: count %u out of range 1..%u on pin %u, skipping",
@@ -627,7 +628,7 @@ void initButtons() {
                 continue;
             }
             uint8_t pin = *instancePins[pinIdx];
-            if (pin == 0xFF) continue;
+            if (!od_esp_gpio_in_range(pin)) continue;
             if (touch_input_gpio_is_touch_int(pin)) {
                 od_log_debug("Button: skip pin %u (reserved for GT911 INT)", pin);
                 continue;

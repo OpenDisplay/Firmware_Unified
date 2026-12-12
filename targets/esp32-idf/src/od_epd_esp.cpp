@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_log.h"
@@ -344,6 +345,13 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
         return false;
     }
     od_epd_esp_close();
+    const uint8_t pins[] = {d->clk_pin, d->data_pin};
+    for (uint8_t pin : pins) {
+        if (pin != PIN_UNUSED && !od_esp_gpio_in_range(pin)) {
+            od_log_warn("panel: GPIO %u out of range", (unsigned)pin);
+            return false;
+        }
+    }
     s_fault = false;
     s_cs_held = PIN_UNUSED;
 
