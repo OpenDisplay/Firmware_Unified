@@ -19,6 +19,7 @@
 #include "od_xfer_app.h"
 #include "od_zlib_pump.h"
 #include "od_config_read.h"
+#include "opendisplay_ble.h"
 #include "opendisplay_display.h"
 #include "opendisplay_pipe.h"
 #include "opendisplay_protocol.h"
@@ -35,7 +36,6 @@
 #include "od_log.h"
 #include "od_watchdog_app.h"
 #include "od_zephyr_compat.h"
-#include "opendisplay_ble.h"
 #include "opendisplay_config_parser.h"
 #include "opendisplay_touch.h"
 #endif
@@ -203,6 +203,7 @@ od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { }
 #else
 void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
+void opendisplay_ble_health_served(void) { }
 
 static void open_silabs_link(void)
 {

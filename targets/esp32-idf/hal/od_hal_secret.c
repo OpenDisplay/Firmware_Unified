@@ -8,7 +8,7 @@
 
 #include "nvs.h"
 
-static const char *const s_keys[3] = { "os2k", "os2s", "os2r" };
+static const char *const s_keys[4] = { "os2k", "os2s", "os2r", "os2b" };
 
 static bool open_ns(nvs_open_mode_t mode, nvs_handle_t *h)
 {
@@ -21,7 +21,7 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
     size_t n = len;
     bool ok;
 
-    if (buf == NULL || id > OD_HAL_SECRET_MARKER || !open_ns(NVS_READONLY, &h)) {
+    if (buf == NULL || id > OD_HAL_SECRET_BUTTONS || !open_ns(NVS_READONLY, &h)) {
         return false;
     }
     ok = nvs_get_blob(h, s_keys[id], buf, &n) == ESP_OK && n == len;
@@ -34,7 +34,7 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
     nvs_handle_t h;
     bool ok;
 
-    if (buf == NULL || id > OD_HAL_SECRET_MARKER || !open_ns(NVS_READWRITE, &h)) {
+    if (buf == NULL || id > OD_HAL_SECRET_BUTTONS || !open_ns(NVS_READWRITE, &h)) {
         return false;
     }
     ok = nvs_set_blob(h, s_keys[id], buf, len) == ESP_OK && nvs_commit(h) == ESP_OK;
@@ -48,7 +48,7 @@ bool od_hal_secret_erase(enum od_hal_secret_id id)
     esp_err_t err;
     bool ok;
 
-    if (id > OD_HAL_SECRET_MARKER || !open_ns(NVS_READWRITE, &h)) {
+    if (id > OD_HAL_SECRET_BUTTONS || !open_ns(NVS_READWRITE, &h)) {
         return false;
     }
     err = nvs_erase_key(h, s_keys[id]);

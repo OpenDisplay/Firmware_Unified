@@ -10,7 +10,7 @@
 
 #include "od_hal_nvs.h"
 
-static const char *const s_keys[3] = { "od/os2k", "od/os2s", "od/os2r" };
+static const char *const s_keys[4] = { "od/os2k", "od/os2s", "od/os2r", "od/os2b" };
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
@@ -18,7 +18,7 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 	ssize_t got;
 	uint16_t i;
 
-	if (buf == NULL || id > OD_HAL_SECRET_MARKER || len > sizeof(tmp) ||
+	if (buf == NULL || id > OD_HAL_SECRET_BUTTONS || len > sizeof(tmp) ||
 	    od_hal_nvs_init() != OD_HAL_NVS_OK) {
 		return false;
 	}
@@ -34,12 +34,12 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
-	return buf != NULL && id <= OD_HAL_SECRET_MARKER && od_hal_nvs_init() == OD_HAL_NVS_OK &&
+	return buf != NULL && id <= OD_HAL_SECRET_BUTTONS && od_hal_nvs_init() == OD_HAL_NVS_OK &&
 	       settings_save_one(s_keys[id], buf, len) == 0;
 }
 
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
-	return id <= OD_HAL_SECRET_MARKER && od_hal_nvs_init() == OD_HAL_NVS_OK &&
+	return id <= OD_HAL_SECRET_BUTTONS && od_hal_nvs_init() == OD_HAL_NVS_OK &&
 	       settings_delete(s_keys[id]) == 0;
 }

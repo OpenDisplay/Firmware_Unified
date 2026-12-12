@@ -24,7 +24,7 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
   uint32_t type = 0;
   size_t n = 0;
 
-  if (buf == NULL || id > OD_HAL_SECRET_MARKER || !ready() ||
+  if (buf == NULL || id > OD_HAL_SECRET_BUTTONS || !ready() ||
       nvm3_getObjectInfo(nvm3_defaultHandle, key_of(id), &type, &n) != SL_STATUS_OK ||
       type != NVM3_OBJECTTYPE_DATA || n != len) {
     return false;
@@ -34,7 +34,7 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
-  return buf != NULL && id <= OD_HAL_SECRET_MARKER && ready() &&
+  return buf != NULL && id <= OD_HAL_SECRET_BUTTONS && ready() &&
          nvm3_writeData(nvm3_defaultHandle, key_of(id), buf, len) == SL_STATUS_OK;
 }
 
@@ -42,7 +42,7 @@ bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
   sl_status_t sc;
 
-  if (id > OD_HAL_SECRET_MARKER || !ready()) {
+  if (id > OD_HAL_SECRET_BUTTONS || !ready()) {
     return false;
   }
   sc = nvm3_deleteObject(nvm3_defaultHandle, key_of(id));

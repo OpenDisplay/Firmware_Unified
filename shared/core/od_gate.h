@@ -5,7 +5,10 @@
  * transport and claim mode, whether the frame runs and with which body:
  *
  *   LOCKED                         FE, every origin
- *   UNCLAIMED, BLE or LAN          plaintext; in claim mode FD unless allow-listed
+ *   UNCLAIMED, BLE or LAN          plaintext; in claim mode FD unless allow-listed; ENTER_DFU
+ *                                  is FC outside it (an update needs a claim); for 10 minutes
+ *                                  after a claim-mode session that ended unclaimed, FB unless
+ *                                  allow-listed
  *   CLAIMED, LAN TLS               plaintext (TLS protects it; K_lan is the PSK)
  *   CLAIMED, LAN plain             FE
  *   CLAIMED, BLE, no live session  FE
@@ -42,6 +45,10 @@ typedef struct {
  * the claiming connection's sealed frame after the claim (section 7.3: config writes are allowed
  * in that session, secrets included; every other CM refusal still applies). */
 bool od_gate_claim_mode_allows(uint16_t cmd, bool fresh, bool config_locked, bool claimed);
+
+/* The quarantine allow-list (section 7.12): the claim-mode one without the config writes, plus
+ * the two power commands, which claim mode refuses only to stay awake. */
+bool od_gate_quarantine_allows(uint16_t cmd);
 
 /* No response is ever sent for these, so record-layer refusals are silent too (section 9.5
  * "no-ack frames"). */

@@ -5,6 +5,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_sec2_wire.h"
 
 /* [00][cmd_lo][FE] SESSION_REQUIRED. Always plaintext: the peer has no session to read a sealed
  * one with. */
@@ -72,12 +73,19 @@ bool od_gate_claim_mode_allows(uint16_t cmd, bool fresh, bool config_locked, boo
     }
 }
 
+bool od_gate_quarantine_allows(uint16_t cmd)
+{
+    return cmd == CMD_POWER_OFF || cmd == CMD_DEEP_SLEEP ||
+           od_gate_claim_mode_allows(cmd, false, true, false);
+}
+
 bool od_gate_no_ack(uint16_t cmd)
 {
     return cmd == CMD_PIPE_WRITE_DATA || cmd == CMD_DEEP_SLEEP;
 }
 
-/* Claim-mode refusal (FD) or admission of an already opened / plaintext body. */
+/* Claim-mode refusal (FD), ENTER_DFU on an unclaimed device (FC), the quarantine refusal (FB),
+ * or admission of an already opened / plaintext body. */
 static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint16_t cmd,
                               od_span_t body, bool sealed)
 {
@@ -88,6 +96,14 @@ static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint
     if (cm.active && !od_gate_claim_mode_allows(cmd, cm.fresh, cm.config_locked,
                                                 sealed && od_sec2_state() == OD_SEC2_CLAIMED)) {
         return refuse(r, rp, cmd, OD_GATE_CLAIM_MODE, OD_FRAME_HANDLER_NACK);
+    }
+    if (od_sec2_state() == OD_SEC2_UNCLAIMED) {
+        if (cmd == CMD_ENTER_DFU) {
+            return refuse(r, rp, cmd, OD_GATE_CLAIM_FIRST, OD_FRAME_HANDLER_NACK);
+        }
+        if (cm.quarantined && !od_gate_quarantine_allows(cmd)) {
+            return refuse(r, rp, cmd, OD_GATE_QUARANTINED, OD_FRAME_HANDLER_NACK);
+        }
     }
     g.outcome = OD_FRAME_ACCEPTED;
     g.body = body;
