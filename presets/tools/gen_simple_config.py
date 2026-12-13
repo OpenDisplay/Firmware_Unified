@@ -87,8 +87,18 @@ FLASH_CONFIG = odcfg.PACKET_ID["flash_config"]
 OD_FLASH_IC_AUTO = 0
 OD_FLASH_IC_SD_CARD = 1
 OD_FLASH_FLAG_ENABLED = 1 << 0
+OD_BUS_TYPE_I2C = 1
+OD_TOUCH_IC_GT911 = 1
 SD_SPI_PINS = ("mosi_pin", "sck_pin", "cs_pin", "miso_pin")
 SD_OPTIONAL_PINS = ("power_pin", "card_detect_pin")
+NOR_OPTIONAL_PINS = ("miso_pin", "wp_pin", "hold_pin")
+# Board reservations enforced by od_board_epd_pin_reserved() for panel MOSI and SCK.
+# nRF54 pins below 16 use the compact encoding here.
+PANEL_SPI_RESERVED = {
+    "xiao_nrf52840": {13, *range(20, 26)},
+    "xiao_nrf54l15": {0x23, 0x25, 0x2A},
+    "xiao_nrf54lm20a": set(range(0x1A, 0x1F)),
+}
 
 
 class PresetError(Exception):
@@ -434,6 +444,12 @@ def _check_flash_records(where: str, bodies: list[bytes]) -> list[dict]:
 
 
 def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list[dict]) -> None:
+    def pin_key(pin: int) -> int:
+        # A low-numbered nRF54 pin can be encoded in either packed format.
+        if board["target"] == "nrf54" and 0x80 <= pin < 0xFF and not pin & 0x10:
+            return ((pin >> 1) & 0x30) | (pin & 0x0F)
+        return pin
+
     def add(pins: dict[int, str], prefix: str, fields: dict, names: Sequence[str], *,
             zero_unused: Sequence[str] = (), sources: dict[str, str] | None = None) -> None:
         for name in names:
@@ -442,7 +458,7 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
                 field = f"{prefix}.{name}"
                 if sources is not None:
                     field += f" (from {sources[name]})"
-                pins.setdefault(pin, field)
+                pins.setdefault(pin_key(pin), field)
 
     def check(first: dict[int, str], second: dict[int, str]) -> None:
         for pin, field in first.items():
@@ -452,7 +468,7 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
     body = odcfg.encode(0x01, board["system_config"])
     system = odcfg.decode(0x01, body)
     hold_field = odcfg.layout(0x01).field("sleep_hold_pins")
-    hold_entries = [(i, pin, f"system_config.sleep_hold_pins[{i}]")
+    hold_entries = [(i, pin_key(pin), f"system_config.sleep_hold_pins[{i}]")
                     for i, pin in enumerate(body[hold_field.offset:hold_field.offset + hold_field.size])
                     if pin not in (0, 0xFF)]
     hold = {pin: field for _, pin, field in hold_entries}
@@ -463,6 +479,11 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
     # All display options use the board's wiring. Flash/SD can share the panel SPI bus,
     # and a display controller can use the board's D/C pin as MISO.
     display = odcfg.decode(0x20, odcfg.encode(0x20, board["display"]))
+    reserved = PANEL_SPI_RESERVED.get(board["install"].get("board"), ())
+    for name in ("data_pin", "clk_pin"):
+        pin = display[name]
+        if pin_key(pin) in reserved:
+            raise PresetError(f"{where}: GPIO{pin} is reserved for board hardware (display.{name})")
     add(panel, "display", display, PANEL_PINS, zero_unused=AUX_PINS)
     panel_non_bus = {}
     add(panel_non_bus, "display", display,
@@ -482,10 +503,29 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
 
     # RGB channels can share a pin, and a latch board can use pwr_pin_3 as its shutdown button.
     for first, second in ((hold, panel), (hold, leds), (hold, inputs),
-                          (leds, panel), (leds, inputs)):
+                          (leds, panel), (leds, inputs), (panel, inputs)):
         check(first, second)
     for other in (hold, panel, leds):
         check(other, power_pins)
+
+    for packet in ("data_bus", "touch_controller", "buzzer"):
+        pid = odcfg.PACKET_ID[packet]
+        for i, item in enumerate(board.get(packet, [])):
+            fields = odcfg.decode(pid, odcfg.encode(pid, item))
+            pins = {}
+            if packet == "data_bus" and fields["bus_type"] == OD_BUS_TYPE_I2C:
+                add(pins, f"{packet}[{i}]", fields, ("pin_1", "pin_2"))
+            if packet == "touch_controller":
+                names = ("rst_pin", "enable_pin")
+                if fields["touch_ic_type"] == OD_TOUCH_IC_GT911:
+                    names += ("int_pin",)
+                elif board["target"] != "esp32":
+                    continue
+                # ESP32 drives reset and power low in deep sleep even for disabled touch.
+                add(pins, f"{packet}[{i}]", fields, names, zero_unused=("enable_pin",))
+            if packet == "buzzer" and fields["drive_pin"] != 0xFF:
+                add(pins, f"{packet}[{i}]", fields, ("drive_pin", "enable_pin"))
+            check(hold, pins)
 
     storage = {}
     sd_cs, nor_cs = {}, {}
@@ -493,18 +533,26 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
         sd = flash["flash_ic_type"] == OD_FLASH_IC_SD_CARD
         if not sd and (flash["flash_ic_type"] != OD_FLASH_IC_AUTO or not flash["flags"] & OD_FLASH_FLAG_ENABLED):
             continue
-        # SPI NOR targets differ in their use of the optional pins and their sleep behavior.
-        names = (*SD_SPI_PINS, *SD_OPTIONAL_PINS) if sd else ("mosi_pin", "sck_pin", "cs_pin")
+        if sd:
+            names = (*SD_SPI_PINS, *SD_OPTIONAL_PINS)
+            zero_unused = names
+        else:
+            names = ("mosi_pin", "sck_pin", "cs_pin", *NOR_OPTIONAL_PINS)
+            zero_unused = NOR_OPTIONAL_PINS
         pins = {}
+        wp_pin = flash["wp_pin"]
         for name in names:
             pin = flash[name]
-            if pin == 0xFF or (sd and pin == 0):
+            if pin == 0xFF or (pin == 0 and name in zero_unused):
                 continue
-            role = {pin: f"flash_config[{i}].{name}"}
+            # NOR /WP and /HOLD are both held high, so /WP can represent a shared line.
+            if name == "hold_pin" and wp_pin not in (0, 0xFF) and pin_key(pin) == pin_key(wp_pin):
+                continue
+            role = {pin_key(pin): f"flash_config[{i}].{name}"}
             check(role, pins)
-            if name in ("cs_pin", *SD_OPTIONAL_PINS):
+            if name in ("cs_pin", *SD_OPTIONAL_PINS, "wp_pin", "hold_pin"):
                 check(role, panel)
-            elif sd:
+            elif sd or name == "miso_pin":
                 check(role, panel_non_bus)
             if name == "cs_pin":
                 (sd_cs if sd else nor_cs).update(role)
@@ -513,9 +561,9 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
         if sd:
             # The SD driver holds power off and idles CS low with switched power, high otherwise.
             switched = flash["power_pin"] not in (0, 0xFF)
-            idle = {flash["cs_pin"]: not switched}
+            idle = {pin_key(flash["cs_pin"]): not switched}
             if switched:
-                idle[flash["power_pin"]] = flash["power_active"] == 0
+                idle[pin_key(flash["power_pin"])] = flash["power_active"] == 0
             for index, pin, field in hold_entries:
                 high = bool(system["sleep_hold_high"] & (1 << index))
                 if pin in pins and idle.get(pin) != high:

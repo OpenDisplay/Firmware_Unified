@@ -235,6 +235,53 @@ class TestBoardPins(unittest.TestCase):
         self.assert_conflict(16, "system_config.sleep_hold_pins[0]", "system_config.pwr_pin_2",
                              system_config={"pwr_pin_2": 16})
 
+    def test_sleep_hold_conflicts_with_peripherals(self):
+        for packet, fields, pin_names in (
+            ("data_bus", {"bus_type": 1}, ("pin_1", "pin_2")),
+            ("touch_controller", {"touch_ic_type": 1}, ("int_pin", "rst_pin", "enable_pin")),
+            ("buzzer", {"drive_pin": 45}, ("drive_pin", "enable_pin")),
+        ):
+            for name in pin_names:
+                with self.subTest(packet=packet, name=name):
+                    self.assert_conflict(17, "system_config.sleep_hold_pins[0]", f"{packet}[0].{name}",
+                                         system_config={"sleep_hold_pins": [17]},
+                                         **{packet: [{**fields, name: 17}]})
+        self.assert_conflict(17, "system_config.sleep_hold_pins[0]", "touch_controller[0].rst_pin",
+                             system_config={"sleep_hold_pins": [17]},
+                             touch_controller=[{"touch_ic_type": 0, "rst_pin": 17}])
+
+    def test_sleep_hold_ignores_unused_peripheral_pins(self):
+        self.build_with_board(system_config={"sleep_hold_pins": [17]},
+                              data_bus=[{"bus_type": 1, "pin_1": 20, "pin_2": 19, "pin_3": 17},
+                                        {"bus_type": 2, "pin_1": 17}],
+                              touch_controller=[{"touch_ic_type": 0, "int_pin": 17}],
+                              buzzer=[{"drive_pin": 0xFF, "enable_pin": 17}])
+
+    def test_panel_pins_conflict_with_active_inputs(self):
+        for pin, role in ((11, "dc_pin"), (12, "reset_pin"), (9, "data_pin")):
+            with self.subTest(role=role):
+                self.assert_conflict(pin, f"display.{role}", "binary_inputs[0].input_pin_1",
+                                     binary_inputs=[{"input_pin_1": pin, "pins_used": 1}])
+                self.build_with_board(binary_inputs=[{"input_pin_1": pin, "pins_used": 2}])
+
+    def test_nrf54_panel_pin_conflicts_across_wire_encodings(self):
+        self.assert_conflict(0x16, "display.data_pin", "binary_inputs[0].input_pin_1",
+                             board_id="nrf54lm20-xiao",
+                             binary_inputs=[{"input_pin_1": 0xA6, "pins_used": 1}])
+
+    def test_nordic_panel_spi_pins_reject_board_reservations(self):
+        for board_id, name, pin in (
+            ("nrf52840-xiao", "data_pin", 13),
+            ("nrf52840-xiao", "clk_pin", 25),
+            ("nrf54l15-xiao", "data_pin", 0x25),
+            ("nrf54l15-xiao", "clk_pin", 0xCA),
+            ("nrf54lm20-xiao", "data_pin", 0x1A),
+            ("nrf54lm20-xiao", "clk_pin", 0xAE),
+        ):
+            with self.subTest(board_id=board_id, name=name, pin=pin):
+                self.assert_conflict(pin, "is reserved for board hardware", f"display.{name}",
+                                     board_id=board_id, display={name: pin})
+
     def test_panel_power_conflicts(self):
         # The E1001 uses GPIO11 for D/C.
         for field in ("pwr_pin", "pwr_pin_2", "pwr_pin_3"):
@@ -378,6 +425,38 @@ class TestBoardPins(unittest.TestCase):
         nor = {"flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 11}
         self.assert_conflict(11, "flash_config[0].cs_pin", "display.dc_pin", flash_config=[nor])
         self.build_with_board(flash_config=[dict(nor, flags=0)])
+
+    def test_enabled_nor_optional_pins_conflict_with_board_roles(self):
+        nor = {"flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 17}
+        for field, pin, role in (("miso_pin", 12, "display.reset_pin"),
+                                 ("wp_pin", 11, "display.dc_pin"),
+                                 ("hold_pin", 3, "binary_inputs[0].input_pin_1"),
+                                 ("miso_pin", 6, "led[0].led_2_g"),
+                                 ("wp_pin", 1, "power_option[battery-2000].battery_sense_pin"),
+                                 ("hold_pin", 17, "flash_config[0].cs_pin")):
+            with self.subTest(field=field, role=role):
+                self.assert_conflict(pin, f"flash_config[0].{field}", role,
+                                     flash_config=[dict(nor, **{field: pin})])
+        self.build_with_board(flash_config=[dict(nor, miso_pin=12, wp_pin=11, hold_pin=3, flags=0)])
+
+    def test_nor_optional_pins_accept_unused_sentinels(self):
+        for unused in (0, 0xFF):
+            with self.subTest(unused=unused):
+                self.build_with_board(system_config={"pwr_pin": 0}, flash_config=[{
+                    "flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 17,
+                    "miso_pin": unused, "wp_pin": unused, "hold_pin": unused,
+                }])
+
+    def test_nor_wp_and_hold_can_share_a_pin(self):
+        board_id = "nrf54lm20-xiao"
+        nor = Fixture.load().src["boards"][board_id]["flash_config"][0]
+        self.build_with_board(board_id, flash_config=[dict(nor, hold_pin=0xC3)])
+
+    def test_unused_nor_wp_does_not_hide_a_conflicting_hold_pin(self):
+        board_id = "nrf54lm20-xiao"
+        nor = Fixture.load().src["boards"][board_id]["flash_config"][0]
+        self.assert_conflict(0, "flash_config[0].hold_pin", "display.dc_pin", board_id=board_id,
+                             display={"dc_pin": 0}, flash_config=[dict(nor, wp_pin=0, hold_pin=0x80)])
 
     def test_sd_and_enabled_nor_cannot_share_cs(self):
         sd = self.sd_flash()
