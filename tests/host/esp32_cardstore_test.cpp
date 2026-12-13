@@ -361,6 +361,9 @@ void upload()
         assert(card.files.at(slot3).data.size() == image().size());
         assert(card.files.at(slot3).data[0] == 0);
         const unsigned start_calls = call_count;
+        const auto unlink = std::find(calls.begin(), calls.end(), "unlink");
+        assert(unlink != calls.end());
+        const unsigned unlink_call = static_cast<unsigned>(unlink - calls.begin()) + 1u;
         const unsigned mount_count = mounts;
         assert(command(od_cmd_app_flash_info) == OD_CMD_OK && replies.back()[2] == 1);
         expect(od_cmd_app_flash_list, {}, {255, 0x48});
@@ -381,7 +384,11 @@ void upload()
             if (failure <= start_calls) {
                 assert(started == OD_CMD_NACK);
                 assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
-                if (failure > 3u) assert(!card.files.count(slot3));
+                if (failure <= unlink_call) {
+                    assert(card.files.at(slot3).data == image());
+                } else {
+                    assert(!card.files.count(slot3));
+                }
             } else {
                 assert(started == OD_CMD_OK);
                 const auto accepted = transfer.data();
@@ -389,7 +396,12 @@ void upload()
                     assert(accepted == OD_CMD_OK);
                     transfer.end(0x74);
                 }
-                assert(!card.files.count(slot3));
+                if (failure == end_calls) {
+                    // A failed close does not authorize further operations on the path.
+                    assert(calls.back() == "close" && card.files.at(slot3).data == image());
+                } else {
+                    assert(!card.files.count(slot3));
+                }
             }
             idle();
             assert(draws == 0);
@@ -465,7 +477,7 @@ void upload()
             } else if (ending == 4) {
                 assert(command(transfer.pipe ? od_pipe_end : od_xfer_end) == OD_CMD_NACK);
             } else if (ending == 5) {
-                fail_call = call_count + 2;  // Fail unlink after abort closes the file.
+                fail_call = call_count + 6;  // Close, stat, open, read, close, then fail unlink.
                 od_xfer_reset();
                 assert(state(3) == OD_SLOT_BAD);
             } else {
@@ -487,6 +499,154 @@ void upload()
     assert(plain_pipe.data() == OD_CMD_OK && (replies.back() == Bytes{0, 0x73}));
     assert(card.files.at(slot3).data == image() && draws == 0);
     idle();
+}
+
+Bytes protected_image(uint32_t magic, size_t size)
+{
+    assert(size >= 4u);
+    Bytes file(size, 0xccu);
+    for (unsigned i = 0; i < 4u; ++i) {
+        file[i] = static_cast<uint8_t>(magic >> (8u * i));
+    }
+    return file;
+}
+
+void assert_file_unchanged(const Bytes &file, bool read_only)
+{
+    const auto &current = card.files.at(slot3);
+    assert(current.data == file && current.read_only == read_only);
+    for (const char *operation : {"write", "unlink", "chmod"}) {
+        assert(std::find(calls.begin(), calls.end(), operation) == calls.end());
+    }
+    idle();
+}
+
+void upload_magic()
+{
+    for (const auto transfer : {Transfer{false}, Transfer{true}}) {
+        for (uint32_t magic : {OD_ODF2_MAGIC, OD_ODP2_MAGIC}) {
+            for (size_t size : {size_t{4u}, OD_ODF_HEADER_SIZE + sizeof frame, size_t{47u}}) {
+                for (bool read_only : {false, true}) {
+                    setup();
+                    const auto file = protected_image(magic, size);
+                    put(slot3, file);
+                    card.files.at(slot3).read_only = read_only;
+                    preload();
+                    calls.clear();
+                    assert(transfer.start() == OD_CMD_NACK);
+                    assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+                    assert_file_unchanged(file, read_only);
+                }
+            }
+        }
+    }
+
+    // A failure inspecting even a valid ODF1 cannot authorize replacing it.
+    setup();
+    const Transfer direct{false};
+    put(slot3, protected_image(OD_ODF2_MAGIC, 4u));
+    preload();
+    calls.clear();
+    assert(direct.start() == OD_CMD_NACK);
+    const auto inspect = calls;
+    const auto ordinary = image();
+    for (const char *operation : {"stat", "open", "read", "close"}) {
+        const auto found = std::find(inspect.begin(), inspect.end(), operation);
+        assert(found != inspect.end());
+        const unsigned step = static_cast<unsigned>(found - inspect.begin()) + 1u;
+        enum class ProbeFailure { Error, ShortRead, StickyRead };
+        for (auto failure : {ProbeFailure::Error, ProbeFailure::ShortRead, ProbeFailure::StickyRead}) {
+            if (failure != ProbeFailure::Error && std::strcmp(operation, "read") != 0) continue;
+            setup();
+            put(slot3, ordinary);
+            card.files.at(slot3).read_only = true;
+            preload();
+            calls.clear();
+            const unsigned failure_call = call_count + step;
+            switch (failure) {
+            case ProbeFailure::Error: fail_call = failure_call; break;
+            case ProbeFailure::ShortRead: short_read_call = failure_call; break;
+            case ProbeFailure::StickyRead: ignored_read_error_call = failure_call; break;
+            }
+            assert(direct.start() == OD_CMD_NACK);
+            assert((replies.back() == Bytes{255, direct.start_op(), OD_ERR_STORE_FAILED, 0}));
+            assert_file_unchanged(ordinary, true);
+        }
+    }
+
+    for (uint32_t magic : {OD_ODF2_MAGIC, OD_ODP2_MAGIC}) {
+        // Bytes visible after a failed create still need to be classified before cleanup.
+        setup();
+        preload();
+        on_create_error = magic == OD_ODF2_MAGIC
+            ? +[] { put(slot3, protected_image(OD_ODF2_MAGIC, 4u)); }
+            : +[] { put(slot3, protected_image(OD_ODP2_MAGIC, 4u)); };
+        calls.clear();
+        assert(direct.start() == OD_CMD_NACK);
+        on_create_error = nullptr;
+        assert((replies.back() == Bytes{255, direct.start_op(), OD_ERR_STORE_FAILED, 0}));
+        assert_file_unchanged(protected_image(magic, 4u), false);
+
+        // Fault injection makes a protected magic visible at the path before abort.
+        setup();
+        preload();
+        assert(direct.start() == OD_CMD_OK && transaction());
+        const auto file = protected_image(magic, 4u);
+        card.files.at(slot3).data = file;
+        calls.clear();
+        od_xfer_reset();
+        assert_file_unchanged(file, false);
+    }
+
+    setup();
+    preload();
+    assert(direct.start() == OD_CMD_OK);
+    const auto incomplete = card.files.at(slot3).data;
+    card.files.at(slot3).fail_read = true;
+    calls.clear();
+    od_xfer_reset();
+    assert_file_unchanged(incomplete, false);
+
+    setup();
+    put(slot3, ordinary);
+    preload();
+    card.mount_read_failed = true;
+    calls.clear();
+    assert(direct.start() == OD_CMD_NACK);
+    assert((replies.back() == Bytes{255, direct.start_op(), OD_ERR_STORE_FAILED, 0}));
+    assert_file_unchanged(ordinary, false);
+
+    setup();
+    const uint8_t previous[] = {0x12, 0x34};
+    put(slot3, image(previous));
+    preload();
+    assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+    direct.end(0x73);
+    assert(card.files.at(slot3).data == ordinary);
+}
+
+void erase_magic()
+{
+    constexpr char slot4[] = "/OD/004.ODF";
+    constexpr char notes[] = "/OD/NOTES.TXT";
+    for (bool reset : {false, true}) {
+        setup();
+        put(slot3, protected_image(OD_ODF2_MAGIC, 4u));
+        put(slot4, protected_image(OD_ODP2_MAGIC, 47u));
+        put(notes, protected_image(OD_ODF2_MAGIC, 4u));
+        card.files.at(slot3).read_only = card.files.at(slot4).read_only = true;
+        if (!reset) {
+            expect(od_cmd_app_flash_erase, {3}, {0, 0x49, 3});
+            assert(!card.files.count(slot3) && card.files.count(slot4));
+            put(slot3, protected_image(OD_ODF2_MAGIC, 4u));
+            expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+        } else {
+            assert(od_store_esp_erase_partition() && reset_warnings == 0);
+        }
+        assert(!card.files.count(slot3) && !card.files.count(slot4));
+        assert(card.files.at(notes).data == protected_image(OD_ODF2_MAGIC, 4u));
+        idle();
+    }
 }
 
 void display_waits_for_reply()
@@ -1298,6 +1458,8 @@ int main(int argc, char **argv)
     const std::string test = argv[1];
     if (test == "list") list();
     else if (test == "upload") upload();
+    else if (test == "upload_magic") upload_magic();
+    else if (test == "erase_magic") erase_magic();
     else if (test == "display") display();
     else if (test == "wake_admission") wake_admission();
     else if (test == "nor_read_failure") nor_read_failure();

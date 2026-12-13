@@ -17,8 +17,9 @@ Volume *inserted;
 uint32_t changes;
 unsigned mounts, opens, directory_reads, abandoned_files;
 unsigned fail_call, short_read_call, call_count;
-unsigned ignored_unlink_error_call;
+unsigned ignored_unlink_error_call, ignored_read_error_call;
 void (*on_payload_read)();
+void (*on_create_error)();
 std::vector<std::string> calls;
 
 namespace {
@@ -81,8 +82,8 @@ void reset()
     inserted = nullptr;
     mounts = opens = directory_reads = abandoned_files = 0;
     fail_call = short_read_call = call_count = 0;
-    ignored_unlink_error_call = 0;
-    on_payload_read = nullptr;
+    ignored_unlink_error_call = ignored_read_error_call = 0;
+    on_payload_read = on_create_error = nullptr;
     calls.clear();
 }
 } // namespace fake_fatfs
@@ -143,6 +144,10 @@ FRESULT f_open(FIL *file, const char *name, BYTE mode)
     auto entry = mounted->files.find(full);
     if (mode == (FA_WRITE | FA_CREATE_NEW)) {
         if (entry != mounted->files.end()) return FR_EXIST;
+        if (on_create_error != nullptr) {
+            on_create_error();
+            return FR_DISK_ERR;
+        }
         entry = mounted->files.emplace(full, File{}).first;
     }
     if (entry == mounted->files.end() || entry->second.directory) return FR_NO_FILE;
@@ -186,6 +191,7 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
     std::memcpy(dst, data.data() + file->pos, *read);
     // Leave matching bytes in the unread tail to exercise the length check independently of CRC.
     if (call_count == short_read_call && *read != 0) --*read;
+    if (call_count == ignored_read_error_call) io_failed = true;
     file->pos += *read;
     return FR_OK;
 }
