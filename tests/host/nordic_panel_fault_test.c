@@ -1,0 +1,263 @@
+#include "drive_fixture.h"
+#include "od_check.h"
+
+#include "od_board.h"
+#include "od_boot_screen.h"
+#include "od_claim_mode.h"
+#include "od_cmd_flash.h"
+#include "od_display.h"
+#include "od_epd.h"
+#include "od_epd_spi.h"
+#include "od_epd_spi_bitbang.h"
+#include "od_epd_spi_nrfx_test.h"
+#include "od_gpio.h"
+#include "od_hal_time.h"
+#include "od_store.h"
+#include "od_txq.h"
+#include "od_watchdog_app.h"
+#include "od_xfer.h"
+#include "od_xfer_app.h"
+#include "od_zephyr_compat.h"
+#include "opendisplay_ble.h"
+#include "opendisplay_config_parser.h"
+#include "opendisplay_display.h"
+#include "opendisplay_touch.h"
+
+#include <errno.h>
+#include <zephyr/kernel.h>
+
+enum { SLOT = 1, POWER_PIN = 7, CS_PIN = 4 };
+enum fault_point { NO_FAULT, IMAGE_TIMEOUT, BEFORE_REFRESH, GPIO_WRITE };
+
+static struct od_config s_config;
+static const uint8_t s_frame[] = { 0xA5, 0x27 };
+static uint32_t s_now_ms;
+static bool s_flash_awake;
+static bool s_powered;
+static bool s_cs_asserted;
+static unsigned s_cs_frames;
+static unsigned s_gpio_writes;
+static unsigned s_touch_resumes;
+static uint8_t s_phase;
+static enum fault_point s_inject;
+
+const struct od_config *opendisplay_get_global_config(void) { return &s_config; }
+bool od_boot_render_gate_busy(void) { return false; }
+bool od_xfer_active(void) { return false; }
+bool od_xfer_owns_hardware(void) { return false; }
+bool od_claim_mode_active(void) { return false; }
+uint16_t od_txq_depth(void) { return 0u; }
+void od_xfer_app_note_start_error(uint8_t err) { (void)err; CHECK(false); }
+void od_xfer_note_refresh_stored(void) { CHECK(false); }
+bool od_flash_store_finish(void) { CHECK(false); return false; }
+void od_flash_store_wake(void) { CHECK(!s_flash_awake); s_flash_awake = true; }
+void od_flash_store_sleep(void) { CHECK(s_flash_awake); s_flash_awake = false; }
+bool od_store_storing(void) { return false; }
+bool od_store_write(const uint8_t *data, uint32_t len)
+{
+    (void)data;
+    (void)len;
+    CHECK(false);
+    return false;
+}
+
+bool od_store_slot(uint8_t index, od_store_slot_t *out)
+{
+    CHECK(s_flash_awake && index == SLOT);
+    *out = (od_store_slot_t){
+        .state = OD_SLOT_VALID, .width = 8u, .height = 2u,
+        .colour_scheme = OD_COLOR_SCHEME_MONO, .payload_len = sizeof s_frame,
+    };
+    return true;
+}
+
+bool od_store_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
+{
+    CHECK(s_flash_awake && index == SLOT && offset == 0u && len == sizeof s_frame);
+    if (len != sizeof s_frame) {
+        return false;
+    }
+    memcpy(dst, s_frame, sizeof s_frame);
+    if (s_inject == IMAGE_TIMEOUT) {
+        od_test_nrfx.auto_done = false;
+    }
+    return true;
+}
+
+void od_claim_mode_tick_wait(void)
+{
+    if (s_inject == BEFORE_REFRESH) {
+        const uint8_t byte = 0xF0;
+
+        /* Latch a transport failure after the last payload byte was accepted. */
+        CHECK(od_display_active() && od_test_nrfx.transmitted_len == 1u + sizeof s_frame);
+        od_test_nrfx.xfer_result = -EIO;
+        CHECK(!od_epd_spi_write(&byte, 1u));
+        CHECK(od_epd_spi_faulted());
+    }
+}
+
+void od_gpio_write(uint8_t pin, bool high)
+{
+    if (pin == CS_PIN) {
+        s_cs_asserted = !high;
+        s_cs_frames += !high;
+    }
+}
+
+void od_gpio_configure_output(uint8_t pin, bool high)
+{
+    if (pin == POWER_PIN) {
+        CHECK(high || !s_cs_asserted);
+        s_powered = high;
+    }
+    if (pin == CS_PIN) {
+        s_cs_asserted = !high;
+    }
+}
+
+void od_gpio_configure_input(uint8_t pin, bool up, bool down)
+{ (void)pin; (void)up; (void)down; }
+int od_gpio_read(uint8_t pin) { (void)pin; return 1; }
+void od_gpio_park(uint8_t pin) { CHECK(pin != CS_PIN || !s_cs_asserted); }
+
+bool od_pin_decode(uint8_t cfg, uint8_t *port, uint8_t *pin)
+{
+    *port = 0u;
+    *pin = cfg;
+    return cfg < 16u;
+}
+
+bool od_board_epd_pin_reserved(uint8_t port, uint8_t pin)
+{ (void)port; (void)pin; return false; }
+bool od_board_spim_pin_ok(uint8_t sck_port, uint8_t sck_pin,
+                          uint8_t mosi_port, uint8_t mosi_pin)
+{
+    (void)sck_port;
+    (void)sck_pin;
+    (void)mosi_port;
+    (void)mosi_pin;
+    return s_inject != GPIO_WRITE;
+}
+
+bool od_epd_bitbang_init(uint8_t mosi_port, uint8_t mosi_pin,
+                         uint8_t sck_port, uint8_t sck_pin)
+{ (void)mosi_port; (void)mosi_pin; (void)sck_port; (void)sck_pin; return true; }
+bool od_epd_bitbang_write(const uint8_t *src, size_t len)
+{
+    (void)src;
+    (void)len;
+    ++s_gpio_writes;
+    return s_inject != GPIO_WRITE;
+}
+void od_epd_bitbang_deinit(void) { }
+uint32_t od_epd_bitbang_hz(void) { return 0u; }
+
+void od_board_prepare_epd_rail(void) { }
+bool od_board_epd_requires_cold_cycle(void) { return false; }
+void od_watchdog_app_phase(uint8_t phase) { s_phase = phase; }
+bool od_watchdog_app_safe_mode(void) { return false; }
+void opendisplay_touch_resume_after_refresh(void) { ++s_touch_resumes; }
+float opendisplay_ble_get_chip_temperature(void) { return 20.0f; }
+uint32_t od_hal_uptime_ms(void) { return s_now_ms; }
+void od_msleep(int32_t ms) { s_now_ms += (uint32_t)ms; }
+k_tid_t k_current_get(void) { return NULL; }
+
+bool od_boot_screen_render(const struct od_config *cfg, bool partial_available,
+                           const struct od_boot_bufs *bufs)
+{
+    (void)cfg;
+    (void)partial_available;
+    (void)bufs;
+    CHECK(false);
+    return false;
+}
+
+bool od_boot_screen_render_setup(const struct od_config *cfg, enum od_setup_screen kind,
+                                 uint32_t code, const struct od_boot_bufs *bufs)
+{
+    (void)cfg;
+    (void)kind;
+    (void)code;
+    (void)bufs;
+    CHECK(false);
+    return false;
+}
+
+static void install_config(void)
+{
+    const uint8_t mode[] = {
+        0, 0, 'f', 'u', 'l', 'l', 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 1, 0, 0, 0,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0,
+        11, 0,
+        1, 0x24, 0, 3,           /* Image write, then the image marker. */
+        2, 0x22, 0xF7, 0, 1,     /* Refresh, then wait for BUSY. */
+        0, 0,
+    };
+    const uint8_t panel[] = {
+        0, 1, 1, 0xE8, 0x03, 0, 0, 0, 1, 3, 2, 1, 4, 1, 0x10, 0, 0,
+    };
+    fx_cfg_t cfg;
+    struct DisplayConfig *d = &s_config.displays[0];
+
+    s_config.loaded = true;
+    s_config.display_count = 1u;
+    s_config.system_config.pwr_pin = POWER_PIN;
+    *d = fx_display(0u, 8u, 2u, OD_COLOR_SCHEME_MONO);
+    fx_cfg_begin(&cfg, 1u);
+    fx_cfg_legacy_head(&cfg, d);
+    fx_cfg_ext(&cfg, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
+    fx_cfg_ext(&cfg, OD_PKT_DISPLAY_MODE, mode, sizeof mode);
+    fx_cfg_finish(&cfg);
+    fx_cfg_store(&cfg);
+}
+
+static void draw_slot(enum fault_point fault)
+{
+    s_inject = fault;
+    s_cs_frames = 0u;
+    s_touch_resumes = 0u;
+    s_gpio_writes = 0u;
+    od_test_nrfx_reset();
+    CHECK(od_display_from_slot_arm(SLOT));
+    opendisplay_display_service();
+    CHECK(!s_powered && !s_flash_awake && !s_cs_asserted && !od_display_active());
+    CHECK(!opendisplay_display_config_busy());
+    CHECK(s_phase == OD_WDT_PHASE_IDLE_OFF);
+    CHECK(od_epd_spi_backend() == OD_EPD_SPI_BACKEND_NONE);
+}
+
+int main(void)
+{
+    install_config();
+
+    CASE("SPIM timeout during image data suppresses refresh and sleep");
+    draw_slot(IMAGE_TIMEOUT);
+    CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_IO);
+    CHECK(od_epd_spi_faulted());
+    CHECK(od_test_nrfx.xfer_calls == 2u && s_cs_frames == 2u);
+    CHECK(od_test_nrfx.uninit_calls == 1u && s_gpio_writes == 0u);
+    CHECK(s_touch_resumes == 0u);
+
+    CASE("a fault after streaming still cleans up on refresh refusal");
+    draw_slot(BEFORE_REFRESH);
+    CHECK(od_epd_spi_faulted());
+    CHECK(od_test_nrfx.xfer_calls == 2u && s_cs_frames == 2u);
+    CHECK(od_test_nrfx.uninit_calls == 1u && s_gpio_writes == 0u);
+    CHECK(s_touch_resumes == 0u);
+
+    CASE("GPIO write failure reaches the executor before image data");
+    draw_slot(GPIO_WRITE);
+    CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_IO);
+    CHECK(od_epd_spi_faulted());
+    CHECK(od_test_nrfx.init_calls == 0u && s_gpio_writes == 1u && s_cs_frames == 1u);
+
+    CASE("a clean session draws the entire slot");
+    const uint8_t expected[] = { 0x24, 0xA5, 0x27, 0x22, 0xF7, 0x10 };
+    draw_slot(NO_FAULT);
+    CHECK(!od_epd_spi_faulted());
+    CHECK(od_test_nrfx.transmitted_len == sizeof expected);
+    CHECK(memcmp(od_test_nrfx.transmitted, expected, sizeof expected) == 0);
+    CHECK(od_test_nrfx.uninit_calls == 1u && s_touch_resumes == 1u);
+    return OD_CHECK_REPORT("nordic_panel_fault");
+}
