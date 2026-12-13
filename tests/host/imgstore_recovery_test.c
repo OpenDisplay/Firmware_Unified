@@ -1,3 +1,4 @@
+#include "drive_fixture.h"
 #include "od_check.h"
 #include "od_cfg_index.h"
 #include "od_config_store.h"
@@ -63,6 +64,8 @@ static const od_raw_media_t media_a = {
 };
 static od_raw_media_t media;
 static od_raw_config_t cfg;
+static const struct DisplayConfig *checked_display;
+static enum od_cfg_executor_map executor_map;
 static uint8_t key[OD_RAW_RECOVERY_KEY_SIZE], clearing[sizeof key], publishing[sizeof key];
 static bool key_present, locked, dead, busy, key_wrong_size, config_incomplete;
 static bool replace_error, clear_error, sticky_clear, silent_erase, silent_program;
@@ -81,6 +84,7 @@ static void setup(void)
     flash[START - 1u] = 0x5au;
     flash[START + LENGTH] = 0xa5u;
     media = media_a;
+    checked_display = NULL;
     cfg = (od_raw_config_t){ .generation = 1u, .legacy_crc = 0x12345678u,
         .checked_crc = 0x12345678u, .executor_crc = 0x12345678u,
         .stride = 2u * SECTOR, .count = 3u };
@@ -144,6 +148,19 @@ bool od_raw_app_config(od_raw_config_t *out)
     if (dead || config_incomplete) return false;
     if (++config_reads == config_change_at) ++cfg.generation;
     *out = cfg;
+    if (checked_display != NULL) {
+        od_cfg_frame_evidence_t evidence;
+        if (!od_cfg_frame_evidence(checked_display, OD_CFG_LUT_MATCH_SLOT_ID, od_config_store_generation(),
+                                   executor_map, &evidence)) {
+            return false;
+        }
+        out->generation = evidence.generation;
+        out->legacy_crc = evidence.legacy_crc;
+        out->checked_crc = evidence.checked_crc;
+        out->executor_crc = evidence.executor_crc;
+        out->map_prefix_crc = evidence.map_prefix_crc;
+        out->map_variable = evidence.map_variable;
+    }
     return true;
 }
 
@@ -524,6 +541,91 @@ static void test_map_restore(uint8_t scheme, uint16_t panel, uint8_t old_map)
     CHECK(!key_present && event_count == 1u);
 }
 
+static uint32_t mapped_panel_offset;
+static uint32_t mapped_candidate_offset;
+
+static void store_mapped_display(const struct DisplayConfig *display, unsigned preceding)
+{
+    const struct DisplayPanelHead panel = {
+        .panel_flags = OD_PANEL_FLAG_GRAY4_MAP,
+        .code_map = {1u, 2u, 3u, 0u},
+    };
+    const struct DisplayCandidateHead candidate = {0};
+    fx_cfg_t config;
+    uint8_t workspace[OD_CONFIG_STORE_MAX_RECORD];
+
+    fx_cfg_begin(&config, 1u);
+    fx_cfg_legacy(&config, OD_PKT_DISPLAY, display, sizeof *display);
+    for (unsigned i = 0u; i < preceding; ++i) {
+        fx_cfg_ext(&config, OD_PKT_ACTION_TABLE, "\x00\x00", 2u);
+    }
+    mapped_panel_offset = OD_CONFIG_STORE_HEADER_SIZE + config.n + 4u;
+    fx_cfg_ext(&config, OD_PKT_DISPLAY_PANEL, &panel, sizeof panel);
+    mapped_candidate_offset = OD_CONFIG_STORE_HEADER_SIZE + config.n + 4u;
+    fx_cfg_ext(&config, OD_PKT_DISPLAY_CANDIDATE, &candidate, sizeof candidate);
+    fx_cfg_finish(&config);
+    CHECK(od_config_store_save(workspace, sizeof workspace, config.b, config.n) == OD_CONFIG_STORE_OK);
+}
+
+static void test_config_identity_recovery(uint8_t scheme, uint16_t panel_ic, uint8_t fallback_map)
+{
+    const struct DisplayConfig display = {
+        .pixel_width = 400u, .pixel_height = 300u, .color_scheme = scheme, .panel_ic_type = panel_ic,
+    };
+
+    setup();
+    checked_display = &display;
+    executor_map = OD_CFG_EXECUTOR_INDEXED;
+    store_mapped_display(&display, OD_CFG_INDEX_MAX - 1u);
+    const uint32_t indexed_generation = od_config_store_generation();
+    const uint32_t custom_crc = od_cfg_frame_identity(&display);
+    change_identity(custom_crc);
+    install_v2();
+
+    CASE("matching complete evidence mounts a custom map at index 32 without erase");
+    check_mount(OD_RAW_MOUNT_WRITABLE);
+
+    CASE("a failed B1 head read cannot authorize format with the fallback");
+    fx_nvs_fail_offset = mapped_panel_offset;
+    fx_nvs_fail_length = sizeof(struct DisplayPanelHead);
+    check_mount(OD_RAW_CONFIG_REPAIR);
+    CHECK(od_raw_recovery_format().status == OD_RAW_CONFIG_REPAIR);
+
+    CASE("an unreadable B4 body cannot establish the executor identity");
+    fx_nvs_fail_offset = mapped_candidate_offset;
+    fx_nvs_fail_length = sizeof(struct DisplayCandidateHead);
+    check_mount(OD_RAW_CONFIG_REPAIR);
+    fx_nvs_fail_offset = UINT32_MAX;
+
+    CASE("a B1 at index 33 cannot replace a stored custom map with the legacy fallback");
+    store_mapped_display(&display, OD_CFG_INDEX_MAX);
+    check_mount(OD_RAW_CONFIG_REPAIR);
+    CHECK(od_raw_recovery_format().status == OD_RAW_CONFIG_REPAIR);
+    od_cfg_frame_evidence_t evidence;
+    CHECK(!od_cfg_frame_evidence(&display, OD_CFG_LUT_MATCH_SLOT_ID, indexed_generation,
+                                executor_map, &evidence));
+
+    CASE("overflow can mount read-only only when the proven executor agrees");
+    executor_map = OD_CFG_EXECUTOR_FULL;
+    check_mount(OD_RAW_MOUNT_READ_ONLY);
+    executor_map = OD_CFG_EXECUTOR_UNKNOWN;
+    check_mount(OD_RAW_CONFIG_REPAIR);
+    executor_map = OD_CFG_EXECUTOR_INDEXED;
+    const uint32_t fallback_crc = od_cfg_frame_identity(&display);
+    CHECK(fallback_crc != custom_crc);
+    change_identity(fallback_crc);
+    install_v2();
+    check_mount(OD_RAW_MOUNT_READ_ONLY);
+
+    CASE("moving B1 into the index preserves a store written with the fallback");
+    store_mapped_display(&display, OD_CFG_INDEX_MAX - 1u);
+    const od_raw_recovery_result_t restored = od_raw_recovery_mount();
+    CHECK(restored.status == OD_RAW_MAP_RESTORE && restored.arg == fallback_map);
+    CHECK(event_count == 0u && memcmp(flash + START + cfg.stride, "ODSL", 4u) == 0);
+    checked_display = NULL;
+    CHECK(od_hal_nvs_erase() == OD_HAL_NVS_OK);
+}
+
 static void test_format_sequence(void)
 {
     CASE("both phases enclose verified erases and the prefix is programmed once");
@@ -776,6 +878,9 @@ int main(void)
     test_map_restore(OD_COLOR_SCHEME_BWRY, 0u, 0xe4u);
     test_map_restore(OD_COLOR_SCHEME_GRAY4, 0u, 0x27u);
     test_map_restore(OD_COLOR_SCHEME_GRAY4, 0x0028u, 0x1bu);
+    test_config_identity_recovery(OD_COLOR_SCHEME_BWRY, 0u, 0xe4u);
+    test_config_identity_recovery(OD_COLOR_SCHEME_GRAY4, 0u, 0x27u);
+    test_config_identity_recovery(OD_COLOR_SCHEME_GRAY4, 0x0028u, 0x1bu);
     test_format_sequence();
     test_format_cuts();
     test_format_faults();

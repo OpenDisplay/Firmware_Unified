@@ -53,6 +53,8 @@ static uint8_t  fx_nvs[FX_NVS_CAP];
 static uint32_t fx_nvs_len;
 static bool     fx_nvs_present;
 static unsigned fx_nvs_reads;
+static uint32_t fx_nvs_fail_offset = UINT32_MAX;
+static uint32_t fx_nvs_fail_length;
 static int      fx_nvs_fail_after = -1;   /* fail the Nth read from now (0 = next), -1 never */
 static bool     fx_nvs_write_fail;        /* next write returns EIO, medium untouched */
 static unsigned fx_nvs_writes;
@@ -74,7 +76,7 @@ int od_hal_nvs_size(uint32_t *len_out)
 int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
 {
     ++fx_nvs_reads;
-    if (fx_nvs_fail_after == 0) {
+    if (fx_nvs_fail_after == 0 || (offset == fx_nvs_fail_offset && len == fx_nvs_fail_length)) {
         return OD_HAL_NVS_EIO;
     }
     if (fx_nvs_fail_after > 0) {

@@ -649,6 +649,15 @@ static void test_checked_generation(void)
     CHECK(fx_nvs_before_write == NULL);
     od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
     CHECK(result.status == OD_CFG_WALK_COMPLETE && result.generation == generation + 4u);
+
+    CASE("a stale admission cannot reach the medium or leave a stale reply error");
+    uint8_t workspace[64];
+    const unsigned writes = fx_nvs_writes;
+    od_config_store_set_save_error(OD_ERR_CONFIG_SECRET_NEEDS_CLAIM);
+    CHECK(od_config_store_save_current(workspace, sizeof workspace, c.b, c.n, generation) ==
+          OD_CONFIG_STORE_IO);
+    CHECK(od_config_store_save_error() == OD_ERR_CONFIG_WRITE_FAILED);
+    CHECK(fx_nvs_writes == writes && od_config_store_generation() == generation + 4u);
 }
 
 static void test_checked_index_full(void)
@@ -722,6 +731,13 @@ static void test_checked_index_full(void)
     od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_PLAIN_SLOT, &result);
     CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow);
     CHECK(result.default_drive_dropped);
+#if OD_CAP_IMGSTORE
+    CASE("plain-slot admission refuses a first plain LUT displaced by index overflow");
+    uint32_t generation;
+    CHECK(od_hal_nvs_erase() == OD_HAL_NVS_OK);
+    CHECK(od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+    CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_PLAIN_SLOT, &generation));
+#endif
 }
 
 static void test_cfg_read(void)
