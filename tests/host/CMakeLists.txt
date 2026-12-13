@@ -458,6 +458,8 @@ add_executable(od_silabs_storage_test
     silabs_storage_test.c
     fake_silabs/nvm3_fake.c
     ../../targets/efr32bg22-slc/od_hal_nvs.c
+    ../../targets/efr32bg22-slc/od_nvm3_purge.c
+    ../../targets/efr32bg22-slc/od_raw_recovery_key.c
     ../../targets/efr32bg22-slc/opendisplay_config_storage.c)
 # The TARGET's own config/ is on the path, not a stub copy of it: the storage guard compares
 # OD_CONFIG_MAX_SIZE against NVM3_DEFAULT_MAX_OBJECT_SIZE, and a hand-mirrored copy of the
