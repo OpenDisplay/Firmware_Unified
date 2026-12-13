@@ -7,6 +7,8 @@
 #include "esp_err.h"
 #include "od_action.h"
 #include "od_cardstore.h"
+#include "od_cfg_index.h"
+#include "od_cfg_policy.h"
 #include "od_config.h"
 #include "od_config_store.h"
 #include "od_controller_esp.h"
@@ -55,6 +57,9 @@ uint32_t now_ms;
 od_controller_desc controller;
 bool xfer_active, display_active;
 unsigned rail_offs, panel_sessions, native_sleeps;
+uint8_t rail_off_pin;
+bool config_clear_fails;
+unsigned config_clear_calls;
 uint64_t reserved_gpio;
 spi_device_handle_t sd_device;
 FATFS *filesystem;
@@ -541,6 +546,24 @@ void policy_reload()
     CHECK(config_reads == 1u);
 }
 
+void config_clear()
+{
+    setup(sticky_sd);
+    const auto old_pin = globalConfig.system_config.pwr_pin;
+    pwrmgmState = kWarm;
+    config_clear_fails = true;
+    CHECK(!clearStoredConfig());
+    CHECK(config_clear_calls == 1u && rail_offs == 0u && pwrmgmState == kWarm);
+    CHECK(globalConfig.loaded && globalConfig.display_count == 1u);
+    CHECK(globalConfig.system_config.pwr_pin == old_pin);
+
+    config_clear_fails = false;
+    CHECK(clearStoredConfig());
+    CHECK(config_clear_calls == 2u && rail_offs == 1u && pwrmgmState == kOff);
+    CHECK(rail_off_pin == old_pin);
+    CHECK(!globalConfig.loaded && globalConfig.display_count == 0u);
+}
+
 void detect()
 {
     // Test either asserted level with either pull source.
@@ -781,7 +804,11 @@ void od_hal_delay_ms(uint32_t ms)
 }
 void pwrmgm(bool on)
 {
-    if (!on) ++rail_offs;
+    if (!on) {
+        CHECK(globalConfig.display_count != 0u);
+        rail_off_pin = globalConfig.system_config.pwr_pin;
+        ++rail_offs;
+    }
     pwrmgmState = on ? kActive : kOff;
 }
 void od_hal_gpio_config_output(uint8_t pin, bool high)
@@ -954,9 +981,17 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "loss") == 0) loss();
     else if (std::strcmp(argv[1], "read_retry") == 0) read_retry();
     else if (std::strcmp(argv[1], "policy_reload") == 0) policy_reload();
+    else if (std::strcmp(argv[1], "config_clear") == 0) config_clear();
     else CHECK(false);
 }
 
+enum od_config_store_result od_cfg_policy_clear_store(void)
+{
+    ++config_clear_calls;
+    CHECK(pwrmgmState == kWarm && rail_offs == 0u);
+    return config_clear_fails ? OD_CONFIG_STORE_IO : OD_CONFIG_STORE_OK;
+}
+int od_cfg_index_build(void) { return 0; }
 enum od_config_store_result od_config_store_load(uint8_t *, uint32_t *)
 {
     ++config_reads;

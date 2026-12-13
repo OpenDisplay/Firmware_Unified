@@ -3,6 +3,7 @@
 #include "od_hal_time.h"
 #include "od_controller_esp.h"
 #include "od_sd_esp.h"
+#include "display_service.h"
 #include "factory_config.h"
 #include "structs.h"
 #include "od_log.h"
@@ -109,6 +110,10 @@ bool clearStoredConfig(void) {
     /* SECURITY_V2 10.6: a claimed device keeps 0x27 at rest; the policy decides. */
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return false;
+    }
+    // Shutdown needs the current panel pin assignments and controller.
+    if (epdSessionIsWarm()) {
+        epdSessionForceOff();
     }
 #if OD_CAP_SLIDESHOW
     const bool latch = powerLatchConfigured();
