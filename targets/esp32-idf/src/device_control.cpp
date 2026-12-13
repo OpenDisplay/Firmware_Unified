@@ -4,6 +4,7 @@
 #include "structs.h"
 #include "touch_input.h"
 #include "power_latch.h"
+#include "od_sd_esp.h"
 #include "buzzer_control.h"
 #include "od_log.h"
 #include "wake_action.h"
@@ -78,7 +79,8 @@ static void pollConfiguredPowerOffButtons() {
             s_pwrOffStartMs[i] = od_hal_uptime_ms();
             continue;
         }
-        if (!s_pwrOffDone[i] && od_hal_uptime_ms() - s_pwrOffStartMs[i] >= btn->power_off_hold_ms) {
+        if (!s_pwrOffDone[i] && od_hal_uptime_ms() - s_pwrOffStartMs[i] >= btn->power_off_hold_ms &&
+            od_sd_esp_quiesce()) {
             s_pwrOffDone[i] = true;
             passiveBuzzerPowerOffAlert();
             powerLatchTriggerOff();

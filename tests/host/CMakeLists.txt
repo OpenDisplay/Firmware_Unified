@@ -1864,7 +1864,7 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
     target_compile_definitions(${sd_test_target} PRIVATE
         OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
     target_compile_options(${sd_test_target} PRIVATE -ffunction-sections -fdata-sections)
-    target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections)
+    target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=spi_bus_free)
 endforeach()
 target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
 target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
@@ -1873,6 +1873,7 @@ add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)
 add_test(NAME esp32_sd_mount COMMAND od_esp32_sd_test mount)
 add_test(NAME esp32_sd_detect COMMAND od_esp32_sd_test detect)
 add_test(NAME esp32_sd_panel COMMAND od_esp32_sd_test panel)
+add_test(NAME esp32_sd_shutdown COMMAND od_esp32_sd_test shutdown)
 add_test(NAME esp32_sd_sleep COMMAND od_esp32_sd_test sleep)
 add_test(NAME esp32_sd_bounds COMMAND od_esp32_sd_test bounds)
 add_test(NAME esp32_sd_loss COMMAND od_esp32_sd_test loss)
@@ -1935,7 +1936,7 @@ foreach(card_test IN ITEMS guard_transfer_loss guard_erase_loss guard_abort guar
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_guard_test ${card_test})
 endforeach()
 
-foreach(card_test IN ITEMS list upload upload_magic erase_magic display cache remount
+foreach(card_test IN ITEMS list upload upload_magic erase_magic display cache remount shutdown_failure
                            sleep_identity sleep_identity_dropped
                            reset interrupted deferred_boot read_only display_heap slideshow_heap
                            cache_payload_error cache_listed_slot cache_many_read_errors)
@@ -2020,7 +2021,7 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh low_battery host_at_expiry host_in_refresh)
+foreach(loop_test IN ITEMS refresh low_battery host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 

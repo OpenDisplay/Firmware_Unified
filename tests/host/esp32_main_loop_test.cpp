@@ -41,6 +41,7 @@
 
 void setup();
 void loop();
+void enterDeepSleep(bool force, uint32_t overrideSleepSeconds);
 extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
 extern struct od_config globalConfig;
@@ -75,6 +76,12 @@ unsigned refreshes;
 unsigned lowBatteryScreens;
 unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
+bool sdTransactionActive;
+bool sdReleaseFailed;
+bool failSdAfterLowBatteryDraw;
+unsigned sdQuiesceAttempts;
+unsigned advertisingStops;
+unsigned sessionAborts;
 
 struct DeepSleep {};
 
@@ -136,6 +143,49 @@ void testLowBatteryAtExpiry()
     CHECK(refreshes == 0u && od_action_stats()->fire_count == 0u && pendingSlot == -1);
 }
 
+void testSdSleep()
+{
+    startTimerWake();
+    expireWindow();
+    loop();
+    CHECK(refreshes == 1u && advertising_timeout_active);
+
+    sdReleaseFailed = true;
+    loop();
+    CHECK(refreshes == 2u && sdQuiesceAttempts == 1u);
+    CHECK(advertising_timeout_active && linkOwnerId().who == OWNER_NONE);
+    CHECK(wakeTimerUs == 0u && advertisingStops == 0u && sessionAborts == 0u);
+    loop();
+    CHECK(sdQuiesceAttempts == 1u);
+
+    sdReleaseFailed = false;
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client) && fullSetupLinks == 1u);
+    sdTransactionActive = true;
+    enterDeepSleep(true, 0u);
+    CHECK(sdQuiesceAttempts == 1u && sdTransactionActive);
+    CHECK(linkIsOwner(client) && wakeTimerUs == 0u && sessionAborts == 0u);
+    CHECK(advertisingStops == 0u);
+}
+
+void testLowBatterySdFault()
+{
+    lowVoltage = true;
+    startTimerWake();
+    expireWindow();
+    failSdAfterLowBatteryDraw = true;
+    loop();
+    CHECK(batterySamples == 3u && lowBatteryScreens == 1u && sdQuiesceAttempts == 2u);
+    CHECK(advertising_timeout_active && linkOwnerId().who == OWNER_NONE);
+    CHECK(wakeTimerUs == 0u && advertisingStops == 0u && sessionAborts == 0u);
+
+    sdReleaseFailed = false;
+    now += batteryPollMs;
+    expectSleep(1800u);
+    CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
+}
+
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
 {
     startTimerWake();
@@ -157,6 +207,8 @@ int main(int argc, char **argv)
     CASE(argv[1]);
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
+    else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
+    else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
     else return 1;
@@ -194,7 +246,7 @@ bool BleTransport::disconnect(uint16_t, uint16_t) { std::abort(); }
 bool BleTransport::end() { return true; }
 void BleTransport::startAdvertising() {}
 void BleTransport::restartAdvertising() {}
-void BleTransport::stopAdvertising() {}
+void BleTransport::stopAdvertising() { ++advertisingStops; }
 void BleTransport::requestFastLink() {}
 void BleTransport::tick() {}
 
@@ -271,8 +323,9 @@ uint8_t od_sensor_bq27220_soc() { return UINT8_MAX; }
 int8_t od_sensor_bq27220_charging(const struct od_config *) { return 0; }
 bool od_claim_app_draw(enum od_setup_screen kind, uint32_t)
 {
-    CHECK(kind == OD_SETUP_SCREEN_LOW_BATTERY && linkOwnerId().who == OWNER_TERMINAL);
+    CHECK(kind == OD_SETUP_SCREEN_LOW_BATTERY && linkOwnerId().who == OWNER_NONE);
     ++lowBatteryScreens;
+    if (failSdAfterLowBatteryDraw) sdReleaseFailed = true;
     return true;
 }
 
@@ -295,6 +348,7 @@ void od_hal_delay_ms(uint32_t delay) { now += delay; }
 void abortToKnownState(const char *, bool dropLink, LinkId owner)
 {
     CHECK(!dropLink && owner.who == OWNER_NONE && linkOwnerId().who == OWNER_TERMINAL);
+    ++sessionAborts;
 }
 
 // Services outside the wake path are inert for this fixture.
@@ -332,9 +386,16 @@ void displayServiceDeferredStartup(bool &) {}
 void displayServiceDeferredBoot() {}
 void epdSessionTick() {}
 void epdSessionForceOff() {}
+bool displayConfigBusy() { return pendingSlot >= 0; }
 void checkTransferTimeouts() {}
 void od_sd_esp_poll(uint32_t) {}
-void od_sd_esp_yield() {}
+bool od_sd_esp_transaction_active() { return sdTransactionActive; }
+bool od_sd_esp_quiesce()
+{
+    CHECK(linkOwnerId().who != OWNER_TERMINAL && !sdTransactionActive);
+    ++sdQuiesceAttempts;
+    return !sdReleaseFailed;
+}
 void updatemsdata() {}
 void initButtons() {}
 void processButtonEvents() {}

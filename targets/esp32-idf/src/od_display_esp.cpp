@@ -136,12 +136,16 @@ static void rail_release(uint32_t min_ms)
     od_log_info("[EPD session] release: rail warm, off in %u ms", (unsigned)window);
 }
 
-void displayRailAcquire(void)
+bool displayRailAcquire(void)
 {
-    od_sd_esp_prepare_panel();
+    if (!od_sd_esp_prepare_panel()) {
+        od_log_warn("panel: SD bus handoff failed");
+        return false;
+    }
     od_watchdog_app_phase(pwrmgmState == PWR_OFF ? OD_WDT_PHASE_ACQUIRE_COLD
                                                  : OD_WDT_PHASE_ACQUIRE_WARM);
     rail_on();
+    return true;
 }
 
 void displayRailRelease(bool success)
@@ -243,7 +247,9 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
         od_log_warn("panel: power-up refused - watchdog safe mode");
         return false;
     }
-    displayRailAcquire();
+    if (!displayRailAcquire()) {
+        return false;
+    }
     od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_BUS);
     if (!od_epd_esp_open(d)) {
         rail_off();

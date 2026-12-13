@@ -901,7 +901,10 @@ void initDisplay(){
             od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
             return;
         }
-        displayRailAcquire();
+        if (!displayRailAcquire()) {
+            od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
+            return;
+        }
         od_log_info("Display: built-in driver, %d bpp", bitsPerPixel);
         native_epaper_begin();
         if (native_init_failed()) {
@@ -1299,10 +1302,13 @@ extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry) {
     if (geometry == nullptr || geometry->total_bytes == 0u) return false;
     touchSuspendForUpload();
     if (displayUsesNativeDriver()) {
+        if (!displayRailAcquire()) {
+            touchResumeAfterUpload();
+            return false;
+        }
         nativeXfer.mode = NATIVE_XFER_FULL;
         nativeXfer.total_bytes = geometry->total_bytes;
         native_prepare_hardware();
-        displayRailAcquire();
         native_direct_write_reset();
         return nativeStarted("full upload");
     }
@@ -1314,13 +1320,16 @@ extern "C" bool od_xfer_app_begin_partial(uint16_t x, uint16_t y, uint16_t width
     if (planeBytes == 0u) return false;
     touchSuspendForUpload();
     if (displayUsesNativeDriver()) {
+        if (!displayRailAcquire()) {
+            touchResumeAfterUpload();
+            return false;
+        }
         nativeXfer.mode = NATIVE_XFER_PARTIAL;
         nativeXfer.total_bytes = planeBytes * 2u;
         nativeXfer.x = x;
         nativeXfer.y = y;
         nativeXfer.width = width;
         nativeXfer.height = height;
-        displayRailAcquire();
         if (!native_partial_prepare(x, y, width, height)) {
             od_log_error("display: partial refused, built-in driver not ready");
             memset(&nativeXfer, 0, sizeof(nativeXfer));
@@ -1352,11 +1361,14 @@ extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint
                                           const od_drive_rect_t *rect) {
     if (frame == nullptr || frame->total_bytes == 0u) return false;
     touchSuspendForUpload();
+    if (!displayRailAcquire()) {
+        touchResumeAfterUpload();
+        return false;
+    }
     nativeXfer.mode = NATIVE_XFER_DRIVE;
     nativeXfer.total_bytes = frame->total_bytes;
     nativeXfer.waveform = waveform;
     nativeXfer.clear = clear;
-    displayRailAcquire();
     nativeXfer.x = nativeXfer.y = nativeXfer.width = nativeXfer.height = 0u;
     if (rect != nullptr) {
         nativeXfer.x = rect->x;

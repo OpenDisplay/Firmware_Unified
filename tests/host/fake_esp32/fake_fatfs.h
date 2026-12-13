@@ -30,6 +30,7 @@ struct Volume {
 extern Volume *inserted;
 extern uint32_t changes;
 extern unsigned mounts, opens, directory_reads, abandoned_files;
+extern bool fail_finish;
 extern unsigned fail_call, short_read_call, call_count;
 extern unsigned ignored_unlink_error_call, ignored_read_error_call;
 extern void (*on_header_read)();

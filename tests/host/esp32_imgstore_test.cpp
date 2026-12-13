@@ -220,8 +220,9 @@ static void test_last_slot()
     assert(od_imgstore_write(payload, sizeof payload));
     assert(od_imgstore_finish(nullptr));
     assert(flash[partition_size - 1] == payload[sizeof payload - 1]);
+    const unsigned raw_before_unmount = partition_accesses;
     od_imgstore_unmount();
-    assert(!od_flash_nor_read(0, result, 1));
+    assert(!od_flash_nor_read(0, result, 1) && partition_accesses == raw_before_unmount);
 
     assert(od_imgstore_mount(nullptr, geometry, sizeof payload));
     assert(od_imgstore_read(last, 0, result, sizeof result));
@@ -415,14 +416,30 @@ static void test_esp_store()
     const unsigned files_before_inactive = fake_fatfs::call_count;
     od_store_esp_reload(config, sizeof frame);
     assert(od_store_status()->mounted && od_store_status()->backend == 0);
+    const unsigned raw_before_wake = partition_accesses;
     od_flash_store_wake();
+    assert(partition_accesses == raw_before_wake);
     assert(od_store_read(0, 0, readback, sizeof readback));
-    od_flash_store_sleep();
     assert(std::memcmp(frame, readback, sizeof frame) == 0);
+    assert(std::memcmp(before.data(), flash, before.size()) == 0);
+
+    assert(od_store_begin(1, 8, 2, display.color_scheme, 1, sizeof frame));
+    assert(od_store_write(frame, 1));
+    io_error = true;
+    assert(!od_store_write(frame + 1, 1));
+    io_error = false;
+    const unsigned raw_before_abort = partition_accesses;
+    od_store_abort();
+    assert(!od_store_storing() && partition_accesses == raw_before_abort);
+    od_flash_store_sleep();
+    assert(partition_accesses == raw_before_abort);
+    assert(!od_store_read(1, 0, readback, sizeof readback));
+    assert(od_store_read(0, 0, readback, sizeof readback));
+    assert(std::memcmp(frame, readback, sizeof frame) == 0);
+    assert(!fake_fatfs::owns_bus() && !fake_fatfs::transaction());
     assert(fake_fatfs::mounts == sd_before_inactive && fake_fatfs::call_count == files_before_inactive);
     const auto &file = card.files.at("/OD/000.ODF").data;
     assert(file.size() == 1 && file.front() == 0x5a);
-    assert(std::memcmp(before.data(), flash, before.size()) == 0);
     fake_fatfs::inserted = nullptr;
 
     std::memset(flash, 0, partition_size);

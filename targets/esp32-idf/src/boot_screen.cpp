@@ -151,8 +151,7 @@ static bool claim_app_draw(enum od_setup_screen kind, uint32_t code)
   }
   od_watchdog_app_phase(OD_WDT_PHASE_BOOT_REFRESH);
   if (NATIVE()) {
-    if (displayBootBitsPerPixel(globalConfig.displays[0].color_scheme) != 0) {
-      displayRailAcquire();
+    if (displayBootBitsPerPixel(globalConfig.displays[0].color_scheme) != 0 && displayRailAcquire()) {
       native_epaper_begin();
       if (native_init_failed()) {
         native_mark_hw_deinitialized();

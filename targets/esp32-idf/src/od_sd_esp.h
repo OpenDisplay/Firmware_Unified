@@ -11,7 +11,7 @@
 #define OD_SD_SELF_CHECK 0
 #endif
 
-/* Main-loop/boot task only. Yield before replacing globalConfig, then reload. */
+/* Main-loop/boot task only. Confirm quiescence before replacing globalConfig. */
 void od_sd_esp_reload();
 void od_sd_esp_poll(uint32_t now_ms);
 uint32_t od_sd_esp_card_changes();
@@ -24,6 +24,9 @@ enum class od_sd_mount_intent : uint8_t { ReadOnly, Upload, Modify };
 const char *od_sd_esp_mount(bool store_transaction, bool *no_store = nullptr);
 const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store = nullptr);
 void od_sd_esp_yield();
+/* Abort any open upload and finish releasing the socket. A false result
+ * retains ownership and bars panel, sleep and config handoff. */
+bool od_sd_esp_quiesce();
 
 /* Guard availability is a socket property. A modifying mount latches removal
  * and binds its own fresh CID. A failed check revokes further disk I/O. */
@@ -46,7 +49,7 @@ bool od_sd_esp_io_failed();
 bool od_sd_esp_mounted_present();
 bool od_sd_esp_transaction_active();
 
-void od_sd_esp_prepare_panel();
+bool od_sd_esp_prepare_panel();
 bool od_sd_esp_cut_unprimed_native_panel();
 bool od_sd_esp_owns_idle_pin(uint8_t pin);
 void od_sd_esp_hold_for_sleep();

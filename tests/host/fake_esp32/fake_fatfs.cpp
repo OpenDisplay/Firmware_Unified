@@ -11,14 +11,12 @@
 #include <cstring>
 
 void od_claim_mode_tick_wait(void) {}
-#if OD_SD_TRANSACTION_GUARD
-void od_cardstore_discard_unmount();
-#endif
 
 namespace fake_fatfs {
 Volume *inserted;
 uint32_t changes;
 unsigned mounts, opens, directory_reads, abandoned_files;
+bool fail_finish;
 unsigned fail_call, short_read_call, call_count;
 unsigned ignored_unlink_error_call, ignored_read_error_call;
 void (*on_header_read)();
@@ -115,6 +113,7 @@ void reset()
     assert(!owns_bus() && open_files == 0u && open_dirs == 0u);
     inserted = nullptr;
     mounts = opens = directory_reads = abandoned_files = 0;
+    fail_finish = false;
     fail_call = short_read_call = call_count = 0;
     ignored_unlink_error_call = ignored_read_error_call = 0;
     on_header_read = on_payload_read = on_create_error = nullptr;
@@ -195,18 +194,17 @@ bool od_sd_esp_check_continuity()
 
 void od_sd_esp_discard()
 {
-#if OD_SD_TRANSACTION_GUARD
     if (mounted == nullptr) return;
+#if OD_SD_TRANSACTION_GUARD
+    guarded = false;
     poisoned = true;
     ++discards;
+#endif
     od_cardstore_discard_unmount();
     abandoned_files += open_files;
     open_files = open_dirs = 0;
     mounted = nullptr;
-    uploading = guarded = false;
-#else
-    assert(false);
-#endif
+    uploading = false;
 }
 
 bool od_sd_esp_finish()
@@ -218,7 +216,11 @@ bool od_sd_esp_finish()
         return false;
     }
 #endif
-    od_cardstore_before_unmount();
+    if (mounted != inserted) {
+        od_sd_esp_discard();
+        return false;
+    }
+    const bool closed = od_cardstore_before_unmount();
 #if OD_SD_TRANSACTION_GUARD
     if (guarded && !od_sd_esp_check_continuity()) {
         od_sd_esp_discard();
@@ -233,7 +235,7 @@ bool od_sd_esp_finish()
 #if OD_SD_TRANSACTION_GUARD
     guarded = false;
 #endif
-    return true;
+    return closed && !io_failed && !fail_finish;
 }
 
 void od_sd_esp_yield() { (void)od_sd_esp_finish(); }

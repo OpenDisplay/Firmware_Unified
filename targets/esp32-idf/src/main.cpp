@@ -1258,12 +1258,19 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         lastActivityMs = od_hal_uptime_ms();
         return SleepRefusal::Policy;
     }
-#if OD_SD_TRANSACTION_GUARD
-    if (!od_sd_esp_guard_quiesce()) {
-        return SleepRefusal::Busy;
+    // Keep the live upload intact until its owner finishes or aborts it.
+    bool sdReleased = !od_sd_esp_transaction_active() && od_sd_esp_quiesce();
+    if (sdReleased && lowBattery && !displayConfigBusy()) {
+        // Panel preparation can touch an unswitched SD socket. Check release again
+        // while sleep can still be refused without closing link admission.
+        lowBatteryDrawBeforeSleep();
+        sdReleased = od_sd_esp_quiesce();
     }
-#endif
-    // Panel power-down MUST sit below every early-return above (including the
+    if (!sdReleased) {
+        od_log_warn("Skipping deep sleep - SD shutdown not confirmed");
+        lastActivityMs = od_hal_uptime_ms();
+        return SleepRefusal::Policy;
+    }
     // ORDER IS NORMATIVE (CONNECTION_POLICY 7e row 3): gate admission, THEN abort,
     // THEN take the stack down.
     //
@@ -1287,7 +1294,6 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     if (!s_wakeActions.commitSleep(force, displaced)) return SleepRefusal::Busy;
     advertising_timeout_active = false;
     abortToKnownState("deep sleep", false, displaced);
-    lowBatteryDrawBeforeSleep();
     // Panel power-down MUST sit below every early-return above (including the
     // min-wake hold): on mains (power_mode != 1) enterDeepSleep bails before here,
     // so a WARM panel stays warm and the keep-alive tick in idleDelay(2000) expires
@@ -1301,7 +1307,6 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // every power state including PWR_WARM, whereas the abort deliberately lets a
     // WARM keep-alive panel survive. Sleep is the one transition where no panel may
     // stay powered.
-    od_sd_esp_yield();
     epdSessionForceOff();
     // Sleep quiescing, not session teardown: the abort deliberately leaves buzzer
     // and LED running (they are user-facing effects, and a client that fires a buzz
