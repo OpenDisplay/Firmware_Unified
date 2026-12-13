@@ -40,7 +40,7 @@ BUILD = Path(os.environ.get("OD_PRESETS_BUILD", str(REPO / "build" / "presets"))
 CC = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
 CORE = REPO / "shared" / "core"
 SOURCES = ["od_config.c", "od_config_tlv.c", "od_config_store.c", "od_cfg_index.c",
-           "od_epd_cfg.c", "od_epd.c", "od_epd_lut.c"]
+           "od_epd_cfg.c", "od_epd.c", "od_epd_lut.c", "od_color.c"]
 
 
 def cmake_list(path: Path, name: str) -> list[str]:
