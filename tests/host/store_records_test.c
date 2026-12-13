@@ -1,8 +1,10 @@
 #include "od_check.h"
+#include "od_claim_mode.h"
 #include "od_config_store.h"
 #include "od_config_tlv.h"
 #include "od_hal_crypto.h"
 #include "od_hal_nvs.h"
+#include "od_sec2.h"
 #include "od_sec2_app.h"
 #include "od_store_records.h"
 
@@ -88,7 +90,8 @@ int od_hal_nvs_erase(void)
     return OD_HAL_NVS_OK;
 }
 
-/* The unclaim scrub zeros secrets in place without calculating a keyed digest. */
+/* Only the real unclaim scrub runs in this fixture. The other SEC2 and claim entry points
+ * share its objects and must resolve when linked with sanitizer instrumentation. */
 enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t key[16], const uint8_t *msg,
                                              uint32_t len, uint8_t out[16])
 {
@@ -98,6 +101,28 @@ enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t key[16], const uint8_
     (void)out;
     CHECK(false);
     return OD_HAL_CRYPTO_ERROR;
+}
+
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
+{
+    (void)buf;
+    (void)len;
+    CHECK(false);
+    return OD_HAL_CRYPTO_ERROR;
+}
+
+const struct SecurityConfig *od_sec2_app_security(void) { CHECK(false); return NULL; }
+enum od_sec2_state od_sec2_state(void) { CHECK(false); return OD_SEC2_UNCLAIMED; }
+bool od_sec2_key_is(const uint8_t key[16]) { (void)key; CHECK(false); return false; }
+bool od_sec2_legacy_secrets(void) { CHECK(false); return false; }
+bool od_sec2_k_v1(uint8_t out[16]) { (void)out; CHECK(false); return false; }
+bool od_sec2_k_dev(uint8_t out[16]) { (void)out; CHECK(false); return false; }
+void od_claim_mode_status(struct od_sec2_claim_mode *out) { (void)out; CHECK(false); }
+void od_claim_mode_event(enum od_sec2_claim_event ev, uint32_t arg)
+{
+    (void)ev;
+    (void)arg;
+    CHECK(false);
 }
 
 static od_store_evidence_t raw(uint8_t id, uint8_t serial)
