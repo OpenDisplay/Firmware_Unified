@@ -181,10 +181,24 @@ static bool effect_known(uint8_t e)
     }
 }
 
+static bool temp_trigger(uint8_t t)
+{
+    return t == OD_TRIG_TEMP_ENTER || t == OD_TRIG_TEMP_EXIT;
+}
+
+/* For a structurally valid entry, even a disabled action takes a slot if it has steps. */
+static bool uses_temp_slot(const uint8_t *h)
+{
+    return h[5] != 0u && temp_trigger(h[1]);
+}
+
 static bool trigger_known(uint8_t t)
 {
-    if (t == OD_TRIG_TEMP_ENTER || t == OD_TRIG_TEMP_EXIT) {
+    if (temp_trigger(t)) {
         return od_action_app_temperature_c() != INT8_MIN;
+    }
+    if (t == OD_TRIG_NFC_FIELD) {
+        return od_action_app_has_nfc_field();
     }
     /* BUTTON_LONG is defined but no target emits it yet: report it inactive, not active. */
     return t == OD_TRIG_TIMER || (OD_CAP_WAKE_ACTION && t == OD_ACTION_TRIG_WAKE) ||
@@ -246,7 +260,7 @@ static void temp_poll(uint32_t now_ms)
     bool ok = false;
     while (n < OD_ACTION_TEMP_MAX && (len = entry_at(e, off, h, &ok)) != 0u) {
         const uint8_t trig = h[1];
-        if (ok && h[5] != 0u && (trig == OD_TRIG_TEMP_ENTER || trig == OD_TRIG_TEMP_EXIT)) {
+        if (ok && uses_temp_slot(h)) {
             const uint16_t bit = (uint16_t)(1u << n);
             const uint16_t arg = (uint16_t)(h[2] | ((uint16_t)h[3] << 8));
             const bool was_in = (s_temp.inside & bit) != 0u;
@@ -293,6 +307,7 @@ static void reload(bool reset_slideshow, uint32_t now_ms)
         s_stats.tables++;
     }
     uint16_t off = 0u;
+    uint16_t temp_entries = 0u;
     bool timer_selected = false;
     for (;;) {
         uint8_t h[OD_ACTION_ENTRY_HDR] = { 0 };
@@ -314,9 +329,11 @@ static void reload(bool reset_slideshow, uint32_t now_ms)
             continue;
         }
         s_stats.entries++;
-        if (steps != 0u && (trig == OD_TRIG_TEMP_ENTER || trig == OD_TRIG_TEMP_EXIT) &&
-            (h[4] & 0x01u) != 0u) {
-            s_run.has_temp_entries = true;
+        bool within_temp_limit = true;
+        if (uses_temp_slot(h)) {
+            within_temp_limit = temp_entries < OD_ACTION_TEMP_MAX;
+            temp_entries++;
+            s_run.has_temp_entries |= (h[4] & 0x01u) != 0u;
         }
         /* A selected zero period disables TIMER even if a later entry has a period. */
         if (!timer_selected && trig == OD_TRIG_TIMER && steps != 0u && (h[4] & 0x01u) != 0u) {
@@ -324,7 +341,7 @@ static void reload(bool reset_slideshow, uint32_t now_ms)
             timer_selected = true;
         }
 
-        bool runnable = trigger_known(trig);
+        bool runnable = within_temp_limit && trigger_known(trig);
         for (uint8_t i = 0; i < steps && runnable; i++) {
             uint8_t st[OD_ACTION_STEP_LEN];
             if (od_cfg_read(e, (uint16_t)(off + OD_ACTION_ENTRY_HDR +
