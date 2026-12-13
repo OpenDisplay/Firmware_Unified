@@ -61,6 +61,14 @@ static bool decode(uint8_t v, GPIO_Port_TypeDef *port, uint8_t *pin)
     return true;
 }
 
+bool od_epd_io_silabs_pin_valid(uint8_t raw_pin)
+{
+    GPIO_Port_TypeDef port;
+    uint8_t pin;
+
+    return decode(raw_pin, &port, &pin);
+}
+
 static void pin_out(uint8_t v, bool level)
 {
     GPIO_Port_TypeDef port;
