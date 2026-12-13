@@ -29,6 +29,9 @@
 #include "od_xfer_app.h"
 #include "sdkconfig.h"
 #include "sd_protocol_defs.h"
+#if OD_SD_TRANSACTION_GUARD
+#include "od_sd_removal_latch.h"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -61,6 +64,10 @@ unsigned rail_offs, panel_sessions, native_sleeps;
 uint8_t rail_off_pin;
 bool config_clear_fails;
 unsigned config_clear_calls;
+#if OD_SD_TRANSACTION_GUARD
+unsigned config_save_calls;
+uint8_t config_save_error;
+#endif
 uint64_t reserved_gpio;
 spi_device_handle_t sd_device;
 FATFS *filesystem;
@@ -84,6 +91,27 @@ bool probe_partition, fail_partition_read, fail_fsinfo_read;
 FRESULT partition_probe_failure;
 BYTE fat_type;
 int sector_size;
+
+#if OD_SD_TRANSACTION_GUARD
+bool guard_qualified, guard_expected, guard_pin_available, latch_armed, latch_arm_fails;
+bool latch_disarm_fails, latch_disarm_attempted, power_cut_discard;
+bool equal_cid, cid_read_fails, remove_after_cid, swap_after_write;
+bool swap_during_retry, remove_during_retry, dirty_cleanup;
+unsigned card_index, cid_reads, latch_arms, latch_disarms, discarded_mounts;
+unsigned writes_by_card[2];
+size_t last_write_sector;
+uint32_t latch_generation;
+
+void remove_and_return()
+{
+    CHECK(latch_armed);
+    const int present = fake_esp32_input_level;
+    fake_esp32_input_level = !present;
+    ++latch_generation;
+    card_index ^= 1u;
+    fake_esp32_input_level = present;
+}
+#endif
 
 const uint8_t nor_record[32] = {0, 0, 0xff, 1, 15, 14, 12, 0xff, 0, 0, 0, 0, 13, 0xff, 0xff};
 const uint8_t nor_record_on_other_bus[32] = {0, 0, 0, 1, 33, 34, 35, 0xff, 1, 0, 0, 0, 32, 0xff, 0xff};
@@ -144,6 +172,19 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     sector_size = 512;
     expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
     fake_esp32_input_level = 0;
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(!latch_armed);
+    config_save_calls = 0u;
+    config_save_error = OD_ERR_CONFIG_WRITE_FAILED;
+    guard_qualified = guard_expected = latch_arm_fails = false;
+    latch_disarm_fails = latch_disarm_attempted = power_cut_discard = false;
+    guard_pin_available = true;
+    equal_cid = cid_read_fails = remove_after_cid = swap_after_write = false;
+    swap_during_retry = remove_during_retry = dirty_cleanup = false;
+    card_index = cid_reads = latch_arms = latch_disarms = discarded_mounts = 0u;
+    writes_by_card[0] = writes_by_card[1] = 0u;
+    last_write_sector = 0u;
+#endif
 }
 
 void clock_card(unsigned cycles, bool selected)
@@ -685,6 +726,249 @@ void read_retry()
     od_sd_esp_yield();
 }
 
+#if OD_SD_TRANSACTION_GUARD
+void mount_guarded(od_sd_mount_intent intent = od_sd_mount_intent::Upload)
+{
+    setup();
+    guard_qualified = guard_expected = true;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(intent) != nullptr);
+    CHECK(od_sd_esp_guarded() && latch_armed && latch_arms == 1u && cid_reads == 2u);
+}
+
+void check_poisoned_disk()
+{
+    BYTE sector[512] = {};
+    const auto reads = sector_reads;
+    const auto writes = writes_by_card[0] + writes_by_card[1];
+    const auto cids = cid_reads;
+    const auto inits = card_inits;
+    const auto checks = status_checks;
+    CHECK(od_sd_esp_io_failed() && !od_sd_esp_mounted_present());
+    CHECK((disk_ops->status(0) & STA_NOINIT) != 0u);
+    CHECK((disk_ops->init(0) & STA_NOINIT) != 0u);
+    CHECK(!od_sd_esp_check_continuity());
+    CHECK(disk_ops->read(0, sector, 2u, 1u) != RES_OK);
+    CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
+    CHECK(disk_ops->ioctl(0, CTRL_SYNC, nullptr) != RES_OK);
+    CHECK(sector_reads == reads && writes_by_card[0] + writes_by_card[1] == writes);
+    CHECK(cid_reads == cids && card_inits == inits && status_checks == checks);
+
+    CHECK(!od_sd_esp_finish());
+    CHECK(discarded_mounts == 1u && before_unmounts == 0u);
+    CHECK(!latch_armed && latch_disarms == 1u && !disk_registered && filesystem == nullptr);
+    CHECK(sd_device == nullptr && !od_sd_esp_guarded());
+    CHECK(sector_reads == reads && writes_by_card[0] + writes_by_card[1] == writes);
+    CHECK(cid_reads == cids && card_inits == inits && status_checks == checks);
+}
+
+void guard_replacement()
+{
+    BYTE sectors[2 * 512] = {};
+    mount_guarded();
+    uint64_t capacity;
+    uint32_t serial;
+    od_sd_esp_volume(capacity, serial);
+    CHECK(serial == 123u && !write_protected);
+    card_index = 1u;
+    CHECK(disk_ops->write(0, sectors, 2u, 1u) != RES_OK);
+    CHECK(writes_by_card[0] == 0u && writes_by_card[1] == 0u);
+    check_poisoned_disk();
+
+    // A fresh operation may choose the replacement after binding to its own CID.
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) != nullptr);
+    od_sd_esp_volume(capacity, serial);
+    CHECK(serial == 123u && od_sd_esp_check_continuity() && card_inits == 2u);
+    const auto cids = cid_reads;
+    CHECK(disk_ops->write(0, sectors, 2u, 2u) == RES_OK);
+    CHECK(writes_by_card[1] == 2u && last_write_sector == 3u && cid_reads == cids + 2u);
+    od_sd_esp_yield();
+
+    // The swap is between sectors of a single FatFs write.
+    mount_guarded(od_sd_mount_intent::Modify);
+    swap_after_write = true;
+    CHECK(disk_ops->write(0, sectors, 2u, 2u) != RES_OK);
+    CHECK(writes_by_card[0] == 1u && writes_by_card[1] == 0u && last_write_sector == 2u);
+    check_poisoned_disk();
+
+    mount_guarded();
+    card_index = 1u;
+    CHECK(!od_sd_esp_check_continuity());
+    check_poisoned_disk();
+}
+
+void guard_edge()
+{
+    BYTE sector[512] = {};
+    mount_guarded();
+    equal_cid = true;
+    const int present = fake_esp32_input_level;
+    remove_and_return();
+    CHECK(fake_esp32_input_level == present);
+    CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
+    CHECK(writes_by_card[0] == 0u && writes_by_card[1] == 0u);
+    check_poisoned_disk();
+
+    // A removal during CMD10 revokes the transaction even if that read succeeds.
+    mount_guarded();
+    equal_cid = remove_after_cid = true;
+    CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
+    CHECK(card_index == 1u && writes_by_card[0] == 0u && writes_by_card[1] == 0u);
+    check_poisoned_disk();
+
+    // An equal-CID removal after the last sector still revokes success.
+    mount_guarded();
+    equal_cid = swap_after_write = true;
+    CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
+    CHECK(card_index == 1u && writes_by_card[0] == 1u && writes_by_card[1] == 0u);
+    check_poisoned_disk();
+}
+
+void guard_disk_errors()
+{
+    BYTE sectors[2 * 512] = {};
+    mount_guarded();
+    CHECK(disk_ops->ioctl(0, CTRL_SYNC, nullptr) == RES_OK);
+    cid_read_fails = true;
+    CHECK(disk_ops->ioctl(0, CTRL_SYNC, nullptr) != RES_OK);
+    CHECK(writes_by_card[0] == 0u);
+    check_poisoned_disk();
+
+    mount_guarded();
+    fail_sector_write = true;
+    CHECK(disk_ops->write(0, sectors, 2u, 2u) != RES_OK && writes_by_card[0] == 1u);
+    fail_sector_write = false;
+    check_poisoned_disk();
+
+    for (bool equal : {false, true}) {
+        mount_guarded();
+        equal_cid = equal;
+        swap_during_retry = !equal;
+        remove_during_retry = equal;
+        sector_error = ESP_ERR_INVALID_CRC;
+        sector_faults = 1u;
+        const auto before = sector_reads;
+        CHECK(disk_ops->read(0, sectors, 2u, 1u) != RES_OK);
+        CHECK(card_index == 1u && sector_reads == before + 1u);
+        check_poisoned_disk();
+    }
+}
+
+void guard_config_reassignment()
+{
+    mount_guarded();
+    uint8_t config[] = {0u};
+    CHECK(!saveConfig(config, sizeof config));
+    CHECK(config_save_calls == 0u && config_save_error == OD_ERR_CONFIG_WRITE_BUSY);
+    CHECK(od_sd_esp_guarded() && latch_armed && !latch_disarm_attempted);
+
+    latch_disarm_fails = true;
+    CHECK(!clearStoredConfig());
+    CHECK(config_clear_calls == 0u && globalConfig.loaded && latch_armed);
+    CHECK(!saveConfig(config, sizeof config));
+    CHECK(config_save_calls == 0u && config_save_error == OD_ERR_CONFIG_WRITE_FAILED);
+    CHECK(!od_sd_esp_guarded() && latch_armed);
+    CHECK(!loadGlobalConfig());
+    CHECK(config_reads == 0u && globalConfig.loaded && latch_armed);
+
+    configChangedBySecurityPolicy();
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 0u && globalConfig.loaded && latch_armed);
+    latch_disarm_fails = false;
+    CHECK(saveConfig(config, sizeof config));
+    CHECK(config_save_calls == 1u && !latch_armed);
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 1u && !globalConfig.loaded && !latch_armed);
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 1u);
+}
+
+void guard_lifecycle()
+{
+    mount_guarded();
+    dirty_cleanup = true;
+    const auto cids = cid_reads;
+    CHECK(od_sd_esp_finish());
+    CHECK(before_unmounts == 1u && discarded_mounts == 0u && writes_by_card[0] == 1u);
+    CHECK(cid_reads > cids && !latch_armed && latch_disarms == 1u && !disk_registered);
+    od_sd_esp_hold_for_sleep();
+    CHECK(!latch_armed);
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) != nullptr && latch_arms == 2u);
+    od_sd_esp_discard();
+    CHECK(before_unmounts == 1u && discarded_mounts == 1u && writes_by_card[0] == 1u);
+    CHECK(!latch_armed && latch_disarms == 2u && !disk_registered && sd_device == nullptr);
+
+    mount_guarded();
+    dirty_cleanup = true;
+    power_cut_discard = true;
+    od_sd_esp_discard_for_power_cut();
+    power_cut_discard = false;
+    CHECK(!od_sd_esp_guarded() && !disk_registered && filesystem == nullptr && sd_device == nullptr);
+    CHECK(before_unmounts == 0u && discarded_mounts == 1u && writes_by_card[0] == 0u);
+    CHECK(latch_armed && !latch_disarm_attempted && latch_disarms == 0u);
+    latch_disarm_fails = true;
+    CHECK(!od_sd_esp_guard_quiesce() && latch_armed);
+    latch_disarm_fails = false;
+    CHECK(od_sd_esp_guard_quiesce() && !latch_armed && latch_disarms == 1u);
+
+    mount_guarded();
+    latch_disarm_fails = true;
+    CHECK(!od_sd_esp_finish());
+    CHECK(latch_armed && latch_disarm_attempted && latch_disarms == 0u);
+    CHECK(!disk_registered && filesystem == nullptr && sd_device == nullptr);
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) == nullptr);
+    CHECK(latch_arms == 1u && card_inits == 1u && !od_sd_esp_guard_quiesce());
+    latch_disarm_fails = false;
+    CHECK(od_sd_esp_guard_quiesce());
+    CHECK(!latch_armed && latch_disarms == 1u);
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) != nullptr && latch_arms == 2u);
+    od_sd_esp_yield();
+
+    setup();
+    guard_qualified = true;
+    guard_pin_available = false;
+    od_sd_esp_reload();
+    const auto gpio_calls = fake_esp32_gpio_calls;
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) == nullptr);
+    CHECK(latch_arms == 0u && clocks == 0u && card_inits == 0u && cid_reads == 0u);
+    CHECK(fake_esp32_gpio_calls == gpio_calls);
+
+    setup();
+    guard_qualified = guard_expected = latch_arm_fails = true;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) == nullptr);
+    CHECK(latch_arms == 1u && !latch_armed && card_inits == 0u && cid_reads == 0u);
+
+    setup();
+    guard_qualified = guard_expected = cid_read_fails = true;
+    od_sd_esp_reload();
+    bool no_store = true;
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify, &no_store) == nullptr && !no_store);
+    CHECK(latch_disarms == 1u && !latch_armed && !disk_registered);
+    CHECK(cid_reads == 1u && sector_reads == 0u && writes_by_card[0] == 0u);
+
+    setup();
+    guard_qualified = true;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
+    BYTE sector[512] = {};
+    CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
+    CHECK(latch_arms == 0u && cid_reads == 0u && writes_by_card[0] == 0u);
+    od_sd_esp_yield();
+
+    // Compiling the guard must not change an unqualified card's ordinary access.
+    setup();
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) != nullptr && !od_sd_esp_guarded());
+    CHECK(disk_ops->write(0, sector, 2u, 1u) == RES_OK);
+    CHECK(writes_by_card[0] == 1u && latch_arms == 0u && cid_reads == 0u);
+    od_sd_esp_yield();
+    CHECK(before_unmounts == 1u && discarded_mounts == 0u);
+    guard_config_reassignment();
+}
+#endif
+
 void policy_reload()
 {
     setup();
@@ -974,10 +1258,55 @@ void od_hal_gpio_config_output(uint8_t pin, bool high)
 }
 void od_hal_gpio_config_input(uint8_t pin, bool, bool)
 {
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(!latch_armed || pin != globalConfig.flash_configs[0].card_detect_pin);
+#endif
     gpio_set_direction(pin, GPIO_MODE_INPUT);
     gpio_set_pull_mode(pin, GPIO_FLOATING);
 }
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
+
+#if OD_SD_TRANSACTION_GUARD
+bool od_sd_guard_socket_qualified(const FlashConfig &)
+{
+    return guard_qualified;
+}
+
+bool od_sd_guard_latch_pin_available(const FlashConfig &)
+{
+    return guard_pin_available;
+}
+
+bool od_sd_guard_latch_arm(const FlashConfig &socket, uint32_t &generation)
+{
+    CHECK(guard_qualified && !latch_armed && !disk_registered);
+    CHECK(socket.card_detect_pin == globalConfig.flash_configs[0].card_detect_pin);
+    ++latch_arms;
+    if (latch_arm_fails || socket.card_detect_pin == OD_PIN_UNUSED || socket.card_detect_pin == 0u) {
+        return false;
+    }
+    generation = ++latch_generation;
+    latch_disarm_attempted = false;
+    latch_armed = true;
+    return true;
+}
+
+bool od_sd_guard_latch_current(uint32_t generation)
+{
+    return latch_armed && generation == latch_generation;
+}
+
+bool od_sd_guard_latch_disarm()
+{
+    if (latch_armed) {
+        latch_disarm_attempted = true;
+        if (latch_disarm_fails) return false;
+        latch_armed = false;
+        ++latch_disarms;
+    }
+    return true;
+}
+#endif
 
 esp_err_t sdspi_host_init() { return ESP_OK; }
 esp_err_t sdspi_host_init_device(const sdspi_device_config_t *cfg, sdspi_dev_handle_t *handle)
@@ -997,6 +1326,10 @@ esp_err_t sdspi_host_init_device(const sdspi_device_config_t *cfg, sdspi_dev_han
 esp_err_t sdspi_host_remove_device(sdspi_dev_handle_t handle)
 {
     CHECK(handle == 11 && !disk_registered);
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(power_cut_discard ? latch_armed && !latch_disarm_attempted :
+                             !latch_armed || (latch_disarm_attempted && latch_disarm_fails));
+#endif
     const auto result = spi_bus_remove_device(sd_device);
     sd_device = nullptr;
     return result;
@@ -1004,6 +1337,23 @@ esp_err_t sdspi_host_remove_device(sdspi_dev_handle_t handle)
 esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
 {
     CHECK(handle == 11);
+#if OD_SD_TRANSACTION_GUARD
+    if (cmd->opcode == MMC_SEND_CID) {
+        CHECK(latch_armed && cmd->data != nullptr && cmd->datalen == 16u);
+        CHECK((cmd->flags & (SCF_CMD_READ | SCF_RSP_R1)) == (SCF_CMD_READ | SCF_RSP_R1));
+        ++cid_reads;
+        if (cid_read_fails) return ESP_ERR_TIMEOUT;
+        /* The cards share a FAT serial. Model a change near the end of the raw CID. */
+        auto *cid = static_cast<uint8_t *>(cmd->data);
+        for (unsigned i = 0; i < 16u; ++i) cid[i] = static_cast<uint8_t>(0x41u + i);
+        if (!equal_cid) cid[14] ^= static_cast<uint8_t>(card_index);
+        if (remove_after_cid) {
+            remove_after_cid = false;
+            remove_and_return();
+        }
+        return ESP_OK;
+    }
+#endif
     if (cmd->opcode == MMC_SEND_CSD) {
         CHECK(cmd->datalen == 16);
         std::memset(cmd->data, 0, 16);
@@ -1021,6 +1371,9 @@ esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
 }
 esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)
 {
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(!guard_expected || latch_armed);
+#endif
     ++card_inits;
     if (fail_init) return ESP_FAIL;
     sdmmc_command_t cmd = {};
@@ -1036,12 +1389,19 @@ esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)
 }
 esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *buf, size_t lba, size_t count)
 {
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(!guard_expected || (latch_armed && cid_reads != 0u));
+#endif
     ++sector_reads;
     last_read_lba = lba;
     last_read_count = count;
     if (sector_faults != 0u) {
         --sector_faults;
         if (pull_on_read) fake_esp32_input_level = 1;
+#if OD_SD_TRANSACTION_GUARD
+        if (remove_during_retry) remove_and_return();
+        else if (swap_during_retry) card_index ^= 1u;
+#endif
         return sector_error;
     }
     if (fail_sector_read || (fail_mount_io && lba == 0) ||
@@ -1066,8 +1426,21 @@ esp_err_t ff_diskio_get_drive(BYTE *disk)
     *disk = 0;
     return ESP_OK;
 }
-esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t)
+esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t lba, size_t count)
 {
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(!guard_expected || (latch_armed && cid_reads != 0u && count == 1u));
+    writes_by_card[card_index] += static_cast<unsigned>(count);
+    last_write_sector = lba;
+    if (swap_after_write) {
+        swap_after_write = false;
+        if (equal_cid) remove_and_return();
+        else card_index ^= 1u;
+    }
+#else
+    (void)lba;
+    (void)count;
+#endif
     return fail_sector_write ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 esp_err_t sdmmc_get_status(sdmmc_card_t *)
@@ -1079,7 +1452,20 @@ void od_cardstore_before_unmount()
 {
     CHECK(filesystem != nullptr && disk_registered);
     ++before_unmounts;
+#if OD_SD_TRANSACTION_GUARD
+    CHECK(!guard_expected || latch_armed);
+    if (dirty_cleanup) {
+        BYTE sector[512] = {};
+        CHECK(disk_ops->write(0, sector, volume_start + 2u, 1u) == RES_OK);
+    }
+#endif
 }
+#if OD_SD_TRANSACTION_GUARD
+void od_cardstore_discard_unmount()
+{
+    ++discarded_mounts;
+}
+#endif
 void ff_diskio_register(BYTE disk, const ff_diskio_impl_t *impl)
 {
     CHECK(disk == 0 && (impl != nullptr) != disk_registered && filesystem == nullptr);
@@ -1141,8 +1527,27 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "read_retry") == 0) read_retry();
     else if (std::strcmp(argv[1], "policy_reload") == 0) policy_reload();
     else if (std::strcmp(argv[1], "config_clear") == 0) config_clear();
+#if OD_SD_TRANSACTION_GUARD
+    else if (std::strcmp(argv[1], "guard_replacement") == 0) guard_replacement();
+    else if (std::strcmp(argv[1], "guard_edge") == 0) guard_edge();
+    else if (std::strcmp(argv[1], "guard_disk_errors") == 0) guard_disk_errors();
+    else if (std::strcmp(argv[1], "guard_lifecycle") == 0) guard_lifecycle();
+#endif
     else CHECK(false);
 }
+
+#if OD_SD_TRANSACTION_GUARD
+enum od_config_store_result od_cfg_policy_save(void *, uint32_t, const uint8_t *, uint32_t)
+{
+    ++config_save_calls;
+    return OD_CONFIG_STORE_OK;
+}
+
+void od_config_store_set_save_error(uint8_t error)
+{
+    config_save_error = error;
+}
+#endif
 
 enum od_config_store_result od_cfg_policy_clear_store(void)
 {

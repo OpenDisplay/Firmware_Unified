@@ -1807,7 +1807,7 @@ add_test(NAME esp32_raw_slideshow_busy COMMAND od_esp32_panel_candidates_1_test 
 add_test(NAME esp32_raw_slideshow_open_failure COMMAND od_esp32_panel_candidates_1_test raw-open-failure)
 add_test(NAME esp32_raw_action_timer COMMAND od_esp32_panel_candidates_1_test raw-action-timer)
 
-foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
+foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32_sd_guard_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
         ../../targets/esp32-idf/src/config_parser.cpp
         ../../targets/esp32-idf/src/od_display_esp.cpp
@@ -1825,6 +1825,7 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
     target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections)
 endforeach()
 target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
+target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
 add_test(NAME esp32_sd_records COMMAND od_esp32_sd_test records)
 add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)
 add_test(NAME esp32_sd_mount COMMAND od_esp32_sd_test mount)
@@ -1836,36 +1837,50 @@ add_test(NAME esp32_sd_loss COMMAND od_esp32_sd_test loss)
 add_test(NAME esp32_sd_read_retry COMMAND od_esp32_sd_test read_retry)
 add_test(NAME esp32_sd_policy_reload COMMAND od_esp32_sd_test policy_reload)
 add_test(NAME esp32_config_clear_warm_panel COMMAND od_esp32_sd_test config_clear)
+add_test(NAME esp32_sd_guard_replacement COMMAND od_esp32_sd_guard_test guard_replacement)
+add_test(NAME esp32_sd_guard_edge COMMAND od_esp32_sd_guard_test guard_edge)
+add_test(NAME esp32_sd_guard_disk_errors COMMAND od_esp32_sd_guard_test guard_disk_errors)
+add_test(NAME esp32_sd_guard_lifecycle COMMAND od_esp32_sd_guard_test guard_lifecycle)
 
-add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
-    ../../targets/esp32-idf/src/od_inflate_app.cpp
-    ../../targets/esp32-idf/src/od_cardstore.cpp
-    ../../targets/esp32-idf/src/od_store_esp.cpp
-    ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
-    ../../targets/esp32-idf/src/display_service.cpp
-    ../../targets/esp32-idf/src/communication.cpp
-    ../../targets/esp32-idf/src/od_cmd_reply.cpp
-    ../../targets/esp32-idf/src/session_guard.cpp
-    ../../targets/esp32-idf/src/wake_action.cpp
-    ${OD_SHARED_SOURCES_APP_FLASH}
-    ${OD_SHARED_SOURCES_APP_IMGSTORE}
-    ${OD_SHARED_SOURCES_APP_ODF}
-    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
-    ${OD_SHARED_SOURCES_APP_XFER}
-    ../../shared/core/od_slideshow.c
-    ../../shared/core/od_cfg_index.c
-    ../../shared/core/od_txq.c
-    nvs_empty_test_stub.c)
-target_include_directories(od_esp32_cardstore_test PRIVATE
-    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
-target_compile_definitions(od_esp32_cardstore_test PRIVATE
-    OD_CAP_DRIVE_WRITE=1 OD_DRIVE_NATIVE=1
-    OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
-    OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_FASTEPD=1
-    OPENDISPLAY_USE_TINFL=0)
-target_compile_options(od_esp32_cardstore_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_esp32_cardstore_test PRIVATE -Wl,--gc-sections)
-target_link_libraries(od_esp32_cardstore_test PRIVATE od_shared)
+function(od_add_cardstore_test target)
+    add_executable(${target} esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
+        ../../targets/esp32-idf/src/od_inflate_app.cpp
+        ../../targets/esp32-idf/src/od_cardstore.cpp
+        ../../targets/esp32-idf/src/od_store_esp.cpp
+        ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+        ../../targets/esp32-idf/src/display_service.cpp
+        ../../targets/esp32-idf/src/communication.cpp
+        ../../targets/esp32-idf/src/od_cmd_reply.cpp
+        ../../targets/esp32-idf/src/session_guard.cpp
+        ../../targets/esp32-idf/src/wake_action.cpp
+        ${OD_SHARED_SOURCES_APP_FLASH}
+        ${OD_SHARED_SOURCES_APP_IMGSTORE}
+        ${OD_SHARED_SOURCES_APP_ODF}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        ${OD_SHARED_SOURCES_APP_XFER}
+        ../../shared/core/od_slideshow.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_txq.c
+        nvs_empty_test_stub.c)
+    target_include_directories(${target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_DRIVE_WRITE=1 OD_DRIVE_NATIVE=1
+        OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+        OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_FASTEPD=1
+        OPENDISPLAY_USE_TINFL=0)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${target} PRIVATE od_shared)
+endfunction()
+
+od_add_cardstore_test(od_esp32_cardstore_test)
+od_add_cardstore_test(od_esp32_cardstore_guard_test)
+target_compile_definitions(od_esp32_cardstore_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+foreach(card_test IN ITEMS guard_transfer_loss guard_erase_loss guard_abort guard_magic_loss)
+    add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_guard_test ${card_test})
+endforeach()
+
 foreach(card_test IN ITEMS list upload upload_magic erase_magic display cache remount
                            sleep_identity sleep_identity_dropped
                            reset interrupted deferred_boot read_only display_heap slideshow_heap
@@ -2006,3 +2021,23 @@ add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
     ../../targets/nordic-zephyr/src/od_smp_lock.c)
 target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
 add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
+
+add_executable(od_esp32_sd_latch_test
+    esp32_sd_latch_test.cpp
+    ../../targets/esp32-idf/hal/od_hal_gpio.c
+    ../../targets/esp32-idf/src/od_sd_removal_latch.cpp)
+target_include_directories(od_esp32_sd_latch_test PRIVATE
+    fake_esp32_sd_latch fake_esp32
+    ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_latch_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+target_link_libraries(od_esp32_sd_latch_test PRIVATE Threads::Threads)
+add_test(NAME esp32_sd_latch COMMAND od_esp32_sd_latch_test)
+add_test(NAME esp32_sd_latch_foreign_service COMMAND od_esp32_sd_latch_test foreign-service)
+
+add_executable(od_esp32_sd_power_cut_test
+    esp32_sd_power_cut_test.cpp od_log_test_stub.c
+    ../../targets/esp32-idf/src/power_latch.cpp)
+target_include_directories(od_esp32_sd_power_cut_test PRIVATE fake_esp32
+    ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_power_cut_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+add_test(NAME esp32_sd_power_cut COMMAND od_esp32_sd_power_cut_test)

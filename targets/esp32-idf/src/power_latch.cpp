@@ -15,6 +15,10 @@
 #include "od_action.h"
 #include "od_slideshow.h"
 #include "od_slideshow_esp.h"
+#include "od_sd_esp.h"
+#if OD_SD_TRANSACTION_GUARD
+#include "od_watchdog_app.h"
+#endif
 
 #include "od_hal_gpio.h"
 #include "od_esp_gpio_range.h"
@@ -65,6 +69,20 @@ inline void padHold(uint8_t pin) {
 // hold-for-sleep path deliberately does not -- kept distinct rather than merged,
 // so the ESP32 call sequences stay byte-for-byte what they were).
 inline void padIsolateAndHold(uint8_t pin) {
+#if OD_SD_TRANSACTION_GUARD
+    if (!od_sd_esp_guard_quiesce()) {
+        /* The rail has been cut. If USB keeps the CPU alive, park with the
+         * latch held low until the detect IRQ can safely be handed back. */
+        padHold(pin);
+        od_log_warn("Power off: waiting for SD detect IRQ to drain");
+        do {
+            od_watchdog_app_service();
+            od_hal_delay_ms(50u);
+        } while (!od_sd_esp_guard_quiesce());
+        esp_sleep_config_gpio_isolate();
+        return;
+    }
+#endif
     esp_sleep_config_gpio_isolate();
     padHold(pin);
 }
@@ -127,6 +145,9 @@ void dffLatchEngage() {
 }
 
 void dffLatchRelease() {
+#if OD_SD_TRANSACTION_GUARD
+    od_sd_esp_discard_for_power_cut();
+#endif
 #if OD_CAP_SLIDESHOW
     if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
 #endif
@@ -145,6 +166,9 @@ void dffLatchRelease() {
 // --- MOSFET latch -------------------------------------------------------------
 
 [[noreturn]] void powerOff() {
+#if OD_SD_TRANSACTION_GUARD
+    od_sd_esp_discard_for_power_cut();
+#endif
     const uint8_t latch = latchPin();
     if (hasButton()) {
         od_hal_gpio_config_input((uint8_t)buttonPin(), true, false);

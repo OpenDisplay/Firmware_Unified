@@ -1258,6 +1258,11 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         lastActivityMs = od_hal_uptime_ms();
         return SleepRefusal::Policy;
     }
+#if OD_SD_TRANSACTION_GUARD
+    if (!od_sd_esp_guard_quiesce()) {
+        return SleepRefusal::Busy;
+    }
+#endif
     // Panel power-down MUST sit below every early-return above (including the
     // ORDER IS NORMATIVE (CONNECTION_POLICY 7e row 3): gate admission, THEN abort,
     // THEN take the stack down.
