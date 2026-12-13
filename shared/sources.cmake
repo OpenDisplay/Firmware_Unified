@@ -328,6 +328,11 @@ set(OD_SHARED_SOURCES_APP_IMGSTORE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_imgstore.c"
 )
 
+# APP_RAW_RECOVERY needs the dedicated recovery-key and owned raw-media hooks.
+set(OD_SHARED_SOURCES_APP_RAW_RECOVERY
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_raw_recovery.c"
+)
+
 # HAL_SPI_NOR implements those calls for external flash over shared/hal/od_hal_spi.h.
 set(OD_SHARED_SOURCES_HAL_SPI_NOR
     "${CMAKE_CURRENT_LIST_DIR}/core/od_flash_nor.c"
