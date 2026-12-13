@@ -3,6 +3,7 @@
 
 #include "od_boot_screen.h"
 #include "od_display_app.h"
+#include "od_store_display.h"
 #include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_cfg.h"
@@ -119,6 +120,9 @@ static od_display_rc_t open_pass(const struct DisplayConfig *d, const od_color_g
     if (!od_drive_app_panel_up(d)) {
         return OD_DISPLAY_PANEL;
     }
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_forget_glass();
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     const bool started = kind == SESSION_FULL ? od_epd_cfg_begin_pass_with_fast_tail()
                                              : od_epd_cfg_begin_pass(0u);

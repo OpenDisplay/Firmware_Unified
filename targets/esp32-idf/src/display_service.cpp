@@ -36,6 +36,7 @@
 #include "od_flash_app.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
+#include "od_store_display.h"
 #include "od_store_esp.h"
 #include "od_slideshow.h"
 #include "esp_heap_caps.h"
@@ -1156,7 +1157,7 @@ static bool displayHardwareBusy(void) {
 
 bool displayConfigBusy(void) {
     // A deferred boot draw reads the config when it runs.
-    return displayHardwareBusy() || pendingSlot >= 0;
+    return displayHardwareBusy() || displaySlotPending();
 }
 
 /* A GRAY16-flagged controller takes a FastEPD 4-bpp framebuffer whatever the scheme says. */
@@ -1551,22 +1552,40 @@ extern "C" bool od_display_from_slot_arm(uint8_t index) {
     if (pendingSlot >= 0) {
         od_action_slot_done(od_hal_uptime_ms());
     }
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_drop();
+#endif
     pendingSlot = index;
     return true;
 }
 
+#if OD_CAP_STORE_DISPLAY
+extern "C" bool od_store_display_app_legacy_pending(void) {
+    return pendingSlot >= 0;
+}
+#endif
+
 bool displaySlotPending(void) {
+#if OD_CAP_STORE_DISPLAY
+    if (od_store_display_pending()) return true;
+#endif
     return pendingSlot >= 0;
 }
 
 void displayDropPendingSlot(void) {
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_drop();
+#endif
     pendingSlot = -1;
 }
 
 void displayServicePendingSlot(void) {
-    if (pendingSlot < 0 || od_txq_depth() != 0u || displayHardwareBusy()) {
+    if (!displaySlotPending() || od_txq_depth() != 0u || displayHardwareBusy()) {
         return;
     }
+#if OD_CAP_STORE_DISPLAY
+    if (od_store_display_service() || pendingSlot < 0) return;
+#endif
 #if OD_CAP_WAKE_ACTION
     if (WakeActions::cancelOnAdmission()) return;
 #endif

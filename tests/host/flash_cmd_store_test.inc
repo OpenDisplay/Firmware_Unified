@@ -2,6 +2,13 @@
 #include "od_hal_crypto.h"
 #include "od_sec2_app.h"
 #include "od_store_inventory_app.h"
+#if OD_CAP_STORE_DISPLAY
+#include "od_action.h"
+#include "od_store_display.h"
+#include "od_hal_i2c.h"
+#include "opendisplay_sensor_npm1300.h"
+#include "protocol_pending.h"
+#endif
 
 static const od_store_binding_t s_inventory_bindings[] = {
     { .id = 0xFEu, .kind = OD_STORE_KIND_INTERNAL },
@@ -16,6 +23,16 @@ static uint8_t s_inventory_snapshot_error, s_inventory_open_error, s_inventory_c
 static uint8_t s_inventory_read_error_index;
 static unsigned s_inventory_snapshots, s_inventory_opens, s_inventory_closes, s_inventory_reads;
 static bool s_inventory_open;
+#if OD_CAP_STORE_DISPLAY
+#define DISPLAY_TEST_DIGEST UINT32_C(0x10203040)
+enum { DISPLAY_TEST_SLOT = 5u, DISPLAY_TEST_REQUEST_SIZE = 21u };
+static bool s_display_fixture;
+static od_store_inventory_snapshot_t s_inventory_peer;
+static uint8_t s_inventory_open_id;
+static uint8_t s_display_detail_role, s_display_detail_availability;
+static uint8_t s_display_detail_passes = 1u;
+static uint32_t s_display_detail_fingerprint;
+#endif
 #if OD_CAP_STORE_RESET_REPORT
 static unsigned s_inventory_reports;
 static uint64_t s_inventory_epoch;
@@ -35,6 +52,12 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
     if (s_inventory_snapshot_error != 0u) {
         return s_inventory_snapshot_error;
     }
+#if OD_CAP_STORE_DISPLAY
+    if (s_display_fixture && binding->id == 0xFEu) {
+        *out = s_inventory_peer;
+        return 0u;
+    }
+#endif
     switch (binding->id) {
     case 7u:
         *out = s_inventory_raw;
@@ -56,7 +79,16 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
     ++s_inventory_opens;
-    CHECK(!s_inventory_open && binding->id == 7u && proof == s_inventory_raw.proof);
+#if OD_CAP_STORE_DISPLAY
+    if (s_display_fixture) {
+        CHECK(!s_inventory_open && (binding->id == 7u || binding->id == 0xFEu));
+        CHECK(proof == (binding->id == 7u ? s_inventory_raw.proof : s_inventory_peer.proof));
+        s_inventory_open_id = binding->id;
+    } else
+#endif
+    {
+        CHECK(!s_inventory_open && binding->id == 7u && proof == s_inventory_raw.proof);
+    }
     s_inventory_open = s_inventory_open_error == 0u;
     return s_inventory_open_error;
 }
@@ -77,6 +109,15 @@ bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
         return false;
     }
     *out = (od_store_slot_t){ .state = OD_SLOT_FREE };
+#if OD_CAP_STORE_DISPLAY
+    if (s_display_fixture && index == DISPLAY_TEST_SLOT) {
+        *out = (od_store_slot_t){
+            .state = OD_SLOT_VALID, .digest = DISPLAY_TEST_DIGEST,
+            .width = 8u, .height = 2u, .colour_scheme = OD_COLOR_SCHEME_MONO, .payload_len = 2u,
+        };
+        return true;
+    }
+#endif
     if (index == 238u) {
         out->state = OD_SLOT_VALID;
         out->digest = UINT32_C(0x10203040);
@@ -93,6 +134,22 @@ bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DET
         0xA0u, 0x90u, 0x70u, 0x50u, 0x14u, 0x1Du,
     };
     ++s_inventory_reads;
+#if OD_CAP_STORE_DISPLAY
+    if (s_display_fixture) {
+        const uint8_t image_detail[] = {
+            index, OD_SLOT_VALID, s_display_detail_role, index,
+            s_display_detail_role == OD_STORE_DISPLAY_HEAD ? 1u : 0u,
+            s_display_detail_passes, OD_COLOR_SCHEME_MONO, s_display_detail_availability,
+            0x40u, 0x30u, 0x20u, 0x10u,
+            (uint8_t)s_display_detail_fingerprint, (uint8_t)(s_display_detail_fingerprint >> 8u),
+            (uint8_t)(s_display_detail_fingerprint >> 16u),
+            (uint8_t)(s_display_detail_fingerprint >> 24u), 0x7Fu, 0x7Fu,
+        };
+        CHECK(s_inventory_open && s_inventory_open_id == 0xFEu && index == DISPLAY_TEST_SLOT);
+        memcpy(out, image_detail, sizeof image_detail);
+        return true;
+    }
+#endif
     CHECK(s_inventory_open && index == detail[0]);
     memcpy(out, detail, sizeof detail);
     return true;
@@ -397,6 +454,10 @@ static void test_store_inventory(od_reply_t rp)
     s_sealed = true;
     STORE_EXCHANGE("\x00\x58\x05\x07\x11\x22\x33\x44\x55\x66\x77\x88",
                    "\xFF\x58\x02\x05");
+#if !OD_CAP_STORE_DISPLAY
+    STORE_EXCHANGE("\x00\x58\x09\x07\x11\x22\x33\x44\x55\x66\x77\x88\x05"
+                   "\x40\x30\x20\x10\x00\x00\x00\x00", "\xFF\x58\x02\x09");
+#endif
     s_sealed = false;
     STORE_EXCHANGE("\x00\x58\x04\x07\x00\x00\x00\x00\x00\x00\x00\x00\xEF",
                    "\xFF\x58\x01\x04");
@@ -439,6 +500,411 @@ static void test_store_inventory(od_reply_t rp)
     CHECK(s_saves == saves && s_reloads == reloads && s_wakes == wakes);
     CHECK(!s_inventory_open && s_inventory_closes != 0u);
 }
+
+#if OD_CAP_STORE_DISPLAY
+static bool s_display_busy, s_display_prepare_fail;
+static bool s_display_invalidate_in_prepare, s_display_invalidate_in_draw;
+static unsigned s_display_checks, s_display_prepares, s_display_passes, s_display_finishes;
+static unsigned s_display_fail_pass, s_display_next_pass, s_display_completions;
+static uint32_t s_display_completion_ms, s_display_pass_ms, s_display_finish_ms;
+static uint8_t s_display_staged_store, s_display_last_draw;
+
+void od_action_slot_done(uint32_t now_ms)
+{
+    CHECK(now_ms == od_hal_uptime_ms() && !s_inventory_open);
+    s_display_completion_ms = now_ms;
+    ++s_display_completions;
+}
+
+bool od_store_display_app_busy(void)
+{
+    return s_display_busy;
+}
+
+uint8_t od_store_display_app_check(const od_store_display_identity_t *image)
+{
+    ++s_display_checks;
+    CHECK(s_inventory_open && s_inventory_open_id == image->ref.store_id);
+    CHECK(image->ref.slot == DISPLAY_TEST_SLOT);
+    return 0u;
+}
+
+bool od_store_display_app_prepare(const od_store_display_identity_t *image)
+{
+    ++s_display_prepares;
+    CHECK(s_inventory_open && s_inventory_open_id == image->ref.store_id);
+    CHECK(s_display_staged_store == 0u && !s_raw_spi_active);
+    s_display_staged_store = s_inventory_open_id;
+    s_display_next_pass = 0u;
+    if (s_display_invalidate_in_prepare) {
+        od_store_display_invalidate(image->ref.store_id, image->proof);
+    }
+    return !s_display_prepare_fail;
+}
+
+bool od_store_display_app_draw_pass(const od_store_display_identity_t *image, uint8_t pass)
+{
+    od_store_display_identity_t glass;
+
+    ++s_display_passes;
+    CHECK(s_inventory_open && s_inventory_open_id == image->ref.store_id && !s_raw_spi_active);
+    CHECK(s_display_staged_store == image->ref.store_id && pass == s_display_next_pass);
+    ++s_display_next_pass;
+    CHECK(!od_store_display_glass(&glass));
+    s_display_last_draw = s_display_staged_store;
+    s_now_ms += s_display_pass_ms;
+    if (s_display_invalidate_in_draw) {
+        od_store_display_invalidate(image->ref.store_id, image->proof);
+    }
+    return pass + 1u != s_display_fail_pass;
+}
+
+void od_store_display_app_finish(void)
+{
+    ++s_display_finishes;
+    CHECK(s_display_staged_store != 0u && s_inventory_open_id == s_display_staged_store &&
+          s_inventory_open);
+    s_display_staged_store = 0u;
+    s_now_ms += s_display_finish_ms;
+}
+
+static void read_display_binding(const od_reply_t *rp, uint8_t id,
+                                 uint8_t token[OD_STORE_BINDING_SIZE], bool display)
+{
+    const uint8_t info[] = { 0u, 0x58u, 0x02u, id };
+    CHECK(send_store(rp, true, od_span_make(info, sizeof info)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u && s_reply_len == 34u + OD_SEC2_D2H_OVERHEAD);
+    const uint8_t *reply = s_reply + OD_SEC2_D2H_OVERHEAD;
+    CHECK(reply[3] == id && ((reply[8] & (OD_STORE_FLAG_DISPLAY >> 8u)) != 0u) == display);
+    memcpy(token, reply + 26u, OD_STORE_BINDING_SIZE);
+}
+
+static void expect_display(const od_reply_t *rp, const uint8_t request[DISPLAY_TEST_REQUEST_SIZE],
+                           uint8_t error)
+{
+    uint8_t reply[13] = { 0u, 0x58u, 0x09u };
+
+    memcpy(reply + 3u, request + 3u, 10u);
+    if (error != 0u) {
+        reply[0] = 0xFFu;
+        reply[2] = error;
+        reply[3] = 0x09u;
+    }
+    expect_store(rp, s_sealed, od_span_make(request, DISPLAY_TEST_REQUEST_SIZE),
+                 od_span_make(reply, error == 0u ? sizeof reply : 4u));
+}
+
+static void expect_glass(uint8_t id, uint8_t role, uint32_t fingerprint)
+{
+    od_store_display_identity_t glass = { 0 };
+
+    CHECK(od_store_display_glass(&glass));
+    CHECK(glass.ref.store_id == id && glass.ref.slot == DISPLAY_TEST_SLOT);
+    CHECK(glass.proof == (id == 7u ? s_inventory_raw.proof : s_inventory_peer.proof));
+    CHECK(glass.digest == DISPLAY_TEST_DIGEST && glass.role == role &&
+          glass.fingerprint == fingerprint);
+}
+
+static unsigned s_hibernate_writes;
+
+void k_msleep(int32_t ms)
+{
+    CHECK(ms == 1);
+}
+
+int od_hal_i2c_write(uint8_t bus_id, uint8_t addr7, const uint8_t *data, uint16_t len)
+{
+    CHECK(bus_id == 1u && addr7 == 0x6Bu && len >= 3u);
+    ++s_hibernate_writes;
+    if (data[0] == 0x0Bu) {
+        CHECK(s_hibernate_writes == 3u && data[1] == 0u && data[2] == 1u);
+        CHECK(!od_store_display_pending());
+    } else {
+        CHECK(s_hibernate_writes < 3u && data[0] == 0x07u);
+        CHECK(od_store_display_pending());
+    }
+    return OD_HAL_I2C_OK;
+}
+
+static void test_store_display(od_reply_t rp)
+{
+    uint8_t raw[DISPLAY_TEST_REQUEST_SIZE] = {
+        0u, 0x58u, 0x09u, 7u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+        DISPLAY_TEST_SLOT, 0x40u, 0x30u, 0x20u, 0x10u,
+    };
+    uint8_t peer[DISPLAY_TEST_REQUEST_SIZE];
+    const unsigned programs = s_program_attempts, erases = s_erase_attempts;
+    const unsigned legacy_refreshes = s_refreshes;
+    od_store_display_identity_t glass;
+
+    s_display_fixture = true;
+    CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
+                                 sizeof s_inventory_bindings / sizeof s_inventory_bindings[0], 7u));
+    od_slideshow_reset();
+    s_inventory_raw = (od_store_inventory_snapshot_t){
+        .proof = 42u, .flags = OD_STORE_FLAG_DISPLAY | OD_STORE_FLAG_SLOT_LIST,
+        .slot_count = 8u, .state = OD_STORE_STATE_READ_ONLY,
+    };
+    s_inventory_peer = s_inventory_raw;
+    s_inventory_peer.flags |= OD_STORE_FLAG_SLOT_DETAIL | OD_STORE_FLAG_ADOPTED;
+
+    CASE("qualified DISPLAY requires the sealed owner and adoption");
+    const unsigned snapshots = s_inventory_snapshots;
+    const unsigned opens = s_inventory_opens;
+    STORE_EXCHANGE("\x00\x58\x09", "\xFF\x58\x06\x09");
+    CHECK(s_inventory_snapshots == snapshots && s_inventory_opens == opens);
+    s_sealed = true;
+    STORE_EXCHANGE("\x00\x58\x09", "\xFF\x58\x01\x09");
+    read_display_binding(&rp, raw[3], &raw[4], false);
+    expect_display(&rp, raw, OD_ERR_STORE_FORBIDDEN);
+    CHECK(s_inventory_opens == opens && !od_store_display_pending());
+
+    s_inventory_raw.flags |= OD_STORE_FLAG_ADOPTED;
+    read_display_binding(&rp, raw[3], &raw[4], true);
+    memcpy(peer, raw, sizeof peer);
+    peer[3] = 0xFEu;
+    read_display_binding(&rp, peer[3], &peer[4], true);
+
+    CASE("qualified DISPLAY queues while its ACK is backpressured");
+    s_radio_retry = true;
+    CHECK(send_store(&rp, true, od_span_make(raw, sizeof raw)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 0u && od_txq_depth() == 1u && od_store_display_pending());
+    CHECK(s_display_completions == 0u && opendisplay_display_config_busy());
+    CHECK(od_slideshow_cursor() == DISPLAY_TEST_SLOT && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    opendisplay_display_service();
+    CHECK(od_store_display_pending() && s_display_prepares == 0u);
+    s_radio_retry = false;
+    CHECK(od_txq_process() == 1u);
+    CHECK(s_reply_len == 13u + OD_SEC2_D2H_OVERHEAD &&
+          memcmp(s_reply + OD_SEC2_D2H_OVERHEAD, raw, 13u) == 0);
+
+    CASE("raw SPI defers the pending draw and a refused DISPLAY preserves it");
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    const unsigned opens_during_raw = s_inventory_opens;
+    expect_display(&rp, peer, OD_ERR_STORE_BUSY);
+    CHECK(s_inventory_opens == opens_during_raw && od_store_display_pending());
+    opendisplay_display_service();
+    CHECK(od_store_display_pending() && s_display_prepares == 0u);
+    opendisplay_display_spi_raw_close();
+    CHECK(!s_raw_spi_active && !s_inventory_open);
+
+    s_display_busy = true;
+    expect_display(&rp, peer, OD_ERR_STORE_BUSY);
+    CHECK(!od_store_display_service() && od_store_display_pending());
+    s_display_busy = false;
+    peer[13] ^= 1u;
+    expect_display(&rp, peer, OD_ERR_STORE_CONFLICT);
+    peer[13] ^= 1u;
+    opendisplay_display_service();
+    CHECK(!od_store_display_pending() && !opendisplay_display_config_busy());
+    CHECK(s_display_last_draw == 7u && s_display_passes == 1u && s_display_finishes == 1u &&
+          s_display_completions == 1u);
+    CHECK(od_slideshow_panel_slot() == DISPLAY_TEST_SLOT);
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+
+    CASE("the same slot and digest on a legacy-map store changes glass identity");
+    s_display_detail_availability = 8u;
+    expect_display(&rp, peer, 0u);
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+    CHECK(od_store_display_service() && s_display_last_draw == 0xFEu && s_display_passes == 2u);
+    CHECK(od_slideshow_cursor() == DISPLAY_TEST_SLOT && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    expect_glass(0xFEu, OD_STORE_DISPLAY_ORDINARY, 0u);
+
+    CASE("media replacement after ACK drops the draw before storage access and panel work");
+    expect_display(&rp, raw, 0u);
+    ++s_inventory_raw.proof;
+    const unsigned opens_after_ack = s_inventory_opens;
+    const unsigned prepares_after_ack = s_display_prepares;
+    CHECK(od_store_display_service() && !od_store_display_pending());
+    CHECK(s_inventory_opens == opens_after_ack && s_display_prepares == prepares_after_ack);
+    expect_glass(0xFEu, OD_STORE_DISPLAY_ORDINARY, 0u);
+    expect_display(&rp, raw, OD_ERR_STORE_STALE);
+    read_display_binding(&rp, raw[3], &raw[4], true);
+
+    CASE("failed staging preserves glass and releases storage and staging ownership");
+    expect_display(&rp, raw, 0u);
+    s_display_prepare_fail = true;
+    const unsigned finishes_before_fail = s_display_finishes;
+    CHECK(od_store_display_service() && !od_store_display_pending());
+    CHECK(s_display_passes == 2u && s_display_finishes == finishes_before_fail + 1u &&
+          s_display_staged_store == 0u && !s_inventory_open);
+    expect_glass(0xFEu, OD_STORE_DISPLAY_ORDINARY, 0u);
+    s_display_prepare_fail = false;
+
+    CASE("DISPLAY checks named-head availability and the fingerprint before queueing");
+    s_display_detail_role = OD_STORE_DISPLAY_HEAD;
+    s_display_detail_passes = 3u;
+    s_display_detail_fingerprint = UINT32_C(0x78563412);
+    expect_display(&rp, peer, OD_ERR_STORE_CONFLICT);
+    peer[17] = 0x12u;
+    peer[18] = 0x34u;
+    peer[19] = 0x56u;
+    peer[20] = 0x78u;
+    s_display_detail_availability = 4u;
+    expect_display(&rp, peer, OD_ERR_STORE_UNAVAILABLE);
+    s_display_detail_availability = 0u;
+
+    CASE("a queued named image rechecks the fingerprint before staging");
+    expect_display(&rp, peer, 0u);
+    ++s_display_detail_fingerprint;
+    const unsigned prepares_before_change = s_display_prepares;
+    CHECK(od_store_display_service() && !od_store_display_pending());
+    CHECK(s_display_prepares == prepares_before_change);
+    --s_display_detail_fingerprint;
+
+    CASE("a failed last pass leaves glass unknown and releases staging");
+    expect_display(&rp, peer, 0u);
+    s_display_fail_pass = 3u;
+    CHECK(od_store_display_service() && !od_store_display_pending());
+    CHECK(s_display_passes == 5u && !od_store_display_glass(&glass));
+    CHECK(s_display_staged_store == 0u && !s_inventory_open);
+
+    CASE("multipass glass identity is published only after all passes complete");
+    s_display_fail_pass = 0u;
+    expect_display(&rp, peer, 0u);
+    CHECK(od_store_display_service() && !od_store_display_pending());
+    CHECK(s_display_passes == 8u && s_display_finishes == s_display_prepares);
+    expect_glass(0xFEu, OD_STORE_DISPLAY_HEAD, s_display_detail_fingerprint);
+
+    CASE("Nordic raw SPI ownership clears previously confirmed glass identity");
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    CHECK(!od_store_display_glass(&glass));
+    opendisplay_display_spi_raw_close();
+    CHECK(!s_raw_spi_active && !od_store_display_glass(&glass));
+
+    CASE("an ordinary DISPLAY outside store geometry conflicts, while F0 is malformed");
+    raw[12] = 0xEFu;
+    expect_display(&rp, raw, OD_ERR_STORE_CONFLICT);
+    raw[12] = 0xF0u;
+    expect_display(&rp, raw, OD_ERR_STORE_MALFORMED);
+    raw[12] = DISPLAY_TEST_SLOT;
+
+    CASE("reply budget and ACK queue failures preserve an accepted draw");
+    expect_display(&rp, raw, 0u);
+    const unsigned completions_before_refusal = s_display_completions;
+    s_mtu = 32u;
+    expect_display(&rp, peer, OD_ERR_STORE_MTU);
+    s_mtu = 247u;
+    od_tx_reservation_t spent = {0};
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(rp, &spent, sizeof peer + OD_SEC2_H2D_MIN, true);
+    CHECK(od_cmd_store(&ctx, od_span_make(peer + 2u, sizeof peer - 2u)) == OD_CMD_NACK);
+    CHECK(od_txq_depth() == 0u && od_store_display_pending());
+    CHECK(s_display_completions == completions_before_refusal);
+    opendisplay_display_service();
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+
+    CASE("replacing a qualified queue entry completes both requests and draws only the replacement");
+    const unsigned completions_before_replace = s_display_completions;
+    const unsigned passes_before_replace = s_display_passes;
+    s_now_ms = 1000u;
+    s_display_pass_ms = 250u;
+    s_display_finish_ms = 125u;
+    expect_display(&rp, raw, 0u);
+    expect_display(&rp, peer, 0u);
+    CHECK(s_display_completions == completions_before_replace + 1u &&
+          s_display_completion_ms == 1000u);
+    opendisplay_display_service();
+    CHECK(s_display_completions == completions_before_replace + 2u &&
+          s_display_completion_ms == 1875u);
+    CHECK(s_display_passes == passes_before_replace + 3u && s_display_last_draw == 0xFEu);
+    s_display_pass_ms = 0u;
+    s_display_finish_ms = 0u;
+    expect_glass(0xFEu, OD_STORE_DISPLAY_HEAD, s_display_detail_fingerprint);
+
+    CASE("discovering changed media invalidates its queued draw and glass");
+    expect_display(&rp, peer, 0u);
+    const unsigned completions_before_info = s_display_completions;
+    ++s_inventory_peer.proof;
+    read_display_binding(&rp, peer[3], &peer[4], true);
+    CHECK(s_display_completions == completions_before_info + 1u);
+    CHECK(!od_store_display_pending() && !od_store_display_glass(&glass));
+
+    CASE("invalidation during preparation prevents the first display pass");
+    expect_display(&rp, raw, 0u);
+    s_display_invalidate_in_prepare = true;
+    const unsigned passes_before_invalidate = s_display_passes;
+    opendisplay_display_service();
+    CHECK(s_display_passes == passes_before_invalidate && !od_store_display_glass(&glass));
+    CHECK(s_display_staged_store == 0u && !s_inventory_open);
+    s_display_invalidate_in_prepare = false;
+
+    CASE("invalidation during the first pass prevents remaining passes and glass publication");
+    expect_display(&rp, peer, 0u);
+    s_display_invalidate_in_draw = true;
+    opendisplay_display_service();
+    CHECK(s_display_passes == passes_before_invalidate + 1u && !od_store_display_glass(&glass));
+    CHECK(s_display_staged_store == 0u && !s_inventory_open);
+    s_display_invalidate_in_draw = false;
+
+    CASE("IO and lost continuity at close prevent publishing a completed draw");
+    const uint8_t close_errors[] = { OD_ERR_STORE_IO, OD_ERR_STORE_STALE };
+    for (size_t i = 0u; i < sizeof close_errors; ++i) {
+        expect_display(&rp, raw, 0u);
+        s_inventory_close_error = close_errors[i];
+        const unsigned completed_passes = s_display_passes;
+        opendisplay_display_service();
+        CHECK(s_display_passes == completed_passes + 1u && !od_store_display_glass(&glass));
+        CHECK(!s_inventory_open && s_display_staged_store == 0u);
+        s_inventory_close_error = 0u;
+    }
+
+    CHECK(s_display_checks != 0u && s_refreshes == legacy_refreshes &&
+          s_program_attempts == programs && s_erase_attempts == erases);
+
+    CASE("a Nordic legacy redraw supersedes queued qualified work and clears qualified glass");
+    ++s_inventory_raw.proof;
+    read_display_binding(&rp, raw[3], &raw[4], true);
+    expect_display(&rp, raw, 0u);
+    opendisplay_display_service();
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+    expect_display(&rp, peer, 0u);
+    s_sealed = false;
+    od_flash_store_mount();
+    od_flash_store_wake();
+    CHECK(od_store_begin(DISPLAY_TEST_SLOT, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof s_frame));
+    CHECK(od_store_write(s_frame, sizeof s_frame) && od_store_finish(NULL));
+    od_flash_store_sleep();
+    const uint8_t legacy_slot = DISPLAY_TEST_SLOT;
+    EXPECT(od_cmd_app_flash_display, od_span_make(&legacy_slot, 1u),
+           OD_CMD_OK, 0u, 0x4Bu, DISPLAY_TEST_SLOT);
+    CHECK(!od_store_display_pending() && opendisplay_display_config_busy());
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+    s_sealed = true;
+    const unsigned opens_with_legacy_pending = s_inventory_opens;
+    expect_display(&rp, peer, OD_ERR_STORE_BUSY);
+    CHECK(s_inventory_opens == opens_with_legacy_pending && !od_store_display_pending());
+    opendisplay_display_service();
+    CHECK(s_refreshes == legacy_refreshes + 1u && !od_store_display_glass(&glass));
+
+    CASE("legacy slideshow refresh reporting clears qualified glass evidence");
+    expect_display(&rp, raw, 0u);
+    opendisplay_display_service();
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+    od_slideshow_note_refresh(true, DISPLAY_TEST_SLOT, DISPLAY_TEST_DIGEST);
+    CHECK(od_slideshow_panel_slot() == DISPLAY_TEST_SLOT && !od_store_display_glass(&glass));
+
+    CASE("Nordic explicit hibernate cancels pending work only when a PMIC can be addressed");
+    expect_display(&rp, raw, 0u);
+    const unsigned completions_before_hibernate = s_display_completions;
+    const unsigned passes_before_hibernate = s_display_passes;
+    opendisplay_sensor_npm1300_enter_hibernate();
+    CHECK(s_hibernate_writes == 0u && od_store_display_pending());
+    s_cfg.sensor_count = 1u;
+    s_cfg.sensors[0] = (struct SensorData){ .sensor_type = OD_SENSOR_TYPE_NPM1300,
+                                           .bus_id = 0xFFu };
+    opendisplay_sensor_npm1300_enter_hibernate();
+    CHECK(s_hibernate_writes == 0u && od_store_display_pending());
+    s_cfg.sensors[0].bus_id = 1u;
+    opendisplay_sensor_npm1300_enter_hibernate();
+    s_cfg.sensor_count = 0u;
+    CHECK(s_hibernate_writes == 3u && !od_store_display_pending());
+    CHECK(s_display_completions == completions_before_hibernate + 1u);
+    opendisplay_display_service();
+    CHECK(s_display_passes == passes_before_hibernate);
+    s_display_fixture = false;
+    s_sealed = false;
+}
+#endif
 
 #undef STORE_TEST_CAPS
 #undef STORE_EXCHANGE

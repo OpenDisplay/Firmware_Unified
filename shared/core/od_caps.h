@@ -77,6 +77,12 @@
 #if OD_CAP_STORE_RESET_REPORT && !OD_CAP_STORE_INVENTORY
 #error "Store reset reporting requires store inventory"
 #endif
+#ifndef OD_CAP_STORE_DISPLAY
+#define OD_CAP_STORE_DISPLAY 0
+#endif
+#if OD_CAP_STORE_DISPLAY && !OD_CAP_STORE_INVENTORY
+#error "Qualified display requires store inventory"
+#endif
 
 /* Durable store identity and reset evidence; requires a reset-surviving NVS object. */
 #ifndef OD_STORE_RECORDS

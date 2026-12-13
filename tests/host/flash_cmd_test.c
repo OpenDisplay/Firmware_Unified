@@ -306,13 +306,14 @@ bool od_flash_nor_program_page_sync(uint32_t addr, const uint8_t *src, uint32_t 
 void _od_log(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 
 #if OD_TEST_NORDIC
-static const struct od_config s_cfg = {
+static struct od_config s_cfg = {
     .loaded = true,
     .display_count = 1,
     .displays = {{ .pixel_width = 8u, .pixel_height = 2u, .color_scheme = OD_COLOR_SCHEME_MONO }},
 };
 static bool s_panel_active, s_panel_write_fail, s_raw_spi_active;
 static unsigned s_refreshes, s_raw_sleeps, s_claim_refreshes;
+static uint32_t s_now_ms;
 
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
 int od_hal_spi_open(const od_hal_spi_pins_t *pins) { (void)pins; return OD_HAL_SPI_OK; }
@@ -401,7 +402,7 @@ bool od_epd_spi_fault_reset(void) { return true; }
 void opendisplay_touch_resume_after_refresh(void) { }
 void od_watchdog_app_phase(uint8_t phase) { (void)phase; }
 bool od_watchdog_app_safe_mode(void) { return false; }
-uint32_t od_hal_uptime_ms(void) { return 0u; }
+uint32_t od_hal_uptime_ms(void) { return s_now_ms; }
 void od_cmd_flush_before_refresh(void) { (void)od_txq_process(); }
 od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
@@ -1193,6 +1194,9 @@ int main(void)
     test_list_digests(rp, &pins);
 #if OD_CAP_STORE_INVENTORY
     test_store_inventory(rp);
+#if OD_CAP_STORE_DISPLAY
+    test_store_display(rp);
+#endif
 #endif
 #if !OD_TEST_NORDIC
     test_nor_config_selection();

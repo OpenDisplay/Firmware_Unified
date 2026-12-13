@@ -8,6 +8,7 @@
 #include "od_hal_crypto.h"
 #include "od_shuffle.h"
 #include "od_spi_raw_app.h"
+#include "od_store_display.h"
 #include "od_xfer.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
@@ -136,6 +137,9 @@ void od_slideshow_note_slot(uint8_t slot)
 #if OD_CAP_GROUP_SELECTION
 void od_slideshow_note_identity(uint8_t slot, const od_slideshow_identity_t *identity)
 {
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_forget_glass();
+#endif
     s_panel_known = slot < OD_STORE_SLOT_MAX && slot == s_cursor && identity_valid(identity);
     if (s_panel_known) {
         s_panel_identity = *identity;
@@ -172,6 +176,9 @@ void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata)
 #else
 void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 {
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_forget_glass();
+#endif
     s_panel_known = from_slot && slot < OD_STORE_SLOT_MAX && slot == s_cursor;
     if (s_panel_known) {
         s_panel_digest = digest;
