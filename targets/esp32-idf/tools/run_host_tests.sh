@@ -107,7 +107,7 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=undefined,address -I src \
 
 echo "==> raw ESP32 image-store probe: ASan + UBSan"
 g++ "${CXXFLAGS[@]}" -fsanitize=undefined,address -I tools/fake_flash_nor_esp \
-    tools/test_flash_nor_esp.cpp src/od_flash_nor_esp.cpp -o "$OUT/test_flash_nor_esp"
+    tools/test_flash_nor_esp.cpp hal/od_flash_nor_esp_probe.cpp -o "$OUT/test_flash_nor_esp"
 "$OUT/test_flash_nor_esp"
 
 echo "==> all host tests passed"

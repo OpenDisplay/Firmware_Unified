@@ -35,6 +35,7 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../vendor/fastepd/fastepd_a
 list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs_secure.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_log.c
+                           ${CMAKE_CURRENT_LIST_DIR}/../hal/od_flash_nor_esp_probe.cpp
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_gpio.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_time.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_i2c.c

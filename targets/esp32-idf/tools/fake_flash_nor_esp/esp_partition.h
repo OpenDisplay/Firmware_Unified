@@ -22,9 +22,6 @@ esp_partition_iterator_t esp_partition_find(int type, int subtype, const char *l
 esp_partition_iterator_t esp_partition_next(esp_partition_iterator_t it);
 const esp_partition_t *esp_partition_get(esp_partition_iterator_t it);
 void esp_partition_iterator_release(esp_partition_iterator_t it);
-const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label);
 esp_err_t esp_partition_read(const esp_partition_t *partition, size_t offset, void *out, size_t len);
-esp_err_t esp_partition_write(const esp_partition_t *partition, size_t offset, const void *src, size_t len);
-esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t offset, size_t len);
 
 #endif

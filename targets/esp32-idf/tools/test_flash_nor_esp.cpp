@@ -65,15 +65,6 @@ void esp_partition_iterator_release(esp_partition_iterator_t it)
     it->live = false;
 }
 
-const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label)
-{
-    auto it = esp_partition_find(type, subtype, label);
-    if (it == nullptr) return nullptr;
-    const auto *first = esp_partition_get(it);
-    esp_partition_iterator_release(it);
-    return first;
-}
-
 esp_err_t esp_flash_read_id(esp_flash_t *chip, uint32_t *id)
 {
     assert(chip == partition.flash_chip && chip == &main_flash);
@@ -120,18 +111,6 @@ esp_err_t esp_partition_read(const esp_partition_t *part, size_t offset, void *o
     ++reads;
     memset(out, 0xff, len);
     return read_result;
-}
-
-esp_err_t esp_partition_write(const esp_partition_t *, size_t, const void *, size_t)
-{
-    assert(false);
-    return ESP_FAIL;
-}
-
-esp_err_t esp_partition_erase_range(const esp_partition_t *, size_t, size_t)
-{
-    assert(false);
-    return ESP_FAIL;
 }
 
 static void reset()
