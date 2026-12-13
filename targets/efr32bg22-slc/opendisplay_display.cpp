@@ -944,8 +944,8 @@ static bool render_setup_screen(const struct GlobalConfig *cfg, enum od_setup_sc
   return render_screen(dc, c.line, c.n, c.big, c.qr ? c.url : nullptr, !full && !warning, warning);
 }
 
-/* One mode-0 pass: NORMAL is the boot screen, anything else a setup-family screen. Blocks for
- * the refresh. false = nothing was refreshed (no drive packets, mode 0 unavailable, no fit). */
+/* One mode-0 pass for the boot or setup screen. Report failure if the pass could not start,
+ * rendering failed, or the refresh tail latched a bus fault. */
 static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, uint32_t code)
 {
   bool ok;
@@ -972,18 +972,15 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
   ok = kind == OD_SETUP_SCREEN_NORMAL ? render_boot_screen(opendisplay_get_global_config())
                                       : render_setup_screen(opendisplay_get_global_config(), kind, code);
   if (!ok) {
-    OD_DIAG("[OD] boot screen did not fit; skipping refresh\r\n");
-    od_epd_shim_sleep();
-    display_power_set(false);
-    return false;
+    OD_DIAG("[OD] boot screen render failed; skipping refresh\r\n");
+  } else {
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+    /* BUSY can time out after the refresh command has reached the panel. */
+    ok = od_epd_shim_finish() || !od_epd_io_silabs()->faulted();
   }
-  /* finishPass runs the sequence tail: power-on, refresh, BUSY wait. The wait is inside it,
-   * so boot cannot proceed while the panel is still refreshing. */
-  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
-  (void)od_epd_shim_finish();
   od_epd_shim_sleep();
   display_power_set(false);
-  return true;
+  return ok;
 }
 
 extern "C" void opendisplay_display_boot_apply(void)
