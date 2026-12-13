@@ -1785,6 +1785,31 @@ add_test(NAME esp32_wake_sleep_wins COMMAND od_esp32_wake_action_test sleep)
 add_test(NAME esp32_wake_admission_wins COMMAND od_esp32_wake_action_test admission)
 add_test(NAME esp32_wake_late_admission COMMAND od_esp32_wake_action_test late_admission)
 
+# Run production setup() and loop() with a deterministic clock and device fakes.
+add_executable(od_esp32_main_loop_test esp32_main_loop_test.cpp
+    ../../shared/core/od_action.c
+    ../../shared/core/od_batt_low.c
+    ../../shared/core/od_cmd.c
+    ../../shared/core/od_rxq.c
+    ../../shared/core/od_txq.c
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../targets/esp32-idf/src/low_battery.cpp
+    ../../targets/esp32-idf/src/main.cpp
+    ../../targets/esp32-idf/src/wake_action.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_main_loop_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal
+    ../../targets/esp32-idf/ble ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_main_loop_test PRIVATE
+    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1)
+set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
+    -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
+target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
+foreach(loop_test IN ITEMS refresh low_battery host_at_expiry host_in_refresh)
+    add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
+endforeach()
+
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
 # allocation, and a failed init must switch the panel supplies off. fake_esp32's IT8951 model

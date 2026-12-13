@@ -1,0 +1,357 @@
+#include "ble_transport.h"
+#include "boot_screen.h"
+#include "buzzer_control.h"
+#include "communication.h"
+#include "config_parser.h"
+#include "device_control.h"
+#include "display_service.h"
+#include "encryption.h"
+#include "esp_heap_caps.h"
+#include "esp_sleep.h"
+#include "esp_system.h"
+#include "link_owner.h"
+#include "od_action.h"
+#include "od_action_app.h"
+#include "od_ble.h"
+#include "od_cfg_index.h"
+#include "od_check.h"
+#include "od_claim_app.h"
+#include "od_claim_mode.h"
+#include "od_config_read.h"
+#include "od_display_esp.h"
+#include "od_hal_gpio.h"
+#include "od_hal_radio.h"
+#include "od_hal_sleep.h"
+#include "od_hal_time.h"
+#include "od_health_app.h"
+#include "od_log.h"
+#include "od_sd_esp.h"
+#include "od_sec2.h"
+#include "od_sensor_bq27220.h"
+#include "od_smp.h"
+#include "od_watchdog_app.h"
+#include "power_latch.h"
+#include "rtc_pcf8563.h"
+#include "session_guard.h"
+#include "touch_input.h"
+#include "wake_button.h"
+
+#include <cstdlib>
+#include <cstring>
+
+void setup();
+void loop();
+extern bool woke_from_deep_sleep;
+extern bool advertising_timeout_active;
+extern struct od_config globalConfig;
+
+namespace {
+
+constexpr uint32_t batteryPollMs = 60000u;
+constexpr uint16_t wakeWindowMs = batteryPollMs;
+// Let the first loop take a periodic sample after the boot sample. The next
+// periodic sample is then due on the same pass that expires the WAKE window.
+constexpr uint32_t setupMs = batteryPollMs;
+constexpr uint32_t expiryMs = setupMs + wakeWindowMs;
+constexpr uint32_t regularSleepSeconds = 300u;
+constexpr uint32_t refreshMs = 16000u;
+
+const uint8_t wakeAction[] = {
+    14, OD_ACTION_TRIG_WAKE, 0, 0, 1, 2,
+    OD_EFF_DISPLAY_SLOT, 1, 0, 0,
+    OD_EFF_DISPLAY_SLOT, 2, 0, 0,
+};
+const od_cfg_entry_t actionTable = {OD_PKT_ACTION_TABLE, 0, 0, 0, sizeof wakeAction};
+
+enum class Admission { None, AfterWakePosted, DuringRefresh };
+Admission admission = Admission::None;
+LinkId client = {};
+bool connectEvent;
+uint32_t now = setupMs;
+bool lowVoltage;
+unsigned batterySamples;
+int pendingSlot = -1;
+unsigned refreshes;
+unsigned lowBatteryScreens;
+unsigned fullSetupLinks;
+uint64_t wakeTimerUs;
+
+struct DeepSleep {};
+
+void admitClient()
+{
+    CHECK(client.who == OWNER_NONE);
+    client = {OWNER_BLE, 7u, linkNextEpoch()};
+    const bool admitted = linkClaim(client);
+    CHECK(admitted);
+    connectEvent = true;
+}
+
+void startTimerWake()
+{
+    setup();
+    CHECK(woke_from_deep_sleep && advertising_timeout_active);
+    CHECK(batterySamples == 1u);
+    loop();
+    CHECK(refreshes == 0u && batterySamples == 2u);
+}
+
+void expireWindow()
+{
+    now = expiryMs - 1u;
+    loop();
+    CHECK(now == expiryMs && refreshes == 0u);
+}
+
+void expectSleep(uint32_t seconds)
+{
+    bool slept = false;
+    try {
+        loop();
+    } catch (const DeepSleep &) {
+        slept = true;
+    }
+    CHECK(slept);
+    CHECK(wakeTimerUs == seconds * 1000000ull);
+    CHECK(linkOwnerId().who == OWNER_TERMINAL);
+}
+
+void testWakeRefresh()
+{
+    startTimerWake();
+    expireWindow();
+    loop();
+    CHECK(refreshes == 1u && advertising_timeout_active);
+    expectSleep(regularSleepSeconds);
+    CHECK(refreshes == 2u && pendingSlot == -1 && lowBatteryScreens == 0u);
+}
+
+void testLowBatteryAtExpiry()
+{
+    lowVoltage = true;
+    startTimerWake();
+    expireWindow();
+    expectSleep(1800u);
+    CHECK(batterySamples == 3u && lowBatteryScreens == 1u);
+    CHECK(refreshes == 0u && od_action_stats()->fire_count == 0u && pendingSlot == -1);
+}
+
+void testHostAdmission(Admission timing, unsigned expectedRefreshes)
+{
+    startTimerWake();
+    expireWindow();
+    admission = timing;
+    loop();
+    CHECK(refreshes == expectedRefreshes);
+    CHECK(linkIsOwner(client) && fullSetupLinks == 1u && !advertising_timeout_active);
+    CHECK(!woke_from_deep_sleep && !od_action_busy() && wakeTimerUs == 0u);
+    loop();
+    CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 1;
+    CASE(argv[1]);
+    if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
+    else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
+    else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
+    else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
+    else return 1;
+    return OD_CHECK_REPORT("esp32_main_loop");
+}
+
+// BLE callbacks publish the owner and link event at the selected point in the pass.
+BleTransport ble;
+bool BleTransport::begin(const char *) { return true; }
+bool BleTransport::isReady() const { return true; }
+bool BleTransport::restartsAdvertisingOnDisconnect() const { return false; }
+uint8_t BleTransport::connectedCount() const { return client.who == OWNER_BLE; }
+bool BleTransport::instanceLive(uint16_t handle, uint16_t epoch) const
+{
+    return client.who == OWNER_BLE && handle == client.handle && epoch == client.epoch;
+}
+uint8_t BleTransport::instanceCapacity() { return 1u; }
+uint32_t BleTransport::instanceWordAt(uint8_t) const { return linkIdWord(client); }
+uint32_t BleTransport::instanceClaimDecidedWordAt(uint8_t) const { return linkIdWord(client); }
+bool BleTransport::eventPending() const { return connectEvent; }
+bool BleTransport::takeConnectedEvent(uint32_t *word)
+{
+    if (!connectEvent) return false;
+    connectEvent = false;
+    *word = linkIdWord(client);
+    return true;
+}
+void BleTransport::logFirstWakeReply(uint32_t owner)
+{
+    CHECK(owner == linkIdWord(client));
+    ++fullSetupLinks;
+}
+bool BleTransport::takeDisconnectedEvent(uint16_t *, uint32_t *) { return false; }
+bool BleTransport::disconnect(uint16_t, uint16_t) { std::abort(); }
+bool BleTransport::end() { return true; }
+void BleTransport::startAdvertising() {}
+void BleTransport::restartAdvertising() {}
+void BleTransport::stopAdvertising() {}
+void BleTransport::requestFastLink() {}
+void BleTransport::tick() {}
+
+void od_health_app_tick()
+{
+    if (admission == Admission::AfterWakePosted && client.who == OWNER_NONE) {
+        CHECK(od_action_busy() && od_action_stats()->fire_count == 0u);
+        admitClient();
+    }
+}
+
+volatile bool epdRefreshInProgress;
+void displayServicePendingSlot()
+{
+    if (pendingSlot < 0) return;
+
+    CHECK(batterySamples == 3u);  // The expiry sample precedes either slot refresh.
+    CHECK(pendingSlot == static_cast<int>(refreshes + 1u));
+    pendingSlot = -1;
+    epdRefreshInProgress = true;
+    if (admission == Admission::DuringRefresh && refreshes == 0u) admitClient();
+    now += refreshMs;
+    epdRefreshInProgress = false;
+    linkStampRefreshEnd();
+    requestAdvertisingRestart();
+    ++refreshes;
+    od_action_slot_done(now);
+}
+
+bool od_action_app_display_slot(uint8_t slot)
+{
+    CHECK(pendingSlot == -1);
+    pendingSlot = slot;
+    return true;
+}
+bool od_action_app_display_busy() { return pendingSlot >= 0 || epdRefreshInProgress; }
+void od_action_app_invalidate(bool) { pendingSlot = -1; }
+void od_action_app_led(uint8_t, uint8_t) { std::abort(); }
+void od_action_app_led_stop() {}
+void od_action_app_buzzer(uint8_t) { std::abort(); }
+bool od_action_app_has_buzzer() { return false; }
+bool od_action_app_has_nfc_field() { return false; }
+int8_t od_action_app_temperature_c() { return INT8_MIN; }
+uint32_t od_action_app_lock() { return 0u; }
+void od_action_app_unlock(uint32_t) {}
+
+const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth)
+{
+    return type == actionTable.type && nth == 0u ? &actionTable : nullptr;
+}
+uint32_t od_cfg_read(const od_cfg_entry_t *entry, uint16_t offset, uint8_t *out, uint16_t len)
+{
+    if (entry != &actionTable || offset + len > sizeof wakeAction) return 0u;
+    std::memcpy(out, wakeAction + offset, len);
+    return len;
+}
+void full_config_init()
+{
+    globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
+    globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
+    globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
+    globalConfig.power_option.sleep_timeout_ms = wakeWindowMs;
+    od_action_reload(now);
+}
+
+float readBatteryVoltageNow()
+{
+    CHECK(!epdRefreshInProgress);
+    ++batterySamples;
+    return lowVoltage ? 3.2f : 4.1f;
+}
+void od_sensor_bq27220_poll(const struct od_config *, uint32_t) {}
+uint8_t od_sensor_bq27220_soc() { return UINT8_MAX; }
+int8_t od_sensor_bq27220_charging(const struct od_config *) { return 0; }
+bool od_claim_app_draw(enum od_setup_screen kind, uint32_t)
+{
+    CHECK(kind == OD_SETUP_SCREEN_LOW_BATTERY && linkOwnerId().who == OWNER_TERMINAL);
+    ++lowBatteryScreens;
+    return true;
+}
+
+esp_reset_reason_t esp_reset_reason() { return ESP_RST_DEEPSLEEP; }
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_WAKEUP_TIMER; }
+esp_err_t esp_sleep_enable_timer_wakeup(uint64_t delay)
+{
+    wakeTimerUs = delay;
+    return ESP_OK;
+}
+void esp_deep_sleep_start() { throw DeepSleep{}; }
+void esp_restart() { std::abort(); }
+size_t heap_caps_get_free_size(uint32_t) { return 0; }
+size_t heap_caps_get_minimum_free_size(uint32_t) { return 0; }
+size_t heap_caps_get_total_size(uint32_t) { return 0; }
+size_t heap_caps_get_largest_free_block(uint32_t) { return 0; }
+uint32_t od_hal_uptime_ms() { return now; }
+void od_hal_delay_ms(uint32_t delay) { now += delay; }
+
+void abortToKnownState(const char *, bool dropLink, LinkId owner)
+{
+    CHECK(!dropLink && owner.who == OWNER_NONE && linkOwnerId().who == OWNER_TERMINAL);
+}
+
+// Services outside the wake path are inert for this fixture.
+void od_log_flush() {}
+uint8_t getFirmwareMajor() { return 0u; }
+uint8_t getFirmwareMinor() { return 0u; }
+uint8_t getFirmwarePatch() { return 0u; }
+void getChipIdHex(char *out, size_t size) { if (size != 0u) *out = '\0'; }
+void od_watchdog_app_boot() {}
+void od_watchdog_app_arm() {}
+void od_watchdog_app_service() {}
+bool od_claim_mode_active() { return false; }
+void od_claim_mode_tick() {}
+bool od_claim_mode_before_sleep() { return true; }
+bool od_claim_mode_defer_boot_screen() { std::abort(); }
+void od_health_app_boot() {}
+bool od_health_app_before_sleep() { return true; }
+void od_esp_reset_note_rtc_wake() { std::abort(); }
+bool rtcConsumeWake() { return false; }
+bool rtcArmWake(uint32_t) { return false; }
+bool detectButtonWake(int) { return false; }
+int wakeButtonFindIndex() { std::abort(); }
+void armButtonWakeSources() {}
+void buttonWakeDeliverSyntheticClick(int) { std::abort(); }
+void powerLatchHoldForSleep() {}
+void powerLatchReleaseForRtcSleep() { std::abort(); }
+void sleepHoldForSleep() {}
+void od_hal_gpio_write(uint8_t, bool) { std::abort(); }
+void initio() {}
+void securityBoot() {}
+void serviceSecurityPolicyReload() {}
+void initDisplay() { std::abort(); }
+void displayReloadStore(bool) {}
+void displayServiceDeferredStartup(bool &) {}
+void displayServiceDeferredBoot() {}
+void epdSessionTick() {}
+void epdSessionForceOff() {}
+void checkTransferTimeouts() {}
+void od_sd_esp_poll(uint32_t) {}
+void od_sd_esp_yield() {}
+void updatemsdata() {}
+void initButtons() {}
+void processButtonEvents() {}
+void initTouchInput() {}
+void processTouchInput() {}
+void touchPrepareForDeepSleep() {}
+void processLedFlash() {}
+void ledStopForSleep() {}
+void buzzerService() {}
+void buzzerStopForSleep() {}
+bool od_smp_upload_held() { return false; }
+bool od_ble_service_advertising(bool allowed) { CHECK(allowed); return true; }
+void serviceBleAuthAbuseDisconnect() {}
+bool od_config_read_active() { return false; }
+od_txq_status_t od_config_read_pump() { return OD_TXQ_OK; }
+void od_sec2_pump() {}
+od_frame_outcome_t od_dispatch_app_frame(const od_reply_t *, uint8_t *, uint16_t) { std::abort(); }
+bool od_hal_radio_tag_is_live(od_origin_t, uint32_t) { std::abort(); }
+od_radio_result_t od_hal_radio_send(od_origin_t, uint32_t, const uint8_t *, uint16_t) { std::abort(); }
+void od_txq_app_dropped(const od_reply_t *, uint16_t, od_radio_result_t) { std::abort(); }
