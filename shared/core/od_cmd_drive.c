@@ -196,7 +196,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     const struct DisplayConfig *d = od_drive_app_display();
     const uint8_t asked = *mode;
     od_epd_cfg_mode_t hdr;
-    od_epd_cfg_mode_t asked_hdr = { 0 };
+    od_epd_cfg_mode_t asked_hdr;
     uint8_t scheme;
 
 #if OD_DRIVE_NATIVE
@@ -228,11 +228,8 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     }
 
     *temp_c = od_drive_app_temp_c();
-    /* The requested mode's shape, for a substitution the START's declared size cannot take.
-     * select_policy() selects again, so the mode that runs is still the active one. */
-    (void)od_epd_cfg_select(asked, &asked_hdr);
     {
-        const uint8_t err = od_epd_cfg_select_policy(mode, *temp_c, &hdr);
+        const uint8_t err = od_epd_cfg_prepare_mode(mode, *temp_c, &hdr, &asked_hdr);
         if (err != 0u) {
             return err;
         }
@@ -255,9 +252,6 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         if (rc != 0u) {
             return rc;
         }
-        /* After mode selection, which resets the window, and before any pass begins. A sequence
-         * with no WINDOW step is refused by the pass check. */
-        od_epd_cfg_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(geom));
 #else
         (void)asked;
         return OD_ERR_DRIVE_UNSUPPORTED;
@@ -276,6 +270,14 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
             return OD_ERR_DRIVE_TEMP_RANGE;
         }
     }
+    if (!od_epd_cfg_select(*mode, NULL)) {
+        return OD_ERR_DRIVE_BAD_MODE;
+    }
+#if OD_EPD_WITH_WINDOW
+    if (rect != NULL) {
+        od_epd_cfg_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(geom));
+    }
+#endif
     if (inline_len != 0u) {
         /* Pass 0 needs the inline tables, which arrive in the stream: check what can be checked
          * without them now, and begin the pass once they are in. */

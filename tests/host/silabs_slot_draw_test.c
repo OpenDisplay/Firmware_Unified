@@ -116,15 +116,10 @@ bool od_epd_shim_finish(void)
 void od_epd_shim_sleep(void) { s_in_pass = false; }
 bool od_epd_shim_drive_begin(uint8_t display_instance, uint8_t mode_index,
                              uint8_t rotation_quarters, uint8_t dc, uint8_t reset, uint8_t busy,
-                             uint8_t cs, uint8_t data, uint8_t clk, od_epd_shim_mode_t *mode_out)
+                             uint8_t cs, uint8_t data, uint8_t clk)
 {
     (void)display_instance; (void)mode_index; (void)rotation_quarters; (void)dc; (void)reset;
-    (void)busy; (void)cs; (void)data; (void)clk; (void)mode_out;
-    return false;
-}
-bool od_epd_shim_reselect(uint8_t mode_index, od_epd_shim_mode_t *mode_out)
-{
-    (void)mode_index; (void)mode_out;
+    (void)busy; (void)cs; (void)data; (void)clk;
     return false;
 }
 bool od_epd_shim_begin_pass(uint8_t pass)

@@ -17,6 +17,7 @@
 #include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_cfg.h"
+#include "od_epd_lut.h"
 #include "od_hal_nvs.h"
 #include "opendisplay_structs.h"
 
@@ -77,13 +78,9 @@ static void store_framed(const uint8_t *framed, size_t len)
 static void store_commit(void)
 {
     const uint32_t data_len = g_payload_len + 2u;   /* CRC tail, not checked by the index */
-    const uint32_t magic = OD_CONFIG_STORE_MAGIC;
 
-    for (unsigned i = 0; i < 4u; i++) {
-        g_store[i] = (uint8_t)(magic >> (8u * i));
-        g_store[12u + i] = (uint8_t)(data_len >> (8u * i));
-    }
-    g_store_len = OD_CONFIG_STORE_HEADER_SIZE + data_len;
+    CHECK(od_config_store_save(g_store, sizeof g_store, od_config_store_payload(g_store),
+                               data_len) == OD_CONFIG_STORE_OK);
 }
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
@@ -115,9 +112,11 @@ int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
 
 int od_hal_nvs_write(const void *record, uint32_t len)
 {
-    (void)record;
-    (void)len;
-    return OD_HAL_NVS_EIO;
+    if (record != g_store || len > sizeof g_store) {
+        return OD_HAL_NVS_EIO;
+    }
+    g_store_len = len;
+    return OD_HAL_NVS_OK;
 }
 
 int od_hal_nvs_erase(void)
@@ -330,8 +329,10 @@ static void mode_packet(uint8_t index, const char *name, uint8_t scheme, uint8_t
     memset(&b[19], 0xFF, 8);
     b[35] = (uint8_t)seq_len;
     b[36] = (uint8_t)(seq_len >> 8);
-    memcpy(&b[37], seq, seq_len);
-    store_packet(OD_PKT_DISPLAY_MODE, b, (uint16_t)(37u + seq_len));
+    const uint16_t stored = seq_len & OD_MODE_SEQ_LEN_MASK;
+
+    memcpy(&b[37], seq, stored);
+    store_packet(OD_PKT_DISPLAY_MODE, b, (uint16_t)(37u + stored));
 }
 
 static void fill(uint8_t *buf, uint32_t n, uint8_t v)
@@ -692,6 +693,43 @@ static void test_window_fill_partial(void)
     CHECK(od_epd_cfg_find_mode("partial") == 1);
 }
 
+static void test_compressed_partial_available(void)
+{
+    const uint8_t full[] = { 1, 0x24, 0, OD_EPD_ESC_IMAGE, 0, OD_EPD_SEQ_END };
+    const uint8_t valid[] = { 1, 10, 0, 245, 255, 1, 0x26, 0, OD_EPD_ESC_IMAGE,
+                              1, 0x24, 0, OD_EPD_ESC_IMAGE, 0, OD_EPD_SEQ_END };
+    const uint8_t truncated[] = { 1, 10, 0, 245, 255, 1, 0x26 };
+    /* Raw deflate of 1025 zero bytes, one byte above OD_LUT_MAX_BYTES. */
+    const uint8_t oversized[] = { 0x63, 0x60, 0x18, 0x05, 0xA3, 0x60, 0x14, 0x8C, 0x58, 0, 0 };
+    const struct {
+        const uint8_t *seq;
+        uint16_t len;
+        bool usable;
+    } cases[] = {
+        { valid, sizeof valid, true },
+        { truncated, sizeof truncated, false },
+        { oversized, sizeof oversized, false },
+    };
+
+    CASE("partial capability checks compressed bytes and output limit without panel I/O");
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        display(64, 32, OD_COLOR_SCHEME_MONO);
+        store_reset();
+        panel_packet(2u);
+        mode_packet(0u, "full", 0xFFu, 1u, 0, 0, 0u, full, sizeof full);
+        mode_packet(1u, "partial", 0xFFu, 1u, 0, 0, 0u, cases[i].seq,
+                    cases[i].len | OD_MODE_SEQ_COMPRESSED);
+        store_commit();
+
+        CHECK(od_display_partial_available() == cases[i].usable);
+        CHECK(g_panel_up == 0u && g_nops == 0u);
+        if (!cases[i].usable) {
+            CHECK(od_display_begin_partial(0u, 0u, 64u, 32u, 256u) == OD_DISPLAY_BAD_MODE);
+            CHECK(g_panel_up == 0u && g_nops == 0u);
+        }
+    }
+}
+
 static void test_needs_migration(void)
 {
     od_color_geometry_t g;
@@ -915,6 +953,7 @@ int main(void)
     test_mono_real_fast_and_partial();
     test_bwr_real();
     test_window_fill_partial();
+    test_compressed_partial_available();
     test_needs_migration();
     test_temperature();
     test_fast_tail_temperature();

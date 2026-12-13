@@ -170,35 +170,22 @@ od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
     return open_pass(d, geometry, SESSION_FULL);
 }
 
-#if OD_CAP_PANEL_CANDIDATES
-static bool partial_available(bool for_drive)
-#else
 bool od_display_partial_available(void)
-#endif
 {
     const struct DisplayConfig *d = od_drive_app_display();
 
-    if (s_session != SESSION_IDLE || d == NULL || !od_color_layout_is_linear(d) ||
-#if OD_CAP_PANEL_CANDIDATES
-        !(for_drive ? od_epd_cfg_load_for_drive(d, od_drive_app_bus()) :
-                      od_epd_cfg_load(d, od_drive_app_bus()))) {
-#else
-        !od_epd_cfg_load(d, od_drive_app_bus())) {
-#endif
-        return false;
-    }
-    return od_epd_cfg_find_usable_mode("partial", od_drive_app_temp_c()) >= 0;
+    return s_session == SESSION_IDLE && d != NULL && od_color_layout_is_linear(d) &&
+           od_epd_cfg_has_usable_default_mode(d->instance_number, "partial", od_drive_app_temp_c());
 }
 
 #if OD_CAP_PANEL_CANDIDATES
-bool od_display_partial_available(void)
-{
-    return partial_available(false);
-}
-
 bool od_display_partial_available_for_drive(void)
 {
-    return partial_available(true);
+    const struct DisplayConfig *d = od_drive_app_display();
+
+    return s_session == SESSION_IDLE && d != NULL && od_color_layout_is_linear(d) &&
+           od_epd_cfg_load_for_drive(d, od_drive_app_bus()) &&
+           od_epd_cfg_find_usable_mode("partial", od_drive_app_temp_c()) >= 0;
 }
 #endif
 

@@ -34,6 +34,8 @@
 #define REFRESH_FULL 0
 #define REFRESH_FAST 1
 
+bool od_epd_adapter_inspect_mode(uint8_t instance, uint8_t index, od_epd_mode_t *out);
+
 class OdEpdAdapter {
  public:
     /* Was: map panel_ic_type to a bb_epaper panel enum, then look up compiled
@@ -82,10 +84,6 @@ class OdEpdAdapter {
     uint8_t  colourScheme(void) const { return _desc.colour_scheme; }
     bool     ready(void) const  { return _ready; }
 
-    /* The ACTIVE mode's header (temperature window, passes, scheme) -- what
-     * the device-side temp_policy enforcement reads. Valid after a successful
-     * selectModeIndex. */
-    const od_epd_mode_t &activeMode(void) const { return _epd.active; }
     /* Raw od_epd rc of the last beginPass, so the 0x0085 handler can turn
      * OD_EPD_RC_UNSUP into OD_ERR_DRIVE_SEQ_UNSUPPORTED instead of the
      * generic NACK. */

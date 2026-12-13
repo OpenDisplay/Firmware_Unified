@@ -111,16 +111,11 @@ static uint16_t io_seq_read(uint8_t mode, uint16_t off, uint8_t *dst, uint16_t l
     return (uint16_t)od_cfg_read(e, (uint16_t)(MODE_OFF_SEQ + off), dst, len);
 }
 
-/* Load one mode's header on selection. Only the ACTIVE mode is resident. */
-static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
+static bool read_mode(const od_cfg_entry_t *e, od_epd_mode_t *out)
 {
     uint8_t h[MODE_OFF_SEQ];
 
-    if (out == NULL) {
-        return false;
-    }
-    const od_cfg_entry_t *e = mode_entry(index);
-    if (e == NULL || e->len < MODE_OFF_SEQ ||
+    if (out == NULL || e == NULL || e->len < MODE_OFF_SEQ ||
         od_cfg_read(e, 0u, h, sizeof(h)) != sizeof(h)) {
         return false;
     }
@@ -139,11 +134,33 @@ static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
     if (out->passes == 0u || out->passes > OD_EPD_MAX_PASSES ||
         out->seq_len == 0u || (uint32_t)MODE_OFF_SEQ + out->seq_len > e->len) {
         OD_DIAG("[OD] mode %u rejected (passes=%u seq=%u body=%u)\r\n",
-               (unsigned)index, (unsigned)out->passes, (unsigned)out->seq_len,
+               (unsigned)e->sub, (unsigned)out->passes, (unsigned)out->seq_len,
                (unsigned)e->len);
         return false;
     }
     return true;
+}
+
+static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
+{
+    return read_mode(mode_entry(index), out);
+}
+
+bool od_epd_adapter_inspect_mode(uint8_t instance, uint8_t index, od_epd_mode_t *out)
+{
+    if (index == UINT8_MAX ||
+        ((!od_cfg_index_current() || od_cfg_blob_len() == 0u) && od_cfg_index_build() < 0)) {
+        return false;
+    }
+    for (int i = 0; i < od_cfg_index_count(); ++i) {
+        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+
+        if (e != NULL && e->type == OD_PKT_DISPLAY_MODE && e->instance == instance &&
+            e->sub == index) {
+            return read_mode(e, out);
+        }
+    }
+    return false;
 }
 
 /* A waveform slot is matched on `sub` (body[1] = lut_slot), NOT on the
