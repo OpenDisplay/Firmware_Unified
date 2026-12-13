@@ -1,6 +1,7 @@
 #include "em_cmu.h"
 #include "em_emu.h"
 #include "em_gpio.h"
+#include "em_system.h"
 #include "drive_fixture.h"
 #include "od_check.h"
 #include "od_cmd_app.h"
@@ -9,9 +10,10 @@
 #include "od_epd_lut.h"
 #include "od_epd_shim.h"
 #include "od_flash_app.h"
+#include "od_hal_radio.h"
 #include "od_hal_time.h"
 #include "od_pipe.h"
-#include "od_reply.h"
+#include "od_sec2_app.h"
 #include "od_slideshow.h"
 #include "od_store.h"
 #include "od_xfer.h"
@@ -30,13 +32,24 @@ static uint8_t first_reply[5];
 static unsigned fault_reset;
 static int fault_command = -1, busy_command = -1;
 
-enum { POWER_PIN = 7u };
+enum { POWER_PIN = 7u, CONNECTION_TAG = 1u };
 
 const struct GlobalConfig *opendisplay_get_global_config(void) { return &config; }
 float EMU_TemperatureGet(void) { return 25.0f; }
 void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) { (void)clock; (void)enable; }
 uint32_t od_hal_uptime_ms(void) { return fx_bus_now(); }
 void od_epd_io_silabs_delay_ms(uint32_t ms) { fx_clock_ms += ms; }
+
+/* The production display also owns boot and claim screens. */
+uint64_t SYSTEM_GetUnique(void) { return 0x0102030405060708ull; }
+uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
+uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
+void opendisplay_ble_set_connectable(bool connectable) { (void)connectable; }
+uint8_t opendisplay_pipe_connection(void) { return 0u; }
+uint32_t od_sec2_app_now_ms(void) { return fx_bus_now(); }
+uint8_t od_sec2_app_dflags(void) { return 0u; }
+const struct SecurityConfig *od_sec2_app_security(void) { return NULL; }
+void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x11, 8u); }
 
 void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out)
 {
@@ -54,6 +67,7 @@ bool opendisplay_pipe_flush_before_refresh(uint32_t tag, uint32_t deadline)
 {
     (void)tag;
     (void)deadline;
+    (void)od_txq_process();
     CHECK(reply_count == 1u && reply[0] == RESP_ACK && reply[1] == RESP_DIRECT_WRITE_END_ACK);
     fx_trace_line("FLUSH");
     return true;
@@ -77,11 +91,14 @@ bool od_store_finish(uint32_t *digest) { (void)digest; return false; }
 bool od_store_storing(void) { return false; }
 void od_store_abort(void) { }
 
-od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
-                         const uint8_t *p, uint16_t n)
+bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
-    (void)r;
-    (void)rp;
+    return origin == OD_ORIGIN_BLE && tag == CONNECTION_TAG;
+}
+
+od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint8_t *p, uint16_t n)
+{
+    CHECK(od_hal_radio_tag_is_live(origin, tag));
     CHECK(n <= sizeof reply);
     reply_len = n;
     if (n <= sizeof reply) {
@@ -91,19 +108,15 @@ od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
         }
     }
     ++reply_count;
-    return OD_TXQ_OK;
+    return OD_RADIO_SENT;
 }
 
-od_txq_status_t od_reply_refusal(od_tx_reservation_t *r, const od_reply_t *rp,
-                                const uint8_t *p, uint16_t n)
+void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t why)
 {
-    return od_reply(r, rp, p, n);
-}
-
-od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,
-                              const uint8_t *p, uint16_t n)
-{
-    return od_reply(r, rp, p, n);
+    (void)rp;
+    (void)len;
+    (void)why;
+    CHECK(false);
 }
 
 void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
@@ -179,11 +192,20 @@ static void lut_mode(fx_cfg_t *c, uint8_t index, uint8_t slot, uint8_t passes)
 static od_cmd_result_t command(od_cmd_result_t (*handler)(const od_cmd_ctx_t *, od_span_t),
                                const uint8_t *body, uint16_t len)
 {
-    const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){0}, NULL, len, false);
+    od_tx_reservation_t reservation;
+    if (od_txq_reserve(2u, &reservation) != OD_TXQ_OK) {
+        CHECK(false);
+        return OD_CMD_NACK;
+    }
+    const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = CONNECTION_TAG };
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner, &reservation, len, false);
 
     reply_len = 0;
     reply_count = 0;
-    return handler(&ctx, od_span_make(body, len));
+    const od_cmd_result_t result = handler(&ctx, od_span_make(body, len));
+    od_txq_release(&reservation);
+    (void)od_txq_process();
+    return result;
 }
 
 static od_cmd_result_t start(const uint8_t *body, uint16_t len)
