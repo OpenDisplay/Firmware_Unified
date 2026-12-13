@@ -587,7 +587,7 @@ foreach(target IN ITEMS silabs nordic)
             ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
-            OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
     # flash_cmd_nordic links the real opendisplay_display.c and needs --gc-sections to drop unused code.

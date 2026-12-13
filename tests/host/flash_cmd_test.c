@@ -36,6 +36,7 @@
 #include "od_epd_spi.h"
 #include "od_gpio.h"
 #include "od_log.h"
+#include "od_spi_raw_app.h"
 #include "od_watchdog_app.h"
 #include "od_zephyr_compat.h"
 #include "opendisplay_config_parser.h"
@@ -301,8 +302,8 @@ static const struct od_config s_cfg = {
     .display_count = 1,
     .displays = {{ .pixel_width = 8u, .pixel_height = 2u, .color_scheme = OD_COLOR_SCHEME_MONO }},
 };
-static bool s_panel_active, s_panel_write_fail;
-static unsigned s_refreshes;
+static bool s_panel_active, s_panel_write_fail, s_raw_spi_active;
+static unsigned s_refreshes, s_raw_sleeps, s_claim_refreshes;
 
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
 int od_hal_spi_open(const od_hal_spi_pins_t *pins) { (void)pins; return OD_HAL_SPI_OK; }
@@ -326,7 +327,22 @@ void od_gpio_configure_input(uint8_t pin, bool up, bool down)
 { (void)pin; (void)up; (void)down; }
 void od_board_prepare_epd_rail(void) { }
 bool od_board_epd_requires_cold_cycle(void) { return false; }
-void od_epd_cfg_sleep(void) { }
+void od_epd_cfg_sleep(void) { ++s_raw_sleeps; }
+const od_epd_cfg_bus_t *od_epd_nordic_bus(void)
+{
+    static const od_epd_cfg_bus_t bus = {0};
+    return &bus;
+}
+void od_epd_nordic_claim_pins(const struct DisplayConfig *d) { (void)d; }
+bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
+{
+    return d == &s_cfg.displays[0] && bus == od_epd_nordic_bus();
+}
+bool od_epd_cfg_select(uint8_t mode, od_epd_cfg_mode_t *out)
+{ (void)mode; (void)out; CHECK(false); return false; }
+bool od_epd_cfg_begin_pass(uint8_t pass) { (void)pass; CHECK(false); return false; }
+void od_epd_cfg_raw_detach(void) { CHECK(false); }
+int od_epd_cfg_last_rc(void) { return 0; }
 bool od_display_partial_available(void) { return false; }
 od_display_rc_t od_display_begin_partial(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                          uint32_t plane_bytes)
@@ -343,7 +359,7 @@ bool od_display_needs_migration(void) { return false; }
 bool od_display_active(void) { return s_panel_active; }
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
 {
-    CHECK(geometry->total_bytes == sizeof s_frame);
+    CHECK(geometry->total_bytes == sizeof s_frame && !s_raw_spi_active);
     ++s_panel_starts;
     s_panel_active = true;
     return OD_DISPLAY_OK;
@@ -362,7 +378,15 @@ bool od_display_refresh(uint8_t mode)
     return true;
 }
 void od_display_abort(void) { s_panel_active = false; }
-void od_epd_spi_deinit(void) { }
+bool od_epd_spi_init(uint8_t mosi_cfg, uint8_t sck_cfg)
+{
+    (void)mosi_cfg;
+    (void)sck_cfg;
+    CHECK(!s_raw_spi_active);
+    s_raw_spi_active = true;
+    return true;
+}
+void od_epd_spi_deinit(void) { s_raw_spi_active = false; }
 bool od_epd_spi_faulted(void) { return false; }
 bool od_epd_spi_fault_reset(void) { return true; }
 void opendisplay_touch_resume_after_refresh(void) { }
@@ -385,6 +409,13 @@ od_display_rc_t od_display_boot(const struct od_config *cfg,
     (void)cfg;
     (void)bufs;
     CHECK(false);
+    return OD_DISPLAY_OK;
+}
+od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_setup_screen kind,
+                                        uint32_t code, const struct od_boot_bufs *bufs)
+{
+    CHECK(cfg == &s_cfg && kind == OD_SETUP_SCREEN_CODE && code == 123456u && bufs != NULL);
+    ++s_claim_refreshes;
     return OD_DISPLAY_OK;
 }
 #else
@@ -703,6 +734,105 @@ int main(void)
     CHECK(s_payload_reads == reads_before_draw + 1u && s_panel_starts == starts_before_draw + 1u &&
           s_refreshes == refreshes_before_draw + 1u && !s_panel_active && !s_awake);
     CHECK(od_txq_depth() == 0u && od_txq_process() == 0u && s_reply_calls == 1u);
+
+    CASE("XIAO draws an acknowledged ordinary slot after disconnect");
+    const unsigned refreshes_before_disconnect = s_refreshes;
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    s_live = false;
+    opendisplay_pipe_on_connection_closed();
+    opendisplay_pipe_process();
+    opendisplay_display_service();
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_disconnect + 1u && !s_awake && !s_panel_active);
+    s_live = true;
+    rp.tag = od_pipe_conn_gen();
+
+    CASE("XIAO defers an acknowledged slot during raw SPI and resumes on disconnect");
+    const unsigned refreshes_before_raw = s_refreshes;
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(!od_xfer_active());
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_raw && s_raw_spi_active);
+    const unsigned sleeps_before_raw_close = s_raw_sleeps;
+    s_live = false;
+    opendisplay_pipe_on_connection_closed();
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_raw && s_raw_spi_active);
+    CHECK(s_raw_sleeps == sleeps_before_raw_close);
+    opendisplay_pipe_process();
+    CHECK(!s_raw_spi_active && s_raw_sleeps == sleeps_before_raw_close + 1u);
+    opendisplay_display_service();
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_raw + 1u && !s_awake && !s_panel_active);
+    s_live = true;
+    rp.tag = od_pipe_conn_gen();
+
+    CASE("XIAO claim code supersedes an acknowledged ordinary slot");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    const unsigned refreshes_before_claim = s_refreshes;
+    const unsigned reads_before_claim = s_payload_reads;
+    CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 123456u) && s_claim_refreshes == 1u);
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_claim && s_payload_reads == reads_before_claim);
+    CHECK(!opendisplay_display_config_busy());
+
+    CASE("XIAO refuses DISPLAY under raw SPI without waking NOR");
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    const unsigned wakes_before_raw_refusal = s_wakes;
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_NACK, 0xFF, 0x4B);
+    CHECK(s_wakes == wakes_before_raw_refusal);
+    opendisplay_display_spi_raw_close();
+
+    CASE("XIAO keeps queued DISPLAY after a Direct START refused before panel preparation");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    EXPECT(od_cmd_app_config_write, operand, OD_CMD_NACK, 0xFF, 0x41, 1, 0);
+    EXPECT(od_cmd_app_config_clear, empty, OD_CMD_NACK, 0xFF, 0x45, 1, 0);
+    EXPECT(od_xfer_direct_start, operand, OD_CMD_NACK, 0xFF, 0x70);
+    CHECK(s_raw_spi_active && !od_xfer_active() && s_saves == 0u && s_reloads == 0u);
+    opendisplay_display_spi_raw_close();
+    CHECK(opendisplay_display_config_busy());
+    const unsigned refreshes_before_refused_start = s_refreshes;
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_refused_start + 1u && !opendisplay_display_config_busy());
+
+    CASE("XIAO accepted Direct START closes raw SPI and supersedes queued DISPLAY");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    EXPECT(od_xfer_direct_start, empty, OD_CMD_OK, 0, 0x70);
+    CHECK(!s_raw_spi_active && od_xfer_active() && s_panel_active);
+    od_xfer_replace_active();
+    const unsigned refreshes_before_replacement = s_refreshes;
+    const unsigned reads_before_replacement = s_payload_reads;
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_replacement && s_payload_reads == reads_before_replacement);
+    CHECK(!opendisplay_display_config_busy() && !s_panel_active);
+
+    CASE("XIAO accepted PIPE START supersedes queued DISPLAY");
+    const uint8_t queued_pipe_start[] = { PIPE_VERSION, 0u, 1u, 1u, 244u, 0u, 2u, 0u, 0u, 0u };
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(run(od_pipe_start, &rp, od_span_make(queued_pipe_start, sizeof queued_pipe_start)) == OD_CMD_OK);
+    CHECK(od_xfer_active());
+    od_xfer_replace_active();
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes_before_replacement && s_payload_reads == reads_before_replacement);
+    CHECK(!opendisplay_display_config_busy() && !s_panel_active);
+
+    CASE("XIAO drops a deferred DISPLAY if the stored image changed");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && s_raw_spi_active);
+    const uint8_t replacement[] = { 0x5A, 0x72 };
+    od_flash_store_wake();
+    CHECK(od_store_begin(index, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof replacement));
+    CHECK(od_store_write(replacement, sizeof replacement) && od_store_finish(NULL));
+    od_flash_store_sleep();
+    opendisplay_display_spi_raw_close();
+    const unsigned reads_before_recheck = s_payload_reads;
+    const unsigned refreshes_before_recheck = s_refreshes;
+    opendisplay_display_service();
+    CHECK(s_payload_reads == reads_before_recheck && s_refreshes == refreshes_before_recheck);
+    CHECK(!opendisplay_display_config_busy() && !s_awake && !s_panel_active);
 #endif
 
     CASE("unmounted INFO clears cached geometry");
