@@ -82,6 +82,7 @@ static uint8_t s_mode_entry_idx[OD_CFG_INDEX_MAX];
 static uint8_t s_mode_entry_count;
 static od_epd_io_t s_io;
 static uint8_t s_desc_diag;   /* see od_epd_desc_diag() */
+static bool s_live_drive_lut_errors;
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -206,9 +207,13 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
     uint8_t hdr[LUT_OFF_DATA];
     uint8_t buf[64];
 
-    if (e == NULL || e->len <= LUT_OFF_DATA ||
-        od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
+    if (e == NULL) {
         return false;
+    }
+    if (e->len <= LUT_OFF_DATA || od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
+        /* The executor rejects a resolved LUT with a short header before panel I/O. */
+        *len_out = 0u;
+        return s_live_drive_lut_errors;
     }
     /* The waveform length IS the body length minus the 4-byte head -- 0xAF
      * carries the waveform at its real size, no stored length to disagree. */
@@ -226,7 +231,8 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         uint16_t chunk = (uint16_t)((len - off) < (uint16_t)sizeof(buf)
                                     ? (uint16_t)(len - off) : (uint16_t)sizeof(buf));
         if (od_cfg_read(e, (uint16_t)(LUT_OFF_DATA + off), buf, chunk) != chunk) {
-            return false;
+            *len_out = 0u;
+            return s_live_drive_lut_errors;
         }
         crc = od_lut_crc16(crc, buf, chunk);
         od_lut_lint_feed(&lint, buf, chunk);
@@ -236,6 +242,10 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         OD_DIAG("[OD] lut slot %u CRC %04X != %04X -- treating as absent\r\n",
                (unsigned)slot, (unsigned)crc, (unsigned)want_crc);
         return false;
+    }
+    if (s_live_drive_lut_errors && len < 7u) {
+        *len_out = len;
+        return true;
     }
     if (!od_lut_lint_done(&lint)) {
         OD_DIAG("[OD] lut slot %u failed family %u lint -- treating as absent\r\n",
@@ -527,13 +537,15 @@ void OdEpdAdapter::setWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uin
     od_epd_set_window(&_epd, x, y, w, h, planes);
 }
 
-int OdEpdAdapter::beginPass(uint8_t pass)
+int OdEpdAdapter::beginPass(uint8_t pass, bool live_drive)
 {
     if (!_ready) {
         _last_rc = OD_EPD_RC_STATE;
         return BBEP_ERROR_BAD_PARAMETER;
     }
+    s_live_drive_lut_errors = live_drive;
     _last_rc = od_epd_begin_pass(&_epd, pass);
+    s_live_drive_lut_errors = false;
     if (_last_rc != 0) {
         OD_DIAG("[OD] beginPass %u failed rc=%d%s\r\n", (unsigned)pass, _last_rc,
                _last_rc == OD_EPD_RC_UNSUP ? " (sequence refused: unsupported escape)"
@@ -560,9 +572,9 @@ int OdEpdAdapter::nextPlane(void)
 
 int OdEpdAdapter::finishPass(void)
 {
-    int rc = od_epd_finish_pass(&_epd);
-    if (rc != 0) {
-        OD_DIAG("[OD] finishPass failed rc=%d\r\n", rc);
+    _last_rc = od_epd_finish_pass(&_epd);
+    if (_last_rc != 0) {
+        OD_DIAG("[OD] finishPass failed rc=%d\r\n", _last_rc);
         return BBEP_ERROR_BAD_PARAMETER;
     }
     return BBEP_SUCCESS;

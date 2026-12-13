@@ -1178,7 +1178,15 @@ extern "C" uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
       || !xfer_app_streaming()) {
     return 0u;
   }
-  return xfer_app_write_full(stream_offset, data) ? (uint32_t)data.n : 0u;
+  if (xfer_app_write_full(stream_offset, data)) {
+    return (uint32_t)data.n;
+  }
+#if OD_CAP_DRIVE_WRITE
+  if (s_xfer_app.mode == XFER_APP_DRIVE) {
+    od_xfer_note_drive_write_error(OD_ERR_DRIVE_RUNTIME);
+  }
+#endif
+  return 0u;
 }
 
 extern "C" od_mut_span_t od_xfer_app_inflate_scratch(void)
@@ -1210,8 +1218,6 @@ extern "C" void od_xfer_app_barrier_abort(const od_reply_t *owner)
 
 extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
 {
-  bool ok;
-
   if (completed == nullptr || !xfer_app_streaming()) {
     return false;
   }
@@ -1231,11 +1237,14 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
    * call and no wait loop here. */
   (void)mode;
   od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
-  ok = od_epd_shim_finish();
+  const int rc = od_epd_shim_finish_rc();
+  if (s_xfer_app.mode == XFER_APP_DRIVE && rc != OD_EPD_RC_OK && rc != OD_EPD_RC_BUSY) {
+    return false;  // Transfer abort owns panel cleanup on an execution fault.
+  }
   od_epd_shim_sleep();
   display_power_set(false);
   memset(&s_xfer_app, 0, sizeof(s_xfer_app));
-  *completed = ok;
+  *completed = rc == OD_EPD_RC_OK;
   return true;
 }
 

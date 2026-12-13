@@ -60,7 +60,7 @@ class OdEpdAdapter {
      * wake + sendPanelInitFull + setAddrWindow + startWrite, which were four
      * calls because the library split the init across them; here the sequence
      * says where the frame goes. */
-    int  beginPass(uint8_t pass);
+    int  beginPass(uint8_t pass, bool live_drive = false);
     /* Narrow WINDOW/FILL to a rectangle until the next selectModeIndex. */
     void setWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t planes);
     bool writeData(const uint8_t *data, size_t len);
@@ -84,10 +84,14 @@ class OdEpdAdapter {
     uint8_t  colourScheme(void) const { return _desc.colour_scheme; }
     bool     ready(void) const  { return _ready; }
 
-    /* Raw od_epd rc of the last beginPass, so the 0x0085 handler can turn
-     * OD_EPD_RC_UNSUP into OD_ERR_DRIVE_SEQ_UNSUPPORTED instead of the
-     * generic NACK. */
+    /* Executor result of the latest beginPass or finishPass. */
     int lastRc(void) const { return _last_rc; }
+#if OD_CAP_DRIVE_WRITE
+    uint8_t driveBeginError(void) const
+    {
+        return od_epd_drive_begin_error(_last_rc, _ready && _epd.io_started);
+    }
+#endif
 
  private:
     od_epd_t        _epd{};

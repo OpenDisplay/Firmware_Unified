@@ -108,8 +108,9 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
         if (compressed) {
             tail = od_span_drop(tail, 4u);
         }
-        if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail, NULL)) {
-            return nack(ctx, OD_ERR_DRIVE_BAD_SIZE, body.p[0]);
+        uint8_t err;
+        if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail, &err)) {
+            return nack(ctx, err, body.p[0]);
         }
     }
 

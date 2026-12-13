@@ -520,16 +520,19 @@ target_link_options(od_silabs_slot_draw_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_slot_draw_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_slot_draw COMMAND od_silabs_slot_draw_test)
 
-# The BG22 live drive handler and adapter, with a recording rail and panel bus.
+# BG22 live drive commands, transfer and panel adapter, with a recording rail and bus.
 add_executable(od_silabs_drive_mode_test
     silabs_drive_mode_test.c od_log_test_stub.c
     ../../shared/core/od_cfg_index.c ../../shared/core/od_drive_rect.c
     ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c
     ../../targets/efr32bg22-slc/od_cmd_drive.c
     ../../targets/efr32bg22-slc/od_display_drive.cpp
+    ../../targets/efr32bg22-slc/opendisplay_display.cpp
+    ../../targets/efr32bg22-slc/od_inflate_app.c
     ../../targets/efr32bg22-slc/od_epd_adapter.cpp
     ../../targets/efr32bg22-slc/od_epd_shim.cpp)
-target_include_directories(od_silabs_drive_mode_test PRIVATE fake_silabs ../../targets/efr32bg22-slc)
+target_include_directories(od_silabs_drive_mode_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc ../../third_party)
 target_compile_definitions(od_silabs_drive_mode_test PRIVATE OD_BG22_DIAG=0 OD_EPD_WITH_PIN_CHECK=1)
 target_compile_options(od_silabs_drive_mode_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)

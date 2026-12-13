@@ -80,12 +80,17 @@ bool od_epd_shim_next_plane(void)
 
 bool od_epd_shim_finish(void)
 {
+    return od_epd_shim_finish_rc() == OD_EPD_RC_OK;
+}
+
+int od_epd_shim_finish_rc(void)
+{
     if (!s_in_pass) {
-        return false;
+        return OD_EPD_RC_STATE;
     }
-    const bool ok = s_epd.finishPass() == BBEP_SUCCESS;   /* the tail is read from storage */
+    (void)s_epd.finishPass();
     set_in_pass(false);
-    return ok;
+    return s_epd.lastRc();
 }
 
 void od_epd_shim_sleep(void)
@@ -141,7 +146,7 @@ void od_epd_shim_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint
 
 bool od_epd_shim_begin_pass(uint8_t pass)
 {
-    if (s_epd.beginPass(pass) != BBEP_SUCCESS) {
+    if (s_epd.beginPass(pass, true) != BBEP_SUCCESS) {
         od_log_warn("drive: beginPass %u failed rc=%d", (unsigned)pass, s_epd.lastRc());
         set_in_pass(false);
         return false;
@@ -154,6 +159,13 @@ int od_epd_shim_last_rc(void)
 {
     return s_epd.lastRc();
 }
+
+#if OD_CAP_DRIVE_WRITE
+uint8_t od_epd_shim_drive_begin_error(void)
+{
+    return s_epd.driveBeginError();
+}
+#endif
 
 /* --- raw SPI passthrough (CMD_SPI_RAW) -------------------------------------------------------
  *

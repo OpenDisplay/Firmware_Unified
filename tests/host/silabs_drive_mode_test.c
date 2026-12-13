@@ -1,76 +1,81 @@
+#include "em_cmu.h"
 #include "em_emu.h"
+#include "em_gpio.h"
 #include "drive_fixture.h"
 #include "od_check.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_epd_io_silabs.h"
+#include "od_epd_lut.h"
 #include "od_epd_shim.h"
+#include "od_flash_app.h"
+#include "od_hal_time.h"
+#include "od_pipe.h"
 #include "od_reply.h"
+#include "od_slideshow.h"
+#include "od_store.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_display.h"
+#include "opendisplay_pipe.h"
 
 static struct GlobalConfig config;
-static unsigned setups, rail_ups, replaces;
+static unsigned setups, rail_ups;
 static bool rail;
-static uint32_t etag, expected;
-static od_color_geometry_t frame;
 static uint8_t reply[5];
 static uint16_t reply_len;
+static unsigned reply_count;
+static uint8_t first_reply[5];
+static unsigned fault_reset;
+static int fault_command = -1, busy_command = -1;
+
+enum { POWER_PIN = 7u };
 
 const struct GlobalConfig *opendisplay_get_global_config(void) { return &config; }
-const struct DisplayConfig *opendisplay_display_config(void) { return &config.displays[0]; }
 float EMU_TemperatureGet(void) { return 25.0f; }
-void od_xfer_replace_active(void) { ++replaces; }
-uint32_t od_xfer_app_displayed_etag(void) { return etag; }
-void od_xfer_app_set_displayed_etag(uint32_t value) { etag = value; }
+void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) { (void)clock; (void)enable; }
+uint32_t od_hal_uptime_ms(void) { return fx_bus_now(); }
+void od_epd_io_silabs_delay_ms(uint32_t ms) { fx_clock_ms += ms; }
 
-void opendisplay_display_power(bool on)
+void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out)
 {
-    rail = on;
-    if (on) {
-        ++rail_ups;
-    }
-    fx_trace_line(on ? "UP" : "DOWN");
-}
-
-void opendisplay_display_abort(void)
-{
-    if (rail) {
-        od_epd_shim_sleep();
-        opendisplay_display_power(false);
+    (void)port;
+    if (pin == POWER_PIN && mode == gpioModePushPull && rail != (out != 0u)) {
+        rail = out != 0u;
+        if (rail) {
+            ++rail_ups;
+        }
+        fx_trace_line(rail ? "UP" : "DOWN");
     }
 }
 
-bool opendisplay_display_drive_adopt(const od_color_geometry_t *g, uint8_t passes,
-                                     uint8_t mode, bool compressed,
-                                     const uint8_t *payload, uint16_t payload_len)
+bool opendisplay_pipe_flush_before_refresh(uint32_t tag, uint32_t deadline)
 {
-    (void)mode;
-    (void)compressed;
-    (void)payload;
-    (void)payload_len;
-    frame = *g;
-    expected = g->total_bytes * passes;
+    (void)tag;
+    (void)deadline;
+    CHECK(reply_count == 1u && reply[0] == RESP_ACK && reply[1] == RESP_DIRECT_WRITE_END_ACK);
+    fx_trace_line("FLUSH");
     return true;
 }
 
-bool opendisplay_display_drive_stream_info(od_color_geometry_t *g, uint32_t *size)
-{
-    *g = frame;
-    *size = expected;
-    return true;
-}
+void opendisplay_pipe_abort_xfer_barrier(uint32_t tag) { (void)tag; }
+void od_pipe_reset_state(void) { }
+int od_cmd_flash_take_arm(const od_reply_t *owner) { (void)owner; return OD_FLASH_ARM_NONE; }
+void od_cmd_flash_clear_arm(const od_reply_t *owner) { (void)owner; }
+void od_slideshow_note_refresh(bool slot, uint8_t index, uint32_t digest)
+{ (void)slot; (void)index; (void)digest; }
 
-bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *g,
-                       uint32_t size, bool compressed, od_span_t tail, uint8_t *start_error)
+bool od_store_begin(uint8_t slot, uint16_t w, uint16_t h, uint8_t scheme,
+                    uint8_t passes, uint32_t len)
 {
-    (void)start_error;
-    (void)owner;
-    (void)compressed;
-    return g->total_bytes == frame.total_bytes && size == expected && tail.n == 0u;
+    (void)slot; (void)w; (void)h; (void)scheme; (void)passes; (void)len;
+    return false;
 }
+bool od_store_write(const uint8_t *data, uint32_t len) { (void)data; (void)len; return false; }
+bool od_store_finish(uint32_t *digest) { (void)digest; return false; }
+bool od_store_storing(void) { return false; }
+void od_store_abort(void) { }
 
 od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
                          const uint8_t *p, uint16_t n)
@@ -81,8 +86,24 @@ od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
     reply_len = n;
     if (n <= sizeof reply) {
         memcpy(reply, p, n);
+        if (reply_count == 0u) {
+            memcpy(first_reply, p, n);
+        }
     }
+    ++reply_count;
     return OD_TXQ_OK;
+}
+
+od_txq_status_t od_reply_refusal(od_tx_reservation_t *r, const od_reply_t *rp,
+                                const uint8_t *p, uint16_t n)
+{
+    return od_reply(r, rp, p, n);
+}
+
+od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,
+                              const uint8_t *p, uint16_t n)
+{
+    return od_reply(r, rp, p, n);
 }
 
 void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
@@ -90,6 +111,7 @@ void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
 {
     (void)dc; (void)rst; (void)busy; (void)cs; (void)mosi; (void)sck; (void)speed;
     CHECK(rail && idle_high);
+    fx_bus_fault = false;
     ++setups;
     fx_trace_line("SETUP");
 }
@@ -106,48 +128,349 @@ bool od_epd_io_silabs_read(uint8_t pin, uint8_t *out, uint8_t n)
 
 static bool busy_level(void) { return fx_bus_busy_read() != 0; }
 
+static void bus_reset(uint32_t ms)
+{
+    fx_bus_reset(ms);
+    fx_bus_fault = fx_reset_count == fault_reset;
+}
+
+static void bus_cmd(uint8_t cmd)
+{
+    fx_bus_cmd(cmd);
+    if (cmd == fault_command) {
+        fx_bus_fault = true;
+    }
+    if (cmd == busy_command) {
+        fx_busy_level = 0;
+    }
+}
+
 const od_epd_io_t *od_epd_io_silabs(void)
 {
     static const od_epd_io_t io = {
-        .cmd = fx_bus_cmd, .data = fx_bus_data, .busy_level = busy_level,
-        .reset = fx_bus_reset, .delay_ms = fx_bus_delay,
+        .cmd = bus_cmd, .data = fx_bus_data, .busy_level = busy_level,
+        .reset = bus_reset, .delay_ms = fx_bus_delay,
+        .faulted = fx_bus_faulted,
     };
     return &io;
 }
 
 static void mode(fx_cfg_t *c, uint8_t instance, uint8_t index, uint8_t passes, uint8_t policy)
 {
-    const uint8_t body[sizeof(struct DisplayModeHead) + 8u] = {
+    const uint8_t body[sizeof(struct DisplayModeHead) + 10u] = {
         [0] = instance, [1] = index, [14] = 0xFFu, [15] = passes,
         [16] = policy ? 40u : 0u, [17] = policy ? 50u : 0u, [18] = policy,
-        [19] = 0xFFu, [35] = 8u,
-        [37] = 1, 0x24u + index, 0, OD_EPD_ESC_IMAGE, 1, 0x20, 0, OD_EPD_SEQ_END,
+        [19] = 0xFFu, [20] = 0xFFu, [35] = 10u,
+        [37] = 1, 0x24u + index, 0, OD_EPD_ESC_IMAGE, 1, 0x20, 0, OD_EPD_ESC_BUSY,
+               0, OD_EPD_SEQ_END,
     };
     fx_cfg_ext(c, OD_PKT_DISPLAY_MODE, body, sizeof body);
 }
 
-static od_cmd_result_t start(const uint8_t *body, uint16_t len)
+static void lut_mode(fx_cfg_t *c, uint8_t index, uint8_t slot, uint8_t passes)
+{
+    const uint8_t body[sizeof(struct DisplayModeHead) + 10u] = {
+        [1] = index, [14] = 0xFFu, [15] = passes, [19] = slot, [20] = 2u, [35] = 10u,
+        [37] = 1, 0x32, 0, OD_EPD_ESC_LUT, 0, OD_EPD_ESC_IMAGE, 1, 0x20, 0, OD_EPD_SEQ_END,
+    };
+    fx_cfg_ext(c, OD_PKT_DISPLAY_MODE, body, sizeof body);
+}
+
+static od_cmd_result_t command(od_cmd_result_t (*handler)(const od_cmd_ctx_t *, od_span_t),
+                               const uint8_t *body, uint16_t len)
 {
     const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){0}, NULL, len, false);
 
     reply_len = 0;
-    return od_cmd_app_drive_write_start(&ctx, od_span_make(body, len));
+    reply_count = 0;
+    return handler(&ctx, od_span_make(body, len));
+}
+
+static od_cmd_result_t start(const uint8_t *body, uint16_t len)
+{
+    return command(od_cmd_app_drive_write_start, body, len);
+}
+
+static const uint8_t pixels[] = { 0xa5, 0x33, 0x22, 0x11 };
+static const uint8_t end_etag[] = { 0, 1, 2, 3, 4 };
+static const uint8_t one_pass[] = { 0, 0, 0, 0, 0 };
+static const uint8_t two_passes[] = { 3, 0, 0, 0, 0 };
+static const uint8_t compressed_start[] = {
+    3, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 8, 0, 0, 0,
+    0x18, 0x95, 0x63, 0x64, 0x62, 0x66, 0x61, 0x65, 0x63, 0xe7, 0, 0, 0, 0x80, 0, 0x25,
+};
+
+static void clear_faults(void)
+{
+    fx_bus_clear();
+    fx_busy_level = 1;
+    fault_reset = 0u;
+    fault_command = busy_command = -1;
+}
+
+static void check_completion(uint8_t status, uint8_t opcode)
+{
+    CHECK(reply_count == 2u && reply_len == 2u);
+    CHECK(first_reply[0] == RESP_ACK && first_reply[1] == RESP_DIRECT_WRITE_END_ACK);
+    CHECK(reply[0] == status && reply[1] == opcode);
+    CHECK(!rail && !od_xfer_active());
+}
+
+static void check_aborted(void)
+{
+    CHECK(!rail && !od_xfer_active());
+    CHECK(od_xfer_app_displayed_etag() == 0u);
+    CHECK(!od_epd_shim_write(pixels, sizeof pixels));
+}
+
+static void check_start_error(uint8_t error, uint8_t mode_used)
+{
+    CHECK(reply_count == 1u && reply_len == 4u);
+    CHECK(memcmp(reply, (uint8_t[]){ RESP_NACK, RESP_DRIVE_WRITE_START, error, mode_used }, 4u) == 0);
+    check_aborted();
+}
+
+static void test_start_failures(void)
+{
+    CASE("a wrong compressed size releases the already-started pass and sleeps once");
+    clear_faults();
+    CHECK(start((uint8_t[]){ 0, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 8, 0, 0, 0 }, 9u)
+          == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_BAD_SIZE, 0u);
+    CHECK(fx_reset_count == 1u && fx_cmd_count == 2u && fx_data_bytes == 0u);
+    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nC 24\nC 10\nDOWN\n") == 0);
+    CHECK(!opendisplay_display_config_busy());
+
+    CASE("pass-0 BUSY is a bring-up refusal and sleep runs once");
+    clear_faults();
+    fx_busy_level = 0;
+    od_xfer_app_set_displayed_etag(7u);
+    CHECK(start(one_pass, sizeof one_pass) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_PANEL_BUSY, 0u);
+    CHECK(fx_reset_count == 1u && fx_cmd_count == 1u && strstr(fx_trace, "C 10\nDOWN\n"));
+
+    CASE("START bus fault on the first reset preserves the requested substitution mode");
+    clear_faults();
+    fault_reset = 1u;
+    CHECK(start((uint8_t[]){ 1, 0, 0, 0, 0 }, 5u) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_RUNTIME, 1u);
+    CHECK(fx_reset_count == 1u && fx_cmd_count == 0u && fx_data_bytes == 0u);
+
+    CASE("START inline inflate reaches a BUSY intermediate refresh and never starts pass 1");
+    clear_faults();
+    busy_command = 0x20;
+    CHECK(start(compressed_start, sizeof compressed_start) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_RUNTIME, 3u);
+    CHECK(fx_reset_count == 1u && fx_data_bytes == sizeof pixels);
+    CHECK(strstr(fx_trace, "C 10\nDOWN\n"));
+
+    CASE("START inline inflate reaches a fault in deferred pass 1 bring-up");
+    clear_faults();
+    fault_reset = 2u;
+    CHECK(start(compressed_start, sizeof compressed_start) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_RUNTIME, 3u);
+    CHECK(fx_reset_count == 2u && fx_data_bytes == sizeof pixels && fx_cmd_count == 2u);
+
+    CASE("uncompressed inline START data faults while advancing to pass 1");
+    clear_faults();
+    fault_reset = 2u;
+    const uint8_t raw_start[] = { 3, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    CHECK(start(raw_start, sizeof raw_start) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_RUNTIME, 3u);
+    CHECK(fx_reset_count == 2u && fx_data_bytes == sizeof pixels && fx_cmd_count == 2u);
+
+    CASE("the same deferred pass 1 fault from DATA uses FF 71");
+    clear_faults();
+    fault_reset = 2u;
+    CHECK(start(two_passes, sizeof two_passes) == OD_CMD_OK);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_NACK);
+    CHECK(reply_count == 1u && reply_len == 2u && reply[0] == RESP_NACK &&
+          reply[1] == RESP_DIRECT_WRITE_DATA_ACK);
+    CHECK(fx_reset_count == 2u && fx_data_bytes == sizeof pixels && fx_cmd_count == 2u);
+    check_aborted();
+
+    CASE("a missing later LUT reached during compressed START is a runtime fault");
+    clear_faults();
+    uint8_t start_lut[sizeof compressed_start];
+    memcpy(start_lut, compressed_start, sizeof start_lut);
+    start_lut[0] = 5u;
+    CHECK(start(start_lut, sizeof start_lut) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_RUNTIME, 5u);
+    CHECK(fx_reset_count == 2u && fx_data_bytes == 8u + sizeof pixels);
+    CHECK(strstr(fx_trace, "C 20\nR 10\nC 32\nC 10\nDOWN\n"));
+}
+
+static void test_end_failures(void)
+{
+    CASE("drive END ACK is flushed before a tail fault, which reports FF 72");
+    clear_faults();
+    CHECK(start(one_pass, sizeof one_pass) == OD_CMD_OK);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_OK);
+    fault_command = 0x20;
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_NACK);
+    check_completion(RESP_NACK, RESP_DIRECT_WRITE_END_ACK);
+    CHECK(strstr(fx_trace, "FLUSH\nC 20\nDOWN\n"));
+    check_aborted();
+
+    CASE("drive END without a paused shim pass sends FF 72 after its ACK");
+    clear_faults();
+    CHECK(start(one_pass, sizeof one_pass) == OD_CMD_OK);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_OK);
+    /* Drop the panel-side pass without running the transfer's normal DATA abort. */
+    fx_bus_fault = true;
+    CHECK(!od_epd_shim_write(pixels, sizeof pixels));
+    CHECK(rail && od_xfer_active());
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_NACK);
+    check_completion(RESP_NACK, RESP_DIRECT_WRITE_END_ACK);
+    CHECK(strstr(fx_trace, "FLUSH\nDOWN\n") && fx_cmd_count == 1u);
+    check_aborted();
+
+    CASE("drive END ACK is flushed before a final BUSY timeout, which reports 00 74");
+    clear_faults();
+    CHECK(start(one_pass, sizeof one_pass) == OD_CMD_OK);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_OK);
+    busy_command = 0x20;
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
+    check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_TIMEOUT);
+    CHECK(strstr(fx_trace, "FLUSH\nC 20\n") && strstr(fx_trace, "C 10\nDOWN\n"));
+    check_aborted();
+
+    CASE("Direct END preserves its 00 74 completion on the same tail fault");
+    clear_faults();
+    CHECK(command(od_xfer_direct_start, NULL, 0u) == OD_CMD_OK);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_OK);
+    fault_command = 0x20;
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
+    check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_TIMEOUT);
+    CHECK(strstr(fx_trace, "FLUSH\nC 20\nDOWN\n"));
+    check_aborted();
+
+    CASE("a new unclaimed multipass write runs both passes and commits its END etag");
+    clear_faults();
+    CHECK(start(compressed_start, sizeof compressed_start) == OD_CMD_OK);
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
+    check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
+    CHECK(fx_reset_count == 2u && fx_data_bytes == 2u * sizeof pixels);
+    CHECK(od_xfer_app_displayed_etag() == 0x01020304u);
+}
+
+static void test_lut_preflight(void)
+{
+    fx_cfg_t c;
+    const uint8_t panel[sizeof(struct DisplayPanelHead) + OD_PANEL_EXT_V1_LEN] = {
+        [2] = 1u,
+        [sizeof(struct DisplayPanelHead) + OD_PANEL_EXT_VERSION] = 1u,
+        [sizeof(struct DisplayPanelHead) + OD_PANEL_EXT_FAMILY] = OD_LUT_FAMILY_JD_BWRY,
+    };
+    uint8_t short_lut[] = { 0, 1, 0, 0, 1, 2, 3, 4, 5, 6 };
+    const uint16_t crc = od_lut_crc16(0xFFFFu, &short_lut[4], 6u);
+    short_lut[2] = (uint8_t)crc;
+    short_lut[3] = (uint8_t)(crc >> 8);
+    fx_cfg_begin(&c, OD_CONFIG_VERSION);
+    fx_cfg_legacy_head(&c, &config.displays[0]);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
+    mode(&c, 0, 0, 1, OD_DRIVE_TEMP_ADVISORY);
+    lut_mode(&c, 4, 1, 1);
+    lut_mode(&c, 5, 2, 1);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_LUT, short_lut, sizeof short_lut);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+
+    CASE("a valid CRC on a six-byte JD_BWRY LUT still gives NO_CONFIG before pass 0");
+    clear_faults();
+    CHECK(start((uint8_t[]){ 4, 0, 0, 0, 0 }, 5u) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_NO_CONFIG, 4u);
+    CHECK(fx_reset_count == 0u && fx_cmd_count == 0u);
+
+    CASE("a missing JD_BWRY LUT is still a family preflight refusal");
+    clear_faults();
+    CHECK(start((uint8_t[]){ 5, 0, 0, 0, 0 }, 5u) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_SEQ_UNSUPPORTED, 5u);
+    CHECK(fx_reset_count == 0u && fx_cmd_count == 0u);
+
+    CASE("BG22 refuses INLINE_LUT before binding the panel");
+    clear_faults();
+    CHECK(start((uint8_t[]){ 4, 0, DRIVE_WRITE_FLAG_INLINE_LUT, 0, 0, 6, 0 }, 7u) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_UNSUPPORTED, 4u);
+    CHECK(fx_trace_n == 0u);
+}
+
+static void test_lut_encoding_match(void)
+{
+    fx_cfg_t cfg;
+    const struct DisplayPanelHead panel = {
+        .panel_flags = OD_PANEL_FLAG_BUSY_USABLE | OD_PANEL_FLAG_LUT_SUPPORTED,
+        .busy_idle_level = 1u,
+    };
+    uint8_t compressed[] = {
+        0, OD_LUT_SLOT_COMPRESSED, 0, 0, 0x63, 0x60, 0x64, 0x62, 0x66, 0x61, 0x65, 0x03, 0,
+    };
+    uint8_t plain[] = { 0, 0, 0, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
+    const size_t header = sizeof(struct DisplayLutHead);
+    const uint16_t compressed_crc = od_lut_crc16(0xFFFFu, compressed + header,
+                                                  sizeof compressed - header);
+    const uint16_t plain_crc = od_lut_crc16(0xFFFFu, plain + header, sizeof plain - header);
+    const uint8_t drive[] = { 1, 0, 0, 0, 0 };
+    compressed[2] = (uint8_t)compressed_crc;
+    compressed[3] = (uint8_t)(compressed_crc >> 8);
+    plain[2] = (uint8_t)plain_crc;
+    plain[3] = (uint8_t)(plain_crc >> 8);
+
+    fx_cfg_begin(&cfg, OD_CONFIG_VERSION);
+    fx_cfg_legacy_head(&cfg, &config.displays[0]);
+    fx_cfg_ext(&cfg, OD_PKT_DISPLAY_PANEL, &panel, sizeof panel);
+    mode(&cfg, 0, 0, 1, OD_DRIVE_TEMP_ADVISORY);
+    lut_mode(&cfg, 1, 0, 1);
+    fx_cfg_ext(&cfg, OD_PKT_DISPLAY_LUT, compressed, sizeof compressed);
+    fx_cfg_t compressed_only = cfg;
+    fx_cfg_finish(&compressed_only);
+    fx_cfg_store(&compressed_only);
+
+    CASE("BG22 live drive refuses a compressed-only slot without sending waveform bytes");
+    clear_faults();
+    CHECK(start(drive, sizeof drive) == OD_CMD_NACK);
+    check_start_error(OD_ERR_DRIVE_RUNTIME, 1u);
+    CHECK(fx_cmd_count == 1u && fx_data_bytes == 0u);
+
+    CASE("BG22 live drive sends the later exact plain slot");
+    fx_cfg_ext(&cfg, OD_PKT_DISPLAY_LUT, plain, sizeof plain);
+    fx_cfg_finish(&cfg);
+    fx_cfg_store(&cfg);
+    clear_faults();
+    CHECK(start(drive, sizeof drive) == OD_CMD_OK);
+    CHECK(fx_data_bytes == sizeof plain - header);
+    CHECK(strstr(fx_trace, "C 32\nD 11 22 33 44 55 66 77\n") != NULL);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_OK);
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
+    check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
 }
 
 int main(void)
 {
     fx_cfg_t c;
     od_epd_shim_mode_t hdr;
-    const struct DisplayPanelHead panel = { .busy_idle_level = 1u };
+    const uint8_t panel[] = {
+        0, OD_PANEL_FLAG_BUSY_USABLE, 1, 10, 0, 0, 0, 0, 1, 2, 3, 4, 4,
+        1, 0x10, 0, OD_EPD_SEQ_END,
+    };
 
     config.display_count = 1u;
+    config.system_config.pwr_pin = POWER_PIN;
     config.displays[0] = fx_display(0, 8, 4, OD_COLOR_SCHEME_MONO);
+    clear_faults();
     fx_cfg_begin(&c, OD_CONFIG_VERSION);
     fx_cfg_legacy_head(&c, &config.displays[0]);
     fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, &panel, sizeof panel);
     mode(&c, 0, 0, 1, OD_DRIVE_TEMP_ADVISORY);
     mode(&c, 0, 1, 3, OD_DRIVE_TEMP_SUBSTITUTE);
     mode(&c, 0, 2, 1, OD_DRIVE_TEMP_REJECT);
+    mode(&c, 0, 3, 2, OD_DRIVE_TEMP_ADVISORY);
+    lut_mode(&c, 5, 0, 2);
+    uint8_t good_lut[] = { 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    const uint16_t lut_crc = od_lut_crc16(0xFFFFu, &good_lut[4], 8u);
+    good_lut[2] = (uint8_t)lut_crc;
+    good_lut[3] = (uint8_t)(lut_crc >> 8);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_LUT, good_lut, sizeof good_lut);
     mode(&c, 1, 1, 4, OD_DRIVE_TEMP_ADVISORY);
     mode(&c, 0, 1, 2, OD_DRIVE_TEMP_ADVISORY);
     fx_cfg_finish(&c);
@@ -157,13 +480,13 @@ int main(void)
     CHECK(od_epd_shim_inspect_mode(0, 1, &hdr) && hdr.passes == 3);
     CHECK(hdr.temp_policy == OD_DRIVE_TEMP_SUBSTITUTE && hdr.temp_min_c == 40);
     CHECK(od_epd_shim_inspect_mode(1, 1, &hdr) && hdr.passes == 4);
-    CHECK(!od_epd_shim_inspect_mode(0, 4, &hdr));
-    CHECK(fx_trace_n == 0 && setups == 0 && rail_ups == 0 && replaces == 0);
+    CHECK(!od_epd_shim_inspect_mode(0, 6, &hdr));
+    CHECK(fx_trace_n == 0 && setups == 0 && rail_ups == 0);
 
     CASE("ETAG, temperature rejection and compressed substitution refuse before pin setup");
-    etag = 7u;
+    od_xfer_app_set_displayed_etag(7u);
     CHECK(start((uint8_t[]){1, 0, DRIVE_WRITE_FLAG_ETAG, 0, 0, 0, 0, 0, 8}, 9) == OD_CMD_NACK);
-    CHECK(reply[2] == OD_ERR_DRIVE_ETAG_MISMATCH && etag == 0u && replaces == 0);
+    CHECK(reply[2] == OD_ERR_DRIVE_ETAG_MISMATCH && od_xfer_app_displayed_etag() == 0u);
     CHECK(start((uint8_t[]){2, 0, 0, 0, 0}, 5) == OD_CMD_NACK);
     CHECK(reply[2] == OD_ERR_DRIVE_TEMP_RANGE && reply[3] == 2);
     CHECK(start((uint8_t[]){1, 0, DRIVE_WRITE_FLAG_COMPRESSED, 0, 0, 12, 0, 0, 0}, 9)
@@ -174,13 +497,17 @@ int main(void)
     CASE("live substitution runs mode 0 and inspection leaves its paused pass intact");
     CHECK(start((uint8_t[]){1, 0, 0, 0, 0}, 5) == OD_CMD_OK);
     CHECK(reply_len == 5 && reply[0] == RESP_ACK && reply[2] == 0 && reply[3] == 1 && reply[4] == 25);
-    CHECK(expected == 4u && setups == 1 && rail_ups == 1);
-    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nW 200\nC 24\n") == 0);
+    CHECK(setups == 1 && rail_ups == 1);
+    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nC 24\n") == 0);
     CHECK(od_epd_shim_inspect_mode(1, 1, &hdr) && hdr.passes == 4);
-    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nW 200\nC 24\n") == 0);
-    CHECK(od_epd_shim_write((uint8_t[]){ 0xA5, 0x33, 0x22, 0x11 }, 4));
-    CHECK(od_epd_shim_finish());
-    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nW 200\nC 24\nD a5 33 22 11\nC 20\n") == 0);
-    opendisplay_display_abort();
+    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nC 24\n") == 0);
+    CHECK(command(od_xfer_data, pixels, sizeof pixels) == OD_CMD_OK);
+    CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
+    check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
+    CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nC 24\nD a5 33 22 11\nFLUSH\nC 20\nC 10\nDOWN\n") == 0);
+    test_start_failures();
+    test_end_failures();
+    test_lut_preflight();
+    test_lut_encoding_match();
     return OD_CHECK_REPORT("silabs_drive_mode");
 }
