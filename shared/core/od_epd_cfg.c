@@ -158,11 +158,6 @@ static uint16_t min16(uint32_t a, uint32_t b)
     return (uint16_t)(a < b ? a : b);
 }
 
-static bool bus_faulted(void)
-{
-    return s_bus != NULL && s_bus->faulted != NULL && s_bus->faulted();
-}
-
 /* --- od_epd io ------------------------------------------------------------------------------ */
 
 static void io_cmd(uint8_t c)
@@ -589,6 +584,7 @@ static void bind_io(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
                       d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
                    ? io_cs_select : NULL;
     s_io.read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
+    s_io.faulted = bus->faulted;
 #if OD_EPD_WITH_PIN_CHECK
     s_io.pin_supported = io_pin_supported;
 #endif
@@ -688,7 +684,8 @@ static probe_outcome_t probe_candidate(const struct DisplayConfig *d, const od_c
         goto cleanup;
     }
     outcome = PROBE_FAILED;
-    if (od_epd_run_probe(&s_epd, seq) != OD_EPD_RC_OK || bus_faulted()) {
+    s_epd.bus_faulted = false;   /* the probe has its own hardware session */
+    if (od_epd_run_probe(&s_epd, seq) != OD_EPD_RC_OK) {
         goto cleanup;
     }
     outcome = PROBE_NO_MATCH;
@@ -1027,17 +1024,20 @@ void od_epd_cfg_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8
     od_epd_set_window(&s_epd, x, y, w, h, planes);
 }
 
-#if OD_CAP_PANEL_CANDIDATES
 static void set_pass_result(int rc)
 {
     s_last_rc = rc;
+#if OD_CAP_PANEL_CANDIDATES
     if (rc == OD_EPD_RC_BUSY) {
         od_epd_cfg_forget_probe();
     }
-}
-#else
-#define set_pass_result(rc) (s_last_rc = (rc))
 #endif
+#if OD_CAP_SLIDESHOW
+    if (s_epd.bus_faulted) {
+        od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+    }
+#endif
+}
 
 bool od_epd_cfg_finish_with_tail(uint8_t mode)
 {
@@ -1049,7 +1049,7 @@ bool od_epd_cfg_finish_with_tail(uint8_t mode)
 #endif
     set_pass_result(od_epd_finish_with_tail(&s_epd, mode));   /* still held: the tail is read from storage */
     set_in_pass(false);
-    return s_last_rc == OD_EPD_RC_OK && !bus_faulted();
+    return s_last_rc == OD_EPD_RC_OK;
 }
 
 #if OD_EPD_WITH_CANDIDATE_ESC
@@ -1069,7 +1069,7 @@ bool od_epd_cfg_begin_pass(uint8_t pass)
 #else
     set_pass_result(od_epd_begin_pass(&s_epd, pass));
 #endif
-    set_in_pass(s_last_rc == OD_EPD_RC_OK && !bus_faulted());
+    set_in_pass(s_last_rc == OD_EPD_RC_OK);
     return s_in_pass;
 }
 
@@ -1092,8 +1092,15 @@ void od_epd_cfg_raw_detach(void)
 
 bool od_epd_cfg_write(const uint8_t *data, size_t len)
 {
-    return s_in_pass && od_epd_write_image_chunk(&s_epd, data, len) == OD_EPD_RC_OK &&
-           !bus_faulted();
+    if (!s_in_pass) {
+        return false;
+    }
+    const int rc = od_epd_write_image_chunk(&s_epd, data, len);
+    if (s_epd.bus_faulted) {
+        set_pass_result(rc);
+        set_in_pass(false);
+    }
+    return rc == OD_EPD_RC_OK;
 }
 
 bool od_epd_cfg_next_plane(void)
@@ -1118,7 +1125,7 @@ bool od_epd_cfg_finish(void)
 #endif
     set_pass_result(od_epd_finish_pass(&s_epd));   /* still held: the tail is read from storage */
     set_in_pass(false);
-    return s_last_rc == OD_EPD_RC_OK && !bus_faulted();
+    return s_last_rc == OD_EPD_RC_OK;
 }
 
 void od_epd_cfg_sleep(void)

@@ -229,6 +229,13 @@ static void check_refusal(int rc)
     CHECK(g_nops == 0u && g_ndelays == 0u);
 }
 
+static unsigned g_fault_after_op;
+
+static bool io_faulted(void)
+{
+    return g_fault_after_op != 0u && g_nops == g_fault_after_op;
+}
+
 static void test_pixel_xform(void)
 {
     static const uint8_t seq[] = { 0, 0x0E, 0, 3, 0, 0, 1, 0x10, 0, 3, 0, 0 };
@@ -284,6 +291,18 @@ static void test_pixel_xform(void)
     g_desc.sleep_seq_len = sizeof sleep;
     CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
     CHECK(g_nops == 5u && g_ops[4].kind == OP_CMD && g_ops[4].a == 0x07);
+
+    CASE("a fault in the first transformed data chunk suppresses the second and sleep");
+    const uint8_t large_frame[33] = { 0u };
+    setup(seq, sizeof seq, 1u, false, false);
+    g_io.faulted = io_faulted;
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+    g_fault_after_op = g_nops + 1u;
+    CHECK(od_epd_write_image_chunk(&g_epd, large_frame, sizeof large_frame) == OD_EPD_RC_IO);
+    CHECK(g_nops == g_fault_after_op && g_ops[g_nops - 1u].n == 64u);
+    CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_STATE);
+    CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_IO);
+    g_fault_after_op = 0u;
 
     CASE("invalid map is refused even in an unused slot after a command");
     const uint8_t map_bad[] = { 1, 0x10, 0, 0x0E, 0, 3, 0, 4, 0, 3, 0, 0 };
@@ -557,10 +576,18 @@ static void test_cs_select_is_sticky_and_resets_per_pass(void)
     CHECK(od_epd_begin_pass(&g_epd, 1u) == OD_EPD_RC_OK);
     CHECK(g_nops >= 1u && g_ops[0].kind == OP_CS && g_ops[0].a == 0u);
 
-    CASE("CS_SELECT 1 on a board whose cs_pin_2 the hook rejects stops the pass");
+    CASE("an unwired CS stops the pass and allows sleep and later draws");
+    static const uint8_t sleep[] = { 1u, 0x07u };
     setup(seq, sizeof seq, 1u, true, true);
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
     g_cs2_wired = false;
     CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_UNSUP);
+    CHECK(g_nops != 0u && g_ops[g_nops - 1u].kind == OP_CMD && g_ops[g_nops - 1u].a == 0x07u);
+    const unsigned ops_after_failure = g_nops;
+    CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK && g_nops == ops_after_failure);
+    g_cs2_wired = true;
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
 }
 
 static void test_lut_slice_after_image(void)
