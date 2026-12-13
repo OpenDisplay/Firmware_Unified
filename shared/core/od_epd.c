@@ -6,6 +6,7 @@
  */
 #include "od_epd.h"
 #include "od_epd_lut.h"
+#include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
 #if OD_EPD_WITH_CANDIDATE_ESC
@@ -989,6 +990,20 @@ static int pass_failed(od_epd_t *e, int rc)
     return rc;
 }
 
+#if OD_CAP_DRIVE_WRITE
+uint8_t od_epd_drive_begin_error(int rc, bool io_started)
+{
+    if (rc == OD_ERR_BUSY) {
+        return OD_ERR_DRIVE_PANEL_BUSY;
+    }
+    if (io_started) {
+        return OD_ERR_DRIVE_RUNTIME;
+    }
+    return rc == OD_ERR_UNSUP || rc == OD_ERR_LINT ? OD_ERR_DRIVE_SEQ_UNSUPPORTED
+                                                  : OD_ERR_DRIVE_NO_CONFIG;
+}
+#endif
+
 int od_epd_check_pass(od_epd_t *e, uint8_t pass)
 {
     const od_epd_mode_t *m = &e->active;
@@ -1038,6 +1053,7 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
     const od_epd_mode_t *m = &e->active;
     int rc;
 
+    e->io_started = false;
     if (panel_faulted(e)) {
         return OD_ERR_IO;
     }
@@ -1049,7 +1065,6 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
     }
     e->pass = pass;
     e->paused = false;
-    e->io_started = false;
     e->slept_on_fail = false;
 #if OD_EPD_WITH_CANDIDATE_ESC
     e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;

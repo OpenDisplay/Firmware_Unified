@@ -76,6 +76,10 @@ bool od_display_adopt_drive(const od_color_geometry_t *frame, uint8_t passes, bo
                             od_span_t tail);
 
 bool od_display_write(uint32_t stream_offset, const uint8_t *data, size_t len);
+#if OD_CAP_DRIVE_WRITE
+/* START NACK code after a failed live drive write. */
+uint8_t od_display_drive_write_error(void);
+#endif
 /* Run the refresh, sleep the panel, take the rail down, end the session. refresh_mode is the
  * 0x0072 byte: FAST on a full upload runs the "fast" mode's tail when one is declared. */
 bool od_display_refresh(uint8_t refresh_mode);

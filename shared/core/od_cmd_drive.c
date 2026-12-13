@@ -53,13 +53,6 @@ static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t err, uint8_t mode)
     return OD_CMD_NACK;
 }
 
-/* Returns 0, or an OD_ERR_DRIVE_* code with the panel left down. */
-static uint8_t pass_error(int rc)
-{
-    return (rc == OD_EPD_RC_UNSUP || rc == OD_EPD_RC_LINT) ? OD_ERR_DRIVE_SEQ_UNSUPPORTED
-         : rc == OD_EPD_RC_BUSY ? OD_ERR_DRIVE_PANEL_BUSY : OD_ERR_DRIVE_NO_CONFIG;
-}
-
 #if OD_DRIVE_NATIVE
 
 typedef struct {
@@ -284,7 +277,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         const int rc = od_epd_cfg_check_pass(0u);
 
         if (rc != OD_EPD_RC_OK) {
-            return pass_error(rc);
+            return od_epd_drive_begin_error(rc, false);
         }
         if (!od_epd_cfg_inline_expect(inline_len)) {
             return OD_ERR_DRIVE_UNSUPPORTED;
@@ -293,11 +286,11 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     if (!od_drive_app_panel_up(d)) {
         return OD_ERR_DRIVE_NO_CONFIG;
     }
-    if (inline_len == 0u && !od_epd_cfg_begin_pass(0u)) {
-        const int rc = od_epd_cfg_last_rc();
+    if (inline_len == 0u && !od_epd_cfg_begin_drive_pass(0u)) {
+        const uint8_t err = od_epd_cfg_drive_begin_error();
 
         od_drive_app_panel_down();
-        return pass_error(rc);
+        return err;
     }
     if (!od_drive_app_adopt(geom, hdr.passes, (flags & DRIVE_WRITE_FLAG_COMPRESSED) != 0u,
                             tail)) {
@@ -374,9 +367,8 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (compressed) {
         tail = od_span_drop(tail, 4u);
     }
-    if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail)) {
-        od_drive_app_abort();
-        return nack(ctx, OD_ERR_DRIVE_BAD_SIZE, body.p[0]);
+    if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail, &err)) {
+        return nack(ctx, err, body.p[0]);
     }
 
     r[0] = RESP_ACK;

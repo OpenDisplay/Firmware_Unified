@@ -254,11 +254,18 @@ bool od_display_adopt_drive(const od_color_geometry_t *frame, uint8_t passes, bo
 
 bool od_display_write(uint32_t stream_offset, const uint8_t *data, size_t len)
 {
-    if (s_session == SESSION_IDLE || data == NULL) {
+    if (s_session == SESSION_IDLE) {
         return false;
     }
     return od_epd_cfg_stream_write(&s_stream, stream_offset, data, len, stream_phase);
 }
+
+#if OD_CAP_DRIVE_WRITE
+uint8_t od_display_drive_write_error(void)
+{
+    return s_session == SESSION_DRIVE ? s_stream.write_error : 0u;
+}
+#endif
 
 bool od_display_refresh(uint8_t refresh_mode)
 {

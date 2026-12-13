@@ -63,6 +63,7 @@ static od_panel_desc_t s_desc;
 static const od_epd_cfg_bus_t *s_bus;
 static bool s_loaded;
 static bool s_in_pass;
+static bool s_live_drive_begin;
 static int s_last_rc;
 /* This display's 0xAE entries in packet order. The packet's mode_index (od_cfg_entry_t.sub) is
  * the mode's identity, not its position; the first packet with a given index wins. */
@@ -443,6 +444,9 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
     od_lut_lint_t lint;
     bool compressed;
 
+    if (len_out != NULL) {
+        *len_out = 0u;
+    }
 #if OD_EPD_LUT_CACHE > 0
     {
         const od_lut_cache_entry_t *c = lut_cached(slot);
@@ -456,9 +460,11 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
     }
 #endif
     e = find_lut(slot);
-    if (e == NULL || e->len <= LUT_OFF_DATA ||
-        od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
+    if (e == NULL) {
         return false;
+    }
+    if (e->len <= LUT_OFF_DATA || od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
+        return s_live_drive_begin;
     }
     compressed = (e->sub & OD_LUT_SLOT_COMPRESSED) != 0u;
     len = (uint16_t)(e->len - LUT_OFF_DATA);
@@ -471,7 +477,7 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         const uint16_t chunk = min16((uint32_t)(len - off), sizeof(buf));
 
         if (od_cfg_read(e, (uint16_t)(LUT_OFF_DATA + off), buf, chunk) != chunk) {
-            return false;
+            return s_live_drive_begin;
         }
         crc = od_lut_crc16(crc, buf, chunk);
         if (!compressed) {
@@ -483,15 +489,26 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         od_log_warn("drive: lut slot %u CRC mismatch", (unsigned)slot);
         return false;
     }
+    /* Resolve a short analog header as a config error before checking the family body. */
+    if (!compressed && s_live_drive_begin && len < sizeof s_epd.lut_hdr) {
+        return true;
+    }
     if (compressed) {
 #if OD_EPD_LUT_CACHE > 0
         od_lut_cache_entry_t *c = od_lut_cache_claim();
         uint16_t out = 0u;
 
         if (c == NULL ||
-            !od_lut_inflate(cfg_reader, (void *)e, len, c->data, sizeof(c->data), &out) ||
-            !od_lut_lint(s_desc.lut_family, c->data, out)) {
-            od_log_warn("drive: lut slot %u inflate/lint failed", (unsigned)slot);
+            !od_lut_inflate(cfg_reader, (void *)e, len, c->data, sizeof(c->data), &out)) {
+            od_log_warn("drive: lut slot %u inflate refused", (unsigned)slot);
+            return false;
+        }
+        if (s_live_drive_begin && out < sizeof s_epd.lut_hdr) {
+            return true;
+        }
+        if (!od_lut_lint(s_desc.lut_family, c->data, out)) {
+            od_log_warn("drive: lut slot %u failed family %u lint", (unsigned)slot,
+                        (unsigned)s_desc.lut_family);
             return false;
         }
         c->used = true;
@@ -1209,6 +1226,7 @@ bool od_epd_cfg_begin_pass(uint8_t pass)
 #endif
 {
     if (!s_loaded) {
+        s_epd.io_started = false;
         s_last_rc = OD_EPD_RC_ARG;
         return false;
     }
@@ -1268,6 +1286,7 @@ bool od_epd_cfg_next_plane(void)
 bool od_epd_cfg_finish(void)
 {
     if (!s_in_pass) {
+        s_last_rc = OD_EPD_RC_STATE;
         return false;
     }
 #if OD_CAP_SLIDESHOW
@@ -1290,6 +1309,23 @@ int od_epd_cfg_last_rc(void)
 {
     return s_last_rc;
 }
+
+#if OD_CAP_DRIVE_WRITE
+bool od_epd_cfg_begin_drive_pass(uint8_t pass)
+{
+    s_live_drive_begin = true;
+    const bool ok = od_epd_cfg_begin_pass(pass);
+    s_live_drive_begin = false;
+    return ok;
+}
+
+uint8_t od_epd_cfg_drive_begin_error(void)
+{
+    return od_epd_drive_begin_error(s_last_rc, s_epd.io_started);
+}
+#else
+#define od_epd_cfg_begin_drive_pass od_epd_cfg_begin_pass
+#endif
 
 /* --- multi-pass stream ---------------------------------------------------------------------- */
 
@@ -1429,7 +1465,13 @@ bool od_epd_cfg_stream_write(od_epd_cfg_stream_t *s, uint32_t stream_offset,
 {
     size_t off = 0u;
 
-    if (s == NULL || data == NULL) {
+    if (s == NULL) {
+        return false;
+    }
+#if OD_CAP_DRIVE_WRITE
+    s->write_error = OD_ERR_DRIVE_BAD_SIZE;
+#endif
+    if (data == NULL) {
         return false;
     }
     while (off < len && stream_offset + (uint32_t)off < s->prefix_len) {
@@ -1449,7 +1491,10 @@ bool od_epd_cfg_stream_write(od_epd_cfg_stream_t *s, uint32_t stream_offset,
                 od_log_error("drive: inline prefix ends inside a table");
                 return false;
             }
-            if (!od_epd_cfg_begin_pass(0u)) {
+            if (!od_epd_cfg_begin_drive_pass(0u)) {
+#if OD_CAP_DRIVE_WRITE
+                s->write_error = od_epd_cfg_drive_begin_error();
+#endif
                 od_log_error("drive: pass 0 begin failed after inline tables (rc %d)",
                              od_epd_cfg_last_rc());
                 return false;
@@ -1467,6 +1512,9 @@ bool od_epd_cfg_stream_write(od_epd_cfg_stream_t *s, uint32_t stream_offset,
     if (off == len) {
         return true;
     }
+#if OD_CAP_DRIVE_WRITE
+    s->write_error = OD_ERR_DRIVE_RUNTIME;
+#endif
     stream_offset -= s->prefix_len;
     while (off < len) {
         const uint32_t logical = stream_offset + (uint32_t)off;
@@ -1510,7 +1558,7 @@ bool od_epd_cfg_stream_write(od_epd_cfg_stream_t *s, uint32_t stream_offset,
                 return false;
             }
             s->pass++;
-            if (!od_epd_cfg_begin_pass(s->pass)) {
+            if (!od_epd_cfg_begin_drive_pass(s->pass)) {
                 od_log_error("drive: pass %u begin failed", (unsigned)s->pass);
                 return false;
             }

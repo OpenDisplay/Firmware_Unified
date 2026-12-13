@@ -44,6 +44,10 @@ typedef struct {
     uint32_t received_bytes;
     uint32_t written_bytes;
     bool compressed;
+    bool drive;
+#if OD_CAP_DRIVE_WRITE
+    uint8_t drive_write_error;
+#endif
     bool finalized;              /* separate because zero is a valid uptime */
     od_color_geometry_t geometry;
 #if OD_CAP_PARTIAL

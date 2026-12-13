@@ -712,7 +712,7 @@ add_nordic_epd_spim_test(nrf54lm20a CONFIG_SOC_NRF54LM20A=1)
 add_nordic_epd_spim_test(nrf52840_strict CONFIG_OD_PLATFORM_NRF52840=1
     OD_EPD_SPI_REQUIRE_SPIM=1)
 
-# The stored-slot path over the Nordic panel adapter, shared executor and fake SPIM bus.
+# Stored slot and drive faults over the Nordic panel adapter, shared executor and fake SPIM bus.
 add_executable(od_nordic_panel_fault_test
     nordic_panel_fault_test.c od_log_test_stub.c
     fake_nordic_spim/nrfx_fake.c
@@ -726,7 +726,7 @@ target_include_directories(od_nordic_panel_fault_test PRIVATE
     fake_nordic_spim fake_zephyr
     ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
 target_compile_definitions(od_nordic_panel_fault_test PRIVATE
-    OD_CAP_IMGSTORE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
+    OD_CAP_IMGSTORE=1 OD_CAP_DRIVE_WRITE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
 target_compile_options(od_nordic_panel_fault_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_nordic_panel_fault_test PRIVATE -Wl,--gc-sections)
@@ -1802,6 +1802,7 @@ add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_
 target_include_directories(od_esp32_cardstore_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
 target_compile_definitions(od_esp32_cardstore_test PRIVATE
+    OD_CAP_DRIVE_WRITE=1 OD_DRIVE_NATIVE=1
     OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
     OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_FASTEPD=1
     OPENDISPLAY_USE_TINFL=0)
@@ -1814,6 +1815,7 @@ foreach(card_test IN ITEMS list upload display cache remount sleep_identity slee
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
 endforeach()
 
+add_test(NAME esp32_drive_end_runtime COMMAND od_esp32_cardstore_test drive_end_runtime)
 add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
 add_test(NAME esp32_nor_upload_warm COMMAND od_esp32_cardstore_test nor_upload_warm)
 add_test(NAME esp32_slot_wake_admission COMMAND od_esp32_cardstore_test wake_admission)

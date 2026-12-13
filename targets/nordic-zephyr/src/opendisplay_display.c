@@ -16,6 +16,7 @@
 #include "od_claim_app.h"
 #include "od_display_app.h"
 #include "od_drive_app.h"
+#include "od_epd.h"
 #include "od_epd_cfg.h"
 #include "od_epd_nordic.h"
 #include "od_epd_sizes.h"
@@ -684,6 +685,11 @@ uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
 #endif
   od_watchdog_app_phase(OD_WDT_PHASE_STREAM);
   accepted = od_display_write(stream_offset, data.p, data.n);
+#if OD_CAP_DRIVE_WRITE
+  if (!accepted || od_epd_spi_faulted()) {
+    od_xfer_note_drive_write_error(accepted ? OD_ERR_DRIVE_RUNTIME : od_display_drive_write_error());
+  }
+#endif
   return accepted && !od_epd_spi_faulted() ? (uint32_t)data.n : 0u;
 }
 
@@ -728,6 +734,11 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
     return false;
   }
   ok = od_display_refresh(mode);
+#if OD_CAP_DRIVE_WRITE
+  if (od_epd_spi_faulted() || (!ok && od_epd_cfg_last_rc() != OD_EPD_RC_BUSY)) {
+    od_xfer_note_refresh_fault();
+  }
+#endif
   od_epd_spi_deinit();
   opendisplay_touch_resume_after_refresh();
   *completed = ok;
