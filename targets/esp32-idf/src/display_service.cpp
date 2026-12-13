@@ -1188,10 +1188,10 @@ static bool fullGeometry(od_color_geometry_t *geometry) {
     return status == OD_COLOR_OK;
 }
 
-void displayReloadStore(void) {
+void displayReloadStore(bool retained) {
     od_color_geometry_t geometry;
     const uint32_t size = fullGeometry(&geometry) ? geometry.total_bytes : 0u;
-    od_store_esp_reload(globalConfig, size);
+    od_store_esp_reload(globalConfig, size, retained);
 }
 
 void displayXferClear(bool forceOff) {

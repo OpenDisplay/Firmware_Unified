@@ -4,6 +4,7 @@
 #include <cstring>
 #include <new>
 
+#include "esp_attr.h"
 #include "ff.h"
 #include "od_claim_mode.h"
 #include "od_config_store.h"
@@ -36,17 +37,19 @@ uint32_t s_crc;
 uint32_t s_last_probe;
 
 uint8_t s_candidates[OD_SHUFFLE_BYTES(OD_FLASH_SLOT_COUNT_MAX)];
-uint32_t s_serial;
+RTC_DATA_ATTR uint32_t s_serial;
 uint32_t s_changes;
 bool s_cache_valid;
+bool s_check_wake;
 
 bool read_slot(uint8_t index, od_store_slot_t &slot);
 
-void invalidate()
+void invalidate(bool retained = false)
 {
     s_cache_valid = false;
+    s_check_wake = retained;
 #if OD_CAP_SLIDESHOW
-    od_slideshow_media_changed();
+    if (!retained) od_slideshow_media_changed();
 #endif
 }
 
@@ -72,7 +75,11 @@ bool open_card(bool upload, bool *no_store = nullptr)
     s_tried_mount = true;
     s_info = kUnmounted;
     s_drive = od_sd_esp_mount(upload, no_store);
-    if (s_drive == nullptr) return false;
+    if (s_drive == nullptr) {
+        if (s_check_wake) invalidate();
+        return false;
+    }
+    s_check_wake = false;
 
     uint64_t capacity;
     uint32_t serial;
@@ -313,10 +320,12 @@ void od_cardstore_before_unmount()
     s_tried_mount = false;
 }
 
-void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size)
+void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size, bool retained)
 {
     s_size = od_odf_build(display, 0u, od_mut_span_make(s_expected, sizeof s_expected)) ? frame_size : 0u;
-    invalidate();
+    // The detect counter belongs to this boot. Only the volume serial is retained.
+    if (retained) s_changes = od_sd_esp_card_changes();
+    invalidate(retained);
 }
 
 void od_cardstore_wake()

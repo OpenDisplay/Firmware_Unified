@@ -5,7 +5,7 @@
 
 struct DisplayConfig;
 
-void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size);
+void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size, bool retained);
 void od_cardstore_before_unmount();
 void od_cardstore_wake();
 void od_cardstore_sleep();

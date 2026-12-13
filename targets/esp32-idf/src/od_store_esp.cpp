@@ -35,7 +35,7 @@ uint8_t *od_store_esp_alloc_frame(uint32_t frame_size)
     return static_cast<uint8_t *>(frame);
 }
 
-void od_store_esp_reload(const struct od_config &config, uint32_t frame_size)
+void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bool retained)
 {
     s_backend = 0u;
     s_frame_size = frame_size;
@@ -47,8 +47,10 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size)
     const struct FlashConfig *sd;
     if (od_sd_record_select(config.flash_configs, config.flash_config_count, &sd) != OD_SD_RECORD_NONE) {
         s_backend = OD_FLASH_BACKEND_SD_CARD;
-        od_cardstore_reload(config.display_count != 0u ? &config.displays[0] : nullptr, frame_size);
-        od_imgstore_unmount();
+        od_cardstore_reload(config.display_count != 0u ? &config.displays[0] : nullptr, frame_size,
+                            retained);
+        // Raw flash starts unmounted on wake. Its unmount would clear the SD panel identity.
+        if (!retained) od_imgstore_unmount();
         return;
     }
 

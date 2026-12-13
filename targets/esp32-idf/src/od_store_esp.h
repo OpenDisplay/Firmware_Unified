@@ -5,7 +5,7 @@
 
 struct od_config;
 
-void od_store_esp_reload(const struct od_config &config, uint32_t frame_size);
+void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bool retained = false);
 bool od_store_esp_erase_partition(void);
 uint8_t *od_store_esp_alloc_frame(uint32_t frame_size);
 bool od_store_esp_frame_fits(uint32_t frame_size);
