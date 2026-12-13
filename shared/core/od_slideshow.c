@@ -31,19 +31,42 @@ OD_SLIDESHOW_STORAGE static uint8_t s_history[OD_SLIDESHOW_HISTORY - 1u];
 OD_SLIDESHOW_STORAGE static uint8_t s_depth;
 OD_SLIDESHOW_STORAGE static uint8_t s_cursor = OD_SLIDESHOW_NONE;
 OD_SLIDESHOW_STORAGE static panel_known_t s_panel_known;
+#if OD_CAP_GROUP_SELECTION
+OD_SLIDESHOW_STORAGE static od_slideshow_identity_t s_panel_identity;
+#ifdef OD_SLIDESHOW_RETAINED
+#define OD_SLIDESHOW_RETAINED_LAYOUT UINT32_C(0x4f445301)
+OD_SLIDESHOW_STORAGE static volatile uint32_t s_retained_layout = OD_SLIDESHOW_RETAINED_LAYOUT;
+#endif
+
+static bool identity_valid(const od_slideshow_identity_t *identity)
+{
+    return identity != NULL && (identity->role == OD_SLIDESHOW_ROLE_HEAD ||
+           (identity->role == OD_SLIDESHOW_ROLE_ORDINARY && identity->fingerprint == 0u));
+}
+#else
 OD_SLIDESHOW_STORAGE static uint32_t s_panel_digest;
+#endif
 
 void od_slideshow_reset(void)
 {
     s_cursor = OD_SLIDESHOW_NONE;
     s_depth = 0u;
     s_panel_known = false;
+#if OD_CAP_GROUP_SELECTION && defined(OD_SLIDESHOW_RETAINED)
+    s_retained_layout = OD_SLIDESHOW_RETAINED_LAYOUT;
+#endif
     memset(s_shown, 0, sizeof s_shown);
 }
 
 #ifdef OD_SLIDESHOW_RETAINED
 static bool retained_valid(void)
 {
+#if OD_CAP_GROUP_SELECTION
+    if (s_retained_layout != OD_SLIDESHOW_RETAINED_LAYOUT ||
+        (s_panel_known && !identity_valid(&s_panel_identity))) {
+        return false;
+    }
+#endif
     if (s_depth > sizeof s_history || s_panel_known > 1u ||
         (s_cursor != OD_SLIDESHOW_NONE && s_cursor >= OD_STORE_SLOT_MAX)) {
         return false;
@@ -110,6 +133,43 @@ void od_slideshow_note_slot(uint8_t slot)
     s_panel_known = false;
 }
 
+#if OD_CAP_GROUP_SELECTION
+void od_slideshow_note_identity(uint8_t slot, const od_slideshow_identity_t *identity)
+{
+    s_panel_known = slot < OD_STORE_SLOT_MAX && slot == s_cursor && identity_valid(identity);
+    if (s_panel_known) {
+        s_panel_identity = *identity;
+    }
+}
+
+void od_slideshow_observe_identity(uint8_t slot, const od_slideshow_identity_t *identity)
+{
+    if (s_panel_known && slot == s_cursor &&
+        (!identity_valid(identity) || identity->role != s_panel_identity.role ||
+         identity->digest != s_panel_identity.digest ||
+         identity->fingerprint != s_panel_identity.fingerprint)) {
+        s_panel_known = false;
+    }
+}
+
+void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
+{
+    const od_slideshow_identity_t identity = {.role = OD_SLIDESHOW_ROLE_ORDINARY, .digest = digest};
+    od_slideshow_note_identity(slot, from_slot ? &identity : NULL);
+}
+
+void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata)
+{
+    if (metadata == NULL || metadata->state != OD_SLOT_VALID) {
+        od_slideshow_observe_identity(slot, NULL);
+    } else {
+        const od_slideshow_identity_t identity = {
+            .role = OD_SLIDESHOW_ROLE_ORDINARY, .digest = metadata->digest,
+        };
+        od_slideshow_observe_identity(slot, &identity);
+    }
+}
+#else
 void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 {
     s_panel_known = from_slot && slot < OD_STORE_SLOT_MAX && slot == s_cursor;
@@ -126,6 +186,7 @@ void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata)
         s_panel_known = false;
     }
 }
+#endif
 
 void od_slideshow_slot_changed(uint8_t slot)
 {
@@ -139,22 +200,37 @@ void od_slideshow_media_changed(void)
     s_panel_known = false;
 }
 
+#if !OD_CAP_GROUP_SELECTION
 static bool playable(uint8_t slot)
 {
     od_store_slot_t metadata;
     return od_store_slot(slot, &metadata) && metadata.state == OD_SLOT_VALID;
 }
+#endif
 
 static bool step_prev(void)
 {
     for (uint8_t depth = s_depth; depth != 0u;) {
         const uint8_t slot = s_history[--depth];
+#if OD_CAP_GROUP_SELECTION
+        if (slot == s_cursor) {
+            continue;
+        }
+        const od_slideshow_result_t result = od_slideshow_app_queue(slot);
+        if (result == OD_SLIDESHOW_SKIP) {
+            continue;
+        }
+        if (result != OD_SLIDESHOW_QUEUED) {
+            return false;
+        }
+#else
         if (slot == s_cursor || !playable(slot)) {
             continue;
         }
         if (!od_display_from_slot_arm(slot)) {
             return false;
         }
+#endif
         s_depth = depth;
         s_cursor = slot;
         s_panel_known = false;
@@ -180,7 +256,11 @@ static uint16_t pick_next(const uint8_t *mask, uint8_t count, uint16_t panel)
 
 bool od_slideshow_step(uint8_t effect)
 {
+#if OD_CAP_GROUP_SELECTION
+    uint8_t mask[sizeof s_shown] = {0};
+#else
     uint8_t mask[sizeof s_shown];
+#endif
     uint8_t scratch[sizeof s_shown];
     const bool shuffle = effect == OD_ACTION_EFF_DISPLAY_SHUFFLE;
     uint32_t random = 0u;
@@ -211,15 +291,33 @@ bool od_slideshow_step(uint8_t effect)
         queued = step_prev();
         goto cleanup;
     }
+#if OD_CAP_GROUP_SELECTION
+    uint8_t count = 0u;
+    if (!od_slideshow_app_scan(od_mut_span_make(mask, sizeof mask), &count) ||
+        count > OD_STORE_SLOT_MAX) {
+        goto cleanup;
+    }
+    if (s_cursor >= count) {
+        s_panel_known = false;
+    }
+    for (uint8_t attempted = 0u; attempted < count; ++attempted) {
+#else
     const uint8_t count = od_store_playable(od_mut_span_make(mask, sizeof mask));
     if (shuffle && count != 0u &&
         od_hal_crypto_random((uint8_t *)&random, sizeof random) != OD_HAL_CRYPTO_OK) {
         goto cleanup;
     }
     for (;;) {
+#endif
         const uint16_t panel = s_panel_known ? s_cursor : OD_SHUFFLE_NONE;
         uint16_t pick;
         if (shuffle) {
+#if OD_CAP_GROUP_SELECTION
+            if (pick_next(mask, count, panel) == OD_SHUFFLE_NONE ||
+                od_hal_crypto_random((uint8_t *)&random, sizeof random) != OD_HAL_CRYPTO_OK) {
+                break;
+            }
+#endif
             memcpy(scratch, s_shown, sizeof scratch);
             od_shuffle_t round = { scratch, count };
             bool rollover;
@@ -235,11 +333,20 @@ bool od_slideshow_step(uint8_t effect)
         if (pick == OD_SHUFFLE_NONE || pick == panel) {
             break;
         }
+#if OD_CAP_GROUP_SELECTION
+        const od_slideshow_result_t result = od_slideshow_app_queue((uint8_t)pick);
+        if (result == OD_SLIDESHOW_SKIP) {
+            mask[pick >> 3] &= (uint8_t)~(1u << (pick & 7u));
+            continue;
+        }
+        queued = result == OD_SLIDESHOW_QUEUED;
+#else
         if (!playable((uint8_t)pick)) {
             mask[pick >> 3] &= (uint8_t)~(1u << (pick & 7u));
             continue;
         }
         queued = od_display_from_slot_arm((uint8_t)pick);
+#endif
         if (queued) {
             od_slideshow_note_slot((uint8_t)pick);
             if (shuffle) {

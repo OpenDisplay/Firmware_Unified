@@ -550,6 +550,332 @@ static void test_groups_replay(void)
     od_imgstore_unmount();
 }
 
+#if OD_CAP_SLOT_HINTS
+#include "od_action_app.h"
+#include "od_flash_app.h"
+#include "od_hal_crypto.h"
+#include "od_slideshow.h"
+#include "od_xfer.h"
+
+void od_test_slot_hint_reboot(void);
+
+bool od_xfer_active(void) { return false; }
+bool od_action_app_display_busy(void) { return false; }
+bool od_store_storing(void) { return od_imgstore_storing(); }
+const od_store_info_t *od_store_status(void) { return od_imgstore_status(); }
+void od_flash_store_wake(void) { abort(); }
+void od_flash_store_sleep(void) { abort(); }
+bool od_slideshow_app_scan(od_mut_span_t mask, uint8_t *count)
+{
+    (void)mask;
+    (void)count;
+    abort();
+}
+od_slideshow_result_t od_slideshow_app_queue(uint8_t slot)
+{
+    (void)slot;
+    abort();
+}
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *bytes, uint16_t len)
+{
+    (void)bytes;
+    (void)len;
+    abort();
+}
+
+static uint8_t hint_saved[OD_SLOT_HINT_RECORD_BYTES];
+static bool hint_present, hint_write_fail;
+static unsigned hint_clear_attempts;
+
+od_slot_hint_read_t od_slot_hint_app_read(od_mut_span_t out)
+{
+    CHECK(out.n == sizeof hint_saved);
+    if (!hint_present) {
+        return OD_SLOT_HINT_EMPTY;
+    }
+    memcpy(out.p, hint_saved, sizeof hint_saved);
+    return OD_SLOT_HINT_RECORD;
+}
+
+bool od_slot_hint_app_replace(od_span_t data, bool required)
+{
+    CHECK(required == (data.n == 0u));
+    hint_clear_attempts += required;
+    if (hint_write_fail) {
+        return false;
+    }
+    hint_present = data.n != 0u;
+    if (hint_present) {
+        CHECK(data.n == sizeof hint_saved);
+        memcpy(hint_saved, data.p, sizeof hint_saved);
+    }
+    return true;
+}
+
+bool od_slot_hint_app_config_fingerprint(uint32_t generation, uint32_t *out)
+{
+    (void)generation;
+    *out = GEOM;
+    return true;
+}
+
+bool od_slot_hint_app_owner_id(uint8_t owner[OD_SLOT_HINT_ID_SIZE])
+{
+    memset(owner, 0, OD_SLOT_HINT_ID_SIZE);
+    owner[0] = 4u;
+    return true;
+}
+
+static od_imgstore_group_step_t scan_failure(uint32_t lease, uint32_t invalid, uint8_t code)
+{
+    uint8_t buffer[129];
+
+    for (uint32_t read = 0u; read <= GROUP_BYTES;) {
+        od_imgstore_group_chunk_t chunk = {0};
+        const od_imgstore_group_step_t step =
+            od_imgstore_group_next(lease, od_mut_span_make(buffer, sizeof buffer), &chunk);
+        if (step != OD_IMGSTORE_GROUP_CHUNK) {
+            CHECK(chunk.bytes.n == 0u);
+            if (step == OD_IMGSTORE_GROUP_CONFIRM) {
+                CHECK(read == GROUP_BYTES);
+            }
+            return step;
+        }
+        CHECK(chunk.offset == read);
+        if (chunk.bytes.n == 0u || chunk.bytes.n > GROUP_BYTES - read) {
+            break;
+        }
+        const uint32_t pixel = invalid >= read && invalid - read < chunk.bytes.n ? invalid : UINT32_MAX;
+        if (read == 0u) {
+            CHECK(!od_imgstore_group_accept_checked(lease, (uint32_t)chunk.bytes.n, code));
+        }
+        if (!od_imgstore_group_accept_checked(lease, pixel, code)) {
+            return OD_IMGSTORE_GROUP_ERROR;
+        }
+        read += (uint32_t)chunk.bytes.n;
+    }
+    CHECK(false);
+    return OD_IMGSTORE_GROUP_ERROR;
+}
+
+static void test_group_failure_hints(void)
+{
+    enum { SAME_CRC, DIFFERENT_CRC, IO, MEDIA_CHANGED, HEADER_CHANGED, ABORT_CONFIRM,
+           SAME_PIXEL, DIFFERENT_PIXEL, DIFFERENT_CODE };
+    const char *cases[] = {
+        "two complete scans with the same wrong D confirm BAD",
+        "different readback digests cannot confirm BAD",
+        "confirmation read I/O cannot confirm BAD",
+        "changed medium continuity cannot confirm BAD",
+        "a changed header during confirmation cannot confirm BAD",
+        "abort after CONFIRM releases the store without creating a hint",
+        "the same invalid pixel and digest confirm BAD",
+        "different invalid pixel offsets cannot confirm BAD",
+        "different invalid pixel codes cannot confirm BAD",
+    };
+
+    for (unsigned trial = SAME_CRC; trial <= DIFFERENT_CODE; ++trial) {
+        CASE(cases[trial]);
+        group_setup();
+        const od_imgstore_group_t group = group_description(0x42u);
+        CHECK(write_group(&group));
+        const uint32_t payload = group_slot_address(group.head) + HDR;
+        s_read_start = payload;
+        s_read_end = payload + GROUP_FRAME;
+        const bool pixels = trial >= SAME_PIXEL;
+        if (!pixels) {
+            s_mem[payload] ^= 1u;
+        }
+        uint32_t lease = 0u;
+        CHECK(od_imgstore_group_replay_begin(&group, &lease));
+        CHECK(scan_failure(lease, pixels ? 3u : UINT32_MAX, 7u) == OD_IMGSTORE_GROUP_CONFIRM);
+        CHECK(s_read_bytes == GROUP_FRAME && raw_owned && !od_imgstore_group_replay_start(lease));
+        if (trial == DIFFERENT_CRC) {
+            s_mem[payload + 1u] ^= 1u;
+        } else if (trial == IO) {
+            s_read_error_addr = payload + 1u;
+        } else if (trial == MEDIA_CHANGED) {
+            ++raw_media.continuity;
+        } else if (trial == HEADER_CHANGED) {
+            s_mem[group_slot_address(group.head + 1u) + 20u] ^= 1u;
+        }
+        const unsigned mutations = s_ops;
+        if (trial != ABORT_CONFIRM) {
+            const uint32_t pixel = trial == DIFFERENT_PIXEL ? 4u : pixels ? 3u : UINT32_MAX;
+            CHECK(scan_failure(lease, pixel, trial == DIFFERENT_CODE ? 8u : 7u) == OD_IMGSTORE_GROUP_ERROR);
+        }
+        CHECK(!od_imgstore_group_replay_start(lease));
+        od_imgstore_group_abort(lease);
+        CHECK(!raw_owned && s_ops == mutations);
+        if (trial != IO && trial != MEDIA_CHANGED && trial != ABORT_CONFIRM) {
+            CHECK(s_read_bytes == 2u * GROUP_FRAME);
+        }
+        if (trial == HEADER_CHANGED) {
+            s_mem[group_slot_address(group.head + 1u) + 20u] ^= 1u;
+        }
+        s_read_error_addr = UINT32_MAX;
+        const bool bad = trial == SAME_CRC || trial == SAME_PIXEL;
+        CHECK(od_imgstore_group_inspect(group.head, NULL) == OD_IMGSTORE_GROUP_HEAD);
+        CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) ==
+              (bad ? OD_IMGSTORE_GROUP_BAD : OD_IMGSTORE_GROUP_HEAD));
+        CHECK(od_imgstore_group_inspect_playable(group.head, true, NULL) == OD_IMGSTORE_GROUP_HEAD);
+
+        if (trial == SAME_CRC) {
+            CASE("a BAD hint requires a fresh structural read and a verified repair retires it");
+            s_read_error_addr = group_slot_address(group.head);
+            CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_IO);
+            s_read_error_addr = UINT32_MAX;
+            s_mem[payload] ^= 1u;
+            CHECK(od_slot_hint_flush() && hint_present);
+            hint_write_fail = true;
+            CHECK(!group_replays(&group, group_data));
+            CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_BAD);
+            hint_write_fail = false;
+            CHECK(group_replays(&group, group_data));
+            CHECK(!hint_present && s_ops == mutations);
+            CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_HEAD);
+        } else if (trial == SAME_PIXEL) {
+            CASE("failed durable invalidation refuses erase before the first NOR mutation");
+            CHECK(od_slot_hint_flush() && hint_present);
+            hint_write_fail = true;
+            CHECK(!od_imgstore_erase(group.head) && s_ops == mutations && hint_present);
+            hint_write_fail = false;
+            CHECK(od_imgstore_erase(group.head) && s_ops > mutations && !hint_present);
+        }
+        od_imgstore_unmount();
+    }
+}
+static void persist_failed_group(const od_imgstore_group_t *group)
+{
+    uint32_t lease = 0u;
+    const uint32_t payload = group_slot_address(group->head) + HDR;
+
+    s_mem[payload] ^= 1u;
+    CHECK(od_imgstore_group_replay_begin(group, &lease));
+    CHECK(scan_failure(lease, UINT32_MAX, 0u) == OD_IMGSTORE_GROUP_CONFIRM);
+    CHECK(scan_failure(lease, UINT32_MAX, 0u) == OD_IMGSTORE_GROUP_ERROR);
+    CHECK(!raw_owned && od_slot_hint_contains(group->head, group->digest, group->key));
+    CHECK(od_slot_hint_flush() && hint_present);
+}
+
+static void test_group_evicted_repair(void)
+{
+    CASE("replay retires a durable hint that the RAM FIFO has evicted");
+    sim_power_on(128u * 1024u, 0x11u);
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    const od_imgstore_group_t group = group_description(0x62u);
+    CHECK(write_group(&group));
+    persist_failed_group(&group);
+    od_test_slot_hint_reboot();
+    CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_BAD);
+    for (uint8_t i = 0u; i < OD_SLOT_HINT_ENTRIES; ++i) {
+        od_slot_hint_record((uint8_t)(4u + 2u * i), 9u, 1u);
+    }
+    CHECK(!od_slot_hint_contains(group.head, group.digest, group.key) && hint_present);
+    s_mem[group_slot_address(group.head) + HDR] ^= 1u;
+    const unsigned mutations = s_ops;
+    hint_write_fail = true;
+    CHECK(!group_replays(&group, group_data) && hint_present && s_ops == mutations);
+    hint_write_fail = false;
+    CHECK(group_replays(&group, group_data) && !hint_present && s_ops == mutations);
+
+    CASE("on the next boot the repaired group is eligible for automatic playback");
+    od_test_slot_hint_reboot();
+    od_flash_nor_deinit();
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_HEAD);
+    CHECK(s_ops == mutations && !raw_owned);
+    od_imgstore_unmount();
+}
+
+static void test_group_invalidation_scope(void)
+{
+    CASE("when ordinary-only media cannot bind hints, a full clear fences ordinary mutation");
+    group_setup();
+    od_imgstore_group_t group = group_description(0x63u);
+    CHECK(write_group(&group));
+    persist_failed_group(&group);
+    raw_media.proof = OD_RAW_MEDIA_ORDINARY_ONLY;
+    raw_media.fixed = true;
+    unsigned mutations = s_ops;
+    hint_write_fail = true;
+    CHECK(!od_imgstore_begin(0u, 1u, 1u, 0u, 1u, 1u) && s_ops == mutations && hint_present);
+    CHECK(!od_imgstore_erase(0u) && s_ops == mutations && hint_present);
+    hint_write_fail = false;
+    CHECK(od_imgstore_begin(0u, 1u, 1u, 0u, 1u, 1u));
+    CHECK(!hint_present && s_ops > mutations);
+    od_imgstore_abort();
+    od_imgstore_unmount();
+
+    CASE("erasing a proven orphan retires a hint for its former head first");
+    group_setup();
+    group = group_description(0x64u);
+    CHECK(write_group(&group));
+    persist_failed_group(&group);
+    const uint8_t member = group.head + 1u;
+    mutations = s_ops;
+    CHECK(!od_imgstore_erase(member) && hint_present && s_ops == mutations);
+    memset(s_mem + group_slot_address(group.head), 0xff, HDR);
+    CHECK(od_imgstore_group_inspect(member, NULL) == OD_IMGSTORE_GROUP_ORPHAN);
+    hint_write_fail = true;
+    CHECK(!od_imgstore_erase(member) && hint_present && s_ops == mutations);
+    hint_write_fail = false;
+    CHECK(od_imgstore_erase(member) && !hint_present && s_ops > mutations);
+    CHECK(!od_slot_hint_contains(group.head, group.digest, group.key));
+    od_imgstore_unmount();
+
+    CASE("failed retirement on a medium change does not reimport the old record");
+    group_setup();
+    group = group_description(0x65u);
+    CHECK(write_group(&group));
+    persist_failed_group(&group);
+    hint_write_fail = true;
+    const unsigned clear_attempts = hint_clear_attempts;
+    raw_media.serial[0] ^= 1u;
+    CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_HEAD);
+    CHECK(hint_clear_attempts == clear_attempts + 1u);
+    CHECK(hint_present && !od_slot_hint_contains(group.head, group.digest, group.key));
+    raw_media.serial[0] ^= 1u;
+    CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_HEAD);
+    CHECK(hint_present && !od_slot_hint_contains(group.head, group.digest, group.key));
+    hint_write_fail = false;
+    CHECK(od_slot_hint_clear() && !hint_present);
+    od_imgstore_unmount();
+}
+
+static void test_group_selection_status(void)
+{
+    CASE("a structurally matching head survives the legacy slot read and native wake mount");
+    group_setup();
+    const od_imgstore_group_t group = group_description(0x61u);
+    CHECK(write_group(&group));
+    od_slideshow_restore(group.head);
+    const od_slideshow_identity_t identity = {
+        .digest = group.digest, .fingerprint = group.key, .role = OD_SLIDESHOW_ROLE_HEAD,
+    };
+    od_slideshow_note_identity(group.head, &identity);
+    CHECK(od_slideshow_validate_retained() && od_slideshow_panel_slot() == group.head);
+    od_imgstore_slot_t slot = {0};
+    CHECK(od_imgstore_slot(group.head, &slot) && slot.state == OD_SLOT_BAD);
+    CHECK(od_slideshow_panel_slot() == group.head);
+    od_flash_nor_deinit();
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(od_slideshow_panel_slot() == group.head && od_slideshow_cursor() == group.head);
+
+    CASE("ordinary-only fixed media skip heads but still report ordinary slots");
+    CHECK(put_image(0u, 3u, 713u, 41u, NULL));
+    raw_media.proof = OD_RAW_MEDIA_ORDINARY_ONLY;
+    raw_media.fixed = true;
+    CHECK(od_imgstore_group_inspect(group.head, NULL) == OD_IMGSTORE_GROUP_HEAD);
+    CHECK(od_imgstore_group_inspect_playable(group.head, false, NULL) == OD_IMGSTORE_GROUP_BAD);
+    CHECK(od_imgstore_group_inspect_playable(group.head, true, NULL) == OD_IMGSTORE_GROUP_BAD);
+    CHECK(od_imgstore_group_inspect_playable(0u, false, NULL) == OD_IMGSTORE_GROUP_ORDINARY);
+    uint32_t lease = 0u;
+    CHECK(!od_imgstore_group_replay_begin(&group, &lease) && !raw_owned);
+    od_imgstore_unmount();
+}
+#endif
+
 static void test_groups_erase(void)
 {
     CASE("a recognizable partial ODM1 magic requires explicit erase");

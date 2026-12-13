@@ -22,6 +22,12 @@ static uint8_t s_bad, s_queued, s_candidate;
 static bool s_transfer, s_transaction, s_busy, s_refuse, s_awake, s_rng_fails;
 static unsigned s_scans, s_reads, s_attempts;
 static uint32_t s_random = 1u;
+#if OD_CAP_GROUP_SELECTION
+static bool s_skips[OD_STORE_SLOT_MAX], s_scan_fail;
+static uint8_t s_order[OD_STORE_SLOT_MAX], s_stop_slot;
+static unsigned s_rng_calls, s_fail_rng_at;
+#endif
+
 
 bool od_xfer_active(void) { return s_transfer; }
 bool od_store_storing(void) { return s_transaction; }
@@ -82,9 +88,42 @@ bool od_display_from_slot_arm(uint8_t index)
     return true;
 }
 
+#if OD_CAP_GROUP_SELECTION
+bool od_slideshow_app_scan(od_mut_span_t mask, uint8_t *count)
+{
+    *count = od_store_playable(mask);
+    return !s_scan_fail;
+}
+
+od_slideshow_result_t od_slideshow_app_queue(uint8_t index)
+{
+    od_store_slot_t slot = {0};
+    if (!od_store_slot(index, &slot)) {
+        return OD_SLIDESHOW_STOP;
+    }
+    if (s_attempts < sizeof s_order) {
+        s_order[s_attempts] = index;
+    }
+    if (slot.state != OD_SLOT_VALID || s_skips[index]) {
+        ++s_attempts;
+        return OD_SLIDESHOW_SKIP;
+    }
+    if (index == s_stop_slot) {
+        ++s_attempts;
+        return OD_SLIDESHOW_STOP;
+    }
+    return od_display_from_slot_arm(index) ? OD_SLIDESHOW_QUEUED : OD_SLIDESHOW_STOP;
+}
+#endif
+
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
     CHECK(len == sizeof s_random);
+#if OD_CAP_GROUP_SELECTION
+    if (++s_rng_calls == s_fail_rng_at) {
+        return OD_HAL_CRYPTO_ERROR;
+    }
+#endif
     if (s_rng_fails) {
         return OD_HAL_CRYPTO_ERROR;
     }
@@ -105,6 +144,13 @@ static void start(void)
     s_store.slot_count = OD_STORE_SLOT_MAX;
     s_bad = OD_SLIDESHOW_NONE;
     s_transfer = s_transaction = s_busy = s_refuse = false;
+    s_scans = s_reads = s_attempts = 0u;
+#if OD_CAP_GROUP_SELECTION
+    s_stop_slot = OD_SLIDESHOW_NONE;
+    s_scan_fail = false;
+    s_rng_calls = s_fail_rng_at = 0u;
+    memset(s_skips, 0, sizeof s_skips);
+#endif
     memset(s_mask, 0, sizeof s_mask);
 }
 
@@ -373,6 +419,157 @@ static void test_busy(void)
     step(SHUFFLE, OD_SLIDESHOW_NONE);
 }
 
+#if OD_CAP_GROUP_SELECTION
+static void test_group_next(void)
+{
+    CASE("NEXT skips one cold head and reaches the next ordinary slot");
+    start();
+    add_slot(0u);
+    add_slot(1u);
+    add_slot(4u);
+    od_slideshow_restore(0u);
+    od_slideshow_note_refresh(true, 0u, 0u);
+    s_skips[1] = true;
+    step(NEXT, 4u);
+    CHECK(s_attempts == 2u && s_order[0] == 1u && s_order[1] == 4u);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    step(NEXT, 0u);
+    s_skips[1] = false;
+    step(NEXT, 1u);
+
+    CASE("all candidates are tried once and no cursor state moves");
+    start();
+    memset(s_mask, 0xff, sizeof s_mask);
+    memset(s_skips, true, sizeof s_skips);
+    od_slideshow_restore(1u);
+    step(NEXT, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == OD_STORE_SLOT_MAX && od_slideshow_cursor() == 1u);
+    for (unsigned i = 0u; i < OD_STORE_SLOT_MAX; ++i) {
+        CHECK(s_order[i] == (i + 2u) % OD_STORE_SLOT_MAX);
+    }
+    CHECK(od_slideshow_validate_retained());
+
+    CASE("a scan or queue STOP preserves cursor, history and known panel");
+    start();
+    add_slot(0u);
+    add_slot(1u);
+    add_slot(2u);
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(2u);
+    od_slideshow_note_refresh(true, 2u, 2u);
+    s_scan_fail = true;
+    step(NEXT, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == 0u && od_slideshow_panel_slot() == 2u);
+    s_scan_fail = false;
+    s_skips[0] = true;
+    s_stop_slot = 1u;
+    step(NEXT, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == 2u && s_order[0] == 0u && s_order[1] == 1u);
+    CHECK(od_slideshow_cursor() == 2u && od_slideshow_panel_slot() == 2u);
+    s_skips[0] = false;
+    step(PREV, 0u);
+}
+
+static void test_group_prev(void)
+{
+    CASE("PREV truncates through the accepted pick after skipping newer history");
+    start();
+    for (uint8_t slot = 0u; slot < 4u; ++slot) {
+        add_slot(slot);
+        od_slideshow_note_slot(slot);
+    }
+    s_skips[2] = true;
+    s_stop_slot = 1u;
+    step(PREV, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == 2u && s_order[0] == 2u && s_order[1] == 1u);
+    CHECK(od_slideshow_cursor() == 3u);
+    s_stop_slot = OD_SLIDESHOW_NONE;
+    step(PREV, 1u);
+    CHECK(s_order[2] == 2u && s_order[3] == 1u);
+    step(PREV, 0u);
+    step(PREV, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == 5u);
+    s_skips[2] = false;
+    step(NEXT, 1u);
+    step(NEXT, 2u);
+
+    CASE("an all-SKIP PREV preserves the full history for the next trigger");
+    start();
+    for (uint8_t slot = 0u; slot < 5u; ++slot) {
+        add_slot(slot);
+        od_slideshow_note_slot(slot);
+        s_skips[slot] = true;
+    }
+    step(PREV, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == 4u && od_slideshow_cursor() == 4u);
+    s_skips[3] = false;
+    step(PREV, 3u);
+    CHECK(s_attempts == 5u);
+}
+
+static void test_group_shuffle(void)
+{
+    CASE("SHUFFLE rolls over when the only unshown head skips");
+    start();
+    add_slot(0u);
+    add_slot(1u);
+    s_random = 0u;
+    step(SHUFFLE, 0u);
+    od_slideshow_note_refresh(true, 0u, 0u);
+    step(SHUFFLE, 1u);
+    od_slideshow_note_refresh(true, 1u, 1u);
+    add_slot(2u);
+    s_skips[2] = true;
+    const unsigned random_before = s_rng_calls;
+    step(SHUFFLE, 0u);
+    CHECK(s_attempts == 4u && s_order[2] == 2u && s_order[3] == 0u);
+    CHECK(s_rng_calls == random_before + 2u);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    s_skips[2] = false;
+    s_mask[0] &= (uint8_t)~(1u << 1u);
+    step(SHUFFLE, 2u);
+
+    CASE("RNG failure after a skipped candidate ends that step");
+    start();
+    add_slot(0u);
+    add_slot(1u);
+    od_slideshow_restore(7u);
+    s_random = 0u;
+    s_skips[0] = true;
+    s_fail_rng_at = s_rng_calls + 2u;
+    step(SHUFFLE, OD_SLIDESHOW_NONE);
+    CHECK(s_attempts == 1u && s_order[0] == 0u && od_slideshow_cursor() == 7u);
+    s_fail_rng_at = 0u;
+    s_skips[0] = false;
+    s_random = 0u;
+    step(SHUFFLE, 0u);
+}
+
+static void test_group_identity(void)
+{
+    od_slideshow_identity_t head = {.digest = 0x11223344u, .fingerprint = 0x55aau,
+                                    .role = OD_SLIDESHOW_ROLE_HEAD};
+
+    CASE("retained known identity compares both role and K after equal D");
+    start();
+    add_slot(2u);
+    od_slideshow_restore(2u);
+    od_slideshow_note_identity(2u, &head);
+    CHECK(od_slideshow_validate_retained() && od_slideshow_panel_slot() == 2u);
+    od_slideshow_observe_identity(2u, &head);
+    CHECK(od_slideshow_panel_slot() == 2u);
+    ++head.fingerprint;
+    od_slideshow_observe_identity(2u, &head);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 2u);
+    step(NEXT, 2u);
+    head.fingerprint = 0u;
+    od_slideshow_note_identity(2u, &head);
+    head.role = OD_SLIDESHOW_ROLE_ORDINARY;
+    od_slideshow_observe_identity(2u, &head);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 2u);
+}
+#endif
+
 int main(void)
 {
     test_next_and_prev();
@@ -382,5 +579,11 @@ int main(void)
     test_panel_identity();
     test_shuffle();
     test_busy();
+#if OD_CAP_GROUP_SELECTION
+    test_group_next();
+    test_group_prev();
+    test_group_shuffle();
+    test_group_identity();
+#endif
     return OD_CHECK_REPORT("slideshow");
 }

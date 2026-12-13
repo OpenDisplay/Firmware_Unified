@@ -22,6 +22,7 @@
 
 #include "od_hal_spi.h"
 #include "od_store.h"
+#include "od_slot_hint.h"
 
 #ifndef OD_IMGSTORE_GROUPS
 #define OD_IMGSTORE_GROUPS 0
@@ -113,6 +114,9 @@ typedef enum {
     OD_IMGSTORE_GROUP_ERROR = 0,
     OD_IMGSTORE_GROUP_CHUNK,
     OD_IMGSTORE_GROUP_DONE,
+#if OD_CAP_SLOT_HINTS
+    OD_IMGSTORE_GROUP_CONFIRM, /* First scan failed. Finish the independent scan or abort. */
+#endif
 } od_imgstore_group_step_t;
 
 typedef enum {
@@ -132,6 +136,13 @@ typedef struct {
  * The descriptor is available for HEAD and MEMBER. A read failure yields IO. */
 od_imgstore_group_kind_t od_imgstore_group_inspect(uint8_t index, od_imgstore_group_t *out);
 bool od_imgstore_group_allows_ordinary(uint8_t index);
+#if OD_CAP_SLOT_HINTS
+/* Automatic paths project a structurally matching hint as BAD. Explicit host
+ * rechecks bypass hints but still require fresh structural and replay checks.
+ * Busy or failed medium access yields IO. */
+od_imgstore_group_kind_t od_imgstore_group_inspect_playable(uint8_t index, bool host_recheck,
+                                                           od_imgstore_group_t *out);
+#endif
 
 /* The caller supplies independently qualified mode and pixel rules, and holds the
  * config generation for the lifetime of the lease. The adapter must acquire the same
@@ -147,10 +158,17 @@ bool od_imgstore_group_replay_begin(const od_imgstore_group_t *expected, uint32_
  * exact bytes and accept before advancing or passing a replay chunk to the panel.
  * Chunks never cross a pass. Inspect DONE before starting replay or finishing a write.
  * An invalid pixel in a preflight scan is recorded and rejects DONE after the full read.
+ * On CONFIRM, keep the lease, continue with the same checks and expect ERROR even if
+ * the second scan passes. Abort on cancellation.
  * After starting playback, abort the lease after panel cleanup even on ERROR. */
 od_imgstore_group_step_t od_imgstore_group_next(uint32_t lease, od_mut_span_t scratch,
                                                od_imgstore_group_chunk_t *out);
 bool od_imgstore_group_accept(uint32_t lease, bool pixels_ok);
+#if OD_CAP_SLOT_HINTS
+/* Report the first invalid code in this chunk by absolute byte offset, or
+ * UINT32_MAX when valid. A confirmation scan can create a hint, never a draw. */
+bool od_imgstore_group_accept_checked(uint32_t lease, uint32_t invalid_offset, uint8_t code);
+#endif
 bool od_imgstore_group_replay_start(uint32_t lease);
 
 /* Finish publishes once after an accepted write scan. UNCERTAIN can leave a published
