@@ -956,8 +956,7 @@ static bool platformLoopPrologue(bool activityPolled) {
 
 // Platform policy hook 2: what this target does when nothing is in flight.
 // ESP32 owns the deep-sleep decision; nRF just idles at its configured cadence.
-// Never reached while work is outstanding -- loop() handles that case itself.
-static void platformIdle() {
+static void platformIdle(bool waitingForSlide) {
     if (globalConfig.power_option.deep_sleep_time_seconds > 0 && globalConfig.power_option.power_mode == 1) {
         uint32_t idleHoldMs = globalConfig.power_option.sleep_timeout_ms;
         if (idleHoldMs == 0) {
@@ -966,7 +965,7 @@ static void platformIdle() {
         uint32_t idleMs = od_hal_uptime_ms() - lastActivityMs;
         // The min-wake hold covers first boot and connect-then-drop during a
         // button-wake window (woke_from_deep_sleep cleared on connect above).
-        if (idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held()) {
+        if (waitingForSlide || idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held()) {
             idleDelay(5);
         } else {
             od_log_info("Idle %u ms (hold %u ms) - entering deep sleep", (unsigned)idleMs, (unsigned)idleHoldMs);
@@ -1147,9 +1146,10 @@ void loop() {
     // would burn power for work that will never happen. That state is healed in
     // checkTransferTimeouts() instead. See
     // docs/PLAN_WORK_GATE_TRANSFER_TERMS_2026-07-29.md.
+    const bool waitingForSlide = od_action_waiting_for_slide(od_hal_uptime_ms());
     const bool workInFlight = od_rxq_pending() || od_txq_depth() > 0u ||
                               od_config_read_active() ||
-                              od_action_busy() ||
+                              (od_action_busy() && !waitingForSlide) ||
                               ble.isConnected() ||
                               ble.eventPending() ||
                               s_advertisingRestartPending ||
@@ -1158,7 +1158,7 @@ void loop() {
     if (workInFlight) {
         od_hal_delay_ms(1);
     } else {
-        platformIdle();
+        platformIdle(waitingForSlide);
     }
     ble.tick();          // no-op on ESP32
     processButtonEvents();

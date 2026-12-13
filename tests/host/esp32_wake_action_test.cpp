@@ -56,8 +56,9 @@ static bool cursorSaved, commitFails;
 static bool latchConfigured = true;
 static unsigned cursorReads, cursorCommits;
 
-static uint8_t entries[8][10];
+static uint8_t entries[80];
 static od_cfg_entry_t table = { OD_PKT_ACTION_TABLE, 0, 0, 0, 0 };
+static bool failEffectRead;
 
 const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth)
 {
@@ -67,16 +68,30 @@ const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth)
 uint32_t od_cfg_read(const od_cfg_entry_t *entry, uint16_t offset, uint8_t *out, uint16_t len)
 {
     assert(entry == &table && offset + len <= table.len);
-    std::memcpy(out, reinterpret_cast<const uint8_t *>(entries) + offset, len);
+    if (len == 1u && failEffectRead) {
+        failEffectRead = false;
+        return 0u;
+    }
+    std::memcpy(out, entries + offset, len);
     return len;
 }
 
 static void action(uint8_t trigger, uint8_t effect, uint16_t arg = 0)
 {
-    assert(table.len < sizeof entries);
     const uint8_t entry[] = {10, trigger, static_cast<uint8_t>(arg),
                              static_cast<uint8_t>(arg >> 8), 1, 1, effect, 0, 0, 0};
-    std::memcpy(entries[table.len / sizeof entry], entry, sizeof entry);
+    assert(table.len + sizeof entry <= sizeof entries);
+    std::memcpy(entries + table.len, entry, sizeof entry);
+    table.len += sizeof entry;
+}
+
+static void timerSlides(uint8_t minutes)
+{
+    const uint8_t entry[] = {14, OD_TRIG_TIMER, minutes, 0, 1, 2,
+                             OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0,
+                             OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0};
+    assert(table.len + sizeof entry <= sizeof entries);
+    std::memcpy(entries + table.len, entry, sizeof entry);
     table.len += sizeof entry;
 }
 
@@ -451,18 +466,55 @@ static void testWakeInput()
 
 static void testLowBattery()
 {
+    table.len = 0;
+    action(OD_ACTION_TRIG_WAKE, OD_EFF_NONE);
+    timerSlides(4);
     boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
     lowVoltage = true;
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < 2; ++i) {
         now += 60000u;
         lowBatteryTick(false);
     }
+    now = 240000u;
+    (void)od_action_service(now);
+    assert(queued != OD_SLIDESHOW_NONE && !od_action_waiting_for_slide(now));
+    WakeActions idle;
+    assert(!idle.canSleep(false, true, false));
+    lowBatteryTick(false);
+    assert(!lowBatteryRequested && wake.pending());
+
+    finishDraw(++now);
+    assert(od_action_waiting_for_slide(now) && !idle.canSleep(false, false, false));
+    assert(!idle.windowReadyForSleep(1000u, 1000u, false));
+    assert(od_display_from_slot_arm(0u));
+    assert(!od_action_waiting_for_slide(now) && !idle.canSleep(false, true, false));
+    lowBatteryTick(false);
+    assert(!lowBatteryRequested);
+    finishDraw(++now);
+    connected = 1u;
+    assert(!idle.canSleep(false, true, false));
+    connected = 0u;
+    lowBatteryTick(false);
     assert(lowBatteryRequested && !wake.pending());
-    wake.postIfExpired(180000u, 180000u, false);
-    (void)od_action_service(1000u);
-    assert(queued == OD_SLIDESHOW_NONE && od_action_stats()->fire_count == 0u);
+    wake.postIfExpired(now, now, false);
+    (void)od_action_service(++now);
+    assert(queued == OD_SLIDESHOW_NONE && od_action_stats()->fire_count == 1u);
+}
+
+static void testTimerSlideReadFailure()
+{
+    table.len = 0;
+    timerSlides(1);
+    boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
+    failEffectRead = true;
+    (void)od_action_service(60000u);
+    assert(!failEffectRead && queued != OD_SLIDESHOW_NONE);
+    finishDraw(60001u);
+    assert(!od_action_busy() && od_action_next_delay(60001u) == 60000u);
+    (void)od_action_service(60002u);
+    assert(queued == OD_SLIDESHOW_NONE && od_action_stats()->fire_count == 1u);
 }
 
 extern "C" void fake_slideshow_corrupt(unsigned field);
@@ -595,6 +647,7 @@ int main(int argc, char **argv)
     testWakeWindow();
     testWakeInput();
     testLowBattery();
+    testTimerSlideReadFailure();
     testRetainedState();
     testRtc();
 }

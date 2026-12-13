@@ -32,6 +32,8 @@ static struct {
     uint8_t  timer_state;
     bool     running : 1;
     bool     has_temp_entries : 1;
+    bool     timer_slide_seen : 1;
+    bool     timer_slide_next : 1;
 } s_run;
 
 /* Set by od_action_trigger, consumed by the service tick. Kept as a pending
@@ -103,12 +105,10 @@ static action_event_t take_event(void)
     return event;
 }
 
-/* Use elapsed time because a 65535-minute interval exceeds INT32_MAX.
- * A running TIMER can still queue a draw or restart the period in a later step. */
-static uint32_t timer_remaining(uint32_t now_ms)
+/* Use elapsed time because a 65535-minute interval exceeds INT32_MAX. */
+static uint32_t timer_period_remaining(uint32_t now_ms)
 {
-    if (s_run.timer_minutes == 0u || s_run.timer_state != TIMER_ARMED ||
-        (s_run.running && s_stats.last_trigger == OD_TRIG_TIMER)) {
+    if (s_run.timer_minutes == 0u || s_run.timer_state != TIMER_ARMED) {
         return OD_ACTION_IDLE;
     }
     const uint32_t period = s_run.timer_minutes * TIMER_MINUTE_MS;
@@ -116,9 +116,22 @@ static uint32_t timer_remaining(uint32_t now_ms)
     return elapsed < period ? period - elapsed : 0u;
 }
 
+bool od_action_waiting_for_slide(uint32_t now_ms)
+{
+    return s_run.running && s_run.timer_slide_next && s_run.timer_state == TIMER_ARMED &&
+           timer_period_remaining(now_ms) != 0u && !od_action_app_display_busy();
+}
+
+/* A running TIMER uses the period for its own steps and must not post another event. */
+static uint32_t timer_event_remaining(uint32_t now_ms)
+{
+    return s_run.running && s_stats.last_trigger == OD_TRIG_TIMER ?
+           OD_ACTION_IDLE : timer_period_remaining(now_ms);
+}
+
 static void timer_poll(uint32_t now_ms)
 {
-    if (s_run.timer_state != TIMER_HELD && timer_remaining(now_ms) != 0u) {
+    if (s_run.timer_state != TIMER_HELD && timer_event_remaining(now_ms) != 0u) {
         return;
     }
     const bool can_start = !s_run.running && !od_action_app_display_busy();
@@ -416,19 +429,45 @@ static int32_t find_entry(uint8_t trigger, uint16_t arg, uint8_t *steps_out)
     return -1;
 }
 
-static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
-                     uint32_t now_ms)
+static bool is_display_effect(uint8_t effect)
+{
+    return (OD_CAP_IMGSTORE && effect == OD_EFF_DISPLAY_SLOT) ||
+           (OD_CAP_SLIDESHOW && (effect == OD_ACTION_EFF_DISPLAY_NEXT ||
+                                effect == OD_ACTION_EFF_DISPLAY_SHUFFLE ||
+                                effect == OD_ACTION_EFF_DISPLAY_PREV));
+}
+
+static uint16_t step_offset(void)
+{
+    return (uint16_t)(s_run.entry_off + OD_ACTION_ENTRY_HDR +
+                      (uint16_t)s_run.step * OD_ACTION_STEP_LEN);
+}
+
+static bool prepare_next_step(const od_cfg_entry_t *e)
+{
+    if (!s_run.timer_slide_seen) {
+        return true;
+    }
+    /* Read the effect once so both wake calculations can use it without reading flash. */
+    uint8_t effect;
+    if (od_cfg_read(e, step_offset(), &effect, sizeof effect) != sizeof effect) {
+        return false;
+    }
+    s_run.timer_slide_next = is_display_effect(effect);
+    return true;
+}
+
+static void run_step(const od_cfg_entry_t *e, uint32_t now_ms)
 {
     uint8_t st[OD_ACTION_STEP_LEN];
 
-    if (od_cfg_read(e, (uint16_t)(entry_off + OD_ACTION_ENTRY_HDR +
-                                  (uint16_t)idx * OD_ACTION_STEP_LEN),
-                    st, sizeof st) != sizeof st) {
+    if (od_cfg_read(e, step_offset(), st, sizeof st) != sizeof st) {
         s_run.running = false;
         return;
     }
+    const uint8_t effect = effect_known(st[0]) ? st[0] : OD_EFF_NONE;
     bool queued = false;
-    switch (effect_known(st[0]) ? st[0] : OD_EFF_NONE) {
+    switch (effect) {
     case OD_EFF_LED:          od_action_app_led(st[1], st[2]); break;
     case OD_EFF_LED_STOP:     od_action_app_led_stop();        break;
     case OD_EFF_DISPLAY_SLOT:
@@ -450,6 +489,7 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
     default: break;           /* OD_EFF_NONE, and anything unknown: delay only */
     }
     if (s_stats.last_trigger == OD_TRIG_TIMER) {
+        s_run.timer_slide_seen |= is_display_effect(effect);
         if (queued) {
             s_run.timer_state = TIMER_DRAW;
         } else if (s_run.timer_state != TIMER_DRAW) {
@@ -463,8 +503,10 @@ static void run_step(const od_cfg_entry_t *e, uint16_t entry_off, uint8_t idx,
 
 static uint32_t step_remaining(uint32_t now_ms)
 {
-    const uint32_t remaining = s_run.next_ms - now_ms;
-    return remaining <= UINT8_MAX * 10u ? remaining : 0u;
+    const uint32_t delay = s_run.next_ms - now_ms;
+    const uint32_t step_due = delay <= UINT8_MAX * 10u ? delay : 0u;
+    const uint32_t slide_due = s_run.timer_slide_next ? timer_period_remaining(now_ms) : 0u;
+    return slide_due > step_due ? slide_due : step_due;
 }
 
 static uint32_t service_steps(uint32_t now_ms)
@@ -484,6 +526,8 @@ static uint32_t service_steps(uint32_t now_ms)
                 s_run.step = 0u;
                 s_run.step_count = steps;
                 s_run.next_ms = now_ms;
+                s_run.timer_slide_seen = false;
+                s_run.timer_slide_next = false;
                 s_stats.last_trigger = event.trigger;
                 s_stats.fire_count++;
             }
@@ -515,15 +559,13 @@ static uint32_t service_steps(uint32_t now_ms)
         return OD_ACTION_IDLE;
     }
 
-    run_step(e, s_run.entry_off, s_run.step, now_ms);
+    run_step(e, now_ms);
     s_run.step++;
-    if (!s_run.running || s_run.step >= s_run.step_count) {
+    if (!s_run.running || s_run.step >= s_run.step_count || !prepare_next_step(e)) {
         s_run.running = false;
         return event_held() && !od_action_app_display_busy() ? 0u : OD_ACTION_IDLE;
     }
-    /* Always a bounded return, never 0 forever: even an all-zero-delay table
-     * yields between steps and finishes in step_count passes. */
-    return s_run.next_ms - now_ms;
+    return step_remaining(now_ms);
 }
 
 uint32_t od_action_next_delay(uint32_t now_ms)
@@ -531,7 +573,7 @@ uint32_t od_action_next_delay(uint32_t now_ms)
     if (s_claim_mode) {
         return OD_ACTION_IDLE;
     }
-    uint32_t delay = timer_remaining(now_ms);
+    uint32_t delay = timer_event_remaining(now_ms);
     if (s_run.has_temp_entries) {
         const uint32_t elapsed = now_ms - s_temp.last_poll_ms;
         const uint32_t poll = elapsed < TEMP_POLL_MS ? TEMP_POLL_MS - elapsed : 0u;
@@ -554,6 +596,6 @@ uint32_t od_action_service(uint32_t now_ms)
     temp_poll(now_ms);
     timer_poll(now_ms);
     const uint32_t step_due = service_steps(now_ms);
-    const uint32_t timer_due = timer_remaining(now_ms);
+    const uint32_t timer_due = timer_event_remaining(now_ms);
     return step_due < timer_due ? step_due : timer_due;
 }

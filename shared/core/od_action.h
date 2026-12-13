@@ -121,6 +121,10 @@ void od_action_set_claim_mode(bool active, uint32_t now_ms);
 /* Running sequence, held event, queued display or refresh. Main-loop only. */
 bool od_action_busy(void);
 
+/* Running TIMER sequence parked between slides, with no pending display work.
+ * Any held event still waits for the sequence. Main-loop only. */
+bool od_action_waiting_for_slide(uint32_t now_ms);
+
 const od_action_stats_t *od_action_stats(void);
 
 /* Fire any entry matching this trigger. Cheap to call from an interrupt-adjacent

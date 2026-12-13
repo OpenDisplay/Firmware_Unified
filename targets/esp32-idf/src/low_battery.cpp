@@ -96,7 +96,8 @@ void lowBatteryTick(bool refreshInProgress)
     static uint32_t last;
     const uint32_t now = od_hal_uptime_ms();
 
-    if (refreshInProgress || (uint32_t)(now - last) < kTickMs || od_action_busy()) {
+    if (refreshInProgress || (uint32_t)(now - last) < kTickMs ||
+        (od_action_busy() && !od_action_waiting_for_slide(now))) {
         return;
     }
     last = now;

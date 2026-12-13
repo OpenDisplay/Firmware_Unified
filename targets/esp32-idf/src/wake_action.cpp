@@ -4,6 +4,7 @@
 #include "device_control.h"
 #include "od_action.h"
 #include "od_claim_mode.h"
+#include "od_hal_time.h"
 #include "od_log.h"
 #include "wake_button.h"
 
@@ -101,7 +102,8 @@ bool WakeActions::canSleep(bool force, bool lowBattery, bool minHold)
     // Recheck the physical link here because a central can connect after the idle check.
     // Claim mode stays awake, and commitSleep disarms the power-cycle count (SECURITY_V2 7.2).
     if (od_claim_mode_active()) return false;
-    return force || (!ble.isConnected() && !minHold && !pending_ && !od_action_busy());
+    return force || (!ble.isConnected() && !minHold && !pending_ &&
+                     (!od_action_busy() || (lowBattery && od_action_waiting_for_slide(od_hal_uptime_ms()))));
 }
 
 bool WakeActions::commitSleep(bool force, LinkId &displaced)
