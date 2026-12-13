@@ -587,6 +587,13 @@ endforeach()
 add_executable(od_nor_record_test nor_record_test.c ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
 target_include_directories(od_nor_record_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nor_record COMMAND od_nor_record_test)
+add_executable(od_imgstore_recovery_test imgstore_recovery_test.c
+    ${OD_SHARED_SOURCES_APP_RAW_RECOVERY}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ../../shared/core/od_cfg_index.c
+    nvs_empty_test_stub.c od_log_test_stub.c)
+target_link_libraries(od_imgstore_recovery_test od_shared)
+add_test(NAME imgstore_recovery COMMAND od_imgstore_recovery_test)
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
