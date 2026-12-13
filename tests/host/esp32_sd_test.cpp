@@ -800,6 +800,7 @@ int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
 esp_err_t sdspi_host_init() { return ESP_OK; }
 esp_err_t sdspi_host_init_device(const sdspi_device_config_t *cfg, sdspi_dev_handle_t *handle)
 {
+    CHECK(pwrmgmState == kOff);
     CHECK(cfg->gpio_cd == -1 && cfg->gpio_wp == -1);
     if (fail_attach) return ESP_FAIL;
     CHECK(sd_device == nullptr);

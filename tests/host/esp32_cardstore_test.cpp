@@ -57,6 +57,7 @@ using Bytes = std::vector<uint8_t>;
 struct od_config globalConfig;
 uint32_t displayed_etag;
 volatile uint8_t pwrmgmState;
+uint32_t pwrmgmOffDeadlineMs;
 uint8_t decompressionChunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
 
 namespace {
@@ -496,6 +497,34 @@ void nor_read_failure()
     fail_partition_payload_read = false;
     assert(od_store_read(0u, 0u, pixels, sizeof pixels));
     assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+}
+
+void nor_upload_warm()
+{
+    for (const auto transfer : {Transfer{false}, Transfer{true, true}}) {
+        setup();
+        globalConfig.flash_config_count = 0u;
+        displayReloadStore();
+        constexpr uint32_t deadline = 5000u;
+        pwrmgmState = PWR_WARM;
+        pwrmgmOffDeadlineMs = deadline;
+
+        preload();
+        fail_partition_erase = true;
+        assert(transfer.start() == OD_CMD_NACK);
+        assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+        assert(pwrmgmState == PWR_WARM && pwrmgmOffDeadlineMs == deadline);
+        idle();
+
+        fail_partition_erase = false;
+        preload();
+        assert(transfer.start() == OD_CMD_OK && od_store_storing());
+        assert(pwrmgmState == PWR_WARM && pwrmgmOffDeadlineMs == deadline);
+        assert(transfer.data() == OD_CMD_OK);
+        transfer.end(0x73);
+        assert(pwrmgmState == PWR_WARM && pwrmgmOffDeadlineMs == deadline);
+        assert(state(3) == OD_SLOT_VALID && draws == 0 && mounts == 0);
+    }
 }
 
 bool playable(unsigned index)
@@ -975,6 +1004,7 @@ int main(int argc, char **argv)
     else if (test == "upload") upload();
     else if (test == "display") display();
     else if (test == "nor_read_failure") nor_read_failure();
+    else if (test == "nor_upload_warm") nor_upload_warm();
     else if (test == "cache") cache();
     else if (test == "cache_payload_error") cache_payload_error();
     else if (test == "cache_listed_slot") cache_listed_slot();
@@ -994,8 +1024,13 @@ bool od_display_needs_migration() { return false; }
 bool od_display_active() { return display_active; }
 void od_display_abort() { display_active = false; }
 bool opendisplay_display_spi_raw_is_open() { return false; }
-bool epdSessionIsWarm() { return false; }
-void epdSessionForceOff() { display_active = false; }
+bool epdSessionIsWarm() { return pwrmgmState == PWR_WARM; }
+void epdSessionForceOff()
+{
+    display_active = false;
+    pwrmgmState = PWR_OFF;
+    pwrmgmOffDeadlineMs = 0u;
+}
 const struct od_controller_desc *od_controller_esp()
 {
     static const struct od_controller_desc controller = {};
