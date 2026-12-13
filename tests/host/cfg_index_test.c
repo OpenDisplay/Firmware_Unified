@@ -547,6 +547,183 @@ static void test_index_full(void)
     }
 }
 
+static void test_checked_boundaries(void)
+{
+    fx_cfg_t c;
+    od_cfg_index_inspection_t result;
+
+    CASE("checked walk distinguishes absent storage from a complete packet region");
+    od_hal_nvs_erase();
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_ABSENT);
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.candidate.len == 0u);
+    CHECK(result.generation == od_config_store_generation());
+
+    CASE("checked walk distinguishes framing errors and storage read failures");
+    fx_nvs_fail_after = 0;
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_IO);
+    fx_nvs_fail_after = -1;
+    fx_nvs[0] ^= 0xFFu;
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_MALFORMED);
+    fx_cfg_store(&c);
+    --fx_nvs_len;
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_TRUNCATED);
+
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_u8(&c, 7u);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_TRUNCATED);
+
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_u8(&c, 7u);
+    fx_cfg_u8(&c, 0x7Fu);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_MALFORMED);
+
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_u8(&c, 0u);
+    fx_cfg_u8(&c, OD_PKT_DISPLAY_CANDIDATE);
+    fx_cfg_u8(&c, 4u);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_TRUNCATED);
+
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_ext_len(&c, OD_PKT_DISPLAY_CANDIDATE, "\x00", 1u, UINT16_MAX);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_TRUNCATED);
+}
+
+static void save_same_payload(void)
+{
+    uint8_t workspace[64];
+    CHECK(od_config_store_save(workspace, sizeof workspace, fx_nvs + OD_CONFIG_STORE_HEADER_SIZE,
+                               fx_nvs_len - OD_CONFIG_STORE_HEADER_SIZE) == OD_CONFIG_STORE_OK);
+}
+
+static void inspect_during_write(void)
+{
+    od_cfg_index_inspection_t result;
+    const uint32_t generation = od_config_store_generation();
+
+    CHECK((generation & 1u) != 0u);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_CHANGED);
+    CHECK(result.generation == generation && od_config_store_generation() == generation);
+}
+
+static void test_checked_generation(void)
+{
+    fx_cfg_t c;
+    od_cfg_index_inspection_t result;
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, "\x00\x00", 2u);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+
+    CASE("a rewrite during the walk invalidates the starting generation even with identical bytes");
+    const uint32_t generation = od_config_store_generation();
+    CHECK((generation & 1u) == 0u);
+    fx_nvs_after_read = save_same_payload;
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_CHANGED);
+    CHECK(result.generation == generation && od_config_store_generation() == generation + 2u);
+
+    CASE("a walk entirely inside a write has no committed generation");
+    fx_nvs_before_write = inspect_during_write;
+    save_same_payload();
+    CHECK(fx_nvs_before_write == NULL);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.generation == generation + 4u);
+}
+
+static void test_checked_index_full(void)
+{
+    fx_cfg_t c;
+    od_cfg_index_inspection_t result;
+    const struct DisplayPanelHead panel = { .instance_number = 1u };
+    const struct DisplayCandidateHead candidate = { .instance_number = 1u };
+
+    for (unsigned n = OD_CFG_INDEX_MAX - 1u; n <= OD_CFG_INDEX_MAX; ++n) {
+        const bool panel_dropped = n == OD_CFG_INDEX_MAX;
+        fx_cfg_begin(&c, 1u);
+        for (unsigned i = 0; i < n; ++i) {
+            fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, "\x01\x00", 2u);
+        }
+        const uint32_t panel_at = c.n + 4u;
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, "\x01\x00", 2u);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_CANDIDATE, "\x00", 1u);
+        const uint32_t candidate_at = c.n + 4u;
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_CANDIDATE, "\x01", 1u);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_CANDIDATE, &candidate, sizeof candidate);
+        fx_cfg_ext(&c, 0xC0u, "\x00", 1u);
+        const uint32_t prefix_len = c.n;
+        fx_cfg_finish(&c);
+        fx_cfg_store(&c);
+
+        CASE("exactly 32 slots differs from a complete walk with a B1 in slot 33");
+        od_cfg_index_build_checked(1u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+        CHECK(result.status == OD_CFG_WALK_COMPLETE);
+        CHECK(result.overflow == panel_dropped && result.panel_dropped == panel_dropped);
+        CHECK(result.default_drive_dropped == panel_dropped && !result.alternate_dropped);
+        CHECK(result.panel.offset == panel_at && result.panel.len == 2u);
+        CHECK(result.candidate.offset == candidate_at && result.candidate.len == 1u);
+        CHECK(od_cfg_index_count() == OD_CFG_INDEX_MAX);
+        CHECK((od_cfg_find(OD_PKT_DISPLAY_PANEL, 0u) == NULL) == panel_dropped);
+
+        CASE("a short first B1 wins over a full later copy for the same instance");
+        c.n = prefix_len;
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, &panel, sizeof panel);
+        fx_cfg_finish(&c);
+        fx_cfg_store(&c);
+        od_cfg_index_build_checked(1u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+        CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow);
+        CHECK(result.panel.offset == panel_at && result.panel.len == 2u);
+        CHECK(result.default_drive_dropped == panel_dropped);
+
+        CASE("an unreadable identity prefix is an I/O failure even beyond index capacity");
+        fx_nvs_fail_after = 1 + (int)(3u * n) + 2;  /* header and TLVs before the B1 body */
+        od_cfg_index_build_checked(1u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+        CHECK(result.status == OD_CFG_WALK_IO);
+        fx_nvs_fail_after = 1 + (int)(3u * n) + 5;  /* immediately before the first B4 body */
+        od_cfg_index_build_checked(1u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+        CHECK(result.status == OD_CFG_WALK_IO);
+        fx_nvs_fail_after = -1;
+    }
+
+    CASE("a dropped plain LUT can only win under exact plain-slot matching");
+    const struct DisplayLutHead deflated = { .lut_slot = OD_LUT_SLOT_COMPRESSED };
+    const struct DisplayLutHead plain = {0};
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_LUT, &deflated, sizeof deflated);
+    for (unsigned i = 1; i < OD_CFG_INDEX_MAX; ++i) {
+        fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, "\x00\x00", 2u);
+    }
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_LUT, &plain, sizeof plain);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow);
+    CHECK(!result.default_drive_dropped);
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_PLAIN_SLOT, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow);
+    CHECK(result.default_drive_dropped);
+}
+
 static void test_cfg_read(void)
 {
     fx_cfg_t c;
@@ -588,6 +765,9 @@ int main(void)
     test_frame_identity();
     test_caps();
     test_index_full();
+    test_checked_boundaries();
+    test_checked_generation();
+    test_checked_index_full();
     test_cfg_read();
     printf("cfg_index (cap %u): %u known bugs\n", (unsigned)OD_CONFIG_MAX_SIZE, fx_xfail_count);
     return OD_CHECK_REPORT_NONEMPTY("cfg_index", 100);

@@ -64,6 +64,39 @@ typedef struct {
  * Returns the entry count, or -1 if nothing is stored or the record header is not ours. */
 int od_cfg_index_build(void);
 
+enum od_cfg_walk_status {
+    OD_CFG_WALK_COMPLETE,
+    OD_CFG_WALK_ABSENT,
+    OD_CFG_WALK_TRUNCATED,
+    OD_CFG_WALK_MALFORMED,
+    OD_CFG_WALK_IO,
+    OD_CFG_WALK_CHANGED,
+};
+
+/* Rule used by the caller's default-drive LUT lookup. */
+enum od_cfg_lut_match {
+    OD_CFG_LUT_MATCH_SLOT_ID,    /* match low slot bits when reserved bits are clear */
+    OD_CFG_LUT_MATCH_PLAIN_SLOT, /* match the plain slot byte exactly */
+};
+
+typedef struct {
+    enum od_cfg_walk_status status;
+    uint32_t generation;
+    od_cfg_entry_t panel;      /* first B1 for this display, including a short body */
+    od_cfg_entry_t candidate;  /* first B4 for this display, including a short body */
+    bool overflow;             /* an index entry was dropped for lack of space */
+    bool panel_dropped;
+    bool default_drive_dropped; /* a first B1, AE mode or AF matching lut_match was dropped */
+    bool alternate_dropped;     /* this display's indexed alternate set lost space */
+} od_cfg_index_inspection_t;
+
+/* Build the resident index and inspect all packet boundaries up to the CRC, including packets
+ * beyond the index capacity. Only COMPLETE establishes evidence. A zero entry length then
+ * means that no record matched. This checks framing and identity reads. Interpret selected
+ * bodies separately and use the offsets only while the reported generation is current. */
+void od_cfg_index_build_checked(uint8_t instance, enum od_cfg_lut_match lut_match,
+                                od_cfg_index_inspection_t *out);
+
 int od_cfg_index_count(void);
 const od_cfg_entry_t *od_cfg_index_entry(int i);
 

@@ -8,9 +8,6 @@
 #include "od_hal_nvs.h"
 #include "od_log.h"
 
-/* The payload starts [0x00 0x00][version] before the first packet. */
-#define OD_CFG_PREAMBLE_SZ 3u
-
 static od_cfg_entry_t s_index[OD_CFG_INDEX_MAX];
 static uint8_t        s_count;
 static uint32_t       s_blob_len;
@@ -27,8 +24,11 @@ static bool alt_dropped(uint8_t instance)
     return (s_alt_dropped[instance / 8u] & (1u << (instance % 8u))) != 0u;
 }
 
-static void drop_alt(uint8_t instance)
+static void drop_alt(uint8_t instance, od_cfg_index_inspection_t *inspection)
 {
+    if (inspection != NULL) {
+        inspection->overflow = true;
+    }
     s_alt_dropped[instance / 8u] |= (uint8_t)(1u << (instance % 8u));
     unsigned dst = OD_CFG_INDEX_MAX;
     for (unsigned src = OD_CFG_INDEX_MAX; src > OD_CFG_INDEX_MAX - s_alt_count;) {
@@ -49,7 +49,8 @@ static bool read_payload(uint32_t off, void *dst, uint32_t len)
 }
 
 #if OD_CAP_PANEL_CANDIDATES
-static void index_alt_entry(uint8_t type, uint8_t instance, uint8_t sub, uint32_t off, uint16_t len)
+static void index_alt_entry(uint8_t type, uint8_t instance, uint8_t sub, uint32_t off, uint16_t len,
+                            od_cfg_index_inspection_t *inspection)
 {
     const uint8_t sub_mask = type == OD_PKT_DISPLAY_PANEL ? 0u :
                              type == OD_PKT_DISPLAY_LUT ? OD_LUT_SLOT_ID_MASK : 0xFFu;
@@ -66,7 +67,7 @@ static void index_alt_entry(uint8_t type, uint8_t instance, uint8_t sub, uint32_
         }
     }
     if (s_count + s_alt_count == OD_CFG_INDEX_MAX) {
-        drop_alt(instance);
+        drop_alt(instance, inspection);
     } else {
         s_index[OD_CFG_INDEX_MAX - ++s_alt_count] = (od_cfg_entry_t){
             .type = type, .instance = instance, .sub = sub,
@@ -75,7 +76,7 @@ static void index_alt_entry(uint8_t type, uint8_t instance, uint8_t sub, uint32_
     }
 }
 
-static bool index_alt(uint32_t off, uint16_t len)
+static bool index_alt(uint32_t off, uint16_t len, od_cfg_index_inspection_t *inspection)
 {
     struct DisplayAltHead head;
     uint8_t inner[2];
@@ -107,7 +108,7 @@ static bool index_alt(uint32_t off, uint16_t len)
     if (head.inner_id == OD_PKT_DISPLAY_LUT && (inner[1] & 0x70u) != 0u) {
         return true;
     }
-    index_alt_entry(head.inner_id, inner[0], inner[1], off, len);
+    index_alt_entry(head.inner_id, inner[0], inner[1], off, len, inspection);
     return true;
 }
 #endif
@@ -118,14 +119,43 @@ static uint32_t le32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-#if OD_CAP_PANEL_CANDIDATES
-int od_cfg_index_build_for_candidate(uint8_t instance, od_cfg_entry_t *candidate)
-#else
-int od_cfg_index_build(void)
-#endif
+static bool default_drive_missing(const od_cfg_entry_t *entry, enum od_cfg_lut_match lut_match)
+{
+    const uint8_t disallowed_lut_bits = 0x70u |
+        (lut_match == OD_CFG_LUT_MATCH_PLAIN_SLOT ? OD_LUT_SLOT_COMPRESSED : 0u);
+    uint8_t sub_mask;
+
+    switch (entry->type) {
+    case OD_PKT_DISPLAY_PANEL: sub_mask = 0u; break;
+    case OD_PKT_DISPLAY_MODE: sub_mask = 0xFFu; break;
+    case OD_PKT_DISPLAY_LUT:
+        if ((entry->sub & disallowed_lut_bits) != 0u) {
+            return false;
+        }
+        sub_mask = OD_LUT_SLOT_ID_MASK;
+        break;
+    default: return false;
+    }
+    for (unsigned i = 0; i < s_count; ++i) {
+        const od_cfg_entry_t *e = &s_index[i];
+        if (e->type == entry->type && e->instance == entry->instance &&
+            (e->sub & sub_mask) == (entry->sub & sub_mask) &&
+            (e->type != OD_PKT_DISPLAY_LUT || (e->sub & disallowed_lut_bits) == 0u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int build_index(uint8_t instance, od_cfg_entry_t *candidate,
+                       enum od_cfg_lut_match lut_match, od_cfg_index_inspection_t *inspection)
 {
     uint8_t  hdr[OD_CONFIG_STORE_HEADER_SIZE];
     uint32_t record_len = 0;
+    uint32_t off = OD_CFG_TLV_HEADER_LEN;
+    uint32_t end;
+    bool record_opened = false;
+    enum od_cfg_walk_status status = OD_CFG_WALK_COMPLETE;
 
     s_count = 0;
     s_blob_len = 0;
@@ -133,39 +163,50 @@ int od_cfg_index_build(void)
 #if OD_CAP_PANEL_CANDIDATES
     s_alt_count = 0u;
     memset(s_alt_dropped, 0, sizeof(s_alt_dropped));
+#endif
     if (candidate != NULL) {
         candidate->len = 0u;
     }
-#endif
 
-    if (od_hal_nvs_size(&record_len) != OD_HAL_NVS_OK ||
-        record_len <= OD_CONFIG_STORE_HEADER_SIZE) {
-        return -1;
+    const int size_status = od_hal_nvs_size(&record_len);
+    if (size_status != OD_HAL_NVS_OK) {
+        status = size_status == OD_HAL_NVS_ENOENT ? OD_CFG_WALK_ABSENT : OD_CFG_WALK_IO;
+        goto done;
+    }
+    if (record_len <= OD_CONFIG_STORE_HEADER_SIZE) {
+        status = OD_CFG_WALK_TRUNCATED;
+        goto done;
     }
     if (od_hal_nvs_read(0u, hdr, sizeof hdr) != OD_HAL_NVS_OK) {
-        return -1;
+        status = OD_CFG_WALK_IO;
+        goto done;
     }
     if (le32(&hdr[0]) != OD_CONFIG_STORE_MAGIC) {
-        return -1;
+        status = OD_CFG_WALK_MALFORMED;
+        goto done;
     }
     const uint32_t data_len = le32(&hdr[12]);
-    if (data_len > record_len - OD_CONFIG_STORE_HEADER_SIZE ||
-        data_len > OD_CONFIG_MAX_SIZE) {
-        return -1;
+    if (data_len > OD_CONFIG_MAX_SIZE) {
+        status = OD_CFG_WALK_MALFORMED;
+        goto done;
     }
+    if (data_len > record_len - OD_CONFIG_STORE_HEADER_SIZE) {
+        status = OD_CFG_WALK_TRUNCATED;
+        goto done;
+    }
+    record_opened = true;
     s_blob_len = data_len;
 
-    /* THE PACKETS DO NOT START AT OFFSET 0. The payload is
-     * [0x00 0x00][version][packets...][crc16]. Walking from 0 reads the two padding bytes as a
-     * header, gets type 0x00, finds no size for it and stops -- producing an empty index that
-     * looks like "this device has no drive data" rather than like a bug. */
-    uint32_t off = OD_CFG_PREAMBLE_SZ;
+    /* Bound the packet region between the payload preamble and the trailing CRC-16. */
+    if (data_len < OD_CFG_TLV_HEADER_LEN + OD_CFG_TLV_CRC_LEN) {
+        status = OD_CFG_WALK_TRUNCATED;
+        goto done;
+    }
+    end = data_len - OD_CFG_TLV_CRC_LEN;
 
-    /* `data_len - 2` keeps the trailing CRC-16 out of the walk; reading an id out of the CRC is
-     * how a walk invents a packet that was never written. */
-    while (off + 2u + OD_CFG_TLV_CRC_LEN <= data_len
+    while (end - off >= 2u
 #if !OD_CAP_PANEL_CANDIDATES
-           && s_count < OD_CFG_INDEX_MAX
+           && (s_count < OD_CFG_INDEX_MAX || inspection != NULL)
 #endif
     ) {
         uint8_t  ph[4];
@@ -175,12 +216,18 @@ int od_cfg_index_build(void)
         bool     record = true;
 
         if (!read_payload(off, ph, 2u)) {
+            status = OD_CFG_WALK_IO;
             break;
         }
         if (ph[1] >= OD_CFG_TLV_LEN_PREFIXED_MIN) {
             /* [number][id][length:2 LE][body]. The explicit length is what lets an id this
              * build does not know be stepped over instead of abandoning the tail. */
-            if (off + 4u > data_len - OD_CFG_TLV_CRC_LEN || !read_payload(off, ph, 4u)) {
+            if (end - off < 4u) {
+                status = OD_CFG_WALK_TRUNCATED;
+                break;
+            }
+            if (!read_payload(off, ph, 4u)) {
+                status = OD_CFG_WALK_IO;
                 break;
             }
             hdr_sz = 4u;
@@ -194,16 +241,20 @@ int od_cfg_index_build(void)
 #if OD_CFG_INDEX_CONTROLLER
             case OD_PKT_DISPLAY_CONTROLLER:
 #endif
+                break;
 #if OD_CAP_PANEL_CANDIDATES
             case OD_PKT_DISPLAY_CANDIDATE:
             case OD_PKT_DISPLAY_ALT:
-#endif
+                record = false;
                 break;
+#endif
             default:
                 /* Skippable, which is the whole point of the range. It costs no index slot:
                  * the slots exist for packets something will come back and read. */
-                od_log_info("cfg index: skipping unknown 0x%02X (%u B) at %u",
-                            (unsigned)ph[1], (unsigned)bsz, (unsigned)off);
+                if (ph[1] != OD_PKT_DISPLAY_CANDIDATE || inspection == NULL) {
+                    od_log_info("cfg index: skipping unknown 0x%02X (%u B) at %u",
+                                (unsigned)ph[1], (unsigned)bsz, (unsigned)off);
+                }
                 record = false;
                 break;
             }
@@ -221,69 +272,98 @@ int od_cfg_index_build(void)
                  * matters: the silent version of this reads as "no drive data on this device". */
                 od_log_warn("cfg index: unknown legacy packet 0x%02X at %u, abandoning %u B",
                             (unsigned)ph[1], (unsigned)off, (unsigned)(data_len - off));
+                status = OD_CFG_WALK_MALFORMED;
                 break;
             }
         }
 
-        if (off + hdr_sz + bsz > data_len - OD_CFG_TLV_CRC_LEN) {
+        if (bsz > end - off - hdr_sz) {
+            status = OD_CFG_WALK_TRUNCATED;
             break;      /* body would run into the CRC tail */
         }
-#if OD_CAP_PANEL_CANDIDATES
-        if (ph[1] == OD_PKT_DISPLAY_CANDIDATE) {
-            /* A short body with an instance byte still wins over a later record. */
-            if (candidate != NULL && candidate->len == 0u && bsz != 0u) {
-                if (!read_payload(off + hdr_sz, b2, 1u)) {
-                    break;
-                }
-                if (b2[0] == instance) {
-                    *candidate = (od_cfg_entry_t){
-                        .type = ph[1], .instance = instance,
-                        .offset = (uint16_t)(off + hdr_sz), .len = bsz,
-                    };
-                }
-            }
-            record = false;
-        } else if (ph[1] == OD_PKT_DISPLAY_ALT) {
-            if (!index_alt(off + hdr_sz, bsz)) {
+        off += hdr_sz;
+        /* A short body with an instance byte still wins over a later record. */
+        if (ph[1] == OD_PKT_DISPLAY_CANDIDATE && candidate != NULL &&
+            candidate->len == 0u && bsz != 0u) {
+            if (!read_payload(off, b2, 1u)) {
+                status = OD_CFG_WALK_IO;
                 break;
             }
-            record = false;
-        }
-        if (s_count == OD_CFG_INDEX_MAX) {
-            record = false;
-        }
-#endif
-        if (record && bsz > 0u) {
-#if OD_CAP_PANEL_CANDIDATES
-            if (s_count + s_alt_count == OD_CFG_INDEX_MAX) {
-                drop_alt(s_index[OD_CFG_INDEX_MAX - s_alt_count].instance);
+            if (b2[0] == instance) {
+                *candidate = (od_cfg_entry_t){
+                    .type = ph[1], .instance = instance, .offset = (uint16_t)off, .len = bsz,
+                };
             }
-#endif
-            /* Identity comes from the body -- see the note in the header. */
-            (void)read_payload(off + hdr_sz, b2, bsz >= 2u ? 2u : 1u);
-            s_index[s_count].type     = ph[1];
-            s_index[s_count].instance = b2[0];
-            s_index[s_count].sub      = b2[1];
-            s_index[s_count].offset   = (uint16_t)(off + hdr_sz);
-            s_index[s_count].len      = bsz;
-            s_count++;
         }
-        off += hdr_sz + bsz;
+#if OD_CAP_PANEL_CANDIDATES
+        if (ph[1] == OD_PKT_DISPLAY_ALT && !index_alt(off, bsz, inspection)) {
+            status = OD_CFG_WALK_IO;
+            break;
+        }
+#endif
+        if (record && bsz != 0u && (s_count < OD_CFG_INDEX_MAX || inspection != NULL)) {
+            /* Identity comes from the body. The checked walk needs it even for dropped entries. */
+            const bool read = read_payload(off, b2, bsz >= 2u ? 2u : 1u);
+            if (!read && inspection != NULL) {
+                status = OD_CFG_WALK_IO;
+                break;
+            }
+            const od_cfg_entry_t entry = {
+                .type = ph[1], .instance = b2[0], .sub = b2[1],
+                .offset = (uint16_t)off, .len = bsz,
+            };
+            if (inspection != NULL && entry.type == OD_PKT_DISPLAY_PANEL &&
+                entry.instance == instance && inspection->panel.len == 0u) {
+                inspection->panel = entry;
+                inspection->panel_dropped = s_count == OD_CFG_INDEX_MAX;
+            }
+            if (s_count == OD_CFG_INDEX_MAX) {
+                inspection->overflow = true;
+                if (entry.instance == instance && !inspection->default_drive_dropped) {
+                    inspection->default_drive_dropped = default_drive_missing(&entry, lut_match);
+                }
+            } else {
+#if OD_CAP_PANEL_CANDIDATES
+                if (s_count + s_alt_count == OD_CFG_INDEX_MAX) {
+                    drop_alt(s_index[OD_CFG_INDEX_MAX - s_alt_count].instance, inspection);
+                }
+#endif
+                s_index[s_count++] = entry;
+            }
+        }
+        off += bsz;
+    }
+    if (status == OD_CFG_WALK_COMPLETE && off != end) {
+        status = OD_CFG_WALK_TRUNCATED;
     }
 
+done:
 #if OD_CAP_PANEL_CANDIDATES
     /* An interrupted walk cannot establish that an alternate set is complete. */
-    if (off + OD_CFG_TLV_CRC_LEN != data_len) {
+    if (status != OD_CFG_WALK_COMPLETE) {
         s_alt_count = 0u;
     }
 #endif
-    if (s_count == OD_CFG_INDEX_MAX) {
-        /* The walk stops when the index fills, and the drive packets sort last, so a full
-         * index is indistinguishable from a device with no drive data unless it says so. */
+    if (inspection != NULL) {
+#if OD_CAP_PANEL_CANDIDATES
+        inspection->alternate_dropped = alt_dropped(instance);
+#endif
+        inspection->generation = s_gen;
+        inspection->status = (s_gen & 1u) != 0u || !od_cfg_index_current()
+                           ? OD_CFG_WALK_CHANGED : status;
+    }
+    if (inspection == NULL && s_count == OD_CFG_INDEX_MAX) {
         od_log_warn("cfg index: full at %u entries, rest of the config not indexed",
                     (unsigned)s_count);
     }
-    return (int)s_count;
+    return record_opened ? (int)s_count : -1;
+}
+
+void od_cfg_index_build_checked(uint8_t instance, enum od_cfg_lut_match lut_match,
+                                od_cfg_index_inspection_t *out)
+{
+    *out = (od_cfg_index_inspection_t){0};
+    (void)build_index(instance, &out->candidate, lut_match, out);
 }
 
 int od_cfg_index_count(void) { return (int)s_count; }
@@ -293,10 +373,15 @@ const od_cfg_entry_t *od_cfg_index_entry(int i)
     return (i >= 0 && i < (int)s_count) ? &s_index[i] : NULL;
 }
 
-#if OD_CAP_PANEL_CANDIDATES
 int od_cfg_index_build(void)
 {
-    return od_cfg_index_build_for_candidate(0u, NULL);
+    return build_index(0u, NULL, OD_CFG_LUT_MATCH_SLOT_ID, NULL);
+}
+
+#if OD_CAP_PANEL_CANDIDATES
+int od_cfg_index_build_for_candidate(uint8_t instance, od_cfg_entry_t *candidate)
+{
+    return build_index(instance, candidate, OD_CFG_LUT_MATCH_SLOT_ID, NULL);
 }
 
 const od_cfg_entry_t *od_cfg_alt_entry(uint8_t instance, int i)
