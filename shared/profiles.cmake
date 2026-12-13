@@ -46,6 +46,8 @@ set(OD_PROFILE_SILABS
     # od_epd's WINDOW/FILL escapes, for CMD_DRIVE_WRITE_START RECT (about 450 B of flash, no
     # RAM). There is still no 0x0076 partial transfer on this part.
     OD_EPD_WITH_WINDOW=1
+    # The BG22 adapter indexes exact plain LUT slots.
+    OD_CFG_DEFAULT_LUT_MATCH=OD_CFG_LUT_MATCH_PLAIN_SLOT
     # No inflated-waveform cache (2 x 1 KB + the inflater's trees): a deflated 0xAF slot reads
     # as absent and CMD_DRIVE_WRITE_START INLINE_LUT is refused UNSUPPORTED. Stored plain slots
     # up to 1024 B still stream from NVM3.

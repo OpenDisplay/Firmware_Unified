@@ -88,6 +88,11 @@ enum od_config_store_result od_config_store_init(void);
 enum od_config_store_result od_config_store_save(void *workspace, uint32_t workspace_cap,
                                                  const uint8_t *payload, uint32_t len);
 
+/* Save only if the checked generation is still current under the same lock as the write. */
+enum od_config_store_result od_config_store_save_current(void *workspace, uint32_t workspace_cap,
+                                                         const uint8_t *payload, uint32_t len,
+                                                         uint32_t generation);
+
 /* Read the stored payload into `payload`. `*len` carries the caller's capacity in and the
  * stored length out; it is set to 0 on every non-OK return. */
 enum od_config_store_result od_config_store_load(uint8_t *payload, uint32_t *len);

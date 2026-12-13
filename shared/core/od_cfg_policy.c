@@ -2,6 +2,11 @@
  * See od_cfg_policy.h for the rules; this file is their only implementation. */
 #include "od_cfg_policy.h"
 
+#include "od_caps.h"
+#if OD_CAP_IMGSTORE
+#include "od_cfg_index.h"
+#endif
+
 #include <stddef.h>
 #include <string.h>
 
@@ -406,6 +411,7 @@ enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspa
     if (payload != slot) {
         memmove(slot, payload, len);
     }
+    s_admit_show_key_changed = false;
     rc = od_cfg_policy_admit(slot, &n, cap);
     if (rc != OD_CFG_POLICY_OK) {
         od_log_warn("Config write refused by the SEC2 policy: 0x%02x", (unsigned)rc);
@@ -414,9 +420,18 @@ enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspa
     }
     {
         const bool redraw = s_admit_show_key_changed;
-        const enum od_config_store_result r = od_config_store_save(workspace, workspace_cap, slot, n);
-
         s_admit_show_key_changed = false;
+#if OD_CAP_IMGSTORE
+        uint32_t generation;
+        if (!od_cfg_index_admit(od_span_make(slot, n), OD_CFG_DEFAULT_LUT_MATCH, &generation)) {
+            od_config_store_set_save_error(OD_ERR_CONFIG_WRITE_FAILED);
+            return OD_CONFIG_STORE_IO;
+        }
+        const enum od_config_store_result r =
+            od_config_store_save_current(workspace, workspace_cap, slot, n, generation);
+#else
+        const enum od_config_store_result r = od_config_store_save(workspace, workspace_cap, slot, n);
+#endif
         /* 10.7: a stored toggle of SHOW_KEY_ON_SCREEN redraws the boot screen at once (the
          * target ignores it in claim mode, od_sec2_app.h). */
         if (r == OD_CONFIG_STORE_OK && redraw) {

@@ -69,15 +69,6 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     return result == OD_CMD_OK ? OD_FRAME_ACCEPTED : OD_FRAME_HANDLER_NACK;
 }
 
-/* The boot renderer's GRAY4 map reader (od_cfg_index.c); the slot draw never renders a boot
- * screen. */
-void od_cfg_gray4_code_map(uint8_t instance, uint16_t panel_ic, uint8_t out[4])
-{
-    static const uint8_t base[4] = { 3u, 1u, 2u, 0u };
-    (void)instance; (void)panel_ic;
-    memcpy(out, base, 4u);
-}
-
 void opendisplay_ble_health_served(void) { }
 uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
 uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
