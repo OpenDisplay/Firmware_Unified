@@ -4,6 +4,7 @@
 #include "od_action_app.h"
 #include "od_cfg_index.h"
 #include "od_cmd_app.h"
+#include "od_cmd_test_ctx.h"
 #include "od_flash_app.h"
 #include "od_hal_crypto.h"
 #include "od_reply.h"
@@ -731,7 +732,7 @@ static void test_mode_projection(void)
 
     CASE("LEGACY single and all-slot erase still operate on their own medium");
     put(CARRIER, 0u, 9u);
-    const od_cmd_ctx_t ctx = {0};
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){ OD_ORIGIN_BLE, 1u }, NULL, 3u, false);
     const uint8_t slot = 0u;
     CHECK(od_cmd_app_flash_erase(&ctx, od_span_make(&slot, 1u)) == OD_CMD_OK);
     CHECK(medium(MODULE)->images[0].passes == 0u && medium(MODULE)->images[1].passes == 1u);
@@ -771,7 +772,7 @@ static void test_legacy_command_in_ordered(void)
     CASE("FLASH DISPLAY releases the legacy wake before qualifying its image");
     start(ordered);
     put(MODULE, 2u, 9u);
-    const od_cmd_ctx_t ctx = {0};
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){ OD_ORIGIN_BLE, 1u }, NULL, 3u, false);
     const uint8_t slot = 2u;
     CHECK(od_cmd_app_flash_display(&ctx, od_span_make(&slot, 1u)) == OD_CMD_OK);
     CHECK(s_legacy_queued && s_legacy_slot == slot && !s_legacy_awake);
@@ -822,7 +823,7 @@ static void test_invalidation(void)
     step(NEXT, MODULE, 1u);
     step(NEXT, CARRIER, 0u);
     step(NEXT, MODULE, 0u);
-    const od_cmd_ctx_t ctx = {0};
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){ OD_ORIGIN_BLE, 1u }, NULL, 3u, false);
     const uint8_t slot = 0u;
     s_erase_fail = true;
     CHECK(od_cmd_app_flash_erase(&ctx, od_span_make(&slot, 1u)) == OD_CMD_NACK);
