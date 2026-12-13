@@ -36,6 +36,9 @@ void fake_zephyr_reset(void);
 
 void k_msleep(int32_t ms);
 
+typedef void *k_tid_t;
+k_tid_t k_current_get(void);
+
 /* Busy-wait, for the bit-banged I2C engine. The suite that uses it checks EDGE ORDER, not
  * timing, so an implementation may discard the argument -- but it must exist, or the engine
  * compiles with an implicit declaration and the delays vanish silently. */

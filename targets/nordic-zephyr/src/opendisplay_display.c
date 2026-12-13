@@ -83,7 +83,7 @@ static const struct DisplayConfig *display_cfg(void)
 
 static bool display_bus_acquire(const struct DisplayConfig *d)
 {
-  if (d == NULL || !od_epd_spi_init(d->data_pin, d->clk_pin)) {
+  if (d == NULL || !od_epd_spi_fault_reset() || !od_epd_spi_init(d->data_pin, d->clk_pin)) {
     od_log_error("panel: SPI acquire failed");
     return false;
   }
@@ -254,7 +254,6 @@ static void xfer_app_clear_panel(void)
   }
   od_display_abort();
   od_epd_spi_deinit();
-  (void)od_epd_spi_fault_reset();
 }
 
 static void xfer_app_clear(void)
@@ -295,7 +294,6 @@ void od_drive_app_panel_down(void)
 {
   display_power_set(false);
   od_epd_spi_deinit();
-  (void)od_epd_spi_fault_reset();
 }
 
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,
@@ -387,7 +385,6 @@ bool opendisplay_display_boot_apply(void)
     OD_SEC2_TRACE("NORMAL boot screen rc=%d at %u ms", (int)rc, (unsigned)od_hal_uptime_ms());
 
     od_epd_spi_deinit();
-    (void)od_epd_spi_fault_reset();
     if (rc == OD_DISPLAY_OK) {
       s_boot_applied = true;
       od_log_info("boot display refresh complete");
@@ -426,7 +423,6 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 	OD_SEC2_TRACE("od_claim_app_draw(kind=%d) rc=%d at %u ms", (int)kind, (int)rc,
 		      (unsigned)od_hal_uptime_ms());
 	od_epd_spi_deinit();
-	(void)od_epd_spi_fault_reset();
 	if (rc != OD_DISPLAY_OK) {
 		od_log_warn("setup screen %d: rc=%d", (int)kind, (int)rc);
 		return false;
@@ -611,7 +607,6 @@ static bool display_started(od_display_rc_t rc, const char *what)
     }
     od_log_error("display: %s refused rc=%d", what, (int)rc);
     od_epd_spi_deinit();
-    (void)od_epd_spi_fault_reset();
     return false;
   }
   return true;
@@ -734,7 +729,6 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   }
   ok = od_display_refresh(mode);
   od_epd_spi_deinit();
-  (void)od_epd_spi_fault_reset();
   opendisplay_touch_resume_after_refresh();
   *completed = ok;
   return true;
@@ -818,10 +812,11 @@ static void display_pending_slot(void)
   od_flash_store_sleep();
   if (ok) {
     ok = od_xfer_app_refresh(REFRESH_FULL, &completed) && completed;
-  } else if (xfer_app_busy()) {
-    xfer_app_clear_panel();
   }
   if (!ok) {
+    if (od_display_active()) {
+      xfer_app_clear_panel();
+    }
     od_log_error("flash: display of slot %u failed", (unsigned)index);
   }
 }

@@ -705,6 +705,27 @@ add_nordic_epd_spim_test(nrf54lm20a CONFIG_SOC_NRF54LM20A=1)
 add_nordic_epd_spim_test(nrf52840_strict CONFIG_OD_PLATFORM_NRF52840=1
     OD_EPD_SPI_REQUIRE_SPIM=1)
 
+# The stored-slot path over the Nordic panel adapter, shared executor and fake SPIM bus.
+add_executable(od_nordic_panel_fault_test
+    nordic_panel_fault_test.c od_log_test_stub.c
+    fake_nordic_spim/nrfx_fake.c
+    ../../targets/nordic-zephyr/src/opendisplay_display.c
+    ../../targets/nordic-zephyr/src/od_epd_nordic.c
+    ../../targets/nordic-zephyr/src/od_epd_spi_nrfx.c
+    ../../shared/core/od_display.c
+    ../../shared/core/od_epd_cfg.c
+    ${OD_SHARED_SOURCES_APP_EPD})
+target_include_directories(od_nordic_panel_fault_test PRIVATE
+    fake_nordic_spim fake_zephyr
+    ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
+target_compile_definitions(od_nordic_panel_fault_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
+    OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+target_compile_options(od_nordic_panel_fault_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_nordic_panel_fault_test PRIVATE -Wl,--gc-sections)
+target_link_libraries(od_nordic_panel_fault_test PRIVATE od_shared)
+add_test(NAME nordic_panel_fault COMMAND od_nordic_panel_fault_test)
+
 # config_tlv: the config-blob walk and its CRC. The walk is the PRE-AUTH attack surface -- this
 # blob is parsed at boot from storage a client can write -- so the cases that matter are the
 # hostile ones, and the CRC is checked DIFFERENTIALLY against an independent transcription of

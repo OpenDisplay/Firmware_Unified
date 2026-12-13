@@ -294,8 +294,11 @@ static bool spim_write_chunk(const uint8_t *src, size_t len)
 
 bool od_epd_spi_write(const uint8_t *src, size_t len)
 {
-	if (s_faulted || s_backend == OD_EPD_SPI_BACKEND_NONE
-	    || (src == NULL && len != 0u)) {
+	if (s_faulted) {
+		return false;
+	}
+	if (s_backend == OD_EPD_SPI_BACKEND_NONE || (src == NULL && len != 0u)) {
+		latch_fault("write preflight", -EIO);
 		return false;
 	}
 	if (len == 0u) {
@@ -304,7 +307,12 @@ bool od_epd_spi_write(const uint8_t *src, size_t len)
 
 #if !defined(OD_EPD_SPI_REQUIRE_SPIM)
 	if (s_backend == OD_EPD_SPI_BACKEND_BITBANG) {
-		return od_epd_bitbang_write(src, len);
+		const bool ok = od_epd_bitbang_write(src, len);
+
+		if (!ok) {
+			latch_fault("GPIO fallback write", -EIO);
+		}
+		return ok;
 	}
 #endif
 	for (size_t offset = 0; offset < len;) {
