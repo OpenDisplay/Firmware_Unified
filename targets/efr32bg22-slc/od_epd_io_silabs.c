@@ -19,10 +19,8 @@
  *     (UC81xx -> pull-up, else pull-down). It is now derived from the config's
  *     declared idle level, which is the fact that actually mattered.
  *
- * SPI is USART1 in synchronous master mode with a bit-bang fallback. The
- * fallback is not belt-and-braces: a stalled TXBL latches s_hw_spi off for the
- * rest of the session, because clocking half a frame and then hanging is worse
- * than clocking all of it slowly.
+ * SPI uses USART1 in synchronous master mode or bit-bang at speed 0.
+ * A USART timeout ends the session because some bytes may already be on the bus.
  */
 #include "od_epd_io_silabs.h"
 #include "od_claim_mode.h"
@@ -41,6 +39,7 @@ static struct {
     uint32_t speed;
     bool     hw_spi;
     bool     busy_idle_high;
+    bool     faulted;
 } s_io;
 
 /* Packed port/pin, same encoding as the OpenDisplay LED and display configs:
@@ -151,32 +150,35 @@ static void hw_spi_init(void)
     s_io.hw_spi = true;
 }
 
-static void spi_write(const uint8_t *p, size_t n)
+static bool spi_wait(uint32_t status)
+{
+    for (uint32_t guard = SPI_GUARD; guard != 0u; --guard) {
+        if ((USART1->STATUS & status) != 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void hw_spi_stop(void)
+{
+    /* Isolate SCK before stopping the USART and discarding any queued bytes. */
+    GPIO->USARTROUTE[1].ROUTEEN = 0u;
+    USART1->CMD = USART_CMD_TXDIS | USART_CMD_MASTERDIS | USART_CMD_CLEARTX;
+    USART1->EN = 0u;
+    s_io.hw_spi = false;
+}
+
+static bool spi_write(const uint8_t *p, size_t n)
 {
     if (s_io.hw_spi) {
-        size_t i;
-        for (i = 0; i < n; i++) {
-            uint32_t guard = SPI_GUARD;
-            while ((USART1->STATUS & USART_STATUS_TXBL) == 0u && guard-- > 0u) {
-            }
-            if (guard == 0u) {
-                s_io.hw_spi = false;
-                break;
+        for (size_t i = 0; i < n; i++) {
+            if (!spi_wait(USART_STATUS_TXBL)) {
+                return false;
             }
             USART1->TXDATA = (uint32_t)p[i];
         }
-        if (s_io.hw_spi) {
-            uint32_t guard = SPI_GUARD;
-            while ((USART1->STATUS & USART_STATUS_TXC) == 0u && guard-- > 0u) {
-            }
-            if (guard == 0u) {
-                s_io.hw_spi = false;
-            }
-        }
-        if (s_io.hw_spi) {
-            return;
-        }
-        /* Fell through: the rest of this frame goes out bit-banged. */
+        return spi_wait(USART_STATUS_TXC);
     }
 
     for (size_t i = 0; i < n; i++) {
@@ -189,27 +191,43 @@ static void spi_write(const uint8_t *p, size_t n)
         }
     }
     pin_out(s_io.sck, false);    /* CLK idles low: SPI mode 0 */
+    return true;
+}
+
+static void spi_transaction(const uint8_t *data, size_t len)
+{
+    pin_out(s_io.cs, false);
+    const bool ok = spi_write(data, len);
+    pin_out(s_io.cs, true);
+    if (!ok) {
+        s_io.faulted = true;
+        hw_spi_stop();
+    }
+}
+
+static bool io_faulted(void)
+{
+    return s_io.faulted;
 }
 
 /* ----------------------------------------------------------- od_epd_io_t */
 
 static void io_cmd(uint8_t c)
 {
+    if (s_io.faulted) {
+        return;
+    }
     pin_out(s_io.dc, false);
-    pin_out(s_io.cs, false);
-    spi_write(&c, 1u);
-    pin_out(s_io.cs, true);
+    spi_transaction(&c, 1u);
     pin_out(s_io.dc, true);
 }
 
 static void io_data(const uint8_t *d, size_t n)
 {
-    if (d == NULL || n == 0u) {
+    if (s_io.faulted || d == NULL || n == 0u) {
         return;
     }
-    pin_out(s_io.cs, false);
-    spi_write(d, n);
-    pin_out(s_io.cs, true);
+    spi_transaction(d, n);
 }
 
 /* Fixed panel delays and BUSY polls keep the entry hold sampled on the superloop. */
@@ -254,6 +272,9 @@ void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
                             uint8_t mosi, uint8_t sck, uint32_t speed,
                             bool busy_idle_high)
 {
+    if (s_io.hw_spi) {
+        hw_spi_stop();
+    }
     s_io.dc = dc;
     s_io.rst = rst;
     s_io.busy = busy;
@@ -264,7 +285,7 @@ void od_epd_io_silabs_setup(uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
     s_io.sck = sck;
     s_io.speed = speed;
     s_io.busy_idle_high = busy_idle_high;
-    s_io.hw_spi = false;
+    s_io.faulted = false;
 
     CMU_ClockEnable(cmuClock_GPIO, true);
     pin_mode_out(dc, true);
@@ -348,7 +369,8 @@ bool od_epd_io_silabs_read(uint8_t raw_in, uint8_t *dst, uint8_t n)
     uint8_t pin;
     const bool shares_mosi = (raw_in == s_io.mosi);
 
-    if (dst == NULL || n == 0u || !decode(raw_in, &port, &pin) || s_io.sck == PIN_UNUSED) {
+    if (s_io.faulted || dst == NULL || n == 0u ||
+        !decode(raw_in, &port, &pin) || s_io.sck == PIN_UNUSED) {
         return false;
     }
     if (s_io.hw_spi) {
@@ -399,6 +421,7 @@ const od_epd_io_t *od_epd_io_silabs(void)
         .lut_read = NULL,
         .set_pin = NULL,
         .cs_select = NULL,
+        .faulted = io_faulted,
     };
     return &io;
 }

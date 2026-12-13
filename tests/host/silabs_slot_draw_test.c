@@ -17,6 +17,7 @@
 #include "od_xfer_internal.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_display.h"
+#include "od_epd_io_silabs.h"
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
 #include "od_color.h"
@@ -75,7 +76,17 @@ static unsigned s_plane;            /* 0 = first image marker, 1 = second */
 static unsigned s_next_plane_calls, s_finish_calls, s_begin_calls;
 static bool s_in_pass;
 static bool s_fail_finish;
+static bool s_fault_on_finish;
+static bool s_bus_faulted;
 static bool s_fail_write;
+
+static bool panel_faulted(void) { return s_bus_faulted; }
+
+const od_epd_io_t *od_epd_io_silabs(void)
+{
+    static const od_epd_io_t io = { .faulted = panel_faulted };
+    return &io;
+}
 
 bool od_epd_shim_available(const struct DisplayConfig *d) { (void)d; return true; }
 bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index, uint8_t rotation_quarters,
@@ -87,6 +98,7 @@ bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index, uint8_t rot
     ++s_begin_calls;
     s_plane = 0u;
     s_in_pass = true;
+    s_bus_faulted = false;
     return true;
 }
 bool od_epd_shim_write(const uint8_t *data, uint32_t len)
@@ -111,7 +123,8 @@ bool od_epd_shim_finish(void)
 {
     ++s_finish_calls;
     s_in_pass = false;
-    return !s_fail_finish;
+    s_bus_faulted = s_fault_on_finish;
+    return !s_fail_finish && !s_bus_faulted;
 }
 void od_epd_shim_sleep(void) { s_in_pass = false; }
 bool od_epd_shim_drive_begin(uint8_t display_instance, uint8_t mode_index,
@@ -712,6 +725,16 @@ static void test_erase_images_resets_slideshow(void)
 static void test_reset_warning(void)
 {
     set_panel(OD_COLOR_SCHEME_MONO, 152, 152);
+    s_plane_len[0] = 0u;
+    s_fail_finish = true;
+    check(od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u),
+          "RESET warning preserves the result of a healthy-bus finish failure");
+    s_fail_finish = false;
+    s_fault_on_finish = true;
+    s_plane_len[0] = 0u;
+    check(!od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u),
+          "RESET warning reports a latched bus fault");
+    s_fault_on_finish = false;
     s_plane_len[0] = 0u;
     check(od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u), "RESET warning refreshes");
     check(od_config_store_crc32(s_plane_bytes[0], s_plane_len[0]) == 0xB9B97A33u,

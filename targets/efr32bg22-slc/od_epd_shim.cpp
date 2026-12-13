@@ -59,7 +59,10 @@ bool od_epd_shim_write(const uint8_t *data, uint32_t len)
     if (!s_in_pass || data == NULL || len == 0u) {
         return false;
     }
-    s_epd.writeData(data, (int)len);
+    if (!s_epd.writeData(data, len)) {
+        set_in_pass(false);
+        return false;
+    }
     return true;
 }
 

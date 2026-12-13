@@ -742,6 +742,22 @@ add_executable(od_sleep_hold_test sleep_hold_test.c)
 target_link_libraries(od_sleep_hold_test od_shared)
 add_test(NAME sleep_hold COMMAND od_sleep_hold_test)
 
+# BG22 panel fault injection through the production USART driver, adapter, and C shim.
+add_executable(od_silabs_epd_fault_test
+    silabs_epd_fault_test.c
+    ../../targets/efr32bg22-slc/od_epd_io_silabs.c
+    ../../targets/efr32bg22-slc/od_epd_adapter.cpp
+    ../../targets/efr32bg22-slc/od_epd_shim.cpp
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_epd.c
+    ../../shared/core/od_epd_lut.c)
+target_include_directories(od_silabs_epd_fault_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc)
+target_compile_definitions(od_silabs_epd_fault_test PRIVATE OD_EPD_WITH_PIN_CHECK=1)
+target_link_libraries(od_silabs_epd_fault_test od_shared_silabs)
+add_test(NAME silabs_epd_fault COMMAND od_silabs_epd_fault_test)
+set_tests_properties(silabs_epd_fault PROPERTIES TIMEOUT 10)
+
 # epd_seq: the shared od_epd sequence executor over a recording io table -- the escapes no panel
 # on the bench exercises (CS_SELECT, READ/WRITE_SCRATCH) and the refuse-before-any-I/O rule.
 # od_epd.c is compiled in directly: it is the APP_EPD tier, which od_shared does not take.

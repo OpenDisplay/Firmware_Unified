@@ -543,11 +543,9 @@ int OdEpdAdapter::beginPass(uint8_t pass)
     return BBEP_SUCCESS;
 }
 
-void OdEpdAdapter::writeData(const uint8_t *data, int len)
+bool OdEpdAdapter::writeData(const uint8_t *data, size_t len)
 {
-    if (len > 0) {
-        (void)od_epd_write_image_chunk(&_epd, data, (size_t)len);
-    }
+    return od_epd_write_image_chunk(&_epd, data, len) == OD_EPD_RC_OK;
 }
 
 int OdEpdAdapter::nextPlane(void)
