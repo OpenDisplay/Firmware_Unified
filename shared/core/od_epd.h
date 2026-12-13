@@ -47,8 +47,11 @@
 #define OD_EPD_H
 
 #include "od_caps.h"
-#if OD_CAP_PANEL_CANDIDATES
+#if OD_CAP_PANEL_CANDIDATES || OD_CAP_IMGSTORE
 #include "od_span.h"
+#endif
+#if OD_CAP_IMGSTORE
+#include "od_color.h"
 #endif
 
 #include <stdbool.h>
@@ -326,11 +329,13 @@ typedef struct {
     uint8_t                seq_mode;
     uint16_t               seq_len;
     uint16_t               seq_pos;
-    /* Window over the sequence: seq_win[0..seq_win_n) holds bytes [seq_win_off, +n). */
-    uint8_t                seq_win[OD_EPD_SEQ_WINDOW];
-#if OD_CAP_PANEL_CANDIDATES
-    od_span_t              probe_seq;
+    /* The storage window and a resident probe or inspection are mutually exclusive. */
+    union {
+        uint8_t window[OD_EPD_SEQ_WINDOW];
+#if OD_CAP_PANEL_CANDIDATES || OD_CAP_IMGSTORE
+        od_span_t resident;
 #endif
+    } seq_bytes;
     uint16_t               seq_win_off;
     uint16_t               seq_win_n;
     /* Filled by od_epd_validate(): whether the sequence has a WINDOW step, whether it routes to
@@ -382,6 +387,28 @@ typedef struct {
 
 int  od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io);
 int  od_epd_select_mode(od_epd_t *e, uint8_t mode);
+/* The streaming budget for a marker emitted by the sequence walker. */
+uint32_t od_epd_image_budget(uint8_t layout, uint32_t frame_bytes, uint32_t plane_size,
+                             const uint32_t part_bytes[2], uint8_t part, uint8_t of);
+
+#if OD_CAP_IMGSTORE
+typedef struct {
+    const od_color_geometry_t *geometry; /* NULL for a sleep sequence, which has no markers. */
+    uint16_t lut_len[OD_EPD_MAX_PASSES];
+    uint32_t set_pins[3];                /* Bit n permits config pin reference n. */
+    uint32_t read_pins[OD_EPD_SCRATCH_LEN];
+    uint8_t passes;
+} od_epd_stored_limits_t;
+
+/* Run the same decoder and lint as the live path, checking every marker and LUT range. */
+int od_epd_check_stored_sequence(const od_panel_desc_t *desc, const od_epd_io_t *io,
+                                 od_span_t sequence, const od_epd_stored_limits_t *limits);
+#if OD_CAP_PANEL_CANDIDATES
+bool od_epd_check_stored_probe(const od_epd_io_t *io, od_span_t sequence, od_span_t mask,
+                               const od_epd_stored_limits_t *limits);
+#endif
+#endif
+
 /* The structure, capability and family-lint scan begin_pass runs first, alone: no panel I/O,
  * no waveform resolve. Lets a START refuse a mode whose waveform arrives later in the stream. */
 int  od_epd_check_pass(od_epd_t *e, uint8_t pass);

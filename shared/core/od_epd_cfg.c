@@ -367,23 +367,62 @@ static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
     return read_mode(mode_entry(index), out, MODE_READ_LOAD);
 }
 
-/* Matched on body[0..1] (instance_number, lut_slot): the packet-header byte is a don't-care the
- * host writers disagree about. Slot numbers are per display, so the instance must match too.
- * The slot byte's bits 0..3 are the id a mode names; bit 7 marks a deflated body. */
+static const od_cfg_entry_t *view_entry(const od_cfg_index_snapshot_t *index, uint8_t instance,
+                                        bool alternate, unsigned i)
+{
+#if OD_CAP_IMGSTORE
+    if (index != NULL) {
+        return od_cfg_snapshot_entry(index, instance, alternate, i);
+    }
+#else
+    (void)index;
+#endif
+#if OD_CAP_PANEL_CANDIDATES
+    if (alternate) {
+        return od_cfg_alt_entry(instance, (int)i);
+    }
+#else
+    (void)alternate;
+#endif
+    const od_cfg_entry_t *e = od_cfg_index_entry((int)i);
+    return e != NULL && e->instance == instance ? e : NULL;
+}
+
+/* The first matching record in the selected set wins. Plain-slot adapters ignore
+ * compressed records. Other adapters match the slot ID with reserved bits clear. */
+static const od_cfg_entry_t *view_find(const od_cfg_index_snapshot_t *index, uint8_t instance,
+                                       bool alternate, uint8_t type, uint8_t sub)
+{
+    const uint8_t disallowed = 0x70u |
+        (OD_CFG_DEFAULT_LUT_MATCH == OD_CFG_LUT_MATCH_PLAIN_SLOT ? OD_LUT_SLOT_COMPRESSED : 0u);
+    for (unsigned i = 0u; i < OD_CFG_INDEX_MAX; ++i) {
+        const od_cfg_entry_t *e = view_entry(index, instance, alternate, i);
+        if (e == NULL || e->type != type) {
+            continue;
+        }
+        if (type == OD_PKT_DISPLAY_MODE && e->sub != sub) {
+            continue;
+        }
+        if (type == OD_PKT_DISPLAY_LUT &&
+            ((e->sub & OD_LUT_SLOT_ID_MASK) != sub || (e->sub & disallowed) != 0u)) {
+            continue;
+        }
+        return e;
+    }
+    return NULL;
+}
+
 static const od_cfg_entry_t *find_lut(uint8_t slot)
 {
     if (slot >= OD_LUT_SLOT_MAX) {
         return NULL;
     }
-    for (int i = 0; i < drive_count(); i++) {
-        const od_cfg_entry_t *e = drive_entry(i);
-
-        if (e != NULL && e->type == OD_PKT_DISPLAY_LUT && e->instance == s_instance &&
-            (e->sub & OD_LUT_SLOT_ID_MASK) == slot && (e->sub & 0x70u) == 0u) {
-            return e;
-        }
-    }
-    return NULL;
+#if OD_CAP_PANEL_CANDIDATES
+    const bool alternate = s_alt_slot_limit != 0;
+#else
+    const bool alternate = false;
+#endif
+    return view_find(NULL, s_instance, alternate, OD_PKT_DISPLAY_LUT, slot);
 }
 
 #if OD_EPD_LUT_CACHE > 0
@@ -429,67 +468,83 @@ static uint16_t io_lut_read(uint8_t slot, uint16_t off, uint8_t *dst, uint16_t l
     return (uint16_t)od_cfg_read(e, (uint16_t)(LUT_OFF_DATA + off), dst, len);
 }
 
-/* A bad CRC or a failed family lint reports the slot as absent: a truncated waveform still has
- * a plausible analog header, so it would drive sane voltages with nonsense frames and render the
- * wrong image. The CRC covers the STORED bytes (compressed or not) and is checked first. */
+enum lut_read_status { LUT_READ_OK, LUT_READ_ABSENT, LUT_READ_INCOMPLETE };
+
+/* The packet CRC covers the stored representation. Lint the decoded bytes, streaming
+ * plain tables and leaving inflation to the caller's cache or inspection workspace. */
+static enum lut_read_status read_lut(const od_cfg_entry_t *e, uint8_t family, bool live_begin,
+                                     uint16_t *len_out, bool *compressed, uint32_t *plain_crc_out)
+{
+    uint8_t hdr[LUT_OFF_DATA], bytes[64];
+    uint16_t crc = 0xFFFFu;
+    uint32_t plain_crc = 0u;
+    od_lut_lint_t lint;
+
+    if (e == NULL) {
+        return LUT_READ_ABSENT;
+    }
+    if (e->len <= LUT_OFF_DATA || od_cfg_read(e, 0u, hdr, sizeof hdr) != sizeof hdr) {
+        return LUT_READ_INCOMPLETE;
+    }
+    const uint16_t len = e->len - LUT_OFF_DATA;
+    *compressed = (e->sub & OD_LUT_SLOT_COMPRESSED) != 0u;
+    if (len > OD_EPD_LUT_BYTES) {
+        return LUT_READ_ABSENT;
+    }
+    od_lut_lint_begin(&lint, family);
+    for (uint16_t off = 0u; off < len;) {
+        const uint16_t n = min16(len - off, sizeof bytes);
+        if (od_cfg_read(e, LUT_OFF_DATA + off, bytes, n) != n) {
+            return LUT_READ_INCOMPLETE;
+        }
+        crc = od_lut_crc16(crc, bytes, n);
+        if (!*compressed) {
+            od_lut_lint_feed(&lint, bytes, n);
+            if (plain_crc_out != NULL) {
+                plain_crc = od_config_store_crc32_update(plain_crc, bytes, n);
+            }
+        }
+        off += n;
+    }
+    const unsigned slot = e->sub & OD_LUT_SLOT_ID_MASK;
+    if (crc != rd16(hdr + LUT_OFF_CRC)) {
+        od_log_warn("drive: lut slot %u CRC mismatch", slot);
+        return LUT_READ_ABSENT;
+    }
+    /* Live begin reports a short analog header before the family-body lint. */
+    if (!*compressed && !(live_begin && len < sizeof s_epd.lut_hdr) && !od_lut_lint_done(&lint)) {
+        od_log_warn("drive: lut slot %u failed family %u lint", slot, (unsigned)family);
+        return LUT_READ_ABSENT;
+    }
+    *len_out = len;
+    if (plain_crc_out != NULL) {
+        *plain_crc_out = plain_crc;
+    }
+    return LUT_READ_OK;
+}
+
 static bool io_lut_info(uint8_t slot, uint16_t *len_out)
 {
-    const od_cfg_entry_t *e;
-    uint8_t hdr[LUT_OFF_DATA];
-    uint8_t buf[64];
-    uint16_t len;
-    uint16_t want;
-    uint16_t crc = 0xFFFFu;
-    uint16_t off = 0u;
-    od_lut_lint_t lint;
-    bool compressed;
-
     if (len_out != NULL) {
         *len_out = 0u;
     }
 #if OD_EPD_LUT_CACHE > 0
-    {
-        const od_lut_cache_entry_t *c = lut_cached(slot);
-
-        if (c != NULL) {
-            if (len_out != NULL) {
-                *len_out = c->len;
-            }
-            return true;
+    const od_lut_cache_entry_t *cached = lut_cached(slot);
+    if (cached != NULL) {
+        if (len_out != NULL) {
+            *len_out = cached->len;
         }
+        return true;
     }
 #endif
-    e = find_lut(slot);
-    if (e == NULL) {
-        return false;
+    const od_cfg_entry_t *e = find_lut(slot);
+    uint16_t len;
+    bool compressed;
+    const enum lut_read_status status =
+        read_lut(e, s_desc.lut_family, s_live_drive_begin, &len, &compressed, NULL);
+    if (status != LUT_READ_OK) {
+        return status == LUT_READ_INCOMPLETE && s_live_drive_begin;
     }
-    if (e->len <= LUT_OFF_DATA || od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
-        return s_live_drive_begin;
-    }
-    compressed = (e->sub & OD_LUT_SLOT_COMPRESSED) != 0u;
-    len = (uint16_t)(e->len - LUT_OFF_DATA);
-    want = rd16(&hdr[LUT_OFF_CRC]);
-    if (len > OD_EPD_LUT_BYTES) {
-        return false;
-    }
-    od_lut_lint_begin(&lint, s_desc.lut_family);
-    while (off < len) {
-        const uint16_t chunk = min16((uint32_t)(len - off), sizeof(buf));
-
-        if (od_cfg_read(e, (uint16_t)(LUT_OFF_DATA + off), buf, chunk) != chunk) {
-            return s_live_drive_begin;
-        }
-        crc = od_lut_crc16(crc, buf, chunk);
-        if (!compressed) {
-            od_lut_lint_feed(&lint, buf, chunk);
-        }
-        off = (uint16_t)(off + chunk);
-    }
-    if (crc != want) {
-        od_log_warn("drive: lut slot %u CRC mismatch", (unsigned)slot);
-        return false;
-    }
-    /* Resolve a short analog header as a config error before checking the family body. */
     if (!compressed && s_live_drive_begin && len < sizeof s_epd.lut_hdr) {
         return true;
     }
@@ -519,12 +574,8 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         c->gen = cfg_gen();
         len = out;
 #else
-        return false;   /* no inflater on this target: the slot is absent */
-#endif
-    } else if (!od_lut_lint_done(&lint)) {
-        od_log_warn("drive: lut slot %u failed family %u lint", (unsigned)slot,
-                    (unsigned)s_desc.lut_family);
         return false;
+#endif
     }
     if (len_out != NULL) {
         *len_out = len;
@@ -643,22 +694,13 @@ static void bind_io(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
 
 static const od_cfg_entry_t *indexed_mode(uint8_t instance, int alt_limit, uint8_t mode)
 {
-    const int count = alt_limit != 0 ? alt_limit : od_cfg_index_count();
+    return view_find(NULL, instance, alt_limit != 0, OD_PKT_DISPLAY_MODE, mode);
+}
 
-    for (int i = 0; i < count; ++i) {
-#if OD_CAP_PANEL_CANDIDATES
-        const od_cfg_entry_t *e =
-            alt_limit != 0 ? od_cfg_alt_entry(instance, i) : od_cfg_index_entry(i);
-#else
-        const od_cfg_entry_t *e = od_cfg_index_entry(i);
-#endif
-
-        if (e != NULL && e->type == OD_PKT_DISPLAY_MODE && e->instance == instance &&
-            e->sub == mode) {
-            return e;
-        }
-    }
-    return NULL;
+static bool drive_bus_supported(const od_epd_cfg_bus_t *bus)
+{
+    return bus != NULL && bus->cmd != NULL && bus->data != NULL && bus->reset != NULL &&
+           bus->busy_read != NULL && bus->delay_ms != NULL && bus->now_ms != NULL;
 }
 
 #if OD_CAP_PANEL_CANDIDATES
@@ -682,13 +724,13 @@ static bool mode_contract(const od_cfg_entry_t *e, uint8_t fields[3])
     return true;
 }
 
-static bool alternate_usable(int limit)
+static bool alternate_usable(const od_cfg_index_snapshot_t *index, uint8_t instance)
 {
     bool panel = false;
     bool mode0 = false;
 
-    for (int i = 0; i < limit; ++i) {
-        const od_cfg_entry_t *e = od_cfg_alt_entry(s_instance, i);
+    for (unsigned i = 0u; i < OD_CFG_INDEX_MAX; ++i) {
+        const od_cfg_entry_t *e = view_entry(index, instance, true, i);
 
         if (e == NULL) {
             continue;
@@ -697,9 +739,9 @@ static bool alternate_usable(int limit)
             panel = true;
         } else if (e->type == OD_PKT_DISPLAY_MODE) {
             uint8_t alt[3], base[3];
-
-            if (!mode_contract(e, alt) || !mode_contract(indexed_mode(s_instance, 0, e->sub), base) ||
-                memcmp(alt, base, sizeof(alt)) != 0) {
+            const od_cfg_entry_t *match = view_find(index, instance, false, OD_PKT_DISPLAY_MODE, e->sub);
+            if (match == NULL || !mode_contract(e, alt) || !mode_contract(match, base) ||
+                memcmp(alt, base, sizeof alt) != 0) {
                 return false;
             }
             mode0 |= e->sub == 0u;
@@ -777,7 +819,7 @@ static int bound_alt_limit(const struct DisplayConfig *d, const od_cfg_entry_t *
         s_probe_gen = gen;
     }
     probe_outcome_t outcome = cached_probe_outcome(s_instance, gen);
-    if (outcome == PROBE_NONE && alternate_usable(limit)) {
+    if (outcome == PROBE_NONE && alternate_usable(NULL, s_instance)) {
         s_epd.io = &s_io;
         outcome = probe_candidate(d, candidate);
         if (outcome != PROBE_NONE) {
@@ -807,9 +849,7 @@ bool od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     s_alt_slot_limit = 0;
 #endif
     set_in_pass(false);
-    if (d == NULL || bus == NULL || bus->cmd == NULL || bus->data == NULL ||
-        bus->reset == NULL || bus->busy_read == NULL || bus->delay_ms == NULL ||
-        bus->now_ms == NULL) {
+    if (d == NULL || !drive_bus_supported(bus)) {
         return false;
     }
 #if OD_CAP_PANEL_CANDIDATES
@@ -1010,6 +1050,556 @@ od_epd_cfg_view_t od_epd_cfg_cached_view(uint8_t instance)
 }
 #endif
 
+
+#if OD_CAP_IMGSTORE
+#ifndef OD_EPD_STORED_CONTROLLER_PLANES
+#define OD_EPD_STORED_CONTROLLER_PLANES 1
+#endif
+
+struct stored_mode {
+    od_cfg_index_snapshot_t index;
+    od_cfg_index_inspection_t inspection;
+    od_epd_mode_t mode;
+    const od_cfg_entry_t *panel;
+    const od_cfg_entry_t *entry;
+    uint8_t instance;
+    bool alternate;
+};
+
+static const od_cfg_entry_t *stored_find(const struct stored_mode *s, bool alt, uint8_t type,
+                                         uint8_t sub)
+{
+    return view_find(&s->index, s->instance, alt, type, sub);
+}
+
+static bool stored_index(const struct DisplayConfig *display, uint32_t generation,
+                          struct stored_mode *s)
+{
+    if (display == NULL || generation != od_config_store_generation()) {
+        return false;
+    }
+    s->instance = display->instance_number;
+    od_cfg_index_snapshot(s->instance, OD_CFG_DEFAULT_LUT_MATCH, &s->index, &s->inspection);
+    if (s->inspection.status != OD_CFG_WALK_COMPLETE || s->inspection.generation != generation ||
+        s->inspection.default_drive_dropped) {
+        return false;
+    }
+    const od_cfg_entry_t *controller = stored_find(s, false, OD_PKT_DISPLAY_CONTROLLER, 0u);
+    /* A version-0 B3 can explicitly select the command-driven controller (class 0). */
+    uint8_t head[12];
+    return controller == NULL ||
+           (od_cfg_read(controller, 0u, head, sizeof head) == sizeof head &&
+            head[1] == 0u && head[2] == 0u);
+}
+
+#if OD_CAP_PANEL_CANDIDATES
+static bool stored_candidate_shape(od_span_t recipe, od_span_t *sequence, od_span_t *mask)
+{
+    od_span_t head, tail, expected;
+    if (!od_span_split(recipe, sizeof(struct DisplayCandidateHead), &head, &tail) ||
+        head.p[1] == 0u || head.p[2] == 0u || head.p[2] > OD_EPD_SCRATCH_LEN ||
+        !od_span_split(tail, head.p[1], sequence, &expected) ||
+        !od_span_split(expected, head.p[2], NULL, mask) || mask->n != head.p[2]) {
+        return false;
+    }
+    for (size_t i = 0u; i < mask->n; ++i) {
+        if (mask->p[i] != 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool stored_candidate_read(const od_cfg_entry_t *candidate, od_span_t recipe)
+{
+    uint8_t bytes[32];
+    uint16_t mask_at = 0u;
+    uint8_t mask_bits = 0u;
+
+    for (uint16_t off = 0u; off < candidate->len;) {
+        const uint16_t n = min16(candidate->len - off, sizeof bytes);
+        if (od_cfg_read(candidate, off, bytes, n) != n ||
+            (recipe.p != NULL && memcmp(recipe.p + off, bytes, n) != 0)) {
+            return false;
+        }
+        if (off == 0u) {
+            const uint16_t size = sizeof(struct DisplayCandidateHead);
+            if (n < size || bytes[1] == 0u || bytes[2] == 0u || bytes[2] > OD_EPD_SCRATCH_LEN ||
+                candidate->len != size + bytes[1] + 2u * bytes[2]) {
+                return false;
+            }
+            mask_at = size + bytes[1] + bytes[2];
+        }
+        for (uint16_t i = 0u; i < n; ++i) {
+            if (off + i >= mask_at) {
+                mask_bits |= bytes[i];
+            }
+        }
+        off += n;
+    }
+    return mask_bits != 0u;
+}
+
+static bool stored_alternate_usable(const struct stored_mode *s)
+{
+    return s->inspection.candidate.len != 0u && !s->inspection.alternate_dropped &&
+           alternate_usable(&s->index, s->instance);
+}
+#endif
+
+static bool stored_open(const struct DisplayConfig *display, uint32_t generation,
+                         od_epd_cfg_view_t view, uint8_t mode, struct stored_mode *s)
+{
+    if (mode == 0u || mode == UINT8_MAX ||
+        (view != OD_EPD_CFG_VIEW_DEFAULT && view != OD_EPD_CFG_VIEW_ALTERNATE) ||
+        !stored_index(display, generation, s)) {
+        return false;
+    }
+    s->alternate = view == OD_EPD_CFG_VIEW_ALTERNATE;
+    if (s->inspection.candidate.len != 0u) {
+#if OD_CAP_PANEL_CANDIDATES
+        if (!stored_candidate_read(&s->inspection.candidate, od_span_none())) {
+            return false;
+        }
+#else
+        return false;
+#endif
+    }
+    if (s->alternate) {
+#if OD_CAP_PANEL_CANDIDATES
+        if (!stored_alternate_usable(s)) {
+            return false;
+        }
+#else
+        return false;
+#endif
+    }
+    s->panel = stored_find(s, s->alternate, OD_PKT_DISPLAY_PANEL, 0u);
+    s->entry = stored_find(s, s->alternate, OD_PKT_DISPLAY_MODE, mode);
+    return s->panel != NULL && s->panel->len >= PANEL_OFF_SLEEPSEQ &&
+           read_mode(s->entry, &s->mode, MODE_READ_HEADER) && s->mode.passes >= 2u;
+}
+
+static bool stored_record_crc(const od_cfg_entry_t *entry, uint8_t type, uint32_t *crc)
+{
+    const uint16_t len = entry != NULL ? entry->len : 0u;
+    const uint8_t header[] = {type, (uint8_t)len, (uint8_t)(len >> 8)};
+    uint8_t bytes[64];
+
+    *crc = od_config_store_crc32_update(*crc, header, sizeof header);
+    for (uint16_t off = 0u; off < len;) {
+        const uint16_t n = min16(len - off, sizeof bytes);
+        if (od_cfg_read(entry, off, bytes, n) != n) {
+            return false;
+        }
+        *crc = od_config_store_crc32_update(*crc, bytes, n);
+        off += n;
+    }
+    return true;
+}
+
+static bool stored_identity(const struct stored_mode *s, const struct DisplayConfig *display,
+                             uint32_t *crc)
+{
+    uint8_t base[OD_CFG_FRAME_IDENTITY_SIZE];
+    const od_cfg_entry_t *panel = s->inspection.panel.len != 0u ? &s->inspection.panel : NULL;
+    const uint8_t binding[] = {(uint8_t)display->panel_ic_type, (uint8_t)(display->panel_ic_type >> 8),
+                               s->alternate ? 1u : 0u};
+
+    if (!od_cfg_frame_identity_from_panel(display, panel, od_mut_span_make(base, sizeof base))) {
+        return false;
+    }
+    *crc = od_config_store_crc32_update(*crc, base, sizeof base);
+    *crc = od_config_store_crc32_update(*crc, binding, sizeof binding);
+    return true;
+}
+
+static bool stored_k(const struct stored_mode *s, const struct DisplayConfig *display,
+                     uint32_t *result)
+{
+    uint32_t crc = od_config_store_crc32((const uint8_t *)"ODK1", 4u);
+    if (!stored_identity(s, display, &crc) ||
+        !stored_record_crc(s->panel, OD_PKT_DISPLAY_PANEL, &crc) ||
+        !stored_record_crc(s->entry, OD_PKT_DISPLAY_MODE, &crc)) {
+        return false;
+    }
+    for (uint8_t pass = 0u; pass < s->mode.passes; ++pass) {
+        const uint8_t slot = s->mode.lut_slot[pass];
+        const od_cfg_entry_t *lut = NULL;
+        if (slot != UINT8_MAX) {
+            if (slot >= OD_LUT_SLOT_MAX) {
+                return false;
+            }
+            lut = stored_find(s, s->alternate, OD_PKT_DISPLAY_LUT, slot);
+            if (lut == NULL || lut->len <= LUT_OFF_DATA) {
+                return false;
+            }
+        }
+        if (!stored_record_crc(lut, OD_PKT_DISPLAY_LUT, &crc)) {
+            return false;
+        }
+    }
+    *result = crc;
+    return true;
+}
+
+bool od_epd_cfg_stored_fingerprint(const struct DisplayConfig *display, uint32_t generation,
+                                   od_epd_cfg_view_t view, uint8_t mode, uint32_t *out)
+{
+    struct stored_mode s;
+    uint32_t crc;
+    if (out == NULL || !stored_open(display, generation, view, mode, &s) ||
+        !stored_k(&s, display, &crc) || generation != od_config_store_generation()) {
+        return false;
+    }
+    *out = crc;
+    return true;
+}
+
+bool od_epd_cfg_stored_recipe(const struct DisplayConfig *display, uint32_t generation,
+                              od_span_t recipe)
+{
+    struct stored_mode s;
+    if (!od_span_valid(recipe) || !stored_index(display, generation, &s)) {
+        return false;
+    }
+    const od_cfg_entry_t *candidate = &s.inspection.candidate;
+    if (recipe.n != candidate->len) {
+        return false;
+    }
+    if (recipe.n != 0u) {
+#if OD_CAP_PANEL_CANDIDATES
+        if (!stored_alternate_usable(&s) || !stored_candidate_read(candidate, recipe)) {
+            return false;
+        }
+#else
+        return false;
+#endif
+    }
+    return generation == od_config_store_generation();
+}
+
+/* Keep the behavior digest independent of the name, compression and sleep ending. */
+static bool stored_panel(const struct stored_mode *s, const struct DisplayConfig *display,
+                         od_panel_desc_t *desc, uint32_t *behavior)
+{
+    uint8_t body[PANEL_OFF_SLEEPSEQ];
+    if (od_cfg_read(s->panel, 0u, body, sizeof body) != sizeof body) {
+        return false;
+    }
+    const uint8_t flags = body[PANEL_OFF_FLAGS];
+    const uint8_t sleep_len = body[PANEL_OFF_SLEEPLEN];
+    const uint16_t tail_at = PANEL_OFF_SLEEPSEQ + sleep_len;
+    const uint8_t known = OD_PANEL_FLAG_BUSY_USABLE | OD_PANEL_FLAG_LUT_SUPPORTED | OD_PANEL_FLAG_GRAY4_MAP;
+    if ((flags & ~known) != 0u || body[PANEL_OFF_IDLE] > 1u || sleep_len > sizeof desc->sleep_seq ||
+        tail_at > s->panel->len ||
+        (sleep_len != 0u && od_cfg_read(s->panel, PANEL_OFF_SLEEPSEQ, desc->sleep_seq, sleep_len) != sleep_len)) {
+        return false;
+    }
+
+    uint8_t tail[OD_PANEL_EXT_V1_LEN] = {0};
+    const uint16_t tail_len = s->panel->len - tail_at;
+    if (tail_len != 0u &&
+        (tail_len > sizeof tail || od_cfg_read(s->panel, tail_at, tail, tail_len) != tail_len ||
+         tail[OD_PANEL_EXT_VERSION] != 1u || tail[OD_PANEL_EXT_FAMILY] >= OD_LUT_FAMILY_COUNT)) {
+        return false;
+    }
+    desc->width = display->pixel_width;
+    desc->height = display->pixel_height;
+    desc->colour_scheme = display->color_scheme;
+    desc->frame_parts = display->frame_split == OD_FRAME_SPLIT_HALVES ? 2u : 1u;
+    desc->busy_usable = (flags & OD_PANEL_FLAG_BUSY_USABLE) != 0u;
+    desc->busy_idle_level = body[PANEL_OFF_IDLE];
+    desc->busy_timeout_ms = tail[OD_PANEL_EXT_TIMEOUT_S] != 0u ?
+        (uint32_t)tail[OD_PANEL_EXT_TIMEOUT_S] * 1000u : rd16(body + PANEL_OFF_TIMEOUT);
+    desc->busy_fixed_delay_ms = rd16(body + PANEL_OFF_FIXED);
+    desc->lut_family = tail[OD_PANEL_EXT_FAMILY];
+    desc->sleep_seq_len = sleep_len;
+    memcpy(desc->code_map, body + PANEL_OFF_CODEMAP, sizeof desc->code_map);
+
+    *behavior = od_config_store_crc32_update(*behavior, body + PANEL_OFF_FLAGS,
+                                             PANEL_OFF_CODEMAP + sizeof desc->code_map - PANEL_OFF_FLAGS);
+    const uint8_t effective[] = {desc->lut_family, (uint8_t)desc->busy_timeout_ms,
+        (uint8_t)(desc->busy_timeout_ms >> 8), (uint8_t)(desc->busy_timeout_ms >> 16)};
+    *behavior = od_config_store_crc32_update(*behavior, effective, sizeof effective);
+    return true;
+}
+
+static bool stored_waveform(const od_cfg_entry_t *e, uint8_t family, od_mut_span_t scratch,
+                             uint16_t *decoded_len, uint32_t *decoded_crc)
+{
+    uint32_t raw_crc;
+    uint16_t len;
+    bool compressed;
+    if (read_lut(e, family, false, &len, &compressed, &raw_crc) != LUT_READ_OK) {
+        return false;
+    }
+    *decoded_len = len;
+    if (compressed) {
+#if OD_EPD_LUT_CACHE > 0
+        const uint16_t cap = scratch.n < OD_LUT_MAX_BYTES ? (uint16_t)scratch.n : OD_LUT_MAX_BYTES;
+        if (cap == 0u || !od_lut_inflate(cfg_reader, (void *)e, len, scratch.p, cap, decoded_len) ||
+            !od_lut_lint(family, scratch.p, *decoded_len)) {
+            return false;
+        }
+        raw_crc = od_config_store_crc32(scratch.p, *decoded_len);
+#else
+        (void)scratch;
+        return false;
+#endif
+    }
+    *decoded_crc = raw_crc;
+    return *decoded_len >= 7u;
+}
+
+static bool stored_mode_sequence(const od_cfg_entry_t *e, od_mut_span_t scratch,
+                                  od_span_t *seq, uint8_t behavior[3])
+{
+    uint8_t word[2], tail[OD_DRIVE_MODE_EXT_OFF_ALIGN + 1u];
+    if (od_cfg_read(e, MODE_OFF_SEQLEN, word, sizeof word) != sizeof word) {
+        return false;
+    }
+    const uint16_t size = rd16(word);
+    const uint16_t stored = size & OD_MODE_SEQ_LEN_MASK;
+    const uint16_t tail_at = MODE_OFF_SEQ + stored;
+    if (stored == 0u || tail_at > e->len) {
+        return false;
+    }
+
+    const uint16_t tail_len = e->len - tail_at;
+    if (tail_len > sizeof tail ||
+        (tail_len != 0u && (od_cfg_read(e, tail_at, tail, tail_len) != tail_len ||
+                           tail[0] != OD_DRIVE_MODE_EXT_VERSION))) {
+        return false;
+    }
+    const uint8_t mode_flags = tail_len > OD_DRIVE_MODE_EXT_OFF_FLAGS ? tail[OD_DRIVE_MODE_EXT_OFF_FLAGS] : 0u;
+    if ((mode_flags & ~(OD_DRIVE_MODE_FLAG_EXPERIMENTAL | OD_DRIVE_MODE_FLAG_AREA)) != 0u ||
+        (tail_len > OD_DRIVE_MODE_EXT_OFF_SCRUB &&
+         tail[OD_DRIVE_MODE_EXT_OFF_SCRUB] != OD_DRIVE_MODE_SCRUB_NONE)) {
+        return false;
+    }
+    behavior[0] = mode_flags & OD_DRIVE_MODE_FLAG_AREA;
+    behavior[1] = tail_len > OD_DRIVE_MODE_EXT_OFF_HOLD ? tail[OD_DRIVE_MODE_EXT_OFF_HOLD] : 0u;
+    if (behavior[1] == UINT8_MAX) {
+        behavior[1] = 0u; /* Both 00 and FF mean no hold mask. */
+    }
+    behavior[2] = tail_len > OD_DRIVE_MODE_EXT_OFF_HELD_K ? tail[OD_DRIVE_MODE_EXT_OFF_HELD_K] :
+                                                         OD_DRIVE_MODE_HELD_K_NONE;
+    uint16_t len = stored;
+    if ((size & OD_MODE_SEQ_COMPRESSED) != 0u) {
+#if OD_EPD_LUT_CACHE > 0
+        const uint16_t cap = scratch.n < OD_EPD_SEQ_INFLATE_MAX ? (uint16_t)scratch.n : OD_EPD_SEQ_INFLATE_MAX;
+        if (cap == 0u || !od_lut_inflate(seq_reader, (void *)e, stored, scratch.p, cap, &len)) {
+            return false;
+        }
+#else
+        return false;
+#endif
+    } else if (!od_span_has(od_mut_span_const(scratch), stored) ||
+               od_cfg_read(e, MODE_OFF_SEQ, scratch.p, stored) != stored) {
+        return false;
+    }
+    *seq = od_span_make(scratch.p, len);
+    return len != 0u;
+}
+
+static void stored_bus_limits(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus,
+                               od_epd_io_t *io, od_epd_stored_limits_t *limits, uint32_t *behavior)
+{
+    uint8_t aux[] = {d->aux_pin_1, d->aux_pin_2, d->aux_pin_3, d->aux_pin_4,
+                     d->aux_pin_5, d->aux_pin_6};
+    const uint8_t named[] = {d->reset_pin, d->dc_pin, d->cs_pin, d->cs_pin_2, d->data_pin, d->clk_pin};
+
+    for (unsigned i = 0u; i < sizeof aux; ++i) {
+        if (aux[i] == 0u) {
+            aux[i] = 0xFFu;
+        }
+    }
+    /* Qualification binds the resolved wiring used by the mode, sleep and probe. */
+    if (behavior != NULL) {
+        *behavior = od_config_store_crc32_update(*behavior, aux, sizeof aux);
+        *behavior = od_config_store_crc32_update(*behavior, named, sizeof named);
+        *behavior = od_config_store_crc32_update(*behavior, &d->busy_pin, 1u);
+    }
+
+    io->set_pin = bus->pin_write != NULL ? io_set_pin : NULL;
+    io->read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
+    io->cs_select = bus->cs_select != NULL && d->cs_pin != 0xFFu && d->cs_pin_2 != 0xFFu &&
+        d->cs_pin != d->cs_pin_2 ? io_cs_select : NULL;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    io->temperature_c = bus->temperature_c;
+#endif
+#if OD_EPD_WITH_PIN_CHECK
+    const od_epd_cfg_spi_pins_t spi = {
+        .data_pin = d->data_pin, .clk_pin = d->clk_pin, .cs_pin = d->cs_pin, .dc_pin = d->dc_pin,
+    };
+#endif
+    for (unsigned i = 0u; i < sizeof aux + sizeof named; ++i) {
+        const bool is_aux = i < sizeof aux;
+        const unsigned ref = is_aux ? i : OD_SEQ_PINREF_RESET + i - sizeof aux;
+        const uint8_t pin = is_aux ? aux[i] : named[i - sizeof aux];
+        if (pin == 0xFFu) {
+            continue;
+        }
+        if (io->set_pin != NULL) {
+            for (uint8_t level = 0u; level < 3u; ++level) {
+#if OD_EPD_WITH_PIN_CHECK
+                if (bus->pin_supported != NULL &&
+                    !bus->pin_supported(spi, OD_EPD_ESC_SET_PIN, pin, level)) {
+                    continue;
+                }
+#endif
+                limits->set_pins[level] |= UINT32_C(1) << ref;
+            }
+        }
+        if (io->read_bytes != NULL) {
+            for (uint8_t n = 0u; n < OD_EPD_SCRATCH_LEN; ++n) {
+#if OD_EPD_WITH_PIN_CHECK
+                if (bus->pin_supported != NULL &&
+                    !bus->pin_supported(spi, OD_EPD_ESC_READ_SCRATCH, pin, (uint8_t)(n + 1u))) {
+                    continue;
+                }
+#endif
+                limits->read_pins[n] |= UINT32_C(1) << ref;
+            }
+        }
+    }
+}
+
+static bool stored_waves(const struct stored_mode *s, uint8_t family, od_mut_span_t scratch,
+                          od_epd_stored_limits_t *limits, uint32_t *behavior)
+{
+    for (uint8_t pass = 0u; pass < s->mode.passes; ++pass) {
+        const uint8_t slot = s->mode.lut_slot[pass];
+        const uint8_t patch = s->mode.vsn1[pass];
+        uint32_t crc = 0u;
+        uint16_t len = 0u;
+        if (slot == UINT8_MAX) {
+            if (patch != 0u) {
+                return false;
+            }
+        } else if (slot >= OD_LUT_SLOT_MAX ||
+                   !stored_waveform(stored_find(s, s->alternate, OD_PKT_DISPLAY_LUT, slot),
+                                    family, scratch, &len, &crc)) {
+            return false;
+        }
+        limits->lut_len[pass] = len;
+        const uint8_t wave[] = {slot, patch, (uint8_t)len, (uint8_t)(len >> 8),
+            (uint8_t)crc, (uint8_t)(crc >> 8), (uint8_t)(crc >> 16), (uint8_t)(crc >> 24)};
+        *behavior = od_config_store_crc32_update(*behavior, wave, sizeof wave);
+    }
+    return true;
+}
+
+bool od_epd_cfg_preflight_stored(const struct DisplayConfig *display, uint32_t generation,
+                                 od_epd_cfg_view_t view, uint8_t mode, const od_epd_cfg_bus_t *bus,
+                                 od_mut_span_t scratch, od_epd_cfg_stored_mode_t *out)
+{
+    struct stored_mode s;
+    od_epd_cfg_stored_mode_t result = {0};
+    od_panel_desc_t desc = {0};
+    od_epd_io_t io = {0};
+    od_epd_stored_limits_t limits = {0};
+    od_span_t seq;
+    uint8_t mode_behavior[3];
+    uint32_t behavior = 0u;
+
+    if (out == NULL || !drive_bus_supported(bus) || !od_mut_span_valid(scratch) ||
+        !stored_open(display, generation, view, mode, &s) ||
+        !stored_identity(&s, display, &behavior) || !stored_panel(&s, display, &desc, &behavior)) {
+        return false;
+    }
+    result.passes = s.mode.passes;
+    result.color_scheme = s.mode.color_scheme == UINT8_MAX ? display->color_scheme : s.mode.color_scheme;
+    result.temp_policy = s.mode.temp_policy;
+    result.temp_min_c = s.mode.temp_min_c;
+    result.temp_max_c = s.mode.temp_max_c;
+    /* The live executor treats 0/0 as an undeclared window. */
+    if (display->color_scheme == OD_COLOR_SCHEME_GRAY8 || result.temp_policy > OD_DRIVE_TEMP_REJECT ||
+        (result.temp_policy != OD_DRIVE_TEMP_ADVISORY &&
+         ((result.temp_min_c == 0 && result.temp_max_c == 0) ||
+          result.temp_min_c > result.temp_max_c || result.temp_max_c == OD_EPD_TEMP_UNKNOWN)) ||
+        od_color_display_geometry(display, result.color_scheme, &result.geometry) != OD_COLOR_OK ||
+        result.geometry.total_bytes == 0u || result.geometry.total_bytes > UINT32_MAX / result.passes ||
+        (result.geometry.layout == OD_COLOR_LAYOUT_SPLIT_HALVES && !OD_CAP_DUAL_CS) ||
+        (result.geometry.layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES && !OD_EPD_STORED_CONTROLLER_PLANES)) {
+        return false;
+    }
+    result.total_bytes = result.geometry.total_bytes * result.passes;
+    stored_bus_limits(display, bus, &io, &limits, &behavior);
+    const od_span_t sleep = od_span_make(desc.sleep_seq, desc.sleep_seq_len);
+    if (od_epd_check_stored_sequence(&desc, &io, sleep, &limits) != OD_EPD_RC_OK) {
+        return false;
+    }
+    result.sleep_crc = od_config_store_crc32(sleep.p, sleep.n);
+    limits.geometry = &result.geometry;
+    limits.passes = result.passes;
+    if (!stored_waves(&s, desc.lut_family, scratch, &limits, &behavior) ||
+        !stored_mode_sequence(s.entry, scratch, &seq, mode_behavior) ||
+        od_epd_check_stored_sequence(&desc, &io, seq, &limits) != OD_EPD_RC_OK ||
+        !stored_k(&s, display, &result.fingerprint) || generation != od_config_store_generation()) {
+        return false;
+    }
+    const uint8_t metadata[] = {mode, result.color_scheme, result.passes,
+                                (uint8_t)seq.n, (uint8_t)(seq.n >> 8)};
+    behavior = od_config_store_crc32_update(behavior, metadata, sizeof metadata);
+    behavior = od_config_store_crc32_update(behavior, mode_behavior, sizeof mode_behavior);
+    result.behavior_crc = od_config_store_crc32_update(behavior, seq.p, seq.n);
+    *out = result;
+    return true;
+}
+
+bool od_epd_cfg_stored_qualified(const struct DisplayConfig *display, uint32_t generation,
+                                 uint32_t board, const od_epd_cfg_stored_qualification_t *qualification,
+                                 const od_epd_cfg_bus_t *bus, od_mut_span_t scratch,
+                                 od_epd_cfg_stored_mode_t *out)
+{
+    if (display == NULL || bus == NULL || out == NULL || qualification == NULL ||
+        qualification->board != board ||
+        qualification->panel_ic != display->panel_ic_type ||
+        !od_epd_cfg_stored_recipe(display, generation, qualification->recipe)) {
+        return false;
+    }
+    const od_epd_cfg_view_t view = qualification->view;
+    if (qualification->recipe.n == 0u) {
+        if (view != OD_EPD_CFG_VIEW_DEFAULT) {
+            return false;
+        }
+    } else {
+#if OD_CAP_PANEL_CANDIDATES
+        od_epd_io_t io = {0};
+        od_epd_stored_limits_t limits = {0};
+        od_span_t sequence, mask;
+        stored_bus_limits(display, bus, &io, &limits, NULL);
+        if (view == OD_EPD_CFG_VIEW_UNRESOLVED || od_epd_cfg_cached_view(display->instance_number) != view ||
+            !stored_candidate_shape(qualification->recipe, &sequence, &mask) ||
+            !od_epd_check_stored_probe(&io, sequence, mask, &limits)) {
+            return false;
+        }
+#else
+        return false;
+#endif
+    }
+    od_epd_cfg_stored_mode_t result;
+    if (!od_epd_cfg_preflight_stored(display, generation, view, qualification->mode, bus, scratch, &result) ||
+        result.behavior_crc != qualification->behavior_crc || result.sleep_crc != qualification->sleep_crc ||
+        (qualification->temp_policies & (1u << result.temp_policy)) == 0u ||
+        (result.temp_policy != OD_DRIVE_TEMP_ADVISORY &&
+         (result.temp_min_c < qualification->temp_min_c || result.temp_max_c > qualification->temp_max_c))) {
+        return false;
+    }
+    if (generation != od_config_store_generation()) {
+        return false;
+    }
+#if OD_CAP_PANEL_CANDIDATES
+    if (qualification->recipe.n != 0u && od_epd_cfg_cached_view(display->instance_number) != view) {
+        return false;
+    }
+#endif
+    *out = result;
+    return true;
+}
+#endif
 bool od_epd_cfg_select(uint8_t mode, od_epd_cfg_mode_t *out)
 {
     if (!s_loaded || od_epd_select_mode(&s_epd, mode) != OD_EPD_RC_OK) {
@@ -1334,15 +1924,7 @@ static uint32_t marker_budget(const od_epd_cfg_stream_t *s)
 {
     const uint8_t part = s_epd.img_part;
     const uint8_t of = s_epd.img_of == 0u ? 1u : s_epd.img_of;
-    uint32_t unit;
-    uint32_t b;
-
-    if (s->layout == OD_COLOR_LAYOUT_SPLIT_HALVES && of == 2u && part < 2u) {
-        return s->part_bytes[part];
-    }
-    unit = (of == 1u && s->plane_size != 0u) ? s->plane_size : s->frame_bytes;
-    b = unit / of;
-    return part + 1u == of ? unit - b * (uint32_t)(of - 1u) : b;
+    return od_epd_image_budget(s->layout, s->frame_bytes, s->plane_size, s->part_bytes, part, of);
 }
 
 bool od_epd_cfg_inline_expect(uint16_t prefix_len)

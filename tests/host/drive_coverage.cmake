@@ -34,6 +34,24 @@ target_compile_definitions(od_epd_cfg_test PRIVATE
     OD_GOLDEN_DIR="${CMAKE_CURRENT_LIST_DIR}/../vectors/epd_golden")
 add_test(NAME epd_cfg COMMAND od_epd_cfg_test)
 
+# Stored mode fingerprints and preflight, including both controller bindings.
+add_executable(od_stored_mode_test stored_mode_test.c od_log_test_stub.c
+    ${OD_SHARED_CORE}/od_epd_cfg.c ${OD_SHARED_CORE}/od_epd.c
+    ${OD_SHARED_CORE}/od_epd_lut.c ${OD_SHARED_CORE}/od_cfg_index.c)
+target_compile_definitions(od_stored_mode_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_PANEL_CANDIDATES=1 OD_CFG_INDEX_CONTROLLER=1
+    OD_EPD_WITH_CANDIDATE_ESC=1 OD_EPD_WITH_PIN_CHECK=1)
+target_link_libraries(od_stored_mode_test od_shared)
+add_test(NAME stored_mode COMMAND od_stored_mode_test)
+
+# Use the production BG22 profile for exact-slot matching, no inflater and plane restrictions.
+add_executable(od_stored_mode_bg22_test stored_mode_bg22_test.c od_log_test_stub.c imgstore_app_test_stub.c
+    ${OD_SHARED_CORE}/od_epd_cfg.c ${OD_SHARED_CORE}/od_epd.c
+    ${OD_SHARED_CORE}/od_epd_lut.c ${OD_SHARED_CORE}/od_cfg_index.c)
+target_compile_definitions(od_stored_mode_bg22_test PRIVATE OD_EPD_WITH_PIN_CHECK=1)
+target_link_libraries(od_stored_mode_bg22_test od_shared_silabs)
+add_test(NAME stored_mode_bg22 COMMAND od_stored_mode_bg22_test)
+
 # Every experimental refresh mode of panels/generated/refresh_modes.json through the executor,
 # with the LUT cache (ESP32 / Nordic) and without it (BG22 / Telink).
 foreach(cache IN ITEMS 2 0)
@@ -110,7 +128,9 @@ target_link_libraries(od_drive_cmd_native_test od_shared_silabs)
 target_compile_definitions(od_drive_cmd_native_test PRIVATE
     OD_CAP_SPI_RAW_GPIO=1 OD_DRIVE_NATIVE=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 # ESP32 also accepts inline LUTs. The executor and cache sources in this test are built locally.
-target_compile_options(od_drive_cmd_native_test PRIVATE -UOD_EPD_LUT_CACHE -DOD_EPD_LUT_CACHE=2)
+target_compile_options(od_drive_cmd_native_test PRIVATE
+    -UOD_EPD_LUT_CACHE -DOD_EPD_LUT_CACHE=2
+    -UOD_CFG_DEFAULT_LUT_MATCH -DOD_CFG_DEFAULT_LUT_MATCH=OD_CFG_LUT_MATCH_SLOT_ID)
 add_test(NAME drive_cmd_native COMMAND od_drive_cmd_native_test)
 
 # Without the WINDOW/FILL escapes (Telink): RECT is refused UNSUPPORTED. This executable's own

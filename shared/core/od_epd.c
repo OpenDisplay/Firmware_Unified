@@ -5,6 +5,7 @@
  * every byte it writes came out of the device config.
  */
 #include "od_epd.h"
+#include "od_color.h"
 #include "od_epd_lut.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
@@ -165,8 +166,8 @@ static bool seq_start(od_epd_t *e)
 
 #define SRC_MODE  0u
 #define SRC_SLEEP 1u
-#if OD_CAP_PANEL_CANDIDATES
-#define SRC_PROBE 2u
+#if OD_CAP_PANEL_CANDIDATES || OD_CAP_IMGSTORE
+#define SRC_RESIDENT 2u
 #endif
 
 OD_STATIC_ASSERT(OD_EPD_SEQ_WINDOW >= 64u && OD_EPD_SEQ_WINDOW <= 0xFFFFu,
@@ -203,13 +204,13 @@ static const uint8_t *seq_at(od_epd_t *e, uint16_t at, uint16_t need, int *rc)
         *rc = OD_ERR_SEQ;
         return NULL;
     }
-#if OD_CAP_PANEL_CANDIDATES
-    if (e->seq_src == SRC_PROBE) {
-        return e->probe_seq.p + at;
+#if OD_CAP_PANEL_CANDIDATES || OD_CAP_IMGSTORE
+    if (e->seq_src == SRC_RESIDENT) {
+        return e->seq_bytes.resident.p + at;
     }
 #endif
     if (at >= e->seq_win_off && (uint32_t)(at - e->seq_win_off) + need <= e->seq_win_n) {
-        return &e->seq_win[at - e->seq_win_off];
+        return &e->seq_bytes.window[at - e->seq_win_off];
     }
     if (e->seq_src == SRC_SLEEP) {
         return &e->desc->sleep_seq[at];      /* held in the descriptor; seq_len <= its size */
@@ -223,14 +224,14 @@ static const uint8_t *seq_at(od_epd_t *e, uint16_t at, uint16_t need, int *rc)
     if (want > OD_EPD_SEQ_WINDOW) {
         want = OD_EPD_SEQ_WINDOW;
     }
-    got = e->io->seq_read(e->seq_mode, at, e->seq_win, want);
+    got = e->io->seq_read(e->seq_mode, at, e->seq_bytes.window, want);
     if (got != want) {
         *rc = OD_ERR_IO;
         return NULL;
     }
     e->seq_win_off = at;
     e->seq_win_n = want;
-    return e->seq_win;
+    return e->seq_bytes.window;
 }
 
 /* One decoded step. Plain: n = cmd + data length. Escape: n = 0, esc, size, and `a` points at
@@ -395,7 +396,107 @@ static bool step_pins_supported(const od_epd_t *e, const step_t *st)
 }
 #endif
 
-int od_epd_validate(od_epd_t *e)
+uint32_t od_epd_image_budget(uint8_t layout, uint32_t frame_bytes, uint32_t plane_size,
+                             const uint32_t part_bytes[2], uint8_t part, uint8_t of)
+{
+    if (of == 0u) {
+        return 0u;
+    }
+    if (layout == OD_COLOR_LAYOUT_SPLIT_HALVES && of == 2u && part < 2u) {
+        return part_bytes[part];
+    }
+    const uint32_t unit = of == 1u && plane_size != 0u ? plane_size : frame_bytes;
+    const uint32_t bytes = unit / of;
+    return part + 1u == of ? unit - bytes * (uint32_t)(of - 1u) : bytes;
+}
+
+#if OD_CAP_IMGSTORE
+struct stored_sequence {
+    const od_epd_stored_limits_t *limits;
+    uint32_t bytes;
+    uint8_t markers;
+    uint8_t cs;
+};
+
+static bool stored_marker(struct stored_sequence *s, const step_t *step)
+{
+    const od_color_geometry_t *g = s->limits->geometry;
+    if (g == NULL || s->markers >= g->part_count) {
+        return false;
+    }
+
+    const bool slice = step->esc == OD_EPD_ESC_IMAGE_SLICE;
+    const bool split = g->layout == OD_COLOR_LAYOUT_SPLIT_HALVES;
+    const uint8_t part = slice ? step->a[0] : 0u;
+    const uint8_t of = slice ? step->a[1] : 1u;
+    if (slice != split || (split && (part != s->markers || of != 2u)) ||
+        s->cs != (split ? s->markers : 0u)) {
+        return false;
+    }
+    const uint32_t plane = g->layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES ? g->part_bytes[0] : 0u;
+    const uint32_t n = od_epd_image_budget(g->layout, g->total_bytes, plane, g->part_bytes, part, of);
+    if (n == 0u || n != g->part_bytes[s->markers] || n > g->total_bytes - s->bytes) {
+        return false;
+    }
+    s->bytes += n;
+    ++s->markers;
+    return true;
+}
+
+static bool stored_lut_range(const od_epd_stored_limits_t *limits, uint32_t end)
+{
+    if (limits->passes == 0u) {
+        return false;
+    }
+    for (uint8_t i = 0u; i < limits->passes; ++i) {
+        if (limits->lut_len[i] < end) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool stored_step(struct stored_sequence *s, const step_t *step)
+{
+    const uint8_t *a = step->a;
+    const od_color_geometry_t *g = s->limits->geometry;
+
+    switch (step->esc) {
+    case OD_EPD_ESC_CS_SELECT:
+        s->cs = a[0];
+        return true;
+    case OD_EPD_ESC_IMAGE:
+    case OD_EPD_ESC_IMAGE_SLICE:
+        return stored_marker(s, step);
+    case OD_EPD_ESC_SET_PIN:
+        return a[0] < 32u && (s->limits->set_pins[a[1]] & (UINT32_C(1) << a[0])) != 0u;
+    case OD_EPD_ESC_READ_SCRATCH:
+        return a[0] < 32u && (s->limits->read_pins[a[1] - 1u] & (UINT32_C(1) << a[0])) != 0u;
+    case OD_EPD_ESC_LUT:
+        return stored_lut_range(s->limits, 7u);
+    case OD_EPD_ESC_LUT_SLICE: {
+        const uint16_t off = (uint16_t)(a[0] | ((uint16_t)a[1] << 8));
+        const uint16_t len = (uint16_t)(a[2] | ((uint16_t)a[3] << 8));
+        return len != 0u && stored_lut_range(s->limits, (uint32_t)off + len);
+    }
+    case OD_EPD_ESC_WAVE:
+        for (uint8_t i = 0u; i < step->cnt; ++i) {
+            if (a[i * 2u] == 0xFFu && !stored_lut_range(s->limits, 7u)) {
+                return false;
+            }
+        }
+        return true;
+    case OD_EPD_ESC_PIXEL_XFORM:
+        return g != NULL && g->layout == OD_COLOR_LAYOUT_PACKED_ROWS && g->bits_per_pixel == 1u;
+    default:
+        return true;
+    }
+}
+
+static int validate_sequence(od_epd_t *e, struct stored_sequence *stored)
+#else
+static int validate_sequence(od_epd_t *e)
+#endif
 {
     uint16_t i = 0;
     uint16_t steps = 0;
@@ -470,6 +571,11 @@ int od_epd_validate(od_epd_t *e)
             if (st.esc == OD_EPD_SEQ_END) {
                 break;
             }
+#if OD_CAP_IMGSTORE
+            if (stored != NULL && !stored_step(stored, &st)) {
+                return OD_ERR_SEQ;
+            }
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
             if (st.esc == OD_EPD_ESC_PIXEL_XFORM) {
                 if (e->desc == NULL || !window_is_panel(e)) {
@@ -513,6 +619,42 @@ int od_epd_validate(od_epd_t *e)
     }
     return OD_OK;
 }
+
+int od_epd_validate(od_epd_t *e)
+{
+#if OD_CAP_IMGSTORE
+    return validate_sequence(e, NULL);
+#else
+    return validate_sequence(e);
+#endif
+}
+
+#if OD_CAP_IMGSTORE
+int od_epd_check_stored_sequence(const od_panel_desc_t *desc, const od_epd_io_t *io,
+                                 od_span_t sequence, const od_epd_stored_limits_t *limits)
+{
+    if (desc == NULL || io == NULL || limits == NULL || !od_span_valid(sequence) ||
+        sequence.n > UINT16_MAX || limits->passes > OD_EPD_MAX_PASSES) {
+        return OD_ERR_ARG;
+    }
+    const od_color_geometry_t *g = limits->geometry;
+    if (g != NULL && (g->part_count == 0u || g->part_count > 2u ||
+                      g->layout > OD_COLOR_LAYOUT_SPLIT_HALVES || limits->passes == 0u)) {
+        return OD_ERR_ARG;
+    }
+    od_epd_t e = {.desc = desc, .io = io, .seq_bytes.resident = sequence};
+    struct stored_sequence stored = {.limits = limits};
+
+    od_epd_set_window(&e, 0u, 0u, desc->width, desc->height, 1u);
+    seq_open(&e, SRC_RESIDENT, 0u, (uint16_t)sequence.n);
+    const int rc = validate_sequence(&e, &stored);
+    if (rc == OD_OK && g != NULL &&
+        (stored.markers != g->part_count || stored.bytes != g->total_bytes)) {
+        return OD_ERR_SEQ;
+    }
+    return rc;
+}
+#endif
 
 /* Stream the active pass's waveform straight to the panel.
  *
@@ -831,7 +973,12 @@ static int run_sequence(od_epd_t *e)
 /* -------------------------------------------------------------------- API */
 
 #if OD_CAP_PANEL_CANDIDATES
-bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
+#if OD_CAP_IMGSTORE
+static bool check_probe(od_epd_t *e, od_span_t seq, od_span_t mask,
+                        const od_epd_stored_limits_t *limits)
+#else
+static bool check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
+#endif
 {
     uint16_t steps = 0u;
     uint8_t read_len = 0u;
@@ -842,8 +989,8 @@ bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
         !od_span_has(mask, 1u) || mask.n > OD_EPD_SCRATCH_LEN) {
         return false;
     }
-    seq_open(e, SRC_PROBE, 0u, (uint16_t)seq.n);
-    e->probe_seq = seq;
+    seq_open(e, SRC_RESIDENT, 0u, (uint16_t)seq.n);
+    e->seq_bytes.resident = seq;
     for (uint16_t i = 0u; i < e->seq_len;) {
         step_t st;
 
@@ -864,6 +1011,14 @@ bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
         if (!step_pins_supported(e, &st)) {
             goto cleanup;
         }
+#if OD_CAP_IMGSTORE
+        if (limits != NULL) {
+            struct stored_sequence stored = {.limits = limits};
+            if (!stored_step(&stored, &st)) {
+                goto cleanup;
+            }
+        }
+#endif
         if (st.esc == OD_EPD_ESC_READ_SCRATCH && st.a[1] > read_len) {
             read_len = st.a[1];
         }
@@ -879,20 +1034,38 @@ bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
     valid = compares;
 
 cleanup:
-    e->probe_seq = (od_span_t){ 0 };
+    e->seq_bytes.resident = (od_span_t){ 0 };
     return valid;
 }
+
+bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
+{
+#if OD_CAP_IMGSTORE
+    return check_probe(e, seq, mask, NULL);
+#else
+    return check_probe(e, seq, mask);
+#endif
+}
+
+#if OD_CAP_IMGSTORE
+bool od_epd_check_stored_probe(const od_epd_io_t *io, od_span_t sequence, od_span_t mask,
+                               const od_epd_stored_limits_t *limits)
+{
+    od_epd_t e = {.io = io};
+    return check_probe(&e, sequence, mask, limits);
+}
+#endif
 
 int od_epd_run_probe(od_epd_t *e, od_span_t seq)
 {
     int rc = OD_ERR_IO;
 
-    seq_open(e, SRC_PROBE, 0u, (uint16_t)seq.n);
-    e->probe_seq = seq;
+    seq_open(e, SRC_RESIDENT, 0u, (uint16_t)seq.n);
+    e->seq_bytes.resident = seq;
     if (seq_start(e)) {
         rc = run_sequence(e);
     }
-    e->probe_seq = (od_span_t){ 0 };
+    e->seq_bytes.resident = (od_span_t){ 0 };
     return rc;
 }
 #endif

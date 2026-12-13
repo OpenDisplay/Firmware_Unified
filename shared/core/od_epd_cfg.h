@@ -93,6 +93,52 @@ bool    od_epd_cfg_inspect_mode(uint8_t instance, od_epd_cfg_view_t view, uint8_
 od_epd_cfg_view_t od_epd_cfg_cached_view(uint8_t instance);
 #endif
 
+#if OD_CAP_IMGSTORE
+typedef struct {
+    od_color_geometry_t geometry;
+    uint32_t total_bytes;
+    uint32_t fingerprint;
+    uint32_t behavior_crc;
+    uint32_t sleep_crc;
+    uint8_t passes;
+    uint8_t color_scheme;
+    uint8_t temp_policy;
+    int8_t temp_min_c;
+    int8_t temp_max_c;
+} od_epd_cfg_stored_mode_t;
+
+typedef struct {
+    uint32_t board;
+    uint16_t panel_ic;
+    od_epd_cfg_view_t view;
+    uint8_t mode;
+    od_span_t recipe; /* Exact first B4 body. Empty for a fixed controller. */
+    uint32_t behavior_crc;
+    uint32_t sleep_crc;
+    uint8_t temp_policies; /* Allowed OD_DRIVE_TEMP_* values, one bit each. */
+    int8_t temp_min_c;
+    int8_t temp_max_c;
+} od_epd_cfg_stored_qualification_t;
+
+/* The caller supplies the generation owning display and serializes it with later use.
+ * These metadata operations can examine either possible set before a probe. On failure
+ * they leave the output unchanged. Only the qualification check authorizes a bound set. */
+bool od_epd_cfg_stored_fingerprint(const struct DisplayConfig *display, uint32_t generation,
+                                   od_epd_cfg_view_t view, uint8_t mode, uint32_t *out);
+bool od_epd_cfg_stored_recipe(const struct DisplayConfig *display, uint32_t generation,
+                              od_span_t recipe);
+bool od_epd_cfg_preflight_stored(const struct DisplayConfig *display, uint32_t generation,
+                                 od_epd_cfg_view_t view, uint8_t mode, const od_epd_cfg_bus_t *bus,
+                                 od_mut_span_t scratch, od_epd_cfg_stored_mode_t *out);
+
+/* The target supplies an entry from its tested local profiles. A candidate needs a
+ * successfully cached binding for this generation. The bus is queried only for capabilities. */
+bool od_epd_cfg_stored_qualified(const struct DisplayConfig *display, uint32_t generation,
+                                 uint32_t board, const od_epd_cfg_stored_qualification_t *qualification,
+                                 const od_epd_cfg_bus_t *bus, od_mut_span_t scratch,
+                                 od_epd_cfg_stored_mode_t *out);
+#endif
+
 /* Indexes the stored config and loads the panel descriptor for display `d`. Call once per
  * session: index entries are offsets and a config write invalidates them. False when the config
  * carries no drive packets for this display. `bus` must outlive the session. */

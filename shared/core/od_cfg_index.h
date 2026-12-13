@@ -52,6 +52,15 @@ typedef struct {
     uint16_t len;       /* body length in bytes */
 } od_cfg_entry_t;
 
+typedef struct od_cfg_index_snapshot {
+    od_cfg_entry_t entries[OD_CFG_INDEX_MAX];
+    uint8_t count;
+#if OD_CAP_PANEL_CANDIDATES
+    uint8_t alt_count;
+    uint8_t alt_dropped[32];
+#endif
+} od_cfg_index_snapshot_t;
+
 /* IDENTITY IS IN THE BODY, NOT THE HEADER.
  *
  * A packet is [packet_number][packet_type][body]. It is tempting to read packet_number as the
@@ -103,6 +112,14 @@ typedef struct {
 void od_cfg_index_build_checked(uint8_t instance, enum od_cfg_lut_match lut_match,
                                 od_cfg_index_inspection_t *out);
 
+#if OD_CAP_IMGSTORE
+/* Inspect the full generation without changing the index used by an active driver. */
+void od_cfg_index_snapshot(uint8_t instance, enum od_cfg_lut_match lut_match,
+                           od_cfg_index_snapshot_t *index, od_cfg_index_inspection_t *out);
+const od_cfg_entry_t *od_cfg_snapshot_entry(const od_cfg_index_snapshot_t *index, uint8_t instance,
+                                             bool alternate, unsigned i);
+#endif
+
 int od_cfg_index_count(void);
 const od_cfg_entry_t *od_cfg_index_entry(int i);
 
@@ -150,6 +167,12 @@ struct DisplayConfig;
 
 /* Serializes the legacy ODF1 identity into a span of at least 15 bytes. */
 bool od_cfg_frame_identity_bytes(const struct DisplayConfig *d, od_mut_span_t out);
+
+#if OD_CAP_IMGSTORE
+/* Serialize the base identity using a checked first default panel record (or proven absence). */
+bool od_cfg_frame_identity_from_panel(const struct DisplayConfig *display,
+                                     const od_cfg_entry_t *panel, od_mut_span_t out);
+#endif
 
 /* CRC of the 15 ODF replay-identity bytes for a validated display layout. */
 uint32_t od_cfg_frame_identity(const struct DisplayConfig *d);
