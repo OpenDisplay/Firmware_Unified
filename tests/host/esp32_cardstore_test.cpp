@@ -73,7 +73,9 @@ std::vector<Bytes> replies;
 const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
 LinkId current_owner = linkUnpackWord(owner.tag);
 uint32_t now_ms;
-bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
+bool display_active, reject_reply, no_memory, no_file_memory;
+size_t internal_available, psram_available;
+unsigned frame_allocations, slot_completions;
 bool fault_after_panel_draw;
 bool radio_retry;
 bool no_partition, fail_partition_erase;
@@ -149,7 +151,8 @@ void setup()
     parallel_frame.fill(0u);
     now_ms = 0;
     draws = boot_draws = reset_warnings = teardowns = cfg_saves = watchdog_feeds = 0;
-    draw_starts = 0;
+    draw_starts = frame_allocations = slot_completions = 0;
+    internal_available = psram_available = 1024 * 1024;
     flash.fill(0xff);
     globalConfig = {};
     globalConfig.loaded = true;
@@ -1129,18 +1132,152 @@ void erase_read_only()
     }
 }
 
+void slideshow_heap()
+{
+    constexpr char slot4[] = "/OD/004.ODF";
+    for (bool sd : {false, true}) {
+        setup();
+        const auto file = image();
+        if (sd) {
+            put(slot3, file);
+            put(slot4, file);
+        } else {
+            globalConfig.flash_config_count = 0u;
+            displayReloadStore();
+            for (uint8_t slot : {3u, 4u}) {
+                assert(od_store_begin(slot, 8, 2, OD_COLOR_SCHEME_MONO, 1, sizeof frame));
+                assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+            }
+        }
+        const auto nor_before = flash;
+
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        displayServicePendingSlot();
+        assert(draws == 1 && od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == 3);
+        const unsigned allocated = frame_allocations;
+
+        internal_available = psram_available = 0;
+        assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        assert(!displaySlotPending() && draws == 1 && slot_completions == 1);
+        assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == 3);
+        idle();
+
+        internal_available = sizeof frame;
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        assert(displaySlotPending() && od_slideshow_cursor() == 4);
+        internal_available = 0;
+        displayServicePendingSlot();
+        assert(!displaySlotPending() && draws == 1 && slot_completions == 2);
+        assert(frame_allocations == allocated);
+        assert(od_slideshow_cursor() == 4 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+        idle();
+
+        // Resume after the accepted cursor and revisit the missed slot on the next step.
+        internal_available = sizeof frame;
+        for (uint8_t slot : {3u, 4u}) {
+            assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+            assert(od_slideshow_cursor() == slot);
+            displayServicePendingSlot();
+            assert(od_slideshow_panel_slot() == slot);
+        }
+        assert(draws == 3 && slot_completions == 4);
+        assert(flash == nor_before &&
+               (!sd || (card.files.at(slot3).data == file && card.files.at(slot4).data == file)));
+        idle();
+    }
+}
+
 void display_heap()
 {
+    for (bool sd : {false, true}) {
+        setup();
+        const auto file = image();
+        if (sd) {
+            put(slot3, file);
+        } else {
+            globalConfig.flash_config_count = 0u;
+            displayReloadStore();
+            assert(od_store_begin(3, 8, 2, OD_COLOR_SCHEME_MONO, 1, sizeof frame));
+            assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+        }
+        const auto nor_before = flash;
+
+        assert(command(od_cmd_app_flash_info) == OD_CMD_OK && replies.back()[2] == 1);
+        const auto info = replies.back();
+        assert(command(od_cmd_app_flash_list, {3}) == OD_CMD_OK);
+        const auto listing = replies.back();
+        assert(listing[3] == 3 && listing[4] == OD_SLOT_VALID);
+
+        constexpr uint32_t before_etag = 0x12345678;
+        displayed_etag = before_etag;
+        internal_available = sizeof frame - 1;
+        psram_available = 0;
+        expect(od_cmd_app_flash_info, {}, info);
+        expect(od_cmd_app_flash_list, {3}, listing);
+
+        for (const auto transfer : {Transfer{false}, Transfer{true}}) {
+            preload();
+            assert(transfer.start() == OD_CMD_NACK);
+            assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+            assert(od_cmd_flash_take_arm(&owner) == OD_FLASH_ARM_NONE);
+            idle();
+        }
+        expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
+        assert(!displaySlotPending() && slot_completions == 0);
+
+        // Low memory at service discards the accepted request once.
+        internal_available = sizeof frame;
+        expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+        assert(displaySlotPending());
+        internal_available = sizeof frame - 1;
+        expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
+        assert(displaySlotPending());
+        displayServicePendingSlot();
+        assert(!displaySlotPending() && slot_completions == 1 && frame_allocations == 0);
+        assert(draws == 0 && draw_starts == 0 && displayed_etag == before_etag && !display_active);
+        assert(flash == nor_before && (!sd || card.files.at(slot3).data == file));
+        expect(od_cmd_app_flash_info, {}, info);
+        expect(od_cmd_app_flash_list, {3}, listing);
+        idle();
+
+        // An ordinary upload and draw can use internal RAM on a board without PSRAM.
+        internal_available = sizeof frame;
+        displayServicePendingSlot();
+        assert(draws == 0 && slot_completions == 1);
+        const Transfer transfer{false};
+        preload();
+        assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+        transfer.end(0x73);
+        expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+        displayServicePendingSlot();
+        assert(draws == 1 && draw_starts == 1 && slot_completions == 2 && !displaySlotPending());
+        assert(od_slideshow_panel_slot() == 3);
+        idle();
+    }
+
+    // An ordinary 192,000-byte frame still enumerates with a 64 KiB PSRAM block.
     setup();
-    put(slot3, image());
-    tight_draw_heap = true;
+    auto &display = globalConfig.displays[0];
+    display.pixel_width = 1600;
+    display.pixel_height = 960;
+    constexpr size_t large_frame_size = 192000;
+    Bytes file(OD_ODF_HEADER_SIZE + large_frame_size, 0x15);
+    assert(od_odf_build(&display,
+                        od_config_store_crc32(file.data() + OD_ODF_HEADER_SIZE, large_frame_size),
+                        od_mut_span_make(file.data(), OD_ODF_HEADER_SIZE)));
+    put(slot3, file);
+    internal_available = 0;
+    psram_available = 64 * 1024;
+    displayReloadStore();
+
+    assert(command(od_cmd_app_flash_info) == OD_CMD_OK && replies.back()[2] == 1);
+    list_valid_slot3();
+    preload();
+    expect(od_xfer_direct_start, {}, {255, 0x70, OD_ERR_STORE_FAILED, 0});
     expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
+    assert(!displaySlotPending() && draw_starts == 0 && frame_allocations == 0);
+    assert(card.files.at(slot3).data == file);
     idle();
-    assert(!displaySlotPending());
-    tight_draw_heap = false;
-    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
-    displayServicePendingSlot();
-    assert(draws == 1);
 }
 
 } // namespace
@@ -1178,6 +1315,7 @@ int main(int argc, char **argv)
     else if (test == "read_only") erase_read_only();
     else if (test == "deferred_boot") deferred_boot();
     else if (test == "display_heap") display_heap();
+    else if (test == "slideshow_heap") slideshow_heap();
     else assert(false);
 }
 
@@ -1232,7 +1370,7 @@ void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
 void linkStampRefreshEnd() {}
 void requestAdvertisingRestart() {}
-void od_action_slot_done(uint32_t) { wake_slot = false; }
+void od_action_slot_done(uint32_t) { wake_slot = false; ++slot_completions; }
 bool od_action_cancel_wake()
 {
     if (!wake_slot) return false;
@@ -1378,11 +1516,16 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *, size_t offset, size
     std::memset(flash.data() + offset, 0xff, size);
     return ESP_OK;
 }
-size_t heap_caps_get_largest_free_block(uint32_t)
+size_t heap_caps_get_largest_free_block(uint32_t caps)
 {
-    return tight_draw_heap && owns_bus() && opens != 0 ? sizeof frame - 1 : 1024 * 1024;
+    assert((caps & MALLOC_CAP_8BIT) != 0);
+    return (caps & MALLOC_CAP_SPIRAM) != 0 ? psram_available : internal_available;
 }
-void *heap_caps_malloc(size_t size, uint32_t) { return no_memory ? nullptr : std::malloc(size); }
+void *heap_caps_malloc(size_t size, uint32_t caps)
+{
+    ++frame_allocations;
+    return no_memory || size > heap_caps_get_largest_free_block(caps) ? nullptr : std::malloc(size);
+}
 void heap_caps_free(void *ptr) { std::free(ptr); }
 
 bool od_display_partial_available() { return false; }

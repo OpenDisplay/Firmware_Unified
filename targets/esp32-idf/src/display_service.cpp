@@ -1509,15 +1509,14 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
 }
 
 static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_store_slot_t *slot) {
-    const od_store_info_t *info = od_store_status();
-    if (!info->mounted || !fullGeometry(geometry) ||
+    if (!od_store_status()->mounted || !fullGeometry(geometry) ||
         !od_store_slot(index, slot) || slot->state != OD_SLOT_VALID) {
         return false;
     }
     const struct DisplayConfig &d = globalConfig.displays[0];
     return slot->width == d.pixel_width && slot->height == d.pixel_height &&
            slot->colour_scheme == d.color_scheme && slot->payload_len == geometry->total_bytes &&
-           (info->backend != OD_FLASH_BACKEND_SD_CARD || od_store_esp_frame_fits(geometry->total_bytes));
+           od_store_esp_frame_fits(slot->payload_len);
 }
 
 extern "C" bool od_display_from_slot_arm(uint8_t index) {
@@ -1565,7 +1564,7 @@ void displayServicePendingSlot(void) {
     bool canceled = false;
     od_flash_store_wake();
     if (compatibleSlot(index, &geometry, &slot)) {
-        size = geometry.total_bytes;
+        size = slot.payload_len;
         frame = od_store_esp_alloc_frame(size);
         loaded = frame != nullptr && od_store_read(index, 0u, frame, size);
     }
