@@ -11,6 +11,9 @@ struct od_txq_entry {
     uint32_t    tag;
     uint16_t    len;
     uint8_t     data[OD_TX_FRAME_MAX];
+#if OD_CAP_STORE_INVENTORY
+    bool        store_reply;
+#endif
 };
 
 /* A ring with one slot deliberately left unused, so head == tail means empty and there is no
@@ -67,6 +70,9 @@ od_txq_status_t od_txq_reserve(uint8_t count, od_tx_reservation_t *r)
     s_reserved = (uint8_t)(s_reserved + count);
     r->remaining = count;
     r->gen = s_gen;
+#if OD_CAP_STORE_INVENTORY
+    r->store_reply = false;
+#endif
     return OD_TXQ_OK;
 }
 
@@ -131,6 +137,9 @@ od_txq_status_t od_txq_commit(od_tx_reservation_t *r, const od_reply_t *rp,
     e->origin = rp->origin;
     e->tag = rp->tag;
     e->len = len;
+#if OD_CAP_STORE_INVENTORY
+    e->store_reply = r->store_reply && rp->origin == OD_ORIGIN_BLE;
+#endif
     memcpy(e->data, frame, len);
     s_tail = ring_next(s_tail);
 
@@ -188,6 +197,22 @@ static void drop_tag(od_origin_t origin, uint32_t tag)
     }
     s_tail = write;
 }
+
+#if OD_CAP_STORE_INVENTORY
+void od_txq_drop_store_ble(void)
+{
+    uint16_t write = s_head;
+    for (uint16_t read = s_head; read != s_tail; read = ring_next(read)) {
+        if (!s_ring[read].store_reply) {
+            if (write != read) {
+                s_ring[write] = s_ring[read];
+            }
+            write = ring_next(write);
+        }
+    }
+    s_tail = write;
+}
+#endif
 
 uint16_t od_txq_process(void)
 {

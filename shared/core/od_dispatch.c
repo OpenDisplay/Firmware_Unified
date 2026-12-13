@@ -14,6 +14,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_store_inventory_app.h"
 #include "od_xfer.h"
 
 #include <string.h>
@@ -379,6 +380,9 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     }
 
     /* ---- handler ---- */
+#if OD_CAP_STORE_INVENTORY
+    r.store_reply = cmd == CMD_STORE;
+#endif
     {
         const od_cmd_ctx_t ctx = { *rp, &r, (uint16_t)frame.n, was_protected };
         const od_cmd_result_t rc = dispatch_plain(&ctx, cmd, body);

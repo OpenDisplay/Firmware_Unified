@@ -57,6 +57,9 @@ static uint8_t s_nor_cs;
 static struct od_config s_cfg;
 #endif
 static unsigned s_wakes, s_sleeps;
+#if OD_CAP_STORE_INVENTORY
+static unsigned s_erase_attempts, s_program_attempts;
+#endif
 enum { LIST_BYTES = 3u + OD_FLASH_MAX_SLOTS * 6u };
 static uint8_t s_reply[LIST_BYTES + OD_SEC2_D2H_OVERHEAD];
 static uint16_t s_reply_len;
@@ -261,6 +264,9 @@ bool od_flash_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
 bool od_flash_nor_erase_sector_sync(uint32_t addr, uint32_t timeout_ms)
 {
     (void)timeout_ms;
+#if OD_CAP_STORE_INVENTORY
+    ++s_erase_attempts;
+#endif
     if (s_check_store_before_ack) {
         CHECK(od_txq_depth() == 0u);
     }
@@ -275,6 +281,9 @@ bool od_flash_nor_program_page_sync(uint32_t addr, const uint8_t *src, uint32_t 
                                     uint32_t timeout_ms)
 {
     (void)timeout_ms;
+#if OD_CAP_STORE_INVENTORY
+    ++s_program_attempts;
+#endif
     if (!s_awake || addr >= sizeof s_nor || len > OD_NOR_PAGE_SIZE - addr % OD_NOR_PAGE_SIZE) {
         return false;
     }
@@ -573,6 +582,10 @@ static void test_nor_config_selection(void)
     CHECK(opendisplay_ble_erase_images());
     CHECK(s_nor_cs == 0u);
 }
+#endif
+
+#if OD_CAP_STORE_INVENTORY
+#include "flash_cmd_store_test.inc"
 #endif
 
 int main(void)
@@ -1178,6 +1191,9 @@ int main(void)
           s_nor[sizeof s_nor - 1u] == 0xffu);
 
     test_list_digests(rp, &pins);
+#if OD_CAP_STORE_INVENTORY
+    test_store_inventory(rp);
+#endif
 #if !OD_TEST_NORDIC
     test_nor_config_selection();
 #endif

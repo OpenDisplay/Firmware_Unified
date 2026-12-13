@@ -1,0 +1,497 @@
+#include "od_cmd.h"
+#include "od_store_inventory_app.h"
+
+#if OD_CAP_STORE_INVENTORY
+#include "od_hal_crypto.h"
+#include "od_reply.h"
+#include "od_sec2.h"
+#include "od_sec2_app.h"
+
+#include <string.h>
+
+enum {
+    PREFIX_SIZE = 3u,
+    LIST_HEAD_SIZE = PREFIX_SIZE + 4u,
+    INFO_SIZE = PREFIX_SIZE + 31u,
+    SLOT_PAGE_HEAD_SIZE = PREFIX_SIZE + OD_STORE_REF_SIZE + 2u,
+    SLOT_RECORD_SIZE = sizeof(struct FlashSlotRecord),
+    DETAIL_SIZE = PREFIX_SIZE + OD_STORE_REF_SIZE + OD_STORE_INDEX_DETAIL_SIZE,
+    REPORT_HEAD_SIZE = PREFIX_SIZE + 12u,
+    REPORT_RECORD_SIZE = 3u,
+};
+
+_Static_assert(LIST_HEAD_SIZE == 7u, "STORE LIST header");
+_Static_assert(INFO_SIZE == 34u, "STORE INFO response");
+_Static_assert(SLOT_PAGE_HEAD_SIZE == 14u && SLOT_RECORD_SIZE == 6u, "STORE SLOT_LIST layout");
+_Static_assert(DETAIL_SIZE == 30u, "STORE SLOT_DETAIL response");
+_Static_assert(REPORT_HEAD_SIZE == 15u && REPORT_RECORD_SIZE == 3u, "STORE RESET_REPORT layout");
+_Static_assert(SLOT_PAGE_HEAD_SIZE + OD_STORE_PAGE_MAX * SLOT_RECORD_SIZE <= OD_SEC2_PLAIN_RESP_MAX,
+               "STORE slot page fits a sealed record");
+
+typedef struct {
+    uint64_t proof;
+    uint64_t token;
+    uint8_t id;
+} issued_binding_t;
+
+/* The dispatcher admits one owner. SEC2 can replace its session on the same BLE link. */
+static struct {
+    od_reply_t owner;
+    bool protected;
+    uint8_t sid[16];
+    issued_binding_t bindings[OD_STORE_REGISTRY_MAX];
+} s_scope;
+static uint64_t s_token;
+
+void od_store_inventory_invalidate_bindings(void)
+{
+    memset(s_scope.bindings, 0, sizeof s_scope.bindings);
+}
+
+static uint64_t read_le(const uint8_t *p, unsigned size)
+{
+    uint64_t value = 0u;
+    for (unsigned i = 0u; i < size; ++i) {
+        value |= (uint64_t)p[i] << (8u * i);
+    }
+    return value;
+}
+
+static void write_le(uint8_t *p, uint64_t value, unsigned size)
+{
+    for (unsigned i = 0u; i < size; ++i) {
+        p[i] = (uint8_t)(value >> (8u * i));
+    }
+}
+
+static bool scope_live(const od_cmd_ctx_t *ctx)
+{
+    uint8_t sid[sizeof s_scope.sid] = { 0 };
+    uint32_t now, remaining;
+    if (ctx->was_protected && !od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining)) {
+        return false;
+    }
+    if (!od_reply_same(&s_scope.owner, &ctx->rp) || s_scope.protected != ctx->was_protected ||
+        memcmp(s_scope.sid, sid, sizeof sid) != 0) {
+        od_store_inventory_invalidate_bindings();
+        s_scope.owner = ctx->rp;
+        s_scope.protected = ctx->was_protected;
+        memcpy(s_scope.sid, sid, sizeof sid);
+    }
+    return true;
+}
+
+static issued_binding_t *find_binding(uint8_t id)
+{
+    for (unsigned i = 0u; i < OD_STORE_REGISTRY_MAX; ++i) {
+        if (s_scope.bindings[i].token != 0u && s_scope.bindings[i].id == id) {
+            return &s_scope.bindings[i];
+        }
+    }
+    return NULL;
+}
+
+static uint64_t issue_binding(const od_store_registry_t *registry, uint8_t id, uint64_t proof)
+{
+    issued_binding_t *binding = find_binding(id);
+    if (binding != NULL && binding->proof == proof) {
+        return binding->token;
+    }
+    if (binding == NULL) {
+        for (unsigned i = 0u; i < OD_STORE_REGISTRY_MAX; ++i) {
+            issued_binding_t *entry = &s_scope.bindings[i];
+            if (entry->token == 0u || od_store_registry_find(registry, entry->id) == NULL) {
+                binding = entry;
+                break;
+            }
+        }
+    }
+    if (binding == NULL || s_token == UINT64_MAX) {
+        return 0u;
+    }
+    if (s_token == 0u) {
+        uint8_t seed[sizeof s_token];
+        if (od_hal_crypto_random(seed, sizeof seed) != OD_HAL_CRYPTO_OK) {
+            return 0u;
+        }
+        const uint64_t initial = read_le(seed, sizeof seed);
+        if (initial == 0u || initial == UINT64_MAX) {
+            return 0u;
+        }
+        s_token = initial - 1u;
+    }
+    *binding = (issued_binding_t){ proof, ++s_token, id };
+    return binding->token;
+}
+
+static uint16_t reply_budget(const od_cmd_ctx_t *ctx)
+{
+    if (ctx->rp.origin != OD_ORIGIN_BLE) {
+        return OD_TX_FRAME_MAX;
+    }
+
+    uint16_t mtu = od_store_inventory_app_att_mtu(&ctx->rp);
+    if (mtu > OD_BLE_MAX_FRAME) {
+        mtu = OD_BLE_MAX_FRAME;
+    }
+    const unsigned overhead = 3u + (ctx->was_protected ? OD_SEC2_D2H_OVERHEAD : 0u);
+    return mtu < overhead ? 0u : (uint16_t)(mtu - overhead);
+}
+
+static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t sub, uint8_t error)
+{
+    const uint8_t reply[] = { RESP_NACK, (uint8_t)CMD_STORE, error, sub };
+    if (reply_budget(ctx) >= sizeof reply &&
+        (!ctx->was_protected || od_sec2_session_live(&ctx->rp))) {
+        (void)od_reply(ctx->r, &ctx->rp, reply, sizeof reply);
+    }
+    return OD_CMD_NACK;
+}
+
+static od_cmd_result_t ack(const od_cmd_ctx_t *ctx, const uint8_t *buf, uint16_t len)
+{
+    if (ctx->was_protected && !od_sec2_session_live(&ctx->rp)) {
+        return OD_CMD_NACK;
+    }
+    return od_reply(ctx->r, &ctx->rp, buf, len) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
+}
+
+static uint8_t page_count(uint16_t budget, unsigned header, unsigned width, unsigned limit)
+{
+    const unsigned fits = budget < header ? 0u : (budget - header) / width;
+    return (uint8_t)(limit < fits ? limit : fits);
+}
+
+static bool page_limit_valid(uint8_t limit)
+{
+    return limit != 0u && limit <= OD_STORE_PAGE_MAX;
+}
+
+static od_cmd_result_t store_list(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    if (fields.n != 2u || !page_limit_valid(fields.p[1])) {
+        return nack(ctx, OD_STORE_LIST, OD_ERR_STORE_MALFORMED);
+    }
+    const uint16_t budget = reply_budget(ctx);
+    if (budget < LIST_HEAD_SIZE) {
+        return nack(ctx, OD_STORE_LIST, OD_ERR_STORE_MTU);
+    }
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    const uint8_t capacity = page_count(budget, LIST_HEAD_SIZE, 1u, fields.p[1]);
+    const uint16_t capabilities = OD_CAP_STORE_RESET_REPORT ? OD_STORE_CAP_RESET_REPORT : 0u;
+    uint8_t reply[LIST_HEAD_SIZE + OD_STORE_REGISTRY_MAX] = {
+        RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_LIST,
+    };
+    uint8_t start = fields.p[0];
+    uint8_t count = 0u;
+
+    for (;;) {
+        uint8_t next = OD_STORE_LIST_END;
+        for (size_t i = 0u; registry != NULL && i < registry->count; ++i) {
+            const uint8_t id = registry->bindings[i].id;
+            if (id >= start && id < next) {
+                next = id;
+            }
+        }
+        if (next == OD_STORE_LIST_END) {
+            start = OD_STORE_LIST_END;
+            break;
+        }
+        if (count == capacity) {
+            if (count == 0u) {
+                return nack(ctx, OD_STORE_LIST, OD_ERR_STORE_MTU);
+            }
+            break;
+        }
+        reply[LIST_HEAD_SIZE + count++] = next;
+        start = (uint8_t)(next + 1u);
+    }
+
+    write_le(&reply[3], capabilities, 2u);
+    reply[5] = start;
+    reply[6] = count;
+    return ack(ctx, reply, (uint16_t)(LIST_HEAD_SIZE + count));
+}
+
+static bool readable(const od_store_inventory_snapshot_t *snapshot)
+{
+    return snapshot->state == OD_STORE_STATE_AVAILABLE ||
+           snapshot->state == OD_STORE_STATE_READ_ONLY;
+}
+
+static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    if (fields.n != 1u || fields.p[0] == OD_STORE_ID_NONE) {
+        return nack(ctx, OD_STORE_INFO, OD_ERR_STORE_MALFORMED);
+    }
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    const od_store_binding_t *binding = od_store_registry_find(registry, fields.p[0]);
+    if (binding == NULL) {
+        return nack(ctx, OD_STORE_INFO, OD_ERR_STORE_UNKNOWN_STORE);
+    }
+    if (reply_budget(ctx) < INFO_SIZE) {
+        return nack(ctx, OD_STORE_INFO, OD_ERR_STORE_MTU);
+    }
+
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    const uint8_t err = od_store_inventory_app_snapshot(binding, &snapshot);
+    if (err != 0u) {
+        return nack(ctx, OD_STORE_INFO, err);
+    }
+    if (snapshot.state > OD_STORE_STATE_UNKNOWN || snapshot.slot_count > OD_STORE_SLOT_MAX ||
+        snapshot.slot_count > OD_FLASH_SLOT_COUNT_MAX) {
+        return nack(ctx, OD_STORE_INFO, OD_ERR_STORE_IO);
+    }
+    if (snapshot.state == OD_STORE_STATE_AVAILABLE &&
+        (snapshot.flags & OD_STORE_FLAG_ADOPTED) == 0u) {
+        snapshot.state = OD_STORE_STATE_READ_ONLY;
+    }
+
+    issued_binding_t *prior = find_binding(binding->id);
+    if (prior != NULL && snapshot.proof != prior->proof) {
+        prior->token = 0u;
+    }
+    uint64_t token = 0u;
+    uint16_t flags = binding->id == registry->legacy_id ? OD_STORE_FLAG_LEGACY : 0u;
+    if (readable(&snapshot) && snapshot.proof != 0u) {
+        token = issue_binding(registry, binding->id, snapshot.proof);
+        if (token != 0u) {
+            flags |= snapshot.flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL |
+                                       OD_STORE_FLAG_ADOPTED);
+        }
+    }
+    if (snapshot.state == OD_STORE_STATE_AVAILABLE && token == 0u) {
+        snapshot.state = OD_STORE_STATE_READ_ONLY;
+    }
+
+    const bool raw = binding->kind != OD_STORE_KIND_SD;
+    const bool geometry_known = snapshot.state != OD_STORE_STATE_ABSENT &&
+                                snapshot.state != OD_STORE_STATE_UNKNOWN;
+    uint8_t reply[INFO_SIZE] = {
+        RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_INFO,
+        binding->id, raw ? OD_STORE_BACKEND_RAW : OD_STORE_BACKEND_SD,
+        snapshot.location, snapshot.state,
+    };
+    write_le(&reply[7], flags, 2u);
+    if (readable(&snapshot)) {
+        reply[9] = snapshot.slot_count;
+        write_le(&reply[10], snapshot.frame_bytes, 4u);
+        if (raw) {
+            write_le(&reply[14], snapshot.stride_bytes, 4u);
+        }
+    }
+    if (raw && geometry_known) {
+        write_le(&reply[18], snapshot.region_bytes, 4u);
+        write_le(&reply[22], snapshot.erase_bytes, 4u);
+    }
+    write_le(&reply[26], token, OD_STORE_BINDING_SIZE);
+    return ack(ctx, reply, sizeof reply);
+}
+
+static uint8_t read_slot_page(uint8_t *reply, uint8_t start, uint8_t count)
+{
+    for (uint8_t i = 0u; i < count; ++i) {
+        const uint8_t index = (uint8_t)(start + i);
+        od_store_slot_t slot;
+        if (!od_store_inventory_app_slot(index, &slot)) {
+            return OD_ERR_STORE_IO;
+        }
+        uint8_t *record = &reply[SLOT_PAGE_HEAD_SIZE + i * SLOT_RECORD_SIZE];
+        record[0] = index;
+        record[1] = slot.state;
+        write_le(&record[2], slot.digest, 4u);
+    }
+    return 0u;
+}
+
+static od_cmd_result_t store_slots(const od_cmd_ctx_t *ctx, uint8_t sub, od_span_t fields)
+{
+    const bool detail = sub == OD_STORE_SLOT_DETAIL;
+    if (fields.n != OD_STORE_REF_SIZE + (detail ? 1u : 2u) ||
+        fields.p[0] == OD_STORE_ID_NONE ||
+        (detail ? fields.p[OD_STORE_REF_SIZE] >= OD_FLASH_SLOT_COUNT_MAX
+                : !page_limit_valid(fields.p[OD_STORE_REF_SIZE + 1u]))) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+    const uint64_t token = read_le(&fields.p[1], OD_STORE_BINDING_SIZE);
+    if (token == 0u) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+    issued_binding_t *current = find_binding(fields.p[0]);
+    if (current == NULL || current->token != token) {
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), fields.p[0]);
+    if (binding == NULL) {
+        current->token = 0u;
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    uint8_t err = od_store_inventory_app_snapshot(binding, &snapshot);
+    if (err != 0u) {
+        if (err == OD_ERR_STORE_STALE) {
+            current->token = 0u;
+        }
+        return nack(ctx, sub, err);
+    }
+    if (snapshot.proof != current->proof) {
+        current->token = 0u;
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+    if (snapshot.state == OD_STORE_STATE_QUARANTINED) {
+        return nack(ctx, sub, OD_ERR_STORE_RECOVERY);
+    }
+    if (!readable(&snapshot)) {
+        return nack(ctx, sub, OD_ERR_STORE_UNAVAILABLE);
+    }
+    if ((snapshot.flags & (detail ? OD_STORE_FLAG_SLOT_DETAIL : OD_STORE_FLAG_SLOT_LIST)) == 0u) {
+        return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+    }
+    if (snapshot.slot_count > OD_STORE_SLOT_MAX || snapshot.slot_count > OD_FLASH_SLOT_COUNT_MAX) {
+        return nack(ctx, sub, OD_ERR_STORE_IO);
+    }
+    err = od_store_inventory_app_open(binding, current->proof);
+    if (err != 0u) {
+        if (err == OD_ERR_STORE_STALE) {
+            current->token = 0u;
+        }
+        return nack(ctx, sub, err);
+    }
+
+    const uint8_t index = fields.p[OD_STORE_REF_SIZE];
+    const uint16_t budget = reply_budget(ctx);
+    uint8_t reply[SLOT_PAGE_HEAD_SIZE + OD_STORE_PAGE_MAX * SLOT_RECORD_SIZE] = {
+        RESP_ACK, (uint8_t)CMD_STORE, sub,
+    };
+    uint16_t length = DETAIL_SIZE;
+    memcpy(&reply[PREFIX_SIZE], fields.p, OD_STORE_REF_SIZE);
+    if (detail) {
+        if (index >= snapshot.slot_count) {
+            err = OD_ERR_STORE_CONFLICT;
+        } else if (budget < DETAIL_SIZE) {
+            err = OD_ERR_STORE_MTU;
+        } else if (!od_store_inventory_app_detail(index, &reply[PREFIX_SIZE + OD_STORE_REF_SIZE])) {
+            err = OD_ERR_STORE_IO;
+        }
+    } else {
+        const unsigned remaining = index >= snapshot.slot_count ? 0u : (unsigned)snapshot.slot_count - index;
+        const uint8_t limit = fields.p[OD_STORE_REF_SIZE + 1u];
+        const uint8_t count = page_count(budget, SLOT_PAGE_HEAD_SIZE, SLOT_RECORD_SIZE,
+                                         remaining < limit ? remaining : limit);
+        reply[PREFIX_SIZE + OD_STORE_REF_SIZE] = index;
+        reply[PREFIX_SIZE + OD_STORE_REF_SIZE + 1u] = count;
+        length = (uint16_t)(SLOT_PAGE_HEAD_SIZE + count * SLOT_RECORD_SIZE);
+        if (budget < SLOT_PAGE_HEAD_SIZE || (remaining != 0u && count == 0u)) {
+            err = OD_ERR_STORE_MTU;
+        } else {
+            err = read_slot_page(reply, index, count);
+        }
+    }
+
+    const uint8_t close_err = od_store_inventory_app_close();
+    if (close_err == OD_ERR_STORE_STALE) {
+        current->token = 0u;
+        err = close_err;
+    } else if (err == 0u) {
+        err = close_err;
+    }
+    return err == 0u ? ack(ctx, reply, length) : nack(ctx, sub, err);
+}
+
+static bool is_owner(const od_cmd_ctx_t *ctx)
+{
+    if (ctx->rp.origin != OD_ORIGIN_BLE || !ctx->was_protected ||
+        od_sec2_state() != OD_SEC2_CLAIMED || !od_sec2_session_live(&ctx->rp)) {
+        return false;
+    }
+    struct od_sec2_claim_mode claim;
+    od_sec2_app_claim_mode(&claim);
+    return !claim.active;
+}
+
+static od_cmd_result_t store_reset_report(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    if (fields.n != 3u || !page_limit_valid(fields.p[2]) ||
+        read_le(fields.p, 2u) == OD_STORE_REPORT_END) {
+        return nack(ctx, OD_STORE_RESET_REPORT, OD_ERR_STORE_MALFORMED);
+    }
+#if OD_CAP_STORE_RESET_REPORT
+    const uint16_t budget = reply_budget(ctx);
+    if (budget < REPORT_HEAD_SIZE) {
+        return nack(ctx, OD_STORE_RESET_REPORT, OD_ERR_STORE_MTU);
+    }
+    const uint16_t start = (uint16_t)read_le(fields.p, 2u);
+    const uint8_t capacity = page_count(budget, REPORT_HEAD_SIZE, REPORT_RECORD_SIZE, fields.p[2]);
+    od_store_reset_page_t page = { 0 };
+    const uint8_t error = od_store_inventory_app_reset_report(start, capacity, &page);
+    if (error != 0u) {
+        return nack(ctx, OD_STORE_RESET_REPORT, error);
+    }
+    const uint8_t report_flags = OD_STORE_REPORT_IN_PROGRESS | OD_STORE_REPORT_INCOMPLETE;
+    if ((page.flags & ~report_flags) != 0u ||
+        (page.epoch == 0u && (page.count != 0u || page.flags != 0u)) ||
+        (page.epoch != 0u && page.count == 0u)) {
+        return nack(ctx, OD_STORE_RESET_REPORT, OD_ERR_STORE_IO);
+    }
+    const unsigned remaining = start >= page.count ? 0u : (unsigned)page.count - start;
+    const uint8_t count = (uint8_t)(remaining < capacity ? remaining : capacity);
+    if (remaining != 0u && count == 0u) {
+        return nack(ctx, OD_STORE_RESET_REPORT, OD_ERR_STORE_MTU);
+    }
+    uint8_t reply[REPORT_HEAD_SIZE + OD_STORE_PAGE_MAX * REPORT_RECORD_SIZE] = {
+        RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_RESET_REPORT,
+    };
+    write_le(&reply[PREFIX_SIZE], page.epoch, 8u);
+    reply[11] = page.flags;
+    write_le(&reply[12], count < remaining ? start + count : OD_STORE_REPORT_END, 2u);
+    reply[14] = count;
+    for (uint8_t i = 0u; i < count; ++i) {
+        const od_store_reset_entry_t *entry = &page.records[i];
+        if (entry->id == OD_STORE_ID_NONE ||
+            (entry->backend != OD_STORE_BACKEND_RAW && entry->backend != OD_STORE_BACKEND_SD) ||
+            entry->outcome > OD_STORE_RESET_VERIFIED_AFTER_INCOMPLETE) {
+            return nack(ctx, OD_STORE_RESET_REPORT, OD_ERR_STORE_IO);
+        }
+        uint8_t *record = &reply[REPORT_HEAD_SIZE + i * REPORT_RECORD_SIZE];
+        record[0] = entry->id;
+        record[1] = entry->backend;
+        record[2] = entry->outcome;
+    }
+    return ack(ctx, reply, (uint16_t)(REPORT_HEAD_SIZE + count * REPORT_RECORD_SIZE));
+#else
+    return nack(ctx, OD_STORE_RESET_REPORT, OD_ERR_STORE_UNSUPPORTED);
+#endif
+}
+
+od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
+{
+    od_span_t prefix;
+    od_span_t fields;
+    if (!od_span_split(body, 1u, &prefix, &fields)) {
+        return nack(ctx, 0u, OD_ERR_STORE_MALFORMED);
+    }
+    const uint8_t sub = prefix.p[0];
+    if ((sub >= OD_STORE_ADOPT && sub <= OD_STORE_RETIRE) || sub == OD_STORE_SLIDESHOW_CONFIG) {
+        if (!is_owner(ctx)) {
+            return nack(ctx, sub, OD_ERR_STORE_FORBIDDEN);
+        }
+    }
+    if (!scope_live(ctx)) {
+        return OD_CMD_NACK;
+    }
+    switch (sub) {
+    case OD_STORE_LIST:
+        return store_list(ctx, fields);
+    case OD_STORE_INFO:
+        return store_info(ctx, fields);
+    case OD_STORE_SLOT_LIST:
+    case OD_STORE_SLOT_DETAIL:
+        return store_slots(ctx, sub, fields);
+    case OD_STORE_RESET_REPORT:
+        return store_reset_report(ctx, fields);
+    default:
+        return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+    }
+}
+#endif /* OD_CAP_STORE_INVENTORY */
