@@ -657,6 +657,9 @@ extern "C" int opendisplay_display_spi_raw_open(bool run_panel_init)
   const struct DisplayConfig *d = display_cfg();
 
   displayed_etag_forget();
+#if OD_CAP_SLIDESHOW
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
 
   if (d == nullptr) {
     return -OD_ERR_SPI_RAW_NO_CONFIG;
@@ -1273,7 +1276,7 @@ extern "C" bool od_display_from_slot_arm(uint8_t index)
   const struct DisplayConfig *d = display_cfg();
   od_store_slot_t slot;
 
-  if (d == nullptr || s_xfer_app.mode != XFER_APP_IDLE) {
+  if (d == nullptr || s_xfer_app.mode != XFER_APP_IDLE || s_spi_raw_open) {
     return false;
   }
   if (!od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
@@ -1314,14 +1317,14 @@ extern "C" void opendisplay_display_service(void)
   case OD_PANEL_DEFER_WAIT:
     break;
   }
-  if (s_pending_slot < 0) {
+  if (s_pending_slot < 0 || s_spi_raw_open) {
     return;
   }
   if (opendisplay_pipe_connection() != 0xFFu) {
     (void)opendisplay_pipe_flush_before_refresh(opendisplay_pipe_connection_tag(),
                                                od_hal_uptime_ms() + OD_REFRESH_TX_TIMEOUT_MS);
   }
-  if (s_pending_slot < 0) {
+  if (s_pending_slot < 0 || s_spi_raw_open) {
     return;
   }
   const uint8_t index = (uint8_t)s_pending_slot;

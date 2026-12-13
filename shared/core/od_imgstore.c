@@ -456,5 +456,11 @@ bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len
     if (offset > slot.payload_len || len > slot.payload_len - offset) {
         return false;
     }
-    return od_flash_nor_read(slot_addr(index) + HDR_SIZE + offset, dst, len);
+    const bool ok = od_flash_nor_read(slot_addr(index) + HDR_SIZE + offset, dst, len);
+#if OD_CAP_SLIDESHOW
+    if (!ok && dst != NULL && len != 0u) {
+        od_slideshow_observe_slot(index, NULL);
+    }
+#endif
+    return ok;
 }

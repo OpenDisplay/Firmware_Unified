@@ -545,6 +545,12 @@ int main(int argc, char **argv)
     transfer = false;
 
     assert(od_display_from_slot_arm(0));
+    raw = true;
+    assert(!od_display_from_slot_arm(1));
+    displayServicePendingSlot();
+    assert(displaySlotPending() && refreshed == 0u);
+    raw = false;
+
     displayServicePendingSlot();
     assert(!displaySlotPending() && refreshed == 1u && slot_done == 2u);
     assert(panel_slot == 0u && completed_slot == 0u);

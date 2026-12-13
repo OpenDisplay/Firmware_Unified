@@ -72,7 +72,8 @@ void app_process_action(void)
   (void)od_action_service(od_hal_uptime_ms());
   (void)sl_sleeptimer_stop_timer(&s_work_timer);
   const uint32_t delay = od_app_sleep_delay(od_hal_uptime_ms(),
-                                          opendisplay_display_slot_pending(),
+                                          opendisplay_display_slot_pending() &&
+                                              !opendisplay_display_spi_raw_is_open(),
                                           sl_sleeptimer_get_max_ms32_conversion());
   if (delay != OD_ACTION_IDLE &&
       (delay == 0u || sl_sleeptimer_start_timer_ms(&s_work_timer, delay, work_timer_expired,

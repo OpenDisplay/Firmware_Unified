@@ -7,6 +7,7 @@
 #include "od_flash_app.h"
 #include "od_hal_crypto.h"
 #include "od_shuffle.h"
+#include "od_spi_raw_app.h"
 #include "od_xfer.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
@@ -188,6 +189,11 @@ bool od_slideshow_step(uint8_t effect)
     if (od_xfer_active() || od_store_storing() || od_action_app_display_busy()) {
         return false;
     }
+#if OD_CAP_SPI_RAW
+    if (opendisplay_display_spi_raw_is_open()) {
+        return false;
+    }
+#endif
 #if OD_STORE_REPORT_BACKEND
     od_flash_store_wake();
 #endif
