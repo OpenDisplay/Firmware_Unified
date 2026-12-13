@@ -214,7 +214,7 @@ extern "C" {
 #define OD_EPD_RC_UNSUP      -7   /* sequence refused at validation: unknown or
                                    * unimplemented escape. NOTHING was sent to
                                    * the panel. */
-#define OD_EPD_RC_IO         -8   /* a sequence read failed or came back short */
+#define OD_EPD_RC_IO         -8   /* a bus transfer or sequence read failed */
 #define OD_EPD_RC_STALE      -9   /* the stored config changed under the pass
                                    * (io->config_gen moved since it began) */
 #define OD_EPD_RC_LINT      -10   /* refused by the family lint (od_epd_lut.h): a never-send
@@ -308,6 +308,8 @@ typedef struct {
     /* Optional, no I/O: can this escape use the pin reference with this level or read length? */
     bool     (*pin_supported)(uint8_t escape, uint8_t ref, uint8_t arg);
 #endif
+    /* Optional bus status. Sampled between panel operations. */
+    bool     (*faulted)(void);
 } od_epd_io_t;
 
 typedef struct {
@@ -342,10 +344,11 @@ typedef struct {
     /* io->config_gen at pass start (gen_on: the hook exists and a pass sampled it). */
     uint32_t               gen;
     bool                   gen_on;
-    /* The panel has seen I/O in this pass (reset onward); a failed read after that point runs
-     * the sleep sequence, and the caller's next od_epd_sleep() is then absorbed. */
+    /* The panel has seen I/O in this pass (reset onward). A failed read after that point runs
+     * the sleep sequence if the bus is healthy and absorbs the caller's next od_epd_sleep(). */
     bool                   io_started;
     bool                   slept_on_fail;
+    bool                   bus_faulted;  /* latched until a new hardware session */
     bool                   paused;
     /* Which image stream the walk is paused on: IMAGE pauses as part 0 of 1;
      * IMAGE_SLICE pauses with its [part][of] args. The caller sizes the bytes
@@ -408,9 +411,8 @@ int  od_epd_begin_pass(od_epd_t *e, uint8_t pass);
 /* Include a possible post-image tail in the pass-start temperature check. */
 int  od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode);
 #endif
-/* Any failure after the panel has seen I/O (reset onwards) ends the pass: the sleep sequence
- * (held in the descriptor, not in storage) runs at once, the next od_epd_sleep() is absorbed,
- * and every resume returns OD_EPD_RC_STATE. A sequence refused before I/O sends nothing. */
+/* A failed pass cannot resume. With a healthy bus, a failure after reset runs the descriptor's
+ * sleep sequence and absorbs the next od_epd_sleep(). A latched bus fault suppresses sleep. */
 int  od_epd_write_image_chunk(od_epd_t *e, const uint8_t *buf, size_t n);
 /* Advance to the next image marker, for panels that take two 1bpp planes. */
 int  od_epd_next_plane(od_epd_t *e);

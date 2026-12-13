@@ -39,6 +39,26 @@ OD_STATIC_ASSERT(5u + 2u * OD_SEQ_TEMP_PATCH_MAX <= OD_EPD_SEQ_WINDOW,
 
 /* ------------------------------------------------------------------ helpers */
 
+static bool panel_faulted(od_epd_t *e)
+{
+    if (!e->bus_faulted && e->io->faulted != NULL && e->io->faulted()) {
+        e->bus_faulted = true;
+    }
+    return e->bus_faulted;
+}
+
+static bool send_data(od_epd_t *e, const uint8_t *data, size_t len)
+{
+    e->io->data(data, len);
+    return !panel_faulted(e);
+}
+
+static bool send_step(od_epd_t *e, uint8_t cmd, const uint8_t *data, size_t len)
+{
+    e->io->cmd(cmd);
+    return !panel_faulted(e) && (len == 0u || send_data(e, data, len));
+}
+
 bool od_epd_is_busy(od_epd_t *e)
 {
     if (!e->desc->busy_usable) {
@@ -47,7 +67,7 @@ bool od_epd_is_busy(od_epd_t *e)
     return e->io->busy_level() != (e->desc->busy_idle_level != 0u);
 }
 
-bool od_epd_wait_idle(od_epd_t *e, uint32_t timeout_ms)
+static int wait_idle(od_epd_t *e, uint32_t timeout_ms)
 {
     /* A panel whose BUSY line lies gets a fixed delay instead of a poll.
      * This is not a workaround bolted on for one panel -- it is a declared
@@ -59,17 +79,31 @@ bool od_epd_wait_idle(od_epd_t *e, uint32_t timeout_ms)
     if (!e->desc->busy_usable) {
         uint32_t d = e->desc->busy_fixed_delay_ms;
         e->io->delay_ms(d ? d : timeout_ms);
-        return true;
+        return panel_faulted(e) ? OD_ERR_IO : OD_OK;
     }
     uint32_t waited = 0;
-    while (od_epd_is_busy(e)) {
+    for (;;) {
+        const bool busy = od_epd_is_busy(e);
+        if (panel_faulted(e)) {
+            return OD_ERR_IO;
+        }
+        if (!busy) {
+            return OD_OK;
+        }
         if (waited >= timeout_ms) {
-            return false;
+            return OD_ERR_BUSY;
         }
         e->io->delay_ms(5);
+        if (panel_faulted(e)) {
+            return OD_ERR_IO;
+        }
         waited += 5;
     }
-    return true;
+}
+
+bool od_epd_wait_idle(od_epd_t *e, uint32_t timeout_ms)
+{
+    return !panel_faulted(e) && wait_idle(e, timeout_ms) == OD_OK;
 }
 
 /* Substitute a byte that the sequence takes from the waveform's analog header.
@@ -116,12 +150,14 @@ static int esc_arg_bytes(uint8_t esc)
 /* Per-sequence state every sequence starts from: an empty scratch and CS 0.
  * CS_SELECT is sticky, so without the reset a pass that ended on cs_pin_2 would
  * route the next pass's first steps to the wrong controller. */
-static void seq_start(od_epd_t *e)
+static bool seq_start(od_epd_t *e)
 {
     memset(e->scratch, 0, sizeof e->scratch);
-    if (e->io->cs_select != NULL) {
-        (void)e->io->cs_select(0u);
+    if (panel_faulted(e)) {
+        return false;
     }
+    const bool selected = e->io->cs_select == NULL || e->io->cs_select(0u);
+    return !panel_faulted(e) && selected;
 }
 
 /* ------------------------------------------------------------- the reader */
@@ -506,7 +542,9 @@ static int stream_lut(od_epd_t *e, uint8_t slot, uint8_t vsn1,
         if (vsn1 != 0u && off <= 3u && (uint16_t)(off + got) > 3u) {
             buf[3u - off] = vsn1;
         }
-        e->io->data(buf, (size_t)got);
+        if (!send_data(e, buf, (size_t)got)) {
+            return OD_ERR_IO;
+        }
         off += got;
     }
     return OD_OK;
@@ -552,7 +590,7 @@ static uint16_t win_value(const od_epd_t *e, uint8_t desc)
     return (uint16_t)v;
 }
 
-static void run_fill(od_epd_t *e, uint8_t cmd, uint8_t value, uint8_t flags)
+static int run_fill(od_epd_t *e, uint8_t cmd, uint8_t value, uint8_t flags)
 {
     static const uint8_t bpp_of[3] = { 1u, 2u, 4u };
     const bool rect = (flags & OD_EPD_FILL_RECT) != 0u;
@@ -562,12 +600,17 @@ static void run_fill(od_epd_t *e, uint8_t cmd, uint8_t value, uint8_t flags)
     uint8_t buf[32];
 
     memset(buf, value, sizeof buf);
-    e->io->cmd(cmd);
+    if (!send_step(e, cmd, NULL, 0u)) {
+        return OD_ERR_IO;
+    }
     while (left > 0u) {
         const uint32_t n = left < sizeof buf ? left : (uint32_t)sizeof buf;
-        e->io->data(buf, n);
+        if (!send_data(e, buf, n)) {
+            return OD_ERR_IO;
+        }
         left -= n;
     }
+    return OD_OK;
 }
 #endif
 
@@ -588,13 +631,12 @@ static int run_plain(od_epd_t *e, uint16_t i, uint8_t n)
             return rc;
         }
         if (first) {
-            e->io->cmd(p[0]);
-            if (c > 1u) {
-                e->io->data(&p[1], (size_t)(c - 1u));
+            if (!send_step(e, p[0], &p[1], (size_t)(c - 1u))) {
+                return OD_ERR_IO;
             }
             first = false;
-        } else {
-            e->io->data(p, c);
+        } else if (!send_data(e, p, c)) {
+            return OD_ERR_IO;
         }
         at = (uint16_t)(at + c);
         left = (uint16_t)(left - c);
@@ -615,7 +657,7 @@ static uint8_t temp_patch_value(od_span_t args, uint8_t n, int8_t temp)
     return args.p[2u * k + 3u];
 }
 
-static void write_transformed_image(od_epd_t *e, od_span_t image)
+static bool write_transformed_image(od_epd_t *e, od_span_t image)
 {
     uint8_t packed[64];
     while (!od_span_is_empty(image)) {
@@ -631,9 +673,12 @@ static void write_transformed_image(od_epd_t *e, od_span_t image)
                 packed[2u * i + j] = pixels;
             }
         }
-        e->io->data(packed, 2u * chunk.n);
+        if (!send_data(e, packed, 2u * chunk.n)) {
+            return false;
+        }
         image = od_span_drop(image, chunk.n);
     }
+    return true;
 }
 #endif
 
@@ -646,6 +691,9 @@ static int run_sequence(od_epd_t *e)
     step_t   st;
     int rc;
 
+    if (panel_faulted(e)) {
+        return OD_ERR_IO;
+    }
     while (i < len) {
         if (++steps > OD_EPD_MAX_SEQ_STEPS) {
             e->seq_pos = i;
@@ -653,6 +701,9 @@ static int run_sequence(od_epd_t *e)
         }
         if ((rc = step_decode(e, i, &st)) != OD_OK) {
             return rc;
+        }
+        if (panel_faulted(e)) {
+            return OD_ERR_IO;
         }
         const uint8_t *a = st.a;
         bool ok = true;
@@ -679,8 +730,8 @@ static int run_sequence(od_epd_t *e)
                 e->seq_pos = (uint16_t)(i + st.size);
                 return 1;        /* caller streams frame_bytes / img_of bytes, then resumes */
             case OD_EPD_ESC_BUSY:
-                if (!od_epd_wait_idle(e, e->desc->busy_timeout_ms)) {
-                    return OD_ERR_BUSY;
+                if ((rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
+                    return rc;
                 }
                 break;
             case OD_EPD_ESC_DELAY:
@@ -698,9 +749,8 @@ static int run_sequence(od_epd_t *e)
                 ok = e->io->read_bytes(a[0], e->scratch, a[1]);
                 break;
             case OD_EPD_ESC_WRITE_SCRATCH:
-                e->io->cmd(a[0]);
-                if (a[2] > 0u) {
-                    e->io->data(&e->scratch[a[1]], a[2]);
+                if (!send_step(e, a[0], &e->scratch[a[1]], a[2])) {
+                    return OD_ERR_IO;
                 }
                 break;
             case OD_EPD_ESC_LUT:
@@ -727,7 +777,9 @@ static int run_sequence(od_epd_t *e)
             }
 #if OD_EPD_WITH_WINDOW
             case OD_EPD_ESC_FILL:
-                run_fill(e, a[0], a[1], a[2]);
+                if ((rc = run_fill(e, a[0], a[1], a[2])) != OD_OK) {
+                    return rc;
+                }
                 break;
 #endif
 #if OD_EPD_WITH_CANDIDATE_ESC
@@ -738,8 +790,9 @@ static int run_sequence(od_epd_t *e)
             case OD_EPD_ESC_TEMP_PATCH: {
                 const uint8_t value =
                     temp_patch_value(od_span_make(a, st.size - 2u), st.cnt, e->pass_temp_c);
-                e->io->cmd(a[0]);
-                e->io->data(&value, 1u);
+                if (!send_step(e, a[0], &value, 1u)) {
+                    return OD_ERR_IO;
+                }
                 break;
             }
 #endif
@@ -757,11 +810,13 @@ static int run_sequence(od_epd_t *e)
 #endif
                     buf[k] = (kind == 0xFFu) ? wave_byte(e->lut_hdr, e->lut_have, v) : v;
                 }
-                e->io->cmd(buf[0]);
-                if (st.cnt > 1u) {
-                    e->io->data(&buf[1], (size_t)(st.cnt - 1u));
+                if (!send_step(e, buf[0], &buf[1], (size_t)(st.cnt - 1u))) {
+                    return OD_ERR_IO;
                 }
                 break;
+        }
+        if (panel_faulted(e)) {
+            return OD_ERR_IO;
         }
         if (!ok) {
             return OD_ERR_UNSUP;
@@ -833,8 +888,7 @@ int od_epd_run_probe(od_epd_t *e, od_span_t seq)
 
     seq_open(e, SRC_PROBE, 0u, (uint16_t)seq.n);
     e->probe_seq = seq;
-    memset(e->scratch, 0, sizeof(e->scratch));
-    if (e->io->cs_select == NULL || e->io->cs_select(0u)) {
+    if (seq_start(e)) {
         rc = run_sequence(e);
     }
     e->probe_seq = (od_span_t){ 0 };
@@ -923,14 +977,12 @@ static bool window_drawable(const od_epd_t *e)
 }
 #endif
 
-/* Any failure once the panel has seen I/O: put it to sleep from the descriptor's copy of the
- * sleep sequence (RAM, so a storage fault cannot fail it the same way), then report the
- * failure. Not every caller follows a failed pass with od_epd_sleep(); one that does is
- * absorbed, so the panel sees the sleep sequence once. */
+/* The descriptor's RAM copy can put the panel to sleep after a pass failure while the bus
+ * still works. A bus fault leaves power isolation to the caller. */
 static int pass_failed(od_epd_t *e, int rc)
 {
     e->paused = false;
-    if (e->io_started) {
+    if (e->io_started && !panel_faulted(e)) {
         (void)od_epd_sleep(e);
         e->slept_on_fail = true;
     }
@@ -984,7 +1036,11 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
 #endif
 {
     const od_epd_mode_t *m = &e->active;
+    int rc;
 
+    if (panel_faulted(e)) {
+        return OD_ERR_IO;
+    }
     if (pass >= m->passes) {
         return OD_ERR_MODE;
     }
@@ -1025,7 +1081,10 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
         e->pass_temp_c = e->io->temperature_c();
     }
 #endif
-    seq_start(e);
+    (void)seq_start(e);
+    if (e->bus_faulted) {
+        return OD_ERR_IO;
+    }
     {
         int lrc = resolve_lut(e, m->lut_slot[pass], m->vsn1[pass]);
         if (lrc != OD_OK) {
@@ -1038,18 +1097,24 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
         }
     }
 
+    if (panel_faulted(e)) {
+        return OD_ERR_IO;
+    }
     e->io_started = true;
     e->io->reset(10);
+    if (panel_faulted(e)) {
+        return pass_failed(e, OD_ERR_IO);
+    }
     /* A panel with a lying BUSY line gets a short post-reset settle, not busy_fixed_delay_ms:
      * that value is sized for a refresh (35 s on the GDEM042F52) and would be spent once per
      * pass before the first command. 200 ms is bb_epaper's BBEP_SKIP_BUSY_WAIT wake delay. */
     if (!e->desc->busy_usable) {
         e->io->delay_ms(OD_EPD_RESET_SETTLE_MS);
-    } else if (!od_epd_wait_idle(e, e->desc->busy_timeout_ms)) {
-        return pass_failed(e, OD_ERR_BUSY);
+    } else if ((rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
+        return pass_failed(e, rc);
     }
 
-    int rc = run_sequence(e);
+    rc = run_sequence(e);
     if (rc < 0) {
         return pass_failed(e, rc);
     }
@@ -1070,14 +1135,16 @@ int od_epd_write_image_chunk(od_epd_t *e, const uint8_t *buf, size_t n)
     if (!e->paused) {
         return OD_ERR_STATE;
     }
+    if (panel_faulted(e)) {
+        return pass_failed(e, OD_ERR_IO);
+    }
 #if OD_EPD_WITH_CANDIDATE_ESC
     if (e->image_transformed) {
-        write_transformed_image(e, od_span_make(buf, n));
-        return OD_OK;
+        return write_transformed_image(e, od_span_make(buf, n)) ? OD_OK : pass_failed(e, OD_ERR_IO);
     }
 #endif
-    if (n) {
-        e->io->data(buf, n);   /* streamed; never buffered */
+    if (n && !send_data(e, buf, n)) {
+        return pass_failed(e, OD_ERR_IO);
     }
     return OD_OK;
 }
@@ -1089,6 +1156,9 @@ static int resume(od_epd_t *e)
     int rc;
 
     e->paused = false;
+    if (panel_faulted(e)) {
+        return pass_failed(e, OD_ERR_IO);
+    }
     if (config_moved(e)) {
         return pass_failed(e, OD_ERR_STALE);
     }
@@ -1139,6 +1209,9 @@ int od_epd_finish_with_tail(od_epd_t *e, uint8_t mode)
     if (!e || !e->paused) {
         return OD_ERR_STATE;
     }
+    if (panel_faulted(e)) {
+        return pass_failed(e, OD_ERR_IO);
+    }
     if (mode >= e->desc->mode_count || !e->io->mode_read(mode, &m) || m.seq_len == 0u) {
         return OD_ERR_MODE;
     }
@@ -1168,6 +1241,10 @@ int od_epd_finish_with_tail(od_epd_t *e, uint8_t mode)
 
 int od_epd_sleep(od_epd_t *e)
 {
+    if (e != NULL && panel_faulted(e)) {
+        e->paused = false;
+        return OD_ERR_IO;
+    }
     if (e != NULL && e->slept_on_fail) {
         e->slept_on_fail = false;
         return OD_OK;            /* the failed pass already ran it */
@@ -1188,7 +1265,7 @@ int od_epd_sleep(od_epd_t *e)
     if (rc != OD_OK) {
         return rc;
     }
-    seq_start(e);
+    (void)seq_start(e);
     rc = run_sequence(e);
 #if OD_EPD_WITH_CANDIDATE_ESC
     e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;
