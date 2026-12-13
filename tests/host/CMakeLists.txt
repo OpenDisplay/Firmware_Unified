@@ -1133,6 +1133,9 @@ add_custom_command(
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/gen_sec2_vectors.py ${CMAKE_CURRENT_LIST_DIR}/fixtures/sec2_vectors.json
     VERBATIM)
 add_executable(od_cfg_policy_test cfg_policy_test.c od_log_test_stub.c ${OD_SEC2_VEC_INC})
+target_sources(od_cfg_policy_test PRIVATE ../../shared/core/od_cfg_policy.c
+    ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+target_compile_definitions(od_cfg_policy_test PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
 target_include_directories(od_cfg_policy_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(od_cfg_policy_test od_session_fake)
 add_test(NAME cfg_policy COMMAND od_cfg_policy_test)
@@ -1145,19 +1148,28 @@ target_link_libraries(od_cfg_policy_core_test od_shared)
 add_test(NAME cfg_policy_core COMMAND od_cfg_policy_core_test)
 
 # Config commits through the Nordic handlers with the real image-store admission and PRELOAD.
-add_executable(od_cfg_policy_admission_test cfg_policy_admission_test.c od_log_test_stub.c
-    ../../shared/core/od_cfg_policy.c
-    ../../shared/core/od_cfg_index.c
-    ../../shared/core/od_cmd_flash.c
-    ../../shared/core/od_config_store.c
-    ../../shared/core/od_config_tlv.c
-    ../../targets/nordic-zephyr/src/od_cmd_config.c)
-target_include_directories(od_cfg_policy_admission_test PRIVATE
-    ${OD_SHARED_INCLUDE_DIRS} ../../targets/nordic-zephyr/src fake_zephyr)
-target_compile_definitions(od_cfg_policy_admission_test PRIVATE OD_CAP_IMGSTORE=1 OD_SEC2=0)
-target_compile_options(od_cfg_policy_admission_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_cfg_policy_admission_test PRIVATE -Wl,--gc-sections)
-add_test(NAME cfg_policy_admission COMMAND od_cfg_policy_admission_test)
+foreach(profile IN ITEMS admission bindings_admission)
+    set(target od_cfg_policy_${profile}_test)
+    add_executable(${target} cfg_policy_admission_test.c od_log_test_stub.c
+        ../../shared/core/od_cfg_policy.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_cmd_flash.c
+        ../../shared/core/od_config.c
+        ../../shared/core/od_config_log.c
+        ../../shared/core/od_config_store.c
+        ../../shared/core/od_config_tlv.c
+        ../../targets/nordic-zephyr/src/od_cmd_config.c)
+    target_include_directories(${target} PRIVATE
+        ${OD_SHARED_INCLUDE_DIRS} ../../targets/nordic-zephyr/src fake_zephyr)
+    target_compile_definitions(${target} PRIVATE OD_CAP_IMGSTORE=1 OD_SEC2=0)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    add_test(NAME cfg_policy_${profile} COMMAND ${target})
+endforeach()
+target_sources(od_cfg_policy_bindings_admission_test PRIVATE
+    ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+target_compile_definitions(od_cfg_policy_bindings_admission_test PRIVATE
+    OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
 
 # claim_mode: od_security_boot, the boot history (gesture + five-cycle factory reset), the claim
 # session and the factory reset with a power cut at every storage mutation, over the real od_sec2,
@@ -1743,6 +1755,19 @@ foreach(profile IN ITEMS raw sd silabs)
 endforeach()
 target_compile_definitions(od_store_registry_sd_test PRIVATE OD_STORE_REGISTRY_SD=1)
 target_compile_definitions(od_store_registry_silabs_test PRIVATE ${OD_PROFILE_SILABS})
+
+foreach(profile IN ITEMS raw sd silabs)
+    set(target od_store_bindings_${profile}_test)
+    add_executable(${target} store_bindings_test.c
+        ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        ../../shared/core/od_config_tlv.c)
+    target_include_directories(${target} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
+    add_test(NAME store_bindings_${profile} COMMAND ${target})
+endforeach()
+target_compile_definitions(od_store_bindings_sd_test PRIVATE OD_STORE_REGISTRY_SD=1)
+target_compile_definitions(od_store_bindings_silabs_test PRIVATE ${OD_PROFILE_SILABS})
 
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
 function(od_add_esp32_imgstore_test target)

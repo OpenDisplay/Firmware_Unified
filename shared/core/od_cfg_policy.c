@@ -3,6 +3,9 @@
 #include "od_cfg_policy.h"
 
 #include "od_caps.h"
+#if OD_STORE_CONFIG_BINDINGS
+#include "od_store_registry.h"
+#endif
 #if OD_CAP_IMGSTORE
 #include "od_cfg_index.h"
 #endif
@@ -421,6 +424,12 @@ enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspa
     {
         const bool redraw = s_admit_show_key_changed;
         s_admit_show_key_changed = false;
+#if OD_STORE_CONFIG_BINDINGS
+        if (!od_store_app_admit_bindings(od_span_make(slot, n))) {
+            od_config_store_set_save_error(OD_ERR_CONFIG_WRITE_FAILED);
+            return OD_CONFIG_STORE_IO;
+        }
+#endif
 #if OD_CAP_IMGSTORE
         uint32_t generation;
         if (!od_cfg_index_admit(od_span_make(slot, n), OD_CFG_DEFAULT_LUT_MATCH, &generation)) {

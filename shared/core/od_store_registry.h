@@ -44,6 +44,9 @@ typedef struct {
     const od_store_binding_t *bindings;
     size_t count;
     uint8_t legacy_id;
+#if OD_STORE_CONFIG_BINDINGS
+    od_store_binding_t configured[OD_STORE_REGISTRY_MAX];
+#endif
 } od_store_registry_t;
 
 /* Zero-initialize the registry. The descriptor table must remain immutable and alive
@@ -51,6 +54,28 @@ typedef struct {
  * with target-configured pins uses OD_STORE_CS_NONE and must be the only SPI binding. */
 bool od_store_registry_init(od_store_registry_t *registry, const od_store_binding_t *bindings,
                             size_t count, uint8_t legacy_id);
+#if OD_STORE_CONFIG_BINDINGS
+/* Select additional descriptors from 0xB6. The target qualifies a stable approved
+ * catalogue for the actual board variant and candidate config. Check every storage
+ * signal and rail against legacy storage and other GPIO users such as displays,
+ * buttons and LEDs. Include target pin decoding, unused-pin values and arbitration.
+ *
+ * A refused candidate leaves the registry intact. If validation fails on committed
+ * bytes at boot or reload, publish only the current implicit endpoints before
+ * allowing store access. Pass an empty span to publish the implicit endpoints.
+ *
+ * Serialize with registry readers and copy out any descriptors that must outlive a
+ * reload. A registry populated this way has a fixed address. */
+bool od_store_registry_reload(od_store_registry_t *registry, const od_store_binding_t *implicit,
+                              size_t implicit_count, uint8_t legacy_id,
+                              const od_store_binding_t *approved, size_t approved_count,
+                              od_span_t config);
+
+/* Implement with the same candidate checks as reload, without publishing the
+ * candidate or acquiring hardware. Called before writing the config record. */
+bool od_store_app_admit_bindings(od_span_t config);
+#endif
+
 const od_store_binding_t *od_store_registry_find(const od_store_registry_t *registry, uint8_t id);
 /* Legacy selection is independent of the selected medium's availability. */
 const od_store_binding_t *od_store_registry_legacy(const od_store_registry_t *registry);
