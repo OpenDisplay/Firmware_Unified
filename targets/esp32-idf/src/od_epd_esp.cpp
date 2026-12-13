@@ -35,6 +35,8 @@ static spi_device_handle_t s_dev;
 static spi_device_handle_t s_read_dev;
 static bool s_bus_up;
 static bool s_fault;
+enum class RawRequest { inactive, active, faulted };
+static RawRequest s_raw_request;
 
 static uint8_t s_dc = PIN_UNUSED;
 static uint8_t s_data = PIN_UNUSED;
@@ -48,36 +50,6 @@ static void pin_level(uint8_t pin, bool high)
 {
     if (pin != PIN_UNUSED) {
         od_hal_gpio_write(pin, high);
-    }
-}
-
-static void xfer(const uint8_t *d, size_t n)
-{
-    if (!s_bus_up || d == nullptr) {
-        s_fault = true;
-        return;
-    }
-    while (n > 0u) {
-        const size_t l = n > (size_t)PANEL_MAX_XFER ? (size_t)PANEL_MAX_XFER : n;
-        spi_transaction_t t = {};
-
-        t.length = l * 8u;
-        if (l <= 4u) {
-            t.flags = SPI_TRANS_USE_TXDATA;
-            memcpy(t.tx_data, d, l);
-        } else {
-            t.tx_buffer = d;
-        }
-        const esp_err_t rc = spi_device_polling_transmit(s_dev, &t);
-        if (rc != ESP_OK) {
-            if (!s_fault) {
-                od_log_error("panel: SPI transmit failed (%s)", esp_err_to_name(rc));
-            }
-            s_fault = true;
-            return;
-        }
-        d += l;
-        n -= l;
     }
 }
 
@@ -95,6 +67,52 @@ static void cs_release(void)
     }
 }
 
+static bool bus_faulted(void)
+{
+    return s_fault || s_raw_request == RawRequest::faulted;
+}
+
+static void latch_xfer_fault(void)
+{
+    if (s_raw_request == RawRequest::active) {
+        s_raw_request = RawRequest::faulted;
+    } else {
+        s_fault = true;
+    }
+    cs_release();
+}
+
+static void xfer(const uint8_t *d, size_t n)
+{
+    if (bus_faulted()) {
+        return;
+    }
+    if (!s_bus_up || d == nullptr) {
+        latch_xfer_fault();
+        return;
+    }
+    while (n > 0u) {
+        const size_t l = n > (size_t)PANEL_MAX_XFER ? (size_t)PANEL_MAX_XFER : n;
+        spi_transaction_t t = {};
+
+        t.length = l * 8u;
+        if (l <= 4u) {
+            t.flags = SPI_TRANS_USE_TXDATA;
+            memcpy(t.tx_data, d, l);
+        } else {
+            t.tx_buffer = d;
+        }
+        const esp_err_t rc = spi_device_polling_transmit(s_dev, &t);
+        if (rc != ESP_OK) {
+            latch_xfer_fault();
+            od_log_error("panel: SPI transmit failed (%s)", esp_err_to_name(rc));
+            return;
+        }
+        d += l;
+        n -= l;
+    }
+}
+
 static void cs_assert(void)
 {
     if (s_cs_held != s_cs) {
@@ -106,16 +124,22 @@ static void cs_assert(void)
 
 static void bus_cmd(uint8_t c)
 {
+    if (bus_faulted()) {
+        return;
+    }
     cs_release();
     pin_level(s_dc, false);
     cs_assert();
     xfer(&c, 1u);
-    pin_level(s_dc, true);
+    /* Raw hosts can follow a failed CMD with a separate DATA request. */
+    if (!s_fault) {
+        pin_level(s_dc, true);
+    }
 }
 
 static void bus_data(const uint8_t *d, size_t n)
 {
-    if (n == 0u) {
+    if (bus_faulted() || n == 0u) {
         return;
     }
     cs_assert();
@@ -135,13 +159,15 @@ void od_epd_esp_delay_ms(uint32_t ms)
 static void bus_delay_ms(uint32_t ms)
 {
     cs_release();
-    od_epd_esp_delay_ms(ms);
+    if (!s_fault) {
+        od_epd_esp_delay_ms(ms);
+    }
 }
 
 static void bus_reset(uint32_t hold_ms)
 {
     cs_release();
-    if (s_rst == PIN_UNUSED) {
+    if (s_fault || s_rst == PIN_UNUSED) {
         return;
     }
     od_hal_gpio_write(s_rst, true);
@@ -155,12 +181,7 @@ static void bus_reset(uint32_t hold_ms)
 static int bus_busy_read(void)
 {
     cs_release();
-    return s_busy == PIN_UNUSED ? -1 : (od_hal_gpio_read(s_busy) != 0 ? 1 : 0);
-}
-
-static bool bus_faulted(void)
-{
-    return s_fault;
+    return s_fault || s_busy == PIN_UNUSED ? -1 : (od_hal_gpio_read(s_busy) != 0 ? 1 : 0);
 }
 
 #if OD_EPD_WITH_PIN_CHECK
@@ -191,7 +212,7 @@ static bool bus_pin_supported(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_
 /* SET_PIN: the pin arrives resolved from the DisplayConfig. */
 static bool bus_pin_write(uint8_t pin, uint8_t level)
 {
-    if (pin == PIN_UNUSED || level > 2u || !od_hal_gpio_pin_valid(pin)) {
+    if (s_fault || pin == PIN_UNUSED || level > 2u || !od_hal_gpio_pin_valid(pin)) {
         return false;
     }
     cs_release();
@@ -210,7 +231,7 @@ static bool bus_pin_write(uint8_t pin, uint8_t level)
 /* Dual-controller panels: od_epd_cfg offers CS_SELECT only when cs_pin_2 is a distinct pin. */
 static bool bus_cs_select(uint8_t which)
 {
-    if (which > 1u || s_cs_pins[which] == PIN_UNUSED) {
+    if (s_fault || which > 1u || s_cs_pins[which] == PIN_UNUSED) {
         return false;
     }
     cs_release();
@@ -237,16 +258,16 @@ static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
         cfg.pre_cb = [](spi_transaction_t *) { cs_assert(); };
         const esp_err_t rc = spi_bus_add_device(PANEL_SPI_HOST, &cfg, &s_read_dev);
         if (rc != ESP_OK) {
-            od_log_error("panel: SPI read device failed (%s)", esp_err_to_name(rc));
             s_fault = true;
+            od_log_error("panel: SPI read device failed (%s)", esp_err_to_name(rc));
             return false;
         }
     }
 
     const esp_err_t pull_rc = gpio_set_pull_mode(static_cast<gpio_num_t>(pin), GPIO_FLOATING);
     if (pull_rc != ESP_OK) {
-        od_log_error("panel: SPI data pin pull setup failed (%s)", esp_err_to_name(pull_rc));
         s_fault = true;
+        od_log_error("panel: SPI data pin pull setup failed (%s)", esp_err_to_name(pull_rc));
         return false;
     }
 
@@ -265,9 +286,9 @@ static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
         spi_device_release_bus(s_dev);
     }
     if (read_rc != ESP_OK || restore_rc != ESP_OK) {
+        s_fault = true;
         od_log_error("panel: SPI read failed (%s), write restore (%s)",
                      esp_err_to_name(read_rc), esp_err_to_name(restore_rc));
-        s_fault = true;
         return false;
     }
 
@@ -339,6 +360,11 @@ bool od_epd_esp_faulted(void)
     return s_fault;
 }
 
+void od_epd_esp_raw_request(bool active)
+{
+    s_raw_request = active ? RawRequest::active : RawRequest::inactive;
+}
+
 static void claim_output(uint8_t pin, bool high)
 {
     if (pin != PIN_UNUSED && od_hal_gpio_pin_valid(pin)) {
@@ -359,9 +385,6 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
             return false;
         }
     }
-    s_fault = false;
-    s_cs_held = PIN_UNUSED;
-
     s_dc = d->dc_pin;
     s_data = d->data_pin;
     s_clk = d->clk_pin;
@@ -412,5 +435,6 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
         od_epd_esp_close();
         return false;
     }
+    s_fault = false;
     return true;
 }

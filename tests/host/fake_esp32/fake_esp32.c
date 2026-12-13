@@ -27,6 +27,8 @@ const spi_device_interface_config_t *fake_esp32_spi_active;
 void (*fake_esp32_spi_observe)(const spi_transaction_t *);
 esp_err_t fake_esp32_spi_rx_result;
 unsigned fake_esp32_spi_acquires;
+unsigned fake_esp32_spi_tx_attempts;
+unsigned fake_esp32_spi_fail_tx_at;
 unsigned fake_esp32_gpio_calls;
 unsigned fake_esp32_gpio_reads;
 int fake_esp32_pull_at_read;
@@ -112,6 +114,8 @@ void fake_esp32_reset(void)
     fake_esp32_spi_observe = NULL;
     fake_esp32_spi_rx_result = ESP_OK;
     fake_esp32_spi_acquires = 0u;
+    fake_esp32_spi_tx_attempts = 0u;
+    fake_esp32_spi_fail_tx_at = 0u;
     fake_esp32_gpio_calls = fake_esp32_gpio_reads = 0u;
     fake_esp32_gpio_write_count = 0u;
     fake_esp32_pull_at_read = GPIO_FLOATING;
@@ -584,6 +588,9 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t d, spi_transaction_t *
     }
     if (t->rxlength != 0u && fake_esp32_spi_rx_result != ESP_OK) {
         return fake_esp32_spi_rx_result;
+    }
+    if (t->length != 0u && ++fake_esp32_spi_tx_attempts == fake_esp32_spi_fail_tx_at) {
+        return ESP_FAIL;
     }
     fake_esp32_spi_active = &d->cfg;
     if (d->cfg.pre_cb != NULL) {

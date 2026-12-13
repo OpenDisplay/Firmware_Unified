@@ -9,6 +9,7 @@
 #include "od_config.h"
 #include "od_display.h"
 #include "od_display_esp.h"
+#include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
@@ -24,6 +25,12 @@
 #include "od_xfer_app.h"
 #include "touch_input.h"
 
+#if OD_TEST_REAL_PANEL
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "od_log.h"
+#endif
+
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); abort(); \
 } } while (0)
@@ -34,6 +41,7 @@ uint32_t pwrmgmOffDeadlineMs;
 
 static od_epd_cfg_bus_t bus = FX_BUS;
 static bool panel_open;
+static bool panel_fault;
 static bool unswitched_sd;
 static unsigned probe_reads;
 
@@ -43,6 +51,7 @@ void pwrmgm(bool on)
     fx_trace_line(on ? "RAIL UP" : "RAIL DOWN");
 }
 
+#if !OD_TEST_REAL_PANEL
 void od_epd_esp_close()
 {
     if (panel_open) {
@@ -55,11 +64,29 @@ bool od_epd_esp_open(const struct DisplayConfig *)
 {
     od_epd_esp_close();
     panel_open = true;
+    panel_fault = false;
     fx_trace_line("BUS OPEN");
     return true;
 }
 
+bool od_epd_esp_faulted() { return panel_fault; }
+void od_epd_esp_raw_request(bool) {}
+
 const od_epd_cfg_bus_t *od_epd_esp_bus() { return &bus; }
+#else
+esp_err_t gpio_config(const gpio_config_t *cfg)
+{
+    for (int pin = 0; pin < GPIO_NUM_MAX; ++pin) {
+        if ((cfg->pin_bit_mask & (UINT64_C(1) << pin)) != 0u) {
+            gpio_set_direction(static_cast<gpio_num_t>(pin), cfg->mode);
+        }
+    }
+    return ESP_OK;
+}
+
+void od_log_hex_line(char *, size_t, const char *, const uint8_t *, uint16_t) {}
+#endif
+
 void od_sd_esp_prepare_panel()
 {
     // An unswitched card sharing the panel bus forces it off before entering SPI mode.
@@ -196,6 +223,71 @@ static void check_raw_upload(bool shared_sd)
     opendisplay_display_spi_raw_close();
     CHECK(!panel_open && pwrmgmState == PWR_OFF);
 }
+
+static void check_fault_power()
+{
+    const auto *d = &globalConfig.displays[0];
+    globalConfig.power_option.screen_timeout_seconds = 1u;
+    CHECK(od_drive_app_panel_up(d));
+    od_drive_app_panel_down();
+    CHECK(!panel_open && pwrmgmState == PWR_WARM);
+
+    CHECK(od_drive_app_panel_up(d));
+    fx_bus_clear();
+    panel_fault = true;
+    od_drive_app_panel_down();
+    CHECK(!panel_open && pwrmgmState == PWR_OFF);
+    CHECK(strcmp(fx_trace, "BUS CLOSE\nRAIL DOWN\n") == 0);
+}
+
+#if OD_TEST_REAL_PANEL
+static void check_raw_fault()
+{
+    const auto &d = globalConfig.displays[0];
+    const uint8_t command[] = { 0x70u, 0xA5u };
+    fake_esp32_reset();
+    store_config(false);
+    CHECK(opendisplay_display_spi_raw_open(false) == 0);
+
+    fake_esp32_spi_fail_tx_at = 1u;
+    CHECK(opendisplay_display_spi_raw_cmd(command, sizeof(command)) == 0);
+    CHECK(fake_esp32_spi_tx_attempts == 1u && fake_esp32_pin_level(d.cs_pin) == 1);
+    CHECK(!od_epd_esp_faulted());
+
+    fake_esp32_spi_observe = [](const spi_transaction_t *t) {
+        CHECK(fake_esp32_pin_level(globalConfig.displays[0].dc_pin) == 1);
+        CHECK(t->tx_data[0] == 0xA5u);
+    };
+    CHECK(opendisplay_display_spi_raw_data(command + 1u, 1u) == 0);
+    CHECK(fake_esp32_spi_tx_attempts == 2u);
+    fake_esp32_spi_observe = nullptr;
+
+    const uint8_t image[8193] = {};
+    fake_esp32_spi_fail_tx_at = 4u;
+    CHECK(opendisplay_display_spi_raw_data(image, sizeof(image)) == 0);
+    CHECK(fake_esp32_spi_tx_attempts == 4u && fake_esp32_bulk_bytes == 4096u);
+    CHECK(fake_esp32_pin_level(d.cs_pin) == 1);
+    CHECK(!od_epd_esp_faulted());
+
+    CHECK(gpio_set_level(d.busy_pin, 1) == ESP_OK);
+    bool busy = false;
+    CHECK(opendisplay_display_spi_raw_busy(0u, nullptr, &busy) == 0 && busy);
+    const uint32_t start_ms = fx_clock_ms;
+    CHECK(opendisplay_display_spi_raw_reset(4u) == 0);
+    CHECK(fx_clock_ms - start_ms == 12u);
+    CHECK(opendisplay_display_spi_raw_cmd(command, sizeof(command)) == 0);
+    CHECK(fake_esp32_spi_tx_attempts == 6u);
+
+    // A raw request cannot clear an existing display-session fault.
+    fake_esp32_spi_fail_tx_at = 7u;
+    od_epd_esp_bus()->cmd(command[0]);
+    CHECK(od_epd_esp_faulted());
+    CHECK(opendisplay_display_spi_raw_cmd(command, sizeof(command)) == 0);
+    CHECK(fake_esp32_spi_tx_attempts == 7u && od_epd_esp_faulted());
+    opendisplay_display_spi_raw_close();
+    CHECK(!od_epd_esp_is_open() && pwrmgmState == PWR_OFF);
+}
+#endif
 
 #if OD_CAP_PANEL_CANDIDATES
 static void check_boot_presence()
@@ -371,7 +463,17 @@ int main(int argc, char **argv)
 {
     globalConfig.display_count = 1u;
     globalConfig.displays[0] = fx_display(0, 8, 4, OD_COLOR_SCHEME_MONO);
+#if OD_TEST_REAL_PANEL
+    if (argc == 2 && strcmp(argv[1], "raw-fault") == 0) {
+        check_raw_fault();
+        return 0;
+    }
+#endif
     bus.read_bytes = read_probe;
+    if (argc == 2 && strcmp(argv[1], "fault-power") == 0) {
+        check_fault_power();
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "upload-busy") == 0) {
         check_raw_upload(false);
         return 0;

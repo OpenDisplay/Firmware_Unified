@@ -931,6 +931,7 @@ bool od_epd_esp_open(const struct DisplayConfig *)
     return true;
 }
 void od_epd_esp_close() {}
+bool od_epd_esp_faulted() { return false; }
 bool od_epd_cfg_load(const struct DisplayConfig *, const od_epd_cfg_bus_t *) { return true; }
 const od_epd_cfg_bus_t *od_epd_esp_bus() { return nullptr; }
 bool od_epd_cfg_select(uint8_t, od_epd_cfg_mode_t *) { return true; }

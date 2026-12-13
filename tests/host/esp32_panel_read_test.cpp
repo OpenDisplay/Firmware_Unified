@@ -28,6 +28,7 @@ static bool s_expect_read;
 static bool s_gpio_output[64];
 static bool s_probing;
 static bool s_busy_pulldown;
+static uint32_t s_delay_ms;
 static std::string s_events;
 static std::string s_log;
 static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
@@ -35,7 +36,7 @@ static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
 uint8_t od_epd_cfg_busy_idle_level(void) { return 0u; }
 bool od_epd_cfg_probing(void) { return s_probing; }
 int8_t od_drive_app_temp_c(void) { return OD_DRIVE_TEMP_UNKNOWN; }
-void od_hal_delay_ms(uint32_t) {}
+void od_hal_delay_ms(uint32_t ms) { s_delay_ms += ms; }
 uint32_t od_hal_uptime_ms(void) { return 0u; }
 bool od_hal_log_is_open(void) { return true; }
 void od_hal_log_flush(void) {}
@@ -102,13 +103,8 @@ static void observe_transfer(const spi_transaction_t *t)
     }
 }
 
-static void open_panel(uint8_t cs, bool reset_fakes = true, uint8_t busy_pin = 0xFFu)
+static DisplayConfig panel_config(uint8_t busy_pin)
 {
-    if (reset_fakes) {
-        od_epd_esp_close();
-        fake_esp32_reset();
-        std::memset(s_gpio_output, 0, sizeof(s_gpio_output));
-    }
     struct DisplayConfig d = {};
     d.data_pin = DATA;
     d.clk_pin = CLK;
@@ -117,6 +113,17 @@ static void open_panel(uint8_t cs, bool reset_fakes = true, uint8_t busy_pin = 0
     d.cs_pin_2 = CS1;
     d.reset_pin = RESET;
     d.busy_pin = busy_pin;
+    return d;
+}
+
+static void open_panel(uint8_t cs, bool reset_fakes = true, uint8_t busy_pin = 0xFFu)
+{
+    if (reset_fakes) {
+        od_epd_esp_close();
+        fake_esp32_reset();
+        std::memset(s_gpio_output, 0, sizeof(s_gpio_output));
+    }
+    const auto d = panel_config(busy_pin);
     CHECK(od_epd_esp_open(&d));
     s_cs = CS0;
     CHECK(bus->cs_select(cs == CS0 ? 0u : 1u));
@@ -125,6 +132,29 @@ static void open_panel(uint8_t cs, bool reset_fakes = true, uint8_t busy_pin = 0
     fake_esp32_rx_word = 0x07u;
     s_events.clear();
     s_log.clear();
+}
+
+static void check_faulted_bus_no_ops()
+{
+    CHECK(bus->faulted() && od_epd_esp_faulted());
+    CHECK(fake_esp32_pin_level(CS0) == 1 && fake_esp32_pin_level(CS1) == 1);
+    const unsigned tx_attempts = fake_esp32_spi_tx_attempts;
+    const unsigned gpio_calls = fake_esp32_gpio_calls;
+    const uint32_t delay_ms = s_delay_ms;
+    const std::string log = s_log;
+    const uint8_t data = 0xA5u;
+    uint8_t dst = 0xFFu;
+    bus->data(&data, 1u);
+    bus->cmd(0x20u);   // refresh
+    bus->cmd(0x10u);   // sleep
+    CHECK(!bus->read_bytes(DATA, &dst, 1u) && dst == 0xFFu);
+    CHECK(!bus->cs_select(0u));
+    CHECK(!bus->pin_write(RESET, 0u));
+    CHECK(bus->busy_read() == -1);
+    bus->reset(1u);
+    bus->delay_ms(1u);
+    CHECK(fake_esp32_spi_tx_attempts == tx_attempts && fake_esp32_gpio_calls == gpio_calls);
+    CHECK(s_delay_ms == delay_ms && s_log == log);
 }
 
 static void check_read(uint8_t cs, uint8_t len, esp_err_t result, bool release_data = false)
@@ -159,10 +189,50 @@ static void check_read(uint8_t cs, uint8_t len, esp_err_t result, bool release_d
     }
 
     const uint8_t data = 0xA5u;
-    bus->data(&data, 1u);
-    CHECK(s_events == std::string(read_events) + "[w");
+    if (result == ESP_OK) {
+        bus->data(&data, 1u);
+        CHECK(s_events == std::string(read_events) + "[w");
+    } else {
+        fake_esp32_spi_rx_result = ESP_OK;
+        check_faulted_bus_no_ops();
+    }
     CHECK(spi_bus_free(SPI2_HOST) == ESP_ERR_INVALID_STATE);
     od_epd_esp_close();
+    od_epd_esp_close();
+}
+
+static void check_transmit_faults()
+{
+    open_panel(CS1, true, BUSY);
+    fake_esp32_spi_fail_tx_at = 1u;
+    bus->cmd(0x70u);
+    CHECK(s_events == "c[]" && fake_esp32_spi_tx_attempts == 1u);
+    CHECK(s_log.find("panel: SPI transmit failed") != std::string::npos);
+    check_faulted_bus_no_ops();
+    od_epd_esp_close();
+    CHECK(!od_epd_esp_is_open() && od_epd_esp_faulted());
+    CHECK(fake_esp32_pin_level(CLK) == 0 && fake_esp32_pin_level(DATA) == 0);
+
+    // A failed open must leave the fault latched.
+    const spi_bus_config_t reserved = {-1, -1, -1, -1, -1, 0};
+    CHECK(spi_bus_initialize(SPI2_HOST, &reserved, SPI_DMA_CH_AUTO) == ESP_OK);
+    const auto d = panel_config(BUSY);
+    CHECK(!od_epd_esp_open(&d));
+    CHECK(!od_epd_esp_is_open() && od_epd_esp_faulted());
+    CHECK(spi_bus_free(SPI2_HOST) == ESP_OK);
+
+    open_panel(CS0, false, BUSY);
+    CHECK(!bus->faulted());
+    bus->cmd(0x70u);
+    CHECK(s_events == "c[wD");
+    fake_esp32_spi_observe = nullptr;
+    const uint8_t image[2u * 4096u + 1u] = {};
+    fake_esp32_spi_fail_tx_at = fake_esp32_spi_tx_attempts + 2u;
+    bus->data(image, sizeof(image));
+    CHECK(fake_esp32_spi_tx_attempts == fake_esp32_spi_fail_tx_at);
+    CHECK(fake_esp32_bulk_bytes == 4096u);
+    CHECK(s_events == "c[wD]");
+    check_faulted_bus_no_ops();
     od_epd_esp_close();
 }
 
@@ -281,6 +351,10 @@ int main(int argc, char **argv)
     od_log_init();
     if (argc == 2 && std::strcmp(argv[1], "close") == 0) {
         check_close_and_reopen();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "fault") == 0) {
+        check_transmit_faults();
         return 0;
     }
     check_panel_pin_range();
