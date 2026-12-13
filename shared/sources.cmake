@@ -149,10 +149,10 @@ set(OD_SHARED_SOURCES_HAL_RADIO
     "${CMAKE_CURRENT_LIST_DIR}/core/od_txq.c"
 )
 
-# HAL_NVS is the stored config record's framing, CRC and bounds. It needs no seam beyond the
-# medium itself, so it is a HAL tier rather than an APP one.
+# Config and optional store evidence framing need only the persistent medium.
 set(OD_SHARED_SOURCES_HAL_NVS
     "${CMAKE_CURRENT_LIST_DIR}/core/od_config_store.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_records.c"
 )
 
 # APP_SESSION needs MORE than a HAL: the target must supply the od_sec2_app seam and
