@@ -1707,6 +1707,7 @@ add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_
     ../../targets/esp32-idf/src/communication.cpp
     ../../targets/esp32-idf/src/od_cmd_reply.cpp
     ../../targets/esp32-idf/src/session_guard.cpp
+    ../../targets/esp32-idf/src/wake_action.cpp
     ${OD_SHARED_SOURCES_APP_FLASH}
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_APP_ODF}
@@ -1719,8 +1720,9 @@ add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_
 target_include_directories(od_esp32_cardstore_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
 target_compile_definitions(od_esp32_cardstore_test PRIVATE
-    OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
-    OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_USE_TINFL=0)
+    OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+    OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_FASTEPD=1
+    OPENDISPLAY_USE_TINFL=0)
 target_compile_options(od_esp32_cardstore_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_cardstore_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_esp32_cardstore_test PRIVATE od_shared)
@@ -1732,6 +1734,7 @@ endforeach()
 
 add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
 add_test(NAME esp32_nor_upload_warm COMMAND od_esp32_cardstore_test nor_upload_warm)
+add_test(NAME esp32_slot_wake_admission COMMAND od_esp32_cardstore_test wake_admission)
 
 add_executable(od_esp32_sleep_hold_test esp32_sleep_hold_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/sleep_hold.cpp od_log_test_stub.c)
@@ -1780,6 +1783,7 @@ target_link_options(od_esp32_wake_action_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_wake_action COMMAND od_esp32_wake_action_test)
 add_test(NAME esp32_wake_sleep_wins COMMAND od_esp32_wake_action_test sleep)
 add_test(NAME esp32_wake_admission_wins COMMAND od_esp32_wake_action_test admission)
+add_test(NAME esp32_wake_late_admission COMMAND od_esp32_wake_action_test late_admission)
 
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an

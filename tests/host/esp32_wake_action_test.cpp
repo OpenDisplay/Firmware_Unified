@@ -76,23 +76,24 @@ uint32_t od_cfg_read(const od_cfg_entry_t *entry, uint16_t offset, uint8_t *out,
     return len;
 }
 
+static void appendAction(std::initializer_list<uint8_t> entry)
+{
+    assert(table.len + entry.size() <= sizeof entries);
+    std::memcpy(entries + table.len, entry.begin(), entry.size());
+    table.len += entry.size();
+}
+
 static void action(uint8_t trigger, uint8_t effect, uint16_t arg = 0)
 {
-    const uint8_t entry[] = {10, trigger, static_cast<uint8_t>(arg),
-                             static_cast<uint8_t>(arg >> 8), 1, 1, effect, 0, 0, 0};
-    assert(table.len + sizeof entry <= sizeof entries);
-    std::memcpy(entries + table.len, entry, sizeof entry);
-    table.len += sizeof entry;
+    appendAction({10, trigger, static_cast<uint8_t>(arg),
+                  static_cast<uint8_t>(arg >> 8), 1, 1, effect, 0, 0, 0});
 }
 
 static void timerSlides(uint8_t minutes)
 {
-    const uint8_t entry[] = {14, OD_TRIG_TIMER, minutes, 0, 1, 2,
-                             OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0,
-                             OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0};
-    assert(table.len + sizeof entry <= sizeof entries);
-    std::memcpy(entries + table.len, entry, sizeof entry);
-    table.len += sizeof entry;
+    appendAction({14, OD_TRIG_TIMER, minutes, 0, 1, 2,
+                  OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0,
+                  OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0});
 }
 
 uint8_t BleTransport::connectedCount() const { return connected; }
@@ -162,7 +163,8 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 
 bool od_display_from_slot_arm(uint8_t slot)
 {
-    assert(slot < 3u && !od_action_app_display_busy());
+    assert(slot < 3u && !refreshing);
+    if (queued != OD_SLIDESHOW_NONE) od_action_slot_done(now);
     queued = slot;
     return true;
 }
@@ -315,12 +317,13 @@ static void testStartup()
     assert(wake.windowReadyForSleep(1000u, 1000u, false));
 }
 
-static void finishDraw(uint32_t at, bool input = false)
+static void finishDraw(uint32_t at, bool input = false, const LinkId *admission = nullptr)
 {
     assert(queued != OD_SLIDESHOW_NONE);
     const uint8_t slot = queued;
     queued = OD_SLIDESHOW_NONE;
     refreshing = true;
+    if (admission != nullptr) assert(linkClaim(*admission));
     if (input) wake.noteActivity(true);
     assert(!wake.canSleep(false, false, false));
     refreshing = false;
@@ -462,6 +465,120 @@ static void testWakeInput()
     WakeActions::noteInput();
     assert(wake.notePolledActivity(false, false, true));
     assert(!wake.windowReadyForSleep(0u, 1000u, false));
+}
+
+static void testLateWakeAdmission()
+{
+    action(OD_ACTION_TRIG_WAKE, OD_ACTION_EFF_DISPLAY_NEXT);
+    action(OD_TRIG_TIMER, OD_ACTION_EFF_DISPLAY_NEXT, 1u);
+    const LinkId owner = {OWNER_BLE, 1, linkNextEpoch()};
+    const auto postWake = [] {
+        boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
+        wake.postIfExpired(1000u, 1000u, false);
+        assert(od_action_busy());
+    };
+
+    postWake();
+    assert(linkClaim(owner));
+    // Admission can arrive before the connect event is consumed or the window closes.
+    WakeActions::cancelOnAdmission();
+    (void)od_action_service(1000u);
+    assert(!od_action_busy() && od_action_stats()->fire_count == 0u);
+    linkRelease(owner);
+
+    postWake();
+    (void)od_action_service(1000u);
+    assert(queued != OD_SLIDESHOW_NONE);
+    // A physical connection without the owner token cannot cancel the draw.
+    connected = 1u;
+    WakeActions::cancelOnAdmission();
+    assert(queued != OD_SLIDESHOW_NONE);
+    assert(linkClaim(owner));
+    WakeActions::cancelOnAdmission();
+    assert(!od_action_busy() && queued == OD_SLIDESHOW_NONE);
+    (void)od_action_service(60000u);
+    assert(queued != OD_SLIDESHOW_NONE && od_action_stats()->last_trigger == OD_TRIG_TIMER);
+    WakeActions::cancelOnAdmission();
+    assert(queued != OD_SLIDESHOW_NONE);
+    finishDraw(61000u);
+    linkRelease(owner);
+
+    postWake();
+    (void)od_action_service(1000u);
+    assert(queued != OD_SLIDESHOW_NONE && linkClaim(owner));
+    // A host replacement ends the old request. Its slot must survive cancellation.
+    const od_cmd_ctx_t ctx = {};
+    const uint8_t slot = 1u;
+    assert(od_cmd_app_flash_display(&ctx, od_span_make(&slot, 1u)) == OD_CMD_OK);
+    WakeActions::cancelOnAdmission();
+    assert(queued == slot);
+    finishDraw(2000u);
+    linkRelease(owner);
+
+    table.len = 0u;
+    appendAction({14, OD_ACTION_TRIG_WAKE, 0, 0, 1, 2, OD_EFF_NONE, 0, 0, 100,
+                  OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0});
+    action(OD_TRIG_BUTTON_PRESS, OD_EFF_DISPLAY_SLOT);
+    postWake();
+    (void)od_action_service(1000u);
+    assert(queued == OD_SLIDESHOW_NONE && od_action_busy());
+    assert(linkClaim(owner));
+    live = true;
+    bool window = true;
+    od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u);
+    assert(linkIsOwner(wake.finishOnConnection(window)) && !window);
+    (void)od_action_service(2000u);
+    assert(queued == 0u && od_action_stats()->last_trigger == OD_TRIG_BUTTON_PRESS);
+    finishDraw(3000u);
+    (void)od_action_service(4000u);
+    assert(!od_action_busy());
+    linkRelease(owner);
+
+    table.len = 0u;
+    appendAction({14, OD_ACTION_TRIG_WAKE, 0, 0, 1, 2, OD_EFF_DISPLAY_SLOT, 1, 0, 100,
+                  OD_EFF_DISPLAY_SLOT, 2, 0, 0});
+    postWake();
+    (void)od_action_service(1000u);
+    assert(queued == 1u);
+    const unsigned drawsBefore = draws;
+    finishDraw(2000u, false, &owner);
+    WakeActions::cancelOnAdmission();
+    (void)od_action_service(2000u);
+    assert(draws == drawsBefore + 1u && od_slideshow_panel_slot() == 1u && !od_action_busy());
+    linkRelease(owner);
+}
+
+static void testCanceledSlideshow()
+{
+    const LinkId owner = {OWNER_LAN, 0u, linkNextEpoch()};
+    for (const auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE,
+                              OD_ACTION_EFF_DISPLAY_PREV}) {
+        table.len = 0u;
+        action(OD_ACTION_TRIG_WAKE, effect);
+        boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
+        od_slideshow_restore(0u);
+        od_slideshow_note_slot(1u);
+        od_slideshow_note_slot(2u);
+        od_slideshow_note_refresh(true, 2u, 2u);
+
+        wake.postIfExpired(1000u, 1000u, false);
+        (void)od_action_service(1000u);
+        const uint8_t accepted = effect == OD_ACTION_EFF_DISPLAY_PREV ? 1u : 0u;
+        assert(queued == accepted && linkClaim(owner));
+        assert(WakeActions::cancelOnAdmission());
+        assert(queued == OD_SLIDESHOW_NONE && od_slideshow_cursor() == accepted);
+        assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+        linkRelease(owner);
+
+        if (effect == OD_ACTION_EFF_DISPLAY_SHUFFLE) {
+            assert(od_slideshow_step(effect) && queued == 1u);
+            finishDraw(2000u);
+        }
+        const uint8_t previous = effect == OD_ACTION_EFF_DISPLAY_NEXT ? 2u : 0u;
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && queued == previous);
+        assert(od_slideshow_cursor() == previous);
+        finishDraw(3000u);
+    }
 }
 
 static void testLowBattery()
@@ -639,7 +756,12 @@ static void testCommit(bool sleepFirst)
 int main(int argc, char **argv)
 {
     if (argc > 1) {
-        testCommit(std::strcmp(argv[1], "sleep") == 0);
+        if (std::strcmp(argv[1], "late_admission") == 0) {
+            testLateWakeAdmission();
+            testCanceledSlideshow();
+        } else {
+            testCommit(std::strcmp(argv[1], "sleep") == 0);
+        }
         return 0;
     }
     testFlashAfterFailedConfigInit();

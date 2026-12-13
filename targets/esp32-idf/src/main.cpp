@@ -1009,6 +1009,7 @@ void loop() {
     }
     od_health_app_tick();
     processLedFlash();
+    WakeActions::cancelOnAdmission();
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
     if (!od_claim_mode_active()) {
         (void)od_action_service(od_hal_uptime_ms());   // at most one step; every step yields
@@ -1179,6 +1180,7 @@ void idleDelay(uint32_t delayMs) {
         processButtonEvents();
         processTouchInput();
         processLedFlash();
+        WakeActions::cancelOnAdmission();
         (void)od_action_service(od_hal_uptime_ms());
         epdSessionTick();   // expire the keep-alive window while a long idleDelay blocks
         buzzerService();

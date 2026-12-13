@@ -47,6 +47,7 @@
 #include "od_display_esp.h"
 #include "od_epd_esp.h"
 #include "display_native.h"
+#include "wake_action.h"
 
 #include "wifi_service.h"
 
@@ -1526,6 +1527,9 @@ void displayServicePendingSlot(void) {
     if (pendingSlot < 0 || od_txq_depth() != 0u || displayHardwareBusy()) {
         return;
     }
+#if OD_CAP_WAKE_ACTION
+    if (WakeActions::cancelOnAdmission()) return;
+#endif
     const uint8_t index = (uint8_t)pendingSlot;
     pendingSlot = -1;
     od_color_geometry_t geometry;
@@ -1535,6 +1539,7 @@ void displayServicePendingSlot(void) {
     bool loaded = false;
     bool ok = false;
     bool completed = false;
+    bool canceled = false;
     od_flash_store_wake();
     if (compatibleSlot(index, &geometry, &slot)) {
         size = geometry.total_bytes;
@@ -1543,6 +1548,11 @@ void displayServicePendingSlot(void) {
     }
     od_flash_store_sleep();
     if (!loaded) goto cleanup;
+#if OD_CAP_WAKE_ACTION
+    // The BLE callback can claim ownership while the image store is reading.
+    canceled = WakeActions::cancelOnAdmission();
+    if (canceled) goto cleanup;
+#endif
 
     od_xfer_app_set_displayed_etag(0u);
     if (!od_xfer_app_begin_full(&geometry)) {
@@ -1558,6 +1568,15 @@ void displayServicePendingSlot(void) {
         off += n;
         od_claim_mode_tick_wait();
     }
+#if OD_CAP_WAKE_ACTION
+    // Commit to the refresh against the latest admission after staging.
+    canceled = WakeActions::cancelOnAdmission();
+    if (canceled) {
+        // The staged pixels may have replaced the base for partial updates.
+        displayXferClear(true);
+        goto cleanup;
+    }
+#endif
     ok = od_xfer_app_refresh(0u, &completed) && completed;
 #if OD_CAP_SLIDESHOW
     if (ok) {
@@ -1571,7 +1590,7 @@ void displayServicePendingSlot(void) {
 cleanup:
     heap_caps_free(frame);
     od_action_slot_done(od_hal_uptime_ms());
-    if (!ok) {
+    if (!ok && !canceled) {
         od_log_error("flash: display of slot %u failed", (unsigned)index);
     }
 }

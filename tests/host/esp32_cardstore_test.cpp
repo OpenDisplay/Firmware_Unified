@@ -68,6 +68,7 @@ constexpr size_t partition_size = 0x1e000;
 Volume card;
 std::vector<Bytes> replies;
 const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
+LinkId current_owner = linkUnpackWord(owner.tag);
 uint32_t now_ms;
 bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
 bool no_partition, fail_partition_erase;
@@ -75,6 +76,11 @@ bool fail_partition_payload_read;
 unsigned boot_draws;
 unsigned reset_warnings;
 unsigned draws, teardowns, cfg_saves;
+unsigned draw_starts;
+bool wake_slot;
+void (*on_panel_write)();
+struct od_controller_desc controller;
+std::array<uint8_t, sizeof frame> parallel_frame;
 unsigned watchdog_feeds;
 esp_partition_t partition = {0, partition_size, false};
 std::array<uint8_t, partition_size> flash;
@@ -130,8 +136,13 @@ void setup()
     no_partition = fail_partition_erase = false;
     card = {};
     inserted = &card;
+    current_owner = linkUnpackWord(owner.tag);
+    on_panel_write = nullptr;
+    controller = {};
+    parallel_frame.fill(0u);
     now_ms = 0;
     draws = boot_draws = reset_warnings = teardowns = cfg_saves = watchdog_feeds = 0;
+    draw_starts = 0;
     flash.fill(0xff);
     globalConfig = {};
     globalConfig.loaded = true;
@@ -457,6 +468,49 @@ void display()
     card.files.at(slot3).data[0] = 0;
     expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
     idle();
+}
+
+void wake_admission()
+{
+    enum class Admission { Load, SerialWrite, ParallelWrite };
+    for (const auto phase : {Admission::Load, Admission::SerialWrite, Admission::ParallelWrite}) {
+        setup();
+        current_owner = {};
+        if (phase == Admission::ParallelWrite) controller.cls = OD_CTRL_CLASS_PARALLEL;
+        put(slot3, image());
+        assert(od_display_from_slot_arm(3u));
+        wake_slot = true;
+        displayed_etag = 0x1234u;
+        const auto admit = [] {
+            assert(wake_slot && current_owner.who == OWNER_NONE);
+            current_owner = {OWNER_BLE, 1u, 1u};
+        };
+        if (phase == Admission::Load) {
+            on_payload_read = admit;
+        } else {
+            on_panel_write = admit;
+        }
+
+        displayServicePendingSlot();
+        idle();
+        assert(current_owner.who == OWNER_BLE && !wake_slot);
+        assert(!displaySlotPending() && !display_active && draws == 0u);
+        if (phase == Admission::Load) {
+            assert(draw_starts == 0u && displayed_etag == 0x1234u);
+        } else {
+            assert(draw_starts == 1u && displayed_etag == 0u);
+            if (phase == Admission::ParallelWrite) {
+                assert(std::equal(parallel_frame.begin(), parallel_frame.end(), frame));
+            }
+            const auto partial = command(od_xfer_partial_start,
+                                         {0, 0, 0, 0x12, 0x34, 0, 0, 0x56, 0x78,
+                                          0, 0, 0, 0, 0, 8, 0, 1});
+            assert(partial == OD_CMD_NACK);
+            assert((replies.back() == Bytes{RESP_NACK, CMD_PARTIAL_WRITE_START,
+                                             OD_ERR_PARTIAL_ETAG_MISMATCH, 0}));
+            assert(!od_xfer_active());
+        }
+    }
 }
 
 void nor_read_failure()
@@ -1003,6 +1057,7 @@ int main(int argc, char **argv)
     if (test == "list") list();
     else if (test == "upload") upload();
     else if (test == "display") display();
+    else if (test == "wake_admission") wake_admission();
     else if (test == "nor_read_failure") nor_read_failure();
     else if (test == "nor_upload_warm") nor_upload_warm();
     else if (test == "cache") cache();
@@ -1033,7 +1088,6 @@ void epdSessionForceOff()
 }
 const struct od_controller_desc *od_controller_esp()
 {
-    static const struct od_controller_desc controller = {};
     return &controller;
 }
 bool od_watchdog_app_safe_mode() { return false; }
@@ -1045,6 +1099,7 @@ od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
 {
     idle();
     assert(!display_active && geometry->total_bytes == sizeof frame);
+    ++draw_starts;
     display_active = true;
     return OD_DISPLAY_OK;
 }
@@ -1052,6 +1107,7 @@ bool od_display_write(uint32_t offset, const uint8_t *data, size_t len)
 {
     assert(display_active && offset == 0 && len == sizeof frame);
     assert(std::memcmp(data, frame, len) == 0);
+    if (on_panel_write != nullptr) on_panel_write();
     return true;
 }
 bool od_display_refresh(uint8_t mode)
@@ -1068,18 +1124,34 @@ void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
 void linkStampRefreshEnd() {}
 void requestAdvertisingRestart() {}
-void od_action_slot_done(uint32_t) {}
+void od_action_slot_done(uint32_t) { wake_slot = false; }
+bool od_action_cancel_wake()
+{
+    if (!wake_slot) return false;
+    wake_slot = false;
+    displayDropPendingSlot();
+    return true;
+}
 bool od_action_app_display_busy() { return displaySlotPending(); }
-bool native_init_failed() { std::abort(); }
-void native_prepare_hardware() { std::abort(); }
-void native_direct_write_reset() { std::abort(); }
-bool native_direct_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
+bool powerLatchConfigured() { return false; }
+bool slideshowSaveCursor() { std::abort(); }
+bool native_init_failed() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); return false; }
+void native_prepare_hardware() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); ++draw_starts; }
+void native_direct_write_reset() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); }
+bool native_direct_write_chunk(const uint8_t *data, uint32_t len)
+{
+    assert(controller.cls == OD_CTRL_CLASS_PARALLEL && len == parallel_frame.size());
+    std::memcpy(parallel_frame.data(), data, len);
+    assert(on_panel_write != nullptr);
+    on_panel_write();
+    return true;
+}
 bool native_partial_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
 bool native_partial_refresh(int) { std::abort(); }
 bool native_drive_refresh(uint8_t, uint8_t) { std::abort(); }
 bool native_wait_refresh(int) { std::abort(); }
 void native_direct_refresh(int) { std::abort(); }
-void displayRailAcquire() { std::abort(); }
+void displayRailAcquire() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); }
 void displayRailRelease(bool) {}
 void displayRailReleaseHold() { std::abort(); }
 
@@ -1129,7 +1201,7 @@ od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,
     return od_reply(r, rp, data, len);
 }
 
-LinkId linkOwnerId() { return {OWNER_BLE, 1, 0}; }
+LinkId linkOwnerId() { return current_owner; }
 BleTransport ble;
 bool BleTransport::instanceLive(uint16_t, uint16_t) const { return false; }
 bool BleTransport::disconnect(uint16_t, uint16_t) { std::abort(); }
@@ -1207,6 +1279,7 @@ void _od_log(int level, const char *fmt, ...)
 void od_log_hex_line(char *, size_t, const char *, const uint8_t *, uint16_t) {}
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *, od_span_t) { std::abort(); }
 bool od_claim_mode_active() { return false; }
+bool od_claim_mode_before_sleep() { std::abort(); }
 bool od_claim_mode_defer_boot_screen() { return false; }
 bool od_sec2_dfu_needs_unlock() { return false; }
 od_txq_status_t od_config_read_start(const od_reply_t *, od_tx_reservation_t *,
