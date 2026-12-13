@@ -5,6 +5,18 @@
 #include "od_odf.h"
 #include "od_raw_recovery.h"
 
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+#include "od_cmd_test_ctx.h"
+#include "od_gate.h"
+#include "od_sec2.h"
+#include "od_sec2_app.h"
+#include "sec2_client.h"
+#include "session_fake.h"
+
+static bool lose_session_on_service;
+static uint8_t cut_bits;
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -96,6 +108,9 @@ static void setup(void)
     replace_count = reset_key_warnings = 0u;
     foreign_warning = false;
     memset(read_bytes, 0, sizeof read_bytes);
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    cut_bits = 0u;
+#endif
 }
 
 static void reboot(void)
@@ -217,6 +232,9 @@ bool od_raw_app_erase_sector(uint32_t address)
     size_t count = dead ? cut_bytes : SECTOR;
     if (silent_erase && count > 0u) --count;
     memset(flash + address, 0xff, count);
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    if (dead && count < SECTOR) flash[address + count] |= (uint8_t)((1u << cut_bits) - 1u);
+#endif
     return !dead;
 }
 
@@ -228,6 +246,12 @@ bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
     note(PROGRAM, address);
     const size_t count = dead ? cut_bytes : bytes.n;
     for (size_t i = 0; i < count; ++i) flash[address + i] &= bytes.p[i];
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    if (dead && count < bytes.n) {
+        const uint8_t untouched = (uint8_t)(0xffu << cut_bits);
+        flash[address + count] &= bytes.p[count] | untouched;
+    }
+#endif
     if (silent_program) flash[address + PREFIX - 1u] |= 1u;
     return !dead;
 }
@@ -243,6 +267,13 @@ void od_raw_app_service(void)
 {
     CHECK(locked);
     if (++service_count == disconnect_at) media.proof = OD_RAW_MEDIA_UNPROVEN;
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    if (lose_session_on_service) {
+        lose_session_on_service = false;
+        od_sec2_disconnect();
+        od_raw_reinit_invalidate();
+    }
+#endif
 }
 
 static void install_v2(void)
@@ -871,6 +902,542 @@ static void test_scrub_cuts(void)
     }
 }
 
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+static const od_reply_t BLE = { OD_ORIGIN_BLE, 17u };
+static const od_reply_t OTHER = { OD_ORIGIN_BLE, 18u };
+static const od_reply_t LAN = { OD_ORIGIN_LAN_TLS, 17u };
+static struct sec2c client;
+static struct od_sec2_claim_mode claim_mode;
+static uint32_t now_ms, reserve_delay, gate_delay;
+static uint16_t att_mtu;
+static bool qualified, reserve_ok, mount_ok, radio_live, drop_send;
+static unsigned reserves, invalidations, remounts;
+static uint8_t sent[OD_TX_FRAME_MAX];
+static uint16_t sent_size;
+
+uint32_t od_sec2_app_now_ms(void) { return now_ms; }
+void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, UID, 8u); }
+uint8_t od_sec2_app_dflags(void) { return 0u; }
+const struct SecurityConfig *od_sec2_app_security(void) { return &g_sec; }
+void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { *out = claim_mode; }
+void od_sec2_app_claim_event(enum od_sec2_claim_event ev, uint32_t arg) { (void)ev; (void)arg; }
+bool od_sec2_app_scrub(void) { return false; }
+void od_sec2_app_rest_sync(void) { }
+
+bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
+{
+    (void)origin;
+    (void)tag;
+    return radio_live;
+}
+
+od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
+                                    const uint8_t *frame, uint16_t len)
+{
+    (void)origin;
+    (void)tag;
+    CHECK(sent_size == 0u && len <= sizeof sent);
+    if (!drop_send) {
+        memcpy(sent, frame, len);
+        sent_size = len;
+    }
+    return OD_RADIO_SENT;
+}
+
+bool sec2c_radio_pop(uint8_t *buf, uint16_t *len)
+{
+    if (sent_size == 0u) return false;
+    memcpy(buf, sent, sent_size);
+    *len = sent_size;
+    sent_size = 0u;
+    return true;
+}
+
+void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t why)
+{
+    (void)rp;
+    (void)len;
+    (void)why;
+}
+
+bool od_raw_app_reinit_ready(const od_reply_t *owner, uint16_t *mtu)
+{
+    CHECK(locked && owner->origin == OD_ORIGIN_BLE);
+    *mtu = att_mtu;
+    return qualified;
+}
+
+bool od_raw_app_reinit_reserve(const od_raw_media_t *bound, unsigned count, uint32_t budget_ms)
+{
+    CHECK(locked && bound->start == media.start && count == cfg.count + 1u && budget_ms == 130000u);
+    ++reserves;
+    now_ms += reserve_delay;
+    return reserve_ok;
+}
+
+void od_raw_app_reinit_invalidate_store(void)
+{
+    CHECK(locked && reserves == 1u && event_count == 0u);
+    ++invalidations;
+}
+
+bool od_raw_app_reinit_mount_empty(void)
+{
+    CHECK(locked && !key_present && invalidations == 1u);
+    ++remounts;
+    uint8_t expected[PREFIX];
+    superblock(expected, 2u, cfg.count, cfg.stride, cfg.checked_crc);
+    CHECK(memcmp(flash + START, expected, sizeof expected) == 0);
+    for (unsigned slot = 0; slot < cfg.count; ++slot) {
+        CHECK(erased(START + SECTOR + slot * cfg.stride, SECTOR));
+    }
+    return mount_ok;
+}
+
+static void reinit_setup(bool claimed, uint16_t timeout)
+{
+    setup();
+    install_v2();
+    flash[START + 4u] = 0x7eu;
+    flash[START + SECTOR - 1u] = 0x5au;
+    fake_reset();
+    sec_init(timeout);
+    od_txq_reset();
+    od_raw_reinit_invalidate();
+    now_ms = 1000u;
+    att_mtu = 31u;
+    qualified = reserve_ok = mount_ok = radio_live = true;
+    drop_send = lose_session_on_service = false;
+    reserves = invalidations = remounts = reserve_delay = gate_delay = 0u;
+    sent_size = 0u;
+    claim_mode = (struct od_sec2_claim_mode){0};
+    CHECK(od_sec2_boot(claimed ? &g_sec : NULL) ==
+          (claimed ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED));
+    sec2c_init(&client, MASTER, UID);
+    if (claimed) CHECK(sec2c_auth(&client, &BLE) == 0);
+}
+
+static uint16_t reinit_send(const od_reply_t *owner, bool sealed,
+                            const uint8_t *body, uint16_t len, uint8_t *response)
+{
+    uint8_t wire[40], opened[16];
+    od_span_t gated_body = od_span_make(body, len);
+    uint16_t wire_len = (uint16_t)(len + 2u);
+    if (sealed) {
+        wire_len = sec2c_seal(&client, CMD_FLASH_REINITIALIZE, body, len, wire);
+        gated_body = od_span_make(wire + 2u, wire_len - 2u);
+    }
+    od_tx_reservation_t reservation;
+    CHECK(od_txq_reserve(1u, &reservation) == OD_TXQ_OK);
+    const od_gate_result_t gate = od_gate_admit(&reservation, owner, CMD_FLASH_REINITIALIZE,
+                                               gated_body, opened, sizeof opened);
+    if (gate.outcome == OD_FRAME_ACCEPTED) {
+        now_ms += gate_delay;
+        const od_cmd_ctx_t ctx = od_test_cmd_ctx(*owner, &reservation, wire_len, gate.sealed);
+        (void)od_raw_reinit_command(&ctx, gate.body);
+    }
+    od_txq_release(&reservation);
+    (void)od_txq_process();
+    CHECK(!locked);
+    if (sent_size == 0u) return 0u;
+    uint16_t response_size = 0u;
+    if (sent[0] == OD_SEC2_SEALED_STATUS) {
+        CHECK(sec2c_open(&client, sent, sent_size, response, &response_size));
+    } else {
+        response_size = sent_size;
+        memcpy(response, sent, sent_size);
+    }
+    sent_size = 0u;
+    return response_size;
+}
+
+static bool prepare(uint8_t reason, uint8_t arg, uint8_t confirm[9])
+{
+    const uint8_t request[] = { 0u, reason, arg };
+    uint8_t response[32];
+    const uint16_t n = reinit_send(&BLE, true, request, sizeof request, response);
+    CHECK(event_count == 0u && reserves == 0u && invalidations == 0u);
+    if (n == 11u && memcmp(response, "\x00\x4f\x00", 3u) == 0) {
+        confirm[0] = 1u;
+        memcpy(confirm + 1u, response + 3u, 8u);
+        return true;
+    }
+    CHECK(n == 2u && memcmp(response, "\xff\x4f", 2u) == 0);
+    return false;
+}
+
+static void confirm(const uint8_t *request, uint16_t length, bool expect_ack)
+{
+    uint8_t response[32];
+    const uint16_t n = reinit_send(&BLE, true, request, length, response);
+    if (expect_ack) {
+        CHECK(n == 3u && memcmp(response, "\x00\x4f\x01", 3u) == 0);
+    } else {
+        CHECK(n == 2u && memcmp(response, "\xff\x4f", 2u) == 0);
+    }
+}
+
+static void test_reinit_gates(void)
+{
+    uint8_t response[32], request[9] = { 0u, 8u, 0x7eu };
+
+    CASE("existing gates and the guard refuse plaintext, unclaimed, LAN, claim mode and lock");
+    reinit_setup(false, 0u);
+    CHECK(reinit_send(&BLE, false, request, 3u, response) == 2u && response[0] == 0xffu);
+    reinit_setup(true, 0u);
+    CHECK(reinit_send(&BLE, false, request, 3u, response) == 3u);
+    CHECK(reinit_send(&LAN, false, request, 3u, response) == 2u && response[0] == 0xffu);
+    claim_mode.active = true;
+    CHECK(reinit_send(&BLE, true, request, 3u, response) == 3u && response[0] == 0xffu);
+    claim_mode.active = false;
+    claim_mode.quarantined = true;
+    CHECK(!prepare(8u, 0x7eu, request));
+    od_sec2_force_locked();
+    CHECK(reinit_send(&BLE, false, request, 3u, response) == 3u && response[2] == RESP_AUTH_REQUIRED);
+    CHECK(event_count == 0u && reserves == 0u);
+
+    CASE("SEC2 expiry between CCM open and the handler cannot emit plaintext");
+    reinit_setup(true, 130u);
+    gate_delay = 130000u;
+    const uint8_t prepare_request[] = { 0u, 8u, 0x7eu };
+    CHECK(reinit_send(&BLE, true, prepare_request, sizeof prepare_request, response) == 0u);
+    CHECK(event_count == 0u);
+}
+
+static void test_reinit_prepare_failures(void)
+{
+    uint8_t request[9], response[32];
+    for (unsigned fault = 0u; fault < 22u; ++fault) {
+        CASE("preparation requires qualification, coherent diagnostic, valid key and stable reads");
+        reinit_setup(true, 0u);
+        uint8_t reason = 8u, arg = 0x7eu;
+        switch (fault) {
+        case 0: att_mtu = 30u; break;
+        case 1: qualified = false; break;
+        case 2: busy = true; break;
+        case 3: key_error_at = 1u; break;
+        case 4: key_wrong_size = true; break;
+        case 5: media.proof = OD_RAW_MEDIA_UNPROVEN; break;
+        case 6: media.length = UINT32_MAX; break;
+        case 7: ++media.start; break;
+        case 8: cfg.legacy_crc ^= 1u; break;
+        case 9: cfg.executor_crc ^= 1u; break;
+        case 10: config_incomplete = true; break;
+        case 11: cfg.count = 0u; break;
+        case 12: read_error_at = 98u; break;
+        case 13: flip_read_at = 128u; break;
+        case 14: arg = 0x7fu; break;
+        case 15: reason = 0x04u; arg = 0x05u; break;
+        case 16: reason = 0x03u; break;
+        case 17: media.proof = OD_RAW_MEDIA_ORDINARY_ONLY; break;
+        case 18: change_probe_at = 2u; break;
+        case 19: install_v2(); flash[START + SECTOR - 1u] = 0xffu; break;
+        case 20: cfg.stride = 7u * SECTOR; break;
+        case 21: reason = 0x02u; arg = 0xe4u; break;
+        }
+        CHECK(!prepare(reason, arg, request));
+        CHECK(event_count == 0u && reserves == 0u);
+    }
+
+    CASE("prepare request lengths and a failed queue commit");
+    reinit_setup(true, 0u);
+    const uint8_t malformed[4] = { 0u, 8u, 0x7eu, 0u };
+    CHECK(reinit_send(&BLE, true, malformed, 0u, response) == 2u);
+    CHECK(reinit_send(&BLE, true, malformed, 2u, response) == 2u);
+    CHECK(reinit_send(&BLE, true, malformed, 4u, response) == 2u);
+    CASE("a prepare ACK sealing error sends no plaintext and leaves no pending consent");
+    CHECK(prepare(8u, 0x7eu, request));
+    g_force_status = OD_HAL_CRYPTO_ERROR;
+    /* One CCM open, 64 sector chunks and six token permutation rounds. */
+    g_force_after = (int32_t)g_hal_calls + 71;
+    g_force_once = true;
+    CHECK(reinit_send(&BLE, true, malformed, 3u, response) == 0u);
+    confirm(request, sizeof request, false);
+    const uint8_t bad_op[3] = { 2u, 8u, 0x7eu };
+    CHECK(reinit_send(&BLE, true, bad_op, sizeof bad_op, response) == 2u);
+    g_force_status = OD_HAL_CRYPTO_ERROR;
+    g_force_after = (int32_t)g_hal_calls + 1;
+    g_force_once = true;
+    CHECK(reinit_send(&BLE, true, malformed, 3u, response) == 2u);
+    radio_live = false;
+    CHECK(reinit_send(&BLE, true, malformed, 3u, response) == 0u);
+    radio_live = true;
+    memset(request, 0, sizeof request);
+    request[0] = 1u;
+    confirm(request, sizeof request, false);
+    CHECK(event_count == 0u);
+}
+
+static void test_reinit_stale(void)
+{
+    uint8_t request[9], bad[sizeof request];
+    for (unsigned fault = 0u; fault < 20u; ++fault) {
+        CASE("changed evidence or failed first confirmation consumes consent without writes");
+        reinit_setup(true, 0u);
+        CHECK(prepare(8u, 0x7eu, request));
+        memcpy(bad, request, sizeof bad);
+        uint16_t len = sizeof bad;
+        switch (fault) {
+        case 0: bad[8] ^= 1u; break;
+        case 1: --len; break;
+        case 2: now_ms += 30000u; break;
+        case 3: ++cfg.generation; break;
+        case 4: ++media.continuity; break;
+        case 5: media.serial[0] ^= 1u; break;
+        case 6: flash[START + SECTOR - 1u] ^= 1u; break;
+        case 7: flash[START + 4u] ^= 1u; break;
+        case 8: media.proof = OD_RAW_MEDIA_ORDINARY_ONLY; media.fixed = true; break;
+        case 9: key_error_at = key_reads + 1u; break;
+        case 10: read_error_at = read_count + 128u; break;
+        case 11: busy = true; break;
+        case 12: att_mtu = 30u; break;
+        case 13: reserve_ok = false; break;
+        case 14: od_raw_reinit_invalidate(); break;
+        case 15: cfg.executor_crc ^= 1u; break;
+        case 16: key_wrong_size = true; break;
+        case 17: reserve_delay = 30000u; break;
+        case 18: --media.capacity; break;
+        case 19: config_change_at = config_reads + 2u; break;
+        }
+        confirm(bad, len, false);
+        busy = false;
+        att_mtu = 31u;
+        reserve_ok = true;
+        confirm(request, sizeof request, false);
+        CHECK(event_count == 0u && remounts == 0u);
+    }
+
+    CASE("replacement yields a distinct token and a non-owner request cannot consume it");
+    reinit_setup(true, 0u);
+    CHECK(prepare(8u, 0x7eu, request));
+    CHECK(prepare(8u, 0x7eu, bad));
+    CHECK(memcmp(request, bad, sizeof request) != 0);
+    uint8_t response[32];
+    CHECK(reinit_send(&OTHER, true, bad, sizeof bad, response) == 3u && response[2] == RESP_AUTH_REQUIRED);
+    confirm(bad, sizeof bad, true);
+    CHECK(event_count == 8u);
+
+    CASE("even on the same link, a fresh SEC2 generation cannot confirm old consent");
+    reinit_setup(true, 0u);
+    CHECK(prepare(8u, 0x7eu, request));
+    od_sec2_disconnect();
+    CHECK(sec2c_auth(&client, &BLE) == 0);
+    confirm(request, sizeof request, false);
+    CHECK(event_count == 0u);
+
+    CASE("reservation must leave the full confirm budget in the SEC2 lifetime");
+    for (unsigned i = 0; i < 2u; ++i) {
+        reinit_setup(true, i ? 130u : 129u);
+        CHECK(prepare(8u, 0x7eu, request));
+        reserve_delay = 1u;
+        confirm(request, sizeof request, false);
+        CHECK(event_count == 0u && reserves == i && invalidations == 0u);
+    }
+}
+
+static void test_reinit_records(void)
+{
+    uint8_t request[9], record[sizeof key];
+    create_records();
+    memcpy(record, clearing, sizeof record);
+
+    CASE("matching format record may be replaced, RESET and foreign or corrupt records are preserved");
+    for (unsigned variant = 0u; variant < 8u; ++variant) {
+        reinit_setup(true, 0u);
+        set_key(record);
+        if (variant == 1u) media.serial[0] ^= 1u;
+        if (variant == 2u) key[0] ^= 1u;
+        if (variant == 3u) {
+            key[5] = 3u;
+            memset(key + 48u, 0, 64u);
+            put32(key + 112u, od_config_store_crc32(key, 112u));
+        }
+        if (variant == 4u) {
+            media.proof = OD_RAW_MEDIA_ORDINARY_ONLY;
+            media.fixed = true;
+        }
+        if (variant == 7u) {
+            memcpy(flash + START, record + 48u, PREFIX);
+            flash[START + SECTOR - 1u] = 0xffu;
+        }
+        if ((variant > 0u && variant < 5u) || variant == 7u) {
+            CHECK(!prepare(8u, 0x7eu, request) && key_present);
+        } else {
+            CHECK(prepare(8u, 0x7eu, request));
+            if (variant == 5u) set_key(publishing);
+            if (variant == 6u) key_present = false;
+            confirm(request, sizeof request, variant == 0u);
+            CHECK(event_count == (variant == 0u ? 8u : 0u));
+        }
+    }
+}
+
+static void test_reinit_format(void)
+{
+    uint8_t request[9], response[32];
+
+    for (unsigned mode = 0u; mode < 6u; ++mode) {
+        CASE("authorized map mismatch, damage, or exact unknown version formats an empty store");
+        reinit_setup(true, 0u);
+        uint8_t reason = 8u, arg = 0x7eu;
+        if (mode == 1u) {
+            flash[START] = 'X';
+            reason = 4u;
+            arg = 5u;
+            CHECK(!prepare(reason, 4u, request));
+        }
+        if (mode == 2u) {
+            const uint8_t old_map = 0xe4u;
+            cfg.map_variable = true;
+            cfg.map_prefix_crc = 0x12c5d5bdu;
+            const uint32_t old_crc = od_config_store_crc32_update(cfg.map_prefix_crc, &old_map, 1u);
+            superblock(flash + START, 2u, cfg.count, cfg.stride, old_crc);
+            flash[START + SECTOR - 1u] = 0xffu;
+            reason = 2u;
+            arg = old_map;
+            CHECK(!prepare(reason, 0xe5u, request));
+        }
+        if (mode == 3u) {
+            media.proof = OD_RAW_MEDIA_ORDINARY_ONLY;
+            media.fixed = true;
+        }
+        if (mode >= 4u) {
+            arg = mode == 4u ? 3u : 6u;
+            superblock(flash + START, arg, cfg.count, cfg.stride, cfg.checked_crc);
+        }
+        CHECK(prepare(reason, arg, request));
+        confirm(request, sizeof request, true);
+        CHECK(reserves == 1u && invalidations == 1u && remounts == 1u);
+        CHECK(event_count == (mode == 3u ? 5u : 8u) && !key_present);
+        CHECK(flash[START + 2u * SECTOR] == 'O' && flash[START - 1u] == 0x5au &&
+              flash[START + LENGTH] == 0xa5u);
+        check_mount(OD_RAW_MOUNT_WRITABLE);
+        confirm(request, sizeof request, false);
+        CHECK(remounts == 1u);
+    }
+
+    CASE("disconnect after admission finishes locally with no ACK");
+    reinit_setup(true, 0u);
+    CHECK(prepare(8u, 0x7eu, request));
+    lose_session_on_service = true;
+    CHECK(reinit_send(&BLE, true, request, sizeof request, response) == 0u);
+    CHECK(event_count == 8u && remounts == 1u);
+    CHECK(sec2c_auth(&client, &BLE) == 0);
+    confirm(request, sizeof request, false);
+
+    CASE("lost confirmation reply cannot permit replay");
+    reinit_setup(true, 0u);
+    CHECK(prepare(8u, 0x7eu, request));
+    drop_send = true;
+    CHECK(reinit_send(&BLE, true, request, sizeof request, response) == 0u);
+    drop_send = false;
+    confirm(request, sizeof request, false);
+    CHECK(event_count == 8u && remounts == 1u);
+
+    CASE("failed empty remount refuses ACK even after publication");
+    reinit_setup(true, 0u);
+    CHECK(prepare(8u, 0x7eu, request));
+    mount_ok = false;
+    confirm(request, sizeof request, false);
+    confirm(request, sizeof request, false);
+    CHECK(event_count == 8u && remounts == 1u);
+}
+
+static void test_reinit_format_failures(void)
+{
+    uint8_t request[9];
+    const unsigned writes[] = {1u, 1u, 2u, 3u, 6u, 7u, 7u, 8u, 8u};
+    for (unsigned fault = 0u; fault < sizeof writes / sizeof writes[0]; ++fault) {
+        CASE("verification failures refuse ACK and do not permit a second confirmation");
+        reinit_setup(true, 0u);
+        CHECK(prepare(8u, 0x7eu, request));
+        switch (fault) {
+        case 0: replace_error = true; break;
+        case 1: key_error_at = key_reads + 2u; break;
+        case 2: erase_error_address = START; break;
+        case 3: erase_error_address = START + SECTOR; break;
+        case 4: key_error_at = key_reads + 3u; break;
+        case 5: silent_program = true; break;
+        case 6: read_error_at = read_count + 128u + 4u * 64u + 1u; break;
+        case 7: clear_error = true; break;
+        case 8: sticky_clear = true; break;
+        }
+        confirm(request, sizeof request, false);
+        CHECK(remounts == 0u && event_count == writes[fault]);
+        confirm(request, sizeof request, false);
+        CHECK(event_count == writes[fault]);
+    }
+}
+
+static void reinit_cut(bool recorded, unsigned op, unsigned bits)
+{
+    uint8_t request[9];
+    reinit_setup(true, 0u);
+    if (!recorded) {
+        media.proof = OD_RAW_MEDIA_ORDINARY_ONLY;
+        media.fixed = true;
+    }
+    CHECK(prepare(8u, 0x7eu, request));
+    cut_at = op;
+    cut_bytes = bits / 8u;
+    cut_bits = (uint8_t)(bits % 8u);
+    confirm(request, sizeof request, false);
+    CHECK(dead && remounts == 0u);
+    reboot();
+    od_sec2_disconnect();
+    od_raw_reinit_invalidate();
+    CHECK(sec2c_auth(&client, &BLE) == 0);
+    confirm(request, sizeof request, false);
+    CHECK(event_count == 0u);
+    const unsigned first_erase = recorded ? 2u : 1u;
+    const unsigned program = recorded ? 7u : 5u;
+    od_raw_recovery_status_t expected = OD_RAW_FORMAT_REQUIRED;
+    uint8_t version = 0u;
+    if (op < first_erase || (op == first_erase && bits <= 1u)) {
+        expected = OD_RAW_UNSUPPORTED_VERSION;
+        version = 0x7eu;
+    } else if (op == first_erase && bits < SECTOR * 8u) {
+        expected = OD_RAW_DAMAGED;
+    } else if (op == program && bits > 1u && bits < PREFIX * 8u) {
+        expected = OD_RAW_DAMAGED;
+        if (bits > 32u && bits < 40u) {
+            expected = OD_RAW_UNSUPPORTED_VERSION;
+            version = (uint8_t)((0xffu << (bits - 32u)) | 2u);
+        }
+    } else if (op > program || (op == program && bits == PREFIX * 8u)) {
+        expected = OD_RAW_MOUNT_WRITABLE;
+    }
+    const bool retire = key_present &&
+                        (expected == OD_RAW_FORMAT_REQUIRED || expected == OD_RAW_MOUNT_WRITABLE);
+    const bool retained = key_present && !retire;
+    const od_raw_recovery_result_t mounted = od_raw_recovery_mount();
+    CHECK(mounted.status == expected && mounted.arg == version && key_present == retained);
+    CHECK(event_count == (retire ? 1u : 0u));
+    if (retire) CHECK(events[0].op == CLEAR);
+}
+
+static void test_reinit_cuts(void)
+{
+    for (unsigned recorded = 0u; recorded < 2u; ++recorded) {
+        const unsigned first_erase = recorded ? 2u : 1u;
+        const unsigned program = recorded ? 7u : 5u;
+        CASE("each bit in IDIS and each mutation boundary preserve the crash rules");
+        for (unsigned bit = 0u; bit <= PREFIX * 8u; ++bit) {
+            reinit_cut(recorded != 0u, first_erase, bit);
+            reinit_cut(recorded != 0u, program, bit);
+        }
+        for (unsigned bit = (SECTOR - 1u) * 8u; bit <= SECTOR * 8u; ++bit) {
+            reinit_cut(recorded != 0u, first_erase, bit);
+        }
+        for (unsigned op = 1u; op <= (recorded ? 8u : 5u); ++op) {
+            if (op == first_erase || op == program) continue;
+            reinit_cut(recorded != 0u, op, 0u);
+            reinit_cut(recorded != 0u, op, 1u << 3u);
+        }
+    }
+}
+#endif
+
 int main(void)
 {
     test_clean_mount();
@@ -888,5 +1455,14 @@ int main(void)
     test_scrub_reopen();
     test_fixed_scrub();
     test_scrub_cuts();
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    test_reinit_gates();
+    test_reinit_prepare_failures();
+    test_reinit_stale();
+    test_reinit_records();
+    test_reinit_format();
+    test_reinit_format_failures();
+    test_reinit_cuts();
+#endif
     return OD_CHECK_REPORT_NONEMPTY("raw image-store recovery", 250u);
 }

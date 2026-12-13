@@ -444,6 +444,26 @@ bool od_sec2_session_live(const od_reply_t *rp)
     return rp == NULL || od_reply_same(rp, &s.owner);
 }
 
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
+                             uint32_t *now_ms, uint32_t *remaining_ms)
+{
+    if (rp->origin != OD_ORIGIN_BLE || !s.live || !od_reply_same(rp, &s.owner)) return false;
+
+    const uint32_t now = od_sec2_app_now_ms();
+    const uint32_t elapsed = now - s.start_ms;
+    if (elapsed >= s.timeout_ms) {
+        od_sec2_teardown();
+        return false;
+    }
+
+    memcpy(sid, s.sid, sizeof s.sid);
+    *now_ms = now;
+    *remaining_ms = s.timeout_ms - elapsed;
+    return true;
+}
+#endif
+
 static void session_open(const od_reply_t *rp, const uint8_t sid[16], uint32_t now)
 {
     s.live = true;

@@ -168,6 +168,13 @@ bool od_sec2_dfu_needs_unlock(void);
  * this reply target. */
 bool od_sec2_session_live(const od_reply_t *rp);
 
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+/* Snapshot the live SEC2 generation owned by this BLE route. The session ID
+ * is internal. Valid only for the dispatch pump. */
+bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
+                             uint32_t *now_ms, uint32_t *remaining_ms);
+#endif
+
 /* Kind HOLD (section 8.9). The accept hold completed: persist the claim that answered
  * ACCEPT_PENDING. false = nothing was waiting, or the key could not be stored (the claim is
  * then discarded as a failed one). The client's next CONFIRM collects the reply. */

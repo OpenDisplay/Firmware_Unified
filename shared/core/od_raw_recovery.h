@@ -4,6 +4,10 @@
 
 #include "od_span.h"
 
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+#include "od_cmd.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -127,6 +131,32 @@ bool od_raw_app_read(uint32_t address, od_mut_span_t bytes);
 bool od_raw_app_erase_sector(uint32_t address);
 bool od_raw_app_program_page(uint32_t address, od_span_t bytes);
 void od_raw_app_service(void);
+
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+/* Dispatch only after the normal gates, with the current CCM-open context.
+ * The command and invalidation run on the same serialized dispatch pump.
+ * Call invalidate on sleep/reset/session end or any intervening change to
+ * config, media selection, recovery key or store, including reversible ones. */
+od_cmd_result_t od_raw_reinit_command(const od_cmd_ctx_t *ctx, od_span_t body);
+void od_raw_reinit_invalidate(void);
+
+/* These hooks run under the raw mutation lock. Ready proves a qualified
+ * NOR store and a real current BLE link, excludes transfer, pending arm,
+ * queued display, raw SPI and config activity, and reports the ATT MTU.
+ * For ordinary-only NOR, qualification must prove physical replacement
+ * ends the session and continuity must include model, bus and CS. */
+bool od_raw_app_reinit_ready(const od_reply_t *owner, uint16_t *att_mtu);
+/* Reserve the timing, I/O ownership and durable key capacity until release.
+ * No persistent writes. Reject before mutation if the watchdog, time budget,
+ * power or storage guarantees cannot be met. */
+bool od_raw_app_reinit_reserve(const od_raw_media_t *media, unsigned erase_count,
+                              uint32_t budget_ms);
+/* Called once after final admission, before the first persistent mutation. */
+void od_raw_app_reinit_invalidate_store(void);
+/* Remount with the existing hold, clean key and checked v2 layout. Verify
+ * that the exposed store really is empty. Never writes or auto-formats. */
+bool od_raw_app_reinit_mount_empty(void);
+#endif
 
 #ifdef __cplusplus
 }

@@ -6,6 +6,14 @@
 #include "od_flash_nor.h"
 #include "od_store.h"
 
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+#include "od_hal_crypto.h"
+#include "od_reply.h"
+#include "od_sec2.h"
+#include "od_sec2_app.h"
+#include "opendisplay_protocol.h"
+#endif
+
 enum {
     KEY_VERSION = 1,
     KEY_CLEARING = 1,
@@ -38,6 +46,9 @@ typedef enum {
 typedef struct {
     uint8_t bytes[OD_RAW_SUPERBLOCK_SIZE];
     sector_kind_t kind;
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    uint8_t fingerprint[16];
+#endif
 } superblock_t;
 
 typedef struct {
@@ -132,8 +143,14 @@ static sector_kind_t classify_superblock(const uint8_t *bytes, bool blank_tail,
     return version == 1u ? SECTOR_V1 : SECTOR_V2;
 }
 
-static bool read_superblock(const od_raw_media_t *media, superblock_t *sb)
+static bool read_superblock(const od_raw_media_t *media, superblock_t *sb,
+                            const uint8_t *snapshot_key)
 {
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+    uint8_t snapshot[16 + READ_CHUNK] = {0};
+#else
+    (void)snapshot_key;
+#endif
     uint8_t first[READ_CHUNK];
     uint8_t second[READ_CHUNK];
     bool blank_tail = true;
@@ -144,6 +161,14 @@ static bool read_superblock(const od_raw_media_t *media, superblock_t *sb)
             memcmp(first, second, sizeof first) != 0) {
             return false;
         }
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+        if (snapshot_key != NULL) {
+            memcpy(snapshot + 16u, first, sizeof first);
+            if (od_hal_crypto_cmac(snapshot_key, snapshot, sizeof snapshot, sb->fingerprint) !=
+                OD_HAL_CRYPTO_OK) return false;
+            memcpy(snapshot, sb->fingerprint, sizeof sb->fingerprint);
+        }
+#endif
         if (offset == 0u) {
             memcpy(sb->bytes, first, sizeof sb->bytes);
             blank_tail = filled(first + sizeof sb->bytes, sizeof first - sizeof sb->bytes, 0xFFu);
@@ -239,14 +264,18 @@ static bool config_agrees(const od_raw_config_t *cfg)
     return cfg->legacy_crc == cfg->checked_crc && cfg->checked_crc == cfg->executor_crc;
 }
 
+static bool same_config(const od_raw_config_t *a, const od_raw_config_t *b)
+{
+    return a->generation == b->generation && a->legacy_crc == b->legacy_crc &&
+           a->checked_crc == b->checked_crc && a->executor_crc == b->executor_crc &&
+           a->stride == b->stride && a->count == b->count && a->map_variable == b->map_variable &&
+           (!a->map_variable || a->map_prefix_crc == b->map_prefix_crc);
+}
+
 static bool config_unchanged(const od_raw_media_t *media, const od_raw_config_t *before)
 {
     od_raw_config_t now;
-    return config_valid(media, &now) && config_agrees(&now) &&
-           now.generation == before->generation && now.checked_crc == before->checked_crc &&
-           now.stride == before->stride && now.count == before->count &&
-           now.map_variable == before->map_variable &&
-           (!now.map_variable || now.map_prefix_crc == before->map_prefix_crc);
+    return config_valid(media, &now) && config_agrees(&now) && same_config(&now, before);
 }
 
 static od_raw_recovery_result_t result(od_raw_recovery_status_t status)
@@ -296,7 +325,7 @@ static od_raw_recovery_result_t clean_decision(const superblock_t *sb, const od_
 
 static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *key,
                                          superblock_t *sb, od_raw_config_t *cfg,
-                                         bool retire)
+                                         bool retire, const uint8_t *snapshot_key)
 {
     read_key(key);
     *media = od_raw_app_probe();
@@ -310,13 +339,15 @@ static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *k
     }
     if (!media_valid(media)) return result(OD_RAW_MEDIA_UNAVAILABLE);
 
-    if (!read_superblock(media, sb) || !media_unchanged(media)) return result(OD_RAW_RETRY);
-    if (sb->kind == SECTOR_UNKNOWN || (!pending && sb->kind == SECTOR_DAMAGED)) return sector_issue(sb);
-    if (!config_valid(media, cfg)) {
+    if (!read_superblock(media, sb, snapshot_key) || !media_unchanged(media)) return result(OD_RAW_RETRY);
+    const bool sector_error = sb->kind == SECTOR_UNKNOWN || (!pending && sb->kind == SECTOR_DAMAGED);
+    if (sector_error && snapshot_key == NULL) return sector_issue(sb);
+    if (!config_valid(media, cfg) || (snapshot_key != NULL && !config_agrees(cfg))) {
         return result(pending ? OD_RAW_PENDING_CONFIG_REPAIR : OD_RAW_CONFIG_REPAIR);
     }
     if (!media_unchanged(media)) return result(OD_RAW_RETRY);
 
+    if (sector_error) return sector_issue(sb);
     od_raw_recovery_result_t decision = clean_decision(sb, cfg);
     if (!pending) {
         decision.ordinary_only = media->proof == OD_RAW_MEDIA_ORDINARY_ONLY;
@@ -335,7 +366,7 @@ static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *k
         decision.status == OD_RAW_MOUNT_READ_ONLY || original) {
         if (!retire || !media_unchanged(media) || !clear_key()) return result(OD_RAW_RETRY);
 
-        if (!media_unchanged(media) || !read_superblock(media, sb) ||
+        if (!media_unchanged(media) || !read_superblock(media, sb, NULL) ||
             !media_unchanged(media)) return result(OD_RAW_RETRY);
         if (sb->kind == SECTOR_UNKNOWN || sb->kind == SECTOR_DAMAGED) return sector_issue(sb);
         if (!config_valid(media, cfg)) return result(OD_RAW_CONFIG_REPAIR);
@@ -353,7 +384,7 @@ od_raw_recovery_result_t od_raw_recovery_mount(void)
     recovery_key_t key;
     superblock_t sb;
     od_raw_config_t cfg;
-    const od_raw_recovery_result_t decision = inspect(&media, &key, &sb, &cfg, true);
+    const od_raw_recovery_result_t decision = inspect(&media, &key, &sb, &cfg, true, NULL);
 
     od_raw_app_release();
     return decision;
@@ -378,6 +409,43 @@ static bool erase_verified(const od_raw_media_t *media, uint32_t address)
            media_unchanged(media) && blank_sector(address);
 }
 
+/* The caller holds exclusive ownership and has admitted this exact snapshot. */
+static bool format_locked(const od_raw_media_t *media, recovery_key_t *key,
+                          superblock_t *old_sb, const od_raw_config_t *cfg)
+{
+    const bool recorded = media->proof == OD_RAW_MEDIA_IDENTIFIED;
+    uint8_t new_sb[OD_RAW_SUPERBLOCK_SIZE];
+    make_superblock(new_sb, cfg);
+    if (!config_unchanged(media, cfg) || !media_unchanged(media)) return false;
+    if (recorded) {
+        make_key(key, media);
+        memcpy(key->bytes + KEY_ORIGINAL, old_sb->bytes, sizeof old_sb->bytes);
+        memcpy(key->bytes + KEY_INTENDED, new_sb, sizeof new_sb);
+        if (!persist_key(key, KEY_CLEARING)) return false;
+    }
+    if (!erase_verified(media, media->start)) return false;
+    for (unsigned i = 0; i < cfg->count; ++i) {
+        const uint32_t address = media->start + OD_NOR_SECTOR_SIZE + i * cfg->stride;
+        if (!erase_verified(media, address)) return false;
+    }
+    if (!media_unchanged(media) || !config_unchanged(media, cfg)) return false;
+    if (recorded && !persist_key(key, KEY_PUBLISHING)) return false;
+    if (!media_unchanged(media) ||
+        !od_raw_app_program_page(media->start, od_span_make(new_sb, sizeof new_sb)) ||
+        !media_unchanged(media) || !read_superblock(media, old_sb, NULL) ||
+        old_sb->kind != SECTOR_V2 || memcmp(old_sb->bytes, new_sb, sizeof new_sb) != 0 ||
+        !media_unchanged(media)) {
+        return false;
+    }
+    if (recorded) {
+        if (!clear_key()) return false;
+    } else {
+        read_key(key);
+        if (key->state != OD_RAW_KEY_CLEAN) return false;
+    }
+    return media_unchanged(media);
+}
+
 od_raw_recovery_result_t od_raw_recovery_format(void)
 {
     if (!od_raw_app_acquire()) return result(OD_RAW_RETRY);
@@ -386,47 +454,248 @@ od_raw_recovery_result_t od_raw_recovery_format(void)
     recovery_key_t key;
     superblock_t old_sb;
     od_raw_config_t cfg;
-    od_raw_recovery_result_t decision = inspect(&media, &key, &old_sb, &cfg, false);
-    if (decision.status != OD_RAW_FORMAT_REQUIRED) goto cleanup;
-
-    const bool recorded = media.proof == OD_RAW_MEDIA_IDENTIFIED;
-    decision.status = OD_RAW_RETRY;
-    uint8_t new_sb[OD_RAW_SUPERBLOCK_SIZE];
-    make_superblock(new_sb, &cfg);
-    if (!config_unchanged(&media, &cfg) || !media_unchanged(&media)) goto cleanup;
-    if (recorded) {
-        make_key(&key, &media);
-        memcpy(key.bytes + KEY_ORIGINAL, old_sb.bytes, sizeof old_sb.bytes);
-        memcpy(key.bytes + KEY_INTENDED, new_sb, sizeof new_sb);
-        if (!persist_key(&key, KEY_CLEARING)) goto cleanup;
+    od_raw_recovery_result_t decision = inspect(&media, &key, &old_sb, &cfg, false, NULL);
+    if (decision.status == OD_RAW_FORMAT_REQUIRED) {
+        decision.status = format_locked(&media, &key, &old_sb, &cfg) ? OD_RAW_FORMAT_DONE : OD_RAW_RETRY;
     }
-    if (!erase_verified(&media, media.start)) goto cleanup;
-    for (unsigned i = 0; i < cfg.count; ++i) {
-        const uint32_t address = media.start + OD_NOR_SECTOR_SIZE + i * cfg.stride;
-        if (!erase_verified(&media, address)) goto cleanup;
-    }
-    if (!media_unchanged(&media) || !config_unchanged(&media, &cfg)) goto cleanup;
-    if (recorded && !persist_key(&key, KEY_PUBLISHING)) goto cleanup;
-    if (!media_unchanged(&media) ||
-        !od_raw_app_program_page(media.start, od_span_make(new_sb, sizeof new_sb)) ||
-        !media_unchanged(&media) || !read_superblock(&media, &old_sb) ||
-        old_sb.kind != SECTOR_V2 || memcmp(old_sb.bytes, new_sb, sizeof new_sb) != 0 ||
-        !media_unchanged(&media)) {
-        goto cleanup;
-    }
-    if (recorded) {
-        if (!clear_key()) goto cleanup;
-    } else {
-        read_key(&key);
-        if (key.state != OD_RAW_KEY_CLEAN) goto cleanup;
-    }
-    if (!media_unchanged(&media)) goto cleanup;
-    decision.status = OD_RAW_FORMAT_DONE;
-
-cleanup:
     od_raw_app_release();
     return decision;
 }
+
+#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+enum {
+    REINIT_PREPARE = 0,
+    REINIT_CONFIRM = 1,
+    REINIT_TOKEN_SIZE = 8,
+    REINIT_PREPARE_BODY = 3,
+    REINIT_CONFIRM_BODY = 1 + REINIT_TOKEN_SIZE,
+    REINIT_MAP_MISMATCH = 0x02,
+    REINIT_RAW_BLOCK = 0x04,
+    REINIT_DAMAGED = 0x05,
+    REINIT_UNKNOWN_VERSION = 0x08,
+    REINIT_PREPARE_ACK = 3 + REINIT_TOKEN_SIZE,
+    REINIT_CONFIRM_ACK = 3,
+    REINIT_ATT_MTU = 31,
+    REINIT_EXPIRY_MS = 30000,
+    REINIT_BUDGET_MS = 130000,
+    REINIT_MAX_ERASES = 241
+};
+
+_Static_assert(2u + REINIT_PREPARE_BODY == 5u, "reinitialize prepare request size");
+_Static_assert(2u + REINIT_CONFIRM_BODY == 11u, "reinitialize confirm request size");
+_Static_assert(REINIT_PREPARE_ACK + OD_SEC2_D2H_OVERHEAD + 3u == REINIT_ATT_MTU,
+               "reinitialize prepare ACK fits one ATT notification");
+_Static_assert(REINIT_CONFIRM_ACK == 3u, "reinitialize confirm ACK size");
+
+typedef struct {
+    uint8_t sid[16];
+    uint32_t now_ms;
+    uint32_t remaining_ms;
+} reinit_session_t;
+
+typedef struct {
+    od_raw_media_t media;
+    od_raw_config_t config;
+    recovery_key_t key;
+    superblock_t sb;
+} reinit_evidence_t;
+
+static struct {
+    bool valid;
+    od_reply_t owner;
+    reinit_session_t session;
+    uint8_t token[REINIT_TOKEN_SIZE];
+    uint8_t reason;
+    uint8_t arg;
+    reinit_evidence_t evidence;
+} s_reinit;
+static uint32_t s_reinit_generation;
+static uint64_t s_reinit_sequence;
+static uint8_t s_reinit_token_key[16];
+static bool s_reinit_token_key_ready;
+
+void od_raw_reinit_invalidate(void)
+{
+    s_reinit.valid = false;
+    ++s_reinit_generation;
+}
+
+static bool reinit_session(const od_cmd_ctx_t *ctx, reinit_session_t *session)
+{
+    return ctx->was_protected && ctx->rp.origin == OD_ORIGIN_BLE &&
+           od_sec2_state() == OD_SEC2_CLAIMED &&
+           od_sec2_session_snapshot(&ctx->rp, session->sid, &session->now_ms, &session->remaining_ms);
+}
+
+static bool reinit_ready(const od_reply_t *owner)
+{
+    struct od_sec2_claim_mode cm;
+    uint16_t mtu = 0u;
+    od_sec2_app_claim_mode(&cm);
+    return !cm.active && !cm.quarantined &&
+           od_raw_app_reinit_ready(owner, &mtu) && mtu >= REINIT_ATT_MTU;
+}
+
+static bool reinit_evidence(reinit_evidence_t *proof, const uint8_t sid[16],
+                            uint8_t reason, uint8_t arg)
+{
+    const od_raw_recovery_result_t state =
+        inspect(&proof->media, &proof->key, &proof->sb, &proof->config, false, sid);
+
+    if (proof->media.proof == OD_RAW_MEDIA_ORDINARY_ONLY &&
+        (proof->key.state != OD_RAW_KEY_CLEAN || !fixed_continuity(&proof->media))) return false;
+
+    switch (state.status) {
+    case OD_RAW_MAP_RESTORE:
+        return reason == REINIT_MAP_MISMATCH && arg == state.arg;
+    case OD_RAW_DAMAGED:
+        return reason == REINIT_RAW_BLOCK && arg == REINIT_DAMAGED;
+    case OD_RAW_UNSUPPORTED_VERSION:
+        return reason == REINIT_UNKNOWN_VERSION && arg == state.arg;
+    default:
+        return false;
+    }
+}
+
+static bool same_reinit_evidence(const reinit_evidence_t *a, const reinit_evidence_t *b)
+{
+    return same_media(&a->media, &b->media) && same_config(&a->config, &b->config) &&
+           a->key.state == b->key.state &&
+           (a->key.state != OD_RAW_KEY_PRESENT ||
+            memcmp(a->key.bytes, b->key.bytes, sizeof a->key.bytes) == 0) &&
+           memcmp(a->sb.fingerprint, b->sb.fingerprint, sizeof a->sb.fingerprint) == 0;
+}
+
+static bool new_reinit_token(uint8_t token[REINIT_TOKEN_SIZE])
+{
+    if (!s_reinit_token_key_ready) {
+        if (od_hal_crypto_random(s_reinit_token_key, sizeof s_reinit_token_key) !=
+            OD_HAL_CRYPTO_OK) return false;
+        s_reinit_token_key_ready = true;
+    }
+    if (s_reinit_sequence == UINT64_MAX) return false;
+
+    /* A keyed permutation keeps every sequence value unique and hides it.
+     * Only the two halves move, so truncation cannot create token collisions. */
+    const uint64_t sequence = ++s_reinit_sequence;
+    uint32_t left = (uint32_t)(sequence >> 32);
+    uint32_t right = (uint32_t)sequence;
+    for (uint8_t round = 0u; round < 6u; ++round) {
+        uint8_t block[5] = { round };
+        uint8_t mac[16];
+        put32(block + 1u, right);
+        if (od_hal_crypto_cmac(s_reinit_token_key, block, sizeof block, mac) !=
+            OD_HAL_CRYPTO_OK) return false;
+        const uint32_t next = left ^ get32(mac);
+        left = right;
+        right = next;
+    }
+    put32(token, left);
+    put32(token + 4u, right);
+    return true;
+}
+
+static od_cmd_result_t reinit_reply(const od_cmd_ctx_t *ctx, const reinit_session_t *opened,
+                                    const uint8_t *frame, uint16_t size)
+{
+    if (opened == NULL) {
+        if (!ctx->was_protected) (void)od_reply_refusal(ctx->r, &ctx->rp, frame, size);
+        return OD_CMD_NACK;
+    }
+    reinit_session_t current;
+    if (!reinit_session(ctx, &current) || memcmp(opened->sid, current.sid, sizeof current.sid) != 0) {
+        return OD_CMD_NACK;
+    }
+
+    /* Once a request was sealed, silence is the only safe fallback when
+     * a reply cannot be sealed for that same session. */
+    uint8_t sealed[REINIT_PREPARE_ACK + OD_SEC2_D2H_OVERHEAD];
+    uint16_t sealed_size = 0u;
+    if (od_sec2_seal(od_span_make(frame, size), sealed, sizeof sealed, &sealed_size) != OD_SEC2_SEAL_OK ||
+        od_txq_commit(ctx->r, &ctx->rp, sealed, sealed_size) != OD_TXQ_OK) return OD_CMD_NACK;
+    return frame[0] == RESP_ACK ? OD_CMD_OK : OD_CMD_NACK;
+}
+
+od_cmd_result_t od_raw_reinit_command(const od_cmd_ctx_t *ctx, od_span_t body)
+{
+    const uint8_t nack[] = { RESP_NACK, (uint8_t)CMD_FLASH_REINITIALIZE };
+    reinit_session_t opened;
+    if (!reinit_session(ctx, &opened)) return reinit_reply(ctx, NULL, nack, sizeof nack);
+    if (body.n == 0u || body.p == NULL) return reinit_reply(ctx, &opened, nack, sizeof nack);
+
+    const bool preparing = body.p[0] == REINIT_PREPARE;
+    if (preparing) {
+        od_raw_reinit_invalidate();
+        if (body.n != REINIT_PREPARE_BODY) return reinit_reply(ctx, &opened, nack, sizeof nack);
+    } else {
+        if (body.p[0] != REINIT_CONFIRM || !s_reinit.valid ||
+            !od_reply_same(&ctx->rp, &s_reinit.owner) ||
+            memcmp(opened.sid, s_reinit.session.sid, sizeof opened.sid) != 0) {
+            return reinit_reply(ctx, &opened, nack, sizeof nack);
+        }
+        od_raw_reinit_invalidate();
+        if (body.n != REINIT_CONFIRM_BODY ||
+            opened.now_ms - s_reinit.session.now_ms >= REINIT_EXPIRY_MS ||
+            memcmp(body.p + 1u, s_reinit.token, REINIT_TOKEN_SIZE) != 0) {
+            return reinit_reply(ctx, &opened, nack, sizeof nack);
+        }
+    }
+    if (ctx->r == NULL || ctx->r->remaining == 0u || !od_raw_app_acquire()) {
+        return reinit_reply(ctx, &opened, nack, sizeof nack);
+    }
+
+    const uint32_t generation = s_reinit_generation;
+    const uint8_t reason = preparing ? body.p[1] : s_reinit.reason;
+    const uint8_t arg = preparing ? body.p[2] : s_reinit.arg;
+    reinit_evidence_t proof = {0};
+    reinit_session_t current;
+    bool success = false;
+    if (!reinit_ready(&ctx->rp) || !reinit_evidence(&proof, opened.sid, reason, arg)) goto cleanup;
+
+    if (preparing) {
+        if (!new_reinit_token(s_reinit.token) || !reinit_session(ctx, &current) ||
+            memcmp(opened.sid, current.sid, sizeof current.sid) != 0 ||
+            s_reinit_generation != generation) goto cleanup;
+
+        s_reinit.owner = ctx->rp;
+        s_reinit.session = current;
+        s_reinit.reason = reason;
+        s_reinit.arg = arg;
+        s_reinit.evidence = proof;
+        s_reinit.valid = true;
+        success = true;
+    } else {
+        const unsigned erase_count = 1u + proof.config.count;
+        if (!same_reinit_evidence(&proof, &s_reinit.evidence) || erase_count > REINIT_MAX_ERASES ||
+            !reinit_session(ctx, &current) || current.remaining_ms < REINIT_BUDGET_MS ||
+            !od_raw_app_reinit_reserve(&proof.media, erase_count, REINIT_BUDGET_MS) ||
+            !reinit_ready(&ctx->rp) || !reinit_session(ctx, &current) ||
+            memcmp(opened.sid, current.sid, sizeof current.sid) != 0 ||
+            current.now_ms - s_reinit.session.now_ms >= REINIT_EXPIRY_MS ||
+            current.remaining_ms < REINIT_BUDGET_MS || s_reinit_generation != generation) goto cleanup;
+
+        od_raw_app_reinit_invalidate_store();
+        success = format_locked(&proof.media, &proof.key, &proof.sb, &proof.config) &&
+                  config_unchanged(&proof.media, &proof.config) &&
+                  od_raw_app_reinit_mount_empty() && media_unchanged(&proof.media);
+    }
+
+cleanup:
+    od_raw_app_release();
+    if (!success || (preparing && (!s_reinit.valid || s_reinit_generation != generation))) {
+        return reinit_reply(ctx, &opened, nack, sizeof nack);
+    }
+
+    uint8_t ack[REINIT_PREPARE_ACK] = { RESP_ACK, (uint8_t)CMD_FLASH_REINITIALIZE, REINIT_CONFIRM };
+    if (!preparing) return reinit_reply(ctx, &opened, ack, REINIT_CONFIRM_ACK);
+
+    ack[2] = REINIT_PREPARE;
+    memcpy(ack + 3u, s_reinit.token, sizeof s_reinit.token);
+    const od_cmd_result_t sent = reinit_reply(ctx, &opened, ack, sizeof ack);
+    if (sent != OD_CMD_OK) od_raw_reinit_invalidate();
+    return sent;
+}
+#endif
 
 od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
 {
