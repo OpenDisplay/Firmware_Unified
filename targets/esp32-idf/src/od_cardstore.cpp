@@ -162,7 +162,8 @@ bool alloc_file()
 bool seek(FSIZE_t offset)
 {
     od_watchdog_app_service();
-    return f_lseek(s_file, offset) == FR_OK && f_tell(s_file) == offset;
+    return !od_sd_esp_io_failed() && f_lseek(s_file, offset) == FR_OK &&
+           f_tell(s_file) == offset && !od_sd_esp_io_failed();
 }
 
 bool read_bytes(void *dst, UINT len)
@@ -176,7 +177,8 @@ bool write_bytes(const void *data, UINT len)
 {
     UINT wrote = 0;
     od_watchdog_app_service();
-    return f_write(s_file, data, len, &wrote) == FR_OK && wrote == len;
+    return !od_sd_esp_io_failed() && f_write(s_file, data, len, &wrote) == FR_OK &&
+           wrote == len && !od_sd_esp_io_failed();
 }
 
 uint16_t le16(const uint8_t *p)
@@ -232,21 +234,47 @@ void observe(uint8_t index, const od_store_slot_t *slot)
 #endif
 }
 
-bool unlink_slot(const Path &path, BYTE attributes)
+bool unlink_slot(const Path &path, BYTE attributes, bool automatic = false)
 {
     return ((attributes & AM_RDO) == 0u || f_chmod(path.name, 0u, AM_RDO) == FR_OK) &&
+           (!automatic || !od_sd_esp_io_failed()) &&
            f_unlink(path.name) == FR_OK;
 }
 
-bool remove_file(uint8_t index)
+// A named header is protected even when its length or contents are invalid.
+bool replaceable_file(const Path &path)
 {
+    if (!alloc_file() || f_open(s_file, path.name, FA_READ) != FR_OK) return false;
+    uint8_t bytes[4] = {};
+    const UINT count = std::min<FSIZE_t>(f_size(s_file), sizeof bytes);
+    const bool read = count == 0u || read_bytes(bytes, count);
+    const FRESULT closed = f_close(s_file);
+    const uint32_t magic = le16(bytes) | (static_cast<uint32_t>(le16(bytes + 2)) << 16);
+    return read && closed == FR_OK && !od_sd_esp_io_failed() &&
+           magic != OD_ODF2_MAGIC && magic != OD_ODP2_MAGIC;
+}
+
+enum class RemoveMode { Explicit, Replace, Cleanup };
+
+bool remove_file(uint8_t index, RemoveMode mode = RemoveMode::Explicit)
+{
+    const bool automatic = mode != RemoveMode::Explicit;
+    if (automatic && od_sd_esp_io_failed()) return false;
     const Path path(index);
     FILINFO entry;
     const FRESULT stat = f_stat(path.name, &entry);
-    if (!missing(stat) &&
-        (stat != FR_OK || (!(entry.fattrib & AM_DIR) && !unlink_slot(path, entry.fattrib)))) return false;
-    slot_changed(index);
-    return true;
+    if (automatic && od_sd_esp_io_failed()) return false;
+    if (!missing(stat)) {
+        if (stat != FR_OK) return false;
+        if ((entry.fattrib & AM_DIR) == 0u) {
+            if (automatic && !replaceable_file(path)) return false;
+            const bool removed = mode == RemoveMode::Cleanup ? f_unlink(path.name) == FR_OK
+                                                             : unlink_slot(path, entry.fattrib, automatic);
+            if (!removed) return false;
+        }
+    }
+    if (mode != RemoveMode::Cleanup) slot_changed(index);
+    return !automatic || !od_sd_esp_io_failed();
 }
 
 bool scan_slots(bool erase, bool factory_reset = false)
@@ -286,14 +314,13 @@ bool scan_slots(bool erase, bool factory_reset = false)
     return io_ok;
 }
 
-void end_upload(bool committed)
+void end_upload(bool committed, bool closed)
 {
     const uint8_t index = s_upload;
     s_upload = kNoUpload;
     if (!committed) {
         if (od_sd_esp_mounted_present()) {
-            const Path path(index);
-            (void)f_unlink(path.name);
+            if (closed) (void)remove_file(index, RemoveMode::Cleanup);
         } else {
             invalidate();
         }
@@ -303,9 +330,9 @@ void end_upload(bool committed)
 
 void abort_upload()
 {
-    (void)od_sd_esp_mounted_present();
-    (void)f_close(s_file);
-    end_upload(false);
+    const bool closed = !od_sd_esp_io_failed() && od_sd_esp_mounted_present() &&
+                        f_close(s_file) == FR_OK;
+    end_upload(false, closed);
 }
 } // namespace
 
@@ -411,25 +438,29 @@ bool od_cardstore_begin(uint8_t index, uint32_t len)
 {
     if (od_cardstore_storing() || len != s_size) return false;
     bool ok = false;
-    if (!open_card(true) || !s_info.mounted || index >= s_info.slot_count || !alloc_file()) {
+    if (!open_card(true) || !s_info.mounted || index >= s_info.slot_count ||
+        od_sd_esp_io_failed() || !alloc_file()) {
         goto cleanup;
     }
     {
         const Path root;
         const Path path(index);
         const FRESULT mkdir = f_mkdir(root.name);
-        if ((mkdir != FR_OK && mkdir != FR_EXIST) || !remove_file(index)) goto cleanup;
+        if ((mkdir != FR_OK && mkdir != FR_EXIST) || !remove_file(index, RemoveMode::Replace)) goto cleanup;
         const FRESULT created = f_open(s_file, path.name, FA_WRITE | FA_CREATE_NEW);
         if (created != FR_OK) {
-            if (created != FR_EXIST && od_sd_esp_mounted_present()) (void)remove_file(index);
+            if (created != FR_EXIST && od_sd_esp_mounted_present()) {
+                (void)remove_file(index, RemoveMode::Replace);
+            }
             goto cleanup;
         }
+        if (od_sd_esp_io_failed()) goto cleanup;
         s_upload = index;
         s_written = s_crc = 0u;
         const uint8_t incomplete[OD_ODF_HEADER_SIZE] = {};
         ok = write_bytes(incomplete, sizeof incomplete) &&
              seek(static_cast<FSIZE_t>(OD_ODF_HEADER_SIZE) + len) &&
-             seek(OD_ODF_HEADER_SIZE) && f_sync(s_file) == FR_OK;
+             seek(OD_ODF_HEADER_SIZE) && f_sync(s_file) == FR_OK && !od_sd_esp_io_failed();
         s_last_probe = od_hal_uptime_ms();
     }
 
@@ -464,10 +495,10 @@ bool od_cardstore_finish(uint32_t *digest_out)
         header[20 + i] = static_cast<uint8_t>(s_crc >> (8u * i));
     }
     const bool written = s_written == s_size && seek(0u) && write_bytes(header, sizeof header);
-    const FRESULT closed = f_close(s_file);
-    const bool ok = written && closed == FR_OK;
+    const bool closed = !od_sd_esp_io_failed() && f_close(s_file) == FR_OK;
+    const bool ok = written && closed && !od_sd_esp_io_failed();
     if (ok && digest_out != nullptr) *digest_out = s_crc;
-    end_upload(ok);
+    end_upload(ok, closed);
     close_card();
     return ok;
 }
