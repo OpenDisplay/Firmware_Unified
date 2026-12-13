@@ -1,4 +1,5 @@
 #include "config_parser.h"
+#include "device_control.h"
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "diskio_impl.h"
@@ -181,6 +182,149 @@ unsigned first_gpio_write(unsigned start, uint8_t pin, bool high)
     return fake_esp32_gpio_write_count;
 }
 
+void pin_conflicts()
+{
+    for (auto socket_pin : {&FlashConfig::sck_pin, &FlashConfig::mosi_pin, &FlashConfig::miso_pin,
+                            &FlashConfig::cs_pin, &FlashConfig::power_pin, &FlashConfig::card_detect_pin}) {
+        setup();
+        const uint8_t pin = globalConfig.flash_configs[0].*socket_pin;
+        globalConfig.led_count = 2;
+        globalConfig.leds[1].led_4 = pin;
+        expect_ignored();
+
+        setup();
+        globalConfig.binary_input_count = 1;
+        auto &buttons = globalConfig.binary_inputs[0];
+        buttons.input_type = OD_INPUT_TYPE_BUTTON;
+        buttons.input_pin_8 = pin;
+        buttons.pins_used = 1u << 7;
+        expect_ignored();
+
+        buttons.pins_used = 0u;
+        expect_ignored();
+
+        buttons.pins_used = 1u;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(globalConfig.flash_configs[0].cs_pin));
+
+        setup();
+        globalConfig.binary_input_count = 1;
+        buttons.input_type = BINARY_INPUT_TYPE_ADC_LADDER;
+        buttons.input_pin_1 = pin;
+        buttons.reserved[0] = 2;
+        expect_ignored();
+
+        setup();
+        globalConfig.passive_buzzer_count = 1;
+        globalConfig.passive_buzzers[0].enable_pin = pin;
+        expect_ignored();
+
+        setup();
+        globalConfig.touch_controller_count = 1;
+        auto &touch = globalConfig.touch_controllers[0];
+        touch.touch_ic_type = OD_TOUCH_IC_NONE;
+        touch.int_pin = pin;
+        touch.rst_pin = pin;
+        expect_ignored();
+
+        touch.rst_pin = OD_PIN_UNUSED;
+        touch.enable_pin = pin;
+        expect_ignored();
+
+        touch.enable_pin = OD_PIN_UNUSED;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(globalConfig.flash_configs[0].cs_pin));
+
+        fake_esp32_reset();
+        touch.touch_ic_type = OD_TOUCH_IC_GT911;
+        expect_ignored();
+
+        setup();
+        globalConfig.data_bus_count = 1;
+        auto &bus = globalConfig.data_buses[0];
+        bus.bus_type = OD_BUS_TYPE_I2C;
+        bus.pin_1 = pin;
+        bus.pin_2 = 19;
+        expect_ignored();
+
+        bus.pin_2 = OD_PIN_UNUSED;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(globalConfig.flash_configs[0].cs_pin));
+
+        bus.bus_type = OD_BUS_TYPE_SPI;
+        bus.pin_2 = 19;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(globalConfig.flash_configs[0].cs_pin));
+
+        setup();
+        globalConfig.data_bus_count = 2;
+        bus.bus_type = OD_BUS_TYPE_I2C;
+        bus.pin_1 = 19;
+        bus.pin_2 = 20;
+        auto &sensor_bus = globalConfig.data_buses[1];
+        sensor_bus.instance_number = 1;
+        sensor_bus.bus_type = OD_BUS_TYPE_I2C;
+        sensor_bus.pin_1 = 21;
+        sensor_bus.pin_2 = pin;
+        globalConfig.sensor_count = 1;
+        globalConfig.sensors[0].sensor_type = OD_SENSOR_TYPE_SHT40;
+        globalConfig.sensors[0].bus_id = sensor_bus.instance_number;
+        expect_ignored();
+
+        for (auto power_pin : {&PowerOption::battery_sense_pin, &PowerOption::battery_sense_enable_pin,
+                              &PowerOption::charge_enable_pin, &PowerOption::charge_state_pin}) {
+            setup();
+            globalConfig.power_option.*power_pin = pin;
+            expect_ignored();
+        }
+    }
+
+    for (auto socket_pin : {&FlashConfig::sck_pin, &FlashConfig::mosi_pin}) {
+        for (auto display_pin : {&DisplayConfig::reset_pin, &DisplayConfig::busy_pin,
+                                &DisplayConfig::cs_pin, &DisplayConfig::cs_pin_2,
+                                &DisplayConfig::dc_pin, &DisplayConfig::aux_pin_1}) {
+            setup();
+            globalConfig.displays[0].*display_pin = globalConfig.flash_configs[0].*socket_pin;
+            expect_ignored();
+        }
+    }
+
+    setup();
+    globalConfig.displays[0].aux_pin_1 = globalConfig.flash_configs[0].miso_pin;
+    expect_ignored();
+
+    setup();
+    controller.cls = OD_CTRL_CLASS_IT8951;
+    controller.miso_pin = globalConfig.flash_configs[0].power_pin;
+    expect_ignored();
+
+    setup();
+    globalConfig.display_count = 2;
+    globalConfig.displays[1] = globalConfig.displays[0];
+    globalConfig.displays[1].cs_pin = 18;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_owns_idle_pin(globalConfig.flash_configs[0].cs_pin));
+
+    globalConfig.displays[1].data_pin = 17;
+    fake_esp32_reset();
+    expect_ignored();
+
+    for (uint8_t pin : {21, 47, 48}) {
+        setup();
+        globalConfig.flash_configs[0].cs_pin = pin;
+        globalConfig.sensor_count = 1;
+        globalConfig.sensors[0].sensor_type = OD_SENSOR_TYPE_SHT40;
+        od_sd_esp_reload();
+        CHECK(od_sd_esp_owns_idle_pin(pin));
+
+        fake_esp32_reset();
+        globalConfig.sensor_count = 2;
+        globalConfig.sensors[1].sensor_type = OD_SENSOR_TYPE_AXP2101;
+        globalConfig.sensors[1].bus_id = 0xFF;
+        expect_ignored();
+    }
+}
+
 void records()
 {
     setup();
@@ -273,6 +417,8 @@ void records()
     setup();
     globalConfig.displays[0].data_pin = 4;
     expect_ignored();
+
+    pin_conflicts();
 }
 
 void check_parked(const FlashConfig &sd)

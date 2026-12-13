@@ -5,6 +5,9 @@
 
 #include <stdint.h>   // was <Arduino.h>, which this header used for uint8_t alone
 
+// ESP32's BinaryInputs.input_type for resistor-ladder buttons.
+#define BINARY_INPUT_TYPE_ADC_LADDER 3
+
 void reboot();
 void processButtonEvents();
 /** Feedback for a physical press of button_id (0..7). With a 0xB2 action table in the config it
