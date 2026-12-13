@@ -79,7 +79,6 @@ void od_cfg_gray4_code_map(uint8_t instance, uint16_t panel_ic, uint8_t out[4])
 }
 
 void opendisplay_ble_health_served(void) { }
-void opendisplay_ble_set_connectable(bool connectable) { (void)connectable; }
 uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
 uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
 

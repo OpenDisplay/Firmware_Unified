@@ -2,18 +2,25 @@
 #include "boot_screen.h"
 #include "display_native.h"
 #include "display_service.h"
+#include "od_action.h"
+#include "od_action_app.h"
 #include "od_boot_screen.h"
+#include "od_cfg_index.h"
 #include "od_config.h"
 #include "od_display.h"
 #include "od_display_esp.h"
 #include "od_epd.h"
 #include "od_epd_esp.h"
+#include "od_flash_app.h"
+#include "od_hal_crypto.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_sd_esp.h"
 #include "od_sensor_sht40.h"
+#include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_watchdog_app.h"
+#include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "touch_input.h"
 
@@ -96,7 +103,7 @@ static bool read_probe(uint8_t pin, uint8_t *dst, uint8_t n)
     return true;
 }
 
-static void store_config(bool candidates)
+static void store_config(bool candidates, od_span_t actions = {})
 {
     uint8_t panel[sizeof(DisplayPanelHead) + 2] = {};
     uint8_t mode[sizeof(DisplayModeHead) + 6] = {};
@@ -131,6 +138,9 @@ static void store_config(bool candidates)
         fx_cfg_ext(&cfg, OD_PKT_DISPLAY_CANDIDATE, probe, sizeof(probe));
         fx_cfg_ext(&cfg, OD_PKT_DISPLAY_ALT, wrapped_panel, sizeof(wrapped_panel));
         fx_cfg_ext(&cfg, OD_PKT_DISPLAY_ALT, wrapped_mode, sizeof(wrapped_mode));
+    }
+    if (actions.n != 0u) {
+        fx_cfg_ext(&cfg, OD_PKT_ACTION_TABLE, actions.p, actions.n);
     }
     fx_cfg_finish(&cfg);
     uint8_t record[OD_CONFIG_STORE_HEADER_SIZE + OD_CONFIG_MAX_SIZE];
@@ -224,6 +234,139 @@ static void check_probe_with_raw_open()
 }
 #endif
 
+#if OD_CAP_SLIDESHOW
+static uint8_t playable_mask;
+static unsigned store_lookups;
+static uint8_t queued_slot;
+static unsigned led_actions;
+
+void od_action_app_led(uint8_t colour, uint8_t brightness)
+{
+    CHECK(colour == 0x21u && brightness == 8u);
+    ++led_actions;
+}
+void od_action_app_led_stop() { CHECK(false); }
+void od_action_app_buzzer(uint8_t) { CHECK(false); }
+bool od_action_app_has_buzzer() { return false; }
+bool od_action_app_has_nfc_field() { return false; }
+int8_t od_action_app_temperature_c() { return INT8_MIN; }
+bool od_action_app_display_slot(uint8_t slot) { return od_display_from_slot_arm(slot); }
+uint32_t od_action_app_lock() { return 0u; }
+void od_action_app_unlock(uint32_t) {}
+void od_action_app_invalidate(bool reset_slideshow)
+{
+    queued_slot = OD_SLIDESHOW_NONE;
+    if (reset_slideshow) {
+        od_slideshow_reset();
+    }
+}
+
+const od_store_info_t *od_store_status()
+{
+    static const od_store_info_t info = {true, 2u, 0u, 0u, 0u};
+    return &info;
+}
+bool od_store_storing() { return false; }
+bool od_xfer_active() { return false; }
+bool displaySlotPending() { return false; }
+volatile bool epdRefreshInProgress;
+void od_flash_store_wake() {}
+void od_flash_store_sleep() {}
+uint8_t od_store_playable(od_mut_span_t mask)
+{
+    ++store_lookups;
+    mask.p[0] = playable_mask;
+    return 2u;
+}
+bool od_store_slot(uint8_t slot, od_store_slot_t *metadata)
+{
+    ++store_lookups;
+    metadata->state = (playable_mask & (1u << slot)) != 0u ? OD_SLOT_VALID : OD_SLOT_FREE;
+    return true;
+}
+bool od_display_from_slot_arm(uint8_t slot)
+{
+    if (opendisplay_display_spi_raw_is_open()) return false;
+    queued_slot = slot;
+    return true;
+}
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
+{
+    memset(buf, 0, len);
+    return OD_HAL_CRYPTO_OK;
+}
+
+static void check_raw_slideshow(bool expect_busy)
+{
+    store_config(false);
+    const uint8_t effects[] = {
+        OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE, OD_ACTION_EFF_DISPLAY_PREV
+    };
+    for (uint8_t effect : effects) {
+        const bool prev = effect == OD_ACTION_EFF_DISPLAY_PREV;
+        playable_mask = prev ? 0x03u : 0x02u;
+        od_slideshow_reset();
+        od_slideshow_note_slot(0u);
+        od_slideshow_note_slot(1u);
+        od_slideshow_note_refresh(true, 1u, 0u);
+        queued_slot = OD_SLIDESHOW_NONE;
+        CHECK(opendisplay_display_spi_raw_open(false) == 0);
+        if (expect_busy) {
+            store_lookups = 0u;
+            CHECK(!od_slideshow_step(effect));
+            CHECK(store_lookups == 0u && queued_slot == OD_SLIDESHOW_NONE);
+        }
+        opendisplay_display_spi_raw_close();
+        CHECK(od_slideshow_cursor() == 1u);
+        CHECK(od_slideshow_step(effect));
+        CHECK(queued_slot == (prev ? 0u : 1u));
+    }
+}
+
+static void check_raw_open_failure()
+{
+    od_slideshow_note_slot(1u);
+    od_slideshow_note_refresh(true, 1u, 0u);
+    globalConfig.display_count = 0u;
+    CHECK(opendisplay_display_spi_raw_open(false) == -static_cast<int>(OD_ERR_SPI_RAW_NO_CONFIG));
+    CHECK(!opendisplay_display_spi_raw_is_open());
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 1u);
+}
+
+static void check_raw_action_timer()
+{
+    const uint8_t actions[] = {
+        10u, OD_TRIG_HOST, 0u, 0u, 1u, 1u, OD_EFF_LED, 0x21u, 8u, 0u,
+        10u, OD_TRIG_TIMER, 1u, 0u, 1u, 1u, OD_ACTION_EFF_DISPLAY_NEXT, 0u, 0u, 0u,
+    };
+    constexpr uint32_t period = 60000u;
+    store_config(false, od_span_make(actions, sizeof actions));
+    CHECK(od_cfg_index_build() >= 0);
+    od_action_reload(0u);
+    CHECK(od_action_stats()->active == 2u);
+    playable_mask = 0x03u;
+    od_slideshow_note_slot(0u);
+    CHECK(opendisplay_display_spi_raw_open(false) == 0);
+
+    od_action_trigger(OD_TRIG_HOST, 0u);
+    (void)od_action_service(1u);
+    CHECK(led_actions == 1u);
+
+    store_lookups = 0u;
+    (void)od_action_service(period);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_TIMER);
+    CHECK(od_action_next_delay(period) == period);
+    CHECK(store_lookups == 0u && queued_slot == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 0u);
+
+    opendisplay_display_spi_raw_close();
+    (void)od_action_service(period + 1u);
+    (void)od_action_service(2u * period - 1u);
+    CHECK(queued_slot == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 0u);
+    (void)od_action_service(2u * period);
+    CHECK(queued_slot == 1u && od_slideshow_cursor() == 1u);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     globalConfig.display_count = 1u;
@@ -237,6 +380,24 @@ int main(int argc, char **argv)
         check_raw_upload(true);
         return 0;
     }
+#if OD_CAP_SLIDESHOW
+    if (argc == 2 && strcmp(argv[1], "raw-identity") == 0) {
+        check_raw_slideshow(false);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "raw-slideshow-busy") == 0) {
+        check_raw_slideshow(true);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "raw-open-failure") == 0) {
+        check_raw_open_failure();
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "raw-action-timer") == 0) {
+        check_raw_action_timer();
+        return 0;
+    }
+#endif
     check_raw(false, "RAIL UP\nBUS OPEN\nC 10\nBUS CLOSE\nRAIL DOWN\n");
 #if OD_CAP_PANEL_CANDIDATES
     check_raw(true, "RAIL UP\nBUS OPEN\nC 70\nPROBE READ\nBUS CLOSE\nRAIL DOWN\n"

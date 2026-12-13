@@ -23,6 +23,7 @@
 #include "od_claim_app.h"
 #include "od_config_store.h"
 #include "od_cmd_flash.h"
+#include "od_sec2_app.h"
 #include "od_txq.h"
 #include "od_xfer_app.h"
 #include "opendisplay_constants.h"
@@ -33,6 +34,16 @@
 #include <string.h>
 
 static unsigned s_checks, s_failures, s_slot_done;
+static unsigned s_adv_pauses, s_adv_resumes;
+
+void opendisplay_ble_set_connectable(bool connectable)
+{
+    if (connectable) {
+        ++s_adv_resumes;
+    } else {
+        ++s_adv_pauses;
+    }
+}
 
 void od_action_slot_done(uint32_t now_ms)
 {
@@ -129,7 +140,7 @@ bool od_epd_shim_raw_begin(uint8_t display_instance, uint8_t rotation_quarters, 
 {
     (void)display_instance; (void)rotation_quarters; (void)dc; (void)reset; (void)busy;
     (void)cs; (void)data; (void)clk; (void)run_panel_init;
-    return false;
+    return true;
 }
 void od_epd_shim_raw_cmd(uint8_t cmd, const uint8_t *data, uint32_t len)
 {
@@ -149,17 +160,21 @@ static od_imgstore_slot_t s_slot;
 static uint8_t s_slot_index;
 static bool s_slot1_valid;
 static uint8_t s_read_index;
+static bool s_fail_payload;
+static unsigned s_store_lookups;
 static bool s_erase_part_ok;
 static unsigned s_erase_part_calls;
 
 uint8_t od_imgstore_playable(od_mut_span_t mask)
 {
+    ++s_store_lookups;
     mask.p[0] = s_slot.state == OD_SLOT_VALID ? (uint8_t)(1u << s_slot_index) : 0u;
     return 6u;
 }
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 {
+    ++s_store_lookups;
     if (index != s_slot_index && !(s_slot1_valid && index == 1u)) {
         return false;
     }
@@ -173,6 +188,9 @@ bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len
         return false;
     }
     s_read_index = index;
+    if (s_fail_payload && offset != 0u) {
+        return false;
+    }
     memcpy(dst, &s_stored[offset], len);
     return true;
 }
@@ -288,6 +306,89 @@ static void draw_slot0(void)
     opendisplay_display_service();
 }
 
+static void test_slideshow_raw_session(void)
+{
+    const uint8_t effects[] = {
+        OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_SHUFFLE, OD_ACTION_EFF_DISPLAY_PREV
+    };
+    set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    for (unsigned i = 0u; i < sizeof effects; ++i) {
+        const bool prev = effects[i] == OD_ACTION_EFF_DISPLAY_PREV;
+        s_slot1_valid = prev;
+        od_slideshow_reset();
+        od_slideshow_note_slot(1u);
+        check(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT), "NEXT queues slot 0");
+        opendisplay_display_service();
+        check(od_slideshow_panel_slot() == 0u, "slot 0 is on the panel");
+        check(opendisplay_display_spi_raw_open(false) == 0, "host opens raw SPI");
+        check(!od_action_app_display_busy(), "raw SPI alone allows actions to start");
+        check(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE, "raw OPEN forgets the panel slot");
+        const unsigned lookups = s_store_lookups;
+        check(!od_slideshow_step(effects[i]), "raw SPI blocks the slideshow step");
+        check(!od_display_from_slot_arm(0u), "raw SPI blocks DISPLAY_SLOT");
+        check(s_store_lookups == lookups && od_slideshow_cursor() == 0u &&
+              !opendisplay_display_slot_pending(), "raw SPI prevents candidate lookup and queueing");
+        od_action_app_invalidate(false);
+        opendisplay_display_spi_raw_close();
+        check(od_slideshow_step(effects[i]), "slideshow can queue after raw CLOSE");
+        check(od_slideshow_cursor() == (prev ? 1u : 0u), "raw OPEN preserves cursor and PREV history");
+        od_action_app_invalidate(false);
+    }
+    s_slot1_valid = false;
+
+    od_slideshow_note_slot(0u);
+    draw_slot0();
+    s_cfg.display_count = 0u;
+    check(opendisplay_display_spi_raw_open(false) == -(int)OD_ERR_SPI_RAW_NO_CONFIG &&
+          od_slideshow_panel_slot() == OD_SLIDESHOW_NONE, "a refused raw OPEN forgets panel identity");
+    s_cfg.display_count = 1u;
+
+    const unsigned pauses = s_adv_pauses, resumes = s_adv_resumes;
+    od_sec2_app_key_screen_changed();
+    opendisplay_display_service();
+    check(s_adv_pauses == pauses + 1u, "the deferred boot screen pauses advertising");
+    sl_bt_msg_t open = { .header = sl_bt_evt_connection_opened_id };
+    open.data.evt_connection_opened.connection = 7u;
+    opendisplay_pipe_handle_gatt_event(&open);
+    check(od_display_from_slot_arm(0u), "queue a draw before raw OPEN");
+    check(opendisplay_display_spi_raw_open(false) == 0, "raw SPI takes the panel");
+    const unsigned begins = s_begin_calls, reports = fake_silabs_resource_calls;
+    opendisplay_display_service();
+    check(s_begin_calls == begins && opendisplay_display_slot_pending() &&
+          fake_silabs_resource_calls == reports, "the queued draw waits without flushing during raw SPI");
+
+    opendisplay_pipe_on_connection_closed();
+    check(!opendisplay_display_spi_raw_is_open(), "disconnect closes the raw session");
+    opendisplay_display_service();
+    check(s_adv_pauses == pauses + 2u && s_begin_calls == begins,
+          "the boot screen pauses advertising again after the disconnect");
+    opendisplay_display_service();
+    check(s_begin_calls == begins + 2u && !opendisplay_display_slot_pending() &&
+          s_adv_resumes == resumes + 1u, "the boot screen and slot run and advertising resumes");
+    od_slideshow_reset();
+}
+
+static void test_slot_payload_read_failure(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    od_slideshow_note_slot(0u);
+    draw_slot0();
+    check(od_slideshow_panel_slot() == 0u, "slot 0 is on the panel before the read failure");
+
+    s_plane_len[0] = 0u;
+    s_fail_payload = true;
+    draw_slot0();
+    s_fail_payload = false;
+    check(s_plane_len[0] > 0u && s_plane_len[0] < s_slot.payload_len && s_finish_calls == 1u,
+          "a partial payload reaches controller RAM without a second refresh");
+    check(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 0u,
+          "the failed draw clears panel identity and keeps the cursor");
+    check(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT), "NEXT retries the sole playable slot");
+    od_action_app_invalidate(true);
+}
+
 static void test_two_plane_slot_draw(uint8_t scheme, const char *name)
 {
     /* 200 x 40 at 1 bpp: 1000 B per plane, so plane 1 starts inside a 256-byte read. */
@@ -376,7 +477,7 @@ static void send_slot_command(uint8_t opcode, uint8_t slot)
 
 enum slot_flush_case {
     SLOT_BACKPRESSURE, SLOT_STACK_BACKLOG, SLOT_TIMEOUT, SLOT_LINK_LOSS,
-    SLOT_REPLACED, SLOT_ERASED, SLOT_INVALIDATED, SLOT_NO_REPORT, SLOT_LOCAL
+    SLOT_REPLACED, SLOT_ERASED, SLOT_INVALIDATED, SLOT_RAW_OPEN, SLOT_NO_REPORT, SLOT_LOCAL
 };
 static enum slot_flush_case s_flush_case;
 
@@ -404,6 +505,8 @@ static void advance_slot_flush(void)
         send_slot_command(CMD_FLASH_ERASE, 0u);
     } else if (s_flush_case == SLOT_INVALIDATED) {
         od_action_app_invalidate(false);
+    } else if (s_flush_case == SLOT_RAW_OPEN) {
+        check(opendisplay_display_spi_raw_open(false) == 0, "raw OPEN during the TX flush");
     }
 }
 
@@ -420,6 +523,7 @@ static void test_slot_draw_waits_for_display_reply(void)
         { SLOT_REPLACED,      1u, 2u, 2u, 1u },
         { SLOT_ERASED,        1u, 2u, 2u, 0u },
         { SLOT_INVALIDATED,   1u, 2u, 1u, 0u },
+        { SLOT_RAW_OPEN,      1u, 2u, 1u, 0u },
         { SLOT_NO_REPORT,     0u, 0u, 1u, 1u },
         { SLOT_LOCAL,         0u, 1u, 0u, 1u },
     };
@@ -463,12 +567,20 @@ static void test_slot_draw_waits_for_display_reply(void)
               "the flush advances the stack as needed and respects the deadline");
         check(od_txq_depth() == 0u && fake_silabs_delivered_n == cases[i].acks,
               "the requested command replies reached the fake stack");
+        const bool raw_open = s_flush_case == SLOT_RAW_OPEN;
         check(s_begin_calls == cases[i].draws && s_finish_calls == cases[i].draws &&
-              !opendisplay_display_slot_pending(), "the service consumes the draw once");
+              opendisplay_display_slot_pending() == raw_open,
+              "the service consumes the draw unless raw SPI took the panel");
         check(s_read_index == (cases[i].draws == 0u ? 0xFFu :
                               s_flush_case == SLOT_REPLACED ? 1u : 0u),
               "the panel reads the current slot and skips erased or invalidated requests");
 
+        if (raw_open) {
+            opendisplay_display_spi_raw_close();
+            opendisplay_display_service();
+            check(s_finish_calls == 1u && !opendisplay_display_slot_pending(),
+                  "the queued draw runs after raw CLOSE");
+        }
         opendisplay_pipe_on_connection_closed();
     }
     s_slot1_valid = false;
@@ -706,6 +818,8 @@ int main(void)
     test_slot_draw_preserves_preload();
     test_slot_draw_waits_for_display_reply();
     test_slideshow_refresh();
+    test_slideshow_raw_session();
+    test_slot_payload_read_failure();
     test_erase_images_resets_slideshow();
     test_reset_warning();
     test_slot_completion();

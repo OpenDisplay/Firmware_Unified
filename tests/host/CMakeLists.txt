@@ -1653,12 +1653,20 @@ foreach(candidates 0 1)
     target_compile_definitions(${target} PRIVATE
         OD_CAP_PANEL_CANDIDATES=${candidates} OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1
         OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+    if(candidates)
+        target_sources(${target} PRIVATE ../../shared/core/od_action.c ../../shared/core/od_slideshow.c)
+        target_compile_definitions(${target} PRIVATE OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_CAP_SPI_RAW=1)
+    endif()
     target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${target} PRIVATE -Wl,--gc-sections)
     add_test(NAME esp32_panel_candidates_${candidates} COMMAND ${target})
 endforeach()
 add_test(NAME esp32_raw_busy_during_upload COMMAND od_esp32_panel_candidates_1_test upload-busy)
 add_test(NAME esp32_raw_close_for_unswitched_sd COMMAND od_esp32_panel_candidates_1_test upload-sd)
+add_test(NAME esp32_raw_slideshow_identity COMMAND od_esp32_panel_candidates_1_test raw-identity)
+add_test(NAME esp32_raw_slideshow_busy COMMAND od_esp32_panel_candidates_1_test raw-slideshow-busy)
+add_test(NAME esp32_raw_slideshow_open_failure COMMAND od_esp32_panel_candidates_1_test raw-open-failure)
+add_test(NAME esp32_raw_action_timer COMMAND od_esp32_panel_candidates_1_test raw-action-timer)
 
 foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
@@ -1720,6 +1728,8 @@ foreach(card_test IN ITEMS list upload display cache remount sleep_identity slee
                            cache_payload_error cache_listed_slot cache_many_read_errors)
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
 endforeach()
+
+add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
 
 add_executable(od_esp32_sleep_hold_test esp32_sleep_hold_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/sleep_hold.cpp od_log_test_stub.c)

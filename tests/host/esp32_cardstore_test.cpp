@@ -70,6 +70,7 @@ const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
 uint32_t now_ms;
 bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
 bool no_partition, fail_partition_erase;
+bool fail_partition_payload_read;
 unsigned boot_draws;
 unsigned reset_warnings;
 unsigned draws, teardowns, cfg_saves;
@@ -455,6 +456,46 @@ void display()
     card.files.at(slot3).data[0] = 0;
     expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
     idle();
+}
+
+void nor_read_failure()
+{
+    setup();
+    globalConfig.flash_config_count = 0u;
+    displayReloadStore();
+    for (uint8_t slot : {0u, 1u}) {
+        assert(od_store_begin(slot, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+        assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+    }
+    expect(od_cmd_app_flash_display, {0}, {0, 0x4b, 0});
+    displayServicePendingSlot();
+    assert(draws == 1u && od_slideshow_panel_slot() == 0u);
+
+    // An unreadable payload in another slot leaves the displayed slot known.
+    uint8_t pixels[sizeof frame] = {};
+    fail_partition_payload_read = true;
+    assert(!od_store_read(1u, 0u, pixels, sizeof pixels) && pixels[0] == frame[0]);
+    assert(od_slideshow_panel_slot() == 0u);
+
+    assert(!od_store_read(0u, 0u, nullptr, sizeof pixels));
+    assert(!od_store_read(0u, 0u, pixels, 0u));
+    assert(!od_store_read(0u, 1u, pixels, sizeof pixels));
+    assert(od_slideshow_panel_slot() == 0u);
+
+    assert(od_display_from_slot_arm(0u));
+    no_memory = true;
+    displayServicePendingSlot();
+    no_memory = false;
+    assert(draws == 1u && od_slideshow_panel_slot() == 0u);
+
+    assert(od_display_from_slot_arm(0u));
+    displayServicePendingSlot();
+    assert(draws == 1u && !display_active && !displaySlotPending());
+    assert(state(0u) == OD_SLOT_VALID && od_slideshow_cursor() == 0u);
+    assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    fail_partition_payload_read = false;
+    assert(od_store_read(0u, 0u, pixels, sizeof pixels));
+    assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
 }
 
 bool playable(unsigned index)
@@ -933,6 +974,7 @@ int main(int argc, char **argv)
     if (test == "list") list();
     else if (test == "upload") upload();
     else if (test == "display") display();
+    else if (test == "nor_read_failure") nor_read_failure();
     else if (test == "cache") cache();
     else if (test == "cache_payload_error") cache_payload_error();
     else if (test == "cache_listed_slot") cache_listed_slot();
@@ -1083,12 +1125,19 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t,
 }
 esp_err_t esp_partition_read(const esp_partition_t *, size_t offset, void *dst, size_t size)
 {
+    if (fail_partition_payload_read && size == sizeof frame) {
+        std::memcpy(dst, flash.data() + offset, size - 1u);
+        return ESP_FAIL;
+    }
     std::memcpy(dst, flash.data() + offset, size);
     return ESP_OK;
 }
 esp_err_t esp_partition_write(const esp_partition_t *, size_t offset, const void *src, size_t size)
 {
-    std::memcpy(flash.data() + offset, src, size);
+    const auto *bytes = static_cast<const uint8_t *>(src);
+    for (size_t i = 0u; i < size; ++i) {
+        flash[offset + i] &= bytes[i];
+    }
     return ESP_OK;
 }
 esp_err_t esp_partition_erase_range(const esp_partition_t *, size_t offset, size_t size)

@@ -31,6 +31,7 @@
 #include "od_log.h"
 #include "od_sd_esp.h"
 #include "od_sensor_sht40.h"
+#include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_txq.h"
 #include "od_watchdog_app.h"
@@ -442,6 +443,9 @@ extern "C" int opendisplay_display_spi_raw_open(bool run_panel_init)
 
     od_drive_app_abort();
     od_xfer_app_set_displayed_etag(0u);   /* raw SPI may draw anything */
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     if (d == nullptr || displayUsesNativeDriver() || !od_epd_cfg_load_for_drive(d, od_epd_esp_bus())) {
         return -OD_ERR_SPI_RAW_NO_CONFIG;
     }
