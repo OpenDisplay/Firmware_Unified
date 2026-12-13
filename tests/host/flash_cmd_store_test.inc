@@ -506,11 +506,13 @@ static bool s_display_busy, s_display_prepare_fail;
 static bool s_display_invalidate_in_prepare, s_display_invalidate_in_draw;
 static unsigned s_display_checks, s_display_prepares, s_display_passes, s_display_finishes;
 static unsigned s_display_fail_pass, s_display_next_pass, s_display_completions;
+static uint32_t s_display_completion_ms, s_display_pass_ms, s_display_finish_ms;
 static uint8_t s_display_staged_store, s_display_last_draw;
 
 void od_action_slot_done(uint32_t now_ms)
 {
     CHECK(now_ms == od_hal_uptime_ms() && !s_inventory_open);
+    s_display_completion_ms = now_ms;
     ++s_display_completions;
 }
 
@@ -550,6 +552,7 @@ bool od_store_display_app_draw_pass(const od_store_display_identity_t *image, ui
     ++s_display_next_pass;
     CHECK(!od_store_display_glass(&glass));
     s_display_last_draw = s_display_staged_store;
+    s_now_ms += s_display_pass_ms;
     if (s_display_invalidate_in_draw) {
         od_store_display_invalidate(image->ref.store_id, image->proof);
     }
@@ -562,6 +565,7 @@ void od_store_display_app_finish(void)
     CHECK(s_display_staged_store != 0u && s_inventory_open_id == s_display_staged_store &&
           s_inventory_open);
     s_display_staged_store = 0u;
+    s_now_ms += s_display_finish_ms;
 }
 
 static void read_display_binding(const od_reply_t *rp, uint8_t id,
@@ -792,12 +796,19 @@ static void test_store_display(od_reply_t rp)
     CASE("replacing a qualified queue entry completes both requests and draws only the replacement");
     const unsigned completions_before_replace = s_display_completions;
     const unsigned passes_before_replace = s_display_passes;
+    s_now_ms = 1000u;
+    s_display_pass_ms = 250u;
+    s_display_finish_ms = 125u;
     expect_display(&rp, raw, 0u);
     expect_display(&rp, peer, 0u);
-    CHECK(s_display_completions == completions_before_replace + 1u);
+    CHECK(s_display_completions == completions_before_replace + 1u &&
+          s_display_completion_ms == 1000u);
     opendisplay_display_service();
-    CHECK(s_display_completions == completions_before_replace + 2u);
+    CHECK(s_display_completions == completions_before_replace + 2u &&
+          s_display_completion_ms == 1875u);
     CHECK(s_display_passes == passes_before_replace + 3u && s_display_last_draw == 0xFEu);
+    s_display_pass_ms = 0u;
+    s_display_finish_ms = 0u;
     expect_glass(0xFEu, OD_STORE_DISPLAY_HEAD, s_display_detail_fingerprint);
 
     CASE("discovering changed media invalidates its queued draw and glass");

@@ -4,7 +4,6 @@
 #if OD_CAP_STORE_DISPLAY
 #include "od_action.h"
 #include "od_epd.h"
-#include "od_hal_time.h"
 #include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_xfer_app.h"
@@ -171,7 +170,7 @@ uint8_t od_store_display_admit(const od_store_binding_t *binding,
 static void complete(void)
 {
 #if OD_CAP_ACTION
-    od_action_slot_done(od_hal_uptime_ms());
+    od_action_slot_done(od_xfer_app_now_ms());
 #endif
 }
 
