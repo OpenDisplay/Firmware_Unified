@@ -175,18 +175,16 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
         od_epd_shim_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(&geom));
     }
     if (!od_epd_shim_begin_pass(0u)) {
-        const int rc = od_epd_shim_last_rc();
+        const int error = od_epd_shim_drive_begin_error();
         opendisplay_display_power(false);
-        /* A sequence using an escape this target does not implement is its own error, so a host
-         * can tell "I cannot run this waveform" from "your mode index is wrong". */
-        return (rc == OD_EPD_RC_UNSUP || rc == OD_EPD_RC_LINT) ? -OD_ERR_DRIVE_SEQ_UNSUPPORTED
-             : (rc == OD_EPD_RC_BUSY)  ? -OD_ERR_DRIVE_PANEL_BUSY : -OD_ERR_DRIVE_NO_CONFIG;
+        return -error;
     }
 
     if (!opendisplay_display_drive_adopt(&geom, hdr.passes, mode,
                                          (flags & DRIVE_WRITE_FLAG_COMPRESSED) != 0u,
                                          payload, payload_len)) {
-        opendisplay_display_abort();
+        od_epd_shim_sleep();
+        opendisplay_display_power(false);
         return -OD_ERR_DRIVE_BAD_SIZE;
     }
 

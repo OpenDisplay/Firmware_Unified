@@ -45,6 +45,7 @@ bool od_epd_shim_next_plane(void);
 
 /* Run the sequence tail: power-on, refresh, BUSY wait. */
 bool od_epd_shim_finish(void);
+int od_epd_shim_finish_rc(void);
 
 void od_epd_shim_sleep(void);
 
@@ -72,9 +73,9 @@ void od_epd_shim_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint
 /* Power the glass and run the drive sequence up to pass `pass`'s image marker. */
 bool od_epd_shim_begin_pass(uint8_t pass);
 
-/* The raw od_epd rc of the last beginPass, so a caller can distinguish a sequence this target
- * cannot run (OD_EPD_RC_UNSUP -> OD_ERR_DRIVE_SEQ_UNSUPPORTED) from a generic failure. */
+/* Executor result of the latest pass bring-up or finish. */
 int od_epd_shim_last_rc(void);
+uint8_t od_epd_shim_drive_begin_error(void);
 
 /* --- raw SPI passthrough, for CMD_SPI_RAW (0x0084) -------------------------------------------
  *

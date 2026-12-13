@@ -18,6 +18,7 @@
 #include "opendisplay_ble.h"
 #include "opendisplay_display.h"
 #include "od_epd_io_silabs.h"
+#include "od_epd.h"
 #include "od_epd_shim.h"
 #include "od_imgstore.h"
 #include "od_color.h"
@@ -125,6 +126,10 @@ bool od_epd_shim_finish(void)
     s_in_pass = false;
     s_bus_faulted = s_fault_on_finish;
     return !s_fail_finish && !s_bus_faulted;
+}
+int od_epd_shim_finish_rc(void)
+{
+    return od_epd_shim_finish() ? OD_EPD_RC_OK : OD_EPD_RC_IO;
 }
 void od_epd_shim_sleep(void) { s_in_pass = false; }
 bool od_epd_shim_drive_begin(uint8_t display_instance, uint8_t mode_index,
