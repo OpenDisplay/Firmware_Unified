@@ -6,6 +6,7 @@
 #include "od_raw_recovery.h"
 
 #if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+#include "od_cmd_test_ctx.h"
 #include "od_gate.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -1032,7 +1033,7 @@ static uint16_t reinit_send(const od_reply_t *owner, bool sealed,
                                                gated_body, opened, sizeof opened);
     if (gate.outcome == OD_FRAME_ACCEPTED) {
         now_ms += gate_delay;
-        const od_cmd_ctx_t ctx = { *owner, &reservation, wire_len, gate.sealed };
+        const od_cmd_ctx_t ctx = od_test_cmd_ctx(*owner, &reservation, wire_len, gate.sealed);
         (void)od_raw_reinit_command(&ctx, gate.body);
     }
     od_txq_release(&reservation);
