@@ -253,12 +253,15 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
     return true;
 }
 
-/* od_display has already sent the sleep sequence. The rail stays warm for the keep-alive window;
- * a failed refresh is forced off by the caller, which knows the result. */
+/* Keep the rail warm only if the bus stayed healthy through shutdown. */
 extern "C" void od_drive_app_panel_down(void)
 {
     od_epd_esp_close();
-    rail_release(0u);
+    if (od_epd_esp_faulted()) {
+        rail_off();
+    } else {
+        rail_release(0u);
+    }
 }
 
 extern "C" void od_drive_app_abort(void)
@@ -475,7 +478,9 @@ extern "C" int opendisplay_display_spi_raw_cmd(const uint8_t *data, uint16_t len
     if (data == nullptr || len == 0u) {
         return -OD_ERR_SPI_RAW_BAD_ARGS;
     }
+    od_epd_esp_raw_request(true);
     od_epd_cfg_raw_cmd(data, len);
+    od_epd_esp_raw_request(false);
     return 0;
 }
 
@@ -487,7 +492,9 @@ extern "C" int opendisplay_display_spi_raw_data(const uint8_t *data, uint16_t le
     if (data == nullptr || len == 0u) {
         return -OD_ERR_SPI_RAW_BAD_ARGS;
     }
+    od_epd_esp_raw_request(true);
     od_epd_cfg_raw_data(data, len);
+    od_epd_esp_raw_request(false);
     return 0;
 }
 

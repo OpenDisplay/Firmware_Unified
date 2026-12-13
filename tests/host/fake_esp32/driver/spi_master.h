@@ -38,6 +38,8 @@ extern const spi_device_interface_config_t *fake_esp32_spi_active;
 extern void (*fake_esp32_spi_observe)(const spi_transaction_t *);
 extern esp_err_t fake_esp32_spi_rx_result;
 extern unsigned fake_esp32_spi_acquires;
+extern unsigned fake_esp32_spi_tx_attempts;
+extern unsigned fake_esp32_spi_fail_tx_at;
 esp_err_t spi_bus_initialize(spi_host_device_t host, const spi_bus_config_t *cfg, int dma);
 esp_err_t spi_bus_free(spi_host_device_t host);
 esp_err_t spi_bus_add_device(spi_host_device_t host, const spi_device_interface_config_t *cfg,

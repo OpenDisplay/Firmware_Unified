@@ -1680,9 +1680,9 @@ target_compile_definitions(od_esp32_panel_read_test PRIVATE
     OD_CAP_PANEL_CANDIDATES=1 OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
+add_test(NAME esp32_panel_fault COMMAND od_esp32_panel_read_test fault)
 
-foreach(candidates 0 1)
-    set(target od_esp32_panel_candidates_${candidates}_test)
+function(od_esp32_panel_test target candidates)
     add_executable(${target} esp32_panel_candidates_test.cpp
         ../../targets/esp32-idf/src/od_display_esp.cpp
         ../../shared/core/od_color.c
@@ -1706,8 +1706,20 @@ foreach(candidates 0 1)
     endif()
     target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${target} PRIVATE -Wl,--gc-sections)
+endfunction()
+foreach(candidates 0 1)
+    set(target od_esp32_panel_candidates_${candidates}_test)
+    od_esp32_panel_test(${target} ${candidates})
     add_test(NAME esp32_panel_candidates_${candidates} COMMAND ${target})
 endforeach()
+od_esp32_panel_test(od_esp32_raw_fault_test 1)
+target_sources(od_esp32_raw_fault_test PRIVATE
+    fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/hal/od_hal_gpio.c
+    ../../targets/esp32-idf/src/od_epd_esp.cpp)
+target_compile_definitions(od_esp32_raw_fault_test PRIVATE OD_TEST_REAL_PANEL=1)
+add_test(NAME esp32_raw_fault COMMAND od_esp32_raw_fault_test raw-fault)
+add_test(NAME esp32_panel_fault_power COMMAND od_esp32_panel_candidates_1_test fault-power)
 add_test(NAME esp32_raw_busy_during_upload COMMAND od_esp32_panel_candidates_1_test upload-busy)
 add_test(NAME esp32_raw_close_for_unswitched_sd COMMAND od_esp32_panel_candidates_1_test upload-sd)
 add_test(NAME esp32_raw_slideshow_identity COMMAND od_esp32_panel_candidates_1_test raw-identity)
