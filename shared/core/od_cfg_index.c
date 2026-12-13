@@ -9,28 +9,19 @@
 #include "od_hal_nvs.h"
 #include "od_log.h"
 
-struct cfg_index {
-    od_cfg_entry_t entries[OD_CFG_INDEX_MAX];
-    uint8_t count;
-#if OD_CAP_PANEL_CANDIDATES
-    uint8_t alt_count;
-    uint8_t alt_dropped[32]; /* one bit per display instance */
-#endif
-};
-
-static struct cfg_index s_index;
+static od_cfg_index_snapshot_t s_index;
 static uint32_t s_blob_len;
 static uint32_t s_gen;
 
 #if OD_CAP_PANEL_CANDIDATES
 /* Default entries grow from the front. Alternate entries use the remaining slots from
  * the back so that even interleaved wrappers cannot displace a default entry. */
-static bool alt_dropped(const struct cfg_index *index, uint8_t instance)
+static bool alt_dropped(const od_cfg_index_snapshot_t *index, uint8_t instance)
 {
     return (index->alt_dropped[instance / 8u] & (1u << (instance % 8u))) != 0u;
 }
 
-static void drop_alt(struct cfg_index *index, uint8_t instance, od_cfg_index_inspection_t *inspection)
+static void drop_alt(od_cfg_index_snapshot_t *index, uint8_t instance, od_cfg_index_inspection_t *inspection)
 {
     if (inspection != NULL) {
         inspection->overflow = true;
@@ -179,7 +170,7 @@ static bool read_entry_identity(const struct cfg_source *source, od_cfg_entry_t 
 }
 
 #if OD_CAP_PANEL_CANDIDATES
-static void index_alt_entry(struct cfg_index *index, const od_cfg_entry_t *entry,
+static void index_alt_entry(od_cfg_index_snapshot_t *index, const od_cfg_entry_t *entry,
                             od_cfg_index_inspection_t *inspection)
 {
     const uint8_t sub_mask = entry->type == OD_PKT_DISPLAY_PANEL ? 0u :
@@ -240,7 +231,7 @@ static bool read_alt_entry(const struct cfg_source *source, const od_cfg_entry_t
 }
 #endif
 
-static bool default_drive_missing(const struct cfg_index *index, const od_cfg_entry_t *entry,
+static bool default_drive_missing(const od_cfg_index_snapshot_t *index, const od_cfg_entry_t *entry,
                                   enum od_cfg_lut_match lut_match)
 {
     const uint8_t disallowed_lut_bits = 0x70u |
@@ -269,7 +260,7 @@ static bool default_drive_missing(const struct cfg_index *index, const od_cfg_en
     return true;
 }
 
-static enum od_cfg_walk_status walk_index(const struct cfg_source *source, struct cfg_index *index,
+static enum od_cfg_walk_status walk_index(const struct cfg_source *source, od_cfg_index_snapshot_t *index,
                                            uint8_t instance, od_cfg_entry_t *candidate,
                                            enum od_cfg_lut_match lut_match,
                                            od_cfg_index_inspection_t *inspection, uint16_t *displays)
@@ -403,6 +394,43 @@ void od_cfg_index_build_checked(uint8_t instance, enum od_cfg_lut_match lut_matc
     *out = (od_cfg_index_inspection_t){0};
     (void)build_index(instance, &out->candidate, lut_match, out);
 }
+
+#if OD_CAP_IMGSTORE
+void od_cfg_index_snapshot(uint8_t instance, enum od_cfg_lut_match lut_match,
+                           od_cfg_index_snapshot_t *index, od_cfg_index_inspection_t *out)
+{
+    const uint32_t generation = od_config_store_generation();
+    struct cfg_source source = {0};
+
+    memset(index, 0, sizeof *index);
+    *out = (od_cfg_index_inspection_t){.generation = generation};
+    out->status = open_committed(&source);
+    if (out->status == OD_CFG_WALK_COMPLETE) {
+        out->status = walk_index(&source, index, instance, &out->candidate, lut_match, out, NULL);
+    }
+#if OD_CAP_PANEL_CANDIDATES
+    out->alternate_dropped = alt_dropped(index, instance);
+#endif
+    if ((generation & 1u) != 0u || generation != od_config_store_generation()) {
+        out->status = OD_CFG_WALK_CHANGED;
+    }
+}
+
+const od_cfg_entry_t *od_cfg_snapshot_entry(const od_cfg_index_snapshot_t *index, uint8_t instance,
+                                             bool alternate, unsigned i)
+{
+    const od_cfg_entry_t *e = NULL;
+    if (!alternate && i < index->count) {
+        e = &index->entries[i];
+    }
+#if OD_CAP_PANEL_CANDIDATES
+    if (alternate && i < index->alt_count && !alt_dropped(index, instance)) {
+        e = &index->entries[OD_CFG_INDEX_MAX - 1u - i];
+    }
+#endif
+    return e != NULL && e->instance == instance ? e : NULL;
+}
+#endif
 
 int od_cfg_index_count(void) { return (int)s_index.count; }
 
@@ -545,7 +573,7 @@ static uint8_t pack_map(const uint8_t map[4])
     return (uint8_t)(map[0] | (map[1] << 2) | (map[2] << 4) | (map[3] << 6));
 }
 
-static const od_cfg_entry_t *indexed_panel(const struct cfg_index *index, uint8_t instance)
+static const od_cfg_entry_t *indexed_panel(const od_cfg_index_snapshot_t *index, uint8_t instance)
 {
     for (unsigned i = 0u; i < index->count; ++i) {
         const od_cfg_entry_t *e = &index->entries[i];
@@ -601,6 +629,22 @@ bool od_cfg_frame_identity_bytes(const struct DisplayConfig *d, od_mut_span_t ou
     return true;
 }
 
+#if OD_CAP_IMGSTORE
+bool od_cfg_frame_identity_from_panel(const struct DisplayConfig *display,
+                                     const od_cfg_entry_t *panel, od_mut_span_t out)
+{
+    const struct cfg_source source = {0};
+    uint8_t map[4] = {0};
+    if (!od_span_has(od_mut_span_const(out), OD_CFG_FRAME_IDENTITY_SIZE) ||
+        (map_variable(display->color_scheme) &&
+         !read_map(&source, panel, display->color_scheme, display->panel_ic_type, map))) {
+        return false;
+    }
+    frame_identity(display, pack_map(map), out);
+    return true;
+}
+#endif
+
 uint32_t od_cfg_frame_identity(const struct DisplayConfig *d)
 {
     uint8_t identity[OD_CFG_FRAME_IDENTITY_SIZE];
@@ -655,7 +699,7 @@ bool od_cfg_frame_evidence(const struct DisplayConfig *display, enum od_cfg_lut_
                            od_cfg_frame_evidence_t *out)
 {
     struct cfg_source source = {0};
-    struct cfg_index index = {0};
+    od_cfg_index_snapshot_t index = {0};
     od_cfg_index_inspection_t inspection = {0};
     od_cfg_frame_evidence_t evidence = {.generation = generation};
 
@@ -682,7 +726,7 @@ bool od_cfg_frame_evidence(const struct DisplayConfig *display, enum od_cfg_lut_
 #if OD_CAP_IMGSTORE
 struct cfg_generation {
     struct cfg_source source;
-    struct cfg_index index;
+    od_cfg_index_snapshot_t index;
     uint16_t displays[OD_CONFIG_MAX_DISPLAYS];
     uint8_t instances[OD_CONFIG_MAX_DISPLAYS];
     od_cfg_entry_t panels[OD_CONFIG_MAX_DISPLAYS];
