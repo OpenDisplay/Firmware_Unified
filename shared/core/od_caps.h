@@ -44,6 +44,20 @@
 #define OD_RAW_STORE_CONTEXTS 0
 #endif
 
+/* Board-defined store locations. SD sockets require a separate opt-in. */
+#ifndef OD_STORE_REGISTRY
+#define OD_STORE_REGISTRY 0
+#endif
+#ifndef OD_STORE_REGISTRY_SD
+#define OD_STORE_REGISTRY_SD 0
+#endif
+#ifndef OD_STORE_SD_EXCLUDED
+#define OD_STORE_SD_EXCLUDED 0
+#endif
+#if OD_STORE_REGISTRY_SD && (!OD_STORE_REGISTRY || OD_STORE_SD_EXCLUDED)
+#error "SD bindings require a registry on a target with SD support"
+#endif
+
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an
  * image store keeps routing both opcodes; ESP32 sets it without one, and there an entry naming

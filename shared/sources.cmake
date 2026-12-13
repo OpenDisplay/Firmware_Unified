@@ -329,6 +329,10 @@ set(OD_SHARED_SOURCES_APP_IMGSTORE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_slot_hint.c"
 )
 
+set(OD_SHARED_SOURCES_APP_STORE_REGISTRY
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_registry.c"
+)
+
 # APP_RAW_RECOVERY needs the dedicated recovery-key and owned raw-media hooks.
 set(OD_SHARED_SOURCES_APP_RAW_RECOVERY
     "${CMAKE_CURRENT_LIST_DIR}/core/od_raw_recovery.c"
