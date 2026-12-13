@@ -6,6 +6,9 @@
 #include "od_config_store.h"
 #include "od_flash_nor.h"
 #include "od_log.h"
+#if OD_IMGSTORE_GROUPS
+#include "od_raw_recovery.h"
+#endif
 #include "od_shuffle.h"
 #include "od_slideshow.h"
 #include "opendisplay_protocol.h"
@@ -85,6 +88,690 @@ static bool erase_range(uint32_t addr, uint32_t bytes)
     return true;
 }
 
+#if OD_IMGSTORE_GROUPS
+#define GROUP_MAGIC 0x314D444Fu  /* "ODM1" */
+#define GROUP_HEADER_SIZE 32u
+
+_Static_assert(GROUP_HEADER_SIZE <= HDR_SIZE && HDR_SIZE <= OD_NOR_PAGE_SIZE,
+               "Group header must fit the slot header reservation");
+
+typedef enum {
+    GROUP_IDLE = 0,
+    GROUP_LOCKED,
+    GROUP_WRITE,
+    GROUP_VERIFY_WRITE,
+    GROUP_WRITE_READY,
+    GROUP_VERIFY_REPLAY,
+    GROUP_REPLAY_READY,
+    GROUP_REPLAY,
+} group_phase_t;
+
+static struct {
+    od_raw_media_t media;
+    od_imgstore_group_t desc;
+    group_phase_t phase;
+    uint32_t lease;
+    uint32_t offset;
+    uint32_t crc;
+    od_span_t pending;
+    uint32_t checkpoints[OD_IMGSTORE_GROUP_MAX_PASSES];
+    bool pixels_ok;
+} s_group;
+
+static uint32_t s_group_lease;
+
+static void group_release(void)
+{
+    memset(&s_group, 0, sizeof s_group);
+    od_raw_app_release();
+}
+
+static bool group_owned(uint32_t lease)
+{
+    return lease != 0u && lease == s_group.lease && s_group.phase != GROUP_IDLE;
+}
+
+static bool group_acquire(bool explicit_erase)
+{
+    if (!s_info.mounted || s_w.active || s_group.phase != GROUP_IDLE || !od_raw_app_acquire()) {
+        return false;
+    }
+    s_group.phase = GROUP_LOCKED;
+    s_group.media = od_raw_app_probe();
+    const od_raw_media_t *m = &s_group.media;
+
+    if (m->continuity == 0u || m->medium == 0u || m->length != s_info.capacity ||
+        m->start > m->capacity || m->length > m->capacity - m->start ||
+        m->start % OD_NOR_SECTOR_SIZE != 0u ||
+        (m->proof != OD_RAW_MEDIA_IDENTIFIED &&
+         !(explicit_erase && m->fixed && m->proof == OD_RAW_MEDIA_ORDINARY_ONLY))) {
+        group_release();
+        return false;
+    }
+    if (++s_group_lease == 0u) {
+        ++s_group_lease;
+    }
+    s_group.lease = s_group_lease;
+    return true;
+}
+
+static bool group_media_current(void)
+{
+    od_raw_app_service();
+    const od_raw_media_t current = od_raw_app_probe();
+    const od_raw_media_t *bound = &s_group.media;
+
+    return s_info.mounted && current.proof == bound->proof && current.medium == bound->medium &&
+           current.continuity == bound->continuity && current.fixed == bound->fixed &&
+           current.start == bound->start && current.length == bound->length &&
+           current.capacity == bound->capacity &&
+           memcmp(current.board, bound->board, sizeof current.board) == 0 &&
+           memcmp(current.serial, bound->serial, sizeof current.serial) == 0;
+}
+
+static bool group_slot_range(uint8_t index)
+{
+    const uint32_t first = SB_SECTORS * OD_NOR_SECTOR_SIZE;
+
+    return s_info.mounted && index < s_info.slot_count && s_info.capacity > first &&
+           s_info.slot_stride >= OD_NOR_SECTOR_SIZE &&
+           s_info.slot_stride % OD_NOR_SECTOR_SIZE == 0u &&
+           index < (s_info.capacity - first) / s_info.slot_stride;
+}
+
+static bool group_valid(const od_imgstore_group_t *g)
+{
+    return g != NULL && g->passes >= 2u && g->passes <= OD_IMGSTORE_GROUP_MAX_PASSES &&
+           group_slot_range(g->head) && g->passes <= s_info.slot_count - g->head &&
+           group_slot_range((uint8_t)(g->head + g->passes - 1u)) &&
+           g->width != 0u && g->height != 0u && g->frame_bytes != 0u &&
+           g->frame_bytes <= s_info.slot_stride - HDR_SIZE &&
+           g->frame_bytes <= UINT32_MAX / g->passes;
+}
+
+static bool group_same(const od_imgstore_group_t *a, const od_imgstore_group_t *b)
+{
+    return a->head == b->head && a->passes == b->passes && a->mode == b->mode &&
+           a->scheme == b->scheme && a->width == b->width && a->height == b->height &&
+           a->frame_bytes == b->frame_bytes && a->digest == b->digest && a->key == b->key;
+}
+
+static bool group_read_at(uint32_t address, od_mut_span_t out)
+{
+    if (!od_mut_span_valid(out) || out.n == 0u || address > s_info.capacity ||
+        out.n > s_info.capacity - address) {
+        return false;
+    }
+    if (s_group.phase == GROUP_IDLE) {
+        return od_flash_nor_read(address, out.p, (uint32_t)out.n);
+    }
+    return group_media_current() && od_raw_app_read(s_group.media.start + address, out);
+}
+
+static bool group_header(uint8_t index, uint8_t out[HDR_SIZE])
+{
+    return group_slot_range(index) &&
+           group_read_at(slot_addr(index), od_mut_span_make(out, HDR_SIZE));
+}
+
+static bool group_all_erased(od_span_t bytes)
+{
+    for (size_t i = 0; i < bytes.n; ++i) {
+        if (bytes.p[i] != 0xFFu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool group_magic(uint32_t magic)
+{
+    /* Torn ODM1 can retain erased bits. A prefix also consistent with torn ODSL
+     * keeps the ordinary store's recovery rules. */
+    return (magic & GROUP_MAGIC) == GROUP_MAGIC && (magic & HDR_MAGIC) != HDR_MAGIC;
+}
+
+static bool group_decode(uint8_t index, const uint8_t h[HDR_SIZE], od_imgstore_group_t *out)
+{
+    const od_imgstore_group_t g = {
+        .head = h[24], .passes = h[6], .mode = h[25], .scheme = h[5],
+        .width = (uint16_t)(h[8] | (h[9] << 8)),
+        .height = (uint16_t)(h[10] | (h[11] << 8)),
+        .frame_bytes = get32(h + 12), .digest = get32(h + 16), .key = get32(h + 20),
+    };
+
+    if (get32(h) != GROUP_MAGIC || h[4] != OD_SLOT_VALID || h[26] != 0u || h[27] != 0u ||
+        get32(h + 28) != od_imgstore_crc32(0u, h, 28u) ||
+        !group_all_erased(od_span_make(h + GROUP_HEADER_SIZE, HDR_SIZE - GROUP_HEADER_SIZE)) ||
+        !group_valid(&g) || h[7] >= g.passes || index != g.head + h[7]) {
+        return false;
+    }
+    *out = g;
+    return true;
+}
+
+static od_imgstore_group_kind_t group_classify(uint8_t index, const uint8_t h[HDR_SIZE],
+                                                od_imgstore_group_t *out)
+{
+    od_imgstore_group_t g;
+
+    if (!group_magic(get32(h))) {
+        return OD_IMGSTORE_GROUP_ORDINARY;
+    }
+    if (!group_decode(index, h, &g)) {
+        return OD_IMGSTORE_GROUP_BAD;
+    }
+    for (uint8_t j = 0; j < g.passes; ++j) {
+        const uint8_t member = (uint8_t)(g.head + j);
+        uint8_t other_header[HDR_SIZE];
+        od_imgstore_group_t other;
+
+        if (member == index) {
+            continue;
+        }
+        if (!group_header(member, other_header)) {
+            return OD_IMGSTORE_GROUP_IO;
+        }
+        if (!group_decode(member, other_header, &other) || !group_same(&g, &other)) {
+            return index == g.head ? OD_IMGSTORE_GROUP_BAD : OD_IMGSTORE_GROUP_ORPHAN;
+        }
+    }
+    if (out != NULL) {
+        *out = g;
+    }
+    return index == g.head ? OD_IMGSTORE_GROUP_HEAD : OD_IMGSTORE_GROUP_MEMBER;
+}
+
+static od_imgstore_group_kind_t group_inspect(uint8_t index, od_imgstore_group_t *out)
+{
+    uint8_t h[HDR_SIZE];
+
+    return group_header(index, h) ? group_classify(index, h, out) : OD_IMGSTORE_GROUP_IO;
+}
+
+od_imgstore_group_kind_t od_imgstore_group_inspect(uint8_t index, od_imgstore_group_t *out)
+{
+    return s_group.phase == GROUP_IDLE && !s_w.active ? group_inspect(index, out)
+                                                       : OD_IMGSTORE_GROUP_IO;
+}
+
+bool od_imgstore_group_allows_ordinary(uint8_t index)
+{
+    const od_imgstore_group_kind_t kind = od_imgstore_group_inspect(index, NULL);
+    return kind == OD_IMGSTORE_GROUP_ORDINARY || kind == OD_IMGSTORE_GROUP_ORPHAN;
+}
+
+static bool group_erase_verified(uint32_t address, uint32_t bytes)
+{
+    uint8_t block[64];
+
+    for (uint32_t off = 0; off < bytes; off += OD_NOR_SECTOR_SIZE) {
+        const uint32_t sector = address + off;
+        const bool erased = s_group.phase == GROUP_IDLE
+                          ? od_flash_nor_erase_sector_sync(sector, ERASE_TIMEOUT_MS)
+                          : group_media_current() && od_raw_app_erase_sector(s_group.media.start + sector);
+        if (!erased) {
+            return false;
+        }
+        for (uint32_t part = 0; part < OD_NOR_SECTOR_SIZE; part += sizeof block) {
+            if (!group_read_at(address + off + part, od_mut_span_make(block, sizeof block)) ||
+                !group_all_erased(od_span_make(block, sizeof block))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool group_destination_available(const od_imgstore_group_t *g)
+{
+    uint8_t h[HDR_SIZE];
+    od_imgstore_group_t found;
+
+    if (!group_header(g->head, h)) {
+        return false;
+    }
+    const od_imgstore_group_kind_t head_kind = group_classify(g->head, h, &found);
+    if (head_kind == OD_IMGSTORE_GROUP_HEAD) {
+        return found.passes == g->passes;
+    }
+
+    for (uint8_t j = 0; j < g->passes; ++j) {
+        const uint8_t index = (uint8_t)(g->head + j);
+
+        if (j != 0u && !group_header(index, h)) {
+            return false;
+        }
+        const od_imgstore_group_kind_t kind = j == 0u ? head_kind
+                                                      : group_classify(index, h, NULL);
+        if (kind == OD_IMGSTORE_GROUP_ORPHAN) {
+            continue;
+        }
+        if (kind != OD_IMGSTORE_GROUP_ORDINARY ||
+            (get32(h) == HDR_MAGIC && h[4] != OD_SLOT_FREE && h[4] != OD_SLOT_WRITING)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool od_imgstore_group_can_begin(const od_imgstore_group_t *desc)
+{
+    return !s_w.active && s_group.phase == GROUP_IDLE && group_valid(desc) &&
+           group_destination_available(desc);
+}
+
+bool od_imgstore_group_begin(const od_imgstore_group_t *desc, uint32_t *lease)
+{
+    bool ok = false;
+
+    if (lease == NULL || !od_imgstore_group_can_begin(desc) || !group_acquire(false)) {
+        return false;
+    }
+    /* Recheck under the acquired medium and configuration hold before the first erase. */
+    if (!group_destination_available(desc)) {
+        goto cleanup;
+    }
+#if OD_CAP_SLIDESHOW
+    for (uint8_t j = 0; j < desc->passes; ++j) {
+        od_slideshow_slot_changed((uint8_t)(desc->head + j));
+    }
+#endif
+    if (!group_erase_verified(slot_addr(desc->head), s_info.slot_stride)) {
+        goto cleanup;
+    }
+    s_group.desc = *desc;
+    s_group.phase = GROUP_WRITE;
+    *lease = s_group.lease;
+    ok = true;
+
+cleanup:
+    if (!ok) {
+        group_release();
+    }
+    return ok;
+}
+
+static uint32_t group_total(void)
+{
+    return s_group.desc.frame_bytes * s_group.desc.passes;
+}
+
+static uint32_t group_payload_addr(uint32_t offset)
+{
+    const od_imgstore_group_t *g = &s_group.desc;
+    const uint8_t index = (uint8_t)(g->head + offset / g->frame_bytes);
+
+    return slot_addr(index) + HDR_SIZE + offset % g->frame_bytes;
+}
+
+static uint32_t group_read_size(uint32_t offset, size_t available)
+{
+    const uint32_t frame = s_group.desc.frame_bytes;
+    const uint32_t left = frame - offset % frame;
+    const uint32_t limit = left < OD_NOR_PAGE_SIZE ? left : OD_NOR_PAGE_SIZE;
+
+    return available < limit ? (uint32_t)available : limit;
+}
+
+static bool group_program(uint32_t address, od_span_t bytes)
+{
+    return group_media_current() && od_raw_app_program_page(s_group.media.start + address, bytes);
+}
+
+bool od_imgstore_group_write(uint32_t lease, od_span_t bytes)
+{
+    if (!group_owned(lease) || s_group.phase != GROUP_WRITE) {
+        return false;
+    }
+    if (!od_span_valid(bytes) || bytes.n == 0u || bytes.n > group_total() - s_group.offset) {
+        group_release();
+        return false;
+    }
+    const uint32_t frame = s_group.desc.frame_bytes;
+    while (bytes.n != 0u) {
+        const uint32_t in_pass = s_group.offset % frame;
+        const uint32_t addr = group_payload_addr(s_group.offset);
+        const uint32_t page_room = OD_NOR_PAGE_SIZE - addr % OD_NOR_PAGE_SIZE;
+        uint32_t take = frame - in_pass;
+        od_span_t chunk;
+
+        if (in_pass == 0u && s_group.offset != 0u &&
+            !group_erase_verified(addr - HDR_SIZE, s_info.slot_stride)) {
+            group_release();
+            return false;
+        }
+        if (take > page_room) {
+            take = page_room;
+        }
+        if (take > bytes.n) {
+            take = (uint32_t)bytes.n;
+        }
+        if (!od_span_split(bytes, take, &chunk, &bytes) || !group_program(addr, chunk)) {
+            group_release();
+            return false;
+        }
+        s_group.crc = od_imgstore_crc32(s_group.crc, chunk.p, take);
+        s_group.offset += take;
+    }
+    return true;
+}
+
+static void group_scan_reset(group_phase_t phase)
+{
+    s_group.phase = phase;
+    s_group.offset = 0u;
+    s_group.crc = 0u;
+    s_group.pending = od_span_none();
+    s_group.pixels_ok = true;
+}
+
+bool od_imgstore_group_verify_begin(uint32_t lease)
+{
+    if (!group_owned(lease) || s_group.phase != GROUP_WRITE) {
+        return false;
+    }
+    if (s_group.offset != group_total() || s_group.crc != s_group.desc.digest) {
+        group_release();
+        return false;
+    }
+    group_scan_reset(GROUP_VERIFY_WRITE);
+    return true;
+}
+
+bool od_imgstore_group_replay_begin(const od_imgstore_group_t *expected, uint32_t *lease)
+{
+    od_imgstore_group_t observed;
+
+    if (lease == NULL || !group_valid(expected) || !group_acquire(false)) {
+        return false;
+    }
+    if (group_inspect(expected->head, &observed) != OD_IMGSTORE_GROUP_HEAD ||
+        !group_same(expected, &observed)) {
+        group_release();
+        return false;
+    }
+    s_group.desc = observed;
+    group_scan_reset(GROUP_VERIFY_REPLAY);
+    *lease = s_group.lease;
+    return true;
+}
+
+static bool group_scanning(void)
+{
+    return s_group.phase == GROUP_VERIFY_WRITE || s_group.phase == GROUP_VERIFY_REPLAY ||
+           s_group.phase == GROUP_REPLAY;
+}
+
+static void group_scan_failed(void)
+{
+    if (s_group.phase == GROUP_REPLAY) {
+        /* Keep the source pinned until the caller has stopped the panel and unwound. */
+        s_group.phase = GROUP_LOCKED;
+    } else {
+        group_release();
+    }
+}
+
+od_imgstore_group_step_t od_imgstore_group_next(uint32_t lease, od_mut_span_t scratch,
+                                               od_imgstore_group_chunk_t *out)
+{
+    if (out == NULL) {
+        return OD_IMGSTORE_GROUP_ERROR;
+    }
+    *out = (od_imgstore_group_chunk_t){ 0 };
+    if (!group_owned(lease) || !group_scanning() || s_group.pending.n != 0u ||
+        !od_mut_span_valid(scratch) || scratch.n == 0u) {
+        return OD_IMGSTORE_GROUP_ERROR;
+    }
+    if (s_group.offset == group_total()) {
+        if (!s_group.pixels_ok || s_group.crc != s_group.desc.digest || !group_media_current()) {
+            group_scan_failed();
+            return OD_IMGSTORE_GROUP_ERROR;
+        }
+        if (s_group.phase == GROUP_VERIFY_WRITE) {
+            s_group.phase = GROUP_WRITE_READY;
+        } else if (s_group.phase == GROUP_VERIFY_REPLAY) {
+            s_group.phase = GROUP_REPLAY_READY;
+        }
+        return OD_IMGSTORE_GROUP_DONE;
+    }
+
+    const uint32_t frame = s_group.desc.frame_bytes;
+    const uint8_t pass = (uint8_t)(s_group.offset / frame);
+    const uint32_t take = group_read_size(s_group.offset, scratch.n);
+    const bool pass_end = (s_group.offset + take) % frame == 0u;
+
+    if (!group_read_at(group_payload_addr(s_group.offset), od_mut_span_make(scratch.p, take)) ||
+        (s_group.phase == GROUP_REPLAY && pass_end &&
+         od_imgstore_crc32(s_group.crc, scratch.p, take) != s_group.checkpoints[pass])) {
+        group_scan_failed();
+        return OD_IMGSTORE_GROUP_ERROR;
+    }
+    s_group.pending = od_span_make(scratch.p, take);
+    *out = (od_imgstore_group_chunk_t){
+        .bytes = s_group.pending, .offset = s_group.offset,
+        .pass = pass, .pass_end = pass_end,
+    };
+    return OD_IMGSTORE_GROUP_CHUNK;
+}
+
+bool od_imgstore_group_accept(uint32_t lease, bool pixels_ok)
+{
+    if (!group_owned(lease) || !group_scanning() || s_group.pending.n == 0u) {
+        return false;
+    }
+    if ((!pixels_ok && s_group.phase == GROUP_REPLAY) || !group_media_current()) {
+        group_scan_failed();
+        return false;
+    }
+    const uint32_t take = (uint32_t)s_group.pending.n;
+    const uint32_t end = s_group.offset + take;
+    const uint32_t crc = od_imgstore_crc32(s_group.crc, s_group.pending.p, take);
+    const uint32_t frame = s_group.desc.frame_bytes;
+
+    if (end % frame == 0u) {
+        const uint32_t pass = end / frame - 1u;
+        if (s_group.phase == GROUP_REPLAY && crc != s_group.checkpoints[pass]) {
+            group_scan_failed();
+            return false;
+        }
+        if (s_group.phase == GROUP_VERIFY_REPLAY) {
+            s_group.checkpoints[pass] = crc;
+        }
+    }
+    s_group.pixels_ok = s_group.pixels_ok && pixels_ok;
+    s_group.offset = end;
+    s_group.crc = crc;
+    s_group.pending = od_span_none();
+    return true;
+}
+
+bool od_imgstore_group_replay_start(uint32_t lease)
+{
+    od_imgstore_group_t observed;
+
+    if (!group_owned(lease) || s_group.phase != GROUP_REPLAY_READY) {
+        return false;
+    }
+    if (group_inspect(s_group.desc.head, &observed) != OD_IMGSTORE_GROUP_HEAD ||
+        !group_same(&s_group.desc, &observed)) {
+        group_release();
+        return false;
+    }
+    group_scan_reset(GROUP_REPLAY);
+    return true;
+}
+
+void od_imgstore_group_abort(uint32_t lease)
+{
+    if (group_owned(lease)) {
+        group_release();
+    }
+}
+
+typedef enum {
+    GROUP_CHECK_IO = 0,
+    GROUP_CHECK_MATCH,
+    GROUP_CHECK_MISMATCH,
+} group_check_t;
+
+static void group_encode_header(uint8_t j, uint8_t h[HDR_SIZE])
+{
+    const od_imgstore_group_t *g = &s_group.desc;
+
+    memset(h, 0xFF, HDR_SIZE);
+    put32(h, GROUP_MAGIC);
+    h[4] = OD_SLOT_VALID;
+    h[5] = g->scheme;
+    h[6] = g->passes;
+    h[7] = j;
+    h[8] = (uint8_t)g->width;
+    h[9] = (uint8_t)(g->width >> 8);
+    h[10] = (uint8_t)g->height;
+    h[11] = (uint8_t)(g->height >> 8);
+    put32(h + 12, g->frame_bytes);
+    put32(h + 16, g->digest);
+    put32(h + 20, g->key);
+    h[24] = g->head;
+    h[25] = g->mode;
+    h[26] = 0u;
+    h[27] = 0u;
+    put32(h + 28, od_imgstore_crc32(0u, h, 28u));
+}
+
+static group_check_t group_check_header(uint8_t j, const uint8_t expected[HDR_SIZE])
+{
+    uint8_t h[HDR_SIZE];
+
+    if (!group_header((uint8_t)(s_group.desc.head + j), h)) {
+        return GROUP_CHECK_IO;
+    }
+    return memcmp(h, expected, sizeof h) == 0 ? GROUP_CHECK_MATCH : GROUP_CHECK_MISMATCH;
+}
+
+static group_check_t group_check_publication(od_mut_span_t scratch)
+{
+    uint32_t offset = 0u;
+    uint32_t crc = 0u;
+    uint8_t h[HDR_SIZE];
+
+    for (uint8_t j = 0; j < s_group.desc.passes; ++j) {
+        group_encode_header(j, h);
+        const group_check_t check = group_check_header(j, h);
+        if (check != GROUP_CHECK_MATCH) {
+            return check;
+        }
+    }
+    while (offset < group_total()) {
+        const uint32_t take = group_read_size(offset, scratch.n);
+
+        if (!group_read_at(group_payload_addr(offset), od_mut_span_make(scratch.p, take))) {
+            return GROUP_CHECK_IO;
+        }
+        crc = od_imgstore_crc32(crc, scratch.p, take);
+        offset += take;
+    }
+    if (!group_media_current()) {
+        return GROUP_CHECK_IO;
+    }
+    return crc == s_group.desc.digest ? GROUP_CHECK_MATCH : GROUP_CHECK_MISMATCH;
+}
+
+od_imgstore_group_result_t od_imgstore_group_finish(uint32_t lease, od_mut_span_t scratch)
+{
+    uint8_t h[HDR_SIZE];
+    od_imgstore_group_result_t result = OD_IMGSTORE_GROUP_FAILED;
+
+    if (!group_owned(lease) || s_group.phase != GROUP_WRITE_READY) {
+        return result;
+    }
+    if (!od_mut_span_valid(scratch) || scratch.n == 0u) {
+        goto cleanup;
+    }
+    const uint8_t head = s_group.desc.head;
+    for (uint8_t j = 1u; j < s_group.desc.passes; ++j) {
+        group_encode_header(j, h);
+        if (!group_program(slot_addr((uint8_t)(head + j)), od_span_make(h, sizeof h)) ||
+            group_check_header(j, h) != GROUP_CHECK_MATCH) {
+            goto cleanup;
+        }
+    }
+
+    group_encode_header(0u, h);
+    result = OD_IMGSTORE_GROUP_UNCERTAIN;
+    if (!group_program(slot_addr(head), od_span_make(h, sizeof h))) {
+        goto cleanup;
+    }
+    const group_check_t check = group_check_publication(scratch);
+    if (check == GROUP_CHECK_MATCH) {
+        result = OD_IMGSTORE_GROUP_COMMITTED;
+    } else if (check == GROUP_CHECK_MISMATCH &&
+               group_erase_verified(slot_addr(head), OD_NOR_SECTOR_SIZE)) {
+        result = OD_IMGSTORE_GROUP_FAILED;
+    }
+
+cleanup:
+    group_release();
+    return result;
+}
+
+static bool group_erase_one(uint8_t index)
+{
+    if (!group_acquire(true)) {
+        return false;
+    }
+    const od_imgstore_group_kind_t kind = group_inspect(index, NULL);
+    bool ok = false;
+
+    if (kind != OD_IMGSTORE_GROUP_IO && kind != OD_IMGSTORE_GROUP_MEMBER) {
+#if OD_CAP_SLIDESHOW
+        od_slideshow_slot_changed(index);
+#endif
+        ok = group_erase_verified(slot_addr(index), s_info.slot_stride);
+    }
+    group_release();
+    return ok;
+}
+
+static bool group_erase_all(void)
+{
+    bool named = false;
+    bool ok = true;
+
+    if (s_group.phase != GROUP_IDLE) {
+        return false;
+    }
+    for (uint8_t i = 0; i < s_info.slot_count; ++i) {
+        uint8_t h[HDR_SIZE];
+
+        if (!group_header(i, h)) {
+            return false;
+        }
+        if (group_magic(get32(h))) {
+            named = true;
+            break;
+        }
+    }
+    if (named && !group_acquire(true)) {
+        return false;
+    }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_media_changed();
+#endif
+    for (uint8_t i = 0; i < s_info.slot_count; ++i) {
+        if (!group_slot_range(i) || !group_erase_verified(slot_addr(i), OD_NOR_SECTOR_SIZE)) {
+            ok = false;
+            break;
+        }
+    }
+    if (named) {
+        group_release();
+    }
+    return ok;
+}
+#endif
+
 static bool write_superblock(uint32_t identity_crc)
 {
     uint8_t sb[32];
@@ -105,6 +792,11 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
     uint8_t sb[32];
     od_flash_nor_info_t nor;
 
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return false;
+    }
+#endif
     memset(&s_info, 0, sizeof s_info);
     memset(&s_w, 0, sizeof s_w);
 
@@ -184,6 +876,11 @@ cleanup:
 
 void od_imgstore_unmount(void)
 {
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return;
+    }
+#endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_media_changed();
 #endif
@@ -194,7 +891,16 @@ void od_imgstore_unmount(void)
 
 const od_imgstore_info_t *od_imgstore_status(void) { return &s_info; }
 
-bool od_imgstore_storing(void) { return s_w.active; }
+bool od_imgstore_storing(void)
+{
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase == GROUP_WRITE || s_group.phase == GROUP_VERIFY_WRITE ||
+        s_group.phase == GROUP_WRITE_READY) {
+        return true;
+    }
+#endif
+    return s_w.active;
+}
 
 static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
 {
@@ -207,6 +913,34 @@ static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
         return false;
     }
     memset(out, 0, sizeof *out);
+#if OD_IMGSTORE_GROUPS
+    if (group_magic(get32(h))) {
+        od_imgstore_group_t g;
+        const od_imgstore_group_kind_t kind = group_classify(index, h, &g);
+
+        if (kind == OD_IMGSTORE_GROUP_IO) {
+            return false;
+        }
+        if (kind == OD_IMGSTORE_GROUP_MEMBER) {
+            out->state = OD_FLASH_SLOT_MEMBER;
+        } else if (kind == OD_IMGSTORE_GROUP_ORPHAN) {
+            out->state = OD_SLOT_WRITING;
+            out->digest = UINT32_MAX;
+        } else {
+            /* The ordinary slot API has no mode qualification or verified draw lease. */
+            out->state = OD_SLOT_BAD;
+            if (kind == OD_IMGSTORE_GROUP_HEAD) {
+                out->colour_scheme = g.scheme;
+                out->width = g.width;
+                out->height = g.height;
+                out->pass_count = g.passes;
+                out->payload_len = g.frame_bytes * g.passes;
+                out->digest = g.digest;
+            }
+        }
+        return true;
+    }
+#endif
     if (get32(&h[0]) != HDR_MAGIC) {
         out->state = OD_SLOT_FREE;
         return true;
@@ -238,6 +972,11 @@ static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 {
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return false;
+    }
+#endif
     const bool ok = read_slot(index, out);
 #if OD_CAP_SLIDESHOW
     od_slideshow_observe_slot(index, ok ? out : NULL);
@@ -249,6 +988,11 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 uint8_t od_imgstore_playable(od_mut_span_t mask)
 {
     const uint8_t count = s_info.slot_count;
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return 0u;
+    }
+#endif
     if (!s_info.mounted || s_w.active || !od_mut_span_valid(mask) ||
         mask.n < OD_SHUFFLE_BYTES(count)) {
         return 0u;
@@ -269,6 +1013,15 @@ bool od_imgstore_erase(uint8_t index)
     if (!s_info.mounted || index >= s_info.slot_count || s_w.active) {
         return false;
     }
+#if OD_IMGSTORE_GROUPS
+    const od_imgstore_group_kind_t kind = od_imgstore_group_inspect(index, NULL);
+    if (kind == OD_IMGSTORE_GROUP_IO || kind == OD_IMGSTORE_GROUP_MEMBER) {
+        return false;
+    }
+    if (kind != OD_IMGSTORE_GROUP_ORDINARY) {
+        return group_erase_one(index);
+    }
+#endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_slot_changed(index);
 #endif
@@ -280,12 +1033,16 @@ bool od_imgstore_erase_all(void)
     if (!s_info.mounted || s_w.active) {
         return false;
     }
+#if OD_IMGSTORE_GROUPS
+    return group_erase_all();
+#else
     for (uint8_t i = 0; i < s_info.slot_count; i++) {
         if (!erase_range(slot_addr(i), OD_NOR_SECTOR_SIZE)) {
             return false;
         }
     }
     return true;
+#endif
 }
 
 bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins)
@@ -294,6 +1051,11 @@ bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins)
     const uint32_t start = SB_SECTORS * OD_NOR_SECTOR_SIZE;
     bool ok = false;
 
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return false;
+    }
+#endif
     if (s_w.active) {
         return false;
     }
@@ -317,6 +1079,11 @@ bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
         payload_len == 0u || payload_len > s_info.slot_stride - HDR_SIZE) {
         return false;
     }
+#if OD_IMGSTORE_GROUPS
+    if (!od_imgstore_group_allows_ordinary(index)) {
+        return false;
+    }
+#endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_slot_changed(index);
 #endif

@@ -73,6 +73,47 @@ foreach(img IN ITEMS 1 0)
     add_test(NAME action${sfx} COMMAND od_action${sfx}_test)
 endforeach()
 
+# Exercise the actual firmware profile with the same include and compiler settings for
+# successful and forbidden builds. A broken include path must not satisfy the rejection.
+set(imgstore_groups_probe "${CMAKE_CURRENT_BINARY_DIR}/imgstore_groups_profile_probe.c")
+file(WRITE "${imgstore_groups_probe}" [=[
+#include "od_imgstore.h"
+
+_Static_assert(OD_IMGSTORE_GROUPS == EXPECT_GROUPS, "unexpected group-store default");
+
+int main(void) { return 0; }
+]=])
+
+function(od_check_imgstore_groups name expect)
+    try_compile(compiled "${CMAKE_CURRENT_BINARY_DIR}/${name}" "${imgstore_groups_probe}"
+        CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${OD_SHARED_INCLUDE_DIRS}"
+        COMPILE_DEFINITIONS ${ARGN}
+        OUTPUT_VARIABLE output)
+    if(expect AND NOT compiled)
+        message(FATAL_ERROR "${name} unexpectedly rejected the raw store:
+${output}")
+    elseif(NOT expect AND
+           (compiled OR NOT output MATCHES "OD_IMGSTORE_GROUPS is excluded from this profile"))
+        message(FATAL_ERROR "${name} did not reject the opt-in through the profile guard:
+${output}")
+    endif()
+endfunction()
+
+if(NOT "OD_IMGSTORE_GROUPS_EXCLUDED=1" IN_LIST OD_PROFILE_SILABS)
+    message(FATAL_ERROR "OD_PROFILE_SILABS must explicitly exclude raw slot groups")
+endif()
+set(imgstore_silabs_definitions ${OD_PROFILE_SILABS})
+list(TRANSFORM imgstore_silabs_definitions PREPEND "-D")
+od_check_imgstore_groups(imgstore_groups_default TRUE -DEXPECT_GROUPS=0)
+od_check_imgstore_groups(imgstore_groups_opt_in TRUE -DEXPECT_GROUPS=1 -DOD_IMGSTORE_GROUPS=1)
+od_check_imgstore_groups(imgstore_groups_explicitly_allowed TRUE -DEXPECT_GROUPS=1
+    -DOD_IMGSTORE_GROUPS=1 -DOD_IMGSTORE_GROUPS_EXCLUDED=0)
+od_check_imgstore_groups(imgstore_groups_silabs_default TRUE -DEXPECT_GROUPS=0 ${imgstore_silabs_definitions})
+od_check_imgstore_groups(imgstore_groups_silabs_excluded FALSE -DEXPECT_GROUPS=1
+    -DOD_IMGSTORE_GROUPS=1 ${imgstore_silabs_definitions})
+unset(imgstore_silabs_definitions)
+unset(imgstore_groups_probe)
+
 # od_imgstore + od_flash_nor over a simulated SPI NOR (the od_hal_spi seam), both header
 # layouts: default, and the write-once layout the Nordic XIAO (Puya P25Q16H) build uses.
 foreach(wo IN ITEMS 0 1)
@@ -81,12 +122,21 @@ foreach(wo IN ITEMS 0 1)
     else()
         set(sfx "")
     endif()
-    add_executable(od_imgstore_nor${sfx}_test imgstore_nor_test.c od_log_test_stub.c
-        ${OD_SHARED_CORE}/od_imgstore.c ${OD_SHARED_CORE}/od_flash_nor.c)
-    target_link_libraries(od_imgstore_nor${sfx}_test od_shared)
-    target_compile_definitions(od_imgstore_nor${sfx}_test PRIVATE
-        OD_IMGSTORE_WRITE_ONCE_HEADER=${wo})
-    add_test(NAME imgstore_nor${sfx} COMMAND od_imgstore_nor${sfx}_test)
+    foreach(groups IN ITEMS 0 1)
+        set(store_fixture imgstore_nor${sfx})
+        if(groups)
+            string(APPEND store_fixture "_groups")
+        endif()
+        add_executable(od_${store_fixture}_test imgstore_nor_test.c od_log_test_stub.c
+            ${OD_SHARED_CORE}/od_imgstore.c ${OD_SHARED_CORE}/od_flash_nor.c)
+        target_link_libraries(od_${store_fixture}_test od_shared)
+        target_compile_definitions(od_${store_fixture}_test PRIVATE
+            OD_IMGSTORE_WRITE_ONCE_HEADER=${wo})
+        if(groups)
+            target_compile_definitions(od_${store_fixture}_test PRIVATE OD_IMGSTORE_GROUPS=1)
+        endif()
+        add_test(NAME ${store_fixture} COMMAND od_${store_fixture}_test)
+    endforeach()
 endforeach()
 
 # The shared CMD_DRIVE_WRITE_START (0x0085) and CMD_SPI_RAW (0x0084) handlers over real

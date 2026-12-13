@@ -23,6 +23,24 @@
 #include "od_hal_spi.h"
 #include "od_store.h"
 
+#ifndef OD_IMGSTORE_GROUPS
+#define OD_IMGSTORE_GROUPS 0
+#endif
+
+#ifndef OD_IMGSTORE_GROUPS_EXCLUDED
+#define OD_IMGSTORE_GROUPS_EXCLUDED 0
+#endif
+
+#if OD_IMGSTORE_GROUPS != 0 && OD_IMGSTORE_GROUPS != 1
+#error "OD_IMGSTORE_GROUPS must be 0 or 1"
+#endif
+#if OD_IMGSTORE_GROUPS_EXCLUDED != 0 && OD_IMGSTORE_GROUPS_EXCLUDED != 1
+#error "OD_IMGSTORE_GROUPS_EXCLUDED must be 0 or 1"
+#endif
+#if OD_IMGSTORE_GROUPS && OD_IMGSTORE_GROUPS_EXCLUDED
+#error "OD_IMGSTORE_GROUPS is excluded from this profile"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -66,6 +84,80 @@ bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len
 
 /* CRC-32 of a payload, for a host that wants to predict a digest before uploading. */
 uint32_t od_imgstore_crc32(uint32_t crc, const uint8_t *data, uint32_t len);
+
+#if OD_IMGSTORE_GROUPS
+#define OD_IMGSTORE_GROUP_MAX_PASSES 8u
+
+typedef struct {
+    uint32_t frame_bytes;
+    uint32_t digest;
+    uint32_t key;
+    uint16_t width;
+    uint16_t height;
+    uint8_t head;
+    uint8_t mode;
+    uint8_t passes;
+    uint8_t scheme;
+} od_imgstore_group_t;
+
+typedef enum {
+    OD_IMGSTORE_GROUP_IO = 0,
+    OD_IMGSTORE_GROUP_ORDINARY,
+    OD_IMGSTORE_GROUP_HEAD,
+    OD_IMGSTORE_GROUP_MEMBER,
+    OD_IMGSTORE_GROUP_ORPHAN,
+    OD_IMGSTORE_GROUP_BAD,
+} od_imgstore_group_kind_t;
+
+typedef enum {
+    OD_IMGSTORE_GROUP_ERROR = 0,
+    OD_IMGSTORE_GROUP_CHUNK,
+    OD_IMGSTORE_GROUP_DONE,
+} od_imgstore_group_step_t;
+
+typedef enum {
+    OD_IMGSTORE_GROUP_FAILED = 0,
+    OD_IMGSTORE_GROUP_COMMITTED,
+    OD_IMGSTORE_GROUP_UNCERTAIN,
+} od_imgstore_group_result_t;
+
+typedef struct {
+    od_span_t bytes;
+    uint32_t offset;
+    uint8_t pass;
+    bool pass_end;
+} od_imgstore_group_chunk_t;
+
+/* Inspect physical metadata without notifying the slideshow or qualifying the mode.
+ * The descriptor is available for HEAD and MEMBER. A read failure yields IO. */
+od_imgstore_group_kind_t od_imgstore_group_inspect(uint8_t index, od_imgstore_group_t *out);
+bool od_imgstore_group_allows_ordinary(uint8_t index);
+
+/* The caller supplies independently qualified mode and pixel rules, and holds the
+ * config generation for the lifetime of the lease. The adapter must acquire the same
+ * physical medium and range as the mounted NOR and retain it until release.
+ * Unmount is ignored while the lease is active. Finish or abort before unmounting. */
+bool od_imgstore_group_can_begin(const od_imgstore_group_t *desc);
+bool od_imgstore_group_begin(const od_imgstore_group_t *desc, uint32_t *lease);
+bool od_imgstore_group_write(uint32_t lease, od_span_t bytes);
+bool od_imgstore_group_verify_begin(uint32_t lease);
+bool od_imgstore_group_replay_begin(const od_imgstore_group_t *expected, uint32_t *lease);
+
+/* Each CHUNK borrows scratch until accept. Check the qualified pixel rules on those
+ * exact bytes and accept before advancing or passing a replay chunk to the panel.
+ * Chunks never cross a pass. Inspect DONE before starting replay or finishing a write.
+ * An invalid pixel in a preflight scan is recorded and rejects DONE after the full read.
+ * After starting playback, abort the lease after panel cleanup even on ERROR. */
+od_imgstore_group_step_t od_imgstore_group_next(uint32_t lease, od_mut_span_t scratch,
+                                               od_imgstore_group_chunk_t *out);
+bool od_imgstore_group_accept(uint32_t lease, bool pixels_ok);
+bool od_imgstore_group_replay_start(uint32_t lease);
+
+/* Finish publishes once after an accepted write scan. UNCERTAIN can leave a published
+ * head and requires inspection before retrying. Abort releases the current lease. */
+od_imgstore_group_result_t od_imgstore_group_finish(uint32_t lease, od_mut_span_t scratch);
+void od_imgstore_group_abort(uint32_t lease);
+#endif
 
 #ifdef __cplusplus
 }
