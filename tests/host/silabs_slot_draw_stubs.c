@@ -2,10 +2,12 @@
 
 #include "od_hal_radio.h"
 #include "fake_silabs.h"
+#include "od_action.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_dispatch.h"
 #include "od_epd_io_silabs.h"
+#include "od_flash_app.h"
 #include "od_sec2_app.h"
 #include "od_txq.h"
 #include "opendisplay_pipe.h"
@@ -72,6 +74,35 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
 void opendisplay_ble_health_served(void) { }
 uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
 uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
+
+void opendisplay_ble_process(void) { opendisplay_pipe_process(); }
+bool fake_silabs_slot_arm_on_action;
+uint32_t od_action_service(uint32_t now_ms)
+{
+    (void)now_ms;
+    if (fake_silabs_slot_arm_on_action) {
+        fake_silabs_slot_arm_on_action = false;
+        (void)od_display_from_slot_arm(0u);
+    }
+    return OD_ACTION_IDLE;
+}
+uint32_t od_action_next_delay(uint32_t now_ms) { (void)now_ms; return OD_ACTION_IDLE; }
+
+unsigned fake_silabs_slot_timer_starts;
+uint32_t sl_sleeptimer_get_max_ms32_conversion(void) { return UINT32_MAX; }
+sl_status_t sl_sleeptimer_stop_timer(sl_sleeptimer_timer_handle_t *handle)
+{
+    (void)handle;
+    return SL_STATUS_NOT_FOUND;
+}
+sl_status_t sl_sleeptimer_start_timer_ms(sl_sleeptimer_timer_handle_t *handle, uint32_t ms,
+                                        sl_sleeptimer_timer_callback_t callback, void *data,
+                                        uint8_t priority, uint16_t flags)
+{
+    (void)handle; (void)ms; (void)callback; (void)data; (void)priority; (void)flags;
+    ++fake_silabs_slot_timer_starts;
+    return SL_STATUS_OK;
+}
 
 void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) { (void)clock; (void)enable; }
 uint64_t SYSTEM_GetUnique(void) { return 0x0102030405060708ull; }

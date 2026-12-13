@@ -8,6 +8,7 @@
  * glue are fakes, the display file is the production one. */
 
 #include "fake_silabs.h"
+#include "app.h"
 #include "od_action.h"
 #include "od_cmd_test_ctx.h"
 #include "od_cmd_app.h"
@@ -31,12 +32,16 @@
 #include "opendisplay_constants.h"
 #include "opendisplay_pipe.h"
 #include "opendisplay_runtime.h"
+#include "sl_main_init.h"
+#include "sl_power_manager.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static unsigned s_checks, s_failures, s_slot_done;
 static unsigned s_adv_pauses, s_adv_resumes;
+extern bool fake_silabs_slot_arm_on_action;
+extern unsigned fake_silabs_slot_timer_starts;
 
 void opendisplay_ble_set_connectable(bool connectable)
 {
@@ -80,6 +85,7 @@ static bool s_fail_finish;
 static bool s_fault_on_finish;
 static bool s_bus_faulted;
 static bool s_fail_write;
+static bool s_fail_raw_begin;
 
 static bool panel_faulted(void) { return s_bus_faulted; }
 
@@ -153,7 +159,7 @@ bool od_epd_shim_raw_begin(uint8_t display_instance, uint8_t rotation_quarters, 
 {
     (void)display_instance; (void)rotation_quarters; (void)dc; (void)reset; (void)busy;
     (void)cs; (void)data; (void)clk; (void)run_panel_init;
-    return true;
+    return !s_fail_raw_begin;
 }
 void od_epd_shim_raw_cmd(uint8_t cmd, const uint8_t *data, uint32_t len)
 {
@@ -490,7 +496,8 @@ static void send_slot_command(uint8_t opcode, uint8_t slot)
 
 enum slot_flush_case {
     SLOT_BACKPRESSURE, SLOT_STACK_BACKLOG, SLOT_TIMEOUT, SLOT_LINK_LOSS,
-    SLOT_REPLACED, SLOT_ERASED, SLOT_INVALIDATED, SLOT_RAW_OPEN, SLOT_NO_REPORT, SLOT_LOCAL
+    SLOT_REPLACED, SLOT_ERASED, SLOT_INVALIDATED, SLOT_RAW_OPEN, SLOT_RAW_ERASED, SLOT_RAW_REFUSED,
+    SLOT_NO_REPORT, SLOT_LOCAL
 };
 static enum slot_flush_case s_flush_case;
 
@@ -518,8 +525,12 @@ static void advance_slot_flush(void)
         send_slot_command(CMD_FLASH_ERASE, 0u);
     } else if (s_flush_case == SLOT_INVALIDATED) {
         od_action_app_invalidate(false);
-    } else if (s_flush_case == SLOT_RAW_OPEN) {
-        check(opendisplay_display_spi_raw_open(false) == 0, "raw OPEN during the TX flush");
+    } else if (s_flush_case == SLOT_RAW_OPEN || s_flush_case == SLOT_RAW_ERASED ||
+               s_flush_case == SLOT_RAW_REFUSED) {
+        s_fail_raw_begin = s_flush_case == SLOT_RAW_REFUSED;
+        const int expected = s_fail_raw_begin ? -OD_ERR_SPI_RAW_PANEL : 0;
+        check(opendisplay_display_spi_raw_open(false) == expected, "raw OPEN during the TX flush");
+        s_fail_raw_begin = false;
     }
 }
 
@@ -537,6 +548,8 @@ static void test_slot_draw_waits_for_display_reply(void)
         { SLOT_ERASED,        1u, 2u, 2u, 0u },
         { SLOT_INVALIDATED,   1u, 2u, 1u, 0u },
         { SLOT_RAW_OPEN,      1u, 2u, 1u, 0u },
+        { SLOT_RAW_ERASED,    1u, 2u, 1u, 0u },
+        { SLOT_RAW_REFUSED,   1u, 2u, 1u, 1u },
         { SLOT_NO_REPORT,     0u, 0u, 1u, 1u },
         { SLOT_LOCAL,         0u, 1u, 0u, 1u },
     };
@@ -573,14 +586,26 @@ static void test_slot_draw_waits_for_display_reply(void)
         check(opendisplay_display_slot_pending() && od_txq_depth() == (backpressure ? 1u : 0u),
               "the draw is queued with the expected firmware TX backlog");
 
-        opendisplay_display_service();
-        opendisplay_display_service();
+        const bool raw_open = s_flush_case == SLOT_RAW_OPEN || s_flush_case == SLOT_RAW_ERASED;
+        if (raw_open || s_flush_case == SLOT_RAW_REFUSED) {
+            app_init_bt();
+            fake_silabs_slot_timer_starts = 0u;
+            app_process_action();
+            check(app_is_ok_to_sleep() && app_sleep_on_isr_exit() == SL_POWER_MANAGER_IGNORE &&
+                  fake_silabs_slot_timer_starts == 0u,
+                  "the real superloop schedules no wake after the flush interleaving");
+            app_process_action();
+            check(app_is_ok_to_sleep() && fake_silabs_slot_timer_starts == 0u,
+                  "another loop pass does not schedule polling for a blocked draw");
+        } else {
+            opendisplay_display_service();
+            opendisplay_display_service();
+        }
         check(fake_silabs_run_calls == cases[i].runs &&
               fake_silabs_resource_calls == cases[i].reports,
               "the flush advances the stack as needed and respects the deadline");
         check(od_txq_depth() == 0u && fake_silabs_delivered_n == cases[i].acks,
               "the requested command replies reached the fake stack");
-        const bool raw_open = s_flush_case == SLOT_RAW_OPEN;
         check(s_begin_calls == cases[i].draws && s_finish_calls == cases[i].draws &&
               opendisplay_display_slot_pending() == raw_open,
               "the service consumes the draw unless raw SPI took the panel");
@@ -589,15 +614,53 @@ static void test_slot_draw_waits_for_display_reply(void)
               "the panel reads the current slot and skips erased or invalidated requests");
 
         if (raw_open) {
-            opendisplay_display_spi_raw_close();
-            opendisplay_display_service();
-            check(s_finish_calls == 1u && !opendisplay_display_slot_pending(),
-                  "the queued draw runs after raw CLOSE");
+            const bool erased = s_flush_case == SLOT_RAW_ERASED;
+            const unsigned done = s_slot_done;
+            if (erased) {
+                send_slot_command(CMD_FLASH_ERASE, 0u);
+                check(s_slot.state != OD_SLOT_VALID && fake_silabs_delivered_n == 2u,
+                      "the media can change while raw SPI blocks the accepted draw");
+                sl_bt_msg_t close = { .header = sl_bt_evt_connection_closed_id };
+                opendisplay_pipe_handle_gatt_event(&close);
+                check(opendisplay_pipe_connection() == 0xFFu, "the link has closed");
+            } else {
+                opendisplay_display_spi_raw_close();
+                check(opendisplay_pipe_connection() == 7u, "raw CLOSE leaves the link open");
+            }
+            check(!opendisplay_display_spi_raw_is_open() && opendisplay_display_slot_pending(),
+                  "releasing raw preserves the accepted draw");
+            app_process_action();
+            app_process_action();
+            check(s_begin_calls == (erased ? 0u : 1u) && s_finish_calls == s_begin_calls &&
+                  s_read_index == (erased ? 0xFFu : 0u),
+                  "the superloop draws only if the slot is still valid");
+            check(s_slot_done == done + 1u && !opendisplay_display_slot_pending() &&
+                  app_is_ok_to_sleep(), "the superloop completes the job once and sleeps");
         }
         opendisplay_pipe_on_connection_closed();
     }
     s_slot1_valid = false;
     opendisplay_pipe_set_tx_report_available(true);
+}
+
+static void test_action_draw_requests_wake(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 8u, 2u);
+    app_init_bt();
+    fake_silabs_slot_timer_starts = 0u;
+    fake_silabs_slot_arm_on_action = true;
+
+    app_process_action();
+    check(opendisplay_display_slot_pending() && !opendisplay_display_spi_raw_is_open() &&
+          s_begin_calls == 0u, "action service queued a draw after display service ran");
+    check(!app_is_ok_to_sleep() && app_sleep_on_isr_exit() == SL_POWER_MANAGER_WAKEUP &&
+          fake_silabs_slot_timer_starts == 0u,
+          "a runnable draw requests an immediate pass without arming a timer");
+
+    app_process_action();
+    check(s_finish_calls == 1u && !opendisplay_display_slot_pending() && app_is_ok_to_sleep(),
+          "the requested pass completes the draw and returns to sleep");
 }
 
 static void test_slideshow_refresh(void)
@@ -840,6 +903,7 @@ int main(void)
     test_slot_draw_leaves_display_idle();
     test_slot_draw_preserves_preload();
     test_slot_draw_waits_for_display_reply();
+    test_action_draw_requests_wake();
     test_slideshow_refresh();
     test_slideshow_raw_session();
     test_slot_payload_read_failure();

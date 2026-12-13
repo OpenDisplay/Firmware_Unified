@@ -494,6 +494,8 @@ add_test(NAME silabs_purge COMMAND od_silabs_purge_test)
 add_executable(od_silabs_slot_draw_test
     silabs_slot_draw_test.c
     silabs_slot_draw_stubs.c
+    ../../targets/efr32bg22-slc/app.c
+    ../../targets/efr32bg22-slc/app_bm.c
     ../../shared/core/od_slideshow.c
     ../../targets/efr32bg22-slc/od_cmd_silabs.c
     ${OD_SHARED_SOURCES_APP_FLASH_RAW}
