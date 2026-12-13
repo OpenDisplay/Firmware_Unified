@@ -2,6 +2,8 @@
 #define FAKE_ESP_ERR_H
 #include "fake_esp32.h"
 #define ESP_ERR_NOT_SUPPORTED 0x106
+#define ESP_ERR_INVALID_RESPONSE 0x108
+#define ESP_ERR_INVALID_CRC 0x109
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -7,6 +7,7 @@
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_master.h"
+#include "esp_err.h"
 #include "esp_private/esp_gpio_reserve.h"
 #include "ff.h"
 #include "diskio_impl.h"
@@ -210,8 +211,13 @@ DRESULT card_read(BYTE, BYTE *buf, DWORD sector, UINT count)
     while (count != 0u) {
         od_watchdog_app_service();
         const UINT step = count < chunk ? count : chunk;
-        if (card_detect_lost() ||
-            sdmmc_read_sectors(&s_mount->card, buf, sector, step) != ESP_OK) {
+        esp_err_t err = card_detect_lost() ? ESP_FAIL :
+                        sdmmc_read_sectors(&s_mount->card, buf, sector, step);
+        if ((err == ESP_ERR_INVALID_CRC || err == ESP_ERR_INVALID_RESPONSE) &&
+            !card_detect_lost()) {
+            err = sdmmc_read_sectors(&s_mount->card, buf, sector, step);
+        }
+        if (err != ESP_OK) {
             s_mount->read_failed = true;
             return RES_ERROR;
         }

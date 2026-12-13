@@ -3,6 +3,7 @@
 #include "ff.h"
 #include "od_cardstore.h"
 #include "od_claim_mode.h"
+#include "od_odf.h"
 #include "od_sd_esp.h"
 
 #include <algorithm>
@@ -170,8 +171,10 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
 {
     validate(file);
     *read = 0;
-    if (!call("read")) return FR_DISK_ERR;
-    auto &data = static_cast<File *>(file->entry)->data;
+    const auto &entry = *static_cast<File *>(file->entry);
+    if (!call("read") || entry.fail_read ||
+        (entry.fail_payload_read && file->pos >= OD_ODF_HEADER_SIZE)) return FR_DISK_ERR;
+    const auto &data = entry.data;
     *read = std::min<size_t>(bytes, data.size() - file->pos);
     std::memcpy(dst, data.data() + file->pos, *read);
     // Leave matching bytes in the unread tail to exercise the length check independently of CRC.

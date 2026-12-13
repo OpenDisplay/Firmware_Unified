@@ -117,6 +117,7 @@ void od_hal_delay_us(uint32_t) { std::abort(); }
 int od_hal_gpio_read(uint8_t) { std::abort(); }
 esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *, size_t, size_t) { std::abort(); }
 esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t) { std::abort(); }
+esp_err_t sdmmc_get_status(sdmmc_card_t *) { std::abort(); }
 void od_flash_store_wake() {}
 void od_flash_store_sleep() {}
 bool od_display_active(void) { return display; }

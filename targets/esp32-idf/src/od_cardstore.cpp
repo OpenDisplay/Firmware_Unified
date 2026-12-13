@@ -219,7 +219,7 @@ bool read_slot(uint8_t index, od_store_slot_t &slot)
 
 void observe(uint8_t index, const od_store_slot_t *slot)
 {
-    if (slot == nullptr || slot->state != OD_SLOT_VALID) candidate(index, false);
+    candidate(index, slot != nullptr && slot->state == OD_SLOT_VALID);
 #if OD_CAP_SLIDESHOW
     od_slideshow_observe_slot(index, slot);
 #endif

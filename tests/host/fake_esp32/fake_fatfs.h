@@ -12,6 +12,8 @@ struct File {
     std::vector<uint8_t> data;
     bool directory = false;
     bool read_only = false;
+    bool fail_read = false;
+    bool fail_payload_read = false;
 };
 struct Volume {
     std::map<std::string, File> files;
