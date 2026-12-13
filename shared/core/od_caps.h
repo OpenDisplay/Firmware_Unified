@@ -48,6 +48,12 @@
 #ifndef OD_STORE_REGISTRY
 #define OD_STORE_REGISTRY 0
 #endif
+#ifndef OD_STORE_CONFIG_BINDINGS
+#define OD_STORE_CONFIG_BINDINGS 0
+#endif
+#if OD_STORE_CONFIG_BINDINGS && !OD_STORE_REGISTRY
+#error "Configured storage bindings require a registry"
+#endif
 #ifndef OD_STORE_REGISTRY_SD
 #define OD_STORE_REGISTRY_SD 0
 #endif
