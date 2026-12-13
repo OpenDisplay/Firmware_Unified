@@ -233,6 +233,10 @@ void list()
     assert(command(od_cmd_app_flash_list, {224}) == OD_CMD_OK && replies.back().size() == 99);
     expect(od_cmd_app_flash_list, {240}, {0, 0x48, 0});
     expect(od_cmd_app_flash_list, {255}, {0, 0x48, 0});
+    assert(state(239) == OD_SLOT_VALID);
+    od_store_slot_t out;
+    assert(!od_store_slot(240, &out));
+    idle();
 
     for (unsigned i = 0; i < 19u; ++i) {
         auto changed = valid;
@@ -1464,6 +1468,62 @@ void sleep_identity()
     idle();
 }
 
+#if OD_STORE_REGISTRY && OD_STORE_REGISTRY_SD
+void conflict_reload()
+{
+    for (bool retained : {false, true}) {
+        setup();
+        const auto file = image();
+        put(slot3, file);
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        displayServicePendingSlot();
+        assert(draws == 1 && od_slideshow_panel_slot() == 3);
+        if (!retained) {
+            od_flash_store_wake();
+            assert(od_store_status()->mounted && owns_bus());
+            // Config replacement yields the existing SD mount before applying new pins.
+            od_sd_esp_yield();
+            od_flash_store_sleep();
+        }
+        idle();
+
+        const auto raw_before = flash;
+        const unsigned mounts_before = mounts;
+        const unsigned calls_before = call_count;
+        globalConfig.flash_configs[1] = globalConfig.flash_configs[0];
+        ++globalConfig.flash_configs[1].cs_pin;
+        globalConfig.flash_config_count = 2;
+        displayReloadStore(retained);
+        assert(!owns_bus());
+        assert(od_slideshow_panel_slot() == (retained ? 3u : OD_SLIDESHOW_NONE));
+
+        info_unmounted();
+        expect(od_cmd_app_flash_list, {}, {255, 0x48});
+        expect(od_cmd_app_flash_erase, {255}, {255, 0x49});
+        assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && !displaySlotPending());
+        assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+        assert(mounts == mounts_before && call_count == calls_before);
+        assert(flash == raw_before && card.files.at(slot3).data == file);
+
+        if (!retained) {
+            // Model the physical adapter's refusal to open a conflicting socket.
+            card.usable = false;
+            flash.front() = 0;
+            assert(!od_store_esp_erase_partition());
+            assert(flash.front() == 0xff && call_count == calls_before);
+            assert(card.files.at(slot3).data == file);
+            card.usable = true;
+            idle();
+        }
+
+        globalConfig.flash_config_count = 1;
+        displayReloadStore(retained);
+        assert(state(3) == OD_SLOT_VALID);
+        idle();
+    }
+}
+#endif
+
 od_cmd_result_t config_write()
 {
     return command([](const od_cmd_ctx_t *ctx, od_span_t) {
@@ -1904,6 +1964,9 @@ int main(int argc, char **argv)
     else if (test == "cache_many_read_errors") cache_many_read_errors();
     else if (test == "remount") remount();
     else if (test == "sleep_identity") sleep_identity();
+#if OD_STORE_REGISTRY && OD_STORE_REGISTRY_SD
+    else if (test == "conflict_reload") conflict_reload();
+#endif
     else if (test == "sleep_identity_dropped") sleep_identity_dropped();
     else if (test == "reset") reset_store();
     else if (test == "interrupted") panel_interrupts_upload();

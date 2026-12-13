@@ -1718,25 +1718,55 @@ else()
                    "UNFUZZED in this build")
 endif()
 
+# Telink still defines its profile in the target build.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/CMakeLists.txt"
+    telink_sd_exclusion REGEX "^[ ]+OD_STORE_SD_EXCLUDED=1$")
+if(NOT telink_sd_exclusion OR NOT "OD_STORE_SD_EXCLUDED=1" IN_LIST OD_PROFILE_SILABS)
+    message(FATAL_ERROR "BG22 and Telink must exclude SD sockets")
+endif()
+set(sd_probe "${CMAKE_CURRENT_BINARY_DIR}/registry_sd_probe.c")
+file(WRITE "${sd_probe}" "#include \"od_caps.h\"\nint main(void) { return 0; }\n")
+try_compile(sd_allowed "${CMAKE_CURRENT_BINARY_DIR}/registry_sd_excluded" "${sd_probe}"
+    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${OD_SHARED_INCLUDE_DIRS}"
+    COMPILE_DEFINITIONS -DOD_STORE_SD_EXCLUDED=1 -DOD_STORE_REGISTRY=1 -DOD_STORE_REGISTRY_SD=1
+    OUTPUT_VARIABLE sd_output)
+if(sd_allowed OR NOT sd_output MATCHES "SD bindings require a registry on a target with SD support")
+    message(FATAL_ERROR "SD opt-in was not rejected by the profile guard: ${sd_output}")
+endif()
+
+foreach(profile IN ITEMS raw sd silabs)
+    set(target od_store_registry_${profile}_test)
+    add_executable(${target} store_registry_test.c ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_include_directories(${target} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1)
+    add_test(NAME store_registry_${profile} COMMAND ${target})
+endforeach()
+target_compile_definitions(od_store_registry_sd_test PRIVATE OD_STORE_REGISTRY_SD=1)
+target_compile_definitions(od_store_registry_silabs_test PRIVATE ${OD_PROFILE_SILABS})
+
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
-add_executable(od_esp32_imgstore_test esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp
-    ../../targets/esp32-idf/src/od_cardstore.cpp
-    ../../shared/core/od_slideshow.c
-    ../../targets/esp32-idf/src/od_action_app_esp.cpp
-    ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
-    ../../targets/esp32-idf/src/od_store_esp.cpp
-    ${OD_SHARED_SOURCES_APP_IMGSTORE}
-    ${OD_SHARED_SOURCES_APP_FLASH}
-    ${OD_SHARED_SOURCES_APP_ODF}
-    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
-    ../../shared/core/od_cfg_index.c
-    nvs_empty_test_stub.c
-    od_log_test_stub.c)
-target_include_directories(od_esp32_imgstore_test PRIVATE
-    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
-target_compile_definitions(od_esp32_imgstore_test PRIVATE
-    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1)
-target_link_libraries(od_esp32_imgstore_test od_shared)
+function(od_add_esp32_imgstore_test target)
+    add_executable(${target} esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp
+        ../../targets/esp32-idf/src/od_cardstore.cpp
+        ../../shared/core/od_slideshow.c
+        ../../targets/esp32-idf/src/od_action_app_esp.cpp
+        ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+        ../../targets/esp32-idf/src/od_store_esp.cpp
+        ${OD_SHARED_SOURCES_APP_IMGSTORE}
+        ${OD_SHARED_SOURCES_APP_FLASH}
+        ${OD_SHARED_SOURCES_APP_ODF}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        ../../shared/core/od_cfg_index.c
+        nvs_empty_test_stub.c
+        od_log_test_stub.c)
+    target_include_directories(${target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1)
+    target_link_libraries(${target} od_shared)
+endfunction()
+
+od_add_esp32_imgstore_test(od_esp32_imgstore_test)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
 add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
@@ -1886,6 +1916,17 @@ function(od_add_cardstore_test target)
     target_link_options(${target} PRIVATE -Wl,--gc-sections)
     target_link_libraries(${target} PRIVATE od_shared)
 endfunction()
+
+od_add_esp32_imgstore_test(od_esp32_imgstore_registry_test)
+od_add_cardstore_test(od_esp32_cardstore_registry_test)
+foreach(target IN ITEMS od_esp32_imgstore_registry_test od_esp32_cardstore_registry_test)
+    target_sources(${target} PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+endforeach()
+add_test(NAME esp32_imgstore_registry COMMAND od_esp32_imgstore_registry_test)
+foreach(card_test IN ITEMS list cache deferred_boot reset nor_upload_warm conflict_reload)
+    add_test(NAME esp32_cardstore_registry_${card_test} COMMAND od_esp32_cardstore_registry_test ${card_test})
+endforeach()
 
 od_add_cardstore_test(od_esp32_cardstore_test)
 od_add_cardstore_test(od_esp32_cardstore_guard_test)
