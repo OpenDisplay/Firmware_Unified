@@ -209,6 +209,79 @@ od_imgstore_group_result_t od_imgstore_group_finish(uint32_t lease, od_mut_span_
 void od_imgstore_group_abort(uint32_t lease);
 #endif
 
+#if OD_RAW_STORE_CONTEXTS
+#include "od_flash_nor.h"
+#include "od_imgstore_state.h"
+
+/* The storage owner serializes calls and reserves a single context for each
+ * route. Use zero-initialized contexts and keep them at a stable address.
+ * The adapter resolves an initialized NOR device from a trusted board route.
+ * Keep the route, device and header policy stable while mounted. If group
+ * support is enabled, the raw adapter for that route must prove the same
+ * chip and whole-device image area under its group lease. */
+const od_flash_nor_device_t *od_imgstore_ctx_app_device(uint8_t route);
+
+/* The caller supplies the known header policy and full replay identity.
+ * Inspect and mount read the existing geometry. Mount accepts compatible
+ * media only. The storage owner separately admits the medium for mutation. */
+od_imgstore_inspection_t od_imgstore_ctx_inspect(uint8_t route, uint32_t identity_crc,
+                                                 uint32_t slot_payload_max, bool write_once);
+bool od_imgstore_ctx_mount(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t identity_crc,
+                           uint32_t slot_payload_max, bool write_once);
+/* Finish or abort active operations first. The board owns the NOR lifecycle. */
+bool od_imgstore_ctx_unmount(od_imgstore_ctx_t *ctx);
+const od_imgstore_info_t *od_imgstore_ctx_status(const od_imgstore_ctx_t *ctx);
+
+bool od_imgstore_ctx_storing(od_imgstore_ctx_t *ctx);
+bool od_imgstore_ctx_slot(od_imgstore_ctx_t *ctx, uint8_t index, od_imgstore_slot_t *out);
+#if OD_CAP_SLIDESHOW
+uint8_t od_imgstore_ctx_playable(od_imgstore_ctx_t *ctx, od_mut_span_t mask);
+#endif
+bool od_imgstore_ctx_erase(od_imgstore_ctx_t *ctx, uint8_t index);
+bool od_imgstore_ctx_erase_all(od_imgstore_ctx_t *ctx);
+bool od_imgstore_ctx_begin(od_imgstore_ctx_t *ctx, uint8_t index, uint16_t w, uint16_t h,
+                           uint8_t scheme, uint8_t passes, uint32_t payload_len);
+bool od_imgstore_ctx_write(od_imgstore_ctx_t *ctx, od_span_t data);
+bool od_imgstore_ctx_finish(od_imgstore_ctx_t *ctx, uint32_t *digest_out);
+void od_imgstore_ctx_abort(od_imgstore_ctx_t *ctx);
+bool od_imgstore_ctx_read(od_imgstore_ctx_t *ctx, uint8_t index, uint32_t offset, od_mut_span_t dst);
+
+#if OD_IMGSTORE_GROUPS
+od_imgstore_group_kind_t od_imgstore_ctx_group_inspect(od_imgstore_ctx_t *ctx, uint8_t index,
+                                                       od_imgstore_group_t *out);
+#if OD_CAP_SLOT_HINTS
+od_imgstore_group_kind_t od_imgstore_ctx_group_inspect_playable(od_imgstore_ctx_t *ctx, uint8_t index,
+                                                                bool host_recheck,
+                                                                od_imgstore_group_t *out);
+#endif
+bool od_imgstore_ctx_group_allows_ordinary(od_imgstore_ctx_t *ctx, uint8_t index);
+od_imgstore_group_dest_t od_imgstore_ctx_group_destination(od_imgstore_ctx_t *ctx, uint8_t head,
+                                                           uint8_t passes);
+uint32_t od_imgstore_ctx_group_frame_capacity(od_imgstore_ctx_t *ctx);
+bool od_imgstore_ctx_group_can_begin(od_imgstore_ctx_t *ctx, const od_imgstore_group_t *desc);
+bool od_imgstore_ctx_group_begin(od_imgstore_ctx_t *ctx, const od_imgstore_group_t *desc,
+                                 uint32_t *lease);
+bool od_imgstore_ctx_group_write(od_imgstore_ctx_t *ctx, uint32_t lease, od_span_t bytes);
+bool od_imgstore_ctx_group_verify_begin(od_imgstore_ctx_t *ctx, uint32_t lease);
+bool od_imgstore_ctx_group_replay_begin(od_imgstore_ctx_t *ctx, const od_imgstore_group_t *expected,
+                                        uint32_t *lease);
+od_imgstore_group_step_t od_imgstore_ctx_group_next(od_imgstore_ctx_t *ctx, uint32_t lease,
+                                                    od_mut_span_t scratch,
+                                                    od_imgstore_group_chunk_t *out);
+bool od_imgstore_ctx_group_accept(od_imgstore_ctx_t *ctx, uint32_t lease, bool pixels_ok);
+#if OD_CAP_SLOT_HINTS
+bool od_imgstore_ctx_group_accept_checked(od_imgstore_ctx_t *ctx, uint32_t lease,
+                                          uint32_t invalid_offset, uint8_t code);
+#endif
+bool od_imgstore_ctx_group_replay_start(od_imgstore_ctx_t *ctx, uint32_t lease);
+void od_imgstore_ctx_group_abort(od_imgstore_ctx_t *ctx, uint32_t lease);
+od_imgstore_group_result_t od_imgstore_ctx_group_finish(od_imgstore_ctx_t *ctx, uint32_t lease,
+                                                        od_mut_span_t scratch);
+bool od_imgstore_ctx_slot_inspect(od_imgstore_ctx_t *ctx, uint8_t index, od_imgstore_slot_t *out,
+                                  od_imgstore_group_kind_t *kind, od_imgstore_group_t *group);
+#endif
+#endif /* OD_RAW_STORE_CONTEXTS */
+
 #ifdef __cplusplus
 }
 #endif

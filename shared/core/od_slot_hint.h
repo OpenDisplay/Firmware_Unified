@@ -38,6 +38,22 @@ typedef struct {
 #endif
 } od_slot_hint_identity_t;
 
+typedef struct {
+    uint32_t digests[OD_SLOT_HINT_ENTRIES];
+    uint32_t keys[OD_SLOT_HINT_ENTRIES];
+    uint8_t heads[OD_SLOT_HINT_ENTRIES];
+    uint8_t count;
+    od_slot_hint_identity_t identity;
+    uint32_t generation;
+    bool bound;
+#if OD_SLOT_HINT_PERSIST
+    bool imported;
+#if OD_RAW_STORE_CONTEXTS
+    uint8_t route;
+#endif
+#endif
+} od_slot_hint_ctx_t;
+
 /* The store/config owner serializes all calls, including flush, with storage
  * mutation. Bind only after independently proving the physical selection and
  * the checked config. Lookup additionally requires a fresh structural match.
@@ -58,6 +74,21 @@ bool od_slot_hint_clear(void);
  * budgeted idle slot. It serializes current state, with no pending write. */
 bool od_slot_hint_flush(void);
 
+#if OD_RAW_STORE_CONTEXTS
+/* Initialize before use. Each live context needs its own stable persistence
+ * route. The same serialization and binding rules apply to these operations. */
+void od_slot_hint_ctx_init(od_slot_hint_ctx_t *ctx, uint8_t route);
+void od_slot_hint_ctx_bind(od_slot_hint_ctx_t *ctx, const od_slot_hint_identity_t *identity,
+                          uint32_t generation);
+bool od_slot_hint_ctx_contains(const od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest,
+                              uint32_t key);
+void od_slot_hint_ctx_record(od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest, uint32_t key);
+bool od_slot_hint_ctx_retire(od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest, uint32_t key);
+bool od_slot_hint_ctx_invalidate(od_slot_hint_ctx_t *ctx, uint8_t first, uint8_t count);
+bool od_slot_hint_ctx_clear(od_slot_hint_ctx_t *ctx);
+bool od_slot_hint_ctx_flush(const od_slot_hint_ctx_t *ctx);
+#endif
+
 #if OD_SLOT_HINT_PERSIST
 typedef enum {
     OD_SLOT_HINT_IO,
@@ -74,6 +105,10 @@ typedef enum {
  * invalidation. */
 od_slot_hint_read_t od_slot_hint_app_read(od_mut_span_t out);
 bool od_slot_hint_app_replace(od_span_t bytes, bool required);
+#if OD_RAW_STORE_CONTEXTS
+od_slot_hint_read_t od_slot_hint_ctx_app_read(uint8_t route, od_mut_span_t out);
+bool od_slot_hint_ctx_app_replace(uint8_t route, od_span_t bytes, bool required);
+#endif
 
 /* Full config identity stable across boot, checked under the config hold. */
 bool od_slot_hint_app_config_fingerprint(uint32_t generation, uint32_t *out);

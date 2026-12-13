@@ -8,18 +8,7 @@
 _Static_assert(OD_SLOT_HINT_ENTRIES == 1u || OD_SLOT_HINT_ENTRIES == 4u,
                "hint capacity is one or four entries");
 
-static struct {
-    uint32_t digests[OD_SLOT_HINT_ENTRIES];
-    uint32_t keys[OD_SLOT_HINT_ENTRIES];
-    uint8_t heads[OD_SLOT_HINT_ENTRIES];
-    uint8_t count;
-    od_slot_hint_identity_t identity;
-    uint32_t generation;
-    bool bound;
-#if OD_SLOT_HINT_PERSIST
-    bool imported;
-#endif
-} s_hints;
+static od_slot_hint_ctx_t s_hints;
 
 static bool same_identity(const od_slot_hint_identity_t *a, const od_slot_hint_identity_t *b)
 {
@@ -58,14 +47,14 @@ static bool in_range(uint8_t head, uint8_t first, uint8_t count)
     return head >= first && (unsigned)(head - first) < count;
 }
 
-static void remove_at(uint8_t index)
+static void remove_at(od_slot_hint_ctx_t *ctx, uint8_t index)
 {
-    for (uint8_t i = index; i + 1u < s_hints.count; ++i) {
-        s_hints.heads[i] = s_hints.heads[i + 1u];
-        s_hints.digests[i] = s_hints.digests[i + 1u];
-        s_hints.keys[i] = s_hints.keys[i + 1u];
+    for (uint8_t i = index; i + 1u < ctx->count; ++i) {
+        ctx->heads[i] = ctx->heads[i + 1u];
+        ctx->digests[i] = ctx->digests[i + 1u];
+        ctx->keys[i] = ctx->keys[i + 1u];
     }
-    --s_hints.count;
+    --ctx->count;
 }
 
 #if OD_SLOT_HINT_PERSIST
@@ -89,24 +78,24 @@ static void put32(uint8_t *p, uint32_t value)
     p[3] = (uint8_t)(value >> 24);
 }
 
-static void encode(uint8_t *record)
+static void encode(const od_slot_hint_ctx_t *ctx, uint8_t *record)
 {
     memset(record, 0, OD_SLOT_HINT_RECORD_BYTES);
     record[0] = 2u;
-    record[1] = s_hints.identity.medium;
-    record[2] = s_hints.count;
+    record[1] = ctx->identity.medium;
+    record[2] = ctx->count;
     record[3] = OD_SLOT_HINT_ENTRIES;
-    memcpy(record + 4, s_hints.identity.board, OD_SLOT_HINT_ID_SIZE);
-    memcpy(record + 20, s_hints.identity.serial, OD_SLOT_HINT_ID_SIZE);
-    put32(record + 36, s_hints.identity.start);
-    put32(record + 40, s_hints.identity.length);
-    put32(record + 44, s_hints.identity.config_crc);
-    memcpy(record + 48, s_hints.identity.owner, OD_SLOT_HINT_ID_SIZE);
+    memcpy(record + 4, ctx->identity.board, OD_SLOT_HINT_ID_SIZE);
+    memcpy(record + 20, ctx->identity.serial, OD_SLOT_HINT_ID_SIZE);
+    put32(record + 36, ctx->identity.start);
+    put32(record + 40, ctx->identity.length);
+    put32(record + 44, ctx->identity.config_crc);
+    memcpy(record + 48, ctx->identity.owner, OD_SLOT_HINT_ID_SIZE);
     memset(record + RECORD_HEADS, 0xff, OD_SLOT_HINT_ENTRIES);
-    for (uint8_t i = 0u; i < s_hints.count; ++i) {
-        record[RECORD_HEADS + i] = s_hints.heads[i];
-        put32(record + RECORD_DIGESTS + 4u * i, s_hints.digests[i]);
-        put32(record + RECORD_KEYS + 4u * i, s_hints.keys[i]);
+    for (uint8_t i = 0u; i < ctx->count; ++i) {
+        record[RECORD_HEADS + i] = ctx->heads[i];
+        put32(record + RECORD_DIGESTS + 4u * i, ctx->digests[i]);
+        put32(record + RECORD_KEYS + 4u * i, ctx->keys[i]);
     }
     put32(record + RECORD_CHECK, od_config_store_crc32(record, RECORD_CHECK));
 }
@@ -133,175 +122,206 @@ static bool valid_record(const uint8_t *record)
     return true;
 }
 
-static bool record_matches(const uint8_t *record)
+static bool record_matches(const od_slot_hint_ctx_t *ctx, const uint8_t *record)
 {
-    return s_hints.bound && record[1] == s_hints.identity.medium &&
-           memcmp(record + 4, s_hints.identity.board, OD_SLOT_HINT_ID_SIZE) == 0 &&
-           memcmp(record + 20, s_hints.identity.serial, OD_SLOT_HINT_ID_SIZE) == 0 &&
-           get32(record + 36) == s_hints.identity.start &&
-           get32(record + 40) == s_hints.identity.length &&
-           get32(record + 44) == s_hints.identity.config_crc &&
-           memcmp(record + 48, s_hints.identity.owner, OD_SLOT_HINT_ID_SIZE) == 0;
+    return ctx->bound && record[1] == ctx->identity.medium &&
+           memcmp(record + 4, ctx->identity.board, OD_SLOT_HINT_ID_SIZE) == 0 &&
+           memcmp(record + 20, ctx->identity.serial, OD_SLOT_HINT_ID_SIZE) == 0 &&
+           get32(record + 36) == ctx->identity.start &&
+           get32(record + 40) == ctx->identity.length &&
+           get32(record + 44) == ctx->identity.config_crc &&
+           memcmp(record + 48, ctx->identity.owner, OD_SLOT_HINT_ID_SIZE) == 0;
 }
 
-static od_slot_hint_read_t read_record(uint8_t *record)
+static bool replace_record(const od_slot_hint_ctx_t *ctx, od_span_t bytes, bool required)
 {
-    const od_slot_hint_read_t result =
-        od_slot_hint_app_read(od_mut_span_make(record, OD_SLOT_HINT_RECORD_BYTES));
+#if OD_RAW_STORE_CONTEXTS
+    if (ctx != &s_hints) {
+        return od_slot_hint_ctx_app_replace(ctx->route, bytes, required);
+    }
+#else
+    (void)ctx;
+#endif
+    return od_slot_hint_app_replace(bytes, required);
+}
+
+static od_slot_hint_read_t read_record(const od_slot_hint_ctx_t *ctx, uint8_t *record)
+{
+    const od_mut_span_t out = od_mut_span_make(record, OD_SLOT_HINT_RECORD_BYTES);
+#if OD_RAW_STORE_CONTEXTS
+    const od_slot_hint_read_t result = ctx == &s_hints ? od_slot_hint_app_read(out) :
+                                      od_slot_hint_ctx_app_read(ctx->route, out);
+#else
+    (void)ctx;
+    const od_slot_hint_read_t result = od_slot_hint_app_read(out);
+#endif
     return result == OD_SLOT_HINT_RECORD && !valid_record(record) ? OD_SLOT_HINT_IO : result;
 }
 
-static void import_record(void)
+static void import_record(od_slot_hint_ctx_t *ctx)
 {
     uint8_t record[OD_SLOT_HINT_RECORD_BYTES];
-    if (read_record(record) != OD_SLOT_HINT_RECORD || !record_matches(record)) {
+    if (read_record(ctx, record) != OD_SLOT_HINT_RECORD || !record_matches(ctx, record)) {
         return;
     }
     for (uint8_t i = 0u; i < record[2]; ++i) {
-        s_hints.heads[i] = record[RECORD_HEADS + i];
-        s_hints.digests[i] = get32(record + RECORD_DIGESTS + 4u * i);
-        s_hints.keys[i] = get32(record + RECORD_KEYS + 4u * i);
+        ctx->heads[i] = record[RECORD_HEADS + i];
+        ctx->digests[i] = get32(record + RECORD_DIGESTS + 4u * i);
+        ctx->keys[i] = get32(record + RECORD_KEYS + 4u * i);
     }
-    s_hints.count = record[2];
+    ctx->count = record[2];
 }
 
-static bool clear_record(void)
+static bool clear_record(const od_slot_hint_ctx_t *ctx)
 {
     uint8_t record[OD_SLOT_HINT_RECORD_BYTES];
-    return od_slot_hint_app_replace(od_span_none(), true) &&
-           read_record(record) == OD_SLOT_HINT_EMPTY;
+    return replace_record(ctx, od_span_none(), true) &&
+           read_record(ctx, record) == OD_SLOT_HINT_EMPTY;
 }
 
-static bool invalidate_record(uint8_t first, uint8_t count, bool all)
+static bool invalidate_record(const od_slot_hint_ctx_t *ctx, uint8_t first, uint8_t count, bool all)
 {
     uint8_t record[OD_SLOT_HINT_RECORD_BYTES];
-    const od_slot_hint_read_t result = read_record(record);
+    const od_slot_hint_read_t result = read_record(ctx, record);
     if (result == OD_SLOT_HINT_EMPTY) {
         return true;
     }
-    if (all || result != OD_SLOT_HINT_RECORD || !record_matches(record)) {
-        return clear_record();
+    if (all || result != OD_SLOT_HINT_RECORD || !record_matches(ctx, record)) {
+        return clear_record(ctx);
     }
     for (uint8_t i = 0u; i < record[2]; ++i) {
         if (in_range(record[RECORD_HEADS + i], first, count)) {
-            return clear_record();
+            return clear_record(ctx);
         }
     }
     return true;
 }
 
-static bool retire_record(uint8_t head, uint32_t digest, uint32_t key, bool ram_match)
+static bool retire_record(const od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest,
+                          uint32_t key, bool ram_match)
 {
     uint8_t record[OD_SLOT_HINT_RECORD_BYTES];
-    const od_slot_hint_read_t result = read_record(record);
+    const od_slot_hint_read_t result = read_record(ctx, record);
     if (result == OD_SLOT_HINT_EMPTY) {
         return true;
     }
-    if (result != OD_SLOT_HINT_RECORD || !record_matches(record)) {
+    if (result != OD_SLOT_HINT_RECORD || !record_matches(ctx, record)) {
         /* Persistence is a cache miss unless RAM already identified this hint. */
-        return !ram_match || clear_record();
+        return !ram_match || clear_record(ctx);
     }
     for (uint8_t i = 0u; i < record[2]; ++i) {
         if (record[RECORD_HEADS + i] == head &&
             get32(record + RECORD_DIGESTS + 4u * i) == digest &&
             get32(record + RECORD_KEYS + 4u * i) == key) {
-            return clear_record();
+            return clear_record(ctx);
         }
     }
     return true;
 }
 #endif
 
-void od_slot_hint_bind(const od_slot_hint_identity_t *identity, uint32_t generation)
+#if OD_RAW_STORE_CONTEXTS
+#define HINT_SCOPE
+#else
+#define HINT_SCOPE static inline
+
+HINT_SCOPE bool od_slot_hint_ctx_clear(od_slot_hint_ctx_t *ctx);
+#endif
+
+HINT_SCOPE void od_slot_hint_ctx_bind(od_slot_hint_ctx_t *ctx, const od_slot_hint_identity_t *identity,
+                                     uint32_t generation)
 {
     if (!identity_valid(identity)) {
-        s_hints.bound = false;
-        s_hints.count = 0u;
+        ctx->bound = false;
+        ctx->count = 0u;
         return;
     }
-    if (s_hints.bound && same_identity(&s_hints.identity, identity) &&
-        s_hints.generation == generation) {
+    if (ctx->bound && same_identity(&ctx->identity, identity) &&
+        ctx->generation == generation) {
         return;
     }
 #if OD_SLOT_HINT_PERSIST
-    const bool initial = !s_hints.imported;
-    if (s_hints.bound) {
+    const bool initial = !ctx->imported;
+    if (ctx->bound) {
         /* A different confirmed store or config must retire its old record.
          * A failed retirement cannot import it under the new binding. */
-        (void)od_slot_hint_clear();
+        (void)od_slot_hint_ctx_clear(ctx);
     }
-    s_hints.imported = true;
+    ctx->imported = true;
 #endif
-    s_hints.bound = true;
-    s_hints.count = 0u;
-    s_hints.generation = generation;
-    s_hints.identity = *identity;
+    ctx->bound = true;
+    ctx->count = 0u;
+    ctx->generation = generation;
+    ctx->identity = *identity;
 #if OD_SLOT_HINT_PERSIST
     if (initial) {
-        import_record();
+        import_record(ctx);
     }
 #endif
 }
 
-bool od_slot_hint_contains(uint8_t head, uint32_t digest, uint32_t key)
+HINT_SCOPE bool od_slot_hint_ctx_contains(const od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest,
+                                         uint32_t key)
 {
-    for (uint8_t i = 0u; i < s_hints.count; ++i) {
-        if (s_hints.heads[i] == head && s_hints.digests[i] == digest && s_hints.keys[i] == key) {
+    for (uint8_t i = 0u; i < ctx->count; ++i) {
+        if (ctx->heads[i] == head && ctx->digests[i] == digest &&
+            ctx->keys[i] == key) {
             return true;
         }
     }
     return false;
 }
 
-void od_slot_hint_record(uint8_t head, uint32_t digest, uint32_t key)
+HINT_SCOPE void od_slot_hint_ctx_record(od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest, uint32_t key)
 {
-    if (!s_hints.bound || head == UINT8_MAX || od_slot_hint_contains(head, digest, key)) {
+    if (!ctx->bound || head == UINT8_MAX || od_slot_hint_ctx_contains(ctx, head, digest, key)) {
         return;
     }
-    for (uint8_t i = 0u; i < s_hints.count; ++i) {
-        if (s_hints.heads[i] == head) {
-            remove_at(i);
+    for (uint8_t i = 0u; i < ctx->count; ++i) {
+        if (ctx->heads[i] == head) {
+            remove_at(ctx, i);
             break;
         }
     }
-    if (s_hints.count == OD_SLOT_HINT_ENTRIES) {
-        remove_at(0u);
+    if (ctx->count == OD_SLOT_HINT_ENTRIES) {
+        remove_at(ctx, 0u);
     }
-    const uint8_t i = s_hints.count++;
-    s_hints.heads[i] = head;
-    s_hints.digests[i] = digest;
-    s_hints.keys[i] = key;
+    const uint8_t i = ctx->count++;
+    ctx->heads[i] = head;
+    ctx->digests[i] = digest;
+    ctx->keys[i] = key;
 }
 
-bool od_slot_hint_retire(uint8_t head, uint32_t digest, uint32_t key)
+HINT_SCOPE bool od_slot_hint_ctx_retire(od_slot_hint_ctx_t *ctx, uint8_t head, uint32_t digest, uint32_t key)
 {
 #if OD_SLOT_HINT_PERSIST
-    if (!retire_record(head, digest, key, od_slot_hint_contains(head, digest, key))) {
+    if (!retire_record(ctx, head, digest, key, od_slot_hint_ctx_contains(ctx, head, digest, key))) {
         return false;
     }
 #endif
-    for (uint8_t i = 0u; i < s_hints.count; ++i) {
-        if (s_hints.heads[i] == head && s_hints.digests[i] == digest && s_hints.keys[i] == key) {
-            remove_at(i);
+    for (uint8_t i = 0u; i < ctx->count; ++i) {
+        if (ctx->heads[i] == head && ctx->digests[i] == digest &&
+            ctx->keys[i] == key) {
+            remove_at(ctx, i);
             break;
         }
     }
     return true;
 }
 
-bool od_slot_hint_invalidate(uint8_t first, uint8_t count)
+HINT_SCOPE bool od_slot_hint_ctx_invalidate(od_slot_hint_ctx_t *ctx, uint8_t first, uint8_t count)
 {
     if (count == 0u) {
         return true;
     }
 #if OD_SLOT_HINT_PERSIST
-    if (!invalidate_record(first, count, false)) {
+    if (!invalidate_record(ctx, first, count, false)) {
         return false;
     }
 #endif
-    for (uint8_t i = 0u; i < s_hints.count;) {
-        if (in_range(s_hints.heads[i], first, count)) {
-            remove_at(i);
+    for (uint8_t i = 0u; i < ctx->count;) {
+        if (in_range(ctx->heads[i], first, count)) {
+            remove_at(ctx, i);
         } else {
             ++i;
         }
@@ -309,43 +329,94 @@ bool od_slot_hint_invalidate(uint8_t first, uint8_t count)
     return true;
 }
 
-bool od_slot_hint_clear(void)
+HINT_SCOPE bool od_slot_hint_ctx_clear(od_slot_hint_ctx_t *ctx)
 {
 #if OD_SLOT_HINT_PERSIST
-    if (!invalidate_record(0u, 0u, true)) {
+    if (!invalidate_record(ctx, 0u, 0u, true)) {
         return false;
     }
 #endif
-    s_hints.count = 0u;
+    ctx->count = 0u;
 #if OD_SLOT_HINT_PERSIST
-    s_hints.imported = true;
+    ctx->imported = true;
 #endif
     return true;
 }
 
-bool od_slot_hint_flush(void)
+HINT_SCOPE bool od_slot_hint_ctx_flush(const od_slot_hint_ctx_t *ctx)
 {
 #if OD_SLOT_HINT_PERSIST
     uint8_t saved[OD_SLOT_HINT_RECORD_BYTES];
     uint8_t current[OD_SLOT_HINT_RECORD_BYTES];
-    if (!s_hints.bound || s_hints.count == 0u) {
+    if (!ctx->bound || ctx->count == 0u) {
         return true;
     }
-    const od_slot_hint_read_t result = read_record(saved);
+    const od_slot_hint_read_t result = read_record(ctx, saved);
     if (result == OD_SLOT_HINT_IO) {
         return false;
     }
-    encode(current);
+    encode(ctx, current);
     if (result == OD_SLOT_HINT_RECORD && memcmp(saved, current, sizeof saved) == 0) {
         return true;
     }
     /* Optional eviction never rewrites a durable record. After the first save
      * only a required invalidation removes it, bounding writes per repair. */
     return result == OD_SLOT_HINT_EMPTY &&
-           od_slot_hint_app_replace(od_span_make(current, sizeof current), false) &&
-           read_record(saved) == OD_SLOT_HINT_RECORD && memcmp(saved, current, sizeof saved) == 0;
+           replace_record(ctx, od_span_make(current, sizeof current), false) &&
+           read_record(ctx, saved) == OD_SLOT_HINT_RECORD &&
+           memcmp(saved, current, sizeof saved) == 0;
 #else
+    (void)ctx;
     return true;
 #endif
+}
+
+#undef HINT_SCOPE
+
+#if OD_RAW_STORE_CONTEXTS
+void od_slot_hint_ctx_init(od_slot_hint_ctx_t *ctx, uint8_t route)
+{
+    memset(ctx, 0, sizeof *ctx);
+#if OD_SLOT_HINT_PERSIST
+    ctx->route = route;
+#else
+    (void)route;
+#endif
+}
+#endif
+
+void od_slot_hint_bind(const od_slot_hint_identity_t *identity, uint32_t generation)
+{
+    od_slot_hint_ctx_bind(&s_hints, identity, generation);
+}
+
+bool od_slot_hint_contains(uint8_t head, uint32_t digest, uint32_t key)
+{
+    return od_slot_hint_ctx_contains(&s_hints, head, digest, key);
+}
+
+void od_slot_hint_record(uint8_t head, uint32_t digest, uint32_t key)
+{
+    od_slot_hint_ctx_record(&s_hints, head, digest, key);
+}
+
+bool od_slot_hint_retire(uint8_t head, uint32_t digest, uint32_t key)
+{
+    return od_slot_hint_ctx_retire(&s_hints, head, digest, key);
+}
+
+bool od_slot_hint_invalidate(uint8_t first, uint8_t count)
+{
+    return od_slot_hint_ctx_invalidate(&s_hints, first, count);
+}
+
+bool od_slot_hint_clear(void)
+{
+    return od_slot_hint_ctx_clear(&s_hints);
+}
+
+bool od_slot_hint_flush(void)
+{
+    return od_slot_hint_ctx_flush(&s_hints);
 }
 #endif /* OD_CAP_SLOT_HINTS */

@@ -15,6 +15,15 @@
 #include "opendisplay_protocol.h"
 #endif
 
+#if defined(OD_RAW_STORE_CONTEXTS) && OD_RAW_STORE_CONTEXTS
+#define RAW_HOOK0(ctx, hook) ((ctx) != NULL ? od_raw_ctx_app_##hook((ctx)->route) : od_raw_app_##hook())
+#define RAW_HOOK(ctx, hook, ...) \
+    ((ctx) != NULL ? od_raw_ctx_app_##hook((ctx)->route, __VA_ARGS__) : od_raw_app_##hook(__VA_ARGS__))
+#else
+#define RAW_HOOK0(ctx, hook) ((void)(ctx), od_raw_app_##hook())
+#define RAW_HOOK(ctx, hook, ...) ((void)(ctx), od_raw_app_##hook(__VA_ARGS__))
+#endif
+
 enum {
     KEY_VERSION = 1,
     KEY_CLEARING = 1,
@@ -110,9 +119,9 @@ static bool same_media(const od_raw_media_t *a, const od_raw_media_t *b)
             memcmp(a->serial, b->serial, OD_RAW_ID_SIZE) == 0);
 }
 
-static bool media_unchanged(const od_raw_media_t *media)
+static bool media_unchanged(const od_raw_recovery_ctx_t *ctx, const od_raw_media_t *media)
 {
-    const od_raw_media_t current = od_raw_app_probe();
+    const od_raw_media_t current = RAW_HOOK0(ctx, probe);
     return same_media(media, &current);
 }
 
@@ -144,8 +153,8 @@ static sector_kind_t classify_superblock(const uint8_t *bytes, bool blank_tail,
     return version == 1u ? SECTOR_V1 : SECTOR_V2;
 }
 
-static bool read_superblock(const od_raw_media_t *media, superblock_t *sb,
-                            const uint8_t *snapshot_key)
+static bool read_superblock(const od_raw_recovery_ctx_t *ctx, const od_raw_media_t *media,
+                            superblock_t *sb, const uint8_t *snapshot_key)
 {
 #if defined(OD_RAW_REINIT) && OD_RAW_REINIT
     uint8_t snapshot[16 + READ_CHUNK] = {0};
@@ -157,8 +166,8 @@ static bool read_superblock(const od_raw_media_t *media, superblock_t *sb,
     bool blank_tail = true;
     /* Compare both uncached copies a chunk at a time under the exclusive hold. */
     for (uint32_t offset = 0; offset < OD_NOR_SECTOR_SIZE; offset += READ_CHUNK) {
-        if (!od_raw_app_read(media->start + offset, od_mut_span_make(first, sizeof first)) ||
-            !od_raw_app_read(media->start + offset, od_mut_span_make(second, sizeof second)) ||
+        if (!RAW_HOOK(ctx, read, media->start + offset, od_mut_span_make(first, sizeof first)) ||
+            !RAW_HOOK(ctx, read, media->start + offset, od_mut_span_make(second, sizeof second)) ||
             memcmp(first, second, sizeof first) != 0) {
             return false;
         }
@@ -191,10 +200,10 @@ static void make_superblock(uint8_t *bytes, const od_raw_config_t *cfg)
     put32(bytes + 12, cfg->checked_crc);
 }
 
-static void read_key(recovery_key_t *key)
+static void read_key(const od_raw_recovery_ctx_t *ctx, recovery_key_t *key)
 {
     uint8_t *bytes = key->bytes;
-    key->state = od_raw_app_key_read(od_mut_span_make(bytes, sizeof key->bytes));
+    key->state = RAW_HOOK(ctx, key_read, od_mut_span_make(bytes, sizeof key->bytes));
     if (key->state != OD_RAW_KEY_PRESENT) return;
 
     const uint32_t length = get32(bytes + KEY_LENGTH);
@@ -240,23 +249,23 @@ static bool persist_key(recovery_key_t *key, uint8_t phase)
     key->bytes[5] = phase;
     put32(key->bytes + KEY_CRC, od_config_store_crc32(key->bytes, KEY_CRC));
     if (!od_raw_app_key_replace(od_span_make(key->bytes, sizeof key->bytes))) return false;
-    read_key(&verified);
+    read_key(NULL, &verified);
     return verified.state == OD_RAW_KEY_PRESENT &&
            memcmp(key->bytes, verified.bytes, sizeof key->bytes) == 0;
 }
 
-static bool clear_key(void)
+static bool clear_key(const od_raw_recovery_ctx_t *ctx, recovery_key_t *key)
 {
-    recovery_key_t key;
-    if (!od_raw_app_key_clear()) return false;
-    read_key(&key);
-    return key.state == OD_RAW_KEY_CLEAN;
+    if (!RAW_HOOK0(ctx, key_clear)) return false;
+    read_key(ctx, key);
+    return key->state == OD_RAW_KEY_CLEAN;
 }
 
-static bool config_valid(const od_raw_media_t *media, od_raw_config_t *config)
+static bool config_valid(const od_raw_recovery_ctx_t *ctx, const od_raw_media_t *media,
+                         od_raw_config_t *config)
 {
     *config = (od_raw_config_t){0};
-    return od_raw_app_config(config) && config->count <= OD_STORE_SLOT_MAX &&
+    return RAW_HOOK(ctx, config, config) && config->count <= OD_STORE_SLOT_MAX &&
            geometry_valid(config->count, config->stride, media->length);
 }
 
@@ -276,7 +285,7 @@ static bool same_config(const od_raw_config_t *a, const od_raw_config_t *b)
 static bool config_unchanged(const od_raw_media_t *media, const od_raw_config_t *before)
 {
     od_raw_config_t now;
-    return config_valid(media, &now) && config_agrees(&now) && same_config(&now, before);
+    return config_valid(NULL, media, &now) && config_agrees(&now) && same_config(&now, before);
 }
 
 static od_raw_recovery_result_t result(od_raw_recovery_status_t status)
@@ -330,12 +339,12 @@ typedef enum {
     RETIRE_RECORD,
 } recovery_policy_t;
 
-static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *key,
-                                         superblock_t *sb, od_raw_config_t *cfg,
-                                         recovery_policy_t policy, const uint8_t *snapshot_key)
+static od_raw_recovery_result_t inspect(const od_raw_recovery_ctx_t *ctx, od_raw_media_t *media,
+                                        recovery_key_t *key, superblock_t *sb, od_raw_config_t *cfg,
+                                        recovery_policy_t policy, const uint8_t *snapshot_key)
 {
-    read_key(key);
-    *media = od_raw_app_probe();
+    read_key(ctx, key);
+    *media = RAW_HOOK0(ctx, probe);
     const bool pending = key->state == OD_RAW_KEY_PRESENT;
     if (key->state == OD_RAW_KEY_MALFORMED) return result(OD_RAW_CORRUPT_KEY);
     if (pending) {
@@ -346,13 +355,14 @@ static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *k
     }
     if (!media_valid(media)) return result(OD_RAW_MEDIA_UNAVAILABLE);
 
-    if (!read_superblock(media, sb, snapshot_key) || !media_unchanged(media)) return result(OD_RAW_RETRY);
+    if (!read_superblock(ctx, media, sb, snapshot_key) ||
+        !media_unchanged(ctx, media)) return result(OD_RAW_RETRY);
     const bool sector_error = sb->kind == SECTOR_UNKNOWN || (!pending && sb->kind == SECTOR_DAMAGED);
     if (sector_error && snapshot_key == NULL) return sector_issue(sb);
-    if (!config_valid(media, cfg) || (snapshot_key != NULL && !config_agrees(cfg))) {
+    if (!config_valid(ctx, media, cfg) || (snapshot_key != NULL && !config_agrees(cfg))) {
         return result(pending ? OD_RAW_PENDING_CONFIG_REPAIR : OD_RAW_CONFIG_REPAIR);
     }
-    if (!media_unchanged(media)) return result(OD_RAW_RETRY);
+    if (!media_unchanged(ctx, media)) return result(OD_RAW_RETRY);
 
     if (sector_error) return sector_issue(sb);
     od_raw_recovery_result_t decision = clean_decision(sb, cfg);
@@ -372,43 +382,57 @@ static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *k
     if (sb->kind == SECTOR_BLANK || decision.status == OD_RAW_MOUNT_WRITABLE ||
         decision.status == OD_RAW_MOUNT_READ_ONLY || original) {
         if (policy == REPORT_RETIREMENT) return result(OD_RAW_RETIREMENT_REQUIRED);
-        if (policy != RETIRE_RECORD || !media_unchanged(media) || !clear_key()) {
+        if (policy != RETIRE_RECORD || !media_unchanged(ctx, media) ||
+            !clear_key(ctx, key)) {
             return result(OD_RAW_RETRY);
         }
 
-        if (!media_unchanged(media) || !read_superblock(media, sb, NULL) ||
-            !media_unchanged(media)) return result(OD_RAW_RETRY);
+        if (!media_unchanged(ctx, media) || !read_superblock(ctx, media, sb, NULL) ||
+            !media_unchanged(ctx, media)) return result(OD_RAW_RETRY);
         if (sb->kind == SECTOR_UNKNOWN || sb->kind == SECTOR_DAMAGED) return sector_issue(sb);
-        if (!config_valid(media, cfg)) return result(OD_RAW_CONFIG_REPAIR);
-        if (!media_unchanged(media)) return result(OD_RAW_RETRY);
+        if (!config_valid(ctx, media, cfg)) return result(OD_RAW_CONFIG_REPAIR);
+        if (!media_unchanged(ctx, media)) return result(OD_RAW_RETRY);
         return clean_decision(sb, cfg);
     }
     return decision.status == OD_RAW_MAP_RESTORE ? decision : result(OD_RAW_DAMAGED);
 }
 
-static od_raw_recovery_result_t recovery_probe(recovery_policy_t policy)
+static od_raw_recovery_result_t recovery_probe(const od_raw_recovery_ctx_t *ctx, recovery_policy_t policy)
 {
-    if (!od_raw_app_acquire()) return result(OD_RAW_RETRY);
+    if (!RAW_HOOK0(ctx, acquire)) return result(OD_RAW_RETRY);
 
     od_raw_media_t media;
     recovery_key_t key;
     superblock_t sb;
     od_raw_config_t cfg;
-    const od_raw_recovery_result_t decision = inspect(&media, &key, &sb, &cfg, policy, NULL);
+    const od_raw_recovery_result_t decision =
+        inspect(ctx, &media, &key, &sb, &cfg, policy, NULL);
 
-    od_raw_app_release();
+    RAW_HOOK0(ctx, release);
     return decision;
 }
 
 od_raw_recovery_result_t od_raw_recovery_inspect(void)
 {
-    return recovery_probe(REPORT_RETIREMENT);
+    return recovery_probe(NULL, REPORT_RETIREMENT);
 }
 
 od_raw_recovery_result_t od_raw_recovery_mount(void)
 {
-    return recovery_probe(RETIRE_RECORD);
+    return recovery_probe(NULL, RETIRE_RECORD);
 }
+
+#if defined(OD_RAW_STORE_CONTEXTS) && OD_RAW_STORE_CONTEXTS
+od_raw_recovery_result_t od_raw_recovery_ctx_inspect(const od_raw_recovery_ctx_t *ctx)
+{
+    return ctx != NULL ? recovery_probe(ctx, REPORT_RETIREMENT) : result(OD_RAW_RETRY);
+}
+
+od_raw_recovery_result_t od_raw_recovery_ctx_mount(const od_raw_recovery_ctx_t *ctx)
+{
+    return ctx != NULL ? recovery_probe(ctx, RETIRE_RECORD) : result(OD_RAW_RETRY);
+}
+#endif
 
 static bool blank_sector(uint32_t address)
 {
@@ -425,8 +449,8 @@ static bool blank_sector(uint32_t address)
 static bool erase_verified(const od_raw_media_t *media, uint32_t address)
 {
     od_raw_app_service();
-    return media_unchanged(media) && od_raw_app_erase_sector(address) &&
-           media_unchanged(media) && blank_sector(address);
+    return media_unchanged(NULL, media) && od_raw_app_erase_sector(address) &&
+           media_unchanged(NULL, media) && blank_sector(address);
 }
 
 /* The caller holds exclusive ownership and has admitted this exact snapshot. */
@@ -436,7 +460,7 @@ static bool format_locked(const od_raw_media_t *media, recovery_key_t *key,
     const bool recorded = media->proof == OD_RAW_MEDIA_IDENTIFIED;
     uint8_t new_sb[OD_RAW_SUPERBLOCK_SIZE];
     make_superblock(new_sb, cfg);
-    if (!config_unchanged(media, cfg) || !media_unchanged(media)) return false;
+    if (!config_unchanged(media, cfg) || !media_unchanged(NULL, media)) return false;
 #if OD_CAP_SLOT_HINTS
     if (!od_slot_hint_clear()) return false;
 #endif
@@ -451,22 +475,22 @@ static bool format_locked(const od_raw_media_t *media, recovery_key_t *key,
         const uint32_t address = media->start + OD_NOR_SECTOR_SIZE + i * cfg->stride;
         if (!erase_verified(media, address)) return false;
     }
-    if (!media_unchanged(media) || !config_unchanged(media, cfg)) return false;
+    if (!media_unchanged(NULL, media) || !config_unchanged(media, cfg)) return false;
     if (recorded && !persist_key(key, KEY_PUBLISHING)) return false;
-    if (!media_unchanged(media) ||
+    if (!media_unchanged(NULL, media) ||
         !od_raw_app_program_page(media->start, od_span_make(new_sb, sizeof new_sb)) ||
-        !media_unchanged(media) || !read_superblock(media, old_sb, NULL) ||
+        !media_unchanged(NULL, media) || !read_superblock(NULL, media, old_sb, NULL) ||
         old_sb->kind != SECTOR_V2 || memcmp(old_sb->bytes, new_sb, sizeof new_sb) != 0 ||
-        !media_unchanged(media)) {
+        !media_unchanged(NULL, media)) {
         return false;
     }
     if (recorded) {
-        if (!clear_key()) return false;
+        if (!clear_key(NULL, key)) return false;
     } else {
-        read_key(key);
+        read_key(NULL, key);
         if (key->state != OD_RAW_KEY_CLEAN) return false;
     }
-    return media_unchanged(media);
+    return media_unchanged(NULL, media);
 }
 
 od_raw_recovery_result_t od_raw_recovery_format(void)
@@ -477,7 +501,8 @@ od_raw_recovery_result_t od_raw_recovery_format(void)
     recovery_key_t key;
     superblock_t old_sb;
     od_raw_config_t cfg;
-    od_raw_recovery_result_t decision = inspect(&media, &key, &old_sb, &cfg, CHECK_ADMISSION, NULL);
+    od_raw_recovery_result_t decision =
+        inspect(NULL, &media, &key, &old_sb, &cfg, CHECK_ADMISSION, NULL);
     if (decision.status == OD_RAW_FORMAT_REQUIRED) {
         decision.status = format_locked(&media, &key, &old_sb, &cfg) ? OD_RAW_FORMAT_DONE : OD_RAW_RETRY;
     }
@@ -563,7 +588,7 @@ static bool reinit_evidence(reinit_evidence_t *proof, const uint8_t sid[16],
                             uint8_t reason, uint8_t arg)
 {
     const od_raw_recovery_result_t state =
-        inspect(&proof->media, &proof->key, &proof->sb, &proof->config, CHECK_ADMISSION, sid);
+        inspect(NULL, &proof->media, &proof->key, &proof->sb, &proof->config, CHECK_ADMISSION, sid);
 
     if (proof->media.proof == OD_RAW_MEDIA_ORDINARY_ONLY &&
         (proof->key.state != OD_RAW_KEY_CLEAN || !fixed_continuity(&proof->media))) return false;
@@ -700,7 +725,7 @@ od_cmd_result_t od_raw_reinit_command(const od_cmd_ctx_t *ctx, od_span_t body)
         od_raw_app_reinit_invalidate_store();
         success = format_locked(&proof.media, &proof.key, &proof.sb, &proof.config) &&
                   config_unchanged(&proof.media, &proof.config) &&
-                  od_raw_app_reinit_mount_empty() && media_unchanged(&proof.media);
+                  od_raw_app_reinit_mount_empty() && media_unchanged(NULL, &proof.media);
     }
 
 cleanup:
@@ -728,7 +753,7 @@ od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
 
     od_raw_scrub_result_t outcome = OD_RAW_SCRUB_INCOMPLETE;
     recovery_key_t key;
-    read_key(&key);
+    read_key(NULL, &key);
     const od_raw_media_t media = od_raw_app_probe();
     const bool identified = media.proof == OD_RAW_MEDIA_IDENTIFIED;
     if (!media_valid(&media) || (!identified && !fixed_continuity(&media))) {
@@ -744,7 +769,7 @@ od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
         }
     }
     *bound = media;
-    if (!media_unchanged(&media)) goto cleanup;
+    if (!media_unchanged(NULL, &media)) goto cleanup;
 
     bool key_failed = !identified || key.state == OD_RAW_KEY_IO;
 #if OD_CAP_SLOT_HINTS
@@ -754,7 +779,7 @@ od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
     if (identified) {
         if (fresh && (foreign || key.state == OD_RAW_KEY_IO || key.state == OD_RAW_KEY_MALFORMED)) {
             od_raw_app_warn_reset_key_replace(foreign);
-            if (!media_unchanged(&media)) goto cleanup;
+            if (!media_unchanged(NULL, &media)) goto cleanup;
         }
         make_key(&key, &media);
         if (!persist_key(&key, KEY_RESET)) key_failed = true;
@@ -763,9 +788,9 @@ od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
     const uint32_t end = media.start + media.length;
     for (uint32_t address = media.start; address < end; address += OD_NOR_SECTOR_SIZE) {
         od_raw_app_service();
-        if (!media_unchanged(&media)) goto cleanup;
+        if (!media_unchanged(NULL, &media)) goto cleanup;
         (void)od_raw_app_erase_sector(address);
-        if (!media_unchanged(&media)) goto cleanup;
+        if (!media_unchanged(NULL, &media)) goto cleanup;
         (void)blank_sector(address);
     }
 
@@ -774,20 +799,20 @@ od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
     bool blank = true;
     for (uint32_t address = media.start; address < end; address += OD_NOR_SECTOR_SIZE) {
         od_raw_app_service();
-        if (!media_unchanged(&media)) goto cleanup;
+        if (!media_unchanged(NULL, &media)) goto cleanup;
         blank = blank_sector(address) && blank;
     }
-    if (!blank || !media_unchanged(&media)) goto cleanup;
+    if (!blank || !media_unchanged(NULL, &media)) goto cleanup;
 
     if (identified) {
-        read_key(&key);
-        if (!media_unchanged(&media)) goto cleanup;
+        read_key(NULL, &key);
+        if (!media_unchanged(NULL, &media)) goto cleanup;
         if ((key.state != OD_RAW_KEY_CLEAN && !key_matches(&key, &media)) ||
-            !clear_key()) {
+            !clear_key(NULL, &key)) {
             key_failed = true;
         }
     }
-    if (!media_unchanged(&media)) goto cleanup;
+    if (!media_unchanged(NULL, &media)) goto cleanup;
     outcome = key_failed ? OD_RAW_SCRUB_KEY_FAILURE : OD_RAW_SCRUB_DONE;
 
 cleanup:
