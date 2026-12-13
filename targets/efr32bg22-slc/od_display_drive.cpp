@@ -97,23 +97,14 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
                (unsigned)refresh, (unsigned)mode);
     }
 
-    opendisplay_display_power(true);
-    if (!od_epd_shim_drive_begin(d->instance_number, mode, d->rotation,
-                                 d->dc_pin, d->reset_pin, d->busy_pin, d->cs_pin,
-                                 d->data_pin, d->clk_pin, &hdr)) {
-        opendisplay_display_power(false);
+    if (!od_epd_shim_inspect_mode(d->instance_number, mode, &hdr)) {
         return -OD_ERR_DRIVE_BAD_MODE;
     }
-
     asked_hdr = hdr;
-    /* TEMP POLICY SITS HERE, between selection and powering the glass: selecting the mode is
-     * what loaded its window, and under SUBSTITUTE the mode that runs is not the one asked for.
-     * The ACK reports whichever ran, which is why a host must read the mode back. */
     if (temp_c != (int8_t)0x7F && !mode_temp_ok(hdr, temp_c)) {
         if (hdr.temp_policy == OD_DRIVE_TEMP_REJECT) {
             OD_DIAG("[OD] drive mode %u rejected at %d C (window %d..%d)\r\n",
                    (unsigned)mode, (int)temp_c, (int)hdr.temp_min_c, (int)hdr.temp_max_c);
-            opendisplay_display_power(false);
             return -OD_ERR_DRIVE_TEMP_RANGE;
         }
         /* SUBSTITUTE falls back to mode 0, the panel's default full refresh, and only when
@@ -121,9 +112,9 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
         if (hdr.temp_policy == OD_DRIVE_TEMP_SUBSTITUTE) {
             /* A rectangle is drawn against the glass as the host knows it; mode 0 would not
              * honour that, so RECT refuses instead. */
-            if (rect != nullptr || mode == 0u || !od_epd_shim_reselect(0u, &hdr) || !mode_temp_ok(hdr, temp_c)) {
+            if (rect != nullptr || mode == 0u || !od_epd_shim_inspect_mode(d->instance_number, 0u, &hdr) ||
+                !mode_temp_ok(hdr, temp_c)) {
                 OD_DIAG("[OD] drive: mode 0 does not cover %d C\r\n", (int)temp_c);
-                opendisplay_display_power(false);
                 return -OD_ERR_DRIVE_TEMP_RANGE;
             }
             OD_DIAG("[OD] drive %d C: mode 0 substituted for %u\r\n", (int)temp_c,
@@ -139,8 +130,7 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
     scheme = hdr.color_scheme == 0xFFu ? d->color_scheme : hdr.color_scheme;
     if (rect != nullptr) {
         /* The mode's 0xAE tail says whether it takes a rectangle, and whether it streams the old
-         * plane first (FAST). The window goes in after selection, which resets it, and before
-         * the pass, whose check refuses a sequence with no WINDOW step. */
+         * plane first (FAST). */
         const od_drive_mode_ext_t x = od_drive_mode_ext(d->instance_number, mode);
         const bool fast = (x.flags & OD_DRIVE_MODE_FLAG_FAST) != 0u;
         uint8_t err = (fast && hdr.passes != 1u) ? (uint8_t)OD_ERR_DRIVE_UNSUPPORTED : 0u;
@@ -149,12 +139,9 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
             err = od_drive_rect_geometry(d, scheme, rect, &x, fast, &geom);
         }
         if (err != 0u) {
-            opendisplay_display_power(false);
             return -(int)err;
         }
-        od_epd_shim_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(&geom));
     } else if (od_color_display_geometry(d, scheme, &geom) != OD_COLOR_OK) {
-        opendisplay_display_power(false);
         return -OD_ERR_DRIVE_NO_CONFIG;
     } else if (mode != asked) {
         /* A compressed START sized for the mode asked for cannot become mode 0's transfer: refuse
@@ -170,7 +157,6 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
                                    geom.total_bytes * hdr.passes)) {
             OD_DIAG("[OD] drive: compressed START sized for mode %u, mode 0 would run\r\n",
                    (unsigned)asked);
-            opendisplay_display_power(false);
             if (mode_out != nullptr) {
                 *mode_out = mode;
             }
@@ -178,6 +164,16 @@ extern "C" int od_display_drive_write_start(uint8_t mode, uint8_t refresh, uint8
         }
     }
 
+    opendisplay_display_power(true);
+    if (!od_epd_shim_drive_begin(d->instance_number, mode, d->rotation,
+                                 d->dc_pin, d->reset_pin, d->busy_pin, d->cs_pin,
+                                 d->data_pin, d->clk_pin)) {
+        opendisplay_display_power(false);
+        return -OD_ERR_DRIVE_BAD_MODE;
+    }
+    if (rect != nullptr) {
+        od_epd_shim_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(&geom));
+    }
     if (!od_epd_shim_begin_pass(0u)) {
         const int rc = od_epd_shim_last_rc();
         opendisplay_display_power(false);

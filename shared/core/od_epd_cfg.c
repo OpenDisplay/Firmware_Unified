@@ -88,6 +88,14 @@ typedef enum {
     PROBE_FAILED,
 } probe_outcome_t;
 
+static probe_outcome_t cached_probe_outcome(uint8_t instance, uint32_t generation)
+{
+    if (s_probe_gen != generation) {
+        return PROBE_NONE;
+    }
+    return (s_probe_outcomes[instance / 4u] >> ((instance % 4u) * 2u)) & 3u;
+}
+
 static void set_probe_outcome(probe_outcome_t outcome)
 {
     const unsigned shift = (s_instance % 4u) * 2u;
@@ -297,10 +305,19 @@ static uint16_t io_seq_read(uint8_t mode, uint16_t off, uint8_t *dst, uint16_t l
     return (uint16_t)od_cfg_read(e, (uint16_t)(MODE_OFF_SEQ + off), dst, len);
 }
 
-static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
+typedef enum {
+    MODE_READ_HEADER,
+    MODE_READ_VALIDATE,
+    MODE_READ_LOAD,
+} mode_read_t;
+
+static bool read_mode(const od_cfg_entry_t *e, od_epd_mode_t *out, mode_read_t action)
 {
-    const od_cfg_entry_t *e = mode_entry(index);
     uint8_t h[MODE_OFF_SEQ];
+
+#if OD_EPD_LUT_CACHE == 0
+    (void)action;
+#endif
 
     if (out == NULL || e == NULL || e->len < MODE_OFF_SEQ ||
         od_cfg_read(e, 0u, h, sizeof(h)) != sizeof(h)) {
@@ -322,24 +339,36 @@ static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
 
         if (out->passes == 0u || out->passes > OD_EPD_MAX_PASSES ||
             stored == 0u || (uint32_t)MODE_OFF_SEQ + stored > e->len) {
-            od_log_warn("drive: mode %u rejected", (unsigned)index);
+            od_log_warn("drive: mode %u rejected", (unsigned)e->sub);
             return false;
         }
         out->seq_len = stored;
         if ((v & OD_MODE_SEQ_COMPRESSED) != 0u) {
 #if OD_EPD_LUT_CACHE > 0
-            if (!seq_inflate(index, e, stored)) {
-                return false;
+            if (action == MODE_READ_LOAD) {
+                if (!seq_inflate(e->sub, e, stored)) {
+                    return false;
+                }
+                out->seq_len = s_seq_buf_len;
+            } else if (action == MODE_READ_VALIDATE) {
+                if (!od_lut_validate_deflate(seq_reader, (void *)e, stored, sizeof(s_seq_buf),
+                                             &out->seq_len) || out->seq_len == 0u) {
+                    return false;
+                }
             }
-            out->seq_len = s_seq_buf_len;
 #else
             od_log_warn("drive: mode %u is compressed; no inflater on this target",
-                        (unsigned)index);
+                        (unsigned)e->sub);
             return false;
 #endif
         }
     }
     return true;
+}
+
+static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
+{
+    return read_mode(mode_entry(index), out, MODE_READ_LOAD);
 }
 
 /* Matched on body[0..1] (instance_number, lut_slot): the packet-header byte is a don't-care the
@@ -599,19 +628,27 @@ static void bind_io(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
 
 /* --- session -------------------------------------------------------------------------------- */
 
-#if OD_CAP_PANEL_CANDIDATES
-static const od_cfg_entry_t *default_mode(uint8_t mode)
+static const od_cfg_entry_t *indexed_mode(uint8_t instance, int alt_limit, uint8_t mode)
 {
-    for (int i = 0; i < od_cfg_index_count(); ++i) {
-        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+    const int count = alt_limit != 0 ? alt_limit : od_cfg_index_count();
 
-        if (e->instance == s_instance && e->type == OD_PKT_DISPLAY_MODE && e->sub == mode) {
+    for (int i = 0; i < count; ++i) {
+#if OD_CAP_PANEL_CANDIDATES
+        const od_cfg_entry_t *e =
+            alt_limit != 0 ? od_cfg_alt_entry(instance, i) : od_cfg_index_entry(i);
+#else
+        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+#endif
+
+        if (e != NULL && e->type == OD_PKT_DISPLAY_MODE && e->instance == instance &&
+            e->sub == mode) {
             return e;
         }
     }
     return NULL;
 }
 
+#if OD_CAP_PANEL_CANDIDATES
 static bool mode_contract(const od_cfg_entry_t *e, uint8_t fields[3])
 {
     uint8_t head[MODE_OFF_SEQ];
@@ -648,7 +685,7 @@ static bool alternate_usable(int limit)
         } else if (e->type == OD_PKT_DISPLAY_MODE) {
             uint8_t alt[3], base[3];
 
-            if (!mode_contract(e, alt) || !mode_contract(default_mode(e->sub), base) ||
+            if (!mode_contract(e, alt) || !mode_contract(indexed_mode(s_instance, 0, e->sub), base) ||
                 memcmp(alt, base, sizeof(alt)) != 0) {
                 return false;
             }
@@ -725,8 +762,7 @@ static int bound_alt_limit(const struct DisplayConfig *d, const od_cfg_entry_t *
         memset(s_probe_outcomes, 0, sizeof(s_probe_outcomes));
         s_probe_gen = gen;
     }
-    probe_outcome_t outcome =
-        (s_probe_outcomes[s_instance / 4u] >> ((s_instance % 4u) * 2u)) & 3u;
+    probe_outcome_t outcome = cached_probe_outcome(s_instance, gen);
     if (outcome == PROBE_NONE && alternate_usable(limit)) {
         s_epd.io = &s_io;
         outcome = probe_candidate(d, candidate);
@@ -904,18 +940,68 @@ bool od_epd_cfg_busy_usable(void)
     return s_desc.busy_usable;
 }
 
+static void mode_header(const od_epd_mode_t *m, od_epd_cfg_mode_t *out)
+{
+    if (out != NULL) {
+        out->passes = m->passes;
+        out->color_scheme = m->color_scheme;
+        out->temp_min_c = m->temp_min_c;
+        out->temp_max_c = m->temp_max_c;
+        out->temp_policy = m->temp_policy;
+    }
+}
+
+static bool config_index_ready(void)
+{
+    return (od_cfg_index_current() && od_cfg_blob_len() != 0u) || od_cfg_index_build() >= 0;
+}
+
+bool od_epd_cfg_inspect_mode(uint8_t instance, od_epd_cfg_view_t view, uint8_t mode,
+                             od_epd_cfg_mode_t *out)
+{
+    od_epd_mode_t m;
+    int alt_limit = 0;
+
+    if (mode == UINT8_MAX || out == NULL || !config_index_ready()) {
+        return false;
+    }
+    if (view != OD_EPD_CFG_VIEW_DEFAULT) {
+#if OD_CAP_PANEL_CANDIDATES
+        if (view == OD_EPD_CFG_VIEW_ALTERNATE) {
+            alt_limit = od_cfg_alt_slot_limit(instance);
+        }
+#endif
+        if (alt_limit == 0) {
+            return false;
+        }
+    }
+    if (!read_mode(indexed_mode(instance, alt_limit, mode), &m, MODE_READ_HEADER)) {
+        return false;
+    }
+    mode_header(&m, out);
+    return true;
+}
+
+#if OD_CAP_PANEL_CANDIDATES
+od_epd_cfg_view_t od_epd_cfg_cached_view(uint8_t instance)
+{
+    switch (cached_probe_outcome(instance, od_config_store_generation())) {
+    case PROBE_MATCH:
+        return OD_EPD_CFG_VIEW_ALTERNATE;
+    case PROBE_NO_MATCH:
+        return OD_EPD_CFG_VIEW_DEFAULT;
+    default:
+        return OD_EPD_CFG_VIEW_UNRESOLVED;
+    }
+}
+#endif
+
 bool od_epd_cfg_select(uint8_t mode, od_epd_cfg_mode_t *out)
 {
     if (!s_loaded || od_epd_select_mode(&s_epd, mode) != OD_EPD_RC_OK) {
         return false;
     }
-    if (out != NULL) {
-        out->passes = s_epd.active.passes;
-        out->color_scheme = s_epd.active.color_scheme;
-        out->temp_min_c = s_epd.active.temp_min_c;
-        out->temp_max_c = s_epd.active.temp_max_c;
-        out->temp_policy = s_epd.active.temp_policy;
-    }
+    mode_header(&s_epd.active, out);
     return true;
 }
 
@@ -943,6 +1029,24 @@ static char lower(char c)
     return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
 }
 
+static bool mode_name_is(const od_cfg_entry_t *e, const char *name)
+{
+    char n[12];
+
+    if (od_cfg_read(e, MODE_OFF_NAME, (uint8_t *)n, sizeof n) != sizeof n) {
+        return false;
+    }
+    for (size_t k = 0u; k < sizeof n; ++k) {
+        if (lower(n[k]) != lower(name[k])) {
+            return false;
+        }
+        if (name[k] == '\0') {
+            return true;
+        }
+    }
+    return name[sizeof n] == '\0';
+}
+
 int od_epd_cfg_find_mode(const char *name)
 {
     if (!s_loaded || name == NULL) {
@@ -950,23 +1054,9 @@ int od_epd_cfg_find_mode(const char *name)
     }
     for (uint8_t i = 0u; i < s_mode_entries; i++) {
         const od_cfg_entry_t *e = drive_entry((int)s_mode_entry[i]);
-        char n[12];
-        size_t k;
 
         /* A packet shadowed by an earlier one with the same mode_index is not that mode. */
-        if (e == NULL || mode_entry(e->sub) != e ||
-            od_cfg_read(e, MODE_OFF_NAME, (uint8_t *)n, sizeof n) != sizeof n) {
-            continue;
-        }
-        for (k = 0u; k < sizeof n; k++) {
-            if (lower(n[k]) != lower(name[k])) {
-                break;
-            }
-            if (name[k] == '\0') {
-                return (int)e->sub;
-            }
-        }
-        if (k == sizeof n && name[k] == '\0') {
+        if (e != NULL && mode_entry(e->sub) == e && mode_name_is(e, name)) {
             return (int)e->sub;
         }
     }
@@ -980,12 +1070,27 @@ static bool mode_temp_ok(const od_epd_cfg_mode_t *m, int8_t t)
            (t >= m->temp_min_c && t <= m->temp_max_c);
 }
 
-uint8_t od_epd_cfg_select_policy(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out)
+static bool read_loaded_mode(uint8_t mode, od_epd_cfg_mode_t *out)
+{
+    od_epd_mode_t m;
+
+    if (!s_loaded || mode >= s_desc.mode_count || !io_mode_read(mode, &m)) {
+        return false;
+    }
+    mode_header(&m, out);
+    return true;
+}
+
+uint8_t od_epd_cfg_prepare_mode(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out,
+                                od_epd_cfg_mode_t *asked)
 {
     od_epd_cfg_mode_t hdr;
 
-    if (mode == NULL || !od_epd_cfg_select(*mode, &hdr)) {
+    if (mode == NULL || !read_loaded_mode(*mode, &hdr)) {
         return OD_ERR_DRIVE_BAD_MODE;
+    }
+    if (asked != NULL) {
+        *asked = hdr;
     }
     if (temp_c != OD_EPD_CFG_TEMP_UNKNOWN && !mode_temp_ok(&hdr, temp_c)) {
         if (hdr.temp_policy == OD_DRIVE_TEMP_REJECT) {
@@ -994,7 +1099,7 @@ uint8_t od_epd_cfg_select_policy(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t
         /* SUBSTITUTE falls back to mode 0, the panel's default full refresh, and only when
          * mode 0's own window covers the reading. */
         if (hdr.temp_policy == OD_DRIVE_TEMP_SUBSTITUTE) {
-            if (*mode == 0u || !od_epd_cfg_select(0u, &hdr) || !mode_temp_ok(&hdr, temp_c)) {
+            if (*mode == 0u || !read_loaded_mode(0u, &hdr) || !mode_temp_ok(&hdr, temp_c)) {
                 return OD_ERR_DRIVE_TEMP_RANGE;
             }
             *mode = 0u;
@@ -1006,20 +1111,65 @@ uint8_t od_epd_cfg_select_policy(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t
     return 0u;
 }
 
+uint8_t od_epd_cfg_select_policy(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out)
+{
+    const uint8_t rc = od_epd_cfg_prepare_mode(mode, temp_c, NULL, NULL);
+
+    if (rc != 0u) {
+        return rc;
+    }
+    return od_epd_cfg_select(*mode, out) ? 0u : OD_ERR_DRIVE_BAD_MODE;
+}
+
+static bool mode_usable(const od_epd_cfg_mode_t *m, int8_t temp_c)
+{
+    return temp_c == OD_EPD_CFG_TEMP_UNKNOWN || m->temp_policy == OD_DRIVE_TEMP_ADVISORY ||
+           mode_temp_ok(m, temp_c);
+}
+
 int od_epd_cfg_find_usable_mode(const char *name, int8_t temp_c)
 {
     const int m = od_epd_cfg_find_mode(name);
-    od_epd_mode_t h;
+    od_epd_cfg_mode_t h;
 
-    if (m < 0 || !io_mode_read((uint8_t)m, &h)) {
-        return -1;
+    return m >= 0 && read_loaded_mode((uint8_t)m, &h) && mode_usable(&h, temp_c) ? m : -1;
+}
+
+bool od_epd_cfg_has_usable_default_mode(uint8_t instance, const char *name, int8_t temp_c)
+{
+    bool has_panel = false;
+
+    if (name == NULL || !config_index_ready()) {
+        return false;
     }
-    if (temp_c != OD_EPD_CFG_TEMP_UNKNOWN && h.temp_policy != OD_DRIVE_TEMP_ADVISORY &&
-        !((h.temp_min_c == 0 && h.temp_max_c == 0) ||
-          (temp_c >= h.temp_min_c && temp_c <= h.temp_max_c))) {
-        return -1;
+    for (int i = 0; i < od_cfg_index_count(); ++i) {
+        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+
+        if (e != NULL && e->type == OD_PKT_DISPLAY_PANEL && e->instance == instance) {
+            uint8_t head[PANEL_OFF_SLEEPSEQ];
+
+            has_panel = od_cfg_read(e, 0u, head, sizeof head) == sizeof head;
+            break;
+        }
     }
-    return m;
+    if (!has_panel) {
+        return false;
+    }
+    for (int i = 0; i < od_cfg_index_count(); ++i) {
+        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+        if (e != NULL && e->type == OD_PKT_DISPLAY_MODE && e->instance == instance &&
+            e == indexed_mode(instance, 0, e->sub) && mode_name_is(e, name)) {
+            od_epd_mode_t m;
+            od_epd_cfg_mode_t h;
+
+            if (e->sub == UINT8_MAX || !read_mode(e, &m, MODE_READ_VALIDATE)) {
+                return false;
+            }
+            mode_header(&m, &h);
+            return mode_usable(&h, temp_c);
+        }
+    }
+    return false;
 }
 
 void od_epd_cfg_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t planes)

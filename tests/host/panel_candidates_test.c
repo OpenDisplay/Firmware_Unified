@@ -800,7 +800,9 @@ static void check_contract(void)
     CHECK(probe_ups == 0 && fx_trace_n == 0);
     CHECK(!od_display_partial_available_for_drive());
     expect_drive_refusal(1, OD_ERR_DRIVE_BAD_MODE);
+    CHECK(od_epd_cfg_busy_idle_level() == 1u);
     CHECK(od_display_partial_available());
+    CHECK(od_epd_cfg_busy_idle_level() == 1u);
     CHECK(probe_ups == 1 && probe_downs == 1);
 }
 
@@ -939,21 +941,31 @@ static void check_busy_during_pass(void)
 static void check_compressed_sequence_view(void)
 {
     fx_cfg_t c;
-    // A final uncompressed DEFLATE block containing one command, IMAGE and END.
-    uint8_t body[sizeof(struct DisplayModeHead) + 11u] = {
-        [14] = 0xFF, [15] = 1, [19] = 0xFF, [35] = 11, [36] = 0x80,
-        [37] = 1, 6, 0, 249, 255, 1, 0x32, 0, OD_EPD_ESC_IMAGE, 0, OD_EPD_SEQ_END,
+    // A final uncompressed DEFLATE block containing a command on each side of IMAGE.
+    uint8_t body[sizeof(struct DisplayModeHead) + 13u] = {
+        [14] = 0xFF, [15] = 1, [19] = 0xFF, [35] = 13, [36] = 0x80,
+        [37] = 1, 8, 0, 247, 255, 1, 0x32, 0, OD_EPD_ESC_IMAGE, 1, 0x44, 0, OD_EPD_SEQ_END,
     };
 
     CASE("a bound mode inflates its own sequence after a default mode was loaded");
     new_config(&c);
     panel(&c, 0, false);
+    memcpy(body + 2, "partial", sizeof("partial"));
     fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, body, sizeof(body));
     panel(&c, 0, true);
+    body[16] = 30u;
     body[sizeof(struct DisplayModeHead) + 6u] = 0x33u;
+    body[sizeof(struct DisplayModeHead) + 10u] = 0x45u;
     alt(&c, 0, OD_PKT_DISPLAY_MODE, body, sizeof(body));
     fx_cfg_ext(&c, OD_PKT_DISPLAY_CANDIDATE, sticky_probe, sizeof(sticky_probe));
     save_config(&c);
+    od_epd_cfg_mode_t hdr;
+    CHECK(od_epd_cfg_cached_view(0u) == OD_EPD_CFG_VIEW_UNRESOLVED);
+    CHECK(od_epd_cfg_inspect_mode(0u, OD_EPD_CFG_VIEW_ALTERNATE, 0u, &hdr));
+    CHECK(hdr.passes == 1u && hdr.color_scheme == 0xFFu && hdr.temp_min_c == 30);
+    CHECK(!od_epd_cfg_inspect_mode(0u, OD_EPD_CFG_VIEW_ALTERNATE, 1u, &hdr));
+    CHECK(probe_ups == 0 && fx_trace_n == 0u);
+
     CHECK(od_epd_cfg_load(&display, &probe_bus));
     CHECK(od_epd_cfg_select(0, NULL));
     CHECK(od_epd_cfg_check_pass(0) == OD_EPD_RC_OK);
@@ -963,7 +975,27 @@ static void check_compressed_sequence_view(void)
     CHECK(od_epd_cfg_select(0, NULL));
     CHECK(od_epd_cfg_begin_pass(0));
     CHECK(strstr(fx_trace, "C 33\n") != NULL && strstr(fx_trace, "C 32\n") == NULL);
-    od_epd_cfg_sleep();
+    fx_bus_clear();
+    CHECK(od_epd_cfg_cached_view(0u) == OD_EPD_CFG_VIEW_ALTERNATE);
+    CHECK(od_epd_cfg_inspect_mode(0u, OD_EPD_CFG_VIEW_DEFAULT, 0u, &hdr));
+    CHECK(hdr.temp_min_c == 0 && od_epd_cfg_busy_idle_level() == 1u);
+    CHECK(od_epd_cfg_has_usable_default_mode(0u, "partial", 20));
+    CHECK(probe_ups == 1 && fx_trace_n == 0u);
+    CHECK(od_epd_cfg_write((uint8_t[]){ 0xA5 }, 1u));
+    CHECK(od_epd_cfg_finish());
+    CHECK(strstr(fx_trace, "C 45\n") != NULL && strstr(fx_trace, "C 44\n") == NULL);
+
+    od_epd_cfg_forget_probe();
+    CHECK(od_epd_cfg_cached_view(0u) == OD_EPD_CFG_VIEW_UNRESOLVED);
+    scratch_reply[0] = 6u;
+    expect_set(false, 2);
+    CHECK(od_epd_cfg_cached_view(0u) == OD_EPD_CFG_VIEW_DEFAULT);
+    od_epd_cfg_forget_probe();
+    fail_read = true;
+    expect_set(false, 3);
+    CHECK(od_epd_cfg_cached_view(0u) == OD_EPD_CFG_VIEW_UNRESOLVED);
+    fail_read = false;
+    scratch_reply[0] = 7u;
 }
 
 static int check_candidate_escape_draw(void)

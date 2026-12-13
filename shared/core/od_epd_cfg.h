@@ -78,12 +78,27 @@ typedef struct {
     uint8_t temp_policy;
 } od_epd_cfg_mode_t;
 
+typedef enum {
+    OD_EPD_CFG_VIEW_UNRESOLVED,
+    OD_EPD_CFG_VIEW_DEFAULT,
+    OD_EPD_CFG_VIEW_ALTERNATE,
+} od_epd_cfg_view_t;
+
+/* Inspect a 0xAE header and its stored sequence bounds without loading a descriptor or
+ * expanding a sequence. First packet with the requested instance and mode index wins. */
+bool    od_epd_cfg_inspect_mode(uint8_t instance, od_epd_cfg_view_t view, uint8_t mode,
+                               od_epd_cfg_mode_t *out);
+#if OD_CAP_PANEL_CANDIDATES
+/* Consult the current generation's probe outcome. UNRESOLVED includes no cached probe. */
+od_epd_cfg_view_t od_epd_cfg_cached_view(uint8_t instance);
+#endif
+
 /* Indexes the stored config and loads the panel descriptor for display `d`. Call once per
  * session: index entries are offsets and a config write invalidates them. False when the config
  * carries no drive packets for this display. `bus` must outlive the session. */
 bool    od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
 #if OD_CAP_PANEL_CANDIDATES
-/* Select the drive set, probing if needed. Metadata readers use od_epd_cfg_load(). */
+/* Select the drive set, probing if needed. */
 bool    od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
 /* True once a drive load starts, including while the panel is being brought up. */
 bool    od_epd_cfg_drive_view(void);
@@ -123,9 +138,15 @@ int     od_epd_cfg_find_mode(const char *name);
  * under REJECT or SUBSTITUTE: the caller then falls back to mode 0. */
 int     od_epd_cfg_find_usable_mode(const char *name, int8_t temp_c);
 
-/* Select `*mode`, then apply its temp_policy against `temp_c` (OD_DRIVE_TEMP_UNKNOWN skips it):
- * REJECT refuses, SUBSTITUTE moves `*mode` to mode 0 when mode 0's window covers temp_c.
- * Returns 0 or an OD_ERR_DRIVE_* code (BAD_MODE, TEMP_RANGE). */
+/* Default-set capability query for device metadata, independent of the active descriptor. */
+bool    od_epd_cfg_has_usable_default_mode(uint8_t instance, const char *name, int8_t temp_c);
+
+/* Prepare a live drive on the loaded view. Validate the stored sequence and apply the
+ * temperature window without selecting a mode. SUBSTITUTE picks mode 0 if its window permits
+ * it. Return 0 or an OD_ERR_DRIVE_* code (BAD_MODE, TEMP_RANGE). */
+uint8_t od_epd_cfg_prepare_mode(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out,
+                                od_epd_cfg_mode_t *asked);
+/* Prepare and select a mode on the loaded view. */
 uint8_t od_epd_cfg_select_policy(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out);
 
 /* WINDOW/FILL rectangle for the next begin_pass (partial update), its frame carrying `planes`

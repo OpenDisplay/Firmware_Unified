@@ -329,7 +329,15 @@ static void test_two_displays(void)
     CHECK(load(&g_d1));
     CHECK(od_epd_cfg_mode_count() == 1u);
     CHECK(od_epd_cfg_select(0u, NULL));
-    CHECK(pass0());
+    CHECK(od_epd_cfg_begin_pass(0u));
+    const size_t before = fx_trace_n;
+    od_epd_cfg_mode_t hdr;
+    CHECK(od_epd_cfg_inspect_mode(0u, OD_EPD_CFG_VIEW_DEFAULT, 0u, &hdr));
+    CHECK(hdr.passes == 1u && hdr.color_scheme == 0xFFu);
+    CHECK(!od_epd_cfg_inspect_mode(1u, OD_EPD_CFG_VIEW_ALTERNATE, 0u, &hdr));
+    CHECK(fx_trace_n == before);
+    CHECK(od_epd_cfg_write((uint8_t[]){ 0xA5 }, 1u));
+    CHECK(od_epd_cfg_finish());
     /* The waveform goes out after the 0x20 command as one 40-byte data block. */
     const char *at = strstr(fx_trace, "C 20\nD ");
     CHECK(at != NULL);

@@ -100,6 +100,10 @@ typedef uint16_t (*od_lut_reader_t)(void *ctx, uint16_t off, uint8_t *dst, uint1
 bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out, uint16_t cap,
                     uint16_t *out_len);
 
+/* Check the same bounds and return the decoded length without retaining the output bytes. */
+bool od_lut_validate_deflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint16_t cap,
+                             uint16_t *out_len);
+
 /* --- cache --------------------------------------------------------------------------------- */
 
 /* Entries held in RAM (OD_LUT_MAX_BYTES each). 0 compiles the cache and the inflater out: a
