@@ -159,6 +159,7 @@ target_compile_definitions(app PRIVATE
   # Every display path runs on od_epd from the drive packets (shared/core/od_display.h); there
   # is no panel library and no panel-id table on this target.
   OD_CAP_DRIVE_WRITE=1
+  OD_EPD_WITH_PIN_CHECK=1
   OD_CAP_SPI_RAW=1
   OD_CAP_READ_IDENT=1
   # The boot render runs on a work queue beside config writes on main: the config-write hold

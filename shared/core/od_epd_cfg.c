@@ -539,7 +539,8 @@ static bool io_pin_supported(uint8_t escape, uint8_t ref, uint8_t arg)
         .dc_pin = s_named_pins[OD_SEQ_PINREF_DC - OD_SEQ_PINREF_RESET],
     };
 
-    return pin != 0xFFu && s_bus->pin_supported(pins, escape, pin, arg);
+    return pin != 0xFFu && (s_bus->pin_supported == NULL ||
+                           s_bus->pin_supported(pins, escape, pin, arg));
 }
 #endif
 
@@ -584,11 +585,12 @@ static void bind_io(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus)
     s_io.set_pin = bus->pin_write != NULL ? io_set_pin : NULL;
     /* Offered only where a distinct second CS is wired, so a split-controller sequence on a
      * single-CS board is refused at validation instead of halfway through a pass. */
-    s_io.cs_select = (bus->cs_select != NULL && d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
+    s_io.cs_select = (bus->cs_select != NULL && d->cs_pin != 0xFFu &&
+                      d->cs_pin_2 != 0xFFu && d->cs_pin_2 != d->cs_pin)
                    ? io_cs_select : NULL;
     s_io.read_bytes = bus->read_bytes != NULL ? io_read_bytes : NULL;
 #if OD_EPD_WITH_PIN_CHECK
-    s_io.pin_supported = bus->pin_supported != NULL ? io_pin_supported : NULL;
+    s_io.pin_supported = io_pin_supported;
 #endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     s_io.temperature_c = bus->temperature_c;

@@ -283,6 +283,13 @@ static bool io_read_bytes(uint8_t pin_ref, uint8_t *dst, uint8_t n)
     return od_epd_io_silabs_read(raw, dst, n);
 }
 
+static bool io_pin_supported(uint8_t escape, uint8_t pin_ref, uint8_t arg)
+{
+    (void)arg;
+    return od_epd_io_silabs_pin_valid(resolve_pin_ref(pin_ref)) &&
+           (escape != OD_EPD_ESC_READ_SCRATCH || od_epd_io_silabs_pin_valid(s_named_pins[5]));
+}
+
 static bool io_cs_select(uint8_t which)
 {
     if (!od_epd_io_silabs_cs_select(which)) {
@@ -444,9 +451,11 @@ int OdEpdAdapter::setPanelType(uint8_t display_instance)
     /* Declared only where cs_pin_2 is wired, so a split-controller sequence on a
      * single-CS board is refused at validation -- before any panel I/O --
      * instead of failing halfway through a pass. */
-    s_io.cs_select = (s_named_pins[3] != 0xFFu && s_named_pins[3] != s_named_pins[2])
+    s_io.cs_select = (od_epd_io_silabs_pin_valid(s_named_pins[3]) &&
+                      s_named_pins[3] != s_named_pins[2])
                    ? io_cs_select : NULL;
     s_io.read_bytes = io_read_bytes;
+    s_io.pin_supported = io_pin_supported;
     s_io.config_gen = od_config_store_generation;
     if (od_epd_init(&_epd, &_desc, &s_io) != 0) {
         return BBEP_ERROR_BAD_PARAMETER;

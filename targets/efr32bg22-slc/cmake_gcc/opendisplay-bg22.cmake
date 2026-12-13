@@ -425,6 +425,7 @@ target_compile_definitions(slc PUBLIC
     "NVM3_MAX_OBJECT_SIZE=2112"
     "SLI_PSA_CONFIG_AUTOGEN_OVERRIDE_FILE=\"od_psa_config_autogen.h\""
     ${OD_PROFILE_SILABS}
+    "OD_EPD_WITH_PIN_CHECK=1"
     "OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS"
     # READ_IDENT release board: the release manifest's boards[].board.
     "OD_IDENT_BOARD=\"bg22\""

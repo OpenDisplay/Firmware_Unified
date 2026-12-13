@@ -1446,9 +1446,14 @@ static bool read_bytes(uint8_t pin, uint8_t *out, uint8_t n)
     return true;
 }
 
+static bool select_cs(uint8_t which)
+{
+    return (which == 0u ? g_disp.cs_pin : g_disp.cs_pin_2) != 0xFFu;
+}
+
 static void test_pin_check(void)
 {
-    enum { UNWIRED_MODE = 2, MODE_COUNT };
+    enum { UNWIRED_MODE = 2, CS_MODE, MODE_COUNT };
     static const uint8_t sequences[][13] = {
         { 2, 0x70, 0xA5, 1, 0x24, 0, OD_EPD_ESC_IMAGE,
           0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_CLK, 1, 1, 0x20 },
@@ -1456,6 +1461,8 @@ static void test_pin_check(void)
           0, OD_EPD_ESC_IMAGE, 1, 0x20 },
         { 2, 0x70, 0xA5, 1, 0x24, 0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_AUX_1, 1,
           0, OD_EPD_ESC_IMAGE, 1, 0x20 },
+        { 2, 0x70, 0xA5, 1, 0x24, 0, OD_EPD_ESC_CS_SELECT, 0,
+          0, OD_EPD_ESC_IMAGE, 0, OD_EPD_SEQ_END },
     };
     const struct {
         struct DisplayPanelHead head;
@@ -1465,11 +1472,14 @@ static void test_pin_check(void)
         .sleep = { 2, 0x07, 0xA5, 0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_CLK, 2, 0, OD_EPD_SEQ_END },
     };
     const uint8_t unwired_req[] = { UNWIRED_MODE, 0, 0, 0, 0 };
+    const uint8_t cs_req[] = { CS_MODE, 0, 0, 0, 0 };
     od_epd_cfg_bus_t bus = FX_BUS;
     fx_cfg_t c;
 
     g_disp = fx_display(0u, 8u, 4u, OD_COLOR_SCHEME_MONO);
     g_disp.aux_pin_1 = 0xFFu;
+    g_disp.cs_pin = 0xFFu;
+    g_disp.cs_pin_2 = 7u;
     fx_cfg_begin(&c, OD_CONFIG_VERSION);
     fx_cfg_legacy_head(&c, &g_disp);
     fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, &panel, sizeof(panel));
@@ -1488,6 +1498,7 @@ static void test_pin_check(void)
     fx_cfg_store(&c);
     bus.pin_write = pin_write;
     bus.read_bytes = read_bytes;
+    bus.cs_select = select_cs;
     g_drive_bus = &bus;
 
     for (uint8_t mode = 0; mode < UNWIRED_MODE; ++mode) {
@@ -1518,11 +1529,18 @@ static void test_pin_check(void)
         }
     }
 
-    CASE("an unwired pin is refused before any mode step with an accepting bus hook");
-    bus.pin_supported = accept_pin;
-    CHECK(start(unwired_req, sizeof(unwired_req)) == OD_CMD_NACK);
-    CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, UNWIRED_MODE)));
-    CHECK(fx_trace_n == 0u);
+    CASE("an unwired pin is refused before any mode step with an accepting or absent bus check");
+    for (unsigned check = 0; check < 2u; ++check) {
+        bus.pin_supported = check == 0u ? accept_pin : NULL;
+        CHECK(start(unwired_req, sizeof(unwired_req)) == OD_CMD_NACK);
+        CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, UNWIRED_MODE)));
+        CHECK(fx_trace_n == 0u && !g_up && !od_xfer_active());
+    }
+
+    CASE("CS_SELECT with an unwired primary CS is refused before any mode step");
+    CHECK(start(cs_req, sizeof(cs_req)) == OD_CMD_NACK);
+    CHECK(reply_is(NACK(OD_ERR_DRIVE_SEQ_UNSUPPORTED, CS_MODE)));
+    CHECK(fx_trace_n == 0u && !g_up && !od_xfer_active());
 
     CASE("sleep refuses an unsupported pin operation before the first sleep step");
     bus.pin_supported = pin_supported;
