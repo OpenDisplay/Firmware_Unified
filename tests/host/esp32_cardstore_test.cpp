@@ -908,6 +908,19 @@ void reset_store()
     const bool erased = od_store_esp_erase_partition();
     assert(card.files.empty() && !erased && reset_warnings == 1);
     idle();
+
+    for (const bool directory_only : {false, true}) {
+        setup();
+        put(slot3, image());
+        if (directory_only) card.files.erase(slot3);
+        // FatFs can ignore a failed secondary FAT or FSInfo write during unlink.
+        ignored_unlink_error_call = call_count + (directory_only ? 4 : 3);
+        assert(od_store_esp_erase_partition() == directory_only);
+        assert(card.files.empty() && reset_warnings == (directory_only ? 0u : 1u));
+        idle();
+        assert(od_store_esp_erase_partition());
+        idle();
+    }
 }
 
 void panel_interrupts_upload()

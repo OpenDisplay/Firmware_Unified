@@ -17,12 +17,14 @@ Volume *inserted;
 uint32_t changes;
 unsigned mounts, opens, directory_reads, abandoned_files;
 unsigned fail_call, short_read_call, call_count;
+unsigned ignored_unlink_error_call;
 void (*on_payload_read)();
 std::vector<std::string> calls;
 
 namespace {
 Volume *mounted;
 bool uploading;
+bool io_failed;
 unsigned open_files, open_dirs, mount_id;
 
 void validate(const FIL *file)
@@ -79,6 +81,7 @@ void reset()
     inserted = nullptr;
     mounts = opens = directory_reads = abandoned_files = 0;
     fail_call = short_read_call = call_count = 0;
+    ignored_unlink_error_call = 0;
     on_payload_read = nullptr;
     calls.clear();
 }
@@ -94,6 +97,7 @@ const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
     if (inserted == nullptr || !inserted->usable || inserted->no_filesystem) return nullptr;
     ++mount_id;
     mounted = inserted;
+    io_failed = mounted->mount_read_failed;
     uploading = store_transaction;
     return "0:";
 }
@@ -116,7 +120,7 @@ void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
     serial = mounted->serial;
 }
 
-bool od_sd_esp_read_failed() { return owns_bus() && mounted->mount_read_failed; }
+bool od_sd_esp_io_failed() { return owns_bus() && io_failed; }
 bool od_sd_esp_mounted_present() { return owns_bus() && mounted == inserted; }
 uint32_t od_sd_esp_card_changes() { return changes; }
 
@@ -237,6 +241,7 @@ FRESULT f_unlink(const char *name)
         return FR_DENIED;
     }
     mounted->files.erase(entry);
+    if (call_count == ignored_unlink_error_call) io_failed = true;
     return FR_OK;
 }
 
