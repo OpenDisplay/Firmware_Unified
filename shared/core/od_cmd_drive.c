@@ -10,6 +10,7 @@
  * is refused TEMP_RANGE naming the substituted mode (od_drive_subst.h).
  */
 #include "od_cmd_app.h"
+#include "od_store_display.h"
 
 #include "od_cfg_index.h"
 #include "od_color.h"
@@ -287,6 +288,9 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     if (!od_drive_app_panel_up(d)) {
         return OD_ERR_DRIVE_NO_CONFIG;
     }
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_forget_glass();
+#endif
     if (inline_len == 0u && !od_epd_cfg_begin_drive_pass(0u)) {
         const uint8_t err = od_epd_cfg_drive_begin_error();
 

@@ -6,6 +6,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_store_display.h"
 
 #include <string.h>
 
@@ -89,6 +90,14 @@ static issued_binding_t *find_binding(uint8_t id)
         }
     }
     return NULL;
+}
+
+static void expire_binding(issued_binding_t *binding)
+{
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_invalidate(binding->id, binding->proof);
+#endif
+    binding->token = 0u;
 }
 
 static uint64_t issue_binding(const od_store_registry_t *registry, uint8_t id, uint64_t proof)
@@ -249,7 +258,7 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
 
     issued_binding_t *prior = find_binding(binding->id);
     if (prior != NULL && snapshot.proof != prior->proof) {
-        prior->token = 0u;
+        expire_binding(prior);
     }
     uint64_t token = 0u;
     uint16_t flags = binding->id == registry->legacy_id ? OD_STORE_FLAG_LEGACY : 0u;
@@ -258,6 +267,12 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
         if (token != 0u) {
             flags |= snapshot.flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL |
                                        OD_STORE_FLAG_ADOPTED);
+#if OD_CAP_STORE_DISPLAY
+            if ((flags & OD_STORE_FLAG_ADOPTED) != 0u &&
+                (flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
+                flags |= snapshot.flags & OD_STORE_FLAG_DISPLAY;
+            }
+#endif
         }
     }
     if (snapshot.state == OD_STORE_STATE_AVAILABLE && token == 0u) {
@@ -324,19 +339,19 @@ static od_cmd_result_t store_slots(const od_cmd_ctx_t *ctx, uint8_t sub, od_span
     const od_store_binding_t *binding =
         od_store_registry_find(od_store_inventory_app_registry(), fields.p[0]);
     if (binding == NULL) {
-        current->token = 0u;
+        expire_binding(current);
         return nack(ctx, sub, OD_ERR_STORE_STALE);
     }
     od_store_inventory_snapshot_t snapshot = { 0 };
     uint8_t err = od_store_inventory_app_snapshot(binding, &snapshot);
     if (err != 0u) {
         if (err == OD_ERR_STORE_STALE) {
-            current->token = 0u;
+            expire_binding(current);
         }
         return nack(ctx, sub, err);
     }
     if (snapshot.proof != current->proof) {
-        current->token = 0u;
+        expire_binding(current);
         return nack(ctx, sub, OD_ERR_STORE_STALE);
     }
     if (snapshot.state == OD_STORE_STATE_QUARANTINED) {
@@ -354,7 +369,7 @@ static od_cmd_result_t store_slots(const od_cmd_ctx_t *ctx, uint8_t sub, od_span
     err = od_store_inventory_app_open(binding, current->proof);
     if (err != 0u) {
         if (err == OD_ERR_STORE_STALE) {
-            current->token = 0u;
+            expire_binding(current);
         }
         return nack(ctx, sub, err);
     }
@@ -391,13 +406,64 @@ static od_cmd_result_t store_slots(const od_cmd_ctx_t *ctx, uint8_t sub, od_span
 
     const uint8_t close_err = od_store_inventory_app_close();
     if (close_err == OD_ERR_STORE_STALE) {
-        current->token = 0u;
+        expire_binding(current);
         err = close_err;
     } else if (err == 0u) {
         err = close_err;
     }
     return err == 0u ? ack(ctx, reply, length) : nack(ctx, sub, err);
 }
+
+#if OD_CAP_STORE_DISPLAY
+static od_cmd_result_t store_display(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    enum { ADDRESS_SIZE = OD_STORE_REF_SIZE + 1u, GUARD_SIZE = 8u };
+    _Static_assert(OD_FLASH_SLOT_COUNT_MAX == 0xF0u, "STORE DISPLAY index range");
+    _Static_assert(PREFIX_SIZE + ADDRESS_SIZE == 13u, "STORE DISPLAY ACK layout");
+    _Static_assert(PREFIX_SIZE + ADDRESS_SIZE + GUARD_SIZE == 21u, "STORE DISPLAY request layout");
+
+    if (fields.n != ADDRESS_SIZE + GUARD_SIZE || fields.p[0] == OD_STORE_ID_NONE ||
+        fields.p[OD_STORE_REF_SIZE] >= OD_FLASH_SLOT_COUNT_MAX) {
+        return nack(ctx, OD_STORE_DISPLAY, OD_ERR_STORE_MALFORMED);
+    }
+    const uint64_t token = read_le(&fields.p[1], OD_STORE_BINDING_SIZE);
+    if (token == 0u) {
+        return nack(ctx, OD_STORE_DISPLAY, OD_ERR_STORE_MALFORMED);
+    }
+    issued_binding_t *current = find_binding(fields.p[0]);
+    if (current == NULL || current->token != token) {
+        return nack(ctx, OD_STORE_DISPLAY, OD_ERR_STORE_STALE);
+    }
+
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), current->id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
+                    od_store_inventory_app_snapshot(binding, &snapshot);
+    od_store_display_request_t request;
+    if (error == 0u) {
+        error = snapshot.proof != current->proof ? OD_ERR_STORE_STALE :
+                od_store_display_admit(binding, &snapshot, fields.p[OD_STORE_REF_SIZE],
+                                       (uint32_t)read_le(&fields.p[ADDRESS_SIZE], 4u),
+                                       (uint32_t)read_le(&fields.p[ADDRESS_SIZE + 4u], 4u),
+                                       reply_budget(ctx), &request);
+    }
+    if (error == OD_ERR_STORE_STALE) {
+        expire_binding(current);
+    }
+    if (error != 0u) {
+        return nack(ctx, OD_STORE_DISPLAY, error);
+    }
+
+    uint8_t reply[PREFIX_SIZE + ADDRESS_SIZE] = { RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_DISPLAY };
+    memcpy(&reply[PREFIX_SIZE], fields.p, ADDRESS_SIZE);
+    const od_cmd_result_t result = ack(ctx, reply, sizeof reply);
+    if (result == OD_CMD_OK) {
+        od_store_display_queue(&request);
+    }
+    return result;
+}
+#endif
 
 static bool is_owner(const od_cmd_ctx_t *ctx)
 {
@@ -488,6 +554,10 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
     case OD_STORE_SLOT_LIST:
     case OD_STORE_SLOT_DETAIL:
         return store_slots(ctx, sub, fields);
+#if OD_CAP_STORE_DISPLAY
+    case OD_STORE_DISPLAY:
+        return store_display(ctx, fields);
+#endif
     case OD_STORE_RESET_REPORT:
         return store_reset_report(ctx, fields);
     default:

@@ -15,6 +15,7 @@
 #include "od_display.h"
 #include "od_claim_app.h"
 #include "od_display_app.h"
+#include "od_store_display.h"
 #include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_cfg.h"
@@ -244,6 +245,9 @@ const od_epd_cfg_bus_t *od_drive_app_bus(void)
  * partial must not diff against it. */
 static void displayed_etag_forget(void)
 {
+#if OD_CAP_STORE_DISPLAY
+  od_store_display_forget_glass();
+#endif
 #if OD_CAP_DISPLAYED_ETAG
   s_displayed_etag = 0u;
 #endif
@@ -584,6 +588,9 @@ void od_xfer_app_prepare_start(void)
 #if OD_CAP_IMGSTORE
   s_pending_slot = -1;
 #endif
+#if OD_CAP_STORE_DISPLAY
+  od_store_display_drop();
+#endif
   if (xfer_app_busy()) {
     xfer_app_clear();
   }
@@ -637,6 +644,11 @@ static bool begin_full_panel(const od_color_geometry_t *geometry)
 
 bool opendisplay_display_config_busy(void)
 {
+#if OD_CAP_STORE_DISPLAY
+  if (od_store_display_pending()) {
+    return true;
+  }
+#endif
 #if OD_CAP_IMGSTORE
   if (od_store_storing() || s_pending_slot >= 0) {
     return true;
@@ -795,6 +807,9 @@ bool od_display_from_slot_arm(uint8_t index)
       || slot.colour_scheme != d->color_scheme || generation != od_config_store_generation()) {
     return false;
   }
+#if OD_CAP_STORE_DISPLAY
+  od_store_display_drop();
+#endif
   s_pending_slot_digest = slot.digest;
   s_pending_slot_config = generation;
   s_pending_slot = (int16_t)index;
@@ -850,6 +865,17 @@ static void display_pending_slot(void)
 }
 #endif
 
+#if OD_CAP_STORE_DISPLAY
+bool od_store_display_app_legacy_pending(void)
+{
+#if OD_CAP_IMGSTORE
+  return s_pending_slot >= 0;
+#else
+  return false;
+#endif
+}
+#endif
+
 void opendisplay_display_service(void)
 {
   if (od_txq_depth() != 0u || od_xfer_active() || xfer_app_busy() || s_spi_raw_open ||
@@ -859,6 +885,12 @@ void opendisplay_display_service(void)
 #if OD_CAP_IMGSTORE
   if (s_pending_slot >= 0) {
     display_pending_slot();
+    return;
+  }
+#endif
+#if OD_CAP_STORE_DISPLAY
+  /* The loop also dispatches STORE requests and owns media invalidation. */
+  if (od_store_display_service()) {
     return;
   }
 #endif

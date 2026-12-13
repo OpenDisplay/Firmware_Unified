@@ -77,6 +77,12 @@
 #if OD_CAP_STORE_RESET_REPORT && !OD_CAP_STORE_INVENTORY
 #error "Store reset reporting requires store inventory"
 #endif
+#ifndef OD_CAP_STORE_DISPLAY
+#define OD_CAP_STORE_DISPLAY 0
+#endif
+#if OD_CAP_STORE_DISPLAY && !OD_CAP_STORE_INVENTORY
+#error "Qualified display requires store inventory"
+#endif
 
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an

@@ -11,6 +11,7 @@
 #include "communication.h"
 #include "device_control.h"
 #include "display_service.h"
+#include "od_store_display.h"
 #include "power_latch.h"
 #include "wake_button.h"
 #include "wake_action.h"
@@ -1292,6 +1293,9 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // loop pass will service the resulting event.
     LinkId displaced = {};
     if (!s_wakeActions.commitSleep(force, displaced)) return SleepRefusal::Busy;
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_drop();
+#endif
     advertising_timeout_active = false;
     abortToKnownState("deep sleep", false, displaced);
     // Panel power-down MUST sit below every early-return above (including the

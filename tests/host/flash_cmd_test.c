@@ -306,7 +306,7 @@ bool od_flash_nor_program_page_sync(uint32_t addr, const uint8_t *src, uint32_t 
 void _od_log(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 
 #if OD_TEST_NORDIC
-static const struct od_config s_cfg = {
+static struct od_config s_cfg = {
     .loaded = true,
     .display_count = 1,
     .displays = {{ .pixel_width = 8u, .pixel_height = 2u, .color_scheme = OD_COLOR_SCHEME_MONO }},
@@ -1193,6 +1193,9 @@ int main(void)
     test_list_digests(rp, &pins);
 #if OD_CAP_STORE_INVENTORY
     test_store_inventory(rp);
+#if OD_CAP_STORE_DISPLAY
+    test_store_display(rp);
+#endif
 #endif
 #if !OD_TEST_NORDIC
     test_nor_config_selection();

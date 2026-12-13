@@ -594,7 +594,11 @@ foreach(target IN ITEMS silabs nordic nordic_no_report)
             OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
         if(target STREQUAL "nordic")
-            target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_RESET_REPORT=1)
+            target_sources(${flash_test} PRIVATE
+                ../../shared/core/od_slideshow.c
+                ../../targets/nordic-zephyr/src/opendisplay_sensor_npm1300.c)
+            target_compile_definitions(${flash_test} PRIVATE
+                OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1)
         endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
