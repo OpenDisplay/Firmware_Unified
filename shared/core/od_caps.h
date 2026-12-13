@@ -89,6 +89,24 @@
 #define OD_STORE_RECORDS 0
 #endif
 
+/* Physical reset coordinator. Requires proof and scrub adapters for each approved route. */
+#ifndef OD_STORE_FACTORY_RESET
+#define OD_STORE_FACTORY_RESET 0
+#endif
+#if OD_STORE_FACTORY_RESET && !OD_STORE_RECORDS
+#error "Multi-store factory reset requires durable store records"
+#endif
+#ifndef OD_CAP_STORE_RESET_RETRY
+#define OD_CAP_STORE_RESET_RETRY 0
+#endif
+#ifndef OD_CAP_STORE_RETIRE
+#define OD_CAP_STORE_RETIRE 0
+#endif
+#if (OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE) && \
+    (!OD_STORE_FACTORY_RESET || !OD_CAP_STORE_RESET_REPORT)
+#error "Store reset recovery actions require physical reset and durable reporting"
+#endif
+
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an
  * image store keeps routing both opcodes; ESP32 sets it without one, and there an entry naming

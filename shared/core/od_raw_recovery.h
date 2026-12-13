@@ -2,6 +2,7 @@
 #ifndef OD_RAW_RECOVERY_H
 #define OD_RAW_RECOVERY_H
 
+#include "od_caps.h"
 #include "od_span.h"
 
 #if defined(OD_RAW_REINIT) && OD_RAW_REINIT
@@ -140,6 +141,14 @@ void od_raw_app_service(void);
 typedef struct {
     uint8_t route;
 } od_raw_recovery_ctx_t;
+
+#if OD_STORE_FACTORY_RESET
+/* Qualified factory reset. The caller owns the exact route continuously from fresh
+ * proof through this scrub and result publication, under durable inventory intent.
+ * NULL uses the legacy raw route. A foreign recovery key is preserved. */
+od_raw_scrub_result_t od_raw_recovery_scrub_proven(const od_raw_recovery_ctx_t *ctx,
+                                                  const od_raw_media_t *current);
+#endif
 
 #if defined(OD_RAW_STORE_CONTEXTS) && OD_RAW_STORE_CONTEXTS
 /* Same admission and retirement policies as the legacy entry points. A format

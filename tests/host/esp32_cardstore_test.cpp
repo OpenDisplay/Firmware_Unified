@@ -1482,6 +1482,36 @@ void sleep_identity()
 }
 
 #if OD_STORE_REGISTRY && OD_STORE_REGISTRY_SD
+void legacy_erase_scope()
+{
+    setup();
+    const auto card_image = image();
+    put(slot3, card_image);
+
+    globalConfig.flash_config_count = 0u;
+    displayReloadStore();
+    assert(od_store_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+    assert(state(3) == OD_SLOT_VALID);
+    const auto raw_before = flash;
+
+    globalConfig.flash_config_count = 1u;
+    displayReloadStore();
+    expect(od_cmd_app_flash_erase, {FLASH_ERASE_ALL}, {RESP_ACK, CMD_FLASH_ERASE, FLASH_ERASE_ALL});
+    assert(state(3) == OD_SLOT_FREE && card.files.count(slot3) == 0u);
+    assert(flash == raw_before);
+    put(slot3, card_image);
+
+    globalConfig.flash_config_count = 0u;
+    displayReloadStore();
+    assert(state(3) == OD_SLOT_VALID);
+    const unsigned calls_before = call_count;
+    expect(od_cmd_app_flash_erase, {FLASH_ERASE_ALL}, {RESP_ACK, CMD_FLASH_ERASE, FLASH_ERASE_ALL});
+    assert(state(3) == OD_SLOT_FREE && flash != raw_before);
+    assert(call_count == calls_before && card.files.at(slot3).data == card_image);
+    idle();
+}
+
 void conflict_reload()
 {
     for (bool retained : {false, true}) {
@@ -2020,6 +2050,7 @@ int main(int argc, char **argv)
     else if (test == "sleep_identity") sleep_identity();
 #if OD_STORE_REGISTRY && OD_STORE_REGISTRY_SD
     else if (test == "conflict_reload") conflict_reload();
+    else if (test == "legacy_erase_scope") legacy_erase_scope();
 #endif
     else if (test == "sleep_identity_dropped") sleep_identity_dropped();
     else if (test == "reset") reset_store();

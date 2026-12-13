@@ -104,6 +104,11 @@ bool od_store_records_legacy_raw(od_store_evidence_t *out, uint8_t id,
 od_store_record_result_t od_store_records_remember_legacy(od_store_records_t *records,
                                                          const od_store_evidence_t *current);
 
+/* Detect an implicit candidate with no exact durable entry at a location still
+ * associated with a different medium. Such an inventory needs independent resolution. */
+bool od_store_records_implicit_replacement(const od_store_records_t *records,
+                                           const od_store_evidence_t *current);
+
 /* Start after trusted physical authorization. Atomically save intent and all remembered
  * stores, together with any independently proven implicit legacy stores present now. Existing
  * unresolved entries remain reportable. Before clearing config or credentials check that
@@ -119,6 +124,18 @@ od_store_record_result_t od_store_records_report(const od_store_records_t *recor
 od_store_record_result_t od_store_records_report_entry(const od_store_records_t *records,
                                                       uint64_t epoch, uint16_t index,
                                                       od_store_record_item_t *out);
+
+typedef enum {
+    OD_STORE_RESET_MATCH_UNKNOWN,
+    OD_STORE_RESET_MATCH_FOREIGN,
+    OD_STORE_RESET_MATCH_MEDIUM,
+    OD_STORE_RESET_MATCH_EXACT
+} od_store_reset_match_t;
+
+/* Distinguish a known foreign medium from original media with changed bounds. */
+od_store_reset_match_t od_store_records_reset_match(const od_store_records_t *records,
+                                                   uint64_t epoch, uint16_t index,
+                                                   const od_store_evidence_t *current);
 
 /* Compare independently re-proven bounds and identity, which may be observed at a new
  * location. Prior layout bytes may have been erased. This returns no saved addresses.

@@ -8,6 +8,12 @@
  *   R2  erase OS2K (3 failures: LOCKED, stage 4)
  *   R3  marker {DRAW, draws+1}; draw RESET if draws <= 2 and mode 0 is drawable
  *   R6  OS2S {FRESH, MIGRATED, key_gen tombstone}     R7 delete marker     R8 reboot
+ * With OD_STORE_FACTORY_RESET, the qualified marker first requires a durable store inventory
+ * and outcomes before R1b. Only the initial, physically authorized boot can erase images.
+ * A later boot finalizes pending outcomes without opening media, then resumes R1b through R8.
+ * A qualified build requires a fresh reset-pin hold to supersede a legacy marker. Resolve
+ * any pending legacy reset before enabling qualified reset on a board without a trusted pin.
+ *
  * Invariant (A4), host-tested at every interruption point: no point leaves an unclaimed device
  * with a secret in its config, even when the marker is lost there.
  *
@@ -19,6 +25,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od_caps.h"
 #include "opendisplay_structs.h"
 
 #ifdef __cplusplus
@@ -108,6 +115,9 @@ struct od_fr_marker {
     uint8_t draw_attempts;
     uint8_t erase_attempts;
     uint8_t image_progress;
+#if OD_STORE_FACTORY_RESET
+    bool legacy;
+#endif
 };
 
 #define OD_FR_OS2R_LEN 12u

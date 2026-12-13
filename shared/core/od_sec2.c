@@ -21,6 +21,7 @@
 #include "od_sec2_kdf.h"
 #include "od_sec2_trace.h"
 #include "od_store_inventory_app.h"
+#include "od_store_reset.h"
 
 #include <string.h>
 
@@ -428,6 +429,9 @@ bool od_sec2_k_v1(uint8_t out[16])
 static void invalidate_store_session(void)
 {
     od_store_inventory_invalidate_bindings();
+#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
+    od_store_reset_invalidate_confirmation();
+#endif
     od_txq_drop_store_ble();
 }
 #endif
