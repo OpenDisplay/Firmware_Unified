@@ -6,6 +6,7 @@
 
 #include "od_hal_nvs.h"
 #include "od_log.h"
+#include "od_slot_hint.h"
 
 /* The header is written and read byte-wise rather than as a struct. The bytes are the same on
  * every target this repo builds -- all little-endian -- but the record is a persistence format
@@ -171,6 +172,12 @@ static enum od_config_store_result save_config(void *workspace, uint32_t workspa
         s_last_save_busy = true;
         return OD_CONFIG_STORE_BUSY;
     }
+#if OD_CAP_SLOT_HINTS
+    if (!od_slot_hint_clear()) {
+        od_config_store_app_unlock();
+        return OD_CONFIG_STORE_IO;
+    }
+#endif
 
     /* Before the header is written: on a target whose workspace overlays the config assembler,
      * the four words this is about to overwrite are that assembler's live state, and the
@@ -310,6 +317,10 @@ enum od_config_store_result od_config_store_clear(void)
 {
     enum od_config_store_result rc;
 
+#if OD_CAP_SLOT_HINTS
+    const bool hints_ok = od_slot_hint_clear();
+    od_slot_hint_bind(NULL, od_config_store_generation());
+#endif
     advance_generation();
     rc = from_hal(od_hal_nvs_erase());
     advance_generation();
@@ -318,5 +329,11 @@ enum od_config_store_result od_config_store_clear(void)
     } else {
         od_log_error("Config storage erase failed");
     }
+#if OD_CAP_SLOT_HINTS
+    if (!hints_ok) {
+        od_log_warn("Image failure hint invalidation failed during config clear");
+        return OD_CONFIG_STORE_IO;
+    }
+#endif
     return rc;
 }

@@ -102,6 +102,9 @@ typedef enum {
     GROUP_VERIFY_WRITE,
     GROUP_WRITE_READY,
     GROUP_VERIFY_REPLAY,
+#if OD_CAP_SLOT_HINTS
+    GROUP_CONFIRM_REPLAY,
+#endif
     GROUP_REPLAY_READY,
     GROUP_REPLAY,
 } group_phase_t;
@@ -116,9 +119,53 @@ static struct {
     od_span_t pending;
     uint32_t checkpoints[OD_IMGSTORE_GROUP_MAX_PASSES];
     bool pixels_ok;
+#if OD_CAP_SLOT_HINTS
+    uint32_t config_generation;
+    uint32_t invalid_offset;
+    uint32_t failed_crc;
+    uint32_t failed_offset;
+    uint8_t invalid_code;
+    uint8_t failed_code;
+    bool failed_pixels_ok;
+#endif
 } s_group;
 
 static uint32_t s_group_lease;
+
+#if OD_CAP_SLOT_HINTS
+static uint32_t s_hint_layout;
+
+static void group_bind_hints(const od_raw_media_t *media)
+{
+    od_slot_hint_identity_t identity = {
+        .start = media->start, .length = media->length,
+        .medium = media->medium, .config_crc = s_hint_layout,
+    };
+
+    if (media->proof != OD_RAW_MEDIA_IDENTIFIED) {
+        return;
+    }
+#if OD_SLOT_HINT_PERSIST
+    if (!od_slot_hint_app_config_fingerprint(s_group.config_generation, &identity.config_crc) ||
+        !od_slot_hint_app_owner_id(identity.owner)) {
+        od_slot_hint_bind(NULL, s_group.config_generation);
+        return;
+    }
+#endif
+    _Static_assert(OD_SLOT_HINT_ID_SIZE == OD_RAW_ID_SIZE, "hint identity size");
+    memcpy(identity.board, media->board, sizeof identity.board);
+    memcpy(identity.serial, media->serial, sizeof identity.serial);
+    od_slot_hint_bind(&identity, s_group.config_generation);
+}
+
+/* A mutation may damage a continuation whose head is outside the range. */
+static bool group_invalidate_slots(uint8_t first, uint8_t count)
+{
+    const uint8_t preceding = first < OD_IMGSTORE_GROUP_MAX_PASSES - 1u ?
+                              first : OD_IMGSTORE_GROUP_MAX_PASSES - 1u;
+    return od_slot_hint_invalidate((uint8_t)(first - preceding), (uint8_t)(count + preceding));
+}
+#endif
 
 static void group_release(void)
 {
@@ -152,8 +199,28 @@ static bool group_acquire(bool explicit_erase)
         ++s_group_lease;
     }
     s_group.lease = s_group_lease;
+#if OD_CAP_SLOT_HINTS
+    s_group.config_generation = od_config_store_generation();
+    if ((s_group.config_generation & 1u) != 0u) {
+        group_release();
+        return false;
+    }
+    group_bind_hints(m);
+#endif
     return true;
 }
+
+#if OD_CAP_SLOT_HINTS
+static bool group_invalidate_ordinary(uint8_t index)
+{
+    if (!group_acquire(false)) {
+        return od_slot_hint_clear();
+    }
+    const bool ok = group_invalidate_slots(index, 1u);
+    group_release();
+    return ok;
+}
+#endif
 
 static bool group_media_current(void)
 {
@@ -161,7 +228,11 @@ static bool group_media_current(void)
     const od_raw_media_t current = od_raw_app_probe();
     const od_raw_media_t *bound = &s_group.media;
 
-    return s_info.mounted && current.proof == bound->proof && current.medium == bound->medium &&
+    return s_info.mounted &&
+#if OD_CAP_SLOT_HINTS
+           s_group.config_generation == od_config_store_generation() &&
+#endif
+           current.proof == bound->proof && current.medium == bound->medium &&
            current.continuity == bound->continuity && current.fixed == bound->fixed &&
            current.start == bound->start && current.length == bound->length &&
            current.capacity == bound->capacity &&
@@ -295,6 +366,32 @@ od_imgstore_group_kind_t od_imgstore_group_inspect(uint8_t index, od_imgstore_gr
                                                        : OD_IMGSTORE_GROUP_IO;
 }
 
+#if OD_CAP_SLOT_HINTS
+od_imgstore_group_kind_t od_imgstore_group_inspect_playable(uint8_t index, bool host_recheck,
+                                                           od_imgstore_group_t *out)
+{
+    od_imgstore_group_t desc;
+    if (!group_acquire(true)) {
+        return OD_IMGSTORE_GROUP_IO;
+    }
+    od_imgstore_group_kind_t kind = group_inspect(index, &desc);
+    if (!group_media_current()) {
+        kind = OD_IMGSTORE_GROUP_IO;
+    } else if (kind == OD_IMGSTORE_GROUP_HEAD || kind == OD_IMGSTORE_GROUP_MEMBER) {
+        if (out != NULL) {
+            *out = desc;
+        }
+        if (kind == OD_IMGSTORE_GROUP_HEAD &&
+            (s_group.media.proof != OD_RAW_MEDIA_IDENTIFIED ||
+             (!host_recheck && od_slot_hint_contains(desc.head, desc.digest, desc.key)))) {
+            kind = OD_IMGSTORE_GROUP_BAD;
+        }
+    }
+    group_release();
+    return kind;
+}
+#endif
+
 bool od_imgstore_group_allows_ordinary(uint8_t index)
 {
     const od_imgstore_group_kind_t kind = od_imgstore_group_inspect(index, NULL);
@@ -369,7 +466,11 @@ bool od_imgstore_group_begin(const od_imgstore_group_t *desc, uint32_t *lease)
         return false;
     }
     /* Recheck under the acquired medium and configuration hold before the first erase. */
-    if (!group_destination_available(desc)) {
+    if (!group_destination_available(desc)
+#if OD_CAP_SLOT_HINTS
+        || !group_invalidate_slots(desc->head, desc->passes)
+#endif
+    ) {
         goto cleanup;
     }
 #if OD_CAP_SLIDESHOW
@@ -464,6 +565,10 @@ static void group_scan_reset(group_phase_t phase)
     s_group.crc = 0u;
     s_group.pending = od_span_none();
     s_group.pixels_ok = true;
+#if OD_CAP_SLOT_HINTS
+    s_group.invalid_offset = UINT32_MAX;
+    s_group.invalid_code = 0u;
+#endif
 }
 
 bool od_imgstore_group_verify_begin(uint32_t lease)
@@ -500,11 +605,19 @@ bool od_imgstore_group_replay_begin(const od_imgstore_group_t *expected, uint32_
 static bool group_scanning(void)
 {
     return s_group.phase == GROUP_VERIFY_WRITE || s_group.phase == GROUP_VERIFY_REPLAY ||
+#if OD_CAP_SLOT_HINTS
+           s_group.phase == GROUP_CONFIRM_REPLAY ||
+#endif
            s_group.phase == GROUP_REPLAY;
 }
 
 static void group_scan_failed(void)
 {
+#if OD_CAP_SLOT_HINTS && OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
+    if (s_group.phase == GROUP_VERIFY_REPLAY || s_group.phase == GROUP_CONFIRM_REPLAY) {
+        od_slideshow_observe_identity(s_group.desc.head, NULL);
+    }
+#endif
     if (s_group.phase == GROUP_REPLAY) {
         /* Keep the source pinned until the caller has stopped the panel and unwound. */
         s_group.phase = GROUP_LOCKED;
@@ -512,6 +625,42 @@ static void group_scan_failed(void)
         group_release();
     }
 }
+
+#if OD_CAP_SLOT_HINTS
+static bool group_recheck_headers(void)
+{
+    od_imgstore_group_t observed;
+    return group_inspect(s_group.desc.head, &observed) == OD_IMGSTORE_GROUP_HEAD &&
+           group_same(&s_group.desc, &observed) && group_media_current();
+}
+
+static od_imgstore_group_step_t group_confirmation(void)
+{
+    if (!group_recheck_headers()) {
+        group_scan_failed();
+        return OD_IMGSTORE_GROUP_ERROR;
+    }
+    if (s_group.phase == GROUP_VERIFY_REPLAY) {
+#if OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
+        od_slideshow_observe_identity(s_group.desc.head, NULL);
+#endif
+        s_group.failed_crc = s_group.crc;
+        s_group.failed_pixels_ok = s_group.pixels_ok;
+        s_group.failed_offset = s_group.invalid_offset;
+        s_group.failed_code = s_group.invalid_code;
+        group_scan_reset(GROUP_CONFIRM_REPLAY);
+        return OD_IMGSTORE_GROUP_CONFIRM;
+    }
+    if (s_group.crc == s_group.failed_crc && s_group.pixels_ok == s_group.failed_pixels_ok &&
+        (s_group.pixels_ok ? s_group.crc != s_group.desc.digest :
+         s_group.invalid_offset != UINT32_MAX && s_group.invalid_offset == s_group.failed_offset &&
+         s_group.invalid_code == s_group.failed_code)) {
+        od_slot_hint_record(s_group.desc.head, s_group.desc.digest, s_group.desc.key);
+    }
+    group_release();
+    return OD_IMGSTORE_GROUP_ERROR;
+}
+#endif
 
 od_imgstore_group_step_t od_imgstore_group_next(uint32_t lease, od_mut_span_t scratch,
                                                od_imgstore_group_chunk_t *out)
@@ -525,6 +674,13 @@ od_imgstore_group_step_t od_imgstore_group_next(uint32_t lease, od_mut_span_t sc
         return OD_IMGSTORE_GROUP_ERROR;
     }
     if (s_group.offset == group_total()) {
+#if OD_CAP_SLOT_HINTS
+        if (s_group.phase == GROUP_CONFIRM_REPLAY ||
+            (s_group.phase == GROUP_VERIFY_REPLAY &&
+             (!s_group.pixels_ok || s_group.crc != s_group.desc.digest))) {
+            return group_confirmation();
+        }
+#endif
         if (!s_group.pixels_ok || s_group.crc != s_group.desc.digest || !group_media_current()) {
             group_scan_failed();
             return OD_IMGSTORE_GROUP_ERROR;
@@ -532,6 +688,16 @@ od_imgstore_group_step_t od_imgstore_group_next(uint32_t lease, od_mut_span_t sc
         if (s_group.phase == GROUP_VERIFY_WRITE) {
             s_group.phase = GROUP_WRITE_READY;
         } else if (s_group.phase == GROUP_VERIFY_REPLAY) {
+#if OD_CAP_SLOT_HINTS
+            /* Eviction can remove the RAM entry while a durable hint still exists. */
+            if ((OD_SLOT_HINT_PERSIST ||
+                 od_slot_hint_contains(s_group.desc.head, s_group.desc.digest, s_group.desc.key)) &&
+                (!group_recheck_headers() ||
+                 !od_slot_hint_retire(s_group.desc.head, s_group.desc.digest, s_group.desc.key))) {
+                group_scan_failed();
+                return OD_IMGSTORE_GROUP_ERROR;
+            }
+#endif
             s_group.phase = GROUP_REPLAY_READY;
         }
         return OD_IMGSTORE_GROUP_DONE;
@@ -586,6 +752,24 @@ bool od_imgstore_group_accept(uint32_t lease, bool pixels_ok)
     s_group.pending = od_span_none();
     return true;
 }
+
+#if OD_CAP_SLOT_HINTS
+bool od_imgstore_group_accept_checked(uint32_t lease, uint32_t invalid_offset, uint8_t code)
+{
+    if (invalid_offset == UINT32_MAX) {
+        return od_imgstore_group_accept(lease, true);
+    }
+    if (!group_owned(lease) || !group_scanning() || invalid_offset < s_group.offset ||
+        invalid_offset - s_group.offset >= s_group.pending.n) {
+        return false;
+    }
+    if (s_group.pixels_ok) {
+        s_group.invalid_offset = invalid_offset;
+        s_group.invalid_code = code;
+    }
+    return od_imgstore_group_accept(lease, false);
+}
+#endif
 
 bool od_imgstore_group_replay_start(uint32_t lease)
 {
@@ -724,7 +908,12 @@ static bool group_erase_one(uint8_t index)
     const od_imgstore_group_kind_t kind = group_inspect(index, NULL);
     bool ok = false;
 
-    if (kind != OD_IMGSTORE_GROUP_IO && kind != OD_IMGSTORE_GROUP_MEMBER) {
+    if (kind != OD_IMGSTORE_GROUP_IO && kind != OD_IMGSTORE_GROUP_MEMBER
+#if OD_CAP_SLOT_HINTS
+        && (s_group.media.proof == OD_RAW_MEDIA_IDENTIFIED ?
+            group_invalidate_slots(index, 1u) : od_slot_hint_clear())
+#endif
+    ) {
 #if OD_CAP_SLIDESHOW
         od_slideshow_slot_changed(index);
 #endif
@@ -756,6 +945,14 @@ static bool group_erase_all(void)
     if (named && !group_acquire(true)) {
         return false;
     }
+#if OD_CAP_SLOT_HINTS
+    if (!od_slot_hint_clear()) {
+        if (named) {
+            group_release();
+        }
+        return false;
+    }
+#endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_media_changed();
 #endif
@@ -831,6 +1028,11 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                                   get32(&sb[8]) != s_info.slot_stride ||
                                   sb[5] != s_info.slot_count);
     if (fresh || stale) {
+#if OD_IMGSTORE_GROUPS && OD_CAP_SLOT_HINTS
+        if (!od_slot_hint_clear()) {
+            goto cleanup;
+        }
+#endif
 #if OD_CAP_SLIDESHOW
         od_slideshow_media_changed();
 #endif
@@ -854,6 +1056,9 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
         }
     }
 
+#if OD_IMGSTORE_GROUPS && OD_CAP_SLOT_HINTS
+    s_hint_layout = identity_crc;
+#endif
     s_info.mounted = true;
     od_log_info("imgstore: %u slots x %u B", (unsigned)s_info.slot_count,
                 (unsigned)s_info.slot_stride);
@@ -902,7 +1107,11 @@ bool od_imgstore_storing(void)
     return s_w.active;
 }
 
-static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
+static bool read_slot(uint8_t index, od_imgstore_slot_t *out
+#if OD_IMGSTORE_GROUPS && OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
+                      , od_slideshow_identity_t *identity
+#endif
+)
 {
     uint8_t h[HDR_SIZE];
 
@@ -930,6 +1139,11 @@ static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
             /* The ordinary slot API has no mode qualification or verified draw lease. */
             out->state = OD_SLOT_BAD;
             if (kind == OD_IMGSTORE_GROUP_HEAD) {
+#if OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
+                *identity = (od_slideshow_identity_t){
+                    .digest = g.digest, .fingerprint = g.key, .role = OD_SLIDESHOW_ROLE_HEAD,
+                };
+#endif
                 out->colour_scheme = g.scheme;
                 out->width = g.width;
                 out->height = g.height;
@@ -977,7 +1191,16 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
         return false;
     }
 #endif
+#if OD_IMGSTORE_GROUPS && OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
+    od_slideshow_identity_t identity = {0};
+    const bool ok = read_slot(index, out, &identity);
+    if (ok && identity.role == OD_SLIDESHOW_ROLE_HEAD) {
+        od_slideshow_observe_identity(index, &identity);
+        return true;
+    }
+#else
     const bool ok = read_slot(index, out);
+#endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_observe_slot(index, ok ? out : NULL);
 #endif
@@ -1021,6 +1244,11 @@ bool od_imgstore_erase(uint8_t index)
     if (kind != OD_IMGSTORE_GROUP_ORDINARY) {
         return group_erase_one(index);
     }
+#if OD_CAP_SLOT_HINTS
+    if (!group_invalidate_ordinary(index)) {
+        return false;
+    }
+#endif
 #endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_slot_changed(index);
@@ -1063,7 +1291,13 @@ bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins)
     if (!od_flash_nor_init(pins, &nor)) {
         goto cleanup;
     }
+#if OD_IMGSTORE_GROUPS && OD_CAP_SLOT_HINTS
+    const bool hints_ok = od_slot_hint_clear();
+    od_slot_hint_bind(NULL, 0u);
+    ok = erase_range(start, nor.size_bytes - start) && hints_ok;
+#else
     ok = erase_range(start, nor.size_bytes - start);
+#endif
 
 cleanup:
     od_flash_nor_deinit();
@@ -1083,6 +1317,11 @@ bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
     if (!od_imgstore_group_allows_ordinary(index)) {
         return false;
     }
+#if OD_CAP_SLOT_HINTS
+    if (!group_invalidate_ordinary(index)) {
+        return false;
+    }
+#endif
 #endif
 #if OD_CAP_SLIDESHOW
     od_slideshow_slot_changed(index);

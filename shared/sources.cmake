@@ -326,6 +326,7 @@ set(OD_SHARED_SOURCES_APP_SPI_RAW
 # APP_IMGSTORE is fixed-slot storage over the synchronous od_flash_nor.h calls.
 set(OD_SHARED_SOURCES_APP_IMGSTORE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_imgstore.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_slot_hint.c"
 )
 
 # APP_RAW_RECOVERY needs the dedicated recovery-key and owned raw-media hooks.

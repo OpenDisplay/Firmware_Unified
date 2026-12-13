@@ -91,6 +91,17 @@ foreach(img IN ITEMS 1 0)
     add_test(NAME action${sfx} COMMAND od_action${sfx}_test)
 endforeach()
 
+# Timer transitions with the real bounded slideshow walk and simulated store decisions.
+add_executable(od_action_group_selection_test action_test.c od_log_test_stub.c
+    ${OD_SHARED_CORE}/od_action.c ${OD_SHARED_CORE}/od_cmd_action.c
+    ${OD_SHARED_CORE}/od_cfg_index.c ${OD_SHARED_CORE}/od_slideshow.c)
+target_link_libraries(od_action_group_selection_test od_session_fake)
+target_include_directories(od_action_group_selection_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/../../targets/efr32bg22-slc)
+target_compile_definitions(od_action_group_selection_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_ACTION=1 OD_CAP_SLIDESHOW=1 OD_CAP_GROUP_SELECTION=1)
+add_test(NAME action_group_selection COMMAND od_action_group_selection_test)
+
 # Exercise the actual firmware profile with the same include and compiler settings for
 # successful and forbidden builds. A broken include path must not satisfy the rejection.
 set(imgstore_groups_probe "${CMAKE_CURRENT_BINARY_DIR}/imgstore_groups_profile_probe.c")
@@ -151,11 +162,32 @@ foreach(wo IN ITEMS 0 1)
         target_compile_definitions(od_${store_fixture}_test PRIVATE
             OD_IMGSTORE_WRITE_ONCE_HEADER=${wo})
         if(groups)
-            target_compile_definitions(od_${store_fixture}_test PRIVATE OD_IMGSTORE_GROUPS=1)
+            target_sources(od_${store_fixture}_test PRIVATE
+                slot_hint_reboot_fixture.c ${OD_SHARED_CORE}/od_slideshow.c)
+            target_compile_definitions(od_${store_fixture}_test PRIVATE
+                OD_IMGSTORE_GROUPS=1 OD_CAP_SLOT_HINTS=1 OD_SLOT_HINT_PERSIST=1
+                OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_CAP_GROUP_SELECTION=1 OD_SLIDESHOW_STORAGE=)
         endif()
         add_test(NAME ${store_fixture} COMMAND od_${store_fixture}_test)
     endforeach()
 endforeach()
+
+# The volatile single-entry cache and the four-entry persistent FIFO use the same hint core.
+foreach(profile IN ITEMS volatile persistent)
+    add_executable(od_slot_hint_${profile}_test slot_hint_test.c od_log_test_stub.c
+        ${OD_SHARED_CORE}/od_slot_hint.c)
+    target_link_libraries(od_slot_hint_${profile}_test od_shared)
+    target_compile_definitions(od_slot_hint_${profile}_test PRIVATE OD_CAP_SLOT_HINTS=1)
+    if(profile STREQUAL "persistent")
+        target_sources(od_slot_hint_${profile}_test PRIVATE ${OD_SHARED_CORE}/od_config_store.c)
+        target_compile_definitions(od_slot_hint_${profile}_test PRIVATE OD_SLOT_HINT_PERSIST=1)
+    else()
+        target_compile_definitions(od_slot_hint_${profile}_test PRIVATE OD_SLOT_HINT_ENTRIES=1)
+    endif()
+    add_test(NAME slot_hint_${profile} COMMAND od_slot_hint_${profile}_test)
+endforeach()
+add_test(NAME slot_hint_bad_crc COMMAND od_slot_hint_persistent_test bad-crc)
+add_test(NAME slot_hint_old_owner COMMAND od_slot_hint_persistent_test old-owner)
 
 # The shared CMD_DRIVE_WRITE_START (0x0085) and CMD_SPI_RAW (0x0084) handlers over real
 # od_epd_cfg / od_epd / od_xfer. od_shared_silabs is the host archive built with

@@ -58,6 +58,14 @@
 #error "OD_CAP_SLIDESHOW needs OD_CAP_ACTION and OD_CAP_IMGSTORE"
 #endif
 
+/* Backends that can distinguish a stale candidate from a stopped selection. */
+#ifndef OD_CAP_GROUP_SELECTION
+#define OD_CAP_GROUP_SELECTION 0
+#endif
+#if OD_CAP_GROUP_SELECTION && !OD_CAP_SLIDESHOW
+#error "OD_CAP_GROUP_SELECTION needs OD_CAP_SLIDESHOW"
+#endif
+
 /* CMD_DRIVE_WRITE_START (0x0085): full-frame write naming a config-declared drive mode.
  *
  * DEFAULT OFF for the same reason as OD_CAP_IMGSTORE: it is answerable only by a target whose

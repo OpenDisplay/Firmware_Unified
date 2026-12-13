@@ -103,8 +103,50 @@ bool od_display_from_slot_arm(uint8_t slot)
 }
 bool od_action_app_display_slot(uint8_t slot) { return od_display_from_slot_arm(slot); }
 #if OD_CAP_SLIDESHOW
-static uint8_t g_slideshow_effect;
 static bool g_next_playable;
+#if OD_CAP_GROUP_SELECTION
+static bool g_two_candidates, g_all_cold, g_backend_awake;
+
+bool od_xfer_active(void) { return g_host_transfer; }
+bool od_store_storing(void) { return false; }
+const od_store_info_t *od_store_status(void)
+{
+    static const od_store_info_t info = {.mounted = true, .slot_count = 6u};
+    return &info;
+}
+void od_flash_store_wake(void)
+{
+    CHECK(!g_backend_awake);
+    g_backend_awake = true;
+}
+void od_flash_store_sleep(void)
+{
+    CHECK(g_backend_awake);
+    g_backend_awake = false;
+}
+bool od_slideshow_app_scan(od_mut_span_t mask, uint8_t *count)
+{
+    CHECK(g_backend_awake && mask.n > 0u);
+    *count = 6u;
+    if (g_next_playable) {
+        mask.p[0] |= 1u << 5u;
+    }
+    if (g_two_candidates) {
+        mask.p[0] |= 1u << 4u;
+    }
+    return true;
+}
+od_slideshow_result_t od_slideshow_app_queue(uint8_t slot)
+{
+    CHECK(g_backend_awake);
+    if (slot == 4u || g_all_cold) {
+        ++g_slot_attempts;
+        return OD_SLIDESHOW_SKIP;
+    }
+    return od_display_from_slot_arm(slot) ? OD_SLIDESHOW_QUEUED : OD_SLIDESHOW_STOP;
+}
+#else
+static uint8_t g_slideshow_effect;
 
 void od_slideshow_note_slot(uint8_t slot) { (void)slot; }
 bool od_slideshow_step(uint8_t effect)
@@ -112,6 +154,7 @@ bool od_slideshow_step(uint8_t effect)
     g_slideshow_effect = effect;
     return g_next_playable && od_display_from_slot_arm(5u);
 }
+#endif
 #endif
 bool od_action_app_display_busy(void) { return g_queued || g_refreshing; }
 uint32_t od_action_app_lock(void)
@@ -193,6 +236,9 @@ static void store(const tbl_t *t)
     fx_cfg_store(&c);
     (void)od_cfg_index_build();
     od_action_reload(g_reload_ms);
+#if OD_CAP_GROUP_SELECTION
+    od_slideshow_reset();
+#endif
     fx_reset();
 }
 
@@ -1200,6 +1246,41 @@ static void test_timer_next(void)
 }
 #endif
 
+#if OD_CAP_GROUP_SELECTION
+static void test_timer_group_walk(void)
+{
+    const uint8_t slides[][4] = {
+        {OD_ACTION_EFF_DISPLAY_NEXT, 0u, 0u, 0u},
+        {OD_ACTION_EFF_DISPLAY_NEXT, 0u, 0u, 0u},
+    };
+    tbl_t t = {.n = 0u};
+    ent(&t, OD_TRIG_TIMER, 1u, true, 2u, slides);
+    store(&t);
+    g_two_candidates = g_all_cold = g_next_playable = g_queue_slot = true;
+
+    CASE("an all-cold TIMER walk restarts once and waits one full period");
+    CHECK(od_action_service(MINUTE_MS) == MINUTE_MS);
+    CHECK(g_slot_attempts == 2u && !g_queued && !g_backend_awake);
+    CHECK(od_action_stats()->fire_count == 1u);
+    CHECK(od_action_waiting_for_slide(MINUTE_MS + 1u));
+    CHECK(g_slot_attempts == 2u);
+    CHECK(od_action_service(2u * MINUTE_MS - 1u) == 1u && g_slot_attempts == 2u);
+
+    CASE("a TIMER walk with a skipped head starts its next period at draw completion");
+    g_all_cold = false;
+    CHECK(od_action_service(2u * MINUTE_MS) == OD_ACTION_IDLE);
+    CHECK(g_slot_attempts == 4u && g_queued && od_slideshow_cursor() == 5u);
+    const uint32_t done = 3u * MINUTE_MS + 13u;
+    g_queued = false;
+    od_action_slot_done(done);
+    CHECK(od_action_service(done + MINUTE_MS - 1u) == 1u && g_slot_attempts == 4u);
+    CHECK(od_action_service(done + MINUTE_MS) == OD_ACTION_IDLE && g_queued);
+    CHECK(g_slot_attempts == 6u && od_action_stats()->fire_count == 2u);
+    g_two_candidates = g_next_playable = g_queue_slot = g_queued = false;
+    od_action_slot_done(done + MINUTE_MS + 1u);
+}
+#endif
+
 static void check_info_counts(uint8_t entries, uint8_t active, uint8_t inactive, uint8_t rejected)
 {
     CHECK(cmd(od_cmd_app_action_info, NULL, 0u) == OD_CMD_OK);
@@ -1341,7 +1422,7 @@ static void test_support(void)
         store(&t);
         od_action_trigger(OD_TRIG_HOST, 5u);
         CHECK(od_action_service(7000u) == 20u);
-#if OD_CAP_SLIDESHOW
+#if OD_CAP_SLIDESHOW && !OD_CAP_GROUP_SELECTION
         CHECK(g_slideshow_effect == effect);
 #endif
         CHECK(od_action_service(7020u) == OD_ACTION_IDLE);
@@ -1382,6 +1463,9 @@ int main(void)
 #endif
 #if OD_CAP_SLIDESHOW
     test_timer_next();
+#endif
+#if OD_CAP_GROUP_SELECTION
+    test_timer_group_walk();
 #endif
 #if OD_ESP32_LOW_BATTERY
     CASE("ESP32 runtime low-battery sleep waits for a held action");

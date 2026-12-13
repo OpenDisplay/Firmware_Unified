@@ -4,6 +4,7 @@
 
 #include "od_config_store.h"
 #include "od_flash_nor.h"
+#include "od_slot_hint.h"
 #include "od_store.h"
 
 #if defined(OD_RAW_REINIT) && OD_RAW_REINIT
@@ -417,6 +418,9 @@ static bool format_locked(const od_raw_media_t *media, recovery_key_t *key,
     uint8_t new_sb[OD_RAW_SUPERBLOCK_SIZE];
     make_superblock(new_sb, cfg);
     if (!config_unchanged(media, cfg) || !media_unchanged(media)) return false;
+#if OD_CAP_SLOT_HINTS
+    if (!od_slot_hint_clear()) return false;
+#endif
     if (recorded) {
         make_key(key, media);
         memcpy(key->bytes + KEY_ORIGINAL, old_sb->bytes, sizeof old_sb->bytes);
@@ -724,6 +728,10 @@ od_raw_scrub_result_t od_raw_recovery_scrub(bool fresh, od_raw_media_t *bound)
     if (!media_unchanged(&media)) goto cleanup;
 
     bool key_failed = !identified || key.state == OD_RAW_KEY_IO;
+#if OD_CAP_SLOT_HINTS
+    if (!od_slot_hint_clear()) key_failed = true;
+    od_slot_hint_bind(NULL, 0u);
+#endif
     if (identified) {
         if (fresh && (foreign || key.state == OD_RAW_KEY_IO || key.state == OD_RAW_KEY_MALFORMED)) {
             od_raw_app_warn_reset_key_replace(foreign);

@@ -656,6 +656,12 @@ int main(void)
     test_groups_write_faults();
     test_groups_malformed();
     test_groups_replay();
+#if OD_CAP_SLOT_HINTS
+    test_group_failure_hints();
+    test_group_selection_status();
+    test_group_evicted_repair();
+    test_group_invalidation_scope();
+#endif
     test_groups_erase();
     test_groups_power_cut();
 #endif
