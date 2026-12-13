@@ -649,6 +649,289 @@ void erase_magic()
     }
 }
 
+#if OD_SD_TRANSACTION_GUARD
+void guard_setup(bool readonly = false)
+{
+    setup();
+    guard_enabled = true;
+    put(slot3, image());
+    card.files.at(slot3).read_only = readonly;
+}
+
+Volume replacement_card()
+{
+    Volume other;
+    other.serial = card.serial;
+    other.files["/OD"] = {{}, true};
+    other.files[slot3] = {{0x91, 0x27, 0x4d}, false, true};
+    return other;
+}
+
+void guard_discarded(size_t loss)
+{
+    assert(loss <= calls.size());
+    for (size_t i = loss; i < calls.size(); ++i) {
+        const auto &name = calls[i];
+        assert(name != "close" && name != "sync" && name != "unlink" &&
+               name != "write" && name != "mkdir" && name != "chmod");
+    }
+    if (discards != 1 || od_xfer_active() || draws != 0) {
+        std::fprintf(stderr, "loss after FatFs call %zu (%s), %u discards, active %d, draws %u\n",
+                     loss, loss != 0u ? calls[loss - 1u].c_str() : "none", discards,
+                     od_xfer_active(), draws);
+    }
+    assert(discards == 1 && !od_xfer_active() && draws == 0);
+    idle();
+}
+
+void guard_transfer_loss()
+{
+    for (const auto transfer : {Transfer{false}, Transfer{true, true}}) {
+        guard_setup(true);
+        preload();
+        const size_t first = calls.size();
+        const auto mount_count = mounts;
+        assert(transfer.start() == OD_CMD_OK && transaction());
+        assert(od_sd_esp_check_continuity() && !od_sd_esp_guard_quiesce());
+        const size_t after_start = calls.size();
+        assert(transfer.data() == OD_CMD_OK && transaction());
+        const size_t after_data = calls.size();
+        transfer.end(0x73);
+        assert(od_sd_esp_guard_quiesce());
+        const auto clean = calls;
+        const auto phase_intents = call_intents;
+        assert(mounts == mount_count + 1u && discards == 0u);
+        assert(card.files.at(slot3).data == image());
+        assert(first < after_start && after_start < after_data && after_data < clean.size());
+        for (size_t i = first; i < clean.size(); ++i) {
+            assert(phase_intents[i] == od_sd_mount_intent::Upload);
+        }
+
+        // Lose the lease before every FatFs operation in START, DATA, and END.
+        for (size_t fail = first; fail < clean.size(); ++fail) {
+            for (bool swap_card : {false, true}) {
+                guard_setup(true);
+                preload();
+                Volume other = replacement_card();
+                if (swap_card) replacement = &other;
+                const auto before_mount = mounts;
+                loss_call = static_cast<unsigned>(fail + 1u);
+                const auto started = transfer.start();
+                if (fail < after_start) {
+                    assert(started == OD_CMD_NACK);
+                } else {
+                    assert(started == OD_CMD_OK);
+                    const auto accepted = transfer.data();
+                    if (fail >= after_data) {
+                        assert(accepted == OD_CMD_OK);
+                        transfer.end(0x74);
+                    } else {
+                        assert(accepted == OD_CMD_NACK && !od_xfer_owns_hardware());
+                        assert(command(transfer.pipe ? od_pipe_end : od_xfer_end) == OD_CMD_NACK);
+                    }
+                }
+                assert(calls.at(fail) == clean.at(fail));
+                assert(mounts == before_mount + 1u);
+                assert(std::find(replies.begin(), replies.end(), Bytes{0, 0x73}) == replies.end());
+                guard_discarded(fail + 1u);
+                assert((other.files.at(slot3).data == Bytes{0x91, 0x27, 0x4d}));
+                assert(other.files.at(slot3).read_only && other.files.size() == 2);
+            }
+        }
+
+        // A close can return OK just as the last removable-media lease is revoked.
+        guard_setup(true);
+        preload();
+        Volume other = replacement_card();
+        replacement = &other;
+        assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+        const auto last_close = std::find(clean.rbegin(), clean.rend(), "close");
+        assert(last_close != clean.rend());
+        loss_after_call = static_cast<unsigned>(clean.rend() - last_close);
+        transfer.end(0x74);
+        guard_discarded(loss_after_call);
+        const auto after_loss_mounts = mounts;
+        assert(command(od_cmd_app_flash_info) == OD_CMD_OK && replies.back()[2] == 1u);
+        assert(mounts == after_loss_mounts + 1u && intents.back() == od_sd_mount_intent::ReadOnly);
+        assert((other.files.at(slot3).data == Bytes{0x91, 0x27, 0x4d}));
+        idle();
+    }
+}
+
+enum class GuardErase { Slot, All, Reset };
+
+bool erase_request(GuardErase intent)
+{
+    if (intent == GuardErase::Reset) return od_store_esp_erase_partition();
+    return command(od_cmd_app_flash_erase,
+                   {static_cast<uint8_t>(intent == GuardErase::Slot ? 3u : 0xffu)}) == OD_CMD_OK;
+}
+
+void guard_erase_loss()
+{
+    constexpr char slot7[] = "/OD/007.ODF";
+    for (auto intent : {GuardErase::Slot, GuardErase::All, GuardErase::Reset}) {
+        guard_setup(true);
+        put(slot7, image());
+        assert(erase_request(intent));
+        assert(card.files.count(slot3) == 0u);
+        assert(card.files.count(slot7) == (intent == GuardErase::Slot ? 1u : 0u));
+        assert(card.files.count("/OD") == (intent == GuardErase::Reset ? 0u : 1u));
+        assert(discards == 0u);
+        idle();
+        const auto clean = calls;
+        const auto phase_intents = call_intents;
+        const auto mount_count = mounts;
+        assert(std::count(intents.begin(), intents.end(), od_sd_mount_intent::Modify) == 1);
+        for (size_t fail = 0; fail < clean.size(); ++fail) {
+            if (phase_intents[fail] != od_sd_mount_intent::Modify) continue;
+            guard_setup(true);
+            put(slot7, image());
+            Volume other = replacement_card();
+            replacement = &other;
+            loss_call = static_cast<unsigned>(fail + 1u);
+            flash.back() = 0u;
+            assert(!erase_request(intent));
+            assert(calls.at(fail) == clean.at(fail));
+            if (intent == GuardErase::Reset) assert(flash.back() == 0xff);
+            assert(mounts == mount_count);
+            guard_discarded(fail + 1u);
+            assert((other.files.at(slot3).data == Bytes{0x91, 0x27, 0x4d}));
+            assert(other.files.at(slot3).read_only && other.files.size() == 2);
+            assert(reset_warnings == (intent == GuardErase::Reset ? 1u : 0u));
+        }
+
+        // FatFs can swallow the failed secondary FAT or FSInfo write and return FR_OK.
+        for (size_t fail = 0; fail < clean.size(); ++fail) {
+            if (clean[fail] != "unlink") continue;
+            guard_setup(true);
+            put(slot7, image());
+            ignored_unlink_error_call = static_cast<unsigned>(fail + 1u);
+            assert(!erase_request(intent));
+            guard_discarded(fail + 1u);
+            assert(reset_warnings == (intent == GuardErase::Reset ? 1u : 0u));
+        }
+
+        guard_setup(true);
+        guard_unavailable = true;
+        assert(!erase_request(intent) && card.files.at(slot3).data == image());
+        assert(card.files.at(slot3).read_only && discards == 0u);
+        assert(std::find(calls.begin(), calls.end(), "unlink") == calls.end());
+        idle();
+    }
+}
+
+void guard_abort()
+{
+    const Transfer direct{false};
+    for (bool yield : {false, true}) {
+        for (unsigned stage : {0u, 1u, 2u}) {
+            guard_setup();
+            preload();
+            assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+            const auto before = calls.size();
+            if (stage == 1u) ++changes;  // Same card present after a removed/inserted edge.
+            if (stage == 2u) loss_call = call_count + 1u;  // Loss at the cleanup close.
+            if (yield) {
+                od_sd_esp_yield();
+            } else {
+                od_xfer_reset();
+            }
+            if (stage == 0u) {
+                assert(discards == 0u && !card.files.count(slot3));
+                assert(calls.at(before) == "close" && calls.back() == "unlink");
+                idle();
+            } else {
+                guard_discarded(before + (stage == 2u ? 1u : 0u));
+                assert(card.files.count(slot3));
+            }
+        }
+    }
+
+    // A failed create can leave a directory entry, even though no FIL was returned.
+    guard_setup();
+    preload();
+    assert(direct.start() == OD_CMD_OK);
+    const auto create = std::find(calls.rbegin(), calls.rend(), "open");
+    assert(create != calls.rend());
+    const auto create_at = static_cast<unsigned>(calls.rend() - create);
+    od_xfer_reset();
+
+    guard_setup();
+    preload();
+    partial_create_call = create_at;
+    assert(direct.start() == OD_CMD_NACK && !card.files.count(slot3));
+    assert(calls.back() == "unlink" && discards == 0u);
+    idle();
+
+    guard_setup();
+    preload();
+    guard_unavailable = true;
+    assert(direct.start() == OD_CMD_NACK && card.files.at(slot3).data == image());
+    assert(std::find(calls.begin(), calls.end(), "mkdir") == calls.end());
+    idle();
+}
+
+void guard_magic_loss()
+{
+    const Transfer direct{false};
+    for (bool cleanup : {false, true}) {
+        for (uint32_t magic : {0u, OD_ODF2_MAGIC, OD_ODP2_MAGIC}) {
+            const bool ordinary = magic == 0u;
+            unsigned read_at = 0u;
+            for (unsigned fault : {0u, 1u, 2u}) {
+                for (bool swap_card : {false, true}) {
+                    if (fault == 0u && swap_card) continue;
+                    guard_setup(!cleanup);
+                    const auto file = ordinary ? image() : protected_image(magic, 4u);
+                    preload();
+                    if (cleanup) {
+                        assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+                    }
+                    card.files.at(slot3).data = file;
+                    Volume other = replacement_card();
+                    if (swap_card) replacement = &other;
+                    const auto first = calls.size();
+                    const auto before_mounts = mounts;
+                    if (fault == 1u) loss_call = read_at;
+                    if (fault == 2u) loss_after_call = read_at;
+
+                    if (cleanup) {
+                        od_xfer_reset();
+                    } else if (fault == 0u && ordinary) {
+                        assert(direct.start() == OD_CMD_OK);
+                    } else {
+                        assert(direct.start() == OD_CMD_NACK);
+                        assert((replies.back() == Bytes{255, direct.start_op(), OD_ERR_STORE_FAILED, 0}));
+                    }
+
+                    const auto read = std::find(calls.begin() + first, calls.end(), "read");
+                    assert(read != calls.end());
+                    const auto step = static_cast<unsigned>(read - calls.begin() + 1u);
+                    if (fault == 0u) {
+                        read_at = step;
+                        assert(std::find(read + 1, calls.end(), "read") == calls.end());
+                        assert(discards == (cleanup && !ordinary ? 1u : 0u));
+                        assert((card.files.count(slot3) != 0u) == (!cleanup || !ordinary));
+                        if (!ordinary) assert(card.files.at(slot3).data == file);
+                        if (!cleanup && ordinary) od_xfer_reset();
+                        idle();
+                    } else {
+                        assert(step == read_at && call_intents[step - 1u] == od_sd_mount_intent::Upload);
+                        assert(mounts == before_mounts + (cleanup ? 0u : 1u));
+                        guard_discarded(step);
+                        assert(card.files.at(slot3).data == file &&
+                               card.files.at(slot3).read_only == !cleanup);
+                        assert((other.files.at(slot3).data == Bytes{0x91, 0x27, 0x4d}));
+                        assert(other.files.at(slot3).read_only && other.files.size() == 2u);
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
+
 void display_waits_for_reply()
 {
     setup();
@@ -1478,6 +1761,12 @@ int main(int argc, char **argv)
     else if (test == "deferred_boot") deferred_boot();
     else if (test == "display_heap") display_heap();
     else if (test == "slideshow_heap") slideshow_heap();
+#if OD_SD_TRANSACTION_GUARD
+    else if (test == "guard_transfer_loss") guard_transfer_loss();
+    else if (test == "guard_erase_loss") guard_erase_loss();
+    else if (test == "guard_abort") guard_abort();
+    else if (test == "guard_magic_loss") guard_magic_loss();
+#endif
     else assert(false);
 }
 

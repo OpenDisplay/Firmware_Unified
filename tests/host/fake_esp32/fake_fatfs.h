@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "od_sd_esp.h"
+
 namespace fake_fatfs {
 struct File {
     std::vector<uint8_t> data;
@@ -34,6 +36,12 @@ extern void (*on_payload_read)();
 // Install a path occupant just before exclusive create reports a disk error.
 extern void (*on_create_error)();
 extern std::vector<std::string> calls;
+#if OD_SD_TRANSACTION_GUARD
+extern bool guard_enabled, guard_unavailable;
+extern unsigned loss_call, loss_after_call, partial_create_call, discards;
+extern Volume *replacement;
+extern std::vector<od_sd_mount_intent> intents, call_intents;
+#endif
 
 bool owns_bus();
 bool transaction();

@@ -11,6 +11,9 @@
 #include <cstring>
 
 void od_claim_mode_tick_wait(void) {}
+#if OD_SD_TRANSACTION_GUARD
+void od_cardstore_discard_unmount();
+#endif
 
 namespace fake_fatfs {
 Volume *inserted;
@@ -21,23 +24,53 @@ unsigned ignored_unlink_error_call, ignored_read_error_call;
 void (*on_payload_read)();
 void (*on_create_error)();
 std::vector<std::string> calls;
+#if OD_SD_TRANSACTION_GUARD
+bool guard_enabled, guard_unavailable;
+unsigned loss_call, loss_after_call, partial_create_call, discards;
+Volume *replacement;
+std::vector<od_sd_mount_intent> intents, call_intents;
+#endif
 
 namespace {
 Volume *mounted;
 bool uploading;
 bool io_failed;
 unsigned open_files, open_dirs, mount_id;
+#if OD_SD_TRANSACTION_GUARD
+od_sd_mount_intent mount_intent;
+bool guarded, poisoned;
+uint32_t guard_changes;
+
+void remove_card()
+{
+    ++changes;
+    if (replacement != nullptr) inserted = replacement;
+}
+#endif
 
 void validate(const FIL *file)
 {
     assert(mounted != nullptr && file->entry != nullptr && file->mount_id == mount_id);
 }
 
-bool call(const char *name)
+bool call(const char *name, bool mutating = false)
 {
     assert(mounted != nullptr);
     calls.emplace_back(name);
-    return ++call_count != fail_call && mounted == inserted;
+    ++call_count;
+#if OD_SD_TRANSACTION_GUARD
+    assert(!mutating || !guard_enabled || guarded);
+    call_intents.push_back(mount_intent);
+    if (loss_call == call_count) remove_card();
+    if (guarded && !od_sd_esp_check_continuity()) return false;
+    if (loss_after_call == call_count) {
+        remove_card();
+        return true;
+    }
+#else
+    (void)mutating;
+#endif
+    return call_count != fail_call && mounted == inserted;
 }
 
 std::string path(const char *name)
@@ -85,33 +118,128 @@ void reset()
     ignored_unlink_error_call = ignored_read_error_call = 0;
     on_payload_read = on_create_error = nullptr;
     calls.clear();
+#if OD_SD_TRANSACTION_GUARD
+    guard_enabled = guard_unavailable = false;
+    loss_call = loss_after_call = partial_create_call = discards = 0u;
+    replacement = nullptr;
+    intents.clear();
+    call_intents.clear();
+#endif
 }
 } // namespace fake_fatfs
 
 using namespace fake_fatfs;
 
-const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
+const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
 {
     assert(!owns_bus());
     ++mounts;
+#if OD_SD_TRANSACTION_GUARD
+    intents.push_back(intent);
+    const bool require_guard = guard_enabled && intent != od_sd_mount_intent::ReadOnly;
+    if (require_guard && guard_unavailable) {
+        if (no_store != nullptr) *no_store = false;
+        return nullptr;
+    }
+#endif
     if (no_store != nullptr) *no_store = inserted == nullptr || inserted->no_filesystem;
     if (inserted == nullptr || !inserted->usable || inserted->no_filesystem) return nullptr;
     ++mount_id;
     mounted = inserted;
     io_failed = mounted->mount_read_failed;
-    uploading = store_transaction;
+    uploading = intent == od_sd_mount_intent::Upload;
+#if OD_SD_TRANSACTION_GUARD
+    mount_intent = intent;
+    guarded = require_guard;
+    poisoned = false;
+    guard_changes = changes;
+#endif
     return "0:";
 }
 
-void od_sd_esp_yield()
+const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
 {
+    return od_sd_esp_mount(store_transaction ? od_sd_mount_intent::Upload :
+                                             od_sd_mount_intent::ReadOnly, no_store);
+}
+
+bool od_sd_esp_guard_available()
+{
+#if OD_SD_TRANSACTION_GUARD
+    return guard_enabled;
+#else
+    return false;
+#endif
+}
+
+bool od_sd_esp_guarded()
+{
+#if OD_SD_TRANSACTION_GUARD
+    return owns_bus() && guarded;
+#else
+    return false;
+#endif
+}
+
+bool od_sd_esp_check_continuity()
+{
+#if OD_SD_TRANSACTION_GUARD
+    if (od_sd_esp_guarded()) {
+        poisoned |= changes != guard_changes || inserted != mounted || io_failed;
+        return !poisoned;
+    }
+#endif
+    return od_sd_esp_mounted_present();
+}
+
+void od_sd_esp_discard()
+{
+#if OD_SD_TRANSACTION_GUARD
     if (mounted == nullptr) return;
+    poisoned = true;
+    ++discards;
+    od_cardstore_discard_unmount();
+    abandoned_files += open_files;
+    open_files = open_dirs = 0;
+    mounted = nullptr;
+    uploading = guarded = false;
+#else
+    assert(false);
+#endif
+}
+
+bool od_sd_esp_finish()
+{
+    if (mounted == nullptr) return true;
+#if OD_SD_TRANSACTION_GUARD
+    if (guarded && !od_sd_esp_check_continuity()) {
+        od_sd_esp_discard();
+        return false;
+    }
+#endif
     od_cardstore_before_unmount();
+#if OD_SD_TRANSACTION_GUARD
+    if (guarded && !od_sd_esp_check_continuity()) {
+        od_sd_esp_discard();
+        return false;
+    }
+#endif
     assert(open_dirs == 0);
     abandoned_files += open_files;
     open_files = 0;
     mounted = nullptr;
     uploading = false;
+#if OD_SD_TRANSACTION_GUARD
+    guarded = false;
+#endif
+    return true;
+}
+
+void od_sd_esp_yield() { (void)od_sd_esp_finish(); }
+
+bool od_sd_esp_guard_quiesce()
+{
+    return !od_sd_esp_guarded();
 }
 
 void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
@@ -122,7 +250,13 @@ void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
 }
 
 bool od_sd_esp_io_failed() { return owns_bus() && io_failed; }
-bool od_sd_esp_mounted_present() { return owns_bus() && mounted == inserted; }
+bool od_sd_esp_mounted_present()
+{
+#if OD_SD_TRANSACTION_GUARD
+    if (guarded) return od_sd_esp_check_continuity();
+#endif
+    return owns_bus() && mounted == inserted;
+}
 uint32_t od_sd_esp_card_changes() { return changes; }
 
 FRESULT f_stat(const char *name, FILINFO *info)
@@ -138,7 +272,7 @@ FRESULT f_stat(const char *name, FILINFO *info)
 FRESULT f_open(FIL *file, const char *name, BYTE mode)
 {
     ++opens;
-    if (!call("open")) return FR_DISK_ERR;
+    if (!call("open", (mode & FA_WRITE) != 0u)) return FR_DISK_ERR;
     auto full = path(name);
     if (!parent_exists(full)) return FR_NO_PATH;
     auto entry = mounted->files.find(full);
@@ -149,6 +283,9 @@ FRESULT f_open(FIL *file, const char *name, BYTE mode)
             return FR_DISK_ERR;
         }
         entry = mounted->files.emplace(full, File{}).first;
+#if OD_SD_TRANSACTION_GUARD
+        if (call_count == partial_create_call) return FR_DENIED;
+#endif
     }
     if (entry == mounted->files.end() || entry->second.directory) return FR_NO_FILE;
     ++open_files;
@@ -162,13 +299,13 @@ FRESULT f_close(FIL *file)
     assert(open_files != 0 && file->entry != nullptr);
     --open_files;
     file->entry = nullptr;
-    return call("close") ? FR_OK : FR_DISK_ERR;
+    return call("close", file->write) ? FR_OK : FR_DISK_ERR;
 }
 
 FRESULT f_lseek(FIL *file, FSIZE_t position)
 {
     validate(file);
-    if (!call("seek")) return FR_DISK_ERR;
+    if (!call("seek", file->write)) return FR_DISK_ERR;
     auto &data = static_cast<File *>(file->entry)->data;
     if (position > data.size() && file->write) {
         data.resize(data.size() + std::min(position - data.size(), room()), 0xcc);
@@ -200,7 +337,7 @@ FRESULT f_write(FIL *file, const void *src, UINT bytes, UINT *written)
 {
     validate(file);
     *written = 0;
-    if (!call("write")) return FR_DISK_ERR;
+    if (!call("write", true)) return FR_DISK_ERR;
     assert(file->write);
     auto &data = static_cast<File *>(file->entry)->data;
     const size_t end = std::min(file->pos + static_cast<size_t>(bytes), data.size() + room());
@@ -215,12 +352,12 @@ FRESULT f_write(FIL *file, const void *src, UINT bytes, UINT *written)
 FRESULT f_sync(FIL *file)
 {
     validate(file);
-    return call("sync") ? FR_OK : FR_DISK_ERR;
+    return call("sync", true) ? FR_OK : FR_DISK_ERR;
 }
 
 FRESULT f_mkdir(const char *name)
 {
-    if (!call("mkdir")) return FR_DISK_ERR;
+    if (!call("mkdir", true)) return FR_DISK_ERR;
     const auto result = mounted->files.emplace(path(name), File{{}, true});
     return result.second ? FR_OK : FR_EXIST;
 }
@@ -228,7 +365,7 @@ FRESULT f_mkdir(const char *name)
 FRESULT f_chmod(const char *name, BYTE attr, BYTE mask)
 {
     assert(mask == AM_RDO);
-    if (!call("chmod")) return FR_DISK_ERR;
+    if (!call("chmod", true)) return FR_DISK_ERR;
     auto entry = mounted->files.find(path(name));
     if (entry == mounted->files.end()) return FR_NO_FILE;
     entry->second.read_only = (attr & AM_RDO) != 0;
@@ -237,7 +374,7 @@ FRESULT f_chmod(const char *name, BYTE attr, BYTE mask)
 
 FRESULT f_unlink(const char *name)
 {
-    if (!call("unlink")) return FR_DISK_ERR;
+    if (!call("unlink", true)) return FR_DISK_ERR;
     auto full = path(name);
     auto entry = mounted->files.find(full);
     if (entry == mounted->files.end()) return parent_exists(full) ? FR_NO_FILE : FR_NO_PATH;
