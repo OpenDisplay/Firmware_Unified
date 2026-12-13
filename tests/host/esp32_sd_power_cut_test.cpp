@@ -156,7 +156,7 @@ void sleepHoldForSleep()
     assert(drained && isolated && latch_held);
 }
 
-[[noreturn]] void esp_deep_sleep_start()
+void esp_deep_sleep_start()
 {
     assert(drained && isolated && latch_held);
     sleeping = true;
