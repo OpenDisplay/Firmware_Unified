@@ -1784,6 +1784,17 @@ endforeach()
 target_compile_definitions(od_store_bindings_sd_test PRIVATE OD_STORE_REGISTRY_SD=1)
 target_compile_definitions(od_store_bindings_silabs_test PRIVATE ${OD_PROFILE_SILABS})
 
+add_executable(od_store_records_test store_records_test.c od_log_test_stub.c
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_cfg_policy.c
+    ../../shared/core/od_sec2_hooks.c)
+target_link_libraries(od_store_records_test od_shared)
+target_compile_definitions(od_store_records_test PRIVATE OD_STORE_RECORDS=1)
+# Link the real config scrub hook without the unrelated session and claim entry points.
+target_compile_options(od_store_records_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_store_records_test PRIVATE -Wl,--gc-sections)
+add_test(NAME store_records COMMAND od_store_records_test)
+
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
 function(od_add_esp32_imgstore_test target)
     add_executable(${target} esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp

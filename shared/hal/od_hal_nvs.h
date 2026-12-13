@@ -1,4 +1,4 @@
-/* od_hal_nvs -- persistent storage for the one config record, as bytes.
+/* od_hal_nvs -- byte storage for config and optional store evidence.
  *
  * The HAL owns the medium and nothing else. Magic, version, length bounds and CRC-32 are
  * shared/core's (od_config_store); this seam sees an opaque byte range and offsets into it.
@@ -79,6 +79,21 @@ int od_hal_nvs_write(const void *record, uint32_t len);
  * prevent -- a device reporting itself unconfigured while the medium still holds its config,
  * and coming back configured on the next boot. */
 int od_hal_nvs_erase(void);
+
+/* Independent store evidence object, required only with OD_STORE_RECORDS. Size, offset
+ * reads and atomic replace have the same result semantics as the config object above.
+ *
+ * ENOENT must prove durable absence. If recovery, a dropped corrupt object, or a failed
+ * initialization makes absence uncertain, return EIO. A replacement must be durable
+ * before returning OK and must preserve old-or-new bytes across cuts, low space and
+ * compaction. Reads after a failed write must come from the actual current object.
+ *
+ * Keep the object outside every image region and every partition that is erased during
+ * config clear, ownership changes, factory reset or settings purge. This holds through
+ * power loss during those operations. Expose only one serialized writer. */
+int od_hal_nvs_store_size(uint32_t *len_out);
+int od_hal_nvs_store_read(uint32_t offset, void *buf, uint32_t len);
+int od_hal_nvs_store_write(const void *record, uint32_t len);
 
 #ifdef __cplusplus
 }

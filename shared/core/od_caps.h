@@ -78,6 +78,11 @@
 #error "Store reset reporting requires store inventory"
 #endif
 
+/* Durable store identity and reset evidence; requires a reset-surviving NVS object. */
+#ifndef OD_STORE_RECORDS
+#define OD_STORE_RECORDS 0
+#endif
+
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an
  * image store keeps routing both opcodes; ESP32 sets it without one, and there an entry naming
