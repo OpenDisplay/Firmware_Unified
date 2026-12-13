@@ -319,6 +319,72 @@ static void set_key(const uint8_t *bytes)
     key_present = true;
 }
 
+static void check_inspection(od_raw_recovery_status_t status)
+{
+    static uint8_t before[sizeof flash];
+    uint8_t saved_key[sizeof key];
+    memcpy(before, flash, sizeof before);
+    memcpy(saved_key, key, sizeof saved_key);
+    const bool was_present = key_present;
+    const unsigned mutations = event_count;
+    CHECK(od_raw_recovery_inspect().status == status);
+    CHECK(!locked && event_count == mutations);
+    CHECK(memcmp(before, flash, sizeof flash) == 0);
+    CHECK(key_present == was_present && memcmp(saved_key, key, sizeof key) == 0);
+}
+
+static void test_inspection(void)
+{
+    CASE("guarded inspection preserves blank, foreign, and corrupt media");
+    setup();
+    check_inspection(OD_RAW_FORMAT_REQUIRED);
+    memcpy(flash + START, "OTHR", 4u);
+    check_inspection(OD_RAW_DAMAGED);
+    install_v2();
+    flash[START + 5u] = 0u;
+    check_inspection(OD_RAW_DAMAGED);
+
+    CASE("guarded inspection reports compatible, mismatched and unreadable media");
+    install_v2();
+    check_inspection(OD_RAW_MOUNT_WRITABLE);
+    cfg.stride = 3u * SECTOR;
+    cfg.count = 2u;
+    check_inspection(OD_RAW_FORMAT_REQUIRED);
+    read_error_at = read_count + 1u;
+    check_inspection(OD_RAW_RETRY);
+    media.proof = OD_RAW_MEDIA_UNPROVEN;
+    check_inspection(OD_RAW_MEDIA_UNAVAILABLE);
+    busy = true;
+    check_inspection(OD_RAW_RETRY);
+
+    CASE("ordinary-only media without a fixed binding cannot proceed to format");
+    setup();
+    media.proof = OD_RAW_MEDIA_ORDINARY_ONLY;
+    check_inspection(OD_RAW_MEDIA_UNAVAILABLE);
+
+    CASE("read-only discovery preserves either eligible format retirement record");
+    create_records();
+    for (unsigned phase = 0u; phase < 2u; ++phase) {
+        setup();
+        set_key(phase == 0u ? clearing : publishing);
+        check_inspection(OD_RAW_RETIREMENT_REQUIRED);
+        cfg.checked_crc ^= 1u;
+        check_inspection(OD_RAW_PENDING_CONFIG_REPAIR);
+        cfg.checked_crc ^= 1u;
+        install_v2();
+        check_inspection(OD_RAW_RETIREMENT_REQUIRED);
+        key_wrong_size = true;
+        check_inspection(OD_RAW_CORRUPT_KEY);
+        key_wrong_size = false;
+        media.serial[0] ^= 1u;
+        check_inspection(OD_RAW_MEDIA_MISMATCH);
+        media = media_a;
+        CHECK(od_raw_recovery_format().status == OD_RAW_RETRY && event_count == 0u);
+        check_mount(OD_RAW_MOUNT_WRITABLE);
+        CHECK(!key_present && event_count == 1u && events[0].op == CLEAR);
+    }
+}
+
 static void test_clean_mount(void)
 {
     CASE("same layout reads the entire superblock twice and performs no mutations");
@@ -856,6 +922,7 @@ static void test_scrub_reopen(void)
     CHECK(key_present && event_count == SECTORS + 1u);
     CHECK(!erased(START + SECTOR, SECTOR) && erased(START + 2u * SECTOR, LENGTH - 2u * SECTOR));
     reboot();
+    check_inspection(OD_RAW_RESET_PENDING);
     check_mount(OD_RAW_RESET_PENDING);
     CHECK(event_count == 0u);
     erase_error_address = 0u;
@@ -1440,6 +1507,7 @@ static void test_reinit_cuts(void)
 
 int main(void)
 {
+    test_inspection();
     test_clean_mount();
     test_pending_admission();
     test_map_restore(OD_COLOR_SCHEME_BWRY, 0u, 0xe4u);

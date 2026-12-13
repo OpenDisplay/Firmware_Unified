@@ -1005,10 +1005,89 @@ static bool write_superblock(uint32_t identity_crc)
     return od_flash_nor_program_page_sync(0u, sb, sizeof sb, PROGRAM_TIMEOUT_MS);
 }
 
+static bool store_geometry(uint32_t capacity, uint32_t slot_payload_max, od_imgstore_info_t *info)
+{
+    const uint32_t start = SB_SECTORS * OD_NOR_SECTOR_SIZE;
+    if (slot_payload_max == 0u || capacity < start + HDR_SIZE) {
+        return false;
+    }
+    info->capacity = capacity;
+    const uint32_t usable = capacity - start;
+    if (slot_payload_max > usable - HDR_SIZE) {
+        return false;
+    }
+
+    /* A slot rewrite must never erase a sector belonging to a neighbour. */
+    const uint32_t need = HDR_SIZE + slot_payload_max;
+    const uint32_t sectors = (need - 1u) / OD_NOR_SECTOR_SIZE + 1u;
+    uint32_t count = (usable / OD_NOR_SECTOR_SIZE) / sectors;
+    if (count > OD_STORE_SLOT_MAX) {
+        count = OD_STORE_SLOT_MAX;
+    }
+    info->slot_stride = sectors * OD_NOR_SECTOR_SIZE;
+    info->slot_count = (uint8_t)count;
+    return count != 0u;
+}
+
+static od_imgstore_inspection_t inspect_superblock(uint32_t identity_crc,
+                                                   const od_imgstore_info_t *info)
+{
+    uint8_t sb[32];
+    if (!od_flash_nor_read(0u, sb, sizeof sb)) {
+        return OD_IMGSTORE_INSPECT_UNREADABLE;
+    }
+    if (get32(sb) != SB_MAGIC) {
+        for (size_t i = 0u; i < sizeof sb; ++i) {
+            if (sb[i] != 0xffu) {
+                return OD_IMGSTORE_INSPECT_FOREIGN;
+            }
+        }
+        return OD_IMGSTORE_INSPECT_ERASED_PREFIX;
+    }
+
+    if (sb[4] == 0xffu) {
+        return OD_IMGSTORE_INSPECT_CORRUPT;
+    }
+    if (sb[4] != SB_VERSION) {
+        return OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION;
+    }
+    const uint32_t stride = get32(sb + 8u);
+    if (sb[5] == 0u || sb[5] > OD_FLASH_SLOT_COUNT_MAX ||
+        stride == 0u || stride % OD_NOR_SECTOR_SIZE != 0u) {
+        return OD_IMGSTORE_INSPECT_CORRUPT;
+    }
+    if (sb[5] != info->slot_count || stride != info->slot_stride || get32(sb + 12u) != identity_crc) {
+        return OD_IMGSTORE_INSPECT_MISMATCH;
+    }
+    return OD_IMGSTORE_INSPECT_COMPATIBLE;
+}
+
+od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
+                                            uint32_t identity_crc, uint32_t slot_payload_max)
+{
+    if (s_info.mounted || s_w.active) {
+        return OD_IMGSTORE_INSPECT_BUSY;
+    }
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return OD_IMGSTORE_INSPECT_BUSY;
+    }
+#endif
+
+    od_flash_nor_info_t nor;
+    od_imgstore_info_t geometry = {0};
+    od_imgstore_inspection_t result = OD_IMGSTORE_INSPECT_UNREADABLE;
+    if (od_flash_nor_init(pins, &nor)) {
+        result = store_geometry(nor.size_bytes, slot_payload_max, &geometry)
+                 ? inspect_superblock(identity_crc, &geometry) : OD_IMGSTORE_INSPECT_UNUSABLE_GEOMETRY;
+    }
+    od_flash_nor_deinit();
+    return result;
+}
+
 bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                        uint32_t slot_payload_max)
 {
-    uint8_t sb[32];
     od_flash_nor_info_t nor;
 
 #if OD_IMGSTORE_GROUPS
@@ -1023,33 +1102,21 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
         goto cleanup;
     }
 
-    /* One slot = header + payload, rounded up to whole sectors so a rewrite erases nothing
-     * that belongs to a neighbour. */
-    const uint32_t need = HDR_SIZE + slot_payload_max;
-    s_info.slot_stride = ((need + OD_NOR_SECTOR_SIZE - 1u) / OD_NOR_SECTOR_SIZE)
-                         * OD_NOR_SECTOR_SIZE;
-    s_info.capacity = nor.size_bytes;
-
-    const uint32_t usable = nor.size_bytes - (SB_SECTORS * OD_NOR_SECTOR_SIZE);
-    uint32_t n = usable / s_info.slot_stride;
-    if (n > OD_STORE_SLOT_MAX) {
-        n = OD_STORE_SLOT_MAX;
-    }
-    if (n == 0u) {
+    if (!store_geometry(nor.size_bytes, slot_payload_max, &s_info)) {
         od_log_warn("imgstore: %u B payload does not fit %u B of flash",
                     (unsigned)slot_payload_max, (unsigned)nor.size_bytes);
         goto cleanup;
     }
-    s_info.slot_count = (uint8_t)n;
 
-    if (!od_flash_nor_read(0u, sb, sizeof sb)) {
-        goto cleanup;
-    }
-    const bool fresh = get32(&sb[0]) != SB_MAGIC;
-    const bool stale = !fresh && (sb[4] != SB_VERSION || get32(&sb[12]) != identity_crc ||
-                                  get32(&sb[8]) != s_info.slot_stride ||
-                                  sb[5] != s_info.slot_count);
-    if (fresh || stale) {
+    const od_imgstore_inspection_t inspected = inspect_superblock(identity_crc, &s_info);
+    if (inspected != OD_IMGSTORE_INSPECT_COMPATIBLE) {
+        const bool fresh = inspected == OD_IMGSTORE_INSPECT_ERASED_PREFIX ||
+                           inspected == OD_IMGSTORE_INSPECT_FOREIGN;
+        if (!fresh && inspected != OD_IMGSTORE_INSPECT_CORRUPT &&
+            inspected != OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION &&
+            inspected != OD_IMGSTORE_INSPECT_MISMATCH) {
+            goto cleanup;
+        }
 #if OD_IMGSTORE_GROUPS && OD_CAP_SLOT_HINTS
         if (!od_slot_hint_clear()) {
             goto cleanup;
