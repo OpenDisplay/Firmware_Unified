@@ -1577,6 +1577,10 @@ void displayServicePendingSlot(void) {
 #endif
 
     od_xfer_app_set_displayed_etag(0u);
+#if OD_CAP_SLIDESHOW
+    // Staging can disturb the panel even when the requested slot matches the last draw.
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     if (!od_xfer_app_begin_full(&geometry)) {
         displayXferClear(true);
         goto cleanup;
