@@ -9,6 +9,7 @@
 #include "od_hal_i2c.h"
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
+#include "od_data_bus_esp.h"
 #include "od_esp_gpio_range.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
@@ -253,12 +254,6 @@ static bool wireBeginForOpenDisplay(int sda, int scl, uint32_t hz) {
     }
     od_log_error("I2C bus init failed (SDA=GPIO%d SCL=GPIO%d)", sda, scl);
     return false;
-}
-
-// Usable as an I2C bus, asked of a RECORD rather than a position: whether a bus can be driven is
-// a property of its pins, and which bus a device meant is od_config_data_bus()'s question.
-static bool dataBusUsable(const struct DataBus& bus) {
-    return bus.bus_type == 0x01 && od_esp_gpio_in_range(bus.pin_1) && od_esp_gpio_in_range(bus.pin_2);
 }
 
 // The first usable I2C record, or nullptr. For consumers that want "whichever bus exists" rather
@@ -522,9 +517,9 @@ void initSensors(){
 static uint8_t s_axp2101_bus_id = 0xFF;
 
 void initAXP2101(uint8_t busId){
-    od_hal_gpio_config_output(21, false);
+    od_hal_gpio_config_output(kAxp2101EnablePin, false);
     od_epd_esp_delay_ms(100u);
-    od_hal_gpio_write(21, true);
+    od_hal_gpio_write(kAxp2101EnablePin, true);
     od_log_info("=== Initializing AXP2101 PMIC ===");
     // Resolved the same way initOrRestoreWireForBus() resolves it, or these prechecks can pass
     // on one record while the call below selects another (DIVERGENCE_MATRIX 14).

@@ -14,11 +14,13 @@
 #include "sdmmc_cmd.h"
 #include "sd_protocol_defs.h"
 
+#include "device_control.h"
 #include "display_native.h"
 #include "display_service.h"
 #include "od_cardstore.h"
 #include "od_config.h"
 #include "od_controller_esp.h"
+#include "od_data_bus_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
 #include "od_hal_gpio.h"
@@ -112,25 +114,83 @@ bool socket_usable(const FlashConfig &sd)
         if ((seen & bit) != 0u) return false;
         seen |= bit;
     }
+    const auto socket_uses = [seen](uint8_t pin) {
+        return pin < GPIO_NUM_MAX && (seen & (UINT64_C(1) << pin)) != 0u;
+    };
 
     const auto &sys = globalConfig.system_config;
     const auto &ctrl = *od_controller_esp();
     const uint8_t rails[] = {sys.pwr_pin, sys.pwr_pin_2, sys.pwr_pin_3, ctrl.en_pin, ctrl.ite_en_pin};
     for (uint8_t pin : rails) {
-        if (wired(pin) && pin < GPIO_NUM_MAX && (seen & (UINT64_C(1) << pin)) != 0u) return false;
+        if (socket_uses(pin)) return false;
     }
+    if (ctrl.cls == OD_CTRL_CLASS_IT8951 && ctrl.miso_pin != sd.miso_pin && socket_uses(ctrl.miso_pin)) {
+        return false;
+    }
+
     for (uint8_t i = 0; i < globalConfig.display_count; ++i) {
         const auto &d = globalConfig.displays[i];
-        if (panel_pin(d, sd.cs_pin) || (wired(sd.power_pin) && panel_pin(d, sd.power_pin)) ||
-            (wired(sd.card_detect_pin) && panel_pin(d, sd.card_detect_pin)) ||
-            sd.miso_pin == d.cs_pin || sd.miso_pin == d.cs_pin_2 ||
-            sd.miso_pin == d.reset_pin || sd.miso_pin == d.busy_pin) {
+        const uint8_t controls[] = {d.cs_pin, d.cs_pin_2, d.reset_pin, d.busy_pin, d.aux_pin_1,
+                                    d.aux_pin_2, d.aux_pin_3, d.aux_pin_4, d.aux_pin_5, d.aux_pin_6};
+        for (uint8_t pin : controls) {
+            if (socket_uses(pin)) return false;
+        }
+        // The reTerminal E1003 uses the SD MISO line as the panel D/C pin.
+        if (d.dc_pin != sd.miso_pin && socket_uses(d.dc_pin)) return false;
+        const bool shared_bus = shares_panel(sd, d);
+        if (!shared_bus && (socket_uses(d.clk_pin) || socket_uses(d.data_pin))) {
             return false;
         }
-        if (shares_panel(sd, d) &&
+        if (shared_bus &&
             ((d.cs_pin != OD_PIN_UNUSED && !gpio_usable(d.cs_pin, true)) ||
              (d.cs_pin_2 != OD_PIN_UNUSED && !gpio_usable(d.cs_pin_2, true)))) {
             return false;
+        }
+    }
+
+    for (uint8_t i = 0; i < globalConfig.led_count; ++i) {
+        const auto &led = globalConfig.leds[i];
+        if (socket_uses(led.led_1_r) || socket_uses(led.led_2_g) ||
+            socket_uses(led.led_3_b) || socket_uses(led.led_4)) return false;
+    }
+    for (uint8_t i = 0; i < globalConfig.binary_input_count; ++i) {
+        const auto &input = globalConfig.binary_inputs[i];
+        if (input.button_data_byte_index > 10u) continue;
+        if (input.input_type == BINARY_INPUT_TYPE_ADC_LADDER) {
+            if (socket_uses(input.input_pin_1)) return false;
+            continue;
+        }
+        if (input.input_type != OD_INPUT_TYPE_BUTTON) continue;
+        const uint8_t buttons[] = {input.input_pin_1, input.input_pin_2, input.input_pin_3, input.input_pin_4,
+                                   input.input_pin_5, input.input_pin_6, input.input_pin_7, input.input_pin_8};
+        for (uint8_t j = 0; j < sizeof buttons; ++j) {
+            if (input.pins_used != 0u && (input.pins_used & (1u << j)) == 0u) continue;
+            if (socket_uses(buttons[j])) return false;
+        }
+    }
+    for (uint8_t i = 0; i < globalConfig.passive_buzzer_count; ++i) {
+        const auto &buzzer = globalConfig.passive_buzzers[i];
+        if (socket_uses(buzzer.drive_pin) || socket_uses(buzzer.enable_pin)) return false;
+    }
+    for (uint8_t i = 0; i < globalConfig.touch_controller_count; ++i) {
+        const auto &touch = globalConfig.touch_controllers[i];
+        // Deep sleep drives reset and power-enable even for disabled controllers.
+        if (socket_uses(touch.rst_pin) || socket_uses(touch.enable_pin) ||
+            (touch.touch_ic_type == OD_TOUCH_IC_GT911 && socket_uses(touch.int_pin))) return false;
+    }
+    for (uint8_t i = 0; i < globalConfig.data_bus_count; ++i) {
+        const auto &bus = globalConfig.data_buses[i];
+        if (dataBusUsable(bus) && (socket_uses(bus.pin_1) || socket_uses(bus.pin_2))) return false;
+    }
+
+    const auto &power = globalConfig.power_option;
+    if (socket_uses(power.battery_sense_pin) || socket_uses(power.battery_sense_enable_pin) ||
+        socket_uses(power.charge_enable_pin) || socket_uses(power.charge_state_pin)) return false;
+
+    if (socket_uses(kAxp2101EnablePin) || socket_uses(kAxp2101SdaPin) || socket_uses(kAxp2101SclPin)) {
+        // Panel power drives these pins whenever an AXP2101 is configured, even if probing fails.
+        for (uint8_t i = 0; i < globalConfig.sensor_count; ++i) {
+            if (globalConfig.sensors[i].sensor_type == OD_SENSOR_TYPE_AXP2101) return false;
         }
     }
     return true;

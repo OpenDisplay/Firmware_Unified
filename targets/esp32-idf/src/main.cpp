@@ -1463,8 +1463,8 @@ void pwrmgm(bool onoff){
             powerDownAXP2101();
             od_hal_i2c_esp_deinit();
             invalidateOpenDisplayWire();
-            od_hal_gpio_config_output(47, true);
-            od_hal_gpio_config_output(48, true);
+            od_hal_gpio_config_output(kAxp2101SdaPin, true);
+            od_hal_gpio_config_output(kAxp2101SclPin, true);
         }
     }
     const bool native_driver = displayUsesNativeDriver();
