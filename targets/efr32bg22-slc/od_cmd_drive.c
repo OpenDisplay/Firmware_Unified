@@ -22,6 +22,10 @@
 
 #include <stddef.h>
 
+#if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
+#include "od_named_store.h"
+#endif
+
 #if OD_CAP_DRIVE_WRITE
 
 /* [mode][refresh][flags][rsv:2] before any payload tail. */
@@ -54,6 +58,11 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     bool claimed;
     int rc;
 
+#if OD_IMGSTORE_GROUPS
+    if (od_span_has(body, 3u) && (body.p[2] & DRIVE_WRITE_FLAG_STORE_ONLY) != 0u) {
+        return od_named_start(ctx, body);
+    }
+#endif
     if (body.p == NULL || body.n < DRIVE_START_HDR) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, 0x00u);
     }
@@ -66,8 +75,22 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (body.p[3] != 0u || body.p[4] != 0u || (body.p[2] & OD_DRIVE_FLAG_RESERVED_NO_RECT) != 0u) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
     }
-    /* ETAG (2.5): checked before any panel I/O; old_etag is not stream data. */
     od_span_t payload = od_span_drop(body, DRIVE_START_HDR);
+#if OD_IMGSTORE_GROUPS
+    const bool named_arm = od_named_has_arm(&ctx->rp);
+    if (named_arm || od_xfer_named_busy()) {
+        uint32_t claim;
+
+        if (!od_drive_etag_take(body.p[2], &payload, &claim) ||
+            !od_drive_rect_take(body.p[2], &payload, &rect, &has_rect) ||
+            (has_rect && claim == 0u)) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
+        }
+        return nack(ctx, named_arm ? OD_ERR_DRIVE_STORE_REFUSED : OD_ERR_DRIVE_PANEL_BUSY,
+                    body.p[0]);
+    }
+#endif
+    /* ETAG (2.5): checked before any panel I/O; old_etag is not stream data. */
     {
         const uint8_t err = od_drive_etag_check_claim(body.p[2], &payload, &claimed);
 

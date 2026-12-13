@@ -135,6 +135,10 @@ typedef struct {
 /* Inspect physical metadata without notifying the slideshow or qualifying the mode.
  * The descriptor is available for HEAD and MEMBER. A read failure yields IO. */
 od_imgstore_group_kind_t od_imgstore_group_inspect(uint8_t index, od_imgstore_group_t *out);
+/* Read one index without observing the slideshow. kind and group are optional.
+ * The group descriptor is available for HEAD and MEMBER. */
+bool od_imgstore_slot_inspect(uint8_t index, od_imgstore_slot_t *out,
+                              od_imgstore_group_kind_t *kind, od_imgstore_group_t *group);
 bool od_imgstore_group_allows_ordinary(uint8_t index);
 #if OD_CAP_SLOT_HINTS
 /* Automatic paths project a structurally matching hint as BAD. Explicit host
@@ -143,6 +147,16 @@ bool od_imgstore_group_allows_ordinary(uint8_t index);
 od_imgstore_group_kind_t od_imgstore_group_inspect_playable(uint8_t index, bool host_recheck,
                                                            od_imgstore_group_t *out);
 #endif
+
+typedef enum {
+    OD_IMGSTORE_GROUP_DEST_IO,
+    OD_IMGSTORE_GROUP_DEST_CONFLICT,
+    OD_IMGSTORE_GROUP_DEST_AVAILABLE,
+} od_imgstore_group_dest_t;
+
+/* Check the raw run independently of the requested per-pass payload size. */
+od_imgstore_group_dest_t od_imgstore_group_destination(uint8_t head, uint8_t passes);
+uint32_t od_imgstore_group_frame_capacity(void);
 
 /* The caller supplies independently qualified mode and pixel rules, and holds the
  * config generation for the lifetime of the lease. The adapter must acquire the same

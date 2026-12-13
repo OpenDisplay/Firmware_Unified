@@ -49,9 +49,16 @@ bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
            od_flash_nor_program_page_sync(address - raw_media.start, bytes.p, (uint32_t)bytes.n, 20u);
 }
 
+#if OD_HOST_GUARDED_UPLOAD
+static void upload_service(void);
+#endif
+
 void od_raw_app_service(void)
 {
     CHECK(raw_owned);
+#if OD_HOST_GUARDED_UPLOAD
+    upload_service();
+#endif
 }
 
 static uint32_t group_slot_address(uint8_t index)
@@ -550,7 +557,7 @@ static void test_groups_replay(void)
     od_imgstore_unmount();
 }
 
-#if OD_CAP_SLOT_HINTS
+#if OD_SLOT_HINT_PERSIST
 #include "od_action_app.h"
 #include "od_flash_app.h"
 #include "od_hal_crypto.h"

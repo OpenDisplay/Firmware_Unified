@@ -17,6 +17,7 @@
 #include "od_epd.h"
 #include "od_epd_cfg.h"
 #include "od_epd_lut.h"
+#include "od_named_store.h"
 #include "od_reply.h"
 #include "od_xfer.h"
 #include "od_drive_etag.h"
@@ -318,6 +319,11 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     uint32_t shown;
     uint8_t r[5];
 
+#if OD_IMGSTORE_GROUPS
+    if (od_span_has(body, 3u) && (body.p[2] & DRIVE_WRITE_FLAG_STORE_ONLY) != 0u) {
+        return od_named_start(ctx, body);
+    }
+#endif
     if (body.p == NULL || body.n < DRIVE_START_HDR) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, 0x00u);
     }
@@ -335,6 +341,19 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     mode = body.p[0];
     compressed = (body.p[2] & DRIVE_WRITE_FLAG_COMPRESSED) != 0u;
     tail = od_span_drop(body, DRIVE_START_HDR);
+#if OD_IMGSTORE_GROUPS
+    const bool named_arm = od_named_has_arm(&ctx->rp);
+    if (named_arm || od_xfer_named_busy()) {
+        uint32_t claim;
+
+        if (!od_drive_etag_take(body.p[2], &tail, &claim) ||
+            !od_drive_rect_take(body.p[2], &tail, &rect, &has_rect) ||
+            (has_rect && claim == 0u)) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, mode);
+        }
+        return nack(ctx, named_arm ? OD_ERR_DRIVE_STORE_REFUSED : OD_ERR_DRIVE_PANEL_BUSY, mode);
+    }
+#endif
     err = od_drive_etag_check_claim(body.p[2], &tail, &prior_claimed);
     if (err != 0u) {
         return nack(ctx, err, body.p[0]);

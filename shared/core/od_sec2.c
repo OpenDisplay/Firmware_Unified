@@ -444,7 +444,7 @@ bool od_sec2_session_live(const od_reply_t *rp)
     return rp == NULL || od_reply_same(rp, &s.owner);
 }
 
-#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
+#if (defined(OD_RAW_REINIT) && OD_RAW_REINIT) || (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
 bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
                              uint32_t *now_ms, uint32_t *remaining_ms)
 {

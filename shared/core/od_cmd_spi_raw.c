@@ -71,6 +71,11 @@ od_cmd_result_t od_cmd_app_spi_raw(const od_cmd_ctx_t *ctx, od_span_t body)
 
     switch (sub) {
     case SPI_RAW_SUB_OPEN:
+#if OD_IMGSTORE_GROUPS
+        if (od_xfer_named_busy()) {
+            return nack(ctx, OD_ERR_SPI_RAW_PANEL, sub);
+        }
+#endif
         /* The session takes the panel, so an upload in flight ends here: left active with no
          * panel behind it, it would defer the display service until it timed out. The flags
          * byte is optional and absent means zero: normally pins and power only, nothing
