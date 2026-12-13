@@ -19,6 +19,8 @@ public:
     bool notePolledActivity(bool linkActivity, bool dynamicChanged, bool advertisingRestartPending);
     void postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHold);
     static bool cancelOnAdmission();
+    static void serviceActions(uint32_t now);
+    static bool allowSlot();
     LinkId finishOnConnection(bool &windowActive);
 
     bool windowReadyForSleep(uint32_t idleMs, uint32_t timeoutMs, bool minHold) const;

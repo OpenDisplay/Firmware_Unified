@@ -139,8 +139,11 @@ const od_store_info_t *od_store_status()
     return &store;
 }
 
+static void (*on_playable)();
+
 uint8_t od_store_playable(od_mut_span_t mask)
 {
+    if (on_playable != nullptr) on_playable();
     assert(mask.n == OD_SHUFFLE_BYTES(OD_STORE_SLOT_MAX));
     std::memset(mask.p, 0, mask.n);
     mask.p[0] = 0x07;
@@ -164,6 +167,7 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 bool od_display_from_slot_arm(uint8_t slot)
 {
     assert(slot < 3u && !refreshing);
+    if (!WakeActions::allowSlot()) return false;
     if (queued != OD_SLIDESHOW_NONE) od_action_slot_done(now);
     queued = slot;
     return true;
@@ -548,6 +552,88 @@ static void testLateWakeAdmission()
     linkRelease(owner);
 }
 
+static void testBriefWakeAdmission()
+{
+    table.len = 0u;
+    action(OD_ACTION_TRIG_WAKE, OD_ACTION_EFF_DISPLAY_NEXT);
+    action(OD_TRIG_BUTTON_PRESS, OD_EFF_DISPLAY_SLOT);
+    const auto postWake = [] {
+        boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
+        od_slideshow_restore(0u);
+        wake.postIfExpired(1000u, 1000u, false);
+        assert(wake.posted());
+    };
+
+    const uint8_t transports[] = {OWNER_BLE, OWNER_LAN};
+    for (const uint8_t kind : transports) {
+        const LinkId owner = {kind, 1u, linkNextEpoch()};
+        boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
+        od_slideshow_restore(0u);
+        assert(wake.pending() && linkClaim(owner));
+        linkRelease(owner);
+        wake.postIfExpired(1000u, 1000u, false);
+        assert(!wake.pending() && !wake.posted());
+        WakeActions::serviceActions(1000u);
+        assert(queued == OD_SLIDESHOW_NONE && od_action_stats()->fire_count == 0u);
+        assert(od_slideshow_cursor() == 0u);
+
+        postWake();
+        assert(linkClaim(owner));
+        linkRelease(owner);
+        (void)WakeActions::cancelOnAdmission();
+        WakeActions::serviceActions(1000u);
+        assert(queued == OD_SLIDESHOW_NONE && od_action_stats()->fire_count == 0u);
+        assert(od_slideshow_cursor() == 0u);
+
+        postWake();
+        WakeActions::serviceActions(1000u);
+        assert(queued == 1u && linkClaim(owner));
+        linkRelease(owner);
+        assert(WakeActions::cancelOnAdmission());
+        assert(queued == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 1u);
+        assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+
+        postWake();
+        WakeActions::serviceActions(1000u);
+        assert(queued == 1u && linkClaim(owner));
+        const uint8_t other = kind == OWNER_BLE ? OWNER_LAN : OWNER_BLE;
+        const LinkId contender = {other, 2u, linkNextEpoch()};
+        assert(!linkClaim(contender));
+        const od_cmd_ctx_t ctx = {};
+        const uint8_t slot = 2u;
+        assert(od_cmd_app_flash_display(&ctx, od_span_make(&slot, 1u)) == OD_CMD_OK);
+        linkRelease(owner);
+        assert(!WakeActions::cancelOnAdmission() && queued == slot);
+        finishDraw(2000u);
+        assert(od_slideshow_panel_slot() == slot);
+
+        postWake();
+        od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u);
+        assert(linkClaim(owner));
+        linkRelease(owner);
+        (void)WakeActions::cancelOnAdmission();
+        WakeActions::serviceActions(1000u);
+        assert(queued == 0u && od_action_stats()->last_trigger == OD_TRIG_BUTTON_PRESS);
+        finishDraw(2000u);
+
+        postWake();
+        WakeActions::serviceActions(1000u);
+        assert(queued == 1u);
+        finishDraw(2000u);
+        assert(od_slideshow_panel_slot() == 1u);
+    }
+
+    postWake();
+    on_playable = [] {
+        const LinkId owner = {OWNER_BLE, 1u, linkNextEpoch()};
+        assert(linkClaim(owner));
+        linkRelease(owner);
+    };
+    WakeActions::serviceActions(1000u);
+    on_playable = nullptr;
+    assert(queued == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 0u);
+}
+
 static void testCanceledSlideshow()
 {
     const LinkId owner = {OWNER_LAN, 0u, linkNextEpoch()};
@@ -758,6 +844,7 @@ int main(int argc, char **argv)
     if (argc > 1) {
         if (std::strcmp(argv[1], "late_admission") == 0) {
             testLateWakeAdmission();
+            testBriefWakeAdmission();
             testCanceledSlideshow();
         } else {
             testCommit(std::strcmp(argv[1], "sleep") == 0);

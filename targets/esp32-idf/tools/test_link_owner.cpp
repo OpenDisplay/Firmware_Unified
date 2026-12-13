@@ -118,6 +118,31 @@ static void test_claim_release() {
     linkRelease(lan);
 }
 
+static void test_admission_generation() {
+    forceUnowned();
+    const auto before = linkAdmissionSnapshot();
+    check(before.owner == OWNER_NONE, "WAKE can see the unowned generation");
+
+    for (const uint8_t transport : {OWNER_BLE, OWNER_LAN}) {
+        const LinkId owner = {transport, 0u, linkNextEpoch()};
+        const LinkId contender = {OWNER_BLE, 1u, linkNextEpoch()};
+        const auto start = linkAdmissionSnapshot();
+        check(linkClaim(owner), "admission publishes the owner");
+        const auto admitted = linkAdmissionSnapshot();
+        check(admitted.owner == transport && admitted.generation == start.generation + 1u,
+              "owner and successful admission share one snapshot");
+
+        check(!linkClaim(contender), "contender is refused");
+        linkRelease(contender);
+        check(linkAdmissionSnapshot().generation == admitted.generation,
+              "refusal, epoch allocation and stale release leave admission unchanged");
+        linkRelease(owner);
+        const auto released = linkAdmissionSnapshot();
+        check(released.owner == OWNER_NONE && released.generation == admitted.generation,
+              "brief admission remains visible after release");
+    }
+}
+
 // --- the epoch, which is the entire point of R2 ------------------------------
 static void test_epoch_discrimination() {
     forceUnowned();
@@ -310,27 +335,73 @@ static void test_concurrent_claims() {
     // can connect inside one blocked-loop window. Exactly one must win, and the
     // winner's identity must be one that was actually offered -- a torn word would
     // name an instance that never existed.
+    const auto before = linkAdmissionSnapshot();
     const int kThreads = 8;
     std::atomic<int> wins{0};
     std::vector<std::thread> threads;
     std::atomic<bool> go{false};
+    const auto contend = [&wins, &go](int i) {
+        if (i < 0) return;
+        while (!go.load(std::memory_order_acquire)) { /* line them up */ }
+        const LinkId id = {OWNER_BLE, (uint16_t)(i + 1), (uint16_t)(500 + i)};
+        if (linkClaim(id)) wins.fetch_add(1, std::memory_order_relaxed);
+    };
+    // Initialize UBSan's thread-state type check before concurrent worker startup.
+    std::thread(contend, -1).join();
     for (int i = 0; i < kThreads; i++) {
-        threads.emplace_back([i, &wins, &go]() {
-            while (!go.load(std::memory_order_acquire)) { /* line them up */ }
-            const LinkId id = {OWNER_BLE, (uint16_t)(i + 1), (uint16_t)(500 + i)};
-            if (linkClaim(id)) wins.fetch_add(1, std::memory_order_relaxed);
-        });
+        threads.emplace_back(contend, i);
     }
     go.store(true, std::memory_order_release);
     for (auto& t : threads) t.join();
 
     check(wins.load() == 1, "exactly one of eight racing claims wins");
+    check(linkAdmissionSnapshot().generation == before.generation + 1u,
+          "only the winning claim counts as admission");
     const LinkId owner = linkOwnerId();
     check(owner.who == OWNER_BLE, "the winner is a BLE instance");
     const bool plausible = owner.handle >= 1 && owner.handle <= kThreads &&
                            owner.epoch == (uint16_t)(500 + owner.handle - 1);
     check(plausible, "the owner word is one of the offered identities, not a torn mix");
     linkRelease(owner);
+}
+
+static void test_concurrent_admission_snapshot() {
+    forceUnowned();
+    const auto initial = linkAdmissionSnapshot();
+    constexpr uint32_t rounds = 4096u;
+    std::atomic<bool> done{false};
+    std::atomic<bool> claimed_all{true};
+    const auto transport = [](uint32_t admission) -> uint8_t {
+        return admission % 2u == 0u ? OWNER_LAN : OWNER_BLE;
+    };
+    std::thread publisher([&] {
+        for (uint32_t i = 1u; i <= rounds; ++i) {
+            const LinkId id = {transport(i), 0u, linkNextEpoch()};
+            if (!linkClaim(id)) {
+                claimed_all.store(false, std::memory_order_relaxed);
+                break;
+            }
+            linkRelease(id);
+        }
+        done.store(true, std::memory_order_release);
+    });
+
+    bool coherent = true;
+    uint32_t last = 0u;
+    do {
+        const auto snapshot = linkAdmissionSnapshot();
+        const uint32_t admission = snapshot.generation - initial.generation;
+        coherent &= last <= admission && admission <= rounds &&
+            (snapshot.owner == OWNER_NONE ||
+             (admission != 0u && snapshot.owner == transport(admission)));
+        last = admission;
+    } while (!done.load(std::memory_order_acquire));
+    publisher.join();
+    const auto final = linkAdmissionSnapshot();
+    check(claimed_all.load(std::memory_order_relaxed), "the churn publisher claimed each link");
+    check(coherent, "every concurrent snapshot names a coherent owner and admission");
+    check(final.owner == OWNER_NONE && final.generation == initial.generation + rounds,
+          "the snapshot records every brief admission");
 }
 
 static void test_concurrent_epochs() {
@@ -340,11 +411,14 @@ static void test_concurrent_epochs() {
     const int kPerThread = 4000;
     std::vector<std::vector<uint16_t>> got(kThreads);
     std::vector<std::thread> threads;
+    const auto allocate = [&got](int i) {
+        if (i < 0) return;
+        for (int n = 0; n < kPerThread; n++) got[i].push_back(linkNextEpoch());
+    };
+    std::thread(allocate, -1).join();
     for (int i = 0; i < kThreads; i++) {
         got[i].reserve(kPerThread);
-        threads.emplace_back([i, &got]() {
-            for (int n = 0; n < kPerThread; n++) got[i].push_back(linkNextEpoch());
-        });
+        threads.emplace_back(allocate, i);
     }
     for (auto& t : threads) t.join();
 
@@ -371,12 +445,14 @@ int main(int argc, char** argv) {
     if (!terminalPhase) {
         test_word_encoding();
         test_claim_release();
+        test_admission_generation();
         test_epoch_discrimination();
         test_epoch_allocation();
         test_activity_clock();
         test_clock_owner_versioning();
 
         test_concurrent_claims();
+        test_concurrent_admission_snapshot();
         test_concurrent_epochs();
 
         // Child process for the terminal-gate group.

@@ -21,6 +21,7 @@ uint32_t changes;
 unsigned mounts, opens, directory_reads, abandoned_files;
 unsigned fail_call, short_read_call, call_count;
 unsigned ignored_unlink_error_call, ignored_read_error_call;
+void (*on_header_read)();
 void (*on_payload_read)();
 void (*on_create_error)();
 std::vector<std::string> calls;
@@ -116,7 +117,7 @@ void reset()
     mounts = opens = directory_reads = abandoned_files = 0;
     fail_call = short_read_call = call_count = 0;
     ignored_unlink_error_call = ignored_read_error_call = 0;
-    on_payload_read = on_create_error = nullptr;
+    on_header_read = on_payload_read = on_create_error = nullptr;
     calls.clear();
 #if OD_SD_TRANSACTION_GUARD
     guard_enabled = guard_unavailable = false;
@@ -322,6 +323,7 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
     const auto &entry = *static_cast<File *>(file->entry);
     if (!call("read") || entry.fail_read ||
         (entry.fail_payload_read && file->pos >= OD_ODF_HEADER_SIZE)) return FR_DISK_ERR;
+    if (on_header_read != nullptr && file->pos == 0 && bytes == OD_ODF_HEADER_SIZE) on_header_read();
     if (on_payload_read != nullptr && file->pos >= OD_ODF_HEADER_SIZE) on_payload_read();
     const auto &data = entry.data;
     *read = std::min<size_t>(bytes, data.size() - file->pos);

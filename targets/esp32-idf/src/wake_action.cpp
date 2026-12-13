@@ -10,6 +10,9 @@
 
 // Input publishers and the activity poll share the loop task.
 static bool s_inputPending;
+static bool s_servicingActions;
+static bool s_wakeAuthorized;
+static uint32_t s_wakeGeneration;
 
 WakeCause nativeWakeCause(esp_sleep_wakeup_cause_t cause)
 {
@@ -32,12 +35,17 @@ void deliverWakeButton(WakeCause cause)
 
 void WakeActions::start(WakeCause cause)
 {
+    s_wakeAuthorized = false;
+    pending_ = false;
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
     if (od_claim_mode_active()) return;
     // BOOT is a once-per-reset trigger. Running it at every deep-sleep wake costs battery.
     if (cause == WakeCause::Reset) od_action_trigger(OD_TRIG_BOOT, 0u);
-    pending_ = od_action_stats()->tables != 0u &&
-               (cause == WakeCause::NativeTimer || cause == WakeCause::LatchTimer);
+    if (od_action_stats()->tables == 0u ||
+        (cause != WakeCause::NativeTimer && cause != WakeCause::LatchTimer)) return;
+    const auto admission = linkAdmissionSnapshot();
+    s_wakeGeneration = admission.generation;
+    pending_ = admission.owner == OWNER_NONE;
 }
 
 void WakeActions::noteInput()
@@ -57,7 +65,15 @@ bool WakeActions::notePolledActivity(bool linkActivity, bool dynamicChanged, boo
 
 void WakeActions::postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHold)
 {
-    if (!pending_ || idleMs < timeoutMs || minHold || linkOwnerId().who != OWNER_NONE) return;
+    if (!pending_) return;
+    const auto admission = linkAdmissionSnapshot();
+    if (admission.owner != OWNER_NONE || admission.generation != s_wakeGeneration) {
+        pending_ = false;
+        posted_ = false;
+        return;
+    }
+    if (idleMs < timeoutMs || minHold) return;
+    s_wakeAuthorized = true;
     pending_ = false;
     posted_ = true;
     od_log_debug("BLE wake window expired; posting WAKE");
@@ -66,8 +82,29 @@ void WakeActions::postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHol
 
 bool WakeActions::cancelOnAdmission()
 {
+    if (s_wakeAuthorized) {
+        const auto admission = linkAdmissionSnapshot();
+        if (admission.owner == OWNER_NONE && admission.generation == s_wakeGeneration) return false;
+        s_wakeAuthorized = false;
+        return od_action_cancel_wake();
+    }
     const auto owner = linkOwnerId().who;
     return (owner == OWNER_BLE || owner == OWNER_LAN) && od_action_cancel_wake();
+}
+
+void WakeActions::serviceActions(uint32_t now)
+{
+    const bool wasServicingActions = s_servicingActions;
+    s_servicingActions = true;
+    (void)od_action_service(now);
+    s_servicingActions = wasServicingActions;
+}
+
+bool WakeActions::allowSlot()
+{
+    if (!s_servicingActions || od_action_stats()->last_trigger != OD_ACTION_TRIG_WAKE) return true;
+    cancelOnAdmission();
+    return s_wakeAuthorized;
 }
 
 LinkId WakeActions::finishOnConnection(bool &windowActive)
@@ -78,6 +115,7 @@ LinkId WakeActions::finishOnConnection(bool &windowActive)
     const LinkId owner = linkOwnerId();
     if (owner.who != OWNER_BLE) return {};
     od_action_cancel_wake();
+    s_wakeAuthorized = false;
     // A client that disconnected within one loop pass still used the wake window.
     pending_ = false;
     posted_ = false;
