@@ -168,6 +168,7 @@ set(OD_SHARED_SOURCES_APP_SESSION
     "${CMAKE_CURRENT_LIST_DIR}/core/od_slideshow_sources.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_claim_mode.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_factory_reset.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_reset.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_hooks.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_boot_key.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_reply.c"

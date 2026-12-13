@@ -434,17 +434,32 @@ od_raw_recovery_result_t od_raw_recovery_ctx_mount(const od_raw_recovery_ctx_t *
 }
 #endif
 
+#if OD_STORE_FACTORY_RESET
+static bool blank_sector_on_route(const od_raw_recovery_ctx_t *ctx, uint32_t address)
+#else
 static bool blank_sector(uint32_t address)
+#endif
 {
     uint8_t bytes[READ_CHUNK];
     for (uint32_t offset = 0; offset < OD_NOR_SECTOR_SIZE; offset += sizeof bytes) {
+#if OD_STORE_FACTORY_RESET
+        if (!RAW_HOOK(ctx, read, address + offset, od_mut_span_make(bytes, sizeof bytes)) ||
+#else
         if (!od_raw_app_read(address + offset, od_mut_span_make(bytes, sizeof bytes)) ||
+#endif
             !filled(bytes, sizeof bytes, 0xFFu)) {
             return false;
         }
     }
     return true;
 }
+
+#if OD_STORE_FACTORY_RESET
+static bool blank_sector(uint32_t address)
+{
+    return blank_sector_on_route(NULL, address);
+}
+#endif
 
 static bool erase_verified(const od_raw_media_t *media, uint32_t address)
 {
@@ -742,6 +757,63 @@ cleanup:
     const od_cmd_result_t sent = reinit_reply(ctx, &opened, ack, sizeof ack);
     if (sent != OD_CMD_OK) od_raw_reinit_invalidate();
     return sent;
+}
+#endif
+
+#if OD_STORE_FACTORY_RESET
+static bool scrub_region(const od_raw_recovery_ctx_t *ctx, const od_raw_media_t *media)
+{
+    const uint32_t end = media->start + media->length;
+    for (uint32_t address = media->start; address < end; address += OD_NOR_SECTOR_SIZE) {
+        RAW_HOOK0(ctx, service);
+        if (!media_unchanged(ctx, media)) return false;
+        (void)RAW_HOOK(ctx, erase_sector, address);
+        if (!media_unchanged(ctx, media)) return false;
+        (void)blank_sector_on_route(ctx, address);
+    }
+
+    /* Local I/O failures cannot prevent attempts on the remaining sectors. The
+     * final uncached scan is the proof that all image bytes are gone. */
+    bool blank = true;
+    for (uint32_t address = media->start; address < end; address += OD_NOR_SECTOR_SIZE) {
+        RAW_HOOK0(ctx, service);
+        if (!media_unchanged(ctx, media)) return false;
+        blank = blank_sector_on_route(ctx, address) && blank;
+    }
+    return blank && media_unchanged(ctx, media);
+}
+
+od_raw_scrub_result_t od_raw_recovery_scrub_proven(const od_raw_recovery_ctx_t *ctx,
+                                                  const od_raw_media_t *current)
+{
+#if !OD_RAW_STORE_CONTEXTS
+    if (ctx != NULL) {
+        return OD_RAW_SCRUB_INCOMPLETE;
+    }
+#endif
+    if (current == NULL || current->proof != OD_RAW_MEDIA_IDENTIFIED ||
+        current->continuity == 0u || !media_unchanged(ctx, current) ||
+        !scrub_region(ctx, current)) {
+        return OD_RAW_SCRUB_INCOMPLETE;
+    }
+
+    recovery_key_t key;
+    read_key(ctx, &key);
+    if (!media_unchanged(ctx, current)) {
+        return OD_RAW_SCRUB_INCOMPLETE;
+    }
+    bool failed = key.state == OD_RAW_KEY_IO || key.state == OD_RAW_KEY_MALFORMED ||
+                  (key_matches(&key, current) && !clear_key(ctx, &key));
+#if OD_CAP_SLOT_HINTS
+    if (ctx == NULL) {
+        failed = !od_slot_hint_clear() || failed;
+        od_slot_hint_bind(NULL, 0u);
+    }
+#endif
+    if (!media_unchanged(ctx, current)) {
+        return OD_RAW_SCRUB_INCOMPLETE;
+    }
+    return failed ? OD_RAW_SCRUB_KEY_FAILURE : OD_RAW_SCRUB_DONE;
 }
 #endif
 

@@ -2,6 +2,7 @@
 #include "od_config_store.h"
 #include "od_flash_nor.h"
 #include "od_raw_recovery.h"
+#include "od_slot_hint.h"
 
 #include <string.h>
 
@@ -14,18 +15,36 @@ enum {
 };
 
 typedef struct {
-    uint8_t bytes[4u * SECTOR];
+    uint8_t bytes[5u * SECTOR];
     uint8_t key[OD_RAW_RECOVERY_KEY_SIZE];
     od_raw_media_t media;
     od_raw_config_t config;
     bool locked;
     bool key_present;
     bool refuse_clear;
+    bool refuse_read;
     unsigned acquisitions;
     unsigned clears;
+    unsigned erases;
+    bool leave_dirty;
+    bool lose_continuity;
 } fake_store_t;
 
 static fake_store_t stores[3];
+static unsigned hint_clears, hint_unbinds;
+static bool hint_clear_fails;
+
+bool od_slot_hint_clear(void)
+{
+    ++hint_clears;
+    return !hint_clear_fails;
+}
+
+void od_slot_hint_bind(const od_slot_hint_identity_t *identity, uint32_t generation)
+{
+    CHECK(identity == NULL && generation == 0u);
+    ++hint_unbinds;
+}
 
 static void put32(uint8_t *out, uint32_t value)
 {
@@ -116,7 +135,7 @@ bool od_raw_ctx_app_config(uint8_t route, od_raw_config_t *out)
 od_raw_key_state_t od_raw_ctx_app_key_read(uint8_t route, od_mut_span_t bytes)
 {
     const fake_store_t *store = owned(route);
-    if (store == NULL || bytes.n != sizeof store->key) return OD_RAW_KEY_IO;
+    if (store == NULL || bytes.n != sizeof store->key || store->refuse_read) return OD_RAW_KEY_IO;
     if (!store->key_present) return OD_RAW_KEY_CLEAN;
     memcpy(bytes.p, store->key, bytes.n);
     return OD_RAW_KEY_PRESENT;
@@ -142,6 +161,27 @@ bool od_raw_ctx_app_read(uint8_t route, uint32_t address, od_mut_span_t bytes)
     return true;
 }
 
+bool od_raw_ctx_app_erase_sector(uint8_t route, uint32_t address)
+{
+    fake_store_t *store = owned(route);
+    if (store == NULL || address < store->media.start ||
+        address >= store->media.start + store->media.length || address % SECTOR != 0u) {
+        CHECK(false);
+        return false;
+    }
+    ++store->erases;
+    if (!store->leave_dirty || address != store->media.start + SECTOR) {
+        memset(store->bytes + address, 0xff, SECTOR);
+    }
+    if (store->lose_continuity) ++store->media.continuity;
+    return true;
+}
+
+void od_raw_ctx_app_service(uint8_t route)
+{
+    (void)owned(route);
+}
+
 bool od_raw_app_acquire(void) { return od_raw_ctx_app_acquire(LEGACY_ROUTE); }
 void od_raw_app_release(void) { od_raw_ctx_app_release(LEGACY_ROUTE); }
 od_raw_media_t od_raw_app_probe(void) { return od_raw_ctx_app_probe(LEGACY_ROUTE); }
@@ -157,7 +197,10 @@ bool od_raw_app_read(uint32_t address, od_mut_span_t bytes)
 }
 bool od_raw_app_key_replace(od_span_t bytes) { (void)bytes; CHECK(false); return false; }
 void od_raw_app_warn_reset_key_replace(bool foreign) { (void)foreign; CHECK(false); }
-bool od_raw_app_erase_sector(uint32_t address) { (void)address; CHECK(false); return false; }
+bool od_raw_app_erase_sector(uint32_t address)
+{
+    return od_raw_ctx_app_erase_sector(LEGACY_ROUTE, address);
+}
 bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
 {
     (void)address;
@@ -165,7 +208,85 @@ bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
     CHECK(false);
     return false;
 }
-void od_raw_app_service(void) { CHECK(false); }
+void od_raw_app_service(void) { od_raw_ctx_app_service(LEGACY_ROUTE); }
+
+static void test_proven_scrub(void)
+{
+    CASE("reset scrubs and verifies every byte inside the approved region");
+    const od_raw_recovery_ctx_t ctx = {.route = 0u};
+    fake_store_t *store = &stores[ctx.route];
+    *store = (fake_store_t){0};
+    setup(store, 0x40u, SECTOR, 1u, 2u * SECTOR, 0x12345678u, true);
+    memset(store->bytes, 0x39, sizeof store->bytes);
+    const od_raw_media_t proof = store->media;
+    CHECK(od_raw_ctx_app_acquire(ctx.route));
+    CHECK(od_raw_recovery_scrub_proven(&ctx, &proof) == OD_RAW_SCRUB_DONE);
+    CHECK(store->erases == 3u && !store->key_present && store->locked);
+    bool full_blank = true;
+    for (size_t i = 0; i < sizeof store->bytes; ++i) {
+        const uint8_t expected = i < SECTOR || i >= 4u * SECTOR ? 0x39u : 0xffu;
+        if (store->bytes[i] != expected) full_blank = false;
+    }
+    CHECK(full_blank);
+    od_raw_ctx_app_release(ctx.route);
+
+    CASE("a successful erase status cannot hide a dirty byte");
+    memset(store->bytes + SECTOR, 0x42, 3u * SECTOR);
+    store->erases = 0u;
+    store->leave_dirty = true;
+    CHECK(od_raw_ctx_app_acquire(ctx.route));
+    CHECK(od_raw_recovery_scrub_proven(&ctx, &proof) == OD_RAW_SCRUB_INCOMPLETE);
+    CHECK(store->erases == 3u);
+    CHECK(store->bytes[2u * SECTOR] == 0x42u && store->bytes[3u * SECTOR] == 0xffu);
+    od_raw_ctx_app_release(ctx.route);
+
+    CASE("continuity loss stops before the next sector");
+    store->erases = 0u;
+    store->leave_dirty = false;
+    store->lose_continuity = true;
+    CHECK(od_raw_ctx_app_acquire(ctx.route));
+    CHECK(od_raw_recovery_scrub_proven(&ctx, &proof) == OD_RAW_SCRUB_INCOMPLETE);
+    CHECK(store->erases == 1u && store->bytes[2u * SECTOR] == 0x42u);
+    CHECK(od_raw_recovery_scrub_proven(&ctx, &proof) == OD_RAW_SCRUB_INCOMPLETE);
+    CHECK(store->erases == 1u);
+    od_raw_ctx_app_release(ctx.route);
+
+    CASE("the scrub preserves a foreign recovery record");
+    store->lose_continuity = false;
+    setup(store, 0x40u, SECTOR, 1u, 2u * SECTOR, 0x12345678u, true);
+    uint8_t key[OD_RAW_RECOVERY_KEY_SIZE];
+    memcpy(key, store->key, sizeof key);
+    ++store->media.serial[0];
+    const od_raw_media_t replacement = store->media;
+    CHECK(od_raw_ctx_app_acquire(ctx.route));
+    CHECK(od_raw_recovery_scrub_proven(&ctx, &replacement) == OD_RAW_SCRUB_DONE);
+    CHECK(store->key_present && memcmp(key, store->key, sizeof key) == 0);
+    od_raw_ctx_app_release(ctx.route);
+}
+
+static void test_proven_legacy_scrub(void)
+{
+    CASE("qualified legacy scrub handles recovery key and slot-hint failures after blank verification");
+    fake_store_t *legacy = &stores[LEGACY_ROUTE];
+    for (unsigned fault = 0u; fault < 5u; ++fault) {
+        *legacy = (fake_store_t){0};
+        setup(legacy, 0x30u, SECTOR, 1u, SECTOR, 0x12345678u, true);
+        legacy->refuse_read = fault == 1u;
+        if (fault == 2u) legacy->key[0] ^= 1u;
+        legacy->refuse_clear = fault == 3u;
+        hint_clear_fails = fault == 4u;
+        const od_raw_media_t proof = legacy->media;
+        const unsigned before = hint_clears;
+        CHECK(od_raw_app_acquire());
+        CHECK(od_raw_recovery_scrub_proven(NULL, &proof) ==
+              (fault == 0u ? OD_RAW_SCRUB_DONE : OD_RAW_SCRUB_KEY_FAILURE));
+        CHECK(legacy->erases == 2u && legacy->locked);
+        CHECK(legacy->bytes[SECTOR] == 0xffu);
+        CHECK(legacy->key_present == (fault >= 1u && fault <= 3u));
+        CHECK(hint_clears == before + 1u && hint_unbinds == hint_clears);
+        od_raw_app_release();
+    }
+}
 
 int main(void)
 {
@@ -225,5 +346,7 @@ int main(void)
         CHECK(!stores[i].locked);
         CHECK(media_crc[i] == od_config_store_crc32(stores[i].bytes, sizeof stores[i].bytes));
     }
+    test_proven_scrub();
+    test_proven_legacy_scrub();
     return OD_CHECK_REPORT_NONEMPTY("raw recovery contexts", 28u);
 }

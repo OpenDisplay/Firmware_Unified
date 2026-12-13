@@ -443,6 +443,27 @@ od_store_record_result_t od_store_records_remember_legacy(od_store_records_t *re
     return remember(records, current, false, NULL);
 }
 
+bool od_store_records_implicit_replacement(const od_store_records_t *records,
+                                           const od_store_evidence_t *current)
+{
+    if (!records->loaded || !valid_evidence(current)) {
+        return false;
+    }
+    bool replacement = false;
+    for (size_t i = 0; i < records->bytes[H_COUNT]; ++i) {
+        const uint8_t *entry = entry_at(records, i);
+        if (!active(entry[E_OUTCOME])) {
+            continue;
+        }
+        const bool same = same_medium(entry, current);
+        if (same && same_bounds(entry, current)) {
+            return false;
+        }
+        replacement |= entry[E_ID] == current->id && !same;
+    }
+    return replacement;
+}
+
 static od_store_record_result_t implicit_status(const od_store_records_t *records,
                                                 const od_store_evidence_t *current, bool *add)
 {
@@ -641,16 +662,30 @@ static bool matches(const uint8_t *entry, const od_store_evidence_t *current)
     return valid_evidence(current) && same_medium(entry, current) && same_bounds(entry, current);
 }
 
-bool od_store_records_reset_matches(const od_store_records_t *records, uint64_t epoch,
-                                   uint16_t index, const od_store_evidence_t *current)
+od_store_reset_match_t od_store_records_reset_match(const od_store_records_t *records,
+                                                   uint64_t epoch, uint16_t index,
+                                                   const od_store_evidence_t *current)
 {
     size_t position;
     if (check_entry(records, epoch, index, &position) != OD_STORE_RECORD_OK ||
-        epoch == UINT64_MAX) {
-        return false;
+        !valid_evidence(current)) {
+        return OD_STORE_RESET_MATCH_UNKNOWN;
     }
     const uint8_t *entry = entry_at(records, position);
-    return unresolved(entry[E_OUTCOME]) && matches(entry, current);
+    if (!unresolved(entry[E_OUTCOME])) {
+        return OD_STORE_RESET_MATCH_UNKNOWN;
+    }
+    if (!same_medium(entry, current)) {
+        return OD_STORE_RESET_MATCH_FOREIGN;
+    }
+    return same_bounds(entry, current) ? OD_STORE_RESET_MATCH_EXACT : OD_STORE_RESET_MATCH_MEDIUM;
+}
+
+bool od_store_records_reset_matches(const od_store_records_t *records, uint64_t epoch,
+                                   uint16_t index, const od_store_evidence_t *current)
+{
+    return epoch != UINT64_MAX &&
+           od_store_records_reset_match(records, epoch, index, current) == OD_STORE_RESET_MATCH_EXACT;
 }
 
 od_store_record_result_t od_store_records_reset_record(od_store_records_t *records,

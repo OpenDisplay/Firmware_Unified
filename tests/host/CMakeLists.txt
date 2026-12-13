@@ -546,7 +546,7 @@ target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto
 add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
 
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
-foreach(target IN ITEMS silabs nordic nordic_no_report)
+foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
         flash_cmd_test.c
@@ -601,6 +601,10 @@ foreach(target IN ITEMS silabs nordic nordic_no_report)
             target_compile_definitions(${flash_test} PRIVATE
                 OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1
                 OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
+        elseif(target STREQUAL "nordic_recovery")
+            target_compile_definitions(${flash_test} PRIVATE
+                OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_RESET_RETRY=1 OD_CAP_STORE_RETIRE=1
+                OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1)
         endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
@@ -623,7 +627,8 @@ add_test(NAME imgstore_recovery COMMAND od_imgstore_recovery_test)
 add_executable(od_imgstore_recovery_context_test imgstore_recovery_context_test.c
     ${OD_SHARED_SOURCES_APP_RAW_RECOVERY} nvs_empty_test_stub.c od_log_test_stub.c)
 target_link_libraries(od_imgstore_recovery_context_test od_shared)
-target_compile_definitions(od_imgstore_recovery_context_test PRIVATE OD_RAW_STORE_CONTEXTS=1)
+target_compile_definitions(od_imgstore_recovery_context_test PRIVATE
+    OD_RAW_STORE_CONTEXTS=1 OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_SLOT_HINTS=1)
 add_test(NAME imgstore_recovery_context COMMAND od_imgstore_recovery_context_test)
 
 add_executable(od_flash_nor_device_test flash_nor_device_test.c od_log_test_stub.c
@@ -1217,6 +1222,28 @@ add_executable(od_claim_mode_slideshow_test claim_mode_test.c od_log_test_stub.c
 target_compile_definitions(od_claim_mode_slideshow_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
 target_link_libraries(od_claim_mode_slideshow_test od_shared_slideshow_fixture)
 add_test(NAME claim_mode_slideshow COMMAND od_claim_mode_slideshow_test)
+
+foreach(profile IN ITEMS reset reset_slideshow)
+    set(target od_claim_store_${profile}_test)
+    add_executable(${target} claim_mode_test.c od_log_test_stub.c
+        ../../shared/core/od_claim_mode.c
+        ../../shared/core/od_sec2.c
+        ../../shared/core/od_advert_state.c
+        ../../shared/core/od_factory_reset.c
+        ../../shared/core/od_store_records.c
+        ../../shared/core/od_store_reset.c
+        ../../shared/core/od_txq.c)
+    target_compile_definitions(${target} PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
+        OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1
+        OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_RESET_RETRY=1 OD_CAP_STORE_RETIRE=1)
+    target_link_options(${target} PRIVATE -Wl,--wrap=od_sec2_session_snapshot)
+    target_link_libraries(${target} od_shared)
+    if(profile STREQUAL "reset_slideshow")
+        target_sources(${target} PRIVATE ../../shared/core/od_slideshow_sources.c)
+        target_compile_definitions(${target} PRIVATE OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
+    endif()
+    add_test(NAME claim_store_${profile} COMMAND ${target})
+endforeach()
 
 # The same suite with the counter ceiling at 5, so exhaustion is reachable: od_sec2.c is compiled
 # into the executable with the override, ahead of the archive copy.
@@ -1993,7 +2020,8 @@ foreach(target IN ITEMS od_esp32_imgstore_registry_test od_esp32_cardstore_regis
     target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
 endforeach()
 add_test(NAME esp32_imgstore_registry COMMAND od_esp32_imgstore_registry_test)
-foreach(card_test IN ITEMS list cache deferred_boot reset nor_upload_warm conflict_reload)
+foreach(card_test IN ITEMS list cache deferred_boot reset nor_upload_warm conflict_reload
+                           legacy_erase_scope)
     add_test(NAME esp32_cardstore_registry_${card_test} COMMAND od_esp32_cardstore_registry_test ${card_test})
 endforeach()
 

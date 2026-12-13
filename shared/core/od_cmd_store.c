@@ -9,6 +9,10 @@
 #include "od_sec2_app.h"
 #include "od_store_display.h"
 
+#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
+#include "od_store_reset.h"
+#endif
+
 #include <string.h>
 
 enum {
@@ -20,6 +24,8 @@ enum {
     DETAIL_SIZE = PREFIX_SIZE + OD_STORE_REF_SIZE + OD_STORE_INDEX_DETAIL_SIZE,
     REPORT_HEAD_SIZE = PREFIX_SIZE + 12u,
     REPORT_RECORD_SIZE = 3u,
+    RECOVERY_FIELDS_SIZE = 8u + 2u,
+    RECOVERY_REPLY_SIZE = PREFIX_SIZE + RECOVERY_FIELDS_SIZE,
 };
 
 _Static_assert(LIST_HEAD_SIZE == 7u, "STORE LIST header");
@@ -27,6 +33,7 @@ _Static_assert(INFO_SIZE == 34u, "STORE INFO response");
 _Static_assert(SLOT_PAGE_HEAD_SIZE == 14u && SLOT_RECORD_SIZE == 6u, "STORE SLOT_LIST layout");
 _Static_assert(DETAIL_SIZE == 30u, "STORE SLOT_DETAIL response");
 _Static_assert(REPORT_HEAD_SIZE == 15u && REPORT_RECORD_SIZE == 3u, "STORE RESET_REPORT layout");
+_Static_assert(RECOVERY_REPLY_SIZE == 13u, "STORE recovery response");
 _Static_assert(SLOT_PAGE_HEAD_SIZE + OD_STORE_PAGE_MAX * SLOT_RECORD_SIZE <= OD_SEC2_PLAIN_RESP_MAX,
                "STORE slot page fits a sealed record");
 
@@ -188,7 +195,10 @@ static od_cmd_result_t store_list(const od_cmd_ctx_t *ctx, od_span_t fields)
     }
     const od_store_registry_t *registry = od_store_inventory_app_registry();
     const uint8_t capacity = page_count(budget, LIST_HEAD_SIZE, 1u, fields.p[1]);
-    const uint16_t capabilities = OD_CAP_STORE_RESET_REPORT ? OD_STORE_CAP_RESET_REPORT : 0u;
+    const uint16_t capabilities =
+        (OD_CAP_STORE_RESET_REPORT ? OD_STORE_CAP_RESET_REPORT : 0u) |
+        (OD_CAP_STORE_RESET_RETRY ? OD_STORE_CAP_RESET_RETRY : 0u) |
+        (OD_CAP_STORE_RETIRE ? OD_STORE_CAP_RETIRE : 0u);
     uint8_t reply[LIST_HEAD_SIZE + OD_STORE_REGISTRY_MAX] = {
         RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_LIST,
     };
@@ -661,6 +671,33 @@ static od_cmd_result_t store_reset_report(const od_cmd_ctx_t *ctx, od_span_t fie
 #endif
 }
 
+static od_cmd_result_t store_recover(const od_cmd_ctx_t *ctx, uint8_t sub, od_span_t fields)
+{
+    if (fields.n != RECOVERY_FIELDS_SIZE) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+    const uint64_t epoch = read_le(fields.p, 8u);
+    const uint16_t index = (uint16_t)read_le(&fields.p[8], 2u);
+    if (epoch == 0u || index == OD_STORE_REPORT_END) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
+    if (sub == OD_STORE_RESET_RETRY ? !OD_CAP_STORE_RESET_RETRY : !OD_CAP_STORE_RETIRE) {
+        return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+    }
+    const bool reply_fits = reply_budget(ctx) >= RECOVERY_REPLY_SIZE;
+    const uint8_t error = od_store_reset_recover_entry(sub, ctx, epoch, index, reply_fits);
+    if (error != 0u) {
+        return nack(ctx, sub, error);
+    }
+    uint8_t reply[RECOVERY_REPLY_SIZE] = { RESP_ACK, (uint8_t)CMD_STORE, sub };
+    memcpy(&reply[PREFIX_SIZE], fields.p, RECOVERY_FIELDS_SIZE);
+    return ack(ctx, reply, sizeof reply);
+#else
+    return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+#endif
+}
+
 od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     od_span_t prefix;
@@ -695,6 +732,9 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
 #endif
     case OD_STORE_RESET_REPORT:
         return store_reset_report(ctx, fields);
+    case OD_STORE_RESET_RETRY:
+    case OD_STORE_RETIRE:
+        return store_recover(ctx, sub, fields);
     default:
         return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
     }

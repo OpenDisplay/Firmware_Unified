@@ -748,19 +748,37 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     c.counted = od_claim_cause_counted(rep.cause);
     c.k = read_k();
     rep.short_boots = c.k;
+#if OD_STORE_FACTORY_RESET
+    struct od_fr_marker marker;
+    const bool pending = od_fr_pending(&marker);
+    const bool legacy_pending = pending && marker.legacy;
+    rep.pattern = legacy_pending ? OD_PATTERN_NONE : pattern_of(c.k, c.counted, !pattern_off);
+#else
     rep.pattern = pattern_of(c.k, c.counted, !pattern_off);
+#endif
     OD_SEC2_TRACE("boot: cause=0x%03x counted=%u short_boots(k)=%u pattern=%u "
                   "(0 NONE 1 COUNTING 2 CLAIM 3 FACTORY_RESET) reset_pin=%u",
                   (unsigned)rep.cause, (unsigned)c.counted, (unsigned)c.k, (unsigned)rep.pattern,
                   (unsigned)pin);
 
     /* 3. a factory reset: pending, or triggered by the pin or the pattern */
+#if OD_STORE_FACTORY_RESET
+    if ((!pending || legacy_pending) &&
+        (pin == OD_FR_PIN_COMMIT || (!legacy_pending && rep.pattern == OD_PATTERN_FACTORY_RESET))) {
+        od_log_warn("factory reset: %s", pin == OD_FR_PIN_COMMIT ? "reset pin" : "power-cycle pattern");
+        fr = od_fr_start();
+    }
+    if (fr == OD_FR_NONE) {
+        fr = od_fr_resume();
+    }
+#else
     if (od_fr_pending(NULL)) {
         fr = od_fr_resume();
     } else if (pin == OD_FR_PIN_COMMIT || rep.pattern == OD_PATTERN_FACTORY_RESET) {
         od_log_warn("factory reset: %s", pin == OD_FR_PIN_COMMIT ? "reset pin" : "power-cycle pattern");
         fr = od_fr_start();
     }
+#endif
     if (fr == OD_FR_REBOOT) {
         if (out != NULL) {
             *out = rep;
@@ -771,7 +789,11 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
 
     /* 4. the boot decision */
     if (fr == OD_FR_LOCKED) {
+#if OD_STORE_FACTORY_RESET
+        (void)od_sec2_boot_ex(NULL, false);
+#else
         (void)od_sec2_boot_ex(sec, false);
+#endif
         od_sec2_force_locked();
         rep.reset_locked = true;
     } else {
@@ -808,7 +830,11 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     /* 4a. SECURITY_V2 10.4a: an UNCLAIM or a factory reset left superseded secrets in the raw
      * medium. Purged before the radio; the flag stays until a purge succeeds. */
     od_sec2_os2s_get(&st, &st_valid);
-    if (st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u) {
+    if (st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
+#if OD_STORE_FACTORY_RESET
+        && !rep.reset_locked
+#endif
+    ) {
         if (od_claim_app_storage_purge()) {
             (void)od_sec2_os2s_put((uint8_t)(st.flags & ~OD_SEC2_OS2S_PURGE), st.short_boots);
             rep.purged = true;
@@ -822,6 +848,12 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
      * unclaimed one still counts for the claim gesture, a LOCKED one for the reset. */
     c.history = (OD_FR_PATTERN_SHORT_BOOTS != 0u && (!pattern_off || rep.state == OD_SEC2_LOCKED)) ||
                 rep.state == OD_SEC2_UNCLAIMED;
+#if OD_STORE_FACTORY_RESET
+    if (legacy_pending) {
+        c.history = false;
+        c.k = 0u;
+    }
+#endif
     if (!c.counted || !c.history) {
         if (c.k != 0u) {
             count_put(0u);
