@@ -1852,6 +1852,7 @@ function(od_add_cardstore_test target)
         ../../targets/esp32-idf/src/communication.cpp
         ../../targets/esp32-idf/src/od_cmd_reply.cpp
         ../../targets/esp32-idf/src/session_guard.cpp
+        ../../targets/esp32-idf/src/link_owner.cpp
         ../../targets/esp32-idf/src/wake_action.cpp
         ${OD_SHARED_SOURCES_APP_FLASH}
         ${OD_SHARED_SOURCES_APP_IMGSTORE}

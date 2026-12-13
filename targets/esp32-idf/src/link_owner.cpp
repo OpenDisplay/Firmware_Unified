@@ -19,9 +19,31 @@
 #include "link_owner.h"
 #include "od_log.h"
 
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#else
+#include <mutex>
+#endif
+
 // The token. Written by CAS from either the stack callback task (BLE connect) or
 // the loop task (LAN accept, release), read from both.
 static volatile uint32_t s_ownerWord = 0;
+
+namespace {
+uint32_t s_admissionGeneration;
+#ifdef ESP_PLATFORM
+portMUX_TYPE s_admissionMux = portMUX_INITIALIZER_UNLOCKED;
+struct AdmissionLock {
+    AdmissionLock() { portENTER_CRITICAL(&s_admissionMux); }
+    ~AdmissionLock() { portEXIT_CRITICAL(&s_admissionMux); }
+};
+#else
+std::mutex s_admissionMux;
+struct AdmissionLock {
+    std::lock_guard<std::mutex> lock{s_admissionMux};
+};
+#endif
+} // namespace
 
 // Epoch source. Fetch-add rather than ++ because BLE allocates on the callback
 // task and LAN on the loop task.
@@ -75,8 +97,13 @@ bool linkClaim(LinkId id) {
     if (id.who != OWNER_BLE && id.who != OWNER_LAN) return false;
     uint32_t expected = 0;                      // succeeds ONLY against unowned
     const uint32_t desired = linkIdWord(id);
-    const bool won = __atomic_compare_exchange_n(&s_ownerWord, &expected, desired,
-                                                 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    bool won;
+    {
+        const AdmissionLock lock;
+        won = __atomic_compare_exchange_n(&s_ownerWord, &expected, desired,
+                                           false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        if (won) ++s_admissionGeneration;
+    }
     if (won) {
         // Admission starts the idle window (R4): a freshly admitted client gets a
         // full window before its first command, rather than reading as infinitely
@@ -89,6 +116,11 @@ bool linkClaim(LinkId id) {
         __atomic_store_n(&s_baselineOwner, desired, __ATOMIC_RELEASE);
     }
     return won;
+}
+
+LinkAdmissionSnapshot linkAdmissionSnapshot(void) {
+    const AdmissionLock lock;
+    return {linkOwnerId().who, s_admissionGeneration};
 }
 
 void linkRelease(LinkId id) {

@@ -32,6 +32,7 @@ extern uint32_t changes;
 extern unsigned mounts, opens, directory_reads, abandoned_files;
 extern unsigned fail_call, short_read_call, call_count;
 extern unsigned ignored_unlink_error_call, ignored_read_error_call;
+extern void (*on_header_read)();
 extern void (*on_payload_read)();
 // Install a path occupant just before exclusive create reports a disk error.
 extern void (*on_create_error)();

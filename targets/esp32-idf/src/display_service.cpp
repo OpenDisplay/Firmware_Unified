@@ -1526,10 +1526,16 @@ extern "C" bool od_display_from_slot_arm(uint8_t index) {
         (!displayUsesNativeDriver() && od_display_needs_migration())) {
         return false;
     }
+#if OD_CAP_WAKE_ACTION
+    if (!WakeActions::allowSlot()) return false;
+#endif
     od_flash_store_wake();
     const bool compatible = compatibleSlot(index, &geometry, &slot);
     od_flash_store_sleep();
     if (!compatible) return false;
+#if OD_CAP_WAKE_ACTION
+    if (!WakeActions::allowSlot()) return false;
+#endif
     if (pendingSlot >= 0) {
         od_action_slot_done(od_hal_uptime_ms());
     }

@@ -45,6 +45,7 @@
 #include "od_zlib_pump.h"
 #include "session_guard.h"
 #include "touch_input.h"
+#include "wake_action.h"
 
 #include <algorithm>
 #include <array>
@@ -70,8 +71,7 @@ constexpr size_t partition_size = 0x1e000;
 
 Volume card;
 std::vector<Bytes> replies;
-const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
-LinkId current_owner = linkUnpackWord(owner.tag);
+const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 1})};
 uint32_t now_ms;
 bool display_active, reject_reply, no_memory, no_file_memory;
 size_t internal_available, psram_available;
@@ -82,9 +82,10 @@ bool no_partition, fail_partition_erase;
 bool fail_partition_payload_read;
 unsigned boot_draws;
 unsigned reset_warnings;
-unsigned draws, teardowns, cfg_saves;
+unsigned draws, cfg_saves;
 unsigned draw_starts;
-bool wake_slot;
+bool wake_request, wake_slot;
+od_action_stats_t action_stats;
 void (*on_panel_write)();
 struct od_controller_desc controller;
 std::array<uint8_t, sizeof frame> parallel_frame;
@@ -145,12 +146,16 @@ void setup()
     no_partition = fail_partition_erase = false;
     card = {};
     inserted = &card;
-    current_owner = linkUnpackWord(owner.tag);
     on_panel_write = nullptr;
     controller = {};
     parallel_frame.fill(0u);
     now_ms = 0;
-    draws = boot_draws = reset_warnings = teardowns = cfg_saves = watchdog_feeds = 0;
+    linkRelease(linkOwnerId());
+    assert(linkClaim(linkUnpackWord(owner.tag)));
+    wake_request = wake_slot = false;
+    action_stats = {};
+    action_stats.tables = 1u;
+    draws = boot_draws = reset_warnings = cfg_saves = watchdog_feeds = 0;
     draw_starts = frame_allocations = slot_completions = 0;
     internal_available = psram_available = 1024 * 1024;
     flash.fill(0xff);
@@ -460,7 +465,7 @@ void upload()
                 od_xfer_reset();
             } else if (ending == 1) {
                 abortToKnownState("owner disconnected", false, linkOwnerId());
-                assert(teardowns == 1);
+                assert(linkOwnerId().who == OWNER_NONE);
             } else if (ending == 2) {
                 inserted = nullptr;
                 expect(od_cmd_app_flash_info, {}, {0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
@@ -473,7 +478,7 @@ void upload()
             } else if (ending == 3) {
                 now_ms = 900001;
                 checkTransferTimeouts();
-                assert(teardowns == 1 && !od_xfer_active());
+                assert(linkOwnerId().who == OWNER_NONE && !od_xfer_active());
             } else if (ending == 4) {
                 assert(command(transfer.pipe ? od_pipe_end : od_xfer_end) == OD_CMD_NACK);
             } else if (ending == 5) {
@@ -1010,43 +1015,75 @@ void display()
 
 void wake_admission()
 {
-    enum class Admission { Load, SerialWrite, ParallelWrite };
-    for (const auto phase : {Admission::Load, Admission::SerialWrite, Admission::ParallelWrite}) {
-        setup();
-        current_owner = {};
-        if (phase == Admission::ParallelWrite) controller.cls = OD_CTRL_CLASS_PARALLEL;
-        put(slot3, image());
-        assert(od_display_from_slot_arm(3u));
-        wake_slot = true;
-        displayed_etag = 0x1234u;
-        const auto admit = [] {
-            assert(wake_slot && current_owner.who == OWNER_NONE);
-            current_owner = {OWNER_BLE, 1u, 1u};
-        };
-        if (phase == Admission::Load) {
-            on_payload_read = admit;
-        } else {
-            on_panel_write = admit;
-        }
-
-        displayServicePendingSlot();
-        idle();
-        assert(current_owner.who == OWNER_BLE && !wake_slot);
-        assert(!displaySlotPending() && !display_active && draws == 0u);
-        if (phase == Admission::Load) {
-            assert(draw_starts == 0u && displayed_etag == 0x1234u);
-        } else {
-            assert(draw_starts == 1u && displayed_etag == 0u);
-            if (phase == Admission::ParallelWrite) {
-                assert(std::equal(parallel_frame.begin(), parallel_frame.end(), frame));
+    enum class Phase { ArmLookup, Load, SerialWrite, ParallelWrite };
+    struct Admission { uint8_t kind; bool brief; };
+    static Admission admission;
+    static unsigned header_reads;
+    static constexpr auto admit = [] {
+        assert(linkOwnerId().who == OWNER_NONE);
+        const LinkId owner = {admission.kind, 2u, linkNextEpoch()};
+        assert(linkClaim(owner));
+        if (admission.brief) linkRelease(owner);
+    };
+    for (const auto phase : {Phase::ArmLookup, Phase::Load, Phase::SerialWrite, Phase::ParallelWrite}) {
+        for (const auto session : {Admission{OWNER_BLE, false}, Admission{OWNER_BLE, true},
+                                   Admission{OWNER_LAN, true}}) {
+            setup();
+            linkRelease(linkOwnerId());
+            admission = session;
+            if (phase == Phase::ParallelWrite) controller.cls = OD_CTRL_CLASS_PARALLEL;
+            put(slot3, image());
+            WakeActions wake;
+            wake.start(WakeCause::NativeTimer);
+            wake.postIfExpired(1000u, 1000u, false);
+            od_slideshow_restore(1u);
+            if (phase == Phase::ArmLookup) {
+                header_reads = 0u;
+                on_header_read = [] {
+                    // The candidate check reads the first header. The arm reopens the slot.
+                    if (++header_reads == 2u) {
+                        assert(!wake_slot && !displaySlotPending());
+                        admit();
+                    }
+                };
             }
-            const auto partial = command(od_xfer_partial_start,
-                                         {0, 0, 0, 0x12, 0x34, 0, 0, 0x56, 0x78,
-                                          0, 0, 0, 0, 0, 8, 0, 1});
-            assert(partial == OD_CMD_NACK);
-            assert((replies.back() == Bytes{RESP_NACK, CMD_PARTIAL_WRITE_START,
-                                             OD_ERR_PARTIAL_ETAG_MISMATCH, 0}));
-            assert(!od_xfer_active());
+            WakeActions::serviceActions(1000u);
+            if (phase == Phase::ArmLookup) {
+                assert(header_reads == 2u && !wake_slot && !displaySlotPending());
+                assert(draw_starts == 0u && slot_completions == 0u && od_slideshow_cursor() == 1u);
+                assert(linkOwnerId().who == (session.brief ? uint8_t{OWNER_NONE} : session.kind));
+                idle();
+                continue;
+            }
+            assert(wake_slot && displaySlotPending() && od_slideshow_cursor() == 3u);
+            displayed_etag = 0x1234u;
+            if (phase == Phase::Load) {
+                on_payload_read = admit;
+            } else {
+                on_panel_write = admit;
+            }
+
+            displayServicePendingSlot();
+            idle();
+            assert(linkOwnerId().who == (session.brief ? OWNER_NONE : OWNER_BLE));
+            assert(!wake_slot && slot_completions == 1u);
+            assert(od_slideshow_cursor() == 3u && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+            assert(!displaySlotPending() && !display_active && draws == 0u);
+            if (phase == Phase::Load) {
+                assert(draw_starts == 0u && displayed_etag == 0x1234u);
+            } else {
+                assert(draw_starts == 1u && displayed_etag == 0u);
+                if (phase == Phase::ParallelWrite) {
+                    assert(std::equal(parallel_frame.begin(), parallel_frame.end(), frame));
+                }
+                const auto partial = command(od_xfer_partial_start,
+                                             {0, 0, 0, 0x12, 0x34, 0, 0, 0x56, 0x78,
+                                              0, 0, 0, 0, 0, 8, 0, 1});
+                assert(partial == OD_CMD_NACK);
+                assert((replies.back() == Bytes{RESP_NACK, CMD_PARTIAL_WRITE_START,
+                                                 OD_ERR_PARTIAL_ETAG_MISMATCH, 0}));
+                assert(!od_xfer_active());
+            }
         }
     }
 }
@@ -1496,7 +1533,7 @@ void deferred_boot()
         if (abandon) {
             now_ms += 900001;
             checkTransferTimeouts();
-            assert(teardowns == 1 && state(3) == OD_SLOT_FREE);
+            assert(linkOwnerId().who == OWNER_NONE && state(3) == OD_SLOT_FREE);
         } else {
             expect(od_xfer_data, {frame[1]}, {0, 0x71});
             direct.end(0x73);
@@ -1819,12 +1856,28 @@ void touchSuspendForUpload() {}
 void touchResumeAfterUpload() {}
 void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
-void linkStampRefreshEnd() {}
 void requestAdvertisingRestart() {}
 void od_action_slot_done(uint32_t) { wake_slot = false; ++slot_completions; }
+const od_action_stats_t *od_action_stats() { return &action_stats; }
+void od_action_trigger(uint8_t trigger, uint16_t)
+{
+    assert(trigger == OD_ACTION_TRIG_WAKE);
+    wake_request = true;
+}
+uint32_t od_action_service(uint32_t)
+{
+    if (wake_request) {
+        wake_request = false;
+        action_stats.last_trigger = OD_ACTION_TRIG_WAKE;
+        wake_slot = od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    }
+    return OD_ACTION_IDLE;
+}
 bool od_action_cancel_wake()
 {
-    if (!wake_slot) return false;
+    const bool requested = wake_request;
+    wake_request = false;
+    if (!wake_slot) return requested;
     wake_slot = false;
     displayDropPendingSlot();
     return true;
@@ -1915,18 +1968,12 @@ od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,
     return od_reply(r, rp, data, len);
 }
 
-LinkId linkOwnerId() { return current_owner; }
 BleTransport ble;
 bool BleTransport::instanceLive(uint16_t, uint16_t) const { return false; }
 bool BleTransport::disconnect(uint16_t, uint16_t) { std::abort(); }
 void wifiLanDropOwnedSocket() { std::abort(); }
 void opendisplay_display_spi_raw_close() {}
 void touchForceResume() {}
-void linkRelease(LinkId)
-{
-    idle();
-    ++teardowns;
-}
 void od_core_reset()
 {
     od_xfer_reset();

@@ -1012,7 +1012,7 @@ void loop() {
     WakeActions::cancelOnAdmission();
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
     if (!od_claim_mode_active()) {
-        (void)od_action_service(od_hal_uptime_ms());   // at most one step; every step yields
+        WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields
     }
     od_sd_esp_poll(od_hal_uptime_ms());
     epdSessionTick();   // od_hal_uptime_ms()-poll: power the panel down screen_timeout_seconds after last release
@@ -1181,7 +1181,7 @@ void idleDelay(uint32_t delayMs) {
         processTouchInput();
         processLedFlash();
         WakeActions::cancelOnAdmission();
-        (void)od_action_service(od_hal_uptime_ms());
+        WakeActions::serviceActions(od_hal_uptime_ms());
         epdSessionTick();   // expire the keep-alive window while a long idleDelay blocks
         buzzerService();
         // Keep responses moving: loop() is the queue's only drainer, so a long
