@@ -66,6 +66,9 @@ static uint16_t s_reply_len;
 static unsigned s_reply_calls;
 static bool s_live = true;
 static bool s_sealed;
+#if OD_STORE_SLIDESHOW
+static bool s_slideshow_claimed;
+#endif
 static uint16_t s_mtu = 247u;
 static unsigned s_dropped;
 static unsigned s_saves, s_reloads;
@@ -141,6 +144,11 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
 
 enum od_sec2_state od_sec2_state(void)
 {
+#if OD_STORE_SLIDESHOW
+    if (s_slideshow_claimed) {
+        return OD_SEC2_CLAIMED;
+    }
+#endif
     return s_sealed ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED;
 }
 
@@ -1194,6 +1202,7 @@ int main(void)
     test_list_digests(rp, &pins);
 #if OD_CAP_STORE_INVENTORY
     test_store_inventory(rp);
+    test_slideshow_sources(rp);
 #if OD_CAP_STORE_DISPLAY
     test_store_display(rp);
 #endif

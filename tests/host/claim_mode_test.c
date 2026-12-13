@@ -26,6 +26,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if OD_STORE_SLIDESHOW
+#include "od_slideshow_sources.h"
+#include "od_store_inventory_app.h"
+#endif
+
 static unsigned g_checks, g_failures;
 static const char *g_case = "";
 #define CHECK(cond)                                                                          \
@@ -48,8 +53,15 @@ struct storage {
     uint8_t       rec[OD_CONFIG_STORE_MAX_RECORD];
     bool          images;
     bool          bonds;
+#if OD_STORE_SLIDESHOW
+    uint32_t      slideshow_len;
+    uint8_t       slideshow[64];
+#endif
 };
 static struct storage g_st;
+#if OD_STORE_SLIDESHOW
+static bool g_slideshow_erase_fails;
+#endif
 
 /* Power-cut injection: the mutation numbered g_cut_at (0-based) does not happen, and nothing
  * after it does either (the power is gone); g_cut_snap is the storage the next boot finds. */
@@ -77,6 +89,48 @@ static bool mutate(void)
     }
     return true;
 }
+
+#if OD_STORE_SLIDESHOW
+int od_hal_nvs_slideshow_read(void *record, uint32_t len)
+{
+    if (g_st.slideshow_len == 0u) {
+        return OD_HAL_NVS_ENOENT;
+    }
+    if (g_st.slideshow_len != len) {
+        return OD_HAL_NVS_E2BIG;
+    }
+    memcpy(record, g_st.slideshow, len);
+    return OD_HAL_NVS_OK;
+}
+
+int od_hal_nvs_slideshow_write(const void *record, uint32_t len)
+{
+    if (!mutate() || len > sizeof g_st.slideshow) {
+        return OD_HAL_NVS_EIO;
+    }
+    memcpy(g_st.slideshow, record, len);
+    g_st.slideshow_len = len;
+    return OD_HAL_NVS_OK;
+}
+
+int od_hal_nvs_slideshow_erase(void)
+{
+    if (g_slideshow_erase_fails || !mutate()) {
+        return OD_HAL_NVS_EIO;
+    }
+    g_st.slideshow_len = 0u;
+    return OD_HAL_NVS_OK;
+}
+
+void od_store_inventory_invalidate_bindings(void) {}
+
+void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
+                                      const od_slideshow_preference_t *next)
+{
+    (void)previous;
+    (void)next;
+}
+#endif
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
@@ -372,6 +426,9 @@ static void wipe_device(void)
     g_cut_at = -1;
     g_dead = false;
     g_mut = 0;
+#if OD_STORE_SLIDESHOW
+    g_slideshow_erase_fails = false;
+#endif
     g_erase_fail_key = 0;
     g_erase_fail_buttons = 0u;
     g_image_failures = g_config_failures = 0u;
@@ -961,6 +1018,19 @@ static void test_reset_pattern_flag(void)
     CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
 }
 
+#if OD_STORE_SLIDESHOW
+static void save_slideshow_preference(void)
+{
+    const od_slideshow_preference_t ordered = {
+        .mode = OD_SLIDESHOW_MODE_ORDERED, .count = 2u, .ids = { 7u, 2u },
+    };
+
+    CHECK(od_sec2_boot(&g_parsed) == OD_SEC2_CLAIMED);
+    CHECK(od_slideshow_sources_set(&ordered) == 0u);
+    CHECK(g_st.slideshow_len != 0u);
+}
+#endif
+
 static void test_power_cut_everywhere(void)
 {
     int cut;
@@ -970,10 +1040,16 @@ static void test_power_cut_everywhere(void)
     wipe_device();
     provision(true, true, 0u, 0xFFu);
     for (int i = 0; i < 4; ++i) { cycle(3000u); }
+#if OD_STORE_SLIDESHOW
+    save_slideshow_preference();
+#endif
     g_mut = 0;
     boot(OD_HAL_RESET_POWER_ON);
     total = g_mut;
     CHECK(total >= 6);
+#if OD_STORE_SLIDESHOW
+    CHECK(g_st.slideshow_len == 0u);
+#endif
 
     for (cut = 0; cut <= total; ++cut) {
         struct storage lost;
@@ -982,6 +1058,9 @@ static void test_power_cut_everywhere(void)
         wipe_device();
         provision(true, true, 0u, 0xFFu);
         for (int i = 0; i < 4; ++i) { cycle(3000u); }
+#if OD_STORE_SLIDESHOW
+        save_slideshow_preference();
+#endif
         g_mut = 0;
         g_cut_at = cut;
         g_dead = false;
@@ -1007,10 +1086,20 @@ static void test_power_cut_everywhere(void)
         if (g_st.sec[OD_HAL_SECRET_KEY].present) {
             /* only before R1 landed: no reset began, the device is untouched and claimed */
             CHECK(g_rep.state == OD_SEC2_CLAIMED);
+#if OD_STORE_SLIDESHOW
+            CHECK(g_st.slideshow_len != 0u);
+#endif
         } else {
             CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
             CHECK(stored_secret_free());
             CHECK(!g_st.sec[OD_HAL_SECRET_MARKER].present);
+#if OD_STORE_SLIDESHOW
+            const od_slideshow_preference_t legacy = { .mode = OD_SLIDESHOW_MODE_LEGACY };
+            od_slideshow_preference_t current;
+            CHECK(g_st.slideshow_len == 0u);
+            CHECK(od_slideshow_sources_get(&current) == 0u && current.mode == legacy.mode &&
+                  current.count == legacy.count);
+#endif
         }
     }
 
@@ -1066,6 +1155,60 @@ static unsigned finish_reset(enum od_fr_result result)
     }
     return reboots;
 }
+
+#if OD_STORE_SLIDESHOW
+static void test_reset_slideshow_erase_failure(void)
+{
+    CASE("a persistent preference erase failure leaves the config retry budget intact");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    save_slideshow_preference();
+    g_slideshow_erase_fails = true;
+    g_config_failures = OD_FR_MAX_ERASE_FAILS - 1u;
+    CHECK(finish_reset(od_fr_start()) == OD_FR_MAX_ERASE_FAILS - 1u);
+    CHECK(g_config_erase_calls == OD_FR_MAX_ERASE_FAILS && g_image_calls == 1u);
+    CHECK(g_st.slideshow_len != 0u);
+
+    CASE("a reset with surviving preference bytes enters FRESH and a new claim reads LEGACY");
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
+    od_slideshow_preference_t current;
+    CHECK(od_slideshow_sources_get(&current) == 0u);
+    CHECK(current.mode == OD_SLIDESHOW_MODE_LEGACY && current.count == 0u);
+
+    struct od_sec2_state_rec state;
+    CHECK(od_sec2_os2s_decode(g_st.sec[OD_HAL_SECRET_STATE].data, &state));
+    const struct od_sec2_key_rec new_claim = {
+        .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = (uint16_t)(state.key_gen + 1u), .key = { 0xA5u },
+    };
+    uint8_t key_record[OD_SEC2_OS2K_LEN];
+    od_sec2_os2k_encode(&new_claim, key_record);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, key_record, sizeof key_record));
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    CHECK(g_st.slideshow_len != 0u);
+    CHECK(od_slideshow_sources_get(&current) == 0u);
+    CHECK(current.mode == OD_SLIDESHOW_MODE_LEGACY && current.count == 0u);
+
+    CASE("the preference erase recovers on a config retry even if the next checkpoint fails");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    save_slideshow_preference();
+    g_slideshow_erase_fails = true;
+    g_config_failures = 2u;
+    CHECK(od_fr_start() == OD_FR_REBOOT);
+    CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present && g_st.slideshow_len != 0u);
+    struct od_fr_marker mark;
+    CHECK(od_fr_pending(&mark) && mark.erase_attempts == 1u);
+
+    g_slideshow_erase_fails = false;
+    g_marker_writes_before_fail = 0;
+    CHECK(od_fr_resume() == OD_FR_REBOOT);
+    CHECK(g_st.rec_present && g_st.slideshow_len == 0u);
+    CHECK(od_fr_pending(&mark) && mark.erase_attempts == 1u);
+    CHECK(finish_reset(od_fr_resume()) == 0u);
+    CHECK(g_config_erase_calls == 3u && g_image_calls == 1u);
+}
+#endif
 
 static void test_image_retries(void)
 {
@@ -2306,6 +2449,9 @@ int main(void)
     test_session();
     test_pin();
     test_power_cut_everywhere();
+#if OD_STORE_SLIDESHOW
+    test_reset_slideshow_erase_failure();
+#endif
     test_reset_button_record();
     test_marker_codec();
     test_image_retries();

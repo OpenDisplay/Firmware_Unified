@@ -108,6 +108,14 @@
 #error "OD_CAP_SLIDESHOW needs OD_CAP_ACTION and OD_CAP_IMGSTORE"
 #endif
 
+/* Ordered source configuration and status. Wire discovery also requires ordered navigation. */
+#ifndef OD_STORE_SLIDESHOW
+#define OD_STORE_SLIDESHOW 0
+#endif
+#if OD_STORE_SLIDESHOW && !OD_CAP_STORE_INVENTORY
+#error "Ordered source preferences require qualified store inventory"
+#endif
+
 /* Backends that can distinguish a stale candidate from a stopped selection. */
 #ifndef OD_CAP_GROUP_SELECTION
 #define OD_CAP_GROUP_SELECTION 0
