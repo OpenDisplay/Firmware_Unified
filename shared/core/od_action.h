@@ -33,6 +33,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od_caps.h"
 #include "od_config_tlv.h"
 
 #ifdef __cplusplus
@@ -133,6 +134,12 @@ void od_action_trigger(uint8_t trigger, uint16_t arg);
 
 /* Main loop: a slot request ended, including failure or replacement. */
 void od_action_slot_done(uint32_t now_ms);
+
+#if OD_CAP_WAKE_ACTION
+/* Main loop: discard a held WAKE and its remaining steps. True if it queued
+ * the current slot request, which the caller must stop before refresh. */
+bool od_action_cancel_wake(void);
+#endif
 
 /* Advance at most one step. Returns ms until it wants calling again, or
  * OD_ACTION_IDLE. The caller arms whatever timer it already has. */

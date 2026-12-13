@@ -64,6 +64,12 @@ void WakeActions::postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHol
     od_action_trigger(OD_ACTION_TRIG_WAKE, 0u);
 }
 
+bool WakeActions::cancelOnAdmission()
+{
+    const auto owner = linkOwnerId().who;
+    return (owner == OWNER_BLE || owner == OWNER_LAN) && od_action_cancel_wake();
+}
+
 LinkId WakeActions::finishOnConnection(bool &windowActive)
 {
     if (!windowActive) return {};
@@ -71,6 +77,7 @@ LinkId WakeActions::finishOnConnection(bool &windowActive)
     // contenders that have to be refused, so it cannot drive full setup.
     const LinkId owner = linkOwnerId();
     if (owner.who != OWNER_BLE) return {};
+    od_action_cancel_wake();
     // A client that disconnected within one loop pass still used the wake window.
     pending_ = false;
     posted_ = false;

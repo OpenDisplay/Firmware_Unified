@@ -17,6 +17,7 @@ Volume *inserted;
 uint32_t changes;
 unsigned mounts, opens, directory_reads, abandoned_files;
 unsigned fail_call, short_read_call, call_count;
+void (*on_payload_read)();
 std::vector<std::string> calls;
 
 namespace {
@@ -78,6 +79,7 @@ void reset()
     inserted = nullptr;
     mounts = opens = directory_reads = abandoned_files = 0;
     fail_call = short_read_call = call_count = 0;
+    on_payload_read = nullptr;
     calls.clear();
 }
 } // namespace fake_fatfs
@@ -174,6 +176,7 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
     const auto &entry = *static_cast<File *>(file->entry);
     if (!call("read") || entry.fail_read ||
         (entry.fail_payload_read && file->pos >= OD_ODF_HEADER_SIZE)) return FR_DISK_ERR;
+    if (on_payload_read != nullptr && file->pos >= OD_ODF_HEADER_SIZE) on_payload_read();
     const auto &data = entry.data;
     *read = std::min<size_t>(bytes, data.size() - file->pos);
     std::memcpy(dst, data.data() + file->pos, *read);

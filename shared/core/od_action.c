@@ -47,6 +47,10 @@ typedef struct {
 
 static action_event_t s_held;
 static bool s_claim_mode;
+#if OD_CAP_WAKE_ACTION
+/* A slot request can outlive the sequence that queued it. */
+static bool s_wake_slot;
+#endif
 
 static void timer_restart(uint32_t now_ms)
 {
@@ -56,6 +60,9 @@ static void timer_restart(uint32_t now_ms)
 
 void od_action_slot_done(uint32_t now_ms)
 {
+#if OD_CAP_WAKE_ACTION
+    s_wake_slot = false;
+#endif
     if (s_run.timer_state == TIMER_DRAW) {
         timer_restart(now_ms);
     }
@@ -67,8 +74,31 @@ static void invalidate(bool reset_slideshow)
 {
     s_held.trigger = OD_TRIG_NONE;
     s_run.running = false;
+#if OD_CAP_WAKE_ACTION
+    s_wake_slot = false;
+#endif
     od_action_app_invalidate(reset_slideshow);
 }
+
+#if OD_CAP_WAKE_ACTION
+bool od_action_cancel_wake(void)
+{
+    const uint32_t key = od_action_app_lock();
+    if (s_held.trigger == OD_ACTION_TRIG_WAKE) {
+        s_held.trigger = OD_TRIG_NONE;
+    }
+    if (s_run.running && s_stats.last_trigger == OD_ACTION_TRIG_WAKE) {
+        s_run.running = false;
+    }
+    const bool canceled_slot = s_wake_slot;
+    if (canceled_slot) {
+        s_wake_slot = false;
+        od_action_app_invalidate(false);
+    }
+    od_action_app_unlock(key);
+    return canceled_slot;
+}
+#endif
 
 void od_action_set_claim_mode(bool active, uint32_t now_ms)
 {
@@ -488,6 +518,11 @@ static void run_step(const od_cfg_entry_t *e, uint32_t now_ms)
     case OD_EFF_BUZZER:       od_action_app_buzzer(st[1]);     break;
     default: break;           /* OD_EFF_NONE, and anything unknown: delay only */
     }
+#if OD_CAP_WAKE_ACTION
+    if (queued) {
+        s_wake_slot = s_stats.last_trigger == OD_ACTION_TRIG_WAKE;
+    }
+#endif
     if (s_stats.last_trigger == OD_TRIG_TIMER) {
         s_run.timer_slide_seen |= is_display_effect(effect);
         if (queued) {

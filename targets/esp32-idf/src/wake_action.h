@@ -18,6 +18,7 @@ public:
     static void noteInput();
     bool notePolledActivity(bool linkActivity, bool dynamicChanged, bool advertisingRestartPending);
     void postIfExpired(uint32_t idleMs, uint32_t timeoutMs, bool minHold);
+    static bool cancelOnAdmission();
     LinkId finishOnConnection(bool &windowActive);
 
     bool windowReadyForSleep(uint32_t idleMs, uint32_t timeoutMs, bool minHold) const;
