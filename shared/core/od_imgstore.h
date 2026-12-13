@@ -49,6 +49,24 @@ extern "C" {
 typedef od_store_slot_t od_imgstore_slot_t;
 typedef od_store_info_t od_imgstore_info_t;
 
+typedef enum {
+    OD_IMGSTORE_INSPECT_UNREADABLE = 0,
+    OD_IMGSTORE_INSPECT_BUSY,
+    OD_IMGSTORE_INSPECT_UNUSABLE_GEOMETRY,
+    OD_IMGSTORE_INSPECT_ERASED_PREFIX,
+    OD_IMGSTORE_INSPECT_FOREIGN,
+    OD_IMGSTORE_INSPECT_CORRUPT,
+    OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION,
+    OD_IMGSTORE_INSPECT_MISMATCH,
+    OD_IMGSTORE_INSPECT_COMPATIBLE,
+} od_imgstore_inspection_t;
+
+/* Inspect the legacy superblock prefix without mounting, programming or erasing.
+ * An erased prefix says nothing about the remaining flash. The caller must
+ * hold the idle NOR route exclusively. A live image store returns BUSY. */
+od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
+                                            uint32_t identity_crc, uint32_t slot_payload_max);
+
 /* Mount, or format if the superblock does not match the full replay identity. */
 bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                        uint32_t slot_payload_max);

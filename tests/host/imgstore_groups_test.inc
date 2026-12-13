@@ -193,11 +193,14 @@ static void check_group_exclusive(uint32_t lease)
     od_imgstore_slot_t slot;
     uint8_t byte;
     const unsigned before = s_ops;
+    const unsigned commands = s_non_read_commands;
     CHECK(!od_imgstore_slot(0u, &slot));
     CHECK(!od_imgstore_read(0u, 0u, &byte, 1u));
+    CHECK(od_imgstore_inspect(&PINS, GEOM, PAYLOAD_MAX) == OD_IMGSTORE_INSPECT_BUSY);
     od_imgstore_unmount();
     od_imgstore_group_abort(lease + 1u);
-    CHECK(raw_owned && od_imgstore_status()->mounted && s_ops == before);
+    CHECK(raw_owned && od_imgstore_status()->mounted && s_ops == before &&
+          s_non_read_commands == commands);
 }
 
 static void test_groups_layout(void)

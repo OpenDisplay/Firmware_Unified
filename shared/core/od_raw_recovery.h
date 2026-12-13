@@ -66,7 +66,8 @@ typedef enum {
     OD_RAW_MOUNT_WRITABLE,
     OD_RAW_MOUNT_READ_ONLY,
     OD_RAW_FORMAT_REQUIRED,
-    OD_RAW_FORMAT_DONE
+    OD_RAW_FORMAT_DONE,
+    OD_RAW_RETIREMENT_REQUIRED  /* Inspection found an eligible interrupted format record. */
 } od_raw_recovery_status_t;
 
 typedef struct {
@@ -81,7 +82,10 @@ typedef enum {
     OD_RAW_SCRUB_DONE
 } od_raw_scrub_result_t;
 
-/* Inspect the store, retiring an eligible interrupted format record. Never erase.
+/* Evaluate recovery admission without modifying the key or medium. */
+od_raw_recovery_result_t od_raw_recovery_inspect(void);
+
+/* Evaluate recovery admission and retire an eligible interrupted format record. Never erase.
  * The caller must serialize exposing the result with media/config changes. */
 od_raw_recovery_result_t od_raw_recovery_mount(void);
 

@@ -324,9 +324,15 @@ static od_raw_recovery_result_t clean_decision(const superblock_t *sb, const od_
     return result(OD_RAW_FORMAT_REQUIRED);
 }
 
+typedef enum {
+    CHECK_ADMISSION,
+    REPORT_RETIREMENT,
+    RETIRE_RECORD,
+} recovery_policy_t;
+
 static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *key,
                                          superblock_t *sb, od_raw_config_t *cfg,
-                                         bool retire, const uint8_t *snapshot_key)
+                                         recovery_policy_t policy, const uint8_t *snapshot_key)
 {
     read_key(key);
     *media = od_raw_app_probe();
@@ -365,7 +371,10 @@ static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *k
                           memcmp(sb->bytes, key->bytes + KEY_ORIGINAL, sizeof sb->bytes) == 0;
     if (sb->kind == SECTOR_BLANK || decision.status == OD_RAW_MOUNT_WRITABLE ||
         decision.status == OD_RAW_MOUNT_READ_ONLY || original) {
-        if (!retire || !media_unchanged(media) || !clear_key()) return result(OD_RAW_RETRY);
+        if (policy == REPORT_RETIREMENT) return result(OD_RAW_RETIREMENT_REQUIRED);
+        if (policy != RETIRE_RECORD || !media_unchanged(media) || !clear_key()) {
+            return result(OD_RAW_RETRY);
+        }
 
         if (!media_unchanged(media) || !read_superblock(media, sb, NULL) ||
             !media_unchanged(media)) return result(OD_RAW_RETRY);
@@ -377,7 +386,7 @@ static od_raw_recovery_result_t inspect(od_raw_media_t *media, recovery_key_t *k
     return decision.status == OD_RAW_MAP_RESTORE ? decision : result(OD_RAW_DAMAGED);
 }
 
-od_raw_recovery_result_t od_raw_recovery_mount(void)
+static od_raw_recovery_result_t recovery_probe(recovery_policy_t policy)
 {
     if (!od_raw_app_acquire()) return result(OD_RAW_RETRY);
 
@@ -385,10 +394,20 @@ od_raw_recovery_result_t od_raw_recovery_mount(void)
     recovery_key_t key;
     superblock_t sb;
     od_raw_config_t cfg;
-    const od_raw_recovery_result_t decision = inspect(&media, &key, &sb, &cfg, true, NULL);
+    const od_raw_recovery_result_t decision = inspect(&media, &key, &sb, &cfg, policy, NULL);
 
     od_raw_app_release();
     return decision;
+}
+
+od_raw_recovery_result_t od_raw_recovery_inspect(void)
+{
+    return recovery_probe(REPORT_RETIREMENT);
+}
+
+od_raw_recovery_result_t od_raw_recovery_mount(void)
+{
+    return recovery_probe(RETIRE_RECORD);
 }
 
 static bool blank_sector(uint32_t address)
@@ -458,7 +477,7 @@ od_raw_recovery_result_t od_raw_recovery_format(void)
     recovery_key_t key;
     superblock_t old_sb;
     od_raw_config_t cfg;
-    od_raw_recovery_result_t decision = inspect(&media, &key, &old_sb, &cfg, false, NULL);
+    od_raw_recovery_result_t decision = inspect(&media, &key, &old_sb, &cfg, CHECK_ADMISSION, NULL);
     if (decision.status == OD_RAW_FORMAT_REQUIRED) {
         decision.status = format_locked(&media, &key, &old_sb, &cfg) ? OD_RAW_FORMAT_DONE : OD_RAW_RETRY;
     }
@@ -544,7 +563,7 @@ static bool reinit_evidence(reinit_evidence_t *proof, const uint8_t sid[16],
                             uint8_t reason, uint8_t arg)
 {
     const od_raw_recovery_result_t state =
-        inspect(&proof->media, &proof->key, &proof->sb, &proof->config, false, sid);
+        inspect(&proof->media, &proof->key, &proof->sb, &proof->config, CHECK_ADMISSION, sid);
 
     if (proof->media.proof == OD_RAW_MEDIA_ORDINARY_ONLY &&
         (proof->key.state != OD_RAW_KEY_CLEAN || !fixed_continuity(&proof->media))) return false;
