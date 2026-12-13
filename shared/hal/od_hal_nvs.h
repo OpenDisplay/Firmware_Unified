@@ -95,6 +95,17 @@ int od_hal_nvs_store_size(uint32_t *len_out);
 int od_hal_nvs_store_read(uint32_t offset, void *buf, uint32_t len);
 int od_hal_nvs_store_write(const void *record, uint32_t len);
 
+/* Independent playback preference for OD_STORE_SLIDESHOW. Read requires the exact stored
+ * size. Return E2BIG for a known length mismatch, ENOENT only for durable absence, and EIO
+ * for uncertain or failed reads. Replace atomically: success makes the whole new record
+ * durable, and a returned failure leaves the previous record intact. A power cut may leave
+ * either complete version. Erase is idempotent and success means durable absence.
+ * Ordinary config clear, image operations, settings purge and replacement of store evidence
+ * must leave this object intact. */
+int od_hal_nvs_slideshow_read(void *record, uint32_t len);
+int od_hal_nvs_slideshow_write(const void *record, uint32_t len);
+int od_hal_nvs_slideshow_erase(void);
+
 #ifdef __cplusplus
 }
 #endif

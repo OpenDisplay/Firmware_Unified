@@ -43,6 +43,13 @@ const od_store_registry_t *od_store_inventory_app_registry(void);
 uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
                                         od_store_inventory_snapshot_t *out);
 
+#if OD_STORE_SLIDESHOW
+/* Same proof and read eligibility as STORE INFO, using cached evidence only. No probe,
+ * mount or media access. Keep this snapshot coherent with the reported navigation state. */
+uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding_t *binding,
+                                               od_store_inventory_snapshot_t *out);
+#endif
+
 /* Open rechecks the exact proof under exclusive read ownership, without legacy selection, panel
  * access or any write to the medium or device metadata. Return zero or a wire error with protocol
  * precedence. On success, hold continuity through all reads and close. Close always releases

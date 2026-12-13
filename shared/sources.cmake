@@ -165,6 +165,7 @@ set(OD_SHARED_SOURCES_APP_SESSION
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_rec.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cfg_policy.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_slideshow_sources.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_claim_mode.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_factory_reset.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_hooks.c"

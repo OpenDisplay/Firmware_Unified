@@ -596,9 +596,11 @@ foreach(target IN ITEMS silabs nordic nordic_no_report)
         if(target STREQUAL "nordic")
             target_sources(${flash_test} PRIVATE
                 ../../shared/core/od_slideshow.c
+                ../../shared/core/od_slideshow_sources.c
                 ../../targets/nordic-zephyr/src/opendisplay_sensor_npm1300.c)
             target_compile_definitions(${flash_test} PRIVATE
-                OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1)
+                OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1
+                OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
         endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
@@ -1139,6 +1141,17 @@ add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
+# STORE inventory extends the transmit reservation, so its producers and consumers
+# must all use the same profile in both SEC2 and claim/reset fixtures.
+add_library(od_shared_slideshow_fixture STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
+target_include_directories(od_shared_slideshow_fixture PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_slideshow_fixture PUBLIC
+    OD_STORE_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
+add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
+    session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
+target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
+add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
+
 # cfg_policy: the SEC2 config policy over real od_sec2 + od_config_store, checked against
 # py-opendisplay's independent vectors (tests/host/fixtures/sec2_vectors.json -- not tests/vectors/, which holds only wire-corpus
 # files -- copied verbatim from
@@ -1199,6 +1212,11 @@ add_executable(od_claim_mode_test claim_mode_test.c od_log_test_stub.c
 target_compile_definitions(od_claim_mode_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
 target_link_libraries(od_claim_mode_test od_shared)
 add_test(NAME claim_mode COMMAND od_claim_mode_test)
+add_executable(od_claim_mode_slideshow_test claim_mode_test.c od_log_test_stub.c
+    ../../shared/core/od_advert_state.c)
+target_compile_definitions(od_claim_mode_slideshow_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+target_link_libraries(od_claim_mode_slideshow_test od_shared_slideshow_fixture)
+add_test(NAME claim_mode_slideshow COMMAND od_claim_mode_slideshow_test)
 
 # The same suite with the counter ceiling at 5, so exhaustion is reachable: od_sec2.c is compiled
 # into the executable with the override, ahead of the archive copy.

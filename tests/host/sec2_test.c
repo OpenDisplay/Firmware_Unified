@@ -1248,6 +1248,10 @@ static void test_claim(void)
     }
 }
 
+#if OD_STORE_SLIDESHOW
+#include "sec2_slideshow_test.inc"
+#endif
+
 static void test_sec_key(void)
 {
     uint8_t p[17], r[256], ctx[24], kconf[16], knew[16];
@@ -1256,6 +1260,9 @@ static void test_sec_key(void)
 
     CASE("ROTATE then ROTATE_CONFIRM: new key persisted, session torn down after the reply");
     setup(true);
+#if OD_STORE_SLIDESHOW
+    CHECK(od_slideshow_sources_set(&ordered) == 0u);
+#endif
     g_key_screen = 0u;
     CHECK(sec2c_auth(&C, &BLE) == 0);
     p[0] = OD_SEC2_KEY_ROTATE;
@@ -1278,6 +1285,9 @@ static void test_sec_key(void)
     memcpy(C.k_dev, knew, 16u);
     g_now_ms += OD_SEC2_RATE_WINDOW_MS;
     CHECK(sec2c_auth(&C, &BLE) == 0);
+#if OD_STORE_SLIDESHOW
+    expect_preference(&ordered);
+#endif
 
     CASE("ROTATE_CONFIRM with SHOW_KEY_ON_SCREEN set: one boot-screen redraw request (10.7)");
     g_sec.flags |= OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
@@ -1290,12 +1300,43 @@ static void test_sec_key(void)
     sec2c_kdf(knew, "OD2/k-conf", UID, 8u, kconf);
     p[0] = OD_SEC2_KEY_ROTATE_CONFIRM;
     sec2c_kdf(kconf, "OD2/rotate-c", ctx, 24u, &p[1]);
+#if OD_STORE_SLIDESHOW
+    g_secret_fail_after = 1;
+#endif
     CHECK(send_sealed(CMD_SEC_KEY, p, 17u) == 1u);
     CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 3u && r[0] == 0x00u);
     CHECK(g_key_screen == 1u);
+#if OD_STORE_SLIDESHOW
+    CASE("a second rotation survives reboot after OS2K commits and OS2S fails");
+    g_secret_fail_after = -1;
+    struct od_sec2_state_rec state;
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 2u);
+    CHECK(od_sec2_os2k_decode(g_secret[0].data, &k) && k.gen == 3u);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    expect_preference(&ordered);
+#endif
     memcpy(C.k_dev, knew, 16u);
     g_now_ms += OD_SEC2_RATE_WINDOW_MS;
     CHECK(sec2c_auth(&C, &BLE) == 0);
+
+#if OD_STORE_SLIDESHOW
+    CASE("rotation cut before key publication keeps the old claim's preference after reboot");
+    p[0] = OD_SEC2_KEY_ROTATE;
+    CHECK(send_sealed(CMD_SEC_KEY, p, 1u) == 1u);
+    CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 19u);
+    memcpy(knew, &r[3], 16u);
+    memcpy(&ctx[8], C.sid, 16u);
+    sec2c_kdf(knew, "OD2/k-conf", UID, 8u, kconf);
+    p[0] = OD_SEC2_KEY_ROTATE_CONFIRM;
+    sec2c_kdf(kconf, "OD2/rotate-c", ctx, 24u, &p[1]);
+    g_secret_fail_after = 0;
+    CHECK(send_sealed(CMD_SEC_KEY, p, 17u) == 1u);
+    CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4u && r[3] == OD_SEC_ERR_STORAGE_ERROR);
+    g_secret_fail_after = -1;
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    expect_preference(&ordered);
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+#endif
 
     CASE("ROTATE_CONFIRM with a wrong tag: AUTH_FAILED, old key kept");
     p[0] = OD_SEC2_KEY_ROTATE;
@@ -1320,6 +1361,9 @@ static void test_sec_key(void)
     CHECK(send_sealed(CMD_SEC_KEY, p, 3u) == 1u);
     CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4u && r[3] == OD_SEC_ERR_STORAGE_ERROR);
     CHECK(od_sec2_state() == OD_SEC2_CLAIMED);
+#if OD_STORE_SLIDESHOW
+    expect_preference(&ordered);
+#endif
 
     CASE("UNCLAIM without the guard bytes: MALFORMED");
     p[1] = 0x00u;
@@ -1340,6 +1384,11 @@ static void test_sec_key(void)
     }
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
     CHECK(g_image_erases == erases_before_unclaim);
+#if OD_STORE_SLIDESHOW
+    const od_slideshow_preference_t legacy = { .mode = OD_SLIDESHOW_MODE_LEGACY };
+    CHECK(g_slideshow_len == 0u);
+    expect_preference(&legacy);
+#endif
 }
 
 static void test_ident_and_klan(void)
@@ -1460,6 +1509,10 @@ int main(void)
     test_claim();
     test_claim_hold();
     test_sec_key();
+#if OD_STORE_SLIDESHOW
+    test_slideshow_reboot();
+    test_slideshow_rotation_with_unusable_record();
+#endif
     test_ident_and_klan();
     printf("sec2: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

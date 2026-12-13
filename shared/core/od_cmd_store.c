@@ -1,4 +1,5 @@
 #include "od_cmd.h"
+#include "od_slideshow_sources.h"
 #include "od_store_inventory_app.h"
 
 #if OD_CAP_STORE_INVENTORY
@@ -476,6 +477,136 @@ static bool is_owner(const od_cmd_ctx_t *ctx)
     return !claim.active;
 }
 
+#if OD_STORE_SLIDESHOW
+static uint64_t slideshow_binding(const od_store_registry_t *registry,
+                                  const od_slideshow_ref_t *image)
+{
+    if (image->proof == 0u) {
+        return 0u;
+    }
+    const od_store_binding_t *binding = od_store_registry_find(registry, image->ref.store_id);
+    if (binding == NULL) {
+        return 0u;
+    }
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    if (od_store_inventory_app_cached_snapshot(binding, &snapshot) != 0u ||
+        snapshot.proof != image->proof || !readable(&snapshot) ||
+        (snapshot.flags & OD_STORE_FLAG_ADOPTED) == 0u ||
+        snapshot.slot_count > OD_STORE_SLOT_MAX || snapshot.slot_count > OD_FLASH_SLOT_COUNT_MAX ||
+        image->ref.slot >= snapshot.slot_count) {
+        return 0u;
+    }
+    return issue_binding(registry, binding->id, snapshot.proof);
+}
+
+static void write_slideshow_ref(uint8_t *out, const od_slideshow_ref_t *image, uint64_t binding)
+{
+    out[0] = image->ref.store_id;
+    write_le(out + 1u, binding, OD_STORE_BINDING_SIZE);
+    out[OD_STORE_REF_SIZE] = image->ref.slot;
+}
+
+enum {
+    SLIDESHOW_CONFIG_MAX = PREFIX_SIZE + 2u + OD_SLIDESHOW_SOURCE_MAX,
+    SLIDESHOW_CURSOR_SIZE = OD_STORE_REF_SIZE + 1u,
+    SLIDESHOW_GLASS_SIZE = SLIDESHOW_CURSOR_SIZE + 8u,
+    SLIDESHOW_INFO_MAX = SLIDESHOW_CONFIG_MAX + 1u + SLIDESHOW_CURSOR_SIZE + SLIDESHOW_GLASS_SIZE,
+};
+
+_Static_assert(SLIDESHOW_CONFIG_MAX == 13u, "STORE SLIDESHOW_CONFIG frame");
+_Static_assert(SLIDESHOW_CURSOR_SIZE == 10u && SLIDESHOW_GLASS_SIZE == 18u &&
+               SLIDESHOW_INFO_MAX == 42u, "STORE SLIDESHOW_INFO response");
+#endif
+
+static od_cmd_result_t store_slideshow_info(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    const uint8_t sub = OD_STORE_SLIDESHOW_INFO;
+    if (fields.n != 0u) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+#if OD_STORE_SLIDESHOW
+    od_slideshow_preference_t preference;
+    uint8_t err = od_slideshow_sources_get(&preference);
+    if (err != 0u) {
+        return nack(ctx, sub, err);
+    }
+    od_slideshow_status_t status = { 0 };
+    err = od_slideshow_sources_app_snapshot(&status);
+    if (err != 0u) {
+        return nack(ctx, sub, err);
+    }
+
+    uint8_t reply[SLIDESHOW_INFO_MAX] = { RESP_ACK, (uint8_t)CMD_STORE, sub,
+                                         preference.mode, preference.count };
+    memcpy(reply + PREFIX_SIZE + 2u, preference.ids, preference.count);
+    const uint16_t flags_at = PREFIX_SIZE + 2u + preference.count;
+    uint16_t len = flags_at + 1u;
+
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    const uint64_t cursor = slideshow_binding(registry, &status.cursor);
+    if (cursor != 0u) {
+        reply[flags_at] |= OD_SLIDESHOW_STATUS_CURSOR;
+        write_slideshow_ref(reply + len, &status.cursor, cursor);
+        len += SLIDESHOW_CURSOR_SIZE;
+    }
+    const bool glass_identity_valid = status.glass.role == OD_SLIDESHOW_REF_HEAD ||
+        (status.glass.role == OD_SLIDESHOW_REF_ORDINARY && status.glass.fingerprint == 0u);
+    const uint64_t glass = glass_identity_valid ? slideshow_binding(registry, &status.glass) : 0u;
+    if (glass != 0u) {
+        reply[flags_at] |= OD_SLIDESHOW_STATUS_GLASS;
+        write_slideshow_ref(reply + len, &status.glass, glass);
+        write_le(reply + len + SLIDESHOW_CURSOR_SIZE, status.glass.digest, 4u);
+        write_le(reply + len + SLIDESHOW_CURSOR_SIZE + 4u, status.glass.fingerprint, 4u);
+        len += SLIDESHOW_GLASS_SIZE;
+    }
+    return reply_budget(ctx) < len ? nack(ctx, sub, OD_ERR_STORE_MTU) : ack(ctx, reply, len);
+#else
+    return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+#endif
+}
+
+static od_cmd_result_t store_slideshow_config(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    const uint8_t sub = OD_STORE_SLIDESHOW_CONFIG;
+    if (fields.n < 2u || fields.n > 2u + OD_SLIDESHOW_SOURCE_MAX ||
+        fields.n != 2u + fields.p[1]) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+    od_slideshow_preference_t next = { .mode = fields.p[0], .count = fields.p[1] };
+    memcpy(next.ids, fields.p + 2u, next.count);
+    if (!od_slideshow_sources_valid(&next)) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+#if OD_STORE_SLIDESHOW
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    for (uint8_t i = 0u; i < next.count; ++i) {
+        if (od_store_registry_find(registry, next.ids[i]) == NULL) {
+            return nack(ctx, sub, OD_ERR_STORE_UNKNOWN_STORE);
+        }
+    }
+    if (next.count > OD_STORE_SLIDESHOW_CAPACITY) {
+        return nack(ctx, sub, OD_ERR_STORE_CAPACITY);
+    }
+    if (od_slideshow_sources_app_busy()) {
+        return nack(ctx, sub, OD_ERR_STORE_BUSY);
+    }
+    const uint16_t len = (uint16_t)(PREFIX_SIZE + fields.n);
+    if (reply_budget(ctx) < len) {
+        return nack(ctx, sub, OD_ERR_STORE_MTU);
+    }
+
+    const uint8_t err = od_slideshow_sources_set(&next);
+    if (err != 0u) {
+        return nack(ctx, sub, err);
+    }
+    uint8_t reply[SLIDESHOW_CONFIG_MAX] = { RESP_ACK, (uint8_t)CMD_STORE, sub };
+    memcpy(reply + PREFIX_SIZE, fields.p, fields.n);
+    return ack(ctx, reply, len);
+#else
+    return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+#endif
+}
+
 static od_cmd_result_t store_reset_report(const od_cmd_ctx_t *ctx, od_span_t fields)
 {
     if (fields.n != 3u || !page_limit_valid(fields.p[2]) ||
@@ -551,6 +682,10 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
         return store_list(ctx, fields);
     case OD_STORE_INFO:
         return store_info(ctx, fields);
+    case OD_STORE_SLIDESHOW_INFO:
+        return store_slideshow_info(ctx, fields);
+    case OD_STORE_SLIDESHOW_CONFIG:
+        return store_slideshow_config(ctx, fields);
     case OD_STORE_SLOT_LIST:
     case OD_STORE_SLOT_DETAIL:
         return store_slots(ctx, sub, fields);

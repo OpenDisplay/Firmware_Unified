@@ -4,6 +4,7 @@
 #include "od_log.h"
 #include "od_reply.h"
 #include "od_slideshow.h"
+#include "od_slideshow_sources.h"
 #include "od_store.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
@@ -375,6 +376,13 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
     if (body.p[0] == FLASH_ERASE_ALL) {
 #if OD_CAP_SLIDESHOW
         od_slideshow_reset();
+#endif
+#if OD_STORE_SLIDESHOW
+        /* A submitted erase can change slots even if the backend reports failure. */
+        const od_store_binding_t *legacy = od_store_registry_legacy(od_store_inventory_app_registry());
+        if (legacy != NULL) {
+            od_slideshow_sources_app_erase_legacy(legacy->id);
+        }
 #endif
         ok = od_store_erase_all();
     } else {

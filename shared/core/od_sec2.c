@@ -11,6 +11,7 @@
  * reply at ATT MTU 23 is up to six notifications.
  */
 #include "od_sec2.h"
+#include "od_slideshow_sources.h"
 
 #include "od_hal_secret.h"
 #include "od_nonce_window.h"
@@ -148,6 +149,14 @@ static bool ct_equal(const uint8_t *a, const uint8_t *b, size_t n)
     }
     return d == 0u;
 }
+
+#if OD_STORE_SLIDESHOW
+bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
+{
+    return s.state == OD_SEC2_CLAIMED &&
+           od_slideshow_sources_tag(s.k_dev, s.origin, s.gen, payload, out);
+}
+#endif
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -1343,6 +1352,10 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
                 err = OD_SEC_ERR_CRYPTO_ERROR;
             } else if (!ct_equal(tag, body.p + 1, 16u)) {
                 err = OD_SEC_ERR_AUTH_FAILED;
+#if OD_STORE_SLIDESHOW
+            } else if (!od_slideshow_sources_prepare_rotation(s.u.c.k_new, gen)) {
+                err = OD_SEC_ERR_STORAGE_ERROR;
+#endif
             } else if (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new)) {
                 err = OD_SEC_ERR_STORAGE_ERROR;
             } else {
@@ -1397,6 +1410,9 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
             }
         }
     } else if (after == UNCLAIMED) {
+#if OD_STORE_SLIDESHOW
+        od_slideshow_sources_unclaim();
+#endif
         s.state = OD_SEC2_UNCLAIMED;
         wipe(s.k_dev, sizeof s.k_dev);
     }

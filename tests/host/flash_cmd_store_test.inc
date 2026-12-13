@@ -906,6 +906,8 @@ static void test_store_display(od_reply_t rp)
 }
 #endif
 
+#include "flash_cmd_slideshow_test.inc"
+
 #undef STORE_TEST_CAPS
 #undef STORE_EXCHANGE
 #undef STORE_FRAME

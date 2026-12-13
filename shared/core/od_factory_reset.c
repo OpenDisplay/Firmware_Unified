@@ -1,5 +1,6 @@
 /* od_factory_reset.c -- FACTORY_RESET.md sections 3.2 and 5. See od_factory_reset.h. */
 #include "od_factory_reset.h"
+#include "od_slideshow_sources.h"
 
 #include <string.h>
 
@@ -431,6 +432,12 @@ static enum od_fr_result run(struct od_fr_marker m)
     (void)od_hal_secret_erase(OD_HAL_SECRET_BUTTONS);
     (void)od_claim_app_erase_bonds();
     OD_SEC2_TRACE("factory reset R5b: bonds and extras erased");
+#if OD_STORE_SLIDESHOW
+    /* R2 erased the key required to authenticate any surviving preference. */
+    if (!od_slideshow_sources_clear()) {
+        od_log_warn("factory reset: playback preference erase failed, continuing");
+    }
+#endif
     if (od_config_store_clear() != OD_CONFIG_STORE_OK) {
         ++m.erase_attempts;
         if (m.erase_attempts < OD_FR_MAX_ERASE_FAILS) {
