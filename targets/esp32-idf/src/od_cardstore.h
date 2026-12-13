@@ -6,7 +6,10 @@
 struct DisplayConfig;
 
 void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size, bool retained);
-void od_cardstore_before_unmount();
+/* Close the file and end any upload before the driver unmounts FatFs. */
+bool od_cardstore_before_unmount();
+/* Drop file state after media loss without calling FatFs. */
+void od_cardstore_discard_unmount();
 void od_cardstore_wake();
 void od_cardstore_sleep();
 const od_store_info_t *od_cardstore_status();

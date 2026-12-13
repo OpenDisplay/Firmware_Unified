@@ -93,13 +93,11 @@ uint8_t* getConfigScratch(void) {
 static uint8_t s_workspace[OD_CONFIG_STORE_MAX_RECORD];
 
 bool saveConfig(uint8_t* configData, uint32_t len){
-#if OD_SD_TRANSACTION_GUARD
-    if (!od_sd_esp_guard_quiesce()) {
-        od_config_store_set_save_error(od_sd_esp_guarded() ? OD_ERR_CONFIG_WRITE_BUSY :
-                                                           OD_ERR_CONFIG_WRITE_FAILED);
+    const bool sdActive = od_sd_esp_transaction_active();
+    if (sdActive || !od_sd_esp_quiesce()) {
+        od_config_store_set_save_error(sdActive ? OD_ERR_CONFIG_WRITE_BUSY : OD_ERR_CONFIG_WRITE_FAILED);
         return false;
     }
-#endif
     /* Header at offset 0, payload after it, written to the medium as one span. The
      * factory-provisioning caller passes a flash pointer, which is copied in here. Every store
      * meets the SEC2 rules (secrets need a key, the 0x27 key field), the factory embed
@@ -113,19 +111,8 @@ uint8_t* getConfigWorkspace(uint32_t* cap) {
     return s_workspace;
 }
 
-#if OD_SD_TRANSACTION_GUARD
-static bool quiesce_sd_for_config()
-{
-    if (od_sd_esp_guard_quiesce()) return true;
-    od_sd_esp_yield();
-    return od_sd_esp_guard_quiesce();
-}
-#endif
-
 bool clearStoredConfig(void) {
-#if OD_SD_TRANSACTION_GUARD
-    if (!quiesce_sd_for_config()) return false;
-#endif
+    if (!od_sd_esp_quiesce()) return false;
     /* SECURITY_V2 10.6: a claimed device keeps 0x27 at rest; the policy decides. */
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return false;
@@ -139,7 +126,6 @@ bool clearStoredConfig(void) {
 #endif
     /* One memset, not two: securityConfig is a member of globalConfig now, so zeroing the
      * config zeroes the key as well. */
-    od_sd_esp_yield();
     od_config_reset(&globalConfig);
     od_sd_esp_reload();
     (void)od_cfg_index_build();
@@ -304,10 +290,7 @@ static void logWifiRuntimeState() {
  * what is left here is this target's own: the LED re-detect, the WiFi apply, and target-specific
  * configuration/runtime detail. Shared parsing reports its own outcomes directly.
  */
-bool loadGlobalConfig(bool reset_slideshow){
-#if OD_SD_TRANSACTION_GUARD
-    if (!quiesce_sd_for_config()) return false;
-#endif
+static bool applyStoredConfig(bool reset_slideshow) {
     const auto reloadActions = reset_slideshow ? od_action_reload : od_action_reload_retained;
 #if OD_CAP_SLIDESHOW
     const bool hadLatch = powerLatchConfigured();
@@ -319,7 +302,6 @@ bool loadGlobalConfig(bool reset_slideshow){
 
     uint8_t* configData = getConfigScratch();
     uint32_t configLen = OD_CONFIG_MAX_SIZE;
-    od_sd_esp_yield();
     if (!loadConfig(configData, &configLen)) {
         od_config_reset(&globalConfig);
         od_controller_esp_reload();
@@ -354,6 +336,10 @@ bool loadGlobalConfig(bool reset_slideshow){
     return true;
 }
 
+bool loadGlobalConfig(bool reset_slideshow) {
+    return od_sd_esp_quiesce() && applyStoredConfig(reset_slideshow);
+}
+
 static bool s_configLoaded;
 static bool s_factoryProvisioned;
 static bool s_configChanged;
@@ -378,12 +364,9 @@ void securityBoot(void) {
 
 void serviceSecurityPolicyReload(void) {
     // A secrets scrub leaves the socket config in use until its open file is closed.
-    if (s_configChanged && !od_sd_esp_transaction_active()) {
-#if OD_SD_TRANSACTION_GUARD
-        if (!od_sd_esp_guard_quiesce()) return;
-#endif
+    if (s_configChanged && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
         s_configChanged = false;
-        s_configLoaded = loadGlobalConfig();
+        s_configLoaded = applyStoredConfig(true);
     }
 }
 

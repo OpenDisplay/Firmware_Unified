@@ -1,18 +1,24 @@
 #include "buzzer_hw.h"
+#include "device_control.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_sleep.h"
+#include "od_action.h"
+#include "od_adv_app.h"
+#include "od_claim_mode.h"
 #include "od_config.h"
 #include "od_hal_adc.h"
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_log.h"
+#include "od_sd_esp.h"
 #include "od_touch_gt911.h"
 #include "power_latch.h"
 #include "structs.h"
 #include "touch_input.h"
+#include "wake_action.h"
 #include "wake_button.h"
 
 #include <cassert>
@@ -25,6 +31,7 @@ void initButtons();
 struct od_config globalConfig;
 ButtonState buttonStates[MAX_BUTTONS];
 uint8_t buttonStateCount;
+uint8_t dynamicreturndata[11];
 volatile bool buttonEventPending;
 volatile uint8_t lastChangedButtonIndex;
 
@@ -34,6 +41,9 @@ static unsigned adc_calls;
 static unsigned ledc_calls;
 static bool ladder_registered;
 static std::jmp_buf sleeping;
+static uint32_t now;
+static unsigned quiesce_attempts;
+static unsigned shutdown_alerts;
 
 static void check_pin(int pin) { assert(pin >= 0 && pin < GPIO_NUM_MAX); }
 
@@ -77,7 +87,22 @@ esp_err_t gpio_isr_handler_add(gpio_num_t pin, gpio_isr_t, void *)
 }
 esp_err_t gpio_intr_enable(gpio_num_t pin) { check_pin(pin); return ESP_OK; }
 esp_err_t gpio_intr_disable(gpio_num_t pin) { check_pin(pin); return ESP_OK; }
-uint32_t od_hal_uptime_ms() { return 0; }
+uint32_t od_hal_uptime_ms() { return now; }
+
+bool od_sd_esp_quiesce()
+{
+    return ++quiesce_attempts == 2u;
+}
+
+void passiveBuzzerPowerOffAlert() { ++shutdown_alerts; }
+void passiveBuzzerButtonPressAlert() { assert(false); }
+void WakeActions::noteInput() { assert(false); }
+void od_adv_app_boost() { assert(false); }
+void updatemsdata() { assert(false); }
+bool od_claim_mode_active() { assert(false); return false; }
+const od_action_stats_t *od_action_stats() { assert(false); return nullptr; }
+void od_action_trigger(uint8_t, uint16_t) { assert(false); }
+
 void od_hal_delay_ms(uint32_t) {}
 void od_hal_delay_us(uint32_t) {}
 uint32_t od_touch_gt911_init(const struct od_config *, uint32_t) { return 0; }
@@ -187,6 +212,38 @@ static void test_latch(uint8_t pin, bool usable)
     assert(wake_mask == (usable ? UINT64_C(1) << pin : 0u));
 }
 
+static void test_configured_power_off()
+{
+    constexpr uint8_t latch_pin = 2u;
+    globalConfig = {};
+    globalConfig.system_config.device_flags = OD_DEVICE_FLAG_PWR_LATCH_DFF;
+    globalConfig.system_config.pwr_pin_2 = latch_pin;
+    globalConfig.system_config.pwr_pin_3 = 3u;
+    initButtons();
+    buttonStateCount = 1;
+    buttonStates[0] = {};
+    buttonStates[0].initialized = true;
+    buttonStates[0].power_off = true;
+    buttonStates[0].inverted = true;
+    buttonStates[0].pin = 4u;
+    buttonStates[0].power_off_hold_ms = 1000u;
+
+    fake_esp32_reset();
+    processButtonEvents();
+    fake_esp32_input_level = 0;
+    processButtonEvents();
+    now = 1000u;
+    processButtonEvents();
+    assert(quiesce_attempts == 1u && shutdown_alerts == 0u);
+    assert(fake_esp32_gpio_write_count == 0u && !fake_esp32_pin_held(latch_pin));
+
+    processButtonEvents();
+    assert(quiesce_attempts == 2u && shutdown_alerts == 1u);
+    assert(fake_esp32_pin_held(latch_pin));
+    processButtonEvents();
+    assert(quiesce_attempts == 2u && shutdown_alerts == 1u);
+}
+
 static void test_touch(uint8_t pin, bool usable)
 {
     globalConfig = {};
@@ -220,4 +277,5 @@ int main()
         assert(ledc_calls == (usable ? 1u : 0u));
         buzzer_hw_tone_stop(pin);
     }
+    test_configured_power_off();
 }

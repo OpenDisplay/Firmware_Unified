@@ -43,6 +43,7 @@ static od_epd_cfg_bus_t bus = FX_BUS;
 static bool panel_open;
 static bool panel_fault;
 static bool unswitched_sd;
+static bool sd_handoff_failed;
 static unsigned probe_reads;
 
 void pwrmgm(bool on)
@@ -87,12 +88,14 @@ esp_err_t gpio_config(const gpio_config_t *cfg)
 void od_log_hex_line(char *, size_t, const char *, const uint8_t *, uint16_t) {}
 #endif
 
-void od_sd_esp_prepare_panel()
+bool od_sd_esp_prepare_panel()
 {
+    if (sd_handoff_failed) return false;
     // An unswitched card sharing the panel bus forces it off before entering SPI mode.
     if (unswitched_sd) {
         epdSessionForceOff();
     }
+    return true;
 }
 bool od_sd_esp_cut_unprimed_native_panel() { return false; }
 void displayXferClear(bool) {}
@@ -238,6 +241,42 @@ static void check_fault_power()
     od_drive_app_panel_down();
     CHECK(!panel_open && pwrmgmState == PWR_OFF);
     CHECK(strcmp(fx_trace, "BUS CLOSE\nRAIL DOWN\n") == 0);
+}
+
+static void check_sd_handoff()
+{
+    auto &config = globalConfig;
+    const auto *d = &config.displays[0];
+    od_color_geometry_t geometry;
+    store_config(false);
+    CHECK(od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK);
+    fx_bus_clear();
+    sd_handoff_failed = true;
+    CHECK(!displayRailAcquire());
+    CHECK(od_display_begin_full(&geometry) == OD_DISPLAY_PANEL && !od_display_active());
+    CHECK(opendisplay_display_spi_raw_open(false) == -static_cast<int>(OD_ERR_SPI_RAW_PANEL));
+    CHECK(!opendisplay_display_spi_raw_is_open() && pwrmgmState == PWR_OFF);
+    CHECK(fx_trace[0] == '\0');
+
+    sd_handoff_failed = false;
+    config.power_option.screen_timeout_seconds = 1u;
+    CHECK(od_drive_app_panel_up(d));
+    od_drive_app_panel_down();
+    CHECK(pwrmgmState == PWR_WARM);
+    const uint32_t warm_deadline = pwrmgmOffDeadlineMs;
+
+    fx_bus_clear();
+    sd_handoff_failed = true;
+    CHECK(!od_drive_app_panel_up(d));
+    CHECK(pwrmgmState == PWR_WARM && pwrmgmOffDeadlineMs == warm_deadline);
+    CHECK(fx_trace[0] == '\0');
+
+    sd_handoff_failed = false;
+    CHECK(od_drive_app_panel_up(d));
+    CHECK(pwrmgmState == PWR_ACTIVE);
+    epdSessionForceOff();
+    config.power_option.screen_timeout_seconds = 0u;
+    CHECK(pwrmgmState == PWR_OFF);
 }
 
 #if OD_TEST_REAL_PANEL
@@ -500,6 +539,7 @@ int main(int argc, char **argv)
         return 0;
     }
 #endif
+    check_sd_handoff();
     check_raw(false, "RAIL UP\nBUS OPEN\nC 10\nBUS CLOSE\nRAIL DOWN\n");
 #if OD_CAP_PANEL_CANDIDATES
     check_raw(true, "RAIL UP\nBUS OPEN\nC 70\nPROBE READ\nBUS CLOSE\nRAIL DOWN\n"

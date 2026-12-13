@@ -4,7 +4,6 @@
 #include <cstring>
 #include <new>
 
-#include "esp_attr.h"
 #include "ff.h"
 #include "od_claim_mode.h"
 #include "od_config_store.h"
@@ -29,6 +28,7 @@ od_store_info_t s_info;
 unsigned s_access;
 bool s_tried_mount;
 bool s_discard_keeps_transfer;
+bool s_file_close_failed;
 
 uint8_t s_expected[OD_ODF_HEADER_SIZE];
 uint32_t s_size;
@@ -38,19 +38,17 @@ uint32_t s_crc;
 uint32_t s_last_probe;
 
 uint8_t s_candidates[OD_SHUFFLE_BYTES(OD_FLASH_SLOT_COUNT_MAX)];
-RTC_DATA_ATTR uint32_t s_serial;
+uint32_t s_serial;
 uint32_t s_changes;
 bool s_cache_valid;
-bool s_check_wake;
 
 bool read_slot(uint8_t index, od_store_slot_t &slot);
 
-void invalidate(bool retained = false)
+void invalidate()
 {
     s_cache_valid = false;
-    s_check_wake = retained;
 #if OD_CAP_SLIDESHOW
-    if (!retained) od_slideshow_media_changed();
+    od_slideshow_media_changed();
 #endif
 }
 
@@ -101,16 +99,12 @@ bool open_card(od_sd_mount_intent intent, bool *no_store = nullptr)
         return false;
     }
 #endif
-    if (s_drive != nullptr) return current_card();
+    if (s_drive != nullptr) return !s_file_close_failed && current_card();
     if (s_tried_mount) return false;
     s_tried_mount = true;
     s_info = kUnmounted;
     s_drive = od_sd_esp_mount(intent, no_store);
-    if (s_drive == nullptr) {
-        if (s_check_wake) invalidate();
-        return false;
-    }
-    s_check_wake = false;
+    if (s_drive == nullptr) return false;
 
     uint64_t capacity;
     uint32_t serial;
@@ -137,16 +131,12 @@ bool open_card(od_sd_mount_intent intent, bool *no_store = nullptr)
         od_slideshow_observe_slot(panel_slot, ok ? &slot : nullptr);
     }
 #endif
-    return current_card();
+    return !s_file_close_failed && current_card();
 }
 
 bool close_card()
 {
-    bool closed = true;
-    if (s_drive != nullptr) {
-        if (guarded()) closed = od_sd_esp_finish();
-        else od_sd_esp_yield();
-    }
+    const bool closed = s_drive == nullptr || od_sd_esp_finish();
     s_tried_mount = !closed && s_access != 0u;
     if (!closed) {
         s_info = kUnmounted;
@@ -157,8 +147,7 @@ bool close_card()
 
 bool finish_modification(bool ok)
 {
-    if (!guarded()) return ok;
-    if (!current_card()) {
+    if (guarded() && !current_card()) {
         discard_card();
         return false;
     }
@@ -236,7 +225,9 @@ bool write_bytes(const void *data, UINT len)
 
 FRESULT close_file()
 {
-    return current_card() ? f_close(s_file) : FR_DISK_ERR;
+    const FRESULT result = current_card() ? f_close(s_file) : FR_DISK_ERR;
+    if (result != FR_OK) s_file_close_failed = true;
+    return result;
 }
 
 uint16_t le16(const uint8_t *p)
@@ -396,17 +387,16 @@ bool end_upload(bool committed, bool closed)
 
 bool abort_upload()
 {
-    const bool closed = !od_sd_esp_io_failed() &&
-                        (guarded() || od_sd_esp_mounted_present()) &&
-                        close_file() == FR_OK;
-    if (guarded() && (!closed || !current_card())) return false;
-    return end_upload(false, closed);
+    return !od_sd_esp_io_failed() && (guarded() || od_sd_esp_mounted_present()) &&
+           close_file() == FR_OK && current_card() && end_upload(false, true) &&
+           !s_file_close_failed && !od_sd_esp_io_failed();
 }
 
 void forget_mount()
 {
     delete s_file;
     s_file = nullptr;
+    s_file_close_failed = false;
     s_drive = nullptr;
     s_tried_mount = false;
 }
@@ -424,27 +414,27 @@ void od_cardstore_discard_unmount()
     if (uploading && !s_discard_keeps_transfer) od_xfer_replace_active();
 }
 
-void od_cardstore_before_unmount()
+bool od_cardstore_before_unmount()
 {
     const bool uploading = od_cardstore_storing();
-    const bool lost = uploading && !abort_upload();
-    if (lost) {
+    const bool closed = !s_file_close_failed && (!uploading || abort_upload());
+    if (!closed) {
         s_upload = kNoUpload;
         s_info = kUnmounted;
         invalidate();
     }
     forget_mount();
-    if (lost) s_tried_mount = s_access != 0u;
+    if (!closed) s_tried_mount = s_access != 0u;
     // End the wire transfer before a panel session can receive its DATA or END.
     if (uploading) od_xfer_replace_active();
+    return closed;
 }
 
-void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size, bool retained)
+void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size, bool)
 {
     s_size = od_odf_build(display, 0u, od_mut_span_make(s_expected, sizeof s_expected)) ? frame_size : 0u;
-    // The detect counter belongs to this boot. Only the volume serial is retained.
-    if (retained) s_changes = od_sd_esp_card_changes();
-    invalidate(retained);
+    // The detect counter starts at boot, and a FAT volume serial cannot prove continuity.
+    invalidate();
 }
 
 void od_cardstore_wake()
@@ -468,8 +458,7 @@ const od_store_info_t *od_cardstore_status()
         }
         return &s_info;
     }
-    (void)open_card(od_sd_mount_intent::ReadOnly);
-    return &s_info;
+    return open_card(od_sd_mount_intent::ReadOnly) ? &s_info : &kUnmounted;
 }
 
 bool od_cardstore_slot(uint8_t index, od_store_slot_t *out)
@@ -554,8 +543,8 @@ bool od_cardstore_begin(uint8_t index, uint32_t len)
             }
             goto cleanup;
         }
-        if (od_sd_esp_io_failed()) goto cleanup;
         s_upload = index;
+        if (od_sd_esp_io_failed()) goto cleanup;
         s_written = s_crc = 0u;
         const uint8_t incomplete[OD_ODF_HEADER_SIZE] = {};
         ok = write_bytes(incomplete, sizeof incomplete) &&

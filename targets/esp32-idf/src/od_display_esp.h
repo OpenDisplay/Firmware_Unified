@@ -9,10 +9,10 @@
 
 struct DisplayConfig;
 
-/* Panel rail for the built-in drivers, which have no od_display session: acquire brings the rail
- * up (or takes a warm one back); release keeps it warm for the keep-alive window on success and
+/* Acquire the panel rail after SD hands off the shared bus. On failure the
+ * caller has no panel session. Release keeps the rail warm on success and
  * forces everything off otherwise. */
-void displayRailAcquire(void);
+bool displayRailAcquire(void);
 void displayRailRelease(bool success);
 /* A successful release that keeps the rail warm for at least EPD_KEEPALIVE_MAX_S, whatever
  * screen_timeout_seconds says: after a write whose only purpose is the next frame. */

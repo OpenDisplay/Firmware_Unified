@@ -34,8 +34,6 @@
 
 #if OD_SD_TRANSACTION_GUARD
 #include "od_sd_removal_latch.h"
-
-void od_cardstore_discard_unmount();
 #endif
 
 extern struct od_config globalConfig;
@@ -43,10 +41,13 @@ extern struct od_config globalConfig;
 namespace {
 constexpr auto kHost = SPI2_HOST;
 constexpr uint32_t kPollMs = 1000u;
+constexpr unsigned kAutoWriteProbes = 3u;
+constexpr uint32_t kExplicitWriteRetryMs = 5000u;
 
 struct CardBus {
     sdspi_dev_handle_t device = -1;
     bool up = false;
+    bool claimed = false;
 };
 
 struct CardMount {
@@ -58,28 +59,46 @@ struct CardMount {
     uint64_t capacity = 0u;
     uint32_t serial;
     bool lost = false;
+    bool removed = false;
     bool io_failed = false;
+    bool write_pending = false;
+    uint8_t write_probes = 0u;
+    uint32_t last_write_probe_ms = 0u;
     bool transaction;
+    bool closing = false;
+    bool files_closed = false;
+    bool clean = true;
+    bool emergency = false;
 #if OD_SD_TRANSACTION_GUARD
     alignas(4) uint8_t cid[16] = {};
     uint32_t removal_generation = 0u;
     bool qualified_socket = false;
     bool guarded = false;
     bool identified = false;
-    bool closing = false;
 #endif
 };
 
 enum class Detect : uint8_t { Unknown, Absent, Present };
+enum class CloseMode : uint8_t { Normal, Retry, Discard, Emergency };
 
 const FlashConfig *s_socket;
 CardMount *s_mount;
+CardBus s_panel_bus;
+uint32_t s_release_retry_ms;
 bool s_init_silent;
 uint32_t s_last_poll;
 uint32_t s_card_changes;
 Detect s_sample;
 Detect s_stable;
 bool s_spi_ready;
+
+void poison(CardMount &mount)
+{
+    if (!mount.lost) ++s_card_changes;
+    mount.lost = true;
+    mount.io_failed = true;
+    s_spi_ready = false;
+}
 
 #if OD_SD_TRANSACTION_GUARD
 bool s_guard_latch_held;
@@ -91,22 +110,13 @@ bool disarm_guard_latch()
     return true;
 }
 
-void poison(CardMount &mount)
-{
-    if (!mount.lost) ++s_card_changes;
-    mount.lost = true;
-    mount.io_failed = true;
-    s_spi_ready = false;
-}
-
 bool guard_latch_live(CardMount &mount)
 {
-    if (mount.lost) return false;
-    if (mount.io_failed || !od_sd_guard_latch_current(mount.removal_generation)) {
+    if (!od_sd_guard_latch_current(mount.removal_generation)) {
+        mount.removed = true;
         poison(mount);
-        return false;
     }
-    return true;
+    return !mount.lost && !mount.io_failed;
 }
 
 bool guard_same_card(CardMount &mount);
@@ -283,19 +293,27 @@ void note_spi_ready()
     }
 }
 
+bool card_removed(CardMount &mount)
+{
+    if (mount.removed) return true;
+#if OD_SD_TRANSACTION_GUARD
+    if (mount.guarded) {
+        (void)guard_latch_live(mount);
+        return mount.removed;
+    }
+#endif
+    if (wired(s_socket->card_detect_pin) && !sample_present()) {
+        mount.removed = true;
+        poison(mount);
+        s_sample = s_stable = Detect::Absent;
+    }
+    return mount.removed;
+}
+
 bool card_detect_lost()
 {
-#if OD_SD_TRANSACTION_GUARD
-    if (s_mount == nullptr) return true;
-    if (s_mount->guarded) return !guard_latch_live(*s_mount);
-#endif
-    if (!s_mount->lost && wired(s_socket->card_detect_pin) && !sample_present()) {
-        s_mount->lost = true;
-        ++s_card_changes;
-        s_sample = s_stable = Detect::Absent;
-        s_spi_ready = false;
-    }
-    return s_mount->lost;
+    if (s_mount == nullptr || s_mount->files_closed) return true;
+    return card_removed(*s_mount) || s_mount->lost;
 }
 
 DSTATUS disk_status(BYTE)
@@ -315,9 +333,7 @@ bool disk_range(DWORD sector, UINT count)
 // FatFs may walk many FAT sectors in one allocation or unlink.
 DRESULT card_read(BYTE, BYTE *buf, DWORD sector, UINT count)
 {
-#if OD_SD_TRANSACTION_GUARD
-    if (s_mount == nullptr || (s_mount->guarded && !guard_latch_live(*s_mount))) return RES_ERROR;
-#endif
+    if (s_mount == nullptr || s_mount->files_closed) return RES_ERROR;
     if (!disk_range(sector, count)) return RES_PARERR;
     constexpr UINT chunk = 8u;
     while (count != 0u) {
@@ -350,28 +366,26 @@ DRESULT card_read(BYTE, BYTE *buf, DWORD sector, UINT count)
 
 DRESULT card_write(BYTE, const BYTE *buf, DWORD sector, UINT count)
 {
+    if (card_detect_lost() || s_mount->io_failed) return RES_ERROR;
 #if OD_SD_TRANSACTION_GUARD
-    if (s_mount == nullptr || (s_mount->qualified_socket && !s_mount->guarded) ||
-        (s_mount->guarded && !guard_latch_live(*s_mount))) return RES_ERROR;
+    if (s_mount->qualified_socket && !s_mount->guarded) return RES_ERROR;
 #endif
     if (!disk_range(sector, count)) return RES_PARERR;
     while (count != 0u) {
         od_watchdog_app_service();
+        if (card_detect_lost()) return RES_ERROR;
 #if OD_SD_TRANSACTION_GUARD
-        if (s_mount->guarded) {
-            if (!guard_same_card(*s_mount) ||
-                sdmmc_write_sectors(&s_mount->card, buf, sector, 1u) != ESP_OK ||
-                !guard_latch_live(*s_mount)) {
-                poison(*s_mount);
-                return RES_ERROR;
-            }
-        } else
+        if (s_mount->guarded && !guard_same_card(*s_mount)) return RES_ERROR;
 #endif
-        if (card_detect_lost() ||
-            sdmmc_write_sectors(&s_mount->card, buf, sector, 1u) != ESP_OK) {
-            s_mount->io_failed = true;
+        s_mount->write_pending = true;
+        if (sdmmc_write_sectors(&s_mount->card, buf, sector, 1u) != ESP_OK) {
+            poison(*s_mount);
             return RES_ERROR;
         }
+        s_mount->write_pending = false;
+#if OD_SD_TRANSACTION_GUARD
+        if (s_mount->guarded && !guard_latch_live(*s_mount)) return RES_ERROR;
+#endif
         buf += 512u;
         ++sector;
         --count;
@@ -381,14 +395,14 @@ DRESULT card_write(BYTE, const BYTE *buf, DWORD sector, UINT count)
 
 DRESULT card_ioctl(BYTE, BYTE cmd, void *buf)
 {
+    if (card_detect_lost()) return RES_ERROR;
 #if OD_SD_TRANSACTION_GUARD
-    if (s_mount == nullptr) return RES_ERROR;
     if (s_mount->guarded &&
         !(cmd == CTRL_SYNC ? guard_same_card(*s_mount) : guard_latch_live(*s_mount))) {
         return RES_ERROR;
     }
 #endif
-    if (cmd == CTRL_SYNC) return RES_OK;
+    if (cmd == CTRL_SYNC) return s_mount->io_failed ? RES_ERROR : RES_OK;
     if (cmd == GET_SECTOR_SIZE) {
         *static_cast<WORD *>(buf) = 512u;
         return RES_OK;
@@ -448,12 +462,14 @@ bool guard_same_card(CardMount &mount)
 {
     alignas(4) uint8_t observed[16] = {};
 
-    if (!mount.identified || !guard_latch_live(mount) || !read_cid(mount, observed) ||
-        std::memcmp(observed, mount.cid, sizeof observed) != 0) {
+    if (!mount.identified || !guard_latch_live(mount) || !read_cid(mount, observed)) {
         poison(mount);
         return false;
     }
-    return true;
+    if (std::memcmp(observed, mount.cid, sizeof observed) == 0) return true;
+    mount.removed = true;
+    poison(mount);
+    return false;
 }
 #endif
 
@@ -540,6 +556,7 @@ void park_panel_cs()
 
 bool open_bus(CardBus &bus)
 {
+    bus.claimed = true;
     const auto &sd = *s_socket;
     park_panel_cs();
     if (switched()) {
@@ -564,39 +581,128 @@ bool open_bus(CardBus &bus)
     return sdspi_host_init() == ESP_OK && sdspi_host_init_device(&device, &bus.device) == ESP_OK;
 }
 
-bool close_bus(const CardBus &bus)
+bool close_bus(CardBus &bus)
 {
-    const bool detached = bus.device < 0 || sdspi_host_remove_device(bus.device) == ESP_OK;
-    // sdspi sends deselected clocks at the end of each command to release MISO.
-    idle_pins();
-    const bool freed = !bus.up || spi_bus_free(kHost) == ESP_OK;
-    if (bus.up && freed) {
+    if (!bus.claimed) return true;
+    if (bus.device >= 0) {
+        if (sdspi_host_remove_device(bus.device) != ESP_OK) return false;
+        bus.device = -1;
+    }
+    const bool park_bus_pins = bus.up;
+    if (bus.up && spi_bus_free(kHost) != ESP_OK) return false;
+    // Keep CS deselected through bus release, then park clock/data before
+    // removing the supply. MISO is an input while the card is still powered.
+    if (park_bus_pins) {
         od_hal_gpio_config_output(s_socket->sck_pin, false);
         od_hal_gpio_config_output(s_socket->mosi_pin, false);
-        od_hal_gpio_config_output(s_socket->miso_pin, false);
+        od_hal_gpio_config_input(s_socket->miso_pin, false, false);
     }
-    return detached && freed;
+    if (switched()) s_spi_ready = false;
+    idle_pins();
+    if (park_bus_pins) od_hal_gpio_config_output(s_socket->miso_pin, false);
+    bus = {};
+    return true;
 }
 
-bool close_mount(CardMount *mount, bool drain_latch = true)
+bool write_idle(CardMount &mount, bool retry_blocked)
 {
-    bool ok = true;
-    if (mount->disk != FF_DRV_NOT_USED) {
-        const FRESULT unmounted = f_mount(nullptr, mount->drive, 0);
-        ff_diskio_unregister(mount->disk);
-        ok = unmounted == FR_OK;
+    if (!mount.write_pending) return true;
+    if (mount.emergency || card_removed(mount)) {
+        mount.write_pending = false;
+        return true;
     }
-#if OD_SD_TRANSACTION_GUARD
-    if (drain_latch && mount->guarded && !disarm_guard_latch()) ok = false;
-#else
-    (void)drain_latch;
-#endif
-    const bool bus_closed = close_bus(mount->bus);
-    delete mount;
-    return ok && bus_closed;
+    const bool exhausted = mount.write_probes >= kAutoWriteProbes;
+    if (exhausted && !retry_blocked) return false;
+    const uint32_t now = od_hal_uptime_ms();
+    const uint32_t retry_ms = exhausted ? kExplicitWriteRetryMs : kPollMs;
+    if (mount.write_probes != 0u && now - mount.last_write_probe_ms < retry_ms) return false;
+    mount.last_write_probe_ms = now;
+    s_release_retry_ms = now;
+    if (!exhausted) ++mount.write_probes;
+    od_watchdog_app_service();
+    // A timed-out write may still be busy. Require an SD data response: a
+    // status-only response could misread the card's busy-low MISO as success.
+    alignas(4) uint8_t csd[16] = {};
+    sdmmc_command_t cmd = {};
+    cmd.opcode = MMC_SEND_CSD;
+    cmd.flags = SCF_CMD_READ | SCF_CMD_ADTC | SCF_RSP_R1;
+    cmd.data = csd;
+    cmd.datalen = sizeof csd;
+    cmd.timeout_ms = 100u;
+    const bool reply = sdspi_host_do_transaction(mount.bus.device, &cmd) == ESP_OK &&
+                       cmd.response[0] == 0u;
+    bool nonzero = false;
+    bool nonerased = false;
+    for (uint8_t byte : csd) {
+        nonzero |= byte != 0u;
+        nonerased |= byte != 0xffu;
+    }
+    if (!card_removed(mount) && !(reply && nonzero && nonerased)) {
+        if (!exhausted && mount.write_probes == kAutoWriteProbes) {
+            od_log_warn("SD: write readiness unconfirmed; keeping socket power and SPI ownership");
+        }
+        return false;
+    }
+    mount.write_pending = false;
+    return true;
 }
 
-bool enter_spi(sdspi_dev_handle_t device)
+bool close_mount(CardMount &mount, CloseMode mode)
+{
+    if (!write_idle(mount, mode == CloseMode::Retry)) return false;
+    if (mount.disk != FF_DRV_NOT_USED) {
+        if (f_mount(nullptr, mount.drive, 0) != FR_OK) return false;
+        ff_diskio_unregister(mount.disk);
+        mount.disk = FF_DRV_NOT_USED;
+    }
+    return close_bus(mount.bus);
+}
+
+bool finish_mount(CloseMode mode = CloseMode::Normal)
+{
+    CardMount &mount = *s_mount;
+    if (mount.closing) return false;
+    mount.emergency |= mode == CloseMode::Emergency;
+    if (!mount.files_closed) {
+        mount.closing = true;
+        mount.clean = mode != CloseMode::Discard && !mount.emergency &&
+                      !card_removed(mount) && !mount.lost && !mount.io_failed;
+#if OD_SD_TRANSACTION_GUARD
+        if (mount.clean && mount.guarded) mount.clean = guard_same_card(mount);
+#endif
+        if (mount.clean) {
+            mount.clean = od_cardstore_before_unmount() && !mount.io_failed && !mount.lost;
+        }
+#if OD_SD_TRANSACTION_GUARD
+        if (mount.clean && mount.guarded) mount.clean = guard_same_card(mount);
+#endif
+        if (!mount.clean) {
+            poison(mount);
+            od_cardstore_discard_unmount();
+        }
+        mount.files_closed = true;
+        mount.closing = false;
+    }
+
+    if (!close_mount(mount, mode)) {
+        mount.clean = false;
+        poison(mount);
+        if (!mount.write_pending) s_release_retry_ms = od_hal_uptime_ms();
+        return false;
+    }
+    const bool clean = mount.clean && !card_removed(mount);
+    s_mount = nullptr;
+    delete &mount;
+#if OD_SD_TRANSACTION_GUARD
+    if (mode != CloseMode::Emergency && !disarm_guard_latch()) {
+        s_release_retry_ms = od_hal_uptime_ms();
+        return false;
+    }
+#endif
+    return clean;
+}
+
+bool enter_spi(sdspi_dev_handle_t device, bool &silent)
 {
     // sdspi emits 80 clocks with CS high before each CMD0. Some cards need CMD0 twice.
     sdmmc_command_t cmd = {};
@@ -606,8 +712,9 @@ bool enter_spi(sdspi_dev_handle_t device)
     (void)sdspi_host_do_transaction(device, &cmd);
     od_hal_delay_ms(20u);
     cmd.flags = SCF_CMD_BC | SCF_RSP_R1;
-    return sdspi_host_do_transaction(device, &cmd) == ESP_OK &&
-           cmd.response[0] == SD_SPI_R1_IDLE_STATE;
+    const esp_err_t result = sdspi_host_do_transaction(device, &cmd);
+    silent = result == ESP_ERR_TIMEOUT;
+    return result == ESP_OK && cmd.response[0] == SD_SPI_R1_IDLE_STATE;
 }
 
 void hold_pin(uint8_t pin, bool high)
@@ -621,8 +728,8 @@ void hold_pin(uint8_t pin, bool high)
 
 void od_sd_esp_reload()
 {
+    if (s_mount != nullptr || s_panel_bus.claimed) return;
 #if OD_SD_TRANSACTION_GUARD
-    if (s_guard_latch_held && s_mount != nullptr) return;
     if (!disarm_guard_latch()) {
         s_socket = nullptr;
         return;
@@ -651,6 +758,14 @@ void od_sd_esp_reload()
 
 void od_sd_esp_poll(uint32_t now_ms)
 {
+    bool release_pending = s_panel_bus.claimed || (s_mount != nullptr && s_mount->files_closed);
+#if OD_SD_TRANSACTION_GUARD
+    release_pending = release_pending || (s_guard_latch_held && s_mount == nullptr);
+#endif
+    if (release_pending && now_ms - s_release_retry_ms >= kPollMs) {
+        s_release_retry_ms = now_ms;
+        (void)od_sd_esp_quiesce();
+    }
 #if OD_SD_TRANSACTION_GUARD
     if (s_guard_latch_held) {
         if (s_mount != nullptr && s_mount->guarded) (void)guard_latch_live(*s_mount);
@@ -663,8 +778,11 @@ void od_sd_esp_poll(uint32_t now_ms)
     if (reading == s_sample && reading != s_stable) {
         if (s_stable != Detect::Unknown) {
             if (reading == Detect::Absent) {
-                ++s_card_changes;
-                if (s_mount != nullptr) s_mount->lost = true;
+                if (s_mount == nullptr) ++s_card_changes;
+                else {
+                    s_mount->removed = true;
+                    poison(*s_mount);
+                }
             }
             s_spi_ready = false;
         }
@@ -705,7 +823,7 @@ bool od_sd_esp_guarded()
 
 bool od_sd_esp_check_continuity()
 {
-    if (s_mount == nullptr || s_mount->io_failed || s_mount->lost) return false;
+    if (card_detect_lost() || s_mount->io_failed) return false;
 #if OD_SD_TRANSACTION_GUARD
     if (s_mount->guarded) return guard_same_card(*s_mount);
 #endif
@@ -715,6 +833,7 @@ bool od_sd_esp_check_continuity()
 bool od_sd_esp_guard_quiesce()
 {
 #if OD_SD_TRANSACTION_GUARD
+    if (s_mount != nullptr && s_mount->files_closed) return od_sd_esp_quiesce();
     return !od_sd_esp_guarded() && disarm_guard_latch();
 #else
     return true;
@@ -734,8 +853,16 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
         }
         return nullptr;
     }
-    if (s_mount != nullptr || opendisplay_display_spi_raw_is_open() ||
-        epdRefreshInProgress || (!store_transaction && (od_xfer_active() || od_display_active()))) {
+    if (s_panel_bus.claimed || opendisplay_display_spi_raw_is_open() || epdRefreshInProgress ||
+        (!store_transaction && (od_xfer_active() || od_display_active()))) {
+        return nullptr;
+    }
+    if (s_mount != nullptr) {
+        // A fresh mount request may revalidate an exhausted write. It cannot
+        // mount or modify media until a later request after confirmed release.
+        if (s_mount->files_closed) {
+            (void)finish_mount(CloseMode::Retry);
+        }
         return nullptr;
     }
 #if OD_SD_TRANSACTION_GUARD
@@ -849,42 +976,22 @@ cleanup:
     if (mount->guarded && no_store != nullptr && *no_store && !guard_same_card(*mount)) {
         *no_store = false;
     }
-    if (!close_mount(mount) && no_store != nullptr) *no_store = false;
-#else
-    (void)close_mount(mount);
 #endif
-    s_mount = nullptr;
+    s_mount = mount;
+    mount->files_closed = true;
+    if (!finish_mount() && no_store != nullptr) *no_store = false;
     return nullptr;
 }
 
-#if OD_SD_TRANSACTION_GUARD
-static bool finish_guarded(bool discard, bool drain_latch = true)
-{
-    CardMount &mount = *s_mount;
-    if (discard) poison(mount);
-    if (mount.closing) return false;
-    mount.closing = true;
-    if (guard_same_card(mount)) od_cardstore_before_unmount();
-    const bool continuous = guard_same_card(mount);
-    if (!continuous) od_cardstore_discard_unmount();
-    const bool closed = close_mount(&mount, drain_latch);
-    s_mount = nullptr;
-    if (!closed) s_spi_ready = false;
-    return continuous && closed;
-}
-#endif
-
 bool od_sd_esp_finish()
 {
+    if (s_mount != nullptr) return finish_mount();
 #if OD_SD_TRANSACTION_GUARD
-    if (s_mount == nullptr) return disarm_guard_latch();
-    if (s_mount->guarded) return finish_guarded(false);
-#else
-    if (s_mount == nullptr) return true;
+    if (!disarm_guard_latch()) {
+        s_release_retry_ms = od_hal_uptime_ms();
+        return false;
+    }
 #endif
-    od_cardstore_before_unmount();
-    (void)close_mount(s_mount);
-    s_mount = nullptr;
     return true;
 }
 
@@ -893,24 +1000,30 @@ void od_sd_esp_yield()
     (void)od_sd_esp_finish();
 }
 
+bool od_sd_esp_quiesce()
+{
+    (void)od_sd_esp_finish();
+    if (s_mount != nullptr) return false;
+#if OD_SD_TRANSACTION_GUARD
+    if (s_guard_latch_held) return false;
+#endif
+    if (close_bus(s_panel_bus)) return true;
+    s_release_retry_ms = od_hal_uptime_ms();
+    return false;
+}
+
 #if OD_SD_TRANSACTION_GUARD
 void od_sd_esp_discard_for_power_cut()
 {
     if (od_sd_esp_guarded()) {
-        (void)finish_guarded(true, false);
+        (void)finish_mount(CloseMode::Emergency);
     }
 }
 #endif
 
 void od_sd_esp_discard()
 {
-#if OD_SD_TRANSACTION_GUARD
-    if (od_sd_esp_guarded()) {
-        (void)finish_guarded(true);
-        return;
-    }
-#endif
-    od_sd_esp_yield();
+    if (s_mount != nullptr) (void)finish_mount(CloseMode::Discard);
 }
 
 void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
@@ -941,31 +1054,34 @@ bool od_sd_esp_mounted_present()
 
 bool od_sd_esp_transaction_active()
 {
-    return od_sd_esp_guarded() || (s_mount != nullptr && s_mount->transaction);
+    return s_mount != nullptr && !s_mount->files_closed &&
+           (s_mount->transaction || od_sd_esp_guarded());
 }
 
-void od_sd_esp_prepare_panel()
+bool od_sd_esp_prepare_panel()
 {
-    if (s_socket == nullptr) return;
-    od_sd_esp_yield();
-#if OD_SD_TRANSACTION_GUARD
-    if (!od_sd_esp_guard_quiesce()) return;
-#endif
+    if (!od_sd_esp_quiesce()) return false;
+    if (s_socket == nullptr) return true;
     idle_pins();
     if (!switched() && !(wired(s_socket->card_detect_pin) && s_spi_ready) && present_before_init()) {
         s_spi_ready = false;
         epdSessionForceOff();
-        CardBus bus;
         od_watchdog_app_service();
-        if (open_bus(bus) && enter_spi(bus.device)) {
-            note_spi_ready();
-        } else {
-            od_log_warn("SD: could not enter SPI mode before panel session");
+        bool silent = false;
+        const bool opened = open_bus(s_panel_bus);
+        const bool ready = opened && enter_spi(s_panel_bus.device, silent);
+        if (ready) note_spi_ready();
+        else od_log_warn("SD: could not enter SPI mode before panel session");
+        if (!close_bus(s_panel_bus)) {
+            s_release_retry_ms = od_hal_uptime_ms();
+            return false;
         }
-        close_bus(bus);
+        // An undetectable empty socket yields no response to CMD0.
+        if (!opened || (!ready && !(silent && !wired(s_socket->card_detect_pin)))) return false;
     }
     // The panel can drive MISO as soon as its CS is asserted.
     od_hal_gpio_config_input(s_socket->miso_pin, false, false);
+    return true;
 }
 
 bool od_sd_esp_cut_unprimed_native_panel()
@@ -986,10 +1102,7 @@ bool od_sd_esp_owns_idle_pin(uint8_t pin)
 
 void od_sd_esp_hold_for_sleep()
 {
-#if OD_SD_TRANSACTION_GUARD
-    if (!od_sd_esp_guard_quiesce()) return;
-#endif
-    if (s_socket == nullptr) return;
+    if (s_socket == nullptr || !od_sd_esp_quiesce()) return;
     if (switched()) hold_pin(s_socket->power_pin, s_socket->power_active == 0u);
     hold_pin(s_socket->cs_pin, !switched());
 #if !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP

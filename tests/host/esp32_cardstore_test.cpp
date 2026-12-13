@@ -1449,11 +1449,12 @@ void sleep_identity()
     changes = 0;
     const unsigned before = mounts;
     displayReloadStore(true);
-    assert(mounts == before);
-    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
-    assert(mounts == before + 1 && od_slideshow_panel_slot() == 3);
+    assert(mounts == before && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    assert(od_slideshow_cursor() == 3);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 3);
+    displayServicePendingSlot();
     assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
-    assert(draws == 1);
+    assert(draws == 2 && od_slideshow_panel_slot() == 3);
 
     put("/OD/004.ODF", image());
     ++changes;
@@ -1461,10 +1462,22 @@ void sleep_identity()
     displayServicePendingSlot();
     changes = 0;
     displayReloadStore(true);
+    assert(od_slideshow_cursor() == 4 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
     assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && od_slideshow_cursor() == 3);
     displayServicePendingSlot();
     assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && od_slideshow_cursor() == 4);
     displayServicePendingSlot();
+
+    // A replacement with the same FAT serial may have entirely different slots.
+    Volume replacement = card;
+    replacement.files.erase(slot3);
+    inserted = &replacement;
+    assert(playable(3));
+    const unsigned scans = directory_reads;
+    displayReloadStore(true);
+    assert(!playable(3) && playable(4) && directory_reads > scans);
+    assert(od_slideshow_cursor() == 4 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    inserted = &card;
     idle();
 }
 
@@ -1495,7 +1508,7 @@ void conflict_reload()
         globalConfig.flash_config_count = 2;
         displayReloadStore(retained);
         assert(!owns_bus());
-        assert(od_slideshow_panel_slot() == (retained ? 3u : OD_SLIDESHOW_NONE));
+        assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
 
         info_unmounted();
         expect(od_cmd_app_flash_list, {}, {255, 0x48});
@@ -1660,10 +1673,51 @@ void reset_store()
         if (directory_only) card.files.erase(slot3);
         // FatFs can ignore a failed secondary FAT or FSInfo write during unlink.
         ignored_unlink_error_call = call_count + (directory_only ? 4 : 3);
-        assert(od_store_esp_erase_partition() == directory_only);
-        assert(card.files.empty() && reset_warnings == (directory_only ? 0u : 1u));
+        assert(!od_store_esp_erase_partition());
+        assert(card.files.empty() && reset_warnings == 1u);
         idle();
         assert(od_store_esp_erase_partition());
+        idle();
+    }
+}
+
+void shutdown_failure()
+{
+    setup();
+    put(slot3, image());
+    put("/OD/004.ODF", image());
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    displayServicePendingSlot();
+    assert(od_slideshow_panel_slot() == 3);
+    fail_finish = true;
+    expect(od_cmd_app_flash_erase, {4}, {255, 0x49});
+    assert(!card.files.count("/OD/004.ODF") && card.files.count(slot3));
+    assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    idle();
+
+    fail_finish = false;
+    put("/OD/005.ODF", image());
+    assert(playable(5));
+
+    const Transfer direct{false};
+    setup();
+    preload();
+    assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+    fail_finish = true;
+    direct.end(0x74);
+    assert(card.files.at(slot3).data == image());
+    idle();
+
+    for (bool removed : {false, true}) {
+        setup();
+        preload();
+        assert(direct.start() == OD_CMD_OK && direct.data(true) == OD_CMD_OK);
+        const unsigned before = call_count;
+        if (removed) inserted = nullptr;
+        else fail_call = before + 1u;
+        assert(!od_sd_esp_finish() && !od_xfer_active());
+        assert(call_count == before + (removed ? 0u : 1u));
+        assert(card.files.at(slot3).data[0] == 0);
         idle();
     }
 }
@@ -1969,6 +2023,7 @@ int main(int argc, char **argv)
 #endif
     else if (test == "sleep_identity_dropped") sleep_identity_dropped();
     else if (test == "reset") reset_store();
+    else if (test == "shutdown_failure") shutdown_failure();
     else if (test == "interrupted") panel_interrupts_upload();
     else if (test == "read_only") erase_read_only();
     else if (test == "deferred_boot") deferred_boot();
@@ -2109,7 +2164,7 @@ void native_direct_refresh(int mode)
     assert(mode == 0 && drive_result == DriveResult::None && controller.cls == OD_CTRL_CLASS_PARALLEL);
     ++refresh_attempts;
 }
-void displayRailAcquire() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); }
+bool displayRailAcquire() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); return true; }
 void displayRailRelease(bool) {}
 void displayRailReleaseHold() { std::abort(); }
 

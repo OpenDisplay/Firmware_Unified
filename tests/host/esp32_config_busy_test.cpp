@@ -111,7 +111,8 @@ void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 
 bool od_xfer_owns_hardware(void) { return transfer; }
 bool od_store_storing(void) { return storing; }
-void od_cardstore_before_unmount() { assert(false); }
+bool od_cardstore_before_unmount() { std::abort(); }
+void od_cardstore_discard_unmount() { std::abort(); }
 bool od_store_esp_frame_fits(uint32_t) { return true; }
 void od_hal_delay_us(uint32_t) { std::abort(); }
 int od_hal_gpio_read(uint8_t) { std::abort(); }
@@ -211,7 +212,7 @@ bool native_partial_refresh(int) { assert(false); return false; }
 bool native_drive_refresh(uint8_t, uint8_t) { assert(false); return false; }
 bool native_wait_refresh(int) { assert(false); return false; }
 void native_direct_refresh(int) { assert(false); }
-void displayRailAcquire(void) { assert(false); }
+bool displayRailAcquire(void) { std::abort(); }
 void displayRailRelease(bool) { assert(false); }
 void displayRailReleaseHold(void) { assert(false); }
 

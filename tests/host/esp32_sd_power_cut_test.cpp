@@ -29,13 +29,18 @@ unsigned discards;
 unsigned failures;
 unsigned waits;
 unsigned feeds;
+unsigned quiesce_attempts;
+uint32_t now;
+bool controlled;
+bool held;
 
 void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
 {
     dff = flip_flop;
     guarded = card_mounted;
     data_low = rail_cut = latch_held = drained = isolated = sleeping = false;
-    discards = waits = feeds = 0u;
+    discards = waits = feeds = quiesce_attempts = 0u;
+    controlled = false;
     failures = drain_failures;
     globalConfig.system_config.device_flags = dff ? OD_DEVICE_FLAG_PWR_LATCH_DFF : OD_DEVICE_FLAG_PWR_LATCH;
     globalConfig.system_config.pwr_pin_2 = latch_pin;
@@ -48,6 +53,34 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
     assert(sleeping == !dff);
     assert(discards == static_cast<unsigned>(card_mounted));
     assert(waits == drain_failures && feeds == waits);
+    assert(quiesce_attempts == 0u);
+}
+
+void test_button_retry()
+{
+    dff = false;
+    guarded = controlled = true;
+    data_low = rail_cut = latch_held = drained = isolated = sleeping = held = false;
+    failures = discards = quiesce_attempts = now = 0u;
+    globalConfig.system_config.device_flags = OD_DEVICE_FLAG_PWR_LATCH;
+
+    powerButtonPoll();
+    held = true;
+    powerButtonPoll();
+    now = 2999u;
+    powerButtonPoll();
+    assert(!rail_cut && quiesce_attempts == 0u);
+
+    now = 3000u;
+    powerButtonPoll();
+    assert(guarded && !rail_cut && !data_low && quiesce_attempts == 1u);
+
+    if (setjmp(sleep_exit) == 0) {
+        powerButtonPoll();
+        assert(false);
+    }
+    assert(!guarded && discards == 0u && quiesce_attempts == 2u);
+    assert(rail_cut && latch_held && drained && isolated && sleeping);
 }
 }
 
@@ -58,6 +91,14 @@ void od_sd_esp_discard_for_power_cut()
         ++discards;
         guarded = false;
     }
+}
+
+bool od_sd_esp_quiesce()
+{
+    assert(controlled && guarded && !rail_cut && !data_low);
+    if (++quiesce_attempts == 1u) return false;
+    guarded = held = false;
+    return true;
 }
 
 bool od_sd_esp_guard_quiesce()
@@ -90,7 +131,7 @@ void od_hal_delay_us(uint32_t us)
 
 uint32_t od_hal_uptime_ms()
 {
-    return 0u;
+    return now;
 }
 
 void od_hal_gpio_config_output(uint8_t pin, bool high)
@@ -120,7 +161,7 @@ void od_hal_gpio_config_input(uint8_t pin, bool pull_up, bool pull_down)
 int od_hal_gpio_read(uint8_t pin)
 {
     assert(pin == clock_or_button_pin);
-    return 1;
+    return held ? 0 : 1;
 }
 
 esp_err_t gpio_hold_dis(gpio_num_t pin)
@@ -168,4 +209,5 @@ int main()
     run(false, false, 0u);
     run(false, true, 2u);
     run(true, true, 2u);
+    test_button_retry();
 }
