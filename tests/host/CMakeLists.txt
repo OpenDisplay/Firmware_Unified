@@ -1062,6 +1062,17 @@ add_library(od_session_fake STATIC session_fake.c sec2_client.c sec2_client_disp
 target_link_libraries(od_session_fake PUBLIC od_shared OpenSSL::Crypto)
 target_include_directories(od_session_fake PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
+# Exercise the opt-in guard over the real SEC2 gate, session and response queue.
+add_executable(od_imgstore_reinit_test imgstore_recovery_test.c
+    ${OD_SHARED_SOURCES_APP_RAW_RECOVERY}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_sec2.c
+    sec2_client_direct.c nvs_empty_test_stub.c od_log_test_stub.c)
+target_compile_definitions(od_imgstore_reinit_test PRIVATE OD_RAW_REINIT=1)
+target_link_libraries(od_imgstore_reinit_test od_session_fake)
+add_test(NAME imgstore_reinit COMMAND od_imgstore_reinit_test)
+
 add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
