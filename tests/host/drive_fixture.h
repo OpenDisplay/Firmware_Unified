@@ -56,6 +56,8 @@ static unsigned fx_nvs_reads;
 static int      fx_nvs_fail_after = -1;   /* fail the Nth read from now (0 = next), -1 never */
 static bool     fx_nvs_write_fail;        /* next write returns EIO, medium untouched */
 static unsigned fx_nvs_writes;
+static void   (*fx_nvs_after_read)(void);
+static void   (*fx_nvs_before_write)(void);
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
 
@@ -85,6 +87,11 @@ int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
         return OD_HAL_NVS_E2BIG;
     }
     memcpy(buf, fx_nvs + offset, len);
+    if (fx_nvs_after_read != NULL) {
+        void (*hook)(void) = fx_nvs_after_read;
+        fx_nvs_after_read = NULL;
+        hook();
+    }
     return OD_HAL_NVS_OK;
 }
 
@@ -97,6 +104,11 @@ int od_hal_nvs_write(const void *record, uint32_t len)
     }
     if (len > FX_NVS_CAP) {
         return OD_HAL_NVS_EIO;
+    }
+    if (fx_nvs_before_write != NULL) {
+        void (*hook)(void) = fx_nvs_before_write;
+        fx_nvs_before_write = NULL;
+        hook();
     }
     memcpy(fx_nvs, record, len);
     fx_nvs_len = len;

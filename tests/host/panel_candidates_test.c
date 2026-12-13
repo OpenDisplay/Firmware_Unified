@@ -468,6 +468,14 @@ static void check_overflow(void)
     CHECK(od_cfg_index_build() == OD_CFG_INDEX_MAX - 2);
     CHECK(od_cfg_alt_slot_limit(0) == 0);
     CHECK(od_cfg_alt_slot_limit(1) == 0);
+    od_cfg_index_inspection_t result;
+    od_cfg_index_build_checked(0u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow && result.alternate_dropped);
+    CHECK(!result.default_drive_dropped && result.candidate.len == sizeof(sticky_probe));
+    od_cfg_index_build_checked(1u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow && result.alternate_dropped);
+    od_cfg_index_build_checked(2u, OD_CFG_LUT_MATCH_SLOT_ID, &result);
+    CHECK(result.status == OD_CFG_WALK_COMPLETE && result.overflow && !result.alternate_dropped);
     const od_cfg_entry_t *panel_entry = od_cfg_alt_entry(2, 0);
     const od_cfg_entry_t *mode_entry = od_cfg_alt_entry(2, 1);
     CHECK(panel_entry != NULL && panel_entry->type == OD_PKT_DISPLAY_PANEL);
