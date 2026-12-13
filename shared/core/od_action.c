@@ -328,6 +328,9 @@ static void temp_poll(uint32_t now_ms)
 static void reload(bool reset_slideshow, uint32_t now_ms)
 {
     const uint32_t key = od_action_app_lock();
+#if OD_STORE_ORDERED_NAV
+    reset_slideshow = reset_slideshow && od_slideshow_legacy_mode();
+#endif
     invalidate(reset_slideshow);
     timer_restart(now_ms);
     s_run.timer_minutes = 0u;

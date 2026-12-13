@@ -36,7 +36,9 @@ enum { OD_STORE_INDEX_DETAIL_SIZE = 18u };
  * Proof is a nonzero boot-local incarnation for the independently verified physical medium,
  * layout and configuration at this location. Invalidate it before publishing replacement,
  * deconfiguration, reset or uncertain continuity. Never reuse it at this location after
- * invalidation. Zero gives no authority; use it when continuity cannot be proven. Flags
+ * invalidation. After detecting STALE, retire the rejected proof from cached and ordinary
+ * snapshots so STORE INFO cannot issue it again. Publish a fresh proof only after independent
+ * read-only requalification. Zero gives no authority; use it when continuity cannot be proven. Flags
  * SLOT_LIST, SLOT_DETAIL and ADOPTED denote actual read operations and durable adoption evidence.
  * RESET_REPORT can be enabled only with a durable reader satisfying the canonical owner rules. */
 const od_store_registry_t *od_store_inventory_app_registry(void);

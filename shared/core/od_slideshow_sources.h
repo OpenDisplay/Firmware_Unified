@@ -78,7 +78,9 @@ void od_slideshow_sources_unclaim(void);
 bool od_slideshow_sources_tag(const uint8_t key[16], uint8_t origin, uint16_t gen,
                               od_span_t payload, uint8_t out[16]);
 
-/* Status observes cached navigation and medium evidence. Zero proof marks an unknown
+/* The shared runner provides these callbacks with OD_STORE_ORDERED_NAV. A preference-only
+ * build supplies its own; the registry and medium access remain adapter hooks in either build.
+ * Status observes cached navigation and medium evidence. Zero proof marks an unknown
  * identity. Use store adapter mutation notifications to expire affected evidence after
  * a definite or uncertain slot change, including a single-slot erase. The snapshot and
  * registry reads run in the same serialized context.

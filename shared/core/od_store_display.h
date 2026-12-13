@@ -21,6 +21,9 @@ typedef struct {
     uint32_t digest;
     uint32_t fingerprint;
     uint8_t role;
+#if OD_STORE_ORDERED_NAV
+    uint64_t incarnation;
+#endif
 } od_store_display_identity_t;
 
 typedef struct {
@@ -46,6 +49,31 @@ void od_store_display_drop(void);
 void od_store_display_invalidate(uint8_t store_id, uint64_t proof);
 void od_store_display_forget_glass(void);
 bool od_store_display_glass(od_store_display_identity_t *out);
+
+#if OD_STORE_ORDERED_NAV
+bool od_store_display_busy(void);
+bool od_store_display_proof_invalidated(uint8_t store_id, uint64_t proof);
+bool od_store_display_identity_equal(const od_store_display_identity_t *a,
+                                     const od_store_display_identity_t *b);
+uint8_t od_store_display_cached(const od_store_binding_t *binding,
+                                od_store_inventory_snapshot_t *out);
+/* Search an already qualified range under one read lease. A conflict means there
+ * were no matching playable candidates. All other errors stop selection. */
+uint8_t od_store_display_find(const od_store_binding_t *binding,
+                              const od_store_inventory_snapshot_t *snapshot,
+                              uint8_t first, uint8_t end,
+                              const od_store_display_identity_t *expected,
+                              const od_store_display_identity_t *excluded,
+                              od_store_display_request_t *out);
+bool od_store_display_identify_legacy(uint8_t slot, od_store_display_identity_t *out);
+bool od_store_display_reprove(const od_store_binding_t *binding,
+                              const od_store_inventory_snapshot_t *snapshot,
+                              const od_store_display_identity_t *image);
+void od_store_display_note_glass(const od_store_display_identity_t *image);
+/* Use slot == OD_SLIDESHOW_NONE to invalidate a whole store and proof == 0 to
+ * match any proof at that location. */
+void od_store_display_invalidate_slot(uint8_t store_id, uint64_t proof, uint8_t slot);
+#endif
 
 /* A pending legacy draw owns the queue until consumed or replaced by another legacy draw. */
 bool od_store_display_app_legacy_pending(void);

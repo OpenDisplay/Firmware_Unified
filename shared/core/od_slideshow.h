@@ -3,12 +3,19 @@
 
 #include "od_caps.h"
 #include "od_store.h"
+#if OD_STORE_ORDERED_NAV
+#include "od_store_display.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define OD_SLIDESHOW_NONE 0xFFu
+
+#ifndef OD_SLIDESHOW_HISTORY
+#define OD_SLIDESHOW_HISTORY 8u
+#endif
 
 #if OD_CAP_SLIDESHOW
 #ifdef OD_SLIDESHOW_STORAGE
@@ -51,11 +58,48 @@ void od_slideshow_observe_identity(uint8_t slot, const od_slideshow_identity_t *
 #endif
 
 void od_slideshow_note_slot(uint8_t slot);
+#if OD_STORE_ORDERED_NAV
+/* Action-table reload can discard unqualified legacy navigation. Ordered entries
+ * expire through store and slot invalidation when their layout or media changes. */
+bool od_slideshow_legacy_mode(void);
+bool od_slideshow_know_mode(void);
+void od_slideshow_note_qualified(const od_store_display_identity_t *image);
+void od_slideshow_invalidate_qualified(uint8_t store_id, uint64_t proof, uint8_t slot,
+                                       bool glass_invalidated);
+
+typedef struct {
+    uint64_t incarnation;
+    uint32_t digest;
+    uint32_t fingerprint;
+    od_store_ref_t ref;
+    uint8_t role;
+} od_slideshow_retained_ref_t;
+
+typedef struct {
+    od_slideshow_retained_ref_t cursor;
+    od_slideshow_retained_ref_t glass;
+    od_slideshow_retained_ref_t history[OD_SLIDESHOW_HISTORY - 1u];
+    uint8_t version;
+    uint8_t mode;
+    uint8_t depth;
+} od_slideshow_retained_t;
+
+/* Serialize with navigation and storage at sleep and wake. Restore re-proves each
+ * adopted incarnation independently before using its current boot-local proof. */
+bool od_slideshow_save_qualified(od_slideshow_retained_t *out);
+bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record);
+
+/* Called under read ownership of a freshly proven medium and layout. Return the
+ * durable nonce from the matching adoption record, or zero for unproven evidence. */
+uint64_t od_slideshow_app_incarnation(const od_store_binding_t *binding, uint64_t proof);
+#endif
 /* Call with false at the start of any refresh. Call with true only after all
  * passes of a stored frame have succeeded, with the digest of that frame. */
 void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest);
 /* Legacy ordinary-slot observation. Group-aware backends report a head via observe_identity. */
 void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata);
+/* With ordered navigation, report mutations from the serialized main loop before
+ * publishing changes to the medium or touching a slot that may be overwritten. */
 void od_slideshow_slot_changed(uint8_t slot);
 void od_slideshow_media_changed(void);
 void od_slideshow_reset(void);

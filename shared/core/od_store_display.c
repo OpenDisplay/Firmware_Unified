@@ -12,6 +12,10 @@
 #include <stdatomic.h>
 #include <stddef.h>
 
+#if OD_STORE_ORDERED_NAV
+#include "od_slideshow_sources.h"
+#endif
+
 /* Indexed SLOT_DETAIL starts at the echoed index (byte 2 of 0x004E). */
 enum {
     DETAIL_INDEX = 0u,
@@ -34,6 +38,47 @@ static od_store_display_identity_t s_glass;
 static atomic_bool s_glass_known;
 static const od_store_display_identity_t *s_active;
 static bool s_active_invalidated;
+
+#if OD_STORE_ORDERED_NAV
+/* Cached inventory may lag a live continuity failure. A rejected proof is unusable
+ * until the adapter publishes fresh evidence for that location. */
+static struct {
+    uint64_t proof;
+    uint8_t store_id;
+} s_stale[OD_STORE_REGISTRY_MAX];
+
+bool od_store_display_proof_invalidated(uint8_t store_id, uint64_t proof)
+{
+    for (uint8_t i = 0u; i < OD_STORE_REGISTRY_MAX; ++i) {
+        if (proof != 0u && s_stale[i].proof == proof && s_stale[i].store_id == store_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void forget_proof(uint8_t store_id, uint64_t proof)
+{
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    if (od_store_registry_find(registry, store_id) == NULL) {
+        return;
+    }
+    uint8_t free_entry = OD_STORE_REGISTRY_MAX;
+    for (uint8_t i = 0u; i < OD_STORE_REGISTRY_MAX; ++i) {
+        if (s_stale[i].proof != 0u && s_stale[i].store_id == store_id) {
+            free_entry = i;
+            break;
+        }
+        if (s_stale[i].proof == 0u || od_store_registry_find(registry, s_stale[i].store_id) == NULL) {
+            free_entry = i;
+        }
+    }
+    if (free_entry < OD_STORE_REGISTRY_MAX) {
+        s_stale[free_entry].proof = proof;
+        s_stale[free_entry].store_id = store_id;
+    }
+}
+#endif
 
 static uint32_t read32(const uint8_t *p)
 {
@@ -73,7 +118,8 @@ static uint8_t check_store(const od_store_inventory_snapshot_t *snapshot, uint64
 }
 
 static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
-                          od_store_display_request_t *request)
+                          od_store_display_request_t *request, bool match_identity,
+                          bool require_eligible)
 {
     od_store_display_identity_t *image = &request->image;
     const uint8_t index = image->ref.slot;
@@ -85,9 +131,14 @@ static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
         if (!od_store_inventory_app_slot(index, &slot)) {
             return OD_ERR_STORE_IO;
         }
-        if (slot.state != OD_SLOT_VALID || slot.digest != image->digest || image->fingerprint != 0u) {
+        if (slot.state != OD_SLOT_VALID || (match_identity &&
+            (slot.digest != image->digest || image->fingerprint != 0u))) {
             return OD_ERR_STORE_CONFLICT;
         }
+#if OD_STORE_ORDERED_NAV
+        image->digest = slot.digest;
+        image->fingerprint = 0u;
+#endif
         image->role = OD_STORE_DISPLAY_ORDINARY;
         request->passes = 1u;
         return 0u;
@@ -100,21 +151,27 @@ static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
     const uint8_t role = detail[DETAIL_ROLE] & 3u;
     const uint8_t availability = detail[DETAIL_AVAILABILITY];
     const uint8_t passes = detail[DETAIL_PASSES];
+    const uint32_t digest = read32(detail + DETAIL_DIGEST);
+    const uint32_t fingerprint = read32(detail + DETAIL_FINGERPRINT);
     if (detail[DETAIL_STATE] != OD_SLOT_VALID || detail[DETAIL_HEAD] != index ||
         role > OD_STORE_DISPLAY_HEAD || passes == 0u || passes > OD_EPD_MAX_PASSES ||
-        read32(detail + DETAIL_DIGEST) != image->digest ||
-        read32(detail + DETAIL_FINGERPRINT) != image->fingerprint ||
-        (role == OD_STORE_DISPLAY_ORDINARY && (image->fingerprint != 0u || passes != 1u))) {
+        (match_identity && (digest != image->digest || fingerprint != image->fingerprint)) ||
+        (role == OD_STORE_DISPLAY_ORDINARY && (fingerprint != 0u || passes != 1u))) {
         return OD_ERR_STORE_CONFLICT;
     }
-    if (availability >= DETAIL_OUTSIDE_WINDOW && availability <= DETAIL_STAGING_SHORT) {
+    if (require_eligible && availability >= DETAIL_OUTSIDE_WINDOW &&
+        availability <= DETAIL_STAGING_SHORT) {
         return OD_ERR_STORE_UNAVAILABLE;
     }
-    if (availability != DETAIL_ELIGIBLE &&
+    if (require_eligible && availability != DETAIL_ELIGIBLE &&
         (availability != DETAIL_READ_ONLY || role != OD_STORE_DISPLAY_ORDINARY)) {
         return OD_ERR_STORE_CONFLICT;
     }
     image->role = role;
+#if OD_STORE_ORDERED_NAV
+    image->digest = digest;
+    image->fingerprint = fingerprint;
+#endif
     request->passes = passes;
     return 0u;
 }
@@ -134,6 +191,11 @@ uint8_t od_store_display_admit(const od_store_binding_t *binding,
                                uint8_t slot, uint32_t digest, uint32_t fingerprint,
                                uint16_t reply_budget, od_store_display_request_t *out)
 {
+#if OD_STORE_ORDERED_NAV
+    if (od_store_display_proof_invalidated(binding->id, snapshot->proof)) {
+        return OD_ERR_STORE_STALE;
+    }
+#endif
     uint8_t error = check_store(snapshot, snapshot->proof);
     if (error != 0u) {
         return error;
@@ -144,6 +206,11 @@ uint8_t od_store_display_admit(const od_store_binding_t *binding,
     if (slot >= snapshot->slot_count) {
         return OD_ERR_STORE_CONFLICT;
     }
+#if OD_STORE_ORDERED_NAV
+    if (!od_slideshow_know_mode()) {
+        return OD_ERR_STORE_IO;
+    }
+#endif
     error = od_store_inventory_app_open(binding, snapshot->proof);
     if (error != 0u) {
         return error;
@@ -153,19 +220,175 @@ uint8_t od_store_display_admit(const od_store_binding_t *binding,
         .image = { .ref = { binding->id, slot }, .proof = snapshot->proof,
                    .digest = digest, .fingerprint = fingerprint },
     };
-    error = read_image(snapshot, &request);
+    error = read_image(snapshot, &request, true, true);
     if (error == 0u) {
         error = od_store_display_app_check(&request.image);
     }
     if (error == 0u && reply_budget < DISPLAY_ACK_SIZE) {
         error = OD_ERR_STORE_MTU;
     }
+#if OD_STORE_ORDERED_NAV
+    if (error == 0u) {
+        request.image.incarnation = od_slideshow_app_incarnation(binding, snapshot->proof);
+    }
+#endif
     error = close_store(error, &request.image);
     if (error == 0u) {
         *out = request;
     }
     return error;
 }
+
+#if OD_STORE_ORDERED_NAV
+bool od_store_display_busy(void)
+{
+    return od_store_display_pending() || busy();
+}
+
+bool od_store_display_identity_equal(const od_store_display_identity_t *a,
+                                     const od_store_display_identity_t *b)
+{
+    return a->proof != 0u && a->proof == b->proof && a->ref.store_id == b->ref.store_id &&
+           a->ref.slot == b->ref.slot && a->role == b->role && a->digest == b->digest &&
+           a->fingerprint == b->fingerprint;
+}
+
+uint8_t od_store_display_cached(const od_store_binding_t *binding,
+                                od_store_inventory_snapshot_t *out)
+{
+    if (binding == NULL) {
+        return OD_ERR_STORE_UNKNOWN_STORE;
+    }
+    const uint8_t error = od_store_inventory_app_cached_snapshot(binding, out);
+    if (error != 0u) {
+        return error;
+    }
+    if (out->proof == 0u || od_store_display_proof_invalidated(binding->id, out->proof)) {
+        return OD_ERR_STORE_UNAVAILABLE;
+    }
+    return check_store(out, out->proof);
+}
+
+uint8_t od_store_display_find(const od_store_binding_t *binding,
+                              const od_store_inventory_snapshot_t *snapshot,
+                              uint8_t first, uint8_t end,
+                              const od_store_display_identity_t *expected,
+                              const od_store_display_identity_t *excluded,
+                              od_store_display_request_t *out)
+{
+    od_store_display_request_t request = {
+        .image = { .ref = { binding->id, first }, .proof = snapshot->proof },
+    };
+    if (od_store_display_busy()) {
+        return OD_ERR_STORE_BUSY;
+    }
+    uint8_t error = od_store_inventory_app_open(binding, snapshot->proof);
+    if (error != 0u) {
+        if (error == OD_ERR_STORE_STALE) {
+            od_store_display_invalidate(binding->id, snapshot->proof);
+        }
+        return error == OD_ERR_STORE_CONFLICT ? OD_ERR_STORE_IO : error;
+    }
+
+    error = OD_ERR_STORE_CONFLICT;
+    for (uint8_t slot = first; slot < end; ++slot) {
+        request.image.ref.slot = slot;
+        error = read_image(snapshot, &request, false, true);
+        if (error == 0u &&
+            ((expected != NULL && !od_store_display_identity_equal(&request.image, expected)) ||
+             (excluded != NULL && od_store_display_identity_equal(&request.image, excluded)))) {
+            error = OD_ERR_STORE_CONFLICT;
+        }
+        if (error == 0u) {
+            error = od_store_display_app_check(&request.image);
+        }
+        if (error != OD_ERR_STORE_CONFLICT && error != OD_ERR_STORE_UNAVAILABLE) {
+            break;
+        }
+        error = OD_ERR_STORE_CONFLICT;
+    }
+    if (error == 0u) {
+        request.image.incarnation = od_slideshow_app_incarnation(binding, snapshot->proof);
+    }
+    /* A failed close takes precedence even if no candidate passed. */
+    const uint8_t close_error = close_store(0u, &request.image);
+    if (close_error != 0u) {
+        error = close_error == OD_ERR_STORE_CONFLICT ? OD_ERR_STORE_IO : close_error;
+    }
+    if (error == 0u) {
+        *out = request;
+    } else if (error == OD_ERR_STORE_STALE) {
+        od_store_display_invalidate(binding->id, snapshot->proof);
+    }
+    return error;
+}
+
+bool od_store_display_identify_legacy(uint8_t slot, od_store_display_identity_t *out)
+{
+    const od_store_binding_t *binding = od_store_registry_legacy(od_store_inventory_app_registry());
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    *out = (od_store_display_identity_t){ 0 };
+    if (binding == NULL || od_store_inventory_app_cached_snapshot(binding, &snapshot) != 0u ||
+        snapshot.proof == 0u || od_store_display_proof_invalidated(binding->id, snapshot.proof) ||
+        (snapshot.flags & OD_STORE_FLAG_ADOPTED) == 0u ||
+        (snapshot.flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) == 0u ||
+        (snapshot.state != OD_STORE_STATE_AVAILABLE && snapshot.state != OD_STORE_STATE_READ_ONLY) ||
+        slot >= snapshot.slot_count || snapshot.slot_count > OD_FLASH_SLOT_COUNT_MAX) {
+        return false;
+    }
+    const uint8_t open_error = od_store_inventory_app_open(binding, snapshot.proof);
+    if (open_error != 0u) {
+        if (open_error == OD_ERR_STORE_STALE) {
+            od_store_display_invalidate(binding->id, snapshot.proof);
+        }
+        return false;
+    }
+    od_store_display_request_t request = {
+        .image = { .ref = { binding->id, slot }, .proof = snapshot.proof },
+    };
+    const uint8_t error = read_image(&snapshot, &request, false, false);
+    if (error == 0u) {
+        request.image.incarnation = od_slideshow_app_incarnation(binding, snapshot.proof);
+    }
+    if (close_store(error, &request.image) != 0u) {
+        return false;
+    }
+    *out = request.image;
+    return true;
+}
+
+bool od_store_display_reprove(const od_store_binding_t *binding,
+                              const od_store_inventory_snapshot_t *snapshot,
+                              const od_store_display_identity_t *image)
+{
+    if (image->proof == 0u || image->proof != snapshot->proof || image->incarnation == 0u ||
+        od_store_display_proof_invalidated(binding->id, image->proof) ||
+        snapshot->slot_count > OD_FLASH_SLOT_COUNT_MAX ||
+        (snapshot->state != OD_STORE_STATE_AVAILABLE && snapshot->state != OD_STORE_STATE_READ_ONLY) ||
+        (snapshot->flags & OD_STORE_FLAG_ADOPTED) == 0u ||
+        (snapshot->flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) == 0u) {
+        return false;
+    }
+    const uint8_t error = od_store_inventory_app_open(binding, image->proof);
+    if (error != 0u) {
+        if (error == OD_ERR_STORE_STALE) {
+            od_store_display_invalidate(binding->id, image->proof);
+        }
+        return false;
+    }
+    od_store_display_request_t current = { .image = *image };
+    const bool matches = od_slideshow_app_incarnation(binding, image->proof) == image->incarnation &&
+                         read_image(snapshot, &current, true, false) == 0u &&
+                         current.image.role == image->role;
+    return close_store(0u, image) == 0u && matches;
+}
+
+void od_store_display_note_glass(const od_store_display_identity_t *image)
+{
+    s_glass = *image;
+    atomic_store_explicit(&s_glass_known, true, memory_order_relaxed);
+}
+#endif
 
 static void complete(void)
 {
@@ -180,7 +403,9 @@ void od_store_display_queue(const od_store_display_request_t *request)
         complete();
     }
     s_pending = *request;
-#if OD_CAP_SLIDESHOW
+#if OD_STORE_ORDERED_NAV
+    od_slideshow_note_qualified(&request->image);
+#elif OD_CAP_SLIDESHOW
     const od_store_binding_t *legacy = od_store_registry_legacy(od_store_inventory_app_registry());
     if (legacy != NULL && legacy->id == request->image.ref.store_id) {
         od_slideshow_note_slot(request->image.ref.slot);
@@ -215,11 +440,41 @@ bool od_store_display_glass(od_store_display_identity_t *out)
     return true;
 }
 
+#if OD_STORE_ORDERED_NAV
+static bool affected(const od_store_display_identity_t *image, uint8_t store_id,
+                     uint64_t proof, uint8_t slot)
+{
+    return image->proof != 0u && image->ref.store_id == store_id &&
+           (proof == 0u || image->proof == proof) &&
+           (slot == OD_SLIDESHOW_NONE || image->ref.slot == slot);
+}
+
+void od_store_display_invalidate_slot(uint8_t store_id, uint64_t proof, uint8_t slot)
+{
+    if (s_active != NULL && affected(s_active, store_id, proof, slot)) {
+        s_active_invalidated = true;
+    }
+    if (affected(&s_pending.image, store_id, proof, slot)) {
+        od_store_display_drop();
+    }
+    const bool glass_invalidated = atomic_load_explicit(&s_glass_known, memory_order_relaxed) &&
+                                   affected(&s_glass, store_id, proof, slot);
+    if (glass_invalidated) {
+        od_store_display_forget_glass();
+    }
+    od_slideshow_invalidate_qualified(store_id, proof, slot, glass_invalidated);
+}
+#endif
+
 void od_store_display_invalidate(uint8_t store_id, uint64_t proof)
 {
     if (proof == 0u) {
         return;
     }
+#if OD_STORE_ORDERED_NAV
+    forget_proof(store_id, proof);
+    od_store_display_invalidate_slot(store_id, proof, OD_SLIDESHOW_NONE);
+#else
     if (s_active != NULL && s_active->ref.store_id == store_id && s_active->proof == proof) {
         s_active_invalidated = true;
     }
@@ -236,13 +491,14 @@ void od_store_display_invalidate(uint8_t store_id, uint64_t proof)
         }
 #endif
     }
+#endif
 }
 
 static bool unchanged(const od_store_inventory_snapshot_t *snapshot,
                       const od_store_display_request_t *request)
 {
     od_store_display_request_t current = *request;
-    return read_image(snapshot, &current) == 0u && current.image.role == request->image.role &&
+    return read_image(snapshot, &current, true, true) == 0u && current.image.role == request->image.role &&
            current.passes == request->passes;
 }
 
