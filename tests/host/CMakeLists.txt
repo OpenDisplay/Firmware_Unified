@@ -1865,7 +1865,7 @@ target_compile_options(od_esp32_cardstore_test PRIVATE -ffunction-sections -fdat
 target_link_options(od_esp32_cardstore_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_esp32_cardstore_test PRIVATE od_shared)
 foreach(card_test IN ITEMS list upload display cache remount sleep_identity sleep_identity_dropped
-                           reset interrupted deferred_boot read_only display_heap
+                           reset interrupted deferred_boot read_only display_heap slideshow_heap
                            cache_payload_error cache_listed_slot cache_many_read_errors)
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
 endforeach()

@@ -16,8 +16,6 @@
 
 static uint8_t s_backend;
 static uint32_t s_frame_size;
-static const od_store_info_t s_unmounted = {};
-static const od_store_info_t s_sd_unmounted = {false, 0, OD_FLASH_BACKEND_SD_CARD, 0, 0};
 
 bool od_store_esp_frame_fits(uint32_t size)
 {
@@ -55,7 +53,7 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
     }
 
     uint8_t odf[OD_ODF_HEADER_SIZE];
-    if (config.display_count != 0u && od_store_esp_frame_fits(frame_size) &&
+    if (config.display_count != 0u && frame_size != 0u &&
         od_odf_build(&config.displays[0], 0u, od_mut_span_make(odf, sizeof odf))) {
         const uint32_t identity = od_odf_identity_crc(od_span_make(odf, sizeof odf));
         if (od_imgstore_mount(nullptr, identity, frame_size)) {
@@ -98,11 +96,7 @@ bool od_store_esp_erase_partition(void)
 
 const od_store_info_t *od_store_status(void)
 {
-    if (s_backend == OD_FLASH_BACKEND_SD_CARD) {
-        return od_store_storing() || od_store_esp_frame_fits(s_frame_size) ? od_cardstore_status() : &s_sd_unmounted;
-    }
-    const od_store_info_t *info = od_imgstore_status();
-    return info->mounted && od_store_esp_frame_fits(s_frame_size) ? info : &s_unmounted;
+    return s_backend == OD_FLASH_BACKEND_SD_CARD ? od_cardstore_status() : od_imgstore_status();
 }
 
 bool od_store_storing(void)
@@ -143,10 +137,13 @@ bool od_store_erase_all(void)
 bool od_store_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
                     uint8_t passes, uint32_t payload_len)
 {
-    if (s_backend == OD_FLASH_BACKEND_SD_CARD) {
-        return od_store_esp_frame_fits(payload_len) && od_cardstore_begin(index, payload_len);
+    if (!od_store_esp_frame_fits(payload_len)) {
+        return false;
     }
-    return od_store_status()->mounted && payload_len == s_frame_size &&
+    if (s_backend == OD_FLASH_BACKEND_SD_CARD) {
+        return od_cardstore_begin(index, payload_len);
+    }
+    return od_imgstore_status()->mounted && payload_len == s_frame_size &&
            od_imgstore_begin(index, w, h, scheme, passes, payload_len);
 }
 

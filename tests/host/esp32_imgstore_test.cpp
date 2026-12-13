@@ -23,6 +23,7 @@
 #include "od_imgstore.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstring>
 
@@ -42,8 +43,8 @@ static unsigned partition_erases;
 static unsigned watchdog_services;
 static size_t internal_available = payload_size;
 static size_t psram_available;
-static uint8_t info_reply[13];
-static uint16_t info_len;
+static uint8_t store_reply[OD_TX_FRAME_MAX];
+static uint16_t reply_len;
 
 static unsigned slot_draws;
 static bool slot_pending;
@@ -74,9 +75,9 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 od_txq_status_t od_reply(od_tx_reservation_t *, const od_reply_t *,
                          const uint8_t *frame, uint16_t len)
 {
-    assert(len <= sizeof info_reply);
-    info_len = len;
-    std::memcpy(info_reply, frame, len);
+    assert(len <= sizeof store_reply);
+    reply_len = len;
+    std::memcpy(store_reply, frame, len);
     return OD_TXQ_OK;
 }
 
@@ -298,7 +299,7 @@ static void test_esp_store()
     const auto ctx = od_test_cmd_ctx({OD_ORIGIN_BLE, 1}, &reservation, 2, false);
     const auto empty = od_span_make(nullptr, 0);
     assert(od_cmd_app_flash_info(&ctx, empty) == OD_CMD_OK);
-    assert(info_len == 12 && info_reply[0] == RESP_ACK && info_reply[2] == 1);
+    assert(reply_len == 12 && store_reply[0] == RESP_ACK && store_reply[2] == 1);
     assert(od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
     assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
     od_store_esp_reload(config, sizeof frame);
@@ -336,21 +337,38 @@ static void test_esp_store()
     od_store_esp_reload(config, sizeof frame);
     assert(od_store_slot(0, &slot) && slot.state == OD_SLOT_FREE);
 
-    internal_available = 1;
-    od_store_esp_reload(config, sizeof frame);
-    assert(!od_store_status()->mounted);
-    assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
-    assert(od_store_esp_alloc_frame(sizeof frame) == nullptr);
-    psram_available = sizeof frame;
+    uint32_t digest;
+    assert(od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
+    assert(od_store_write(frame, sizeof frame) && od_store_finish(&digest));
+    std::array<uint8_t, sizeof flash> before;
+    std::memcpy(before.data(), flash, before.size());
+
+    internal_available = sizeof frame - 1;
     od_store_esp_reload(config, sizeof frame);
     assert(od_store_status()->mounted);
+    assert(od_cmd_app_flash_info(&ctx, empty) == OD_CMD_OK);
+    assert(reply_len == 12 && store_reply[2] == 1);
+    const uint8_t page[] = {0, 1};
+    assert(od_cmd_app_flash_list(&ctx, od_span_make(page, sizeof page)) == OD_CMD_OK);
+    assert(reply_len >= 9 && store_reply[0] == RESP_ACK && store_reply[1] == RESP_FLASH_LIST);
+    assert(store_reply[3] == 0 && store_reply[4] == OD_SLOT_VALID);
+    for (unsigned i = 0; i < sizeof digest; ++i) {
+        assert(store_reply[5 + i] == static_cast<uint8_t>(digest >> (8u * i)));
+    }
+    assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
+    assert(!od_store_storing() && od_store_esp_alloc_frame(sizeof frame) == nullptr);
+    assert(std::memcmp(before.data(), flash, before.size()) == 0);
+
+    psram_available = sizeof frame;
     uint8_t *allocated = od_store_esp_alloc_frame(sizeof frame);
     assert(allocated != nullptr);
     std::free(allocated);
     psram_available = 0;
-    assert(!od_store_status()->mounted);
-    internal_available = payload_size;
     assert(od_store_status()->mounted);
+    internal_available = payload_size;
+    assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame + 1));
+    assert(od_store_read(0, 0, readback, sizeof readback));
+    assert(std::memcmp(frame, readback, sizeof frame) == 0);
 
     config.flash_configs[0] = sd_record(0);
     config.flash_config_count = 1;
@@ -360,7 +378,7 @@ static void test_esp_store()
     assert(od_cmd_app_flash_info(&ctx, empty) == OD_CMD_OK);
     const uint8_t expected[] = {RESP_ACK, RESP_FLASH_INFO, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                 OD_FLASH_BACKEND_SD_CARD};
-    assert(info_len == sizeof expected && std::memcmp(info_reply, expected, sizeof expected) == 0);
+    assert(reply_len == sizeof expected && std::memcmp(store_reply, expected, sizeof expected) == 0);
     assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
     assert(!od_store_erase_all());
     assert(flash[0] != 0xff && flash[partition_size - 1] == 0);
