@@ -482,12 +482,15 @@ int main(int argc, char **argv)
     uint8_t start[CONFIG_CHUNK_SIZE_WITH_PREFIX] = {CONFIG_CHUNK_SIZE + 1, 0};
     uint8_t final[] = {0};
 
+    globalConfig.display_count = 1u;
+    pwrmgmState = PWR_WARM;
     for (bool *owner : {&transfer, &storing, &display, &raw}) {
         *owner = true;
         assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_NACK);
         expect_busy(RESP_CONFIG_WRITE);
         assert(run(handleClearConfig) == OD_CMD_NACK);
         expect_busy(RESP_CONFIG_CLEAR);
+        assert(pwrmgmState == PWR_WARM && force_off_calls == 0u);
         assert(run(handleWriteConfig, start, sizeof start) == OD_CMD_OK);
         assert(run(handleWriteConfigChunk, final, sizeof final) == OD_CMD_NACK);
         expect_busy(RESP_CONFIG_CHUNK);
@@ -499,6 +502,8 @@ int main(int argc, char **argv)
     assert(run(handleWriteConfig, single, sizeof single) == OD_CMD_NACK);
     expect_busy(RESP_CONFIG_WRITE);
     epdRefreshInProgress = false;
+    globalConfig.display_count = 0u;
+    pwrmgmState = PWR_OFF;
     assert(saved == 0 && cleared == 0 && invalidated == 0 && remounted == 0);
     assert(rtc_cycle_clears == 0);
 

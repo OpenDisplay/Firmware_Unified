@@ -1696,6 +1696,7 @@ add_test(NAME esp32_sd_bounds COMMAND od_esp32_sd_test bounds)
 add_test(NAME esp32_sd_loss COMMAND od_esp32_sd_test loss)
 add_test(NAME esp32_sd_read_retry COMMAND od_esp32_sd_test read_retry)
 add_test(NAME esp32_sd_policy_reload COMMAND od_esp32_sd_test policy_reload)
+add_test(NAME esp32_config_clear_warm_panel COMMAND od_esp32_sd_test config_clear)
 
 add_executable(od_esp32_cardstore_test esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
     ../../targets/esp32-idf/src/od_inflate_app.cpp
