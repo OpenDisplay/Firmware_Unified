@@ -504,6 +504,48 @@ static void check_overflow(void)
     check_drive("C 32\n", "D a1 ");
 }
 
+#if OD_CAP_IMGSTORE
+static void check_admission_overflow(void)
+{
+    uint32_t generation = UINT32_MAX;
+    fx_cfg_t c;
+    fx_cfg_begin(&c, OD_CONFIG_VERSION);
+    for (uint8_t i = 0u; i < OD_CFG_INDEX_MAX - 2u; ++i) {
+        mode(&c, 1u, i, false, 0x32u);
+    }
+    const fx_cfg_t prefix = c;
+    panel(&c, 0u, true);
+    mode(&c, 0u, 0u, true, 0x33u);
+    panel(&c, 1u, true);
+    mode(&c, 1u, 0u, true, 0x33u);
+    save_config(&c);
+    CASE("admission preserves an existing overflowing alternate set");
+    CHECK(od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+    CHECK(generation == od_config_store_generation());
+
+    CASE("restoring one alternate set while evicting another is refused");
+    c = prefix;
+    panel(&c, 1u, true);
+    mode(&c, 1u, 0u, true, 0x33u);
+    panel(&c, 0u, true);
+    mode(&c, 0u, 0u, true, 0x33u);
+    fx_cfg_finish(&c);
+    CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+
+    CASE("admission permits restoring both alternate sets' index coverage");
+    fx_cfg_begin(&c, OD_CONFIG_VERSION);
+    for (uint8_t i = 0u; i < OD_CFG_INDEX_MAX - 4u; ++i) {
+        mode(&c, 1u, i, false, 0x32u);
+    }
+    panel(&c, 0u, true);
+    mode(&c, 0u, 0u, true, 0x33u);
+    panel(&c, 1u, true);
+    mode(&c, 1u, 0u, true, 0x33u);
+    fx_cfg_finish(&c);
+    CHECK(od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+}
+#endif
+
 static void check_records(void)
 {
     fx_cfg_t c;
@@ -1266,6 +1308,9 @@ int main(int argc, char **argv)
 #if OD_CAP_PANEL_CANDIDATES
     check_invalid_and_duplicate();
     check_overflow();
+#if OD_CAP_IMGSTORE
+    check_admission_overflow();
+#endif
     check_records();
     check_probe_validation();
     check_per_display_binding();

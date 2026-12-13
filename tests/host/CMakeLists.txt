@@ -54,7 +54,8 @@ if(OD_SHARED_SOURCES)
     target_include_directories(od_shared PUBLIC ${OD_SHARED_INCLUDE_DIRS})
     # BG22 changes the ABI of cap-sensitive shared structs and the PIPE reservation table. Compile
     # a real second variant; executable-local definitions cannot retroactively change od_shared.
-    add_library(od_shared_silabs STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
+    add_library(od_shared_silabs STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c
+        ../../shared/core/od_cfg_index.c)
     target_include_directories(od_shared_silabs PUBLIC ${OD_SHARED_INCLUDE_DIRS})
     # The profile comes from shared/profiles.cmake, the same list the firmware compiles with;
     # OD_BOOT_LOGO_SIZES is host-only, because BG22 declines APP_BOOT and never builds the logo.
@@ -123,7 +124,8 @@ if(OD_SHARED_SOURCES)
     list(FILTER OD_SHARED_DISPATCH_FIXTURE_SOURCES EXCLUDE REGEX "/core/od_core\\.c$")
     add_library(od_shared_dispatch_fixture STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
     target_include_directories(od_shared_dispatch_fixture PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-    add_library(od_shared_dispatch_fixture_silabs STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
+    add_library(od_shared_dispatch_fixture_silabs STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES}
+        ../../shared/core/od_cfg_index.c)
     target_include_directories(od_shared_dispatch_fixture_silabs PUBLIC ${OD_SHARED_INCLUDE_DIRS})
     target_compile_definitions(od_shared_dispatch_fixture_silabs PUBLIC
         ${OD_PROFILE_SILABS}
@@ -458,6 +460,8 @@ add_executable(od_silabs_storage_test
     silabs_storage_test.c
     fake_silabs/nvm3_fake.c
     ../../targets/efr32bg22-slc/od_hal_nvs.c
+    ../../targets/efr32bg22-slc/od_nvm3_purge.c
+    ../../targets/efr32bg22-slc/od_raw_recovery_key.c
     ../../targets/efr32bg22-slc/opendisplay_config_storage.c)
 # The TARGET's own config/ is on the path, not a stub copy of it: the storage guard compares
 # OD_CONFIG_MAX_SIZE against NVM3_DEFAULT_MAX_OBJECT_SIZE, and a hand-mirrored copy of the
@@ -591,9 +595,27 @@ add_executable(od_imgstore_recovery_test imgstore_recovery_test.c
     ${OD_SHARED_SOURCES_APP_RAW_RECOVERY}
     ${OD_SHARED_SOURCES_APP_ODF}
     ../../shared/core/od_cfg_index.c
-    nvs_empty_test_stub.c od_log_test_stub.c)
+    od_log_test_stub.c)
 target_link_libraries(od_imgstore_recovery_test od_shared)
 add_test(NAME imgstore_recovery COMMAND od_imgstore_recovery_test)
+
+add_executable(od_nordic_raw_nor_test nordic_raw_nor_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/platform/nrf52840/od_raw_nor_nrf52840.c
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR})
+target_include_directories(od_nordic_raw_nor_test PRIVATE
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nordic_raw_nor COMMAND od_nordic_raw_nor_test)
+
+add_executable(od_nordic_raw_nor_lease_test nordic_raw_nor_lease_test.c
+    ../../targets/nordic-zephyr/src/od_cmd_flash.c
+    ../../targets/nordic-zephyr/src/od_hal_spi.c)
+target_include_directories(od_nordic_raw_nor_lease_test PRIVATE fake_nordic_recovery
+    fake_zephyr ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_nordic_raw_nor_lease_test PRIVATE
+    CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST=1 CONFIG_NORDIC_QSPI_NOR=0)
+target_compile_options(od_nordic_raw_nor_lease_test PRIVATE -ffunction-sections)
+target_link_options(od_nordic_raw_nor_lease_test PRIVATE -Wl,--gc-sections)
+add_test(NAME nordic_raw_nor_lease COMMAND od_nordic_raw_nor_lease_test)
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
@@ -785,7 +807,7 @@ foreach(candidates 0 1)
         OD_EPD_WITH_CANDIDATE_ESC=${candidates} OD_EPD_WITH_PIN_CHECK=${candidates})
     if(candidates)
         target_compile_definitions(od_panel_candidates_1_test PRIVATE
-            OD_CFG_INDEX_CONTROLLER=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1
+            OD_CAP_IMGSTORE=1 OD_CFG_INDEX_CONTROLLER=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1
             OD_IDENT_NATIVE_PANELS=1 OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
         target_sources(od_panel_candidates_1_test PRIVATE
             ../../shared/core/od_cmd_drive.c ../../shared/core/od_cmd_ident.c
@@ -1100,6 +1122,21 @@ add_executable(od_cfg_policy_core_test cfg_policy_core_test.c od_log_test_stub.c
 target_compile_definitions(od_cfg_policy_core_test PRIVATE OD_SEC2=0)
 target_link_libraries(od_cfg_policy_core_test od_shared)
 add_test(NAME cfg_policy_core COMMAND od_cfg_policy_core_test)
+
+# Config commits through the Nordic handlers with the real image-store admission and PRELOAD.
+add_executable(od_cfg_policy_admission_test cfg_policy_admission_test.c od_log_test_stub.c
+    ../../shared/core/od_cfg_policy.c
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_cmd_flash.c
+    ../../shared/core/od_config_store.c
+    ../../shared/core/od_config_tlv.c
+    ../../targets/nordic-zephyr/src/od_cmd_config.c)
+target_include_directories(od_cfg_policy_admission_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ../../targets/nordic-zephyr/src fake_zephyr)
+target_compile_definitions(od_cfg_policy_admission_test PRIVATE OD_CAP_IMGSTORE=1 OD_SEC2=0)
+target_compile_options(od_cfg_policy_admission_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_cfg_policy_admission_test PRIVATE -Wl,--gc-sections)
+add_test(NAME cfg_policy_admission COMMAND od_cfg_policy_admission_test)
 
 # claim_mode: od_security_boot, the boot history (gesture + five-cycle factory reset), the claim
 # session and the factory reset with a power cut at every storage mutation, over the real od_sec2,

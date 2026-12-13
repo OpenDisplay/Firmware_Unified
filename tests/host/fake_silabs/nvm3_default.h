@@ -1,5 +1,4 @@
-/* Enough of the NVM3 surface for targets/efr32bg22-slc/opendisplay_config_storage.c to compile and
- * run on the host. One object slot, because that file stores exactly one key.
+/* Enough of the NVM3 surface for BG22 config and recovery-key storage tests.
  *
  * ECODE_NVM3_ERR_KEY_NOT_FOUND is a macro aliased to SL_STATUS_NOT_FOUND in Simplicity SDK
  * 2025.12.2 (nvm3_generic.h:66). Reproduced as an alias rather than a distinct value so the
@@ -24,6 +23,7 @@ typedef uint32_t nvm3_ObjectKey_t;
 typedef struct nvm3_Handle {
     size_t nvmSize;           /* the ring fields od_nvm3_purge.c reads (nvm3_generic.h) */
     size_t totalNvmPageCnt;
+    size_t validNvmPageCnt;
     size_t fifoFirstIdx;
     bool hasBeenOpened;
 } nvm3_Handle_t;
@@ -41,7 +41,7 @@ sl_status_t nvm3_getObjectInfo(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
                                uint32_t *type, size_t *len);
 sl_status_t nvm3_deleteObject(nvm3_Handle_t *h, nvm3_ObjectKey_t key);
 sl_status_t nvm3_initDefault(void);
-/* Declared for od_nvm3_purge.c's tests, which define them; nvm3_fake.c does not. */
+/* Ring-model operations used by the purge tests. */
 sl_status_t nvm3_repack(nvm3_Handle_t *h);
 bool nvm3_repackNeeded(nvm3_Handle_t *h);
 sl_status_t nvm3_getEraseCount(nvm3_Handle_t *h, uint32_t *eraseCnt);
@@ -58,6 +58,7 @@ void nvm3_fake_set_mounted(bool mounted);
 void nvm3_fake_set_opened(bool opened);
 
 extern sl_status_t nvm3_fake_write_status;
+extern sl_status_t nvm3_fake_info_status;
 extern sl_status_t nvm3_fake_read_status;
 extern sl_status_t nvm3_fake_delete_status;
 
@@ -69,8 +70,13 @@ extern unsigned nvm3_fake_writes;
 extern unsigned nvm3_fake_deletes;
 
 /* Flash contents, for corruption injection. */
-extern bool nvm3_fake_present;
-extern uint8_t nvm3_fake_object[NVM3_FAKE_MAX_OBJECT];
-extern size_t nvm3_fake_object_len;
+typedef struct {
+    bool present;
+    uint8_t bytes[NVM3_FAKE_MAX_OBJECT];
+    size_t len;
+    uint32_t type;
+} nvm3_fake_object_t;
+
+extern nvm3_fake_object_t nvm3_fake_config;
 
 #endif /* OD_TEST_FAKE_SILABS_NVM3_DEFAULT_H */

@@ -13,6 +13,15 @@
 #include "opendisplay_config_parser.h"
 #include "opendisplay_protocol.h"
 
+#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
+#include <hal/nrf_qspi.h>
+#include <zephyr/drivers/hwinfo.h>
+#include <zephyr/kernel.h>
+
+#include "od_raw_nor_nrf52840.h"
+#include "od_watchdog_app.h"
+#endif
+
 #define NOR_CMD_RELEASE_PD 0xABu
 #define NOR_CMD_POWER_DOWN 0xB9u
 
@@ -20,6 +29,40 @@
 static const od_hal_spi_pins_t s_pins = { .mosi = 0x14u, .miso = 0x18u, .sck = 0x15u, .cs = 0x19u };
 
 static bool s_awake;
+#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
+static k_tid_t s_loop_thread;
+
+void od_nrf52840_nor_bind_loop_thread(void)
+{
+    s_loop_thread = k_current_get();
+}
+
+const od_hal_spi_pins_t *od_nrf52840_nor_claim(void)
+{
+    /* Config changes and direct GPIO flash power-down run on the main thread. */
+    if (IS_ENABLED(CONFIG_NORDIC_QSPI_NOR) ||
+        NRF_QSPI->ENABLE != (QSPI_ENABLE_ENABLE_Disabled << QSPI_ENABLE_ENABLE_Pos) ||
+        k_is_in_isr() || k_current_get() != s_loop_thread || !od_nrf52840_nor_bus_acquire()) {
+        return NULL;
+    }
+    if (s_awake || od_imgstore_status()->mounted) {
+        od_nrf52840_nor_bus_release();
+        return NULL;
+    }
+    return &s_pins;
+}
+
+bool od_nrf52840_nor_board_id(uint8_t id[8])
+{
+    return hwinfo_get_device_id(id, 8u) == 8;
+}
+
+void od_nrf52840_nor_yield(void)
+{
+    od_watchdog_app_service();
+    k_msleep(1);
+}
+#endif
 
 void od_flash_store_wake(void)
 {
