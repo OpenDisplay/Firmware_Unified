@@ -7,7 +7,7 @@
  * P25Q16H corrupts a range programmed twice) and can cut power at any byte of any program or
  * erase, after which every transfer fails until "reboot".
  *
- * Built twice: default headers, and OD_IMGSTORE_WRITE_ONCE_HEADER=1 (the Nordic XIAO build).
+ * Both ordinary and named tests use the default header layout and the write-once Nordic layout.
  */
 #include "od_check.h"
 #include "drive_fixture.h"   /* KNOWN_BUG */
@@ -46,6 +46,30 @@ static size_t   s_log_n;
 static uint8_t  s_frame[4u + 4096u];
 static uint32_t s_frame_n;
 static bool     s_in_frame;
+
+#if OD_IMGSTORE_GROUPS
+#include "od_raw_recovery.h"
+
+enum { SIM_PROGRAM = 0x02, SIM_ERASE = 0x20 };
+static struct {
+    uint8_t op;
+    uint32_t address;
+    uint32_t length;
+} s_mutations[128];
+static uint32_t s_read_error_addr, s_erase_defect_addr;
+static uint32_t s_fault_on_program, s_corrupt_address, s_delayed_read_error;
+static uint32_t s_read_start, s_read_end, s_read_bytes;
+static void sim_reset_group_adapter(void);
+
+static void sim_record_mutation(uint8_t op, uint32_t address, uint32_t length)
+{
+    if (s_ops < sizeof s_mutations / sizeof s_mutations[0]) {
+        s_mutations[s_ops].op = op;
+        s_mutations[s_ops].address = address;
+        s_mutations[s_ops].length = length;
+    }
+}
+#endif
 
 static void sim_log(uint8_t op)
 {
@@ -89,6 +113,13 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
     case 0x03: {
         const uint32_t a = a24(&tx[1]);
         for (uint32_t i = 0; i < rx_n; i++) rx[i] = s_mem[(a + i) % s_size];
+#if OD_IMGSTORE_GROUPS
+        if (a < s_read_end && s_read_start < a + rx_n) {
+            const uint32_t end = a + rx_n < s_read_end ? a + rx_n : s_read_end;
+            const uint32_t start = a > s_read_start ? a : s_read_start;
+            s_read_bytes += end - start;
+        }
+#endif
         break;
     }
     case 0x02: {
@@ -96,6 +127,9 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
         s_wel = false;
         const uint32_t a = a24(&tx[1]) % s_size;
         const uint32_t len = n - 4u;
+#if OD_IMGSTORE_GROUPS
+        sim_record_mutation(SIM_PROGRAM, a, len);
+#endif
         uint32_t land;
         (void)sim_cut_check(len, &land);
         if (len > 256u || (a % 256u) + len > 256u) s_wrapped++;
@@ -105,6 +139,12 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
             /* A 0xFF byte leaves its cells alone: only count bytes that program something. */
             if (tx[4u + i] != 0xFFu && s_prog[at] < 255u) s_prog[at]++;
         }
+#if OD_IMGSTORE_GROUPS
+        if (a == s_fault_on_program) {
+            if (s_corrupt_address != UINT32_MAX) s_mem[s_corrupt_address] ^= 1u;
+            s_read_error_addr = s_delayed_read_error;
+        }
+#endif
         break;
     }
     case 0x20: {
@@ -113,10 +153,16 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
         const uint32_t raw = a24(&tx[1]) % s_size;
         if (raw % 4096u) s_unaligned_erase++;
         const uint32_t a = raw & ~4095u;
+#if OD_IMGSTORE_GROUPS
+        sim_record_mutation(SIM_ERASE, raw, 4096u);
+#endif
         uint32_t land;
         (void)sim_cut_check(4096u, &land);
         memset(&s_mem[a], 0xFF, land);
         memset(&s_prog[a], 0, land);
+#if OD_IMGSTORE_GROUPS
+        if (a == s_erase_defect_addr) s_mem[a + 4095u] = 0u;
+#endif
         break;
     }
     default: break;
@@ -129,6 +175,14 @@ void od_hal_spi_close(void) { s_open = false; }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
     if (s_dead || !s_open) return OD_HAL_SPI_EIO;
+#if OD_IMGSTORE_GROUPS
+    if (tx_len == 4u && tx[0] == 0x03u) {
+        const uint32_t address = a24(tx + 1u);
+        if (s_read_error_addr >= address && s_read_error_addr - address < rx_len) {
+            return OD_HAL_SPI_EIO;
+        }
+    }
+#endif
     sim_exec(tx, tx_len, rx, rx_len);
     return OD_HAL_SPI_OK;
 }
@@ -165,6 +219,12 @@ static void sim_power_on(uint32_t size, uint8_t cap_code)
     s_ops = 0u;
     s_cut_op = -1;
     s_wrapped = s_unaligned_erase = 0u;
+#if OD_IMGSTORE_GROUPS
+    s_read_error_addr = s_erase_defect_addr = s_fault_on_program = UINT32_MAX;
+    s_corrupt_address = s_delayed_read_error = UINT32_MAX;
+    s_read_start = s_read_end = s_read_bytes = 0u;
+    sim_reset_group_adapter();
+#endif
 }
 
 static const od_hal_spi_pins_t PINS = { 1, 2, 3, 4 };
@@ -577,6 +637,10 @@ static void test_4byte_alias(void)
     od_imgstore_unmount();
 }
 
+#if OD_IMGSTORE_GROUPS
+#include "imgstore_groups_test.inc"
+#endif
+
 int main(void)
 {
     test_nor();
@@ -585,6 +649,16 @@ int main(void)
     test_power_cut();
     test_reformat_power_cut();
     test_4byte_alias();
+#if OD_IMGSTORE_GROUPS
+    test_groups_layout();
+    test_groups_admission();
+    test_groups_extent_limits();
+    test_groups_write_faults();
+    test_groups_malformed();
+    test_groups_replay();
+    test_groups_erase();
+    test_groups_power_cut();
+#endif
     printf("imgstore_nor (write-once header %d): %u known bugs\n", OD_IMGSTORE_WRITE_ONCE_HEADER,
            fx_xfail_count);
     return OD_CHECK_REPORT_NONEMPTY("imgstore_nor", 100);

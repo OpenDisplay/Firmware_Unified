@@ -32,6 +32,8 @@ set(OD_PROFILE_SILABS
     OD_CONFIG_WITH_BUZZER=0
     OD_CONFIG_WITH_WIFI=0
     OD_CONFIG_WITH_DATA_EXTENDED=0
+    # The 32 KB profile has no budget for raw group state.
+    OD_IMGSTORE_GROUPS_EXCLUDED=1
     OD_CAP_IMGSTORE=1
     # The BG22 adapter uses absolute plane offsets in multi-pass streams.
     OD_EPD_STORED_CONTROLLER_PLANES=0
