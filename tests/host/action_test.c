@@ -1064,6 +1064,107 @@ static void test_timer_slot_steps(void)
     CHECK(od_action_service(done + MINUTE_MS) == 100u && g_slot == 2u);
     g_queue_slot = false;
 }
+
+static void test_timer_slide_period(void)
+{
+    static const uint8_t slides[][4] = {
+        { OD_EFF_DISPLAY_SLOT, 3, 0, 0 }, { OD_EFF_DISPLAY_SLOT, 4, 0, 0 },
+    };
+    static const uint8_t mixed[][4] = {
+        { OD_EFF_DISPLAY_SLOT, 3, 0, 10 }, { OD_EFF_LED, 0x21, 8, 3 },
+#if OD_CAP_SLIDESHOW
+        { OD_ACTION_EFF_DISPLAY_NEXT, 0, 0, 0 },
+#else
+        { OD_EFF_DISPLAY_SLOT, 5, 0, 0 },
+#endif
+    };
+    tbl_t t = { .n = 0u };
+    const uint32_t done = 3u * MINUTE_MS + 500u;
+    g_queue_slot = true;
+
+    CASE("successive TIMER slides wait for completion and a full period");
+    ent(&t, OD_TRIG_TIMER, 1u, true, 2u, slides);
+    store(&t);
+    CHECK(od_action_service(MINUTE_MS) == OD_ACTION_IDLE && g_queued);
+    CHECK(od_action_next_delay(MINUTE_MS) == OD_ACTION_IDLE && od_action_busy());
+    CHECK(od_action_service(done - 1u) == OD_ACTION_IDLE && g_slot_attempts == 1u);
+    g_queued = false;
+    od_action_slot_done(done);
+    CHECK(od_app_sleep_delay(done, false, UINT32_MAX) == MINUTE_MS);
+    CHECK(od_action_service(done + 1u) == MINUTE_MS - 1u && g_slot_attempts == 1u);
+    CHECK(od_action_next_delay(done + MINUTE_MS - 1u) == 1u);
+    CHECK(od_action_service(done + MINUTE_MS) == OD_ACTION_IDLE && g_queued);
+    CHECK(strcmp(g_fx, "D3 D4 ") == 0 && od_action_stats()->fire_count == 1u);
+    g_queued = false;
+    od_action_slot_done(done + MINUTE_MS + 1u);
+    CHECK(od_action_next_delay(done + MINUTE_MS + 1u) == MINUTE_MS && !od_action_busy());
+
+    CASE("intervening LED follows its step delay while the TIMER draw is pending");
+    t.n = 0u;
+    ent(&t, OD_TRIG_TIMER, 1u, true, 3u, mixed);
+    ent(&t, OD_TRIG_BUTTON_PRESS, 1u, true, 1u, ST_SLOT);
+    ent(&t, OD_TRIG_HOST, 1u, true, 1u, ST_LED);
+    store(&t);
+#if OD_CAP_SLIDESHOW
+    g_next_playable = true;
+#endif
+    CHECK(od_action_service(MINUTE_MS) == 100u && g_queued);
+    CHECK(od_action_next_delay(MINUTE_MS + 99u) == 1u);
+    CHECK(od_action_service(MINUTE_MS + 100u) == OD_ACTION_IDLE && g_led == 1u);
+    CHECK(od_action_service(done - 1u) == OD_ACTION_IDLE && g_slot_attempts == 1u);
+    g_queued = false;
+    od_action_slot_done(done);
+    CHECK(od_action_waiting_for_slide(done));
+    od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u);
+    od_action_trigger(OD_TRIG_HOST, 1u);
+    CHECK(od_action_service(done + MINUTE_MS - 1u) == 1u && g_slot_attempts == 1u);
+    CHECK(od_action_waiting_for_slide(done + MINUTE_MS - 1u));
+    CHECK(!od_action_waiting_for_slide(done + MINUTE_MS));
+    CHECK(od_action_service(done + MINUTE_MS) == OD_ACTION_IDLE && g_queued);
+    CHECK(strcmp(g_fx, "D3 L21/8 D5 ") == 0 && od_action_stats()->fire_count == 1u);
+    g_queued = false;
+    od_action_slot_done(done + MINUTE_MS + 1u);
+    (void)od_action_service(done + MINUTE_MS + 1u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && g_led == 2u && g_slot == 2u);
+#if OD_CAP_SLIDESHOW
+    g_next_playable = false;
+#endif
+
+    CASE("a skipped TIMER slide starts a full period even across uptime wrap");
+    t.n = 0u;
+    ent(&t, OD_TRIG_TIMER, 1u, true, 2u, slides);
+    g_reload_ms = UINT32_MAX - 2u * MINUTE_MS + 1u;
+    store(&t);
+    const uint32_t first = g_reload_ms + MINUTE_MS;
+    g_host_transfer = true;
+    CHECK(od_action_service(first) == MINUTE_MS && !g_queued && g_slot_attempts == 1u);
+    g_host_transfer = false;
+    CHECK(od_action_next_delay(first + 1u) == MINUTE_MS - 1u);
+    CHECK(od_action_service(UINT32_MAX) == 1u && g_slot_attempts == 1u);
+    CHECK(od_action_service(0u) == OD_ACTION_IDLE && g_queued && g_slot_attempts == 2u);
+    CHECK(strcmp(g_fx, "D4 ") == 0 && od_action_stats()->fire_count == 1u);
+    g_reload_ms = 0u;
+
+    CASE("claim entry and config reload cancel an in-progress slide sequence");
+    store(&t);
+    (void)od_action_service(MINUTE_MS);
+    g_queued = false;
+    od_action_slot_done(MINUTE_MS + 1u);
+    CHECK(od_action_waiting_for_slide(MINUTE_MS + 1u));
+    od_action_set_claim_mode(true, MINUTE_MS + 2u);
+    CHECK(!od_action_busy() && !od_action_waiting_for_slide(MINUTE_MS + 2u));
+    od_action_set_claim_mode(false, MINUTE_MS + 3u);
+    (void)od_action_service(2u * MINUTE_MS + 1u);
+    CHECK(strcmp(g_fx, "D3 D3 ") == 0);
+    g_queued = false;
+    od_action_slot_done(2u * MINUTE_MS + 2u);
+    CHECK(od_action_waiting_for_slide(2u * MINUTE_MS + 2u));
+    od_action_reload(2u * MINUTE_MS + 3u);
+    CHECK(!od_action_busy() && od_action_next_delay(2u * MINUTE_MS + 3u) == MINUTE_MS);
+    (void)od_action_service(3u * MINUTE_MS + 3u);
+    CHECK(strcmp(g_fx, "D3 D3 D3 ") == 0);
+    g_queue_slot = false;
+}
 #endif
 
 #if OD_CAP_SLIDESHOW
@@ -1277,6 +1378,7 @@ int main(void)
 #if OD_CAP_IMGSTORE
     test_timer_slot();
     test_timer_slot_steps();
+    test_timer_slide_period();
 #endif
 #if OD_CAP_SLIDESHOW
     test_timer_next();
