@@ -6,6 +6,7 @@
 #include "od_claim_mode.h"
 #include "od_cmd_flash.h"
 #include "od_display.h"
+#include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_spi.h"
 #include "od_epd_spi_bitbang.h"
@@ -40,6 +41,9 @@ static unsigned s_gpio_writes;
 static unsigned s_touch_resumes;
 static uint8_t s_phase;
 static enum fault_point s_inject;
+static bool s_panel_busy;
+static uint8_t s_drive_write_error;
+static unsigned s_refresh_faults;
 
 const struct od_config *opendisplay_get_global_config(void) { return &s_config; }
 bool od_boot_render_gate_busy(void) { return false; }
@@ -49,7 +53,10 @@ bool od_claim_mode_active(void) { return false; }
 uint16_t od_txq_depth(void) { return 0u; }
 void od_xfer_app_note_start_error(uint8_t err) { (void)err; CHECK(false); }
 void od_xfer_note_refresh_stored(void) { CHECK(false); }
+void od_xfer_note_drive_write_error(uint8_t err) { s_drive_write_error = err; }
+void od_xfer_note_refresh_fault(void) { ++s_refresh_faults; }
 bool od_flash_store_finish(void) { CHECK(false); return false; }
+void od_flash_store_abort(void) { CHECK(false); }
 void od_flash_store_wake(void) { CHECK(!s_flash_awake); s_flash_awake = true; }
 void od_flash_store_sleep(void) { CHECK(s_flash_awake); s_flash_awake = false; }
 bool od_store_storing(void) { return false; }
@@ -118,7 +125,10 @@ void od_gpio_configure_output(uint8_t pin, bool high)
 
 void od_gpio_configure_input(uint8_t pin, bool up, bool down)
 { (void)pin; (void)up; (void)down; }
-int od_gpio_read(uint8_t pin) { (void)pin; return 1; }
+int od_gpio_read(uint8_t pin)
+{
+    return pin == s_config.displays[0].busy_pin && s_panel_busy ? 0 : 1;
+}
 void od_gpio_park(uint8_t pin) { CHECK(pin != CS_PIN || !s_cs_asserted); }
 
 bool od_pin_decode(uint8_t cfg, uint8_t *port, uint8_t *pin)
@@ -227,6 +237,49 @@ static void draw_slot(enum fault_point fault)
     CHECK(od_epd_spi_backend() == OD_EPD_SPI_BACKEND_NONE);
 }
 
+static void begin_drive(void)
+{
+    const struct DisplayConfig *d = od_drive_app_display();
+    od_color_geometry_t geometry;
+
+    od_test_nrfx_reset();
+    s_drive_write_error = 0u;
+    s_refresh_faults = 0u;
+    CHECK(od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK);
+    CHECK(od_epd_cfg_load_for_drive(d, od_drive_app_bus()));
+    CHECK(od_epd_cfg_select(0u, NULL) && od_drive_app_panel_up(d));
+    CHECK(od_epd_cfg_begin_drive_pass(0u));
+    CHECK(od_drive_app_adopt(&geometry, 1u, false, od_span_none()));
+}
+
+static void drive_fault_reports(void)
+{
+    const od_span_t frame = od_span_make(s_frame, sizeof s_frame);
+    bool completed;
+
+    CASE("the Nordic drive write adapter reports execution fault on a failed image write");
+    begin_drive();
+    od_test_nrfx.xfer_result = -EIO;
+    CHECK(od_xfer_app_write(0u, frame) == 0u && s_drive_write_error == OD_ERR_DRIVE_RUNTIME);
+    od_xfer_app_abort(OD_XFER_ABORT_START_FAILED);
+    CHECK(!s_powered && !s_cs_asserted && !od_display_active());
+
+    CASE("the Nordic drive refresh adapter reports an attempted final refresh with a bus fault");
+    begin_drive();
+    CHECK(od_xfer_app_write(0u, frame) == sizeof s_frame);
+    od_test_nrfx.xfer_result = -EIO;
+    CHECK(od_xfer_app_refresh(0u, &completed) && !completed && s_refresh_faults == 1u);
+    CHECK(!s_powered && !s_cs_asserted && !od_display_active());
+
+    CASE("the Nordic adapter leaves a final BUSY timeout as an incomplete refresh");
+    begin_drive();
+    CHECK(od_xfer_app_write(0u, frame) == sizeof s_frame);
+    s_panel_busy = true;
+    CHECK(od_xfer_app_refresh(0u, &completed) && !completed && s_refresh_faults == 0u);
+    s_panel_busy = false;
+    CHECK(!s_powered && !s_cs_asserted && !od_display_active());
+}
+
 int main(void)
 {
     install_config();
@@ -259,5 +312,6 @@ int main(void)
     CHECK(od_test_nrfx.transmitted_len == sizeof expected);
     CHECK(memcmp(od_test_nrfx.transmitted, expected, sizeof expected) == 0);
     CHECK(od_test_nrfx.uninit_calls == 1u && s_touch_resumes == 1u);
+    drive_fault_reports();
     return OD_CHECK_REPORT("nordic_panel_fault");
 }

@@ -109,6 +109,8 @@ add_executable(od_drive_cmd_native_test drive_cmd_test.c od_log_test_stub.c imgs
 target_link_libraries(od_drive_cmd_native_test od_shared_silabs)
 target_compile_definitions(od_drive_cmd_native_test PRIVATE
     OD_CAP_SPI_RAW_GPIO=1 OD_DRIVE_NATIVE=1 OD_EPD_WITH_CANDIDATE_ESC=1)
+# ESP32 also accepts inline LUTs. The executor and cache sources in this test are built locally.
+target_compile_options(od_drive_cmd_native_test PRIVATE -UOD_EPD_LUT_CACHE -DOD_EPD_LUT_CACHE=2)
 add_test(NAME drive_cmd_native COMMAND od_drive_cmd_native_test)
 
 # Without the WINDOW/FILL escapes (Telink): RECT is refused UNSUPPORTED. This executable's own

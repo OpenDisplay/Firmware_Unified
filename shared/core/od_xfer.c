@@ -18,6 +18,9 @@ static od_xfer_state_t s_xfer;
 static volatile uint8_t s_log_quiet;
 static bool s_sink_failed;
 static bool s_refresh_stored;   /* od_xfer_note_refresh_stored() during the current refresh */
+#if OD_CAP_DRIVE_WRITE
+static bool s_refresh_fault;
+#endif
 
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
 /* The last sink write, read only by the terminal failure record. */
@@ -76,12 +79,34 @@ void od_xfer_note_refresh_stored(void)
     s_refresh_stored = true;
 }
 
+#if OD_CAP_DRIVE_WRITE
+void od_xfer_note_drive_write_error(uint8_t err)
+{
+    if (s_xfer.drive) {
+        s_xfer.drive_write_error = err;
+    }
+}
+
+void od_xfer_note_refresh_fault(void)
+{
+    s_refresh_fault = true;
+}
+#endif
+
 bool od_xfer_refresh_call(uint8_t mode, bool *completed, bool *stored)
 {
     bool ok;
 
     s_refresh_stored = false;
+#if OD_CAP_DRIVE_WRITE
+    s_refresh_fault = false;
+#endif
     ok = od_xfer_app_refresh(mode, completed);
+#if OD_CAP_DRIVE_WRITE
+    if (s_xfer.drive && s_refresh_fault) {
+        ok = false;
+    }
+#endif
     *stored = s_refresh_stored;
     s_refresh_stored = false;
     return ok;
@@ -613,7 +638,7 @@ void od_xfer_abort_active(od_xfer_abort_reason_t reason, bool clear_etag)
         od_xfer_app_abort(reason);
     }
 #if OD_CAP_DISPLAYED_ETAG
-    if (clear_etag) {
+    if (clear_etag || s_xfer.drive) {
         od_xfer_app_set_displayed_etag(0u);
     }
 #else

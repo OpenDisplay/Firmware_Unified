@@ -64,8 +64,9 @@ bool opendisplay_display_drive_stream_info(od_color_geometry_t *g, uint32_t *siz
 }
 
 bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *g,
-                       uint32_t size, bool compressed, od_span_t tail)
+                       uint32_t size, bool compressed, od_span_t tail, uint8_t *start_error)
 {
+    (void)start_error;
     (void)owner;
     (void)compressed;
     return g->total_bytes == frame.total_bytes && size == expected && tail.n == 0u;

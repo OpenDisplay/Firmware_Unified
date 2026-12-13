@@ -25,6 +25,9 @@
 #include "od_core.h"
 #include "od_display.h"
 #include "od_display_esp.h"
+#include "od_drive_app.h"
+#include "od_epd.h"
+#include "od_epd_cfg.h"
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
 #include "od_hal_crypto.h"
@@ -71,6 +74,7 @@ const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
 LinkId current_owner = linkUnpackWord(owner.tag);
 uint32_t now_ms;
 bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
+bool fault_after_panel_draw;
 bool radio_retry;
 bool no_partition, fail_partition_erase;
 bool fail_partition_payload_read;
@@ -83,6 +87,8 @@ void (*on_panel_write)();
 struct od_controller_desc controller;
 std::array<uint8_t, sizeof frame> parallel_frame;
 unsigned watchdog_feeds;
+enum class DriveResult { None, Success, Timeout, RestoreFault };
+DriveResult drive_result;
 esp_partition_t partition = {0, partition_size, false};
 std::array<uint8_t, partition_size> flash;
 
@@ -259,6 +265,51 @@ void list()
     before = mounts;
     expect(od_cmd_app_flash_preload, {255}, {0, 0x4a});
     assert(mounts == before);
+    idle();
+}
+
+void drive_end_runtime()
+{
+    for (auto result : {DriveResult::RestoreFault, DriveResult::Timeout, DriveResult::Success}) {
+        setup();
+        controller.cls = OD_CTRL_CLASS_PARALLEL;
+        on_panel_write = [] {};
+        drive_result = result;
+        displayed_etag = 0u;
+        const uint8_t waveform = result == DriveResult::RestoreFault ? OD_DRIVE_NATIVE_LOAD_STATE : 2u;
+        od_color_geometry_t geom{};
+        assert(od_color_display_geometry(&globalConfig.displays[0], OD_COLOR_SCHEME_MONO,
+                                         &geom) == OD_COLOR_OK);
+        assert(od_drive_app_native_adopt(&geom, OD_COLOR_SCHEME_MONO, OD_DRIVE_NATIVE_NONE,
+                                         waveform, nullptr));
+        assert(od_xfer_adopt_full(&owner, &geom, geom.total_bytes, false, od_span_none(), nullptr));
+        expect(od_xfer_data, {frame[0], frame[1]}, {0x00, 0x71});
+        replies.clear();
+        const auto rc = command(od_xfer_end, {0, 0x12, 0x34, 0x56, 0x78});
+        const Bytes completion = result == DriveResult::RestoreFault ? Bytes{0xff, 0x72}
+                               : result == DriveResult::Timeout ? Bytes{0x00, 0x74}
+                                                               : Bytes{0x00, 0x73};
+        assert((replies == std::vector<Bytes>{{0x00, 0x72}, completion}));
+        assert(rc == (result == DriveResult::RestoreFault ? OD_CMD_NACK : OD_CMD_OK));
+        assert(displayed_etag == (result == DriveResult::Success ? 0x12345678u : 0u));
+        idle();
+    }
+    drive_result = DriveResult::None;
+
+    setup();
+    displayed_etag = 0u;
+    od_color_geometry_t geom{};
+    assert(od_color_display_geometry(&globalConfig.displays[0], OD_COLOR_SCHEME_MONO,
+                                     &geom) == OD_COLOR_OK);
+    assert(od_display_begin_full(&geom) == OD_DISPLAY_OK);
+    assert(od_xfer_adopt_full(&owner, &geom, geom.total_bytes, false, od_span_none(), nullptr));
+    expect(od_xfer_data, {frame[0], frame[1]}, {0x00, 0x71});
+    replies.clear();
+    fault_after_panel_draw = true;
+    assert(command(od_xfer_end, {0, 0x12, 0x34, 0x56, 0x78}) == OD_CMD_NACK);
+    assert((replies == std::vector<Bytes>{{0x00, 0x72}, {0xff, 0x72}}));
+    assert(draws == 1u && displayed_etag == 0u);
+    fault_after_panel_draw = false;
     idle();
 }
 
@@ -1114,6 +1165,7 @@ int main(int argc, char **argv)
     else if (test == "wake_admission") wake_admission();
     else if (test == "nor_read_failure") nor_read_failure();
     else if (test == "nor_upload_warm") nor_upload_warm();
+    else if (test == "drive_end_runtime") drive_end_runtime();
     else if (test == "cache") cache();
     else if (test == "cache_payload_error") cache_payload_error();
     else if (test == "cache_listed_slot") cache_listed_slot();
@@ -1147,7 +1199,7 @@ const struct od_controller_desc *od_controller_esp()
 bool od_watchdog_app_safe_mode() { return false; }
 void od_watchdog_app_service() { ++watchdog_feeds; }
 void od_watchdog_app_phase(uint8_t) {}
-bool od_epd_esp_faulted() { return false; }
+bool od_epd_esp_faulted() { return fault_after_panel_draw && draws != 0u; }
 
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
 {
@@ -1164,6 +1216,8 @@ bool od_display_write(uint32_t offset, const uint8_t *data, size_t len)
     if (on_panel_write != nullptr) on_panel_write();
     return true;
 }
+uint8_t od_display_drive_write_error() { std::abort(); }
+int od_epd_cfg_last_rc() { return OD_EPD_RC_OK; }
 bool od_display_refresh(uint8_t mode)
 {
     assert(display_active && mode == 0);
@@ -1202,8 +1256,24 @@ bool native_direct_write_chunk(const uint8_t *data, uint32_t len)
 }
 bool native_partial_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
 bool native_partial_refresh(int) { std::abort(); }
-bool native_drive_refresh(uint8_t, uint8_t) { std::abort(); }
-bool native_wait_refresh(int) { std::abort(); }
+bool native_drive_begin(uint8_t, uint8_t waveform, const od_drive_rect_t *)
+{
+    assert(drive_result != DriveResult::None);
+    assert(waveform == (drive_result == DriveResult::RestoreFault ? OD_DRIVE_NATIVE_LOAD_STATE : 2u));
+    return true;
+}
+bool native_drive_refresh(uint8_t, uint8_t waveform)
+{
+    assert(drive_result != DriveResult::None);
+    assert(waveform == (drive_result == DriveResult::RestoreFault ? OD_DRIVE_NATIVE_LOAD_STATE : 2u));
+    assert((replies == std::vector<Bytes>{{0x00, 0x72}}));
+    return drive_result != DriveResult::RestoreFault;
+}
+bool native_wait_refresh(int)
+{
+    assert(drive_result == DriveResult::Success || drive_result == DriveResult::Timeout);
+    return drive_result == DriveResult::Success;
+}
 void native_direct_refresh(int) { std::abort(); }
 void displayRailAcquire() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); }
 void displayRailRelease(bool) {}

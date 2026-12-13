@@ -165,8 +165,12 @@ void    od_epd_cfg_sleep(void);
 /* CMD_SPI_RAW with panel init: the walk paused at the image marker is never resumed (the host
  * owns the panel from there), so the config-write hold ends here rather than at CLOSE. */
 void    od_epd_cfg_raw_detach(void);
-/* The od_epd return code of the last failed begin_pass. */
+/* The executor result of the latest pass operation. */
 int     od_epd_cfg_last_rc(void);
+#if OD_CAP_DRIVE_WRITE
+bool    od_epd_cfg_begin_drive_pass(uint8_t pass);
+uint8_t od_epd_cfg_drive_begin_error(void);
+#endif
 
 /* --- multi-pass stream ---------------------------------------------------------------------- */
 
@@ -197,6 +201,9 @@ typedef struct {
     uint8_t  layout;       /* od_color_layout_t */
     uint8_t  passes;
     uint8_t  pass;
+#if OD_CAP_DRIVE_WRITE
+    uint8_t  write_error;  /* live START NACK code if stream_write returns false */
+#endif
 } od_epd_cfg_stream_t;
 
 /* CMD_DRIVE_WRITE_START INLINE_LUT: the next od_epd_cfg_stream_init() reserves `prefix_len`

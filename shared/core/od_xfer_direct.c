@@ -144,11 +144,17 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
  * this, and the transfer plane is otherwise identical for all of them. */
 #if OD_CAP_DRIVE_WRITE
 bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geometry,
-                        uint32_t expected_bytes, bool compressed, od_span_t inline_data)
+                        uint32_t expected_bytes, bool compressed, od_span_t inline_data,
+                        uint8_t *start_error)
 {
     od_xfer_state_t *state = od_xfer_state();
 
-    if (owner == NULL || geometry == NULL || expected_bytes == 0u) {
+    if (start_error != NULL) {
+        *start_error = OD_ERR_DRIVE_BAD_SIZE;
+    }
+    if (owner == NULL || geometry == NULL || expected_bytes == 0u ||
+        (!compressed && inline_data.n > expected_bytes)) {
+        od_xfer_app_abort(OD_XFER_ABORT_START_FAILED);
         return false;
     }
     /* No od_xfer_replace_active()/od_xfer_app_prepare_start() here: the app aborted whatever was
@@ -157,6 +163,7 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
     od_xfer_clear_state();
     state->mode = OD_XFER_DIRECT_FULL;
     state->owner = *owner;
+    state->drive = true;
     state->started_ms = od_xfer_app_now_ms();
     state->expected_bytes = expected_bytes;
     state->compressed = compressed;
@@ -170,6 +177,10 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
             state->received_bytes = (uint32_t)inline_data.n;
             result = od_xfer_stream_push(inline_data, false);
             if (result != OD_XFER_STREAM_OK) {
+                if (start_error != NULL && result == OD_XFER_STREAM_WRITE_FAILED &&
+                    state->drive_write_error != 0u) {
+                    *start_error = state->drive_write_error;
+                }
                 od_xfer_fail_active(od_xfer_stream_cause(result), "START", -1,
                                     state->written_bytes, (uint32_t)inline_data.n,
                                     OD_XFER_ABORT_START_FAILED, false);
@@ -181,6 +192,9 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
          * path DATA takes, so the pass-boundary handling applies to them too. */
         state->received_bytes = (uint32_t)inline_data.n;
         if (od_xfer_app_write(0u, inline_data) != (uint32_t)inline_data.n) {
+            if (start_error != NULL && state->drive_write_error != 0u) {
+                *start_error = state->drive_write_error;
+            }
             od_xfer_fail_active(OD_XFER_TERM_PANEL_WRITE, "START", -1, state->written_bytes,
                                 (uint32_t)inline_data.n, OD_XFER_ABORT_START_FAILED, false);
             return false;
@@ -316,7 +330,7 @@ static od_cmd_result_t finish_refresh(const od_cmd_ctx_t *ctx, od_span_t body)
         /* stored, not drawn (od_xfer_note_refresh_stored): the displayed etag stands */
     } else if (completed) {
         od_xfer_app_set_displayed_etag(has_etag && new_etag != 0u ? new_etag : 0u);
-    } else if (has_etag) {
+    } else if (has_etag || state->drive) {
         od_xfer_app_set_displayed_etag(0u);
     }
 #else

@@ -94,6 +94,14 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed);
  * drawing it (an image-store preload). The glass still shows the previous image, so the END then
  * leaves the displayed etag exactly as it was. A target that never calls it is unaffected. */
 void od_xfer_note_refresh_stored(void);
+#if OD_CAP_DRIVE_WRITE
+/* Report the cause of a failed app write during live drive START. */
+void od_xfer_note_drive_write_error(uint8_t err);
+/* Called from od_xfer_app_refresh() when an attempted completion hit an execution fault.
+ * The app can return true (completion attempted) with *completed false. Live drive END then
+ * replies with its NACK instead of the refresh timeout notification. */
+void od_xfer_note_refresh_fault(void);
+#endif
 #if OD_CAP_DISPLAYED_ETAG
 uint32_t od_xfer_app_displayed_etag(void);
 void od_xfer_app_set_displayed_etag(uint32_t etag);

@@ -211,9 +211,8 @@ extern "C" {
 #define OD_EPD_RC_LUT        -4
 #define OD_EPD_RC_BUSY       -5
 #define OD_EPD_RC_STATE      -6
-#define OD_EPD_RC_UNSUP      -7   /* sequence refused at validation: unknown or
-                                   * unimplemented escape. NOTHING was sent to
-                                   * the panel. */
+#define OD_EPD_RC_UNSUP      -7   /* an escape or operation was refused at validation
+                                   * or during execution */
 #define OD_EPD_RC_IO         -8   /* a bus transfer or sequence read failed */
 #define OD_EPD_RC_STALE      -9   /* the stored config changed under the pass
                                    * (io->config_gen moved since it began) */
@@ -274,6 +273,7 @@ typedef struct {
     /* Load one mode's header. Called when a mode is selected, not at init, so
      * only the ACTIVE mode is ever resident. */
     bool     (*mode_read)(uint8_t index, od_epd_mode_t *out);
+    /* False for an absent or rejected slot. An unreadable configured slot reports length 0. */
     bool     (*lut_info)(uint8_t slot, uint16_t *len_out);
     uint16_t (*lut_read)(uint8_t slot, uint16_t off, uint8_t *dst, uint16_t len);
     /* OPTIONAL capabilities. NULL means "this target does not implement the
@@ -407,6 +407,10 @@ int  od_epd_run_probe(od_epd_t *e, od_span_t seq);
  * caller then streams the frame with od_epd_write_image_chunk and calls
  * od_epd_finish_pass to run the tail (power-on, refresh, BUSY wait). */
 int  od_epd_begin_pass(od_epd_t *e, uint8_t pass);
+#if OD_CAP_DRIVE_WRITE
+/* Convert a pass-0 bring-up failure to its live drive START error. */
+uint8_t od_epd_drive_begin_error(int rc, bool io_started);
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
 /* Include a possible post-image tail in the pass-start temperature check. */
 int  od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode);

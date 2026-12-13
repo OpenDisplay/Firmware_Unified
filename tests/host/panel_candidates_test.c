@@ -117,8 +117,9 @@ bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool c
 }
 
 bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *frame,
-                       uint32_t expected, bool compressed, od_span_t tail)
+                       uint32_t expected, bool compressed, od_span_t tail, uint8_t *start_error)
 {
+    (void)start_error;
     (void)owner; (void)frame; (void)expected; (void)compressed; (void)tail;
     if (!allow_xfer_adopt) {
         abort();

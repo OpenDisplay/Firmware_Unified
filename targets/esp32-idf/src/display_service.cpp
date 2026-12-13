@@ -45,6 +45,8 @@
 #include "od_drive_app.h"
 #include "od_controller_esp.h"
 #include "od_display_esp.h"
+#include "od_epd.h"
+#include "od_epd_cfg.h"
 #include "od_epd_esp.h"
 #include "display_native.h"
 #include "wake_action.h"
@@ -1383,12 +1385,23 @@ extern "C" uint32_t od_xfer_app_write(uint32_t streamOffset, od_span_t data) {
             return 0u;
         }
         if (nativeXfer.mode == NATIVE_XFER_FULL || nativeXfer.mode == NATIVE_XFER_DRIVE) {
-            return native_direct_write_chunk(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+            const bool accepted = native_direct_write_chunk(data.p, (uint32_t)data.n);
+#if OD_CAP_DRIVE_WRITE
+            if (!accepted && nativeXfer.mode == NATIVE_XFER_DRIVE) {
+                od_xfer_note_drive_write_error(OD_ERR_DRIVE_RUNTIME);
+            }
+#endif
+            return accepted ? (uint32_t)data.n : 0u;
         }
         return native_partial_write_chunk(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
     }
     od_watchdog_app_phase(OD_WDT_PHASE_STREAM);
     const bool accepted = od_display_write(streamOffset, data.p, data.n);
+#if OD_CAP_DRIVE_WRITE
+    if (!accepted || od_epd_esp_faulted()) {
+        od_xfer_note_drive_write_error(accepted ? OD_ERR_DRIVE_RUNTIME : od_display_drive_write_error());
+    }
+#endif
     return accepted && !od_epd_esp_faulted() ? (uint32_t)data.n : 0u;
 }
 
@@ -1436,8 +1449,13 @@ static bool nativeRefresh(uint8_t mode) {
             od_log_info("EPD refresh: drive, clear %u, waveform %u", (unsigned)nativeXfer.clear,
                         (unsigned)nativeXfer.waveform);
         }
-        ok = native_drive_refresh(nativeXfer.clear, nativeXfer.waveform) &&
-             native_wait_refresh(60);
+        const bool refresh_started = native_drive_refresh(nativeXfer.clear, nativeXfer.waveform);
+        ok = refresh_started && native_wait_refresh(60);
+#if OD_CAP_DRIVE_WRITE
+        if (!refresh_started || (!ok && native_init_failed())) {
+            od_xfer_note_refresh_fault();
+        }
+#endif
     } else {
         od_log_info("EPD refresh: %s (mode=%u)", mode == 1u ? "FAST" : "FULL",
                     (unsigned)mode);
@@ -1475,6 +1493,11 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     od_log_info("EPD refresh: mode=%u", (unsigned)mode);
     epdRefreshInProgress = true;
     const bool ok = od_display_refresh(mode);
+#if OD_CAP_DRIVE_WRITE
+    if (od_epd_esp_faulted() || (!ok && od_epd_cfg_last_rc() != OD_EPD_RC_BUSY)) {
+        od_xfer_note_refresh_fault();
+    }
+#endif
     endRefresh();
     if (!ok) {
         epdSessionForceOff();
