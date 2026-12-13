@@ -1731,6 +1731,7 @@ foreach(card_test IN ITEMS list upload display cache remount sleep_identity slee
 endforeach()
 
 add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
+add_test(NAME esp32_nor_upload_warm COMMAND od_esp32_cardstore_test nor_upload_warm)
 
 add_executable(od_esp32_sleep_hold_test esp32_sleep_hold_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/sleep_hold.cpp od_log_test_stub.c)

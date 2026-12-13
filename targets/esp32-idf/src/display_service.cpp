@@ -1291,9 +1291,7 @@ extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t 
         opendisplay_display_spi_raw_is_open() || epdRefreshInProgress) {
         return false;
     }
-    if (epdSessionIsWarm()) {
-        epdSessionForceOff();
-    }
+    // The SD driver powers down the panel before taking the shared bus.
     const struct DisplayConfig &d = globalConfig.displays[0];
     return od_store_begin(slot, d.pixel_width, d.pixel_height, d.color_scheme, 1u,
                           geometry->total_bytes);
