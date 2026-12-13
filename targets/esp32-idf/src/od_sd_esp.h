@@ -18,7 +18,7 @@ uint32_t od_sd_esp_card_changes();
 const char *od_sd_esp_mount(bool store_transaction, bool *no_store = nullptr);
 void od_sd_esp_yield();
 void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial);
-bool od_sd_esp_read_failed();
+bool od_sd_esp_io_failed();
 bool od_sd_esp_mounted_present();
 bool od_sd_esp_transaction_active();
 

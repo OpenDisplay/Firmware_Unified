@@ -79,6 +79,7 @@ int observed_power_pin;
 int expected_idle_r1;
 bool fail_attach, fail_init, fail_sector_read, fail_mount, gpt, write_protected;
 bool silent_socket, timeout_after_answer, fail_init_probe, fail_mount_io;
+bool fail_sector_write;
 bool probe_partition, fail_partition_read, fail_fsinfo_read;
 FRESULT partition_probe_failure;
 BYTE fat_type;
@@ -136,6 +137,7 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     observed_power_pin = -1;
     fail_attach = fail_init = fail_sector_read = fail_mount = gpt = write_protected = false;
     silent_socket = timeout_after_answer = fail_init_probe = fail_mount_io = false;
+    fail_sector_write = false;
     probe_partition = fail_partition_read = fail_fsinfo_read = false;
     partition_probe_failure = FR_NO_FILESYSTEM;
     fat_type = FS_FAT32;
@@ -536,7 +538,7 @@ void reset_mount()
     check_parked(globalConfig.flash_configs[0]);
     fail_partition_read = false;
     fail_fsinfo_read = true;
-    CHECK(od_sd_esp_mount(false, &no_store) != nullptr && !no_store && od_sd_esp_read_failed());
+    CHECK(od_sd_esp_mount(false, &no_store) != nullptr && !no_store && od_sd_esp_io_failed());
     od_sd_esp_yield();
     fail_fsinfo_read = false;
     fat_type = FS_FAT12;
@@ -548,7 +550,13 @@ void reset_mount()
     xfer_active = true;
     CHECK(od_sd_esp_mount(false, &no_store) == nullptr && !no_store);
     xfer_active = false;
-    CHECK(od_sd_esp_mount(false, &no_store) != nullptr && !no_store && !od_sd_esp_read_failed());
+    CHECK(od_sd_esp_mount(false, &no_store) != nullptr && !no_store && !od_sd_esp_io_failed());
+    BYTE buf[512] = {};
+    fail_sector_write = true;
+    CHECK(disk_ops->write(0, buf, volume_start + 1, 1) == RES_ERROR && od_sd_esp_io_failed());
+    od_sd_esp_yield();
+    fail_sector_write = false;
+    CHECK(od_sd_esp_mount(false, &no_store) != nullptr && !no_store && !od_sd_esp_io_failed());
     od_sd_esp_yield();
     reserved_gpio = UINT64_C(1) << globalConfig.flash_configs[0].cs_pin;
     od_sd_esp_reload();
@@ -640,7 +648,7 @@ void read_retry()
         sector_faults = test.faults;
         CHECK(disk_ops->read(0, sector, 2, 1) == (test.succeeds ? RES_OK : RES_ERROR));
         CHECK(sector_reads == before + test.reads);
-        CHECK(od_sd_esp_read_failed() == !test.succeeds);
+        CHECK(od_sd_esp_io_failed() == !test.succeeds);
         od_sd_esp_yield();
     }
 
@@ -661,7 +669,7 @@ void read_retry()
         CHECK(data[i] == 2 + i / 512);
     }
     CHECK(status_checks == 0 && od_sd_esp_card_changes() == changes);
-    CHECK(!od_sd_esp_read_failed() && disk_ops->status(0) == 0);
+    CHECK(!od_sd_esp_io_failed() && disk_ops->status(0) == 0);
     od_sd_esp_yield();
 
     setup();
@@ -673,7 +681,7 @@ void read_retry()
     pull_on_read = true;
     CHECK(disk_ops->read(0, sector, 2, 1) == RES_ERROR);
     CHECK(sector_reads == before_removal + 1 && status_checks == 0);
-    CHECK(od_sd_esp_read_failed() && disk_ops->status(0) == STA_NOINIT);
+    CHECK(od_sd_esp_io_failed() && disk_ops->status(0) == STA_NOINIT);
     od_sd_esp_yield();
 }
 
@@ -1057,7 +1065,10 @@ esp_err_t ff_diskio_get_drive(BYTE *disk)
     *disk = 0;
     return ESP_OK;
 }
-esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t) { return ESP_OK; }
+esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t)
+{
+    return fail_sector_write ? ESP_ERR_TIMEOUT : ESP_OK;
+}
 esp_err_t sdmmc_get_status(sdmmc_card_t *)
 {
     ++status_checks;

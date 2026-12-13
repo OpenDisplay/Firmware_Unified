@@ -52,7 +52,7 @@ struct CardMount {
     uint64_t capacity = 0u;
     uint32_t serial;
     bool lost = false;
-    bool read_failed = false;
+    bool io_failed = false;
     bool transaction;
 };
 
@@ -278,7 +278,7 @@ DRESULT card_read(BYTE, BYTE *buf, DWORD sector, UINT count)
             err = sdmmc_read_sectors(&s_mount->card, buf, sector, step);
         }
         if (err != ESP_OK) {
-            s_mount->read_failed = true;
+            s_mount->io_failed = true;
             return RES_ERROR;
         }
         buf += step * 512u;
@@ -294,7 +294,10 @@ DRESULT card_write(BYTE, const BYTE *buf, DWORD sector, UINT count)
     while (count != 0u) {
         od_watchdog_app_service();
         if (card_detect_lost() ||
-            sdmmc_write_sectors(&s_mount->card, buf, sector, 1u) != ESP_OK) return RES_ERROR;
+            sdmmc_write_sectors(&s_mount->card, buf, sector, 1u) != ESP_OK) {
+            s_mount->io_failed = true;
+            return RES_ERROR;
+        }
         buf += 512u;
         ++sector;
         --count;
@@ -584,16 +587,15 @@ const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
     s_mount = mount;
     ff_diskio_register(disk, &kCardDisk);
     // FatFs can continue its partition search after a failed boot sector read.
-    mount->read_failed = false;
     fs_result = f_mount(&mount->fs, mount->drive, 1);
     if (fs_result != FR_OK) {
         if (no_store != nullptr) {
-            *no_store = !mount->read_failed && (fs_result == FR_NO_FILESYSTEM || fs_result == FR_DISK_ERR);
+            *no_store = !mount->io_failed && (fs_result == FR_NO_FILESYSTEM || fs_result == FR_DISK_ERR);
         }
         goto cleanup;
     }
     if (mount->fs.fs_type != FS_FAT16 && mount->fs.fs_type != FS_FAT32) {
-        if (no_store != nullptr) *no_store = !mount->read_failed;
+        if (no_store != nullptr) *no_store = !mount->io_failed;
         goto cleanup;
     }
     if (!volume_info(*mount) || (no_store != nullptr && !writable_card(*mount))) goto cleanup;
@@ -620,9 +622,9 @@ void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
     serial = s_mount->serial;
 }
 
-bool od_sd_esp_read_failed()
+bool od_sd_esp_io_failed()
 {
-    return s_mount != nullptr && s_mount->read_failed;
+    return s_mount != nullptr && s_mount->io_failed;
 }
 
 bool od_sd_esp_mounted_present()

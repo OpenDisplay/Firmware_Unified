@@ -29,6 +29,7 @@ extern Volume *inserted;
 extern uint32_t changes;
 extern unsigned mounts, opens, directory_reads, abandoned_files;
 extern unsigned fail_call, short_read_call, call_count;
+extern unsigned ignored_unlink_error_call;
 extern void (*on_payload_read)();
 extern std::vector<std::string> calls;
 

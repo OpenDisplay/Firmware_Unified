@@ -249,7 +249,7 @@ bool remove_file(uint8_t index)
     return true;
 }
 
-bool scan_slots(bool erase, bool remove_dir = false)
+bool scan_slots(bool erase, bool factory_reset = false)
 {
     const Path root;
     FF_DIR dir;
@@ -257,7 +257,7 @@ bool scan_slots(bool erase, bool remove_dir = false)
     bool empty = true;
     bool erased = true;
     FRESULT result = f_opendir(&dir, root.name);
-    if (missing(result)) return true;
+    if (missing(result)) return !factory_reset || !od_sd_esp_io_failed();
     if (result != FR_OK) return false;
     while ((result = f_readdir(&dir, &entry)) == FR_OK && entry.fname[0] != '\0') {
         od_watchdog_app_service();
@@ -280,8 +280,10 @@ bool scan_slots(bool erase, bool remove_dir = false)
     }
     const FRESULT closed = f_closedir(&dir);
     if (result != FR_OK || closed != FR_OK || !erased) return false;
-    if (remove_dir && empty) (void)f_unlink(root.name);
-    return true;
+    // FatFs can ignore a failed write to the second FAT or FSInfo.
+    const bool io_ok = !factory_reset || !od_sd_esp_io_failed();
+    if (factory_reset && empty) (void)f_unlink(root.name);
+    return io_ok;
 }
 
 void end_upload(bool committed)
@@ -394,8 +396,7 @@ bool od_cardstore_factory_reset()
     invalidate();
     bool erased = false;
     if (!od_cardstore_storing() && open_card(false, &erased)) {
-        const bool mount_read_failed = od_sd_esp_read_failed();
-        erased = scan_slots(true, true) && !mount_read_failed;
+        erased = scan_slots(true, true);
     }
     if (!erased) od_log_warn("factory reset: SD slot erase incomplete");
     return erased;
