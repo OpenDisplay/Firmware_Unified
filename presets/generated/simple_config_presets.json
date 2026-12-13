@@ -7,7 +7,7 @@
   "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
   "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62",
-  "structs_h_sha256": "64434173770b06ed9abe66536c2052c98c8298e9eadae06f44cc7579647a4a76"
+  "structs_h_sha256": "2e0b49384ea754b5e82c6669f5a9f698938343dcb5cd6e32288473d4a7f47b14"
  },
  "targets": {
   "esp32": {
