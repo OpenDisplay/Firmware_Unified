@@ -71,6 +71,7 @@ const od_reply_t owner = {OD_ORIGIN_BLE, linkIdWord({OWNER_BLE, 1, 0})};
 LinkId current_owner = linkUnpackWord(owner.tag);
 uint32_t now_ms;
 bool display_active, reject_reply, no_memory, no_file_memory, tight_draw_heap;
+bool radio_retry;
 bool no_partition, fail_partition_erase;
 bool fail_partition_payload_read;
 unsigned boot_draws;
@@ -434,6 +435,44 @@ void upload()
     idle();
 }
 
+void display_waits_for_reply()
+{
+    setup();
+    put(slot3, image());
+    static const std::vector<Bytes> display_reply = {{0x00, 0x4b, 3}};
+    on_payload_read = [] {
+        assert(replies == display_reply);
+    };
+
+    radio_retry = true;
+    assert(command(od_cmd_app_flash_display, {3}) == OD_CMD_OK);
+    const auto calls_before_draw = call_count;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        assert(od_txq_process() == 0u);
+        displayServicePendingSlot();
+        assert(od_txq_depth() == 1u && replies.empty() && displaySlotPending());
+        assert(call_count == calls_before_draw && draw_starts == 0u && draws == 0u);
+        assert(!display_active);
+        idle();
+    }
+
+    radio_retry = false;
+    assert(od_txq_process() == 1u && od_txq_depth() == 0u);
+    assert(replies == display_reply && displaySlotPending());
+    assert(call_count == calls_before_draw && draw_starts == 0u && draws == 0u);
+    assert(!display_active);
+
+    displayServicePendingSlot();
+    assert(!displaySlotPending() && draws == 1u && od_slideshow_panel_slot() == 3u);
+    const auto calls_after_draw = call_count;
+    displayServicePendingSlot();
+    assert(!displaySlotPending());
+    assert(call_count == calls_after_draw && draw_starts == 1u && draws == 1u && !display_active);
+    assert(od_txq_depth() == 0u && od_txq_process() == 0u && replies == display_reply);
+    on_payload_read = nullptr;
+    idle();
+}
+
 void display()
 {
     setup();
@@ -468,6 +507,8 @@ void display()
     card.files.at(slot3).data[0] = 0;
     expect(od_cmd_app_flash_display, {3}, {255, 0x4b});
     idle();
+
+    display_waits_for_reply();
 }
 
 void wake_admission()
@@ -1189,6 +1230,7 @@ void od_controller_esp_describe(const struct DisplayConfig *, struct od_controll
 bool od_hal_radio_tag_is_live(od_origin_t, uint32_t) { return true; }
 od_radio_result_t od_hal_radio_send(od_origin_t, uint32_t, const uint8_t *data, uint16_t len)
 {
+    if (radio_retry) return OD_RADIO_RETRY;
     if (data[0] == 0 && data[1] == 0x73) idle();
     replies.emplace_back(data, data + len);
     return OD_RADIO_SENT;
