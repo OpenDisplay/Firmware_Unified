@@ -383,6 +383,12 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_HAL_SPI_NOR}
     ${OD_SHARED_SOURCES_APP_FLASH_RAW})
+  if(CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST)
+    if(NOT OD_IDENT_BOARD STREQUAL "xiao_nrf52840" OR _od_fw_ver OR DEFINED ENV{CI})
+      message(FATAL_ERROR "od: Nordic raw recovery adapter test requires an unversioned XIAO nRF52840 build")
+    endif()
+    target_sources(app PRIVATE ${SRC_DIR}/platform/nrf52840/od_raw_nor_nrf52840.c)
+  endif()
 elseif(CONFIG_SOC_NRF54LM20A)
   target_sources(app PRIVATE
     ${SRC_DIR}/platform/nrf54/od_board_nrf54lm20a.c

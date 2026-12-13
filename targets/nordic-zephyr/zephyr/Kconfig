@@ -20,6 +20,13 @@ config OD_PLATFORM_NRF52840
 	  Nordic pin numbers, Adafruit bootloader, and board-specific EPD power
 	  sequencing.
 
+config OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
+	bool "Compile XIAO raw recovery adapter for testing"
+	depends on OD_PLATFORM_NRF52840
+	help
+	  Compile the dormant XIAO SPI NOR recovery hooks and bus lease.
+	  This test option is for unversioned developer builds.
+
 config OD_PLATFORM_NRF54
 	bool
 	default y if SOC_SERIES_NRF54L
