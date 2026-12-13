@@ -41,6 +41,7 @@
 #include "od_boot_render_gate.h"
 #if OD_CAP_IMGSTORE
 #include "od_cmd_flash.h"
+#include "od_config_store.h"
 #include "od_store.h"
 #endif
 
@@ -59,6 +60,8 @@ static uint32_t s_displayed_etag;
 #if OD_CAP_IMGSTORE
 /* -1 = nothing queued. Set by FLASH_DISPLAY, consumed by the loop, dropped by a newer upload. */
 static int16_t s_pending_slot = -1;
+static uint32_t s_pending_slot_digest;
+static uint32_t s_pending_slot_config;
 #endif
 static bool s_epd_rail_conditioned;
 static bool s_spi_raw_open;
@@ -264,7 +267,6 @@ static void xfer_app_clear(void)
     od_flash_store_abort();
   }
   s_to_flash = false;
-  s_pending_slot = -1;
 #endif
   xfer_app_clear_panel();
 }
@@ -300,7 +302,13 @@ void od_drive_app_panel_down(void)
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,
                         od_span_t tail)
 {
-  return od_display_adopt_drive(frame, passes, compressed, tail);
+  const bool adopted = od_display_adopt_drive(frame, passes, compressed, tail);
+#if OD_CAP_IMGSTORE
+  if (adopted) {
+    s_pending_slot = -1;
+  }
+#endif
+  return adopted;
 }
 
 /* The die sensor, an estimate of the glass for policy purposes. */
@@ -417,6 +425,10 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 	    od_watchdog_app_safe_mode() || od_display_needs_migration()) {
 		return false;
 	}
+#if OD_CAP_IMGSTORE
+	/* The setup-family screen supersedes any older stored-image draw. */
+	s_pending_slot = -1;
+#endif
 	OD_SEC2_TRACE("od_claim_app_draw(kind=%d) start at %u ms", (int)kind,
 		      (unsigned)od_hal_uptime_ms());
 	displayed_etag_forget();
@@ -769,9 +781,10 @@ bool od_display_from_slot_arm(uint8_t index)
 {
   const struct DisplayConfig *d = display_cfg();
   od_store_slot_t slot;
+  const uint32_t generation = od_config_store_generation();
   bool valid;
 
-  if (d == NULL || xfer_app_busy() || od_display_needs_migration()) {
+  if (s_spi_raw_open || d == NULL || xfer_app_busy() || od_display_needs_migration()) {
     return false;
   }
   od_flash_store_wake();
@@ -779,9 +792,11 @@ bool od_display_from_slot_arm(uint8_t index)
   od_flash_store_sleep();
   /* A stored frame only means something on the panel it was rendered for. */
   if (!valid || slot.width != d->pixel_width || slot.height != d->pixel_height
-      || slot.colour_scheme != d->color_scheme) {
+      || slot.colour_scheme != d->color_scheme || generation != od_config_store_generation()) {
     return false;
   }
+  s_pending_slot_digest = slot.digest;
+  s_pending_slot_config = generation;
   s_pending_slot = (int16_t)index;
   return true;
 }
@@ -798,13 +813,15 @@ static void display_pending_slot(void)
 
   index = (uint8_t)s_pending_slot;
   s_pending_slot = -1;
-  if (d == NULL || od_color_display_geometry(d, d->color_scheme,
-                                            &geometry) != OD_COLOR_OK) {
+  if (s_pending_slot_config != od_config_store_generation() ||
+      d == NULL || od_color_display_geometry(d, d->color_scheme, &geometry) != OD_COLOR_OK) {
     return;
   }
   od_flash_store_wake();
   ok = od_store_slot(index, &slot) && slot.state == OD_SLOT_VALID
-      && slot.payload_len == geometry.total_bytes;
+      && slot.digest == s_pending_slot_digest && slot.payload_len == geometry.total_bytes
+      && slot.width == d->pixel_width && slot.height == d->pixel_height
+      && slot.colour_scheme == d->color_scheme;
   if (ok) {
     displayed_etag_forget();
     ok = begin_full_panel(&geometry);
