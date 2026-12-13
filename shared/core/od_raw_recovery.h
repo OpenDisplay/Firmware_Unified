@@ -136,6 +136,31 @@ bool od_raw_app_erase_sector(uint32_t address);
 bool od_raw_app_program_page(uint32_t address, od_span_t bytes);
 void od_raw_app_service(void);
 
+/* A route is a board binding index. Keep it fixed for the store's lifetime. */
+typedef struct {
+    uint8_t route;
+} od_raw_recovery_ctx_t;
+
+#if defined(OD_RAW_STORE_CONTEXTS) && OD_RAW_STORE_CONTEXTS
+/* Same admission and retirement policies as the legacy entry points. A format
+ * result describes the layout and never grants permission to initialize it. */
+od_raw_recovery_result_t od_raw_recovery_ctx_inspect(const od_raw_recovery_ctx_t *ctx);
+od_raw_recovery_result_t od_raw_recovery_ctx_mount(const od_raw_recovery_ctx_t *ctx);
+
+/* Use the same ownership and I/O guarantees as the legacy hooks. Each route
+ * uses a separate durable recovery record, including when media are absent. */
+bool od_raw_ctx_app_acquire(uint8_t route);
+void od_raw_ctx_app_release(uint8_t route);
+od_raw_media_t od_raw_ctx_app_probe(uint8_t route);
+bool od_raw_ctx_app_config(uint8_t route, od_raw_config_t *out);
+od_raw_key_state_t od_raw_ctx_app_key_read(uint8_t route, od_mut_span_t bytes);
+bool od_raw_ctx_app_key_clear(uint8_t route);
+bool od_raw_ctx_app_read(uint8_t route, uint32_t address, od_mut_span_t bytes);
+bool od_raw_ctx_app_erase_sector(uint8_t route, uint32_t address);
+bool od_raw_ctx_app_program_page(uint8_t route, uint32_t address, od_span_t bytes);
+void od_raw_ctx_app_service(uint8_t route);
+#endif
+
 #if defined(OD_RAW_REINIT) && OD_RAW_REINIT
 /* Dispatch only after the normal gates, with the current CCM-open context.
  * The command and invalidation run on the same serialized dispatch pump.

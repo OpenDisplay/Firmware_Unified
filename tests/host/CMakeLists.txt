@@ -608,6 +608,12 @@ add_executable(od_imgstore_recovery_test imgstore_recovery_test.c
 target_link_libraries(od_imgstore_recovery_test od_shared)
 add_test(NAME imgstore_recovery COMMAND od_imgstore_recovery_test)
 
+add_executable(od_imgstore_recovery_context_test imgstore_recovery_context_test.c
+    ${OD_SHARED_SOURCES_APP_RAW_RECOVERY} nvs_empty_test_stub.c od_log_test_stub.c)
+target_link_libraries(od_imgstore_recovery_context_test od_shared)
+target_compile_definitions(od_imgstore_recovery_context_test PRIVATE OD_RAW_STORE_CONTEXTS=1)
+add_test(NAME imgstore_recovery_context COMMAND od_imgstore_recovery_context_test)
+
 add_executable(od_flash_nor_device_test flash_nor_device_test.c od_log_test_stub.c
     ${OD_SHARED_SOURCES_HAL_SPI_NOR})
 target_include_directories(od_flash_nor_device_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})

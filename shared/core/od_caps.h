@@ -39,6 +39,11 @@
 #define OD_CAP_IMGSTORE 0
 #endif
 
+/* Compile caller-owned raw store contexts without enabling any new backend. */
+#ifndef OD_RAW_STORE_CONTEXTS
+#define OD_RAW_STORE_CONTEXTS 0
+#endif
+
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an
  * image store keeps routing both opcodes; ESP32 sets it without one, and there an entry naming

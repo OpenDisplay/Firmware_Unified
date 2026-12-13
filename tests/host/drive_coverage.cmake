@@ -170,6 +170,14 @@ foreach(wo IN ITEMS 0 1)
         endif()
         add_test(NAME ${store_fixture} COMMAND od_${store_fixture}_test)
     endforeach()
+
+    set(ctx_test od_imgstore_context${sfx}_test)
+    add_executable(${ctx_test} imgstore_context_test.c od_log_test_stub.c nvs_empty_test_stub.c
+        ${OD_SHARED_SOURCES_APP_IMGSTORE} ${OD_SHARED_SOURCES_HAL_SPI_NOR})
+    target_link_libraries(${ctx_test} od_shared)
+    target_compile_definitions(${ctx_test} PRIVATE OD_RAW_STORE_CONTEXTS=1
+        OD_IMGSTORE_WRITE_ONCE_HEADER=${wo} OD_IMGSTORE_GROUPS=1 OD_CAP_SLOT_HINTS=1)
+    add_test(NAME imgstore_context${sfx} COMMAND ${ctx_test})
 endforeach()
 
 # The volatile single-entry cache and the four-entry persistent FIFO use the same hint core.
@@ -185,6 +193,19 @@ foreach(profile IN ITEMS volatile persistent)
         target_compile_definitions(od_slot_hint_${profile}_test PRIVATE OD_SLOT_HINT_ENTRIES=1)
     endif()
     add_test(NAME slot_hint_${profile} COMMAND od_slot_hint_${profile}_test)
+
+    set(ctx_test od_slot_hint_ctx_${profile}_test)
+    add_executable(${ctx_test} slot_hint_ctx_test.c od_log_test_stub.c
+        ${OD_SHARED_CORE}/od_slot_hint.c)
+    target_link_libraries(${ctx_test} od_shared)
+    target_compile_definitions(${ctx_test} PRIVATE OD_RAW_STORE_CONTEXTS=1 OD_CAP_SLOT_HINTS=1)
+    if(profile STREQUAL "persistent")
+        target_sources(${ctx_test} PRIVATE ${OD_SHARED_CORE}/od_config_store.c)
+        target_compile_definitions(${ctx_test} PRIVATE OD_SLOT_HINT_PERSIST=1)
+    else()
+        target_compile_definitions(${ctx_test} PRIVATE OD_SLOT_HINT_ENTRIES=1)
+    endif()
+    add_test(NAME slot_hint_ctx_${profile} COMMAND ${ctx_test})
 endforeach()
 add_test(NAME slot_hint_bad_crc COMMAND od_slot_hint_persistent_test bad-crc)
 add_test(NAME slot_hint_old_owner COMMAND od_slot_hint_persistent_test old-owner)
