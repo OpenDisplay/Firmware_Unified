@@ -49,7 +49,7 @@ void readAXP2101Data();
 void powerDownAXP2101();
 void initDisplay();
 void displayServiceDeferredStartup(bool &pending);
-void displayReloadStore(void);
+void displayReloadStore(bool retained = false);
 bool displayConfigBusy(void);
 void displayServicePendingSlot(void);
 // A slot draw is queued (od_display_from_slot_arm) and not yet serviced.

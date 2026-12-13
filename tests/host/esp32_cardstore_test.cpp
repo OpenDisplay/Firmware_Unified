@@ -624,12 +624,89 @@ void remount()
     }
 }
 
+void sleep_identity()
+{
+    setup();
+    changes = 7;
+    put(slot3, image());
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    displayServicePendingSlot();
+    assert(draws == 1 && od_slideshow_panel_slot() == 3);
+
+    changes = 0;
+    const unsigned before = mounts;
+    displayReloadStore(true);
+    assert(mounts == before);
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+    assert(mounts == before + 1 && od_slideshow_panel_slot() == 3);
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    assert(draws == 1);
+
+    put("/OD/004.ODF", image());
+    ++changes;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && od_slideshow_cursor() == 4);
+    displayServicePendingSlot();
+    changes = 0;
+    displayReloadStore(true);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && od_slideshow_cursor() == 3);
+    displayServicePendingSlot();
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && od_slideshow_cursor() == 4);
+    displayServicePendingSlot();
+    idle();
+}
+
 od_cmd_result_t config_write()
 {
     return command([](const od_cmd_ctx_t *ctx, od_span_t) {
         uint8_t packet = 0x20;
         return handleWriteConfig(ctx, &packet, 1);
     });
+}
+
+void sleep_identity_dropped()
+{
+    enum Drop { Digest, Header, NoSlot, ReadError, MountError, NoCard, OtherCard,
+                DetectedRemoval, ColdBoot, ConfigCommit };
+    for (const auto drop : {Digest, Header, NoSlot, ReadError, MountError, NoCard, OtherCard,
+                            DetectedRemoval, ColdBoot, ConfigCommit}) {
+        setup();
+        put(slot3, image());
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        displayServicePendingSlot();
+        assert(od_slideshow_panel_slot() == 3);
+
+        Volume replacement = card;
+        ++replacement.serial;
+        const unsigned before = mounts;
+        displayReloadStore(drop != ColdBoot);
+        assert(mounts == before);
+        switch (drop) {
+        case Digest: {
+            const uint8_t pixels[] = {0x81, 0x43};
+            put(slot3, image(pixels));
+            break;
+        }
+        case Header: card.files.at(slot3).data[0] ^= 1; break;
+        case NoSlot: card.files.erase(slot3); break;
+        case ReadError: fail_call = call_count + 3; break;  // stat, open, read
+        case MountError: card.usable = false; break;
+        case NoCard: inserted = nullptr; break;
+        case OtherCard: inserted = &replacement; break;
+        case DetectedRemoval: ++changes; break;
+        case ColdBoot: assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE); break;
+        case ConfigCommit:
+            assert(config_write() == OD_CMD_OK && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+            break;
+        }
+        (void)od_store_status();
+        assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+        assert(od_slideshow_cursor() == 3);
+        inserted = &card;
+        card.usable = true;
+        put(slot3, image());
+        assert(od_store_status()->mounted && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+        idle();
+    }
 }
 
 void reset_store()
@@ -861,6 +938,8 @@ int main(int argc, char **argv)
     else if (test == "cache_listed_slot") cache_listed_slot();
     else if (test == "cache_many_read_errors") cache_many_read_errors();
     else if (test == "remount") remount();
+    else if (test == "sleep_identity") sleep_identity();
+    else if (test == "sleep_identity_dropped") sleep_identity_dropped();
     else if (test == "reset") reset_store();
     else if (test == "interrupted") panel_interrupts_upload();
     else if (test == "read_only") erase_read_only();

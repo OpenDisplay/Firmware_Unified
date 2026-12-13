@@ -260,7 +260,7 @@ bool clearStoredConfig(void)
     return true;
 }
 void od_cmd_flash_invalidate_arms(void) { ++invalidated; }
-void od_store_esp_reload(const struct od_config &, uint32_t) { ++remounted; }
+void od_store_esp_reload(const struct od_config &, uint32_t, bool) { ++remounted; }
 uint8_t od_config_store_save_error(void) { return OD_ERR_CONFIG_WRITE_FAILED; }
 
 bool od_hal_radio_tag_is_live(od_origin_t, uint32_t) { return !reply_fails; }

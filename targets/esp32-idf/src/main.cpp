@@ -240,6 +240,8 @@ void setup() {
     if (woke_from_deep_sleep) { od_log_info("[wake] >> full_config_init"); od_log_flush(); }
 #if OD_CAP_SLIDESHOW
     const bool slideshowRetained = slideshowRetainedAtBoot(reset_reason);
+#else
+    constexpr bool slideshowRetained = false;
 #endif
     full_config_init();
 #ifdef OPENDISPLAY_HAS_WIFI
@@ -336,7 +338,7 @@ void setup() {
     deliverWakeButton(cause);
     if (is_deep_sleep_wake) { od_log_info("[wake] >> initTouchInput"); od_log_flush(); }
     initTouchInput();
-    displayReloadStore();
+    displayReloadStore(slideshowRetained);
     if (is_deep_sleep_wake) {
         // Arm the awake window LAST so buttons/GT911 bring-up doesn't shrink the
         // host's connection window. Without this, loop() falls into the idle
