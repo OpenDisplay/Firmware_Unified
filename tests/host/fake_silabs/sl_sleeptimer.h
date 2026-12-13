@@ -27,6 +27,7 @@ sl_status_t sl_sleeptimer_start_timer_ms(sl_sleeptimer_timer_handle_t *handle, u
                                          sl_sleeptimer_timer_callback_t cb, void *data,
                                          uint8_t priority, uint16_t option_flags);
 sl_status_t sl_sleeptimer_stop_timer(sl_sleeptimer_timer_handle_t *handle);
+uint32_t sl_sleeptimer_get_max_ms32_conversion(void);
 
 #ifdef __cplusplus
 }

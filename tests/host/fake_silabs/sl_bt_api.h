@@ -10,6 +10,7 @@
 #define sl_bt_evt_gatt_server_attribute_value_id          3u
 #define sl_bt_evt_gatt_server_characteristic_status_id    4u
 #define sl_bt_evt_gatt_mtu_exchanged_id                   5u
+#define sl_bt_evt_system_boot_id                          6u
 #define SL_BT_MSG_ID(header_)                              (header_)
 
 #define sl_bt_gatt_write_request              1u
@@ -58,6 +59,7 @@ typedef struct {
 } sl_bt_msg_t;
 
 void sl_bt_run(void);
+sl_status_t sl_bt_advertiser_create_set(uint8_t *handle);
 sl_status_t sl_bt_connection_close(uint8_t connection);
 sl_status_t sl_bt_gatt_server_send_notification(uint8_t connection, uint16_t characteristic,
                                                  uint16_t value_len, const uint8_t *value);
