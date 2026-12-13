@@ -1891,6 +1891,9 @@ endforeach()
 
 add_test(NAME esp32_drive_end_runtime COMMAND od_esp32_cardstore_test drive_end_runtime)
 add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
+add_test(NAME esp32_nor_slot_revalidate COMMAND od_esp32_cardstore_test nor_slot_revalidate)
+add_test(NAME esp32_nor_slot_panel_failure COMMAND od_esp32_cardstore_test nor_slot_panel_failure)
+add_test(NAME esp32_nor_slot_native_panel_failure COMMAND od_esp32_cardstore_test nor_slot_native_panel_failure)
 add_test(NAME esp32_nor_upload_warm COMMAND od_esp32_cardstore_test nor_upload_warm)
 add_test(NAME esp32_slot_wake_admission COMMAND od_esp32_cardstore_test wake_admission)
 

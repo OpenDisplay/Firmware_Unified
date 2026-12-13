@@ -79,7 +79,11 @@ unsigned frame_allocations, slot_completions;
 bool fault_after_panel_draw;
 bool radio_retry;
 bool no_partition, fail_partition_erase;
-bool fail_partition_payload_read;
+bool fail_partition_payload_read, fail_partition_header_read;
+bool raw_spi_open, upload_touch_suspended;
+unsigned frame_releases, panel_aborts, refresh_attempts;
+enum class SlotPanelFault { None, Stage, Refresh };
+SlotPanelFault slot_panel_fault;
 unsigned boot_draws;
 unsigned reset_warnings;
 unsigned draws, cfg_saves;
@@ -144,6 +148,10 @@ void setup()
     displayDropPendingSlot();
     reset();
     no_partition = fail_partition_erase = false;
+    fail_partition_header_read = false;
+    raw_spi_open = upload_touch_suspended = false;
+    frame_releases = panel_aborts = refresh_attempts = 0u;
+    slot_panel_fault = SlotPanelFault::None;
     card = {};
     inserted = &card;
     on_panel_write = nullptr;
@@ -1128,6 +1136,108 @@ void nor_read_failure()
     assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
 }
 
+void nor_slot_revalidate()
+{
+    for (bool erase_after_ack : {false, true}) {
+        setup();
+        globalConfig.flash_config_count = 0u;
+        displayReloadStore();
+        assert(od_store_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+        assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+
+        expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+        displayServicePendingSlot();
+        assert(draws == 1u && od_slideshow_panel_slot() == 3u);
+
+        expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+        assert(displaySlotPending() && od_slideshow_panel_slot() == 3u);
+        // Simulate a busy SPI owner to check queueing and service gates.
+        raw_spi_open = true;
+        expect(od_cmd_app_flash_display, {3}, {RESP_NACK, CMD_FLASH_DISPLAY});
+        displayServicePendingSlot();
+        assert(displaySlotPending() && slot_completions == 1u && draws == 1u);
+        raw_spi_open = false;
+
+        if (erase_after_ack) {
+            expect(od_cmd_app_flash_erase, {3}, {RESP_ACK, CMD_FLASH_ERASE, 3});
+        } else {
+            fail_partition_header_read = true;
+        }
+        const auto last_reply = replies;
+        const auto stored = flash;
+        constexpr uint32_t base_etag = 0x12345678u;
+        displayed_etag = base_etag;
+        pwrmgmState = PWR_WARM;
+        pwrmgmOffDeadlineMs = 100u;
+        assert(displaySlotPending());
+        displayServicePendingSlot();
+        displayServicePendingSlot();
+
+        assert(!displaySlotPending() && !display_active && !epdRefreshInProgress);
+        assert(slot_completions == 2u && frame_allocations == 1u && draw_starts == 1u && draws == 1u);
+        assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 3u);
+        assert(displayed_etag == base_etag && pwrmgmState == PWR_WARM && pwrmgmOffDeadlineMs == 100u);
+        assert(replies == last_reply && od_txq_depth() == 0u && flash == stored && mounts == 0u);
+        fail_partition_header_read = false;
+        assert(state(3u) == (erase_after_ack ? OD_SLOT_FREE : OD_SLOT_VALID));
+        if (erase_after_ack) {
+            assert(od_store_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+            assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+        }
+        expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+        displayServicePendingSlot();
+        assert(draws == 2u && od_slideshow_panel_slot() == 3u && slot_completions == 3u);
+        idle();
+    }
+}
+
+void nor_slot_panel_failure(bool native)
+{
+    for (const auto fault : {SlotPanelFault::Stage, SlotPanelFault::Refresh}) {
+        setup();
+        globalConfig.flash_config_count = 0u;
+        if (native) controller.cls = OD_CTRL_CLASS_PARALLEL;
+        displayReloadStore();
+        assert(displayUsesNativeDriver() == native);
+        on_panel_write = [] { assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE); };
+        assert(od_store_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+        assert(od_store_write(frame, sizeof frame) && od_store_finish(nullptr));
+        const auto stored = flash;
+
+        expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+        displayServicePendingSlot();
+        assert(draws == 1u && od_slideshow_panel_slot() == 3u);
+
+        expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+        const auto accepted = replies;
+        assert(displaySlotPending() && od_slideshow_panel_slot() == 3u);
+        slot_panel_fault = fault;
+        displayed_etag = 0x12345678u;
+        pwrmgmState = PWR_WARM;
+        pwrmgmOffDeadlineMs = 100u;
+        displayServicePendingSlot();
+        displayServicePendingSlot();
+
+        assert(slot_completions == 2u && frame_allocations == 2u && frame_releases == 2u);
+        assert(draw_starts == 2u && draws == 1u);
+        assert(refresh_attempts == (fault == SlotPanelFault::Stage ? 1u : 2u));
+        assert(panel_aborts == (!native && fault == SlotPanelFault::Stage ? 1u : 0u));
+        if (native) assert(std::equal(parallel_frame.begin(), parallel_frame.end(), frame));
+        assert(!displayConfigBusy() && !upload_touch_suspended);
+        assert(pwrmgmState == PWR_OFF && pwrmgmOffDeadlineMs == 0u && displayed_etag == 0u);
+        assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 3u);
+        assert(replies == accepted && od_txq_depth() == 0u && flash == stored && mounts == 0u);
+        assert(state(3u) == OD_SLOT_VALID);
+
+        slot_panel_fault = SlotPanelFault::None;
+        expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+        displayServicePendingSlot();
+        assert(draws == 2u && od_slideshow_panel_slot() == 3u && slot_completions == 3u);
+        assert(frame_releases == 3u && !upload_touch_suspended);
+        idle();
+    }
+}
+
 void nor_upload_warm()
 {
     for (const auto transfer : {Transfer{false}, Transfer{true, true}}) {
@@ -1783,6 +1893,9 @@ int main(int argc, char **argv)
     else if (test == "display") display();
     else if (test == "wake_admission") wake_admission();
     else if (test == "nor_read_failure") nor_read_failure();
+    else if (test == "nor_slot_revalidate") nor_slot_revalidate();
+    else if (test == "nor_slot_panel_failure") nor_slot_panel_failure(false);
+    else if (test == "nor_slot_native_panel_failure") nor_slot_panel_failure(true);
     else if (test == "nor_upload_warm") nor_upload_warm();
     else if (test == "drive_end_runtime") drive_end_runtime();
     else if (test == "cache") cache();
@@ -1809,8 +1922,8 @@ int main(int argc, char **argv)
 
 bool od_display_needs_migration() { return false; }
 bool od_display_active() { return display_active; }
-void od_display_abort() { display_active = false; }
-bool opendisplay_display_spi_raw_is_open() { return false; }
+void od_display_abort() { display_active = false; ++panel_aborts; }
+bool opendisplay_display_spi_raw_is_open() { return raw_spi_open; }
 bool epdSessionIsWarm() { return pwrmgmState == PWR_WARM; }
 void epdSessionForceOff()
 {
@@ -1840,20 +1953,26 @@ bool od_display_write(uint32_t offset, const uint8_t *data, size_t len)
     assert(display_active && offset == 0 && len == sizeof frame);
     assert(std::memcmp(data, frame, len) == 0);
     if (on_panel_write != nullptr) on_panel_write();
-    return true;
+    return slot_panel_fault != SlotPanelFault::Stage;
 }
-uint8_t od_display_drive_write_error() { std::abort(); }
+uint8_t od_display_drive_write_error()
+{
+    assert(slot_panel_fault == SlotPanelFault::Stage);
+    return 0u;
+}
 int od_epd_cfg_last_rc() { return OD_EPD_RC_OK; }
 bool od_display_refresh(uint8_t mode)
 {
     assert(display_active && mode == 0);
     display_active = false;
+    ++refresh_attempts;
+    if (slot_panel_fault == SlotPanelFault::Refresh) return false;
     ++draws;
     return true;
 }
 
-void touchSuspendForUpload() {}
-void touchResumeAfterUpload() {}
+void touchSuspendForUpload() { upload_touch_suspended = true; }
+void touchResumeAfterUpload() { upload_touch_suspended = false; }
 void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
 void requestAdvertisingRestart() {}
@@ -1894,7 +2013,7 @@ bool native_direct_write_chunk(const uint8_t *data, uint32_t len)
     std::memcpy(parallel_frame.data(), data, len);
     assert(on_panel_write != nullptr);
     on_panel_write();
-    return true;
+    return slot_panel_fault != SlotPanelFault::Stage;
 }
 bool native_partial_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
 bool native_partial_refresh(int) { std::abort(); }
@@ -1911,12 +2030,22 @@ bool native_drive_refresh(uint8_t, uint8_t waveform)
     assert((replies == std::vector<Bytes>{{0x00, 0x72}}));
     return drive_result != DriveResult::RestoreFault;
 }
-bool native_wait_refresh(int)
+bool native_wait_refresh(int seconds)
 {
+    assert(seconds == 60 && controller.cls == OD_CTRL_CLASS_PARALLEL && epdRefreshInProgress);
+    if (drive_result == DriveResult::None) {
+        if (slot_panel_fault == SlotPanelFault::Refresh) return false;
+        ++draws;
+        return true;
+    }
     assert(drive_result == DriveResult::Success || drive_result == DriveResult::Timeout);
     return drive_result == DriveResult::Success;
 }
-void native_direct_refresh(int) { std::abort(); }
+void native_direct_refresh(int mode)
+{
+    assert(mode == 0 && drive_result == DriveResult::None && controller.cls == OD_CTRL_CLASS_PARALLEL);
+    ++refresh_attempts;
+}
 void displayRailAcquire() { assert(controller.cls == OD_CTRL_CLASS_PARALLEL); }
 void displayRailRelease(bool) {}
 void displayRailReleaseHold() { std::abort(); }
@@ -1993,6 +2122,7 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t,
 }
 esp_err_t esp_partition_read(const esp_partition_t *, size_t offset, void *dst, size_t size)
 {
+    if (fail_partition_header_read && size != sizeof frame) return ESP_FAIL;
     if (fail_partition_payload_read && size == sizeof frame) {
         std::memcpy(dst, flash.data() + offset, size - 1u);
         return ESP_FAIL;
@@ -2024,7 +2154,11 @@ void *heap_caps_malloc(size_t size, uint32_t caps)
     ++frame_allocations;
     return no_memory || size > heap_caps_get_largest_free_block(caps) ? nullptr : std::malloc(size);
 }
-void heap_caps_free(void *ptr) { std::free(ptr); }
+void heap_caps_free(void *ptr)
+{
+    if (ptr != nullptr) ++frame_releases;
+    std::free(ptr);
+}
 
 bool od_display_partial_available() { return false; }
 bool native_partial_supported() { return false; }
