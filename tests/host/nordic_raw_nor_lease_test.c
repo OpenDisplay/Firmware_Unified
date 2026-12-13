@@ -6,6 +6,7 @@
 #include <zephyr/kernel.h>
 
 #include "od_cmd_flash.h"
+#include "od_flash_nor.h"
 #include "od_gpio.h"
 #include "od_hal_spi.h"
 #include "od_hal_time.h"
@@ -92,6 +93,7 @@ int main(void)
 {
     const od_hal_spi_pins_t pins = { .mosi = 20, .miso = 24, .sck = 21, .cs = 25 };
     const uint8_t read_cmd = 0x9F;
+    od_flash_nor_device_t dev = {0};
 
     assert(od_nrf52840_nor_claim() == NULL);
     od_nrf52840_nor_bind_loop_thread();
@@ -134,6 +136,8 @@ int main(void)
     assert(od_hal_spi_cont(&read_cmd, 1u) == OD_HAL_SPI_EIO);
     assert(od_hal_spi_end() == OD_HAL_SPI_EIO);
     od_hal_spi_close();
+    assert(!od_flash_nor_device_init(&dev, &pins) && !dev.info.present);
+    assert((fake_nrf_p0.pins & (1u << pins.cs)) == 0u);
 
     current_thread = &loop_thread;
     assert(od_hal_spi_cont(&read_cmd, 1u) == OD_HAL_SPI_OK);

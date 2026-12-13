@@ -608,6 +608,11 @@ add_executable(od_imgstore_recovery_test imgstore_recovery_test.c
 target_link_libraries(od_imgstore_recovery_test od_shared)
 add_test(NAME imgstore_recovery COMMAND od_imgstore_recovery_test)
 
+add_executable(od_flash_nor_device_test flash_nor_device_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR})
+target_include_directories(od_flash_nor_device_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME flash_nor_device COMMAND od_flash_nor_device_test)
+
 add_executable(od_nordic_raw_nor_test nordic_raw_nor_test.c od_log_test_stub.c
     ../../targets/nordic-zephyr/src/platform/nrf52840/od_raw_nor_nrf52840.c
     ${OD_SHARED_SOURCES_HAL_SPI_NOR})
@@ -615,9 +620,10 @@ target_include_directories(od_nordic_raw_nor_test PRIVATE
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_raw_nor COMMAND od_nordic_raw_nor_test)
 
-add_executable(od_nordic_raw_nor_lease_test nordic_raw_nor_lease_test.c
+add_executable(od_nordic_raw_nor_lease_test nordic_raw_nor_lease_test.c od_log_test_stub.c
     ../../targets/nordic-zephyr/src/od_cmd_flash.c
-    ../../targets/nordic-zephyr/src/od_hal_spi.c)
+    ../../targets/nordic-zephyr/src/od_hal_spi.c
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR})
 target_include_directories(od_nordic_raw_nor_lease_test PRIVATE fake_nordic_recovery
     fake_zephyr ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_nordic_raw_nor_lease_test PRIVATE
