@@ -35,6 +35,7 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../vendor/fastepd/fastepd_a
 list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs_secure.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_log.c
+                           ${CMAKE_CURRENT_LIST_DIR}/../hal/od_flash_nor_esp_probe.cpp
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_gpio.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_time.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_i2c.c
@@ -247,7 +248,7 @@ idf_component_register(
         # include/opendisplay_protocol.h behind. The list comes from shared/sources.cmake so
         # this target cannot drift from the host build's view of shared/.
         ${OD_SHARED_INCLUDE_DIRS}
-    PRIV_REQUIRES esp_partition fatfs esp_driver_sdspi
+    PRIV_REQUIRES esp_partition spi_flash esp_hw_support fatfs esp_driver_sdspi
     REQUIRES
         app_update bt nvs_flash esp_timer driver esp_wifi esp_event mbedtls spiffs vfs esp_adc
         # esp_lcd: FastEPD drives the S3 LCD peripheral for parallel e-paper
