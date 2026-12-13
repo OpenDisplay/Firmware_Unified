@@ -24,6 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "od_caps.h"
 #include "od_cmd.h"
 #include "od_hal_crypto.h"
 #include "od_sec2_wire.h"
@@ -168,7 +169,8 @@ bool od_sec2_dfu_needs_unlock(void);
  * this reply target. */
 bool od_sec2_session_live(const od_reply_t *rp);
 
-#if (defined(OD_RAW_REINIT) && OD_RAW_REINIT) || (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
+#if OD_CAP_STORE_INVENTORY || (defined(OD_RAW_REINIT) && OD_RAW_REINIT) || \
+    (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
 /* Snapshot the live SEC2 generation owned by this BLE route. The session ID
  * is internal. Valid only for the dispatch pump. */
 bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],

@@ -19,6 +19,7 @@
 #include "od_sec2_code.h"
 #include "od_sec2_kdf.h"
 #include "od_sec2_trace.h"
+#include "od_store_inventory_app.h"
 
 #include <string.h>
 
@@ -414,9 +415,20 @@ bool od_sec2_k_v1(uint8_t out[16])
 
 /* ---------------------------------------------------------------------------- session --- */
 
+#if OD_CAP_STORE_INVENTORY
+static void invalidate_store_session(void)
+{
+    od_store_inventory_invalidate_bindings();
+    od_txq_drop_store_ble();
+}
+#endif
+
 void od_sec2_teardown(void)
 {
     if (s.live) {
+#if OD_CAP_STORE_INVENTORY
+        invalidate_store_session();
+#endif
         od_hal_crypto_key_clear(SLOT_H2D);
         od_hal_crypto_key_clear(SLOT_D2H);
     }
@@ -444,7 +456,8 @@ bool od_sec2_session_live(const od_reply_t *rp)
     return rp == NULL || od_reply_same(rp, &s.owner);
 }
 
-#if (defined(OD_RAW_REINIT) && OD_RAW_REINIT) || (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
+#if OD_CAP_STORE_INVENTORY || (defined(OD_RAW_REINIT) && OD_RAW_REINIT) || \
+    (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
 bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
                              uint32_t *now_ms, uint32_t *remaining_ms)
 {
@@ -466,6 +479,9 @@ bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
 
 static void session_open(const od_reply_t *rp, const uint8_t sid[16], uint32_t now)
 {
+#if OD_CAP_STORE_INVENTORY
+    invalidate_store_session();
+#endif
     s.live = true;
     s.strikes = 0u;
     s.tx_ctr = 0u;
@@ -520,6 +536,12 @@ static void clear_pending(bool failed)
 
 void od_sec2_disconnect(void)
 {
+#if OD_CAP_STORE_INVENTORY
+    if (!s.live) {
+        /* Plain connections also issue bindings. */
+        invalidate_store_session();
+    }
+#endif
     od_sec2_teardown();
     clear_pending(true);
     s.rx = false;

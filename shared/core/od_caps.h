@@ -58,6 +58,20 @@
 #error "SD bindings require a registry on a target with SD support"
 #endif
 
+/* Read-only qualified store inventory on a build with board-approved inspection adapters. */
+#ifndef OD_CAP_STORE_INVENTORY
+#define OD_CAP_STORE_INVENTORY 0
+#endif
+#ifndef OD_CAP_STORE_RESET_REPORT
+#define OD_CAP_STORE_RESET_REPORT 0
+#endif
+#if OD_CAP_STORE_INVENTORY && !OD_STORE_REGISTRY
+#error "Store inventory requires a store registry"
+#endif
+#if OD_CAP_STORE_RESET_REPORT && !OD_CAP_STORE_INVENTORY
+#error "Store reset reporting requires store inventory"
+#endif
+
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an
  * image store keeps routing both opcodes; ESP32 sets it without one, and there an entry naming

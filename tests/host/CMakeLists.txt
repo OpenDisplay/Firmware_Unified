@@ -546,7 +546,7 @@ target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto
 add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
 
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
-foreach(target IN ITEMS silabs nordic)
+foreach(target IN ITEMS silabs nordic nordic_no_report)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
         flash_cmd_test.c
@@ -578,6 +578,7 @@ foreach(target IN ITEMS silabs nordic)
     else()
         target_sources(${flash_test} PRIVATE
             ../../targets/nordic-zephyr/src/od_cmd_flash.c
+            ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
             ../../targets/nordic-zephyr/src/od_cmd_config.c
             ../../targets/nordic-zephyr/src/opendisplay_display.c
             ../../targets/nordic-zephyr/src/opendisplay_pipe.c
@@ -589,7 +590,12 @@ foreach(target IN ITEMS silabs nordic)
             ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
+            OD_CAP_STORE_INVENTORY=1
+            OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+        if(target STREQUAL "nordic")
+            target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_RESET_REPORT=1)
+        endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
     # flash_cmd_nordic links the real opendisplay_display.c and needs --gc-sections to drop unused code.
@@ -1078,6 +1084,15 @@ add_test(NAME dispatch_silabs COMMAND od_dispatch_silabs_test)
 add_executable(od_dispatch_route_test dispatch_route_test.c od_log_test_stub.c)
 target_link_libraries(od_dispatch_route_test od_session_fake_dispatch)
 add_test(NAME dispatch_route COMMAND od_dispatch_route_test)
+
+add_executable(od_dispatch_route_store_test dispatch_route_test.c od_log_test_stub.c
+    session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c
+    ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
+target_compile_definitions(od_dispatch_route_store_test PRIVATE
+    OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
+target_include_directories(od_dispatch_route_store_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_dispatch_route_store_test OpenSSL::Crypto)
+add_test(NAME dispatch_route_store COMMAND od_dispatch_route_store_test)
 
 # core_reset: the shared half of a teardown -- transfer, producer, egress and session, in that
 # order.
