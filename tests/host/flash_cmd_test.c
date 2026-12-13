@@ -65,7 +65,11 @@ static bool s_sealed;
 static uint16_t s_mtu = 247u;
 static unsigned s_dropped;
 static unsigned s_saves, s_reloads;
-#if !OD_TEST_NORDIC
+#if OD_TEST_NORDIC
+static bool s_radio_retry;
+static const uint8_t s_frame[] = { 0xA5, 0x27 };
+static unsigned s_payload_reads, s_panel_starts;
+#else
 static bool s_barrier_blocks;
 #endif
 static bool s_check_store_before_ack;
@@ -103,6 +107,11 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
 {
     (void)origin;
     (void)tag;
+#if OD_TEST_NORDIC
+    if (s_radio_retry) {
+        return OD_RADIO_RETRY;
+    }
+#endif
     if (len > s_mtu - 3u) {
         return OD_RADIO_ERROR;
     }
@@ -239,6 +248,11 @@ bool od_flash_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
     if (!s_awake || addr == s_fail_read || addr >= sizeof s_nor || len > sizeof s_nor - addr) {
         return false;
     }
+#if OD_TEST_NORDIC
+    if (len == sizeof s_frame) {
+        ++s_payload_reads;
+    }
+#endif
     memcpy(dst, &s_nor[addr], len);
     return true;
 }
@@ -287,7 +301,6 @@ static const struct od_config s_cfg = {
     .display_count = 1,
     .displays = {{ .pixel_width = 8u, .pixel_height = 2u, .color_scheme = OD_COLOR_SCHEME_MONO }},
 };
-static const uint8_t s_frame[] = { 0xA5, 0x27 };
 static bool s_panel_active, s_panel_write_fail;
 static unsigned s_refreshes;
 
@@ -331,6 +344,7 @@ bool od_display_active(void) { return s_panel_active; }
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
 {
     CHECK(geometry->total_bytes == sizeof s_frame);
+    ++s_panel_starts;
     s_panel_active = true;
     return OD_DISPLAY_OK;
 }
@@ -640,6 +654,7 @@ int main(void)
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
     s_panel_write_fail = true;
     opendisplay_display_service();
+    s_panel_write_fail = false;
     CHECK(s_refreshes == 1u && !s_awake && !s_panel_active);
     od_color_geometry_t geometry;
     bool completed = false;
@@ -653,6 +668,41 @@ int main(void)
     od_flash_store_sleep();
 #else
     CHECK(od_cmd_flash_take_arm(&rp) == 3);
+#endif
+
+#if OD_TEST_NORDIC
+    CASE("DISPLAY waits for the queued reply before drawing");
+    const unsigned reads_before_draw = s_payload_reads;
+    const unsigned starts_before_draw = s_panel_starts;
+    const unsigned refreshes_before_draw = s_refreshes;
+    index = 5u;
+    s_reply_calls = 0u;
+    s_radio_retry = true;
+    CHECK(run(od_cmd_app_flash_display, &rp, operand) == OD_CMD_OK);
+    for (unsigned pass = 0u; pass < 2u; ++pass) {
+        CHECK(od_txq_process() == 0u);
+        opendisplay_display_service();
+        CHECK(od_txq_depth() == 1u && s_reply_calls == 0u);
+        CHECK(opendisplay_display_config_busy() && !s_panel_active && !s_awake);
+        CHECK(s_payload_reads == reads_before_draw && s_panel_starts == starts_before_draw &&
+              s_refreshes == refreshes_before_draw);
+    }
+
+    s_radio_retry = false;
+    CHECK(od_txq_process() == 1u && od_txq_depth() == 0u);
+    const uint8_t display_reply[] = { 0x00u, 0x4Bu, 5u };
+    CHECK(s_reply_calls == 1u && s_reply_len == sizeof display_reply &&
+          memcmp(s_reply, display_reply, sizeof display_reply) == 0);
+    CHECK(opendisplay_display_config_busy() && !s_panel_active);
+    CHECK(s_payload_reads == reads_before_draw && s_panel_starts == starts_before_draw &&
+          s_refreshes == refreshes_before_draw);
+
+    opendisplay_display_service();
+    CHECK(!opendisplay_display_config_busy() && s_refreshes == refreshes_before_draw + 1u);
+    opendisplay_display_service();
+    CHECK(s_payload_reads == reads_before_draw + 1u && s_panel_starts == starts_before_draw + 1u &&
+          s_refreshes == refreshes_before_draw + 1u && !s_panel_active && !s_awake);
+    CHECK(od_txq_depth() == 0u && od_txq_process() == 0u && s_reply_calls == 1u);
 #endif
 
     CASE("unmounted INFO clears cached geometry");
