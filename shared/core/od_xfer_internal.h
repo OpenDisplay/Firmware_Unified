@@ -18,6 +18,9 @@ uint8_t od_xfer_take_start_error(void);
 typedef enum {
     OD_XFER_IDLE = 0,
     OD_XFER_DIRECT_FULL,
+#if OD_IMGSTORE_GROUPS
+    OD_XFER_DIRECT_NAMED,
+#endif
     OD_XFER_DIRECT_PARTIAL,
     OD_XFER_PIPE_FULL,
     OD_XFER_PIPE_PARTIAL,

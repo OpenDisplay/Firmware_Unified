@@ -420,53 +420,75 @@ static bool group_erase_verified(uint32_t address, uint32_t bytes)
     return true;
 }
 
-static bool group_destination_available(const od_imgstore_group_t *g)
+static od_imgstore_group_dest_t group_destination(uint8_t head, uint8_t passes)
 {
     uint8_t h[HDR_SIZE];
     od_imgstore_group_t found;
 
-    if (!group_header(g->head, h)) {
-        return false;
+    if (!group_header(head, h)) {
+        return OD_IMGSTORE_GROUP_DEST_IO;
     }
-    const od_imgstore_group_kind_t head_kind = group_classify(g->head, h, &found);
+    const od_imgstore_group_kind_t head_kind = group_classify(head, h, &found);
     if (head_kind == OD_IMGSTORE_GROUP_HEAD) {
-        return found.passes == g->passes;
+        return found.passes == passes ? OD_IMGSTORE_GROUP_DEST_AVAILABLE
+                                      : OD_IMGSTORE_GROUP_DEST_CONFLICT;
     }
 
-    for (uint8_t j = 0; j < g->passes; ++j) {
-        const uint8_t index = (uint8_t)(g->head + j);
+    for (uint8_t j = 0; j < passes; ++j) {
+        const uint8_t index = (uint8_t)(head + j);
 
         if (j != 0u && !group_header(index, h)) {
-            return false;
+            return OD_IMGSTORE_GROUP_DEST_IO;
         }
         const od_imgstore_group_kind_t kind = j == 0u ? head_kind
                                                       : group_classify(index, h, NULL);
+        if (kind == OD_IMGSTORE_GROUP_IO) {
+            return OD_IMGSTORE_GROUP_DEST_IO;
+        }
         if (kind == OD_IMGSTORE_GROUP_ORPHAN) {
             continue;
         }
         if (kind != OD_IMGSTORE_GROUP_ORDINARY ||
             (get32(h) == HDR_MAGIC && h[4] != OD_SLOT_FREE && h[4] != OD_SLOT_WRITING)) {
-            return false;
+            return OD_IMGSTORE_GROUP_DEST_CONFLICT;
         }
     }
-    return true;
+    return OD_IMGSTORE_GROUP_DEST_AVAILABLE;
+}
+
+od_imgstore_group_dest_t od_imgstore_group_destination(uint8_t head, uint8_t passes)
+{
+    if (!s_info.mounted || s_w.active || s_group.phase != GROUP_IDLE) {
+        return OD_IMGSTORE_GROUP_DEST_IO;
+    }
+    if (passes < 2u || passes > OD_IMGSTORE_GROUP_MAX_PASSES ||
+        !group_slot_range(head) || passes > s_info.slot_count - head ||
+        !group_slot_range((uint8_t)(head + passes - 1u))) {
+        return OD_IMGSTORE_GROUP_DEST_CONFLICT;
+    }
+    return group_destination(head, passes);
+}
+
+uint32_t od_imgstore_group_frame_capacity(void)
+{
+    return s_info.mounted && s_info.slot_stride > HDR_SIZE ? s_info.slot_stride - HDR_SIZE : 0u;
 }
 
 bool od_imgstore_group_can_begin(const od_imgstore_group_t *desc)
 {
     return !s_w.active && s_group.phase == GROUP_IDLE && group_valid(desc) &&
-           group_destination_available(desc);
+           group_destination(desc->head, desc->passes) == OD_IMGSTORE_GROUP_DEST_AVAILABLE;
 }
 
 bool od_imgstore_group_begin(const od_imgstore_group_t *desc, uint32_t *lease)
 {
     bool ok = false;
 
-    if (lease == NULL || !od_imgstore_group_can_begin(desc) || !group_acquire(false)) {
+    if (lease == NULL || !group_valid(desc) || !group_acquire(false)) {
         return false;
     }
     /* Recheck under the acquired medium and configuration hold before the first erase. */
-    if (!group_destination_available(desc)
+    if (group_destination(desc->head, desc->passes) != OD_IMGSTORE_GROUP_DEST_AVAILABLE
 #if OD_CAP_SLOT_HINTS
         || !group_invalidate_slots(desc->head, desc->passes)
 #endif
@@ -1107,14 +1129,20 @@ bool od_imgstore_storing(void)
     return s_w.active;
 }
 
-static bool read_slot(uint8_t index, od_imgstore_slot_t *out
-#if OD_IMGSTORE_GROUPS && OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
-                      , od_slideshow_identity_t *identity
+#if OD_IMGSTORE_GROUPS
+bool od_imgstore_slot_inspect(uint8_t index, od_imgstore_slot_t *out,
+                              od_imgstore_group_kind_t *kind_out, od_imgstore_group_t *group)
+#else
+static bool read_slot(uint8_t index, od_imgstore_slot_t *out)
 #endif
-)
 {
     uint8_t h[HDR_SIZE];
 
+#if OD_IMGSTORE_GROUPS
+    if (s_group.phase != GROUP_IDLE) {
+        return false;
+    }
+#endif
     if (!s_info.mounted || index >= s_info.slot_count || out == NULL) {
         return false;
     }
@@ -1123,12 +1151,21 @@ static bool read_slot(uint8_t index, od_imgstore_slot_t *out
     }
     memset(out, 0, sizeof *out);
 #if OD_IMGSTORE_GROUPS
+    if (kind_out != NULL) {
+        *kind_out = OD_IMGSTORE_GROUP_ORDINARY;
+    }
     if (group_magic(get32(h))) {
         od_imgstore_group_t g;
         const od_imgstore_group_kind_t kind = group_classify(index, h, &g);
 
         if (kind == OD_IMGSTORE_GROUP_IO) {
             return false;
+        }
+        if (kind_out != NULL) {
+            *kind_out = kind;
+        }
+        if (group != NULL && (kind == OD_IMGSTORE_GROUP_HEAD || kind == OD_IMGSTORE_GROUP_MEMBER)) {
+            *group = g;
         }
         if (kind == OD_IMGSTORE_GROUP_MEMBER) {
             out->state = OD_FLASH_SLOT_MEMBER;
@@ -1139,11 +1176,6 @@ static bool read_slot(uint8_t index, od_imgstore_slot_t *out
             /* The ordinary slot API has no mode qualification or verified draw lease. */
             out->state = OD_SLOT_BAD;
             if (kind == OD_IMGSTORE_GROUP_HEAD) {
-#if OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
-                *identity = (od_slideshow_identity_t){
-                    .digest = g.digest, .fingerprint = g.key, .role = OD_SLIDESHOW_ROLE_HEAD,
-                };
-#endif
                 out->colour_scheme = g.scheme;
                 out->width = g.width;
                 out->height = g.height;
@@ -1190,14 +1222,20 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
     if (s_group.phase != GROUP_IDLE) {
         return false;
     }
-#endif
-#if OD_IMGSTORE_GROUPS && OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
-    od_slideshow_identity_t identity = {0};
-    const bool ok = read_slot(index, out, &identity);
-    if (ok && identity.role == OD_SLIDESHOW_ROLE_HEAD) {
+#if OD_CAP_SLIDESHOW && OD_CAP_GROUP_SELECTION
+    od_imgstore_group_kind_t kind;
+    od_imgstore_group_t group;
+    const bool ok = od_imgstore_slot_inspect(index, out, &kind, &group);
+    if (ok && kind == OD_IMGSTORE_GROUP_HEAD) {
+        const od_slideshow_identity_t identity = {
+            .digest = group.digest, .fingerprint = group.key, .role = OD_SLIDESHOW_ROLE_HEAD,
+        };
         od_slideshow_observe_identity(index, &identity);
         return true;
     }
+#else
+    const bool ok = od_imgstore_slot_inspect(index, out, NULL, NULL);
+#endif
 #else
     const bool ok = read_slot(index, out);
 #endif

@@ -342,6 +342,7 @@ set(OD_SHARED_SOURCES_HAL_SPI_NOR
 # Slot commands shared by the raw and card backends.
 set(OD_SHARED_SOURCES_APP_FLASH
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_flash.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_named_store.c"
 )
 
 set(OD_SHARED_SOURCES_APP_FLASH_RAW

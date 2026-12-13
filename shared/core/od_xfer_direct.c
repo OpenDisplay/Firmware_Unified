@@ -3,6 +3,9 @@
 #if OD_CAP_IMGSTORE
 #include "od_flash_app.h"
 #endif
+#if OD_IMGSTORE_GROUPS
+#include "od_named_store.h"
+#endif
 
 #include "opendisplay_protocol.h"
 
@@ -36,6 +39,13 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
     uint32_t expected;
     const uint8_t ack[] = { RESP_ACK, RESP_DIRECT_WRITE_START_ACK };
 
+#if OD_IMGSTORE_GROUPS
+    if (od_xfer_named_busy() || (ctx != NULL && od_named_has_arm(&ctx->rp))) {
+        const uint8_t nack[] = { RESP_NACK, RESP_DIRECT_WRITE_START_ACK, OD_ERR_STORE_FAILED, 0u };
+        od_xfer_reply_error(ctx, nack, sizeof nack);
+        return OD_CMD_NACK;
+    }
+#endif
 #if OD_CAP_IMGSTORE
     const int slot = ctx != NULL ? od_cmd_flash_take_arm(&ctx->rp) : OD_FLASH_ARM_NONE;
 #endif
@@ -93,7 +103,11 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_CAP_IMGSTORE
     bool began;
     if (slot != OD_FLASH_ARM_NONE) {
-        began = slot >= 0 && od_xfer_app_begin_store((uint8_t)slot, &state->geometry);
+        began = slot >= 0 &&
+#if OD_IMGSTORE_GROUPS
+                od_named_allows_ordinary((uint8_t)slot) &&
+#endif
+                od_xfer_app_begin_store((uint8_t)slot, &state->geometry);
         if (!began) {
             od_xfer_app_note_start_error(OD_ERR_STORE_FAILED);
         }

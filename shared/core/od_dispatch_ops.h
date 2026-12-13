@@ -13,6 +13,12 @@
 
 #include "od_caps.h"
 
+#if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
+#define OD_DISPATCH_SLOT_DETAIL_ROW(X) X(CMD_FLASH_SLOT_DETAIL, od_cmd_app_flash_detail, 1u)
+#else
+#define OD_DISPATCH_SLOT_DETAIL_ROW(X)
+#endif
+
 /* Image-store and action opcodes: canonical at protocol 2.4 (CMD_FLASH_* / CMD_ACTION_* in
  * shared/protocol/opendisplay_protocol.h). The CMD_FLASH_* rows need an image store and the
  * CMD_ACTION_* rows the action runner; a target without OD_CAP_IMGSTORE / OD_CAP_ACTION leaves
@@ -24,7 +30,8 @@
     X(CMD_FLASH_LIST,       od_cmd_app_flash_list,      1u)                       \
     X(CMD_FLASH_ERASE,      od_cmd_app_flash_erase,     1u)                       \
     X(CMD_FLASH_PRELOAD,    od_cmd_app_flash_preload,   1u)                       \
-    X(CMD_FLASH_DISPLAY,    od_cmd_app_flash_display,   1u)
+    X(CMD_FLASH_DISPLAY,    od_cmd_app_flash_display,   1u)                       \
+    OD_DISPATCH_SLOT_DETAIL_ROW(X)
 #else
 #define OD_DISPATCH_IMGSTORE_ROWS(X)
 #endif

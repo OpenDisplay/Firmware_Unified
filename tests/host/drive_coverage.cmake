@@ -189,6 +189,34 @@ endforeach()
 add_test(NAME slot_hint_bad_crc COMMAND od_slot_hint_persistent_test bad-crc)
 add_test(NAME slot_hint_old_owner COMMAND od_slot_hint_persistent_test old-owner)
 
+# Compile the guarded command and transfer sources with the same feature profile.
+foreach(profile IN ITEMS enabled write_once disabled no_store)
+    set(upload_test od_guarded_upload_${profile}_test)
+    add_executable(${upload_test} imgstore_nor_test.c sec2_client_direct.c
+        od_log_test_stub.c
+        ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+        ${OD_SHARED_SOURCES_APP_DRIVE}
+        ${OD_SHARED_SOURCES_APP_EPD}
+        ${OD_SHARED_SOURCES_APP_IMGSTORE}
+        ${OD_SHARED_SOURCES_HAL_SPI_NOR}
+        ${OD_SHARED_SOURCES_APP_XFER}
+        ${OD_SHARED_CORE}/od_sec2.c)
+    target_link_libraries(${upload_test} od_session_fake)
+    target_compile_definitions(${upload_test} PRIVATE OD_HOST_GUARDED_UPLOAD=1
+        OD_CAP_DRIVE_WRITE=1 OD_XFER_DIRECT_AUTO_END=1)
+    if(NOT profile STREQUAL "no_store")
+        target_compile_definitions(${upload_test} PRIVATE OD_CAP_IMGSTORE=1)
+    endif()
+    if(profile STREQUAL "enabled" OR profile STREQUAL "write_once")
+        target_compile_definitions(${upload_test} PRIVATE
+            OD_IMGSTORE_GROUPS=1 OD_CAP_SLIDESHOW=1 OD_CAP_SLOT_HINTS=1)
+    endif()
+    if(profile STREQUAL "write_once")
+        target_compile_definitions(${upload_test} PRIVATE OD_IMGSTORE_WRITE_ONCE_HEADER=1)
+    endif()
+    add_test(NAME guarded_upload_${profile} COMMAND ${upload_test})
+endforeach()
+
 # The shared CMD_DRIVE_WRITE_START (0x0085) and CMD_SPI_RAW (0x0084) handlers over real
 # od_epd_cfg / od_epd / od_xfer. od_shared_silabs is the host archive built with
 # OD_CAP_DRIVE_WRITE and OD_CAP_SPI_RAW; neither handler has BG22-specific code.

@@ -516,6 +516,16 @@ int main(void)
     CHECK(reply[2] == OD_ERR_DRIVE_TEMP_RANGE && reply[3] == 0);
     CHECK(fx_trace_n == 0 && setups == 0 && rail_ups == 0);
 
+    CASE("disabled STORE_ONLY never reaches BG22 live drive or changes the displayed etag");
+    const uint8_t marked_start[] = { 1u, 0u, DRIVE_WRITE_FLAG_STORE_ONLY, 2u, 3u, 0u, 0u, 0u, 0u };
+    od_xfer_app_set_displayed_etag(0x11223344u);
+    CHECK(start(marked_start, sizeof marked_start) == OD_CMD_NACK);
+    CHECK(reply_len == 4u && memcmp(reply, (uint8_t[]){
+        RESP_NACK, RESP_DRIVE_WRITE_START, OD_ERR_DRIVE_BAD_ARGS, 1u
+    }, 4u) == 0);
+    CHECK(od_xfer_app_displayed_etag() == 0x11223344u && fx_trace_n == 0 &&
+          setups == 0 && rail_ups == 0 && !od_xfer_active());
+
     CASE("live substitution runs mode 0 and inspection leaves its paused pass intact");
     CHECK(start((uint8_t[]){1, 0, 0, 0, 0}, 5) == OD_CMD_OK);
     CHECK(reply_len == 5 && reply[0] == RESP_ACK && reply[2] == 0 && reply[3] == 1 && reply[4] == 25);

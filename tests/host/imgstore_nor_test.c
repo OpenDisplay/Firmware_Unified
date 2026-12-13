@@ -641,6 +641,10 @@ static void test_4byte_alias(void)
 #include "imgstore_groups_test.inc"
 #endif
 
+#if OD_HOST_GUARDED_UPLOAD
+#include "guarded_upload_test.inc"
+#endif
+
 int main(void)
 {
     test_nor();
@@ -656,7 +660,7 @@ int main(void)
     test_groups_write_faults();
     test_groups_malformed();
     test_groups_replay();
-#if OD_CAP_SLOT_HINTS
+#if OD_SLOT_HINT_PERSIST
     test_group_failure_hints();
     test_group_selection_status();
     test_group_evicted_repair();
@@ -664,6 +668,9 @@ int main(void)
 #endif
     test_groups_erase();
     test_groups_power_cut();
+#endif
+#if OD_HOST_GUARDED_UPLOAD
+    test_guarded_upload();
 #endif
     printf("imgstore_nor (write-once header %d): %u known bugs\n", OD_IMGSTORE_WRITE_ONCE_HEADER,
            fx_xfail_count);
