@@ -290,9 +290,10 @@ static bool overlaps(const uint8_t *entry, const od_store_evidence_t *current)
 }
 
 /* The identity scope follows the medium. Even a different location cannot rule out a match
- * when its adapter is unable to prove a stable identity. */
+ * when its adapter is unable to prove a stable identity. With any_layout, this medium's entry
+ * at the same location and bounds matches whatever layout it records. */
 static od_store_record_access_t lookup(const od_store_records_t *records,
-                                      const od_store_evidence_t *current,
+                                      const od_store_evidence_t *current, bool any_layout,
                                       size_t *found)
 {
     *found = OD_STORE_RECORD_MAX;
@@ -323,7 +324,8 @@ static od_store_record_access_t lookup(const od_store_records_t *records,
             continue;
         }
         if (entry[E_ID] != current->id || !same_bounds(entry, current) ||
-            !current->compatible || get32(entry + E_LAYOUT) != current->layout ||
+            (!any_layout &&
+             (!current->compatible || get32(entry + E_LAYOUT) != current->layout)) ||
             *found != OD_STORE_RECORD_MAX) {
             return OD_STORE_RECORD_BLOCKED;
         }
@@ -338,7 +340,7 @@ od_store_record_access_t od_store_records_lookup(const od_store_records_t *recor
                                                 uint64_t *nonce_out)
 {
     size_t found;
-    const od_store_record_access_t access = lookup(records, current, &found);
+    const od_store_record_access_t access = lookup(records, current, false, &found);
 
     if (nonce_out != NULL) {
         *nonce_out = access == OD_STORE_RECORD_ADOPTED ?
@@ -372,11 +374,22 @@ static void set_entry(uint8_t *entry, const od_store_evidence_t *current, uint8_
     put64(entry + E_NONCE, nonce);
 }
 
+static od_store_record_result_t room(const od_store_records_t *records, size_t found)
+{
+    if (get64(records->bytes + H_EPOCH) == UINT64_MAX ||
+        (found == OD_STORE_RECORD_MAX &&
+         (records->bytes[H_COUNT] == OD_STORE_RECORD_MAX ||
+          active_count(records) == OD_STORE_RECORD_ACTIVE_MAX))) {
+        return OD_STORE_RECORD_CAPACITY;
+    }
+    return OD_STORE_RECORD_OK;
+}
+
 static od_store_record_result_t remember_check(const od_store_records_t *records,
                                                const od_store_evidence_t *current, bool adopt,
                                                size_t *found)
 {
-    const od_store_record_access_t access = lookup(records, current, found);
+    const od_store_record_access_t access = lookup(records, current, false, found);
     if (access == OD_STORE_RECORD_BLOCKED) {
         return OD_STORE_RECORD_RECOVERY;
     }
@@ -386,14 +399,7 @@ static od_store_record_result_t remember_check(const od_store_records_t *records
     if (access == OD_STORE_RECORD_ADOPTED || (!adopt && *found != OD_STORE_RECORD_MAX)) {
         return adopt ? OD_STORE_RECORD_CONFLICT : OD_STORE_RECORD_OK;
     }
-
-    if (get64(records->bytes + H_EPOCH) == UINT64_MAX ||
-        (*found == OD_STORE_RECORD_MAX &&
-         (records->bytes[H_COUNT] == OD_STORE_RECORD_MAX ||
-          active_count(records) == OD_STORE_RECORD_ACTIVE_MAX))) {
-        return OD_STORE_RECORD_CAPACITY;
-    }
-    return OD_STORE_RECORD_OK;
+    return room(records, *found);
 }
 
 od_store_record_result_t od_store_records_adopt_check(const od_store_records_t *records,
@@ -433,6 +439,88 @@ od_store_record_result_t od_store_records_adopt(od_store_records_t *records,
 {
     return remember(records, current, true, nonce_out);
 }
+
+#if OD_CAP_STORE_INITIALIZE
+/* An entry at this location other than the intended layout unadopted is retired before any
+ * erase, which costs one publication more than the final commit. */
+static bool needs_retire(const od_store_records_t *records, size_t found,
+                         const od_store_evidence_t *intended)
+{
+    if (found == OD_STORE_RECORD_MAX) {
+        return false;
+    }
+    const uint8_t *entry = entry_at(records, found);
+    return get64(entry + E_NONCE) != 0u || get32(entry + E_LAYOUT) != intended->layout;
+}
+
+/* Admits every publication still ahead in the sequence. Each step re-runs this on the record
+ * the previous step published, and the retirement leaves exactly the budget the final commit
+ * needs, so no step after the first erase can refuse what admission accepted. */
+static od_store_record_result_t initialize_check(const od_store_records_t *records,
+                                                 const od_store_evidence_t *intended,
+                                                 size_t *found)
+{
+    if (lookup(records, intended, true, found) == OD_STORE_RECORD_BLOCKED) {
+        return OD_STORE_RECORD_RECOVERY;
+    }
+    if (!valid_evidence(intended) || !intended->compatible ||
+        intended->backend != OD_STORE_BACKEND_RAW) {
+        return OD_STORE_RECORD_UNPROVEN;
+    }
+    const uint64_t publications = needs_retire(records, *found, intended) ? 2u : 1u;
+    if (UINT64_MAX - get64(records->bytes + H_EPOCH) < publications) {
+        return OD_STORE_RECORD_CAPACITY;
+    }
+    return room(records, *found);
+}
+
+od_store_record_result_t od_store_records_initialize_check(const od_store_records_t *records,
+                                                         const od_store_evidence_t *intended,
+                                                         uint32_t *retire_bytes,
+                                                         uint32_t *commit_bytes)
+{
+    size_t found;
+    const od_store_record_result_t check = initialize_check(records, intended, &found);
+    *retire_bytes = needs_retire(records, found, intended) ? (uint32_t)record_size(records) : 0u;
+    *commit_bytes = (uint32_t)(record_size(records) +
+                               (found == OD_STORE_RECORD_MAX ? ENTRY_SIZE : 0u));
+    return check;
+}
+
+od_store_record_result_t od_store_records_initialize_begin(od_store_records_t *records,
+                                                         const od_store_evidence_t *intended)
+{
+    size_t found;
+    const od_store_record_result_t check = initialize_check(records, intended, &found);
+    if (check != OD_STORE_RECORD_OK || !needs_retire(records, found, intended)) {
+        return check;
+    }
+    set_entry(edit_entry(records, found), intended, OWNED, 0u);
+    return publish(records);
+}
+
+od_store_record_result_t od_store_records_initialize(od_store_records_t *records,
+                                                   const od_store_evidence_t *intended,
+                                                   uint64_t *nonce_out)
+{
+    *nonce_out = 0u;
+    size_t found;
+    const od_store_record_result_t check = initialize_check(records, intended, &found);
+    if (check != OD_STORE_RECORD_OK) {
+        return check;
+    }
+    if (found == OD_STORE_RECORD_MAX) {
+        found = records->bytes[H_COUNT]++;
+    }
+    const uint64_t nonce = get64(records->bytes + H_EPOCH) + 1u;
+    set_entry(edit_entry(records, found), intended, OWNED, nonce);
+    const od_store_record_result_t rc = publish(records);
+    if (rc == OD_STORE_RECORD_OK) {
+        *nonce_out = nonce;
+    }
+    return rc;
+}
+#endif
 
 bool od_store_records_legacy_raw(od_store_evidence_t *out, uint8_t id,
                                 const od_raw_media_t *media, od_raw_recovery_result_t inspection,

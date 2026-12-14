@@ -99,6 +99,31 @@ od_store_record_result_t od_store_records_adopt(od_store_records_t *records,
                                               const od_store_evidence_t *current,
                                               uint64_t *nonce_out);
 
+#if OD_CAP_STORE_INITIALIZE
+/* For owner-confirmed initialization of a raw region. Intended evidence is the current medium
+ * and bounds with the layout about to be published. This medium's entry at the same location
+ * and bounds may record any layout and adoption, and is replaced. Every other condition that
+ * blocks a lookup refuses with RECOVERY. Check before the first erase with the same loaded
+ * record used for publication, which must admit every publication the sequence makes.
+ * Retire_bytes is the record that retires the existing entry, or zero when none is needed;
+ * commit_bytes is the record that commits the new incarnation. */
+od_store_record_result_t od_store_records_initialize_check(const od_store_records_t *records,
+                                                         const od_store_evidence_t *intended,
+                                                         uint32_t *retire_bytes,
+                                                         uint32_t *commit_bytes);
+
+/* Before the first media write, record the intended layout unadopted in place of an existing
+ * entry at this location, so that no cut leaves media matching an earlier incarnation's nonce.
+ * Writes nothing when there is no entry or it already says exactly that. */
+od_store_record_result_t od_store_records_initialize_begin(od_store_records_t *records,
+                                                         const od_store_evidence_t *intended);
+
+/* After the empty layout is verified, commit it as a fresh adopted incarnation. */
+od_store_record_result_t od_store_records_initialize(od_store_records_t *records,
+                                                   const od_store_evidence_t *intended,
+                                                   uint64_t *nonce_out);
+#endif
+
 /* Build an implicit legacy inventory item from the existing read-only raw recovery verdict
  * and fresh independent proof. Leaves the legacy key, format and media in place. An
  * ordinary-only raw probe cannot migrate evidence into this journal. */
