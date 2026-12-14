@@ -11,8 +11,10 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Add `-DCMAKE_C_COMPILER=clang` for the second compiler. Neither compiler is required
-locally — CI runs both, and gcc alone is enough to work here.
+Add `-DCMAKE_C_COMPILER=clang` for the second compiler. Run `tools/check.sh` from the
+repository root for both compilers, sanitizers, fuzzing and the wire corpus. CI checks
+script syntax and builds firmware. Use `tools/ci_check.sh` locally to accept only the
+four target-build skips when running the host gate.
 
 ## Layout
 
@@ -48,11 +50,13 @@ It is deliberately green against an empty `shared/`. Nothing here is waiting on 
 The corpus is data. It is replayed by **two** implementations of the wire protocol — the C
 core (once `shared/` has one) and `py-opendisplay`. A vector both sides agree on is a
 contract test; a vector they disagree on is exactly the host/firmware divergence this repo
-exists to eliminate, caught in CI instead of on a bench.
+exists to eliminate, caught by `tools/check.sh` instead of on a bench.
 
 Both sides exist: `dispatch_corpus` replays `vectors/dispatch.json` through the production
 `od_dispatch_frame()`, and `replay_vectors` drives the same corpus through py-opendisplay
-(registered only when py-opendisplay is importable; tools/check.sh runs it via uv).
+(registered only when py-opendisplay is importable; tools/check.sh runs it via uv). CI does not
+replay the corpus. When CMake warns that `replay_vectors` is NOT registered, run `tools/check.sh`
+or the `uv run` command the warning prints.
 
 `replay_vectors.py` calls py-opendisplay's **public API only** and must never reimplement
 encode logic — a vector both runners derive from the same local helper proves nothing.
@@ -60,8 +64,8 @@ Vectors it cannot express are reported as `SKIP` with a reason, never quietly pa
 
 ## The compiler is the boundary check
 
-The `shared boundary:` steps of [tools/check.sh](../tools/check.sh) (run by
-[.github/workflows/ci.yml](../.github/workflows/ci.yml)) grep for
+The `shared boundary:` steps of [tools/check.sh](../tools/check.sh) (run locally; CI does not
+run them) grep for
 vendor includes. A grep sees `#include` lines and literal tokens; it cannot see an
 `extern`-declared vendor symbol, a macro leaked through a target config header, or a libc
 call that does not exist on a freestanding target. `-std=c99 -Wall -Wextra -Werror` with
