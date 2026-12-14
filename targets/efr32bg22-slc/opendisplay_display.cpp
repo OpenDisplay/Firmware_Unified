@@ -14,6 +14,7 @@
 #include "od_store.h"
 #include "od_slideshow.h"
 #include "od_boot_payload.h"
+#include "od_boot_app.h"
 #include "od_action.h"
 #include "od_action_app.h"
 #include "od_claim_mode.h"
@@ -186,6 +187,8 @@ static const Glyph5x7 s_font5x7[] = {
   { 'M', { 0x7F, 0x02, 0x04, 0x02, 0x7F } }, { 'T', { 0x01, 0x01, 0x7F, 0x01, 0x01 } },
   { 'U', { 0x3F, 0x40, 0x40, 0x40, 0x3F } }, { ',', { 0x00, 0x50, 0x30, 0x00, 0x00 } },
   { '?', { 0x02, 0x01, 0x51, 0x09, 0x06 } },
+  /* the build ID's dirty marker */
+  { '+', { 0x08, 0x08, 0x3E, 0x08, 0x08 } },
 };
 
 static const uint8_t *glyph5x7(char c)
@@ -617,18 +620,11 @@ static bool render_boot_screen(const struct GlobalConfig *cfg)
   name_line[0] = 'O';
   name_line[1] = 'D';
   *od_fmt_hex(&name_line[2], last3, 6u) = '\0';
-  {
-    /* "FW:S M.m.p": 5 + 3 * 3 + 2 dots + NUL = 17 <= sizeof(fw_line). */
-    char *p = fw_line;
-    fw_version(&major, &minor, &patch);
-    memcpy(p, "FW:S ", 5u);
-    p = od_fmt_u8(p + 5, major);
-    *p++ = '.';
-    p = od_fmt_u8(p, minor);
-    *p++ = '.';
-    p = od_fmt_u8(p, patch);
-    *p = '\0';
-  }
+  /* "FW:S M.m.p" plus the short build ID: at most OD_BOOT_FW_LINE_REDUCED_MAX characters. The
+   * font draws the ID's a-f as A-F. */
+  fw_version(&major, &minor, &patch);
+  od_boot_format_fw_line(false, 'S', major, minor, patch, od_boot_app_build_id(), fw_line,
+                         sizeof fw_line);
   {
     const char *lines[5] = { "OPENDISPLAY.ORG", name_line, fw_line, k1, k2 };
     const bool ok = render_screen(dc, lines, 5u, BOOT_NO_BIG, url, false);
