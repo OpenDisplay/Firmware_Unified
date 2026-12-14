@@ -375,7 +375,7 @@ set(OD_SHARED_SOURCES_APP_ODF
 # spare bits on single-purpose reactions. Needs od_action_app.h from the target
 # and od_cfg_index to read the table on demand; od_cmd_action.c answers
 # CMD_ACTION_INFO / CMD_ACTION_FIRE and compiles to nothing unless OD_CAP_ACTION.
-# Taken by efr32bg22-slc and esp32-idf.
+# Taken by efr32bg22-slc, esp32-idf and the nordic-zephyr qualified test build.
 set(OD_SHARED_SOURCES_APP_ACTION
     "${CMAKE_CURRENT_LIST_DIR}/core/od_action.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_action.c"

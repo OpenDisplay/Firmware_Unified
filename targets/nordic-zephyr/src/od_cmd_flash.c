@@ -15,9 +15,6 @@
 
 #ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
 #include "od_store_nordic.h"
-#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
-#include "od_action.h"
-#endif
 #endif
 
 #ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
@@ -124,6 +121,16 @@ void od_flash_store_mount(void)
     const struct DisplayConfig *d;
     od_color_geometry_t g;
 
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    /* A config write that keeps the mounted layout keeps the stores' proofs, and with them the
+     * ordered slideshow's position. */
+    if (cfg != NULL && cfg->loaded && cfg->display_count != 0u &&
+        od_color_display_geometry(&cfg->displays[0], cfg->displays[0].color_scheme, &g) ==
+            OD_COLOR_OK &&
+        od_store_nordic_keep(od_cfg_frame_identity(&cfg->displays[0]), g.total_bytes)) {
+        return;
+    }
+#endif
     if (od_store_status()->mounted) {
         od_flash_store_wake();
         od_imgstore_unmount();
@@ -194,6 +201,8 @@ void od_flash_store_abort(void)
     od_flash_store_sleep();
 }
 
+#ifndef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* The qualified test build links the action runner (od_cmd_action.c). */
 static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint16_t op)
 {
     const uint8_t r[2] = { RESP_NACK, (uint8_t)op };
@@ -212,13 +221,5 @@ od_cmd_result_t od_cmd_app_action_fire(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     (void)body;
     return nack(ctx, CMD_ACTION_FIRE);
-}
-
-#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
-/* od_store_display.c reports each finished slot draw to the action runner; this target has
- * none, so nothing waits on it. */
-void od_action_slot_done(uint32_t now_ms)
-{
-    (void)now_ms;
 }
 #endif

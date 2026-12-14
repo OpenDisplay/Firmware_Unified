@@ -39,6 +39,10 @@ void opendisplay_ble_copy_msd_bytes(uint8_t out[16]);
 void opendisplay_ble_update_msd(bool refresh_advertising);
 void opendisplay_ble_set_dynamic_byte(uint8_t index, uint8_t value);
 float opendisplay_ble_get_chip_temperature(void);
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* Samples the die now (after bt_enable()) and returns it; -999 when the sensor gives nothing. */
+float opendisplay_ble_read_chip_temperature(void);
+#endif
 
 bool opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len);
 bool opendisplay_ble_pipe_notify_enabled(void);

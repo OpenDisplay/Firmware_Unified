@@ -34,6 +34,9 @@
 #include "od_watchdog_app.h"
 #include "od_xfer.h"
 #include "opendisplay_display.h"
+#if OD_STORE_ORDERED_NAV
+#include "od_slideshow.h"
+#endif
 #else
 #define QUALIFIED 0
 #if OD_CAP_STORE_ADOPT || OD_CAP_STORE_INITIALIZE || OD_CAP_STORE_WRITE || OD_CAP_STORE_ERASE || \
@@ -97,6 +100,7 @@ static struct {
 	uint8_t uid[16];
 	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
 	uint64_t nonce;
+	struct od_board_carrier_nor pins; /* as the config declared them when proof was issued */
 #endif
 } s_carrier;
 
@@ -138,6 +142,14 @@ static uint32_t s_u5_epoch;
 
 /* A reset probe's pinned selection: OD_STORE_ID_NONE, or the store probed last. */
 static uint8_t s_reset_pinned = OD_STORE_ID_NONE;
+
+#if OD_STORE_ORDERED_NAV
+/* Each store's last full snapshot, for ordered navigation, which reads cached evidence only. It
+ * stands while the proof it carries is the store's current one. */
+static od_store_inventory_snapshot_t s_cached[2];
+/* Stores a slideshow step may still snapshot in full, once (od_store_nordic_step_window()). */
+static uint8_t s_prime;
+#endif
 
 /* The image a qualified display prepared, and how far the draw has streamed it. */
 static struct {
@@ -202,6 +214,20 @@ static bool module_read_ids(uint8_t jedec[3], uint8_t uid[16])
 }
 #endif
 
+#if QUALIFIED
+/* A config write keeps the carrier's proof and nonce while the layout inputs it was evaluated
+ * against and the carrier pins the config declares are unchanged: the soldered part and its
+ * layout are what they were. */
+static bool carrier_unchanged(uint32_t identity_crc, uint32_t frame_bytes)
+{
+	const struct od_board_carrier_nor *nor = od_carrier_pins_declared(opendisplay_get_global_config());
+
+	return s_carrier.valid && frame_bytes != 0u && identity_crc == s_identity_crc
+	       && frame_bytes == s_frame_bytes && s_lease.kind == LEASE_NONE && nor != NULL
+	       && memcmp(nor, &s_carrier.pins, sizeof *nor) == 0;
+}
+#endif
+
 void od_store_nordic_reload(uint32_t identity_crc, uint32_t frame_bytes)
 {
 	s_identity_crc = identity_crc;
@@ -216,6 +242,23 @@ void od_store_nordic_reload(uint32_t identity_crc, uint32_t frame_bytes)
 #endif
 	od_store_inventory_invalidate_bindings();
 }
+
+#if QUALIFIED
+bool od_store_nordic_keep(uint32_t identity_crc, uint32_t frame_bytes)
+{
+	if (s_module.proof == 0u || s_module.blocked || !od_imgstore_status()->mounted
+	    || frame_bytes == 0u || identity_crc != s_identity_crc || frame_bytes != s_frame_bytes
+	    || s_lease.kind != LEASE_NONE || s_open_id != OD_STORE_ID_NONE || od_store_storing()) {
+		return false;
+	}
+	if (!carrier_unchanged(identity_crc, frame_bytes)) {
+		carrier_retire();
+	}
+	s_staged.valid = false;
+	od_store_inventory_invalidate_bindings();
+	return true;
+}
+#endif
 
 bool od_store_nordic_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 			   uint32_t frame_bytes)
@@ -452,6 +495,7 @@ static uint8_t carrier_snapshot(od_store_inventory_snapshot_t *out)
 	memcpy(s_carrier.prefix, prefix, sizeof prefix);
 	s_carrier.uid_valid = uid_valid;
 	memcpy(s_carrier.uid, uid, sizeof uid);
+	s_carrier.pins = *nor;
 #endif
 	od_log_info("store %u: carrier %02X %02X %02X, %u slots", (unsigned)OD_STORE_NORDIC_CARRIER_ID,
 		    (unsigned)jedec[0], (unsigned)jedec[1], (unsigned)jedec[2],
@@ -469,13 +513,78 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 	memset(out, 0, sizeof *out);
 	if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
 		module_snapshot(out);
+#if QUALIFIED && OD_STORE_ORDERED_NAV
+		s_cached[0] = *out;
+#endif
 		return 0u;
 	}
 	if (binding->id == OD_STORE_NORDIC_CARRIER_ID) {
+#if QUALIFIED && OD_STORE_ORDERED_NAV
+		const uint8_t err = carrier_snapshot(out);
+
+		if (err == 0u) {
+			s_cached[1] = *out;
+		}
+		return err;
+#else
 		return carrier_snapshot(out);
+#endif
 	}
 	return OD_ERR_STORE_UNKNOWN_STORE;
 }
+
+#if QUALIFIED && OD_STORE_ORDERED_NAV
+/* The proof a store holds now, without reading it: zero once retired or unmounted. */
+static uint64_t current_proof(uint8_t id)
+{
+	if (id == OD_STORE_NORDIC_MODULE_ID) {
+		return od_imgstore_status()->mounted && !s_module.blocked ? s_module.proof : 0u;
+	}
+	return s_carrier.valid ? s_carrier.proof : 0u;
+}
+
+void od_store_nordic_step_window(bool open)
+{
+	s_prime = open ? 3u : 0u;
+}
+
+uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding_t *binding,
+					       od_store_inventory_snapshot_t *out)
+{
+	const uint8_t id = binding->id;
+	uint8_t bit;
+
+	if (id != OD_STORE_NORDIC_MODULE_ID && id != OD_STORE_NORDIC_CARRIER_ID) {
+		return OD_ERR_STORE_UNKNOWN_STORE;
+	}
+	bit = (uint8_t)(1u << (id - 1u));
+	/* Inside a slideshow step, a store with no current evidence gets one full snapshot: the
+	 * module after mount, U5 (a rail cycle) after boot or a lost proof. A failure leaves it
+	 * unavailable, so the step skips it. */
+	if ((s_prime & bit) != 0u) {
+		s_prime &= (uint8_t)~bit;
+		if (s_cached[id - 1u].proof == 0u || s_cached[id - 1u].proof != current_proof(id)) {
+			(void)od_store_inventory_app_snapshot(binding, out);
+		}
+	}
+	*out = s_cached[id - 1u];
+	if (out->proof == 0u || out->proof != current_proof(id)) {
+		memset(out, 0, sizeof *out);
+		out->location = id == OD_STORE_NORDIC_MODULE_ID ? OD_STORE_LOCATION_MODULE
+							      : OD_STORE_LOCATION_CARRIER;
+		out->state = OD_STORE_STATE_UNKNOWN;
+	}
+	return 0u;
+}
+
+uint64_t od_slideshow_app_incarnation(const od_store_binding_t *binding, uint64_t proof)
+{
+	if (proof == 0u || proof != current_proof(binding->id)) {
+		return 0u;
+	}
+	return binding->id == OD_STORE_NORDIC_MODULE_ID ? s_module.nonce : s_carrier.nonce;
+}
+#endif
 
 uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {

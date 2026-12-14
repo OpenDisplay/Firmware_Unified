@@ -41,6 +41,11 @@
 #include "od_zephyr_compat.h"
 #include "opendisplay_config_parser.h"
 #include "opendisplay_touch.h"
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action_app.h"
+#include "od_drive_app.h"
+#include "od_store_nordic.h"
+#endif
 #endif
 
 #define STORE_BYTES (33u * OD_NOR_SECTOR_SIZE)
@@ -474,6 +479,60 @@ od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_set
     ++s_claim_refreshes;
     return OD_DISPLAY_OK;
 }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* The qualified build's store adapter, reduced to what od_flash_store_mount() asks of it. */
+static bool s_keep_answer;
+static unsigned s_keep_calls, s_nordic_mounts;
+static uint32_t s_keep_identity, s_keep_frame, s_mount_identity, s_mount_frame;
+static bool s_adopt_answer;
+
+bool od_store_nordic_keep(uint32_t identity_crc, uint32_t frame_bytes)
+{
+    ++s_keep_calls;
+    s_keep_identity = identity_crc;
+    s_keep_frame = frame_bytes;
+    return s_keep_answer;
+}
+bool od_store_nordic_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                           uint32_t frame_bytes)
+{
+    ++s_nordic_mounts;
+    s_mount_identity = identity_crc;
+    s_mount_frame = frame_bytes;
+    return od_imgstore_mount(pins, identity_crc, frame_bytes);
+}
+void od_store_nordic_reload(uint32_t identity_crc, uint32_t frame_bytes)
+{
+    (void)identity_crc;
+    (void)frame_bytes;
+}
+bool od_store_nordic_module_parked(void) { return false; }
+bool od_store_nordic_module_unpark(void) { return false; }
+bool od_display_adopt_drive(const od_color_geometry_t *frame, uint8_t passes, bool compressed,
+                            od_span_t tail)
+{
+    (void)frame;
+    (void)passes;
+    (void)compressed;
+    (void)tail;
+    return s_adopt_answer;
+}
+/* The firmware links od_cmd_action.c; these answer as the production stubs do. */
+od_cmd_result_t od_cmd_app_action_info(const od_cmd_ctx_t *ctx, od_span_t body)
+{
+    const uint8_t r[2] = { RESP_NACK, 0x4Cu };
+    (void)body;
+    (void)od_reply(ctx->r, &ctx->rp, r, sizeof r);
+    return OD_CMD_NACK;
+}
+od_cmd_result_t od_cmd_app_action_fire(const od_cmd_ctx_t *ctx, od_span_t body)
+{
+    const uint8_t r[2] = { RESP_NACK, 0x4Du };
+    (void)body;
+    (void)od_reply(ctx->r, &ctx->rp, r, sizeof r);
+    return OD_CMD_NACK;
+}
+#endif
 #else
 /* BG22's actual display and upload path is exercised by silabs_slot_draw. */
 bool od_display_from_slot_arm(uint8_t index)
@@ -633,6 +692,112 @@ static void test_nor_config_selection(void)
 
 #if OD_CAP_STORE_INVENTORY
 #include "flash_cmd_store_test.inc"
+#endif
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* Every way a queued FLASH_DISPLAY ends reports exactly one completion to the action runner, so
+ * a TIMER waiting on the draw restarts once; and a config write that keeps the layout skips the
+ * remount. */
+static void test_action_wiring(od_reply_t rp)
+{
+    const uint8_t frame[] = { 0xA5, 0x27 };
+    uint8_t index = 5u;
+    const od_span_t operand = od_span_make(&index, 1u);
+    const od_color_geometry_t *unused_frame = NULL;
+    unsigned done, refreshes;
+
+    CASE("a config write that keeps the layout skips the remount and keeps the mounted store");
+    od_imgstore_unmount();
+    s_capacity = STORE_BYTES;
+    memset(s_nor, 0xFF, sizeof s_nor);
+    s_keep_answer = false;
+    s_keep_calls = s_nordic_mounts = 0u;
+    od_flash_store_mount();
+    CHECK(s_keep_calls == 1u && s_nordic_mounts == 1u && od_store_status()->mounted);
+    CHECK(s_keep_identity == s_mount_identity && s_keep_frame == s_mount_frame &&
+          s_mount_frame == sizeof frame);
+    od_flash_store_wake();
+    CHECK(od_store_begin(5u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    od_flash_store_sleep();
+    s_keep_answer = true;
+    od_flash_store_mount();
+    CHECK(s_keep_calls == 2u && s_nordic_mounts == 1u && od_store_status()->mounted && !s_awake);
+    s_keep_answer = false;
+    od_flash_store_mount();
+    CHECK(s_keep_calls == 3u && s_nordic_mounts == 2u && od_store_status()->mounted);
+
+    CASE("a queued slot drawn: one completion, the busy view clears, the glass is noted");
+    od_slideshow_restore(5u);
+    done = s_display_completions;
+    refreshes = s_refreshes;
+    CHECK(!od_action_app_display_busy());
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(od_action_app_display_busy() && s_display_completions == done);
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 1u);
+    CHECK(!od_action_app_display_busy() && od_slideshow_panel_slot() == 5u);
+    opendisplay_display_service();
+    CHECK(s_display_completions == done + 1u);
+
+    CASE("a queued slot whose panel write fails: one completion, the glass is not noted");
+    od_slideshow_restore(5u);
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    s_panel_write_fail = true;
+    opendisplay_display_service();
+    s_panel_write_fail = false;
+    CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 2u);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+
+    CASE("a queued slot replaced by another: the first completes on replacement");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    CHECK(s_display_completions == done + 3u);
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 2u && s_display_completions == done + 4u);
+
+    CASE("a queued slot superseded by the claim screen: one completion, nothing drawn");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    s_claim_refreshes = 0u;
+    CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 123456u) && s_claim_refreshes == 1u);
+    CHECK(s_display_completions == done + 5u && !od_action_app_display_busy());
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 2u && s_display_completions == done + 5u);
+
+    CASE("a queued slot superseded by an upload start: one completion, nothing drawn");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    od_xfer_app_prepare_start();
+    CHECK(s_display_completions == done + 6u && !od_action_app_display_busy());
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 2u && s_display_completions == done + 6u);
+
+    CASE("a queued slot superseded by an adopted drive: one completion; a refused one keeps it");
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    s_adopt_answer = false;
+    CHECK(!od_drive_app_adopt(unused_frame, 1u, false, od_span_make(NULL, 0u)));
+    CHECK(s_display_completions == done + 6u && od_action_app_display_busy());
+    s_adopt_answer = true;
+    CHECK(od_drive_app_adopt(unused_frame, 1u, false, od_span_make(NULL, 0u)));
+    s_adopt_answer = false;
+    CHECK(s_display_completions == done + 7u && !od_action_app_display_busy());
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 2u && s_display_completions == done + 7u);
+
+    CASE("invalidation drops a queued slot without a completion; a reset forgets the slideshow");
+    od_slideshow_restore(5u);
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    od_action_app_invalidate(false);
+    CHECK(s_display_completions == done + 7u && !od_action_app_display_busy());
+    CHECK(od_slideshow_cursor() == 5u);
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 2u);
+    EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
+    od_action_app_invalidate(true);
+    CHECK(s_display_completions == done + 7u && !od_action_app_display_busy());
+    CHECK(od_slideshow_cursor() == OD_SLIDESHOW_NONE);
+    opendisplay_display_service();
+    CHECK(s_refreshes == refreshes + 2u);
+}
 #endif
 
 int main(void)
@@ -1256,6 +1421,9 @@ int main(void)
 #if OD_STORE_ORDERED_NAV
     test_ordered_adoption(rp);
 #elif OD_CAP_STORE_DISPLAY
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    s_display_completions = 0u; /* the legacy draws above completed too */
+#endif
     test_store_display(rp);
 #endif
 #if OD_CAP_STORE_ERASE && OD_STORE_ORDERED_NAV
@@ -1263,6 +1431,9 @@ int main(void)
 #elif OD_CAP_STORE_ERASE
     test_store_erase(rp, &pins);
 #endif
+#endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    test_action_wiring(rp);
 #endif
 #if !OD_TEST_NORDIC
     test_nor_config_selection();

@@ -10,6 +10,10 @@
 #include "opendisplay_ble.h"
 #include "opendisplay_config_storage.h"
 #include "od_caps.h"
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action.h"
+#include "od_hal_time.h"
+#endif
 
 #include <string.h>
 
@@ -23,6 +27,12 @@
  * (od_claim_app.h allows a no-op). */
 void od_claim_app_signal(enum od_claim_signal sig, uint8_t arg)
 {
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	/* Claim mode runs none of the device's own actions; queued action work is dropped. */
+	if (sig == OD_CLAIM_SIG_CM_WAITING) {
+		od_action_set_claim_mode(true, od_hal_uptime_ms());
+	}
+#endif
 	(void)sig;
 	(void)arg;
 }
