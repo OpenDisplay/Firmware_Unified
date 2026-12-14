@@ -49,6 +49,23 @@ void od_boot_format_key_line(const char *label, enum od_boot_key_state st,
                              const uint8_t *key_part, size_t key_part_len,
                              char *out, size_t out_size);
 
+/* The normal boot screen's version line. The build ID never widens the text block, so a line
+ * with an ID is capped at the width the other middle lines already have:
+ *   full     "FW:   M.m.p <id>"        at most OD_BOOT_FW_LINE_FULL_MAX characters
+ *   reduced  "FW:<tag> M.m.p <id>"     at most OD_BOOT_FW_LINE_REDUCED_MAX characters
+ * Without an ID the line is "FW:   OD ver M.m.p" (full) or "FW:<tag> M.m.p" (reduced).
+ * <id> is the leading hex of build_id (od_boot_app_build_id()) in lower case, at most
+ * OD_BOOT_BUILD_ID_MAX characters, cut to what the cap leaves, then '+' when the hex is followed
+ * by '+' (a dirty tree). The marker counts against the cap and is never dropped: with fewer than
+ * OD_BOOT_BUILD_ID_MIN hex characters available no ID is shown. Hand-built (no
+ * snprintf: BG22). Returns the length; out is "" (0) when out_size cannot hold the version. */
+#define OD_BOOT_FW_LINE_FULL_MAX    21u   /* "URL:  OpenDisplay.org" */
+#define OD_BOOT_FW_LINE_REDUCED_MAX 16u   /* the 16-character key lines */
+#define OD_BOOT_BUILD_ID_MAX 7u
+#define OD_BOOT_BUILD_ID_MIN 4u
+size_t od_boot_format_fw_line(bool full, char tag, uint8_t major, uint8_t minor, uint8_t patch,
+                              const char *build_id, char *out, size_t out_size);
+
 /* The 23-byte /l/ payload (2.x layout): tag type BE, device id 3 B, key 16 B, manufacturer BE.
  * `key` NULL means zeros; a renderer passes K_dev only when the state is SHOWN. */
 void od_boot_payload_build(uint16_t legacy_tag_type, uint32_t device_id24,

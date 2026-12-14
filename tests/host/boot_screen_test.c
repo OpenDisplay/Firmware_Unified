@@ -54,6 +54,7 @@ static enum od_boot_key_state g_key_state;
 static unsigned g_key_calls;
 static uint16_t g_cap_pitch;
 static uint16_t g_cap_rows;
+static const char *g_build_id;   /* od_boot_app_build_id(); "" keeps the pinned hashes */
 
 /* Golden hashes. OD_PIN=1 prints the actual values instead of asserting them (re-pinning after
  * a deliberate layout change). */
@@ -87,6 +88,7 @@ static void reset_fake(void)
   memset(g_cap, 0xff, sizeof(g_cap));
   g_cap_pitch = 0;
   g_cap_rows = 0;
+  g_build_id = "";
 }
 
 /* 1bpp mono capture: bit 0 = black. */
@@ -139,6 +141,22 @@ static unsigned cap_qr_module(void)
     if (found == 3u) return m;
   }
   return 0;
+}
+
+/* The QR's module size and its first finder pattern in scan order (the top-left one). */
+static unsigned cap_qr_origin(unsigned *ox, unsigned *oy)
+{
+  const unsigned m = cap_qr_module();
+  const unsigned W = (unsigned)g_cap_pitch * 8u;
+  for (unsigned y = 1; m != 0u && y < g_cap_rows; y++)
+    for (unsigned x = 1; x < W; x++)
+      if (cap_black(x, y) && !cap_black(x - 1u, y) && !cap_black(x, y - 1u) && finder_at(x, y, m)) {
+        *ox = x;
+        *oy = y;
+        return m;
+      }
+  *ox = *oy = 0u;
+  return 0u;
 }
 
 static void hash_byte(uint8_t value)
@@ -245,6 +263,7 @@ int od_boot_app_default_plane(uint8_t scheme)
 
 bool od_boot_app_direct_2bpp(void) { return g_direct_2bpp; }
 uint32_t od_boot_app_device_id24(void) { return 0xABCDEFu; }
+const char *od_boot_app_build_id(void) { return g_build_id; }
 void od_boot_app_firmware_version(uint8_t *a, uint8_t *b, uint8_t *c)
 {
   *a = 1; *b = 2; *c = 3;
@@ -326,6 +345,46 @@ int main(void)
     g_hash = zone[0]; PIN(0xED4716F5u);
     g_hash = zone[1]; PIN(0x044D10C9u);
     g_hash = zone[2]; PIN(0xB5FEC7E3u);
+  }
+
+  /* The build ID is drawn but never moves or shrinks the QR: the version line is capped at the
+   * width the other middle lines already have (od_boot_format_fw_line). */
+  {
+    static const struct { uint16_t w, h; uint8_t rot; } sz[] = {
+      {128, 250, 0}, {128, 250, 1}, {152, 152, 0}, {200, 200, 0}, {400, 300, 0}, {800, 480, 0},
+    };
+    static const char *const ids[] = {
+      "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678+",
+    };
+    for (unsigned i = 0; i < sizeof sz / sizeof sz[0]; i++) {
+      unsigned x0, y0, m0;
+      uint32_t h0;
+
+      reset_fake();
+      make_case(&cfg, sz[i].w, sz[i].h, OD_COLOR_SCHEME_MONO);
+      cfg.displays[0].rotation = sz[i].rot;
+      assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
+      m0 = cap_qr_origin(&x0, &y0);
+      h0 = g_hash;
+      assert(m0 != 0u);
+      for (unsigned k = 0; k < 2u; k++) {
+        unsigned x1, y1, m1;
+
+        reset_fake();
+        g_build_id = ids[k];
+        make_case(&cfg, sz[i].w, sz[i].h, OD_COLOR_SCHEME_MONO);
+        cfg.displays[0].rotation = sz[i].rot;
+        assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
+        m1 = cap_qr_origin(&x1, &y1);
+        if (m1 != m0 || x1 != x0 || y1 != y0 || g_hash == h0) {
+          fprintf(stderr, "build ID: %ux%u rot %u id %u: QR %u px at %u,%u (want %u px at %u,%u)%s\n",
+                  sz[i].w, sz[i].h, sz[i].rot, k, m1, x1, y1, m0, x0, y0,
+                  g_hash == h0 ? ", frame unchanged" : "");
+          assert(0);
+        }
+      }
+    }
   }
 
   reset_fake();

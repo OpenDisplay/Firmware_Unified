@@ -276,6 +276,7 @@ void od_display_app_phase(od_display_phase_t phase) { g_last_phase = phase; }
 
 uint32_t od_boot_app_device_id24(void) { return 0x123456u; }
 void od_boot_app_firmware_version(uint8_t *a, uint8_t *b, uint8_t *c) { *a = 3; *b = 0; *c = 0; }
+const char *od_boot_app_build_id(void) { return ""; }
 float od_boot_app_battery_volts(void) { return 3.0f; }
 float od_boot_app_chip_temp_c(void) { return 25.0f; }
 

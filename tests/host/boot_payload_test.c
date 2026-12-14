@@ -201,6 +201,102 @@ int main(void)
                                       0u, 0u, 0u, &c));
     }
 
+    /* The boot screen's version line: the build ID fits the cap or is left out (never widens the
+     * line), the dirty marker counts against the cap and is never dropped. */
+    {
+#define SHA40 "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+        static const struct {
+            bool full;
+            char tag;
+            uint8_t maj, min, pat;
+            const char *id;
+            const char *want;
+        } fw[] = {
+            { false, 'O', 3u, 4u, 0u, SHA40, "FW:O 3.4.0 a1b2c" },
+            { false, 'O', 3u, 4u, 0u, SHA40 "+", "FW:O 3.4.0 a1b2+" },
+            { false, 'S', 3u, 4u, 0u, SHA40, "FW:S 3.4.0 a1b2c" },
+            { false, 'O', 3u, 10u, 0u, SHA40, "FW:O 3.10.0 a1b2" },
+            { false, 'O', 3u, 10u, 0u, SHA40 "+", "FW:O 3.10.0" },
+            { false, 'O', 3u, 10u, 10u, SHA40, "FW:O 3.10.10" },
+            { false, 'O', 255u, 255u, 255u, SHA40, "FW:O 255.255.255" },
+            { false, 'O', 3u, 4u, 0u, "abcd", "FW:O 3.4.0 abcd" },
+            { false, 'O', 3u, 4u, 0u, "abc", "FW:O 3.4.0" },
+            { false, 'O', 3u, 4u, 0u, "abc+", "FW:O 3.4.0" },
+            { false, 'O', 3u, 4u, 0u, "abcd+", "FW:O 3.4.0 abcd+" },
+            { false, 'O', 3u, 4u, 0u, "+", "FW:O 3.4.0" },
+            { true, 'O', 3u, 4u, 0u, SHA40, "FW:   3.4.0 a1b2c3d" },
+            { true, 'O', 3u, 4u, 0u, SHA40 "+", "FW:   3.4.0 a1b2c3d+" },
+            { true, 'O', 3u, 10u, 0u, SHA40 "+", "FW:   3.10.0 a1b2c3d+" },
+            { true, 'O', 3u, 4u, 0u, "a1b2c3d", "FW:   3.4.0 a1b2c3d" },
+            { true, 'O', 3u, 4u, 0u, "A1B2C3DEF", "FW:   3.4.0 a1b2c3d" },
+            { true, 'O', 3u, 4u, 0u, "a1b2+x", "FW:   3.4.0 a1b2+" },
+            { true, 'O', 3u, 4u, 0u, "a1b2c3d-dev", "FW:   3.4.0 a1b2c3d" },
+            { true, 'O', 25u, 255u, 255u, SHA40, "FW:   25.255.255 a1b2" },
+            { true, 'O', 25u, 255u, 255u, SHA40 "+", "FW:   OD ver 25.255.255" },
+            { true, 'O', 255u, 255u, 255u, SHA40, "FW:   OD ver 255.255.255" },
+            { true, 'O', 3u, 4u, 0u, "", "FW:   OD ver 3.4.0" },
+            { true, 'O', 3u, 4u, 0u, NULL, "FW:   OD ver 3.4.0" },
+            { true, 'O', 3u, 4u, 0u, "bg22-dev", "FW:   OD ver 3.4.0" },
+            { true, 'O', 3u, 4u, 0u, "tlsr-dev", "FW:   OD ver 3.4.0" },
+            { true, 'O', 3u, 4u, 0u, "abc+", "FW:   OD ver 3.4.0" },
+            { true, 'O', 3u, 10u, 0u, "abcd", "FW:   3.10.0 abcd" },
+            { false, 'O', 3u, 4u, 0u, NULL, "FW:O 3.4.0" },
+            { true, 'O', 3u, 4u, 0u, "0000x", "FW:   3.4.0 0000" },
+        };
+        char fl[40];
+        size_t i;
+
+        for (i = 0u; i < sizeof fw / sizeof fw[0]; ++i) {
+            const size_t n = od_boot_format_fw_line(fw[i].full, fw[i].tag, fw[i].maj, fw[i].min,
+                                                    fw[i].pat, fw[i].id, fl, sizeof fl);
+            /* the cap binds a line that shows an ID; without one the line is today's */
+            const bool has_id = strchr(fl + 6, ' ') != NULL && strstr(fl, "OD ver") == NULL;
+            if (strcmp(fl, fw[i].want) != 0 || n != strlen(fl) ||
+                (has_id &&
+                 n > (fw[i].full ? OD_BOOT_FW_LINE_FULL_MAX : OD_BOOT_FW_LINE_REDUCED_MAX))) {
+                fprintf(stderr, "FAIL fw line %u: \"%s\" (%u), want \"%s\"\n", (unsigned)i, fl,
+                        (unsigned)n, fw[i].want);
+                ++failures;
+            }
+        }
+
+        /* out_size bounds the line as well as the cap; nothing is written past it. */
+        {
+            static const struct {
+                bool full;
+                size_t size;
+                const char *want;
+            } sz[] = {
+                { false, 1u, "" }, { false, 8u, "" }, { false, 10u, "" },
+                { false, 11u, "FW:O 3.4.0" }, { false, 15u, "FW:O 3.4.0" },
+                { false, 16u, "FW:O 3.4.0 a1b2" }, { false, 17u, "FW:O 3.4.0 a1b2c" },
+                { true, 17u, "FW:   3.4.0 a1b2" }, { true, 20u, "FW:   3.4.0 a1b2c3d" },
+                { true, 15u, "" }, { true, 16u, "" },
+            };
+            for (i = 0u; i < sizeof sz / sizeof sz[0]; ++i) {
+                memset(fl, 0x5A, sizeof fl);
+                const size_t n = od_boot_format_fw_line(sz[i].full, 'O', 3u, 4u, 0u, SHA40, fl,
+                                                        sz[i].size);
+                CHECK(strcmp(fl, sz[i].want) == 0);
+                CHECK(n == strlen(sz[i].want));
+                CHECK((unsigned char)fl[sz[i].size] == 0x5Au);
+            }
+            memset(fl, 0x5A, sizeof fl);
+            CHECK(od_boot_format_fw_line(false, 'O', 3u, 4u, 0u, SHA40 "+", fl, 16u) == 10u);
+            CHECK(strcmp(fl, "FW:O 3.4.0") == 0);
+            CHECK(od_boot_format_fw_line(false, 'O', 3u, 4u, 0u, SHA40, fl, 0u) == 0u);
+            CHECK((unsigned char)fl[0] == 'F');
+            CHECK(od_boot_format_fw_line(false, 'O', 3u, 4u, 0u, SHA40, NULL, 8u) == 0u);
+            /* No ID: the full line needs room for "OD ver" or is "". */
+            memset(fl, 0x5A, sizeof fl);
+            CHECK(od_boot_format_fw_line(true, 'O', 3u, 4u, 0u, NULL, fl, 18u) == 0u);
+            CHECK(fl[0] == '\0' && (unsigned char)fl[18] == 0x5Au);
+            CHECK(od_boot_format_fw_line(true, 'O', 3u, 4u, 0u, NULL, fl, 19u) == 18u);
+            CHECK(strcmp(fl, "FW:   OD ver 3.4.0") == 0);
+        }
+#undef SHA40
+    }
+
     if (failures != 0) {
         return 1;
     }
