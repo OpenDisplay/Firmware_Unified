@@ -642,14 +642,12 @@ bool od_boot_screen_render(const struct od_config *cfg,
     char fwLine[32];
     uint8_t fwMajor = 0, fwMinor = 0, fwPatch = 0;
     od_boot_app_firmware_version(&fwMajor, &fwMinor, &fwPatch);
+    od_boot_format_fw_line(useZoneLayout, 'O', fwMajor, fwMinor, fwPatch, od_boot_app_build_id(),
+                           fwLine, sizeof(fwLine));
     if (useZoneLayout) {
         snprintf(nameLine, sizeof(nameLine), "ID:   OD%s", last6);
-        snprintf(fwLine, sizeof(fwLine), "FW:   OD ver %u.%u.%u",
-                 (unsigned)fwMajor, (unsigned)fwMinor, (unsigned)fwPatch);
     } else {
         snprintf(nameLine, sizeof(nameLine), "OD%s", last6);
-        snprintf(fwLine, sizeof(fwLine), "FW:O %u.%u.%u",
-                 (unsigned)fwMajor, (unsigned)fwMinor, (unsigned)fwPatch);
     }
 
     char vStr[8] = "";

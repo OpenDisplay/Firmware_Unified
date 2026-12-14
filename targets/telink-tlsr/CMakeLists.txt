@@ -167,6 +167,9 @@ target_include_directories(od_tlsr PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/src" "${CMAKE_CURRENT_LIST_DIR}/libc/include"
     ${OD_SHARED_INCLUDE_DIRS} ${SDK_INCLUDES})
 target_compile_options(od_tlsr PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wall)
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
+include("${OD_SHARED_DIR}/git_sha.cmake")
+od_build_id_source(od_tlsr)
 
 # ---- link with tc32-elf-ld, as the SDK's projects do ----
 # od_rt.o precedes -lgcc (libc/od_rt.c says why); the SDK's two binary libraries follow the

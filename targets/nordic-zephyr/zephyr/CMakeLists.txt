@@ -274,6 +274,8 @@ if(NOT "${_od_git_sha}" STREQUAL "")
   target_compile_definitions(app PRIVATE SHA=\"${_od_git_sha}\")
   message(STATUS "OpenDisplay git SHA: ${_od_git_sha}")
 endif()
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
+od_build_id_source(app)
 if(FACTORY_CONFIG_HEX)
   target_compile_definitions(app PRIVATE FACTORY_HAS_EMBED=1)
 endif()

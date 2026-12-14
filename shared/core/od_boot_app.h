@@ -22,6 +22,10 @@ int od_boot_app_default_plane(uint8_t color_scheme);
 bool od_boot_app_direct_2bpp(void);
 uint32_t od_boot_app_device_id24(void);
 void od_boot_app_firmware_version(uint8_t *major, uint8_t *minor, uint8_t *patch);
+/* The commit the image was built from: hex, then '+' when tracked files differed from it; ""
+ * when unknown. The boot screen shows a short form (od_boot_format_fw_line). Targets take it from
+ * od_build_id_source() (shared/git_sha.cmake). */
+const char *od_boot_app_build_id(void);
 float od_boot_app_battery_volts(void);
 float od_boot_app_chip_temp_c(void);
 

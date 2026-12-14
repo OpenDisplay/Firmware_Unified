@@ -247,6 +247,12 @@ add_executable(od_boot_screen_test boot_screen_test.c
 target_link_libraries(od_boot_screen_test od_shared)
 add_test(NAME boot_screen COMMAND od_boot_screen_test)
 
+# shared/build_id.cmake, the boot screen's build ID, against throwaway git repositories.
+add_test(NAME build_id_script COMMAND ${CMAKE_COMMAND}
+    -DSCRIPT=${CMAKE_CURRENT_LIST_DIR}/../../shared/build_id.cmake
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/build_id_script_test
+    -P ${CMAKE_CURRENT_LIST_DIR}/build_id_script_test.cmake)
+
 # zlib_inflate: the portable streaming inflater. C14.2 characterized its former heap and static
 # storage modes with the same suite; the results were identical, so C14.4 retired heap selection
 # and this permanent test now covers the one static implementation.

@@ -344,6 +344,8 @@ if(NOT "${OD_GIT_SHA}" STREQUAL "")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE SHA=\"${OD_GIT_SHA}\")
     message(STATUS "OpenDisplay git SHA: ${OD_GIT_SHA}")
 endif()
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
+od_build_id_source(${COMPONENT_LIB})
 
 # Board defines from boards/<board>.cmake. These are the surviving half of the source repo's
 # build_flags: the -D flags that are genuinely application configuration, as opposed to the

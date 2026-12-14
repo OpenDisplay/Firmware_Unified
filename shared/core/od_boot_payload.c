@@ -122,6 +122,86 @@ void od_boot_format_key_line(const char *label, enum od_boot_key_state st,
     }
 }
 
+static bool is_hex_char(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* "M.m.p" at *pos; false once it does not fit. */
+static bool put_version(char *out, size_t out_size, size_t *pos, uint8_t major, uint8_t minor,
+                        uint8_t patch)
+{
+    return put_dec(out, out_size, pos, major) && put_str(out, out_size, pos, ".") &&
+           put_dec(out, out_size, pos, minor) && put_str(out, out_size, pos, ".") &&
+           put_dec(out, out_size, pos, patch);
+}
+
+size_t od_boot_format_fw_line(bool full, char tag, uint8_t major, uint8_t minor, uint8_t patch,
+                              const char *build_id, char *out, size_t out_size)
+{
+    const char tag_str[2] = { tag, '\0' };
+    size_t cap = full ? OD_BOOT_FW_LINE_FULL_MAX : OD_BOOT_FW_LINE_REDUCED_MAX;
+    size_t pos = 0u;
+    size_t hex = 0u;
+    size_t take = 0u;
+    size_t i;
+    bool dirty = false;
+
+    if (out == NULL || out_size == 0u) {
+        return 0u;
+    }
+    out[0] = '\0';
+    if (!put_str(out, out_size, &pos, full ? "FW:   " : "FW:") ||
+        (!full && (!put_str(out, out_size, &pos, tag_str) ||
+                   !put_str(out, out_size, &pos, " "))) ||
+        !put_version(out, out_size, &pos, major, minor, patch)) {
+        out[0] = '\0';
+        return 0u;
+    }
+    if (build_id != NULL) {
+        while (is_hex_char(build_id[hex])) {
+            ++hex;
+        }
+        dirty = build_id[hex] == '+';
+    }
+    if (cap > out_size - 1u) {
+        cap = out_size - 1u;
+    }
+    /* space, at least the minimum ID, and the marker */
+    if (pos + 1u + OD_BOOT_BUILD_ID_MIN + (dirty ? 1u : 0u) <= cap) {
+        take = cap - pos - 1u - (dirty ? 1u : 0u);
+        if (take > OD_BOOT_BUILD_ID_MAX) {
+            take = OD_BOOT_BUILD_ID_MAX;
+        }
+        if (take > hex) {
+            take = hex;
+        }
+    }
+    if (take < OD_BOOT_BUILD_ID_MIN) {
+        if (!full) {
+            return pos;
+        }
+        /* No ID shown: the full layout keeps its "OD ver" label. */
+        pos = 0u;
+        if (!put_str(out, out_size, &pos, "FW:   OD ver ") ||
+            !put_version(out, out_size, &pos, major, minor, patch)) {
+            out[0] = '\0';
+            return 0u;
+        }
+        return pos;
+    }
+    out[pos++] = ' ';
+    for (i = 0u; i < take; ++i) {
+        const char c = build_id[i];
+        out[pos++] = (c >= 'A' && c <= 'F') ? (char)(c - 'A' + 'a') : c;
+    }
+    if (dirty) {
+        out[pos++] = '+';
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
 void od_boot_payload_build(uint16_t legacy_tag_type, uint32_t device_id24,
                            const uint8_t key[OD_BOOT_KEY_SIZE], uint16_t manufacturer_id,
                            uint8_t out[OD_BOOT_PAYLOAD_SIZE])
