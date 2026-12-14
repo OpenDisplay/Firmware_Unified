@@ -371,7 +371,9 @@ static void expect_store(const od_reply_t *rp, bool protected, od_span_t request
           memcmp(s_reply + overhead, expected.p, expected.n) == 0);
 }
 
-#if OD_CAP_STORE_RESET_RETRY && OD_CAP_STORE_RETIRE
+#if OD_STORE_ORDERED_NAV && OD_CAP_STORE_RESET_RETRY && OD_CAP_STORE_RETIRE
+#define STORE_TEST_CAPS "\x0F\x00"
+#elif OD_CAP_STORE_RESET_RETRY && OD_CAP_STORE_RETIRE
 #define STORE_TEST_CAPS "\x07\x00"
 #elif OD_CAP_STORE_RESET_RETRY
 #define STORE_TEST_CAPS "\x03\x00"
@@ -637,6 +639,9 @@ static void test_store_inventory(od_reply_t rp)
     STORE_EXCHANGE("\x00\x58\x01\x08\x02", "\x00\x58\x01" STORE_TEST_CAPS "\xFF\x01\xFE");
     STORE_EXCHANGE("\x00\x58\x01\xFF\x02", "\x00\x58\x01" STORE_TEST_CAPS "\xFF\x00");
     CHECK(s_inventory_snapshots == 0u && s_inventory_opens == 0u);
+
+    CASE("LIST advertises SLIDESHOW only on a build with ordered navigation");
+    CHECK(((s_reply[3] & OD_STORE_CAP_SLIDESHOW) != 0u) == (OD_STORE_ORDERED_NAV != 0));
 
     CASE("sealed enumeration uses the available ATT reply budget");
     s_sealed = true;

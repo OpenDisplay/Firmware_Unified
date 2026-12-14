@@ -250,7 +250,8 @@ static od_cmd_result_t store_list(const od_cmd_ctx_t *ctx, od_span_t fields)
     const uint16_t capabilities =
         (OD_CAP_STORE_RESET_REPORT ? OD_STORE_CAP_RESET_REPORT : 0u) |
         (OD_CAP_STORE_RESET_RETRY ? OD_STORE_CAP_RESET_RETRY : 0u) |
-        (OD_CAP_STORE_RETIRE ? OD_STORE_CAP_RETIRE : 0u);
+        (OD_CAP_STORE_RETIRE ? OD_STORE_CAP_RETIRE : 0u) |
+        (OD_STORE_ORDERED_NAV ? OD_STORE_CAP_SLIDESHOW : 0u);
     uint8_t reply[LIST_HEAD_SIZE + OD_STORE_REGISTRY_MAX] = {
         RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_LIST,
     };
