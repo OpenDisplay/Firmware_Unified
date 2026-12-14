@@ -90,10 +90,10 @@ bool od_store_display_reprove(const od_store_binding_t *binding,
                               const od_store_inventory_snapshot_t *snapshot,
                               const od_store_display_identity_t *image);
 void od_store_display_note_glass(const od_store_display_identity_t *image);
+#endif
 /* Use slot == OD_SLIDESHOW_NONE to invalidate a whole store and proof == 0 to
  * match any proof at that location. */
 void od_store_display_invalidate_slot(uint8_t store_id, uint64_t proof, uint8_t slot);
-#endif
 
 /* A pending legacy draw owns the queue until consumed or replaced by another legacy draw. */
 bool od_store_display_app_legacy_pending(void);

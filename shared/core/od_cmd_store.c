@@ -9,6 +9,7 @@
 #include "od_sec2_app.h"
 #include "od_store_adopt.h"
 #include "od_store_display.h"
+#include "od_store_erase.h"
 
 #if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
 #include "od_store_reset.h"
@@ -339,6 +340,15 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
             if ((flags & OD_STORE_FLAG_ADOPTED) != 0u &&
                 (flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
                 flags |= snapshot.flags & OD_STORE_FLAG_DISPLAY;
+            }
+#endif
+#if OD_CAP_STORE_ERASE
+            if ((flags & OD_STORE_FLAG_ADOPTED) != 0u &&
+                snapshot.state == OD_STORE_STATE_AVAILABLE) {
+                flags |= snapshot.flags & OD_STORE_FLAG_ERASE_ALL;
+                if ((flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
+                    flags |= snapshot.flags & OD_STORE_FLAG_ERASE;
+                }
             }
 #endif
         }
@@ -999,6 +1009,81 @@ static od_cmd_result_t store_initialize_confirm(const od_cmd_ctx_t *ctx, od_span
 }
 #endif
 
+#if OD_CAP_STORE_ERASE
+static od_cmd_result_t store_erase(const od_cmd_ctx_t *ctx, uint8_t sub, od_span_t fields)
+{
+    enum {
+        ERASE_FIELDS = OD_STORE_REF_SIZE + 1u + 1u + 8u,
+        ERASE_REPLY = PREFIX_SIZE + OD_STORE_REF_SIZE + 1u,
+        ERASE_ALL_REPLY = PREFIX_SIZE + OD_STORE_REF_SIZE,
+    };
+    _Static_assert(PREFIX_SIZE + ERASE_FIELDS == 22u && ERASE_REPLY == 13u &&
+                   ERASE_ALL_REPLY == 12u, "STORE ERASE wire layout");
+    _Static_assert(OD_FLASH_SLOT_COUNT_MAX == 0xF0u, "STORE ERASE index range");
+
+    const bool all = sub == OD_STORE_ERASE_ALL;
+    if (fields.n != (all ? OD_STORE_REF_SIZE : ERASE_FIELDS) || fields.p[0] == OD_STORE_ID_NONE ||
+        read_le(&fields.p[1], OD_STORE_BINDING_SIZE) == 0u ||
+        (!all && fields.p[OD_STORE_REF_SIZE] >= OD_FLASH_SLOT_COUNT_MAX)) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+    issued_binding_t *current = find_binding(fields.p[0]);
+    if (current == NULL || current->token != read_le(&fields.p[1], OD_STORE_BINDING_SIZE)) {
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), current->id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
+                    od_store_inventory_app_snapshot(binding, &snapshot);
+    if (error == 0u && snapshot.proof != current->proof) {
+        error = OD_ERR_STORE_STALE;
+    }
+#if OD_STORE_ORDERED_NAV
+    if (error == 0u && od_store_display_proof_invalidated(current->id, current->proof)) {
+        error = OD_ERR_STORE_STALE;
+    }
+#endif
+    if (error == 0u && snapshot.state == OD_STORE_STATE_QUARANTINED) {
+        error = OD_ERR_STORE_RECOVERY;
+    } else if (error == 0u && (snapshot.state == OD_STORE_STATE_ABSENT ||
+                               snapshot.state == OD_STORE_STATE_UNKNOWN)) {
+        error = OD_ERR_STORE_UNAVAILABLE;
+    } else if (error == 0u && (snapshot.flags & OD_STORE_FLAG_ADOPTED) == 0u) {
+        error = OD_ERR_STORE_FORBIDDEN;
+    } else if (error == 0u &&
+               (snapshot.state != OD_STORE_STATE_AVAILABLE ||
+                (snapshot.flags & (all ? OD_STORE_FLAG_ERASE_ALL : OD_STORE_FLAG_ERASE)) == 0u ||
+                (!all && (snapshot.flags &
+                          (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) == 0u))) {
+        error = OD_ERR_STORE_UNSUPPORTED;
+    } else if (error == 0u && (snapshot.slot_count > OD_STORE_SLOT_MAX ||
+                               snapshot.slot_count > OD_FLASH_SLOT_COUNT_MAX)) {
+        error = OD_ERR_STORE_IO;
+    }
+    if (error == 0u) {
+        const od_store_erase_guard_t guard = all ? (od_store_erase_guard_t){ 0 } :
+            (od_store_erase_guard_t){
+                .state = fields.p[OD_STORE_REF_SIZE + 1u],
+                .digest = (uint32_t)read_le(&fields.p[OD_STORE_REF_SIZE + 2u], 4u),
+                .fingerprint = (uint32_t)read_le(&fields.p[OD_STORE_REF_SIZE + 6u], 4u),
+            };
+        error = od_store_erase_qualified(
+            binding, &snapshot, all ? (uint8_t)OD_STORE_ERASE_EVERY : fields.p[OD_STORE_REF_SIZE],
+            &guard, reply_budget(ctx) >= (all ? ERASE_ALL_REPLY : ERASE_REPLY));
+    }
+    if (error == OD_ERR_STORE_STALE) {
+        expire_binding(current);
+    }
+    if (error != 0u) {
+        return nack(ctx, sub, error);
+    }
+    uint8_t reply[ERASE_REPLY] = { RESP_ACK, (uint8_t)CMD_STORE, sub };
+    memcpy(&reply[PREFIX_SIZE], fields.p, all ? OD_STORE_REF_SIZE : OD_STORE_REF_SIZE + 1u);
+    return ack(ctx, reply, all ? ERASE_ALL_REPLY : ERASE_REPLY);
+}
+#endif
+
 static od_cmd_result_t store_recover(const od_cmd_ctx_t *ctx, uint8_t sub, od_span_t fields)
 {
     if (fields.n != RECOVERY_FIELDS_SIZE) {
@@ -1065,6 +1150,11 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
         return store_initialize_prepare(ctx, fields);
     case OD_STORE_INITIALIZE_CONFIRM:
         return store_initialize_confirm(ctx, fields);
+#endif
+#if OD_CAP_STORE_ERASE
+    case OD_STORE_ERASE:
+    case OD_STORE_ERASE_ALL:
+        return store_erase(ctx, sub, fields);
 #endif
     case OD_STORE_RESET_REPORT:
         return store_reset_report(ctx, fields);

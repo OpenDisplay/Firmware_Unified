@@ -576,7 +576,6 @@ bool od_store_display_glass(od_store_display_identity_t *out)
     return true;
 }
 
-#if OD_STORE_ORDERED_NAV
 static bool affected(const od_store_display_identity_t *image, uint8_t store_id,
                      uint64_t proof, uint8_t slot)
 {
@@ -598,9 +597,10 @@ void od_store_display_invalidate_slot(uint8_t store_id, uint64_t proof, uint8_t 
     if (glass_invalidated) {
         od_store_display_forget_glass();
     }
+#if OD_STORE_ORDERED_NAV
     od_slideshow_invalidate_qualified(store_id, proof, slot, glass_invalidated);
-}
 #endif
+}
 
 void od_store_display_invalidate(uint8_t store_id, uint64_t proof)
 {

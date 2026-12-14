@@ -361,6 +361,34 @@ void od_slideshow_slot_changed(uint8_t slot)
     }
 }
 
+void od_slideshow_slot_erased(uint8_t slot)
+{
+    od_slideshow_slot_changed(slot);
+    uint8_t kept = 0u;
+    for (uint8_t i = 0u; i < s_depth; ++i) {
+        /* Consecutive entries stay distinct, as retained validation requires. */
+        if (s_history[i] == slot || (kept != 0u && s_history[kept - 1u] == s_history[i])) {
+            continue;
+        }
+        s_history[kept++] = s_history[i];
+    }
+    while (kept != 0u && s_history[kept - 1u] == s_cursor) {
+        --kept;
+    }
+#if OD_STORE_ORDERED_NAV
+    if (kept != s_depth) {
+        /* Legacy history exists only in legacy mode, where the qualified history is its suffix.
+         * Compacting that by slot could keep a stale identity of a repeated slot, so it is
+         * dropped: a later qualified PREV refuses rather than visit the wrong image. */
+        s_qualified_depth = 0u;
+    }
+#endif
+    s_depth = kept;
+    if (slot < OD_STORE_SLOT_MAX) {
+        s_shown[slot >> 3] &= (uint8_t)~(1u << (slot & 7u));
+    }
+}
+
 void od_slideshow_media_changed(void)
 {
     s_panel_known = false;
