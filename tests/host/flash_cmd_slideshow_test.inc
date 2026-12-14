@@ -5,11 +5,14 @@
 static uint8_t s_slideshow_record[64];
 static uint32_t s_slideshow_record_len;
 static unsigned s_slideshow_writes;
-static bool s_slideshow_read_fail, s_slideshow_write_fail, s_slideshow_busy;
+static bool s_slideshow_read_fail, s_slideshow_write_fail;
+#if !OD_STORE_ORDERED_NAV
+static bool s_slideshow_busy;
 static od_slideshow_status_t s_slideshow_status;
 static unsigned s_slideshow_changes, s_slideshow_legacy_erases;
 static uint8_t s_slideshow_erased_id;
 static od_slideshow_preference_t s_slideshow_previous, s_slideshow_next;
+#endif
 
 bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
 {
@@ -21,6 +24,7 @@ bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
     return true;
 }
 
+#if !OD_STORE_ORDERED_NAV
 void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
                                       const od_slideshow_preference_t *next)
 {
@@ -34,6 +38,8 @@ void od_slideshow_sources_app_erase_legacy(uint8_t id)
     ++s_slideshow_legacy_erases;
     s_slideshow_erased_id = id;
 }
+
+#endif
 
 uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding_t *binding,
                                                 od_store_inventory_snapshot_t *out)
@@ -74,6 +80,7 @@ int od_hal_nvs_slideshow_erase(void)
     return OD_HAL_NVS_OK;
 }
 
+#if !OD_STORE_ORDERED_NAV
 uint8_t od_slideshow_sources_app_snapshot(od_slideshow_status_t *out)
 {
     *out = s_slideshow_status;
@@ -329,6 +336,7 @@ static void test_slideshow_sources(od_reply_t rp)
     s_sealed = false;
     s_slideshow_claimed = false;
 }
+#endif
 #else
 static void test_slideshow_sources(od_reply_t rp)
 {

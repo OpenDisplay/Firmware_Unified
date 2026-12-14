@@ -333,6 +333,7 @@ set(OD_SHARED_SOURCES_APP_IMGSTORE
 
 set(OD_SHARED_SOURCES_APP_STORE_REGISTRY
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_store.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_adopt.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_display.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_registry.c"
 )
