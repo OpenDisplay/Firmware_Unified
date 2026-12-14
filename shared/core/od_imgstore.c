@@ -1621,6 +1621,41 @@ OD_IMGSTORE_CTX_API bool od_imgstore_ctx_storing(od_imgstore_ctx_t *ctx)
     return ctx->writer.active;
 }
 
+/* An ordinary slot header. `out` arrives zeroed. */
+static void decode_ordinary(const uint8_t *h, uint32_t stride, bool write_once,
+                            od_imgstore_slot_t *out)
+{
+    const uint32_t header_bytes = write_once ? HDR_WRITE_ONCE_SIZE : HDR_REWRITE_SIZE;
+
+    if (get32(&h[0]) != HDR_MAGIC) {
+        out->state = OD_SLOT_FREE;
+        return;
+    }
+    out->state         = h[4];
+    out->colour_scheme = h[5];
+    out->pass_count    = h[6];
+    out->width         = (uint16_t)(h[8] | (h[9] << 8));
+    out->height        = (uint16_t)(h[10] | (h[11] << 8));
+    out->payload_len   = get32(&h[12]);
+    /* A torn program can land digest bits before the slot is marked VALID. */
+    if (out->state == OD_SLOT_WRITING) {
+        out->digest = UINT32_MAX;
+    } else if (out->state != OD_SLOT_FREE) {
+        out->digest = get32(&h[16]);
+    }
+    /* VALID vouches for the fields beside it only if they all landed. A length that does not
+     * fit the slot would make od_imgstore_read() read into the neighbour. */
+    if (out->state == OD_SLOT_VALID &&
+        (out->payload_len == 0u || out->payload_len > stride - header_bytes
+#if OD_RAW_STORE_CONTEXTS || OD_IMGSTORE_WRITE_ONCE_HEADER
+         || (write_once &&
+             get32(&h[HDR_CHECK_OFF]) != od_imgstore_crc32(0u, h, HDR_CHECK_OFF))
+#endif
+         )) {
+        out->state = OD_SLOT_BAD;
+    }
+}
+
 #if OD_IMGSTORE_GROUPS
 OD_IMGSTORE_CTX_API bool od_imgstore_ctx_slot_inspect(od_imgstore_ctx_t *ctx, uint8_t index,
                                                       od_imgstore_slot_t *out,
@@ -1692,35 +1727,49 @@ static bool read_slot(od_imgstore_ctx_t *ctx, uint8_t index, od_imgstore_slot_t 
         return true;
     }
 #endif
-    if (get32(&h[0]) != HDR_MAGIC) {
-        out->state = OD_SLOT_FREE;
-        return true;
-    }
-    out->state         = h[4];
-    out->colour_scheme = h[5];
-    out->pass_count    = h[6];
-    out->width         = (uint16_t)(h[8] | (h[9] << 8));
-    out->height        = (uint16_t)(h[10] | (h[11] << 8));
-    out->payload_len   = get32(&h[12]);
-    /* A torn program can land digest bits before the slot is marked VALID. */
-    if (out->state == OD_SLOT_WRITING) {
-        out->digest = UINT32_MAX;
-    } else if (out->state != OD_SLOT_FREE) {
-        out->digest = get32(&h[16]);
-    }
-    /* VALID vouches for the fields beside it only if they all landed. A length that does not
-     * fit the slot would make od_imgstore_read() read into the neighbour. */
-    if (out->state == OD_SLOT_VALID &&
-        (out->payload_len == 0u || out->payload_len > ctx->info.slot_stride - header_size(ctx)
-#if OD_RAW_STORE_CONTEXTS || OD_IMGSTORE_WRITE_ONCE_HEADER
-         || (write_once_header(ctx) &&
-             get32(&h[HDR_CHECK_OFF]) != od_imgstore_crc32(0u, h, HDR_CHECK_OFF))
-#endif
-         )) {
-        out->state = OD_SLOT_BAD;
-    }
+    decode_ordinary(h, ctx->info.slot_stride, write_once_header(ctx), out);
     return true;
 }
+
+#if OD_IMGSTORE_DECODE
+_Static_assert(OD_IMGSTORE_PREFIX_SIZE == SB_PREFIX_SIZE, "superblock prefix");
+_Static_assert(OD_IMGSTORE_SLOT_HEADER_SIZE <= HDR_MAX_SIZE, "slot header decode");
+#if OD_IMGSTORE_WRITE_ONCE_HEADER
+_Static_assert(OD_IMGSTORE_SLOT_HEADER_SIZE == HDR_CHECK_OFF + 4u, "slot header decode");
+#endif
+
+od_imgstore_inspection_t od_imgstore_decode_prefix(od_span_t prefix, uint32_t capacity,
+                                                   uint32_t identity_crc,
+                                                   uint32_t slot_payload_max,
+                                                   od_imgstore_info_t *geometry)
+{
+    if (geometry == NULL || !od_span_valid(prefix) || prefix.n != OD_IMGSTORE_PREFIX_SIZE) {
+        return OD_IMGSTORE_INSPECT_UNREADABLE;
+    }
+    memset(geometry, 0, sizeof *geometry);
+    if (!store_geometry(capacity, slot_payload_max, header_size(&s_store), geometry)) {
+        return OD_IMGSTORE_INSPECT_UNUSABLE_GEOMETRY;
+    }
+    return decode_superblock(prefix.p, identity_crc, geometry);
+}
+
+uint32_t od_imgstore_slot_address(const od_imgstore_info_t *geometry, uint8_t index)
+{
+    return SB_SECTORS * OD_NOR_SECTOR_SIZE + (uint32_t)index * geometry->slot_stride;
+}
+
+bool od_imgstore_decode_slot(const od_imgstore_info_t *geometry, od_span_t header,
+                             od_imgstore_slot_t *out)
+{
+    if (geometry == NULL || out == NULL || !od_span_valid(header) ||
+        header.n != OD_IMGSTORE_SLOT_HEADER_SIZE || geometry->slot_stride <= header_size(&s_store)) {
+        return false;
+    }
+    memset(out, 0, sizeof *out);
+    decode_ordinary(header.p, geometry->slot_stride, write_once_header(&s_store), out);
+    return true;
+}
+#endif
 
 OD_IMGSTORE_CTX_API bool od_imgstore_ctx_slot(od_imgstore_ctx_t *ctx, uint8_t index,
                                               od_imgstore_slot_t *out)

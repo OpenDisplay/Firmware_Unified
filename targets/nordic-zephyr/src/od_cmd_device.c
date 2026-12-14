@@ -5,6 +5,9 @@
  * here is stateful, so there is no reset for disconnect cleanup to call.
  */
 
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+#endif
 #include "od_claim_mode.h"
 #include "od_cmd_app.h"
 
@@ -163,6 +166,16 @@ od_cmd_result_t od_cmd_app_deep_sleep(const od_cmd_ctx_t *ctx, od_span_t body)
    * for deep sleep would cut the rail. */
   (void)ctx;
   (void)body;
+#ifdef CONFIG_OD_CARRIER_NOR
+  /* Hibernate drops the panel rail, which also supplies the carrier flash, and that rail stays
+   * up until the part is confirmed idle. Close an open session or advance recovery; while the
+   * part is still unconfirmed the device stays awake. SECTION 4c has no code for this refusal,
+   * and every outcome of this handler is silent, so it is logged only. */
+  if (!od_carrier_nor_close()) {
+    od_log_warn("deep sleep: carrier flash not confirmed idle; staying awake");
+    return OD_CMD_OK;
+  }
+#endif
   opendisplay_ble_schedule_deep_sleep();
   return OD_CMD_OK;
 }

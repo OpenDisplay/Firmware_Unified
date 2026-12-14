@@ -111,6 +111,33 @@ bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len
 /* CRC-32 of a payload, for a host that wants to predict a digest before uploading. */
 uint32_t od_imgstore_crc32(uint32_t crc, const uint8_t *data, uint32_t len);
 
+#ifndef OD_IMGSTORE_DECODE
+#define OD_IMGSTORE_DECODE 0
+#endif
+#if OD_IMGSTORE_DECODE
+#if OD_RAW_STORE_CONTEXTS || OD_IMGSTORE_GROUPS
+#error "OD_IMGSTORE_DECODE reads ordinary slots only"
+#endif
+/* Layout evaluation for a raw store whose owner reads it through its own transport, from the
+ * bytes it read: the legacy store's layout and header policy, with no flash access here.
+ * The prefix is the first OD_IMGSTORE_PREFIX_SIZE bytes of the medium; a slot header is the
+ * first OD_IMGSTORE_SLOT_HEADER_SIZE bytes at od_imgstore_slot_address(). Geometry is
+ * computed for `capacity` whatever the result; only COMPATIBLE vouches for it. */
+#define OD_IMGSTORE_PREFIX_SIZE 32u
+#if OD_IMGSTORE_WRITE_ONCE_HEADER
+#define OD_IMGSTORE_SLOT_HEADER_SIZE 24u
+#else
+#define OD_IMGSTORE_SLOT_HEADER_SIZE 20u
+#endif
+od_imgstore_inspection_t od_imgstore_decode_prefix(od_span_t prefix, uint32_t capacity,
+                                                   uint32_t identity_crc,
+                                                   uint32_t slot_payload_max,
+                                                   od_imgstore_info_t *geometry);
+uint32_t od_imgstore_slot_address(const od_imgstore_info_t *geometry, uint8_t index);
+bool od_imgstore_decode_slot(const od_imgstore_info_t *geometry, od_span_t header,
+                             od_imgstore_slot_t *out);
+#endif
+
 #if OD_IMGSTORE_GROUPS
 #define OD_IMGSTORE_GROUP_MAX_PASSES 8u
 

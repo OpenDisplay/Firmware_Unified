@@ -703,6 +703,21 @@ static void test_store_inventory(od_reply_t rp)
     test_store_slot_pages(rp);
     test_store_binding_lifetime(rp);
 
+    CASE("an UNKNOWN layout on a part of verified capacity still reports that region");
+    s_inventory_raw = (od_store_inventory_snapshot_t){
+        .region_bytes = 983040u, .erase_bytes = 4096u,
+        .location = OD_STORE_LOCATION_MODULE, .state = OD_STORE_STATE_UNKNOWN,
+    };
+    STORE_EXCHANGE("\x00\x58\x02\x07",
+        "\x00\x58\x02\x07\x01\x02\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        "\x00\x00\x00\x0F\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+
+    CASE("an ABSENT raw location reports no geometry");
+    s_inventory_raw.state = OD_STORE_STATE_ABSENT;
+    STORE_EXCHANGE("\x00\x58\x02\x07",
+        "\x00\x58\x02\x07\x01\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+
     CASE("blank raw geometry is distinct from an absent SD socket");
     s_inventory_raw = (od_store_inventory_snapshot_t){
         .region_bytes = 983040u, .erase_bytes = 4096u, .flags = OD_STORE_FLAG_INITIALIZE,

@@ -31,6 +31,10 @@
 #ifdef CONFIG_OD_CARRIER_NOR
 #include "od_carrier_nor.h"
 #endif
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+#include "od_hal_radio.h"
+#include "od_store_inventory_app.h"
+#endif
 #include "od_rail.h"
 #include "od_advert.h"
 #include "od_adv_app.h"
@@ -1356,3 +1360,24 @@ uint32_t od_claim_app_link_id(bool verify)
 
 	return opened - closed == 1u ? (opened << 1) | 1u : 0u;
 }
+
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+/* connected() runs on the Bluetooth RX workqueue and disconnect cleanup, which releases s_conn's
+ * reference and the ATT channels, on the system workqueue: thread context on one CPU with no
+ * meta-IRQ. With the scheduler locked neither can run, so s_conn and its ATT state stay valid
+ * from the live check through the MTU read, which does not block. */
+BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS == 1 && CONFIG_NUM_METAIRQ_PRIORITIES == 0,
+	     "the ATT MTU read relies on k_sched_lock() excluding the Bluetooth threads");
+
+uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp)
+{
+	uint16_t mtu = 0u;
+
+	k_sched_lock();
+	if (s_conn != NULL && od_hal_radio_tag_is_live(rp->origin, rp->tag)) {
+		mtu = bt_gatt_get_mtu(s_conn);
+	}
+	k_sched_unlock();
+	return mtu;
+}
+#endif

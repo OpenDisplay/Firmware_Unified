@@ -703,6 +703,26 @@ target_include_directories(od_nordic_rail_test PRIVATE fake_zephyr
 target_compile_definitions(od_nordic_rail_test PRIVATE OD_CARRIER_PINS=1)
 add_test(NAME nordic_rail COMMAND od_nordic_rail_test)
 
+# nordic_store_registry: the module flash and the EN04 carrier flash as registry stores in the
+# Nordic test build, over the real legacy store and carrier session, with both parts faked.
+add_executable(od_nordic_store_registry_test nordic_store_registry_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_store_registry_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_store_registry_test od_shared)
+target_compile_definitions(od_nordic_store_registry_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1)
+add_test(NAME nordic_store_registry COMMAND od_nordic_store_registry_test)
+
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
 # 64 bits before the public millisecond result is narrowed.
@@ -1435,6 +1455,17 @@ target_include_directories(od_nordic_cmd_device_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
 target_link_libraries(od_nordic_cmd_device_test od_shared)
 add_test(NAME nordic_cmd_device COMMAND od_nordic_cmd_device_test)
+
+# The same handlers with the carrier flash built in: deep sleep waits for that part's idle.
+add_executable(od_nordic_cmd_device_carrier_test
+    nordic_cmd_device_test.c
+    ../../targets/nordic-zephyr/src/od_cmd_device.c)
+target_include_directories(od_nordic_cmd_device_carrier_test PRIVATE
+    ../../targets/nordic-zephyr/src
+    ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
+target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1)
+target_link_libraries(od_nordic_cmd_device_carrier_test od_shared)
+add_test(NAME nordic_cmd_device_carrier COMMAND od_nordic_cmd_device_carrier_test)
 
 # --------------------------------------------------------------------------------------------
 # dispatch_corpus: tests/vectors/dispatch.json replayed through the production od_dispatch_frame().
