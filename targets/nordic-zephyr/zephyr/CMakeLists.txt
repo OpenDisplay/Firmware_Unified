@@ -401,6 +401,18 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     target_compile_definitions(app PRIVATE
       OD_STORE_REGISTRY=1 OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1)
   endif()
+  if(CONFIG_OD_NORDIC_STORE_QUALIFIED)
+    # The store evidence lives in od_records, which only the MCUboot map
+    # (pm_static_nrf52840_mcuboot.yml) declares.
+    if(NOT CONFIG_BOOTLOADER_MCUBOOT)
+      message(FATAL_ERROR "od: qualified Nordic stores need the nRF52840 MCUboot layout and its od_records partition; the Adafruit-only layout (OD_NRF52840_MCUBOOT=0) has none")
+    endif()
+    target_sources(app PRIVATE ${SRC_DIR}/od_ab_record.c ${SRC_DIR}/od_hal_nvs_records.c)
+    target_compile_definitions(app PRIVATE
+      OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+      OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
+      OD_RAW_STORE_CONTEXTS=1)
+  endif()
   if(CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST)
     if(NOT OD_IDENT_BOARD STREQUAL "xiao_nrf52840" OR _od_fw_ver OR DEFINED ENV{CI})
       message(FATAL_ERROR "od: Nordic raw recovery adapter test requires an unversioned XIAO nRF52840 build")

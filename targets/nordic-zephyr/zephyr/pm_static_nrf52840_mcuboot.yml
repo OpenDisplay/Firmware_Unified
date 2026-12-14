@@ -21,11 +21,10 @@
 # keeps double-tap recovery, which is what makes a bad application image cost one tap rather
 # than a debugger.
 #
-# settings_storage is 44 kB and ends exactly at the bootloader because DFU_APP_DATA_RESERVED
-# is 10*4096 = 40 kB on nRF52840 (the bootloader's CMakeLists.txt; the 7*4096 in the
-# nRF52832/52833 branches does NOT apply here). That span is preserved across a serial-DFU
-# update, so display config and BLE bonds survive a reflash only while settings sits inside
-# it.
+# settings_storage (28 kB at 0xE9000) and od_records (16 kB) together end exactly at the
+# bootloader. DFU_APP_DATA_RESERVED is 10*4096 = 40 kB on nRF52840 (the bootloader's
+# CMakeLists.txt; the 7*4096 in the nRF52832/52833 branches does NOT apply here): the span
+# 0xEA000..0xF4000 is preserved across a serial-DFU update.
 
 mbr:
   address: 0x0
@@ -51,9 +50,19 @@ mcuboot_secondary:
   size: 0x6E000
   region: flash_primary
 
+# settings NVS uses CONFIG_SETTINGS_NVS_SECTOR_COUNT=2 sectors from the start of this partition.
 settings_storage:
   address: 0xE9000
-  size: 0xB000
+  size: 0x7000
+  region: flash_primary
+
+# Store evidence (0xF0000, two 4 kB copies) and the slideshow preference (0xF2000, two 4 kB
+# copies) for the qualified-store test build: kept out of settings_storage, which the claim purge
+# and SMP storage erase rewrite whole, and inside the span the Adafruit bootloader preserves
+# across a serial DFU. src/od_hal_nvs_records.c owns the format.
+od_records:
+  address: 0xF0000
+  size: 0x4000
   region: flash_primary
 
 adafruit_bootloader:

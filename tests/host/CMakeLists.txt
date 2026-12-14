@@ -703,6 +703,16 @@ target_include_directories(od_nordic_rail_test PRIVATE fake_zephyr
 target_compile_definitions(od_nordic_rail_test PRIVATE OD_CARRIER_PINS=1)
 add_test(NAME nordic_rail COMMAND od_nordic_rail_test)
 
+# nordic_ab_record: the store evidence and slideshow preference objects on the nRF52840 od_records
+# partition, over a NOR fake of the partition that cuts power inside any program or erase.
+add_executable(od_nordic_ab_record_test nordic_ab_record_test.c od_log_test_stub.c nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_ab_record.c
+    ../../targets/nordic-zephyr/src/od_hal_nvs_records.c)
+target_include_directories(od_nordic_ab_record_test PRIVATE fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_ab_record_test od_shared)
+add_test(NAME nordic_ab_record COMMAND od_nordic_ab_record_test)
+
 # nordic_store_registry: the module flash and the EN04 carrier flash as registry stores in the
 # Nordic test build, over the real legacy store and carrier session, with both parts faked.
 add_executable(od_nordic_store_registry_test nordic_store_registry_test.c od_log_test_stub.c
@@ -722,6 +732,32 @@ target_compile_definitions(od_nordic_store_registry_test PRIVATE OD_CARRIER_PINS
     OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
     OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1)
 add_test(NAME nordic_store_registry COMMAND od_nordic_store_registry_test)
+
+# nordic_store_qualified: the same two parts with the qualified test build's adoption, uploads,
+# erase, display and physical reset, over the real store records on the records partition.
+add_executable(od_nordic_store_qualified_test nordic_store_qualified_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../targets/nordic-zephyr/src/od_ab_record.c
+    ../../targets/nordic-zephyr/src/od_hal_nvs_records.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_store_qualified_test PRIVATE fake_zephyr fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_store_qualified_test od_shared)
+target_compile_definitions(od_nordic_store_qualified_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
+    OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+    OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
+    OD_RAW_STORE_CONTEXTS=1)
+add_test(NAME nordic_store_qualified COMMAND od_nordic_store_qualified_test)
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in

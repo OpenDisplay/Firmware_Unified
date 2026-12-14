@@ -115,7 +115,9 @@ uint32_t od_imgstore_crc32(uint32_t crc, const uint8_t *data, uint32_t len);
 #define OD_IMGSTORE_DECODE 0
 #endif
 #if OD_IMGSTORE_DECODE
-#if OD_RAW_STORE_CONTEXTS || OD_IMGSTORE_GROUPS
+/* Decoding follows the legacy store's header policy. With contexts, the legacy store must be
+ * write-once, and a context whose headers are decoded must be mounted write-once. */
+#if OD_IMGSTORE_GROUPS || (OD_RAW_STORE_CONTEXTS && !OD_IMGSTORE_WRITE_ONCE_HEADER)
 #error "OD_IMGSTORE_DECODE reads ordinary slots only"
 #endif
 /* Layout evaluation for a raw store whose owner reads it through its own transport, from the
@@ -279,6 +281,11 @@ bool od_imgstore_ctx_write(od_imgstore_ctx_t *ctx, od_span_t data);
 bool od_imgstore_ctx_finish(od_imgstore_ctx_t *ctx, uint32_t *digest_out);
 void od_imgstore_ctx_abort(od_imgstore_ctx_t *ctx);
 bool od_imgstore_ctx_read(od_imgstore_ctx_t *ctx, uint8_t index, uint32_t offset, od_mut_span_t dst);
+/* Before finish: CRC-32 of the payload the active write has programmed, read back from the
+ * part, so a commit does not publish a digest the part does not hold. The second form is the
+ * legacy store's. */
+bool od_imgstore_ctx_written_crc(od_imgstore_ctx_t *ctx, uint32_t *crc_out);
+bool od_imgstore_written_crc(uint32_t *crc_out);
 
 #if OD_IMGSTORE_GROUPS
 od_imgstore_group_kind_t od_imgstore_ctx_group_inspect(od_imgstore_ctx_t *ctx, uint8_t index,

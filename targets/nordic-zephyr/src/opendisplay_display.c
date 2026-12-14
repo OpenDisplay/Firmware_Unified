@@ -30,6 +30,9 @@
 #ifdef CONFIG_OD_CARRIER_NOR
 #include "od_carrier_nor.h"
 #endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_store_nordic.h"
+#endif
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 #include "od_spi_raw_app.h"
@@ -908,6 +911,44 @@ static void display_pending_slot(void)
     }
     od_log_error("flash: display of slot %u failed", (unsigned)index);
   }
+}
+#endif
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+bool opendisplay_display_draw_staged(uint32_t len)
+{
+  const struct DisplayConfig *d = display_cfg();
+  od_color_geometry_t geometry;
+  uint32_t off = 0u;
+  bool completed = false;
+  bool ok;
+
+  ok = d != NULL && od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK
+      && geometry.total_bytes == len;
+  if (ok) {
+    displayed_etag_forget();
+    ok = begin_full_panel(&geometry);
+  }
+  while (ok && off < len) {
+    uint32_t n = len - off;
+
+    if (n > OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE) {
+      n = OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE;
+    }
+    ok = od_store_nordic_staged_read(off, s_decompression_chunk, n)
+        && od_xfer_app_write(off, od_span_make(s_decompression_chunk, n)) == n;
+    off += n;
+    od_claim_mode_tick_wait();
+  }
+  /* The frame streamed is the frame prepare verified, or the panel is not refreshed. */
+  ok = ok && od_store_nordic_staged_verified();
+  if (ok) {
+    ok = od_xfer_app_refresh(REFRESH_FULL, &completed) && completed;
+  }
+  if (!ok && od_display_active()) {
+    xfer_app_clear_panel();
+  }
+  return ok;
 }
 #endif
 

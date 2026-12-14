@@ -15,6 +15,9 @@
 
 #ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
 #include "od_store_nordic.h"
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action.h"
+#endif
 #endif
 
 #ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
@@ -72,6 +75,13 @@ void od_flash_store_wake(void)
 {
     const uint8_t cmd = NOR_CMD_RELEASE_PD;
 
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    /* Parked while U5 was driven: the restore probes the part, leaving it awake. */
+    if (!s_awake && od_store_nordic_module_parked()) {
+        s_awake = od_store_nordic_module_unpark();
+        return;
+    }
+#endif
     if (s_awake || od_hal_spi_open(&s_pins) != OD_HAL_SPI_OK) {
         return;
     }
@@ -79,6 +89,22 @@ void od_flash_store_wake(void)
     od_hal_delay_us(50u);
     s_awake = true;
 }
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+bool od_flash_store_awake(void)
+{
+    return s_awake;
+}
+
+void od_flash_store_unmount(void)
+{
+    if (od_store_status()->mounted) {
+        od_flash_store_wake();
+        od_imgstore_unmount();
+        s_awake = false;
+    }
+}
+#endif
 
 void od_flash_store_sleep(void)
 {
@@ -187,3 +213,12 @@ od_cmd_result_t od_cmd_app_action_fire(const od_cmd_ctx_t *ctx, od_span_t body)
     (void)body;
     return nack(ctx, CMD_ACTION_FIRE);
 }
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* od_store_display.c reports each finished slot draw to the action runner; this target has
+ * none, so nothing waits on it. */
+void od_action_slot_done(uint32_t now_ms)
+{
+    (void)now_ms;
+}
+#endif

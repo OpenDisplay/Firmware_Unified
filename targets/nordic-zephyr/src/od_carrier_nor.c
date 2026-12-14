@@ -20,6 +20,7 @@
 #define CMD_RESET_EN    0x66u
 #define CMD_RESET       0x99u
 #define CMD_POWER_DOWN  0xB9u
+#define CMD_UNIQUE_ID   0x4Bu
 
 #define SR_WIP 0x01u
 #define SR_WEL 0x02u
@@ -402,3 +403,47 @@ bool od_carrier_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
 	hdr[3] = (uint8_t)addr;
 	return xfer(hdr, sizeof hdr, dst, len);
 }
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+static bool session_usable(void)
+{
+	return s_state == OD_CARRIER_NOR_OPEN && s_identity_valid
+	       && s_identity_epoch == od_rail_power_epoch()
+	       && (__atomic_load_n(&s_session, __ATOMIC_ACQUIRE) & ABORT_REQ) == 0u;
+}
+
+static bool filled(const uint8_t *p, uint32_t n, uint8_t v)
+{
+	for (uint32_t i = 0u; i < n; i++) {
+		if (p[i] != v) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool od_carrier_nor_unique_id(uint8_t uid[16])
+{
+	static const uint8_t cmd[5] = { CMD_UNIQUE_ID, 0u, 0u, 0u, 0u };
+	uint8_t again[16];
+	uint8_t id[3];
+	uint8_t sr = 0xFFu;
+
+	if (!session_usable() || !read_status(&sr) || (sr & SR_WIP) != 0u || !read_jedec(id)
+	    || memcmp(id, s_identity, sizeof id) != 0 || !xfer(cmd, sizeof cmd, uid, 16u)
+	    || !xfer(cmd, sizeof cmd, again, sizeof again)) {
+		return false;
+	}
+	return memcmp(uid, again, sizeof again) == 0 && !filled(uid, 16u, 0x00u)
+	       && !filled(uid, 16u, 0xFFu);
+}
+
+bool od_carrier_nor_lend(void)
+{
+	if (s_nor == NULL || !session_usable() || !od_rail_storage_io_allowed()) {
+		return false;
+	}
+	s_last_io_ms = od_hal_uptime_ms();
+	return true;
+}
+#endif

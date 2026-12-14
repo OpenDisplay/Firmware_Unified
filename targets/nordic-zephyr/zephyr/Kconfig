@@ -44,6 +44,16 @@ config OD_NORDIC_STORE_REGISTRY
 	  in the CMD_STORE registry, with read-only INFO and SLOT_LIST.
 	  No adoption or qualified writes. Test builds only.
 
+config OD_NORDIC_STORE_QUALIFIED
+	bool "Adopt, write, erase, display and factory-reset the registry stores, for testing"
+	depends on OD_NORDIC_STORE_REGISTRY
+	help
+	  Adds qualified STORE operations on the module flash and the EN04 U5
+	  flash: adoption, Direct and PIPE uploads, erase, display and the
+	  physical factory reset, with store evidence kept in the od_records
+	  partition. Needs the nRF52840 MCUboot layout. No initialization.
+	  Test builds only.
+
 config OD_PLATFORM_NRF54
 	bool
 	default y if SOC_SERIES_NRF54L
