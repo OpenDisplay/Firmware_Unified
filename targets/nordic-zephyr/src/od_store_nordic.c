@@ -91,11 +91,11 @@ static struct {
 	bool identified;
 	uint64_t proof;
 	uint8_t jedec[3];
-	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
 	od_imgstore_info_t geometry;
 #if QUALIFIED
 	bool uid_valid;
 	uint8_t uid[16];
+	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
 	uint64_t nonce;
 #endif
 } s_carrier;
@@ -447,9 +447,9 @@ static uint8_t carrier_snapshot(od_store_inventory_snapshot_t *out)
 	}
 	s_carrier.valid = true;
 	s_carrier.proof = next_proof();
-	memcpy(s_carrier.prefix, prefix, sizeof prefix);
 	s_carrier.geometry = geometry;
 #if QUALIFIED
+	memcpy(s_carrier.prefix, prefix, sizeof prefix);
 	s_carrier.uid_valid = uid_valid;
 	memcpy(s_carrier.uid, uid, sizeof uid);
 #endif
@@ -479,9 +479,6 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 
 uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
-	uint8_t jedec[3];
-	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
-
 	if (s_open_id != OD_STORE_ID_NONE) {
 		return OD_ERR_STORE_BUSY;
 	}
@@ -515,14 +512,9 @@ uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t 
 	}
 	return err;
 #endif
+	/* The part was identified when the snapshot issued the proof and is not identified again.
+	 * A failed open retires the proof; the next INFO re-reads the part under a new one. */
 	if (od_carrier_nor_open() != OD_CARRIER_NOR_OK) {
-		carrier_retire();
-		return OD_ERR_STORE_STALE;
-	}
-	/* Every session restores the part: the same part has the same identity and layout bytes. */
-	if (!carrier_read_evidence(jedec, prefix) || memcmp(jedec, s_carrier.jedec, sizeof jedec) != 0
-	    || memcmp(prefix, s_carrier.prefix, sizeof prefix) != 0) {
-		(void)od_carrier_nor_close();
 		carrier_retire();
 		return OD_ERR_STORE_STALE;
 	}

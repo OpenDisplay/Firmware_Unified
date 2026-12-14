@@ -10,10 +10,10 @@
  *
  * Both are soldered parts, so a proof stands for the part across sleep and rail cycles. It is
  * retired when the legacy mount or config changes, and the carrier's when its session faults or
- * cannot be closed, or re-reads different identity or layout bytes. A session that cannot be
- * restored also retires it, except under QUALIFIED, where that is an I/O error and the proof
- * stands. Without CONFIG_OD_NORDIC_STORE_QUALIFIED there is no adoption, initialization, upload,
- * erase or display: the INFO flags offer SLOT_LIST only.
+ * cannot be closed, or, under QUALIFIED, when adoption's recheck reads different identity or
+ * layout bytes. A session that cannot be restored also retires it, except under QUALIFIED, where
+ * that is an I/O error and the proof stands. Without CONFIG_OD_NORDIC_STORE_QUALIFIED there is
+ * no adoption, initialization, upload, erase or display: the INFO flags offer SLOT_LIST only.
  *
  * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED, a test build). Adds adoption, uploads, erase,
  * display and the physical factory reset for both stores; initialization is not offered, so U5
