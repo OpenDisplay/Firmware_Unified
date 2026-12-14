@@ -337,6 +337,7 @@ set(OD_SHARED_SOURCES_APP_STORE_REGISTRY
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_display.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_erase.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_store_registry.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_write.c"
 )
 
 # APP_RAW_RECOVERY needs the dedicated recovery-key and owned raw-media hooks.

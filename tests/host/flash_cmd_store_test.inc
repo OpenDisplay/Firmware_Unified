@@ -85,6 +85,13 @@ static bool erase_fixture_read(uint8_t index, od_store_slot_t *slot,
     return true;
 }
 #endif
+#if OD_CAP_STORE_WRITE
+/* The qualified upload fixture: a held write lease reads its own store model. */
+static bool s_write_held;
+static od_store_inventory_snapshot_t s_write_peer;
+static bool write_fixture_slot(uint8_t index, od_store_slot_t *out);
+static bool write_fixture_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DETAIL_SIZE]);
+#endif
 #if OD_CAP_STORE_RESET_REPORT
 static unsigned s_inventory_reports;
 static uint64_t s_inventory_epoch;
@@ -104,6 +111,12 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
     if (s_inventory_snapshot_error != 0u) {
         return s_inventory_snapshot_error;
     }
+#if OD_CAP_STORE_WRITE
+    if (binding->id == 0xFEu && s_write_peer.proof != 0u) {
+        *out = s_write_peer;
+        return 0u;
+    }
+#endif
 #if OD_CAP_STORE_DISPLAY
     if (s_display_fixture && binding->id == 0xFEu) {
         *out = s_inventory_peer;
@@ -170,6 +183,11 @@ uint8_t od_store_inventory_app_close(void)
 
 bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 {
+#if OD_CAP_STORE_WRITE
+    if (s_write_held) {
+        return write_fixture_slot(index, out);
+    }
+#endif
     ++s_inventory_reads;
 #if OD_CAP_STORE_ERASE
     if (s_erase_fixture) {
@@ -215,6 +233,11 @@ bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DET
         0xEFu, 0xF8u, 2u, 0xEEu, 1u, 2u, 0x0Au, 0u, 0x40u, 0x30u, 0x20u, 0x10u,
         0xA0u, 0x90u, 0x70u, 0x50u, 0x14u, 0x1Du,
     };
+#if OD_CAP_STORE_WRITE
+    if (s_write_held) {
+        return write_fixture_detail(index, out);
+    }
+#endif
     ++s_inventory_reads;
 #if OD_CAP_STORE_ERASE
     if (s_erase_fixture) {
@@ -1114,6 +1137,9 @@ static void test_store_display(od_reply_t rp)
 #endif
 #if OD_CAP_STORE_ERASE
 #include "flash_cmd_erase_test.inc"
+#endif
+#if OD_CAP_STORE_WRITE
+#include "flash_cmd_write_test.inc"
 #endif
 
 #undef STORE_TEST_CAPS

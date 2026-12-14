@@ -21,6 +21,9 @@
 #include "od_reply.h"
 #include "od_spi_raw_app.h"
 #include "od_xfer.h"
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
 #include "opendisplay_protocol.h"
 
 #include <stddef.h>
@@ -73,6 +76,11 @@ od_cmd_result_t od_cmd_app_spi_raw(const od_cmd_ctx_t *ctx, od_span_t body)
     case SPI_RAW_SUB_OPEN:
 #if OD_IMGSTORE_GROUPS
         if (od_xfer_named_busy()) {
+            return nack(ctx, OD_ERR_SPI_RAW_PANEL, sub);
+        }
+#endif
+#if OD_CAP_STORE_WRITE
+        if (od_store_write_active()) {
             return nack(ctx, OD_ERR_SPI_RAW_PANEL, sub);
         }
 #endif

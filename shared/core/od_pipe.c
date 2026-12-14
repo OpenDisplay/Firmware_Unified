@@ -329,6 +329,72 @@ static od_cmd_result_t pipe_finish(const od_cmd_ctx_t *ctx, od_span_t body)
     return OD_CMD_OK;
 }
 
+/* Negotiate the session and build the START ACK. */
+static void pipe_open(uint8_t requested_w, uint8_t requested_n, uint16_t client_max_frame,
+                      bool partial, uint8_t response[8])
+{
+    s_pipe.open = true;
+    s_pipe.partial = partial;
+#if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_INFO
+    memset(&s_pipe_log, 0, sizeof s_pipe_log);
+#endif
+    s_pipe.window = requested_w > OD_PIPE_MAX_W ? OD_PIPE_MAX_W : requested_w;
+    if (s_pipe.window == 0u) {
+        s_pipe.window = 1u;
+    }
+    s_pipe.ack_every = requested_n > OD_PIPE_MAX_N ? OD_PIPE_MAX_N : requested_n;
+    if (s_pipe.ack_every == 0u) {
+        s_pipe.ack_every = 1u;
+    }
+    if (s_pipe.ack_every > s_pipe.window) {
+        s_pipe.ack_every = s_pipe.window;
+    }
+    s_pipe.frame_eff = client_max_frame < PIPE_MAX_FRAME ? client_max_frame : PIPE_MAX_FRAME;
+
+    response[0] = RESP_ACK;
+    response[1] = 0x80u;
+    response[2] = PIPE_VERSION;
+    response[3] = OD_PIPE_MAX_W;
+    response[4] = OD_PIPE_MAX_N;
+    response[5] = (uint8_t)(PIPE_MAX_FRAME & 0xffu);
+    response[6] = (uint8_t)((PIPE_MAX_FRAME >> 8) & 0xffu);
+    response[7] = (uint8_t)(0x01u | (partial ? PIPE_FLAG_PARTIAL : 0u));
+}
+
+#if OD_CAP_STORE_WRITE
+void od_pipe_open_store(od_span_t body, uint8_t ack_data[6])
+{
+    uint8_t response[8];
+
+    pipe_open(body.p[2], body.p[3], read_le16(body.p + 4u), false, response);
+    /* The STORE ACK carries the negotiated values after the min-rule (store_vectors write_pipe),
+     * where the legacy 0x0080 ACK reports this build's maxima. */
+    response[3] = s_pipe.window;
+    response[4] = s_pipe.ack_every;
+    response[5] = (uint8_t)(s_pipe.frame_eff & 0xffu);
+    response[6] = (uint8_t)((s_pipe.frame_eff >> 8) & 0xffu);
+    memcpy(ack_data, response + 2u, 6u);
+}
+#endif
+
+#if OD_CAP_STORE_WRITE
+/* The parse checks od_pipe_start applies below, without their side effects. */
+static bool pipe_start_well_formed(const od_cmd_ctx_t *ctx, od_span_t body)
+{
+    if (!od_span_valid(body) || body.n < sizeof(struct PipeStartRequest) ||
+        body.p[0] != PIPE_VERSION ||
+        (body.p[1] & (uint8_t)~(PIPE_FLAG_COMPRESSED | PIPE_FLAG_PARTIAL)) != 0u) {
+        return false;
+    }
+    if ((body.p[1] & PIPE_FLAG_PARTIAL) != 0u &&
+        body.n < sizeof(struct PipeStartRequest) + sizeof(struct PipePartialExt)) {
+        return false;
+    }
+    return read_le16(body.p + 4u) >= PIPE_FRAME_OVERHEAD + 1u +
+                                     (ctx->was_protected ? OD_SEC2_H2D_MIN : 0u);
+}
+#endif
+
 od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     uint8_t flags;
@@ -354,6 +420,16 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
     }
 
     const bool classified = od_span_valid(body) && body.n >= 2u && body.p[0] == PIPE_VERSION;
+#if OD_CAP_STORE_WRITE
+    /* No well-formed START replaces a bound STORE upload (13.3). Full gets 0A (4i); partial,
+     * which may not emit 0A, gets PARTIAL_UNSUPPORTED. A malformed START keeps its legacy
+     * parse error and path. */
+    if (od_store_write_active() && pipe_start_well_formed(ctx, body)) {
+        pipe_send_start_nack(ctx, (body.p[1] & PIPE_FLAG_PARTIAL) != 0u
+                                  ? OD_ERR_PIPE_START_PARTIAL_UNSUPPORTED : OD_ERR_STORE_FAILED);
+        return OD_CMD_NACK;
+    }
+#endif
 #if OD_IMGSTORE_GROUPS
     if (od_xfer_named_busy() ||
         (classified && (body.p[1] & PIPE_FLAG_PARTIAL) == 0u && od_named_has_arm(&ctx->rp))) {
@@ -449,32 +525,7 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
     }
 #endif
 
-    s_pipe.open = true;
-    s_pipe.partial = partial;
-#if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_INFO
-    memset(&s_pipe_log, 0, sizeof s_pipe_log);
-#endif
-    s_pipe.window = requested_w > OD_PIPE_MAX_W ? OD_PIPE_MAX_W : requested_w;
-    if (s_pipe.window == 0u) {
-        s_pipe.window = 1u;
-    }
-    s_pipe.ack_every = requested_n > OD_PIPE_MAX_N ? OD_PIPE_MAX_N : requested_n;
-    if (s_pipe.ack_every == 0u) {
-        s_pipe.ack_every = 1u;
-    }
-    if (s_pipe.ack_every > s_pipe.window) {
-        s_pipe.ack_every = s_pipe.window;
-    }
-    s_pipe.frame_eff = client_max_frame < PIPE_MAX_FRAME ? client_max_frame : PIPE_MAX_FRAME;
-
-    response[0] = RESP_ACK;
-    response[1] = 0x80u;
-    response[2] = PIPE_VERSION;
-    response[3] = OD_PIPE_MAX_W;
-    response[4] = OD_PIPE_MAX_N;
-    response[5] = (uint8_t)(PIPE_MAX_FRAME & 0xffu);
-    response[6] = (uint8_t)((PIPE_MAX_FRAME >> 8) & 0xffu);
-    response[7] = (uint8_t)(0x01u | (partial ? PIPE_FLAG_PARTIAL : 0u));
+    pipe_open(requested_w, requested_n, client_max_frame, partial, response);
     if (od_xfer_reply_app(ctx, response, (uint16_t)sizeof response) != OD_TXQ_OK) {
         od_xfer_fail_active(OD_XFER_TERM_REPLY_DELIVERY, "START", -1, 0u, 0u,
                             OD_XFER_ABORT_REPLY_FAILED, partial);

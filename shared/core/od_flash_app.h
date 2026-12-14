@@ -19,6 +19,10 @@ int od_cmd_flash_take_arm(const od_reply_t *owner);
 void od_cmd_flash_clear_arm(const od_reply_t *owner);
 void od_cmd_flash_invalidate_arms(void);
 void od_cmd_flash_drop_closed_ble_arm(uint32_t live_tag);
+#if OD_CAP_STORE_WRITE
+/* True while the owner holds a valid or invalidated arm, without spending it. */
+bool od_cmd_flash_has_arm(const od_reply_t *owner);
+#endif
 
 /* Open and bind the store to the transfer before acknowledging START. */
 bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry);

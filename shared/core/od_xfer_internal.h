@@ -12,6 +12,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+
+/* Frame bytes go to the bound qualified store instead of the target while one is bound. */
+static inline uint32_t od_xfer_sink(uint32_t stream_offset, od_span_t data)
+{
+    return od_store_write_active() ? od_store_write_data(data)
+                                   : od_xfer_app_write(stream_offset, data);
+}
+#else
+#define od_xfer_sink od_xfer_app_write
+#endif
+
 /* The error od_xfer_app_note_start_error() recorded since the last call; 0 if none. */
 uint8_t od_xfer_take_start_error(void);
 

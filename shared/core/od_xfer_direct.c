@@ -46,6 +46,13 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return OD_CMD_NACK;
     }
 #endif
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        const uint8_t nack[] = { RESP_NACK, RESP_DIRECT_WRITE_START_ACK, OD_ERR_STORE_FAILED, 0u };
+        od_xfer_reply_error(ctx, nack, sizeof nack);
+        return OD_CMD_NACK;
+    }
+#endif
 #if OD_CAP_IMGSTORE
     const int slot = ctx != NULL ? od_cmd_flash_take_arm(&ctx->rp) : OD_FLASH_ARM_NONE;
 #endif
@@ -268,7 +275,7 @@ od_cmd_result_t od_xfer_direct_data_impl(const od_cmd_ctx_t *ctx, od_span_t body
         if (offered > 0u) {
             const od_span_t prefix = od_span_take(body, offered);
             const uint32_t offset = state->written_bytes;
-            const uint32_t consumed = od_xfer_app_write(state->written_bytes, prefix);
+            const uint32_t consumed = od_xfer_sink(state->written_bytes, prefix);
             if (consumed != offered) {
                 od_xfer_fail_active(OD_XFER_TERM_PANEL_WRITE, "DATA", -1, offset, offered,
                                     OD_XFER_ABORT_STREAM_FAILED, false);

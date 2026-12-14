@@ -250,6 +250,22 @@ target_link_libraries(od_drive_cmd_test od_shared_silabs)
 target_compile_definitions(od_drive_cmd_test PRIVATE OD_CAP_SPI_RAW_GPIO=1)
 add_test(NAME drive_cmd COMMAND od_drive_cmd_test)
 
+# The same handlers while a qualified STORE upload is bound (od_store_write_active() is faked).
+# The store caps change shared struct layouts (od_tx_reservation_t), so the archive is compiled
+# with them too.
+add_library(od_shared_silabs_store_write STATIC ${OD_SHARED_SOURCES}
+    ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c ${OD_SHARED_CORE}/od_cfg_index.c)
+target_include_directories(od_shared_silabs_store_write PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_silabs_store_write PUBLIC ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2
+    OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1
+    OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1)
+add_executable(od_drive_cmd_store_write_test drive_cmd_test.c od_log_test_stub.c imgstore_app_test_stub.c
+    ${OD_SHARED_CORE}/od_cmd_drive.c ${OD_SHARED_CORE}/od_drive_rect.c ${OD_SHARED_CORE}/od_cmd_spi_raw.c
+    ${OD_SHARED_CORE}/od_epd_cfg.c ${OD_SHARED_CORE}/od_epd.c ${OD_SHARED_CORE}/od_epd_lut.c ${OD_SHARED_CORE}/od_cfg_index.c)
+target_link_libraries(od_drive_cmd_store_write_test od_shared_silabs_store_write)
+target_compile_definitions(od_drive_cmd_store_write_test PRIVATE OD_CAP_SPI_RAW_GPIO=1)
+add_test(NAME drive_cmd_store_write COMMAND od_drive_cmd_store_write_test)
+
 # The same handler with OD_DRIVE_NATIVE (ESP32): drive modes on a built-in controller, plus every
 # case above with the native branch compiled in and the display not on one.
 add_executable(od_drive_cmd_native_test drive_cmd_test.c od_log_test_stub.c imgstore_app_test_stub.c

@@ -125,6 +125,13 @@ bool od_xfer_refresh_call(uint8_t mode, bool *completed, bool *stored)
 {
     bool ok;
 
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        *completed = od_store_write_commit();
+        *stored = true;
+        return true;
+    }
+#endif
     s_refresh_stored = false;
 #if OD_CAP_DRIVE_WRITE
     s_refresh_fault = false;
@@ -209,6 +216,11 @@ bool od_xfer_owner_matches(const od_cmd_ctx_t *ctx)
 
 void od_xfer_clear_state(void)
 {
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        od_store_write_release();
+    }
+#endif
     memset(&s_xfer, 0, sizeof s_xfer);
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
     memset(&s_xfer_diag, 0, sizeof s_xfer_diag);
@@ -810,7 +822,7 @@ static bool stream_sink(void *ctx, od_mut_span_t bytes)
     } else
 #endif
     {
-        consumed = od_xfer_app_write(state->written_bytes, od_mut_span_const(bytes));
+        consumed = od_xfer_sink(state->written_bytes, od_mut_span_const(bytes));
     }
     SINK_NOTE(state->written_bytes, (uint32_t)bytes.n);
     if (consumed != (uint32_t)bytes.n) {
@@ -884,6 +896,24 @@ od_xfer_start_cause_t od_xfer_pipe_arm_full(const od_cmd_ctx_t *ctx, uint32_t to
     }
     return OD_XFER_START_OK;
 }
+
+#if OD_CAP_STORE_WRITE
+void od_xfer_adopt_store(const od_reply_t *owner, const od_color_geometry_t *geometry, bool pipe,
+                         bool compressed)
+{
+    od_xfer_clear_state();
+    s_xfer.mode = pipe ? OD_XFER_PIPE_FULL : OD_XFER_DIRECT_FULL;
+    s_xfer.owner = *owner;
+    s_xfer.started_ms = od_xfer_app_now_ms();
+    s_xfer.expected_bytes = geometry->total_bytes;
+    s_xfer.compressed = compressed;
+    s_xfer.geometry = *geometry;
+    od_xfer_log_start();
+    if (compressed) {
+        od_xfer_stream_reset(geometry->total_bytes);
+    }
+}
+#endif
 
 #if OD_CAP_PARTIAL
 od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t total,
@@ -1068,7 +1098,7 @@ od_xfer_stream_result_t od_xfer_pipe_consume(od_span_t payload)
         return OD_XFER_STREAM_OK;
     }
     SINK_NOTE(s_xfer.written_bytes, (uint32_t)payload.n);
-    consumed = od_xfer_app_write(s_xfer.written_bytes, payload);
+    consumed = od_xfer_sink(s_xfer.written_bytes, payload);
     if (consumed != (uint32_t)payload.n) {
         return OD_XFER_STREAM_WRITE_FAILED;
     }
@@ -1108,6 +1138,10 @@ void od_xfer_pipe_enter_fatal(void)
     if (od_xfer_owns_hardware()) {
         od_xfer_app_abort(OD_XFER_ABORT_STREAM_FAILED);
     }
+#if OD_CAP_STORE_WRITE
+    /* A fatal session takes no more DATA, so the qualified destination is abandoned now. */
+    od_store_write_release();
+#endif
 #if OD_CAP_PARTIAL
     if (partial) {
         od_xfer_app_set_displayed_etag(0u);

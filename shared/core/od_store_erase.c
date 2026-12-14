@@ -2,6 +2,9 @@
 
 #if OD_CAP_STORE_ERASE
 #include "od_store_adopt.h"
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
@@ -138,6 +141,12 @@ uint8_t od_store_erase_qualified(const od_store_binding_t *binding,
                                  const od_store_inventory_snapshot_t *snapshot, uint8_t slot,
                                  const od_store_erase_guard_t *guard, bool reply_fits)
 {
+#if OD_CAP_STORE_WRITE
+    /* A store an upload is bound to is busy whatever the target's open would say. */
+    if (od_store_write_bound_to(binding->id)) {
+        return OD_ERR_STORE_BUSY;
+    }
+#endif
     od_store_erase_lease_t lease = { 0 };
     uint8_t error = od_store_erase_app_open(binding, snapshot->proof, &lease);
     if (error != 0u) {

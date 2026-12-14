@@ -180,6 +180,9 @@ bool od_sec2_session_live(const od_reply_t *rp);
  * is internal. Valid only for the dispatch pump. */
 bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
                              uint32_t *now_ms, uint32_t *remaining_ms);
+/* The same answer without side effects: an expired session reads as gone but is left for the
+ * pump to tear down. For checks made inside a target hook. */
+bool od_sec2_session_peek(const od_reply_t *rp, uint8_t sid[16]);
 #endif
 
 /* Kind HOLD (section 8.9). The accept hold completed: persist the claim that answered

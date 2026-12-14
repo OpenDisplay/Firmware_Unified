@@ -15,6 +15,10 @@ static uint8_t s_erase_open_error, s_erase_check_error, s_erase_hook_error, s_er
 static uint8_t s_erase_fail_index = UINT8_MAX;
 static unsigned s_erase_opens, s_erase_slot_calls, s_erase_all_calls, s_erase_finishes;
 static uint64_t s_erase_nonce;
+#if OD_CAP_STORE_WRITE
+/* An open that would admit an erase alongside a bound upload, to test shared exclusion. */
+static bool s_erase_open_admits_upload;
+#endif
 #if OD_CAP_STORE_DISPLAY
 /* Whether glass naming an erased slot of store 7, or any pending draw, remained when the medium
  * was first touched. */
@@ -37,6 +41,12 @@ uint8_t od_store_erase_app_open(const od_store_binding_t *binding, uint64_t proo
                                 od_store_erase_lease_t *out)
 {
     ++s_erase_opens;
+#if OD_CAP_STORE_WRITE
+    /* The target's exclusive open excludes a transfer holding the store. */
+    if (s_write_held && !s_erase_open_admits_upload) {
+        return OD_ERR_STORE_BUSY;
+    }
+#endif
     CHECK(s_erase_fixture && !s_erase_held && !s_inventory_open && binding->id == 7u &&
           proof == s_inventory_raw.proof);
     if (s_erase_open_error != 0u) {

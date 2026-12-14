@@ -41,6 +41,13 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
                         uint8_t *start_error);
 #endif
 
+#if OD_CAP_STORE_WRITE
+/* Register a full-frame Direct or PIPE transfer whose qualified destination is already open
+ * and bound (od_store_write.h). Sends no reply; DATA and END continue unchanged. */
+void od_xfer_adopt_store(const od_reply_t *owner, const od_color_geometry_t *geometry, bool pipe,
+                         bool compressed);
+#endif
+
 #if OD_IMGSTORE_GROUPS
 /* Adopt a preflighted raw group. START owns its ACK and resets the transfer if
  * that ACK cannot be queued. Adoption prepares the head and holds store and

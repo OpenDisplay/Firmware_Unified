@@ -14,6 +14,9 @@
 #if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
 #include "od_store_reset.h"
 #endif
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
 
 #include <string.h>
 
@@ -80,11 +83,19 @@ void od_store_initialize_cancel(void)
 }
 #endif
 
-void od_store_inventory_invalidate_bindings(void)
+static void clear_bindings(void)
 {
     memset(s_scope.bindings, 0, sizeof s_scope.bindings);
 #if OD_CAP_STORE_INITIALIZE
     od_store_initialize_cancel();
+#endif
+}
+
+void od_store_inventory_invalidate_bindings(void)
+{
+    clear_bindings();
+#if OD_CAP_STORE_WRITE
+    od_store_write_invalidate(OD_STORE_ID_NONE, 0u);
 #endif
 }
 
@@ -113,7 +124,9 @@ static bool scope_live(const od_cmd_ctx_t *ctx)
     }
     if (!od_reply_same(&s_scope.owner, &ctx->rp) || s_scope.protected != ctx->was_protected ||
         memcmp(s_scope.sid, sid, sizeof sid) != 0) {
-        od_store_inventory_invalidate_bindings();
+        /* Discovery from another route or session does not end a bound upload, which keeps
+         * its own link, session and medium continuity. */
+        clear_bindings();
         s_scope.owner = ctx->rp;
         s_scope.protected = ctx->was_protected;
         memcpy(s_scope.sid, sid, sizeof sid);
@@ -135,6 +148,9 @@ static void expire_binding(issued_binding_t *binding)
 {
 #if OD_CAP_STORE_DISPLAY
     od_store_display_invalidate(binding->id, binding->proof);
+#endif
+#if OD_CAP_STORE_WRITE
+    od_store_write_invalidate(binding->id, binding->proof);
 #endif
 #if OD_CAP_STORE_INITIALIZE
     if (s_prepared.token != 0u && s_prepared.id == binding->id) {
@@ -351,6 +367,15 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
                 }
             }
 #endif
+#if OD_CAP_STORE_WRITE
+            /* Only a sealed BLE owner can start one, so a reference issued elsewhere never can. */
+            if (ctx->rp.origin == OD_ORIGIN_BLE && (flags & OD_STORE_FLAG_ADOPTED) != 0u &&
+                snapshot.state == OD_STORE_STATE_AVAILABLE &&
+                (flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
+                flags |= snapshot.flags & (OD_STORE_FLAG_WRITE_DIRECT |
+                                           (OD_CAP_PIPE ? OD_STORE_FLAG_WRITE_PIPE : 0u));
+            }
+#endif
         }
     }
 #if OD_CAP_STORE_INITIALIZE
@@ -562,6 +587,52 @@ static od_cmd_result_t store_display(const od_cmd_ctx_t *ctx, od_span_t fields)
     const od_cmd_result_t result = ack(ctx, reply, sizeof reply);
     if (result == OD_CMD_OK) {
         od_store_display_queue(&request);
+    }
+    return result;
+}
+#endif
+
+#if OD_CAP_STORE_WRITE
+static od_cmd_result_t store_write_start(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    const uint8_t sub = OD_STORE_WRITE_START;
+    od_store_write_request_t request;
+    uint8_t error = od_store_write_parse(ctx, fields, &request);
+    if (error != 0u) {
+        return nack(ctx, sub, error);
+    }
+    issued_binding_t *current = find_binding(request.id);
+    if (current == NULL || current->token != read_le(&fields.p[1], OD_STORE_BINDING_SIZE)) {
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), current->id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    uint8_t reply[PREFIX_SIZE + OD_STORE_REF_SIZE + 3u + OD_STORE_WRITE_ACK_DATA_MAX] = {
+        RESP_ACK, (uint8_t)CMD_STORE, sub,
+    };
+    uint8_t ack_len = 0u;
+    error = binding == NULL ? OD_ERR_STORE_STALE : od_store_inventory_app_snapshot(binding, &snapshot);
+    if (error == 0u) {
+        error = snapshot.proof != current->proof ? OD_ERR_STORE_STALE :
+                od_store_write_admit(ctx, binding, &snapshot, &request, reply_budget(ctx),
+                                     &reply[PREFIX_SIZE + OD_STORE_REF_SIZE + 3u], &ack_len);
+    }
+    if (error == OD_ERR_STORE_STALE) {
+        expire_binding(current);
+    }
+    if (error != 0u) {
+        return nack(ctx, sub, error);
+    }
+
+    /* [R][slot][start_cmd:2 BE] echo the request; the START ACK data follows. */
+    memcpy(&reply[PREFIX_SIZE], fields.p, OD_STORE_REF_SIZE + 1u);
+    memcpy(&reply[PREFIX_SIZE + OD_STORE_REF_SIZE + 1u], &fields.p[OD_STORE_WRITE_FIXED_SIZE - 2u], 2u);
+    const od_cmd_result_t result =
+        ack(ctx, reply, (uint16_t)(PREFIX_SIZE + OD_STORE_REF_SIZE + 3u + ack_len));
+    if (result != OD_CMD_OK) {
+        od_store_write_cancel();
     }
     return result;
 }
@@ -1142,6 +1213,10 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_CAP_STORE_DISPLAY
     case OD_STORE_DISPLAY:
         return store_display(ctx, fields);
+#endif
+#if OD_CAP_STORE_WRITE
+    case OD_STORE_WRITE_START:
+        return store_write_start(ctx, fields);
 #endif
     case OD_STORE_ADOPT:
         return store_adopt(ctx, fields);
