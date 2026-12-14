@@ -17,6 +17,9 @@
 #include "wake_action.h"
 #include "od_slideshow_esp.h"
 #include "od_sd_esp.h"
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+#include "od_store_qualified_esp.h"
+#endif
 #include "rtc_pcf8563.h"
 #include "touch_input.h"
 #include "encryption.h"
@@ -340,6 +343,15 @@ void setup() {
     if (is_deep_sleep_wake) { od_log_info("[wake] >> initTouchInput"); od_log_flush(); }
     initTouchInput();
     displayReloadStore(slideshowRetained);
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    {
+        // As the legacy cursor: RTC memory across deep sleep, NVS where the rail was cut.
+        const bool retained = reset_reason == ESP_RST_DEEPSLEEP;
+        od_store_qualified_esp_wake(retained,
+                                    !retained && od_action_stats()->tables != 0u && powerLatchConfigured(),
+                                    od_hal_uptime_ms());
+    }
+#endif
     if (is_deep_sleep_wake) {
         // Arm the awake window LAST so buttons/GT911 bring-up doesn't shrink the
         // host's connection window. Without this, loop() falls into the idle
@@ -1016,6 +1028,9 @@ void loop() {
         WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields
     }
     od_sd_esp_poll(od_hal_uptime_ms());
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    od_store_qualified_esp_poll(od_hal_uptime_ms());
+#endif
     epdSessionTick();   // od_hal_uptime_ms()-poll: power the panel down screen_timeout_seconds after last release
     displayServicePendingSlot();
     displayServiceDeferredBoot();   // boot screen owed by a config write that brought drive packets
@@ -1356,6 +1371,12 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     bool rtcPowerOff = rtcArmWake(sleepSeconds);
 #if OD_CAP_SLIDESHOW
     if (rtcPowerOff && od_action_stats()->tables != 0u && !slideshowSaveCursor()) {
+        (void)rtcConsumeWake();
+        rtcPowerOff = false;
+    }
+#endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    if (!od_store_qualified_esp_sleep(rtcPowerOff && od_action_stats()->tables != 0u) && rtcPowerOff) {
         (void)rtcConsumeWake();
         rtcPowerOff = false;
     }

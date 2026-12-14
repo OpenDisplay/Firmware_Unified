@@ -1611,10 +1611,20 @@ extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t 
 extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *image) {
     od_color_geometry_t geometry;
     if (storeFrame != nullptr || !fullGeometry(&geometry)) return false;
+#if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
+    if (WakeActions::cancelOnAdmission()) return false;
+#endif
     storeFrame = od_store_esp_alloc_frame(geometry.total_bytes);
     storeFrameSize = geometry.total_bytes;
-    return storeFrame != nullptr &&
-           od_store_qualified_esp_stage(image->ref.slot, storeFrame, storeFrameSize, image->digest);
+    if (storeFrame == nullptr ||
+        !od_store_qualified_esp_stage(image->ref.slot, storeFrame, storeFrameSize, image->digest)) {
+        return false;
+    }
+#if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
+    // The BLE callback can claim ownership while the store is read.
+    if (WakeActions::cancelOnAdmission()) return false;
+#endif
+    return true;
 }
 
 extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *, uint8_t pass) {
@@ -1633,6 +1643,13 @@ extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t
         off += n;
         od_claim_mode_tick_wait();
     }
+#if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
+    // Commit to the refresh against the latest admission after staging.
+    if (WakeActions::cancelOnAdmission()) {
+        displayXferClear(true);
+        return false;
+    }
+#endif
     // The last moment the image can be held back: its store must still be held continuously.
     if (!od_store_qualified_esp_draw_current()) {
         displayXferClear(true);

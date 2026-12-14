@@ -16,6 +16,9 @@
 #include "od_slideshow.h"
 #include "od_slideshow_esp.h"
 #include "od_sd_esp.h"
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+#include "od_store_qualified_esp.h"
+#endif
 #if OD_SD_TRANSACTION_GUARD
 #include "od_watchdog_app.h"
 #endif
@@ -151,6 +154,10 @@ void dffLatchRelease() {
 #if OD_CAP_SLIDESHOW
     if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
 #endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    // As deep sleep: the next boot, cold or a button wake, restores this navigation.
+    (void)od_store_qualified_esp_sleep(od_action_stats()->tables != 0u);
+#endif
     const uint8_t dPin = globalConfig.system_config.pwr_pin_2;
     const uint8_t cpPin = globalConfig.system_config.pwr_pin_3;
     padHoldDisable(dPin);
@@ -178,6 +185,10 @@ void dffLatchRelease() {
     }
 #if OD_CAP_SLIDESHOW
     if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
+#endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    // As deep sleep: the next boot, cold or a button wake, restores this navigation.
+    (void)od_store_qualified_esp_sleep(od_action_stats()->tables != 0u);
 #endif
     padHoldDisable(latch);
     od_hal_gpio_config_output(latch, false);

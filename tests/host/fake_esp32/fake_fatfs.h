@@ -30,6 +30,10 @@ struct Volume {
 
 extern Volume *inserted;
 extern uint32_t changes;
+#if OD_ESP32_STORE_COEXISTENCE
+// Detect-pin insertions the socket reports.
+extern uint32_t insertions;
+#endif
 extern unsigned mounts, opens, directory_reads, abandoned_files;
 extern bool fail_finish;
 extern unsigned fail_call, short_read_call, call_count;
