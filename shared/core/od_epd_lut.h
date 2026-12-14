@@ -7,7 +7,7 @@
  *     so a compressed slot degrades to "absent" there.
  *   - the device-side table lint per lut_family (0xB1 tail): the cheap checks that keep a bad
  *     table off the glass (S6 hang patterns, JD-BWRY row repeats past a block's end, table size). The full
- *     charge gate runs on the host and in presets CI; this is the backstop.
+ *     charge gate runs on the host in tools/check.sh; this is the backstop.
  *   - a small RAM cache holding inflated slots and inline tables, because a deflate stream
  *     cannot be read at random offsets and a pass reads its waveform in slices.
  *

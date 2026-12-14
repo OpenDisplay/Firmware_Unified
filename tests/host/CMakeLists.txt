@@ -40,8 +40,8 @@ if(OD_HAS_WUNUSED_BUT_SET_GLOBAL)
     add_compile_options(-Wno-unused-but-set-global)
 endif()
 
-# Both gcc and clang are supported and CI runs both; neither is required locally. Select
-# with -DCMAKE_C_COMPILER=clang. Anything else builds too, it is just not what CI gates on.
+# Both gcc and clang are supported and tools/check.sh runs both. Select with
+# -DCMAKE_C_COMPILER=clang. Anything else builds too, it is just not what check.sh gates on.
 message(STATUS "od: C compiler is ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 
 # -----------------------------------------------------------------------------------
@@ -906,6 +906,7 @@ if(Python3_Interpreter_FOUND)
     execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
                     RESULT_VARIABLE OD_PRESET_YAML ERROR_QUIET)
     if(OD_PRESET_YAML EQUAL 0)
+        add_test(NAME ci_syntax COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_ci_syntax.py)
         add_test(NAME sticky_panel_candidates
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_LIST_DIR}/../presets/test_simple_config.py --sticky-draw
@@ -1699,8 +1700,8 @@ add_test(NAME nordic_pin_codec COMMAND od_nordic_pin_codec_test)
 # this repo exists to eliminate.
 #
 # Optional by design: it needs Python plus a pinned py-opendisplay from PyPI, which is a
-# heavier dependency than a C build should mandate. CI always runs it; a developer with
-# neither still gets the compile gate. Absence is reported, never silently skipped —
+# heavier dependency than a C build should mandate. CI does not run it; tools/check.sh runs it
+# through uv, and a developer with neither still gets the compile gate. Absence is reported, never silently skipped —
 # a test that vanishes quietly is how coverage rots.
 find_package(Python3 COMPONENTS Interpreter)
 
@@ -1728,8 +1729,8 @@ if(Python3_FOUND AND EXISTS ${OD_REPLAY_SCRIPT})
         message(WARNING
             "od: py-opendisplay is not importable by ${Python3_EXECUTABLE} "
             "(v${Python3_VERSION}; py-opendisplay 7.14.0 needs >=3.13) — replay_vectors "
-            "NOT registered. The corpus is UNCHECKED in this build. CI always runs it; "
-            "to run it here: uv run --python 3.13 --with py-opendisplay==7.14.0 "
+            "NOT registered. The corpus is UNCHECKED in this build, and CI does not "
+            "replay it. Run tools/check.sh, or run it here with: uv run --python 3.13 --with py-opendisplay==7.14.0 "
             "python tests/host/replay_vectors.py tests/vectors")
     endif()
 elseif(NOT Python3_FOUND)
@@ -1811,8 +1812,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------
 # Fuzz targets (tests/fuzz/), Clang only -- -fsanitize=fuzzer is a Clang feature and gcc has no
-# libFuzzer. Added here rather than as a separate project so the SAME configure step CI already
-# runs builds them, and so they link od_session_fake instead of a second, divergent fake.
+# libFuzzer. The local Clang build links the same od_session_fake as the unit tests.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND EXISTS ${CMAKE_CURRENT_LIST_DIR}/../fuzz/CMakeLists.txt)
     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../fuzz fuzz)
     message(STATUS "od: Clang detected — tests/fuzz targets registered")
