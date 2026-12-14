@@ -12,8 +12,10 @@
  * retired when the legacy mount or config changes, and the carrier's when its session faults or
  * cannot be closed, or, under QUALIFIED, when adoption's recheck reads different identity or
  * layout bytes. A session that cannot be restored also retires it, except under QUALIFIED, where
- * that is an I/O error and the proof stands. Without CONFIG_OD_NORDIC_STORE_QUALIFIED there is
- * no adoption, initialization, upload, erase or display: the INFO flags offer SLOT_LIST only.
+ * that is an I/O error and the proof stands. Under QUALIFIED a config write that leaves the layout
+ * inputs (and, for the carrier, its declared pins) unchanged keeps both proofs and nonces. Without
+ * CONFIG_OD_NORDIC_STORE_QUALIFIED there is no adoption, initialization, upload, erase or display:
+ * the INFO flags offer SLOT_LIST only.
  *
  * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED, a test build). Adds adoption, uploads, erase,
  * display and the physical factory reset for both stores; initialization is not offered, so U5
@@ -93,6 +95,16 @@ void od_flash_store_unmount(void);
  * unless it returns true. */
 bool od_store_nordic_staged_read(uint32_t offset, uint8_t *dst, uint32_t len);
 bool od_store_nordic_staged_verified(void);
+
+/* For od_flash_store_mount() on a config write: true when the module's layout stays mounted under
+ * these layout inputs, keeping its proof and nonce, and the carrier's while the declared carrier
+ * pins are unchanged too. Issued bindings expire. False: mount afresh. */
+bool od_store_nordic_keep(uint32_t identity_crc, uint32_t frame_bytes);
+
+/* Ordered navigation, loop: open around od_action_service(). Inside, a slideshow step's cached read of a store with
+ * no current evidence takes one full snapshot first: the module's records lookup after a mount,
+ * or a U5 session after boot or a lost proof. Outside, cached reads never touch a part. */
+void od_store_nordic_step_window(bool open);
 #endif
 
 #ifdef __cplusplus

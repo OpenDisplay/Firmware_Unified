@@ -13,6 +13,9 @@
 #ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
 #include "od_raw_nor_nrf52840.h"
 #endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action_nordic.h"
+#endif
 #include "od_health_app.h"
 #include "od_sec2_trace.h"
 
@@ -55,6 +58,10 @@ static enum idle_wait_result idle_wait_until(int64_t deadline_ms)
 		}
 		remaining_ms = deadline_ms - now_ms;
 		step_ms = (remaining_ms > (int64_t)chunk_ms) ? chunk_ms : (uint32_t)remaining_ms;
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+		/* An action step, timer or temperature poll due sooner wakes the loop for it. */
+		step_ms = od_action_nordic_idle_ms(step_ms);
+#endif
 		/* An MSD refresh is stop -> program -> start, one step per pass. Sleeping a full
 		 * chunk between steps leaves the advertiser off for the whole refresh interval. */
 		if (opendisplay_ble_advertising_settling() && step_ms > settle_step_ms) {

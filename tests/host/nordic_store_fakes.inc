@@ -560,7 +560,7 @@ static void module_format(uint32_t identity)
 }
 
 /* A legacy upload, as od_flash_store_begin/finish drive it. */
-static uint32_t module_upload(uint8_t slot, uint8_t fill)
+OD_FAKE_UNUSED static uint32_t module_upload(uint8_t slot, uint8_t fill)
 {
     static uint8_t chunk[1000];
     uint32_t digest = 0u;

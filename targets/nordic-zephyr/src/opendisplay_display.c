@@ -31,6 +31,9 @@
 #include "od_carrier_nor.h"
 #endif
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action.h"
+#include "od_action_app.h"
+#include "od_slideshow.h"
 #include "od_store_nordic.h"
 #endif
 #include "od_claim_mode.h"
@@ -75,6 +78,20 @@ static bool s_spi_raw_open;
 #if OD_CAP_IMGSTORE
 /* The current upload goes to a flash slot; the panel is never touched. */
 static bool s_to_flash;
+#endif
+#if OD_CAP_IMGSTORE
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* A queued slot draw dropped undrawn has still ended, for the action runner's TIMER. */
+static void pending_slot_drop(void)
+{
+  if (s_pending_slot >= 0) {
+    s_pending_slot = -1;
+    od_action_slot_done(od_hal_uptime_ms());
+  }
+}
+#else
+#define pending_slot_drop() (s_pending_slot = -1)
+#endif
 #endif
 
 /* Boot screen buffers: one native row (680 B covers 1360 px at 4 bpp, or a GRAY4 row plus its
@@ -336,7 +353,7 @@ bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool c
   const bool adopted = od_display_adopt_drive(frame, passes, compressed, tail);
 #if OD_CAP_IMGSTORE
   if (adopted) {
-    s_pending_slot = -1;
+    pending_slot_drop();
   }
 #endif
   return adopted;
@@ -458,7 +475,7 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 	}
 #if OD_CAP_IMGSTORE
 	/* The setup-family screen supersedes any older stored-image draw. */
-	s_pending_slot = -1;
+	pending_slot_drop();
 #endif
 	OD_SEC2_TRACE("od_claim_app_draw(kind=%d) start at %u ms", (int)kind,
 		      (unsigned)od_hal_uptime_ms());
@@ -628,7 +645,7 @@ void od_xfer_app_prepare_start(void)
     opendisplay_display_spi_raw_close();
   }
 #if OD_CAP_IMGSTORE
-  s_pending_slot = -1;
+  pending_slot_drop();
 #endif
 #if OD_CAP_STORE_DISPLAY
   od_store_display_drop();
@@ -859,6 +876,9 @@ bool od_display_from_slot_arm(uint8_t index)
 #if OD_CAP_STORE_DISPLAY
   od_store_display_drop();
 #endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  pending_slot_drop();
+#endif
   s_pending_slot_digest = slot.digest;
   s_pending_slot_config = generation;
   s_pending_slot = (int16_t)index;
@@ -905,6 +925,11 @@ static void display_pending_slot(void)
   if (ok) {
     ok = od_xfer_app_refresh(REFRESH_FULL, &completed) && completed;
   }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  if (ok) {
+    od_slideshow_note_refresh(true, index, slot.digest);
+  }
+#endif
   if (!ok) {
     if (od_display_active()) {
       xfer_app_clear_panel();
@@ -952,6 +977,24 @@ bool opendisplay_display_draw_staged(uint32_t len)
 }
 #endif
 
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* The action runner's view: a queued slot or STORE draw, or a boot screen pending or drawing. */
+bool od_action_app_display_busy(void)
+{
+  return s_pending_slot >= 0 || od_store_display_pending() || s_boot_pending ||
+         od_boot_render_gate_busy();
+}
+
+void od_action_app_invalidate(bool reset_slideshow)
+{
+  s_pending_slot = -1;
+  od_store_display_drop();
+  if (reset_slideshow) {
+    od_slideshow_reset();
+  }
+}
+#endif
+
 #if OD_CAP_STORE_DISPLAY
 bool od_store_display_app_legacy_pending(void)
 {
@@ -972,6 +1015,9 @@ void opendisplay_display_service(void)
 #if OD_CAP_IMGSTORE
   if (s_pending_slot >= 0) {
     display_pending_slot();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    od_action_slot_done(od_hal_uptime_ms());
+#endif
     return;
   }
 #endif

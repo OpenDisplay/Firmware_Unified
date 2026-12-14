@@ -35,6 +35,9 @@
 #include "od_hal_radio.h"
 #include "od_store_inventory_app.h"
 #endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action_nordic.h"
+#endif
 #include "od_rail.h"
 #include "od_advert.h"
 #include "od_adv_app.h"
@@ -754,6 +757,14 @@ float opendisplay_ble_get_chip_temperature(void)
 	return s_chip_temperature;
 }
 
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+float opendisplay_ble_read_chip_temperature(void)
+{
+	read_chip_temperature();
+	return s_chip_temperature;
+}
+#endif
+
 void opendisplay_ble_copy_msd_bytes(uint8_t out[16])
 {
 	/* DEBUG, not INFO: a polling host emits one of these per read. Matches the ESP32,
@@ -1047,6 +1058,9 @@ void opendisplay_ble_reload_config_from_nvm(void)
 #if OD_CAP_IMGSTORE
 	od_flash_store_mount();
 #endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	od_action_nordic_reload(false);
+#endif
 	od_smp_sync();
 	opendisplay_nfc_apply_config(&s_od_global_config);
 	/* A live config change is a reboot as far as a host is concerned: the flag tells a scanner
@@ -1229,6 +1243,10 @@ void opendisplay_ble_init(void)
 		}
 	}
 
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	/* After the boot screen, so a BOOT slide is not painted over by it. */
+	od_action_nordic_reload(true);
+#endif
 	od_adv_set_payload(&s_adv, msd_payload);
 	od_adv_request_start(&s_adv);
 	/* Advertising, device-name computation, and the TX-power apply all happen on the first
@@ -1309,6 +1327,10 @@ void opendisplay_ble_process(void)
 		NVIC_SystemReset();
 	}
 	smp_lock_service();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	/* Before the display service, so a slide a step queues is drawn on this pass. */
+	od_action_nordic_service();
+#endif
 	opendisplay_display_service();
 	od_health_app_tick();
 }

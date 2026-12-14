@@ -569,7 +569,7 @@ add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
 
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
 foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_adopt_ordered
-                       nordic_erase)
+                       nordic_erase nordic_actions)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
         flash_cmd_test.c
@@ -618,7 +618,7 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
             OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
         if(target STREQUAL "nordic" OR target STREQUAL "nordic_adopt_ordered" OR
-           target STREQUAL "nordic_erase")
+           target STREQUAL "nordic_erase" OR target STREQUAL "nordic_actions")
             target_sources(${flash_test} PRIVATE
                 ../../shared/core/od_slideshow.c
                 ../../shared/core/od_slideshow_sources.c
@@ -642,6 +642,12 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
         endif()
         if(target STREQUAL "nordic_adopt_ordered")
             target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1)
+        endif()
+        # The qualified test build's wiring of the action runner into the display queue and the
+        # config-write remount; the store adapter and the runner are faked.
+        if(target STREQUAL "nordic_actions")
+            target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_NORDIC_STORE_REGISTRY=1
+                CONFIG_OD_NORDIC_STORE_QUALIFIED=1)
         endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
@@ -758,6 +764,40 @@ target_compile_definitions(od_nordic_store_qualified_test PRIVATE OD_CARRIER_PIN
     OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
     OD_RAW_STORE_CONTEXTS=1)
 add_test(NAME nordic_store_qualified COMMAND od_nordic_store_qualified_test)
+
+# nordic_slideshow: the qualified build's action runner and ordered slideshow across both stores,
+# with the loop's calls from od_action_app_nordic.c, over the same faked parts and real records.
+add_executable(od_nordic_slideshow_test nordic_slideshow_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../targets/nordic-zephyr/src/od_ab_record.c
+    ../../targets/nordic-zephyr/src/od_hal_nvs_records.c
+    ../../targets/nordic-zephyr/src/od_action_app_nordic.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_slideshow.c
+    ../../shared/core/od_slideshow_sources.c
+    ../../shared/core/od_store_display.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_slideshow_test PRIVATE fake_zephyr fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_slideshow_test od_shared)
+target_compile_definitions(od_nordic_slideshow_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
+    OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+    OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
+    OD_RAW_STORE_CONTEXTS=1 OD_CAP_SPI_RAW=1 OD_CAP_SLIDESHOW=1 OD_STORE_SLIDESHOW=1
+    OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2)
+target_compile_options(od_nordic_slideshow_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_nordic_slideshow_test PRIVATE -Wl,--gc-sections)
+add_test(NAME nordic_slideshow COMMAND od_nordic_slideshow_test)
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
