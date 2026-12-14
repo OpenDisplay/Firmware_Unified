@@ -445,6 +445,12 @@ static od_cmd_result_t store_display(const od_cmd_ctx_t *ctx, od_span_t fields)
     if (current == NULL || current->token != token) {
         return nack(ctx, OD_STORE_DISPLAY, OD_ERR_STORE_STALE);
     }
+#if OD_STORE_ORDERED_NAV
+    if (od_store_display_proof_invalidated(current->id, current->proof)) {
+        expire_binding(current);
+        return nack(ctx, OD_STORE_DISPLAY, OD_ERR_STORE_STALE);
+    }
+#endif
 
     const od_store_binding_t *binding =
         od_store_registry_find(od_store_inventory_app_registry(), current->id);

@@ -179,6 +179,28 @@ foreach(profile IN ITEMS history_8 history_2 slots_8 groups)
     add_test(NAME slideshow_${profile} COMMAND ${slideshow_test})
 endforeach()
 
+foreach(profile IN ITEMS ordered ordered_groups)
+    set(slideshow_test od_slideshow_${profile}_test)
+    add_executable(${slideshow_test} slideshow_ordered_test.c od_log_test_stub.c
+        ../../shared/core/od_action.c
+        ../../shared/core/od_cmd_flash.c
+        ../../shared/core/od_slideshow.c
+        ../../shared/core/od_store_display.c
+        ../../shared/core/od_store_registry.c)
+    target_include_directories(${slideshow_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${slideshow_test} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
+        OD_CAP_STORE_INVENTORY=1 OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
+        OD_SLIDESHOW_HISTORY=8 OD_SLIDESHOW_STORAGE=)
+    if(profile STREQUAL "ordered_groups")
+        target_compile_definitions(${slideshow_test} PRIVATE
+            OD_CAP_GROUP_SELECTION=1 OD_STORE_REPORT_BACKEND=1)
+    endif()
+    target_compile_options(${slideshow_test} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${slideshow_test} PRIVATE -Wl,--gc-sections)
+    add_test(NAME slideshow_${profile} COMMAND ${slideshow_test})
+endforeach()
+
 # health: od_health's verdicts (docs/BG22_RAM_BUDGET.md section 4). The shipped default (escape
 # pattern off) links od_shared; the opt-in pattern is compiled into a second executable directly.
 add_executable(od_health_test health_test.c)

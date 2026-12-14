@@ -374,7 +374,7 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
     od_flash_store_wake();
 #endif
     if (body.p[0] == FLASH_ERASE_ALL) {
-#if OD_CAP_SLIDESHOW
+#if OD_CAP_SLIDESHOW && !OD_STORE_ORDERED_NAV
         od_slideshow_reset();
 #endif
 #if OD_STORE_SLIDESHOW
@@ -383,9 +383,17 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
         if (legacy != NULL) {
             od_slideshow_sources_app_erase_legacy(legacy->id);
         }
+#if OD_STORE_ORDERED_NAV
+        else {
+            od_slideshow_sources_app_erase_legacy(OD_STORE_ID_NONE);
+        }
+#endif
 #endif
         ok = od_store_erase_all();
     } else {
+#if OD_STORE_ORDERED_NAV
+        od_slideshow_slot_changed(body.p[0]);
+#endif
         ok = od_store_erase(body.p[0]);
     }
     od_flash_store_sleep();

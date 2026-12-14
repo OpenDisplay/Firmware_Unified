@@ -133,6 +133,12 @@
 #if OD_STORE_SLIDESHOW && !OD_CAP_STORE_INVENTORY
 #error "Ordered source preferences require qualified store inventory"
 #endif
+#ifndef OD_STORE_ORDERED_NAV
+#define OD_STORE_ORDERED_NAV 0
+#endif
+#if OD_STORE_ORDERED_NAV && (!OD_STORE_SLIDESHOW || !OD_CAP_SLIDESHOW || !OD_CAP_STORE_DISPLAY)
+#error "Ordered navigation requires source preferences, local slideshow and qualified display"
+#endif
 
 /* Backends that can distinguish a stale candidate from a stopped selection. */
 #ifndef OD_CAP_GROUP_SELECTION

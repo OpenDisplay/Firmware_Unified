@@ -13,8 +13,9 @@
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
-#ifndef OD_SLIDESHOW_HISTORY
-#define OD_SLIDESHOW_HISTORY 8u
+#if OD_STORE_ORDERED_NAV
+#include "od_action.h"
+#include "od_slideshow_sources.h"
 #endif
 
 _Static_assert(OD_SLIDESHOW_HISTORY >= 2u && OD_SLIDESHOW_HISTORY <= 255u,
@@ -48,7 +49,17 @@ static bool identity_valid(const od_slideshow_identity_t *identity)
 OD_SLIDESHOW_STORAGE static uint32_t s_panel_digest;
 #endif
 
-void od_slideshow_reset(void)
+#if OD_STORE_ORDERED_NAV
+/* Inventory proofs are boot-local. Keep them out of retained RAM and NVS. */
+static od_store_display_identity_t s_qualified_cursor;
+static od_store_display_identity_t s_qualified_history[OD_SLIDESHOW_HISTORY - 1u];
+static od_store_display_identity_t s_legacy_pending;
+static uint8_t s_qualified_depth;
+static bool s_ordered;
+static bool s_mode_known;
+#endif
+
+static void reset_legacy(void)
 {
     s_cursor = OD_SLIDESHOW_NONE;
     s_depth = 0u;
@@ -57,6 +68,17 @@ void od_slideshow_reset(void)
     s_retained_layout = OD_SLIDESHOW_RETAINED_LAYOUT;
 #endif
     memset(s_shown, 0, sizeof s_shown);
+}
+
+void od_slideshow_reset(void)
+{
+    reset_legacy();
+#if OD_STORE_ORDERED_NAV
+    s_qualified_cursor.proof = 0u;
+    s_qualified_depth = 0u;
+    s_legacy_pending.proof = 0u;
+    od_store_display_forget_glass();
+#endif
 }
 
 #ifdef OD_SLIDESHOW_RETAINED
@@ -118,7 +140,7 @@ void od_slideshow_restore(uint8_t cursor)
     }
 }
 
-void od_slideshow_note_slot(uint8_t slot)
+static void note_legacy_slot(uint8_t slot)
 {
     if (s_cursor == slot) {
         return;
@@ -134,11 +156,129 @@ void od_slideshow_note_slot(uint8_t slot)
     s_panel_known = false;
 }
 
+#if OD_STORE_ORDERED_NAV
+static const od_store_binding_t *legacy_binding(void)
+{
+    return od_store_registry_legacy(od_store_inventory_app_registry());
+}
+
+static bool qualifies(const od_store_display_identity_t *image)
+{
+    if (image->proof == 0u) {
+        return false;
+    }
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), image->ref.store_id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    return binding != NULL && od_store_inventory_app_cached_snapshot(binding, &snapshot) == 0u &&
+           image->proof == snapshot.proof && image->ref.slot < snapshot.slot_count &&
+           snapshot.slot_count <= OD_FLASH_SLOT_COUNT_MAX &&
+           (snapshot.state == OD_STORE_STATE_AVAILABLE || snapshot.state == OD_STORE_STATE_READ_ONLY) &&
+           (snapshot.flags & OD_STORE_FLAG_ADOPTED) != 0u &&
+           (snapshot.flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u;
+}
+
+static void set_mode(const od_slideshow_preference_t *preference)
+{
+    if (!s_mode_known && preference->mode == OD_SLIDESHOW_MODE_ORDERED) {
+        /* A legacy cursor restored across boots has no qualified identity. */
+        reset_legacy();
+    }
+    s_ordered = preference->mode == OD_SLIDESHOW_MODE_ORDERED;
+    s_mode_known = true;
+}
+
+bool od_slideshow_legacy_mode(void)
+{
+    return !s_ordered;
+}
+
+bool od_slideshow_know_mode(void)
+{
+    if (!s_mode_known) {
+        od_slideshow_preference_t preference;
+        if (od_slideshow_sources_get(&preference) != 0u) {
+            return false;
+        }
+        set_mode(&preference);
+    }
+    return true;
+}
+
+static void remember_cursor(void)
+{
+    if (s_qualified_depth == sizeof s_qualified_history / sizeof s_qualified_history[0]) {
+        memmove(s_qualified_history, s_qualified_history + 1u,
+                sizeof s_qualified_history - sizeof s_qualified_history[0]);
+        --s_qualified_depth;
+    }
+    s_qualified_history[s_qualified_depth++] = s_qualified_cursor;
+}
+
+static void accept_image(const od_store_display_identity_t *image, uint8_t slot)
+{
+    if (s_ordered) {
+        if (s_qualified_cursor.proof != 0u &&
+            !od_store_display_identity_equal(&s_qualified_cursor, image)) {
+            remember_cursor();
+        }
+    } else {
+        if (s_cursor != OD_SLIDESHOW_NONE && s_cursor != slot) {
+            remember_cursor();
+        }
+        note_legacy_slot(slot);
+    }
+    s_qualified_cursor = *image;
+}
+
+void od_slideshow_note_qualified(const od_store_display_identity_t *image)
+{
+    s_legacy_pending.proof = 0u;
+    const od_store_binding_t *legacy = legacy_binding();
+    if (od_slideshow_know_mode() && (s_ordered || (legacy != NULL && legacy->id == image->ref.store_id))) {
+        accept_image(image, image->ref.slot);
+    }
+}
+
+static void legacy_glass(bool from_slot, uint8_t slot, uint8_t role,
+                         uint32_t digest, uint32_t fingerprint)
+{
+    if (from_slot && s_legacy_pending.proof != 0u && s_legacy_pending.ref.slot == slot &&
+        s_legacy_pending.role == role && s_legacy_pending.digest == digest &&
+        s_legacy_pending.fingerprint == fingerprint && qualifies(&s_legacy_pending)) {
+        od_store_display_note_glass(&s_legacy_pending);
+        s_legacy_pending.proof = 0u;
+    }
+}
+#endif
+
+void od_slideshow_note_slot(uint8_t slot)
+{
+#if OD_STORE_ORDERED_NAV
+    if (od_slideshow_know_mode()) {
+        od_store_display_identify_legacy(slot, &s_legacy_pending);
+        if (s_ordered && s_legacy_pending.proof == 0u) {
+            s_qualified_cursor.proof = 0u;
+            od_store_display_forget_glass();
+        } else {
+            accept_image(&s_legacy_pending, slot);
+        }
+        return;
+    }
+#endif
+    note_legacy_slot(slot);
+}
+
 #if OD_CAP_GROUP_SELECTION
 void od_slideshow_note_identity(uint8_t slot, const od_slideshow_identity_t *identity)
 {
 #if OD_CAP_STORE_DISPLAY
     od_store_display_forget_glass();
+#endif
+#if OD_STORE_ORDERED_NAV
+    if (identity_valid(identity)) {
+        legacy_glass(true, slot, identity->role, identity->digest, identity->fingerprint);
+    }
 #endif
     s_panel_known = slot < OD_STORE_SLOT_MAX && slot == s_cursor && identity_valid(identity);
     if (s_panel_known) {
@@ -179,6 +319,9 @@ void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 #if OD_CAP_STORE_DISPLAY
     od_store_display_forget_glass();
 #endif
+#if OD_STORE_ORDERED_NAV
+    legacy_glass(from_slot, slot, OD_STORE_DISPLAY_ORDINARY, digest, 0u);
+#endif
     s_panel_known = from_slot && slot < OD_STORE_SLOT_MAX && slot == s_cursor;
     if (s_panel_known) {
         s_panel_digest = digest;
@@ -197,6 +340,12 @@ void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata)
 
 void od_slideshow_slot_changed(uint8_t slot)
 {
+#if OD_STORE_ORDERED_NAV
+    const od_store_binding_t *legacy = legacy_binding();
+    if (legacy != NULL) {
+        od_store_display_invalidate_slot(legacy->id, 0u, slot);
+    }
+#endif
     if (slot == s_cursor) {
         s_panel_known = false;
     }
@@ -205,6 +354,12 @@ void od_slideshow_slot_changed(uint8_t slot)
 void od_slideshow_media_changed(void)
 {
     s_panel_known = false;
+#if OD_STORE_ORDERED_NAV
+    const od_store_binding_t *legacy = legacy_binding();
+    if (legacy != NULL) {
+        od_store_display_invalidate_slot(legacy->id, 0u, OD_SLIDESHOW_NONE);
+    }
+#endif
 }
 
 #if !OD_CAP_GROUP_SELECTION
@@ -238,6 +393,10 @@ static bool step_prev(void)
             return false;
         }
 #endif
+#if OD_STORE_ORDERED_NAV
+        const uint8_t skipped = s_depth - depth;
+        s_qualified_depth = s_qualified_depth > skipped ? (uint8_t)(s_qualified_depth - skipped) : 0u;
+#endif
         s_depth = depth;
         s_cursor = slot;
         s_panel_known = false;
@@ -261,6 +420,378 @@ static uint16_t pick_next(const uint8_t *mask, uint8_t count, uint16_t panel)
     return OD_SHUFFLE_NONE;
 }
 
+#if OD_STORE_ORDERED_NAV
+static bool affected(const od_store_display_identity_t *image, uint8_t store_id,
+                     uint64_t proof, uint8_t slot)
+{
+    return image->proof != 0u && image->ref.store_id == store_id &&
+           (proof == 0u || image->proof == proof) &&
+           (slot == OD_SLIDESHOW_NONE || image->ref.slot == slot);
+}
+
+void od_slideshow_invalidate_qualified(uint8_t store_id, uint64_t proof, uint8_t slot,
+                                       bool glass_invalidated)
+{
+    const od_store_binding_t *legacy = legacy_binding();
+    if (legacy != NULL && legacy->id == store_id &&
+        (glass_invalidated || slot == OD_SLIDESHOW_NONE || slot == s_cursor)) {
+        s_panel_known = false;
+    }
+    if (affected(&s_qualified_cursor, store_id, proof, slot)) {
+        s_qualified_cursor.proof = 0u;
+        s_panel_known = false;
+    }
+    if (affected(&s_legacy_pending, store_id, proof, slot)) {
+        s_legacy_pending.proof = 0u;
+    }
+    for (uint8_t i = 0u; i < s_qualified_depth; ++i) {
+        if (affected(&s_qualified_history[i], store_id, proof, slot)) {
+            s_qualified_history[i].proof = 0u;
+        }
+    }
+}
+
+void od_slideshow_sources_app_erase_legacy(uint8_t store_id)
+{
+    reset_legacy();
+    if (!s_ordered) {
+        s_qualified_depth = 0u;
+    }
+    od_store_display_invalidate_slot(store_id, 0u, OD_SLIDESHOW_NONE);
+}
+
+bool od_slideshow_sources_app_busy(void)
+{
+    return od_xfer_active() || od_store_storing() || od_action_busy() || od_store_display_busy();
+}
+
+static uint8_t source_index(const od_slideshow_preference_t *preference, uint8_t id)
+{
+    for (uint8_t i = 0u; i < preference->count; ++i) {
+        if (preference->ids[i] == id) {
+            return i;
+        }
+    }
+    return preference->count;
+}
+
+static bool belongs(const od_slideshow_preference_t *preference,
+                    const od_store_display_identity_t *image)
+{
+    if (image->proof == 0u) {
+        return false;
+    }
+    if (preference->mode == OD_SLIDESHOW_MODE_ORDERED) {
+        return source_index(preference, image->ref.store_id) < preference->count;
+    }
+    const od_store_binding_t *legacy = legacy_binding();
+    return legacy != NULL && legacy->id == image->ref.store_id;
+}
+
+void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
+                                      const od_slideshow_preference_t *next)
+{
+    if (previous != NULL && previous->mode == next->mode && previous->count == next->count &&
+        memcmp(previous->ids, next->ids, next->count) == 0) {
+        return;
+    }
+    const bool mode_changed = previous == NULL || previous->mode != next->mode;
+    set_mode(next);
+    if (mode_changed) {
+        reset_legacy();
+    }
+    if (!belongs(next, &s_qualified_cursor) || !qualifies(&s_qualified_cursor)) {
+        s_qualified_cursor.proof = 0u;
+    }
+    uint8_t count = 0u;
+    for (uint8_t i = 0u; i < s_qualified_depth; ++i) {
+        const od_store_display_identity_t *image = &s_qualified_history[i];
+        if (belongs(next, image) && qualifies(image)) {
+            s_qualified_history[count++] = *image;
+        }
+    }
+    s_qualified_depth = count;
+    if (!mode_changed) {
+        return;
+    }
+
+    od_store_display_identity_t glass;
+    const bool known = od_store_display_glass(&glass) && qualifies(&glass) &&
+                       (s_ordered || belongs(next, &glass));
+    if (!known) {
+        od_store_display_forget_glass();
+    }
+    if (!s_ordered) {
+        for (uint8_t i = 0u; i < s_qualified_depth; ++i) {
+            const od_store_display_identity_t image = s_qualified_history[i];
+            if (s_depth == 0u || image.ref.slot != s_history[s_depth - 1u]) {
+                s_history[s_depth++] = image.ref.slot;
+            }
+            s_qualified_history[s_depth - 1u] = image;
+        }
+        if (s_qualified_cursor.proof != 0u) {
+            s_cursor = s_qualified_cursor.ref.slot;
+            if (s_depth != 0u && s_cursor == s_history[s_depth - 1u]) {
+                --s_depth;
+            }
+        }
+        s_qualified_depth = s_depth;
+        if (known && glass.ref.slot == s_cursor) {
+#if OD_CAP_GROUP_SELECTION
+            s_panel_identity = (od_slideshow_identity_t){
+                .role = glass.role, .digest = glass.digest, .fingerprint = glass.fingerprint,
+            };
+#else
+            s_panel_digest = glass.digest;
+#endif
+            s_panel_known = true;
+        }
+    }
+}
+
+static od_slideshow_ref_t status_ref(const od_store_display_identity_t *image)
+{
+    if (!qualifies(image)) {
+        return (od_slideshow_ref_t){ 0 };
+    }
+    return (od_slideshow_ref_t){
+        .ref = image->ref, .proof = image->proof, .role = image->role,
+        .digest = image->digest, .fingerprint = image->fingerprint,
+    };
+}
+
+uint8_t od_slideshow_sources_app_snapshot(od_slideshow_status_t *out)
+{
+    od_store_display_identity_t glass = { 0 };
+    (void)od_store_display_glass(&glass);
+    *out = (od_slideshow_status_t){
+        .cursor = status_ref(&s_qualified_cursor), .glass = status_ref(&glass),
+    };
+    return 0u;
+}
+
+enum { QUALIFIED_RETAINED_VERSION = 1u };
+
+static od_slideshow_retained_ref_t retain_image(const od_store_display_identity_t *image)
+{
+    if (image->incarnation == 0u || !qualifies(image)) {
+        return (od_slideshow_retained_ref_t){ 0 };
+    }
+    return (od_slideshow_retained_ref_t){
+        .incarnation = image->incarnation, .ref = image->ref, .role = image->role,
+        .digest = image->digest, .fingerprint = image->fingerprint,
+    };
+}
+
+bool od_slideshow_save_qualified(od_slideshow_retained_t *out)
+{
+    if (!od_slideshow_know_mode() || od_slideshow_sources_app_busy()) {
+        return false;
+    }
+    *out = (od_slideshow_retained_t){ .version = QUALIFIED_RETAINED_VERSION,
+        .mode = s_ordered ? OD_SLIDESHOW_MODE_ORDERED : OD_SLIDESHOW_MODE_LEGACY };
+    out->cursor = retain_image(&s_qualified_cursor);
+    od_store_display_identity_t glass;
+    if (od_store_display_glass(&glass)) {
+        out->glass = retain_image(&glass);
+    }
+    for (uint8_t i = 0u; i < s_qualified_depth; ++i) {
+        const od_slideshow_retained_ref_t entry = retain_image(&s_qualified_history[i]);
+        if (!s_ordered || entry.incarnation != 0u) {
+            out->history[out->depth++] = entry;
+        }
+    }
+    return true;
+}
+
+static od_store_display_identity_t restore_image(const od_slideshow_retained_ref_t *entry)
+{
+    if (entry->incarnation == 0u || entry->ref.slot >= OD_FLASH_SLOT_COUNT_MAX ||
+        entry->role > OD_STORE_DISPLAY_HEAD ||
+        (entry->role == OD_STORE_DISPLAY_ORDINARY && entry->fingerprint != 0u)) {
+        return (od_store_display_identity_t){ 0 };
+    }
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), entry->ref.store_id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    if (binding == NULL || od_store_inventory_app_snapshot(binding, &snapshot) != 0u) {
+        return (od_store_display_identity_t){ 0 };
+    }
+    const od_store_display_identity_t image = {
+        .ref = entry->ref, .proof = snapshot.proof, .role = entry->role,
+        .digest = entry->digest, .fingerprint = entry->fingerprint, .incarnation = entry->incarnation,
+    };
+    if (!od_store_display_reprove(binding, &snapshot, &image)) {
+        return (od_store_display_identity_t){ 0 };
+    }
+    return image;
+}
+
+bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record)
+{
+    if (!od_slideshow_know_mode() || od_slideshow_sources_app_busy()) {
+        return false;
+    }
+    const uint8_t mode = s_ordered ? OD_SLIDESHOW_MODE_ORDERED : OD_SLIDESHOW_MODE_LEGACY;
+    if (record->version != QUALIFIED_RETAINED_VERSION || record->mode != mode ||
+        record->depth >= OD_SLIDESHOW_HISTORY) {
+        return false;
+    }
+    s_qualified_depth = 0u;
+    s_legacy_pending.proof = 0u;
+    od_store_display_forget_glass();
+    const od_store_binding_t *legacy = legacy_binding();
+    const uint8_t legacy_id = legacy != NULL ? legacy->id : OD_STORE_ID_NONE;
+    s_qualified_cursor = s_ordered || (record->cursor.ref.store_id == legacy_id &&
+                                     record->cursor.ref.slot == s_cursor) ?
+                         restore_image(&record->cursor) : (od_store_display_identity_t){ 0 };
+    const od_store_display_identity_t glass = restore_image(&record->glass);
+    if (glass.proof != 0u) {
+        od_store_display_note_glass(&glass);
+    }
+    for (uint8_t i = 0u; i < record->depth; ++i) {
+        const od_slideshow_retained_ref_t *entry = &record->history[i];
+        od_store_display_identity_t image = { 0 };
+        if (!s_ordered) {
+            const int position = (int)s_depth - record->depth + i;
+            if (position < 0) {
+                continue;
+            }
+            if (entry->ref.store_id == legacy_id && entry->ref.slot == s_history[position]) {
+                image = restore_image(entry);
+            }
+        } else {
+            image = restore_image(entry);
+        }
+        if (!s_ordered || image.proof != 0u) {
+            s_qualified_history[s_qualified_depth++] = image;
+        }
+    }
+    return true;
+}
+
+static bool store_unavailable(uint8_t error)
+{
+    return error == OD_ERR_STORE_UNKNOWN_STORE || error == OD_ERR_STORE_UNAVAILABLE ||
+           error == OD_ERR_STORE_FORBIDDEN || error == OD_ERR_STORE_RECOVERY ||
+           error == OD_ERR_STORE_UNSUPPORTED;
+}
+
+static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
+                                    const od_store_display_identity_t *glass,
+                                    od_store_display_request_t *out);
+
+static bool ordered_prev(const od_slideshow_preference_t *preference,
+                         const od_store_display_identity_t *glass)
+{
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    for (uint8_t depth = s_qualified_depth; depth != 0u;) {
+        const od_store_display_identity_t entry = s_qualified_history[--depth];
+        if (!belongs(preference, &entry) || od_store_display_identity_equal(&entry, &s_qualified_cursor)) {
+            continue;
+        }
+        const od_store_binding_t *binding = od_store_registry_find(registry, entry.ref.store_id);
+        od_store_inventory_snapshot_t snapshot = { 0 };
+        const uint8_t error = od_store_display_cached(binding, &snapshot);
+        if (store_unavailable(error)) {
+            continue;
+        }
+        if (error != 0u) {
+            return false;
+        }
+        if (entry.proof != snapshot.proof || entry.ref.slot >= snapshot.slot_count) {
+            continue;
+        }
+        od_store_display_request_t request;
+        const uint8_t result = od_store_display_find(binding, &snapshot, entry.ref.slot,
+                                                      entry.ref.slot + 1u, &entry, NULL, &request);
+        if (result == OD_ERR_STORE_CONFLICT) {
+            continue;
+        }
+        if (result != 0u) {
+            return false;
+        }
+        if (od_store_display_identity_equal(&request.image, glass)) {
+            /* PREV follows accepted history even when the panel still shows the entry.
+             * Suppress the refresh if it is the only eligible image. */
+            od_store_display_request_t other;
+            if (!ordered_next_candidate(preference, glass, &other)) {
+                return false;
+            }
+        }
+        s_qualified_depth = depth;
+        s_qualified_cursor = request.image;
+        od_store_display_queue(&request);
+        return true;
+    }
+    return false;
+}
+
+typedef struct {
+    const od_store_binding_t *binding;
+    od_store_inventory_snapshot_t snapshot;
+} ordered_source_t;
+
+static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
+                                    const od_store_display_identity_t *glass,
+                                    od_store_display_request_t *out)
+{
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    ordered_source_t sources[OD_STORE_SLIDESHOW_CAPACITY];
+    if (preference->count > OD_STORE_SLIDESHOW_CAPACITY) {
+        return false;
+    }
+    uint16_t remaining = 0u;
+    uint8_t count = 0u;
+    uint8_t start = 0u;
+    uint8_t first = 0u;
+    for (uint8_t i = 0u; i < preference->count; ++i) {
+        const od_store_binding_t *binding = od_store_registry_find(registry, preference->ids[i]);
+        od_store_inventory_snapshot_t snapshot = { 0 };
+        const uint8_t error = od_store_display_cached(binding, &snapshot);
+        if (store_unavailable(error)) {
+            continue;
+        }
+        if (error != 0u) {
+            return false;
+        }
+        if (snapshot.slot_count == 0u) {
+            continue;
+        }
+        if (s_qualified_cursor.proof == snapshot.proof && s_qualified_cursor.ref.store_id == binding->id &&
+            s_qualified_cursor.ref.slot < snapshot.slot_count) {
+            start = count;
+            first = s_qualified_cursor.ref.slot + 1u;
+        }
+        sources[count++] = (ordered_source_t){ binding, snapshot };
+        remaining += snapshot.slot_count;
+    }
+
+    uint8_t i = start;
+    while (remaining != 0u) {
+        const ordered_source_t *source = &sources[i];
+        const uint8_t span = source->snapshot.slot_count - first;
+        const uint8_t length = remaining < span ? (uint8_t)remaining : span;
+        if (length != 0u) {
+            const uint8_t result = od_store_display_find(source->binding, &source->snapshot,
+                                                         first, first + length, NULL, glass, out);
+            if (result == 0u) {
+                return true;
+            }
+            if (result != OD_ERR_STORE_CONFLICT) {
+                return false;
+            }
+            remaining -= length;
+        }
+        first = 0u;
+        if (++i == count) {
+            i = 0u;
+        }
+    }
+    return false;
+}
+#endif
+
 bool od_slideshow_step(uint8_t effect)
 {
 #if OD_CAP_GROUP_SELECTION
@@ -279,6 +810,31 @@ bool od_slideshow_step(uint8_t effect)
 #if OD_CAP_SPI_RAW
     if (opendisplay_display_spi_raw_is_open()) {
         return false;
+    }
+#endif
+#if OD_STORE_ORDERED_NAV
+    od_slideshow_preference_t preference;
+    uint8_t picked_slot = OD_SLIDESHOW_NONE;
+    if (od_slideshow_sources_get(&preference) == 0u) {
+        set_mode(&preference);
+    } else if (!s_mode_known || s_ordered) {
+        return false;
+    }
+    if (s_ordered) {
+        if (od_store_display_busy()) {
+            return false;
+        }
+        od_store_display_identity_t glass = { 0 };
+        (void)od_store_display_glass(&glass);
+        if (effect == OD_ACTION_EFF_DISPLAY_NEXT) {
+            od_store_display_request_t request;
+            if (!ordered_next_candidate(&preference, &glass, &request)) {
+                return false;
+            }
+            od_store_display_queue(&request);
+            return true;
+        }
+        return effect == OD_ACTION_EFF_DISPLAY_PREV && ordered_prev(&preference, &glass);
     }
 #endif
 #if OD_STORE_REPORT_BACKEND
@@ -316,7 +872,15 @@ bool od_slideshow_step(uint8_t effect)
     }
     for (;;) {
 #endif
-        const uint16_t panel = s_panel_known ? s_cursor : OD_SHUFFLE_NONE;
+        uint16_t panel = s_panel_known ? s_cursor : OD_SHUFFLE_NONE;
+#if OD_STORE_ORDERED_NAV
+        const od_store_binding_t *legacy = legacy_binding();
+        od_store_display_identity_t glass;
+        if (legacy != NULL && od_store_display_glass(&glass) && glass.ref.store_id == legacy->id &&
+            qualifies(&glass)) {
+            panel = glass.ref.slot;
+        }
+#endif
         uint16_t pick;
         if (shuffle) {
 #if OD_CAP_GROUP_SELECTION
@@ -355,7 +919,11 @@ bool od_slideshow_step(uint8_t effect)
         queued = od_display_from_slot_arm((uint8_t)pick);
 #endif
         if (queued) {
+#if OD_STORE_ORDERED_NAV
+            picked_slot = (uint8_t)pick;
+#else
             od_slideshow_note_slot((uint8_t)pick);
+#endif
             if (shuffle) {
                 memcpy(s_shown, scratch, sizeof s_shown);
             }
@@ -365,6 +933,16 @@ bool od_slideshow_step(uint8_t effect)
 
 cleanup:
     od_flash_store_sleep();
+#if OD_STORE_ORDERED_NAV
+    if (queued) {
+        if (effect == OD_ACTION_EFF_DISPLAY_PREV) {
+            od_store_display_identify_legacy(s_cursor, &s_legacy_pending);
+            s_qualified_cursor = s_legacy_pending;
+        } else {
+            od_slideshow_note_slot(picked_slot);
+        }
+    }
+#endif
     return queued;
 }
 #endif
