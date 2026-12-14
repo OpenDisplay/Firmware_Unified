@@ -80,6 +80,11 @@ target_compile_definitions(slc PUBLIC
 	"OPENDISPLAY_BUILD_ID=\"${OPENDISPLAY_BUILD_ID}\""
 )
 
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()). Separate from
+# OPENDISPLAY_BUILD_ID above, which the 0x0043 reply and the health record carry.
+include("${OD_REPO_ROOT}/shared/git_sha.cmake")
+od_build_id_source(slc)
+
 if(NOT "${OD_FW_VERSION}" STREQUAL "")
   target_compile_definitions(slc PUBLIC "OD_FW_VERSION=\"${OD_FW_VERSION}\"")
   message(STATUS "OpenDisplay FW version: ${OD_FW_VERSION}")

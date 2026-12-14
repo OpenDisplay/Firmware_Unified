@@ -67,6 +67,10 @@ static void check(int condition, const char *what)
     }
 }
 
+static const char *s_build_id = "";
+
+const char *od_boot_app_build_id(void) { return s_build_id; }
+
 /* ---- the configured panel ---- */
 
 static struct GlobalConfig s_cfg;
@@ -815,6 +819,53 @@ static void test_reset_warning(void)
     check(s_finish_calls == 1u, "initial RESET stays on the panel");
 }
 
+/* The boot screen's version line, "FW:S 3.0.0" plus the short build ID: an ID that does not
+ * yield 4 hex characters leaves the line as it was; '+' is drawn, not a blank. */
+static uint32_t boot_screen_crc(const char *id, uint8_t *frame)
+{
+    const unsigned begins = s_begin_calls;
+
+    s_build_id = id;
+    s_plane_len[0] = s_plane_len[1] = 0u;
+    od_sec2_app_key_screen_changed();
+    for (unsigned i = 0u; i < 4u && s_begin_calls == begins; ++i) {
+        opendisplay_display_service();
+    }
+    check(s_begin_calls == begins + 1u && s_plane_len[0] == 19u * 152u, "the boot screen is drawn");
+    if (frame != NULL) {
+        memcpy(frame, s_plane_bytes[0], 19u * 152u);
+    }
+    return od_config_store_crc32(s_plane_bytes[0], s_plane_len[0]);
+}
+
+static void test_boot_build_id(void)
+{
+#define SHA40 "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+    static uint8_t none[19u * 152u], with_id[19u * 152u];
+    unsigned first = 152u, last = 0u;
+
+    set_panel(OD_COLOR_SCHEME_MONO, 152u, 152u);
+    const uint32_t plain = boot_screen_crc("", none);
+    check(plain == 0x2112BBF8u, "no ID: the version line is \"FW:S 3.0.0\", as before the ID");
+    check(boot_screen_crc("bg22-dev", NULL) == plain, "a non-hex stamp shows no ID");
+    check(boot_screen_crc("abc", NULL) == plain, "3 hex characters show no ID");
+    const uint32_t id = boot_screen_crc(SHA40, with_id);
+    check(id != plain && id == 0x104658D5u, "the ID is drawn: \"FW:S 3.0.0 A1B2C\"");
+    const uint32_t dirty = boot_screen_crc(SHA40 "+", NULL);
+    check(dirty == 0x7F1A4469u && dirty != boot_screen_crc("a1b2", NULL),
+          "the dirty marker is drawn: \"FW:S 3.0.0 A1B2+\"");
+    /* The ID changes only the version line's rows: the text block and the QR stay put. */
+    for (unsigned y = 0u; y < 152u; ++y) {
+        if (memcmp(&none[y * 19u], &with_id[y * 19u], 19u) != 0) {
+            first = y < first ? y : first;
+            last = y;
+        }
+    }
+    check(first <= last && last - first < 7u, "the ID changes one text line only");
+    s_build_id = "";
+#undef SHA40
+}
+
 static void test_slot_completion(void)
 {
     set_panel(OD_COLOR_SCHEME_BWR, 200u, 40u);
@@ -909,6 +960,7 @@ int main(void)
     test_slot_payload_read_failure();
     test_erase_images_resets_slideshow();
     test_reset_warning();
+    test_boot_build_id();
     test_slot_completion();
     test_config_commit_busy();
 

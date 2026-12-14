@@ -44,6 +44,7 @@ void od_epd_io_silabs_delay_ms(uint32_t ms) { fx_clock_ms += ms; }
 uint64_t SYSTEM_GetUnique(void) { return 0x0102030405060708ull; }
 uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
 uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
+const char *od_boot_app_build_id(void) { return ""; }
 void opendisplay_ble_set_connectable(bool connectable) { (void)connectable; }
 uint8_t opendisplay_pipe_connection(void) { return 0u; }
 uint32_t od_sec2_app_now_ms(void) { return fx_bus_now(); }
