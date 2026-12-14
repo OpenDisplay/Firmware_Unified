@@ -988,6 +988,48 @@ static void test_runtime_inline_lut(void)
 #define RNACK(err, sub, diag) ((const uint8_t[]){ RESP_NACK, RESP_SPI_RAW, (err), (sub), (diag) }), 5u
 #define RACK(sub) ((const uint8_t[]){ RESP_ACK, RESP_SPI_RAW, (sub) }), 3u
 
+#if OD_CAP_STORE_WRITE
+/* A qualified STORE upload bound elsewhere: drive and SPI raw keep off the panel path. */
+static bool g_store_write_bound;
+bool od_store_write_active(void) { return g_store_write_bound; }
+/* No transfer is ever bound to a store here, so the transfer plane never routes to it. */
+uint32_t od_store_write_data(od_span_t data) { (void)data; CHECK(false); return 0u; }
+bool od_store_write_commit(void) { CHECK(false); return false; }
+void od_store_write_release(void) { CHECK(false); }
+
+static void test_store_write_bound(void)
+{
+    const uint8_t E = DRIVE_WRITE_FLAG_ETAG;
+
+    store_cfg(true);
+    g_temp = OD_DRIVE_TEMP_UNKNOWN;
+    g_store_write_bound = true;
+
+    CASE("a bound STORE upload refuses drive START before the etag claim touches state");
+    {
+        const uint8_t mismatch[9] = { 0, 0, E, 0, 0, 0x55, 0x66, 0x77, 0x88 };
+        const unsigned ups = g_ups;
+        g_displayed_etag = 0x11223344u;
+        CHECK(start(mismatch, sizeof mismatch) == OD_CMD_NACK &&
+              reply_is(NACK(OD_ERR_DRIVE_PANEL_BUSY, 0u)));
+        CHECK(g_displayed_etag == 0x11223344u && g_ups == ups && fx_cmd_count == 0u);
+        CHECK(!od_xfer_active());
+        const uint8_t cut[7] = { 0, 0, E, 0, 0, 0x11, 0x22 };
+        CHECK(start(cut, sizeof cut) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 0u)));
+        CHECK(g_displayed_etag == 0x11223344u);
+    }
+    CASE("a bound STORE upload refuses SPI raw OPEN");
+    {
+        const uint8_t b[1] = { SPI_RAW_SUB_OPEN };
+        CHECK(raw(b, 1u) == OD_CMD_NACK);
+        CHECK(g_rep_n == 5u && g_rep[2] == OD_ERR_SPI_RAW_PANEL && g_rep[3] == SPI_RAW_SUB_OPEN);
+        CHECK(!opendisplay_display_spi_raw_is_open());
+    }
+    g_store_write_bound = false;
+    g_displayed_etag = 0u;
+}
+#endif
+
 static void test_spi_raw(void)
 {
     store_cfg(true);
@@ -1899,6 +1941,9 @@ int main(void)
     test_start_rect();
     test_candidate_escapes();
     test_spi_raw();
+#if OD_CAP_STORE_WRITE
+    test_store_write_bound();
+#endif
     printf("drive_cmd: %u known bugs\n", fx_xfail_count);
 #if OD_DRIVE_NATIVE
     return OD_CHECK_REPORT_NONEMPTY("drive_cmd_native", 60);

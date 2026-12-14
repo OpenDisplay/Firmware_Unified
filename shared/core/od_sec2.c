@@ -488,6 +488,16 @@ bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
     *remaining_ms = s.timeout_ms - elapsed;
     return true;
 }
+
+bool od_sec2_session_peek(const od_reply_t *rp, uint8_t sid[16])
+{
+    if (rp->origin != OD_ORIGIN_BLE || !s.live || !od_reply_same(rp, &s.owner) ||
+        (uint32_t)(od_sec2_app_now_ms() - s.start_ms) >= s.timeout_ms) {
+        return false;
+    }
+    memcpy(sid, s.sid, sizeof s.sid);
+    return true;
+}
 #endif
 
 static void session_open(const od_reply_t *rp, const uint8_t sid[16], uint32_t now)

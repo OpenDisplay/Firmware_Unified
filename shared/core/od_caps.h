@@ -119,6 +119,13 @@
 #if OD_CAP_STORE_ERASE && !OD_CAP_STORE_ADOPT
 #error "Qualified erase requires store adoption"
 #endif
+/* STORE WRITE_START for ordinary Direct and PIPE uploads into an adopted store. */
+#ifndef OD_CAP_STORE_WRITE
+#define OD_CAP_STORE_WRITE 0
+#endif
+#if OD_CAP_STORE_WRITE && !OD_CAP_STORE_ADOPT
+#error "Qualified uploads require store adoption"
+#endif
 #ifndef OD_CAP_STORE_RESET_RETRY
 #define OD_CAP_STORE_RESET_RETRY 0
 #endif

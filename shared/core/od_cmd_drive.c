@@ -21,6 +21,9 @@
 #include "od_named_store.h"
 #include "od_reply.h"
 #include "od_xfer.h"
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
 #include "od_drive_etag.h"
 #include "od_drive_rect.h"
 #include "od_drive_subst.h"
@@ -356,6 +359,19 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
             return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, mode);
         }
         return nack(ctx, named_arm ? OD_ERR_DRIVE_STORE_REFUSED : OD_ERR_DRIVE_PANEL_BUSY, mode);
+    }
+#endif
+#if OD_CAP_STORE_WRITE
+    /* Refused before any claim check, which clears the displayed etag on a mismatch. */
+    if (od_store_write_active()) {
+        uint32_t claim;
+
+        if (!od_drive_etag_take(body.p[2], &tail, &claim) ||
+            !od_drive_rect_take(body.p[2], &tail, &rect, &has_rect) ||
+            (has_rect && claim == 0u)) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, mode);
+        }
+        return nack(ctx, OD_ERR_DRIVE_PANEL_BUSY, mode);
     }
 #endif
     err = od_drive_etag_check_claim(body.p[2], &tail, &prior_claimed);

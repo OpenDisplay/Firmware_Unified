@@ -636,7 +636,9 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
                 OD_STORE_FACTORY_RESET=1)
         endif()
         if(target STREQUAL "nordic_recovery")
-            target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_INITIALIZE=1)
+            target_sources(${flash_test} PRIVATE ../../shared/core/od_cmd_spi_raw.c)
+            target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_INITIALIZE=1
+                OD_CAP_STORE_WRITE=1)
         endif()
         if(target STREQUAL "nordic_adopt_ordered")
             target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1)

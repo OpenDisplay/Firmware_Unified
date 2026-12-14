@@ -550,6 +550,22 @@ static void test_auth_happy(void)
     g_sec.session_timeout_seconds = 5u;
     CHECK(sec2c_auth(&C, &BLE) == 0 && C.timeout_s == 60u);
 
+#if OD_CAP_STORE_INVENTORY
+    CASE("session peek reads the live session id and leaves an expired one for the pump");
+    {
+        uint8_t sid[16], peeked[16];
+        uint32_t now, remaining;
+        CHECK(od_sec2_session_snapshot(&BLE, sid, &now, &remaining));
+        CHECK(od_sec2_session_peek(&BLE, peeked) && memcmp(sid, peeked, 16u) == 0);
+        CHECK(!od_sec2_session_peek(&BLE2, peeked));
+        g_now_ms += 60000u;
+        CHECK(!od_sec2_session_peek(&BLE, peeked));
+        CHECK(fake_slot_loaded(0u) && fake_slot_loaded(1u));
+        g_now_ms -= 60000u;
+        CHECK(od_sec2_session_live(&BLE));
+    }
+#endif
+
     CASE("session lifetime: FE once it runs out");
     g_now_ms += 60000u;
     CHECK(send_sealed(CMD_REBOOT, NULL, 0u) == 1u);

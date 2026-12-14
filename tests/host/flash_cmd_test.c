@@ -66,6 +66,9 @@ static uint16_t s_reply_len;
 static unsigned s_reply_calls;
 static bool s_live = true;
 static bool s_sealed;
+#if OD_CAP_STORE_WRITE
+static bool s_session_expired;   /* the session outlived its lifetime; the pump has not run */
+#endif
 #if OD_STORE_SLIDESHOW
 static bool s_slideshow_claimed;
 #endif
@@ -76,6 +79,9 @@ static unsigned s_saves, s_reloads;
 static bool s_radio_retry;
 static const uint8_t s_frame[] = { 0xA5, 0x27 };
 static unsigned s_payload_reads, s_panel_starts;
+#if OD_CAP_STORE_WRITE
+static bool s_disconnect_at_barrier;
+#endif
 #else
 static bool s_barrier_blocks;
 #endif
@@ -155,6 +161,11 @@ enum od_sec2_state od_sec2_state(void)
 bool od_sec2_session_live(const od_reply_t *owner)
 {
     (void)owner;
+#if OD_CAP_STORE_WRITE
+    if (s_session_expired) {
+        return false;
+    }
+#endif
     return s_sealed;
 }
 
@@ -337,7 +348,17 @@ int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx
     return OD_HAL_SPI_OK;
 }
 void od_hal_delay_us(uint32_t us) { (void)us; }
-void od_msleep(int32_t ms) { (void)ms; }
+void od_msleep(int32_t ms)
+{
+    (void)ms;
+#if OD_CAP_STORE_WRITE
+    /* The END barrier's wait: the link drops there and cleanup waits for the next pump. */
+    if (s_disconnect_at_barrier) {
+        s_live = false;
+        opendisplay_pipe_on_connection_closed();
+    }
+#endif
+}
 bool od_boot_render_gate_busy(void) { return false; }
 void od_gpio_park(uint8_t pin) { (void)pin; }
 void od_gpio_configure_output(uint8_t pin, bool high) { (void)pin; (void)high; }
@@ -360,6 +381,15 @@ bool od_epd_cfg_select(uint8_t mode, od_epd_cfg_mode_t *out)
 { (void)mode; (void)out; CHECK(false); return false; }
 bool od_epd_cfg_begin_pass(uint8_t pass) { (void)pass; CHECK(false); return false; }
 void od_epd_cfg_raw_detach(void) { CHECK(false); }
+#if OD_CAP_STORE_WRITE
+/* The SPI raw handler is linked to show OPEN refused while an upload is bound; no raw I/O runs. */
+void od_epd_cfg_raw_cmd(const uint8_t *data, uint16_t len) { (void)data; (void)len; CHECK(false); }
+void od_epd_cfg_raw_data(const uint8_t *data, uint16_t len) { (void)data; (void)len; CHECK(false); }
+void od_epd_cfg_raw_busy(uint32_t timeout_ms, uint16_t *elapsed_ms_out, bool *still_busy_out)
+{ (void)timeout_ms; (void)elapsed_ms_out; (void)still_busy_out; CHECK(false); }
+void od_epd_cfg_raw_reset(uint8_t hold_ms) { (void)hold_ms; CHECK(false); }
+uint8_t od_epd_desc_diag(void) { return 0u; }
+#endif
 int od_epd_cfg_last_rc(void) { return 0; }
 bool od_display_partial_available(void) { return false; }
 od_display_rc_t od_display_begin_partial(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -1213,6 +1243,9 @@ int main(void)
 #endif
 #if !OD_STORE_ORDERED_NAV
     test_slideshow_sources(rp);
+#endif
+#if OD_CAP_STORE_WRITE
+    test_store_write(rp);
 #endif
 #if OD_STORE_ORDERED_NAV
     test_ordered_adoption(rp);

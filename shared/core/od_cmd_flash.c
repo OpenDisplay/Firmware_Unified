@@ -9,6 +9,9 @@
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
 #if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
 #include "od_named_store.h"
 #include "od_named_store_diag.h"
@@ -63,6 +66,13 @@ void od_cmd_flash_drop_closed_ble_arm(uint32_t live_tag)
         s_arm_slot = ARM_NONE;
     }
 }
+
+#if OD_CAP_STORE_WRITE
+bool od_cmd_flash_has_arm(const od_reply_t *owner)
+{
+    return s_arm_slot != ARM_NONE && owner->tag == s_arm_tag && owner->origin == s_arm_origin;
+}
+#endif
 #endif
 
 static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint16_t op)
@@ -338,6 +348,15 @@ od_cmd_result_t od_cmd_app_flash_detail(const od_cmd_ctx_t *ctx, od_span_t body)
 }
 #endif
 
+#if OD_CAP_STORE_WRITE
+/* A qualified upload holds its store whether or not the adapter reports it as storing. */
+static bool legacy_store_uploading(void)
+{
+    const od_store_binding_t *legacy = od_store_registry_legacy(od_store_inventory_app_registry());
+    return legacy != NULL && od_store_write_bound_to(legacy->id);
+}
+#endif
+
 static od_cmd_result_t ack_slot(const od_cmd_ctx_t *ctx, uint16_t op, uint8_t slot)
 {
     const uint8_t r[] = { RESP_ACK, (uint8_t)op, slot };
@@ -363,6 +382,9 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
     if (!od_span_valid(body) || body.n < 1u || !st->mounted ||
 #if !OD_IMGSTORE_GROUPS
         od_store_storing() ||
+#endif
+#if OD_CAP_STORE_WRITE
+        legacy_store_uploading() ||
 #endif
         (body.p[0] != FLASH_ERASE_ALL && body.p[0] >= st->slot_count)) {
 #if !OD_IMGSTORE_GROUPS
