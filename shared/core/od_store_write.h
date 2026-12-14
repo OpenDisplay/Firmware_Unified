@@ -49,8 +49,11 @@ typedef struct {
  *
  * Current reports, with reads only, whether the leased store is still the proven medium of this
  * lease. Shared code asks it before open, every write, commit and the release cleanup, and skips
- * the step when it is false; each of those hooks must also recheck continuity immediately before
- * it touches the medium, since the medium can change between the two calls.
+ * the step when it is false. Where the medium can be removed or swapped under a lease, each of
+ * those hooks must also recheck continuity immediately before it touches the medium, since it can
+ * change between the two calls. A target whose medium cannot be removed or swapped may trust the
+ * medium proven at acquire for the whole lease; a failed media operation then fails that step as
+ * an I/O error.
  *
  * Open is called once, after every guard passed, and prepares the slot for an ordinary
  * single-pass frame of frame_bytes. It may erase the slot's old content. Return zero or a wire

@@ -2103,6 +2103,34 @@ OD_IMGSTORE_CTX_API void od_imgstore_ctx_abort(od_imgstore_ctx_t *ctx)
     }
 }
 
+#if OD_RAW_STORE_CONTEXTS
+bool od_imgstore_ctx_written_crc(od_imgstore_ctx_t *ctx, uint32_t *crc_out)
+{
+    uint8_t buf[64];
+    uint32_t crc = 0u;
+
+    if (!ctx->writer.active) {
+        return false;
+    }
+    for (uint32_t addr = slot_addr(ctx, ctx->writer.index) + header_size(ctx);
+         addr < ctx->writer.addr; addr += sizeof buf) {
+        const uint32_t n = ctx->writer.addr - addr < sizeof buf ? ctx->writer.addr - addr
+                                                                : (uint32_t)sizeof buf;
+        if (!store_read(ctx, addr, buf, n)) {
+            return false;
+        }
+        crc = od_imgstore_crc32(crc, buf, n);
+    }
+    *crc_out = crc;
+    return true;
+}
+
+bool od_imgstore_written_crc(uint32_t *crc_out)
+{
+    return od_imgstore_ctx_written_crc(&s_store, crc_out);
+}
+#endif
+
 OD_IMGSTORE_CTX_API bool od_imgstore_ctx_read(od_imgstore_ctx_t *ctx, uint8_t index, uint32_t offset,
                                               od_mut_span_t dst)
 {

@@ -45,7 +45,8 @@ The default build (dual-slot MCUboot, SoftDevice erased) uses
 | `0x01000–0x0D000` | 48 KB | MCUboot. The Adafruit bootloader jumps here once the SoftDevice magic at `0x3004` is erased |
 | `0x0D000–0x7B000` | 440 KB | slot 0 (`mcuboot_primary`): `mcuboot_pad` plus the signed application |
 | `0x7B000–0xE9000` | 440 KB | slot 1 (`mcuboot_secondary`): BLE OTA target and rollback copy |
-| `0xE9000–0xF4000` | 44 KB | settings: config and bonds. Survives a serial-DFU update because it sits inside the bootloader's 40 KB `DFU_APP_DATA_RESERVED` span |
+| `0xE9000–0xF0000` | 28 KB | settings: config and bonds. Its first page is below the bootloader's 40 KB `DFU_APP_DATA_RESERVED` span (`0xEA000–0xF4000`); see `docs/UPGRADING.md` |
+| `0xF0000–0xF4000` | 16 KB | `od_records`: store evidence and slideshow preference, used only by the qualified-store test build (`CONFIG_OD_NORDIC_STORE_QUALIFIED`). Inside the preserved span, outside settings |
 | `0xF4000–0x100000` | 48 KB | Adafruit bootloader (read-only). The EN04 has no UF2 drive, so this is the only USB recovery path. Never erase it |
 
 The Adafruit-only build (`OD_NRF52840_MCUBOOT=0`) uses Zephyr's `nrf52840_partition_uf2_sdv7.dtsi`:

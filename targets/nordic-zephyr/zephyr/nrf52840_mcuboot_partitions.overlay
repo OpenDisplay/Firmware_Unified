@@ -51,12 +51,19 @@
 			reg = <0x0007B000 0x0006E000>;
 		};
 
-		/* 44 kB, ending exactly at the bootloader so it stays inside the 40 kB
-		 * DFU_APP_DATA_RESERVED span the bootloader preserves across a serial-DFU update.
-		 */
+		/* Settings NVS: its two sectors start at 0xE9000. */
 		storage_partition: partition@e9000 {
 			label = "storage";
-			reg = <0x000E9000 0x0000B000>;
+			reg = <0x000E9000 0x00007000>;
+		};
+
+		/* Store evidence and slideshow preference, ending at the bootloader inside the 40 kB
+		 * DFU_APP_DATA_RESERVED span it preserves across a serial-DFU update. Outside settings
+		 * so that a settings purge or erase leaves them intact.
+		 */
+		od_records_partition: partition@f0000 {
+			label = "od-records";
+			reg = <0x000F0000 0x00004000>;
 		};
 
 		/* Described so nothing is ever placed over it. Erasing this is the one change this

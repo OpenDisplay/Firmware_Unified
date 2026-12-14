@@ -2,8 +2,8 @@
  * (od_carrier_pins_declared()), which shares the switched panel rail.
  *
  * Built only with CONFIG_OD_CARRIER_NOR. It owns power, pins and the part's state across rail
- * restores; it issues no program or erase, and reads only through od_carrier_nor_read(). It
- * never drives the part through od_hal_spi or
+ * restores; it issues no program or erase, and reads only through od_carrier_nor_read(). Outside
+ * an open session (see od_carrier_nor_lend()) it never drives the part through od_hal_spi or
  * the legacy FlashConfig power-down: both leave CS driven high, which would push an unpowered part
  * above its supply. Its own close disconnects all four pins. (A config that also names the part
  * in a legacy FlashConfig is trusted as written.)
@@ -89,6 +89,20 @@ bool od_carrier_nor_identity(uint8_t id[3]);
  * False, reading nothing, otherwise, beyond the part's JEDEC capacity, or once an abort has
  * been requested. Issues nothing that writes. */
 bool od_carrier_nor_read(uint32_t addr, uint8_t *dst, uint32_t len);
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* The part's 128-bit factory unique ID (4Bh, four dummy bytes), read twice and required equal,
+ * in an open session whose restore succeeded, with WIP clear and the JEDEC bytes read again
+ * equal to the restore's. False for all-00 or all-FF. */
+bool od_carrier_nor_unique_id(uint8_t uid[16]);
+
+/* Lend the open session's pins to another transport (od_store_nordic.c drives program and
+ * erase through od_flash_nor on them) for its next transaction. True only while the session is
+ * open, its restore identity holds at the current rail power epoch, no abort is pending and
+ * storage I/O is admitted; it also counts as session activity for the idle close. Close parks
+ * the pins whatever the borrower left driven. */
+bool od_carrier_nor_lend(void);
+#endif
 
 #ifdef __cplusplus
 }

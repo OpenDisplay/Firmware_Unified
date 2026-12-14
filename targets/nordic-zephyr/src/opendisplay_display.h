@@ -20,6 +20,11 @@ void opendisplay_display_request_boot(void);
 bool opendisplay_display_config_busy(void);
 void opendisplay_display_service(void);
 void opendisplay_display_park_pins(void);
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* One full-frame draw of the qualified display's staged image (od_store_nordic_staged_read()),
+ * refreshed only if od_store_nordic_staged_verified(), blocking until the refresh completes. */
+bool opendisplay_display_draw_staged(uint32_t len);
+#endif
 
 #ifdef __cplusplus
 }
