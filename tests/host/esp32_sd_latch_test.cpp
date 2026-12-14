@@ -186,7 +186,6 @@ int main(int argc, char **argv)
     pins[detect].level = 1;
     uint32_t generation = 1u;
 
-    assert(!od_sd_guard_socket_qualified(socket));
     if (argc > 1 && std::strcmp(argv[1], "foreign-service") == 0) {
         foreign_service = true;
         assert(!od_sd_guard_latch_arm(socket, generation));

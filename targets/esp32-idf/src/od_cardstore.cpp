@@ -15,6 +15,12 @@
 #include "od_slideshow.h"
 #include "od_watchdog_app.h"
 #include "od_xfer.h"
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#include "od_store_qualified_esp.h"
+#endif
 
 namespace {
 constexpr uint32_t kIoChunk = 4096u;
@@ -43,6 +49,9 @@ uint32_t s_changes;
 bool s_cache_valid;
 
 bool read_slot(uint8_t index, od_store_slot_t &slot);
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+bool card_blocked();
+#endif
 
 void invalidate()
 {
@@ -122,6 +131,10 @@ bool open_card(od_sd_mount_intent intent, bool *no_store = nullptr)
                       static_cast<uint32_t>(std::min<uint64_t>(capacity, UINT32_MAX))};
         }
     }
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+    // A quarantined card stays mounted for its own evidence but offers no slots to anyone.
+    if (card_blocked()) s_info = kUnmounted;
+#endif
 #if OD_CAP_SLIDESHOW
     // The same FAT volume can hold a replacement for the panel slot.
     const uint8_t panel_slot = od_slideshow_panel_slot();
@@ -392,6 +405,16 @@ bool abort_upload()
            !s_file_close_failed && !od_sd_esp_io_failed();
 }
 
+// A bound qualified upload ends through its own lease, which sees the lost card on its next step.
+bool replaceable_transfer()
+{
+#if OD_CAP_STORE_WRITE
+    return !od_store_write_active();
+#else
+    return true;
+#endif
+}
+
 void forget_mount()
 {
     delete s_file;
@@ -411,7 +434,7 @@ void od_cardstore_discard_unmount()
     s_tried_mount = s_access != 0u;
     s_info = kUnmounted;
     invalidate();
-    if (uploading && !s_discard_keeps_transfer) od_xfer_replace_active();
+    if (uploading && !s_discard_keeps_transfer && replaceable_transfer()) od_xfer_replace_active();
 }
 
 bool od_cardstore_before_unmount()
@@ -426,7 +449,7 @@ bool od_cardstore_before_unmount()
     forget_mount();
     if (!closed) s_tried_mount = s_access != 0u;
     // End the wire transfer before a panel session can receive its DATA or END.
-    if (uploading) od_xfer_replace_active();
+    if (uploading && replaceable_transfer()) od_xfer_replace_active();
     return closed;
 }
 
@@ -650,3 +673,231 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
     observe(index, ok ? &slot : nullptr);
     return ok;
 }
+
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+namespace {
+// Counts the managed slot names under /OD; false when the directory cannot be read.
+bool count_managed_files(unsigned &count)
+{
+    const Path root;
+    FF_DIR dir;
+    FILINFO entry;
+    count = 0u;
+    FRESULT result = f_opendir(&dir, root.name);
+    if (missing(result)) return current_card();
+    if (result != FR_OK) return false;
+    while ((result = f_readdir(&dir, &entry)) == FR_OK && entry.fname[0] != '\0') {
+        count += slot_index(entry) >= 0;
+    }
+    const FRESULT closed = f_closedir(&dir);
+    return result == FR_OK && closed == FR_OK && current_card();
+}
+
+// The mounted card as qualified evidence: its card ID, size and the layout it is read under.
+// The FAT serial is part of the layout, so a reformatted card is a different layout.
+bool describe(od_cardstore_medium &out)
+{
+    if (s_drive == nullptr || !od_sd_esp_card_identity(out.id)) return false;
+    od_sd_esp_volume(out.capacity, out.serial);
+    out.changes = od_sd_esp_card_changes();
+    uint32_t layout = 0u;
+    if (s_size != 0u) {
+        uint8_t serial[4];
+        for (unsigned i = 0; i < 4u; ++i) serial[i] = static_cast<uint8_t>(out.serial >> (8u * i));
+        layout = od_config_store_crc32_update(0u, s_expected, sizeof s_expected);
+        layout = od_config_store_crc32_update(layout, serial, sizeof serial);
+    }
+    out.layout = layout;
+    out.frame_bytes = s_info.mounted ? s_size : 0u;
+    out.slot_count = s_info.slot_count;
+    out.compatible = s_info.mounted;
+    out.guarded = guarded();
+    return true;
+}
+
+bool card_blocked()
+{
+    od_cardstore_medium medium = {};
+    if (!describe(medium)) return true;
+    return od_store_qualified_esp_card_blocked(medium);
+}
+
+// Set while the open card is closed for a panel handoff. Any later mount must be the same card,
+// by card ID, size and FAT serial; a different one breaks the hold for good.
+bool s_handed_off;
+bool s_handoff_broken;
+uint32_t s_handoff_changes;
+od_cardstore_medium s_held_medium;
+
+bool same_held_card()
+{
+    od_cardstore_medium now = {};
+    return describe(now) && std::memcmp(now.id, s_held_medium.id, sizeof now.id) == 0 &&
+           now.capacity == s_held_medium.capacity && now.serial == s_held_medium.serial &&
+           now.layout == s_held_medium.layout;
+}
+} // namespace
+
+od_cardstore_open od_cardstore_medium_open(od_sd_mount_intent intent, od_cardstore_medium &out)
+{
+    if (od_cardstore_storing()) return od_cardstore_open::Busy;
+    od_cardstore_wake();
+    s_handed_off = s_handoff_broken = false;
+    const bool guard = intent != od_sd_mount_intent::ReadOnly;
+    bool no_store = false;
+    const bool opened = open_card(intent, &no_store);
+    if (!opened || (guard && !guarded()) || !describe(out)) {
+        if (s_drive != nullptr && guarded() && !current_card()) discard_card();
+        od_cardstore_sleep();
+        return !opened && no_store ? od_cardstore_open::Absent : od_cardstore_open::Failed;
+    }
+    s_held_medium = out;
+    return od_cardstore_open::Ok;
+}
+
+bool od_cardstore_medium_current()
+{
+    if (s_handed_off) {
+        // Any removal detected since the handoff ends the hold for good, even for the same card.
+        if (s_handoff_broken || od_sd_esp_card_changes() != s_handoff_changes ||
+            (s_drive != nullptr && !same_held_card())) {
+            s_handoff_broken = true;
+            return false;
+        }
+        // Unmounted, nothing can be read from any card; the next mount is checked above.
+        if (s_drive == nullptr) return true;
+    }
+    if (s_drive == nullptr || s_file_close_failed) return false;
+    return guarded() ? current_card() : od_sd_esp_mounted_present();
+}
+
+bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out)
+{
+    if (!s_handed_off) return od_cardstore_medium_current() && od_cardstore_slot(index, out);
+    // Mount again only to prove the card and read; the panel gets the bus back afterwards.
+    if (s_handoff_broken || (s_drive == nullptr && !open_card(od_sd_mount_intent::ReadOnly))) return false;
+    const bool read = od_cardstore_medium_current() && od_cardstore_slot(index, out) &&
+                      od_cardstore_medium_current();
+    return close_card() && read;
+}
+
+bool od_cardstore_medium_continuous()
+{
+    if (!s_handed_off) return od_cardstore_medium_current();
+    if (!od_cardstore_medium_current()) return false;
+    // Between detect polls: the socket must still report a card now.
+    if (!od_sd_esp_card_present_now()) {
+        s_handoff_broken = true;
+        return false;
+    }
+    return true;
+}
+
+bool od_cardstore_medium_handoff()
+{
+    if (s_handed_off || od_cardstore_storing() || !od_cardstore_medium_current()) return false;
+    const uint32_t changes = od_sd_esp_card_changes();
+    if (!close_card()) return false;
+    s_handed_off = true;
+    s_handoff_changes = changes;
+    return true;
+}
+
+bool od_cardstore_medium_close()
+{
+    bool ok = od_cardstore_medium_current();
+    if (!ok && !s_handed_off && s_drive != nullptr && guarded()) discard_card();
+    s_handed_off = s_handoff_broken = false;
+    if (--s_access == 0u && !od_cardstore_storing()) ok = close_card() && ok;
+    return ok;
+}
+
+void od_cardstore_medium_discard()
+{
+    if (s_drive != nullptr) discard_card(true);
+}
+
+uint8_t od_cardstore_medium_check(uint8_t index)
+{
+    if (s_drive == nullptr || !guarded() || !current_card()) return 2u;
+    const Path path(index);
+    FILINFO entry;
+    const FRESULT stat = f_stat(path.name, &entry);
+    if (!current_card()) return 2u;
+    if (missing(stat)) return 0u;
+    if (stat != FR_OK) return 2u;
+    return (entry.fattrib & AM_DIR) != 0u ? 1u : 0u;
+}
+
+bool od_cardstore_medium_erase(uint8_t index)
+{
+    return s_drive != nullptr && guarded() && !od_cardstore_storing() &&
+           index < s_info.slot_count && remove_file(index) && current_card();
+}
+
+bool od_cardstore_medium_erase_all()
+{
+    if (s_drive == nullptr || !guarded() || od_cardstore_storing() || !scan_slots(true)) return false;
+    std::memset(s_candidates, 0, sizeof s_candidates);
+    return current_card();
+}
+
+int od_cardstore_medium_holds_images()
+{
+    unsigned count;
+    if (s_drive == nullptr || !count_managed_files(count)) return -1;
+    return count != 0u ? 1 : 0;
+}
+
+bool od_cardstore_medium_scrub()
+{
+    if (s_drive == nullptr || !guarded() || od_cardstore_storing()) return false;
+    invalidate();
+    unsigned left;
+    const bool scrubbed = scan_slots(true, true) && count_managed_files(left) && left == 0u &&
+                          !od_sd_esp_io_failed();
+    if (scrubbed) std::memset(s_candidates, 0, sizeof s_candidates);
+    return scrubbed;
+}
+
+#if OD_CAP_STORE_WRITE
+bool od_cardstore_medium_publish(uint32_t *digest_out)
+{
+    if (!od_cardstore_storing() || !guarded()) return false;
+    const uint8_t index = s_upload;
+    uint8_t header[OD_ODF_HEADER_SIZE];
+    std::memcpy(header, s_expected, sizeof header);
+    for (unsigned i = 0; i < 4u; ++i) {
+        header[20 + i] = static_cast<uint8_t>(s_crc >> (8u * i));
+    }
+    const uint8_t incomplete[OD_ODF_HEADER_SIZE] = {};
+    // Everything but the VALID header reaches the card first: a card lost before the header's
+    // sync never holds a VALID header over incomplete data.
+    const bool staged = s_written == s_size && seek(0u) && write_bytes(incomplete, sizeof incomplete) &&
+                        f_sync(s_file) == FR_OK && seek(0u) && !od_sd_esp_io_failed() && current_card();
+    UINT wrote = 0;
+    const bool published = staged && f_write(s_file, header, sizeof header, &wrote) == FR_OK &&
+                           wrote == sizeof header && f_sync(s_file) == FR_OK && !od_sd_esp_io_failed() &&
+                           current_card();
+    if (staged && !published && current_card()) {
+        (void)(seek(0u) && write_bytes(incomplete, sizeof incomplete) && f_sync(s_file) == FR_OK);
+    }
+    const bool closed = !od_sd_esp_io_failed() && close_file() == FR_OK;
+    if (!closed || !current_card() || !end_upload(published, closed)) {
+        discard_card(true);
+        return false;
+    }
+    // Success is a reread VALID slot carrying this digest; anything less is removed again.
+    od_store_slot_t slot;
+    bool verified = published && read_slot(index, slot) && slot.state == OD_SLOT_VALID &&
+                    slot.digest == s_crc && current_card();
+    if (published && !verified && current_card()) (void)remove_file(index, RemoveMode::Cleanup);
+    observe(index, verified ? &slot : nullptr);
+    verified = close_card() && verified;
+    if (!verified) return false;
+    if (digest_out != nullptr) *digest_out = s_crc;
+    return true;
+}
+#endif
+
+#endif

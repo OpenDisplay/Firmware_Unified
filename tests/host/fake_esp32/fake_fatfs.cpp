@@ -10,21 +10,33 @@
 #include <cassert>
 #include <cstring>
 
-void od_claim_mode_tick_wait(void) {}
+namespace fake_fatfs {
+void (*on_tick_wait)();
+}
+
+void od_claim_mode_tick_wait(void)
+{
+    if (fake_fatfs::on_tick_wait != nullptr) fake_fatfs::on_tick_wait();
+}
 
 namespace fake_fatfs {
 Volume *inserted;
 uint32_t changes;
 unsigned mounts, opens, directory_reads, abandoned_files;
 bool fail_finish;
-unsigned fail_call, short_read_call, call_count;
+unsigned fail_call, short_read_call, call_count, continuity_checks;
 unsigned ignored_unlink_error_call, ignored_read_error_call;
 void (*on_header_read)();
 void (*on_payload_read)();
 void (*on_create_error)();
+void (*on_call)(const char *name);
+void (*on_mount)();
+void (*on_write)(const uint8_t *src, size_t len, size_t pos);
 std::vector<std::string> calls;
 #if OD_SD_TRANSACTION_GUARD
-bool guard_enabled, guard_unavailable;
+bool guard_enabled, guard_unavailable, panel_busy, panel_warm;
+bool latch_unavailable, latch_armed, latch_edge, lease_open;
+unsigned latch_arms;
 unsigned loss_call, loss_after_call, partial_create_call, discards;
 Volume *replacement;
 std::vector<od_sd_mount_intent> intents, call_intents;
@@ -57,11 +69,13 @@ bool call(const char *name, bool mutating = false)
     assert(mounted != nullptr);
     calls.emplace_back(name);
     ++call_count;
+    if (on_call != nullptr) on_call(name);
 #if OD_SD_TRANSACTION_GUARD
     assert(!mutating || !guard_enabled || guarded);
     call_intents.push_back(mount_intent);
     if (loss_call == call_count) remove_card();
     if (guarded && !od_sd_esp_check_continuity()) return false;
+    --continuity_checks;
     if (loss_after_call == call_count) {
         remove_card();
         return true;
@@ -117,9 +131,15 @@ void reset()
     fail_call = short_read_call = call_count = 0;
     ignored_unlink_error_call = ignored_read_error_call = 0;
     on_header_read = on_payload_read = on_create_error = nullptr;
+    on_call = nullptr;
+    on_mount = nullptr;
+    on_write = nullptr;
+    on_tick_wait = nullptr;
     calls.clear();
 #if OD_SD_TRANSACTION_GUARD
-    guard_enabled = guard_unavailable = false;
+    guard_enabled = guard_unavailable = panel_busy = panel_warm = false;
+    latch_unavailable = latch_armed = latch_edge = lease_open = false;
+    latch_arms = 0u;
     loss_call = loss_after_call = partial_create_call = discards = 0u;
     replacement = nullptr;
     intents.clear();
@@ -134,6 +154,7 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
 {
     assert(!owns_bus());
     ++mounts;
+    if (on_mount != nullptr) on_mount();
 #if OD_SD_TRANSACTION_GUARD
     intents.push_back(intent);
     const bool require_guard = guard_enabled && intent != od_sd_mount_intent::ReadOnly;
@@ -183,6 +204,7 @@ bool od_sd_esp_guarded()
 
 bool od_sd_esp_check_continuity()
 {
+    ++continuity_checks;
 #if OD_SD_TRANSACTION_GUARD
     if (od_sd_esp_guarded()) {
         poisoned |= changes != guard_changes || inserted != mounted || io_failed;
@@ -261,6 +283,42 @@ bool od_sd_esp_mounted_present()
     return owns_bus() && mounted == inserted;
 }
 uint32_t od_sd_esp_card_changes() { return changes; }
+#if OD_SD_TRANSACTION_GUARD
+bool od_sd_esp_panel_owns_bus() { return panel_busy; }
+bool od_sd_esp_panel_held() { return panel_busy || panel_warm; }
+bool od_sd_esp_lease_latch_current()
+{
+    // A removal is seen from the pin level; a swap only through its edge, which a test sets.
+    latch_edge = latch_edge || inserted == nullptr;
+    return lease_open && (!latch_armed || !latch_edge);
+}
+bool od_sd_esp_card_present_now() { return latch_armed ? od_sd_esp_lease_latch_current() : inserted != nullptr; }
+bool od_sd_esp_lease_latch_arm()
+{
+    if (lease_open) return od_sd_esp_lease_latch_current();
+    if (!guard_enabled || mounted != nullptr) return false;
+    lease_open = true;
+    latch_edge = false;
+    if (latch_unavailable) return true;
+    latch_armed = true;
+    ++latch_arms;
+    return inserted != nullptr;
+}
+bool od_sd_esp_lease_latch_release()
+{
+    lease_open = latch_armed = false;
+    return true;
+}
+
+bool od_sd_esp_card_identity(uint8_t (&id)[16])
+{
+    if (!owns_bus() || mounted != inserted) return false;
+    std::memset(id, 0, sizeof id);
+    id[0] = 'S';
+    id[15] = mounted->cid;
+    return true;
+}
+#endif
 
 FRESULT f_stat(const char *name, FILINFO *info)
 {
@@ -343,6 +401,7 @@ FRESULT f_write(FIL *file, const void *src, UINT bytes, UINT *written)
     *written = 0;
     if (!call("write", true)) return FR_DISK_ERR;
     assert(file->write);
+    if (on_write != nullptr) on_write(static_cast<const uint8_t *>(src), bytes, file->pos);
     auto &data = static_cast<File *>(file->entry)->data;
     const size_t end = std::min(file->pos + static_cast<size_t>(bytes), data.size() + room());
     *written = end - file->pos;

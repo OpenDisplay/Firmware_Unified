@@ -3,7 +3,10 @@
 
 struct sdmmc_command_t;
 struct sdmmc_host_t { int slot; esp_err_t (*do_transaction)(int, sdmmc_command_t *); };
-struct sdmmc_card_t { struct { int sector_size; uint32_t capacity; } csd; };
+struct sdmmc_card_t {
+    struct { int sector_size; uint32_t capacity; } csd;
+    struct { int mfg_id, oem_id; char name[8]; int revision, serial, date; } cid;
+};
 struct sdmmc_command_t {
     unsigned opcode, flags, timeout_ms;
     void *data;

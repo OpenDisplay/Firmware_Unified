@@ -73,12 +73,52 @@ if(DEFINED OD_PARTITION_CSV)
     endif()
 endif()
 
+# The store coexistence test build keeps its store evidence in a partition of its own.
+set(OD_STORES_PARTITION_CSV "partitions/default_16MB_stores.csv")
+set(_od_store_coexistence FALSE)
+if(OD_ESP32_STORE_COEXISTENCE)
+    set(_od_store_coexistence TRUE)
+    if(NOT OD_PARTITION_CSV STREQUAL "partitions/default_16MB.csv")
+        message(FATAL_ERROR "od: the store coexistence build needs a 16 MB default layout")
+    endif()
+    set(SDKCONFIG_DEFAULTS "${SDKCONFIG_DEFAULTS};${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 if(NOT DEFINED PROJECT_VER)
     set(PROJECT_VER "3.0.0")
 endif()
 project(opendisplay)
+
+# A saved sdkconfig outranks SDKCONFIG_DEFAULTS, so a build directory configured once for the
+# coexistence build keeps its partition table when reconfigured without the flag, and the other
+# way round. The table that takes effect, resolved as ESP-IDF resolves it and judged by whether
+# it holds the odstore partition, must match the flag of this configure.
+set(_od_effective_csv "")
+if(CONFIG_PARTITION_TABLE_CUSTOM)
+    get_filename_component(_od_effective_csv "${CONFIG_PARTITION_TABLE_FILENAME}" ABSOLUTE
+                           BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+set(_od_has_odstore FALSE)
+if(_od_effective_csv AND EXISTS "${_od_effective_csv}")
+    file(STRINGS "${_od_effective_csv}" _od_odstore_rows REGEX "^[ \t]*odstore[ \t]*,")
+    if(_od_odstore_rows)
+        set(_od_has_odstore TRUE)
+    endif()
+endif()
+if(_od_store_coexistence AND NOT _od_has_odstore)
+    message(FATAL_ERROR
+        "od: the store coexistence build needs ${OD_STORES_PARTITION_CSV}, but ${SDKCONFIG} selects "
+        "${CONFIG_PARTITION_TABLE_FILENAME}, which has no odstore partition. Use a build directory "
+        "of its own.")
+endif()
+if(NOT _od_store_coexistence AND _od_has_odstore)
+    message(FATAL_ERROR
+        "od: ${SDKCONFIG} selects ${CONFIG_PARTITION_TABLE_FILENAME}, which holds the store "
+        "coexistence partition odstore, without -DOD_ESP32_STORE_COEXISTENCE=ON. Use a build "
+        "directory of its own.")
+endif()
 
 # ---------------------------------------------------------------------------------------
 # The merged single-file image, built automatically with everything else.

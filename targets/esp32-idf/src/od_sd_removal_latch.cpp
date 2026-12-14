@@ -17,11 +17,6 @@ void note_removal(void *)
 }
 }
 
-bool od_sd_guard_socket_qualified(const FlashConfig &)
-{
-    return false;
-}
-
 bool od_sd_guard_latch_pin_available(const FlashConfig &socket)
 {
     const uint8_t pin = socket.card_detect_pin;

@@ -45,6 +45,24 @@ void od_sd_esp_discard_for_power_cut();
 #endif
 bool od_sd_esp_guard_quiesce();
 void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial);
+#if OD_SD_TRANSACTION_GUARD
+/* A panel transfer, session or refresh holds the shared bus; a mount now would force it off. */
+bool od_sd_esp_panel_owns_bus();
+/* As above, or the panel is powered idle: a mount now would send it to sleep. */
+bool od_sd_esp_panel_held();
+/* The socket reports a card at this moment; true without a detect pin. Touches no bus. */
+bool od_sd_esp_card_present_now();
+/* A display lease, opened before its first mount with no mount open. Where the detect pin has a
+ * removal latch, the lease arms it and holds it across later read mounts and the panel's use of
+ * the bus until release, and current is false once any removal edge was seen since arming; without
+ * one, current stays true and the caller relies on the card ID and detect samples. Main task
+ * only. */
+bool od_sd_esp_lease_latch_arm();
+bool od_sd_esp_lease_latch_current();
+bool od_sd_esp_lease_latch_release();
+/* The mounted card's CID fields, the card's own identity. False with no usable mount. */
+bool od_sd_esp_card_identity(uint8_t (&id)[16]);
+#endif
 bool od_sd_esp_io_failed();
 bool od_sd_esp_mounted_present();
 bool od_sd_esp_transaction_active();

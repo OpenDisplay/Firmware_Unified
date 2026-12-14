@@ -54,11 +54,19 @@ static od_imgstore_ctx_t s_store;
 static bool s_transfer_active;
 #endif
 
+#if !OD_RAW_STORE_CONTEXTS && OD_CAP_SLIDESHOW && OD_CAP_STORE_INVENTORY
+/* With a store registry the partition is the slideshow's source only when mounted as one. */
+static bool s_observed = true;
+#endif
+
 #if OD_RAW_STORE_CONTEXTS || OD_CAP_SLIDESHOW
 static bool legacy_store(const od_imgstore_ctx_t *ctx)
 {
 #if OD_RAW_STORE_CONTEXTS
     return ctx == &s_store;
+#elif OD_CAP_STORE_INVENTORY
+    (void)ctx;
+    return s_observed;
 #else
     (void)ctx;
     return true;
@@ -1428,6 +1436,9 @@ static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
         transfer_release();
         memset(&ctx->writer, 0, sizeof ctx->writer);
     }
+#if !OD_RAW_STORE_CONTEXTS && OD_CAP_SLIDESHOW && OD_CAP_STORE_INVENTORY
+    s_observed = observe_legacy;
+#endif
 
     if (!allow_format && slot_payload_max == 0u) {
         goto cleanup;
