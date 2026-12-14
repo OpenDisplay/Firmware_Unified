@@ -71,6 +71,13 @@ od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
 bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                        uint32_t slot_payload_max);
 
+#if OD_STORE_REGISTRY
+/* Mount only a compatible superblock. Publish legacy slideshow observations only
+ * when raw is the selected legacy store. */
+bool od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                                uint32_t slot_payload_max, bool observe_legacy);
+#endif
+
 void od_imgstore_unmount(void);
 
 const od_imgstore_info_t *od_imgstore_status(void);

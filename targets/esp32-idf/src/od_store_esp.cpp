@@ -36,12 +36,17 @@ static constexpr od_store_binding_t kBindings[] = {
 #endif
 };
 static od_store_registry_t s_registry;
+static constexpr od_store_info_t kOffline = {};
+static constexpr od_store_info_t kOfflineCard = {false, 0, OD_FLASH_BACKEND_SD_CARD, 0, 0};
 static od_sd_record_result_t s_card_selection;
 #else
 enum class StoreBackend : bool { Partition, Card };
 static StoreBackend s_backend = StoreBackend::Partition;
 #endif
 static uint32_t s_frame_size;
+#if OD_ESP32_STORE_COEXISTENCE
+static bool s_partition_ready;
+#endif
 
 static inline StoreBackend legacy_backend()
 {
@@ -56,6 +61,9 @@ static inline StoreBackend legacy_backend()
 #endif
         return StoreBackend::CardUnavailable;
     }
+#if OD_ESP32_STORE_COEXISTENCE
+    if (!s_partition_ready) return StoreBackend::Unavailable;
+#endif
     return binding != nullptr && binding->kind == OD_STORE_KIND_INTERNAL
         ? StoreBackend::Partition : StoreBackend::Unavailable;
 #else
@@ -94,6 +102,21 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
 #else
     s_backend = sd_selection == OD_SD_RECORD_NONE ? StoreBackend::Partition : StoreBackend::Card;
 #endif
+#if OD_ESP32_STORE_COEXISTENCE
+    const auto *display = config.loaded && config.display_count != 0u ? &config.displays[0] : nullptr;
+    uint8_t odf[OD_ODF_HEADER_SIZE];
+    const bool valid_layout = display != nullptr && frame_size != 0u &&
+        od_odf_build(display, 0u, od_mut_span_make(odf, sizeof odf));
+    const uint32_t identity = valid_layout ? od_odf_identity_crc(od_span_make(odf, sizeof odf)) : 0u;
+    const bool partition_selected = sd_selection == OD_SD_RECORD_NONE &&
+        od_store_registry_legacy(&s_registry) != nullptr;
+    // A refused mount can leave a busy backend intact. Only a mount for this layout is visible.
+    s_partition_ready = od_imgstore_mount_existing(nullptr, identity, valid_layout ? frame_size : 0u,
+                                                   partition_selected);
+    if (sd_selection != OD_SD_RECORD_NONE) {
+        od_cardstore_reload(display, frame_size, retained);
+    }
+#else
     if (sd_selection != OD_SD_RECORD_NONE) {
         od_cardstore_reload(config.display_count != 0u ? &config.displays[0] : nullptr, frame_size,
                             retained);
@@ -111,7 +134,27 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
         }
     }
     od_imgstore_unmount();
+#endif
 }
+
+#if OD_ESP32_STORE_COEXISTENCE
+const od_store_registry_t *od_store_esp_registry()
+{
+    return &s_registry;
+}
+
+bool od_store_esp_status(uint8_t store_id, od_store_info_t &status)
+{
+    const auto *binding = od_store_registry_find(&s_registry, store_id);
+    if (binding == nullptr) return false;
+    if (binding->kind == OD_STORE_KIND_INTERNAL) {
+        status = s_partition_ready ? *od_imgstore_status() : kOffline;
+    } else {
+        status = legacy_backend() == StoreBackend::Card ? *od_cardstore_status() : kOfflineCard;
+    }
+    return true;
+}
+#endif
 
 bool od_store_esp_erase_partition(void)
 {
@@ -149,8 +192,6 @@ const od_store_info_t *od_store_status(void)
     const StoreBackend backend = legacy_backend();
     if (backend == StoreBackend::Card) return od_cardstore_status();
 #if OD_STORE_REGISTRY
-    static constexpr od_store_info_t kOffline = {};
-    static constexpr od_store_info_t kOfflineCard = {false, 0, OD_FLASH_BACKEND_SD_CARD, 0, 0};
     if (backend == StoreBackend::CardUnavailable) return &kOfflineCard;
     if (backend == StoreBackend::Unavailable) return &kOffline;
 #endif

@@ -234,6 +234,19 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND DEFINED OD_SEC2_TEST_CM_WINDOW_MS)
     endif()
 endif()
 
+# Bench build: idf.py -DOD_BOARD=<board> -DOD_ESP32_STORE_COEXISTENCE=ON build
+set(OD_STORE_COEXISTENCE_DEFINES "")
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND OD_ESP32_STORE_COEXISTENCE)
+    unset(OD_ESP32_STORE_COEXISTENCE CACHE)
+    if(DEFINED ENV{OD_FW_VERSION} OR DEFINED ENV{CI})
+        message(FATAL_ERROR "od: ESP32 store coexistence is a test-only build")
+    endif()
+    list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    list(APPEND OD_STORE_COEXISTENCE_DEFINES
+         OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+    message(STATUS "od: ESP32 store coexistence test build")
+endif()
+
 idf_component_register(
     SRCS ${OD_APP_SOURCES}
     INCLUDE_DIRS
@@ -334,6 +347,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ${OD_BOARD_DEFINES}
     ${OD_FACTORY_DEFINES}
     ${OD_SEC2_TRACE_DEFINES}
+    ${OD_STORE_COEXISTENCE_DEFINES}
     OD_XFER_DIRECT_AUTO_END=0
     # This target has no tag. It must be set HERE, with the commit that adds od_nfc.c to the
     # aggregate: od_core_reset() names od_nfc_reset(), so the machine is linked from that moment
