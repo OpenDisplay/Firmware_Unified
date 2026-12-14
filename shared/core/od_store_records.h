@@ -85,6 +85,14 @@ od_store_record_access_t od_store_records_lookup(const od_store_records_t *recor
                                                 const od_store_evidence_t *current,
                                                 uint64_t *nonce_out);
 
+/* Structural validation of identity and bounds. The adapter supplies live proof. */
+bool od_store_records_evidence_valid(const od_store_evidence_t *current);
+
+/* Check adoption and capacity with the same loaded record used for publication.
+ * Keep the record serialized between this check and adoption. */
+od_store_record_result_t od_store_records_adopt_check(const od_store_records_t *records,
+                                                    const od_store_evidence_t *current);
+
 /* For explicit owner adoption, after independent read-only qualification and authorization.
  * A successful commit allocates a fresh nonce. No publication on a refused admission. */
 od_store_record_result_t od_store_records_adopt(od_store_records_t *records,

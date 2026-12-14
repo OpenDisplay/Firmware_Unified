@@ -96,6 +96,15 @@
 #if OD_STORE_FACTORY_RESET && !OD_STORE_RECORDS
 #error "Multi-store factory reset requires durable store records"
 #endif
+/* Explicit owner adoption requires qualified inventory and durable physical reset.
+ * OD_SEC2 defaults to 1 in od_cfg_policy.h. */
+#ifndef OD_CAP_STORE_ADOPT
+#define OD_CAP_STORE_ADOPT 0
+#endif
+#if OD_CAP_STORE_ADOPT && \
+    (!OD_CAP_STORE_INVENTORY || !OD_STORE_FACTORY_RESET || (defined(OD_SEC2) && !OD_SEC2))
+#error "Store adoption requires qualified inventory, physical reset and SEC2"
+#endif
 #ifndef OD_CAP_STORE_RESET_RETRY
 #define OD_CAP_STORE_RESET_RETRY 0
 #endif

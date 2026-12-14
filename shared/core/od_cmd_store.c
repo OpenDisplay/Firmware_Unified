@@ -7,6 +7,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_store_adopt.h"
 #include "od_store_display.h"
 
 #if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
@@ -41,6 +42,9 @@ typedef struct {
     uint64_t proof;
     uint64_t token;
     uint8_t id;
+#if OD_CAP_STORE_ADOPT
+    bool adopt_offered;
+#endif
 } issued_binding_t;
 
 /* The dispatcher admits one owner. SEC2 can replace its session on the same BLE link. */
@@ -137,7 +141,7 @@ static uint64_t issue_binding(const od_store_registry_t *registry, uint8_t id, u
         }
         s_token = initial - 1u;
     }
-    *binding = (issued_binding_t){ proof, ++s_token, id };
+    *binding = (issued_binding_t){ .proof = proof, .token = ++s_token, .id = id };
     return binding->token;
 }
 
@@ -239,6 +243,10 @@ static bool readable(const od_store_inventory_snapshot_t *snapshot)
            snapshot->state == OD_STORE_STATE_READ_ONLY;
 }
 
+#if OD_CAP_STORE_ADOPT
+static bool is_owner(const od_cmd_ctx_t *ctx);
+#endif
+
 static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
 {
     if (fields.n != 1u || fields.p[0] == OD_STORE_ID_NONE) {
@@ -278,6 +286,12 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
         if (token != 0u) {
             flags |= snapshot.flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL |
                                        OD_STORE_FLAG_ADOPTED);
+#if OD_CAP_STORE_ADOPT
+            if ((flags & OD_STORE_FLAG_ADOPTED) == 0u &&
+                (snapshot.flags & OD_STORE_FLAG_ADOPT) != 0u && is_owner(ctx)) {
+                flags |= OD_STORE_FLAG_ADOPT;
+            }
+#endif
 #if OD_CAP_STORE_DISPLAY
             if ((flags & OD_STORE_FLAG_ADOPTED) != 0u &&
                 (flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
@@ -311,7 +325,13 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
         write_le(&reply[22], snapshot.erase_bytes, 4u);
     }
     write_le(&reply[26], token, OD_STORE_BINDING_SIZE);
-    return ack(ctx, reply, sizeof reply);
+    const od_cmd_result_t result = ack(ctx, reply, sizeof reply);
+#if OD_CAP_STORE_ADOPT
+    if (result == OD_CMD_OK && token != 0u) {
+        find_binding(binding->id)->adopt_offered = (flags & OD_STORE_FLAG_ADOPT) != 0u;
+    }
+#endif
+    return result;
 }
 
 static uint8_t read_slot_page(uint8_t *reply, uint8_t start, uint8_t count)
@@ -677,6 +697,75 @@ static od_cmd_result_t store_reset_report(const od_cmd_ctx_t *ctx, od_span_t fie
 #endif
 }
 
+static od_cmd_result_t store_adopt(const od_cmd_ctx_t *ctx, od_span_t fields)
+{
+    const uint8_t sub = OD_STORE_ADOPT;
+    enum { ADOPT_REPLY_SIZE = PREFIX_SIZE + OD_STORE_REF_SIZE };
+    _Static_assert(OD_STORE_REF_SIZE == 9u && ADOPT_REPLY_SIZE == 12u, "STORE ADOPT wire layout");
+    if (fields.n != OD_STORE_REF_SIZE || fields.p[0] == OD_STORE_ID_NONE ||
+        read_le(&fields.p[1], OD_STORE_BINDING_SIZE) == 0u) {
+        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
+    }
+#if OD_CAP_STORE_ADOPT
+    const uint8_t id = fields.p[0];
+    issued_binding_t *current = find_binding(id);
+    if (current == NULL || current->token != read_le(&fields.p[1], OD_STORE_BINDING_SIZE)) {
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+    const od_store_binding_t *binding = od_store_registry_find(od_store_inventory_app_registry(), id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
+                    od_store_inventory_app_snapshot(binding, &snapshot);
+    if (error == 0u && snapshot.proof != current->proof) {
+        error = OD_ERR_STORE_STALE;
+    }
+    if (error == OD_ERR_STORE_STALE) {
+        expire_binding(current);
+    }
+    if (error != 0u) {
+        return nack(ctx, sub, error);
+    }
+    if (snapshot.state == OD_STORE_STATE_QUARANTINED) {
+        return nack(ctx, sub, OD_ERR_STORE_RECOVERY);
+    }
+    if (!readable(&snapshot)) {
+        return nack(ctx, sub, OD_ERR_STORE_UNAVAILABLE);
+    }
+    if ((snapshot.flags & OD_STORE_FLAG_ADOPTED) != 0u) {
+        return nack(ctx, sub, OD_ERR_STORE_CONFLICT);
+    }
+    if (!current->adopt_offered || (snapshot.flags & OD_STORE_FLAG_ADOPT) == 0u) {
+        return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+    }
+
+    uint8_t request_sid[sizeof s_scope.sid];
+    memcpy(request_sid, s_scope.sid, sizeof request_sid);
+    uint64_t proof;
+    bool uncertain;
+    error = od_store_adopt(binding, current->proof, s_token < UINT64_MAX,
+                           reply_budget(ctx) >= ADOPT_REPLY_SIZE, &proof, &uncertain);
+    if (error == 0u || error == OD_ERR_STORE_STALE || uncertain) {
+        expire_binding(current);
+    }
+
+    uint8_t sid[sizeof s_scope.sid];
+    uint32_t now, remaining;
+    if (!od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining) ||
+        memcmp(sid, request_sid, sizeof sid) != 0) {
+        return OD_CMD_NACK;
+    }
+    if (error != 0u) {
+        return nack(ctx, sub, error);
+    }
+    *current = (issued_binding_t){ .proof = proof, .token = ++s_token, .id = id };
+    uint8_t reply[ADOPT_REPLY_SIZE] = { RESP_ACK, (uint8_t)CMD_STORE, sub, id };
+    write_le(&reply[4], current->token, OD_STORE_BINDING_SIZE);
+    return ack(ctx, reply, sizeof reply);
+#else
+    return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+#endif
+}
+
 static od_cmd_result_t store_recover(const od_cmd_ctx_t *ctx, uint8_t sub, od_span_t fields)
 {
     if (fields.n != RECOVERY_FIELDS_SIZE) {
@@ -736,6 +825,8 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
     case OD_STORE_DISPLAY:
         return store_display(ctx, fields);
 #endif
+    case OD_STORE_ADOPT:
+        return store_adopt(ctx, fields);
     case OD_STORE_RESET_REPORT:
         return store_reset_report(ctx, fields);
     case OD_STORE_RESET_RETRY:

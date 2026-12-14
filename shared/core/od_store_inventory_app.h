@@ -39,7 +39,9 @@ enum { OD_STORE_INDEX_DETAIL_SIZE = 18u };
  * invalidation. After detecting STALE, retire the rejected proof from cached and ordinary
  * snapshots so STORE INFO cannot issue it again. Publish a fresh proof only after independent
  * read-only requalification. Zero gives no authority; use it when continuity cannot be proven. Flags
- * SLOT_LIST, SLOT_DETAIL and ADOPTED denote actual read operations and durable adoption evidence.
+ * SLOT_LIST and SLOT_DETAIL denote actual read operations. ADOPTED requires durable adoption
+ * evidence for this proof. ADOPT requires compatible layout, proven identity, live continuity
+ * and eligibility under current recovery evidence for an unadopted store.
  * RESET_REPORT can be enabled only with a durable reader satisfying the canonical owner rules. */
 const od_store_registry_t *od_store_inventory_app_registry(void);
 uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,

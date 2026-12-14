@@ -26,6 +26,18 @@ static uint8_t s_inventory_snapshot_error, s_inventory_open_error, s_inventory_c
 static uint8_t s_inventory_read_error_index;
 static unsigned s_inventory_snapshots, s_inventory_opens, s_inventory_closes, s_inventory_reads;
 static bool s_inventory_open;
+#if OD_CAP_STORE_ADOPT
+static od_store_inventory_snapshot_t s_inventory_sd = {
+    .location = OD_STORE_LOCATION_REMOVABLE, .state = OD_STORE_STATE_ABSENT,
+};
+static bool s_inventory_sd_open;
+/* A pre-existing card layout, its committed slot record and payload, and unrelated bytes. */
+static uint8_t s_inventory_sd_image[3][512] = {
+    { 'O', 'D', 1u },
+    { OD_SLOT_VALID, 0x38u, 0xEFu, 0xA3u, 0x37u, 0xA5u, 0x27u },
+    { [511] = 0xA5u },
+};
+#endif
 #if OD_CAP_STORE_DISPLAY
 #define DISPLAY_TEST_DIGEST UINT32_C(0x10203040)
 enum { DISPLAY_TEST_SLOT = 5u, DISPLAY_TEST_REQUEST_SIZE = 21u };
@@ -66,9 +78,13 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
         *out = s_inventory_raw;
         break;
     case 2u:
+#if OD_CAP_STORE_ADOPT
+        *out = s_inventory_sd;
+#else
         *out = (od_store_inventory_snapshot_t){
             .location = OD_STORE_LOCATION_REMOVABLE, .state = OD_STORE_STATE_ABSENT,
         };
+#endif
         break;
     default:
         *out = (od_store_inventory_snapshot_t){
@@ -82,6 +98,14 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
     ++s_inventory_opens;
+#if OD_CAP_STORE_ADOPT
+    if (binding->id == 2u) {
+        CHECK(!s_inventory_open && proof == s_inventory_sd.proof);
+        s_inventory_sd_open = s_inventory_open_error == 0u;
+        s_inventory_open = s_inventory_sd_open;
+        return s_inventory_open_error;
+    }
+#endif
 #if OD_CAP_STORE_DISPLAY
     if (s_display_fixture) {
         CHECK(!s_inventory_open && (binding->id == 7u || binding->id == 0xFEu));
@@ -101,6 +125,9 @@ uint8_t od_store_inventory_app_close(void)
     ++s_inventory_closes;
     CHECK(s_inventory_open);
     s_inventory_open = false;
+#if OD_CAP_STORE_ADOPT
+    s_inventory_sd_open = false;
+#endif
     return s_inventory_close_error;
 }
 
@@ -112,6 +139,16 @@ bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
         return false;
     }
     *out = (od_store_slot_t){ .state = OD_SLOT_FREE };
+#if OD_CAP_STORE_ADOPT
+    if (s_inventory_sd_open) {
+        CHECK(index == 0u);
+        const uint8_t *record = s_inventory_sd_image[1];
+        out->state = record[0];
+        out->digest = (uint32_t)record[1] | (uint32_t)record[2] << 8u |
+                      (uint32_t)record[3] << 16u | (uint32_t)record[4] << 24u;
+        return true;
+    }
+#endif
 #if OD_CAP_STORE_DISPLAY
     if (s_display_fixture && index == DISPLAY_TEST_SLOT) {
         *out = (od_store_slot_t){
@@ -550,8 +587,10 @@ static void test_store_inventory(od_reply_t rp)
     STORE_EXCHANGE("\x00\x58\x02\x03", "\xFF\x58\x03\x02");
     STORE_EXCHANGE("\x00\x58\x05", "\xFF\x58\x06\x05");
     s_sealed = true;
+#if !OD_CAP_STORE_ADOPT
     STORE_EXCHANGE("\x00\x58\x05\x07\x11\x22\x33\x44\x55\x66\x77\x88",
                    "\xFF\x58\x02\x05");
+#endif
 #if !OD_CAP_STORE_DISPLAY
     STORE_EXCHANGE("\x00\x58\x09\x07\x11\x22\x33\x44\x55\x66\x77\x88\x05"
                    "\x40\x30\x20\x10\x00\x00\x00\x00", "\xFF\x58\x02\x09");
@@ -725,6 +764,7 @@ int od_hal_i2c_write(uint8_t bus_id, uint8_t addr7, const uint8_t *data, uint16_
     return OD_HAL_I2C_OK;
 }
 
+#if !OD_STORE_ORDERED_NAV
 static void test_store_display(od_reply_t rp)
 {
     uint8_t raw[DISPLAY_TEST_REQUEST_SIZE] = {
@@ -1004,8 +1044,12 @@ static void test_store_display(od_reply_t rp)
     s_sealed = false;
 }
 #endif
+#endif
 
 #include "flash_cmd_slideshow_test.inc"
+#if OD_CAP_STORE_ADOPT
+#include "flash_cmd_adopt_test.inc"
+#endif
 
 #undef STORE_TEST_CAPS
 #undef STORE_EXCHANGE

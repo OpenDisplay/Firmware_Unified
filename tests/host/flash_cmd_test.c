@@ -1202,8 +1202,16 @@ int main(void)
     test_list_digests(rp, &pins);
 #if OD_CAP_STORE_INVENTORY
     test_store_inventory(rp);
+#if !OD_STORE_ORDERED_NAV
     test_slideshow_sources(rp);
-#if OD_CAP_STORE_DISPLAY
+#endif
+#if OD_CAP_STORE_ADOPT
+    test_store_adoption(rp, &pins);
+    test_sd_adoption(rp);
+#endif
+#if OD_STORE_ORDERED_NAV
+    test_ordered_adoption(rp);
+#elif OD_CAP_STORE_DISPLAY
     test_store_display(rp);
 #endif
 #endif

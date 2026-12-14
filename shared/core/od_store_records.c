@@ -126,6 +126,11 @@ static bool valid_evidence(const od_store_evidence_t *current)
            valid_bounds(current->backend, current->capacity, current->start, current->length);
 }
 
+bool od_store_records_evidence_valid(const od_store_evidence_t *current)
+{
+    return valid_evidence(current);
+}
+
 static bool unresolved(uint8_t outcome)
 {
     return outcome >= OD_STORE_RESET_PENDING && outcome <= OD_STORE_RESET_METADATA;
@@ -367,37 +372,53 @@ static void set_entry(uint8_t *entry, const od_store_evidence_t *current, uint8_
     put64(entry + E_NONCE, nonce);
 }
 
-static od_store_record_result_t remember(od_store_records_t *records,
-                                         const od_store_evidence_t *current, bool adopt,
-                                         uint64_t *nonce_out)
+static od_store_record_result_t remember_check(const od_store_records_t *records,
+                                               const od_store_evidence_t *current, bool adopt,
+                                               size_t *found)
 {
-    size_t found;
-    if (nonce_out != NULL) {
-        *nonce_out = 0u;
-    }
-    const od_store_record_access_t access = lookup(records, current, &found);
+    const od_store_record_access_t access = lookup(records, current, found);
     if (access == OD_STORE_RECORD_BLOCKED) {
         return OD_STORE_RECORD_RECOVERY;
     }
     if (!valid_evidence(current) || !current->compatible) {
         return OD_STORE_RECORD_UNPROVEN;
     }
-    if (access == OD_STORE_RECORD_ADOPTED || (!adopt && found != OD_STORE_RECORD_MAX)) {
+    if (access == OD_STORE_RECORD_ADOPTED || (!adopt && *found != OD_STORE_RECORD_MAX)) {
         return adopt ? OD_STORE_RECORD_CONFLICT : OD_STORE_RECORD_OK;
     }
 
-    const uint64_t epoch = get64(records->bytes + H_EPOCH);
-    if (epoch == UINT64_MAX) {
+    if (get64(records->bytes + H_EPOCH) == UINT64_MAX ||
+        (*found == OD_STORE_RECORD_MAX &&
+         (records->bytes[H_COUNT] == OD_STORE_RECORD_MAX ||
+          active_count(records) == OD_STORE_RECORD_ACTIVE_MAX))) {
         return OD_STORE_RECORD_CAPACITY;
     }
+    return OD_STORE_RECORD_OK;
+}
+
+od_store_record_result_t od_store_records_adopt_check(const od_store_records_t *records,
+                                                    const od_store_evidence_t *current)
+{
+    size_t found;
+    return remember_check(records, current, true, &found);
+}
+
+static od_store_record_result_t remember(od_store_records_t *records,
+                                         const od_store_evidence_t *current, bool adopt,
+                                         uint64_t *nonce_out)
+{
+    if (nonce_out != NULL) {
+        *nonce_out = 0u;
+    }
+    size_t found;
+    const od_store_record_result_t check = remember_check(records, current, adopt, &found);
+    if (check != OD_STORE_RECORD_OK || (!adopt && found != OD_STORE_RECORD_MAX)) {
+        return check;
+    }
     if (found == OD_STORE_RECORD_MAX) {
-        if (records->bytes[H_COUNT] == OD_STORE_RECORD_MAX ||
-            active_count(records) == OD_STORE_RECORD_ACTIVE_MAX) {
-            return OD_STORE_RECORD_CAPACITY;
-        }
         found = records->bytes[H_COUNT]++;
     }
-    const uint64_t nonce = adopt ? epoch + 1u : 0u;
+    const uint64_t nonce = adopt ? get64(records->bytes + H_EPOCH) + 1u : 0u;
     set_entry(edit_entry(records, found), current, OWNED, nonce);
     const od_store_record_result_t rc = publish(records);
     if (rc == OD_STORE_RECORD_OK && nonce_out != NULL) {
