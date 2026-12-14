@@ -995,6 +995,14 @@ bool od_store_write_active(void) { return g_store_write_bound; }
 /* No transfer is ever bound to a store here, so the transfer plane never routes to it. */
 uint32_t od_store_write_data(od_span_t data) { (void)data; CHECK(false); return 0u; }
 bool od_store_write_commit(void) { CHECK(false); return false; }
+bool od_store_write_owner_current(void) { CHECK(false); return false; }
+od_txq_status_t od_reply_or_drop(od_tx_reservation_t *r, const od_reply_t *rp,
+                                 const uint8_t *frame, uint16_t len)
+{
+    (void)r; (void)rp; (void)frame; (void)len;
+    CHECK(false);
+    return OD_TXQ_INVARIANT;
+}
 void od_store_write_release(void) { CHECK(false); }
 
 static void test_store_write_bound(void)

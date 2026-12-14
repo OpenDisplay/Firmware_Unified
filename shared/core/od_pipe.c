@@ -283,6 +283,9 @@ static od_cmd_result_t pipe_finish(const od_cmd_ctx_t *ctx, od_span_t body)
     const uint32_t new_etag = has_etag ? read_be32(body.p + 1u) : 0u;
     uint8_t refresh_mode = s_pipe.partial ? OD_PIPE_REFRESH_PARTIAL : OD_PIPE_REFRESH_FULL;
     bool completed = false;
+#if OD_CAP_STORE_WRITE
+    const bool qualified = od_store_write_active();
+#endif
     od_xfer_terminal_snapshot_t *snapshot_ptr = NULL;
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
     od_xfer_terminal_snapshot_t snapshot;
@@ -309,6 +312,12 @@ static od_cmd_result_t pipe_finish(const od_cmd_ctx_t *ctx, od_span_t body)
         pipe_send_end_nack(ctx);
         return OD_CMD_NACK;
     }
+#if OD_CAP_STORE_WRITE
+    if (qualified) {
+        od_xfer_reply_qualified(ctx, completed ? refresh_ok : refresh_timeout,
+                                (uint16_t)sizeof refresh_ok);
+    } else
+#endif
     if (od_xfer_reply_app(ctx, completed ? refresh_ok : refresh_timeout,
                           (uint16_t)(completed ? sizeof refresh_ok
                                               : sizeof refresh_timeout)) != OD_TXQ_OK) {

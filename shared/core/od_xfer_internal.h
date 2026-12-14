@@ -167,6 +167,11 @@ void od_xfer_fail_active(od_xfer_terminal_cause_t cause, const char *phase, int 
 od_xfer_terminal_cause_t od_xfer_stream_cause(od_xfer_stream_result_t result);
 
 od_txq_status_t od_xfer_reply_app(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len);
+#if OD_CAP_STORE_WRITE
+/* A qualified upload's completion: sent only to the link and SEC2 session that admitted it,
+ * sealed for that session or not at all, and dropped from the queue once that session ends. */
+void od_xfer_reply_qualified(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len);
+#endif
 void od_xfer_reply_error(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len);
 void od_xfer_reply_simple_error(const od_cmd_ctx_t *ctx, uint8_t opcode);
 #if OD_CAP_PARTIAL

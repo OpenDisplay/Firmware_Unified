@@ -69,6 +69,9 @@ typedef struct {
 #if OD_CAP_STORE_INVENTORY
     bool store_reply;
 #endif
+#if OD_CAP_STORE_WRITE
+    bool session_bound;     /* sent only while the SEC2 session that sealed it is live */
+#endif
 } od_tx_reservation_t;
 
 /* Where a reply is going. Carried separately from the frame because the frame is bytes and this is
