@@ -4,6 +4,7 @@
 #include "od_caps.h"
 #include "od_store.h"
 #if OD_STORE_ORDERED_NAV
+#include "od_slideshow_sources.h"
 #include "od_store_display.h"
 #endif
 
@@ -75,10 +76,19 @@ typedef struct {
     uint8_t role;
 } od_slideshow_retained_ref_t;
 
+/* Shuffle round of the source at the same position in the ordered preference. Each nonzero
+ * mark is the od_store_display_identity_tag of the image shown in that slot. */
+typedef struct {
+    uint64_t incarnation;
+    uint8_t store_id;
+    uint16_t shown[OD_FLASH_SLOT_COUNT_MAX];
+} od_slideshow_retained_round_t;
+
 typedef struct {
     od_slideshow_retained_ref_t cursor;
     od_slideshow_retained_ref_t glass;
     od_slideshow_retained_ref_t history[OD_SLIDESHOW_HISTORY - 1u];
+    od_slideshow_retained_round_t round[OD_STORE_SLIDESHOW_CAPACITY];
     uint8_t version;
     uint8_t mode;
     uint8_t depth;

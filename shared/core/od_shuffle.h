@@ -205,6 +205,23 @@ static inline uint16_t od_shuffle_next(od_shuffle_t *sh, const uint8_t *playable
     return pick;
 }
 
+/* Map 32 random bits to a rank below n with no bias (multiply-shift with rejection). The low
+ * word of rnd * n is below 2^32 mod n for exactly that many values of rnd; rejecting them
+ * leaves floor(2^32 / n) values for every rank. Returns false on rejection or n == 0; the
+ * caller draws again. */
+static inline bool od_shuffle_rank(uint32_t rnd, uint16_t n, uint16_t *rank)
+{
+    if (n == 0u) {
+        return false;
+    }
+    const uint64_t product = (uint64_t)rnd * n;
+    if ((uint32_t)product < (uint32_t)(0u - (uint32_t)n) % n) {
+        return false;
+    }
+    *rank = (uint16_t)(product >> 32);
+    return true;
+}
+
 #ifdef __cplusplus
 }
 #endif

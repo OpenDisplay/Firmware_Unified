@@ -57,6 +57,15 @@ static od_store_display_identity_t s_legacy_pending;
 static uint8_t s_qualified_depth;
 static bool s_ordered;
 static bool s_mode_known;
+/* SHUFFLE round per position in the ordered preference. Zero proof means nothing shown. A
+ * nonzero mark is the identity tag of the image shown in that slot this round, recorded at
+ * acceptance; a slot that no longer holds that image loses its mark when checked. */
+static struct {
+    uint64_t proof;
+    uint64_t incarnation;
+    uint8_t store_id;
+    uint16_t shown[OD_FLASH_SLOT_COUNT_MAX];
+} s_round[OD_STORE_SLIDESHOW_CAPACITY];
 #endif
 
 static void reset_legacy(void)
@@ -77,6 +86,7 @@ void od_slideshow_reset(void)
     s_qualified_cursor.proof = 0u;
     s_qualified_depth = 0u;
     s_legacy_pending.proof = 0u;
+    memset(s_round, 0, sizeof s_round);
     od_store_display_forget_glass();
 #endif
 }
@@ -449,6 +459,20 @@ void od_slideshow_invalidate_qualified(uint8_t store_id, uint64_t proof, uint8_t
             s_qualified_history[i].proof = 0u;
         }
     }
+    /* A rewritten slot holds a new image, which the round has not shown. */
+    for (uint8_t i = 0u; i < OD_STORE_SLIDESHOW_CAPACITY; ++i) {
+        const od_store_display_identity_t round = {
+            .ref = { s_round[i].store_id, 0u }, .proof = s_round[i].proof,
+        };
+        if (!affected(&round, store_id, proof, OD_SLIDESHOW_NONE)) {
+            continue;
+        }
+        if (slot == OD_SLIDESHOW_NONE) {
+            memset(&s_round[i], 0, sizeof s_round[i]);
+        } else if (slot < OD_FLASH_SLOT_COUNT_MAX) {
+            s_round[i].shown[slot] = 0u;
+        }
+    }
 }
 
 void od_slideshow_sources_app_erase_legacy(uint8_t store_id)
@@ -497,6 +521,7 @@ void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
     }
     const bool mode_changed = previous == NULL || previous->mode != next->mode;
     set_mode(next);
+    memset(s_round, 0, sizeof s_round);
     if (mode_changed) {
         reset_legacy();
     }
@@ -570,7 +595,7 @@ uint8_t od_slideshow_sources_app_snapshot(od_slideshow_status_t *out)
     return 0u;
 }
 
-enum { QUALIFIED_RETAINED_VERSION = 1u };
+enum { QUALIFIED_RETAINED_VERSION = 2u };
 
 static od_slideshow_retained_ref_t retain_image(const od_store_display_identity_t *image)
 {
@@ -599,6 +624,18 @@ bool od_slideshow_save_qualified(od_slideshow_retained_t *out)
         const od_slideshow_retained_ref_t entry = retain_image(&s_qualified_history[i]);
         if (!s_ordered || entry.incarnation != 0u) {
             out->history[out->depth++] = entry;
+        }
+    }
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    for (uint8_t i = 0u; i < OD_STORE_SLIDESHOW_CAPACITY; ++i) {
+        od_store_inventory_snapshot_t snapshot = { 0 };
+        if (s_round[i].proof != 0u &&
+            od_store_display_cached(od_store_registry_find(registry, s_round[i].store_id),
+                                    &snapshot) == 0u &&
+            snapshot.proof == s_round[i].proof) {
+            out->round[i].incarnation = s_round[i].incarnation;
+            out->round[i].store_id = s_round[i].store_id;
+            memcpy(out->round[i].shown, s_round[i].shown, sizeof out->round[i].shown);
         }
     }
     return true;
@@ -639,6 +676,7 @@ bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record)
     }
     s_qualified_depth = 0u;
     s_legacy_pending.proof = 0u;
+    memset(s_round, 0, sizeof s_round);
     od_store_display_forget_glass();
     const od_store_binding_t *legacy = legacy_binding();
     const uint8_t legacy_id = legacy != NULL ? legacy->id : OD_STORE_ID_NONE;
@@ -665,6 +703,28 @@ bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record)
         }
         if (!s_ordered || image.proof != 0u) {
             s_qualified_history[s_qualified_depth++] = image;
+        }
+    }
+    od_slideshow_preference_t preference;
+    if (s_ordered && od_slideshow_sources_get(&preference) == 0u) {
+        for (uint8_t i = 0u; i < preference.count && i < OD_STORE_SLIDESHOW_CAPACITY; ++i) {
+            const od_slideshow_retained_round_t *round = &record->round[i];
+            const od_store_binding_t *binding =
+                od_store_registry_find(od_store_inventory_app_registry(), round->store_id);
+            od_store_inventory_snapshot_t snapshot = { 0 };
+            if (round->incarnation == 0u || round->store_id != preference.ids[i] || binding == NULL ||
+                od_store_inventory_app_snapshot(binding, &snapshot) != 0u) {
+                continue;
+            }
+            memcpy(s_round[i].shown, round->shown, sizeof s_round[i].shown);
+            if (!od_store_display_reprove_medium(binding, &snapshot, round->incarnation,
+                                                 s_round[i].shown)) {
+                memset(&s_round[i], 0, sizeof s_round[i]);
+                continue;
+            }
+            s_round[i].proof = snapshot.proof;
+            s_round[i].incarnation = round->incarnation;
+            s_round[i].store_id = round->store_id;
         }
     }
     return true;
@@ -790,6 +850,145 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
     }
     return false;
 }
+
+/* Bits set in a and clear in b (b may be NULL). */
+static uint16_t count_bits(const uint8_t *a, const uint8_t *b, uint16_t bytes)
+{
+    uint16_t n = 0u;
+    for (uint16_t i = 0u; i < bytes; ++i) {
+        for (uint8_t c = (uint8_t)(a[i] & ~(b != NULL ? b[i] : 0u)); c != 0u; c &= (uint8_t)(c - 1u)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+/* Index of the rank-th bit set in a and clear in b (b may be NULL), in ascending order. */
+static uint16_t select_bit(const uint8_t *a, const uint8_t *b, uint16_t bytes, uint16_t rank)
+{
+    for (uint16_t bit = 0u; bit < bytes * 8u; ++bit) {
+        const uint8_t c = (uint8_t)(a[bit >> 3] & ~(b != NULL ? b[bit >> 3] : 0u));
+        if ((c & (1u << (bit & 7u))) != 0u && rank-- == 0u) {
+            return bit;
+        }
+    }
+    return OD_SHUFFLE_NONE;
+}
+
+/* A draw is rejected with probability below n / 2^32 (under 2^-21 at 1920 candidates), so a
+ * few fresh draws practically always suffice. Running out refuses the step. */
+static bool draw_rank(uint16_t n, uint16_t *rank)
+{
+    enum { RANK_ATTEMPTS = 4u };
+    for (uint8_t attempt = 0u; attempt < RANK_ATTEMPTS; ++attempt) {
+        uint32_t random;
+        if (od_hal_crypto_random((uint8_t *)&random, sizeof random) != OD_HAL_CRYPTO_OK) {
+            return false;
+        }
+        if (od_shuffle_rank(random, n, rank)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool round_matches(uint8_t position, const ordered_source_t *source)
+{
+    return s_round[position].proof == source->snapshot.proof &&
+           s_round[position].store_id == source->binding->id;
+}
+
+/* Concatenate the sources' playable slots in preference order, each store from a byte boundary,
+ * and pick an exactly uniform rank among those the round has not shown, or among all of them
+ * once the round is over. Each store thus weighs in with its remaining count. A mark counts
+ * only while its slot still holds the marked image. The glass image is never a candidate, so a
+ * lone image on glass queues nothing. A skipped pick leaves the set and the next draw starts
+ * again from the committed round; only an accepted pick commits its rollover, its mark and the
+ * removal of marks the step found stale. */
+static bool ordered_shuffle(const od_slideshow_preference_t *preference,
+                            const od_store_display_identity_t *glass)
+{
+    enum { SEGMENT = OD_SHUFFLE_BYTES(OD_FLASH_SLOT_COUNT_MAX) };
+    const od_store_registry_t *registry = od_store_inventory_app_registry();
+    ordered_source_t sources[OD_STORE_SLIDESHOW_CAPACITY];
+    uint8_t position[OD_STORE_SLIDESHOW_CAPACITY];
+    uint16_t offset[OD_STORE_SLIDESHOW_CAPACITY];
+    uint8_t playable[OD_STORE_SLIDESHOW_CAPACITY * SEGMENT] = { 0 };
+    uint8_t shown[sizeof playable] = { 0 };
+    if (preference->count > OD_STORE_SLIDESHOW_CAPACITY) {
+        return false;
+    }
+    uint16_t bytes = 0u;
+    uint8_t count = 0u;
+    for (uint8_t i = 0u; i < preference->count; ++i) {
+        ordered_source_t *source = &sources[count];
+        source->binding = od_store_registry_find(registry, preference->ids[i]);
+        const uint8_t error = od_store_display_cached(source->binding, &source->snapshot);
+        if (store_unavailable(error)) {
+            continue;
+        }
+        if (error != 0u || (source->snapshot.slot_count != 0u &&
+            od_store_display_scan(source->binding, &source->snapshot, glass,
+                                  round_matches(i, source) ? s_round[i].shown : NULL,
+                                  playable + bytes, shown + bytes) != 0u)) {
+            return false;
+        }
+        position[count] = i;
+        offset[count++] = bytes;
+        bytes += OD_SHUFFLE_BYTES(source->snapshot.slot_count);
+    }
+
+    /* Each draw either queues, stops or removes one candidate, so the loop examines at most
+     * the sum of the participating slot counts (up to 1920, hence 16 bits). */
+    for (uint16_t candidates = count_bits(playable, NULL, bytes); candidates != 0u; --candidates) {
+        const uint16_t remaining = count_bits(playable, shown, bytes);
+        const bool rollover = remaining == 0u;
+        uint16_t rank;
+        if (!draw_rank(rollover ? candidates : remaining, &rank)) {
+            return false;
+        }
+        const uint16_t pick = select_bit(playable, rollover ? NULL : shown, bytes, rank);
+        uint8_t j = count - 1u;
+        while (offset[j] * 8u > pick) {
+            --j;
+        }
+        const uint8_t slot = (uint8_t)(pick - offset[j] * 8u);
+        od_store_display_request_t request;
+        const uint8_t result = od_store_display_find(sources[j].binding, &sources[j].snapshot,
+                                                     slot, slot + 1u, NULL, glass, &request);
+        if (result == OD_ERR_STORE_CONFLICT) {
+            playable[pick >> 3] &= (uint8_t)~(1u << (pick & 7u));
+            continue;
+        }
+        if (result != 0u) {
+            return false;
+        }
+        if (rollover) {
+            memset(s_round, 0, sizeof s_round);
+        }
+        /* Accepted: drop the marks this step found no longer holding their image. */
+        for (uint8_t k = 0u; k < count; ++k) {
+            if (!round_matches(position[k], &sources[k])) {
+                continue;
+            }
+            for (uint8_t i = 0u; i < sources[k].snapshot.slot_count; ++i) {
+                if ((shown[offset[k] + (i >> 3)] & (1u << (i & 7u))) == 0u) {
+                    s_round[position[k]].shown[i] = 0u;
+                }
+            }
+        }
+        if (!round_matches(position[j], &sources[j])) {
+            memset(&s_round[position[j]], 0, sizeof s_round[position[j]]);
+            s_round[position[j]].proof = request.image.proof;
+            s_round[position[j]].incarnation = request.image.incarnation;
+            s_round[position[j]].store_id = request.image.ref.store_id;
+        }
+        s_round[position[j]].shown[slot] = od_store_display_identity_tag(&request.image);
+        od_store_display_queue(&request);
+        return true;
+    }
+    return false;
+}
 #endif
 
 bool od_slideshow_step(uint8_t effect)
@@ -833,6 +1032,9 @@ bool od_slideshow_step(uint8_t effect)
             }
             od_store_display_queue(&request);
             return true;
+        }
+        if (shuffle) {
+            return ordered_shuffle(&preference, &glass);
         }
         return effect == OD_ACTION_EFF_DISPLAY_PREV && ordered_prev(&preference, &glass);
     }

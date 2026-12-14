@@ -117,12 +117,13 @@ static uint8_t check_store(const od_store_inventory_snapshot_t *snapshot, uint64
     return snapshot->slot_count <= OD_FLASH_SLOT_COUNT_MAX ? 0u : OD_ERR_STORE_IO;
 }
 
-static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
-                          od_store_display_request_t *request, bool match_identity,
-                          bool require_eligible)
+/* One metadata read of a slot: its structural validity and identity (role, digest, fingerprint,
+ * passes) and, from the same read, its eligibility for selection now: zero, UNAVAILABLE for a
+ * temporary window, or CONFLICT. */
+static uint8_t read_slot(const od_store_inventory_snapshot_t *snapshot, uint8_t index,
+                         od_store_display_identity_t *found, uint8_t *passes, uint8_t *eligibility)
 {
-    od_store_display_identity_t *image = &request->image;
-    const uint8_t index = image->ref.slot;
+    *eligibility = 0u;
     if (index >= snapshot->slot_count) {
         return OD_ERR_STORE_CONFLICT;
     }
@@ -131,16 +132,13 @@ static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
         if (!od_store_inventory_app_slot(index, &slot)) {
             return OD_ERR_STORE_IO;
         }
-        if (slot.state != OD_SLOT_VALID || (match_identity &&
-            (slot.digest != image->digest || image->fingerprint != 0u))) {
+        if (slot.state != OD_SLOT_VALID) {
             return OD_ERR_STORE_CONFLICT;
         }
-#if OD_STORE_ORDERED_NAV
-        image->digest = slot.digest;
-        image->fingerprint = 0u;
-#endif
-        image->role = OD_STORE_DISPLAY_ORDINARY;
-        request->passes = 1u;
+        found->role = OD_STORE_DISPLAY_ORDINARY;
+        found->digest = slot.digest;
+        found->fingerprint = 0u;
+        *passes = 1u;
         return 0u;
     }
 
@@ -150,27 +148,48 @@ static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
     }
     const uint8_t role = detail[DETAIL_ROLE] & 3u;
     const uint8_t availability = detail[DETAIL_AVAILABILITY];
-    const uint8_t passes = detail[DETAIL_PASSES];
-    const uint32_t digest = read32(detail + DETAIL_DIGEST);
+    const uint8_t count = detail[DETAIL_PASSES];
     const uint32_t fingerprint = read32(detail + DETAIL_FINGERPRINT);
     if (detail[DETAIL_STATE] != OD_SLOT_VALID || detail[DETAIL_HEAD] != index ||
-        role > OD_STORE_DISPLAY_HEAD || passes == 0u || passes > OD_EPD_MAX_PASSES ||
-        (match_identity && (digest != image->digest || fingerprint != image->fingerprint)) ||
-        (role == OD_STORE_DISPLAY_ORDINARY && (fingerprint != 0u || passes != 1u))) {
+        role > OD_STORE_DISPLAY_HEAD || count == 0u || count > OD_EPD_MAX_PASSES ||
+        (role == OD_STORE_DISPLAY_ORDINARY && (fingerprint != 0u || count != 1u))) {
         return OD_ERR_STORE_CONFLICT;
     }
-    if (require_eligible && availability >= DETAIL_OUTSIDE_WINDOW &&
-        availability <= DETAIL_STAGING_SHORT) {
-        return OD_ERR_STORE_UNAVAILABLE;
+    if (availability >= DETAIL_OUTSIDE_WINDOW && availability <= DETAIL_STAGING_SHORT) {
+        *eligibility = OD_ERR_STORE_UNAVAILABLE;
+    } else if (availability != DETAIL_ELIGIBLE &&
+               (availability != DETAIL_READ_ONLY || role != OD_STORE_DISPLAY_ORDINARY)) {
+        *eligibility = OD_ERR_STORE_CONFLICT;
     }
-    if (require_eligible && availability != DETAIL_ELIGIBLE &&
-        (availability != DETAIL_READ_ONLY || role != OD_STORE_DISPLAY_ORDINARY)) {
+    found->role = role;
+    found->digest = read32(detail + DETAIL_DIGEST);
+    found->fingerprint = fingerprint;
+    *passes = count;
+    return 0u;
+}
+
+static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
+                          od_store_display_request_t *request, bool match_identity,
+                          bool require_eligible)
+{
+    od_store_display_identity_t *image = &request->image;
+    od_store_display_identity_t found = *image;
+    uint8_t passes;
+    uint8_t eligibility;
+    const uint8_t error = read_slot(snapshot, image->ref.slot, &found, &passes, &eligibility);
+    if (error != 0u) {
+        return error;
+    }
+    if (match_identity && (found.digest != image->digest || found.fingerprint != image->fingerprint)) {
         return OD_ERR_STORE_CONFLICT;
     }
-    image->role = role;
+    if (require_eligible && eligibility != 0u) {
+        return eligibility;
+    }
+    image->role = found.role;
 #if OD_STORE_ORDERED_NAV
-    image->digest = digest;
-    image->fingerprint = fingerprint;
+    image->digest = found.digest;
+    image->fingerprint = found.fingerprint;
 #endif
     request->passes = passes;
     return 0u;
@@ -321,6 +340,123 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
         od_store_display_invalidate(binding->id, snapshot->proof);
     }
     return error;
+}
+
+uint16_t od_store_display_identity_tag(const od_store_display_identity_t *image)
+{
+    uint32_t h = (uint32_t)image->ref.slot << 24 ^ (uint32_t)image->role << 16;
+    const uint32_t words[] = { image->digest, image->fingerprint };
+    for (size_t i = 0u; i < sizeof words / sizeof words[0]; ++i) {
+        h = (h ^ words[i]) * UINT32_C(0x9E3779B1);
+        h ^= h >> 15;
+    }
+    const uint16_t tag = (uint16_t)(h ^ h >> 16);
+    return tag != 0u ? tag : 1u;
+}
+
+/* Report whether a slot still holds the image its mark recorded. A different identity or no
+ * valid image is a definite no; any other read error is returned and decides nothing. */
+static uint8_t mark_holds(const od_store_inventory_snapshot_t *snapshot,
+                          od_store_display_request_t *request, uint16_t mark, bool *holds)
+{
+    const uint8_t error = read_image(snapshot, request, false, false);
+    *holds = error == 0u && od_store_display_identity_tag(&request->image) == mark;
+    return error == OD_ERR_STORE_CONFLICT ? 0u : error;
+}
+
+uint8_t od_store_display_scan(const od_store_binding_t *binding,
+                              const od_store_inventory_snapshot_t *snapshot,
+                              const od_store_display_identity_t *excluded,
+                              const uint16_t *marks, uint8_t *mask, uint8_t *shown)
+{
+    od_store_display_request_t request = {
+        .image = { .ref = { binding->id, 0u }, .proof = snapshot->proof },
+    };
+    if (od_store_display_busy()) {
+        return OD_ERR_STORE_BUSY;
+    }
+    uint8_t error = od_store_inventory_app_open(binding, snapshot->proof);
+    if (error != 0u) {
+        if (error == OD_ERR_STORE_STALE) {
+            od_store_display_invalidate(binding->id, snapshot->proof);
+        }
+        return error == OD_ERR_STORE_CONFLICT ? OD_ERR_STORE_IO : error;
+    }
+
+    /* Each slot is read once. Glass evidence survives only a read showing its slot still holds
+     * that image, eligible or temporarily not; an invalid slot, a different identity or a
+     * failed read clears it. */
+    bool glass_changed = false;
+    for (uint8_t slot = 0u; slot < snapshot->slot_count && error == 0u; ++slot) {
+        const uint8_t bit = (uint8_t)(1u << (slot & 7u));
+        const bool glass_slot = excluded != NULL && excluded->proof == snapshot->proof &&
+                                excluded->ref.store_id == binding->id && excluded->ref.slot == slot;
+        request.image.ref.slot = slot;
+        od_store_display_identity_t found = request.image;
+        uint8_t passes;
+        uint8_t eligibility;
+        error = read_slot(snapshot, slot, &found, &passes, &eligibility);
+        const bool on_glass = error == 0u && excluded != NULL &&
+                              od_store_display_identity_equal(&found, excluded);
+        glass_changed = glass_changed || (glass_slot && !on_glass);
+        if (error == 0u) {
+            if (marks != NULL && marks[slot] != 0u &&
+                od_store_display_identity_tag(&found) == marks[slot]) {
+                shown[slot >> 3] |= bit;
+            }
+            if (eligibility == 0u && !on_glass) {
+                mask[slot >> 3] |= bit;
+            }
+        } else if (error == OD_ERR_STORE_CONFLICT) {
+            error = 0u;
+        }
+    }
+    const uint8_t close_error = close_store(error, &request.image);
+    error = close_error == OD_ERR_STORE_CONFLICT ? OD_ERR_STORE_IO : close_error;
+    if (error == OD_ERR_STORE_STALE) {
+        od_store_display_invalidate(binding->id, snapshot->proof);
+    }
+    if (glass_changed) {
+        od_store_display_forget_glass();
+    }
+    return error;
+}
+
+bool od_store_display_reprove_medium(const od_store_binding_t *binding,
+                                     const od_store_inventory_snapshot_t *snapshot,
+                                     uint64_t incarnation, uint16_t *marks)
+{
+    if (incarnation == 0u || od_store_display_proof_invalidated(binding->id, snapshot->proof) ||
+        check_store(snapshot, snapshot->proof) != 0u) {
+        return false;
+    }
+    const uint8_t error = od_store_inventory_app_open(binding, snapshot->proof);
+    if (error != 0u) {
+        if (error == OD_ERR_STORE_STALE) {
+            od_store_display_invalidate(binding->id, snapshot->proof);
+        }
+        return false;
+    }
+    od_store_display_request_t request = {
+        .image = { .ref = { binding->id, 0u }, .proof = snapshot->proof },
+    };
+    const bool proven = od_slideshow_app_incarnation(binding, snapshot->proof) == incarnation;
+    for (uint16_t slot = 0u; proven && slot < OD_FLASH_SLOT_COUNT_MAX; ++slot) {
+        if (slot >= snapshot->slot_count) {
+            marks[slot] = 0u;
+            continue;
+        }
+        if (marks[slot] == 0u) {
+            continue;
+        }
+        /* An unreadable slot keeps its mark; every step checks it again before use. */
+        request.image.ref.slot = (uint8_t)slot;
+        bool holds;
+        if (mark_holds(snapshot, &request, marks[slot], &holds) == 0u && !holds) {
+            marks[slot] = 0u;
+        }
+    }
+    return close_store(0u, &request.image) == 0u && proven;
 }
 
 bool od_store_display_identify_legacy(uint8_t slot, od_store_display_identity_t *out)

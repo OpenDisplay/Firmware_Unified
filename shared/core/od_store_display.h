@@ -65,6 +65,26 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
                               const od_store_display_identity_t *expected,
                               const od_store_display_identity_t *excluded,
                               od_store_display_request_t *out);
+/* Under one read lease, set bit i of mask for each playable slot i of an already qualified
+ * store other than excluded. Slot metadata alone decides; the caller checks its pick with
+ * od_store_display_find. A candidate-specific conflict leaves its bit clear. Any other error
+ * stops the scan. Marks (may be NULL) hold one entry per slot: zero, or the
+ * od_store_display_identity_tag of the image shown there. Bit i of shown is set when slot i
+ * still holds its marked image; marks themselves are left for the caller to commit. Glass
+ * evidence for excluded is forgotten when its slot no longer holds that image or a read of
+ * that slot fails. */
+uint8_t od_store_display_scan(const od_store_binding_t *binding,
+                              const od_store_inventory_snapshot_t *snapshot,
+                              const od_store_display_identity_t *excluded,
+                              const uint16_t *marks, uint8_t *mask, uint8_t *shown);
+/* Nonzero 16-bit tag of an image identity, slot included. */
+uint16_t od_store_display_identity_tag(const od_store_display_identity_t *image);
+/* Re-prove a medium's durable incarnation and clear each of the OD_FLASH_SLOT_COUNT_MAX marks
+ * whose slot definitely no longer holds the image it recorded. A slot whose metadata cannot be
+ * read keeps its mark. */
+bool od_store_display_reprove_medium(const od_store_binding_t *binding,
+                                     const od_store_inventory_snapshot_t *snapshot,
+                                     uint64_t incarnation, uint16_t *marks);
 bool od_store_display_identify_legacy(uint8_t slot, od_store_display_identity_t *out);
 bool od_store_display_reprove(const od_store_binding_t *binding,
                               const od_store_inventory_snapshot_t *snapshot,
