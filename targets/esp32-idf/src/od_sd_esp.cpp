@@ -90,6 +90,9 @@ uint32_t s_release_retry_ms;
 bool s_init_silent;
 uint32_t s_last_poll;
 uint32_t s_card_changes;
+#if OD_ESP32_STORE_COEXISTENCE
+uint32_t s_card_insertions;
+#endif
 Detect s_sample;
 Detect s_stable;
 bool s_spi_ready;
@@ -804,6 +807,9 @@ void od_sd_esp_poll(uint32_t now_ms)
             }
             s_spi_ready = false;
         }
+#if OD_ESP32_STORE_COEXISTENCE
+        if (reading == Detect::Present) ++s_card_insertions;
+#endif
         s_stable = reading;
     }
     s_sample = reading;
@@ -813,6 +819,13 @@ uint32_t od_sd_esp_card_changes()
 {
     return s_card_changes;
 }
+
+#if OD_ESP32_STORE_COEXISTENCE
+uint32_t od_sd_esp_card_insertions()
+{
+    return s_card_insertions;
+}
+#endif
 
 const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
 {

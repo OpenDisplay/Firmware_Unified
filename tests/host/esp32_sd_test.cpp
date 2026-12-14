@@ -1097,12 +1097,19 @@ void detect()
     setup(sticky_sd);
     od_sd_esp_reload();
     const auto changes = od_sd_esp_card_changes();
+#if OD_ESP32_STORE_COEXISTENCE
+    // Insertions count the pin settling on a card, the first settled sample included.
+    const auto insertions = od_sd_esp_card_insertions();
+#endif
     od_sd_esp_poll(999);
     CHECK(fake_esp32_gpio_reads == 0);
     od_sd_esp_poll(1000);
     od_sd_esp_poll(1001);
     od_sd_esp_poll(2000);
     CHECK(fake_esp32_gpio_reads == 2 && fake_esp32_floating_pin == 11);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 1u);
+#endif
     fake_esp32_input_level = 1;
     od_sd_esp_poll(3000);
     fake_esp32_input_level = 0;
@@ -1113,10 +1120,19 @@ void detect()
     od_sd_esp_poll(6000);
     od_sd_esp_poll(7000);
     CHECK(od_sd_esp_card_changes() == changes + 1);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 1u);
+#endif
     fake_esp32_input_level = 0;
     od_sd_esp_poll(8000);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 1u);
+#endif
     od_sd_esp_poll(9000);
     CHECK(od_sd_esp_card_changes() == changes + 1);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 2u);
+#endif
 }
 
 void panel()

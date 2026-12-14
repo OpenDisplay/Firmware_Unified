@@ -10,6 +10,10 @@
 #include "od_sd_esp.h"
 #include "od_watchdog_app.h"
 #include "power_latch.h"
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+#include "od_action.h"
+#include "od_store_qualified_esp.h"
+#endif
 
 struct od_config globalConfig;
 
@@ -33,13 +37,19 @@ unsigned quiesce_attempts;
 uint32_t now;
 bool controlled;
 bool held;
+unsigned qualified_saves;
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+constexpr unsigned kQualifiedSave = 1u;
+#else
+constexpr unsigned kQualifiedSave = 0u;
+#endif
 
 void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
 {
     dff = flip_flop;
     guarded = card_mounted;
     data_low = rail_cut = latch_held = drained = isolated = sleeping = false;
-    discards = waits = feeds = quiesce_attempts = 0u;
+    discards = waits = feeds = quiesce_attempts = qualified_saves = 0u;
     controlled = false;
     failures = drain_failures;
     globalConfig.system_config.device_flags = dff ? OD_DEVICE_FLAG_PWR_LATCH_DFF : OD_DEVICE_FLAG_PWR_LATCH;
@@ -53,7 +63,7 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
     assert(sleeping == !dff);
     assert(discards == static_cast<unsigned>(card_mounted));
     assert(waits == drain_failures && feeds == waits);
-    assert(quiesce_attempts == 0u);
+    assert(quiesce_attempts == 0u && qualified_saves == kQualifiedSave);
 }
 
 void test_button_retry()
@@ -61,7 +71,7 @@ void test_button_retry()
     dff = false;
     guarded = controlled = true;
     data_low = rail_cut = latch_held = drained = isolated = sleeping = held = false;
-    failures = discards = quiesce_attempts = now = 0u;
+    failures = discards = quiesce_attempts = now = qualified_saves = 0u;
     globalConfig.system_config.device_flags = OD_DEVICE_FLAG_PWR_LATCH;
 
     powerButtonPoll();
@@ -79,10 +89,34 @@ void test_button_retry()
         powerButtonPoll();
         assert(false);
     }
-    assert(!guarded && discards == 0u && quiesce_attempts == 2u);
+    assert(!guarded && discards == 0u && quiesce_attempts == 2u && qualified_saves == kQualifiedSave);
     assert(rail_cut && latch_held && drained && isolated && sleeping);
 }
 }
+
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+// Power-off keeps the qualified navigation as deep sleep does: in RTC memory for a button wake
+// whose rail held, and the cursor in NVS for the cold boot after the rail drops.
+bool od_store_qualified_esp_sleep(bool persist)
+{
+    assert(persist && !guarded && !rail_cut && !data_low);
+    ++qualified_saves;
+    return true;
+}
+
+bool slideshowSaveCursor()
+{
+    assert(!guarded && !rail_cut && qualified_saves == 0u);
+    return true;
+}
+
+const od_action_stats_t *od_action_stats(void)
+{
+    static od_action_stats_t stats;
+    stats.tables = 1u;
+    return &stats;
+}
+#endif
 
 void od_sd_esp_discard_for_power_cut()
 {

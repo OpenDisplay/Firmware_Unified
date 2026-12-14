@@ -29,6 +29,10 @@
 #if OD_STORE_FACTORY_RESET
 #include "od_store_reset.h"
 #endif
+#if OD_STORE_ORDERED_NAV
+#include "esp_attr.h"
+#include "od_store_display.h"
+#endif
 
 #if !OD_STORE_RECORDS
 #error "ESP32 qualified stores need durable store records"
@@ -76,6 +80,11 @@ size_t s_pinned = SIZE_MAX;
 // The socket configuration the card binding was issued under.
 FlashConfig s_socket;
 bool s_socket_selected;
+#if OD_STORE_ORDERED_NAV
+bool s_refresh_pending;
+// A config reload can change a layout without retiring its proof: snapshot every source.
+bool s_refresh_all;
+#endif
 
 // Proofs are boot-local and never reused at any location.
 uint64_t next_proof()
@@ -159,20 +168,9 @@ bool records_access(const od_store_evidence_t &evidence, uint8_t &access, uint64
     return true;
 }
 
-void publish(size_t location, const od_store_binding_t *binding, const od_store_evidence_t &evidence,
-             uint32_t changes, uint8_t access, uint64_t nonce, uint32_t frame_bytes,
-             uint8_t slot_count, uint32_t stride, od_store_inventory_snapshot_t &out)
+// The state and flags STORE INFO reports for this access.
+void cache_access(Location &at, const od_store_binding_t *binding, uint8_t access)
 {
-    Location &at = s_locations[location];
-    if (at.cached.proof == 0u || !same_evidence(at.evidence, evidence) || at.changes != changes ||
-        at.access != access || at.nonce != nonce) {
-        at.cached.proof = next_proof();
-        at.evidence = evidence;
-        at.changes = changes;
-        at.access = access;
-        at.nonce = nonce;
-    }
-    const bool card = location == kCard;
     uint16_t flags = OD_STORE_FLAG_SLOT_LIST;
     uint8_t state = OD_STORE_STATE_READ_ONLY;
     if (access == OD_STORE_RECORD_BLOCKED) {
@@ -189,6 +187,24 @@ void publish(size_t location, const od_store_binding_t *binding, const od_store_
     if (registry->legacy_id == binding->id) flags |= OD_STORE_FLAG_LEGACY;
     at.cached.flags = flags;
     at.cached.state = state;
+}
+
+void publish(size_t location, const od_store_binding_t *binding, const od_store_evidence_t &evidence,
+             uint32_t changes, uint8_t access, uint64_t nonce, uint32_t frame_bytes,
+             uint8_t slot_count, uint32_t stride, od_store_inventory_snapshot_t &out)
+{
+    Location &at = s_locations[location];
+    if (at.cached.proof == 0u || !same_evidence(at.evidence, evidence) || at.changes != changes ||
+        at.access != access || at.nonce != nonce) {
+        at.cached.proof = next_proof();
+        at.evidence = evidence;
+        at.changes = changes;
+        at.access = access;
+        at.nonce = nonce;
+    }
+    const bool card = location == kCard;
+    cache_access(at, binding, access);
+    const uint8_t state = at.cached.state;
     at.cached.location = card ? OD_STORE_LOCATION_REMOVABLE : OD_STORE_LOCATION_INTERNAL;
     at.cached.frame_bytes = state == OD_STORE_STATE_QUARANTINED ? 0u : frame_bytes;
     at.cached.slot_count = state == OD_STORE_STATE_QUARANTINED ? 0u : slot_count;
@@ -409,7 +425,180 @@ void od_store_qualified_esp_reload(const FlashConfig *socket)
     }
     s_socket_selected = selected;
     s_socket = selected ? *socket : FlashConfig{};
+#if OD_STORE_ORDERED_NAV
+    s_refresh_pending = s_refresh_all = true;
+#endif
 }
+
+#if OD_STORE_SLIDESHOW
+extern "C" uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding_t *binding,
+                                                          od_store_inventory_snapshot_t *out)
+{
+    *out = s_locations[location_of(binding)].cached;
+    return 0u;
+}
+#endif
+
+#if OD_STORE_ORDERED_NAV
+extern "C" uint64_t od_slideshow_app_incarnation(const od_store_binding_t *binding, uint64_t proof)
+{
+    const size_t location = location_of(binding);
+    const Location &at = s_locations[location];
+    if (s_hold != Hold::Read || s_held != location || proof == 0u || at.cached.proof != proof ||
+        at.access != OD_STORE_RECORD_ADOPTED) {
+        return 0u;
+    }
+    return at.nonce;
+}
+
+namespace {
+constexpr uint32_t kRefreshRetryMs = 1000u;
+// Navigation kept across deep sleep. The bootloader zeroes it on every other reset.
+RTC_DATA_ATTR od_slideshow_retained_t s_retained;
+uint32_t s_refresh_at;
+uint32_t s_insertions;
+
+// Navigation reads cached snapshots only. Take one for each ordered source that has no proof,
+// or for every source after a reload; an unchanged medium keeps its proof.
+void refresh()
+{
+    if (s_hold != Hold::None) return;
+    const bool all = s_refresh_all;
+    s_refresh_pending = s_refresh_all = false;
+    od_slideshow_preference_t preference;
+    if (od_slideshow_sources_get(&preference) != 0u || preference.mode != OD_SLIDESHOW_MODE_ORDERED) return;
+    const od_store_registry_t *registry = od_store_esp_registry();
+    for (uint8_t i = 0u; i < preference.count; ++i) {
+        const od_store_binding_t *binding = od_store_registry_find(registry, preference.ids[i]);
+        if (binding == nullptr || (!all && s_locations[location_of(binding)].cached.proof != 0u)) continue;
+        od_store_inventory_snapshot_t snapshot;
+        if (od_store_inventory_app_snapshot(binding, &snapshot) == OD_ERR_STORE_BUSY) {
+            s_refresh_pending = true;
+            s_refresh_all = all;
+        }
+    }
+}
+
+// The persisted cursor: version, mode, then the cursor's fields. Packed so that an unchanged
+// cursor compares equal and costs no write.
+constexpr uint32_t kCursorBytes = 2u + 8u + 4u + 4u + 3u;
+// The stored layout is fixed: a wider shared field must break the build, not the cursor.
+static_assert(sizeof(od_slideshow_retained_t::version) == 1u && sizeof(od_slideshow_retained_t::mode) == 1u,
+              "cursor header bytes");
+static_assert(sizeof(od_slideshow_retained_ref_t::incarnation) == 8u &&
+                  sizeof(od_slideshow_retained_ref_t::digest) == 4u &&
+                  sizeof(od_slideshow_retained_ref_t::fingerprint) == 4u,
+              "cursor field widths");
+static_assert(sizeof(od_store_ref_t::store_id) == 1u && sizeof(od_store_ref_t::slot) == 1u &&
+                  sizeof(od_slideshow_retained_ref_t::role) == 1u,
+              "cursor reference bytes");
+
+void encode_cursor(const od_slideshow_retained_t &record, uint8_t (&out)[kCursorBytes])
+{
+    const od_slideshow_retained_ref_t &cursor = record.cursor;
+    out[0] = record.version;
+    out[1] = record.mode;
+    std::memcpy(out + 2, &cursor.incarnation, 8u);
+    std::memcpy(out + 10, &cursor.digest, 4u);
+    std::memcpy(out + 14, &cursor.fingerprint, 4u);
+    out[18] = cursor.ref.store_id;
+    out[19] = cursor.ref.slot;
+    out[20] = cursor.role;
+}
+
+void decode_cursor(const uint8_t (&in)[kCursorBytes], od_slideshow_retained_t &record)
+{
+    od_slideshow_retained_ref_t &cursor = record.cursor;
+    record.version = in[0];
+    record.mode = in[1];
+    std::memcpy(&cursor.incarnation, in + 2, 8u);
+    std::memcpy(&cursor.digest, in + 10, 4u);
+    std::memcpy(&cursor.fingerprint, in + 14, 4u);
+    cursor.ref.store_id = in[18];
+    cursor.ref.slot = in[19];
+    cursor.role = in[20];
+}
+
+// No cursor to keep: erase a stored one a cold boot could restore. A key that is absent,
+// unreadable or of another size restores nothing, so it is left alone.
+bool drop_cursor()
+{
+    uint8_t stored[kCursorBytes];
+    return od_hal_nvs_store_cursor_read(stored, sizeof stored) != OD_HAL_NVS_OK ||
+           od_hal_nvs_store_cursor_erase() == OD_HAL_NVS_OK;
+}
+
+// Rail-cut boards keep the ordered cursor only, written when it changed.
+bool persist_cursor()
+{
+    if (s_retained.mode != OD_SLIDESHOW_MODE_ORDERED || s_retained.cursor.incarnation == 0u) {
+        return drop_cursor();
+    }
+    uint8_t bytes[kCursorBytes];
+    uint8_t stored[kCursorBytes];
+    encode_cursor(s_retained, bytes);
+    if (od_hal_nvs_store_cursor_read(stored, sizeof stored) == OD_HAL_NVS_OK &&
+        std::memcmp(bytes, stored, sizeof bytes) == 0) {
+        return true;
+    }
+    return od_hal_nvs_store_cursor_write(bytes, sizeof bytes) == OD_HAL_NVS_OK;
+}
+} // namespace
+
+void od_store_qualified_esp_poll(uint32_t now_ms)
+{
+    if (s_hold != Hold::None) return;
+    // A removal the socket saw retires the card's proof now, so the next step skips the card
+    // instead of stopping on it.
+    Location &card = s_locations[kCard];
+    if (card.cached.proof != 0u && card.changes != od_sd_esp_card_changes()) {
+        const uint64_t proof = card.cached.proof;
+        retire(kCard);
+        od_store_display_invalidate(OD_STORE_ESP_SOCKET_ID, proof);
+    }
+    const uint32_t insertions = od_sd_esp_card_insertions();
+    if (insertions != s_insertions) {
+        s_insertions = insertions;
+        s_refresh_pending = true;
+        s_refresh_at = now_ms - kRefreshRetryMs;
+    }
+    if (s_refresh_pending && now_ms - s_refresh_at >= kRefreshRetryMs) {
+        s_refresh_at = now_ms;
+        refresh();
+    }
+}
+
+void od_store_qualified_esp_wake(bool retained, bool persisted, uint32_t now_ms)
+{
+    if (retained) {
+        (void)od_slideshow_restore_qualified(&s_retained);
+    } else if (persisted) {
+        uint8_t bytes[kCursorBytes];
+        s_retained = {};
+        if (od_hal_nvs_store_cursor_read(bytes, sizeof bytes) == OD_HAL_NVS_OK) {
+            decode_cursor(bytes, s_retained);
+            (void)od_slideshow_restore_qualified(&s_retained);
+        }
+    }
+    // Each record is restored once: a later deep-sleep wake that no save preceded restores nothing.
+    s_retained = {};
+    s_insertions = od_sd_esp_card_insertions();
+    // Every proof is new this boot: only sources the restore did not prove need a snapshot.
+    s_refresh_all = false;
+    s_refresh_at = now_ms;
+    refresh();
+}
+
+bool od_store_qualified_esp_sleep(bool persist)
+{
+    // Refused while busy: every board restarts from the first source.
+    if (!od_slideshow_save_qualified(&s_retained)) {
+        s_retained = {};
+        return !persist || drop_cursor();
+    }
+    return !persist || persist_cursor();
+}
+#endif
 
 #if OD_CAP_STORE_DISPLAY
 bool od_store_qualified_esp_draw_current()
@@ -508,7 +697,7 @@ extern "C" uint8_t od_store_adopt_app_recheck(const od_store_binding_t *binding,
     return held_current() ? 0u : OD_ERR_STORE_STALE;
 }
 
-extern "C" void od_store_adopt_app_finish(const od_store_binding_t *, uint64_t nonce, bool invalidate)
+extern "C" void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
 {
     if (s_hold != Hold::Adopt) return;
     const size_t location = s_held;
@@ -518,6 +707,8 @@ extern "C" void od_store_adopt_app_finish(const od_store_binding_t *, uint64_t n
         at.cached.proof = s_reserved;
         at.nonce = nonce;
         at.access = OD_STORE_RECORD_ADOPTED;
+        // Navigation reads the cached snapshot, which must report the adoption as INFO would.
+        cache_access(at, binding, at.access);
     } else if (nonce != 0u || invalidate) {
         retire(location);
     }

@@ -2068,7 +2068,8 @@ add_test(NAME esp32_raw_slideshow_busy COMMAND od_esp32_panel_candidates_1_test 
 add_test(NAME esp32_raw_slideshow_open_failure COMMAND od_esp32_panel_candidates_1_test raw-open-failure)
 add_test(NAME esp32_raw_action_timer COMMAND od_esp32_panel_candidates_1_test raw-action-timer)
 
-foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32_sd_guard_test)
+foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32_sd_guard_test
+                               od_esp32_sd_coexistence_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
         ../../targets/esp32-idf/src/config_parser.cpp
         ../../targets/esp32-idf/src/od_display_esp.cpp
@@ -2087,6 +2088,8 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
 endforeach()
 target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
 target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE OD_ESP32_STORE_COEXISTENCE=1)
+add_test(NAME esp32_sd_detect_coexistence COMMAND od_esp32_sd_coexistence_test detect)
 add_test(NAME esp32_sd_records COMMAND od_esp32_sd_test records)
 add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)
 add_test(NAME esp32_sd_mount COMMAND od_esp32_sd_test mount)
@@ -2220,6 +2223,42 @@ target_link_options(od_esp32_cardstore_qualified_test PRIVATE -Wl,--wrap=od_stor
 foreach(card_test IN ITEMS qualified_display qualified_display_swap qualified_draw_removal qualified_draw_latch qualified_upload_lost
                            qualified_xfer_clear)
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_qualified_test ${card_test})
+endforeach()
+
+add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c
+    ../../targets/esp32-idf/hal/od_hal_nvs_store.c)
+target_include_directories(od_esp32_nvs_store_test PRIVATE fake_esp32 ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_nvs_store_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_ACTION=1 OD_CAP_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_REGISTRY=1 OD_STORE_RECORDS=1 OD_STORE_SLIDESHOW=1
+    OD_STORE_ORDERED_NAV=1)
+add_test(NAME esp32_nvs_store COMMAND od_esp32_nvs_store_test)
+
+# Ordered navigation across the partition and the card, as the coexistence build plays it.
+add_library(od_shared_esp_ordered STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
+target_include_directories(od_shared_esp_ordered PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_esp_ordered PUBLIC
+    OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_RECORDS=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
+    OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1)
+od_add_cardstore_test(od_esp32_cardstore_ordered_test od_shared_esp_ordered)
+target_sources(od_esp32_cardstore_ordered_test PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+    ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_store_reset.c)
+target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
+target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
+    -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_wake_cancel
+                           ordered_redraw_failure ordered_sleep ordered_persist ordered_legacy
+                           qualified_display qualified_display_swap qualified_draw_removal
+                           qualified_draw_latch qualified_upload_lost qualified_xfer_clear
+                           list upload upload_magic erase_magic display wake_admission cache remount
+                           sleep_identity reset deferred_boot conflict_reload guard_transfer_loss
+                           guard_erase_loss guard_abort guard_magic_loss)
+    add_test(NAME esp32_cardstore_${card_test}_ordered COMMAND od_esp32_cardstore_ordered_test ${card_test})
 endforeach()
 
 od_add_cardstore_test(od_esp32_cardstore_test)
@@ -2392,3 +2431,13 @@ target_include_directories(od_esp32_sd_power_cut_test PRIVATE fake_esp32
     ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_sd_power_cut_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
 add_test(NAME esp32_sd_power_cut COMMAND od_esp32_sd_power_cut_test)
+add_executable(od_esp32_sd_power_cut_ordered_test
+    esp32_sd_power_cut_test.cpp od_log_test_stub.c
+    ../../targets/esp32-idf/src/power_latch.cpp)
+target_include_directories(od_esp32_sd_power_cut_ordered_test PRIVATE fake_esp32
+    ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_power_cut_ordered_test PRIVATE OD_SD_TRANSACTION_GUARD=1
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1
+    OD_CAP_SLIDESHOW=1)
+add_test(NAME esp32_sd_power_cut_ordered COMMAND od_esp32_sd_power_cut_ordered_test)

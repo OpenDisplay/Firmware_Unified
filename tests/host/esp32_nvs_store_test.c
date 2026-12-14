@@ -1,0 +1,165 @@
+/* The odstore partition beside the store evidence: the slideshow preference and the persisted
+ * ordered cursor, each under its own key, with the results od_hal_nvs.h asks for. */
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "od_hal_nvs.h"
+
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+
+int od_hal_nvs_store_cursor_read(void *record, uint32_t len);
+int od_hal_nvs_store_cursor_write(const void *record, uint32_t len);
+int od_hal_nvs_store_cursor_erase(void);
+
+enum { KEYS = 4, BLOB_MAX = 64 };
+
+static struct {
+    char key[16];
+    uint8_t data[BLOB_MAX];
+    size_t len;
+    bool used;
+} s_keys[KEYS];
+static bool s_namespace, s_init_fails, s_read_fails;
+static unsigned s_writes, s_rw_opens;
+static const char *s_erase_fails;
+
+static int find(const char *key)
+{
+    for (int i = 0; i < KEYS; ++i) {
+        if (s_keys[i].used && strcmp(s_keys[i].key, key) == 0) return i;
+    }
+    return -1;
+}
+
+esp_err_t nvs_flash_init_partition(const char *label)
+{
+    assert(strcmp(label, "odstore") == 0);
+    return s_init_fails ? ESP_FAIL : ESP_OK;
+}
+
+esp_err_t nvs_open_from_partition(const char *part, const char *name, enum nvs_open_mode_t mode,
+                                  nvs_handle_t *handle)
+{
+    assert(strcmp(part, "odstore") == 0 && strcmp(name, "od_store") == 0);
+    if (mode == NVS_READONLY && !s_namespace) return ESP_ERR_NVS_NOT_FOUND;
+    if (mode == NVS_READWRITE) {
+        ++s_rw_opens;
+        s_namespace = true;
+    }
+    *handle = mode;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *length)
+{
+    (void)handle;
+    if (s_read_fails) return ESP_FAIL;
+    const int i = find(key);
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (out != NULL) {
+        if (*length < s_keys[i].len) return ESP_FAIL;
+        memcpy(out, s_keys[i].data, s_keys[i].len);
+    }
+    *length = s_keys[i].len;
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
+{
+    assert(handle == NVS_READWRITE && length <= BLOB_MAX);
+    int i = find(key);
+    for (int j = 0; i < 0 && j < KEYS; ++j) {
+        if (!s_keys[j].used) i = j;
+    }
+    assert(i >= 0);
+    strcpy(s_keys[i].key, key);
+    memcpy(s_keys[i].data, value, length);
+    s_keys[i].len = length;
+    s_keys[i].used = true;
+    ++s_writes;
+    return ESP_OK;
+}
+
+esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
+{
+    assert(handle == NVS_READWRITE);
+    if (s_erase_fails != NULL && strcmp(key, s_erase_fails) == 0) return ESP_FAIL;
+    const int i = find(key);
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
+    s_keys[i].used = false;
+    ++s_writes;
+    return ESP_OK;
+}
+
+esp_err_t nvs_commit(nvs_handle_t handle)
+{
+    assert(handle == NVS_READWRITE);
+    return ESP_OK;
+}
+
+void nvs_close(nvs_handle_t handle)
+{
+    (void)handle;
+}
+
+int main(void)
+{
+    uint8_t preference[43], cursor[21], got[44];
+    memset(preference, 0xa5, sizeof preference);
+    memset(cursor, 0x3c, sizeof cursor);
+
+    /* An unreadable partition proves nothing about absence. */
+    s_init_fails = true;
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_slideshow_write(preference, sizeof preference) == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_EIO);
+    s_init_fails = false;
+
+    /* A readable partition without the namespace holds nothing; erasing it writes nothing. */
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_ENOENT);
+    assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_OK && od_hal_nvs_store_cursor_erase() == OD_HAL_NVS_OK);
+    assert(s_rw_opens == 0u && s_writes == 0u);
+
+    assert(od_hal_nvs_slideshow_write(preference, sizeof preference) == OD_HAL_NVS_OK);
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_OK);
+    assert(memcmp(got, preference, sizeof preference) == 0);
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference - 1u) == OD_HAL_NVS_E2BIG);
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference + 1u) == OD_HAL_NVS_E2BIG);
+    assert(od_hal_nvs_slideshow_read(NULL, sizeof preference) == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_slideshow_write(NULL, sizeof preference) == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_slideshow_write(preference, 0u) == OD_HAL_NVS_EIO);
+
+    /* Each object has its own key: the cursor and the store evidence are independent of it. */
+    uint32_t size = 1u;
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
+    assert(od_hal_nvs_store_size(&size) == OD_HAL_NVS_ENOENT && size == 0u);
+    assert(od_hal_nvs_store_cursor_write(cursor, sizeof cursor) == OD_HAL_NVS_OK);
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_OK);
+    assert(memcmp(got, cursor, sizeof cursor) == 0);
+    assert(od_hal_nvs_store_cursor_read(got, sizeof preference) == OD_HAL_NVS_E2BIG);
+    assert(od_hal_nvs_store_cursor_erase() == OD_HAL_NVS_OK);
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_OK);
+
+    s_read_fails = true;
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_EIO);
+    s_read_fails = false;
+
+    /* Factory reset and unclaim clear the preference; the persisted cursor goes with it, and a
+     * cursor left behind fails the erase. */
+    assert(od_hal_nvs_store_cursor_write(cursor, sizeof cursor) == OD_HAL_NVS_OK);
+    s_erase_fails = "cursor";
+    assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_ENOENT);
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_OK);
+    s_erase_fails = NULL;
+    assert(od_hal_nvs_slideshow_write(preference, sizeof preference) == OD_HAL_NVS_OK);
+    assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_OK);
+    assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_ENOENT);
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
+    const unsigned writes = s_writes;
+    assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_OK && s_writes == writes);
+    return 0;
+}

@@ -22,6 +22,9 @@ void od_claim_mode_tick_wait(void)
 namespace fake_fatfs {
 Volume *inserted;
 uint32_t changes;
+#if OD_ESP32_STORE_COEXISTENCE
+uint32_t insertions;
+#endif
 unsigned mounts, opens, directory_reads, abandoned_files;
 bool fail_finish;
 unsigned fail_call, short_read_call, call_count, continuity_checks;
@@ -283,6 +286,9 @@ bool od_sd_esp_mounted_present()
     return owns_bus() && mounted == inserted;
 }
 uint32_t od_sd_esp_card_changes() { return changes; }
+#if OD_ESP32_STORE_COEXISTENCE
+uint32_t od_sd_esp_card_insertions() { return insertions; }
+#endif
 #if OD_SD_TRANSACTION_GUARD
 bool od_sd_esp_panel_owns_bus() { return panel_busy; }
 bool od_sd_esp_panel_held() { return panel_busy || panel_warm; }

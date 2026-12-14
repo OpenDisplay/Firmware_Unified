@@ -48,6 +48,10 @@
 #include "od_store_inventory_app.h"
 #include "od_store_write.h"
 #endif
+#if OD_STORE_ORDERED_NAV
+#include "od_sec2_app.h"
+#include "od_store_qualified_esp.h"
+#endif
 #include "od_pipe.h"
 #include "od_reply.h"
 #include "od_slideshow.h"
@@ -64,6 +68,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <set>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -108,6 +113,7 @@ void (*on_panel_write)();
 struct od_controller_desc controller;
 std::array<uint8_t, sizeof frame> parallel_frame;
 unsigned watchdog_feeds;
+uint32_t random_seed;
 enum class DriveResult { None, Success, Timeout, RestoreFault };
 DriveResult drive_result;
 esp_partition_t partition = {0, partition_size, false};
@@ -2158,6 +2164,8 @@ bool qualified_bound;
 unsigned upload_invalidations, transfer_replacements;
 Volume *swap_to;
 bool swap_armed;
+// The partition has evidence of its own: the ordered cases play it beside the card.
+bool raw_media;
 
 const od_store_binding_t *socket_binding()
 {
@@ -2366,6 +2374,443 @@ void qualified_xfer_clear()
     assert(!od_store_storing());
     idle();
 }
+
+#if OD_STORE_ORDERED_NAV
+std::vector<uint8_t> preference_record, cursor_record;
+bool preference_present, cursor_present, cursor_write_fails, cursor_read_fails, cursor_erase_fails;
+unsigned cursor_writes, cursor_erases;
+constexpr char slot5[] = "/OD/005.ODF";
+constexpr uint8_t partition_id = OD_STORE_ESP_PARTITION_ID;
+constexpr uint8_t socket_id = OD_STORE_ESP_SOCKET_ID;
+
+const od_store_binding_t *partition_binding()
+{
+    return od_store_registry_find(od_store_esp_registry(), partition_id);
+}
+
+od_store_inventory_snapshot_t cached(const od_store_binding_t *binding)
+{
+    od_store_inventory_snapshot_t out = {};
+    assert(od_store_inventory_app_cached_snapshot(binding, &out) == 0u);
+    return out;
+}
+
+void raw_image(uint8_t slot)
+{
+    const auto header = image();
+    const uint32_t identity = od_odf_identity_crc(od_span_make(header.data(), OD_ODF_HEADER_SIZE));
+    assert(od_imgstore_mount(nullptr, identity, sizeof frame));
+    assert(od_imgstore_begin(slot, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    assert(od_imgstore_write(frame, sizeof frame) && od_imgstore_finish(nullptr));
+    od_imgstore_unmount();
+}
+
+void set_sources(uint8_t mode, std::initializer_list<uint8_t> ids)
+{
+    od_slideshow_preference_t preference = {mode, static_cast<uint8_t>(ids.size()), {}};
+    std::copy(ids.begin(), ids.end(), preference.ids);
+    assert(od_slideshow_sources_set(&preference) == 0u);
+}
+
+// The incarnation is issued only under a read hold of an adopted store.
+uint64_t incarnation(const od_store_binding_t *binding)
+{
+    const uint64_t proof = cached(binding).proof;
+    assert(od_slideshow_app_incarnation(binding, proof) == 0u);
+    assert(od_store_inventory_app_open(binding, proof) == 0u);
+    const uint64_t nonce = od_slideshow_app_incarnation(binding, proof);
+    assert(od_slideshow_app_incarnation(binding, proof + 1u) == 0u);
+    assert(od_store_inventory_app_close() == 0u);
+    return nonce;
+}
+
+// Partition slots 0 and 3, then card slots 3 and 5, both stores adopted, the partition first.
+void ordered_setup()
+{
+    qualified_setup();
+    put(slot5, image());
+    preference_record.clear();
+    cursor_record.clear();
+    preference_present = cursor_present = cursor_write_fails = cursor_read_fails = cursor_erase_fails = false;
+    cursor_writes = cursor_erases = 0u;
+    insertions = 0u;
+    raw_image(0u);
+    raw_image(3u);
+    raw_media = true;
+    displayReloadStore();
+    od_store_inventory_snapshot_t raw = {};
+    assert(od_store_inventory_app_snapshot(partition_binding(), &raw) == 0u);
+    assert(raw.state == OD_STORE_STATE_READ_ONLY && incarnation(partition_binding()) == 0u);
+    uint64_t proof = 0u;
+    bool uncertain = true;
+    assert(od_store_adopt(partition_binding(), raw.proof, true, true, &proof, &uncertain) == 0u);
+    assert(cached(partition_binding()).state == OD_STORE_STATE_AVAILABLE);
+    assert(incarnation(partition_binding()) != 0u && incarnation(socket_binding()) != 0u);
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {partition_id, socket_id});
+    idle();
+}
+
+bool on_glass(uint8_t store, uint8_t slot)
+{
+    od_store_display_identity_t glass = {};
+    return od_store_display_glass(&glass) && glass.ref.store_id == store && glass.ref.slot == slot;
+}
+
+bool glass_known()
+{
+    od_store_display_identity_t glass = {};
+    return od_store_display_glass(&glass);
+}
+
+// One accepted step and its successful refresh.
+void step(uint8_t effect, uint8_t store, uint8_t slot)
+{
+    const unsigned before = draws;
+    assert(od_slideshow_step(effect) && od_store_display_pending());
+    displayServicePendingSlot();
+    assert(draws == before + 1u && !displaySlotPending() && on_glass(store, slot));
+    idle();
+}
+
+// NEXT and PREV walk both stores in preference order and wrap; reordering the preference keeps
+// the cursor. Navigation reads cached evidence only.
+void ordered_mixed()
+{
+    ordered_setup();
+    const unsigned before = mounts;
+    assert(cached(socket_binding()).proof != 0u && mounts == before);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_PREV, socket_id, 5u);
+    step(OD_ACTION_EFF_DISPLAY_PREV, socket_id, 3u);
+
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id, partition_id});
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    // A config reload that changes the socket retires the card; the next poll qualifies it again.
+    od_store_qualified_esp_reload(nullptr);
+    displayReloadStore();
+    assert(cached(socket_binding()).proof == 0u);
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    assert(cached(socket_binding()).proof != 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+}
+
+// One SHUFFLE round shows each image of both stores once, and the next round never starts with
+// the image on the glass.
+void ordered_shuffle()
+{
+    ordered_setup();
+    random_seed = 1u;
+    std::set<std::pair<uint8_t, uint8_t>> seen;
+    od_store_display_identity_t glass = {};
+    for (unsigned i = 0u; i < 4u; ++i) {
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+        displayServicePendingSlot();
+        assert(od_store_display_glass(&glass));
+        seen.emplace(glass.ref.store_id, glass.ref.slot);
+        idle();
+    }
+    const std::set<std::pair<uint8_t, uint8_t>> all = {
+        {partition_id, 0u}, {partition_id, 3u}, {socket_id, 3u}, {socket_id, 5u}};
+    assert(seen == all && draws == 4u);
+    const auto last = glass;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+    displayServicePendingSlot();
+    assert(od_store_display_glass(&glass) && !od_store_display_identity_equal(&glass, &last));
+    idle();
+}
+
+// A removal the detect pin saw skips the card from the next step; a detected insertion brings the
+// card back once the panel lets it be read. A card pulled between polls stops the first step that
+// reaches it, and later steps skip it. A different card has no adoption and is skipped.
+void ordered_removal()
+{
+    ordered_setup();
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    inserted = nullptr;
+    ++changes;
+    od_store_qualified_esp_poll(now_ms);
+    assert(cached(socket_binding()).proof == 0u && !glass_known());
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+
+    inserted = &card;
+    ++insertions;
+    panel_warm = true;
+    od_store_qualified_esp_poll(now_ms);
+    assert(cached(socket_binding()).proof == 0u);
+    panel_warm = false;
+    now_ms += 999u;
+    od_store_qualified_esp_poll(now_ms);
+    assert(cached(socket_binding()).proof == 0u);
+    now_ms += 1u;
+    od_store_qualified_esp_poll(now_ms);
+    const auto again = cached(socket_binding());
+    assert(again.proof != 0u && (again.flags & OD_STORE_FLAG_ADOPTED) != 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    inserted = nullptr;
+    const unsigned before = draws;
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && !displaySlotPending());
+    assert(draws == before && cached(socket_binding()).proof == 0u && !glass_known());
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+
+    static Volume other;
+    other = card;
+    other.cid = 0xb;
+    inserted = &other;
+    ++insertions;
+    od_store_qualified_esp_poll(now_ms);
+    const auto foreign = cached(socket_binding());
+    assert(foreign.proof != 0u && (foreign.flags & OD_STORE_FLAG_ADOPTED) == 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    inserted = &card;
+    idle();
+}
+
+// A connection admitted before a WAKE refresh reads its image, while it does, or after the panel
+// was written cancels the refresh. The step is done and the cursor stays where the queue put it.
+void ordered_wake_cancel()
+{
+    enum class Phase { Before, Load, Write };
+    static bool brief;
+    static constexpr auto admit = [] {
+        assert(linkOwnerId().who == OWNER_NONE);
+        const LinkId owner = {OWNER_BLE, 2u, linkNextEpoch()};
+        assert(linkClaim(owner));
+        if (brief) linkRelease(owner);
+    };
+    for (const auto phase : {Phase::Before, Phase::Load, Phase::Write}) {
+        const bool load = phase != Phase::Write;
+        for (const bool short_link : {false, true}) {
+            ordered_setup();
+            step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+            step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+            linkRelease(linkOwnerId());
+            brief = short_link;
+            WakeActions wake;
+            wake.start(WakeCause::NativeTimer);
+            wake.postIfExpired(1000u, 1000u, false);
+            WakeActions::serviceActions(1000u);
+            assert(wake_slot && od_store_display_pending());
+            if (phase == Phase::Before) {
+                admit();
+                on_payload_read = [] { std::abort(); };
+            } else if (phase == Phase::Load) {
+                on_payload_read = admit;
+            } else {
+                on_panel_write = admit;
+            }
+            const unsigned completions = slot_completions;
+            const unsigned before = draws;
+            displayServicePendingSlot();
+            on_payload_read = nullptr;
+            on_panel_write = nullptr;
+            assert(draws == before && !wake_slot && slot_completions == completions + 1u);
+            assert(!displaySlotPending() && !display_active);
+            assert(load ? on_glass(partition_id, 3u) : !glass_known());
+            if (!short_link) linkRelease(linkOwnerId());
+            idle();
+            step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+        }
+    }
+}
+
+// A refresh that fails, staging or on the panel, still completes the step; the cursor moved on.
+void ordered_redraw_failure()
+{
+    ordered_setup();
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    fail_partition_payload_read = true;
+    unsigned completions = slot_completions;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    displayServicePendingSlot();
+    fail_partition_payload_read = false;
+    assert(draws == 1u && slot_completions == completions + 1u && on_glass(partition_id, 0u));
+    idle();
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    slot_panel_fault = SlotPanelFault::Refresh;
+    completions = slot_completions;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    displayServicePendingSlot();
+    slot_panel_fault = SlotPanelFault::None;
+    assert(draws == 2u && slot_completions == completions + 1u && !glass_known());
+    idle();
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+}
+
+// The boot that follows deep sleep: navigation in RAM and every boot-local proof are gone.
+void reboot(Volume *socket)
+{
+    od_slideshow_reset();
+    od_store_qualified_esp_reload(nullptr);
+    inserted = socket;
+    displayReloadStore();
+    assert(cached(socket_binding()).proof == 0u);
+}
+
+// Deep sleep keeps cursor, glass and history in RTC memory; each is proven again at wake, so a
+// card swapped meanwhile drops out. A refused save, or a reset that is not a deep-sleep wake,
+// restores nothing. Wake takes a snapshot of each source.
+void ordered_sleep()
+{
+    ordered_setup();
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+    assert(od_store_qualified_esp_sleep(false) && cursor_writes == 0u);
+    reboot(&card);
+    od_store_qualified_esp_wake(true, false, now_ms);
+    assert(cached(socket_binding()).proof != 0u && on_glass(socket_id, 3u));
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+    step(OD_ACTION_EFF_DISPLAY_PREV, socket_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_PREV, partition_id, 3u);
+
+    // The record is used once: a deep-sleep wake no save preceded (a power-off whose rail held,
+    // then a button) restores nothing older.
+    reboot(&card);
+    od_store_qualified_esp_wake(true, false, now_ms);
+    assert(!glass_known());
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+
+    assert(od_store_qualified_esp_sleep(false));
+    static Volume other;
+    other = card;
+    other.cid = 0xb;
+    reboot(&other);
+    od_store_qualified_esp_wake(true, false, now_ms);
+    assert(cached(socket_binding()).proof != 0u && on_glass(partition_id, 3u));
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_PREV, partition_id, 3u);
+
+    assert(od_store_qualified_esp_sleep(false));
+    reboot(&card);
+    od_store_qualified_esp_wake(false, false, now_ms);
+    assert(cached(socket_binding()).proof != 0u && !glass_known());
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+
+    // A refused save leaves no earlier record behind, even one saved for a sleep that did not
+    // happen.
+    assert(od_store_qualified_esp_sleep(false));
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && displaySlotPending());
+    assert(od_store_qualified_esp_sleep(false));
+    displayDropPendingSlot();
+    reboot(&card);
+    od_store_qualified_esp_wake(true, false, now_ms);
+    assert(!glass_known());
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    idle();
+}
+
+// Where the rail is cut, only the ordered cursor survives, in NVS, written when it changed.
+void ordered_persist()
+{
+    ordered_setup();
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+    assert(od_store_qualified_esp_sleep(true) && cursor_writes == 1u && cursor_present);
+    assert(od_store_qualified_esp_sleep(true) && cursor_writes == 1u);
+    reboot(&card);
+    od_store_qualified_esp_wake(false, true, now_ms);
+    assert(!glass_known());
+    // The cursor read from NVS is not left behind as an RTC record for a later deep-sleep wake.
+    reboot(&card);
+    od_store_qualified_esp_wake(true, false, now_ms);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    reboot(&card);
+    od_store_qualified_esp_wake(false, true, now_ms);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+
+    cursor_write_fails = true;
+    assert(!od_store_qualified_esp_sleep(true));
+    cursor_write_fails = false;
+
+    reboot(&card);
+    cursor_record.back() ^= 1u;
+    od_store_qualified_esp_wake(false, true, now_ms);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+
+    // A save refused while busy drops the NVS cursor too: rail-cut boards restart from the first
+    // source, as deep-sleep boards do. A cursor that cannot be erased keeps the rail.
+    assert(od_store_qualified_esp_sleep(true) && cursor_present);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && displaySlotPending());
+    cursor_erase_fails = true;
+    assert(!od_store_qualified_esp_sleep(true) && cursor_present);
+    cursor_erase_fails = false;
+    assert(od_store_qualified_esp_sleep(true) && !cursor_present);
+    displayDropPendingSlot();
+    reboot(&card);
+    od_store_qualified_esp_wake(false, true, now_ms);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+
+    // No ordered cursor: only a cursor a cold boot could restore is erased, and only its failed
+    // erase keeps the rail. An unreadable or absent key costs nothing.
+    assert(od_store_qualified_esp_sleep(true) && cursor_present);
+    set_sources(OD_SLIDESHOW_MODE_LEGACY, {});
+    cursor_erases = 0u;
+    cursor_record.push_back(0u);
+    cursor_erase_fails = true;
+    assert(od_store_qualified_esp_sleep(true) && cursor_present && cursor_erases == 0u);
+    cursor_record.pop_back();
+    cursor_read_fails = true;
+    assert(od_store_qualified_esp_sleep(true) && cursor_present && cursor_erases == 0u);
+    cursor_read_fails = false;
+    assert(!od_store_qualified_esp_sleep(true) && cursor_present && cursor_erases == 1u);
+    cursor_erase_fails = false;
+    assert(od_store_qualified_esp_sleep(true) && !cursor_present && cursor_erases == 2u);
+    assert(od_store_qualified_esp_sleep(true) && cursor_erases == 2u);
+    idle();
+}
+
+// Without a saved preference the same build plays the legacy store as before: legacy draws, the
+// legacy cursor and unchanged replies. The partition beside it stays out of the show.
+void ordered_legacy()
+{
+    qualified_setup();
+    put(slot5, image());
+    raw_media = true;
+    raw_image(0u);
+    displayReloadStore();
+    const auto display = [](uint8_t slot) {
+        assert(displaySlotPending() && !od_store_display_pending());
+        const unsigned before = draws;
+        displayServicePendingSlot();
+        assert(draws == before + 1u && od_slideshow_cursor() == slot && od_slideshow_panel_slot() == slot);
+        idle();
+    };
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    display(3u);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    display(5u);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    display(3u);
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV));
+    display(5u);
+    expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+    display(3u);
+    assert(!preference_present && !cursor_present && cursor_writes == 0u);
+}
+#endif
 } // namespace
 
 extern "C" bool __real_od_store_write_active(void);
@@ -2411,12 +2856,83 @@ int od_hal_nvs_store_write(const void *record, uint32_t len)
 
 bool od_hal_secret_erase(enum od_hal_secret_id) { return true; }
 
-// The internal partition has no proof here; these tests use the card.
+// The internal partition has no proof here unless a case gives it one.
 bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
 {
     *out = {};
-    return false;
+    if (!raw_media) return false;
+    out->start = partition.address;
+    out->length = partition.size;
+    out->capacity = 16u * 1024u * 1024u;
+    out->jedec_id = 0x204018u;
+    const uint8_t mac[] = {0x24, 0x6f, 0x28, 0x01, 0x02, 0x03};
+    std::memcpy(out->board_mac, mac, sizeof mac);
+    out->board_mac_len = 6u;
+    return true;
 }
+
+#if OD_STORE_ORDERED_NAV
+namespace {
+int read_blob(bool present, const std::vector<uint8_t> &stored, void *buf, uint32_t len)
+{
+    if (!present) return OD_HAL_NVS_ENOENT;
+    if (stored.size() != len) return OD_HAL_NVS_E2BIG;
+    std::memcpy(buf, stored.data(), len);
+    return OD_HAL_NVS_OK;
+}
+} // namespace
+
+int od_hal_nvs_slideshow_read(void *record, uint32_t len)
+{
+    return read_blob(preference_present, preference_record, record, len);
+}
+int od_hal_nvs_slideshow_write(const void *record, uint32_t len)
+{
+    const auto *bytes = static_cast<const uint8_t *>(record);
+    preference_record.assign(bytes, bytes + len);
+    preference_present = true;
+    return OD_HAL_NVS_OK;
+}
+int od_hal_nvs_slideshow_erase(void)
+{
+    preference_present = false;
+    return OD_HAL_NVS_OK;
+}
+int od_hal_nvs_store_cursor_read(void *record, uint32_t len)
+{
+    if (cursor_read_fails) return OD_HAL_NVS_EIO;
+    return read_blob(cursor_present, cursor_record, record, len);
+}
+int od_hal_nvs_store_cursor_write(const void *record, uint32_t len)
+{
+    if (cursor_write_fails) return OD_HAL_NVS_EIO;
+    const auto *bytes = static_cast<const uint8_t *>(record);
+    cursor_record.assign(bytes, bytes + len);
+    cursor_present = true;
+    ++cursor_writes;
+    return OD_HAL_NVS_OK;
+}
+int od_hal_nvs_store_cursor_erase(void)
+{
+    ++cursor_erases;
+    if (cursor_erase_fails) return OD_HAL_NVS_EIO;
+    cursor_present = false;
+    return OD_HAL_NVS_OK;
+}
+bool od_action_busy() { return wake_slot; }
+// Key rotation is not exercised here.
+void od_sec2_app_uid(uint8_t uid[8]) { std::memset(uid, 0, 8); }
+enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t[16], const uint8_t *, uint32_t, uint8_t[16])
+{
+    std::abort();
+}
+bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
+{
+    std::memset(out, 0x5a, 16);
+    for (size_t i = 0u; i < payload.n; ++i) out[i % 16u] ^= payload.p[i];
+    return true;
+}
+#endif
 
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
 bool od_sec2_session_live(const od_reply_t *) { return true; }
@@ -2489,6 +3005,16 @@ int main(int argc, char **argv)
     else if (test == "qualified_draw_latch") qualified_draw_latch();
     else if (test == "qualified_upload_lost") qualified_upload_lost();
     else if (test == "qualified_xfer_clear") qualified_xfer_clear();
+#if OD_STORE_ORDERED_NAV
+    else if (test == "ordered_mixed") ordered_mixed();
+    else if (test == "ordered_shuffle") ordered_shuffle();
+    else if (test == "ordered_removal") ordered_removal();
+    else if (test == "ordered_wake_cancel") ordered_wake_cancel();
+    else if (test == "ordered_redraw_failure") ordered_redraw_failure();
+    else if (test == "ordered_sleep") ordered_sleep();
+    else if (test == "ordered_persist") ordered_persist();
+    else if (test == "ordered_legacy") ordered_legacy();
+#endif
 #endif
 #if OD_SD_TRANSACTION_GUARD
     else if (test == "guard_transfer_loss") guard_transfer_loss();
@@ -2698,6 +3224,11 @@ void od_core_reset()
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
     std::memset(buf, 0, len);
+    // A nonzero seed steps a sequence: a zero draw is rejected for some candidate counts.
+    for (uint16_t i = 0u; random_seed != 0u && i < len; ++i) {
+        random_seed = random_seed * 1103515245u + 12345u;
+        buf[i] = static_cast<uint8_t>(random_seed >> 16);
+    }
     return OD_HAL_CRYPTO_OK;
 }
 

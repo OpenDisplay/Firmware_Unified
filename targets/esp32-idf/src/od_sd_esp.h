@@ -15,6 +15,10 @@
 void od_sd_esp_reload();
 void od_sd_esp_poll(uint32_t now_ms);
 uint32_t od_sd_esp_card_changes();
+#if OD_ESP32_STORE_COEXISTENCE
+/* Counts the detect pin settling on a card, including the first settled sample after boot. */
+uint32_t od_sd_esp_card_insertions();
+#endif
 
 /* Open the card afresh. Yield aborts an open store upload. Close other FatFs objects first.
  * The returned drive prefix remains valid until yield. For factory reset, no_store reports
