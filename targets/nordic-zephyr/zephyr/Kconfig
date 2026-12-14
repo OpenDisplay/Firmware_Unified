@@ -27,6 +27,15 @@ config OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
 	  Compile the dormant XIAO SPI NOR recovery hooks and bus lease.
 	  This test option is for unversioned developer builds.
 
+config OD_CARRIER_NOR
+	bool "Build EN04 carrier SPI NOR (U5) session control for testing"
+	depends on OD_PLATFORM_NRF52840
+	help
+	  Builds session control for the EN04 U5 flash on the switched panel
+	  rail: storage shares the rail with the display, the part is restored
+	  after every power-up and parked on every release. Used only when
+	  the loaded config names the EN04. Test builds only.
+
 config OD_PLATFORM_NRF54
 	bool
 	default y if SOC_SERIES_NRF54L

@@ -48,6 +48,24 @@ void k_busy_wait(uint32_t us);
 extern uint32_t fake_k_uptime_ms;
 uint32_t k_uptime_get_32(void);
 
+/* The rail lock (od_rail.c). Depth-counted so a suite can see it balanced. */
+struct k_mutex {
+    int depth;
+};
+#define K_MUTEX_DEFINE(name) struct k_mutex name
+#define K_FOREVER (-1)
+static inline int k_mutex_lock(struct k_mutex *mutex, int timeout)
+{
+    (void)timeout;
+    ++mutex->depth;
+    return 0;
+}
+static inline int k_mutex_unlock(struct k_mutex *mutex)
+{
+    --mutex->depth;
+    return 0;
+}
+
 /* CMSIS, not the kernel -- but it reaches a target source through this header, so the stand-in
  * lives here too. Counted rather than performed, obviously. */
 extern unsigned fake_nvic_resets;

@@ -603,6 +603,7 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
             ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
             ../../targets/nordic-zephyr/src/od_cmd_config.c
             ../../targets/nordic-zephyr/src/opendisplay_display.c
+            ../../targets/nordic-zephyr/src/od_rail.c
             ../../targets/nordic-zephyr/src/opendisplay_pipe.c
             ../../targets/nordic-zephyr/src/od_inflate_app.c
             ${OD_SHARED_SOURCES_APP_RXQ}
@@ -614,7 +615,7 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
             OD_CAP_STORE_INVENTORY=1
             OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
-            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
         if(target STREQUAL "nordic" OR target STREQUAL "nordic_adopt_ordered")
             target_sources(${flash_test} PRIVATE
                 ../../shared/core/od_slideshow.c
@@ -684,6 +685,17 @@ target_compile_definitions(od_nordic_raw_nor_lease_test PRIVATE
 target_compile_options(od_nordic_raw_nor_lease_test PRIVATE -ffunction-sections)
 target_link_options(od_nordic_raw_nor_lease_test PRIVATE -Wl,--gc-sections)
 add_test(NAME nordic_raw_nor_lease COMMAND od_nordic_raw_nor_lease_test)
+
+# nordic_rail: the panel rail shared by the display and the EN04 carrier flash, and the flash's
+# session control, over a pin-level fake of the rail and the part.
+add_executable(od_nordic_rail_test nordic_rail_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c)
+target_include_directories(od_nordic_rail_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_nordic_rail_test PRIVATE OD_CARRIER_PINS=1)
+add_test(NAME nordic_rail COMMAND od_nordic_rail_test)
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
@@ -771,7 +783,7 @@ foreach(OD_EPD_POLICY IN ITEMS NRF52840 NRF54L15 NRF54LM20A)
         nordic_epd_policy_test.c ${OD_EPD_POLICY_SOURCE})
     target_include_directories(od_nordic_epd_policy_${OD_EPD_POLICY_LOWER}_test PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr
-        ../../targets/nordic-zephyr/src)
+        ../../targets/nordic-zephyr/src ../../shared/protocol)
     target_compile_definitions(od_nordic_epd_policy_${OD_EPD_POLICY_LOWER}_test PRIVATE
         ${OD_EPD_POLICY_DEFINE} OD_TEST_POLICY_${OD_EPD_POLICY}=1)
     add_test(NAME nordic_epd_policy_${OD_EPD_POLICY_LOWER}
@@ -803,25 +815,34 @@ add_nordic_epd_spim_test(nrf52840_strict CONFIG_OD_PLATFORM_NRF52840=1
     OD_EPD_SPI_REQUIRE_SPIM=1)
 
 # Stored slot and drive faults over the Nordic panel adapter, shared executor and fake SPIM bus.
-add_executable(od_nordic_panel_fault_test
-    nordic_panel_fault_test.c od_log_test_stub.c
-    fake_nordic_spim/nrfx_fake.c
-    ../../targets/nordic-zephyr/src/opendisplay_display.c
-    ../../targets/nordic-zephyr/src/od_epd_nordic.c
-    ../../targets/nordic-zephyr/src/od_epd_spi_nrfx.c
-    ../../shared/core/od_display.c
-    ../../shared/core/od_epd_cfg.c
-    ${OD_SHARED_SOURCES_APP_EPD})
-target_include_directories(od_nordic_panel_fault_test PRIVATE
-    fake_nordic_spim fake_zephyr
-    ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
-target_compile_definitions(od_nordic_panel_fault_test PRIVATE
-    OD_CAP_IMGSTORE=1 OD_CAP_DRIVE_WRITE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
-    OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
-target_compile_options(od_nordic_panel_fault_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_nordic_panel_fault_test PRIVATE -Wl,--gc-sections)
-target_link_libraries(od_nordic_panel_fault_test PRIVATE od_shared)
-add_test(NAME nordic_panel_fault COMMAND od_nordic_panel_fault_test)
+# The carrier variant also checks every failed display asks the loop to end a carrier flash session.
+function(add_nordic_panel_fault_test target test_name)
+    add_executable(${target}
+        nordic_panel_fault_test.c od_log_test_stub.c
+        fake_nordic_spim/nrfx_fake.c
+        ../../targets/nordic-zephyr/src/opendisplay_display.c
+        ../../targets/nordic-zephyr/src/od_rail.c
+        ../../targets/nordic-zephyr/src/od_carrier_pins.c
+        ../../targets/nordic-zephyr/src/od_epd_nordic.c
+        ../../targets/nordic-zephyr/src/od_epd_spi_nrfx.c
+        ../../shared/core/od_display.c
+        ../../shared/core/od_epd_cfg.c
+        ${OD_SHARED_SOURCES_APP_EPD})
+    target_include_directories(${target} PRIVATE
+        fake_nordic_spim fake_zephyr
+        ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_DRIVE_WRITE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
+        OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${target} PRIVATE od_shared)
+    add_test(NAME ${test_name} COMMAND ${target})
+    target_compile_definitions(${target} PRIVATE ${ARGN})
+endfunction()
+add_nordic_panel_fault_test(od_nordic_panel_fault_test nordic_panel_fault)
+add_nordic_panel_fault_test(od_nordic_panel_fault_carrier_test nordic_panel_fault_carrier
+    CONFIG_OD_CARRIER_NOR=1)
 
 # config_tlv: the config-blob walk and its CRC. The walk is the PRE-AUTH attack surface -- this
 # blob is parsed at boot from storage a client can write -- so the cases that matter are the

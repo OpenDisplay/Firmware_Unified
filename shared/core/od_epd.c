@@ -41,6 +41,20 @@ OD_STATIC_ASSERT(5u + 2u * OD_SEQ_TEMP_PATCH_MAX <= OD_EPD_SEQ_WINDOW,
 
 /* ------------------------------------------------------------------ helpers */
 
+#if OD_EPD_WITH_BUSY_LATCH
+static bool s_busy_timed_out;
+
+bool od_epd_busy_timed_out(void)
+{
+    return s_busy_timed_out;
+}
+
+void od_epd_busy_timeout_clear(void)
+{
+    s_busy_timed_out = false;
+}
+#endif
+
 static bool panel_faulted(od_epd_t *e)
 {
     if (!e->bus_faulted && e->io->faulted != NULL && e->io->faulted()) {
@@ -93,6 +107,9 @@ static int wait_idle(od_epd_t *e, uint32_t timeout_ms)
             return OD_OK;
         }
         if (waited >= timeout_ms) {
+#if OD_EPD_WITH_BUSY_LATCH
+            s_busy_timed_out = true;
+#endif
             return OD_ERR_BUSY;
         }
         e->io->delay_ms(5);

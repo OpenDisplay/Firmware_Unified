@@ -33,6 +33,10 @@ void od_gpio_configure_input(uint8_t cfg, bool pull_up, bool pull_down);
 void od_gpio_write(uint8_t cfg, bool level_high);
 int od_gpio_read(uint8_t cfg);
 void od_gpio_park(uint8_t cfg);
+/* Park by writing the pad's PIN_CNF to its reset value (disconnected input, no pull) directly.
+ * od_gpio_park() goes through the GPIO driver, which on the GPIOTE path skips the reset for a
+ * pin it holds no record of, so a pad left driven across a soft reset could stay driven. */
+void od_gpio_park_hard(uint8_t cfg);
 
 /* ---- pin interrupts ----
  *
