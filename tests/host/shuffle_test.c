@@ -415,6 +415,52 @@ static void test_mask_edges(void)
     CHECK(OD_SHUFFLE_BYTES(32u) == 4u && OD_SHUFFLE_BYTES(256u) == 32u);
 }
 
+/* od_shuffle_rank maps rank k from the values r in [lo(k), lo(k+1)), lo(k) = ceil(k 2^32 / n).
+ * Across that interval the low product word r n - k 2^32 starts below n and grows by n, so only
+ * lo(k) can fall under the threshold 2^32 mod n < n. Probing lo(k) and lo(k)+1 therefore counts
+ * each rank's accepted values exactly, without enumerating 2^32 inputs. */
+static uint64_t rank_lo(uint64_t k, uint16_t n) { return ((k << 32) + n - 1u) / n; }
+
+static void test_rank_exact(void)
+{
+    static const uint16_t sizes[] = {1u, 2u, 3u, 5u, 7u, 127u, 128u, 129u, 255u, 256u, 257u,
+                                     367u, 480u, 720u, 1023u, 1024u, 1025u, 1920u, 65535u};
+    for (size_t i = 0u; i < sizeof sizes / sizeof sizes[0]; ++i) {
+        const uint16_t n = sizes[i];
+        const uint64_t per_rank = (UINT64_C(1) << 32) / n;
+        uint64_t rejected = 0u;
+        bool uneven_without_rejection = false;
+        CASE("every rank below n has exactly floor(2^32 / n) accepted random values");
+        for (uint16_t k = 0u; k < n; ++k) {
+            const uint64_t lo = rank_lo(k, n);
+            const uint64_t hi = rank_lo((uint64_t)k + 1u, n);
+            uint16_t rank = UINT16_MAX;
+            const bool first = od_shuffle_rank((uint32_t)lo, n, &rank);
+            CHECK(!first || rank == k);
+            rank = UINT16_MAX;
+            CHECK(hi - lo < 2u || (od_shuffle_rank((uint32_t)(lo + 1u), n, &rank) && rank == k));
+            rank = UINT16_MAX;
+            CHECK(od_shuffle_rank((uint32_t)(hi - 1u), n, &rank) && rank == k);
+            if (k != 0u) {
+                CHECK(!od_shuffle_rank((uint32_t)(lo - 1u), n, &rank) || rank == k - 1u);
+            }
+            rejected += first ? 0u : 1u;
+            CHECK(hi - lo - (first ? 0u : 1u) == per_rank);
+            uneven_without_rejection |= hi - lo != per_rank;
+        }
+        CASE("rejection removes exactly 2^32 mod n values, which plain multiply-shift misplaces");
+        CHECK(rejected == (UINT64_C(1) << 32) % n);
+        CHECK(uneven_without_rejection == (rejected != 0u));
+    }
+
+    CASE("rank threshold at its boundary, and n == 0 refused");
+    uint16_t rank = UINT16_MAX;
+    CHECK(!od_shuffle_rank(0u, 3u, &rank) && rank == UINT16_MAX);  /* low word 0 < 2^32 mod 3 = 1 */
+    CHECK(od_shuffle_rank(1u, 3u, &rank) && rank == 0u);
+    CHECK(od_shuffle_rank(0u, 1024u, &rank) && rank == 0u);        /* 2^32 mod 1024 = 0 */
+    CHECK(!od_shuffle_rank(UINT32_MAX, 0u, &rank));
+}
+
 int main(void)
 {
     test_degenerate();
@@ -422,6 +468,7 @@ int main(void)
     test_distribution();
     test_set_changes();
     test_mask_edges();
+    test_rank_exact();
 
     printf("shuffle: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

@@ -8,6 +8,7 @@
 #include "od_flash_app.h"
 #include "od_hal_crypto.h"
 #include "od_reply.h"
+#include "od_shuffle.h"
 #include "od_slideshow.h"
 #include "od_slideshow_sources.h"
 #include "od_store_display.h"
@@ -20,6 +21,7 @@
 enum { MODULE = 7u, CARRIER = 2u, SOCKET = 0xfeu, MINUTE_MS = 60000u };
 #define NEXT OD_ACTION_EFF_DISPLAY_NEXT
 #define PREV OD_ACTION_EFF_DISPLAY_PREV
+#define SHUFFLE OD_ACTION_EFF_DISPLAY_SHUFFLE
 
 static const od_store_binding_t s_bindings[] = {
     {.id = MODULE, .kind = OD_STORE_KIND_SPI_NOR, .chip_select = 1u, .length = 0x200000u},
@@ -33,6 +35,11 @@ typedef struct {
     uint32_t fingerprint;
     uint8_t passes;  /* Zero for a free slot. */
     uint8_t availability;
+    uint8_t check_error;
+    bool unreadable;
+    bool bad;
+    uint8_t reads;
+    uint8_t bad_at;      /* Nonzero: only the read with this ordinal reports BAD. */
 } image_t;
 
 typedef struct {
@@ -119,13 +126,19 @@ uint8_t od_store_inventory_app_close(void)
 static const image_t *visit(uint8_t index)
 {
     CHECK(s_open != NULL && index < s_open->snapshot.slot_count);
-    return &s_open->images[index];
+    image_t *image = &s_open->images[index];
+    image->bad = image->bad_at != 0u && ++image->reads == image->bad_at;
+    return image;
 }
 
 bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 {
     const image_t *image = visit(index);
-    *out = (od_store_slot_t){.state = image->passes != 0u ? OD_SLOT_VALID : OD_SLOT_FREE,
+    if (image->unreadable) {
+        return false;
+    }
+    *out = (od_store_slot_t){.state = image->bad ? OD_SLOT_BAD :
+                                      image->passes != 0u ? OD_SLOT_VALID : OD_SLOT_FREE,
                              .digest = image->digest, .pass_count = image->passes};
     return true;
 }
@@ -140,9 +153,12 @@ static void write32(uint8_t *out, uint32_t v)
 bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DETAIL_SIZE])
 {
     const image_t *image = visit(index);
+    if (image->unreadable) {
+        return false;
+    }
     memset(out, 0, OD_STORE_INDEX_DETAIL_SIZE);
     out[0] = index;
-    out[1] = image->passes != 0u ? OD_SLOT_VALID : OD_SLOT_FREE;
+    out[1] = image->bad ? OD_SLOT_BAD : image->passes != 0u ? OD_SLOT_VALID : OD_SLOT_FREE;
     out[2] = image->passes > 1u ? OD_STORE_DISPLAY_HEAD : OD_STORE_DISPLAY_ORDINARY;
     out[3] = index;
     out[5] = image->passes;
@@ -157,7 +173,7 @@ bool od_store_display_app_busy(void) { return s_display_busy; }
 uint8_t od_store_display_app_check(const od_store_display_identity_t *image)
 {
     CHECK(s_open == medium(image->ref.store_id));
-    return s_open->check_error;
+    return s_open->check_error != 0u ? s_open->check_error : s_open->images[image->ref.slot].check_error;
 }
 
 bool od_store_display_app_prepare(const od_store_display_identity_t *image)
@@ -214,6 +230,7 @@ void od_flash_store_sleep(void) { CHECK(s_legacy_awake); s_legacy_awake = false;
 uint8_t od_store_playable(od_mut_span_t mask)
 {
     CHECK(s_legacy_awake);
+    memset(mask.p, 0, mask.n);
     for (uint8_t slot = 0u; slot < s_legacy_info.slot_count; ++slot) {
         if (medium(MODULE)->images[slot].passes != 0u) {
             mask.p[slot >> 3u] |= (uint8_t)(1u << (slot & 7u));
@@ -282,12 +299,40 @@ od_txq_status_t od_reply(od_tx_reservation_t *reservation, const od_reply_t *own
     return OD_TXQ_OK;
 }
 
+/* Scripted values first, then a fixed xorshift sequence. */
+static uint32_t s_script[8];
+static unsigned s_script_head, s_script_tail, s_randoms;
+static uint32_t s_prng = 1u;
+
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
-    (void)buf;
-    (void)len;
-    CHECK(false);
-    return OD_HAL_CRYPTO_ERROR;
+    CHECK(len == sizeof(uint32_t));
+    uint32_t value;
+    if (s_script_head != s_script_tail) {
+        value = s_script[s_script_head++ % (sizeof s_script / sizeof s_script[0])];
+    } else {
+        s_prng ^= s_prng << 13;
+        s_prng ^= s_prng >> 17;
+        s_prng ^= s_prng << 5;
+        value = s_prng;
+    }
+    ++s_randoms;
+    memcpy(buf, &value, sizeof value);
+    return OD_HAL_CRYPTO_OK;
+}
+
+static void script(uint32_t value)
+{
+    CHECK(s_script_tail - s_script_head < sizeof s_script / sizeof s_script[0]);
+    s_script[s_script_tail++ % (sizeof s_script / sizeof s_script[0])] = value;
+}
+
+/* The largest random value that multiply-shift maps to rank r of n. Its low product word is at
+ * least 2^32 - n, so rejection never refuses it. */
+static void script_rank(uint16_t r, uint16_t n)
+{
+    CHECK(r < n);
+    script((uint32_t)(((((uint64_t)r + 1u) << 32) - 1u) / n));
 }
 
 static uint8_t s_actions[OD_ACTION_ENTRY_HDR + OD_ACTION_STEP_LEN];
@@ -344,6 +389,7 @@ static void start(od_slideshow_preference_t preference)
     CHECK(od_store_registry_init(&s_registry, s_bindings,
                                  sizeof s_bindings / sizeof s_bindings[0], MODULE));
     s_draws = s_erases = s_probes = 0u;
+    s_script_head = s_script_tail = s_randoms = 0u;
     s_preference_error = 0u;
     s_erase_fail = false;
     s_fail_draw = s_legacy_queued = s_display_busy = false;
@@ -958,6 +1004,524 @@ static void test_host_prev(void)
     expect_ref(status().glass, MODULE, 0u);
 }
 
+static od_store_ref_t shuffle(void)
+{
+    const unsigned probes = s_probes;
+    CHECK(od_slideshow_step(SHUFFLE));
+    CHECK(od_store_display_pending() && s_open == NULL && s_probes == probes);
+    const od_store_ref_t ref = status().cursor.ref;
+    CHECK(od_store_display_service());
+    CHECK(s_last_draw.store_id == ref.store_id && s_last_draw.slot == ref.slot);
+    expect_ref(status().glass, ref.store_id, ref.slot);
+    return ref;
+}
+
+static void shuffle_rank(uint16_t r, uint16_t n, uint8_t id, uint8_t slot)
+{
+    const unsigned randoms = s_randoms;
+    script_rank(r, n);
+    const od_store_ref_t ref = shuffle();
+    CHECK(ref.store_id == id && ref.slot == slot);
+    CHECK(s_randoms == randoms + 1u);
+}
+
+static void put_ranked_images(void)
+{
+    put(MODULE, 1u, 0x11u);
+    put(MODULE, 4u, 0x14u);
+    put(SOCKET, 0u, 0x20u);
+    put(SOCKET, 2u, 0x22u);
+    put(SOCKET, 3u, 0x23u);
+    put(SOCKET, 6u, 0x26u);
+    put(SOCKET, 7u, 0x27u);
+    put(CARRIER, 2u, 0x32u);
+    medium(CARRIER)->images[2].availability = 3u;
+    put(CARRIER, 5u, 0x35u);
+    put(CARRIER, 6u, 0x36u);
+    medium(CARRIER)->images[6].passes = 2u;
+    medium(CARRIER)->images[6].fingerprint = 0x3636u;
+}
+
+static void test_shuffle_ranks(void)
+{
+    static const od_store_ref_t all[] = {
+        {MODULE, 1u}, {MODULE, 4u}, {SOCKET, 0u}, {SOCKET, 2u}, {SOCKET, 3u},
+        {SOCKET, 6u}, {SOCKET, 7u}, {CARRIER, 5u}, {CARRIER, 6u},
+    };
+    CASE("SHUFFLE maps every rank over unequal stores to its image in source and slot order");
+    start(ordered);
+    put_ranked_images();
+    for (uint16_t r = 0u; r < 9u; ++r) {
+        od_slideshow_reset();
+        shuffle_rank(r, 9u, all[r].store_id, all[r].slot);
+    }
+
+    CASE("a part-played round weighs each store by its remaining images");
+    od_slideshow_reset();
+    shuffle_rank(0u, 9u, MODULE, 1u);
+    shuffle_rank(2u, 8u, SOCKET, 2u);
+    shuffle_rank(2u, 7u, SOCKET, 3u);
+    shuffle_rank(2u, 6u, SOCKET, 6u);
+    od_slideshow_retained_t record = {0};
+    CHECK(od_slideshow_save_qualified(&record));
+    /* Module has one image left, socket two and carrier two; the glass image is not a rank. */
+    static const od_store_ref_t remaining[] = {
+        {MODULE, 4u}, {SOCKET, 0u}, {SOCKET, 7u}, {CARRIER, 5u}, {CARRIER, 6u},
+    };
+    for (uint16_t r = 0u; r < 5u; ++r) {
+        od_slideshow_reset();
+        medium(MODULE)->snapshot.proof += 10u;
+        medium(SOCKET)->snapshot.proof += 10u;
+        CHECK(od_slideshow_restore_qualified(&record));
+        expect_ref(status().glass, SOCKET, 6u);
+        shuffle_rank(r, 5u, remaining[r].store_id, remaining[r].slot);
+    }
+
+    CASE("a replaced medium loses only its retained round");
+    od_slideshow_reset();
+    ++medium(SOCKET)->incarnation;
+    CHECK(od_slideshow_restore_qualified(&record));
+    CHECK(status().glass.proof == 0u);
+    shuffle_rank(2u, 8u, SOCKET, 2u);
+    --medium(SOCKET)->incarnation;
+
+    CASE("the round rolls over after its last image and never repeats the glass image first");
+    od_slideshow_reset();
+    for (uint16_t n = 9u; n != 0u; --n) {
+        shuffle_rank(n - 1u, n, all[n - 1u].store_id, all[n - 1u].slot);
+    }
+    expect_ref(status().glass, MODULE, 1u);
+    shuffle_rank(0u, 8u, MODULE, 4u);
+    shuffle_rank(0u, 8u, MODULE, 1u);
+}
+
+static void run_rounds(uint8_t module_slots, uint8_t socket_slots, uint8_t carrier_slots)
+{
+    static const uint8_t ids[] = {MODULE, SOCKET, CARRIER};
+    const uint8_t slots[] = {module_slots, socket_slots, carrier_slots};
+    start(ordered);
+    uint16_t total = 0u;
+    for (uint8_t i = 0u; i < 3u; ++i) {
+        medium(ids[i])->snapshot.slot_count = slots[i] != 0u ? slots[i] : 8u;
+        if (slots[i] == 0u) {
+            medium(ids[i])->snapshot.state = OD_STORE_STATE_ABSENT;
+            medium(ids[i])->snapshot.proof = 0u;
+        }
+        for (uint8_t slot = 0u; slot < slots[i]; ++slot) {
+            put(ids[i], slot, (uint32_t)ids[i] << 8 | slot);
+        }
+        total += slots[i];
+    }
+    od_store_ref_t last = {0};
+    for (unsigned round = 0u; round < 2u; ++round) {
+        uint8_t seen[3][OD_SHUFFLE_BYTES(OD_FLASH_SLOT_COUNT_MAX)] = {{0}};
+        for (uint16_t n = 0u; n < total; ++n) {
+            const od_store_ref_t ref = shuffle();
+            const uint8_t i = ref.store_id == MODULE ? 0u : ref.store_id == SOCKET ? 1u : 2u;
+            CHECK(ref.slot < slots[i]);
+            CHECK((seen[i][ref.slot >> 3] & (1u << (ref.slot & 7u))) == 0u);
+            seen[i][ref.slot >> 3] |= (uint8_t)(1u << (ref.slot & 7u));
+            CHECK(n != 0u || round == 0u || ref.store_id != last.store_id || ref.slot != last.slot);
+            last = ref;
+        }
+    }
+    CHECK(s_randoms == 2u * total);
+}
+
+static void test_shuffle_capacity(void)
+{
+    CASE("each SHUFFLE round plays all 367 images once across a module and a carrier");
+    run_rounds(127u, 0u, 240u);
+    CASE("each SHUFFLE round plays all 480 images once across two 240-slot stores");
+    run_rounds(240u, 0u, 240u);
+    CASE("each SHUFFLE round plays all 720 images once across three 240-slot stores");
+    run_rounds(240u, 240u, 240u);
+}
+
+static void test_shuffle_skips(void)
+{
+    CASE("a candidate-specific refusal redraws over the reduced set");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(SOCKET, 0u, 2u);
+    put(CARRIER, 5u, 3u);
+    medium(CARRIER)->images[5].check_error = OD_ERR_STORE_CONFLICT;
+    script_rank(2u, 3u);
+    script_rank(1u, 2u);
+    const od_store_ref_t ref = shuffle();
+    CHECK(ref.store_id == SOCKET && ref.slot == 0u && s_randoms == 2u);
+    CHECK(medium(CARRIER)->opens == 2u);
+
+    CASE("a skip discards the tentative pick, and only the accepted rollover is committed");
+    medium(CARRIER)->images[5].check_error = 0u;
+    od_slideshow_reset();
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, SOCKET, 0u);
+    medium(CARRIER)->images[5].check_error = OD_ERR_STORE_UNAVAILABLE;
+    script_rank(0u, 1u);
+    script_rank(0u, 1u);
+    CHECK(shuffle().store_id == MODULE && s_randoms == 6u);
+    medium(CARRIER)->images[5].check_error = 0u;
+    shuffle_rank(0u, 2u, SOCKET, 0u);
+
+    CASE("a stopping refusal leaves cursor, history, glass and round unchanged");
+    od_slideshow_reset();
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, SOCKET, 0u);
+    medium(CARRIER)->images[5].check_error = OD_ERR_STORE_BUSY;
+    script_rank(0u, 1u);
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    CHECK(s_randoms == 10u);
+    expect_ref(status().cursor, SOCKET, 0u);
+    expect_ref(status().glass, SOCKET, 0u);
+    medium(CARRIER)->images[5].check_error = 0u;
+    shuffle_rank(0u, 1u, CARRIER, 5u);
+    step(PREV, SOCKET, 0u);
+    step(PREV, MODULE, 1u);
+
+    CASE("refusing every candidate examines each once and queues nothing");
+    od_slideshow_reset();
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    medium(SOCKET)->images[0].check_error = OD_ERR_STORE_CONFLICT;
+    medium(CARRIER)->images[5].check_error = OD_ERR_STORE_CONFLICT;
+    const unsigned randoms = s_randoms;
+    const unsigned opens = medium(SOCKET)->opens + medium(CARRIER)->opens;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    CHECK(s_randoms == randoms + 2u && medium(SOCKET)->opens + medium(CARRIER)->opens == opens + 4u);
+    expect_ref(status().cursor, MODULE, 1u);
+    expect_ref(status().glass, MODULE, 1u);
+
+    CASE("a lone image already on glass, or no image at all, queues nothing");
+    medium(SOCKET)->images[0].passes = 0u;
+    medium(CARRIER)->images[5].passes = 0u;
+    const unsigned draws = s_draws;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    medium(MODULE)->images[1].passes = 0u;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    CHECK(s_randoms == randoms + 2u && s_draws == draws);
+    expect_ref(status().cursor, MODULE, 1u);
+}
+
+static void test_shuffle_changes(void)
+{
+    CASE("candidates lost mid-round end the round against the remaining set");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(SOCKET, 0u, 2u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 4u, MODULE, 1u);
+    medium(CARRIER)->images[5].passes = 0u;
+    medium(SOCKET)->snapshot.state = OD_STORE_STATE_ABSENT;
+    shuffle_rank(0u, 1u, CARRIER, 6u);
+    shuffle_rank(0u, 1u, MODULE, 1u);
+    medium(SOCKET)->snapshot.state = OD_STORE_STATE_AVAILABLE;
+    shuffle_rank(0u, 2u, SOCKET, 0u);
+
+    CASE("a rewritten slot rejoins the current round");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(1u, 3u, CARRIER, 5u);
+    shuffle_rank(0u, 2u, MODULE, 1u);
+    od_store_display_invalidate_slot(CARRIER, 0u, 5u);
+    shuffle_rank(0u, 2u, CARRIER, 5u);
+
+    CASE("identical CONFIG keeps the round, and a changed list begins a new one");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(1u, 3u, CARRIER, 5u);
+    shuffle_rank(0u, 2u, MODULE, 1u);
+    set_preference(ordered);
+    shuffle_rank(0u, 1u, CARRIER, 6u);
+    put(MODULE, 4u, 2u);
+    shuffle_rank(0u, 1u, MODULE, 4u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(1u, 3u, CARRIER, 5u);
+    const od_slideshow_preference_t shorter = {
+        .mode = OD_SLIDESHOW_MODE_ORDERED, .count = 2u, .ids = {MODULE, SOCKET},
+    };
+    set_preference(shorter);
+    shuffle_rank(0u, 2u, MODULE, 1u);
+}
+
+static void test_shuffle_actions(void)
+{
+    CASE("HOST SHUFFLE action queues a qualified image; legacy SHUFFLE keeps its own round");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(CARRIER, 5u, 3u);
+    const uint8_t action[] = {sizeof s_actions, OD_TRIG_HOST, 5u, 0u, 1u, 1u, SHUFFLE, 0u, 0u, 0u};
+    memcpy(s_actions, action, sizeof action);
+    s_has_action = true;
+    od_action_reload(s_now);
+    script_rank(1u, 2u);
+    od_action_trigger(OD_TRIG_HOST, 5u);
+    (void)od_action_service(++s_now);
+    CHECK(od_action_stats()->fire_count == 1u && od_store_display_pending());
+    expect_ref(status().cursor, CARRIER, 5u);
+    CHECK(od_store_display_service());
+    expect_ref(status().glass, CARRIER, 5u);
+
+    set_preference((od_slideshow_preference_t){.mode = OD_SLIDESHOW_MODE_LEGACY});
+    put(MODULE, 0u, 0u);
+    put(MODULE, 2u, 2u);
+    script_rank(1u, 3u);
+    CHECK(od_slideshow_step(SHUFFLE) && s_legacy_queued && s_legacy_slot == 1u);
+    CHECK(!od_store_display_pending());
+}
+
+static void test_shuffle_evidence(void)
+{
+    CASE("a rejected draw is replaced by a fresh one, and running out refuses the step");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(SOCKET, 0u, 2u);
+    put(CARRIER, 5u, 3u);
+    script(0u); /* Low product word 0 is below 2^32 mod 3. */
+    script_rank(1u, 3u);
+    CHECK(shuffle().store_id == SOCKET && s_randoms == 2u);
+    put(CARRIER, 6u, 4u);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        script(0u);
+    }
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_randoms == 6u);
+    expect_ref(status().cursor, SOCKET, 0u);
+    expect_ref(status().glass, SOCKET, 0u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+
+    CASE("SHUFFLE forgets glass whose slot was freed, and redraws a rewritten lone image");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    shuffle_rank(0u, 1u, MODULE, 1u);
+    put(MODULE, 1u, 2u);
+    shuffle_rank(0u, 1u, MODULE, 1u);
+    CHECK(status().glass.digest == 2u);
+    medium(MODULE)->images[1].passes = 0u;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    CHECK(status().glass.proof == 0u && s_randoms == 2u);
+
+    CASE("temporary ineligibility keeps glass evidence");
+    start(ordered);
+    put(CARRIER, 5u, 3u);
+    shuffle_rank(0u, 1u, CARRIER, 5u);
+    medium(CARRIER)->images[5].availability = 3u;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    expect_ref(status().glass, CARRIER, 5u);
+
+    CASE("restore unmarks a shown slot that was rewritten");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(1u, 2u, CARRIER, 5u);
+    od_slideshow_retained_t record = {0};
+    CHECK(od_slideshow_save_qualified(&record));
+    put(MODULE, 1u, 9u);
+    od_slideshow_reset();
+    CHECK(od_slideshow_restore_qualified(&record));
+    expect_ref(status().glass, CARRIER, 5u);
+    shuffle_rank(0u, 2u, MODULE, 1u);
+    CHECK(status().glass.digest == 9u);
+
+    CASE("a reported rewrite followed by a pick keeps the store's round across restore");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 4u, MODULE, 1u);
+    shuffle_rank(0u, 3u, MODULE, 4u);
+    od_store_display_invalidate_slot(MODULE, 0u, 1u);
+    put(MODULE, 1u, 9u);
+    shuffle_rank(1u, 3u, CARRIER, 5u);
+    CHECK(od_slideshow_save_qualified(&record));
+    od_slideshow_reset();
+    CHECK(od_slideshow_restore_qualified(&record));
+    shuffle_rank(0u, 2u, MODULE, 1u);
+}
+
+static void test_shuffle_marks(void)
+{
+    CASE("a silent rewrite, then another pick, then save leaves the rewritten image eligible");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 4u, MODULE, 1u);
+    put(MODULE, 1u, 9u);
+    shuffle_rank(2u, 4u, CARRIER, 5u);
+    od_slideshow_retained_t record = {0};
+    CHECK(od_slideshow_save_qualified(&record));
+    CHECK(record.round[0].store_id == MODULE && record.round[0].shown[1] == 0u);
+    od_slideshow_reset();
+    CHECK(od_slideshow_restore_qualified(&record));
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    CHECK(status().glass.digest == 9u);
+
+    CASE("a reported erase, then save, keeps the store's other marks");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 4u, MODULE, 1u);
+    shuffle_rank(0u, 3u, MODULE, 4u);
+    shuffle_rank(0u, 2u, CARRIER, 5u);
+    od_store_display_invalidate_slot(MODULE, 0u, 1u);
+    medium(MODULE)->images[1].passes = 0u;
+    CHECK(od_slideshow_save_qualified(&record));
+    od_slideshow_reset();
+    CHECK(od_slideshow_restore_qualified(&record));
+    expect_ref(status().glass, CARRIER, 5u);
+    /* One remaining image if M4 kept its mark; rank 0 of 2 would be M4 if it had not. */
+    shuffle_rank(0u, 2u, CARRIER, 6u);
+
+    CASE("swapping digests between two marked slots unmarks both");
+    start(ordered);
+    put(MODULE, 1u, 0x01123456u);
+    put(MODULE, 4u, 0x04abcdefu);
+    put(CARRIER, 5u, 3u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, MODULE, 4u);
+    CHECK(od_slideshow_save_qualified(&record));
+    medium(MODULE)->images[1].digest = 0x01abcdefu;
+    medium(MODULE)->images[4].digest = 0x04123456u;
+    od_slideshow_reset();
+    CHECK(od_slideshow_restore_qualified(&record));
+    CHECK(status().glass.proof == 0u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, MODULE, 4u);
+
+    CASE("a marked slot freed before restore is unmarked, so a new upload plays this round");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, CARRIER, 5u);
+    CHECK(od_slideshow_save_qualified(&record));
+    medium(MODULE)->images[1].passes = 0u;
+    od_slideshow_reset();
+    CHECK(od_slideshow_restore_qualified(&record));
+    put(MODULE, 1u, 1u);
+    shuffle_rank(0u, 2u, MODULE, 1u);
+
+    CASE("unreadable glass metadata clears glass evidence and stops the step");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(CARRIER, 5u, 3u);
+    shuffle_rank(0u, 2u, MODULE, 1u);
+    medium(MODULE)->images[1].unreadable = true;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    CHECK(status().glass.proof == 0u);
+    expect_ref(status().cursor, MODULE, 1u);
+    medium(MODULE)->images[1].unreadable = false;
+    shuffle_rank(0u, 1u, CARRIER, 5u);
+}
+
+static void test_shuffle_tentative_marks(void)
+{
+    CASE("a transient read failure refuses the step and keeps the committed round");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(1u, 2u, CARRIER, 5u);
+    medium(MODULE)->images[1].unreadable = true;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    medium(MODULE)->images[1].unreadable = false;
+    expect_ref(status().glass, CARRIER, 5u);
+    /* One remaining image while M1 keeps its mark; rank 0 of 2 would be M1 had it lost it. */
+    shuffle_rank(0u, 2u, MODULE, 4u);
+
+    CASE("a rewrite found by a refused step leaves the committed mark until a step is accepted");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(1u, 2u, CARRIER, 5u);
+    put(MODULE, 1u, 9u);
+    medium(MODULE)->images[4].check_error = OD_ERR_STORE_BUSY;
+    script_rank(1u, 2u);
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    od_slideshow_retained_t record = {0};
+    CHECK(od_slideshow_save_qualified(&record));
+    CHECK(record.round[0].store_id == MODULE && record.round[0].shown[1] != 0u);
+    medium(MODULE)->images[4].check_error = 0u;
+    shuffle_rank(0u, 2u, MODULE, 1u);
+    CHECK(status().glass.digest == 9u);
+
+    CASE("a slot unreadable during restore keeps its mark and the store's other marks");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(MODULE, 4u, 2u);
+    put(CARRIER, 5u, 3u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 4u, MODULE, 1u);
+    shuffle_rank(0u, 3u, MODULE, 4u);
+    shuffle_rank(0u, 2u, CARRIER, 5u);
+    CHECK(od_slideshow_save_qualified(&record));
+    od_slideshow_reset();
+    medium(MODULE)->images[1].unreadable = true;
+    CHECK(od_slideshow_restore_qualified(&record));
+    medium(MODULE)->images[1].unreadable = false;
+    /* C6 is the only image left; rank 0 of 2 would pick M1 or M4 had either lost its mark. */
+    shuffle_rank(0u, 2u, CARRIER, 6u);
+}
+
+static void test_shuffle_glass_reads(void)
+{
+    CASE("a single BAD read of the glass slot clears glass evidence though later reads are valid");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    shuffle_rank(0u, 1u, MODULE, 1u);
+    medium(MODULE)->images[1].reads = 0u;
+    medium(MODULE)->images[1].bad_at = 1u;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    CHECK(status().glass.proof == 0u);
+    CHECK(medium(MODULE)->images[1].reads == 1u);
+    shuffle_rank(0u, 1u, MODULE, 1u);
+
+    CASE("a named glass slot read with a changed digest while temporarily unavailable clears glass");
+    start(ordered);
+    put(CARRIER, 5u, 3u);
+    medium(CARRIER)->images[5].passes = 2u;
+    medium(CARRIER)->images[5].fingerprint = 0x55u;
+    shuffle_rank(0u, 1u, CARRIER, 5u);
+    medium(CARRIER)->images[5].digest = 4u;
+    medium(CARRIER)->images[5].availability = 3u;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    CHECK(status().glass.proof == 0u);
+
+    CASE("the same named glass slot, unchanged and temporarily unavailable, keeps glass");
+    start(ordered);
+    put(CARRIER, 5u, 3u);
+    medium(CARRIER)->images[5].passes = 2u;
+    medium(CARRIER)->images[5].fingerprint = 0x55u;
+    shuffle_rank(0u, 1u, CARRIER, 5u);
+    medium(CARRIER)->images[5].availability = 3u;
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    expect_ref(status().glass, CARRIER, 5u);
+
+    CASE("an ineligible glass head that still holds the image keeps glass evidence");
+    start(ordered);
+    put(CARRIER, 5u, 3u);
+    medium(CARRIER)->images[5].passes = 2u;
+    medium(CARRIER)->images[5].fingerprint = 0x55u;
+    shuffle_rank(0u, 1u, CARRIER, 5u);
+    medium(CARRIER)->images[5].availability = 8u; /* Read-only: ineligible for a group head. */
+    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending());
+    expect_ref(status().glass, CARRIER, 5u);
+}
+
 int main(void)
 {
     test_walk();
@@ -979,5 +1543,14 @@ int main(void)
     test_timer();
     test_action_reload();
     test_host_prev();
+    test_shuffle_ranks();
+    test_shuffle_capacity();
+    test_shuffle_skips();
+    test_shuffle_changes();
+    test_shuffle_actions();
+    test_shuffle_evidence();
+    test_shuffle_marks();
+    test_shuffle_tentative_marks();
+    test_shuffle_glass_reads();
     return OD_CHECK_REPORT("ordered slideshow");
 }

@@ -43,7 +43,8 @@ extern "C" {
 #endif
 
 #ifndef OD_STORE_SLIDESHOW_CAPACITY
-#define OD_STORE_SLIDESHOW_CAPACITY OD_SLIDESHOW_SOURCE_MAX
+/* An ordered list holds distinct registered IDs, so the registry bounds it. */
+#define OD_STORE_SLIDESHOW_CAPACITY OD_STORE_REGISTRY_MAX
 #endif
 
 enum {
