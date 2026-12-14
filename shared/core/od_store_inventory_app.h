@@ -92,6 +92,12 @@ uint8_t od_store_inventory_app_reset_report(uint16_t start, uint8_t capacity,
 /* Connection and SEC2 lifecycle changes expire issued bindings, even if a tag is reused. */
 void od_store_inventory_invalidate_bindings(void);
 
+#if OD_CAP_STORE_INITIALIZE
+/* Call before sleep. Cancels a pending INITIALIZE preparation; invalidating bindings, a
+ * session change or an expired proof cancels it too. */
+void od_store_initialize_cancel(void);
+#endif
+
 /* Routed by the common dispatcher after its reservation and generic gates. */
 od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body);
 

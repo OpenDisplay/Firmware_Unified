@@ -1209,6 +1209,9 @@ int main(void)
     test_store_adoption(rp, &pins);
     test_sd_adoption(rp);
 #endif
+#if OD_CAP_STORE_INITIALIZE
+    test_store_initialization(rp);
+#endif
 #if OD_STORE_ORDERED_NAV
     test_ordered_adoption(rp);
 #elif OD_CAP_STORE_DISPLAY

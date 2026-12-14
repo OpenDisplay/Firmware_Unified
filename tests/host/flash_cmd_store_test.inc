@@ -22,6 +22,7 @@ static od_store_registry_t s_inventory_registry;
 static od_store_inventory_snapshot_t s_inventory_raw;
 static bool s_inventory_claim_mode;
 static uint8_t s_inventory_session_generation;
+static uint32_t s_inventory_now_ms;
 static uint8_t s_inventory_snapshot_error, s_inventory_open_error, s_inventory_close_error;
 static uint8_t s_inventory_read_error_index;
 static unsigned s_inventory_snapshots, s_inventory_opens, s_inventory_closes, s_inventory_reads;
@@ -258,7 +259,7 @@ bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
     }
     memset(sid, s_inventory_session_generation, 16u);
     if (now_ms != NULL) {
-        *now_ms = 0u;
+        *now_ms = s_inventory_now_ms;
     }
     if (remaining_ms != NULL) {
         *remaining_ms = 1000u;
@@ -590,6 +591,13 @@ static void test_store_inventory(od_reply_t rp)
 #if !OD_CAP_STORE_ADOPT
     STORE_EXCHANGE("\x00\x58\x05\x07\x11\x22\x33\x44\x55\x66\x77\x88",
                    "\xFF\x58\x02\x05");
+#endif
+#if !OD_CAP_STORE_INITIALIZE
+    STORE_EXCHANGE("\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88", "\xFF\x58\x02\x06");
+    STORE_EXCHANGE("\x00\x58\x07\x07\x11\x22\x33\x44\x55\x66\x77\x88"
+                   "\x0D\x1C\x2B\x3A\x49\x58\x67\x76", "\xFF\x58\x02\x07");
+    STORE_EXCHANGE("\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77", "\xFF\x58\x02\x06");
+    STORE_EXCHANGE("\x00\x58\x07", "\xFF\x58\x02\x07");
 #endif
 #if !OD_CAP_STORE_DISPLAY
     STORE_EXCHANGE("\x00\x58\x09\x07\x11\x22\x33\x44\x55\x66\x77\x88\x05"
@@ -1049,6 +1057,9 @@ static void test_store_display(od_reply_t rp)
 #include "flash_cmd_slideshow_test.inc"
 #if OD_CAP_STORE_ADOPT
 #include "flash_cmd_adopt_test.inc"
+#endif
+#if OD_CAP_STORE_INITIALIZE
+#include "flash_cmd_initialize_test.inc"
 #endif
 
 #undef STORE_TEST_CAPS

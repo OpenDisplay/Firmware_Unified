@@ -15,6 +15,8 @@ static enum adopt_fault s_adopt_fault;
 static uint8_t s_adopt_open_error, s_adopt_recheck_error;
 static bool s_adopt_held, s_adopt_verified, s_adopt_invalidated, s_adopt_write_attempted;
 static bool s_adopt_replace_session;
+/* Free NVS space; each replacement consumes its length, as in a log-structured store. */
+static uint32_t s_adopt_nvs_room = UINT32_MAX;
 
 static od_store_inventory_snapshot_t *adoption_snapshot(void)
 {
@@ -41,8 +43,12 @@ int od_hal_nvs_store_write(const void *record, uint32_t len)
     CHECK(s_adopt_held && s_adopt_verified && len <= sizeof s_adopt_blob);
     ++s_adopt_writes;
     s_adopt_write_attempted = true;
-    if (s_adopt_fault == ADOPT_CUT_BEFORE_COMMIT || len > sizeof s_adopt_blob) {
+    if (s_adopt_fault == ADOPT_CUT_BEFORE_COMMIT || len > sizeof s_adopt_blob ||
+        len > s_adopt_nvs_room) {
         return OD_HAL_NVS_EIO;
+    }
+    if (s_adopt_nvs_room != UINT32_MAX) {
+        s_adopt_nvs_room -= len;
     }
     memcpy(s_adopt_blob, record, len);
     s_adopt_len = len;
