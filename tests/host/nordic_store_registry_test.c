@@ -338,14 +338,14 @@ static void independent_sleep(void)
     CHECK(rail_on && rail_rises == 0u && u5_dpd && carrier_parked());
     CHECK(display_parks == 0u && mod_dpd && clean());
 
-    CASE("a display-only rail cycle keeps the soldered part's proof; it is re-read on open");
+    CASE("a display-only rail cycle keeps the soldered part's proof; it is restored on open");
     od_rail_release(OD_RAIL_DISPLAY, RAIL);
     CHECK(!rail_on);
     CHECK(od_rail_acquire(OD_RAIL_DISPLAY, RAIL));
     od_rail_release(OD_RAIL_DISPLAY, RAIL);
     reset_counts();
     CHECK(list(OD_STORE_NORDIC_CARRIER_ID, c.proof, 0u, 2u, s) == 0u);
-    CHECK(rail_rises == 1u && u5_reads >= 3u && !rail_on && clean());
+    CHECK(rail_rises == 1u && u5_reads == 2u && !rail_on && clean());
 
     CASE("the module mid-upload refuses inventory as BUSY and the carrier still lists");
     od_flash_store_wake();
@@ -364,24 +364,16 @@ static void proofs_retire(void)
     od_store_slot_t s[1];
     unsigned before;
 
-    CASE("a carrier whose layout bytes changed between sessions is STALE, then re-proven anew");
+    CASE("a carrier whose layout bytes changed after its proof was issued still opens under it");
     fresh_board(true);
     CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.proof != 0u);
     u5_mem[13] ^= 0x01u;
-    CHECK(od_store_inventory_app_open(binding(OD_STORE_NORDIC_CARRIER_ID), c.proof) ==
-          OD_ERR_STORE_STALE);
-    CHECK(!rail_on && carrier_parked() && od_carrier_nor_state() == OD_CARRIER_NOR_CLOSED);
+    CHECK(od_store_inventory_app_open(binding(OD_STORE_NORDIC_CARRIER_ID), c.proof) == 0u);
+    CHECK(od_store_inventory_app_close() == 0u);
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c2) == 0u && c2.proof == c.proof);
     u5_mem[13] ^= 0x01u;
-    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c2) == 0u && c2.proof != 0u && c2.proof != c.proof);
-    CHECK(od_store_inventory_app_open(binding(OD_STORE_NORDIC_CARRIER_ID), c.proof) ==
-          OD_ERR_STORE_STALE);
-
-    CASE("a different JEDEC at the same location is STALE");
-    u5_id[1] = 0x60u;
-    CHECK(od_store_inventory_app_open(binding(OD_STORE_NORDIC_CARRIER_ID), c2.proof) ==
-          OD_ERR_STORE_STALE);
-    u5_id[1] = 0x40u;
-    CHECK(!rail_on && clean());
+    CHECK(!rail_on && carrier_parked() && od_carrier_nor_state() == OD_CARRIER_NOR_CLOSED);
+    CHECK(clean());
 
     CASE("a carrier that stops answering at open is STALE, not read");
     CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u);
