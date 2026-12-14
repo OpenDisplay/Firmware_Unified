@@ -121,7 +121,7 @@ void expect_shutdown(std::initializer_list<ShutdownStep> steps)
 }
 
 #if OD_SD_TRANSACTION_GUARD
-bool guard_qualified, guard_expected, guard_pin_available, latch_armed, latch_arm_fails;
+bool guard_expected, guard_pin_available, latch_armed, latch_arm_fails;
 bool latch_disarm_fails, latch_disarm_attempted, power_cut_discard;
 bool equal_cid, cid_read_fails, remove_after_cid, swap_after_write;
 bool swap_during_retry, remove_during_retry, dirty_cleanup;
@@ -208,7 +208,7 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     config_save_error = OD_ERR_CONFIG_WRITE_FAILED;
 #if OD_SD_TRANSACTION_GUARD
     CHECK(!latch_armed);
-    guard_qualified = guard_expected = latch_arm_fails = false;
+    guard_expected = latch_arm_fails = false;
     latch_disarm_fails = latch_disarm_attempted = power_cut_discard = false;
     guard_pin_available = true;
     equal_cid = cid_read_fails = remove_after_cid = swap_after_write = false;
@@ -762,7 +762,7 @@ void read_retry()
 void mount_guarded(od_sd_mount_intent intent = od_sd_mount_intent::Upload)
 {
     setup();
-    guard_qualified = guard_expected = true;
+    guard_expected = true;
     od_sd_esp_reload();
     CHECK(od_sd_esp_mount(intent) != nullptr);
     CHECK(od_sd_esp_guarded() && latch_armed && latch_arms == 1u && cid_reads == 2u);
@@ -918,6 +918,28 @@ void guard_config_reassignment()
     CHECK(config_reads == 1u);
 }
 
+// A display lease holds the removal latch across its read mounts, keeps mounts that would arm their
+// own out, and opens without a latch where the detect pin has none.
+void guard_lease()
+{
+    setup();
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_lease_latch_arm() && latch_armed && latch_arms == 1u);
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) == nullptr && latch_arms == 1u && latch_armed);
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
+    od_sd_esp_yield();
+    CHECK(latch_armed && od_sd_esp_lease_latch_current() && od_sd_esp_card_present_now());
+    ++latch_generation;
+    CHECK(!od_sd_esp_lease_latch_current() && !od_sd_esp_card_present_now());
+    CHECK(od_sd_esp_lease_latch_release() && !latch_armed && latch_disarms == 1u);
+
+    setup();
+    guard_pin_available = false;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_lease_latch_arm() && !latch_armed && latch_arms == 0u);
+    CHECK(od_sd_esp_lease_latch_current() && od_sd_esp_lease_latch_release());
+}
+
 void guard_lifecycle()
 {
     mount_guarded();
@@ -960,23 +982,28 @@ void guard_lifecycle()
     CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) != nullptr && latch_arms == 2u);
     od_sd_esp_yield();
 
+    // Without a latch-capable detect pin the mount is guarded by the card ID and detect samples.
     setup();
-    guard_qualified = true;
     guard_pin_available = false;
     od_sd_esp_reload();
-    const auto gpio_calls = fake_esp32_gpio_calls;
-    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) == nullptr);
-    CHECK(latch_arms == 0u && clocks == 0u && card_inits == 0u && cid_reads == 0u);
-    CHECK(fake_esp32_gpio_calls == gpio_calls);
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) != nullptr && od_sd_esp_guarded());
+    CHECK(latch_arms == 0u && !latch_armed && cid_reads == 2u);
+    {
+        BYTE pulled[512] = {};
+        fake_esp32_input_level = !fake_esp32_input_level;
+        CHECK(disk_ops->write(0, pulled, 2u, 1u) != RES_OK && writes_by_card[0] == 0u);
+        fake_esp32_input_level = !fake_esp32_input_level;
+    }
+    od_sd_esp_yield();
 
     setup();
-    guard_qualified = guard_expected = latch_arm_fails = true;
+    guard_expected = latch_arm_fails = true;
     od_sd_esp_reload();
     CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) == nullptr);
     CHECK(latch_arms == 1u && !latch_armed && card_inits == 0u && cid_reads == 0u);
 
     setup();
-    guard_qualified = guard_expected = cid_read_fails = true;
+    guard_expected = cid_read_fails = true;
     od_sd_esp_reload();
     bool no_store = true;
     CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify, &no_store) == nullptr && !no_store);
@@ -984,7 +1011,6 @@ void guard_lifecycle()
     CHECK(cid_reads == 1u && sector_reads == 0u && writes_by_card[0] == 0u);
 
     setup();
-    guard_qualified = true;
     od_sd_esp_reload();
     CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
     BYTE sector[512] = {};
@@ -992,14 +1018,6 @@ void guard_lifecycle()
     CHECK(latch_arms == 0u && cid_reads == 0u && writes_by_card[0] == 0u);
     od_sd_esp_yield();
 
-    // Compiling the guard must not change an unqualified card's ordinary access.
-    setup();
-    od_sd_esp_reload();
-    CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) != nullptr && !od_sd_esp_guarded());
-    CHECK(disk_ops->write(0, sector, 2u, 1u) == RES_OK);
-    CHECK(writes_by_card[0] == 1u && latch_arms == 0u && cid_reads == 0u);
-    od_sd_esp_yield();
-    CHECK(before_unmounts == 1u && discarded_mounts == 0u);
     guard_config_reassignment();
 }
 #endif
@@ -1558,11 +1576,6 @@ void od_hal_gpio_config_input(uint8_t pin, bool, bool)
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
 
 #if OD_SD_TRANSACTION_GUARD
-bool od_sd_guard_socket_qualified(const FlashConfig &)
-{
-    return guard_qualified;
-}
-
 bool od_sd_guard_latch_pin_available(const FlashConfig &)
 {
     return guard_pin_available;
@@ -1570,7 +1583,7 @@ bool od_sd_guard_latch_pin_available(const FlashConfig &)
 
 bool od_sd_guard_latch_arm(const FlashConfig &socket, uint32_t &generation)
 {
-    CHECK(guard_qualified && !latch_armed && !disk_registered);
+    CHECK(!latch_armed && !disk_registered);
     CHECK(socket.card_detect_pin == globalConfig.flash_configs[0].card_detect_pin);
     ++latch_arms;
     if (latch_arm_fails || socket.card_detect_pin == OD_PIN_UNUSED || socket.card_detect_pin == 0u) {
@@ -1640,7 +1653,7 @@ esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
     CHECK(handle == 11);
 #if OD_SD_TRANSACTION_GUARD
     if (cmd->opcode == MMC_SEND_CID) {
-        CHECK(latch_armed && cmd->data != nullptr && cmd->datalen == 16u);
+        CHECK((latch_armed || !guard_pin_available) && cmd->data != nullptr && cmd->datalen == 16u);
         CHECK((cmd->flags & (SCF_CMD_READ | SCF_RSP_R1)) == (SCF_CMD_READ | SCF_RSP_R1));
         ++cid_reads;
         if (cid_read_fails) return ESP_ERR_TIMEOUT;
@@ -1853,6 +1866,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "guard_edge") == 0) guard_edge();
     else if (std::strcmp(argv[1], "guard_disk_errors") == 0) guard_disk_errors();
     else if (std::strcmp(argv[1], "guard_lifecycle") == 0) guard_lifecycle();
+    else if (std::strcmp(argv[1], "guard_lease") == 0) guard_lease();
 #endif
     else CHECK(false);
 }

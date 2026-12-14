@@ -74,6 +74,8 @@ struct CardMount {
     uint32_t removal_generation = 0u;
     bool qualified_socket = false;
     bool guarded = false;
+    // The removal latch is armed; without one, detect samples and the card ID guard the mount.
+    bool latched = false;
     bool identified = false;
 #endif
 };
@@ -102,6 +104,12 @@ void poison(CardMount &mount)
 
 #if OD_SD_TRANSACTION_GUARD
 bool s_guard_latch_held;
+// A display lease. Its removal latch, where the detect pin has one, stays armed across the lease's
+// read mounts and the panel's use of the bus, and stands in for every detect sample meanwhile:
+// sampling would reconfigure the claimed pin.
+bool s_lease_open;
+bool s_lease_latch;
+uint32_t s_lease_generation;
 
 bool disarm_guard_latch()
 {
@@ -110,9 +118,14 @@ bool disarm_guard_latch()
     return true;
 }
 
+bool wired(uint8_t pin);
+bool detect_present();
+
 bool guard_latch_live(CardMount &mount)
 {
-    if (!od_sd_guard_latch_current(mount.removal_generation)) {
+    const bool present = mount.latched ? od_sd_guard_latch_current(mount.removal_generation)
+                                       : !wired(s_socket->card_detect_pin) || detect_present();
+    if (!present) {
         mount.removed = true;
         poison(mount);
     }
@@ -278,9 +291,17 @@ bool sample_present()
     return present;
 }
 
+bool detect_present()
+{
+#if OD_SD_TRANSACTION_GUARD
+    if (s_lease_latch) return od_sd_guard_latch_current(s_lease_generation);
+#endif
+    return sample_present();
+}
+
 bool present_before_init()
 {
-    if (!wired(s_socket->card_detect_pin) || sample_present()) return true;
+    if (!wired(s_socket->card_detect_pin) || detect_present()) return true;
     s_spi_ready = false;
     return false;
 }
@@ -302,7 +323,7 @@ bool card_removed(CardMount &mount)
         return mount.removed;
     }
 #endif
-    if (wired(s_socket->card_detect_pin) && !sample_present()) {
+    if (wired(s_socket->card_detect_pin) && !detect_present()) {
         mount.removed = true;
         poison(mount);
         s_sample = s_stable = Detect::Absent;
@@ -730,7 +751,7 @@ void od_sd_esp_reload()
 {
     if (s_mount != nullptr || s_panel_bus.claimed) return;
 #if OD_SD_TRANSACTION_GUARD
-    if (!disarm_guard_latch()) {
+    if (!disarm_guard_latch() || !od_sd_esp_lease_latch_release()) {
         s_socket = nullptr;
         return;
     }
@@ -745,10 +766,6 @@ void od_sd_esp_reload()
         !socket_usable(*selected)) {
         return;
     }
-#if OD_SD_TRANSACTION_GUARD
-    if (od_sd_guard_socket_qualified(*selected) &&
-        (!wired(selected->card_detect_pin) || !od_sd_guard_latch_pin_available(*selected))) return;
-#endif
     s_socket = selected;
     idle_pins();
     gpio_hold_dis(static_cast<gpio_num_t>(s_socket->cs_pin));
@@ -771,6 +788,7 @@ void od_sd_esp_poll(uint32_t now_ms)
         if (s_mount != nullptr && s_mount->guarded) (void)guard_latch_live(*s_mount);
         return;
     }
+    if (s_lease_latch) return;
 #endif
     if (s_socket == nullptr || !wired(s_socket->card_detect_pin) || now_ms - s_last_poll < kPollMs) return;
     s_last_poll = now_ms;
@@ -805,8 +823,7 @@ const char *od_sd_esp_mount(bool store_transaction, bool *no_store)
 bool od_sd_esp_guard_available()
 {
 #if OD_SD_TRANSACTION_GUARD
-    return s_socket != nullptr && wired(s_socket->card_detect_pin) &&
-           od_sd_guard_socket_qualified(*s_socket);
+    return s_socket != nullptr;
 #else
     return false;
 #endif
@@ -867,7 +884,8 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
     }
 #if OD_SD_TRANSACTION_GUARD
     const bool qualified = od_sd_esp_guard_available();
-    if (!disarm_guard_latch() || (qualified && !od_sd_guard_latch_pin_available(*s_socket))) return nullptr;
+    // A lease's latch holds the detect pin; a mount that would arm its own waits for the lease.
+    if (!disarm_guard_latch() || (s_lease_open && intent != od_sd_mount_intent::ReadOnly)) return nullptr;
 #endif
     if (!present_before_init()) {
         if (no_store != nullptr) *no_store = true;
@@ -885,11 +903,14 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
 #if OD_SD_TRANSACTION_GUARD
     mount->qualified_socket = qualified;
     if (qualified && intent != od_sd_mount_intent::ReadOnly) {
-        s_guard_latch_held = true;
-        if (!od_sd_guard_latch_arm(*s_socket, mount->removal_generation)) {
-            (void)disarm_guard_latch();
-            delete mount;
-            return nullptr;
+        if (od_sd_guard_latch_pin_available(*s_socket)) {
+            s_guard_latch_held = true;
+            if (!od_sd_guard_latch_arm(*s_socket, mount->removal_generation)) {
+                (void)disarm_guard_latch();
+                delete mount;
+                return nullptr;
+            }
+            mount->latched = true;
         }
         mount->guarded = true;
     }
@@ -1031,6 +1052,66 @@ void od_sd_esp_volume(uint64_t &capacity, uint32_t &serial)
     capacity = s_mount->capacity;
     serial = s_mount->serial;
 }
+
+#if OD_SD_TRANSACTION_GUARD
+bool od_sd_esp_panel_owns_bus()
+{
+    return s_panel_bus.claimed || opendisplay_display_spi_raw_is_open() || epdRefreshInProgress ||
+           od_xfer_active() || od_display_active();
+}
+
+bool od_sd_esp_panel_held()
+{
+    return od_sd_esp_panel_owns_bus() || epdSessionIsWarm();
+}
+
+bool od_sd_esp_card_present_now()
+{
+    return s_socket != nullptr && (!wired(s_socket->card_detect_pin) || detect_present());
+}
+
+bool od_sd_esp_lease_latch_arm()
+{
+    if (s_lease_open) return od_sd_esp_lease_latch_current();
+    if (s_guard_latch_held || s_mount != nullptr || !od_sd_esp_guard_available()) return false;
+    if (od_sd_guard_latch_pin_available(*s_socket)) {
+        if (!od_sd_guard_latch_arm(*s_socket, s_lease_generation)) return false;
+        s_lease_latch = true;
+    }
+    s_lease_open = true;
+    return true;
+}
+
+bool od_sd_esp_lease_latch_current()
+{
+    return s_lease_open && (!s_lease_latch || od_sd_guard_latch_current(s_lease_generation));
+}
+
+bool od_sd_esp_lease_latch_release()
+{
+    if (s_lease_latch && !od_sd_guard_latch_disarm()) return false;
+    s_lease_open = s_lease_latch = false;
+    s_lease_generation = 0u;
+    return true;
+}
+
+bool od_sd_esp_card_identity(uint8_t (&id)[16])
+{
+    if (s_mount == nullptr || s_mount->lost || s_mount->io_failed) return false;
+    // The decoded CID without its CRC. The leading tag keeps an all-zero CID a valid identity.
+    const auto &cid = s_mount->card.cid;
+    id[0] = 'S';
+    id[1] = static_cast<uint8_t>(cid.mfg_id);
+    id[2] = static_cast<uint8_t>(cid.oem_id >> 8);
+    id[3] = static_cast<uint8_t>(cid.oem_id);
+    std::memcpy(id + 4, cid.name, 5u);
+    id[9] = static_cast<uint8_t>(cid.revision);
+    for (unsigned i = 0; i < 4u; ++i) id[10 + i] = static_cast<uint8_t>(cid.serial >> (8u * i));
+    id[14] = static_cast<uint8_t>(cid.date);
+    id[15] = static_cast<uint8_t>(cid.date >> 8);
+    return true;
+}
+#endif
 
 bool od_sd_esp_io_failed()
 {

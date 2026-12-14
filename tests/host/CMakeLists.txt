@@ -2067,8 +2067,13 @@ add_test(NAME esp32_sd_guard_replacement COMMAND od_esp32_sd_guard_test guard_re
 add_test(NAME esp32_sd_guard_edge COMMAND od_esp32_sd_guard_test guard_edge)
 add_test(NAME esp32_sd_guard_disk_errors COMMAND od_esp32_sd_guard_test guard_disk_errors)
 add_test(NAME esp32_sd_guard_lifecycle COMMAND od_esp32_sd_guard_test guard_lifecycle)
+add_test(NAME esp32_sd_guard_lease COMMAND od_esp32_sd_guard_test guard_lease)
 
 function(od_add_cardstore_test target)
+    set(shared_library od_shared)
+    if(ARGC GREATER 1)
+        set(shared_library ${ARGV1})
+    endif()
     add_executable(${target} esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
         ../../targets/esp32-idf/src/od_inflate_app.cpp
         ../../targets/esp32-idf/src/od_cardstore.cpp
@@ -2098,7 +2103,7 @@ function(od_add_cardstore_test target)
         OPENDISPLAY_USE_TINFL=0)
     target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${target} PRIVATE -Wl,--gc-sections)
-    target_link_libraries(${target} PRIVATE od_shared)
+    target_link_libraries(${target} PRIVATE ${shared_library})
 endfunction()
 
 od_add_esp32_imgstore_test(od_esp32_imgstore_registry_test)
@@ -2124,6 +2129,62 @@ target_link_options(od_esp32_imgstore_coexistence_test PRIVATE -Wl,--wrap=od_img
 target_compile_definitions(od_esp32_cardstore_coexistence_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
 add_test(NAME esp32_imgstore_coexistence COMMAND od_esp32_imgstore_coexistence_test coexistence)
 add_test(NAME esp32_cardstore_coexistence COMMAND od_esp32_cardstore_coexistence_test coexistence)
+
+add_executable(od_esp32_store_qualified_test esp32_store_qualified_test.cpp fake_esp32/fake_fatfs.cpp
+    ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
+    ../../targets/esp32-idf/src/od_cardstore.cpp
+    ../../targets/esp32-idf/src/od_store_esp.cpp
+    ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+    ../../targets/esp32-idf/src/od_action_app_esp.cpp
+    ../../shared/core/od_slideshow.c
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_store_reset.c
+    ../../shared/core/od_store_adopt.c
+    ../../shared/core/od_store_erase.c
+    ../../shared/core/od_store_registry.c
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    ../../shared/core/od_cfg_index.c
+    nvs_empty_test_stub.c
+    od_log_test_stub.c)
+target_include_directories(od_esp32_store_qualified_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+target_compile_definitions(od_esp32_store_qualified_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
+    OD_SD_TRANSACTION_GUARD=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_RECORDS=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_ADOPT=1
+    OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1)
+target_link_libraries(od_esp32_store_qualified_test od_shared)
+foreach(qualified_test IN ITEMS inventory scoped card_files card_swap replace_guards partial_reset
+                               publish_waits handoff_identity panel_owns_bus reformat raw_states
+                               handoff_removal raw_erase_busy socket_config panel_warm)
+    add_test(NAME esp32_store_qualified_${qualified_test}
+             COMMAND od_esp32_store_qualified_test ${qualified_test})
+endforeach()
+
+# The display worker and transfer guards with qualified stores. The store capabilities change
+# shared struct layouts, so the shared archive is compiled with them too.
+add_library(od_shared_esp_qualified STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
+target_include_directories(od_shared_esp_qualified PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_esp_qualified PUBLIC
+    OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_RECORDS=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
+    OD_CAP_STORE_DISPLAY=1)
+od_add_cardstore_test(od_esp32_cardstore_qualified_test od_shared_esp_qualified)
+target_sources(od_esp32_cardstore_qualified_test PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+    ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_store_reset.c)
+target_compile_definitions(od_esp32_cardstore_qualified_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
+target_link_options(od_esp32_cardstore_qualified_test PRIVATE -Wl,--wrap=od_store_write_active
+    -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
+foreach(card_test IN ITEMS qualified_display qualified_display_swap qualified_draw_removal qualified_draw_latch qualified_upload_lost
+                           qualified_xfer_clear)
+    add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_qualified_test ${card_test})
+endforeach()
 
 od_add_cardstore_test(od_esp32_cardstore_test)
 od_add_cardstore_test(od_esp32_cardstore_guard_test)

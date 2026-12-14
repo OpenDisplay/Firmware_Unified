@@ -38,6 +38,9 @@
 #include "link_owner.h"
 #include "structs.h"
 #include "od_log.h"
+#if OD_CAP_STORE_INVENTORY
+#include "od_store_inventory_app.h"
+#endif
 
 BleTransport ble;
 
@@ -642,3 +645,13 @@ const char* BleTransport::addressString() {
              addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
     return cached;
 }
+
+#if OD_CAP_STORE_INVENTORY
+// The negotiated ATT MTU of the owning connection a reply is addressed to.
+extern "C" uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp) {
+    if (rp == nullptr || rp->origin != OD_ORIGIN_BLE || !linkIsOwnerWord(rp->tag)) return 0;
+    uint16_t mtu = 0;
+    od_ble_link_params(linkUnpackWord(rp->tag).handle, nullptr, nullptr, &mtu, nullptr);
+    return mtu;
+}
+#endif

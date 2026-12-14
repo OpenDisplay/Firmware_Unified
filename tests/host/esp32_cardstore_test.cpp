@@ -31,11 +31,22 @@
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
 #include "od_hal_crypto.h"
+#include "od_hal_secret.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_odf.h"
 #if OD_ESP32_STORE_COEXISTENCE
 #include "od_imgstore.h"
+#endif
+#if OD_CAP_STORE_DISPLAY
+#include "od_cardstore.h"
+#include "od_flash_nor_esp.h"
+#include "od_hal_nvs.h"
+#include "od_sec2_app.h"
+#include "od_store_adopt.h"
+#include "od_store_display.h"
+#include "od_store_inventory_app.h"
+#include "od_store_write.h"
 #endif
 #include "od_pipe.h"
 #include "od_reply.h"
@@ -2139,6 +2150,291 @@ void display_heap()
 
 } // namespace
 
+#if OD_CAP_STORE_DISPLAY
+namespace {
+std::vector<uint8_t> store_records;
+bool store_records_present;
+bool qualified_bound;
+unsigned upload_invalidations, transfer_replacements;
+Volume *swap_to;
+bool swap_armed;
+
+const od_store_binding_t *socket_binding()
+{
+    return od_store_registry_find(od_store_esp_registry(), OD_STORE_ESP_SOCKET_ID);
+}
+
+od_store_inventory_snapshot_t socket_snapshot()
+{
+    od_store_inventory_snapshot_t out = {};
+    assert(od_store_inventory_app_snapshot(socket_binding(), &out) == 0u);
+    return out;
+}
+
+void qualified_setup()
+{
+    setup();
+    guard_enabled = true;
+    card.cid = 0xa;
+    put(slot3, image());
+    store_records.clear();
+    store_records_present = false;
+    qualified_bound = false;
+    upload_invalidations = transfer_replacements = 0u;
+    const auto before = socket_snapshot();
+    assert(before.state == OD_STORE_STATE_READ_ONLY);
+    uint64_t proof = 0u;
+    bool uncertain = true;
+    assert(od_store_adopt(socket_binding(), before.proof, true, true, &proof, &uncertain) == 0u);
+    assert(socket_snapshot().state == OD_STORE_STATE_AVAILABLE);
+    idle();
+}
+
+uint8_t queue_display(uint8_t slot)
+{
+    const auto snapshot = socket_snapshot();
+    assert(od_store_inventory_app_open(socket_binding(), snapshot.proof) == 0u);
+    od_store_slot_t meta = {};
+    assert(od_store_inventory_app_slot(slot, &meta) && meta.state == OD_SLOT_VALID);
+    assert(od_store_inventory_app_close() == 0u);
+    od_store_display_request_t request = {};
+    const uint8_t error =
+        od_store_display_admit(socket_binding(), &snapshot, slot, meta.digest, 0u, 64u, &request);
+    if (error == 0u) od_store_display_queue(&request);
+    return error;
+}
+
+// A qualified SD image reaches the glass through the display worker.
+void qualified_display()
+{
+    qualified_setup();
+    assert(queue_display(3u) == 0u && displaySlotPending());
+    displayServicePendingSlot();
+    od_store_display_identity_t glass = {};
+    assert(draws == 1u && !displaySlotPending());
+    assert(od_store_display_glass(&glass) && glass.ref.slot == 3u);
+    idle();
+}
+
+// A card swapped for one with identical slot files between detect polls, after the frame was
+// staged and the card handed to the panel: the worker's reread mounts the other card, sees its
+// card ID and draws nothing.
+void qualified_display_swap()
+{
+    qualified_setup();
+    static Volume other;
+    other = card;
+    other.cid = 0xb;
+    swap_to = &other;
+    swap_armed = false;
+    const uint64_t proof = socket_snapshot().proof;
+    const unsigned changes_before = changes;
+    assert(queue_display(3u) == 0u);
+    on_payload_read = [] { swap_armed = true; };
+    on_mount = [] {
+        if (swap_armed) {
+            inserted = swap_to;
+            swap_armed = false;
+        }
+    };
+    displayServicePendingSlot();
+    on_payload_read = nullptr;
+    on_mount = nullptr;
+    od_store_display_identity_t glass = {};
+    assert(changes == changes_before && inserted == &other);
+    assert(draws == 0u && !od_store_display_glass(&glass) && !displaySlotPending());
+    assert(socket_snapshot().proof != proof);
+    idle();
+}
+
+// A removal the detect poll saw while the panel was written, even with the same card back in its
+// socket, and a card pulled between polls: either one holds the refresh back.
+void qualified_draw_removal()
+{
+    qualified_setup();
+    assert(queue_display(3u) == 0u);
+    on_tick_wait = [] { ++changes; };
+    displayServicePendingSlot();
+    on_tick_wait = nullptr;
+    od_store_display_identity_t glass = {};
+    assert(draws == 0u && !od_store_display_glass(&glass) && !displaySlotPending());
+    idle();
+
+    assert(queue_display(3u) == 0u);
+    static Volume *held;
+    held = inserted;
+    on_tick_wait = [] { inserted = nullptr; };
+    displayServicePendingSlot();
+    on_tick_wait = nullptr;
+    inserted = held;
+    assert(draws == 0u && !od_store_display_glass(&glass));
+    idle();
+}
+
+// A card swapped for one with identical files while the panel data is uploaded, with no detect poll
+// in between: the removal latch armed before the lease's first mount holds the refresh back.
+// Without a latch-capable pin the card is still drawn, on the card ID and detect samples alone.
+void qualified_draw_latch()
+{
+    qualified_setup();
+    static Volume other;
+    other = card;
+    other.cid = card.cid;
+    swap_to = &other;
+    const unsigned before = changes;
+    assert(queue_display(3u) == 0u);
+    on_tick_wait = [] {
+        inserted = swap_to;
+        latch_edge = true;
+    };
+    displayServicePendingSlot();
+    on_tick_wait = nullptr;
+    od_store_display_identity_t glass = {};
+    assert(changes == before && draws == 0u && !od_store_display_glass(&glass) && !latch_armed);
+    inserted = &card;
+    idle();
+
+    assert(queue_display(3u) == 0u);
+    displayServicePendingSlot();
+    assert(draws == 1u && od_store_display_glass(&glass) && latch_arms != 0u && !lease_open);
+    idle();
+
+    latch_unavailable = true;
+    const unsigned arms = latch_arms;
+    assert(queue_display(3u) == 0u);
+    displayServicePendingSlot();
+    assert(draws == 2u && latch_arms == arms && !lease_open);
+    idle();
+}
+
+void start_qualified_upload()
+{
+    const auto snapshot = socket_snapshot();
+    od_store_write_lease_t lease = {};
+    assert(od_store_write_app_acquire(socket_binding(), snapshot.proof, &lease) == 0u);
+    assert(od_store_write_app_open(4u, sizeof frame) == 0u);
+    assert(od_store_write_app_write(od_span_make(frame, 1u)));
+    qualified_bound = true;
+}
+
+void end_qualified_upload()
+{
+    qualified_bound = false;
+    od_store_write_app_release(false, true);
+}
+
+// A card lost under a bound qualified upload ends that upload through its lease; the legacy
+// upload is still replaced.
+void qualified_upload_lost()
+{
+    qualified_setup();
+    start_qualified_upload();
+    inserted = nullptr;
+    ++changes;
+    now_ms += 2000u;
+    checkTransferTimeouts();
+    assert(upload_invalidations == 1u && transfer_replacements == 0u);
+    end_qualified_upload();
+    assert(!owns_bus());
+
+    inserted = &card;
+    preload();
+    assert(od_store_begin(4u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    assert(od_store_write(frame, 1u));
+    inserted = nullptr;
+    ++changes;
+    now_ms += 2000u;
+    checkTransferTimeouts();
+    assert(upload_invalidations == 1u && transfer_replacements == 1u);
+    inserted = &card;
+    idle();
+}
+
+// Clearing the panel transfer leaves a bound qualified upload to its lease.
+void qualified_xfer_clear()
+{
+    qualified_setup();
+    start_qualified_upload();
+    displayXferClear(true);
+    assert(od_cardstore_storing() && owns_bus());
+    end_qualified_upload();
+    assert(!od_cardstore_storing() && !owns_bus());
+
+    preload();
+    assert(od_store_begin(4u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    displayXferClear(true);
+    assert(!od_store_storing());
+    idle();
+}
+} // namespace
+
+extern "C" bool __real_od_store_write_active(void);
+extern "C" bool __wrap_od_store_write_active(void)
+{
+    return qualified_bound || __real_od_store_write_active();
+}
+extern "C" void __real_od_store_write_invalidate(uint8_t store_id, uint64_t proof);
+extern "C" void __wrap_od_store_write_invalidate(uint8_t store_id, uint64_t proof)
+{
+    if (qualified_bound) ++upload_invalidations;
+    __real_od_store_write_invalidate(store_id, proof);
+}
+extern "C" void __real_od_xfer_replace_active(void);
+extern "C" void __wrap_od_xfer_replace_active(void)
+{
+    ++transfer_replacements;
+    __real_od_xfer_replace_active();
+}
+
+int od_hal_nvs_store_size(uint32_t *len_out)
+{
+    if (!store_records_present) return OD_HAL_NVS_ENOENT;
+    *len_out = static_cast<uint32_t>(store_records.size());
+    return OD_HAL_NVS_OK;
+}
+
+int od_hal_nvs_store_read(uint32_t offset, void *buf, uint32_t len)
+{
+    if (!store_records_present) return OD_HAL_NVS_ENOENT;
+    if (offset > store_records.size() || len > store_records.size() - offset) return OD_HAL_NVS_E2BIG;
+    std::memcpy(buf, store_records.data() + offset, len);
+    return OD_HAL_NVS_OK;
+}
+
+int od_hal_nvs_store_write(const void *record, uint32_t len)
+{
+    const auto *bytes = static_cast<const uint8_t *>(record);
+    store_records.assign(bytes, bytes + len);
+    store_records_present = true;
+    return OD_HAL_NVS_OK;
+}
+
+bool od_hal_secret_erase(enum od_hal_secret_id) { return true; }
+
+// The internal partition has no proof here; these tests use the card.
+bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
+{
+    *out = {};
+    return false;
+}
+
+enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
+bool od_sec2_session_live(const od_reply_t *) { return true; }
+bool od_sec2_session_snapshot(const od_reply_t *, uint8_t sid[16], uint32_t *now, uint32_t *remaining_ms)
+{
+    std::memset(sid, 1, 16);
+    *now = now_ms;
+    *remaining_ms = 60000u;
+    return true;
+}
+bool od_sec2_session_peek(const od_reply_t *, uint8_t sid[16])
+{
+    std::memset(sid, 1, 16);
+    return true;
+}
+void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { *out = {}; }
+#endif
+
 void *operator new(size_t size, const std::nothrow_t &) noexcept
 {
     if (no_file_memory) return nullptr;
@@ -2186,6 +2482,14 @@ int main(int argc, char **argv)
     else if (test == "deferred_boot") deferred_boot();
     else if (test == "display_heap") display_heap();
     else if (test == "slideshow_heap") slideshow_heap();
+#if OD_CAP_STORE_DISPLAY
+    else if (test == "qualified_display") qualified_display();
+    else if (test == "qualified_display_swap") qualified_display_swap();
+    else if (test == "qualified_draw_removal") qualified_draw_removal();
+    else if (test == "qualified_draw_latch") qualified_draw_latch();
+    else if (test == "qualified_upload_lost") qualified_upload_lost();
+    else if (test == "qualified_xfer_clear") qualified_xfer_clear();
+#endif
 #if OD_SD_TRANSACTION_GUARD
     else if (test == "guard_transfer_loss") guard_transfer_loss();
     else if (test == "guard_erase_loss") guard_erase_loss();
@@ -2371,6 +2675,13 @@ od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,
 {
     return od_reply(r, rp, data, len);
 }
+#if OD_CAP_STORE_WRITE
+od_txq_status_t od_reply_or_drop(od_tx_reservation_t *r, const od_reply_t *rp,
+                                 const uint8_t *data, uint16_t len)
+{
+    return od_reply(r, rp, data, len);
+}
+#endif
 
 BleTransport ble;
 bool BleTransport::instanceLive(uint16_t, uint16_t) const { return false; }

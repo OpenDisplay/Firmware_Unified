@@ -7,6 +7,10 @@
 #define OD_ESP32_STORE_COEXISTENCE 0
 #endif
 
+// Stable board locations: the internal partition and the SD socket.
+constexpr uint8_t OD_STORE_ESP_PARTITION_ID = 1u;
+constexpr uint8_t OD_STORE_ESP_SOCKET_ID = 2u;
+
 #if OD_ESP32_STORE_COEXISTENCE
 #include "od_store_registry.h"
 
@@ -16,6 +20,18 @@
 
 const od_store_registry_t *od_store_esp_registry();
 bool od_store_esp_status(uint8_t store_id, od_store_info_t &status);
+#if OD_CAP_STORE_INVENTORY
+/* The partition's INFO state when it is not mounted for the current config: ABSENT, BLANK,
+ * FOREIGN, INCOMPATIBLE or UNKNOWN. AVAILABLE when it is mounted. Evaluated at reload. */
+uint8_t od_store_esp_partition_state();
+#endif
+/* Layout key of the partition store; false unless it is mounted for the current config. */
+bool od_store_esp_partition_layout(uint32_t &layout);
+/* True when the config selects an SD record, which makes the card the legacy store. */
+bool od_store_esp_card_selected();
+uint32_t od_store_esp_frame_size();
+/* The panel the stores are laid out for; false without one. */
+bool od_store_esp_panel(uint16_t &width, uint16_t &height, uint8_t &scheme);
 #endif
 
 struct od_config;

@@ -17,15 +17,19 @@
 #if OD_STORE_REGISTRY
 #include "od_store_registry.h"
 #endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#include "od_store_qualified_esp.h"
+#include "opendisplay_protocol.h"
+#endif
 
 #if OD_STORE_REGISTRY
 enum class StoreBackend : uint8_t { Partition, Card, Unavailable, CardUnavailable };
 
 // Stable board locations. The SDK resolves the existing partition by label, and
 // the SD adapter continues to own qualification and access for the one socket.
-static constexpr uint8_t kPartitionId = 1u;
+static constexpr uint8_t kPartitionId = OD_STORE_ESP_PARTITION_ID;
 #if OD_STORE_REGISTRY_SD
-static constexpr uint8_t kSocketId = 2u;
+static constexpr uint8_t kSocketId = OD_STORE_ESP_SOCKET_ID;
 #else
 static constexpr uint8_t kSocketId = OD_STORE_ID_NONE;
 #endif
@@ -46,6 +50,13 @@ static StoreBackend s_backend = StoreBackend::Partition;
 static uint32_t s_frame_size;
 #if OD_ESP32_STORE_COEXISTENCE
 static bool s_partition_ready;
+static uint32_t s_partition_layout;
+static uint16_t s_panel_width, s_panel_height;
+static uint8_t s_panel_scheme;
+#if OD_CAP_STORE_INVENTORY
+static uint8_t s_partition_state;
+static bool s_partition_blocked;
+#endif
 #endif
 
 static inline StoreBackend legacy_backend()
@@ -63,6 +74,10 @@ static inline StoreBackend legacy_backend()
     }
 #if OD_ESP32_STORE_COEXISTENCE
     if (!s_partition_ready) return StoreBackend::Unavailable;
+#if OD_CAP_STORE_INVENTORY
+    // A quarantined partition stays closed to legacy image access and playback too.
+    if (s_partition_blocked) return StoreBackend::Unavailable;
+#endif
 #endif
     return binding != nullptr && binding->kind == OD_STORE_KIND_INTERNAL
         ? StoreBackend::Partition : StoreBackend::Unavailable;
@@ -86,6 +101,43 @@ uint8_t *od_store_esp_alloc_frame(uint32_t frame_size)
     }
     return static_cast<uint8_t *>(frame);
 }
+
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+// BLANK when every byte reads erased, FOREIGN at the first byte that does not, UNKNOWN when a read
+// fails before either is known.
+static uint8_t erased_partition_state(const esp_partition_t *partition)
+{
+    static uint8_t buf[256];
+    for (uint32_t off = 0u; off < partition->size; off += sizeof buf) {
+        if (esp_partition_read(partition, off, buf, sizeof buf) != ESP_OK) return OD_STORE_STATE_UNKNOWN;
+        for (uint8_t b : buf) {
+            if (b != 0xffu) return OD_STORE_STATE_FOREIGN;
+        }
+        if ((off & 0xffffu) == 0u) od_watchdog_app_service();
+    }
+    return OD_STORE_STATE_BLANK;
+}
+
+// The INFO state of a partition that did not mount for the current layout, from read-only
+// evidence. An erased superblock alone proves nothing about the rest of the region.
+static uint8_t classify_partition(uint32_t identity, uint32_t frame_size)
+{
+    const esp_partition_t *partition =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
+    if (partition == nullptr) return OD_STORE_STATE_ABSENT;
+    switch (od_imgstore_inspect(nullptr, identity, frame_size)) {
+    case OD_IMGSTORE_INSPECT_ERASED_PREFIX:
+        return erased_partition_state(partition);
+    case OD_IMGSTORE_INSPECT_FOREIGN:
+        return OD_STORE_STATE_FOREIGN;
+    case OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION:
+    case OD_IMGSTORE_INSPECT_MISMATCH:
+        return OD_STORE_STATE_INCOMPATIBLE;
+    default:
+        return OD_STORE_STATE_UNKNOWN;
+    }
+}
+#endif
 
 void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bool retained)
 {
@@ -113,6 +165,17 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
     // A refused mount can leave a busy backend intact. Only a mount for this layout is visible.
     s_partition_ready = od_imgstore_mount_existing(nullptr, identity, valid_layout ? frame_size : 0u,
                                                    partition_selected);
+    s_panel_width = valid_layout ? display->pixel_width : 0u;
+    s_panel_height = valid_layout ? display->pixel_height : 0u;
+    s_panel_scheme = valid_layout ? display->color_scheme : 0u;
+    const uint32_t key[] = {identity, frame_size};
+    s_partition_layout = od_imgstore_crc32(0u, reinterpret_cast<const uint8_t *>(key), sizeof key);
+#if OD_CAP_STORE_INVENTORY
+    od_store_qualified_esp_reload(sd_selection == OD_SD_RECORD_SELECTED ? sd : nullptr);
+    s_partition_state = s_partition_ready ? OD_STORE_STATE_AVAILABLE
+                                          : classify_partition(identity, valid_layout ? frame_size : 0u);
+    s_partition_blocked = s_partition_ready && od_store_qualified_esp_partition_blocked();
+#endif
     if (sd_selection != OD_SD_RECORD_NONE) {
         od_cardstore_reload(display, frame_size, retained);
     }
@@ -141,6 +204,37 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
 const od_store_registry_t *od_store_esp_registry()
 {
     return &s_registry;
+}
+
+#if OD_CAP_STORE_INVENTORY
+uint8_t od_store_esp_partition_state()
+{
+    return s_partition_state;
+}
+#endif
+
+bool od_store_esp_partition_layout(uint32_t &layout)
+{
+    layout = s_partition_layout;
+    return s_partition_ready && od_imgstore_status()->mounted;
+}
+
+bool od_store_esp_card_selected()
+{
+    return s_card_selection == OD_SD_RECORD_SELECTED;
+}
+
+uint32_t od_store_esp_frame_size()
+{
+    return s_frame_size;
+}
+
+bool od_store_esp_panel(uint16_t &width, uint16_t &height, uint8_t &scheme)
+{
+    width = s_panel_width;
+    height = s_panel_height;
+    scheme = s_panel_scheme;
+    return width != 0u && height != 0u;
 }
 
 bool od_store_esp_status(uint8_t store_id, od_store_info_t &status)

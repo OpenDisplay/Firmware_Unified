@@ -38,6 +38,9 @@
 #include "od_store.h"
 #include "od_store_display.h"
 #include "od_store_esp.h"
+#include "od_store_write.h"
+#include "od_store_qualified_esp.h"
+#include "od_store_inventory_app.h"
 #include "od_slideshow.h"
 #include "esp_heap_caps.h"
 #include "od_xfer.h"
@@ -108,6 +111,13 @@ void checkTransferTimeouts(void) {
     const uint32_t now = od_hal_uptime_ms();
     if (od_store_esp_upload_lost(now)) {
         od_log_warn("SD card removed during upload");
+#if OD_CAP_STORE_WRITE
+        // A bound qualified upload is ended, never replaced: its release must not clean up.
+        if (od_store_write_active()) {
+            od_store_write_invalidate(OD_STORE_ID_NONE, 0u);
+            return;
+        }
+#endif
         od_xfer_replace_active();
         return;
     }
@@ -1197,6 +1207,10 @@ void displayReloadStore(bool retained) {
 }
 
 void displayXferClear(bool forceOff) {
+#if OD_CAP_STORE_WRITE
+    // A bound qualified upload holds no panel state; its lease releases the medium.
+    if (od_store_write_active()) return;
+#endif
     if (od_store_storing()) {
         od_store_abort();
         return;
@@ -1563,6 +1577,79 @@ extern "C" bool od_display_from_slot_arm(uint8_t index) {
 extern "C" bool od_store_display_app_legacy_pending(void) {
     return pendingSlot >= 0;
 }
+
+#if OD_ESP32_STORE_COEXISTENCE
+static uint8_t *storeFrame;
+static uint32_t storeFrameSize;
+
+extern "C" bool od_store_display_app_busy(void) {
+    return displayHardwareBusy() || od_xfer_active() || od_store_qualified_esp_busy();
+}
+
+// The panel and replay policy for one qualified image, from the open store's slot metadata.
+extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
+    od_color_geometry_t geometry;
+    od_store_slot_t slot;
+    if (od_watchdog_app_safe_mode() || (!displayUsesNativeDriver() && od_display_needs_migration()) ||
+        !fullGeometry(&geometry)) {
+        return OD_ERR_STORE_UNAVAILABLE;
+    }
+#if OD_CAP_WAKE_ACTION
+    if (!WakeActions::allowSlot()) return OD_ERR_STORE_UNAVAILABLE;
+#endif
+    if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    if (slot.state != OD_SLOT_VALID || slot.digest != image->digest || slot.width != d.pixel_width ||
+        slot.height != d.pixel_height || slot.colour_scheme != d.color_scheme ||
+        slot.payload_len != geometry.total_bytes) {
+        return OD_ERR_STORE_CONFLICT;
+    }
+    return od_store_esp_frame_fits(slot.payload_len) ? 0u : OD_ERR_STORE_UNAVAILABLE;
+}
+
+// Stage the whole verified frame, so drawing needs neither the store nor its bus.
+extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *image) {
+    od_color_geometry_t geometry;
+    if (storeFrame != nullptr || !fullGeometry(&geometry)) return false;
+    storeFrame = od_store_esp_alloc_frame(geometry.total_bytes);
+    storeFrameSize = geometry.total_bytes;
+    return storeFrame != nullptr &&
+           od_store_qualified_esp_stage(image->ref.slot, storeFrame, storeFrameSize, image->digest);
+}
+
+extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *, uint8_t pass) {
+    od_color_geometry_t geometry;
+    if (pass != 0u || storeFrame == nullptr || !fullGeometry(&geometry) ||
+        geometry.total_bytes != storeFrameSize || !od_xfer_app_begin_full(&geometry)) {
+        displayXferClear(true);
+        return false;
+    }
+    for (uint32_t off = 0u; off < storeFrameSize;) {
+        const uint32_t n = std::min(storeFrameSize - off, (uint32_t)OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
+        if (od_xfer_app_write(off, od_span_make(storeFrame + off, n)) != n) {
+            displayXferClear(true);
+            return false;
+        }
+        off += n;
+        od_claim_mode_tick_wait();
+    }
+    // The last moment the image can be held back: its store must still be held continuously.
+    if (!od_store_qualified_esp_draw_current()) {
+        displayXferClear(true);
+        return false;
+    }
+    bool completed = false;
+    const bool ok = od_xfer_app_refresh(0u, &completed) && completed;
+    if (!ok) displayXferClear(true);
+    return ok;
+}
+
+extern "C" void od_store_display_app_finish(void) {
+    heap_caps_free(storeFrame);
+    storeFrame = nullptr;
+    storeFrameSize = 0u;
+}
+#endif
 #endif
 
 bool displaySlotPending(void) {
