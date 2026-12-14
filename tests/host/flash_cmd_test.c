@@ -407,6 +407,8 @@ bool od_epd_spi_init(uint8_t mosi_cfg, uint8_t sck_cfg)
 void od_epd_spi_deinit(void) { s_raw_spi_active = false; }
 bool od_epd_spi_faulted(void) { return false; }
 bool od_epd_spi_fault_reset(void) { return true; }
+bool od_epd_busy_timed_out(void) { return false; }
+void od_epd_busy_timeout_clear(void) { }
 void opendisplay_touch_resume_after_refresh(void) { }
 void od_watchdog_app_phase(uint8_t phase) { (void)phase; }
 bool od_watchdog_app_safe_mode(void) { return false; }

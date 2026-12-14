@@ -160,6 +160,8 @@ target_compile_definitions(app PRIVATE
   # is no panel library and no panel-id table on this target.
   OD_CAP_DRIVE_WRITE=1
   OD_EPD_WITH_PIN_CHECK=1
+  # Power-down tells a panel failure from a refusal by the BUSY timeout latch.
+  OD_EPD_WITH_BUSY_LATCH=1
   OD_CAP_SPI_RAW=1
   OD_CAP_READ_IDENT=1
   # The boot render runs on a work queue beside config writes on main: the config-write hold
@@ -307,6 +309,7 @@ target_sources(app PRIVATE
   ${SRC_DIR}/opendisplay_config_parser.c
   ${SRC_DIR}/opendisplay_config_storage.c
   ${SRC_DIR}/opendisplay_display.c
+  ${SRC_DIR}/od_rail.c
   ${SRC_DIR}/od_epd_spi_nrfx.c
   ${SRC_DIR}/od_epd_nordic.c
   ${SRC_DIR}/od_inflate_app.c
@@ -378,11 +381,18 @@ if(CONFIG_OD_PLATFORM_NRF52840)
   target_sources(app PRIVATE
     ${SRC_DIR}/platform/nrf52840/od_board_nrf52840.c
     ${SRC_DIR}/platform/nrf52840/od_pin_codec_nrf52840.c
+    ${SRC_DIR}/od_carrier_pins.c
     ${SRC_DIR}/od_hal_spi.c
     ${SRC_DIR}/od_cmd_flash.c
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_HAL_SPI_NOR}
     ${OD_SHARED_SOURCES_APP_FLASH_RAW})
+  if(CONFIG_OD_CARRIER_NOR)
+    if(_od_fw_ver)
+      message(FATAL_ERROR "od: the EN04 carrier flash is for unversioned test builds only")
+    endif()
+    target_sources(app PRIVATE ${SRC_DIR}/od_carrier_nor.c)
+  endif()
   if(CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST)
     if(NOT OD_IDENT_BOARD STREQUAL "xiao_nrf52840" OR _od_fw_ver OR DEFINED ENV{CI})
       message(FATAL_ERROR "od: Nordic raw recovery adapter test requires an unversioned XIAO nRF52840 build")

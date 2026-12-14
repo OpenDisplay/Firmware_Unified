@@ -182,6 +182,12 @@ extern "C" {
 #define OD_EPD_WITH_PIN_CHECK 0
 #endif
 
+/* 1: a BUSY wait that times out (pass, refresh, sleep or LUT step) also sets a latch, for a
+ * target that tells a panel failure from a refusal at power-down (od_epd_busy_timed_out()). */
+#ifndef OD_EPD_WITH_BUSY_LATCH
+#define OD_EPD_WITH_BUSY_LATCH 0
+#endif
+
 #if OD_CAP_PANEL_CANDIDATES && !OD_EPD_WITH_CANDIDATE_ESC
 #error "OD_CAP_PANEL_CANDIDATES needs OD_EPD_WITH_CANDIDATE_ESC"
 #endif
@@ -464,6 +470,11 @@ void od_epd_set_window(od_epd_t *e, uint16_t x, uint16_t y, uint16_t w, uint16_t
 int  od_epd_sleep(od_epd_t *e);
 bool od_epd_wait_idle(od_epd_t *e, uint32_t timeout_ms);
 bool od_epd_is_busy(od_epd_t *e);
+#if OD_EPD_WITH_BUSY_LATCH
+/* Set by any timed-out BUSY wait until cleared; the target clears it when it acquires the bus. */
+bool od_epd_busy_timed_out(void);
+void od_epd_busy_timeout_clear(void);
+#endif
 
 /* Decode a panel descriptor out of the stored config. Returns 0 on success,
  * negative when the config carries no drive data for this display -- there is

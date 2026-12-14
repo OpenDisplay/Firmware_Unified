@@ -28,6 +28,10 @@
 #include "opendisplay_nfc.h"
 #include "od_board.h"
 #include "od_flash_record.h"
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+#endif
+#include "od_rail.h"
 #include "od_advert.h"
 #include "od_adv_app.h"
 
@@ -693,6 +697,9 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	od_health_app_link_closed();
 	opendisplay_cs_on_disconnected(conn);
 	opendisplay_pipe_on_connection_closed();
+#ifdef CONFIG_OD_CARRIER_NOR
+	od_carrier_nor_request_abort();
+#endif
 	if (s_conn != NULL) {
 		bt_conn_unref(s_conn);
 		s_conn = NULL;
@@ -1024,10 +1031,15 @@ static void flash_powerdown_from_config(void)
 
 void opendisplay_ble_reload_config_from_nvm(void)
 {
+#ifdef CONFIG_OD_CARRIER_NOR
+	/* The session was admitted against the config being replaced. */
+	od_carrier_nor_abort();
+#endif
 	if (!loadGlobalConfig(&s_od_global_config)) {
 		memset(&s_od_global_config, 0, sizeof(s_od_global_config));
 	}
 	flash_powerdown_from_config();
+	od_rail_park_carrier_pins();
 #if OD_CAP_IMGSTORE
 	od_flash_store_mount();
 #endif
@@ -1134,6 +1146,9 @@ void opendisplay_ble_init(void)
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 	flash_powerdown_from_config();
+	/* An EN04 config's carrier flash pins stay disconnected until a storage session admits
+	 * them; a soft reset may have left them driven. */
+	od_rail_park_carrier_pins();
 
 	od_sensor_bq27220_init(opendisplay_get_global_config());
 	opendisplay_sensor_npm1300_init();
@@ -1267,6 +1282,9 @@ static void smp_lock_service(void)
 
 void opendisplay_ble_process(void)
 {
+#ifdef CONFIG_OD_CARRIER_NOR
+	od_carrier_nor_service();
+#endif
 	opendisplay_pipe_process();
 	opendisplay_led_process();
 	opendisplay_buzzer_process();

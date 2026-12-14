@@ -1,6 +1,8 @@
 #include "od_board.h"
 #include "od_gpio.h"
+#include "opendisplay_structs.h"
 
+#include <stddef.h>
 #include <zephyr/sys/util.h>
 
 #if defined(CONFIG_USB_DEVICE_STACK_NEXT) && \
@@ -21,6 +23,17 @@
 
 BUILD_ASSERT(IS_ENABLED(CONFIG_OD_PLATFORM_NRF52840),
 	     "nRF52840 board support compiled for the wrong platform");
+
+/* EN04 V1.2 U5 (ZB25VQ32D) on VCC_3V3, which U16 switches from PWR_EN P1.11. R31 pulls CS up to
+ * that same switched supply. */
+static const struct od_board_carrier_nor s_en04_nor = {
+	.rail = 0x2Bu, /* P1.11 */
+	.cs = 0x21u,   /* P1.01 */
+	.sck = 0x23u,  /* P1.03 */
+	.miso = 0x25u, /* P1.05 */
+	.mosi = 0x27u, /* P1.07 */
+};
+#define EN04_BOARD_TYPE 1u
 
 #if defined(CONFIG_USB_DEVICE_STACK_NEXT) && \
 	defined(CONFIG_CDC_ACM_SERIAL_INITIALIZE_AT_BOOT)
@@ -188,6 +201,15 @@ bool od_board_epd_pin_reserved(uint8_t port, uint8_t pin)
 	/* P0.13 selects the EPD boost path. P0.20..25 belong to the
 	 * board's enabled QSPI flash. */
 	return port == 0u && (pin == 13u || (pin >= 20u && pin <= 25u));
+}
+
+const struct od_board_carrier_nor *od_board_carrier_nor(uint16_t manufacturer_id,
+							 uint8_t board_type)
+{
+	if (manufacturer_id == OD_MANUFACTURER_SEEED && board_type == EN04_BOARD_TYPE) {
+		return &s_en04_nor;
+	}
+	return NULL;
 }
 
 bool od_board_spim_pin_ok(uint8_t sck_port, uint8_t sck_pin,

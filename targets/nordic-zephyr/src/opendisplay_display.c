@@ -26,6 +26,10 @@
 #include "od_hal_time.h"
 #include "od_ident_app.h"
 #include "od_log.h"
+#include "od_rail.h"
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+#endif
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 #include "od_spi_raw_app.h"
@@ -64,7 +68,6 @@ static int16_t s_pending_slot = -1;
 static uint32_t s_pending_slot_digest;
 static uint32_t s_pending_slot_config;
 #endif
-static bool s_epd_rail_conditioned;
 static bool s_spi_raw_open;
 #if OD_CAP_IMGSTORE
 /* The current upload goes to a flash slot; the panel is never touched. */
@@ -92,6 +95,7 @@ static bool display_bus_acquire(const struct DisplayConfig *d)
     od_log_error("panel: SPI acquire failed");
     return false;
   }
+  od_epd_busy_timeout_clear();
   return true;
 }
 
@@ -118,11 +122,10 @@ void opendisplay_display_park_pins(void)
  * The rail needs ~900 ms before the panel will talk. Run the init against an unpowered
  * controller and an unpowered BUSY line reads idle, every wait returns at once, the whole frame
  * is clocked into a dead controller, and nothing reports an error until the refresh times out.
- * The two delays are separate and both are needed: 800 ms for the rail itself, then the signal
- * lines are pre-driven to their idle levels and 100 ms lets the panel see them settle before RST
- * is toggled.
+ * The two delays are separate and both are needed: 800 ms for the rail itself (OD_RAIL_SETTLE_MS),
+ * then the signal lines are pre-driven to their idle levels and 100 ms lets the panel see them
+ * settle before RST is toggled.
  */
-#define OD_PANEL_RAIL_SETTLE_MS 800u
 #define OD_PANEL_PIN_SETTLE_MS  100u
 
 static bool display_power_set(bool on)
@@ -153,8 +156,13 @@ static bool display_power_set(bool on)
   if (!on) {
     od_watchdog_app_phase(OD_WDT_PHASE_FORCE_OFF);
     if (has_pwr_pin) {
-      opendisplay_display_park_pins();
-      od_gpio_configure_output(p, false);
+      /* Storage still holding the rail keeps the panel powered: idle-drive its bus as for a
+       * permanently powered rail. The rail parks these pins before it goes down. */
+      if (d != NULL && od_rail_held_by_other(OD_RAIL_DISPLAY)) {
+        od_gpio_configure_output(d->clk_pin, false);
+        od_gpio_configure_output(d->data_pin, false);
+      }
+      od_rail_release(OD_RAIL_DISPLAY, p);
     } else if (d != NULL) {
       /* nrfx release disconnects SCK/MOSI; a permanently powered controller must see a
        * driven-low idle bus instead. */
@@ -173,20 +181,16 @@ static bool display_power_set(bool on)
   if (!has_pwr_pin) {
     od_log_warn("panel: pwr_pin not present; rail is permanently powered");
   } else {
-    od_gpio_configure_output(p, true);
-    /* The deployed nRF52840 board needs the donor firmware's one-time cold rail conditioning:
-     * BS low, on 50 ms, off 50 ms, BS low, on. nRF54 boards return false. */
-    if (!s_epd_rail_conditioned && od_board_epd_requires_cold_cycle()) {
-      od_epd_nordic_delay_ms(50u);
-      od_gpio_configure_output(p, false);
-      od_epd_nordic_delay_ms(50u);
-      od_board_prepare_epd_rail();
-      od_gpio_configure_output(p, true);
+    /* od_rail runs the one-time cold conditioning and keeps the rail up while storage holds it;
+     * a rail storage already raised needs only what is left of its settle. */
+    if (!od_rail_acquire(OD_RAIL_DISPLAY, p)) {
+      od_log_error("panel: rail pwr_pin=%u refused", (unsigned)p);
+      return false;
     }
-    s_epd_rail_conditioned = true;
-    od_log_debug("panel: rail on (pwr_pin=%u), settling %u ms", (unsigned)p,
-                 (unsigned)OD_PANEL_RAIL_SETTLE_MS);
-    od_epd_nordic_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
+    const uint32_t settle_ms = od_rail_settle_remaining_ms();
+
+    od_log_debug("panel: rail on (pwr_pin=%u), settling %u ms", (unsigned)p, (unsigned)settle_ms);
+    od_epd_nordic_delay_ms(settle_ms);
   }
 
   od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_PINS);
@@ -264,6 +268,16 @@ static void xfer_app_clear_panel(void)
   od_epd_spi_deinit();
 }
 
+/* A failed display or transfer ends the carrier flash session open at the time; the loop closes
+ * it. A normal panel power-down, a replaced transfer and panel cleanup only drop the display's
+ * hold on the rail. */
+static void display_failed(void)
+{
+#ifdef CONFIG_OD_CARRIER_NOR
+  od_carrier_nor_request_abort();
+#endif
+}
+
 static void xfer_app_clear(void)
 {
 #if OD_CAP_IMGSTORE
@@ -290,6 +304,7 @@ bool od_drive_app_panel_up(const struct DisplayConfig *d)
   }
   if (!display_bus_acquire(d)) {
     display_power_set(false);
+    display_failed();
     return false;
   }
   od_epd_nordic_claim_pins(d);
@@ -297,8 +312,17 @@ bool od_drive_app_panel_up(const struct DisplayConfig *d)
   return true;
 }
 
+/* Every panel operation that powered the panel ends here, whoever drove it (boot and setup
+ * screens, transfers, slot draws, drive writes, SPI_RAW), so this is where a panel failure is
+ * told from a refusal. Both failure latches are cleared at every bus acquire: a bus fault (any
+ * failed transfer or SPIM timeout) and a timed-out BUSY wait (any pass, refresh, sleep or LUT
+ * step). A refusal before power-up never gets here; OD_EPD_RC_IO without a bus fault is a
+ * stored-sequence read or an escape the config named wrongly, not the panel. */
 void od_drive_app_panel_down(void)
 {
+  if (od_epd_spi_faulted() || od_epd_busy_timed_out()) {
+    display_failed();
+  }
   display_power_set(false);
   od_epd_spi_deinit();
 }
@@ -489,12 +513,16 @@ int opendisplay_display_spi_raw_open(bool run_panel_init)
     return -OD_ERR_SPI_RAW_NO_CONFIG;
   }
   displayed_etag_forget();
+  if (run_panel_init && !od_epd_cfg_select(0u, NULL)) {
+    od_log_warn("spi_raw: panel init has no mode 0");
+    return -OD_ERR_SPI_RAW_PANEL;
+  }
   if (!od_drive_app_panel_up(d)) {
     return -OD_ERR_SPI_RAW_PANEL;
   }
   /* run_panel_init stops at the image marker, so the caller still owns everything after the
    * registers. Without it nothing is clocked out and virgin register state is observable. */
-  if (run_panel_init && (!od_epd_cfg_select(0u, NULL) || !od_epd_cfg_begin_pass(0u))) {
+  if (run_panel_init && !od_epd_cfg_begin_pass(0u)) {
     od_log_warn("spi_raw: panel init failed rc=%d", od_epd_cfg_last_rc());
     od_drive_app_panel_down();
     return -OD_ERR_SPI_RAW_PANEL;
@@ -506,6 +534,17 @@ int opendisplay_display_spi_raw_open(bool run_panel_init)
   return 0;
 }
 
+/* A raw write the bus failed is reported to the host and ends the session through the normal
+ * close, whose power-down sees the fault. */
+static int spi_raw_write_result(void)
+{
+  if (!od_epd_spi_faulted()) {
+    return 0;
+  }
+  opendisplay_display_spi_raw_close();
+  return -OD_ERR_SPI_RAW_PANEL;
+}
+
 int opendisplay_display_spi_raw_cmd(const uint8_t *data, uint16_t len)
 {
   if (!s_spi_raw_open) {
@@ -515,7 +554,7 @@ int opendisplay_display_spi_raw_cmd(const uint8_t *data, uint16_t len)
     return -OD_ERR_SPI_RAW_BAD_ARGS;
   }
   od_epd_cfg_raw_cmd(data, len);
-  return 0;
+  return spi_raw_write_result();
 }
 
 int opendisplay_display_spi_raw_data(const uint8_t *data, uint16_t len)
@@ -527,7 +566,7 @@ int opendisplay_display_spi_raw_data(const uint8_t *data, uint16_t len)
     return -OD_ERR_SPI_RAW_BAD_ARGS;
   }
   od_epd_cfg_raw_data(data, len);
-  return 0;
+  return spi_raw_write_result();
 }
 
 int opendisplay_display_spi_raw_busy(uint32_t timeout_ms, uint16_t *elapsed_ms_out,
@@ -722,9 +761,13 @@ od_mut_span_t od_xfer_app_inflate_scratch(void)
   return od_mut_span_make(s_decompression_chunk, OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
 }
 
+/* A transfer that fails with the panel powered ends the carrier session too. A start that never
+ * opened the panel was decided at power-down, or was a refusal. */
 void od_xfer_app_abort(od_xfer_abort_reason_t reason)
 {
-  (void)reason;
+  if (reason != OD_XFER_ABORT_REPLACED && od_display_active()) {
+    display_failed();
+  }
   xfer_app_clear();
 }
 
@@ -739,6 +782,9 @@ od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
 void od_xfer_app_barrier_abort(const od_reply_t *owner)
 {
   (void)owner;
+  if (od_display_active()) {
+    display_failed();
+  }
   xfer_app_clear();
 }
 
