@@ -57,12 +57,11 @@ typedef struct {
  * error. Write appends inflated frame bytes in order. Once the proven medium has gone, open,
  * write and commit return failure and never erase, write or publish on whatever replaced it.
  * Commit publishes and verifies the slot and returns true only for a verified VALID slot on the
- * same medium. It calls od_store_write_owner_current() immediately before the publishing write,
- * with nothing that can yield between them, and publishes nothing when it is false. A disconnect
- * after that check cannot be told from one just after publication, and the image stands. Release always ends the lease. With cleanup set, abort an opened destination that
- * was not committed, on the same medium only; with cleanup clear, the medium is gone and nothing
- * may be written. With invalidate set, the evidence, incarnation or medium changed: retire the
- * proof as for adoption. */
+ * same medium. Shared code calls it only after END acceptance, so it finishes whatever happens
+ * to the link or the SEC2 session meanwhile. Release always ends the lease. With cleanup set,
+ * abort an opened destination that was not committed, on the same medium only; with cleanup
+ * clear, the medium is gone and nothing may be written. With invalidate set, the evidence,
+ * incarnation or medium changed: retire the proof as for adoption. */
 uint8_t od_store_write_app_acquire(const od_store_binding_t *binding, uint64_t proof,
                                    od_store_write_lease_t *out);
 bool od_store_write_app_current(void);
@@ -89,14 +88,17 @@ void od_store_write_cancel(void);
  * location and zero proof any proof. */
 void od_store_write_invalidate(uint8_t store_id, uint64_t proof);
 
-/* Transfer plane: true while a qualified upload is bound, and its sink. Commit publishes only
- * while the admitting link and SEC2 session are still live and the medium is current. */
+/* Transfer plane: true while a qualified upload is bound, and its sink. Commit is END
+ * acceptance, on the pump after the END ACK is queued and the transport barrier released: it
+ * publishes nothing unless the admitting link and SEC2 session are still live then, and once
+ * accepted it completes on the current medium even if either goes away. */
 bool od_store_write_active(void);
 /* True while a qualified upload is bound to this store. */
 bool od_store_write_bound_to(uint8_t store_id);
 uint32_t od_store_write_data(od_span_t data);
 bool od_store_write_commit(void);
-/* True while the link and SEC2 session that admitted the bound upload are still live. */
+/* True while the link and SEC2 session that admitted the most recent qualified upload are still
+ * live. It gates END acceptance and, after the binding is released, the completion reply. */
 bool od_store_write_owner_current(void);
 void od_store_write_release(void);
 

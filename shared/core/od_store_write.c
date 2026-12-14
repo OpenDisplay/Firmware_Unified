@@ -368,22 +368,24 @@ uint32_t od_store_write_data(od_span_t data)
         ? (uint32_t)data.n : 0u;
 }
 
-/* Disconnect cleanup can be deferred past the END barrier, so publication rechecks the link and
+/* Disconnect cleanup can be deferred past the END barrier, so acceptance rechecks the link and
  * the SEC2 session that admitted the upload. The link generation is read after the session read:
- * it only advances, so a disconnect before or during that read is seen. The check is side-effect
- * free: it runs inside the commit hook, and an expired session is torn down later by the pump. */
+ * it only advances, so a disconnect before or during that read is seen. The owner outlives the
+ * binding so the completion reply can be checked after release. The check is side-effect free:
+ * an expired session is torn down later by the pump. */
 bool od_store_write_owner_current(void)
 {
     uint8_t sid[sizeof s_bound.sid];
-    return s_bound.bound && od_sec2_session_peek(&s_bound.owner, sid) &&
+    return od_sec2_session_peek(&s_bound.owner, sid) &&
            memcmp(sid, s_bound.sid, sizeof sid) == 0 &&
            od_hal_radio_tag_is_live(s_bound.owner.origin, s_bound.owner.tag);
 }
 
 bool od_store_write_commit(void)
 {
-    /* The owner check is last: the medium check is a target call that can take time. */
-    return s_bound.bound && od_store_write_app_current() && od_store_write_owner_current() &&
+    /* END acceptance: owner loss before this point publishes nothing; after it, nothing on the
+     * link can cancel the local completion. */
+    return s_bound.bound && od_store_write_owner_current() && od_store_write_app_current() &&
            od_store_write_app_commit();
 }
 

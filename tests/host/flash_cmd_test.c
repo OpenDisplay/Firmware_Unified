@@ -68,6 +68,7 @@ static bool s_live = true;
 static bool s_sealed;
 #if OD_CAP_STORE_WRITE
 static bool s_session_expired;   /* the session outlived its lifetime; the pump has not run */
+static unsigned s_seals_to_last;  /* nonzero: that many seals until the last counter value */
 #endif
 #if OD_STORE_SLIDESHOW
 static bool s_slideshow_claimed;
@@ -178,6 +179,11 @@ enum od_sec2_seal od_sec2_seal(od_span_t plaintext, uint8_t *out, size_t cap,
     memset(out, 0, *out_len);
     out[0] = OD_SEC2_SEALED_STATUS;
     memcpy(out + OD_SEC2_D2H_OVERHEAD, plaintext.p, plaintext.n);
+#if OD_CAP_STORE_WRITE
+    if (s_seals_to_last != 0u && --s_seals_to_last == 0u) {
+        s_session_expired = true;    /* sealing with the last counter value ends the session */
+    }
+#endif
     return OD_SEC2_SEAL_OK;
 }
 

@@ -3,6 +3,9 @@
 #include "od_txq.h"
 
 #include "od_log.h"
+#if OD_CAP_STORE_WRITE
+#include "od_sec2.h"
+#endif
 
 #include <string.h>
 
@@ -13,6 +16,9 @@ struct od_txq_entry {
     uint8_t     data[OD_TX_FRAME_MAX];
 #if OD_CAP_STORE_INVENTORY
     bool        store_reply;
+#endif
+#if OD_CAP_STORE_WRITE
+    bool        session_bound;
 #endif
 };
 
@@ -72,6 +78,9 @@ od_txq_status_t od_txq_reserve(uint8_t count, od_tx_reservation_t *r)
     r->gen = s_gen;
 #if OD_CAP_STORE_INVENTORY
     r->store_reply = false;
+#endif
+#if OD_CAP_STORE_WRITE
+    r->session_bound = false;
 #endif
     return OD_TXQ_OK;
 }
@@ -139,6 +148,9 @@ od_txq_status_t od_txq_commit(od_tx_reservation_t *r, const od_reply_t *rp,
     e->len = len;
 #if OD_CAP_STORE_INVENTORY
     e->store_reply = r->store_reply && rp->origin == OD_ORIGIN_BLE;
+#endif
+#if OD_CAP_STORE_WRITE
+    e->session_bound = r->session_bound && rp->origin == OD_ORIGIN_BLE;
 #endif
     memcpy(e->data, frame, len);
     s_tail = ring_next(s_tail);
@@ -227,6 +239,17 @@ uint16_t od_txq_process(void)
             drop_tag(e->origin, e->tag);
             continue;                 /* head now names a different entry, or the queue is empty */
         }
+#if OD_CAP_STORE_WRITE
+        if (e->session_bound) {
+            /* Held past its session's end (expiry not yet torn down): dropped, never sent. */
+            const od_reply_t rp = { e->origin, e->tag };
+            uint8_t sid[16];
+            if (!od_sec2_session_peek(&rp, sid)) {
+                s_head = ring_next(s_head);
+                continue;
+            }
+        }
+#endif
         rc = od_hal_radio_send(e->origin, e->tag, e->data, e->len);
         if (rc == OD_RADIO_RETRY) {
             break;                    /* keep the entry; ordering forbids skipping past it */

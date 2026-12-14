@@ -27,7 +27,7 @@ static unsigned s_write_cleanups;
 static uint8_t s_write_acquire_error, s_write_open_error;
 static bool s_write_commit_fail, s_write_lost, s_write_invalidated, s_write_committed;
 static bool s_write_disconnect_in_current, s_write_disconnect_in_peek, s_write_expire_in_commit;
-static bool s_write_in_commit;
+static unsigned s_write_expire_after_peeks;
 static uint8_t s_write_leased;
 static int s_write_slot = -1;
 static uint32_t s_write_offset;
@@ -104,6 +104,10 @@ bool od_sec2_session_peek(const od_reply_t *rp, uint8_t sid[16])
         return false;
     }
     memset(sid, s_inventory_session_generation, 16u);
+    if (s_write_expire_after_peeks != 0u && --s_write_expire_after_peeks == 0u) {
+        /* The session expires just after this read reported it live. */
+        s_session_expired = true;
+    }
     return true;
 }
 
@@ -152,14 +156,8 @@ bool od_store_write_app_commit(void)
     if (s_write_commit_fail || s_write_offset != WRITE_FRAME) {
         return false;
     }
-    s_write_in_commit = true;
     if (s_write_expire_in_commit) {
         s_session_expired = true;
-    }
-    const bool owner = od_store_write_owner_current();
-    s_write_in_commit = false;
-    if (!owner) {
-        return false;
     }
     write_slot_t *slot = leased_slot((uint8_t)s_write_slot);
     CHECK(memcmp(slot->bytes, s_frame, WRITE_FRAME) == 0);
@@ -172,7 +170,7 @@ bool od_store_write_app_commit(void)
 
 void od_store_write_app_release(bool cleanup, bool invalidate)
 {
-    CHECK(s_write_held && cleanup == !s_write_lost && !s_write_in_commit);
+    CHECK(s_write_held && cleanup == !s_write_lost);
     ++s_write_releases;
     if (cleanup && s_write_slot >= 0 && !s_write_committed) {
         ++s_write_cleanups;
@@ -280,6 +278,38 @@ static void send_direct_frame(const od_reply_t *rp, bool expect_commit)
     CHECK(s_reply_calls == 2u);
     expect_plain((const uint8_t[]){ RESP_ACK, expect_commit ? 0x73u : 0x74u }, 2u);
     CHECK(!od_xfer_active() && !od_store_write_active() && !s_write_held);
+}
+
+/* DATA and an END whose ACK is the last reply: the completion is not sent. */
+static void send_direct_unanswered(const od_reply_t *rp)
+{
+    CHECK(run(od_xfer_data, rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    s_reply_calls = 0u;
+    CHECK(run(od_xfer_end, rp, od_span_make(NULL, 0u)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x72u }, 2u);
+    CHECK(!od_xfer_active() && !od_store_write_active() && !s_write_held);
+}
+
+/* send_direct_unanswered() with the radio held, so the queue shows that the END ACK is the only
+ * reply queued at all. */
+static void send_direct_held(const od_reply_t *rp)
+{
+    CHECK(run(od_xfer_data, rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    s_radio_retry = true;
+    s_reply_calls = 0u;
+    CHECK(run(od_xfer_end, rp, od_span_make(NULL, 0u)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 0u && od_txq_depth() == 1u);
+    s_radio_retry = false;
+    CHECK(od_txq_process() == 1u && s_reply_calls == 1u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x72u }, 2u);
+    CHECK(!od_xfer_active() && !od_store_write_active() && !s_write_held);
+}
+
+/* Put back the slot an accepted upload published, for the next EMPTY-guarded request. */
+static void unpublish_slot(uint8_t index)
+{
+    s_write_slots[0][index] = (write_slot_t){ .bytes = { 0xFFu, 0xFFu }, .state = OD_SLOT_WRITING };
 }
 
 static void test_store_write(od_reply_t rp)
@@ -653,6 +683,22 @@ static void test_store_write(od_reply_t rp)
     CHECK(s_write_slots[1][1].state == OD_SLOT_VALID && s_write_media[0] == raw_media);
     pipe_body[1] = 0u;
 
+    CASE("PIPE keeps its tail SACK before the END ACK, and publishes without a completion once "
+         "the session ends after acceptance");
+    request = write_request(0xFEu, peer_token, 0u, OD_STORE_GUARD_EMPTY, 0u, CMD_PIPE_WRITE_START,
+                            pipe_body, sizeof pipe_body);
+    accept_write(&rp, &request, pipe_ack, sizeof pipe_ack);
+    s_write_expire_in_commit = true;
+    s_reply_calls = 0u;
+    CHECK(run(od_pipe_data, &rp, od_span_make(pipe_frame, sizeof pipe_frame)) == OD_CMD_OK);
+    s_write_expire_in_commit = false;
+    s_session_expired = false;
+    CHECK(s_reply_calls == 2u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x82u }, 2u);
+    CHECK(s_write_slots[1][0].state == OD_SLOT_VALID && s_write_media[0] == raw_media);
+    CHECK(!od_xfer_active() && !s_write_held);
+    s_write_slots[1][0] = (write_slot_t){ .bytes = { 0xFFu, 0xFFu }, .state = OD_SLOT_FREE };
+
     CASE("a short stream, abort and disconnect release the destination without a commit");
     request = write_request(7u, raw_token, 3u - 2u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
                             CMD_DIRECT_WRITE_START, NULL, 0u);
@@ -698,7 +744,7 @@ static void test_store_write(od_reply_t rp)
     send_direct_frame(&rp, true);
     CHECK(s_write_slots[0][1].state == OD_SLOT_VALID);
 
-    CASE("a new SEC2 session on the link refuses publication");
+    CASE("a new SEC2 session on the link before END acceptance prevents publication and its reply");
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     request = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
                             CMD_DIRECT_WRITE_START, NULL, 0u);
@@ -707,7 +753,7 @@ static void test_store_write(od_reply_t rp)
     read_write_binding(&rp, 0xFEu, peer_token, peer_flags);
     CHECK(od_store_write_active());
     unsigned commits = s_write_commits;
-    send_direct_frame(&rp, false);
+    send_direct_unanswered(&rp);
     CHECK(s_write_commits == commits && s_write_slots[0][1].state == OD_SLOT_WRITING);
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
@@ -729,19 +775,27 @@ static void test_store_write(od_reply_t rp)
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);
 
-    CASE("a disconnect during the medium check publishes nothing");
+    CASE("a disconnect after END acceptance still publishes, and sends no completion");
     accept_write(&rp, &direct, NULL, 0u);
     CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
     commits = s_write_commits;
     s_write_disconnect_in_current = true;
-    (void)run(od_xfer_end, &rp, empty);
+    s_reply_calls = 0u;
+    CHECK(run(od_xfer_end, &rp, empty) == OD_CMD_OK);
     s_write_disconnect_in_current = false;
-    CHECK(s_write_commits == commits && !s_write_committed && !s_write_held);
-    CHECK(s_write_slots[0][1].state == OD_SLOT_WRITING && !od_xfer_active());
+    CHECK(s_reply_calls == 1u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x72u }, 2u);
+    CHECK(s_write_commits == commits + 1u && s_write_committed && !s_write_held);
+    CHECK(s_write_slots[0][1].state == OD_SLOT_VALID && !od_xfer_active());
+
+    CASE("the same client reconnecting gets no stale completion");
     s_live = true;
+    s_reply_calls = 0u;
     opendisplay_pipe_process();
+    CHECK(s_reply_calls == 0u);
     rp.tag = od_pipe_conn_gen();
     read_write_binding(&rp, 7u, raw_token, raw_flags);
+    unpublish_slot(1u);
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);
 
@@ -761,19 +815,82 @@ static void test_store_write(od_reply_t rp)
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);
 
-    CASE("session expiry seen inside the commit hook refuses and releases once, afterwards");
+    CASE("session expiry after END acceptance publishes, releases once, and sends no completion");
     accept_write(&rp, &direct, NULL, 0u);
-    CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    commits = s_write_commits;
     const unsigned releases = s_write_releases;
     s_write_expire_in_commit = true;
-    s_reply_calls = 0u;
-    (void)run(od_xfer_end, &rp, empty);
-    /* The link is still up and the session is gone, so the reply is the unsealed hard NACK. */
-    CHECK(s_reply_len == 3u && s_reply[0] == RESP_NACK && s_reply[1] == 0x74u && s_reply[2] == 0u);
+    send_direct_unanswered(&rp);
     s_write_expire_in_commit = false;
     s_session_expired = false;
-    CHECK(s_write_commits == commits + 1u && !s_write_committed && !s_write_held);
-    CHECK(s_write_releases == releases + 1u && s_write_slots[0][1].state == OD_SLOT_WRITING);
+    CHECK(s_write_commits == commits + 1u && s_write_committed && !s_write_held);
+    CHECK(s_write_releases == releases + 1u && s_write_slots[0][1].state == OD_SLOT_VALID);
+    unpublish_slot(1u);
+    read_write_binding(&rp, 7u, raw_token, raw_flags);
+    direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
+                           NULL, 0u);
+
+    CASE("a session that expires after the completion's owner check drops it, never a plain NACK");
+    accept_write(&rp, &direct, NULL, 0u);
+    /* The first read is END acceptance, the second the completion's owner check. */
+    s_write_expire_after_peeks = 2u;
+    send_direct_held(&rp);
+    CHECK(s_write_expire_after_peeks == 0u && s_session_expired);
+    s_session_expired = false;
+    CHECK(s_write_committed && s_write_slots[0][1].state == OD_SLOT_VALID);
+    unpublish_slot(1u);
+    read_write_binding(&rp, 7u, raw_token, raw_flags);
+    direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
+                           NULL, 0u);
+
+    CASE("a completion held by TX backpressure is purged by a SEC2 renewal on the same link");
+    accept_write(&rp, &direct, NULL, 0u);
+    CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    CHECK(od_txq_depth() == 0u);
+    s_radio_retry = true;
+    s_reply_calls = 0u;
+    CHECK(run(od_xfer_end, &rp, empty) == OD_CMD_OK);
+    CHECK(s_reply_calls == 0u && od_txq_depth() == 2u);
+    CHECK(s_write_committed && s_write_slots[0][1].state == OD_SLOT_VALID);
+    /* What od_sec2's session open does for the renewed session. */
+    ++s_inventory_session_generation;
+    od_txq_drop_store_ble();
+    CHECK(od_txq_depth() == 1u);
+    s_radio_retry = false;
+    CHECK(od_txq_process() == 1u && s_reply_calls == 1u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x72u }, 2u);
+    unpublish_slot(1u);
+    read_write_binding(&rp, 7u, raw_token, raw_flags);
+    direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
+                           NULL, 0u);
+
+    CASE("a completion held by TX backpressure past its session's expiry is dropped, not sent");
+    accept_write(&rp, &direct, NULL, 0u);
+    CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    s_radio_retry = true;
+    s_reply_calls = 0u;
+    CHECK(run(od_xfer_end, &rp, empty) == OD_CMD_OK);
+    CHECK(s_reply_calls == 0u && od_txq_depth() == 2u);
+    CHECK(s_write_committed && s_write_slots[0][1].state == OD_SLOT_VALID);
+    s_session_expired = true;
+    s_radio_retry = false;
+    CHECK(od_txq_process() == 1u && od_txq_depth() == 0u && s_reply_calls == 1u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x72u }, 2u);
+    s_session_expired = false;
+    unpublish_slot(1u);
+    read_write_binding(&rp, 7u, raw_token, raw_flags);
+    direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
+                           NULL, 0u);
+
+    CASE("a completion sealed with the session's last counter value is dropped, not sent");
+    accept_write(&rp, &direct, NULL, 0u);
+    /* The DATA ACK and END ACK take the next two seals, the completion the third: the last. */
+    s_seals_to_last = 3u;
+    send_direct_held(&rp);
+    CHECK(s_seals_to_last == 0u && s_session_expired);
+    s_session_expired = false;
+    CHECK(s_write_committed && s_write_slots[0][1].state == OD_SLOT_VALID);
+    unpublish_slot(1u);
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);

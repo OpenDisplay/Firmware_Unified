@@ -780,6 +780,21 @@ od_txq_status_t od_xfer_reply_app(const od_cmd_ctx_t *ctx, const uint8_t *frame,
     return od_reply(ctx->r, &ctx->rp, frame, len);
 }
 
+#if OD_CAP_STORE_WRITE
+void od_xfer_reply_qualified(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
+{
+    if (ctx == NULL || !od_store_write_owner_current()) {
+        return;
+    }
+    const bool store_reply = ctx->r->store_reply;
+    ctx->r->store_reply = true;
+    ctx->r->session_bound = true;
+    (void)od_reply_or_drop(ctx->r, &ctx->rp, frame, len);
+    ctx->r->store_reply = store_reply;
+    ctx->r->session_bound = false;
+}
+#endif
+
 void od_xfer_reply_error(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
     if (ctx != NULL) {

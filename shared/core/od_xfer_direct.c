@@ -316,6 +316,9 @@ static od_cmd_result_t finish_refresh(const od_cmd_ctx_t *ctx, od_span_t body)
         ? OD_REFRESH_FAST : OD_REFRESH_FULL;
     bool completed = false;
     bool stored = false;
+#if OD_CAP_STORE_WRITE
+    const bool qualified = od_store_write_active();
+#endif
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
     od_xfer_terminal_snapshot_t snapshot;
 #endif
@@ -363,6 +366,11 @@ static od_cmd_result_t finish_refresh(const od_cmd_ctx_t *ctx, od_span_t body)
     od_xfer_terminal_capture(&snapshot);
 #endif
     od_xfer_clear_state();
+#if OD_CAP_STORE_WRITE
+    if (qualified) {
+        od_xfer_reply_qualified(ctx, completed ? success : timeout, (uint16_t)sizeof success);
+    } else
+#endif
     if (od_xfer_reply_app(ctx, completed ? success : timeout,
                           (uint16_t)(completed ? sizeof success : sizeof timeout)) != OD_TXQ_OK) {
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
