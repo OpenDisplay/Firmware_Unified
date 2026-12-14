@@ -2047,6 +2047,18 @@ foreach(card_test IN ITEMS list cache deferred_boot reset nor_upload_warm confli
     add_test(NAME esp32_cardstore_registry_${card_test} COMMAND od_esp32_cardstore_registry_test ${card_test})
 endforeach()
 
+od_add_esp32_imgstore_test(od_esp32_imgstore_coexistence_test)
+od_add_cardstore_test(od_esp32_cardstore_coexistence_test)
+foreach(target IN ITEMS od_esp32_imgstore_coexistence_test od_esp32_cardstore_coexistence_test)
+    target_sources(${target} PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_compile_definitions(${target} PRIVATE
+        OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+endforeach()
+target_link_options(od_esp32_imgstore_coexistence_test PRIVATE -Wl,--wrap=od_imgstore_mount_existing)
+target_compile_definitions(od_esp32_cardstore_coexistence_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+add_test(NAME esp32_imgstore_coexistence COMMAND od_esp32_imgstore_coexistence_test coexistence)
+add_test(NAME esp32_cardstore_coexistence COMMAND od_esp32_cardstore_coexistence_test coexistence)
+
 od_add_cardstore_test(od_esp32_cardstore_test)
 od_add_cardstore_test(od_esp32_cardstore_guard_test)
 target_compile_definitions(od_esp32_cardstore_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)

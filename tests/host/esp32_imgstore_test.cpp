@@ -43,6 +43,9 @@ static bool track_partition_erase;
 static size_t partition_erase_end;
 static unsigned partition_erases;
 static unsigned partition_accesses;
+#if OD_ESP32_STORE_COEXISTENCE
+static unsigned partition_mutations;
+#endif
 static unsigned watchdog_services;
 static size_t internal_available = payload_size;
 static size_t psram_available;
@@ -130,6 +133,9 @@ esp_err_t esp_partition_write(const esp_partition_t *partition, size_t offset,
 {
     check_io(partition, offset, size);
     assert(src != nullptr && size <= page_size - offset % page_size);
+#if OD_ESP32_STORE_COEXISTENCE
+    ++partition_mutations;
+#endif
     if (io_error) {
         return ESP_FAIL;
     }
@@ -144,6 +150,9 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t off
 {
     check_io(partition, offset, size);
     assert(offset % sector_size == 0 && size % sector_size == 0);
+#if OD_ESP32_STORE_COEXISTENCE
+    ++partition_mutations;
+#endif
     if (io_error) {
         return ESP_FAIL;
     }
@@ -485,8 +494,116 @@ static void test_full_store()
                        [](uint8_t byte) { return byte == factory_byte; }));
 }
 
-int main()
+#if OD_ESP32_STORE_COEXISTENCE
+static bool mount_refused;
+
+extern "C" bool __real_od_imgstore_mount_existing(const od_hal_spi_pins_t *, uint32_t, uint32_t, bool);
+
+extern "C" bool __wrap_od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity,
+                                                 uint32_t frame_size, bool observe_legacy)
 {
+    return !mount_refused && __real_od_imgstore_mount_existing(pins, identity, frame_size, observe_legacy);
+}
+
+static void test_coexistence_discovery()
+{
+    od_config config = {};
+    config.loaded = true;
+    config.display_count = 1;
+    auto &display = config.displays[0];
+    display.pixel_width = 8;
+    display.pixel_height = 2;
+    display.color_scheme = OD_COLOR_SCHEME_MONO;
+    config.flash_configs[0] = sd_record(0);
+    constexpr uint8_t frame[] = {0xa5, 0x5a};
+    constexpr uint8_t partition_id = 1;
+    constexpr uint8_t socket_id = 2;
+
+    const auto check_discovery = [&](bool mounted) {
+        const unsigned mutations = partition_mutations;
+        od_store_esp_reload(config, sizeof frame);
+
+        const auto *registry = od_store_esp_registry();
+        const auto *partition = od_store_registry_find(registry, partition_id);
+        const auto *socket = od_store_registry_find(registry, socket_id);
+        assert(partition != nullptr && partition->kind == OD_STORE_KIND_INTERNAL);
+        assert(socket != nullptr && socket->kind == OD_STORE_KIND_SD);
+        const bool card_selected = config.flash_config_count != 0u;
+        assert(od_store_registry_legacy(registry) == (card_selected ? socket : partition));
+
+        od_store_info_t status = {};
+        assert(od_store_esp_status(partition_id, status) && status.mounted == mounted);
+        assert(status.capacity == (mounted ? partition_size : 0u));
+        assert(od_store_status()->mounted == (mounted && !card_selected));
+        assert(!od_store_esp_status(OD_STORE_ID_NONE, status));
+        assert(partition_mutations == mutations);
+    };
+
+    std::memset(flash, 0xff, partition_size);
+    std::memset(flash + partition_size, factory_byte, sizeof flash - partition_size);
+    flash[sector_size] = factory_byte;
+    for (uint8_t marker : {uint8_t{0xff}, factory_byte}) {
+        flash[0] = marker;
+        for (auto count : {0, 1}) {
+            config.flash_config_count = count;
+            check_discovery(false);
+            assert(flash[0] == marker && flash[sector_size] == factory_byte);
+        }
+    }
+
+    // Prepare compatible media through the explicit legacy fixture path.
+    uint8_t header[OD_ODF_HEADER_SIZE];
+    assert(od_odf_build(&display, 0u, od_mut_span_make(header, sizeof header)));
+    const uint32_t identity = od_odf_identity_crc(od_span_make(header, sizeof header));
+    assert(od_imgstore_mount(nullptr, identity, sizeof frame));
+    assert(od_imgstore_begin(0u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    assert(od_imgstore_write(frame, sizeof frame) && od_imgstore_finish(nullptr));
+    od_imgstore_unmount();
+
+    uint8_t &version = flash[4];
+    const uint8_t supported = version;
+    for (auto count : {0, 1}) {
+        config.flash_config_count = count;
+        check_discovery(true);
+
+        // A busy mount can return before touching the previous backend state.
+        mount_refused = true;
+        check_discovery(false);
+        assert(od_imgstore_status()->mounted);
+        assert(!od_store_begin(0u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+        assert(!od_store_erase(0u) && !od_store_erase_all());
+        mount_refused = false;
+        check_discovery(true);
+
+        display.row_order ^= 1u;
+        check_discovery(false);
+        display.row_order ^= 1u;
+        check_discovery(true);
+
+        for (uint8_t invalid : {static_cast<uint8_t>(supported + 1u), uint8_t{0xff}}) {
+            version = invalid;
+            check_discovery(false);
+            assert(version == invalid);
+        }
+        version = supported;
+        check_discovery(true);
+    }
+    assert(std::all_of(flash + partition_size, flash + sizeof flash,
+                       [](uint8_t byte) { return byte == factory_byte; }));
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#if OD_ESP32_STORE_COEXISTENCE
+    if (argc == 2 && std::strcmp(argv[1], "coexistence") == 0) {
+        test_coexistence_discovery();
+        return 0;
+    }
+#else
+    (void)argv;
+#endif
+    assert(argc == 1);
     std::memset(flash + partition_size, factory_byte, sizeof flash - partition_size);
     test_flash_contract();
     test_last_slot();

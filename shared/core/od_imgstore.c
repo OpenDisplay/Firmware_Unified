@@ -1405,12 +1405,16 @@ od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
     return result;
 }
 
-bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
-                       uint32_t slot_payload_max)
+static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                         uint32_t slot_payload_max, bool allow_format,
+                         bool observe_legacy)
 {
     od_imgstore_ctx_t *ctx = &s_store;
     od_flash_nor_info_t nor;
 
+#if !OD_CAP_SLIDESHOW
+    (void)observe_legacy;
+#endif
     if (!transfer_idle() && !ctx->writer.active) {
         return false;
     }
@@ -1425,6 +1429,9 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
         memset(&ctx->writer, 0, sizeof ctx->writer);
     }
 
+    if (!allow_format && slot_payload_max == 0u) {
+        goto cleanup;
+    }
     if (!od_flash_nor_init(pins, &nor) || slot_payload_max == 0u) {
         goto cleanup;
     }
@@ -1437,6 +1444,9 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 
     const od_imgstore_inspection_t inspected = inspect_legacy_superblock(identity_crc, &ctx->info);
     if (inspected != OD_IMGSTORE_INSPECT_COMPATIBLE) {
+        if (!allow_format) {
+            goto cleanup;
+        }
         const bool fresh = inspected == OD_IMGSTORE_INSPECT_ERASED_PREFIX ||
                            inspected == OD_IMGSTORE_INSPECT_FOREIGN;
         if (!fresh && inspected != OD_IMGSTORE_INSPECT_CORRUPT &&
@@ -1479,7 +1489,7 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
     od_log_info("imgstore: %u slots x %u B", (unsigned)ctx->info.slot_count,
                 (unsigned)ctx->info.slot_stride);
 #if OD_CAP_SLIDESHOW
-    const uint8_t cursor = od_slideshow_cursor();
+    const uint8_t cursor = observe_legacy ? od_slideshow_cursor() : OD_SLIDESHOW_NONE;
     if (cursor != OD_SLIDESHOW_NONE) {
         od_imgstore_slot_t slot;
         (void)od_imgstore_slot(cursor, &slot);
@@ -1487,13 +1497,31 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 #endif
 
 cleanup:
+    if (!ctx->info.mounted && !allow_format) {
+        memset(&ctx->info, 0, sizeof ctx->info);
+        od_flash_nor_deinit();
+    }
 #if OD_CAP_SLIDESHOW
-    if (!ctx->info.mounted) {
+    if (!ctx->info.mounted && observe_legacy) {
         od_slideshow_media_changed();
     }
 #endif
     return ctx->info.mounted;
 }
+
+bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                       uint32_t slot_payload_max)
+{
+    return mount_legacy(pins, identity_crc, slot_payload_max, true, true);
+}
+
+#if OD_STORE_REGISTRY
+bool od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                                uint32_t slot_payload_max, bool observe_legacy)
+{
+    return mount_legacy(pins, identity_crc, slot_payload_max, false, observe_legacy);
+}
+#endif
 
 void od_imgstore_unmount(void)
 {

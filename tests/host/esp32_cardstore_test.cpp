@@ -34,6 +34,9 @@
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_odf.h"
+#if OD_ESP32_STORE_COEXISTENCE
+#include "od_imgstore.h"
+#endif
 #include "od_pipe.h"
 #include "od_reply.h"
 #include "od_slideshow.h"
@@ -1512,6 +1515,126 @@ void legacy_erase_scope()
     idle();
 }
 
+#if OD_ESP32_STORE_COEXISTENCE
+void coexistence_lifetimes()
+{
+    setup();
+    constexpr uint8_t partition_id = 1;
+    constexpr uint8_t socket_id = 2;
+    constexpr uint8_t raw_frame[] = {0xa5, 0x5a};
+    const auto header = image(raw_frame);
+    const uint32_t identity = od_odf_identity_crc(od_span_make(header.data(), OD_ODF_HEADER_SIZE));
+    assert(od_imgstore_mount(nullptr, identity, sizeof raw_frame));
+    assert(od_imgstore_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof raw_frame));
+    assert(od_imgstore_write(raw_frame, sizeof raw_frame) && od_imgstore_finish(nullptr));
+    od_imgstore_unmount();
+    const auto raw_before = flash;
+
+    displayReloadStore();
+    od_store_info_t raw = {}, sd = {};
+    assert(od_store_esp_status(partition_id, raw) && raw.mounted);
+    assert(raw.capacity == partition_size && mounts == 0u && call_count == 0u);
+
+    put(slot3, image());
+    assert(od_store_esp_status(socket_id, sd) && sd.mounted);
+    assert(intents.size() == 1u && intents.front() == od_sd_mount_intent::ReadOnly);
+    idle();
+
+    od_flash_store_wake();
+    od_flash_store_wake();
+    assert(od_store_esp_status(socket_id, sd) && sd.mounted && owns_bus());
+    assert(intents.size() == 2u && intents.back() == od_sd_mount_intent::ReadOnly);
+    const unsigned held_mounts = mounts;
+    const unsigned held_calls = call_count;
+    assert(od_store_esp_status(partition_id, raw) && raw.mounted);
+    assert(owns_bus() && mounts == held_mounts && call_count == held_calls);
+    od_flash_store_sleep();
+    assert(owns_bus());
+    od_flash_store_sleep();
+    idle();
+    assert(od_store_esp_status(partition_id, raw) && raw.mounted);
+
+    constexpr char upload_path[] = "/OD/004.ODF";
+    guard_enabled = true;
+    assert(od_store_begin(4u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    assert(od_store_write(frame, 1u) && transaction());
+    const unsigned upload_mounts = mounts;
+    const unsigned upload_calls = call_count;
+    assert(od_store_esp_status(partition_id, raw) && raw.mounted);
+    assert(od_store_esp_status(socket_id, sd) && sd.mounted && transaction());
+    assert(mounts == upload_mounts && call_count == upload_calls);
+    inserted = nullptr;
+    ++changes;
+    od_sd_esp_yield();
+    idle();
+    assert(card.files.at(upload_path).data[0] == 0u && flash == raw_before);
+    assert(od_store_esp_status(partition_id, raw) && raw.mounted);
+    assert(od_store_esp_status(socket_id, sd) && !sd.mounted);
+    info_unmounted();
+    uint8_t pixels[sizeof frame] = {};
+    assert(!od_store_read(3u, 0u, pixels, sizeof pixels));
+    assert(!od_store_begin(3u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof pixels));
+    assert(!od_store_erase(3u) && !od_store_erase_all() && flash == raw_before);
+
+    inserted = &card;
+    for (uint32_t magic : {OD_ODF2_MAGIC, OD_ODP2_MAGIC}) {
+        const auto file = protected_image(magic, 4u);
+        put(slot3, file);
+        card.files.at(slot3).read_only = true;
+        calls.clear();
+        preload();
+        assert(Transfer{false}.start() == OD_CMD_NACK);
+        assert_file_unchanged(file, true);
+        assert(flash == raw_before);
+    }
+
+    no_partition = true;
+    displayReloadStore();
+    assert(od_store_esp_status(partition_id, raw) && !raw.mounted);
+    put(slot3, image());
+    assert(od_store_read(3u, 0u, pixels, sizeof pixels));
+    assert(std::memcmp(pixels, frame, sizeof pixels) == 0 && flash == raw_before);
+    idle();
+
+    no_partition = false;
+    globalConfig.flash_config_count = 0u;
+    displayReloadStore();
+    const unsigned inactive_mounts = mounts;
+    const unsigned inactive_calls = call_count;
+    assert(od_store_read(3u, 0u, pixels, sizeof pixels));
+    assert(std::memcmp(pixels, raw_frame, sizeof pixels) == 0 && flash == raw_before);
+    assert(mounts == inactive_mounts && call_count == inactive_calls);
+    idle();
+
+    // Even matching slot digests cannot preserve panel evidence across a source change.
+    const auto refresh = [] {
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && displaySlotPending());
+        od_store_slot_t slot;
+        assert(od_store_slot(3u, &slot));
+        od_slideshow_note_refresh(true, 3u, slot.digest);
+        displayDropPendingSlot();
+        assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == 3);
+    };
+    refresh();
+    put(slot3, image(raw_frame));
+    globalConfig.flash_config_count = 1u;
+    displayReloadStore();
+    assert(od_store_esp_status(partition_id, raw) && raw.mounted);
+    assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    refresh();
+
+    displayReloadStore();
+    assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    refresh();
+
+    const unsigned retained_mounts = mounts;
+    displayReloadStore(true);
+    assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    assert(mounts == retained_mounts && flash == raw_before);
+    idle();
+}
+#endif
+
 void conflict_reload()
 {
     for (bool retained : {false, true}) {
@@ -2051,6 +2174,9 @@ int main(int argc, char **argv)
 #if OD_STORE_REGISTRY && OD_STORE_REGISTRY_SD
     else if (test == "conflict_reload") conflict_reload();
     else if (test == "legacy_erase_scope") legacy_erase_scope();
+#if OD_ESP32_STORE_COEXISTENCE
+    else if (test == "coexistence") coexistence_lifetimes();
+#endif
 #endif
     else if (test == "sleep_identity_dropped") sleep_identity_dropped();
     else if (test == "reset") reset_store();
