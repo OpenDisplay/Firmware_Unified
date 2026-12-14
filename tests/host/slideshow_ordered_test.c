@@ -788,6 +788,59 @@ static void test_mode_projection(void)
     CHECK(od_cmd_app_flash_erase(&ctx, od_span_make(&erase_all, 1u)) == OD_CMD_OK);
     CHECK(s_erases == 2u && medium(CARRIER)->images[0].passes == 1u);
     CHECK(!od_slideshow_step(NEXT) && !od_slideshow_step(PREV));
+
+    CASE("an erased and refilled legacy slot is not a PREV target in legacy mode");
+    for (uint8_t slot = 0u; slot < 3u; ++slot) {
+        put(MODULE, slot, 9u);
+        CHECK(od_slideshow_step(NEXT) && s_legacy_queued && s_legacy_slot == slot);
+        s_legacy_queued = false;
+        od_slideshow_note_refresh(true, slot, 9u);
+    }
+    od_slideshow_slot_erased(1u);
+    CHECK(od_slideshow_step(PREV) && s_legacy_queued && s_legacy_slot == 0u);
+    s_legacy_queued = false;
+    od_slideshow_note_refresh(true, 0u, 9u);
+    CHECK(!od_slideshow_step(PREV));
+
+    CASE("an erased legacy slot drops the qualified history, so ordered PREV refuses");
+    for (uint8_t slot = 0u; slot < 3u; ++slot) {
+        put(MODULE, slot, 9u);
+    }
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(1u);
+    put(MODULE, 0u, 10u);
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(2u);
+    od_slideshow_retained_t saved = {0};
+    CHECK(od_slideshow_save_qualified(&saved) && saved.depth == 3u);
+    od_slideshow_slot_erased(1u);
+    CHECK(od_slideshow_save_qualified(&saved) && saved.depth == 0u);
+    set_preference(ordered);
+    CHECK(!od_slideshow_step(PREV));
+
+    CASE("in legacy mode erasing an unvisited slot keeps the qualified history for ordered PREV");
+    start((od_slideshow_preference_t){.mode = OD_SLIDESHOW_MODE_LEGACY});
+    put(MODULE, 0u, 9u);
+    put(MODULE, 1u, 9u);
+    put(MODULE, 2u, 9u);
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(1u);
+    od_slideshow_slot_erased(2u);
+    CHECK(od_slideshow_save_qualified(&saved) && saved.depth == 1u &&
+          saved.history[0].ref.slot == 0u);
+    set_preference(ordered);
+    step(PREV, MODULE, 0u);
+
+    CASE("in ordered mode an erased legacy slot keeps the rest of the qualified history");
+    start(ordered);
+    put(MODULE, 0u, 9u);
+    put(MODULE, 1u, 9u);
+    put(CARRIER, 0u, 9u);
+    step(NEXT, MODULE, 0u);
+    step(NEXT, MODULE, 1u);
+    step(NEXT, CARRIER, 0u);
+    od_slideshow_slot_erased(1u);
+    step(PREV, MODULE, 0u);
 }
 
 static void test_legacy_action_in_ordered(void)

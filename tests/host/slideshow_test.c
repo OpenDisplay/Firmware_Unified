@@ -365,6 +365,50 @@ static void test_shuffle(void)
     s_random = 0u;
     step(SHUFFLE, 1u);
 
+    CASE("an erased and refilled slot is neither a PREV target nor already shown to SHUFFLE");
+    start();
+    add_slot(1u);
+    add_slot(4u);
+    step(NEXT, 1u);
+    od_slideshow_note_refresh(true, 1u, 1u);
+    step(NEXT, 4u);
+    od_slideshow_note_refresh(true, 4u, 4u);
+    od_slideshow_slot_erased(1u);
+    step(PREV, OD_SLIDESHOW_NONE);
+    CHECK(od_slideshow_cursor() == 4u);
+    /* With the panel unknown, a rollover could pick either slot; the refilled one is still owed
+     * to this round, so every seed picks it. */
+    for (uint32_t seed = 0u; seed < 16u; ++seed) {
+        start();
+        add_slot(1u);
+        add_slot(4u);
+        s_random = seed;
+        s_queued = OD_SLIDESHOW_NONE;
+        CHECK(od_slideshow_step(SHUFFLE));
+        const uint8_t first = s_queued;
+        CHECK(first == 1u || first == 4u);
+        step(SHUFFLE, first == 1u ? 4u : 1u);
+        od_slideshow_slot_erased(first);
+        step(SHUFFLE, first);
+    }
+
+#if defined(OD_SLIDESHOW_STORAGE) && OD_SLIDESHOW_HISTORY > 3
+    CASE("an erased slot leaves valid retained history: no repeats and no current slot");
+    start();
+    const uint8_t repeat[] = {0u, 1u, 0u, 2u};
+    for (size_t i = 0u; i < sizeof repeat; ++i) {
+        od_slideshow_note_slot(repeat[i]);
+    }
+    od_slideshow_slot_erased(1u);
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 2u);
+    const uint8_t current[] = {1u, 2u};
+    for (size_t i = 0u; i < sizeof current; ++i) {
+        od_slideshow_note_slot(current[i]);
+    }
+    od_slideshow_slot_erased(1u);
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 2u);
+#endif
+
 #if OD_SLIDESHOW_HISTORY > 3
     CASE("PREV follows accepted SHUFFLE order after media change without clearing the round");
     start();

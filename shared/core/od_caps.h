@@ -112,6 +112,13 @@
 #if OD_CAP_STORE_INITIALIZE && !OD_CAP_STORE_ADOPT
 #error "Store initialization requires store adoption"
 #endif
+/* Owner erase of one slot, or of every slot, in one adopted store. */
+#ifndef OD_CAP_STORE_ERASE
+#define OD_CAP_STORE_ERASE 0
+#endif
+#if OD_CAP_STORE_ERASE && !OD_CAP_STORE_ADOPT
+#error "Qualified erase requires store adoption"
+#endif
 #ifndef OD_CAP_STORE_RESET_RETRY
 #define OD_CAP_STORE_RESET_RETRY 0
 #endif

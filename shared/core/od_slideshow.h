@@ -111,6 +111,9 @@ void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata);
 /* With ordered navigation, report mutations from the serialized main loop before
  * publishing changes to the medium or touching a slot that may be overwritten. */
 void od_slideshow_slot_changed(uint8_t slot);
+/* As slot_changed, for an explicit erase of the legacy store: a later image in the slot is new,
+ * so its PREV history entries and shuffle mark go too. */
+void od_slideshow_slot_erased(uint8_t slot);
 void od_slideshow_media_changed(void);
 void od_slideshow_reset(void);
 uint8_t od_slideshow_cursor(void);

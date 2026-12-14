@@ -49,6 +49,42 @@ static uint8_t s_display_detail_role, s_display_detail_availability;
 static uint8_t s_display_detail_passes = 1u;
 static uint32_t s_display_detail_fingerprint;
 #endif
+#if OD_CAP_STORE_ERASE
+/* Store 7's slots while the erase fixture is active: state, role, H, D and K per index. */
+enum { ERASE_TEST_SLOTS = 8u };
+typedef struct {
+    uint8_t state, role, head;
+    uint32_t digest, fingerprint;
+} erase_test_slot_t;
+static erase_test_slot_t s_erase_slots[ERASE_TEST_SLOTS];
+static bool s_erase_fixture, s_erase_held;
+
+static bool erase_fixture_read(uint8_t index, od_store_slot_t *slot,
+                               uint8_t detail[OD_STORE_INDEX_DETAIL_SIZE])
+{
+    CHECK((s_erase_held || s_inventory_open) && index < ERASE_TEST_SLOTS);
+    const erase_test_slot_t *entry = &s_erase_slots[index];
+    if (slot != NULL) {
+        *slot = (od_store_slot_t){ .state = entry->state,
+                                   .digest = entry->state == OD_SLOT_VALID ? entry->digest : 0u };
+    }
+    if (detail != NULL) {
+        memset(detail, 0, OD_STORE_INDEX_DETAIL_SIZE);
+        detail[0] = index;
+        detail[1] = entry->state;
+        detail[2] = entry->role;
+        detail[3] = entry->head;
+        for (unsigned i = 0u; i < 4u; ++i) {
+            detail[8u + i] = (uint8_t)(entry->digest >> (8u * i));
+            detail[12u + i] = (uint8_t)(entry->fingerprint >> (8u * i));
+        }
+        detail[5] = entry->state == OD_SLOT_VALID ? 1u : 0u; /* Passes, so a draw can start. */
+        detail[16] = 0x7Fu;
+        detail[17] = 0x7Fu;
+    }
+    return true;
+}
+#endif
 #if OD_CAP_STORE_RESET_REPORT
 static unsigned s_inventory_reports;
 static uint64_t s_inventory_epoch;
@@ -135,6 +171,11 @@ uint8_t od_store_inventory_app_close(void)
 bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 {
     ++s_inventory_reads;
+#if OD_CAP_STORE_ERASE
+    if (s_erase_fixture) {
+        return erase_fixture_read(index, out, NULL);
+    }
+#endif
     CHECK(s_inventory_open);
     if (index == s_inventory_read_error_index) {
         return false;
@@ -175,6 +216,11 @@ bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DET
         0xA0u, 0x90u, 0x70u, 0x50u, 0x14u, 0x1Du,
     };
     ++s_inventory_reads;
+#if OD_CAP_STORE_ERASE
+    if (s_erase_fixture) {
+        return erase_fixture_read(index, NULL, out);
+    }
+#endif
 #if OD_CAP_STORE_DISPLAY
     if (s_display_fixture) {
         const uint8_t image_detail[] = {
@@ -598,6 +644,11 @@ static void test_store_inventory(od_reply_t rp)
                    "\x0D\x1C\x2B\x3A\x49\x58\x67\x76", "\xFF\x58\x02\x07");
     STORE_EXCHANGE("\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77", "\xFF\x58\x02\x06");
     STORE_EXCHANGE("\x00\x58\x07", "\xFF\x58\x02\x07");
+#endif
+#if !OD_CAP_STORE_ERASE
+    STORE_EXCHANGE("\x00\x58\x0A\x07\x11\x22\x33\x44\x55\x66\x77\x88\xEE"
+                   "\xFC\x40\x30\x20\x10\xA0\x90\x70\x50", "\xFF\x58\x02\x0A");
+    STORE_EXCHANGE("\x00\x58\x0B\x07\x11\x22\x33\x44\x55\x66\x77\x88", "\xFF\x58\x02\x0B");
 #endif
 #if !OD_CAP_STORE_DISPLAY
     STORE_EXCHANGE("\x00\x58\x09\x07\x11\x22\x33\x44\x55\x66\x77\x88\x05"
@@ -1060,6 +1111,9 @@ static void test_store_display(od_reply_t rp)
 #endif
 #if OD_CAP_STORE_INITIALIZE
 #include "flash_cmd_initialize_test.inc"
+#endif
+#if OD_CAP_STORE_ERASE
+#include "flash_cmd_erase_test.inc"
 #endif
 
 #undef STORE_TEST_CAPS

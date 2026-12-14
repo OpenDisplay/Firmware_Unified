@@ -45,6 +45,11 @@ uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding_t *binding
                                                 od_store_inventory_snapshot_t *out)
 {
     *out = binding->id == 7u ? s_inventory_raw : (od_store_inventory_snapshot_t){0};
+#if OD_CAP_STORE_DISPLAY
+    if (s_display_fixture && binding->id == 0xFEu) {
+        *out = s_inventory_peer;
+    }
+#endif
     return 0u;
 }
 

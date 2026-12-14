@@ -568,7 +568,8 @@ target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto
 add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
 
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
-foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_adopt_ordered)
+foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_adopt_ordered
+                       nordic_erase)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
         flash_cmd_test.c
@@ -616,7 +617,8 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
             OD_CAP_STORE_INVENTORY=1
             OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
-        if(target STREQUAL "nordic" OR target STREQUAL "nordic_adopt_ordered")
+        if(target STREQUAL "nordic" OR target STREQUAL "nordic_adopt_ordered" OR
+           target STREQUAL "nordic_erase")
             target_sources(${flash_test} PRIVATE
                 ../../shared/core/od_slideshow.c
                 ../../shared/core/od_slideshow_sources.c
@@ -625,11 +627,13 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
                 OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1
                 OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
         endif()
-        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_adopt_ordered")
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_adopt_ordered" OR
+           target STREQUAL "nordic_erase")
             target_sources(${flash_test} PRIVATE ../../shared/core/od_store_records.c)
             target_compile_definitions(${flash_test} PRIVATE
                 OD_CAP_STORE_RESET_REPORT=1 OD_CAP_STORE_RESET_RETRY=1 OD_CAP_STORE_RETIRE=1
-                OD_CAP_STORE_ADOPT=1 OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1)
+                OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_ERASE=1 OD_STORE_RECORDS=1
+                OD_STORE_FACTORY_RESET=1)
         endif()
         if(target STREQUAL "nordic_recovery")
             target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_INITIALIZE=1)
