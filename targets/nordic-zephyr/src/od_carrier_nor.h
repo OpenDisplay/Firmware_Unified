@@ -2,7 +2,8 @@
  * (od_carrier_pins_declared()), which shares the switched panel rail.
  *
  * Built only with CONFIG_OD_CARRIER_NOR. It owns power, pins and the part's state across rail
- * restores; it issues no read, program or erase. It never drives the part through od_hal_spi or
+ * restores; it issues no program or erase, and reads only through od_carrier_nor_read(). It
+ * never drives the part through od_hal_spi or
  * the legacy FlashConfig power-down: both leave CS driven high, which would push an unpowered part
  * above its supply. Its own close disconnects all four pins. (A config that also names the part
  * in a legacy FlashConfig is trusted as written.)
@@ -83,6 +84,11 @@ od_carrier_nor_state_t od_carrier_nor_state(void);
 
 /* The JEDEC bytes of the last successful restore, while the rail has not been powered up since. */
 bool od_carrier_nor_identity(uint8_t id[3]);
+
+/* Read `len` bytes at `addr` (03h) in an open session whose restore succeeded, with WIP clear.
+ * False, reading nothing, otherwise, beyond the part's JEDEC capacity, or once an abort has
+ * been requested. Issues nothing that writes. */
+bool od_carrier_nor_read(uint32_t addr, uint8_t *dst, uint32_t len);
 
 #ifdef __cplusplus
 }

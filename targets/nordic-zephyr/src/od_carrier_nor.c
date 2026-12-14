@@ -13,6 +13,7 @@
 
 #include <string.h>
 
+#define CMD_READ        0x03u
 #define CMD_READ_STATUS 0x05u
 #define CMD_JEDEC_ID    0x9Fu
 #define CMD_RELEASE_PD  0xABu
@@ -372,4 +373,32 @@ bool od_carrier_nor_identity(uint8_t id[3])
 	}
 	memcpy(id, s_identity, sizeof s_identity);
 	return true;
+}
+
+bool od_carrier_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
+{
+	uint8_t hdr[4];
+	uint8_t sr = 0xFFu;
+	uint32_t size;
+
+	if (s_state != OD_CARRIER_NOR_OPEN || !s_identity_valid || dst == NULL || len == 0u
+	    || (__atomic_load_n(&s_session, __ATOMIC_ACQUIRE) & ABORT_REQ) != 0u) {
+		return false;
+	}
+	/* Capacity codes as od_flash_nor: 3-byte addressing reaches 16 MiB at most. */
+	if (s_identity[2] < 0x10u || s_identity[2] > 0x18u) {
+		return false;
+	}
+	size = 1uL << s_identity[2];
+	if (addr >= size || len > size - addr) {
+		return false;
+	}
+	if (!read_status(&sr) || (sr & SR_WIP) != 0u) {
+		return false;
+	}
+	hdr[0] = CMD_READ;
+	hdr[1] = (uint8_t)(addr >> 16);
+	hdr[2] = (uint8_t)(addr >> 8);
+	hdr[3] = (uint8_t)addr;
+	return xfer(hdr, sizeof hdr, dst, len);
 }

@@ -13,6 +13,10 @@
 #include "opendisplay_config_parser.h"
 #include "opendisplay_protocol.h"
 
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+#include "od_store_nordic.h"
+#endif
+
 #ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
 #include <hal/nrf_qspi.h>
 #include <zephyr/drivers/hwinfo.h>
@@ -100,17 +104,30 @@ void od_flash_store_mount(void)
         s_awake = false;
     }
     if (cfg == NULL || !cfg->loaded || cfg->display_count == 0u) {
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+        od_store_nordic_reload(0u, 0u);
+#endif
         return;
     }
     d = &cfg->displays[0];
     if (od_color_display_geometry(d, d->color_scheme, &g) !=
         OD_COLOR_OK) {
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+        od_store_nordic_reload(0u, 0u);
+#endif
         return;
     }
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+    if (!od_store_nordic_mount(&s_pins, od_cfg_frame_identity(d), g.total_bytes)) {
+        od_log_warn("flash: image store not available");
+        return;
+    }
+#else
     /* mount wakes the part itself and leaves the bus open. */
     if (!od_imgstore_mount(&s_pins, od_cfg_frame_identity(d), g.total_bytes)) {
         od_log_warn("flash: image store not available");
     }
+#endif
     s_awake = true;
     od_flash_store_sleep();
 }
@@ -120,6 +137,9 @@ bool od_flash_store_erase_part(void)
     const bool ok = od_imgstore_erase_part(&s_pins);
 
     s_awake = false;
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+    od_store_nordic_reload(0u, 0u);
+#endif
     return ok;
 }
 

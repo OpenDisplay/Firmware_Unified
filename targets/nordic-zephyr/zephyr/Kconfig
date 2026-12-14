@@ -36,6 +36,14 @@ config OD_CARRIER_NOR
 	  after every power-up and parked on every release. Used only when
 	  the loaded config names the EN04. Test builds only.
 
+config OD_NORDIC_STORE_REGISTRY
+	bool "Register the module and EN04 carrier flash as image stores for testing"
+	depends on OD_CARRIER_NOR
+	help
+	  Lists the module flash (the legacy store) and the EN04 U5 flash
+	  in the CMD_STORE registry, with read-only INFO and SLOT_LIST.
+	  No adoption or qualified writes. Test builds only.
+
 config OD_PLATFORM_NRF54
 	bool
 	default y if SOC_SERIES_NRF54L

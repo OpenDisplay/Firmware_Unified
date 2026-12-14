@@ -392,8 +392,9 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
     }
 
     const bool raw = binding->kind != OD_STORE_KIND_SD;
-    const bool geometry_known = snapshot.state != OD_STORE_STATE_ABSENT &&
-                                snapshot.state != OD_STORE_STATE_UNKNOWN;
+    /* An UNKNOWN layout can still sit on a part whose capacity was verified; the app reports
+     * zero when it was not. */
+    const bool geometry_known = snapshot.state != OD_STORE_STATE_ABSENT;
     uint8_t reply[INFO_SIZE] = {
         RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_INFO,
         binding->id, raw ? OD_STORE_BACKEND_RAW : OD_STORE_BACKEND_SD,
