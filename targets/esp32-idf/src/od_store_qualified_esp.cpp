@@ -46,7 +46,7 @@ constexpr size_t kLocations = 2u;
 constexpr uint32_t kSector = 4096u;
 constexpr uint32_t kEraseChunk = 64u * 1024u;
 
-enum class Hold : uint8_t { None, Read, Adopt, Write, Erase, Reset };
+enum class Hold : uint8_t { None, Read, Adopt, Initialize, Write, Erase, Reset };
 #endif
 
 // What a store is read as: the medium a mark names, its bounds and the layout this config reads.
@@ -74,6 +74,9 @@ struct Location {
 };
 
 Location s_locations[kLocations];
+#if OD_CAP_STORE_INITIALIZE
+uint64_t s_sector_digest;
+#endif
 uint64_t s_last_proof;
 Hold s_hold;
 size_t s_held;
@@ -285,6 +288,106 @@ void unproven(size_t location, const od_store_binding_t *binding, uint8_t state,
     out = at.cached;
 }
 
+#if OD_CAP_STORE_INITIALIZE
+struct RawLayout {
+    uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+    od_imgstore_info_t geometry;
+    uint32_t identity;
+};
+
+bool intended(const Evidence &evidence, RawLayout &layout)
+{
+    const auto *part = partition();
+    return !evidence.compatible && !od_imgstore_status()->mounted &&
+           part != nullptr && !part->encrypted && part->address == evidence.start &&
+           part->size == evidence.length && evidence.start % kSector == 0u &&
+           evidence.length % kSector == 0u && evidence.start <= evidence.capacity &&
+           evidence.length <= evidence.capacity - evidence.start &&
+           od_store_esp_partition_identity(layout.identity) &&
+           od_imgstore_encode_prefix(evidence.length, layout.identity, od_store_esp_frame_size(),
+                                     layout.prefix, &layout.geometry);
+}
+
+// Two independent reads of the whole format sector, including any earlier ownership marks.
+// Only the format sector determines BLANK, even if earlier payload bytes survive.
+uint8_t inspect_raw(const Evidence &evidence, const RawLayout &layout, uint64_t &result, uint8_t &state)
+{
+    const auto *part = partition();
+    if (part == nullptr || part->address != evidence.start || part->size != evidence.length) return OD_ERR_STORE_STALE;
+    uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+    uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+    bool erased = true;
+    bool padding = true;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        // FNV-1a avoids the constant CRC residue of valid marks with an appended CRC32.
+        uint64_t digest = UINT64_C(14695981039346656037);
+        for (uint32_t off = 0; off < kSector; off += sizeof page) {
+            if (esp_partition_read(part, off, page, sizeof page) != ESP_OK) return OD_ERR_STORE_IO;
+            if (off == 0u) {
+                std::memcpy(prefix, page, sizeof prefix);
+                padding = od_store_esp_partition_padding(page);
+            }
+            for (uint8_t byte : page) digest = (digest ^ byte) * UINT64_C(1099511628211);
+            for (uint8_t byte : page) erased = erased && byte == 0xffu;
+        }
+        if (pass != 0u && digest != result) return OD_ERR_STORE_STALE;
+        result = digest;
+    }
+    od_imgstore_info_t geometry;
+    switch (od_imgstore_decode_prefix(od_span_make(prefix, sizeof prefix), evidence.length,
+                                      layout.identity, od_store_esp_frame_size(), &geometry)) {
+    case OD_IMGSTORE_INSPECT_ERASED_PREFIX:
+        state = erased ? OD_STORE_STATE_BLANK : OD_STORE_STATE_FOREIGN;
+        break;
+    case OD_IMGSTORE_INSPECT_FOREIGN:
+        state = OD_STORE_STATE_FOREIGN;
+        break;
+    case OD_IMGSTORE_INSPECT_COMPATIBLE:
+        if (padding) return OD_ERR_STORE_STALE;
+        [[fallthrough]];
+    case OD_IMGSTORE_INSPECT_CORRUPT:
+    case OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION:
+    case OD_IMGSTORE_INSPECT_MISMATCH:
+        state = OD_STORE_STATE_INCOMPATIBLE;
+        break;
+    default:
+        return OD_ERR_STORE_STALE;
+    }
+    return 0u;
+}
+
+uint8_t raw_offer(const od_store_binding_t *binding, const Evidence &evidence,
+                  od_store_inventory_snapshot_t &out)
+{
+    Location &at = s_locations[kRaw];
+    RawLayout layout;
+    uint64_t digest = 0u;
+    uint8_t state = OD_STORE_STATE_UNKNOWN;
+    const uint8_t error = intended(evidence, layout) ? inspect_raw(evidence, layout, digest, state)
+                                                     : OD_ERR_STORE_STALE;
+    if (error != 0u) {
+        if (error == OD_ERR_STORE_IO && at.cached.proof != 0u && same_evidence(evidence, at.evidence)) {
+            return error;
+        }
+        unproven(kRaw, binding, OD_STORE_STATE_UNKNOWN, out);
+        return 0u;
+    }
+    if (at.cached.proof == 0u || !same_evidence(evidence, at.evidence) ||
+        at.cached.state != state || s_sector_digest != digest) {
+        unproven(kRaw, binding, state, out);
+        at.evidence = evidence;
+        at.nonce = 0u;
+        s_sector_digest = digest;
+        at.cached.proof = next_proof();
+        at.cached.flags |= OD_STORE_FLAG_INITIALIZE;
+        at.cached.region_bytes = evidence.length;
+        at.cached.erase_bytes = kSector;
+    }
+    out = at.cached;
+    return 0u;
+}
+#endif
+
 uint8_t raw_snapshot(const od_store_binding_t *binding, od_store_inventory_snapshot_t &out)
 {
     Evidence evidence;
@@ -298,12 +401,15 @@ uint8_t raw_snapshot(const od_store_binding_t *binding, od_store_inventory_snaps
         unproven(kRaw, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
     }
-    // Not mounted for this layout: what reload found there, with nothing addressable.
     if (!evidence.compatible) {
-        const uint8_t state = od_store_esp_partition_state();
         s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
+#if OD_CAP_STORE_INITIALIZE
+        return raw_offer(binding, evidence, out);
+#else
+        const uint8_t state = od_store_esp_partition_state();
         unproven(kRaw, binding, state == OD_STORE_STATE_AVAILABLE ? OD_STORE_STATE_UNKNOWN : state, out);
         return 0u;
+#endif
     }
     od_store_mark_live_t live;
     s_locations[kRaw].legacy_mark = raw_live(evidence, live);
@@ -374,6 +480,7 @@ uint8_t hold(const od_store_binding_t *binding, uint64_t proof, Hold kind, od_sd
     if (proof == 0u || at.cached.proof != proof) return OD_ERR_STORE_STALE;
     Evidence evidence;
     if (location == kRaw) {
+        if (!at.evidence.compatible) return OD_ERR_STORE_STALE;
         // An erase excludes transfers and display work on any medium.
         if (kind == Hold::Erase && od_sd_esp_panel_owns_bus()) return OD_ERR_STORE_BUSY;
         if (!raw_evidence(evidence) || !same_evidence(evidence, at.evidence)) {
@@ -489,6 +596,10 @@ bool od_store_qualified_esp_busy()
 
 void od_store_qualified_esp_reload(const FlashConfig *socket)
 {
+#if OD_CAP_STORE_INITIALIZE
+    // An offer belongs to the configuration that inspected the unmounted partition.
+    if (s_locations[kRaw].cached.flags & OD_STORE_FLAG_INITIALIZE) retire(kRaw);
+#endif
     // A different socket configuration is a different binding, even for the same card.
     const bool selected = socket != nullptr;
     if (selected != s_socket_selected ||
@@ -840,6 +951,161 @@ extern "C" bool od_store_adopt_app_finish(const od_store_binding_t *binding, uin
     s_reserved = 0u;
     return current;
 }
+
+#if OD_CAP_STORE_INITIALIZE
+namespace {
+bool raw_binding(const od_store_binding_t *binding)
+{
+    return binding != nullptr && binding->id == OD_STORE_ESP_PARTITION_ID &&
+           binding->kind == OD_STORE_KIND_INTERNAL;
+}
+
+bool raw_current()
+{
+    Evidence now;
+    return raw_evidence(now) && same_evidence(now, s_locations[kRaw].evidence);
+}
+
+uint8_t reprove(uint64_t proof, RawLayout &layout)
+{
+    const Location &at = s_locations[kRaw];
+    if (proof == 0u || at.cached.proof != proof ||
+        (at.cached.flags & OD_STORE_FLAG_INITIALIZE) == 0u) return OD_ERR_STORE_STALE;
+    if (raw_current() && intended(at.evidence, layout)) {
+        uint64_t digest = 0u;
+        uint8_t state = OD_STORE_STATE_UNKNOWN;
+        const uint8_t error = inspect_raw(at.evidence, layout, digest, state);
+        if (raw_current()) {
+            if (error == OD_ERR_STORE_IO) return error;
+            if (error == 0u && digest == s_sector_digest && state == at.cached.state) return 0u;
+        }
+    }
+    retire(kRaw);
+    return OD_ERR_STORE_STALE;
+}
+
+bool erase_verified(const esp_partition_t *part, uint32_t offset)
+{
+    od_watchdog_app_service();
+    if (!raw_current() || offset > part->size - kSector ||
+        esp_partition_erase_range(part, offset, kSector) != ESP_OK) return false;
+    uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+    for (uint32_t off = 0u; off < kSector; off += sizeof page) {
+        if (esp_partition_read(part, offset + off, page, sizeof page) != ESP_OK) return false;
+        for (uint8_t byte : page) if (byte != 0xffu) return false;
+    }
+    return true;
+}
+} // namespace
+
+extern "C" uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t proof,
+                                                od_store_initialize_lease_t *out)
+{
+    if (!raw_binding(binding)) return OD_ERR_STORE_UNSUPPORTED;
+    if (s_hold != Hold::None || od_xfer_active() || od_imgstore_storing() ||
+        od_sd_esp_panel_owns_bus()) return OD_ERR_STORE_BUSY;
+#if OD_STORE_ORDERED_NAV
+    if (od_store_display_busy()) return OD_ERR_STORE_BUSY;
+#endif
+    s_hold = Hold::Initialize;
+    s_held = kRaw;
+    RawLayout layout;
+    const uint8_t error = reprove(proof, layout);
+    if (error != 0u) {
+        s_hold = Hold::None;
+        return error;
+    }
+    const Evidence &evidence = s_locations[kRaw].evidence;
+    std::memcpy(out->medium, evidence.identity, sizeof out->medium);
+    out->bind = od_store_mark_bind_raw(layout.prefix, evidence.start, evidence.length);
+    s_reserved = next_proof();
+    out->next_proof = s_reserved;
+    return 0u;
+}
+
+extern "C" uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint64_t proof)
+{
+    RawLayout layout;
+    if (s_hold != Hold::Initialize || !raw_binding(binding)) return OD_ERR_STORE_STALE;
+    return reprove(proof, layout);
+}
+
+extern "C" uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
+                                                  const od_store_initialize_lease_t *lease, bool scrub,
+                                                  const uint8_t mark[OD_STORE_MARK_SIZE])
+{
+    Location &at = s_locations[kRaw];
+    RawLayout layout;
+    if (s_hold != Hold::Initialize || !raw_binding(binding) || at.cached.proof == 0u ||
+        lease->next_proof != s_reserved ||
+        !intended(at.evidence, layout)) return OD_ERR_STORE_IO;
+    const auto *part = partition();
+    const auto &g = layout.geometry;
+#if OD_STORE_ORDERED_NAV
+    od_store_display_invalidate(binding->id, at.cached.proof);
+#endif
+    if (at.cached.flags & OD_STORE_FLAG_LEGACY) od_slideshow_media_changed();
+    at.cached.proof = 0u;
+    // Invalidate the old prefix and mark first. Even the unused tail belongs to SCRUB.
+    if (!erase_verified(part, 0u)) return OD_ERR_STORE_IO;
+    if (scrub) {
+        for (uint32_t off = kSector; off < g.capacity; off += kSector) {
+            if (!erase_verified(part, off)) return OD_ERR_STORE_IO;
+        }
+    } else {
+        for (uint8_t i = 0u; i < g.slot_count; ++i) {
+            if (!erase_verified(part, od_imgstore_slot_address(&g, i))) return OD_ERR_STORE_IO;
+        }
+    }
+    uint8_t back[OD_STORE_MARK_PAGE_SIZE];
+    constexpr uint32_t offset = OD_STORE_MARK_PAGE_FIRST * OD_STORE_MARK_PAGE_SIZE;
+    if (!raw_current() || esp_partition_write(part, 0u, layout.prefix, sizeof layout.prefix) != ESP_OK ||
+        esp_partition_read(part, 0u, back, sizeof layout.prefix) != ESP_OK ||
+        std::memcmp(back, layout.prefix, sizeof layout.prefix) != 0 ||
+        !raw_current() || esp_partition_write(part, offset, mark, OD_STORE_MARK_SIZE) != ESP_OK ||
+        esp_partition_read(part, offset, back, sizeof back) != ESP_OK ||
+        !od_store_mark_page_holds(back, mark) || !raw_current() || !od_store_esp_partition_remount()) {
+        return OD_ERR_STORE_IO;
+    }
+    for (uint8_t i = 0u; i < g.slot_count; ++i) {
+        if (!slot_is(i, OD_SLOT_FREE)) return OD_ERR_STORE_IO;
+    }
+    return 0u;
+}
+
+extern "C" bool od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
+                                              bool invalidate)
+{
+    if (s_hold != Hold::Initialize || !raw_binding(binding)) return false;
+    Location &at = s_locations[kRaw];
+    bool current = true;
+    if (nonce != 0u) {
+        Evidence now;
+        od_store_mark_live_t live;
+        at.evidence.compatible = true;
+        current = raw_evidence(now) && same_evidence(now, at.evidence) &&
+                  raw_live(now, live) == OD_LEGACY_MARK_ADOPTED && live.nonce == nonce;
+        if (current) {
+            at.cached.proof = s_reserved;
+            at.nonce = nonce;
+            at.legacy_mark = OD_LEGACY_MARK_ADOPTED;
+            const auto *info = od_imgstore_status();
+            publish(kRaw, binding, now, 0u, nonce, od_store_esp_frame_size(), info->slot_count,
+                    info->slot_stride, at.cached);
+        }
+    }
+    if (invalidate || !current) {
+        const bool attempted = at.evidence.length != 0u;
+        retire(kRaw);
+        // A failed program may still have published a complete prefix or even the mark.
+        // Recover through a read-only mount, never by resuming an erase.
+        if (attempted && od_store_esp_partition_remount()) od_store_qualified_esp_partition_mounted();
+    }
+    s_reserved = 0u;
+    s_hold = Hold::None;
+    return current;
+}
+#endif
 
 namespace {
 // The incarnation the held medium's mark names now: the cached one for the fixed partition,

@@ -42,7 +42,9 @@
 static constexpr size_t sector_size = 4096;
 static constexpr size_t partition_size = 16 * sector_size;
 static esp_partition_t spiffs = {0xc90000, partition_size, false};
-static uint8_t flash[partition_size];
+static uint8_t flash[143 * sector_size];
+static size_t dirty_erase = SIZE_MAX;
+static bool unstable_sector;
 static bool partition_missing;
 static bool fail_erase;
 static size_t fail_read_at = SIZE_MAX;
@@ -68,6 +70,7 @@ esp_err_t esp_partition_read(const esp_partition_t *partition, size_t offset, vo
     assert(partition == &spiffs && offset + size <= partition->size);
     if (fail_read_at >= offset && fail_read_at < offset + size) return ESP_FAIL;
     std::memcpy(dst, flash + offset, size);
+    if (unstable_sector && offset + size == sector_size) flash[offset] ^= 1u;
     if (reset_order && offset + size == sector_size) format_verified = true;
     return ESP_OK;
 }
@@ -89,6 +92,7 @@ static std::vector<size_t> erase_offsets;
 esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t offset, size_t size)
 {
     assert(partition == &spiffs && offset % sector_size == 0 && size % sector_size == 0);
+    assert(offset + size <= partition->size);
     erase_offsets.push_back(offset);
     if (reset_order) {
         if (offset == 0u) assert(size == sector_size);
@@ -96,6 +100,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t off
     }
     if (fail_erase) return ESP_FAIL;
     std::memset(flash + offset, 0xff, size);
+    if (offset == dirty_erase) flash[offset + size - 1] = 0u;
     return ESP_OK;
 }
 
@@ -768,15 +773,21 @@ static void test_raw_states()
     std::memset(flash, 0xff, sizeof flash);
     reload(false);
     auto raw = snapshot(OD_STORE_ESP_PARTITION_ID);
-    assert(raw.state == OD_STORE_STATE_BLANK && raw.proof == 0u && raw.flags == OD_STORE_FLAG_LEGACY);
+    assert(raw.state == OD_STORE_STATE_BLANK && raw.proof != 0u &&
+           raw.flags == (OD_STORE_FLAG_LEGACY | OD_STORE_FLAG_INITIALIZE));
 
-    // An erased superblock with data behind it is not blank.
-    flash[sizeof flash - 1] = 0x00u;
+    // BLANK is a format-sector proof. Surviving payload bytes need no read.
+    flash[spiffs.size - 1] = 0x00u;
+    fail_read_at = sector_size;
+    reload(false);
+    assert(snapshot(OD_STORE_ESP_PARTITION_ID).state == OD_STORE_STATE_BLANK);
+    fail_read_at = SIZE_MAX;
+    flash[sector_size - 1] = 0x00u;
     reload(false);
     assert(snapshot(OD_STORE_ESP_PARTITION_ID).state == OD_STORE_STATE_FOREIGN);
 
     // A read error before anything but erased bytes was seen proves neither.
-    fail_read_at = sector_size * 3u;
+    fail_read_at = sector_size - 1u;
     reload(false);
     assert(snapshot(OD_STORE_ESP_PARTITION_ID).state == OD_STORE_STATE_UNKNOWN);
     fail_read_at = SIZE_MAX;
@@ -796,8 +807,193 @@ static void test_raw_states()
     od_imgstore_unmount();
     reload(false);
     raw = snapshot(OD_STORE_ESP_PARTITION_ID);
-    assert(raw.state == OD_STORE_STATE_INCOMPATIBLE && raw.proof == 0u);
+    assert(raw.state == OD_STORE_STATE_INCOMPATIBLE && raw.proof != 0u);
     assert((raw.flags & OD_STORE_FLAG_ADOPT) == 0u);
+}
+
+static constexpr uint8_t raw_id = OD_STORE_ESP_PARTITION_ID;
+static bool owner = true;
+bool od_store_initialize_authorized(const od_cmd_ctx_t *) { return owner; }
+
+static uint8_t initialize(uint64_t proof, bool scrub = false)
+{
+    bool uncertain;
+    uint64_t next;
+    const auto result = od_store_initialize(nullptr, binding(raw_id), proof, true, true, scrub,
+                                             true, true, &next, &uncertain);
+    assert(!od_store_qualified_esp_busy());
+    if (result == 0u) {
+        const auto after = snapshot(raw_id);
+        assert(!uncertain && next != 0u && next != proof && next == after.proof);
+        assert(after.state == OD_STORE_STATE_AVAILABLE && (after.flags & OD_STORE_FLAG_ADOPTED));
+        assert(!(after.flags & OD_STORE_FLAG_INITIALIZE));
+    } else {
+        assert(next == 0u);
+    }
+    return result;
+}
+
+// A two-sector stride loses its last slot when the installed RAW partition shrinks.
+static void test_raw_initialize()
+{
+    fresh(true);
+    const auto card = adopt(OD_STORE_ESP_SOCKET_ID);
+    const auto files = card_a.files;
+    spiffs.size = 143 * sector_size;
+    od_store_esp_reload(config, sector_size);
+    uint32_t identity;
+    assert(od_store_esp_partition_identity(identity));
+    assert(od_imgstore_mount(nullptr, identity, sector_size));
+    od_store_esp_reload(config, sector_size);
+    assert(snapshot(raw_id).slot_count == 71u);
+    adopt(raw_id);
+    od_store_mark_t old_mark;
+    assert(od_store_mark_decode(flash + 256u, &old_mark));
+    std::memset(flash + sector_size, 0xab, sizeof flash - sector_size);
+    spiffs.size -= sector_size;
+    const std::vector<uint8_t> before(flash, flash + sizeof flash);
+    erase_offsets.clear();
+    od_store_esp_reload(config, sector_size);
+    const auto offer = snapshot(raw_id);
+    assert(offer.state == OD_STORE_STATE_INCOMPATIBLE && (offer.flags & OD_STORE_FLAG_INITIALIZE));
+    assert(offer.region_bytes == spiffs.size && offer.erase_bytes == sector_size);
+    assert(erase_offsets.empty() && std::equal(before.begin(), before.end(), flash));
+    assert(initialize(offer.proof) == 0u);
+    assert(erase_offsets.size() == 71u && erase_offsets.front() == 0u);
+    assert(snapshot(raw_id).slot_count == 70u);
+    for (uint8_t i = 0; i < 70; ++i) {
+        assert(slot_state(raw_id, i) == OD_SLOT_FREE);
+        assert(flash[(2u + 2u * i) * sector_size] == 0xab);
+    }
+    od_store_mark_t new_mark;
+    assert(od_store_mark_decode(flash + 256u, &new_mark) && new_mark.nonce != old_mark.nonce);
+    assert(new_mark.bind == od_store_mark_bind_raw(flash, spiffs.address, spiffs.size));
+    assert(snapshot(OD_STORE_ESP_SOCKET_ID).proof == card && same_files(files, card_a.files));
+
+    // Damaged IDIS, with an earlier mark. SCRUB includes the unused tail, up to the new bound.
+    flash[255] = 0u;
+    od_store_esp_reload(config, sector_size);
+    const auto damaged = snapshot(raw_id);
+    assert(damaged.state == OD_STORE_STATE_INCOMPATIBLE);
+    erase_offsets.clear();
+    assert(initialize(damaged.proof, true) == 0u);
+    assert(erase_offsets.size() == 142u && erase_offsets.front() == 0u);
+    assert(std::all_of(flash + sector_size, flash + spiffs.size, [](uint8_t b) { return b == 0xff; }));
+    assert(flash[spiffs.size] == 0xab);
+    od_store_esp_reload(config, sector_size);
+    assert(snapshot(raw_id).state == OD_STORE_STATE_AVAILABLE);
+}
+
+static void test_raw_refusal()
+{
+    fresh(true);
+    od_store_initialize_lease_t lease;
+    const auto card = snapshot(OD_STORE_ESP_SOCKET_ID);
+    assert(!(card.flags & OD_STORE_FLAG_INITIALIZE));
+    assert(od_store_initialize_app_open(binding(OD_STORE_ESP_SOCKET_ID), card.proof, &lease) ==
+           OD_ERR_STORE_UNSUPPORTED);
+    assert(initialize(snapshot(raw_id).proof) == OD_ERR_STORE_STALE);
+    adopt(raw_id);
+    assert(initialize(snapshot(raw_id).proof) == OD_ERR_STORE_STALE);
+    flash[0] = 0u;
+    reload(true);
+    const auto offer = snapshot(raw_id);
+    assert(offer.state == OD_STORE_STATE_FOREIGN && offer.proof != 0u);
+    erase_offsets.clear();
+    owner = false;
+    assert(initialize(offer.proof) == OD_ERR_STORE_FORBIDDEN);
+    owner = true;
+    fake_fatfs::panel_busy = true;
+    assert(initialize(offer.proof) == OD_ERR_STORE_BUSY);
+    fake_fatfs::panel_busy = false;
+    assert(od_store_reset_app_acquire());
+    assert(od_store_initialize_app_open(binding(raw_id), offer.proof, &lease) == OD_ERR_STORE_BUSY);
+    od_store_reset_app_release();
+    fail_read_at = sector_size - 1;
+    assert(initialize(offer.proof) == OD_ERR_STORE_IO);
+    fail_read_at = SIZE_MAX;
+    assert(snapshot(raw_id).proof == offer.proof);
+    assert(od_store_initialize_app_open(binding(raw_id), offer.proof, &lease) == 0u);
+    assert(!od_store_reset_app_acquire());
+    flash[sector_size - 1] = 0x12;
+    assert(od_store_initialize_app_recheck(binding(raw_id), offer.proof) == OD_ERR_STORE_STALE);
+    assert(od_store_initialize_app_finish(binding(raw_id), 0u, true));
+    const auto changed = snapshot(raw_id);
+    assert(changed.proof != offer.proof && changed.state == offer.state);
+    spiffs.address += sector_size;
+    assert(initialize(changed.proof) == OD_ERR_STORE_STALE);
+    unstable_sector = true;
+    assert(snapshot(raw_id).proof == 0u);
+    unstable_sector = false;
+    const auto moved = snapshot(raw_id);
+    assert(moved.proof != 0u);
+    probe_fails = true;
+    assert(initialize(moved.proof) == OD_ERR_STORE_STALE);
+    assert(snapshot(raw_id).proof == 0u);
+    probe_fails = false;
+    spiffs.encrypted = true;
+    assert(snapshot(raw_id).proof == 0u);
+    spiffs.encrypted = false;
+    spiffs.size = sector_size;
+    assert(snapshot(raw_id).proof == 0u);
+    spiffs.size = partition_size;
+    spiffs.address = 0x1000000;
+    assert(snapshot(raw_id).proof == 0u);
+    spiffs.address = 0xc90000;
+    od_store_esp_reload(config, 0u);
+    assert(snapshot(raw_id).proof == 0u);
+    assert(erase_offsets.empty());
+}
+
+static void test_raw_cuts()
+{
+    fresh(false);
+    std::memset(flash, 0, spiffs.size);
+    reload(false);
+    const auto offer = snapshot(raw_id);
+    fail_erase = true;
+    assert(initialize(offer.proof) == OD_ERR_STORE_IO);
+    fail_erase = false;
+    assert(initialize(offer.proof) == OD_ERR_STORE_STALE);
+    // An erase reporting success with a dirty last byte must stop before prefix publication.
+    dirty_erase = 3 * sector_size;
+    assert(initialize(snapshot(raw_id).proof, true) == OD_ERR_STORE_IO);
+    assert(flash[0] == 0xff && flash[4 * sector_size] == 0u);
+    dirty_erase = SIZE_MAX;
+    on_partition_write = [](const uint8_t *, size_t) {
+        if (last_write_offset == 0u) flash[0] = 0u;
+    };
+    assert(initialize(snapshot(raw_id).proof) == OD_ERR_STORE_IO);
+    assert(last_write_offset == 0u && snapshot(raw_id).state == OD_STORE_STATE_FOREIGN);
+    on_partition_write = [](const uint8_t *, size_t) {
+        if (last_write_offset == 0u) probe_fails = true;
+    };
+    assert(initialize(snapshot(raw_id).proof) == OD_ERR_STORE_IO);
+    assert(last_write_offset == 0u);
+    probe_fails = false;
+    reload(false);
+    assert(snapshot(raw_id).state == OD_STORE_STATE_READ_ONLY);
+    flash[0] = 0u;
+    reload(false);
+    on_partition_write = [](const uint8_t *, size_t) {
+        if (last_write_offset == 256u) flash[256] = 0u;
+    };
+    assert(initialize(snapshot(raw_id).proof) == OD_ERR_STORE_IO);
+    assert(snapshot(raw_id).state == OD_STORE_STATE_READ_ONLY);
+    const size_t count = erase_offsets.size();
+    reload(false);
+    assert(snapshot(raw_id).state == OD_STORE_STATE_READ_ONLY && erase_offsets.size() == count);
+
+    // A complete mark may survive a lost read-back. Rediscovery must not erase it.
+    flash[0] = 0u;
+    reload(false);
+    on_partition_write = [](const uint8_t *, size_t) {
+        if (last_write_offset == 256u) fail_read_at = 256u;
+    };
+    assert(initialize(snapshot(raw_id).proof) == OD_ERR_STORE_IO);
+    fail_read_at = SIZE_MAX;
+    reload(false);
+    assert(snapshot(raw_id).state == OD_STORE_STATE_AVAILABLE);
 }
 
 /* A removal detected after the handoff ends the hold even when the same card comes back, and the
@@ -1199,6 +1395,9 @@ int main(int argc, char **argv)
     else if (name == "handoff_identity") test_handoff_identity();
     else if (name == "panel_owns_bus") test_panel_owns_bus();
     else if (name == "reformat") test_reformat();
+    else if (name == "raw_initialize") test_raw_initialize();
+    else if (name == "raw_refusal") test_raw_refusal();
+    else if (name == "raw_cuts") test_raw_cuts();
     else if (name == "raw_states") test_raw_states();
     else if (name == "handoff_removal") test_handoff_removal();
     else if (name == "raw_erase_busy") test_raw_erase_busy();

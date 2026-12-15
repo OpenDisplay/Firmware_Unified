@@ -2282,12 +2282,12 @@ target_compile_definitions(od_esp32_store_qualified_test PRIVATE
     OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
     OD_SD_TRANSACTION_GUARD=1 OD_CAP_STORE_INVENTORY=1
-    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INITIALIZE=1 OD_IMGSTORE_DECODE=1
     OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1)
 target_link_libraries(od_esp32_store_qualified_test od_shared)
 foreach(qualified_test IN ITEMS inventory scoped card_files card_swap replace_guards card_mark raw_mark
                                legacy_mark factory_reset publish_waits handoff_identity panel_owns_bus
-                               reformat raw_states handoff_removal raw_erase_busy socket_config panel_warm)
+                               reformat raw_states raw_initialize raw_refusal raw_cuts handoff_removal raw_erase_busy socket_config panel_warm)
     add_test(NAME esp32_store_qualified_${qualified_test}
              COMMAND od_esp32_store_qualified_test ${qualified_test})
 endforeach()
