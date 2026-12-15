@@ -40,7 +40,7 @@ BUILD = Path(os.environ.get("OD_PRESETS_BUILD", str(REPO / "build" / "presets"))
 CC = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
 CORE = REPO / "shared" / "core"
 SOURCES = ["od_config.c", "od_config_tlv.c", "od_config_store.c", "od_cfg_index.c",
-           "od_epd_cfg.c", "od_epd.c", "od_epd_lut.c", "od_color.c"]
+           "od_epd_cfg.c", "od_epd.c", "od_epd_lut.c", "od_color.c", "od_flash_record.c"]
 
 
 def cmake_list(path: Path, name: str) -> list[str]:
@@ -805,6 +805,34 @@ def sticky_configs() -> tuple[dict, list[tuple[int, bytes]], list[tuple[int, byt
 @unittest.skipUnless(CC, "no C compiler")
 class TestFirmwareParse(unittest.TestCase):
     """Every compatible choice, through the firmware's config and drive binding."""
+
+    def test_en04_u5_declaration(self):
+        out = Fixture.load().out
+        boards = {b["id"]: b for b in out["boards"]}
+        kit = "opendisplay-73-color-kit"
+        defaults = {"display": "ep73-spectra-800x480", "power": "battery-2000"}
+        self.assertEqual(boards[kit]["defaults"], defaults)
+        display = next(d for d in out["displays"] if d["id"] == defaults["display"])
+        power = next(p for p in out["power"] if p["id"] == defaults["power"])
+        exe = build_harness("default")
+        for bid, index, board_type in (("en04", 1, 1), (kit, 22, 11)):
+            with self.subTest(board=bid):
+                b = boards[bid]
+                pk = G.compose(b["fields"], display["fields"], power["fields"], display["drive"][b["drive_class"]],
+                               indexes=(b["index"], display["index"], power["index"]))
+                man = odcfg.decode(0x02, dict(pk)[0x02])
+                self.assertEqual((man["manufacturer_id"], man["board_type"], man["simple_config_driver_index"]),
+                                 (1, board_type, index))
+                self.assertEqual(odcfg.decode(0x01, dict(pk)[0x01])["pwr_pin"], 0x2B)
+                u5 = bytes.fromhex("00 00 FF 00 27 23 21 2B 01 00 00 00 25 FF FF 00") + bytes(16)
+                self.assertEqual([body for pid, body in pk if pid == 0x2B], [u5])
+                self.assertEqual([bytes.fromhex(p["body_hex"]) for p in b["packets"] if p["id"] == 0x2B], [u5])
+                blob = odcfg.blob(pk)
+                self.assertLessEqual(len(blob) + G.options_bytes(b), b["config_cap"])
+                old = odcfg.blob([(pid, body) for pid, body in pk if pid != 0x2B])
+                legacy, current = run_harness(exe, [old, blob])
+                self.assertEqual((legacy["parse"], legacy["flash"], legacy["nor"]), (0, 0, 0))
+                self.assertEqual((current["parse"], current["flash"], current["nor"]), (0, 1, 0))
 
     def test_sticky_without_candidate_support(self):
         board, default, shipped = sticky_configs()

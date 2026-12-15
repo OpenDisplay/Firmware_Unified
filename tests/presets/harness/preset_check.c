@@ -24,6 +24,7 @@
 #include "od_config.h"
 #include "od_config_asm.h"
 #include "od_epd_cfg.h"
+#include "od_flash_record.h"
 #include "od_slideshow.h"
 
 void _od_log(int level, const char *fmt, ...) { (void)level; (void)fmt; }
@@ -136,6 +137,8 @@ int main(int argc, char **argv)
                n, (int)rc, cfg.loaded ? 1 : 0, rep.stored, rep.dropped_full,
                rep.dropped_not_built, rep.unknown_id, (unsigned)len, (unsigned)OD_CONFIG_MAX_SIZE,
                cfg.display_count, drive, load, modes, selected);
+        printf(" flash=%u nor=%d", cfg.flash_config_count,
+               od_nor_record_select(cfg.flash_configs, cfg.flash_config_count, NULL) != NULL);
 #if OD_CAP_PANEL_CANDIDATES
         printf(" indexed=%d wrapped=%d alt_load=%d alt_modes=%d alt_full=%d alt_idle=%d",
                indexed, wrapped, alt_load, alt_modes, alt_full, alt_idle);
