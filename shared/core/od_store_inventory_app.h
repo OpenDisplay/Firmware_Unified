@@ -52,6 +52,13 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
                                         od_store_inventory_snapshot_t *out);
 
 #if OD_STORE_SLIDESHOW
+#if OD_STORE_RUNTIME_SETTINGS
+/* Read-only layout check. Legacy installations may lack independent playback storage. */
+bool od_store_inventory_app_has_settings(void);
+#else
+static inline bool od_store_inventory_app_has_settings(void) { return true; }
+#endif
+
 /* Same proof and read eligibility as STORE INFO, using cached evidence only. No probe,
  * mount or media access. Keep this snapshot coherent with the reported navigation state. */
 uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding_t *binding,

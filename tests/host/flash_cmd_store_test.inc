@@ -15,6 +15,10 @@ static const od_store_binding_t s_inventory_bindings[] = {
     { .id = 7u, .kind = OD_STORE_KIND_SPI_NOR, .chip_select = 4u, .length = 983040u },
     { .id = 2u, .kind = OD_STORE_KIND_SD, .chip_select = 5u },
 };
+#if OD_STORE_RUNTIME_SETTINGS
+static bool s_has_settings = true;
+bool od_store_inventory_app_has_settings(void) { return s_has_settings; }
+#endif
 static od_store_registry_t s_inventory_registry;
 static od_store_inventory_snapshot_t s_inventory_raw;
 static bool s_inventory_claim_mode;
@@ -472,6 +476,17 @@ static void test_store_inventory(od_reply_t rp)
 
     CASE("LIST advertises SLIDESHOW only on a build with ordered navigation");
     CHECK(((s_reply[3] & OD_STORE_CAP_SLIDESHOW) != 0u) == (OD_STORE_ORDERED_NAV != 0));
+
+#if OD_STORE_RUNTIME_SETTINGS
+    CASE("without independent settings LIST retains the stores and omits ordered playback");
+    s_has_settings = false;
+    STORE_EXCHANGE("\x00\x58\x01\x00\x02", "\x00\x58\x01\x00\x00\x08\x02\x02\x07");
+    STORE_EXCHANGE("\x00\x58\x0F", "\xFF\x58\x02\x0F");
+    STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x06\x10");
+    s_sealed = true;
+    STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x02\x10");
+    s_has_settings = true;
+#endif
 
     CASE("sealed enumeration uses the available ATT reply budget");
     s_sealed = true;

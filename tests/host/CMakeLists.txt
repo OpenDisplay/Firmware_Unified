@@ -680,7 +680,7 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
                 OD_CAP_STORE_WRITE=1)
         endif()
         if(target STREQUAL "nordic_adopt_ordered")
-            target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1)
+            target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1 OD_STORE_RUNTIME_SETTINGS=1)
         endif()
         # The qualified test build's wiring of the action runner into the display queue and the
         # config-write remount; the store adapter and the runner are faked.
@@ -2071,6 +2071,7 @@ function(od_add_esp32_imgstore_test target)
 endfunction()
 
 od_add_esp32_imgstore_test(od_esp32_imgstore_test)
+add_test(NAME esp32_store_profile COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/esp32_store_profile_test.cmake)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
 add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c

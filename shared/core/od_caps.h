@@ -147,6 +147,9 @@
 #if OD_STORE_SLIDESHOW && !OD_CAP_STORE_INVENTORY
 #error "Ordered source preferences require qualified store inventory"
 #endif
+#ifndef OD_STORE_RUNTIME_SETTINGS
+#define OD_STORE_RUNTIME_SETTINGS 0
+#endif
 #ifndef OD_STORE_ORDERED_NAV
 #define OD_STORE_ORDERED_NAV 0
 #endif
