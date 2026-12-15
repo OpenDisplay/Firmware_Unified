@@ -283,6 +283,21 @@ target_include_directories(od_qrcode_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode)
 add_test(NAME qrcode COMMAND od_qrcode_test)
 
+add_executable(od_spake2_test spake2_test.c ${OD_BEARSSL_SOURCES})
+target_include_directories(od_spake2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+add_test(NAME spake2 COMMAND od_spake2_test)
+
+add_executable(od_claim_random_test claim_random_test.c ${OD_CLAIM_RANDOM_SOURCE})
+target_include_directories(od_claim_random_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME claim_random COMMAND od_claim_random_test)
+
+add_executable(od_claim_crypto_test claim_crypto_test.c ${OD_CLAIM_CRYPTO_SOURCES})
+target_include_directories(od_claim_crypto_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_options(od_claim_crypto_test PRIVATE
+    -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update)
+add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
+
 # The BG22 printf family, checked against the host C library. The unit is compiled with its
 # entry points renamed so the host libc stays the reference it is compared with.
 add_library(od_printf_bg22 OBJECT ${CMAKE_CURRENT_LIST_DIR}/../../targets/efr32bg22-slc/od_printf.c)

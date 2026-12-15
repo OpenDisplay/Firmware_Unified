@@ -95,6 +95,25 @@
 
 get_filename_component(OD_SHARED_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
 
+# Isolated claim host tests only. No firmware tier includes these sources.
+set(OD_CLAIM_RANDOM_SOURCE "${OD_SHARED_DIR}/core/od_claim_random.c")
+set(OD_BEARSSL_DIR "${OD_SHARED_DIR}/../third_party/bearssl")
+set(OD_BEARSSL_SOURCES
+    "${OD_BEARSSL_DIR}/src/ec/ec_p256_m31.c"
+    "${OD_BEARSSL_DIR}/src/codec/ccopy.c"
+    "${OD_BEARSSL_DIR}/src/codec/dec32be.c"
+    "${OD_BEARSSL_DIR}/src/codec/enc32be.c"
+    "${OD_BEARSSL_DIR}/src/hash/sha2small.c"
+    "${OD_BEARSSL_DIR}/src/mac/hmac.c"
+    "${OD_BEARSSL_DIR}/src/kdf/hkdf.c"
+)
+
+set(OD_CLAIM_CRYPTO_SOURCES
+    "${OD_SHARED_DIR}/core/od_claim_crypto.c"
+    ${OD_CLAIM_RANDOM_SOURCE}
+    ${OD_BEARSSL_SOURCES}
+)
+
 # ----------------------------------------------------------------------------- source tiers ---
 #
 # The tiers answer ONE question: what must a consumer already have in order to link this source?

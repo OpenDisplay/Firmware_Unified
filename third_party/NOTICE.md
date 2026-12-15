@@ -187,3 +187,15 @@ SDKs. It keeps its own licence:
 A release ships `LICENSE` and `tools/release/NOTICE.md`, the short notice for what the images
 contain; keep the two in step when a vendored tree is added or dropped. Notices for the SDK components are in the SDK sources
 at the pinned versions (docs/TOOLCHAINS.md).
+
+## BearSSL
+
+Thomas Pornin, [BearSSL 0.6](https://www.bearssl.org/bearssl-0.6.tar.gz),
+[MIT licence](bearssl/LICENSE.txt). Archive SHA-256
+`6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`.
+
+The isolated RFC 9382 host test uses the P-256 m31, SHA-256, HMAC,
+HKDF and required codec sources. Only trailing whitespace was stripped.
+The matching `src/config.h`, `src/inner.h`
+and complete `inc/` are required because the internal header includes the public umbrella
+header. No TLS implementation or alternative curve backend is included.
