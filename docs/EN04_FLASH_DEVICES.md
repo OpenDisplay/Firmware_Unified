@@ -160,9 +160,9 @@ or read from the part with 9Fh.
 
 ### Use in this firmware
 
-None. No code or preset refers to P1.01, P1.03, P1.05 or P1.07 as a flash bus. Because the part
-loses power with `PWR_EN`, leaving it unused costs no sleep current. Nothing stored on it survives
-a cycle of `PWR_EN` unless it was programmed while the rail was up.
+The `en04` and `opendisplay-73-color-kit` presets declare U5 in `flash_config` (0x2B).
+They leave `OD_FLASH_FLAG_ENABLED` clear so the generic NOR power-down path cannot drive U5
+while the panel rail is off. Production firmware still uses the XIAO module flash for storage.
 
 ## 4. GT30L32S4W font ROM on the EN04 carrier (U6, not fitted)
 
