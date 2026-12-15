@@ -194,8 +194,14 @@ Thomas Pornin, [BearSSL 0.6](https://www.bearssl.org/bearssl-0.6.tar.gz),
 [MIT licence](bearssl/LICENSE.txt). Archive SHA-256
 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`.
 
-The isolated RFC 9382 host test uses the P-256 m31, SHA-256, HMAC,
-HKDF and required codec sources. Only trailing whitespace was stripped.
+The isolated claim tests use the P-256 m31, SHA-256, HMAC, HKDF and required
+codec sources. Trailing whitespace was stripped.
 The matching `src/config.h`, `src/inner.h`
 and complete `inc/` are required because the internal header includes the public umbrella
 header. No TLS implementation or alternative curve backend is included.
+
+Local erasure patch. `src/inner.h` and `src/codec/ccopy.c` provide a volatile
+byte wipe for local objects. `mac/hmac.c`, `kdf/hkdf.c`, `hash/sha2small.c`
+and `ec/ec_p256_m31.c` clear their stack buffers, local contexts and point
+temporaries after use. The caller still clears its own contexts and outputs.
+This does not guarantee erasure of registers or compiler-generated spills.

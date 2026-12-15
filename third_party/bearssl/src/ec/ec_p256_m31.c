@@ -219,6 +219,7 @@ mul9(uint32_t *d, const uint32_t *a, const uint32_t *b)
 		cc = w >> 30;
 	}
 	d[17] = (uint32_t)cc;
+	BR_WIPE(t);
 }
 
 /*
@@ -290,6 +291,7 @@ square9(uint32_t *d, const uint32_t *a)
 		cc = w >> 30;
 	}
 	d[17] = (uint32_t)cc;
+	BR_WIPE(t);
 }
 
 /*
@@ -494,6 +496,8 @@ mul_f256(uint32_t *d, const uint32_t *a, const uint32_t *b)
 		d[i] = w & 0x3FFFFFFF;
 		z = ARSH(w, 30);
 	}
+	BR_WIPE(t);
+	BR_WIPE(s);
 }
 
 /*
@@ -606,6 +610,8 @@ square_f256(uint32_t *d, const uint32_t *a)
 		d[i] = w & 0x3FFFFFFF;
 		z = ARSH(w, 30);
 	}
+	BR_WIPE(t);
+	BR_WIPE(s);
 }
 
 /*
@@ -632,6 +638,7 @@ reduce_final_f256(uint32_t *d)
 	}
 	cc ^= 1;
 	CCOPY(cc, d, t, sizeof t);
+	BR_WIPE(t);
 	return cc;
 }
 
@@ -735,6 +742,8 @@ p256_to_affine(p256_jacobian *P)
 	 */
 	mul_f256(P->z, P->z, t2);
 	reduce_final_f256(P->z);
+	BR_WIPE(t1);
+	BR_WIPE(t2);
 }
 
 /*
@@ -809,6 +818,10 @@ p256_double(p256_jacobian *Q)
 	square_f256(t4, t3);
 	add_f256(t4, t4, t4);
 	sub_f256(Q->y, Q->y, t4);
+	BR_WIPE(t1);
+	BR_WIPE(t2);
+	BR_WIPE(t3);
+	BR_WIPE(t4);
 }
 
 /*
@@ -921,6 +934,13 @@ p256_add(p256_jacobian *P1, const p256_jacobian *P2)
 	mul_f256(t1, P1->z, P2->z);
 	mul_f256(P1->z, t1, t2);
 
+	BR_WIPE(t1);
+	BR_WIPE(t2);
+	BR_WIPE(t3);
+	BR_WIPE(t4);
+	BR_WIPE(t5);
+	BR_WIPE(t6);
+	BR_WIPE(t7);
 	return ret;
 }
 
@@ -1029,6 +1049,13 @@ p256_add_mixed(p256_jacobian *P1, const p256_jacobian *P2)
 	 */
 	mul_f256(P1->z, P1->z, t2);
 
+	BR_WIPE(t1);
+	BR_WIPE(t2);
+	BR_WIPE(t3);
+	BR_WIPE(t4);
+	BR_WIPE(t5);
+	BR_WIPE(t6);
+	BR_WIPE(t7);
 	return ret;
 }
 
@@ -1089,6 +1116,10 @@ p256_decode(p256_jacobian *P, const void *src, size_t len)
 	memcpy(P->y, ty, sizeof ty);
 	memset(P->z, 0, sizeof P->z);
 	P->z[0] = 1;
+	BR_WIPE(tx);
+	BR_WIPE(ty);
+	BR_WIPE(t1);
+	BR_WIPE(t2);
 	return NEQ(bad, 0) ^ 1;
 }
 
@@ -1161,6 +1192,11 @@ p256_mul(p256_jacobian *P, const unsigned char *x, size_t xlen)
 		x ++;
 	}
 	*P = Q;
+	BR_WIPE(P2);
+	BR_WIPE(P3);
+	BR_WIPE(Q);
+	BR_WIPE(T);
+	BR_WIPE(U);
 }
 
 /*
@@ -1285,6 +1321,7 @@ lookup_Gwin(p256_jacobian *T, uint32_t idx)
 	memcpy(T->y, &xy[9], sizeof T->y);
 	memset(T->z, 0, sizeof T->z);
 	T->z[0] = 1;
+	BR_WIPE(xy);
 }
 
 /*
@@ -1330,9 +1367,12 @@ p256_mulgen(p256_jacobian *P, const unsigned char *x, size_t xlen)
 			CCOPY(bnz & ~qz, &Q, &U, sizeof Q);
 			qz &= ~bnz;
 			bx <<= 4;
+			BR_WIPE(T);
+			BR_WIPE(U);
 		}
 	}
 	*P = Q;
+	BR_WIPE(Q);
 }
 
 static const unsigned char P256_G[] = {
@@ -1390,6 +1430,7 @@ api_mul(unsigned char *G, size_t Glen,
 		p256_to_affine(&P);
 		p256_encode(G, &P);
 	}
+	BR_WIPE(P);
 	return r;
 }
 
@@ -1403,6 +1444,7 @@ api_mulgen(unsigned char *R,
 	p256_mulgen(&P, x, xlen);
 	p256_to_affine(&P);
 	p256_encode(R, &P);
+	BR_WIPE(P);
 	return 65;
 
 	/*
@@ -1460,6 +1502,8 @@ api_muladd(unsigned char *A, const unsigned char *B, size_t len,
 	p256_to_affine(&P);
 	p256_encode(A, &P);
 	r &= ~(z & t);
+	BR_WIPE(P);
+	BR_WIPE(Q);
 	return r;
 }
 

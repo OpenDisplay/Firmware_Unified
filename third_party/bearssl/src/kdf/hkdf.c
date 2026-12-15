@@ -41,6 +41,8 @@ br_hkdf_init(br_hkdf_context *hc, const br_hash_class *digest_vtable,
 	}
 	br_hmac_key_init(&kc, digest_vtable, salt, salt_len);
 	br_hmac_init(&hc->u.hmac_ctx, &kc, 0);
+	BR_WIPE(kc);
+	BR_WIPE(tmp);
 	hc->dig_len = br_hmac_size(&hc->u.hmac_ctx);
 }
 
@@ -60,6 +62,7 @@ br_hkdf_flip(br_hkdf_context *hc)
 	br_hmac_out(&hc->u.hmac_ctx, tmp);
 	br_hmac_key_init(&hc->u.prk_ctx,
 		br_hmac_get_digest(&hc->u.hmac_ctx), tmp, hc->dig_len);
+	BR_WIPE(tmp);
 	hc->ptr = hc->dig_len;
 	hc->chunk_num = 0;
 }
@@ -91,6 +94,7 @@ br_hkdf_produce(br_hkdf_context *hc,
 			br_hmac_update(&hmac_ctx, info, info_len);
 			br_hmac_update(&hmac_ctx, &x, 1);
 			br_hmac_out(&hmac_ctx, hc->buf);
+			BR_WIPE(hmac_ctx);
 			hc->ptr = 0;
 		}
 		clen = hc->dig_len - hc->ptr;

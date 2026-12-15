@@ -49,6 +49,7 @@ process_key(const br_hash_class **hc, void *ks,
 	memset(tmp + key_len, bb, blen - key_len);
 	(*hc)->init(hc);
 	(*hc)->update(hc, tmp, blen);
+	BR_WIPE(tmp);
 	(*hc)->state(hc, ks);
 }
 
@@ -71,6 +72,8 @@ br_hmac_key_init(br_hmac_key_context *kc,
 	}
 	process_key(&hc.vtable, kc->ksi, key, key_len, 0x36);
 	process_key(&hc.vtable, kc->kso, key, key_len, 0x5C);
+	BR_WIPE(hc);
+	BR_WIPE(kbuf);
 }
 
 /* see bearssl.h */
@@ -118,5 +121,7 @@ br_hmac_out(const br_hmac_context *ctx, void *out)
 	dig->update(&hc.vtable, tmp, hlen);
 	dig->out(&hc.vtable, tmp);
 	memcpy(out, tmp, ctx->out_len);
+	BR_WIPE(tmp);
+	BR_WIPE(hc);
 	return ctx->out_len;
 }

@@ -295,7 +295,7 @@ add_executable(od_claim_crypto_test claim_crypto_test.c ${OD_CLAIM_CRYPTO_SOURCE
 target_include_directories(od_claim_crypto_test PRIVATE
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 target_link_options(od_claim_crypto_test PRIVATE
-    -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update)
+    -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update -Wl,--wrap=br_wipe)
 add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
 
 # The BG22 printf family, checked against the host C library. The unit is compiled with its

@@ -883,6 +883,10 @@ void br_ccopy(uint32_t ctl, void *dst, const void *src, size_t len);
 
 #define CCOPY   br_ccopy
 
+/* Clear a complete local object before its lifetime ends. */
+void br_wipe(void *obj, size_t len);
+#define BR_WIPE(obj)   br_wipe(&(obj), sizeof(obj))
+
 /*
  * Compute the bit length of a 32-bit integer. Returned value is between 0
  * and 32 (inclusive).

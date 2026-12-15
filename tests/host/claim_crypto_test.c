@@ -48,6 +48,18 @@ static bool cleared(const void *buf, size_t n)
     return true;
 }
 
+/* Inspect local objects immediately after the real volatile wipe, while
+ * their lifetime is still active. Record only sizes, never contents. */
+static unsigned wipes[513];
+
+void __real_br_wipe(void *, size_t);
+void __wrap_br_wipe(void *obj, size_t n)
+{
+    __real_br_wipe(obj, n);
+    CHECK(n < sizeof wipes / sizeof *wipes && cleared(obj, n));
+    ++wipes[n];
+}
+
 static void clean(void)
 {
     CHECK(cleared(&c, sizeof c));
@@ -113,6 +125,43 @@ static bool share(const struct vector *v)
     uint8_t pa[65];
     decode(pa, 65, v->pA);
     return od_claim_crypto_share(&c, &slot, v->remaining_ms, v->S, v->a, od_span_make(pa, 65));
+}
+
+static void backend_cleanup(void)
+{
+    uint8_t pa[65], pb[65];
+    const struct vector *v = vectors;
+    for (unsigned fail = 0; fail <= 1; ++fail) {
+        CHECK(start());
+        memset(wipes, 0, sizeof wipes);
+        fail_kdf = fail;
+        CHECK(share(v) == !fail);
+        /* The 40-byte password KDF uses two HMAC key setups, one Extract
+         * and two Expand blocks. Count the padded keys and SHA schedules
+         * together (256 bytes), and the PRK, digests and padding (64). */
+        CHECK(wipes[256] == 15 && wipes[64] == 13 && wipes[32] == 6);
+        CHECK(wipes[sizeof(br_hash_compat_context)] == 5);
+        CHECK(wipes[sizeof(br_hmac_key_context)] == 1);
+        CHECK(wipes[sizeof(br_hmac_context)] == 2);
+        od_claim_crypto_abort(&c);
+        clean();
+    }
+    for (unsigned fail = 0; fail <= 1; ++fail) {
+        CHECK(start());
+        decode(pa, 65, v->pA);
+        pa[64] ^= fail;
+        CHECK(od_claim_crypto_share(&c, &slot, v->remaining_ms, v->S, v->a, od_span_make(pa, 65)));
+        CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
+        memset(wipes, 0, sizeof wipes);
+        CHECK(od_claim_crypto_step(&c, pb) == (fail ? OD_CLAIM_CRYPTO_ERROR : OD_CLAIM_CRYPTO_MORE));
+        /* Two scalar multiplications with five local points each, plus
+         * the two muladd operands. Each field product or square clears
+         * both its limb arrays and its 17-word intermediate product. */
+        CHECK(wipes[108] == 12 && wipes[36] != 0);
+        CHECK(wipes[72] != 0 && wipes[72] == wipes[144] && wipes[144] == wipes[136]);
+        od_claim_crypto_abort(&c);
+        clean();
+    }
 }
 
 static void prepare(const struct vector *v)
@@ -342,6 +391,7 @@ static void phases(void)
 
 int main(void)
 {
+    backend_cleanup();
     successes();
     bad_shares();
     altered_context();

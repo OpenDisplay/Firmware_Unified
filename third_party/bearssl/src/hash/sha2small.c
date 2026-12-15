@@ -113,6 +113,7 @@ br_sha2small_round(const unsigned char *buf, uint32_t *val)
 	val[5] += f;
 	val[6] += g;
 	val[7] += h;
+	BR_WIPE(w);
 
 #if 0
 /* obsolete */
@@ -247,6 +248,8 @@ sha2small_out(const br_sha224_context *cc, void *dst, int num)
 	br_enc64be(buf + 56, cc->count << 3);
 	br_sha2small_round(buf, val);
 	br_range_enc32be(dst, val, num);
+	BR_WIPE(buf);
+	BR_WIPE(val);
 }
 
 /* see bearssl.h */

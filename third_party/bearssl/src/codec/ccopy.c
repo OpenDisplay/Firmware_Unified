@@ -42,3 +42,13 @@ br_ccopy(uint32_t ctl, void *dst, const void *src, size_t len)
 		d ++;
 	}
 }
+
+/* see inner.h */
+void
+br_wipe(void *obj, size_t len)
+{
+	volatile unsigned char *p = obj;
+	while (len -- > 0) {
+		*p ++ = 0;
+	}
+}
