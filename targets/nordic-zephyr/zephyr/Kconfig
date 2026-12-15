@@ -27,7 +27,9 @@ config OD_CARRIER_NOR
 	  Builds session control for the EN04 U5 flash on the switched panel
 	  rail: storage shares the rail with the display, the part is restored
 	  after every power-up and parked on every release. Used only when
-	  the loaded config names the EN04. Test builds only.
+	  the loaded config names the EN04 (Seeed type 1) or, with
+	  OD_NORDIC_STORE_QUALIFIED, the 7.3-inch Color Kit (Seeed type 11).
+	  Test builds only.
 
 config OD_NORDIC_STORE_REGISTRY
 	bool "Register the module and EN04 carrier flash as image stores for testing"
@@ -44,7 +46,8 @@ config OD_NORDIC_STORE_QUALIFIED
 	  Adds qualified STORE operations on the module flash and the EN04 U5
 	  flash: adoption and initialization with an ownership mark on the
 	  part, Direct and PIPE uploads, erase, display and the factory-reset
-	  erase. Needs the nRF52840 MCUboot layout. Test builds only.
+	  erase. Also recognizes U5 on the 7.3-inch Color Kit.
+	  Needs the nRF52840 MCUboot layout. Test builds only.
 
 config OD_PLATFORM_NRF54
 	bool
