@@ -395,6 +395,8 @@ void preload()
 
 #if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
 bool fail_mark_read;
+bool fail_raw_probe;
+uint64_t raw_uid;
 
 void production_owner(bool sd)
 {
@@ -429,6 +431,33 @@ void production_owner(bool sd)
             preload();
             assert(od_cmd_flash_take_arm(&owner) == 3);
         }
+    }
+    if (!sd) {
+        // A retained mark on a chip with a UID must stay protected if the next probe fails.
+        expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, RESP_AUTH_REQUIRED});
+        raw_uid = UINT64_C(0x0123456789abcdef);
+        for (unsigned i = 0; i < 8u; ++i) mark.medium[i] = static_cast<uint8_t>(raw_uid >> (8u * i));
+        od_store_mark_encode(&mark, bytes.data());
+        std::copy(bytes.begin(), bytes.end(), flash.begin() + OD_STORE_MARK_PAGE_SIZE);
+        const auto before = flash;
+        for (bool protected_session : {false, true}) {
+            for (const Transfer transfer : {Transfer{false}, Transfer{true, true}}) {
+                fail_raw_probe = false;
+                displayReloadStore();
+                session_protected = true;
+                preload();
+                fail_raw_probe = true;
+                displayReloadStore();
+                session_protected = protected_session;
+                assert(transfer.start() == OD_CMD_NACK && !od_store_storing());
+                assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+                expect(od_cmd_app_flash_preload, {3}, {255, 0x4a});
+                expect(od_cmd_app_flash_erase, {3}, {255, 0x49});
+                expect(od_cmd_app_flash_erase, {255}, {255, 0x49});
+                assert(flash == before);
+            }
+        }
+        fail_raw_probe = false;
     }
     for (bool unreadable : {false, true}) {
         if (sd) card.files.at(OD_STORE_MARK_FILE).fail_disk_read = unreadable;
@@ -2911,6 +2940,10 @@ bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
     *out = {};
 #if OD_CAP_STORE_DISPLAY
     if (!raw_media) return false;
+#else
+    if (fail_raw_probe) return false;
+    out->has_flash_uid = raw_uid != 0u;
+    out->flash_uid = raw_uid;
 #endif
     out->start = partition.address;
     out->length = partition.size;

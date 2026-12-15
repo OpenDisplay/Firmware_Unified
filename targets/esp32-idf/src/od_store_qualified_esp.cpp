@@ -377,6 +377,7 @@ uint8_t hold(const od_store_binding_t *binding, uint64_t proof, Hold kind, od_sd
         // An erase excludes transfers and display work on any medium.
         if (kind == Hold::Erase && od_sd_esp_panel_owns_bus()) return OD_ERR_STORE_BUSY;
         if (!raw_evidence(evidence) || !same_evidence(evidence, at.evidence)) {
+            at.legacy_mark = OD_LEGACY_MARK_UNPROVEN;
             retire(location);
             return OD_ERR_STORE_STALE;
         }

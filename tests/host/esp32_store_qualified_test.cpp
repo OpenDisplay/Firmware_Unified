@@ -1060,6 +1060,22 @@ static void test_raw_mark()
     assert(raw.state == OD_STORE_STATE_AVAILABLE);
     assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
 
+    // A failed identity probe under a lease invalidates legacy admission as well as the proof.
+    probe_fails = true;
+    od_store_write_lease_t lease = {};
+    assert(od_store_write_app_acquire(binding(OD_STORE_ESP_PARTITION_ID), raw.proof, &lease) ==
+           OD_ERR_STORE_STALE);
+    assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNPROVEN);
+    reload(false);
+    assert(od_store_adopt_app_legacy_mark(true) == OD_LEGACY_MARK_UNPROVEN);
+    const auto unknown = snapshot(OD_STORE_ESP_PARTITION_ID);
+    assert(unknown.state == OD_STORE_STATE_UNKNOWN && unknown.proof == 0u);
+    assert(!od_store_esp_begin_legacy(0, 8, 2, OD_COLOR_SCHEME_MONO, sizeof frame, true));
+    probe_fails = false;
+    const auto recovered = snapshot(OD_STORE_ESP_PARTITION_ID);
+    assert(recovered.state == OD_STORE_STATE_AVAILABLE && recovered.proof != raw.proof);
+    assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
+
     // A later mark for another device takes over; ADOPT then programs the page above it.
     od_store_mark_t other = mark;
     other.device[0] ^= 0xffu;

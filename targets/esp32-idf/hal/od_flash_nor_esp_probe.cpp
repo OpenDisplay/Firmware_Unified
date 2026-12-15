@@ -44,6 +44,19 @@ bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
     uint8_t byte;
     if (esp_partition_read(partition, 0, &byte, sizeof byte) != ESP_OK) return false;
 
+    // Only an explicitly unsupported UID permits the fixed-part identity without it.
+    uint64_t uid;
+    const esp_err_t result = esp_flash_read_unique_chip_id(chip, &uid);
+    if (result != ESP_ERR_NOT_SUPPORTED) {
+        uint64_t again;
+        if (result != ESP_OK || esp_flash_read_unique_chip_id(chip, &again) != ESP_OK ||
+            uid != again || uid == 0u || uid == UINT64_MAX) {
+            return false;
+        }
+        out->flash_uid = uid;
+        out->has_flash_uid = true;
+    }
+
     out->start = partition->address;
     out->length = partition->size;
     out->capacity = capacity;
@@ -57,13 +70,5 @@ bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
         out->board_mac_len = ieee_mac_len == 8u ? 8u : 6u;
     }
 
-    uint64_t uid;
-    uint64_t again;
-    if (esp_flash_read_unique_chip_id(chip, &uid) == ESP_OK &&
-        esp_flash_read_unique_chip_id(chip, &again) == ESP_OK && uid == again &&
-        uid != 0u && uid != UINT64_MAX) {
-        out->flash_uid = uid;
-        out->has_flash_uid = true;
-    }
     return true;
 }
