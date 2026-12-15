@@ -9,7 +9,8 @@
  * consent or adoption, and none brings an earlier incarnation back. */
 #include "nordic_store_fakes.inc"
 
-#include "od_flash_record.h"
+#include "od_cfg_index.h"
+#include "od_flash_reload.h"
 #include "od_hal_crypto.h"
 #include "od_store_adopt.h"
 #include "od_store_mark.h"
@@ -976,28 +977,87 @@ static void after_factory_reset(void)
     CHECK(isolated());
 }
 
+/* NVM supplies the same packet stream with or without the disabled U5 declaration. */
+static uint8_t stored_board;
+static bool stored_flash;
+
+bool initConfigStorage(void) { return true; }
+
+bool loadConfig(uint8_t *data, uint32_t *len)
+{
+    const struct SystemConfig system = { .pwr_pin = RAIL };
+    const struct ManufacturerData board_data = { .manufacturer_id = 1u, .board_type = stored_board };
+    const struct DisplayConfig display = {
+        .pixel_width = 800u, .pixel_height = 480u, .color_scheme = OD_COLOR_SCHEME_BWGBRY
+    };
+    const struct FlashConfig flash = {
+        .bus_instance = 0xFFu, .flags = 0u, .mosi_pin = MOSI, .sck_pin = SCK, .cs_pin = CS,
+        .power_pin = RAIL, .power_active = 1u, .miso_pin = MISO, .wp_pin = 0xFFu, .hold_pin = 0xFFu
+    };
+    const struct { uint8_t id; const void *body; size_t size; } packets[] = {
+        { OD_PKT_SYSTEM, &system, sizeof system },
+        { OD_PKT_MANUFACTURER, &board_data, sizeof board_data },
+        { OD_PKT_DISPLAY, &display, sizeof display },
+        { OD_PKT_FLASH, &flash, sizeof flash },
+    };
+    size_t n = 3u;
+    if (*len < n + 2u) {
+        return false;
+    }
+    data[2] = 1u;
+    for (unsigned i = 0; i < (stored_flash ? 4u : 3u); ++i) {
+        if (*len < n + packets[i].size + 4u) {
+            return false;
+        }
+        data[n++] = 0u;
+        data[n++] = packets[i].id;
+        memcpy(data + n, packets[i].body, packets[i].size);
+        n += packets[i].size;
+    }
+    *len = n + 2u;
+    data[0] = (uint8_t)*len;
+    data[1] = (uint8_t)(*len >> 8);
+    const uint16_t crc = od_config_tlv_crc16(od_span_make(data, n));
+    data[n] = (uint8_t)crc;
+    data[n + 1u] = (uint8_t)(crc >> 8);
+    return true;
+}
+
 static void preset_upgrade(uint8_t board_type)
 {
     od_store_inventory_snapshot_t m, c;
     od_store_slot_t slot;
+    static uint8_t image[800u * 480u / 2u];
+    uint64_t proof = 0u;
 
     CASE("an old config, the U5 preset and an old-host rewrite preserve the legacy image");
     board();
-    cfg.manufacturer_data.board_type = board_type;
-    const uint32_t digest = module_upload(0u, 0x52u);
+    stored_board = board_type;
+    stored_flash = false;
+    module_unmount();
+    CHECK(loadGlobalConfig(&cfg));
+    const uint32_t identity = od_cfg_frame_identity(&cfg.displays[0]);
+    CHECK(od_imgstore_mount(&module_pins, identity, sizeof image));
+    od_flash_store_mounted();
+    memset(image, 0x52, sizeof image);
+    CHECK(od_flash_store_begin(0u, 800u, 480u, OD_COLOR_SCHEME_BWGBRY, sizeof image));
+    CHECK(od_store_write(image, sizeof image) && od_flash_store_finish());
+    const uint32_t digest = od_imgstore_crc32(0u, image, sizeof image);
+    module_unmount();
     memset(u5_mem, 0xFF, sizeof u5_mem);
     keep();
-    cfg.flash_configs[0] = (struct FlashConfig){
-        .bus_instance = 0xFFu, .flags = 0u, .mosi_pin = MOSI, .sck_pin = SCK, .cs_pin = CS,
-        .power_pin = RAIL, .power_active = 1u, .miso_pin = MISO, .wp_pin = 0xFFu, .hold_pin = 0xFFu
-    };
     for (unsigned pass = 0u; pass < 3u; ++pass) {
-        cfg.flash_config_count = pass == 1u ? 1u : 0u;
-        CHECK(od_nor_record_select(cfg.flash_configs, cfg.flash_config_count, NULL) == NULL);
+        stored_flash = pass == 1u;
         reset_counts();
-        reboot(IDENTITY);
+        mode[CS] = mode[SCK] = mode[MISO] = mode[MOSI] = MODE_OUT;
+        od_flash_reload_config(&cfg);
+        CHECK(cfg.loaded && cfg.flash_config_count == (stored_flash ? 1u : 0u));
+        CHECK(od_cfg_frame_identity(&cfg.displays[0]) == identity);
+        CHECK(flash_powerdowns == 0u && carrier_parked());
         CHECK(od_store_registry_legacy(od_store_inventory_app_registry())->id == OD_STORE_NORDIC_MODULE_ID);
         CHECK(info(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_READ_ONLY);
+        CHECK(m.proof != 0u && (pass == 0u || m.proof == proof));
+        proof = m.proof;
         CHECK(list(OD_STORE_NORDIC_MODULE_ID, m.proof, 0u, 1u, &slot) == 0u);
         CHECK(slot.state == OD_SLOT_VALID && slot.digest == digest);
         CHECK(u5_commands == 0u && rail_rises == 0u);
@@ -1006,8 +1066,19 @@ static void preset_upgrade(uint8_t board_type)
         CHECK(mod_mutations == 0u && u5_mutations == 0u && module_untouched() && u5_untouched());
         CHECK(!rail_on && carrier_parked() && isolated());
     }
-    CHECK(initialize(OD_STORE_NORDIC_CARRIER_ID) != 0u);
-    CHECK(module_untouched() && !u5_untouched() && isolated());
+    const uint64_t carrier = initialize(OD_STORE_NORDIC_CARRIER_ID);
+    CHECK(carrier != 0u && module_untouched() && !u5_untouched() && isolated());
+    keep();
+    for (unsigned pass = 0u; pass < 2u; ++pass) {
+        stored_flash = pass == 0u;
+        reset_counts();
+        od_flash_reload_config(&cfg);
+        CHECK(cfg.loaded && cfg.flash_config_count == (stored_flash ? 1u : 0u));
+        CHECK(info(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.proof == proof);
+        CHECK(available(OD_STORE_NORDIC_CARRIER_ID, carrier));
+        CHECK(rail_rises == 0u && u5_commands == 0u && flash_powerdowns == 0u);
+        CHECK(module_untouched() && u5_untouched() && clean() && isolated());
+    }
 }
 
 int main(void)
