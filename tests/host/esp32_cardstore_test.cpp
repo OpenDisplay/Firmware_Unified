@@ -97,12 +97,6 @@ size_t internal_available, psram_available;
 unsigned frame_allocations, slot_completions;
 bool fault_after_panel_draw;
 bool radio_retry;
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
-// Each mount first looks for the card's ownership mark file: one more FatFs call.
-constexpr unsigned kMarkCalls = 1u;
-#else
-constexpr unsigned kMarkCalls = 0u;
-#endif
 // Commands arrive in a protected session: an adopted legacy store refuses PRELOAD otherwise.
 bool session_protected;
 bool no_partition, fail_partition_erase;
@@ -112,7 +106,6 @@ unsigned frame_releases, panel_aborts, refresh_attempts;
 enum class SlotPanelFault { None, Stage, Refresh };
 SlotPanelFault slot_panel_fault;
 unsigned boot_draws;
-unsigned reset_warnings;
 unsigned draws, cfg_saves;
 unsigned draw_starts;
 bool wake_request, wake_slot;
@@ -176,6 +169,9 @@ void setup()
     od_slideshow_reset();
     displayDropPendingSlot();
     reset();
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+    guard_enabled = true;
+#endif
     no_partition = fail_partition_erase = false;
     fail_partition_header_read = false;
     raw_spi_open = upload_touch_suspended = false;
@@ -192,7 +188,7 @@ void setup()
     wake_request = wake_slot = false;
     action_stats = {};
     action_stats.tables = 1u;
-    draws = boot_draws = reset_warnings = cfg_saves = watchdog_feeds = 0;
+    draws = boot_draws = cfg_saves = watchdog_feeds = 0;
     draw_starts = frame_allocations = slot_completions = 0;
     internal_available = psram_available = 1024 * 1024;
     flash.fill(0xff);
@@ -285,7 +281,7 @@ void list()
     put(slot3, reserved);
     assert(state(3) == OD_SLOT_VALID);
 
-    fail_call = call_count + kMarkCalls + 2;  // Slot 0 is absent, and the following stat fails.
+    fail_call = call_count + 2;  // Slot 0 is absent, and the following stat fails.
     assert(command(od_cmd_app_flash_list) == OD_CMD_OK);
     assert(replies.back().size() == 9 && replies.back()[2] == 1);
     idle();
@@ -687,10 +683,12 @@ void erase_magic()
             assert(!card.files.count(slot3) && card.files.count(slot4));
             put(slot3, protected_image(OD_ODF2_MAGIC, 4u));
             expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+            assert(!card.files.count(slot3) && !card.files.count(slot4));
         } else {
-            assert(od_store_esp_erase_partition() && reset_warnings == 0);
+            assert(od_store_esp_erase_partition());
+            assert(card.files.count(slot3) && card.files.count(slot4));
+            assert(card.files.at(slot3).read_only && card.files.at(slot4).read_only);
         }
-        assert(!card.files.count(slot3) && !card.files.count(slot4));
         assert(card.files.at(notes).data == protected_image(OD_ODF2_MAGIC, 4u));
         idle();
     }
@@ -805,11 +803,10 @@ void guard_transfer_loss()
     }
 }
 
-enum class GuardErase { Slot, All, Reset };
+enum class GuardErase { Slot, All };
 
 bool erase_request(GuardErase intent)
 {
-    if (intent == GuardErase::Reset) return od_store_esp_erase_partition();
     return command(od_cmd_app_flash_erase,
                    {static_cast<uint8_t>(intent == GuardErase::Slot ? 3u : 0xffu)}) == OD_CMD_OK;
 }
@@ -817,13 +814,13 @@ bool erase_request(GuardErase intent)
 void guard_erase_loss()
 {
     constexpr char slot7[] = "/OD/007.ODF";
-    for (auto intent : {GuardErase::Slot, GuardErase::All, GuardErase::Reset}) {
+    for (auto intent : {GuardErase::Slot, GuardErase::All}) {
         guard_setup(true);
         put(slot7, image());
         assert(erase_request(intent));
         assert(card.files.count(slot3) == 0u);
         assert(card.files.count(slot7) == (intent == GuardErase::Slot ? 1u : 0u));
-        assert(card.files.count("/OD") == (intent == GuardErase::Reset ? 0u : 1u));
+        assert(card.files.count("/OD") == 1u);
         assert(discards == 0u);
         idle();
         const auto clean = calls;
@@ -837,15 +834,12 @@ void guard_erase_loss()
             Volume other = replacement_card();
             replacement = &other;
             loss_call = static_cast<unsigned>(fail + 1u);
-            flash.back() = 0u;
             assert(!erase_request(intent));
             assert(calls.at(fail) == clean.at(fail));
-            if (intent == GuardErase::Reset) assert(flash.back() == 0xff);
             assert(mounts == mount_count);
             guard_discarded(fail + 1u);
             assert((other.files.at(slot3).data == Bytes{0x91, 0x27, 0x4d}));
             assert(other.files.at(slot3).read_only && other.files.size() == 2);
-            assert(reset_warnings == (intent == GuardErase::Reset ? 1u : 0u));
         }
 
         // FatFs can swallow the failed secondary FAT or FSInfo write and return FR_OK.
@@ -856,7 +850,6 @@ void guard_erase_loss()
             ignored_unlink_error_call = static_cast<unsigned>(fail + 1u);
             assert(!erase_request(intent));
             guard_discarded(fail + 1u);
-            assert(reset_warnings == (intent == GuardErase::Reset ? 1u : 0u));
         }
 
         guard_setup(true);
@@ -1462,7 +1455,7 @@ void remount()
         put(slot3, image(replacement));
         assert(od_slideshow_step(effect));
         assert(displaySlotPending() && od_slideshow_cursor() == 3 && mounts == mount_count + 2);
-        std::vector<std::string> expected_calls(kMarkCalls, "stat");
+        std::vector<std::string> expected_calls;
         expected_calls.insert(expected_calls.end(), {"stat", "open", "read", "close"});
         assert(unchanged_calls == expected_calls);
         idle();
@@ -1704,7 +1697,7 @@ void conflict_reload()
             // Model the physical adapter's refusal to open a conflicting socket.
             card.usable = false;
             flash.front() = 0;
-            assert(!od_store_esp_erase_partition());
+            assert(od_store_esp_erase_partition());
             assert(flash.front() == 0xff && call_count == calls_before);
             assert(card.files.at(slot3).data == file);
             card.usable = true;
@@ -1781,6 +1774,7 @@ void reset_store()
     put("/OD/239.ODF", {1});
     put("/OD/240.ODF", {2});
     put("/OD/NOTES.TXT", {3});
+    put("/OD/OWNER.ODM", {4});
     expect(od_cmd_app_flash_preload, {7}, {0, 0x4a, 7});
     const Transfer direct{false};
     assert(direct.start() == OD_CMD_OK);
@@ -1795,72 +1789,34 @@ void reset_store()
     assert((replies.back() == Bytes{255, 0x70, OD_ERR_STORE_FAILED, 0}));
     idle();
 
-    flash.fill(0);
-    assert(od_store_esp_erase_partition());
-    assert(std::all_of(flash.begin(), flash.end(), [](uint8_t v) { return v == 0xff; }));
-    assert(card.files.size() == 3 && card.files.count("/OD/NOTES.TXT") &&
-           card.files.count("/OD/240.ODF"));
-    card.files.erase("/OD/NOTES.TXT");
-    card.files.erase("/OD/240.ODF");
-    put(slot3, image());
-    inserted = nullptr;
-    assert(od_store_esp_erase_partition() && card.files.count(slot3));
-    inserted = &card;
-    assert(od_store_esp_erase_partition() && card.files.empty());
-    card.files["/OD"] = {{17}, false};
-    assert(od_store_esp_erase_partition() && card.files.at("/OD").data == Bytes{17});
-
-    put(slot3, image());
-    put("/OD/007.ODF", image());
-    fail_call = call_count + kMarkCalls + 3;  // Fail unlink of slot 3.
-    flash.back() = 0;
-    assert(!od_store_esp_erase_partition());
-    assert(card.files.count(slot3) && !card.files.count("/OD/007.ODF") && flash.back() == 0xff);
-    idle();
-
-    setup();
-    no_partition = true;
-    put(slot3, image());
-    card.usable = false;
-    assert(!od_store_esp_erase_partition() && card.files.count(slot3));
-    idle();
-    card.no_filesystem = true;
-    assert(od_store_esp_erase_partition() && card.files.count(slot3));
-    idle();
-    inserted = nullptr;
-    assert(od_store_esp_erase_partition());
-    idle();
-    inserted = &card;
-    card.usable = true;
-    card.no_filesystem = false;
-    assert(od_store_esp_erase_partition() && card.files.empty());
-    idle();
-    no_partition = false;
-    fail_partition_erase = true;
-    put(slot3, image());
-    assert(!od_store_esp_erase_partition() && card.files.empty());
-    idle();
-
-    setup();
-    put(slot3, image());
-    put("/OD/007.ODF", image());
-    card.mount_read_failed = true;
-    const bool erased = od_store_esp_erase_partition();
-    assert(card.files.empty() && !erased && reset_warnings == 1);
-    idle();
-
-    for (const bool directory_only : {false, true}) {
-        setup();
-        put(slot3, image());
-        if (directory_only) card.files.erase(slot3);
-        // FatFs can ignore a failed secondary FAT or FSInfo write during unlink.
-        ignored_unlink_error_call = call_count + kMarkCalls + (directory_only ? 4 : 3);
-        assert(!od_store_esp_erase_partition());
-        assert(card.files.empty() && reset_warnings == 1u);
-        idle();
+    const auto files = card.files;
+    const auto preserved = [&]() {
+        assert(card.files.size() == files.size());
+        for (const auto &[path, file] : files) {
+            const auto &actual = card.files.at(path);
+            assert(actual.data == file.data && actual.read_only == file.read_only &&
+                   actual.directory == file.directory);
+        }
+    };
+    const unsigned before_mounts = mounts, before_calls = call_count;
+    for (const bool present : {true, false}) {
+        inserted = present ? &card : nullptr;
+        flash.fill(0);
         assert(od_store_esp_erase_partition());
+        assert(std::all_of(flash.begin(), flash.end(), [](uint8_t v) { return v == 0xff; }));
+        assert(mounts == before_mounts && call_count == before_calls);
+        preserved();
         idle();
     }
+    inserted = &card;
+    no_partition = true;
+    assert(od_store_esp_erase_partition());
+    no_partition = false;
+    fail_partition_erase = true;
+    assert(!od_store_esp_erase_partition());
+    assert(mounts == before_mounts && call_count == before_calls);
+    preserved();
+    idle();
 }
 
 void shutdown_failure()
@@ -1980,41 +1936,32 @@ void erase_read_only()
     direct.end(0x73);
     assert(state(3) == OD_SLOT_VALID && !card.files.at(slot3).read_only);
 
-    for (bool reset : {false, true}) {
+    setup();
+    put(slot3, image());
+    card.files.at("/OD").read_only = true;
+    expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+    assert(card.files.size() == 1 && card.files.at("/OD").read_only);
+    idle();
+
+    for (unsigned fail : {0u, 3u, 4u}) { // No failure, f_chmod failure, f_unlink failure.
         setup();
         put(slot3, image());
-        card.files.at("/OD").read_only = true;
-        if (reset) {
-            assert(od_store_esp_erase_partition() && reset_warnings == 0);
+        put("/OD/007.ODF", image());
+        put("/OD/NOTES.TXT", {0x77});
+        for (auto &entry : card.files) {
+            if (!entry.second.directory) entry.second.read_only = true;
+        }
+        if (fail != 0u) fail_call = call_count + fail;
+        if (fail) {
+            expect(od_cmd_app_flash_erase, {255}, {255, 0x49});
         } else {
             expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
         }
-        assert(card.files.size() == 1 && card.files.at("/OD").read_only);
+        assert(card.files.count(slot3) == (fail ? 1u : 0u));
+        if (fail != 0u) assert(card.files.at(slot3).read_only == (fail == 3u));
+        assert(!card.files.count("/OD/007.ODF"));
+        assert(card.files.at("/OD/NOTES.TXT").read_only);
         idle();
-
-        for (unsigned fail : {0u, 3u, 4u}) { // No failure, f_chmod failure, f_unlink failure.
-            setup();
-            put(slot3, image());
-            put("/OD/007.ODF", image());
-            put("/OD/NOTES.TXT", {0x77});
-            for (auto &entry : card.files) {
-                if (!entry.second.directory) entry.second.read_only = true;
-            }
-            if (fail != 0u) fail_call = call_count + fail;
-            if (reset) {
-                assert(od_store_esp_erase_partition() == !fail);
-                assert(reset_warnings == (fail != 0u ? 1u : 0u));
-            } else if (fail) {
-                expect(od_cmd_app_flash_erase, {255}, {255, 0x49});
-            } else {
-                expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
-            }
-            assert(card.files.count(slot3) == (fail ? 1u : 0u));
-            if (fail != 0u) assert(card.files.at(slot3).read_only == (fail == 3u));
-            assert(!card.files.count("/OD/007.ODF"));
-            assert(card.files.at("/OD/NOTES.TXT").read_only);
-            idle();
-        }
     }
 }
 
@@ -2209,6 +2156,39 @@ void qualified_setup()
     expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, RESP_AUTH_REQUIRED});
     session_protected = true;
     idle();
+}
+
+void qualified_legacy_owner()
+{
+    for (bool all : {false, true}) {
+        qualified_setup();
+        card.files.at(OD_STORE_MARK_FILE).fail_read = true;
+        session_protected = false;
+        const uint8_t slot = all ? 0xffu : 3u;
+        expect(od_cmd_app_flash_erase, {slot}, {0, 0x49, RESP_AUTH_REQUIRED});
+        assert(card.files.at(slot3).data == image() && intents.back() == od_sd_mount_intent::Modify);
+        expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, RESP_AUTH_REQUIRED});
+        session_protected = true;
+        expect(od_cmd_app_flash_erase, {slot}, {0, 0x49, slot});
+        assert(!card.files.count(slot3) && card.files.count(OD_STORE_MARK_FILE) == 1u);
+        idle();
+    }
+
+    for (const Transfer transfer : {Transfer{false}, Transfer{true, true}}) {
+        qualified_setup();
+        card.files.at(OD_STORE_MARK_FILE).fail_read = true;
+        preload();
+        session_protected = false;
+        assert(transfer.start() == OD_CMD_NACK && intents.back() == od_sd_mount_intent::Upload);
+        assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+        assert(card.files.at(slot3).data == image() && !transaction());
+        session_protected = true;
+        preload();
+        assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+        transfer.end(0x73u);
+        assert(state(3u) == OD_SLOT_VALID && card.files.count(OD_STORE_MARK_FILE) == 1u);
+        idle();
+    }
 }
 
 uint8_t queue_display(uint8_t slot)
@@ -2990,6 +2970,7 @@ int main(int argc, char **argv)
     else if (test == "display_heap") display_heap();
     else if (test == "slideshow_heap") slideshow_heap();
 #if OD_CAP_STORE_DISPLAY
+    else if (test == "qualified_legacy_owner") qualified_legacy_owner();
     else if (test == "qualified_display") qualified_display();
     else if (test == "qualified_display_swap") qualified_display_swap();
     else if (test == "qualified_draw_removal") qualified_draw_removal();
@@ -3279,13 +3260,7 @@ od_display_rc_t od_display_begin_partial(uint16_t, uint16_t, uint16_t, uint16_t,
     std::abort();
 }
 void od_log_flush() {}
-void _od_log(int level, const char *fmt, ...)
-{
-    if (std::strcmp(fmt, "factory reset: SD slot erase incomplete") == 0) {
-        assert(level == OD_LOG_WARN);
-        ++reset_warnings;
-    }
-}
+void _od_log(int, const char *, ...) {}
 
 void od_log_hex_line(char *, size_t, const char *, const uint8_t *, uint16_t) {}
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *, od_span_t) { std::abort(); }

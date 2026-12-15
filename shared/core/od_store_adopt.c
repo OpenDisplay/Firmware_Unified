@@ -46,15 +46,18 @@ uint8_t od_store_adopt(const od_store_binding_t *binding, uint64_t proof, bool t
         goto cleanup;
     }
     error = od_store_adopt_app_mark(binding, mark);
-    if (error == 0u) {
-        *new_proof = lease.next_proof;
-    } else {
+    if (error != 0u) {
         *uncertain = error == OD_ERR_STORE_IO;
         nonce = 0u;
     }
 
 cleanup:
-    od_store_adopt_app_finish(binding, nonce, *uncertain || error == OD_ERR_STORE_STALE);
+    if (!od_store_adopt_app_finish(binding, nonce, *uncertain || error == OD_ERR_STORE_STALE)) {
+        *uncertain |= nonce != 0u;
+        error = OD_ERR_STORE_STALE;
+    } else if (error == 0u) {
+        *new_proof = lease.next_proof;
+    }
     return error;
 }
 
@@ -104,10 +107,7 @@ uint8_t od_store_initialize(const od_cmd_ctx_t *ctx, const od_store_binding_t *b
      * rediscovery and fresh consent: the format sector is erased first, so a cut leaves no
      * earlier mark behind. */
     *uncertain = true;
-    if (od_store_initialize_app_format(binding, &lease, scrub, mark) == 0u) {
-        *uncertain = false;
-        *new_proof = lease.next_proof;
-    } else {
+    if (od_store_initialize_app_format(binding, &lease, scrub, mark) != 0u) {
         error = OD_ERR_STORE_IO;
         nonce = 0u;
     }
@@ -116,7 +116,13 @@ cleanup:
     if (error != 0u) {
         nonce = 0u;
     }
-    od_store_initialize_app_finish(binding, nonce, *uncertain || error == OD_ERR_STORE_STALE);
+    if (!od_store_initialize_app_finish(binding, nonce, error != 0u &&
+                                        (*uncertain || error == OD_ERR_STORE_STALE))) {
+        error = OD_ERR_STORE_STALE;
+    } else if (error == 0u) {
+        *uncertain = false;
+        *new_proof = lease.next_proof;
+    }
     return error;
 }
 #endif /* OD_CAP_STORE_INITIALIZE */

@@ -973,12 +973,12 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
     }
     note_spi_ready();
 #if OD_SD_TRANSACTION_GUARD
-    if (mount->guarded) {
-        if (!read_cid(*mount, mount->cid)) {
+    if (qualified) {
+        mount->identified = read_cid(*mount, mount->cid);
+        if (mount->guarded && !mount->identified) {
             poison(*mount);
             goto cleanup;
         }
-        mount->identified = true;
     }
 #endif
 
@@ -1131,18 +1131,25 @@ bool od_sd_esp_lease_latch_release()
 
 bool od_sd_esp_card_identity(uint8_t (&id)[16])
 {
-    if (s_mount == nullptr || s_mount->lost || s_mount->io_failed) return false;
-    // The decoded CID without its CRC. The leading tag keeps an all-zero CID a valid identity.
-    const auto &cid = s_mount->card.cid;
-    id[0] = 'S';
-    id[1] = static_cast<uint8_t>(cid.mfg_id);
-    id[2] = static_cast<uint8_t>(cid.oem_id >> 8);
-    id[3] = static_cast<uint8_t>(cid.oem_id);
-    std::memcpy(id + 4, cid.name, 5u);
-    id[9] = static_cast<uint8_t>(cid.revision);
-    for (unsigned i = 0; i < 4u; ++i) id[10 + i] = static_cast<uint8_t>(cid.serial >> (8u * i));
-    id[14] = static_cast<uint8_t>(cid.date);
-    id[15] = static_cast<uint8_t>(cid.date >> 8);
+    if (s_mount == nullptr || !s_mount->identified || s_mount->lost || s_mount->io_failed) {
+        return false;
+    }
+    std::memcpy(id, s_mount->cid, sizeof id);
+    return true;
+}
+
+bool od_sd_esp_recheck_mark_read()
+{
+    if (s_mount == nullptr || s_mount->guarded || s_mount->transaction || !s_mount->identified ||
+        s_mount->lost || !od_sd_esp_mounted_present()) {
+        return false;
+    }
+    alignas(4) uint8_t observed[16] = {};
+    if (!read_cid(*s_mount, observed) || std::memcmp(observed, s_mount->cid, sizeof observed) != 0 ||
+        card_detect_lost()) {
+        return false;
+    }
+    s_mount->io_failed = false;
     return true;
 }
 #endif

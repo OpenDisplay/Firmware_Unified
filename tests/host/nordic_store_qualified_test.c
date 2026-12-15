@@ -438,14 +438,18 @@ static void marks(void)
 
     CASE("legacy access counts as adopted only while the module carries our mark");
     board();
-    CHECK(!od_store_adopt_app_legacy_adopted());
-    CHECK(adopt(OD_STORE_NORDIC_CARRIER_ID) != 0u && !od_store_adopt_app_legacy_adopted());
-    CHECK(adopt(OD_STORE_NORDIC_MODULE_ID) != 0u && od_store_adopt_app_legacy_adopted());
-    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_adopted());
+    CHECK(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNADOPTED);
+    CHECK(adopt(OD_STORE_NORDIC_CARRIER_ID) != 0u && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNADOPTED);
+    CHECK(adopt(OD_STORE_NORDIC_MODULE_ID) != 0u && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
     dev_uid[0] ^= 0x01u;
-    CHECK(module_mount(IDENTITY, FRAME) && !od_store_adopt_app_legacy_adopted());
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNADOPTED);
     dev_uid[0] ^= 0x01u;
-    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_adopted());
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
+    fail_mark_reads = true;
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNREADABLE);
+    fail_mark_reads = false;
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
 }
 
 static void unadopted_offers_adopt_only(void)
@@ -468,6 +472,13 @@ static void unadopted_offers_adopt_only(void)
     CHECK(od_store_write_app_acquire(binding(OD_STORE_NORDIC_CARRIER_ID), c.proof + 99u,
                                      &lease) == OD_ERR_STORE_STALE);
     CHECK(module_untouched() && u5_untouched());
+}
+
+static void busy_after_adopt_mark(void)
+{
+    if (u5_spi_programs != 0u) {
+        u5_busy = true;
+    }
 }
 
 static void adoption(void)
@@ -525,6 +536,35 @@ static void adoption(void)
         CHECK(module_mount(IDENTITY, FRAME));
         u5_uid[7] ^= 0x10u;
     }
+
+    CASE("mark-page I/O fails ADOPT before a page is written");
+    board();
+    keep();
+    const uint8_t ids[] = { OD_STORE_NORDIC_MODULE_ID, OD_STORE_NORDIC_CARRIER_ID };
+    for (size_t i = 0u; i < sizeof ids; ++i) {
+        uint64_t fresh = UINT64_MAX;
+        bool uncertain = true;
+        CHECK(snap(ids[i], &c) == 0u && c.proof != 0u);
+        fail_mark_reads = true;
+        CHECK(od_store_adopt(binding(ids[i]), c.proof, true, true, &fresh, &uncertain) ==
+              OD_ERR_STORE_IO);
+        fail_mark_reads = false;
+        CHECK(fresh == 0u && !uncertain && module_untouched() && u5_untouched() && isolated());
+    }
+
+    CASE("carrier ADOPT retires the proof when release fails after writing the mark");
+    board();
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.proof != 0u);
+    uint64_t fresh = UINT64_MAX;
+    bool uncertain = false;
+    on_u5_pin_command = busy_after_adopt_mark;
+    CHECK(od_store_adopt(binding(OD_STORE_NORDIC_CARRIER_ID), c.proof, true, true, &fresh,
+                         &uncertain) == OD_ERR_STORE_STALE);
+    on_u5_pin_command = NULL;
+    CHECK(fresh == 0u && uncertain && od_carrier_nor_state() == OD_CARRIER_NOR_IN_RECOVERY);
+    u5_busy = false;
+    od_carrier_nor_service();
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_AVAILABLE);
 
     CASE("a different part at the same place is not the adopted store");
     board();
@@ -959,7 +999,7 @@ static void factory_reset(void)
     CHECK(!rail_on && carrier_parked());
 
     CASE("after the reset the module layout is unmounted and neither part reads adopted");
-    CHECK(!od_store_status()->mounted && !od_store_adopt_app_legacy_adopted());
+    CHECK(!od_store_status()->mounted && od_store_adopt_app_legacy_mark(false) != OD_LEGACY_MARK_ADOPTED);
     CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state != OD_STORE_STATE_AVAILABLE);
     CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state != OD_STORE_STATE_AVAILABLE);
 

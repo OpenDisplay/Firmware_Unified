@@ -6,9 +6,6 @@
 #include "od_cmd.h"
 #include "od_color.h"
 #include "od_span.h"
-#if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
-#include "od_imgstore.h"
-#endif
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,16 +45,6 @@ void od_xfer_adopt_store(const od_reply_t *owner, const od_color_geometry_t *geo
                          bool compressed);
 #endif
 
-#if OD_IMGSTORE_GROUPS
-/* Adopt a preflighted raw group. START owns its ACK and resets the transfer if
- * that ACK cannot be queued. Adoption prepares the head and holds store and
- * config ownership until abort or verified completion. */
-bool od_xfer_adopt_named(const od_cmd_ctx_t *ctx, const od_imgstore_group_t *desc,
-                        bool compressed, uint32_t generation);
-bool od_xfer_named_active(void);
-/* While a named operation is on the stack, admission must leave its resources alone. */
-bool od_xfer_named_busy(void);
-#endif
 
 /* End the active transfer, if any, as replaced (aborting its hardware through the app).
  * For a START handler that is about to take the panel itself, as 0x0085 does before

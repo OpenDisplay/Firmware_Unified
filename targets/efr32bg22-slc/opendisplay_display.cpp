@@ -1087,8 +1087,10 @@ static void xfer_app_adopt_full(const od_color_geometry_t *geometry)
   s_xfer_app.panel_up = true;
 }
 
-extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
 {
+    (void)was_protected;
   const struct DisplayConfig *d = display_cfg();
 
   if (d == nullptr || !od_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,

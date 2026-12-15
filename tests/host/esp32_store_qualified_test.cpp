@@ -49,6 +49,8 @@ static size_t fail_read_at = SIZE_MAX;
 // Called after each program of the partition, as a wait inside the flash driver would end.
 static void (*on_partition_write)(const uint8_t *src, size_t size);
 static bool probe_fails;
+static bool reset_order;
+static bool format_verified;
 
 static bool write_bound;
 static unsigned replacements;
@@ -66,6 +68,7 @@ esp_err_t esp_partition_read(const esp_partition_t *partition, size_t offset, vo
     assert(partition == &spiffs && offset + size <= partition->size);
     if (fail_read_at >= offset && fail_read_at < offset + size) return ESP_FAIL;
     std::memcpy(dst, flash + offset, size);
+    if (reset_order && offset + size == sector_size) format_verified = true;
     return ESP_OK;
 }
 
@@ -87,6 +90,10 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t off
 {
     assert(partition == &spiffs && offset % sector_size == 0 && size % sector_size == 0);
     erase_offsets.push_back(offset);
+    if (reset_order) {
+        if (offset == 0u) assert(size == sector_size);
+        else assert(format_verified);
+    }
     if (fail_erase) return ESP_FAIL;
     std::memset(flash + offset, 0xff, size);
     return ESP_OK;
@@ -921,6 +928,11 @@ static void device_id(uint8_t (&out)[OD_STORE_MARK_ID_SIZE])
     std::memcpy(out, device_uid, sizeof device_uid);
 }
 
+bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
+{
+    return mark == OD_LEGACY_MARK_UNADOPTED || (mark != OD_LEGACY_MARK_UNPROVEN && was_protected);
+}
+
 /* ADOPT on a card writes exactly one mark naming this device, the CID and the FAT layout, reads it
  * back after a remount, and nothing that deletes images removes it. */
 static void test_card_mark()
@@ -936,7 +948,10 @@ static void test_card_mark()
     uint8_t device[OD_STORE_MARK_ID_SIZE];
     device_id(device);
     assert(std::memcmp(mark.device, device, sizeof device) == 0);
-    assert(mark.medium[0] == 'S' && mark.medium[15] == card_a.cid);
+    const uint8_t cid[OD_STORE_MARK_ID_SIZE] = {
+        card_a.cid, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41u,
+    };
+    assert(std::memcmp(mark.medium, cid, sizeof cid) == 0);
     assert(mark.bind == od_store_mark_bind_sd(card_a.capacity, card_a.serial));
     assert(mark.nonce == le64(bytes.data() + 24) && mark.nonce != 0u);
 
@@ -998,6 +1013,19 @@ static void test_card_mark()
     assert(mark_file(card_a).data.size() == OD_STORE_MARK_SIZE);
     snap = snapshot(OD_STORE_ESP_SOCKET_ID);
     assert(snap.state == OD_STORE_STATE_AVAILABLE && snap.proof != 0u);
+
+    fresh(true);
+    const auto initial = snapshot(OD_STORE_ESP_SOCKET_ID);
+    fake_fatfs::on_call = [](const char *name) {
+        if (std::strcmp(name, "read") == 0) fake_fatfs::fail_finish = true;
+    };
+    assert(od_store_adopt(binding(OD_STORE_ESP_SOCKET_ID), initial.proof, true, true, &proof,
+                          &uncertain) == OD_ERR_STORE_STALE);
+    assert(proof == 0u && uncertain && !fake_fatfs::owns_bus());
+    fake_fatfs::on_call = nullptr;
+    fake_fatfs::fail_finish = false;
+    const auto found = snapshot(OD_STORE_ESP_SOCKET_ID);
+    assert(found.state == OD_STORE_STATE_AVAILABLE && found.proof != initial.proof);
 }
 
 static bool page_erased(unsigned page)
@@ -1030,7 +1058,7 @@ static void test_raw_mark()
     reload(false);
     auto raw = snapshot(OD_STORE_ESP_PARTITION_ID);
     assert(raw.state == OD_STORE_STATE_AVAILABLE);
-    assert(od_store_adopt_app_legacy_adopted());
+    assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
 
     // A later mark for another device takes over; ADOPT then programs the page above it.
     od_store_mark_t other = mark;
@@ -1039,7 +1067,7 @@ static void test_raw_mark()
     reload(false);
     raw = snapshot(OD_STORE_ESP_PARTITION_ID);
     assert(raw.state == OD_STORE_STATE_READ_ONLY && (raw.flags & OD_STORE_FLAG_ADOPT) != 0u);
-    assert(!od_store_adopt_app_legacy_adopted());
+    assert(od_store_adopt_app_legacy_mark(false) != OD_LEGACY_MARK_ADOPTED);
     adopt(OD_STORE_ESP_PARTITION_ID);
     assert(!page_erased(6u) && page_erased(2u) && page_erased(7u));
 
@@ -1054,42 +1082,41 @@ static void test_raw_mark()
     assert(od_store_adopt(binding(OD_STORE_ESP_PARTITION_ID), raw.proof, true, true, &proof, &uncertain) ==
            OD_ERR_STORE_CAPACITY);
     assert(std::equal(before.begin(), before.end(), flash) && !uncertain);
+
+    fail_read_at = OD_STORE_MARK_PAGE_SIZE;
+    proof = UINT64_MAX;
+    assert(od_store_adopt(binding(OD_STORE_ESP_PARTITION_ID), raw.proof, true, true, &proof, &uncertain) ==
+           OD_ERR_STORE_IO);
+    assert(proof == 0u && !uncertain && std::equal(before.begin(), before.end(), flash));
+    fail_read_at = SIZE_MAX;
 }
 
-/* The legacy commands see the mark the card carried at its last mount. */
+/* A mark-only read error leaves the compatible card visible for read-only inventory. */
 static void test_legacy_mark()
 {
     fresh(true);
-    od_flash_store_wake();
-    od_store_slot_t slot = {};
-    (void)od_store_slot(0, &slot);
-    od_flash_store_sleep();
-    assert(!od_store_adopt_app_legacy_adopted());
+    assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNADOPTED);
     adopt(OD_STORE_ESP_SOCKET_ID);
-    od_flash_store_wake();
-    (void)od_store_slot(0, &slot);
-    od_flash_store_sleep();
-    assert(od_store_adopt_app_legacy_adopted());
-    // A mark file that cannot be read fails the mount and counts as adopted.
-    fake_fatfs::inserted = &card_b;
-    ++fake_fatfs::changes;
-    card_b.files["/OD"] = {{}, true};
-    card_b.files[OD_STORE_MARK_FILE] = mark_file(card_a);
-    card_b.files[OD_STORE_MARK_FILE].fail_read = true;
-    od_flash_store_wake();
-    assert(!od_store_slot(0, &slot) && !od_store_status()->mounted);
-    od_flash_store_sleep();
-    assert(od_store_adopt_app_legacy_adopted() && !fake_fatfs::owns_bus());
-    card_b.files.clear();
-    // Another card, mounted by the legacy path alone, reads unadopted.
-    fake_fatfs::inserted = &card_b;
-    ++fake_fatfs::changes;
-    od_flash_store_wake();
-    (void)od_store_slot(0, &slot);
-    od_flash_store_sleep();
-    assert(!od_store_adopt_app_legacy_adopted());
-}
+    assert(write_slot(OD_STORE_ESP_SOCKET_ID, 0) == 0u);
+    assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
 
+    mark_file(card_a).fail_read = true;
+    assert(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNREADABLE);
+    const auto info = snapshot(OD_STORE_ESP_SOCKET_ID);
+    assert(info.state == OD_STORE_STATE_READ_ONLY && info.proof != 0u);
+    assert((info.flags & OD_STORE_FLAG_SLOT_LIST) != 0u);
+    const auto *card = binding(OD_STORE_ESP_SOCKET_ID);
+    assert(od_store_inventory_app_open(card, info.proof) == 0u);
+    od_store_slot_t slot = {};
+    assert(od_store_inventory_app_slot(0, &slot) && slot.state == OD_SLOT_VALID);
+    assert(od_store_inventory_app_close() == 0u && !fake_fatfs::owns_bus());
+
+    mark_file(card_a).fail_read = false;
+    fake_fatfs::ignored_read_error_call = fake_fatfs::call_count + 3u;
+    const auto read_error = snapshot(OD_STORE_ESP_SOCKET_ID);
+    assert(read_error.state == OD_STORE_STATE_READ_ONLY && read_error.proof != 0u);
+    assert(!fake_fatfs::owns_bus());
+}
 /* Factory reset erases the partition, format sector first, and never mounts the card. */
 static void test_factory_reset()
 {
@@ -1101,12 +1128,15 @@ static void test_factory_reset()
     const auto card_files = card_a.files;
     const unsigned mounts = fake_fatfs::mounts;
     erase_offsets.clear();
-    assert(od_store_reset_run() == 0u);
+    reset_order = true;
+    format_verified = false;
+    assert(od_store_reset_run() == 0u && format_verified);
+    reset_order = false;
     assert(!erase_offsets.empty() && erase_offsets.front() == 0u);
     assert(std::all_of(flash, flash + sizeof flash, [](uint8_t b) { return b == 0xff; }));
     assert(fake_fatfs::mounts == mounts && same_files(card_a.files, card_files));
     // The legacy store here is the card, whose mark the reset left in place.
-    assert(!od_imgstore_status()->mounted && od_store_adopt_app_legacy_adopted());
+    assert(!od_imgstore_status()->mounted && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
     reload(true);
     assert(snapshot(OD_STORE_ESP_PARTITION_ID).state == OD_STORE_STATE_BLANK);
     assert(snapshot(OD_STORE_ESP_SOCKET_ID).state == OD_STORE_STATE_AVAILABLE);
@@ -1119,6 +1149,15 @@ static void test_factory_reset()
     assert(od_store_reset_run() == 1u);
     fail_erase = false;
     assert(same_files(card_a.files, kept) && !fake_fatfs::owns_bus());
+
+    // An unproven partition is left untouched.
+    fresh(false);
+    const std::vector<uint8_t> before(flash, flash + sizeof flash);
+    erase_offsets.clear();
+    probe_fails = true;
+    assert(od_store_reset_run() == 1u && erase_offsets.empty());
+    assert(std::equal(before.begin(), before.end(), flash));
+    probe_fails = false;
 
     // Without a partition there is nothing to erase.
     fresh(false);

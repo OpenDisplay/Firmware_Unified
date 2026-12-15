@@ -38,8 +38,10 @@ int od_cmd_flash_take_arm(const od_reply_t *owner)
 void od_cmd_flash_clear_arm(const od_reply_t *owner) { (void)owner; }
 void od_cmd_flash_invalidate_arms(void) { }
 
-bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
 {
+    (void)was_protected;
     (void)slot;
     (void)geometry;
     return false;

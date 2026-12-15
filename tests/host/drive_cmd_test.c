@@ -996,16 +996,6 @@ bool od_store_write_active(void) { return g_store_write_bound; }
 uint32_t od_store_write_data(od_span_t data) { (void)data; CHECK(false); return 0u; }
 bool od_store_write_commit(void) { CHECK(false); return false; }
 bool od_store_write_owner_current(void) { CHECK(false); return false; }
-#if OD_CAP_STORE_ADOPT
-/* No legacy store here: the transfer plane's owner check never runs. */
-bool od_cmd_flash_owner_allows(const od_reply_t *owner, bool was_protected)
-{
-    (void)owner;
-    (void)was_protected;
-    CHECK(false);
-    return false;
-}
-#endif
 od_txq_status_t od_reply_or_drop(od_tx_reservation_t *r, const od_reply_t *rp,
                                  const uint8_t *frame, uint16_t len)
 {

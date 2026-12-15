@@ -74,8 +74,8 @@ static uint64_t s_last_proof;
 
 /* identified: the approved part answered with its JEDEC bytes. proof: and the layout mounted.
  * Qualified: uid_valid, the unique ID was read twice alike; nonce, the adopted incarnation of the
- * current ownership mark when proof was issued (zero: unadopted); marked, a mark read from the
- * part last named this device, kept when the proof is retired, for the legacy commands. */
+ * current ownership mark when proof was issued (zero: unadopted); legacy_mark, the module mark evidence
+ * kept when the proof is retired, for the legacy commands. */
 static struct {
 	bool identified;
 	uint64_t proof;
@@ -86,7 +86,7 @@ static struct {
 	uint8_t uid[16];
 	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
 	uint64_t nonce;
-	bool marked;
+	od_legacy_mark_t legacy_mark;
 #endif
 } s_module;
 
@@ -255,9 +255,8 @@ static bool marks_read(bool module, od_store_mark_log_t *log)
 	return true;
 }
 
-/* The part's live mark state for this identity and layout. A failed read reads unadopted with
- * no room: a mark never makes a store unavailable. */
-static void marks_live(bool module, const uint8_t jedec[3], const uint8_t uid[16],
+/* False when the mark log could not be read completely. */
+static bool marks_live(bool module, const uint8_t jedec[3], const uint8_t uid[16],
 		       const uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE], uint32_t bytes,
 		       od_store_mark_live_t *out)
 {
@@ -271,9 +270,10 @@ static void marks_live(bool module, const uint8_t jedec[3], const uint8_t uid[16
 		memset(out, 0, sizeof *out);
 		memcpy(out->medium, medium, sizeof medium);
 		out->bind = od_store_mark_bind_raw(prefix, 0u, bytes);
-		return;
+		return false;
 	}
 	od_store_mark_log_live(&log, device, medium, od_store_mark_bind_raw(prefix, 0u, bytes), out);
+	return true;
 }
 
 /* Read the module's marks into its cached state, the bus open and the part awake. */
@@ -281,9 +281,13 @@ static void module_marks(void)
 {
 	od_store_mark_live_t live;
 
-	marks_live(true, s_module.jedec, s_module.uid, s_module.prefix, MODULE_BYTES, &live);
+	const bool read = marks_live(true, s_module.jedec, s_module.uid, s_module.prefix, MODULE_BYTES,
+				     &live);
+
 	s_module.nonce = live.nonce;
-	s_module.marked = live.nonce != 0u;
+	s_module.legacy_mark = read ? (live.nonce != 0u ? OD_LEGACY_MARK_ADOPTED
+						       : OD_LEGACY_MARK_UNADOPTED)
+				    : OD_LEGACY_MARK_UNREADABLE;
 }
 #endif
 
@@ -1063,9 +1067,10 @@ static void qualify(od_store_inventory_snapshot_t *out, uint8_t id)
 	}
 }
 
-bool od_store_adopt_app_legacy_adopted(void)
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
 {
-	return od_imgstore_status()->mounted && s_module.marked;
+	(void)erase;
+	return od_imgstore_status()->mounted ? s_module.legacy_mark : OD_LEGACY_MARK_UNPROVEN;
 }
 
 /* ---- leases ------------------------------------------------------------------------------ */
@@ -1172,9 +1177,17 @@ uint8_t od_store_adopt_app_open(const od_store_binding_t *binding, uint64_t proo
 		return err;
 	}
 	/* The marks as the part holds them now, not as they were cached. */
-	marks_live(module, module ? s_module.jedec : s_carrier.jedec,
-		   module ? s_module.uid : s_carrier.uid, module ? s_module.prefix : s_carrier.prefix,
-		   module ? MODULE_BYTES : CARRIER_BYTES, &out->live);
+	if (!marks_live(module, module ? s_module.jedec : s_carrier.jedec,
+			module ? s_module.uid : s_carrier.uid,
+			module ? s_module.prefix : s_carrier.prefix,
+			module ? MODULE_BYTES : CARRIER_BYTES, &out->live)) {
+		const bool current = lease_reprove();
+
+		if (!current) {
+			retire_leased();
+		}
+		return lease_drop() && current ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+	}
 	s_lease.reserved = next_proof();
 	out->next_proof = s_lease.reserved;
 	return 0u;
@@ -1235,31 +1248,36 @@ uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
 	return 0u;
 }
 
-void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
+bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
 {
 	const uint64_t reserved = s_lease.reserved;
 	const bool lost = s_lease.lost;
 
 	if (s_lease.kind != LEASE_ADOPT || s_lease.id != binding->id) {
-		return;
+		return false;
 	}
-	(void)lease_drop();
-	if (nonce != 0u && !lost) {
+	const bool closed = lease_drop();
+	const bool current = closed && !lost &&
+		(binding->id == OD_STORE_NORDIC_MODULE_ID || s_carrier.valid);
+
+	if (nonce != 0u && current) {
 		if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
 			s_module.proof = reserved;
 			s_module.nonce = nonce;
-			s_module.marked = true;
-		} else if (s_carrier.valid) {
+			s_module.legacy_mark = OD_LEGACY_MARK_ADOPTED;
+		} else {
 			s_carrier.proof = reserved;
 			s_carrier.nonce = nonce;
 		}
-	} else if (invalidate || nonce != 0u) {
+	} else if (invalidate || nonce != 0u || lost) {
 		if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
+			s_module.legacy_mark = OD_LEGACY_MARK_UNPROVEN;
 			module_retire();
 		} else {
 			carrier_lost();
 		}
 	}
+	return current;
 }
 
 /* ---- initialization (protocol 13.2) ------------------------------------------------------- */
@@ -1542,7 +1560,7 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
 	return 0u;
 }
 
-void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
+bool od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
 				    bool invalidate)
 {
 	const uint64_t reserved = s_lease.reserved;
@@ -1550,15 +1568,18 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
 	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
 
 	if (s_lease.kind != LEASE_INIT || s_lease.id != binding->id) {
-		return;
+		return false;
 	}
 	const bool closed = init_drop();
-	if (nonce != 0u && !lost && closed) {
-		if (module && od_imgstore_status()->mounted) {
+	const bool current = closed && !lost && (nonce == 0u ||
+		(module ? od_imgstore_status()->mounted : s_carrier.valid));
+
+	if (nonce != 0u && current) {
+		if (module) {
 			s_module.proof = reserved;
 			s_module.nonce = nonce;
-			s_module.marked = true;
-		} else if (!module && s_carrier.valid) {
+			s_module.legacy_mark = OD_LEGACY_MARK_ADOPTED;
+		} else {
 			s_carrier.proof = reserved;
 			s_carrier.nonce = nonce;
 		}
@@ -1575,6 +1596,7 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
 			carrier_lost();
 		}
 	}
+	return current;
 }
 
 /* ---- uploads ----------------------------------------------------------------------------- */

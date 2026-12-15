@@ -86,8 +86,10 @@ void od_flash_store_wake(void) { ++upload_wakes; }
 void od_flash_store_sleep(void) { }
 bool od_display_from_slot_arm(uint8_t index) { (void)index; return false; }
 
-bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
 {
+    (void)was_protected;
     ++upload_store_calls;
     return od_store_begin(slot, 16u, 2u, OD_COLOR_SCHEME_MONO, 1u, geometry->total_bytes);
 }
@@ -145,60 +147,12 @@ void od_xfer_app_set_displayed_etag(uint32_t etag) { upload_etag = etag; ++uploa
 uint32_t od_xfer_app_now_ms(void) { return upload_now; }
 #if OD_IMGSTORE_GROUPS
 static od_imgstore_group_t upload_group;
-static od_named_mode_status_t upload_mode_status;
-static od_epd_cfg_view_t upload_view;
-static bool upload_busy, upload_writable, upload_fits, upload_pixels_ok, upload_barrier_ok;
-static bool upload_disconnect_in_barrier, upload_disconnect_in_commit, upload_after_barrier;
-static bool upload_replace_session, upload_disconnect_in_adopt;
+static bool upload_busy, upload_writable;
 static uint8_t upload_probe_result;
-static unsigned upload_probes, upload_barriers;
-
-static void upload_service(void)
-{
-    if (upload_disconnect_in_adopt) {
-        upload_disconnect_in_adopt = false;
-        upload_radio_live = false;
-        od_sec2_disconnect();
-        od_cmd_flash_drop_closed_ble_arm(UPLOAD_OTHER.tag);
-        od_xfer_reset();
-    }
-    if (upload_after_barrier && upload_disconnect_in_commit) {
-        upload_disconnect_in_commit = false;
-        upload_radio_live = false;
-        od_sec2_disconnect();
-        od_cmd_flash_drop_closed_ble_arm(UPLOAD_OTHER.tag);
-        od_xfer_reset();
-        if (upload_replace_session) {
-            (void)od_txq_process();
-            upload_reply_count = upload_pop = 0u;
-            upload_radio_live = true;
-            CHECK(sec2c_auth(&upload_client, &UPLOAD_OWNER) == 0);
-            upload_reply_count = upload_pop = 0u;
-        }
-    }
-}
+static unsigned upload_probes;
 
 bool od_named_app_busy(void) { return upload_busy; }
-bool od_named_app_writable(bool named) { (void)named; return upload_writable; }
-od_epd_cfg_view_t od_named_app_view(void) { return upload_view; }
-od_named_mode_status_t od_named_app_mode(uint8_t mode, od_epd_cfg_view_t view, uint32_t generation,
-                                        od_named_mode_t *out)
-{
-    (void)view;
-    CHECK(generation == od_config_store_generation());
-    if (mode != upload_group.mode) return OD_NAMED_MODE_ABSENT;
-    if (upload_mode_status == OD_NAMED_MODE_OK) {
-        *out = (od_named_mode_t){ .group = upload_group, .compression = upload_compression };
-    }
-    return upload_mode_status;
-}
-
-bool od_named_app_fits(const od_imgstore_group_t *group, bool compressed)
-{
-    (void)compressed;
-    CHECK(group->mode == upload_group.mode);
-    return upload_fits;
-}
+bool od_named_app_writable(void) { return upload_writable; }
 
 uint8_t od_named_app_request_binding(const od_reply_t *owner, uint32_t generation)
 {
@@ -208,26 +162,6 @@ uint8_t od_named_app_request_binding(const od_reply_t *owner, uint32_t generatio
     return upload_probe_result;
 }
 
-bool od_named_app_pixels(const od_imgstore_group_t *group, uint8_t pass, uint32_t pass_offset,
-                         od_span_t bytes)
-{
-    CHECK(pass < group->passes && pass_offset < group->frame_bytes &&
-          bytes.n <= group->frame_bytes - pass_offset);
-    return upload_pixels_ok;
-}
-
-bool od_named_app_before_commit(const od_reply_t *owner)
-{
-    CHECK(od_reply_same(owner, &UPLOAD_OWNER) || od_reply_same(owner, &UPLOAD_LAN));
-    ++upload_barriers;
-    if (upload_disconnect_in_barrier) {
-        upload_radio_live = false;
-        od_sec2_disconnect();
-        od_xfer_reset();
-    }
-    upload_after_barrier = true;
-    return upload_barrier_ok;
-}
 #endif
 
 static void upload_setup(bool claimed)
@@ -241,13 +175,10 @@ static void upload_setup(bool claimed)
 #if OD_IMGSTORE_GROUPS
     group_setup();
     upload_group = group_description(0x5au);
-    upload_mode_status = OD_NAMED_MODE_OK;
-    upload_view = OD_EPD_CFG_VIEW_DEFAULT;
-    upload_busy = upload_after_barrier = upload_disconnect_in_commit = false;
-    upload_disconnect_in_barrier = upload_replace_session = upload_disconnect_in_adopt = false;
-    upload_writable = upload_fits = upload_pixels_ok = upload_barrier_ok = true;
+    upload_busy = false;
+    upload_writable = true;
     upload_probe_result = 1u;
-    upload_probes = upload_barriers = 0u;
+    upload_probes = 0u;
 #else
     sim_power_on(64u * 1024u, 0x10u);
     CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));

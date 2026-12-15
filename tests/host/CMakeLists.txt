@@ -2264,7 +2264,7 @@ target_compile_definitions(od_esp32_cardstore_qualified_test PRIVATE
 target_link_options(od_esp32_cardstore_qualified_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
 foreach(card_test IN ITEMS qualified_display qualified_display_swap qualified_draw_removal qualified_draw_latch qualified_upload_lost
-                           qualified_xfer_clear)
+                           qualified_xfer_clear qualified_legacy_owner)
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_qualified_test ${card_test})
 endforeach()
 

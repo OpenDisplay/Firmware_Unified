@@ -17,7 +17,6 @@ bool od_cardstore_slot(uint8_t index, od_store_slot_t *out);
 uint8_t od_cardstore_playable(od_mut_span_t mask);
 bool od_cardstore_erase(uint8_t index);
 bool od_cardstore_erase_all();
-bool od_cardstore_factory_reset();
 
 bool od_cardstore_storing();
 bool od_cardstore_begin(uint8_t index, uint32_t len);
@@ -33,7 +32,11 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
 
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 #include "od_sd_esp.h"
+#include "od_store_adopt.h"
 #include "opendisplay_protocol.h"
+
+od_legacy_mark_t od_cardstore_legacy_mark(bool erase);
+bool od_cardstore_begin_legacy(uint8_t index, uint32_t len, bool was_protected);
 
 /* The inserted card as one qualified store. Open holds the card until close. A non-ReadOnly
  * intent needs a guarded mount, which latches removal and binds the live card ID for every
@@ -64,7 +67,7 @@ bool od_cardstore_medium_continuous();
  * held one, read and handed back to the panel. */
 bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out);
 /* False when continuity was lost or cleanup failed. */
-bool od_cardstore_medium_close();
+bool od_cardstore_medium_close(bool mark_read_failed = false);
 /* Drop the mount and any open upload without a further write to the card. */
 void od_cardstore_medium_discard();
 /* Under a guarded open: zero for a regular file or an empty path, 1 for a managed path holding

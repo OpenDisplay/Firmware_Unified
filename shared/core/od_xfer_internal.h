@@ -31,9 +31,6 @@ uint8_t od_xfer_take_start_error(void);
 typedef enum {
     OD_XFER_IDLE = 0,
     OD_XFER_DIRECT_FULL,
-#if OD_IMGSTORE_GROUPS
-    OD_XFER_DIRECT_NAMED,
-#endif
     OD_XFER_DIRECT_PARTIAL,
     OD_XFER_PIPE_FULL,
     OD_XFER_PIPE_PARTIAL,
@@ -195,7 +192,7 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
                                                 uint16_t height, uint8_t *err_out);
 #endif
 #if OD_CAP_IMGSTORE
-bool od_xfer_pipe_begin_store(uint8_t slot);
+bool od_xfer_pipe_begin_store(uint8_t slot, bool was_protected);
 #endif
 bool od_xfer_pipe_activate(void);
 od_xfer_stream_result_t od_xfer_pipe_consume(od_span_t payload);

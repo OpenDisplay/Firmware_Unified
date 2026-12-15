@@ -21,8 +21,8 @@ uint32_t od_sd_esp_card_insertions();
 #endif
 
 /* Open the card afresh. Yield aborts an open store upload. Close other FatFs objects first.
- * The returned drive prefix remains valid until yield. For factory reset, no_store reports
- * an absent card or unsupported filesystem separately from a mount failure. */
+ * The returned drive prefix remains valid until yield. When requested, no_store reports an
+ * absent card or unsupported filesystem separately from a mount failure. */
 enum class od_sd_mount_intent : uint8_t { ReadOnly, Upload, Modify };
 
 const char *od_sd_esp_mount(bool store_transaction, bool *no_store = nullptr);
@@ -70,8 +70,10 @@ bool od_sd_esp_card_present_now();
 bool od_sd_esp_lease_latch_arm();
 bool od_sd_esp_lease_latch_current();
 bool od_sd_esp_lease_latch_release();
-/* The mounted card's CID fields, the card's own identity. False with no usable mount. */
+/* The mounted card's 16 raw CID bytes. False with no usable mount. */
 bool od_sd_esp_card_identity(uint8_t (&id)[16]);
+/* Clear a read error before releasing a read-only mount if the CID can still be verified. */
+bool od_sd_esp_recheck_mark_read();
 #endif
 bool od_sd_esp_io_failed();
 bool od_sd_esp_mounted_present();

@@ -335,10 +335,18 @@ bool od_sd_esp_card_identity(uint8_t (&id)[16])
 {
     if (!owns_bus() || mounted != inserted) return false;
     std::memset(id, 0, sizeof id);
-    id[0] = 'S';
-    id[15] = mounted->cid;
+    id[0] = mounted->cid;
+    id[15] = 0x41u;
     return true;
 }
+
+bool od_sd_esp_recheck_mark_read()
+{
+    if (!owns_bus() || mounted != inserted || guarded || uploading) return false;
+    io_failed = false;
+    return true;
+}
+
 #endif
 
 FRESULT f_stat(const char *name, FILINFO *info)

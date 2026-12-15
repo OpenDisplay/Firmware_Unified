@@ -682,8 +682,9 @@ static void failed_close(void)
     CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_BLANK);
     writes = 0u;
     on_u5_pin_command = busy_after_mark;
-    CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) == 0u &&
-          !uncertain && fresh != 0u);
+    CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
+          OD_ERR_STORE_STALE);
+    CHECK(uncertain && fresh == 0u);
     on_u5_pin_command = NULL;
     CHECK(od_carrier_nor_state() == OD_CARRIER_NOR_IN_RECOVERY && rail_on);
     CHECK(snap(id, &busy) == OD_ERR_STORE_BUSY);

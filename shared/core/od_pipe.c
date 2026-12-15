@@ -439,13 +439,6 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return OD_CMD_NACK;
     }
 #endif
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_busy() ||
-        (classified && (body.p[1] & PIPE_FLAG_PARTIAL) == 0u && od_named_has_arm(&ctx->rp))) {
-        pipe_send_start_nack(ctx, OD_ERR_STORE_FAILED);
-        return OD_CMD_NACK;
-    }
-#endif
 #if OD_CAP_IMGSTORE
     const int slot = classified && (body.p[1] & PIPE_FLAG_PARTIAL) == 0u
         ? od_cmd_flash_take_arm(&ctx->rp) : OD_FLASH_ARM_NONE;
@@ -522,13 +515,10 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_CAP_IMGSTORE
     if (slot != OD_FLASH_ARM_NONE) {
         if (slot < 0 ||
-#if OD_CAP_STORE_ADOPT
-            !od_cmd_flash_owner_allows(&ctx->rp, ctx->was_protected) ||
-#endif
 #if OD_IMGSTORE_GROUPS
             !od_named_allows_ordinary((uint8_t)slot) ||
 #endif
-            !od_xfer_pipe_begin_store((uint8_t)slot)) {
+            !od_xfer_pipe_begin_store((uint8_t)slot, ctx->was_protected)) {
             od_xfer_fail_active(OD_XFER_TERM_PANEL_PREPARATION, "START", -1, 0u, 0u,
                                 OD_XFER_ABORT_START_FAILED, false);
             pipe_send_start_nack(ctx, OD_ERR_STORE_FAILED);

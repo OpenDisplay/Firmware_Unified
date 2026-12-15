@@ -18,7 +18,11 @@ static bool s_legacy_adopted;
 
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, s_adopt_uid, sizeof s_adopt_uid); }
 
-bool od_store_adopt_app_legacy_adopted(void) { return s_legacy_adopted; }
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
+{
+    (void)erase;
+    return s_legacy_adopted ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
+}
 
 static od_store_inventory_snapshot_t *adoption_snapshot(void)
 {
@@ -98,7 +102,7 @@ uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
     return s_adopt_mark_error;
 }
 
-void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
+bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
 {
     CHECK(s_adopt_held && binding->id == s_adopt_id && !(nonce != 0u && invalidate));
     ++s_adopt_finishes;
@@ -112,6 +116,7 @@ void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce
         }
     }
     s_adopt_held = false;
+    return true;
 }
 
 static void refuse_adoption(const od_reply_t *rp, bool protected, od_span_t request, uint8_t error)

@@ -7,6 +7,7 @@
 #include "ff.h"
 #include "od_claim_mode.h"
 #include "od_config_store.h"
+#include "od_flash_app.h"
 #include "od_hal_time.h"
 #include "od_log.h"
 #include "od_odf.h"
@@ -50,7 +51,7 @@ bool s_cache_valid;
 
 bool read_slot(uint8_t index, od_store_slot_t &slot);
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
-bool note_mark();
+od_legacy_mark_t open_mark();
 #endif
 
 void invalidate()
@@ -131,14 +132,6 @@ bool open_card(od_sd_mount_intent intent, bool *no_store = nullptr)
                       static_cast<uint32_t>(std::min<uint64_t>(capacity, UINT32_MAX))};
         }
     }
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
-    // The legacy commands consult the mark of the card they reach.
-    // A mark that cannot be read ends this mount; only a later request mounts again.
-    if (!note_mark()) {
-        discard_card();
-        return false;
-    }
-#endif
 #if OD_CAP_SLIDESHOW
     // The same FAT volume can hold a replacement for the panel slot.
     const uint8_t panel_slot = od_slideshow_panel_slot();
@@ -345,24 +338,20 @@ bool remove_file(uint8_t index, RemoveMode mode = RemoveMode::Explicit)
     return !automatic || !od_sd_esp_io_failed();
 }
 
-bool scan_slots(bool erase, bool factory_reset = false)
+bool scan_slots(bool erase)
 {
     if (!current_card()) return false;
     const Path root;
     FF_DIR dir;
     FILINFO entry;
-    bool empty = true;
     bool erased = true;
     FRESULT result = f_opendir(&dir, root.name);
-    if (missing(result)) return current_card() && (!factory_reset || !od_sd_esp_io_failed());
+    if (missing(result)) return current_card();
     if (result != FR_OK) return false;
     while ((result = f_readdir(&dir, &entry)) == FR_OK && entry.fname[0] != '\0') {
         od_watchdog_app_service();
         const int index = slot_index(entry);
-        if (index < 0) {
-            empty = false;
-            continue;
-        }
+        if (index < 0) continue;
         if (!erase) {
             // Names give the candidates. A pick still checks the file header.
             if (index < s_info.slot_count) candidate(static_cast<uint8_t>(index), true);
@@ -379,10 +368,7 @@ bool scan_slots(bool erase, bool factory_reset = false)
     if (!current_card()) return false;
     const FRESULT closed = f_closedir(&dir);
     if (result != FR_OK || closed != FR_OK || !erased || !current_card()) return false;
-    // FatFs can ignore a failed write to the second FAT or FSInfo.
-    const bool io_ok = !factory_reset || !od_sd_esp_io_failed();
-    if (factory_reset && empty) (void)f_unlink(root.name);
-    return io_ok && current_card();
+    return true;
 }
 
 bool end_upload(bool committed, bool closed)
@@ -531,25 +517,12 @@ bool od_cardstore_erase_all()
     return true;
 }
 
-bool od_cardstore_factory_reset()
-{
-    Access access;
-    invalidate();
-    bool erased = false;
-    if (!od_cardstore_storing()) {
-        if (open_card(od_sd_mount_intent::Modify, &erased)) erased = scan_slots(true, true);
-        erased = finish_modification(erased);
-    }
-    if (!erased) od_log_warn("factory reset: SD slot erase incomplete");
-    return erased;
-}
-
 bool od_cardstore_storing()
 {
     return s_upload != kNoUpload;
 }
 
-bool od_cardstore_begin(uint8_t index, uint32_t len)
+static bool begin(uint8_t index, uint32_t len, const bool *legacy_protected)
 {
     if (od_cardstore_storing() || len != s_size) return false;
     bool ok = false;
@@ -557,6 +530,14 @@ bool od_cardstore_begin(uint8_t index, uint32_t len)
         index >= s_info.slot_count || od_sd_esp_io_failed() || !alloc_file()) {
         goto cleanup;
     }
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+    if (legacy_protected != nullptr &&
+        (!guarded() || !od_cmd_flash_owner_allows(open_mark(), *legacy_protected) || !current_card())) {
+        goto cleanup;
+    }
+#else
+    (void)legacy_protected;
+#endif
     {
         const Path root;
         const Path path(index);
@@ -588,6 +569,11 @@ cleanup:
         else close_card();
     }
     return ok;
+}
+
+bool od_cardstore_begin(uint8_t index, uint32_t len)
+{
+    return begin(index, len, nullptr);
 }
 
 bool od_cardstore_write(const uint8_t *data, uint32_t len)
@@ -730,16 +716,15 @@ bool describe(od_cardstore_medium &out)
     return true;
 }
 
-// False when the mark file could not be read: the mount is then treated as failed.
-bool note_mark()
+od_legacy_mark_t open_mark()
 {
     od_cardstore_medium medium = {};
     uint8_t mark[OD_STORE_MARK_SIZE];
-    const bool described = describe(medium);
-    const int found = described ? read_mark(mark) : 0;
-    od_store_qualified_esp_card_mounted(described ? &medium : nullptr, found == 1 ? mark : nullptr,
-                                        found < 0);
-    return found >= 0;
+    if (!describe(medium) || !medium.compatible) return OD_LEGACY_MARK_UNPROVEN;
+    const int found = read_mark(mark);
+    if (s_file_close_failed || !current_card()) return OD_LEGACY_MARK_UNPROVEN;
+    return found < 0 ? OD_LEGACY_MARK_UNREADABLE
+                     : od_store_qualified_esp_card_mounted(medium, found == 1 ? mark : nullptr);
 }
 
 // Set while the open card is closed for a panel handoff. Any later mount must be the same card,
@@ -757,6 +742,25 @@ bool same_held_card()
            now.layout == s_held_medium.layout;
 }
 } // namespace
+
+od_legacy_mark_t od_cardstore_legacy_mark(bool erase)
+{
+    if (od_cardstore_storing()) return OD_LEGACY_MARK_UNPROVEN;
+    if (erase) {
+        // The command owns a wake through the erase. Keep this guarded mount through mutation.
+        if (s_access == 0u || !open_card(od_sd_mount_intent::Modify) || !guarded() || !s_info.mounted) {
+            return OD_LEGACY_MARK_UNPROVEN;
+        }
+        return open_mark();
+    }
+    Access access;
+    return access.mounted() ? open_mark() : OD_LEGACY_MARK_UNPROVEN;
+}
+
+bool od_cardstore_begin_legacy(uint8_t index, uint32_t len, bool was_protected)
+{
+    return begin(index, len, &was_protected);
+}
 
 od_cardstore_open od_cardstore_medium_open(od_sd_mount_intent intent, od_cardstore_medium &out)
 {
@@ -823,9 +827,17 @@ bool od_cardstore_medium_handoff()
     return true;
 }
 
-bool od_cardstore_medium_close()
+bool od_cardstore_medium_close(bool mark_read_failed)
 {
-    bool ok = od_cardstore_medium_current();
+    // No file on a read-only mark probe has pending writes. If the card is still proven,
+    // unmount it even when a failed mark read left the read handle unusable.
+    bool ok;
+    if (mark_read_failed && !guarded() && (s_file_close_failed || od_sd_esp_io_failed())) {
+        ok = od_sd_esp_recheck_mark_read();
+        if (ok) s_file_close_failed = false;
+    } else {
+        ok = od_cardstore_medium_current();
+    }
     if (!ok && !s_handed_off && s_drive != nullptr && guarded()) discard_card();
     s_handed_off = s_handoff_broken = false;
     if (--s_access == 0u && !od_cardstore_storing()) ok = close_card() && ok;

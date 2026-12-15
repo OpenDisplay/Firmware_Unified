@@ -50,14 +50,12 @@ bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
 }
 
 #if OD_HOST_GUARDED_UPLOAD
-static void upload_service(void);
 #endif
 
 void od_raw_app_service(void)
 {
     CHECK(raw_owned);
 #if OD_HOST_GUARDED_UPLOAD
-    upload_service();
 #endif
 }
 

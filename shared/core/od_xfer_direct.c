@@ -39,13 +39,6 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
     uint32_t expected;
     const uint8_t ack[] = { RESP_ACK, RESP_DIRECT_WRITE_START_ACK };
 
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_busy() || (ctx != NULL && od_named_has_arm(&ctx->rp))) {
-        const uint8_t nack[] = { RESP_NACK, RESP_DIRECT_WRITE_START_ACK, OD_ERR_STORE_FAILED, 0u };
-        od_xfer_reply_error(ctx, nack, sizeof nack);
-        return OD_CMD_NACK;
-    }
-#endif
 #if OD_CAP_STORE_WRITE
     if (od_store_write_active()) {
         const uint8_t nack[] = { RESP_NACK, RESP_DIRECT_WRITE_START_ACK, OD_ERR_STORE_FAILED, 0u };
@@ -111,13 +104,10 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
     bool began;
     if (slot != OD_FLASH_ARM_NONE) {
         began = slot >= 0 &&
-#if OD_CAP_STORE_ADOPT
-                od_cmd_flash_owner_allows(&ctx->rp, ctx->was_protected) &&
-#endif
 #if OD_IMGSTORE_GROUPS
                 od_named_allows_ordinary((uint8_t)slot) &&
 #endif
-                od_xfer_app_begin_store((uint8_t)slot, &state->geometry);
+                od_xfer_app_begin_store((uint8_t)slot, &state->geometry, ctx->was_protected);
         if (!began) {
             od_xfer_app_note_start_error(OD_ERR_STORE_FAILED);
         }

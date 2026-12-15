@@ -161,7 +161,7 @@ cleanup:
     return error;
 }
 
-void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
+bool od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
                                     bool invalidate)
 {
     CHECK(s_adopt_held && binding->id == INIT_ID && !(nonce != 0u && invalidate));
@@ -181,6 +181,7 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
         s_inventory_raw.flags = 0u;
     }
     s_adopt_held = false;
+    return true;
 }
 
 /* Bind a fresh proof to the format sector as it reads now. */

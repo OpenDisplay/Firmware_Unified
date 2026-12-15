@@ -554,8 +554,16 @@ bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
     s_draw = true;
     return true;
 }
-bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
 {
+#if OD_CAP_STORE_ADOPT
+    if (!od_cmd_flash_owner_allows(od_store_adopt_app_legacy_mark(false), was_protected)) {
+        return false;
+    }
+#else
+    (void)was_protected;
+#endif
     return od_store_begin(slot, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, geometry->total_bytes);
 }
 uint32_t od_xfer_app_write(uint32_t offset, od_span_t data)
@@ -915,7 +923,7 @@ int main(void)
     od_color_geometry_t geometry;
     bool completed = false;
     CHECK(od_color_direct_geometry(OD_COLOR_SCHEME_MONO, 8u, 2u, &geometry) == OD_COLOR_OK);
-    CHECK(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&rp), &geometry) && od_store_storing());
+    CHECK(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&rp), &geometry, false) && od_store_storing());
     CHECK(od_xfer_app_write(0u, od_span_make(frame, sizeof frame)) == sizeof frame);
     CHECK(od_xfer_app_refresh(0u, &completed) && completed && !od_store_storing());
     od_flash_store_wake();

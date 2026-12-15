@@ -61,12 +61,6 @@ od_cmd_result_t od_xfer_partial_start(const od_cmd_ctx_t *ctx, od_span_t body)
     uint32_t expected;
     const uint8_t ack[] = { RESP_ACK, 0x76u };
 
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_busy()) {
-        od_xfer_reply_partial_error(ctx, 0x76u, OD_ERR_PARTIAL_STREAM);
-        return OD_CMD_NACK;
-    }
-#endif
 #if OD_CAP_STORE_WRITE
     if (od_store_write_active()) {
         od_xfer_reply_partial_error(ctx, 0x76u, OD_ERR_PARTIAL_STREAM);

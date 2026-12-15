@@ -24,9 +24,16 @@ extern "C" {
  * unadopted medium, or STALE for another incarnation. Writes nothing. */
 uint8_t od_store_mutation_guard(uint64_t mark_nonce, uint64_t expected_nonce);
 
-/* The target's answer for the legacy commands (family banner, OWNERSHIP): the store the legacy
- * contract selects carries a current ownership mark. Reads cached evidence only. */
-bool od_store_adopt_app_legacy_adopted(void);
+typedef enum {
+    OD_LEGACY_MARK_UNPROVEN,
+    OD_LEGACY_MARK_UNADOPTED,
+    OD_LEGACY_MARK_ADOPTED,
+    OD_LEGACY_MARK_UNREADABLE,
+} od_legacy_mark_t;
+
+/* Ownership evidence for the selected legacy store. For an erase with storage held,
+ * a removable backend opens the final guarded mount and reads its mark. */
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase);
 
 typedef struct {
     od_store_mark_live_t live;
@@ -59,11 +66,12 @@ uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
  * from ordinary and cached inventory before publishing a replacement proof. Drop target-owned
  * pending work and media-local hints for the retired proof, including cached navigation masks.
  * The dispatcher expires shared display work, cursor and history for the same proof on the
- * serialized pump. A nonzero nonce commits the reserved proof to the new incarnation. */
-void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate);
+ * serialized pump. A nonzero nonce commits the reserved proof to the new incarnation. Return
+ * false when release loses the proof. */
+bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate);
 
 /* Called after sealed-owner and INFO-reference checks. Return a wire error or the fresh
- * proof. Set uncertain only when publication may have completed without verification. */
+ * proof. Set uncertain when the medium may have changed without a current binding. */
 uint8_t od_store_adopt(const od_store_binding_t *binding, uint64_t proof, bool token_available,
                        bool reply_fits, uint64_t *new_proof, bool *uncertain);
 
@@ -100,7 +108,7 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
                                        const uint8_t mark[OD_STORE_MARK_SIZE]);
 
 /* Same contract as od_store_adopt_app_finish. */
-void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
+bool od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
                                     bool invalidate);
 
 /* Implemented by the STORE dispatcher: the requesting owner session is still live. */

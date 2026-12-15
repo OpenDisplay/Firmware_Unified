@@ -60,14 +60,14 @@ struct Evidence {
 };
 
 // What a proof was published for. Any difference publishes a new proof. nonce is the adopted
-// incarnation read with the evidence (zero: unadopted). marked is the last mark read at a mount
+// incarnation read with the evidence (zero: unadopted). legacy_mark is the mark evidence from a mount
 // or snapshot, for the legacy commands; it outlives a retired proof.
 struct Location {
     od_store_inventory_snapshot_t cached;
     Evidence evidence;
     uint64_t nonce;
     uint32_t changes;
-    bool marked;
+    od_legacy_mark_t legacy_mark;
 };
 
 Location s_locations[kLocations];
@@ -165,41 +165,45 @@ void card_evidence(const od_cardstore_medium &medium, Evidence &out)
     out.compatible = medium.compatible;
 }
 
-// The partition's marks read now against this evidence: false when a page cannot be read.
-bool raw_marks(const Evidence &evidence, od_store_mark_log_t &log, uint32_t &bind)
+enum class RawMarkRead { LayoutUnreadable, LogUnreadable, Complete };
+
+// Read the partition's marks against its current layout.
+RawMarkRead raw_marks(const Evidence &evidence, od_store_mark_log_t &log, uint32_t &bind)
 {
     static uint8_t page[OD_STORE_MARK_PAGE_SIZE];
     const esp_partition_t *part = partition();
     od_store_mark_log_init(&log);
     if (part == nullptr || esp_partition_read(part, 0u, page, OD_STORE_MARK_PREFIX_SIZE) != ESP_OK) {
-        return false;
+        return RawMarkRead::LayoutUnreadable;
     }
     bind = od_store_mark_bind_raw(page, evidence.start, evidence.length);
     for (uint8_t i = OD_STORE_MARK_PAGE_FIRST; i <= OD_STORE_MARK_PAGE_LAST; ++i) {
         if (esp_partition_read(part, static_cast<uint32_t>(i) * OD_STORE_MARK_PAGE_SIZE, page,
                                sizeof page) != ESP_OK ||
             !od_store_mark_log_page(&log, i, page)) {
-            return false;
+            return RawMarkRead::LogUnreadable;
         }
     }
-    return true;
+    return RawMarkRead::Complete;
 }
 
-// The live mark state of the partition. A failed read reads unadopted with no room: a mark never
-// makes a store unavailable.
-void raw_live(const Evidence &evidence, od_store_mark_live_t &out)
+od_legacy_mark_t raw_live(const Evidence &evidence, od_store_mark_live_t &out)
 {
     od_store_mark_log_t log;
     uint8_t device[OD_STORE_MARK_ID_SIZE];
     uint32_t bind = 0u;
-    od_store_mark_device(device);
     out = {};
-    if (!raw_marks(evidence, log, bind)) {
-        std::memcpy(out.medium, evidence.identity, sizeof out.medium);
-        out.bind = bind;
-        return;
+    switch (raw_marks(evidence, log, bind)) {
+    case RawMarkRead::LayoutUnreadable:
+        return OD_LEGACY_MARK_UNPROVEN;
+    case RawMarkRead::LogUnreadable:
+        return OD_LEGACY_MARK_UNREADABLE;
+    case RawMarkRead::Complete:
+        od_store_mark_device(device);
+        od_store_mark_log_live(&log, device, evidence.identity, bind, &out);
+        return out.nonce != 0u ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
     }
-    od_store_mark_log_live(&log, device, evidence.identity, bind, &out);
+    return OD_LEGACY_MARK_UNPROVEN;
 }
 
 // The adopted incarnation a card's mark file names for this card, or zero.
@@ -243,7 +247,6 @@ void publish(size_t location, const od_store_binding_t *binding, const Evidence 
         at.changes = changes;
         at.nonce = nonce;
     }
-    at.marked = nonce != 0u;
     const bool card = location == kCard;
     cache_access(at, binding);
     at.cached.location = card ? OD_STORE_LOCATION_REMOVABLE : OD_STORE_LOCATION_INTERNAL;
@@ -273,21 +276,24 @@ uint8_t raw_snapshot(const od_store_binding_t *binding, od_store_inventory_snaps
 {
     Evidence evidence;
     if (!partition_present()) {
+        s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
         unproven(kRaw, binding, OD_STORE_STATE_ABSENT, out);
         return 0u;
     }
     if (!raw_evidence(evidence)) {
+        s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
         unproven(kRaw, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
     }
     // Not mounted for this layout: what reload found there, with nothing addressable.
     if (!evidence.compatible) {
         const uint8_t state = od_store_esp_partition_state();
+        s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
         unproven(kRaw, binding, state == OD_STORE_STATE_AVAILABLE ? OD_STORE_STATE_UNKNOWN : state, out);
         return 0u;
     }
     od_store_mark_live_t live;
-    raw_live(evidence, live);
+    s_locations[kRaw].legacy_mark = raw_live(evidence, live);
     const od_imgstore_info_t *info = od_imgstore_status();
     publish(kRaw, binding, evidence, 0u, live.nonce, od_store_esp_frame_size(), info->slot_count,
             info->slot_stride, out);
@@ -327,8 +333,9 @@ uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snap
     card_evidence(medium, evidence);
     uint8_t file[OD_STORE_MARK_SIZE];
     // An unreadable mark file reads unadopted.
-    const uint64_t nonce = card_nonce(evidence, od_cardstore_medium_mark(file) == 1 ? file : nullptr);
-    const bool closed = od_cardstore_medium_close();
+    const int found = od_cardstore_medium_mark(file);
+    const uint64_t nonce = card_nonce(evidence, found == 1 ? file : nullptr);
+    const bool closed = od_cardstore_medium_close(found < 0);
     if (!closed || !evidence.compatible) {
         unproven(kCard, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
@@ -434,30 +441,26 @@ void od_store_qualified_esp_partition_mounted()
 {
     Evidence evidence;
     od_store_mark_live_t live;
-    if (!raw_evidence(evidence) || !evidence.compatible) {
-        s_locations[kRaw].marked = false;
-        return;
+    s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
+    if (raw_evidence(evidence) && evidence.compatible) {
+        s_locations[kRaw].legacy_mark = raw_live(evidence, live);
     }
-    raw_live(evidence, live);
-    s_locations[kRaw].marked = live.nonce != 0u;
 }
 
-void od_store_qualified_esp_card_mounted(const od_cardstore_medium *medium, const uint8_t *mark,
-                                         bool unreadable)
+od_legacy_mark_t od_store_qualified_esp_card_mounted(const od_cardstore_medium &medium,
+                                                    const uint8_t *mark)
 {
     Evidence evidence;
-    if (unreadable || medium == nullptr) {
-        s_locations[kCard].marked = unreadable;
-        return;
-    }
-    card_evidence(*medium, evidence);
-    s_locations[kCard].marked = card_nonce(evidence, mark) != 0u;
+    card_evidence(medium, evidence);
+    return card_nonce(evidence, mark) != 0u ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
 }
 
-extern "C" bool od_store_adopt_app_legacy_adopted(void)
+extern "C" od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
 {
     const od_store_binding_t *binding = od_store_registry_legacy(od_store_esp_registry());
-    return binding != nullptr && s_locations[location_of(binding)].marked;
+    if (binding == nullptr) return OD_LEGACY_MARK_UNPROVEN;
+    if (binding->kind == OD_STORE_KIND_SD) return od_cardstore_legacy_mark(erase);
+    return s_locations[kRaw].legacy_mark;
 }
 
 void od_store_qualified_esp_reload(const FlashConfig *socket)
@@ -730,7 +733,10 @@ extern "C" uint8_t od_store_adopt_app_open(const od_store_binding_t *binding, ui
     const Evidence &evidence = s_locations[s_held].evidence;
     *out = {};
     if (s_held == kRaw) {
-        raw_live(evidence, out->live);
+        const od_legacy_mark_t mark = raw_live(evidence, out->live);
+        if (mark == OD_LEGACY_MARK_UNPROVEN || mark == OD_LEGACY_MARK_UNREADABLE) {
+            return release_hold() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+        }
     } else {
         uint8_t file[OD_STORE_MARK_SIZE];
         const int found = od_cardstore_medium_mark(file);
@@ -765,7 +771,7 @@ uint8_t raw_mark(const uint8_t (&mark)[OD_STORE_MARK_SIZE])
     od_store_mark_log_t log;
     uint32_t bind;
     const esp_partition_t *part = partition();
-    if (part == nullptr || !raw_marks(s_locations[kRaw].evidence, log, bind)) {
+    if (part == nullptr || raw_marks(s_locations[kRaw].evidence, log, bind) != RawMarkRead::Complete) {
         return held_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
     }
     const uint8_t page = od_store_mark_log_next(&log);
@@ -791,22 +797,24 @@ extern "C" uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
     return held_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
 }
 
-extern "C" void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
+extern "C" bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
 {
-    if (s_hold != Hold::Adopt) return;
+    if (s_hold != Hold::Adopt) return false;
     const size_t location = s_held;
     const bool current = release_hold();
     Location &at = s_locations[location];
     if (nonce != 0u && current) {
         at.cached.proof = s_reserved;
         at.nonce = nonce;
-        at.marked = true;
+        at.legacy_mark = OD_LEGACY_MARK_ADOPTED;
         // Navigation reads the cached snapshot, which must report the adoption as INFO would.
         cache_access(at, binding);
     } else if (nonce != 0u || invalidate) {
+        at.legacy_mark = OD_LEGACY_MARK_UNPROVEN;
         retire(location);
     }
     s_reserved = 0u;
+    return current;
 }
 
 namespace {
@@ -993,6 +1001,7 @@ namespace {
 // The partition's erase reaches whole 64 KiB blocks where it can: erased_to is the end of the
 // last block erased, so a later sector call inside it erases nothing more.
 uint32_t s_erased_to;
+const esp_partition_t *s_reset_partition;
 } // namespace
 
 extern "C" bool od_store_reset_app_acquire(void)
@@ -1007,38 +1016,42 @@ extern "C" void od_store_reset_app_release(void)
 {
     if (s_hold != Hold::Reset) return;
     s_pinned = SIZE_MAX;
+    s_reset_partition = nullptr;
     s_hold = Hold::None;
 }
 
 // The partition is the device's own: whatever it holds is erased. A card is never opened.
 extern "C" bool od_store_reset_app_open(const od_store_binding_t *binding, uint32_t *region_bytes)
 {
-    const esp_partition_t *part = partition();
+    od_flash_nor_esp_media media;
     if (s_hold != Hold::Reset || s_pinned != SIZE_MAX || binding->kind == OD_STORE_KIND_SD ||
-        part == nullptr) {
+        !od_flash_nor_esp_probe(&media)) {
         return false;
     }
+    const esp_partition_t *part = partition();
+    if (part == nullptr || part->address != media.start || part->size != media.length) return false;
 #if OD_CAP_SLIDESHOW
     od_slideshow_reset();
 #endif
     od_imgstore_unmount();
     retire(kRaw);
     s_locations[kRaw].nonce = 0u;
-    s_locations[kRaw].marked = false;
+    s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
     s_pinned = kRaw;
     s_erased_to = 0u;
-    *region_bytes = part->size;
+    s_reset_partition = part;
+    *region_bytes = media.length;
     return true;
 }
 
 extern "C" bool od_store_reset_app_erase(uint32_t offset)
 {
-    const esp_partition_t *part = partition();
+    const esp_partition_t *part = s_reset_partition;
     if (s_hold != Hold::Reset || s_pinned != kRaw || part == nullptr) return false;
     od_watchdog_app_service();
     if (offset < s_erased_to) return true;
-    const uint32_t len = offset % kEraseChunk == 0u && part->size - offset >= kEraseChunk ? kEraseChunk
-                                                                                       : kSector;
+    const uint32_t len = offset != 0u && offset % kEraseChunk == 0u &&
+                         part->size - offset >= kEraseChunk ? kEraseChunk : kSector;
     if (esp_partition_erase_range(part, offset, len) != ESP_OK) return false;
     s_erased_to = offset + len;
     return true;
@@ -1047,7 +1060,7 @@ extern "C" bool od_store_reset_app_erase(uint32_t offset)
 extern "C" bool od_store_reset_app_erased(uint32_t offset, uint32_t len)
 {
     static uint8_t buf[256];
-    const esp_partition_t *part = partition();
+    const esp_partition_t *part = s_reset_partition;
     if (s_hold != Hold::Reset || s_pinned != kRaw || part == nullptr) return false;
     for (uint32_t off = 0u; off < len; off += sizeof buf) {
         if (esp_partition_read(part, offset + off, buf, sizeof buf) != ESP_OK) return false;
@@ -1062,6 +1075,7 @@ extern "C" void od_store_reset_app_close(void)
 {
     if (s_hold != Hold::Reset) return;
     s_pinned = SIZE_MAX;
+    s_reset_partition = nullptr;
 }
 #endif
 

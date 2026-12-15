@@ -8,14 +8,14 @@
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 /* True while a qualified operation holds a store. */
 bool od_store_qualified_esp_busy();
-/* A mount of the partition or of a card: read the ownership mark it carries now, for the legacy
- * commands' owner check. medium is null when the card could not be described; mark is the mark
- * file's bytes, null when there is none. An unreadable mark file counts as adopted, so the owner
- * check refuses rather than trusting a failed read. */
+/* Cache the fixed partition's ownership evidence on mount. */
 void od_store_qualified_esp_partition_mounted();
+#if OD_CAP_STORE_ADOPT
+#include "od_store_adopt.h"
 struct od_cardstore_medium;
-void od_store_qualified_esp_card_mounted(const od_cardstore_medium *medium, const uint8_t *mark,
-                                         bool unreadable);
+od_legacy_mark_t od_store_qualified_esp_card_mounted(const od_cardstore_medium &medium,
+                                                    const uint8_t *mark);
+#endif
 
 /* Config reload. A changed socket configuration retires the card's proof. */
 struct FlashConfig;

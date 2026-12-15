@@ -111,7 +111,7 @@ enum {
 
 static bool slot_access_busy(void)
 {
-    return od_xfer_named_active() || od_store_storing() || od_named_app_busy();
+    return od_store_storing() || od_named_app_busy();
 }
 
 static bool read_index(const od_named_store_snapshot_t *snapshot, uint8_t index,
@@ -325,11 +325,11 @@ static od_cmd_result_t ack_slot(const od_cmd_ctx_t *ctx, uint16_t op, uint8_t sl
 }
 
 #if OD_CAP_STORE_ADOPT
-bool od_cmd_flash_owner_allows(const od_reply_t *owner, bool was_protected)
+bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
 {
-    (void)owner;
-    return !od_store_adopt_app_legacy_adopted() ||
-           (od_sec2_state() == OD_SEC2_CLAIMED && was_protected);
+    return mark == OD_LEGACY_MARK_UNADOPTED ||
+           ((mark == OD_LEGACY_MARK_ADOPTED || mark == OD_LEGACY_MARK_UNREADABLE) &&
+            od_sec2_state() == OD_SEC2_CLAIMED && was_protected);
 }
 
 /* RESP_AUTH_REQUIRED in the slot-ACK shape: [00][cmd_lo][FE]. */
@@ -354,20 +354,29 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 #endif
     bool ok;
 
-#if OD_CAP_STORE_ADOPT
-    if (!od_cmd_flash_owner_allows(&ctx->rp, ctx->was_protected)) {
-        status_sleep();
-        return owner_refuse(ctx, CMD_FLASH_ERASE);
-    }
-#endif
-    if (!od_span_valid(body) || body.n < 1u || !st->mounted ||
+    const bool eligible = od_span_valid(body) && body.n >= 1u && st->mounted &&
 #if !OD_IMGSTORE_GROUPS
-        od_store_storing() ||
+                          !od_store_storing() &&
 #endif
 #if OD_CAP_STORE_WRITE
-        legacy_store_uploading() ||
+                          !legacy_store_uploading() &&
 #endif
-        (body.p[0] != FLASH_ERASE_ALL && body.p[0] >= st->slot_count)) {
+                          (body.p[0] == FLASH_ERASE_ALL || body.p[0] < st->slot_count);
+#if OD_CAP_STORE_ADOPT
+    if (st->mounted) {
+        const od_legacy_mark_t mark = od_store_adopt_app_legacy_mark(eligible);
+
+        if (mark == OD_LEGACY_MARK_UNPROVEN) {
+            status_sleep();
+            return nack(ctx, CMD_FLASH_ERASE);
+        }
+        if (!od_cmd_flash_owner_allows(mark, ctx->was_protected)) {
+            status_sleep();
+            return owner_refuse(ctx, CMD_FLASH_ERASE);
+        }
+    }
+#endif
+    if (!eligible) {
 #if !OD_IMGSTORE_GROUPS
         status_sleep();
 #endif
@@ -421,11 +430,20 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
         od_cmd_flash_clear_arm(&ctx->rp);
         return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
     }
+#if OD_CAP_STORE_ADOPT
+    status_wake();
+#endif
 #if OD_STORE_REPORT_BACKEND
     const od_store_info_t *st = od_store_status();
 #endif
 #if OD_CAP_STORE_ADOPT
-    if (!od_cmd_flash_owner_allows(&ctx->rp, ctx->was_protected)) {
+    const od_legacy_mark_t mark = st->mounted ? od_store_adopt_app_legacy_mark(false)
+                                              : OD_LEGACY_MARK_UNPROVEN;
+    status_sleep();
+    if (mark == OD_LEGACY_MARK_UNPROVEN) {
+        return nack(ctx, CMD_FLASH_PRELOAD);
+    }
+    if (!od_cmd_flash_owner_allows(mark, ctx->was_protected)) {
         return owner_refuse(ctx, CMD_FLASH_PRELOAD);
     }
 #endif
@@ -444,7 +462,7 @@ od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body
 {
 #if OD_IMGSTORE_GROUPS
     od_named_store_snapshot_t snapshot;
-    if (od_xfer_named_active() || !od_named_app_store_snapshot(&snapshot)) {
+    if (!od_named_app_store_snapshot(&snapshot)) {
         return nack(ctx, CMD_FLASH_DISPLAY);
     }
     const od_store_info_t *st = &snapshot.info;

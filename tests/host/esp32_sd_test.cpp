@@ -766,6 +766,9 @@ void mount_guarded(od_sd_mount_intent intent = od_sd_mount_intent::Upload)
     od_sd_esp_reload();
     CHECK(od_sd_esp_mount(intent) != nullptr);
     CHECK(od_sd_esp_guarded() && latch_armed && latch_arms == 1u && cid_reads == 2u);
+    uint8_t cid[16] = {};
+    CHECK(od_sd_esp_card_identity(cid));
+    for (unsigned i = 0; i < sizeof cid; ++i) CHECK(cid[i] == 0x41u + i);
 }
 
 void check_poisoned_disk(bool write_pending = false)
@@ -773,6 +776,9 @@ void check_poisoned_disk(bool write_pending = false)
     BYTE sector[512] = {};
     const auto reads = sector_reads;
     const auto writes = writes_by_card[0] + writes_by_card[1];
+    uint8_t cid[16] = {};
+    CHECK(!od_sd_esp_card_identity(cid));
+
     const auto cids = cid_reads;
     const auto inits = card_inits;
     const auto checks = status_checks;
@@ -1015,7 +1021,10 @@ void guard_lifecycle()
     CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
     BYTE sector[512] = {};
     CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
-    CHECK(latch_arms == 0u && cid_reads == 0u && writes_by_card[0] == 0u);
+    CHECK(latch_arms == 0u && cid_reads == 1u && writes_by_card[0] == 0u);
+    uint8_t cid[16] = {};
+    CHECK(od_sd_esp_card_identity(cid));
+    for (unsigned i = 0; i < sizeof cid; ++i) CHECK(cid[i] == 0x41u + i);
     od_sd_esp_yield();
 
     guard_config_reassignment();
@@ -1669,7 +1678,8 @@ esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
     CHECK(handle == 11);
 #if OD_SD_TRANSACTION_GUARD
     if (cmd->opcode == MMC_SEND_CID) {
-        CHECK((latch_armed || !guard_pin_available) && cmd->data != nullptr && cmd->datalen == 16u);
+        CHECK((!guard_expected || latch_armed || !guard_pin_available) &&
+              cmd->data != nullptr && cmd->datalen == 16u);
         CHECK((cmd->flags & (SCF_CMD_READ | SCF_RSP_R1)) == (SCF_CMD_READ | SCF_RSP_R1));
         ++cid_reads;
         if (cid_read_fails) return ESP_ERR_TIMEOUT;
