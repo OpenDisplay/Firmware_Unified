@@ -59,7 +59,7 @@ enum od_bc_reply {
     OD_BC_CONFIRM_B, OD_BC_MISMATCH, OD_BC_END, OD_BC_AUTH_PENDING,
     OD_BC_AUTH_RESERVED, OD_BC_AUTH_READY, OD_BC_AUTH_UNRESOLVED, OD_BC_VERIFY
 };
-enum od_bc_verdict { OD_BC_VALID, OD_BC_WRONG, OD_BC_ERROR, OD_BC_BLOCKED };
+enum od_bc_verdict { OD_BC_VALID, OD_BC_WRONG, OD_BC_ERROR };
 
 /* One cursor per live BLE connection, discarded on disconnect. */
 struct od_bc_peer {
@@ -161,7 +161,10 @@ bool od_bc_storage(struct od_bc_controller *c, uint64_t generation, bool known, 
 /* Pass drained only after cleanup and callback retirement. The caller
  * retries when verification finishes if cleanup finished first. */
 bool od_bc_close_claim(struct od_bc_controller *c, uint64_t generation, bool drained, uint64_t now);
-enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation, uint16_t submission, uint64_t now);
+/* MISMATCH requests transmission. Only the first successful BLE handoff
+ * reopens entry. A blocked send stays pending under the same deadline. */
+enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation,
+                                uint16_t submission, bool accepted, uint64_t now);
 /* Pass known=true only on a fresh read after any write is quiescent. */
 bool od_bc_rechecked(struct od_bc_controller *c, uint64_t generation, uint64_t recheck_id,
                      bool known, bool durable, uint64_t now);

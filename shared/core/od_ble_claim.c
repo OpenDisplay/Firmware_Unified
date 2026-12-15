@@ -383,13 +383,15 @@ void od_bc_submit(struct od_bc_controller *c, struct od_bc_link link, uint64_t g
     }
 }
 
-enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation, uint16_t submission, uint64_t now)
+enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation,
+                                uint16_t submission, bool accepted, uint64_t now)
 {
     struct od_bc_challenge *q = &c->challenge;
     if (!c->active || c->generation != generation || q->phase != OD_BC_RETRY_PENDING ||
         submission != q->last_id) return OD_BC_DROP;
-    od_bc_submit(c, c->owner, generation, submission, OD_BC_MISMATCH_SENT, now);
-    return q->phase == OD_BC_WAITING ? OD_BC_MISMATCH : OD_BC_END;
+    if (accepted) od_bc_submit(c, c->owner, generation, submission, OD_BC_MISMATCH_SENT, now);
+    else od_bc_tick(c, now);
+    return q->phase == OD_BC_CLEANUP ? OD_BC_END : OD_BC_DROP;
 }
 
 /* Identical fragments are ignored without renewing the progress deadline. */
@@ -443,11 +445,9 @@ enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapsh
     od_bc_tick(c, now);
     if (!q->validating) return OD_BC_DROP;
     discard(q);
-    if (check.kind == OD_BC_CONFIRM && (verdict == OD_BC_WRONG || verdict == OD_BC_BLOCKED)) {
-        od_bc_submit(c, check.link, c->generation, check.submission,
-               verdict == OD_BC_BLOCKED ? OD_BC_MISMATCH_BLOCKED : OD_BC_MISMATCH_SENT, now);
-        if (q->phase == OD_BC_CLEANUP) return OD_BC_END;
-        return q->phase == OD_BC_WAITING ? OD_BC_MISMATCH : OD_BC_DROP;
+    if (check.kind == OD_BC_CONFIRM && verdict == OD_BC_WRONG) {
+        od_bc_submit(c, check.link, c->generation, check.submission, OD_BC_MISMATCH_BLOCKED, now);
+        return q->phase == OD_BC_CLEANUP ? OD_BC_END : OD_BC_MISMATCH;
     }
     if (verdict != OD_BC_VALID) goto invalid;
     if (check.kind == OD_BC_SHARE) {

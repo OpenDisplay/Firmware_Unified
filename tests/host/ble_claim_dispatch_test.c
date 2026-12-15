@@ -154,6 +154,10 @@ static void terminal_causes(void)
         CHECK(message(&f, id, OD_BC_SHARE, OD_BC_VALID, 2 * id) == OD_BC_SHARE_B);
         CHECK(message(&f, id, OD_BC_CONFIRM, OD_BC_WRONG, 2 * id + 1) ==
               (id < 3 ? OD_BC_MISMATCH : OD_BC_END));
+        if (id < 3) {
+            CHECK(f.c.challenge.phase == OD_BC_RETRY_PENDING);
+            CHECK(od_bc_handoff(&f.c, 1, id, true, 2 * id + 1) == OD_BC_DROP);
+        }
     }
     expect_end(&f.c, OD_BC_EXHAUSTED, 0);
 }
@@ -338,11 +342,25 @@ static void occupancy(void)
 {
     struct od_bc_fixture f = waiting(60000);
     CHECK(message(&f, 5, OD_BC_SHARE, OD_BC_VALID, 179999) == OD_BC_SHARE_B);
-    CHECK(message(&f, 5, OD_BC_CONFIRM, OD_BC_WRONG, 187999) == OD_BC_MISMATCH);
+    CHECK(message(&f, 5, OD_BC_CONFIRM, OD_BC_WRONG, 180000) == OD_BC_MISMATCH);
+    CHECK(od_bc_handoff(&f.c, 1, 5, false, 187998) == OD_BC_DROP);
+    CHECK(f.c.challenge.phase == OD_BC_RETRY_PENDING && f.c.challenge.entry_until == 180000);
+    struct od_bc_fixture blocked = f;
+    CHECK(od_bc_handoff(&blocked.c, 1, 5, true, 188000) == OD_BC_END);
+    CHECK(blocked.c.challenge.entry_until == 180000);
+    expect_end(&blocked.c, OD_BC_EXPIRED, 0);
+    blocked = f;
+    CHECK(od_bc_handoff(&blocked.c, 1, 5, false, 188000) == OD_BC_END);
+    expect_end(&blocked.c, OD_BC_EXPIRED, 0);
+    CHECK(od_bc_handoff(&f.c, 1, 5, true, 187999) == OD_BC_DROP);
+    CHECK(od_bc_handoff(&f.c, 1, 5, true, 188000) == OD_BC_DROP);
+    CHECK(f.c.challenge.phase == OD_BC_WAITING && f.c.challenge.entry_until == 219999);
     CHECK(message(&f, 9, OD_BC_SHARE, OD_BC_VALID, 219998) == OD_BC_SHARE_B);
-    CHECK(message(&f, 9, OD_BC_CONFIRM, OD_BC_BLOCKED, 227997) == OD_BC_DROP);
-    CHECK(od_bc_handoff(&f.c, 1, 5, 227998) == OD_BC_DROP);
-    CHECK(od_bc_handoff(&f.c, 1, 9, 227998) == OD_BC_MISMATCH);
+    CHECK(message(&f, 9, OD_BC_CONFIRM, OD_BC_WRONG, 227997) == OD_BC_MISMATCH);
+    CHECK(od_bc_handoff(&f.c, 1, 5, true, 227998) == OD_BC_DROP);
+    CHECK(od_bc_handoff(&f.c, 1, 11, true, 227998) == OD_BC_DROP);
+    CHECK(f.c.challenge.phase == OD_BC_RETRY_PENDING && f.c.challenge.entry_until == 219999);
+    CHECK(od_bc_handoff(&f.c, 1, 9, true, 227998) == OD_BC_DROP);
     CHECK(f.c.challenge.entry_until == 259998 && f.c.budget.count == 1);
     CHECK(message(&f, 13, OD_BC_SHARE, OD_BC_VALID, 259997) == OD_BC_SHARE_B);
     CHECK(message(&f, 13, OD_BC_CONFIRM, OD_BC_VALID, 260000) == OD_BC_CONFIRM_B);
