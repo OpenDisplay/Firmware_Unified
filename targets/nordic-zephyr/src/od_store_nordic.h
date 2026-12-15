@@ -17,9 +17,11 @@
  * CONFIG_OD_NORDIC_STORE_QUALIFIED there is no adoption, initialization, upload, erase or display:
  * the INFO flags offer SLOT_LIST only.
  *
- * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED, a test build). Adds adoption, uploads, erase,
- * display and the physical factory reset for both stores; initialization is not offered, so U5
- * is written only once it carries a layout this config mounts.
+ * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED, a test build). Adds adoption, owner-confirmed
+ * initialization, uploads, erase, display and the physical factory reset for both stores.
+ * Initialization is offered for a part with a unique ID whose format sector reads alike twice and
+ * is erased (BLANK), FOREIGN or INCOMPATIBLE, while the store records admit it (otherwise the
+ * part is QUARANTINED); it formats the layout this config mounts and adopts it.
  *
  *   - Evidence: each part's 128-bit factory unique ID (4Bh) is its identity, the whole part its
  *     bounds, and the CRC of the 32-byte layout prefix its layout key. Adoption is kept in the
@@ -89,6 +91,9 @@ bool od_store_nordic_module_unpark(void);
  * layout's unmount, for a module the store records quarantine. */
 bool od_flash_store_awake(void);
 void od_flash_store_unmount(void);
+/* od_cmd_flash.c: the legacy layout was just mounted with the bus open; as after its own mount,
+ * the part is put to sleep and the bus closed. */
+void od_flash_store_mounted(void);
 
 /* The staged image of a qualified display, for opendisplay_display_draw_staged(): read in order
  * from offset 0, then od_store_nordic_staged_verified() before the refresh, which is skipped

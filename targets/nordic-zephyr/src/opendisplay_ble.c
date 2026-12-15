@@ -1363,6 +1363,9 @@ void opendisplay_ble_schedule_deep_sleep(void)
 	if (!od_claim_mode_before_sleep()) {
 		return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
 	}
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	od_store_initialize_cancel();
+#endif
 	od_log_info("deep sleep: nPM1300 hibernate if available");
 	opendisplay_sensor_npm1300_enter_hibernate();
 }

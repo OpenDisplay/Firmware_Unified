@@ -284,6 +284,11 @@ static unsigned mod_foreign_opens; /* od_hal_spi opened on any pins but the modu
 static uint8_t mod_frame[300];
 static size_t mod_frame_n;
 static bool mod_in_frame;
+/* Called before either part takes a program or erase command, when set. */
+static void (*on_media_write)(void);
+/* While set, a sector erase leaves byte 4000 of the sector at 00; counted in erase_residues. */
+static bool erase_residue;
+static unsigned erase_residues;
 
 static uint32_t a24(const uint8_t *p)
 {
@@ -325,6 +330,9 @@ static void mod_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
         }
         break;
     case 0x02u:
+        if (on_media_write != NULL) {
+            on_media_write();
+        }
         if (mod_wel && n >= 4u && !mod_ignore_program) {
             /* A part reporting more than the fake holds wraps, as the address lines would. */
             const uint32_t a = a24(&tx[1]) % MODULE_SIZE;
@@ -335,8 +343,15 @@ static void mod_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
         mod_wel = false;
         break;
     case 0x20u:
+        if (on_media_write != NULL) {
+            on_media_write();
+        }
         if (mod_wel && n >= 4u && !mod_ignore_program) {
             memset(&mod_mem[(a24(&tx[1]) % MODULE_SIZE) & ~4095u], 0xFF, 4096u);
+            if (erase_residue) {
+                mod_mem[((a24(&tx[1]) % MODULE_SIZE) & ~4095u) + 4000u] = 0x00u;
+                ++erase_residues;
+            }
         }
         mod_wel = false;
         break;
@@ -397,6 +412,9 @@ static void u5_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
         }
         break;
     case 0x02u:
+        if (on_media_write != NULL) {
+            on_media_write();
+        }
         ++u5_spi_programs;
         if (u5_wel && n >= 4u && !u5_ignore_program) {
             const uint32_t a = a24(&tx[1]) % CARRIER_SIZE;
@@ -407,9 +425,16 @@ static void u5_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
         u5_wel = false;
         break;
     case 0x20u:
+        if (on_media_write != NULL) {
+            on_media_write();
+        }
         ++u5_spi_erases;
         if (u5_wel && n >= 4u && !u5_ignore_program) {
             memset(&u5_mem[(a24(&tx[1]) % CARRIER_SIZE) & ~4095u], 0xFF, 4096u);
+            if (erase_residue) {
+                u5_mem[((a24(&tx[1]) % CARRIER_SIZE) & ~4095u) + 4000u] = 0x00u;
+                ++erase_residues;
+            }
         }
         u5_wel = false;
         break;
@@ -536,6 +561,11 @@ static void module_unmount(void)
 
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 void od_flash_store_unmount(void) { module_unmount(); }
+void od_flash_store_mounted(void)
+{
+    mod_awake = true;
+    od_flash_store_sleep();
+}
 #endif
 
 /* od_flash_store_mount() in the registry build. */
