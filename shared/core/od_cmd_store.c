@@ -31,6 +31,7 @@ enum {
     REPORT_RECORD_SIZE = 3u,
     RECOVERY_FIELDS_SIZE = 8u + 2u,
     RECOVERY_REPLY_SIZE = PREFIX_SIZE + RECOVERY_FIELDS_SIZE,
+    STORE_RESERVED_07 = 0x07u,
 };
 
 _Static_assert(LIST_HEAD_SIZE == 7u, "STORE LIST header");
@@ -49,9 +50,6 @@ typedef struct {
 #if OD_CAP_STORE_ADOPT
     bool adopt_offered;
 #endif
-#if OD_CAP_STORE_INITIALIZE
-    bool initialize_offered;
-#endif
 } issued_binding_t;
 
 /* The dispatcher admits one owner. SEC2 can replace its session on the same BLE link. */
@@ -64,22 +62,13 @@ static struct {
 static uint64_t s_token;
 
 #if OD_CAP_STORE_INITIALIZE
-enum { INITIALIZE_EXPIRY_MS = 30000u };
-
-/* The owner scope's single pending preparation. A zero token means none. */
-typedef struct {
-    od_store_initialize_pin_t pin;
-    uint8_t sid[16];
-    uint64_t binding;
-    uint64_t token;
-    uint32_t issued_ms;
-    uint8_t id;
-} prepared_t;
-static prepared_t s_prepared;
+/* The owner scope's single initialization offer: the binding token an INFO ACK offered with
+ * INITIALIZE set. Zero means none. */
+static uint64_t s_offer;
 
 void od_store_initialize_cancel(void)
 {
-    memset(&s_prepared, 0, sizeof s_prepared);
+    s_offer = 0u;
 }
 #endif
 
@@ -153,7 +142,7 @@ static void expire_binding(issued_binding_t *binding)
     od_store_write_invalidate(binding->id, binding->proof);
 #endif
 #if OD_CAP_STORE_INITIALIZE
-    if (s_prepared.token != 0u && s_prepared.id == binding->id) {
+    if (s_offer == binding->token) {
         od_store_initialize_cancel();
     }
 #endif
@@ -297,19 +286,28 @@ static bool is_owner(const od_cmd_ctx_t *ctx);
 #endif
 
 #if OD_CAP_STORE_INITIALIZE
+static bool initializable_state(uint8_t state)
+{
+    return state == OD_STORE_STATE_BLANK || state == OD_STORE_STATE_FOREIGN ||
+           state == OD_STORE_STATE_INCOMPATIBLE;
+}
+
 /* Only an unusable layout in a board-approved raw region can be initialized. */
 static bool initializable(const od_store_binding_t *binding,
                           const od_store_inventory_snapshot_t *snapshot)
 {
     return binding->kind != OD_STORE_KIND_SD && snapshot->proof != 0u &&
            (snapshot->flags & OD_STORE_FLAG_INITIALIZE) != 0u &&
-           (snapshot->state == OD_STORE_STATE_BLANK || snapshot->state == OD_STORE_STATE_FOREIGN ||
-            snapshot->state == OD_STORE_STATE_INCOMPATIBLE);
+           initializable_state(snapshot->state);
 }
 #endif
 
 static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
 {
+#if OD_CAP_STORE_INITIALIZE
+    /* Every INFO past the generic gates clears the offer, whatever its store or outcome. */
+    od_store_initialize_cancel();
+#endif
     if (fields.n != 1u || fields.p[0] == OD_STORE_ID_NONE) {
         return nack(ctx, OD_STORE_INFO, OD_ERR_STORE_MALFORMED);
     }
@@ -418,9 +416,11 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
 #if OD_CAP_STORE_ADOPT
     if (result == OD_CMD_OK && token != 0u) {
         find_binding(binding->id)->adopt_offered = (flags & OD_STORE_FLAG_ADOPT) != 0u;
-#if OD_CAP_STORE_INITIALIZE
-        find_binding(binding->id)->initialize_offered = (flags & OD_STORE_FLAG_INITIALIZE) != 0u;
+    }
 #endif
+#if OD_CAP_STORE_INITIALIZE
+    if (result == OD_CMD_OK && (flags & OD_STORE_FLAG_INITIALIZE) != 0u) {
+        s_offer = token;
     }
 #endif
     return result;
@@ -906,177 +906,101 @@ static od_cmd_result_t store_adopt(const od_cmd_ctx_t *ctx, od_span_t fields)
 
 #if OD_CAP_STORE_INITIALIZE
 enum {
-    INITIALIZE_PREPARE_FIELDS = OD_STORE_REF_SIZE,
-    INITIALIZE_CONFIRM_FIELDS = OD_STORE_REF_SIZE + OD_STORE_BINDING_SIZE,
-    INITIALIZE_PREPARE_REPLY = PREFIX_SIZE + OD_STORE_REF_SIZE + OD_STORE_BINDING_SIZE,
-    INITIALIZE_CONFIRM_REPLY = PREFIX_SIZE + OD_STORE_REF_SIZE,
+    INITIALIZE_FIELDS = OD_STORE_REF_SIZE + 1u,
+    INITIALIZE_REPLY = PREFIX_SIZE + OD_STORE_REF_SIZE,
 };
-_Static_assert(INITIALIZE_PREPARE_FIELDS == 9u && INITIALIZE_CONFIRM_FIELDS == 17u &&
-               INITIALIZE_PREPARE_REPLY == 20u && INITIALIZE_CONFIRM_REPLY == 12u,
+_Static_assert(PREFIX_SIZE + INITIALIZE_FIELDS == 13u && INITIALIZE_REPLY == 12u,
                "STORE INITIALIZE wire layout");
 
-static bool initialize_shape(od_span_t fields, size_t size)
-{
-    return fields.n == size && fields.p[0] != OD_STORE_ID_NONE &&
-           read_le(&fields.p[1], OD_STORE_BINDING_SIZE) != 0u;
-}
-
-/* Steps 2 to 4 of the 13.2 refusal order, from coherent evidence without opening the medium. */
-static uint8_t initialize_reference(od_span_t fields, issued_binding_t **current,
-                                    const od_store_binding_t **binding)
-{
-    *current = find_binding(fields.p[0]);
-    if (*current == NULL || (*current)->token != read_le(&fields.p[1], OD_STORE_BINDING_SIZE)) {
-        return OD_ERR_STORE_STALE;
-    }
-    *binding = od_store_registry_find(od_store_inventory_app_registry(), fields.p[0]);
-    od_store_inventory_snapshot_t snapshot = { 0 };
-    uint8_t error = *binding == NULL ? OD_ERR_STORE_STALE :
-                    od_store_inventory_app_snapshot(*binding, &snapshot);
-    if (error == 0u && snapshot.proof != (*current)->proof) {
-        error = OD_ERR_STORE_STALE;
-    }
-    if (error == OD_ERR_STORE_STALE) {
-        expire_binding(*current);
-    }
-    if (error != 0u) {
-        return error;
-    }
-    if (snapshot.state == OD_STORE_STATE_QUARANTINED) {
-        return OD_ERR_STORE_RECOVERY;
-    }
-    if (snapshot.state == OD_STORE_STATE_ABSENT || snapshot.state == OD_STORE_STATE_UNKNOWN) {
-        return OD_ERR_STORE_UNAVAILABLE;
-    }
-    if (readable(&snapshot)) {
-        return OD_ERR_STORE_CONFLICT;
-    }
-    if (!initializable(*binding, &snapshot)) {
-        return OD_ERR_STORE_UNSUPPORTED;
-    }
-    /* Not specified by 13.2: the binding must come from an INFO that showed this owner the
-     * INITIALIZE flag. Without this check a binding issued while the flag was hidden (claim
-     * mode) would be accepted once the store is otherwise initializable. */
-    if (!(*current)->initialize_offered) {
-        return OD_ERR_STORE_UNSUPPORTED;
-    }
-    return 0u;
-}
-
 /* Reply only to the session that sent the request, as for adoption. */
-static bool same_session(const od_cmd_ctx_t *ctx, const uint8_t request_sid[16], uint32_t *now)
+static bool same_session(const od_cmd_ctx_t *ctx, const uint8_t request_sid[16])
 {
     uint8_t sid[sizeof s_scope.sid];
-    uint32_t remaining;
-    return od_sec2_session_snapshot(&ctx->rp, sid, now, &remaining) &&
+    uint32_t now, remaining;
+    return od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining) &&
            memcmp(sid, request_sid, sizeof sid) == 0;
 }
 
-/* The preparation consumed by the CONFIRM in progress, for authorization rechecks. */
-static const prepared_t *s_confirming;
+/* The session of the INITIALIZE in progress, for the recheck before the first write. */
+static const uint8_t *s_initializing_sid;
 
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
 {
-    const prepared_t *prepared = s_confirming;
-    const issued_binding_t *current = prepared == NULL ? NULL : find_binding(prepared->id);
-    uint32_t now;
-    return current != NULL && current->token == prepared->binding && is_owner(ctx) &&
-           same_session(ctx, prepared->sid, &now) &&
-           (uint32_t)(now - prepared->issued_ms) < INITIALIZE_EXPIRY_MS;
+    return s_initializing_sid != NULL && is_owner(ctx) && same_session(ctx, s_initializing_sid);
 }
 
-static od_cmd_result_t store_initialize_prepare(const od_cmd_ctx_t *ctx, od_span_t fields)
+static od_cmd_result_t store_initialize(const od_cmd_ctx_t *ctx, od_span_t fields)
 {
-    const uint8_t sub = OD_STORE_INITIALIZE_PREPARE;
-    /* Not specified by 13.2: any PREPARE, even a refused one, cancels the pending
-     * preparation. The alternative keeps it until a new preparation is issued. */
+    const uint8_t sub = OD_STORE_INITIALIZE;
+    /* Every authorized attempt consumes the offer before its body is examined. */
+    const uint64_t offer = s_offer;
     od_store_initialize_cancel();
-    if (!initialize_shape(fields, INITIALIZE_PREPARE_FIELDS)) {
+    if (fields.n != INITIALIZE_FIELDS || fields.p[0] == OD_STORE_ID_NONE ||
+        read_le(&fields.p[1], OD_STORE_BINDING_SIZE) == 0u ||
+        !initializable_state(fields.p[OD_STORE_REF_SIZE])) {
         return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
     }
-    issued_binding_t *current;
-    const od_store_binding_t *binding;
-    uint8_t error = initialize_reference(fields, &current, &binding);
-    if (error != 0u) {
-        return nack(ctx, sub, error);
-    }
 
-    uint8_t request_sid[sizeof s_scope.sid];
-    memcpy(request_sid, s_scope.sid, sizeof request_sid);
-    od_store_initialize_pin_t pin;
-    error = od_store_initialize_prepare(binding, current->proof, s_token < UINT64_MAX,
-                                        reply_budget(ctx) >= INITIALIZE_PREPARE_REPLY, &pin);
+    /* Steps 1 to 3 from coherent known state, before ownership is taken. */
+    issued_binding_t *current = find_binding(fields.p[0]);
+    if (current == NULL || current->token != read_le(&fields.p[1], OD_STORE_BINDING_SIZE)) {
+        return nack(ctx, sub, OD_ERR_STORE_STALE);
+    }
+    const od_store_binding_t *binding =
+        od_store_registry_find(od_store_inventory_app_registry(), current->id);
+    od_store_inventory_snapshot_t snapshot = { 0 };
+    uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
+                    od_store_inventory_app_snapshot(binding, &snapshot);
+    if (error == 0u && snapshot.proof != current->proof) {
+        error = OD_ERR_STORE_STALE;
+    }
+    if (error == 0u && snapshot.state == OD_STORE_STATE_QUARANTINED) {
+        error = OD_ERR_STORE_RECOVERY;
+    } else if (error == 0u && (snapshot.state == OD_STORE_STATE_ABSENT ||
+                               snapshot.state == OD_STORE_STATE_UNKNOWN)) {
+        error = OD_ERR_STORE_UNAVAILABLE;
+    } else if (error == 0u && (binding->kind == OD_STORE_KIND_SD ||
+                               (!readable(&snapshot) && !initializable(binding, &snapshot)))) {
+        error = OD_ERR_STORE_UNSUPPORTED;
+    } else if (error == 0u && readable(&snapshot)) {
+        /* A usable layout is never initialized: CONFLICT once ownership and the re-proof of
+         * steps 4 and 5 pass. */
+        error = od_store_inventory_app_open(binding, current->proof);
+        if (error == 0u) {
+            error = od_store_inventory_app_close();
+        }
+        if (error == 0u) {
+            error = OD_ERR_STORE_CONFLICT;
+        }
+    }
     if (error == OD_ERR_STORE_STALE) {
         expire_binding(current);
     }
-    uint32_t now;
-    if (!same_session(ctx, request_sid, &now)) {
-        return OD_CMD_NACK;
-    }
-    if (error != 0u) {
-        return nack(ctx, sub, error);
-    }
-
-    s_prepared.pin = pin;
-    memcpy(s_prepared.sid, request_sid, sizeof s_prepared.sid);
-    s_prepared.binding = current->token;
-    s_prepared.token = ++s_token;
-    s_prepared.issued_ms = now;
-    s_prepared.id = current->id;
-    uint8_t reply[INITIALIZE_PREPARE_REPLY] = { RESP_ACK, (uint8_t)CMD_STORE, sub };
-    memcpy(&reply[PREFIX_SIZE], fields.p, OD_STORE_REF_SIZE);
-    write_le(&reply[PREFIX_SIZE + OD_STORE_REF_SIZE], s_prepared.token, OD_STORE_BINDING_SIZE);
-    const od_cmd_result_t result = ack(ctx, reply, sizeof reply);
-    if (result != OD_CMD_OK) {
-        od_store_initialize_cancel();
-    }
-    return result;
-}
-
-static od_cmd_result_t store_initialize_confirm(const od_cmd_ctx_t *ctx, od_span_t fields)
-{
-    const uint8_t sub = OD_STORE_INITIALIZE_CONFIRM;
-    /* Every confirmation attempt consumes the preparation, before its body is examined. */
-    const prepared_t prepared = s_prepared;
-    od_store_initialize_cancel();
-    if (!initialize_shape(fields, INITIALIZE_CONFIRM_FIELDS)) {
-        return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
-    }
-    issued_binding_t *current;
-    const od_store_binding_t *binding;
-    uint8_t error = initialize_reference(fields, &current, &binding);
     if (error != 0u) {
         return nack(ctx, sub, error);
     }
 
     uint8_t request_sid[sizeof s_scope.sid];
     memcpy(request_sid, s_scope.sid, sizeof request_sid);
-    const bool for_reference = prepared.token != 0u && prepared.id == current->id &&
-                               prepared.binding == current->token;
-    s_confirming = for_reference ? &prepared : NULL;
-    const bool token_valid = for_reference &&
-        read_le(&fields.p[OD_STORE_REF_SIZE], OD_STORE_BINDING_SIZE) == prepared.token &&
-        od_store_initialize_authorized(ctx);
     uint64_t proof;
     bool uncertain;
-    error = od_store_initialize_confirm(ctx, binding, current->proof,
-                                        for_reference ? &prepared.pin : NULL, token_valid,
-                                        s_token < UINT64_MAX,
-                                        reply_budget(ctx) >= INITIALIZE_CONFIRM_REPLY,
-                                        &proof, &uncertain);
-    s_confirming = NULL;
+    s_initializing_sid = request_sid;
+    error = od_store_initialize(ctx, binding, current->proof,
+                                snapshot.state == fields.p[OD_STORE_REF_SIZE],
+                                offer == current->token, s_token < UINT64_MAX,
+                                reply_budget(ctx) >= INITIALIZE_REPLY, &proof, &uncertain);
+    s_initializing_sid = NULL;
     if (error == 0u || error == OD_ERR_STORE_STALE || uncertain) {
         expire_binding(current);
     }
-    uint32_t now;
-    if (!same_session(ctx, request_sid, &now)) {
+    if (!same_session(ctx, request_sid)) {
         return OD_CMD_NACK;
     }
     if (error != 0u) {
         return nack(ctx, sub, error);
     }
     *current = (issued_binding_t){ .proof = proof, .token = ++s_token, .id = fields.p[0] };
-    uint8_t reply[INITIALIZE_CONFIRM_REPLY] = { RESP_ACK, (uint8_t)CMD_STORE, sub, fields.p[0] };
+    uint8_t reply[INITIALIZE_REPLY] = { RESP_ACK, (uint8_t)CMD_STORE, sub, fields.p[0] };
     write_le(&reply[PREFIX_SIZE + 1u], current->token, OD_STORE_BINDING_SIZE);
     return ack(ctx, reply, sizeof reply);
 }
@@ -1192,7 +1116,9 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
         return nack(ctx, 0u, OD_ERR_STORE_MALFORMED);
     }
     const uint8_t sub = prefix.p[0];
-    if ((sub >= OD_STORE_ADOPT && sub <= OD_STORE_RETIRE) || sub == OD_STORE_SLIDESHOW_CONFIG) {
+    /* 0x07 is reserved: UNSUPPORTED for any peer, like other unknown subcommands. */
+    if ((sub >= OD_STORE_ADOPT && sub <= OD_STORE_RETIRE && sub != STORE_RESERVED_07) ||
+        sub == OD_STORE_SLIDESHOW_CONFIG) {
         if (!is_owner(ctx)) {
             return nack(ctx, sub, OD_ERR_STORE_FORBIDDEN);
         }
@@ -1223,10 +1149,8 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
     case OD_STORE_ADOPT:
         return store_adopt(ctx, fields);
 #if OD_CAP_STORE_INITIALIZE
-    case OD_STORE_INITIALIZE_PREPARE:
-        return store_initialize_prepare(ctx, fields);
-    case OD_STORE_INITIALIZE_CONFIRM:
-        return store_initialize_confirm(ctx, fields);
+    case OD_STORE_INITIALIZE:
+        return store_initialize(ctx, fields);
 #endif
 #if OD_CAP_STORE_ERASE
     case OD_STORE_ERASE:
