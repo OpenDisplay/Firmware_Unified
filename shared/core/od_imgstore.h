@@ -76,6 +76,13 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
  * when raw is the selected legacy store. */
 bool od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                                 uint32_t slot_payload_max, bool observe_legacy);
+#if OD_CAP_STORE_INITIALIZE
+/* Owner-confirmed initialization (protocol 12.3): erase and read back the superblock sector and
+ * every slot header sector, publish the prefix once and read it back, then mount only that layout.
+ * Whatever the medium held is discarded. False leaves nothing mounted. */
+bool od_imgstore_initialize(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                            uint32_t slot_payload_max);
+#endif
 #endif
 
 void od_imgstore_unmount(void);
@@ -135,6 +142,13 @@ od_imgstore_inspection_t od_imgstore_decode_prefix(od_span_t prefix, uint32_t ca
                                                    uint32_t identity_crc,
                                                    uint32_t slot_payload_max,
                                                    od_imgstore_info_t *geometry);
+#if OD_CAP_STORE_INITIALIZE
+/* The prefix a fresh format writes for this layout, with its geometry: what decoding reads back
+ * as COMPATIBLE. False, writing nothing, when no slot fits `capacity`. */
+bool od_imgstore_encode_prefix(uint32_t capacity, uint32_t identity_crc, uint32_t slot_payload_max,
+                               uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE],
+                               od_imgstore_info_t *geometry);
+#endif
 uint32_t od_imgstore_slot_address(const od_imgstore_info_t *geometry, uint8_t index);
 bool od_imgstore_decode_slot(const od_imgstore_info_t *geometry, od_span_t header,
                              od_imgstore_slot_t *out);
@@ -264,6 +278,11 @@ od_imgstore_inspection_t od_imgstore_ctx_inspect(uint8_t route, uint32_t identit
                                                  uint32_t slot_payload_max, bool write_once);
 bool od_imgstore_ctx_mount(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t identity_crc,
                            uint32_t slot_payload_max, bool write_once);
+#if OD_CAP_STORE_INITIALIZE
+/* As od_imgstore_initialize(), for the context's route. */
+bool od_imgstore_ctx_initialize(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t identity_crc,
+                                uint32_t slot_payload_max, bool write_once);
+#endif
 /* Finish or abort active operations first. The board owns the NOR lifecycle. */
 bool od_imgstore_ctx_unmount(od_imgstore_ctx_t *ctx);
 const od_imgstore_info_t *od_imgstore_ctx_status(const od_imgstore_ctx_t *ctx);

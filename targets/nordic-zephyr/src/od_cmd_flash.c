@@ -101,6 +101,12 @@ void od_flash_store_unmount(void)
         s_awake = false;
     }
 }
+
+void od_flash_store_mounted(void)
+{
+    s_awake = true;
+    od_flash_store_sleep();
+}
 #endif
 
 void od_flash_store_sleep(void)

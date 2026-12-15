@@ -1310,17 +1310,21 @@ cleanup:
 }
 #endif
 
+static void encode_superblock(uint8_t sb[32], const od_imgstore_info_t *info, uint32_t identity_crc)
+{
+    memset(sb, 0, 32u);
+    put32(&sb[0], SB_MAGIC);
+    sb[4] = SB_VERSION;
+    sb[5] = info->slot_count;
+    put32(&sb[8], info->slot_stride);
+    put32(&sb[12], identity_crc);
+}
+
 static bool write_superblock(od_imgstore_ctx_t *ctx, uint32_t identity_crc)
 {
     uint8_t sb[32];
 
-    memset(sb, 0, sizeof sb);
-    put32(&sb[0], SB_MAGIC);
-    sb[4] = SB_VERSION;
-    sb[5] = ctx->info.slot_count;
-    put32(&sb[8], ctx->info.slot_stride);
-    put32(&sb[12], identity_crc);
-
+    encode_superblock(sb, &ctx->info, identity_crc);
     return store_program(ctx, 0u, sb, sizeof sb);
 }
 
@@ -1413,6 +1417,63 @@ od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
     return result;
 }
 
+/* With verify (owner-confirmed initialization), every byte of the erased range reads back FF. */
+static bool erased(od_imgstore_ctx_t *ctx, bool verify, uint32_t addr, uint32_t bytes)
+{
+#if OD_CAP_STORE_INITIALIZE
+    uint8_t buf[64];
+
+    for (uint32_t o = 0u; verify && o < bytes; o += sizeof buf) {
+        if (!store_read(ctx, addr + o, buf, sizeof buf)) {
+            return false;
+        }
+        for (size_t i = 0u; i < sizeof buf; ++i) {
+            if (buf[i] != 0xffu) {
+                return false;
+            }
+        }
+    }
+#else
+    (void)ctx;
+    (void)verify;
+    (void)addr;
+    (void)bytes;
+#endif
+    return true;
+}
+
+/* The geometry in ctx->info, written fresh. With verify (protocol 12.3) each erased sector and
+ * the published prefix are read back. */
+static bool format_layout(od_imgstore_ctx_t *ctx, uint32_t identity_crc, bool verify)
+{
+    /* Invalidate the old geometry before erasing anything it may still reference. */
+    if (!erase_range(ctx, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE) ||
+        !erased(ctx, verify, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE)) {
+        return false;
+    }
+    /* Erase the header sector of each slot so it reads FREE. */
+    for (uint8_t i = 0; i < ctx->info.slot_count; i++) {
+        if (!erase_range(ctx, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE) ||
+            !erased(ctx, verify, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE)) {
+            return false;
+        }
+    }
+    /* Publish the new geometry only after every slot header has been erased. */
+    if (!write_superblock(ctx, identity_crc)) {
+        return false;
+    }
+#if OD_CAP_STORE_INITIALIZE
+    if (verify) {
+        uint8_t want[SB_PREFIX_SIZE];
+        uint8_t got[SB_PREFIX_SIZE];
+
+        encode_superblock(want, &ctx->info, identity_crc);
+        return store_read(ctx, 0u, got, sizeof got) && memcmp(want, got, sizeof got) == 0;
+    }
+#endif
+    return true;
+}
+
 static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                          uint32_t slot_payload_max, bool allow_format,
                          bool observe_legacy)
@@ -1477,18 +1538,7 @@ static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
          * different slot geometry cannot be reconciled with the slots behind it, and a
          * mismatched plane set rendered on this panel looks like a broken driver. */
         od_log_info("imgstore: formatting (%s)", fresh ? "no superblock" : "geometry changed");
-        /* Invalidate the old geometry before erasing anything it may still reference. */
-        if (!erase_range(ctx, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE)) {
-            goto cleanup;
-        }
-        /* Erase the header sector of each slot so it reads FREE. */
-        for (uint8_t i = 0; i < ctx->info.slot_count; i++) {
-            if (!erase_range(ctx, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE)) {
-                goto cleanup;
-            }
-        }
-        /* Publish the new geometry only after every slot header has been erased. */
-        if (!write_superblock(ctx, identity_crc)) {
+        if (!format_layout(ctx, identity_crc, false)) {
             goto cleanup;
         }
     }
@@ -1532,6 +1582,30 @@ bool od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity
 {
     return mount_legacy(pins, identity_crc, slot_payload_max, false, observe_legacy);
 }
+
+#if OD_CAP_STORE_INITIALIZE
+bool od_imgstore_initialize(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                            uint32_t slot_payload_max)
+{
+    od_imgstore_ctx_t *ctx = &s_store;
+    od_flash_nor_info_t nor;
+    bool ok;
+
+    if (ctx->info.mounted || ctx->writer.active || !transfer_idle()) {
+        return false;
+    }
+#if OD_CAP_SLIDESHOW
+    od_slideshow_media_changed();
+#endif
+    memset(&ctx->info, 0, sizeof ctx->info);
+    ok = od_flash_nor_init(pins, &nor) &&
+         store_geometry(nor.size_bytes, slot_payload_max, header_size(ctx), &ctx->info) &&
+         format_layout(ctx, identity_crc, true);
+    memset(&ctx->info, 0, sizeof ctx->info);
+    od_flash_nor_deinit();
+    return ok && od_imgstore_mount_existing(pins, identity_crc, slot_payload_max, true);
+}
+#endif
 #endif
 
 void od_imgstore_unmount(void)
@@ -1603,6 +1677,28 @@ bool od_imgstore_ctx_mount(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t ident
     ctx->info.mounted = true;
     return true;
 }
+
+#if OD_CAP_STORE_INITIALIZE
+bool od_imgstore_ctx_initialize(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t identity_crc,
+                                uint32_t slot_payload_max, bool write_once)
+{
+    const od_flash_nor_device_t *dev = od_imgstore_ctx_app_device(route);
+    bool ok;
+
+    if (ctx == NULL || ctx->info.mounted || dev == NULL || !dev->info.present) {
+        return false;
+    }
+    memset(ctx, 0, sizeof *ctx);
+    ctx->device = dev;
+    ctx->route = route;
+    ctx->write_once = write_once;
+    ok = store_geometry(dev->info.size_bytes, slot_payload_max,
+                        write_once ? HDR_WRITE_ONCE_SIZE : HDR_REWRITE_SIZE, &ctx->info) &&
+         format_layout(ctx, identity_crc, true);
+    memset(ctx, 0, sizeof *ctx);
+    return ok && od_imgstore_ctx_mount(ctx, route, identity_crc, slot_payload_max, write_once);
+}
+#endif
 
 bool od_imgstore_ctx_unmount(od_imgstore_ctx_t *ctx)
 {
@@ -1763,6 +1859,23 @@ od_imgstore_inspection_t od_imgstore_decode_prefix(od_span_t prefix, uint32_t ca
     }
     return decode_superblock(prefix.p, identity_crc, geometry);
 }
+
+#if OD_CAP_STORE_INITIALIZE
+bool od_imgstore_encode_prefix(uint32_t capacity, uint32_t identity_crc, uint32_t slot_payload_max,
+                               uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE],
+                               od_imgstore_info_t *geometry)
+{
+    if (prefix == NULL || geometry == NULL) {
+        return false;
+    }
+    memset(geometry, 0, sizeof *geometry);
+    if (!store_geometry(capacity, slot_payload_max, header_size(&s_store), geometry)) {
+        return false;
+    }
+    encode_superblock(prefix, geometry, identity_crc);
+    return true;
+}
+#endif
 
 uint32_t od_imgstore_slot_address(const od_imgstore_info_t *geometry, uint8_t index)
 {

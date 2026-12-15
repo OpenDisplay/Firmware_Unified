@@ -22,8 +22,8 @@
 #define QUALIFIED 1
 #if !OD_STORE_RECORDS || !OD_STORE_FACTORY_RESET || !OD_CAP_STORE_ADOPT || !OD_CAP_STORE_WRITE || \
 	!OD_CAP_STORE_ERASE || !OD_CAP_STORE_DISPLAY || !OD_CAP_STORE_RESET_REPORT || \
-	!OD_RAW_STORE_CONTEXTS || OD_CAP_STORE_INITIALIZE || OD_IMGSTORE_GROUPS
-#error "the qualified Nordic stores need records, reset, adopt, write, erase, display and contexts"
+	!OD_RAW_STORE_CONTEXTS || !OD_CAP_STORE_INITIALIZE || OD_IMGSTORE_GROUPS
+#error "the qualified Nordic stores need records, reset, adopt, initialize, write, erase, display and contexts"
 #endif
 #include "od_rail.h"
 #include "od_store_adopt.h"
@@ -116,7 +116,7 @@ static bool s_module_parked;
 
 static od_store_records_t s_records;
 
-enum { LEASE_NONE = 0u, LEASE_WRITE, LEASE_ERASE, LEASE_ADOPT, LEASE_RESET };
+enum { LEASE_NONE = 0u, LEASE_WRITE, LEASE_ERASE, LEASE_ADOPT, LEASE_RESET, LEASE_INIT };
 
 /* One qualified mutation at a time. lost: the lease is no longer usable; its proof has been
  * retired and nothing more is written under it. */
@@ -128,8 +128,18 @@ static struct {
 	bool committed;
 	bool lost;
 	uint32_t crc;      /* upload: CRC-32 of the payload bytes programmed */
-	uint64_t reserved; /* adoption: the proof the new incarnation gets */
+	uint64_t reserved; /* adoption, initialization: the proof the new incarnation gets */
 } s_lease;
+
+/* Each store's offer of owner-confirmed initialization, by ID - 1: the proof INFO issued for a
+ * part holding no layout this config mounts, the state it was offered in, and the CRC of its
+ * format sector as two agreeing reads gave it. The proof stands while later snapshots read the
+ * same; zero: nothing offered. */
+static struct {
+	uint64_t proof;
+	uint32_t sector_crc;
+	uint8_t state;
+} s_offer[2];
 
 /* U5 driven through od_flash_nor on the open carrier session's pins. bound: device and context
  * are set up for the session open now. */
@@ -170,6 +180,10 @@ static bool u5_close(void);
 static bool u5_held(void);
 static void qualify(od_store_inventory_snapshot_t *out, uint8_t id);
 static bool module_blocked_by_records(void);
+static uint8_t sector_stable(bool module, uint32_t *crc, bool *erased);
+static void offer(od_store_inventory_snapshot_t *out, uint8_t id, const uint8_t uid[16],
+		  bool stable, uint32_t crc, bool erased);
+static uint8_t module_offer(od_store_inventory_snapshot_t *out);
 #endif
 
 static uint64_t next_proof(void)
@@ -239,6 +253,7 @@ void od_store_nordic_reload(uint32_t identity_crc, uint32_t frame_bytes)
 		s_lease.lost = true;
 	}
 	s_staged.valid = false;
+	memset(s_offer, 0, sizeof s_offer);
 #endif
 	od_store_inventory_invalidate_bindings();
 }
@@ -253,6 +268,7 @@ bool od_store_nordic_keep(uint32_t identity_crc, uint32_t frame_bytes)
 	}
 	if (!carrier_unchanged(identity_crc, frame_bytes)) {
 		carrier_retire();
+		s_offer[OD_STORE_NORDIC_CARRIER_ID - 1u].proof = 0u;
 	}
 	s_staged.valid = false;
 	od_store_inventory_invalidate_bindings();
@@ -372,8 +388,9 @@ static void readable(od_store_inventory_snapshot_t *out, uint64_t proof, const o
 }
 
 /* A layout that is not this config's: FOREIGN or INCOMPATIBLE from the prefix. Anything else,
- * an erased prefix included, is too little evidence: BLANK needs the whole region read. The
- * part's verified capacity is reported in every case. */
+ * an erased prefix included, is too little evidence here: BLANK needs the whole format sector
+ * read alike twice (offer(), in the qualified build). The part's verified capacity is reported
+ * in every case. */
 static void unreadable(od_store_inventory_snapshot_t *out, od_imgstore_inspection_t inspected,
 		       uint32_t region)
 {
@@ -394,7 +411,7 @@ static void unreadable(od_store_inventory_snapshot_t *out, od_imgstore_inspectio
 	out->erase_bytes = OD_NOR_SECTOR_SIZE;
 }
 
-static void module_snapshot(od_store_inventory_snapshot_t *out)
+static uint8_t module_snapshot(od_store_inventory_snapshot_t *out)
 {
 	const od_store_info_t *info = od_imgstore_status();
 
@@ -405,7 +422,7 @@ static void module_snapshot(od_store_inventory_snapshot_t *out)
 		out->state = OD_STORE_STATE_QUARANTINED;
 		out->region_bytes = MODULE_BYTES;
 		out->erase_bytes = OD_NOR_SECTOR_SIZE;
-		return;
+		return 0u;
 	}
 	if (s_module.proof == 0u && s_module.identified && info->mounted && s_lease.kind == LEASE_NONE
 	    && s_open_id == OD_STORE_ID_NONE && !od_store_storing()) {
@@ -422,7 +439,11 @@ static void module_snapshot(od_store_inventory_snapshot_t *out)
 		}
 	} else if (s_module.identified) {
 		unreadable(out, s_module.inspected, MODULE_BYTES);
+#if QUALIFIED
+		return module_offer(out);
+#endif
 	}
+	return 0u;
 }
 
 /* The restore's identity, then the prefix, in an open session. */
@@ -474,18 +495,36 @@ static uint8_t carrier_snapshot(od_store_inventory_snapshot_t *out)
 	}
 	read = carrier_read_evidence(jedec, prefix);
 #if QUALIFIED
+	inspected = od_imgstore_decode_prefix(od_span_make(prefix, sizeof prefix), CARRIER_BYTES,
+					      s_identity_crc, s_frame_bytes, &geometry);
 	uint8_t uid[16];
 	const bool uid_valid = read && od_carrier_nor_unique_id(uid);
+	uint32_t sector_crc = 0u;
+	bool erased = false;
+	/* The format sector only for a part this config does not mount: initialization evidence. */
+	const bool stable = read && uid_valid && inspected != OD_IMGSTORE_INSPECT_COMPATIBLE
+			    && sector_stable(false, &sector_crc, &erased) == 0u;
 #endif
 	if (!od_carrier_nor_close() || !read) {
 		return 0u;
 	}
+#if !QUALIFIED
 	inspected = od_imgstore_decode_prefix(od_span_make(prefix, sizeof prefix), CARRIER_BYTES,
 					      s_identity_crc, s_frame_bytes, &geometry);
+#endif
 	memcpy(s_carrier.jedec, jedec, sizeof jedec);
 	if (inspected != OD_IMGSTORE_INSPECT_COMPATIBLE) {
 		s_carrier.identified = true;
 		unreadable(out, inspected, CARRIER_BYTES);
+#if QUALIFIED
+		if (uid_valid) {
+			s_carrier.uid_valid = true;
+			memcpy(s_carrier.uid, uid, sizeof uid);
+		}
+		memcpy(s_carrier.prefix, prefix, sizeof prefix);
+		s_carrier.pins = *nor;
+		offer(out, OD_STORE_NORDIC_CARRIER_ID, uid, stable, sector_crc, erased);
+#endif
 		return 0u;
 	}
 	s_carrier.valid = true;
@@ -512,11 +551,14 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 {
 	memset(out, 0, sizeof *out);
 	if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
-		module_snapshot(out);
+		const uint8_t err = module_snapshot(out);
+
 #if QUALIFIED && OD_STORE_ORDERED_NAV
-		s_cached[0] = *out;
+		if (err == 0u) {
+			s_cached[0] = *out;
+		}
 #endif
-		return 0u;
+		return err;
 	}
 	if (binding->id == OD_STORE_NORDIC_CARRIER_ID) {
 #if QUALIFIED && OD_STORE_ORDERED_NAV
@@ -951,18 +993,14 @@ static bool u5_close(void)
 	return od_carrier_nor_close();
 }
 
-/* Open the carrier session for the proof and bind the device and context. The part was
- * identified when the store was adopted and is not identified again here. Zero, or with the
- * session closed: BUSY, STALE (the proof retired: a proof mismatch or a faulted session) or IO
- * (the session, device or context failed; the proof stands and a retry may succeed). */
-static uint8_t u5_open(uint64_t proof)
+/* Open the carrier session and bind the device, with no layout mounted. Zero, or with the
+ * session closed: BUSY, STALE (a faulted session) or IO (the session or device failed). */
+static uint8_t u5_session(void)
 {
 	const struct od_board_carrier_nor *nor = od_carrier_pins_declared(opendisplay_get_global_config());
 	od_hal_spi_pins_t pins;
-	uint8_t err = OD_ERR_STORE_IO;
 
-	if (!s_carrier.valid || !s_carrier.uid_valid || proof == 0u || proof != s_carrier.proof
-	    || nor == NULL) {
+	if (nor == NULL) {
 		return OD_ERR_STORE_STALE;
 	}
 	if (!module_park()) {
@@ -986,18 +1024,35 @@ static uint8_t u5_open(uint64_t proof)
 	pins = (od_hal_spi_pins_t){ .mosi = nor->mosi, .miso = nor->miso, .sck = nor->sck,
 				    .cs = nor->cs };
 	memset(&s_u5_dev, 0, sizeof s_u5_dev);
-	if (!u5_held() || !od_flash_nor_device_init(&s_u5_dev, &pins)
-	    || !od_imgstore_ctx_mount(&s_u5_ctx, ROUTE_CARRIER, s_identity_crc, s_frame_bytes, true)) {
-		goto cleanup;
-	}
-	err = 0u;
-cleanup:
-	if (err != 0u) {
+	if (!u5_held() || !od_flash_nor_device_init(&s_u5_dev, &pins)) {
 		/* A close that cannot confirm idle leaves recovery holding the rail; a fault it
 		 * latches is STALE at the next open. */
 		(void)u5_close();
+		return OD_ERR_STORE_IO;
 	}
-	return err;
+	return 0u;
+}
+
+/* Open the carrier session for the proof and bind the device and context. The part was
+ * identified when the store was adopted and is not identified again here. Zero, or with the
+ * session closed: BUSY, STALE (the proof retired: a proof mismatch or a faulted session) or IO
+ * (the session, device or context failed; the proof stands and a retry may succeed). */
+static uint8_t u5_open(uint64_t proof)
+{
+	uint8_t err;
+
+	if (!s_carrier.valid || !s_carrier.uid_valid || proof == 0u || proof != s_carrier.proof) {
+		return OD_ERR_STORE_STALE;
+	}
+	err = u5_session();
+	if (err != 0u) {
+		return err;
+	}
+	if (!od_imgstore_ctx_mount(&s_u5_ctx, ROUTE_CARRIER, s_identity_crc, s_frame_bytes, true)) {
+		(void)u5_close();
+		return OD_ERR_STORE_IO;
+	}
+	return 0u;
 }
 
 /* ---- inventory refinement ---------------------------------------------------------------- */
@@ -1201,6 +1256,329 @@ void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce
 		}
 	} else if (invalidate || nonce != 0u) {
 		if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
+			module_retire();
+		} else {
+			carrier_lost();
+		}
+	}
+}
+
+/* ---- initialization (protocol 13.2) ------------------------------------------------------- */
+
+/* Part reads for initialization evidence: the module singleton, the bound U5 device, or the
+ * carrier session an inventory snapshot holds open. */
+static bool part_read(bool module, uint32_t addr, uint8_t *buf, uint32_t n)
+{
+	const od_flash_nor_device_t *dev;
+
+	if (module) {
+		return od_flash_nor_read(addr, buf, n);
+	}
+	if (!s_u5_bound) {
+		return od_carrier_nor_read(addr, buf, n);
+	}
+	dev = od_imgstore_ctx_app_device(ROUTE_CARRIER);
+	return dev != NULL && od_flash_nor_device_read(dev, addr, od_mut_span_make(buf, n));
+}
+
+/* Two independent reads of the whole format sector (protocol 12.3). Zero with the CRC of the
+ * sector when both agree, erased when both read every byte FF; IO when a read failed; STALE
+ * when the reads differ. */
+static uint8_t sector_stable(bool module, uint32_t *crc, bool *erased)
+{
+	uint8_t buf[64];
+	uint32_t pass_crc[2] = { 0u, 0u };
+
+	*erased = true;
+	for (unsigned pass = 0u; pass < 2u; pass++) {
+		od_watchdog_app_service();
+		for (uint32_t off = 0u; off < OD_NOR_SECTOR_SIZE; off += sizeof buf) {
+			if (!part_read(module, off, buf, sizeof buf)) {
+				*erased = false;
+				return OD_ERR_STORE_IO;
+			}
+			pass_crc[pass] = od_imgstore_crc32(pass_crc[pass], buf, sizeof buf);
+			*erased = *erased && filled(buf, sizeof buf, 0xFFu);
+		}
+	}
+	*crc = pass_crc[0];
+	return pass_crc[0] == pass_crc[1] ? 0u : OD_ERR_STORE_STALE;
+}
+
+/* Under the initialization lease: the format sector reads, twice alike, as it did when the
+ * offer's proof was issued. A failed read is IO and keeps the proof while the part is still held
+ * (the parts are soldered; U5 in the session's power epoch). Any difference, or a read failure
+ * with U5 no longer held, retires the offer: STALE. */
+static uint8_t sector_reprove(uint8_t id)
+{
+	const bool module = id == OD_STORE_NORDIC_MODULE_ID;
+	uint32_t crc = 0u;
+	bool erased;
+	const uint8_t err = sector_stable(module, &crc, &erased);
+
+	if (err == OD_ERR_STORE_IO && (module || u5_held())) {
+		return OD_ERR_STORE_IO;
+	}
+	if (err == 0u && crc == s_offer[id - 1u].sector_crc) {
+		return 0u;
+	}
+	s_offer[id - 1u].proof = 0u;
+	s_lease.lost = true;
+	return OD_ERR_STORE_STALE;
+}
+
+/* The layout initialization publishes for this config on the part. */
+static bool intended_layout(uint8_t id, uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE],
+			    od_imgstore_info_t *geometry)
+{
+	return s_frame_bytes != 0u
+	       && od_imgstore_encode_prefix(id == OD_STORE_NORDIC_MODULE_ID ? MODULE_BYTES
+									  : CARRIER_BYTES,
+					    s_identity_crc, s_frame_bytes, prefix, geometry);
+}
+
+/* After unreadable(): a format sector read alike twice and erased throughout is BLANK (protocol
+ * 12.3 rule 1). A BLANK, FOREIGN or INCOMPATIBLE part with a unique ID, a layout this config can
+ * format and store records that admit it is offered INITIALIZE under a proof of its own. Records
+ * that cannot be loaded, or that block the location (a reset pending included), make it
+ * QUARANTINED instead. */
+static void offer(od_store_inventory_snapshot_t *out, uint8_t id, const uint8_t uid[16],
+		  bool stable, uint32_t crc, bool erased)
+{
+	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+	od_imgstore_info_t geometry;
+	od_store_evidence_t ev;
+	uint32_t retire_bytes;
+	uint32_t commit_bytes;
+	od_store_record_result_t check = OD_STORE_RECORD_UNPROVEN;
+
+	if (stable && erased && out->state == OD_STORE_STATE_UNKNOWN) {
+		out->state = OD_STORE_STATE_BLANK;
+	}
+	if (stable
+	    && (out->state == OD_STORE_STATE_BLANK || out->state == OD_STORE_STATE_FOREIGN
+		|| out->state == OD_STORE_STATE_INCOMPATIBLE)
+	    && intended_layout(id, prefix, &geometry)) {
+		evidence(&ev, id, uid, id == OD_STORE_NORDIC_MODULE_ID ? MODULE_BYTES : CARRIER_BYTES,
+			 prefix, true);
+		check = od_store_records_load(&s_records);
+		if (check == OD_STORE_RECORD_OK) {
+			check = od_store_records_initialize_check(&s_records, &ev, &retire_bytes,
+								  &commit_bytes);
+		}
+	}
+	if (check != OD_STORE_RECORD_OK && check != OD_STORE_RECORD_CAPACITY) {
+		s_offer[id - 1u].proof = 0u;
+		/* Records unloadable, BLOCKED or mid-reset: QUARANTINED, never an offer. */
+		if (check != OD_STORE_RECORD_UNPROVEN) {
+			out->state = OD_STORE_STATE_QUARANTINED;
+		}
+		return;
+	}
+	if (s_offer[id - 1u].proof == 0u || s_offer[id - 1u].sector_crc != crc
+	    || s_offer[id - 1u].state != out->state) {
+		s_offer[id - 1u].proof = next_proof();
+		s_offer[id - 1u].sector_crc = crc;
+		s_offer[id - 1u].state = out->state;
+	}
+	out->proof = s_offer[id - 1u].proof;
+	out->flags = OD_STORE_FLAG_INITIALIZE;
+}
+
+/* An identified module with no mounted layout: read its format sector with the singleton, when
+ * nothing else holds the bus. */
+static uint8_t module_offer(od_store_inventory_snapshot_t *out)
+{
+	od_flash_nor_info_t nor;
+	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+	od_imgstore_info_t geometry;
+	uint32_t crc = 0u;
+	bool erased = false;
+	bool stable = false;
+
+	if (!s_module.uid_valid || s_frame_bytes == 0u || od_imgstore_status()->mounted) {
+		s_offer[0].proof = 0u;
+		return 0u;
+	}
+	/* Contention bars a coherent read; the offer stands. */
+	if (s_lease.kind != LEASE_NONE || s_open_id != OD_STORE_ID_NONE || s_u5_bound
+	    || od_flash_store_awake() || od_flash_nor_info()->present
+	    || od_carrier_nor_state() != OD_CARRIER_NOR_CLOSED) {
+		return OD_ERR_STORE_BUSY;
+	}
+	if (od_flash_nor_init(&s_module_pins, &nor) && nor.size_bytes == MODULE_BYTES
+	    && nor.manufacturer == s_module.jedec[0] && nor.mem_type == s_module.jedec[1]
+	    && nor.capacity_code == s_module.jedec[2] && od_flash_nor_read(0u, prefix, sizeof prefix)) {
+		/* The prefix as it is now: an interrupted initialization may have changed it. */
+		s_module.inspected = od_imgstore_decode_prefix(od_span_make(prefix, sizeof prefix),
+							       MODULE_BYTES, s_identity_crc,
+							       s_frame_bytes, &geometry);
+		memcpy(s_module.prefix, prefix, sizeof prefix);
+		unreadable(out, s_module.inspected, MODULE_BYTES);
+		stable = sector_stable(true, &crc, &erased) == 0u;
+	}
+	od_flash_nor_deinit();
+	offer(out, OD_STORE_NORDIC_MODULE_ID, s_module.uid, stable, crc, erased);
+	return 0u;
+}
+
+/* Release an initialization lease: the module singleton unless the new layout is mounted on
+ * it, or the U5 session. False when the U5 session could not be closed. */
+static bool init_drop(void)
+{
+	bool closed = true;
+
+	if (s_lease.id == OD_STORE_NORDIC_MODULE_ID) {
+		if (!od_imgstore_status()->mounted) {
+			od_flash_nor_deinit();
+		}
+	} else if (!u5_close()) {
+		closed = false;
+		carrier_lost();
+		s_offer[OD_STORE_NORDIC_CARRIER_ID - 1u].proof = 0u;
+	}
+	memset(&s_lease, 0, sizeof s_lease);
+	return closed;
+}
+
+uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t proof,
+				     od_store_initialize_lease_t *out)
+{
+	const uint8_t id = binding->id;
+	const bool module = id == OD_STORE_NORDIC_MODULE_ID;
+	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+	od_imgstore_info_t geometry;
+	od_flash_nor_info_t nor;
+	uint8_t err;
+
+	if (!module && id != OD_STORE_NORDIC_CARRIER_ID) {
+		return OD_ERR_STORE_UNKNOWN_STORE;
+	}
+	if (!lease_free() || (module && od_flash_store_awake())) {
+		return OD_ERR_STORE_BUSY;
+	}
+	if (proof == 0u || proof != s_offer[id - 1u].proof || !intended_layout(id, prefix, &geometry)
+	    || (module ? !s_module.uid_valid || od_imgstore_status()->mounted
+		       : !s_carrier.uid_valid || s_carrier.valid)) {
+		return OD_ERR_STORE_STALE;
+	}
+	if (module) {
+		if (!od_flash_nor_init(&s_module_pins, &nor) || nor.size_bytes != MODULE_BYTES) {
+			od_flash_nor_deinit();
+			return OD_ERR_STORE_IO;
+		}
+	} else {
+		err = u5_session();
+		if (err != 0u) {
+			if (err == OD_ERR_STORE_STALE) {
+				s_offer[id - 1u].proof = 0u;
+			}
+			return err;
+		}
+	}
+	memset(&s_lease, 0, sizeof s_lease);
+	s_lease.kind = LEASE_INIT;
+	s_lease.id = id;
+	/* The layout inputs and carrier pins are not re-read: a config write retires the offer. */
+	err = sector_reprove(id);
+	if (err != 0u) {
+		/* A failed close has already retired the offer: the proof no longer stands. */
+		return init_drop() ? err : OD_ERR_STORE_STALE;
+	}
+	memset(out, 0, sizeof *out);
+	evidence(&out->evidence, id, module ? s_module.uid : s_carrier.uid,
+		 module ? MODULE_BYTES : CARRIER_BYTES, prefix, true);
+	s_lease.reserved = next_proof();
+	out->records = &s_records;
+	out->next_proof = s_lease.reserved;
+	return 0u;
+}
+
+/* od_records is a fixed A/B pair: each publication rewrites one whole record copy. */
+bool od_store_initialize_app_reserve(const od_store_binding_t *binding, uint32_t retire_bytes,
+				     uint32_t commit_bytes)
+{
+	return s_lease.kind == LEASE_INIT && s_lease.id == binding->id
+	       && retire_bytes <= OD_STORE_RECORD_BYTES && commit_bytes <= OD_STORE_RECORD_BYTES;
+}
+
+/* The format sector still reads as it did when the owner was offered initialization. */
+uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint64_t proof)
+{
+	if (s_lease.kind != LEASE_INIT || s_lease.id != binding->id || s_lease.lost
+	    || proof != s_offer[binding->id - 1u].proof) {
+		return OD_ERR_STORE_STALE;
+	}
+	return sector_reprove(binding->id);
+}
+
+/* Protocol 12.3's erase and verification order, through od_imgstore's format. The durable marker
+ * is the unadopted store record initialize_begin wrote before this runs: the parts are soldered,
+ * so a cut leaves an offline layout for fresh consent and no separate phase record is kept. */
+uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
+				       const od_store_initialize_lease_t *lease)
+{
+	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
+	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+	od_imgstore_info_t g;
+
+	(void)lease;
+	if (s_lease.kind != LEASE_INIT || s_lease.id != binding->id || s_lease.lost
+	    || !intended_layout(binding->id, prefix, &g)) {
+		return OD_ERR_STORE_IO;
+	}
+	/* Whatever this location held is gone from here on. */
+	s_offer[binding->id - 1u].proof = 0u;
+	s_staged.valid = false;
+	if (module) {
+		od_flash_nor_deinit();
+		if (!od_imgstore_initialize(&s_module_pins, s_identity_crc, s_frame_bytes)) {
+			return OD_ERR_STORE_IO;
+		}
+		od_flash_store_mounted();
+		s_module.inspected = OD_IMGSTORE_INSPECT_COMPATIBLE;
+		memcpy(s_module.prefix, prefix, sizeof prefix);
+		return 0u;
+	}
+	/* The snapshot that issued the offer left the part's identity, unique ID and pins in
+	 * s_carrier, with no proof or nonce; the new layout completes it. */
+	if (!od_imgstore_ctx_initialize(&s_u5_ctx, ROUTE_CARRIER, s_identity_crc, s_frame_bytes,
+					true)) {
+		return OD_ERR_STORE_IO;
+	}
+	s_carrier.valid = true;
+	s_carrier.geometry = *od_imgstore_ctx_status(&s_u5_ctx);
+	memcpy(s_carrier.prefix, prefix, sizeof prefix);
+	return 0u;
+}
+
+void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
+				    bool invalidate)
+{
+	const uint64_t reserved = s_lease.reserved;
+	const bool lost = s_lease.lost;
+	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
+
+	if (s_lease.kind != LEASE_INIT || s_lease.id != binding->id) {
+		return;
+	}
+	const bool closed = init_drop();
+	if (nonce != 0u && !lost && closed) {
+		if (module && od_imgstore_status()->mounted) {
+			s_module.proof = reserved;
+			s_module.nonce = nonce;
+		} else if (!module && s_carrier.valid) {
+			s_carrier.proof = reserved;
+			s_carrier.nonce = nonce;
+		}
+#if OD_STORE_ORDERED_NAV
+		/* Ordered navigation reads the cached snapshot: give it the new incarnation. */
+		od_store_inventory_snapshot_t fresh;
+		(void)od_store_inventory_app_snapshot(binding, &fresh);
+#endif
+	} else if (invalidate || nonce != 0u || lost) {
+		s_offer[binding->id - 1u].proof = 0u;
+		if (module) {
 			module_retire();
 		} else {
 			carrier_lost();

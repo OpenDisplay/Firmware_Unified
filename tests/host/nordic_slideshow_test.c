@@ -548,6 +548,55 @@ static void priming(void)
     CHECK(rail_rises == 0u && u5_commands == 0u);
 }
 
+/* Owner-confirmed initialization over the hooks, in the order od_store_adopt.c calls them. */
+static uint64_t initialize(uint8_t id)
+{
+    od_store_inventory_snapshot_t s;
+    od_store_initialize_lease_t lease;
+    uint32_t retire_bytes, commit_bytes;
+    uint64_t nonce = 0u;
+
+    if (snap(id, &s) != 0u || (s.flags & OD_STORE_FLAG_INITIALIZE) == 0u ||
+        od_store_initialize_app_open(binding(id), s.proof, &lease) != 0u) {
+        return 0u;
+    }
+    if (od_store_records_load(lease.records) != OD_STORE_RECORD_OK ||
+        od_store_records_initialize_check(lease.records, &lease.evidence, &retire_bytes,
+                                          &commit_bytes) != OD_STORE_RECORD_OK ||
+        !od_store_initialize_app_reserve(binding(id), retire_bytes, commit_bytes) ||
+        od_store_initialize_app_recheck(binding(id), s.proof) != 0u ||
+        od_store_records_initialize_begin(lease.records, &lease.evidence) != OD_STORE_RECORD_OK ||
+        od_store_initialize_app_format(binding(id), &lease) != 0u ||
+        od_store_records_initialize(lease.records, &lease.evidence, &nonce) != OD_STORE_RECORD_OK) {
+        od_store_initialize_app_finish(binding(id), 0u, true);
+        return 0u;
+    }
+    od_store_initialize_app_finish(binding(id), nonce, false);
+    return lease.next_proof;
+}
+
+static void initialized_carrier(void)
+{
+    od_store_inventory_snapshot_t s;
+    uint64_t fresh;
+    unsigned cmds;
+
+    CASE("an initialized U5 is cached for navigation with its new incarnation, and empty");
+    setup();
+    memset(u5_mem, 0xFF, sizeof u5_mem);
+    reboot();
+    fresh = initialize(OD_STORE_NORDIC_CARRIER_ID);
+    CHECK(fresh != 0u);
+    cmds = u5_commands;
+    CHECK(od_store_inventory_app_cached_snapshot(binding(OD_STORE_NORDIC_CARRIER_ID), &s) == 0u &&
+          s.state == OD_STORE_STATE_AVAILABLE && s.proof == fresh &&
+          od_slideshow_app_incarnation(binding(OD_STORE_NORDIC_CARRIER_ID), fresh) != 0u);
+    CHECK(u5_commands == cmds);
+
+    CASE("the slideshow skips the empty U5 and keeps playing the module");
+    CHECK(fire(1u) == M0 && fire(1u) == M1 && fire(1u) == M0 && isolated());
+}
+
 static void contention(void)
 {
     CASE("SPI_RAW open: the step queues nothing and navigation is unchanged");
@@ -836,6 +885,7 @@ int main(void)
     next_and_prev_cross_stores();
     shuffle_covers_both_stores();
     priming();
+    initialized_carrier();
     contention();
     retained_navigation();
     failed_refresh();

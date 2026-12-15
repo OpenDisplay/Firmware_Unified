@@ -776,8 +776,36 @@ target_compile_definitions(od_nordic_store_qualified_test PRIVATE OD_CARRIER_PIN
     OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
     OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
     OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
-    OD_RAW_STORE_CONTEXTS=1)
+    OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1)
 add_test(NAME nordic_store_qualified COMMAND od_nordic_store_qualified_test)
+
+# nordic_initialize: owner-confirmed initialization of either part in the qualified test build,
+# driven through the shared single INITIALIZE (od_store_adopt.c), with cuts.
+add_executable(od_nordic_initialize_test nordic_initialize_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../targets/nordic-zephyr/src/od_ab_record.c
+    ../../targets/nordic-zephyr/src/od_hal_nvs_records.c
+    ../../shared/core/od_store_adopt.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_records.c
+    ../../shared/core/od_store_reset.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_initialize_test PRIVATE fake_zephyr fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_initialize_test od_shared)
+target_compile_definitions(od_nordic_initialize_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
+    OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+    OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
+    OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1)
+add_test(NAME nordic_initialize COMMAND od_nordic_initialize_test)
 
 # nordic_slideshow: the qualified build's action runner and ordered slideshow across both stores,
 # with the loop's calls from od_action_app_nordic.c, over the same faked parts and real records.
@@ -807,7 +835,7 @@ target_compile_definitions(od_nordic_slideshow_test PRIVATE OD_CARRIER_PINS=1
     OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
     OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
     OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
-    OD_RAW_STORE_CONTEXTS=1 OD_CAP_SPI_RAW=1 OD_CAP_SLIDESHOW=1 OD_STORE_SLIDESHOW=1
+    OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1 OD_CAP_SPI_RAW=1 OD_CAP_SLIDESHOW=1 OD_STORE_SLIDESHOW=1
     OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2)
 target_compile_options(od_nordic_slideshow_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_nordic_slideshow_test PRIVATE -Wl,--gc-sections)
