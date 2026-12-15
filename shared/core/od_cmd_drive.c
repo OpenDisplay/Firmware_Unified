@@ -348,7 +348,7 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     compressed = (body.p[2] & DRIVE_WRITE_FLAG_COMPRESSED) != 0u;
     tail = od_span_drop(body, DRIVE_START_HDR);
 #if OD_CAP_STORE_WRITE
-    /* Refused before any claim check, which clears the displayed etag on a mismatch. */
+    /* BUSY takes precedence over claim mismatch, but malformed requests keep the etag. */
     if (od_store_write_active()) {
         uint32_t claim;
 
@@ -357,6 +357,7 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
             (has_rect && claim == 0u)) {
             return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, mode);
         }
+        od_xfer_app_set_displayed_etag(0u);
         return nack(ctx, OD_ERR_DRIVE_PANEL_BUSY, mode);
     }
 #endif
