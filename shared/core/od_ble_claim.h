@@ -41,7 +41,7 @@ struct od_bc_link {
 enum od_bc_source { OD_BC_LOSS, OD_BC_PANEL, OD_BC_STORAGE, OD_BC_SOURCES };
 enum od_bc_state { OD_BC_FREE, OD_BC_ARMED, OD_BC_PUBLISHED, OD_BC_CONSUMED };
 struct od_bc_latch {
-    uint64_t generation;
+    uint64_t generation, completed;
     enum od_bc_state state;
     bool success;
 };
@@ -57,7 +57,7 @@ enum od_bc_kind {
 enum od_bc_reply {
     OD_BC_DROP, OD_BC_REJECT, OD_BC_STATUS, OD_BC_ACCEPTED, OD_BC_REFUSED, OD_BC_SHARE_B,
     OD_BC_CONFIRM_B, OD_BC_MISMATCH, OD_BC_END, OD_BC_AUTH_PENDING,
-    OD_BC_AUTH_RESERVED, OD_BC_AUTH_READY, OD_BC_AUTH_UNRESOLVED
+    OD_BC_AUTH_RESERVED, OD_BC_AUTH_READY, OD_BC_AUTH_UNRESOLVED, OD_BC_VERIFY
 };
 enum od_bc_verdict { OD_BC_VALID, OD_BC_WRONG, OD_BC_ERROR, OD_BC_BLOCKED };
 
@@ -77,7 +77,24 @@ struct od_bc_request {
     bool last;
     od_span_t chunk;
 };
+enum od_bc_cause {
+    OD_BC_NO_END, OD_BC_DRAW_FAILED, OD_BC_EXPIRED, OD_BC_PROTOCOL, OD_BC_CRYPTO,
+    OD_BC_EXHAUSTED, OD_BC_CANCELLED, OD_BC_INVALID_COMMIT, OD_BC_NO_OWNER, OD_BC_UNRESOLVED
+};
+struct od_bc_end {
+    enum od_bc_cause cause;
+    unsigned seconds;
+};
+struct od_bc_check {
+    struct od_bc_link link;
+    uint64_t generation;
+    uint32_t transaction;
+    uint16_t submission;
+    enum od_bc_kind kind;
+};
 struct od_bc_result {
+    struct od_bc_check check;
+    od_span_t message;
     enum od_bc_reply reply, auth; /* Status uses DROP for unavailable. */
     struct od_bc_decision decision;
 };
@@ -90,7 +107,8 @@ struct od_bc_challenge {
     unsigned cleanup_ms, used;
     enum od_bc_verify verification;
     enum od_bc_kind expected;
-    bool lost, overlap, cleaned, durable;
+    bool lost, overlap, cleaned, durable, validating;
+    struct od_bc_end end;
     /* Decoded share, confirmation or commit. The integration adapter must
      * lease the same scratch to SEC2 when claim reception ends. */
     uint8_t partial[OD_BC_BUFFER_BYTES];
@@ -105,7 +123,7 @@ struct od_bc_controller {
     uint64_t generation;
     struct od_bc_latch slot[OD_BC_SOURCES];
     bool active, recheck, unresolved;
-    uint64_t recheck_until;
+    uint64_t recheck_until, recheck_id;
     struct od_bc_link owner;
     unsigned config_id, draw_max_ms;
 };
@@ -117,7 +135,7 @@ enum od_bc_event {
 struct od_bc_decision od_bc_eligibility(const struct od_bc_controller *c, struct od_bc_snapshot s, uint64_t now);
 bool od_bc_resolve(struct od_bc_budget *b, bool durable, uint64_t now);
 bool od_bc_arm(struct od_bc_controller *c, enum od_bc_source src, uint64_t generation);
-bool od_bc_publish(struct od_bc_controller *c, enum od_bc_source src, uint64_t generation, bool success);
+bool od_bc_publish(struct od_bc_controller *c, enum od_bc_source src, uint64_t generation, bool success, uint64_t completed);
 bool od_bc_disconnect(struct od_bc_controller *c, struct od_bc_link link, uint64_t generation);
 bool od_bc_take(struct od_bc_controller *c, enum od_bc_source src, bool *success);
 bool od_bc_retire(struct od_bc_controller *c, enum od_bc_source src, uint64_t generation, bool drained);
@@ -126,10 +144,14 @@ bool od_bc_release(struct od_bc_controller *c, uint64_t generation);
 void od_bc_tick(struct od_bc_controller *c, uint64_t now);
 void od_bc_submit(struct od_bc_controller *c, struct od_bc_link link, uint64_t generation,
                    uint16_t id, enum od_bc_event event, uint64_t now);
-/* The verdict is used only for the last fragment of a complete message.
- * WRONG means an incorrect confirmation. BLOCKED means its reply is queued. */
+/* VERIFY exposes the complete message until the next controller operation.
+ * Keep only the check token for asynchronous work. A terminal reply or tick
+ * exposes one cause and wait through od_bc_take_end before final release. */
 struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer *peer, bool direct_ble,
-                              struct od_bc_snapshot s, struct od_bc_request r, enum od_bc_verdict verdict, uint64_t now);
+                              struct od_bc_snapshot s, struct od_bc_request r, uint64_t now);
+enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapshot s,
+                                 struct od_bc_check check, enum od_bc_verdict verdict, uint64_t now);
+struct od_bc_end od_bc_take_end(struct od_bc_controller *c);
 /* Completed panel refresh and Ready handoff can have different timestamps. */
 uint32_t od_bc_remaining(const struct od_bc_controller *c, uint64_t now);
 bool od_bc_hello(struct od_bc_controller *c, struct od_bc_link link, uint64_t now);
@@ -141,7 +163,8 @@ bool od_bc_storage(struct od_bc_controller *c, uint64_t generation, bool known, 
 bool od_bc_close_claim(struct od_bc_controller *c, uint64_t generation, bool drained, uint64_t now);
 enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation, uint16_t submission, uint64_t now);
 /* Pass known=true only on a fresh read after any write is quiescent. */
-bool od_bc_rechecked(struct od_bc_controller *c, uint64_t generation, bool known, bool durable, uint64_t now);
+bool od_bc_rechecked(struct od_bc_controller *c, uint64_t generation, uint64_t recheck_id,
+                     bool known, bool durable, uint64_t now);
 
 uint32_t od_bc_update(struct od_bc_controller *c, struct od_bc_peer *peer);
 #endif

@@ -1,4 +1,4 @@
-/* Decoded P2 requests. The fake scheduler completes crypto synchronously. */
+/* Decoded P2 requests. The fake scheduler supplies immediate and delayed crypto results. */
 #include "od_ble_claim.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +27,7 @@ static struct od_bc_fixture boot(void)
 static struct od_bc_result control(struct od_bc_fixture *f, enum od_bc_kind kind, uint32_t t, uint64_t now)
 {
     struct od_bc_request r = {.origin = f->peer.link, .kind = kind, .transaction = t, .last = true};
-    return od_bc_dispatch(&f->c, &f->peer, true, f->s, r, OD_BC_VALID, now);
+    return od_bc_dispatch(&f->c, &f->peer, true, f->s, r, now);
 }
 
 static enum od_bc_reply part(struct od_bc_fixture *f, unsigned id, enum od_bc_kind kind, unsigned i,
@@ -38,7 +38,11 @@ static enum od_bc_reply part(struct od_bc_fixture *f, unsigned id, enum od_bc_ki
     struct od_bc_request r = {.origin = f->peer.link, .kind = kind, .transaction = 1,
                         .submission = id, .index = i, .last = last,
                         .chunk = od_span_make(data, len)};
-    return od_bc_dispatch(&f->c, &f->peer, true, f->s, r, verdict, now).reply;
+    struct od_bc_result result = od_bc_dispatch(&f->c, &f->peer, true, f->s, r, now);
+    if (result.reply != OD_BC_VERIFY) return result.reply;
+    CHECK(result.message.n == i * 10 + len);
+    CHECK(result.message.p[0] == data[0] && result.message.p[result.message.n - 1] == data[len - 1]);
+    return od_bc_validated(&f->c, f->s, result.check, verdict, now);
 }
 
 static enum od_bc_reply message(struct od_bc_fixture *f, unsigned id, enum od_bc_kind kind,
@@ -55,7 +59,7 @@ static struct od_bc_fixture waiting(uint64_t now)
 {
     struct od_bc_fixture f = boot();
     CHECK(control(&f, OD_BC_START, 1, 0).reply == OD_BC_ACCEPTED);
-    CHECK(od_bc_publish(&f.c, OD_BC_PANEL, f.c.generation, true));
+    CHECK(od_bc_publish(&f.c, OD_BC_PANEL, f.c.generation, true, now));
     od_bc_tick(&f.c, now);
     CHECK(f.c.challenge.phase == OD_BC_WAITING);
     CHECK(od_bc_remaining(&f.c, now) == 120000);
@@ -64,13 +68,104 @@ static struct od_bc_fixture waiting(uint64_t now)
     return f;
 }
 
+static void expect_end(struct od_bc_controller *c, enum od_bc_cause cause, unsigned seconds)
+{
+    struct od_bc_end end = od_bc_take_end(c);
+    CHECK(end.cause == cause && end.seconds == seconds);
+    CHECK(od_bc_take_end(c).cause == OD_BC_NO_END);
+}
+
+static void panel_timing(void)
+{
+    struct od_bc_fixture f = boot();
+    CHECK(control(&f, OD_BC_START, 1, 0).reply == OD_BC_ACCEPTED);
+    struct od_bc_fixture late = f;
+    CHECK(od_bc_publish(&late.c, OD_BC_PANEL, 1, true, 60001));
+    od_bc_tick(&late.c, 60200);
+    expect_end(&late.c, OD_BC_DRAW_FAILED, 0);
+    CHECK(od_bc_publish(&f.c, OD_BC_PANEL, 1, true, 60000));
+    od_bc_tick(&f.c, 60200);
+    CHECK(od_bc_remaining(&f.c, 60200) == 119800);
+    od_bc_tick(&f.c, 180000);
+    expect_end(&f.c, OD_BC_EXPIRED, 0);
+}
+
+static void delayed_validation(void)
+{
+    struct od_bc_fixture f = waiting(1);
+    const unsigned sizes[] = {65, 32, 34};
+    const enum od_bc_reply replies[] = {OD_BC_SHARE_B, OD_BC_CONFIRM_B, OD_BC_DROP};
+    for (unsigned i = 0; i < 3; ++i) {
+        uint8_t data[65] = {1, 1};
+        for (unsigned j = 2; j < sizes[i]; ++j) data[j] = j;
+        struct od_bc_request r = {.origin = original, .kind = OD_BC_SHARE + i,
+                                  .transaction = 1, .submission = 13};
+        struct od_bc_result out;
+        for (unsigned pos = 0; pos < sizes[i]; pos += 10) {
+            unsigned left = sizes[i] - pos;
+            r.index = pos / 10;
+            r.last = left <= 10;
+            r.chunk = od_span_make(data + pos, r.last ? left : 10);
+            out = od_bc_dispatch(&f.c, &f.peer, true, f.s, r, 2 + i * 6000);
+            CHECK(out.reply == (r.last ? OD_BC_VERIFY : OD_BC_DROP));
+        }
+        CHECK(out.message.n == sizes[i] && out.message.p != data);
+        for (unsigned j = 0; j < sizes[i]; ++j) CHECK(out.message.p[j] == data[j]);
+        uint64_t now = 2 + i * 6000;
+        struct od_bc_check wrong = out.check;
+        wrong.link = reused;
+        CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
+        wrong = out.check;
+        ++wrong.generation;
+        CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
+        wrong = out.check;
+        ++wrong.submission;
+        CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
+        wrong = out.check;
+        ++wrong.transaction;
+        CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
+        wrong = out.check;
+        wrong.kind = i ? OD_BC_SHARE : OD_BC_CONFIRM;
+        CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
+        CHECK(f.c.challenge.validating && f.c.challenge.used == sizes[i]);
+        struct od_bc_fixture expired = f;
+        CHECK(od_bc_validated(&expired.c, f.s, out.check, OD_BC_VALID, 15002) == OD_BC_DROP);
+        expect_end(&expired.c, OD_BC_EXPIRED, 0);
+        CHECK(!expired.c.challenge.used && !expired.c.challenge.partial[0]);
+        struct od_bc_fixture cancelled = f;
+        CHECK(control(&cancelled, OD_BC_CANCEL, 1, now).reply == OD_BC_END);
+        CHECK(od_bc_validated(&cancelled.c, f.s, out.check, OD_BC_VALID, now) == OD_BC_DROP);
+        expect_end(&cancelled.c, OD_BC_CANCELLED, 0);
+        CHECK(od_bc_validated(&f.c, f.s, out.check, OD_BC_VALID, i < 2 ? now + 6000 : 15001)
+              == replies[i]);
+        CHECK(!f.c.challenge.validating && !f.c.challenge.used && !f.c.challenge.partial[0]);
+    }
+    CHECK(f.c.challenge.phase == OD_BC_COMMITTING);
+}
+
+static void terminal_causes(void)
+{
+    struct od_bc_fixture f = waiting(1);
+    CHECK(message(&f, 1, OD_BC_SHARE, OD_BC_VALID, 2) == OD_BC_SHARE_B);
+    CHECK(part(&f, 1, OD_BC_CONFIRM, 0, 9, false, OD_BC_VALID, 3) == OD_BC_END);
+    expect_end(&f.c, OD_BC_PROTOCOL, 0);
+    f = waiting(1);
+    for (unsigned id = 1; id <= 3; ++id) {
+        CHECK(message(&f, id, OD_BC_SHARE, OD_BC_VALID, 2 * id) == OD_BC_SHARE_B);
+        CHECK(message(&f, id, OD_BC_CONFIRM, OD_BC_WRONG, 2 * id + 1) ==
+              (id < 3 ? OD_BC_MISMATCH : OD_BC_END));
+    }
+    expect_end(&f.c, OD_BC_EXHAUSTED, 0);
+}
+
+
 static void admission(void)
 {
     struct od_bc_fixture f = boot();
     od_bc_tick(&f.c, 600000);
     CHECK(!f.c.active && !f.c.budget.count);
     struct od_bc_request r = {.origin = original, .kind = OD_BC_START, .transaction = 1};
-    CHECK(od_bc_dispatch(&f.c, &f.peer, false, f.s, r, OD_BC_VALID, 600000).reply == OD_BC_REJECT);
+    CHECK(od_bc_dispatch(&f.c, &f.peer, false, f.s, r, 600000).reply == OD_BC_REJECT);
     CHECK(control(&f, OD_BC_START, 0, 600000).reply == OD_BC_REJECT);
     f.s.busy = true;
     CHECK(control(&f, OD_BC_DISCOVER, 5, 600000).decision.reason == OD_BC_BUSY);
@@ -92,13 +187,14 @@ static void admission(void)
     CHECK(od_bc_close_claim(&f.c, 1, true, 601003));
     CHECK(control(&f, OD_BC_START, 8, 601004).reply == OD_BC_DROP);
     CHECK(control(&f, OD_BC_START, 9, 601005).reply == OD_BC_ACCEPTED);
-    CHECK(od_bc_publish(&f.c, OD_BC_PANEL, f.c.generation, false));
+    CHECK(od_bc_publish(&f.c, OD_BC_PANEL, f.c.generation, false, 601006));
     od_bc_tick(&f.c, 601006);
     CHECK(f.c.challenge.phase == OD_BC_CLEANUP && !od_bc_remaining(&f.c, 601006));
     CHECK(od_bc_close_claim(&f.c, 3, true, 601007));
     CHECK(control(&f, OD_BC_START, 10, 601008).reply == OD_BC_ACCEPTED);
     struct od_bc_result ended = control(&f, OD_BC_CANCEL, 10, 601009);
     CHECK(ended.reply == OD_BC_END && ended.decision.seconds == 600);
+    expect_end(&f.c, OD_BC_CANCELLED, 600);
     CHECK(od_bc_close_claim(&f.c, 5, true, 601010));
     CHECK(control(&f, OD_BC_START, 11, 601011).decision.seconds == 600);
 }
@@ -127,9 +223,9 @@ static void fragments(void)
     uint8_t changed[10] = {0};
     struct od_bc_request r = {.origin = reused, .kind = OD_BC_SHARE, .transaction = 1, .submission = 2,
                         .chunk = od_span_make(changed, sizeof changed)};
-    CHECK(od_bc_dispatch(&f.c, &f.peer, true, f.s, r, OD_BC_VALID, 3).reply == OD_BC_REJECT);
+    CHECK(od_bc_dispatch(&f.c, &f.peer, true, f.s, r, 3).reply == OD_BC_REJECT);
     r.origin = original;
-    CHECK(od_bc_dispatch(&f.c, &f.peer, true, f.s, r, OD_BC_VALID, 3).reply == OD_BC_END);
+    CHECK(od_bc_dispatch(&f.c, &f.peer, true, f.s, r, 3).reply == OD_BC_END);
     CHECK(f.c.challenge.phase == OD_BC_CLEANUP);
     f = waiting(1);
     CHECK(part(&f, 3, OD_BC_SHARE, 0, 9, false, OD_BC_VALID, 3) == OD_BC_END);
@@ -139,6 +235,7 @@ static void fragments(void)
     CHECK(!f.c.challenge.attempts);
     f = waiting(1);
     CHECK(message(&f, 3, OD_BC_SHARE, OD_BC_ERROR, 3) == OD_BC_END);
+    expect_end(&f.c, OD_BC_CRYPTO, 0);
 }
 
 static struct od_bc_fixture committing(void)
@@ -163,6 +260,7 @@ static struct od_bc_fixture committing(void)
     CHECK(message(&bad, 9, OD_BC_COMMIT, OD_BC_VALID, 105) == OD_BC_END);
     bad = f;
     CHECK(message(&bad, 9, OD_BC_COMMIT, OD_BC_WRONG, 105) == OD_BC_END);
+    expect_end(&bad.c, OD_BC_INVALID_COMMIT, 0);
     CHECK(message(&f, 9, OD_BC_COMMIT, OD_BC_VALID, 105) == OD_BC_DROP);
     CHECK(control(&f, OD_BC_CANCEL, 1, 106).reply == OD_BC_DROP);
     CHECK(f.c.challenge.phase == OD_BC_COMMITTING);
@@ -173,6 +271,13 @@ static struct od_bc_fixture committing(void)
 static void recovery(void)
 {
     struct od_bc_fixture f = committing();
+    CHECK(od_bc_publish(&f.c, OD_BC_STORAGE, 1, true, 108));
+    od_bc_tick(&f.c, 109);
+    CHECK(f.c.challenge.durable && f.c.challenge.verification == OD_BC_RESERVED);
+    CHECK(f.c.budget.history[0].outcome == OD_BC_DURABLE);
+    CHECK(!od_bc_publish(&f.c, OD_BC_STORAGE, 1, false, 110));
+    CHECK(od_bc_take_end(&f.c).cause == OD_BC_NO_END);
+    f = committing();
     CHECK(od_bc_disconnect(&f.c, original, 1));
     CHECK(od_bc_storage(&f.c, 1, true, true, 108));
     CHECK(f.c.challenge.durable && !od_bc_hello(&f.c, reused, 109));
@@ -182,23 +287,29 @@ static void recovery(void)
     CHECK(f.c.challenge.phase == OD_BC_RECOVERING && f.c.challenge.storage_until == 5108);
     CHECK(od_bc_storage(&f.c, 1, true, false, 109));
     CHECK(!f.c.challenge.durable && f.c.budget.history[0].outcome == OD_BC_FAILED);
+    expect_end(&f.c, OD_BC_NO_OWNER, 0);
     f = committing();
     od_bc_tick(&f.c, 5105);
     CHECK(f.c.challenge.phase == OD_BC_RECOVERING);
     od_bc_tick(&f.c, 10105);
     CHECK(control(&f, OD_BC_READINESS, 1, 10105).reply == OD_BC_AUTH_UNRESOLVED);
+    expect_end(&f.c, OD_BC_UNRESOLVED, 0);
+    CHECK(f.c.slot[OD_BC_STORAGE].state == OD_BC_FREE);
+    CHECK(!od_bc_publish(&f.c, OD_BC_STORAGE, 1, true, 10106));
     CHECK(!od_bc_storage(&f.c, 1, true, true, 10106));
     CHECK(od_bc_close_claim(&f.c, 1, true, 10107));
     CHECK(control(&f, OD_BC_DISCOVER, 2, 10108).decision.reason == OD_BC_CHECKING);
     CHECK(control(&f, OD_BC_START, 3, 10109).decision.reason == OD_BC_CHECKING);
     CHECK(!od_bc_update(&f.c, &f.peer));
-    CHECK(!od_bc_rechecked(&f.c, 1, true, true, 10110));
-    CHECK(od_bc_rechecked(&f.c, 2, false, false, 10111));
+    CHECK(!od_bc_rechecked(&f.c, 1, 1, true, true, 10110));
+    CHECK(od_bc_rechecked(&f.c, 2, 1, false, false, 10111));
     CHECK(!f.c.recheck && f.c.budget.history[0].outcome == OD_BC_PENDING);
     CHECK(od_bc_update(&f.c, &f.peer) == 3 && !od_bc_update(&f.c, &f.peer));
     struct od_bc_result status = control(&f, OD_BC_DISCOVER, 4, 10112);
     CHECK(status.decision.reason == OD_BC_CHECKING && status.auth == OD_BC_AUTH_UNRESOLVED);
-    CHECK(od_bc_rechecked(&f.c, 2, true, true, 10113));
+    CHECK(!od_bc_rechecked(&f.c, 2, 1, true, false, 10112));
+    CHECK(f.c.recheck && f.c.budget.history[0].outcome == OD_BC_PENDING);
+    CHECK(od_bc_rechecked(&f.c, 2, 2, true, true, 10113));
     CHECK(f.c.budget.history[0].outcome == OD_BC_DURABLE && !f.c.active);
     CHECK(!od_bc_hello(&f.c, original, 10114));
     CHECK(od_bc_update(&f.c, &f.peer) == 4);
@@ -217,7 +328,9 @@ static void recovery(void)
     CHECK(f.c.unresolved && !f.c.recheck && !f.c.budget.count);
     CHECK(od_bc_update(&f.c, &f.peer) == 1);
     CHECK(control(&f, OD_BC_START, 2, 5001).decision.reason == OD_BC_CHECKING);
-    CHECK(od_bc_rechecked(&f.c, 0, true, false, 5002));
+    CHECK(!od_bc_rechecked(&f.c, 0, 1, true, true, 5001));
+    CHECK(f.c.unresolved && f.c.recheck);
+    CHECK(od_bc_rechecked(&f.c, 0, 2, true, false, 5002));
     CHECK(!f.c.budget.count && !f.c.active && !f.c.unresolved);
 }
 
@@ -274,6 +387,9 @@ static void overlapping(void)
 
 int main(void)
 {
+    panel_timing();
+    delayed_validation();
+    terminal_causes();
     admission();
     fragments();
     recovery();

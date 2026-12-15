@@ -55,15 +55,16 @@ bool od_bc_arm(struct od_bc_controller *c, enum od_bc_source src, uint64_t gener
     if ((unsigned)src >= OD_BC_SOURCES) return false;
     if (generation != c->generation || c->slot[src].state != OD_BC_FREE) return false;
     if (!c->active && src != OD_BC_STORAGE) return false;
-    c->slot[src] = (struct od_bc_latch){generation, OD_BC_ARMED, false};
+    c->slot[src] = (struct od_bc_latch){.generation = generation, .state = OD_BC_ARMED};
     return true;
 }
 
-bool od_bc_publish(struct od_bc_controller *c, enum od_bc_source src, uint64_t generation, bool success)
+bool od_bc_publish(struct od_bc_controller *c, enum od_bc_source src, uint64_t generation, bool success, uint64_t completed)
 {
     if ((unsigned)src >= OD_BC_SOURCES) return false;
     struct od_bc_latch *slot = &c->slot[src];
     if (slot->state != OD_BC_ARMED || generation != slot->generation) return false;
+    slot->completed = completed;
     slot->success = success;
     slot->state = OD_BC_PUBLISHED;
     return true;
@@ -72,7 +73,7 @@ bool od_bc_publish(struct od_bc_controller *c, enum od_bc_source src, uint64_t g
 bool od_bc_disconnect(struct od_bc_controller *c, struct od_bc_link link, uint64_t generation)
 {
     if (link.handle != c->owner.handle || link.instance != c->owner.instance) return false;
-    return od_bc_publish(c, OD_BC_LOSS, generation, false);
+    return od_bc_publish(c, OD_BC_LOSS, generation, false, 0);
 }
 
 bool od_bc_take(struct od_bc_controller *c, enum od_bc_source src, bool *success)
@@ -151,6 +152,7 @@ static void discard(struct od_bc_challenge *q)
 {
     memset(q->partial, 0, sizeof q->partial);
     q->used = 0;
+    q->validating = false;
 }
 
 static void cleanup(struct od_bc_controller *c, uint64_t now)
@@ -161,10 +163,26 @@ static void cleanup(struct od_bc_controller *c, uint64_t now)
     if (q->overlap || q->verification == OD_BC_NONE) q->cleanup_until = now + q->cleanup_ms;
 }
 
-static void terminate(struct od_bc_controller *c, uint64_t now)
+static void terminate(struct od_bc_controller *c, enum od_bc_cause cause, uint64_t now)
 {
-    od_bc_resolve(&c->budget, false, now);
+    if (cause != OD_BC_UNRESOLVED) od_bc_resolve(&c->budget, false, now);
+    else {
+        /* The backend owns any delayed write. No callback or borrowed buffer
+         * from this generation is needed to reconcile it once quiescent. */
+        c->unresolved = true;
+        c->slot[OD_BC_STORAGE].state = OD_BC_FREE;
+    }
+    if (!c->challenge.lost)
+        c->challenge.end = (struct od_bc_end){cause, admission_wait(&c->budget, now).seconds};
     cleanup(c, now);
+}
+
+struct od_bc_end od_bc_take_end(struct od_bc_controller *c)
+{
+    struct od_bc_end end = c->challenge.end;
+    c->challenge.end = (struct od_bc_end){0};
+    if (!c->active || c->challenge.lost) return (struct od_bc_end){0};
+    return end;
 }
 
 void od_bc_tick(struct od_bc_controller *c, uint64_t now)
@@ -175,20 +193,17 @@ void od_bc_tick(struct od_bc_controller *c, uint64_t now)
         if (c->recheck && !c->recheck_until)
             c->recheck_until = now + 5000;
         if (c->recheck && now >= c->recheck_until)
-            od_bc_rechecked(c, c->generation, false, false, now);
+            od_bc_rechecked(c, c->generation, c->recheck_id, false, false, now);
         return;
     }
     if (od_bc_take(c, OD_BC_LOSS, &ok)) {
         q->lost = true;
         q->verification = OD_BC_NONE;
-        if (q->phase < OD_BC_COMMITTING) terminate(c, now);
+        if (q->phase < OD_BC_COMMITTING) terminate(c, OD_BC_EXPIRED, now);
     }
     if (now - q->admitted >= 358000) {
-        if (q->phase < OD_BC_COMMITTING) terminate(c, now);
-        else if (q->phase < OD_BC_CLEANUP) {
-            c->unresolved = true;
-            cleanup(c, now);
-        }
+        if (q->phase < OD_BC_COMMITTING) terminate(c, OD_BC_EXPIRED, now);
+        else if (q->phase < OD_BC_CLEANUP) terminate(c, OD_BC_UNRESOLVED, now);
         if (q->verification != OD_BC_VERIFIED) q->verification = OD_BC_NONE;
         q->cleanup_until = q->admitted + 358000;
         q->cleaned = true;
@@ -198,10 +213,21 @@ void od_bc_tick(struct od_bc_controller *c, uint64_t now)
         q->phase = OD_BC_RECOVERING;
         q->storage_until += 5000;
     }
-    if (q->phase == OD_BC_RECOVERING && now >= q->storage_until) {
-        c->unresolved = true;
-        cleanup(c, now);
+    if ((q->phase == OD_BC_COMMITTING || q->phase == OD_BC_RECOVERING) &&
+        od_bc_take(c, OD_BC_STORAGE, &ok) && c->slot[OD_BC_STORAGE].completed < q->storage_until) {
+        if (!ok) terminate(c, OD_BC_NO_OWNER, now);
+        else {
+            od_bc_resolve(&c->budget, true, now);
+            q->durable = true;
+            if (!q->lost) {
+                q->verification = OD_BC_RESERVED;
+                q->verify_at = now;
+            }
+            cleanup(c, now);
+        }
     }
+    if (q->phase == OD_BC_RECOVERING && now >= q->storage_until)
+        terminate(c, OD_BC_UNRESOLVED, now);
     if (q->phase == OD_BC_CLEANUP) {
         if ((q->verification == OD_BC_RESERVED && now - q->verify_at > 2000) ||
             (q->verification == OD_BC_HANDSHAKE && now - q->verify_at > 8000))
@@ -213,21 +239,26 @@ void od_bc_tick(struct od_bc_controller *c, uint64_t now)
         return;
     }
 
-    if ((q->phase == OD_BC_DRAWING && now - q->admitted > c->draw_max_ms) ||
-        (q->phase == OD_BC_WAITING && now >= q->entry_until) ||
-        (q->phase == OD_BC_RETRY_PENDING && now - q->exchange_start > 8000) ||
-        (q->used && now - q->progress >= 5000) ||
-        ((q->phase == OD_BC_PROVING || q->phase == OD_BC_AWAITING_COMMIT) &&
-         now - q->exchange_start >= 15000)) {
-        terminate(c, now);
-    } else if (q->phase == OD_BC_DRAWING && od_bc_take(c, OD_BC_PANEL, &ok)) {
-        if (!ok) {
-            terminate(c, now);
+    if (q->phase == OD_BC_DRAWING) {
+        if (!od_bc_take(c, OD_BC_PANEL, &ok)) {
+            if (now - q->admitted > c->draw_max_ms) terminate(c, OD_BC_DRAW_FAILED, now);
+            return;
+        }
+        uint64_t completed = c->slot[OD_BC_PANEL].completed;
+        if (!ok || completed < q->admitted || completed > now ||
+            completed - q->admitted > c->draw_max_ms) {
+            terminate(c, OD_BC_DRAW_FAILED, now);
             return;
         }
         q->phase = OD_BC_WAITING;
-        q->entry_until = now + 120000;
+        q->entry_until = completed + 120000;
     }
+    if ((q->phase == OD_BC_WAITING && now >= q->entry_until) ||
+        (q->phase == OD_BC_RETRY_PENDING && now - q->exchange_start > 8000) ||
+        (q->used && !q->validating && now - q->progress >= 5000) ||
+        ((q->phase == OD_BC_PROVING || q->phase == OD_BC_AWAITING_COMMIT) &&
+         now - q->exchange_start >= 15000))
+        terminate(c, OD_BC_EXPIRED, now);
 }
 
 /* The backend reports only quiescent results. An unknown result enters
@@ -245,15 +276,8 @@ bool od_bc_storage(struct od_bc_controller *c, uint64_t generation, bool known, 
         }
         return true;
     }
-    bool result;
-    if (!od_bc_publish(c, OD_BC_STORAGE, generation, durable) || !od_bc_take(c, OD_BC_STORAGE, &result)) return false;
-    od_bc_resolve(&c->budget, result, now);
-    q->durable = result;
-    if (result && !q->lost) {
-        q->verification = OD_BC_RESERVED;
-        q->verify_at = now;
-    }
-    cleanup(c, now);
+    if (!od_bc_publish(c, OD_BC_STORAGE, generation, durable, now)) return false;
+    od_bc_tick(c, now);
     return true;
 }
 
@@ -304,10 +328,12 @@ bool od_bc_close_claim(struct od_bc_controller *c, uint64_t generation, bool dra
     return od_bc_release(c, generation);
 }
 
-bool od_bc_rechecked(struct od_bc_controller *c, uint64_t generation, bool known, bool durable, uint64_t now)
+bool od_bc_rechecked(struct od_bc_controller *c, uint64_t generation, uint64_t recheck_id,
+                     bool known, bool durable, uint64_t now)
 {
-    if (c->active || generation != c->generation || !c->recheck) return false;
-    if (!c->recheck_until || now >= c->recheck_until) known = false;
+    if (c->active || generation != c->generation || !c->recheck ||
+        recheck_id != c->recheck_id || !c->recheck_until) return false;
+    if (now >= c->recheck_until) known = false;
     c->recheck = false;
     c->recheck_until = 0;
     c->unresolved = !known;
@@ -324,27 +350,27 @@ void od_bc_submit(struct od_bc_controller *c, struct od_bc_link link, uint64_t g
     if (!c->active || generation != c->generation ||
         link.instance != c->owner.instance || link.handle != c->owner.handle) return;
     od_bc_tick(c, now);
-    if (q->phase >= OD_BC_COMMITTING || (q->attempts && id < q->last_id)) return;
+    if (q->used || q->phase >= OD_BC_COMMITTING || (q->attempts && id < q->last_id)) return;
     if (!q->attempts || id > q->last_id) {
         if (q->phase != OD_BC_WAITING || (event != OD_BC_FIRST_A && event != OD_BC_INVALID_A)) {
-            terminate(c, now);
+            terminate(c, OD_BC_PROTOCOL, now);
             return;
         }
         q->last_id = id;
         ++q->attempts;
         q->exchange_start = now;
         q->phase = OD_BC_PROVING;
-        if (event == OD_BC_INVALID_A) terminate(c, now);
+        if (event == OD_BC_INVALID_A) terminate(c, OD_BC_PROTOCOL, now);
         return;
     }
     if (q->phase != OD_BC_PROVING && q->phase != OD_BC_RETRY_PENDING) return;
     if (q->phase == OD_BC_PROVING && (event == OD_BC_INVALID_A || event == OD_BC_INVALID_CONTINUATION)) {
-        terminate(c, now);
+        terminate(c, OD_BC_PROTOCOL, now);
     } else if (event == OD_BC_VALID_PROOF && q->phase == OD_BC_PROVING) {
         q->phase = OD_BC_AWAITING_COMMIT;
     } else if (event == OD_BC_MISMATCH_BLOCKED || event == OD_BC_MISMATCH_SENT) {
         if (q->attempts == 3 || now - q->exchange_start > 8000) {
-            terminate(c, now);
+            terminate(c, q->attempts == 3 ? OD_BC_EXHAUSTED : OD_BC_EXPIRED, now);
             return;
         }
         if (event == OD_BC_MISMATCH_BLOCKED) {
@@ -366,10 +392,8 @@ enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation, 
     return q->phase == OD_BC_WAITING ? OD_BC_MISMATCH : OD_BC_END;
 }
 
-/* The caller supplies the crypto verdict for a completed logical message.
- * Identical fragments are ignored without renewing the progress deadline. */
-static enum od_bc_reply fragment(struct od_bc_controller *c, struct od_bc_snapshot s, struct od_bc_request r,
-                           enum od_bc_verdict verdict, uint64_t now)
+/* Identical fragments are ignored without renewing the progress deadline. */
+static enum od_bc_reply fragment(struct od_bc_controller *c, struct od_bc_request r, uint64_t now)
 {
     struct od_bc_challenge *q = &c->challenge;
     if (!r.submission || q->phase >= OD_BC_COMMITTING) return OD_BC_REJECT;
@@ -397,22 +421,41 @@ static enum od_bc_reply fragment(struct od_bc_controller *c, struct od_bc_snapsh
     q->progress = now;
     if (!r.last) return OD_BC_DROP;
 
-    if (r.kind == OD_BC_COMMIT && (q->partial[0] != q->attempts || q->partial[1] != 1))
-        goto invalid;
+    if (r.kind == OD_BC_COMMIT && (q->partial[0] != q->attempts || q->partial[1] != 1)) {
+        terminate(c, OD_BC_INVALID_COMMIT, now);
+        return OD_BC_END;
+    }
+    q->validating = true;
+    return OD_BC_VERIFY;
+
+invalid:
+    terminate(c, OD_BC_PROTOCOL, now);
+    return OD_BC_END;
+}
+
+enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapshot s,
+                                 struct od_bc_check check, enum od_bc_verdict verdict, uint64_t now)
+{
+    struct od_bc_challenge *q = &c->challenge;
+    if (!c->active || !q->validating || !same(c->owner, check.link) ||
+        check.generation != c->generation || check.transaction != q->transaction ||
+        check.submission != q->last_id || check.kind != q->expected) return OD_BC_DROP;
+    od_bc_tick(c, now);
+    if (!q->validating) return OD_BC_DROP;
     discard(q);
-    if (r.kind == OD_BC_CONFIRM && (verdict == OD_BC_WRONG || verdict == OD_BC_BLOCKED)) {
-        od_bc_submit(c, r.origin, c->generation, r.submission,
+    if (check.kind == OD_BC_CONFIRM && (verdict == OD_BC_WRONG || verdict == OD_BC_BLOCKED)) {
+        od_bc_submit(c, check.link, c->generation, check.submission,
                verdict == OD_BC_BLOCKED ? OD_BC_MISMATCH_BLOCKED : OD_BC_MISMATCH_SENT, now);
         if (q->phase == OD_BC_CLEANUP) return OD_BC_END;
         return q->phase == OD_BC_WAITING ? OD_BC_MISMATCH : OD_BC_DROP;
     }
     if (verdict != OD_BC_VALID) goto invalid;
-    if (r.kind == OD_BC_SHARE) {
+    if (check.kind == OD_BC_SHARE) {
         q->expected = OD_BC_CONFIRM;
         return OD_BC_SHARE_B;
     }
-    if (r.kind == OD_BC_CONFIRM) {
-        od_bc_submit(c, r.origin, c->generation, r.submission, OD_BC_VALID_PROOF, now);
+    if (check.kind == OD_BC_CONFIRM) {
+        od_bc_submit(c, check.link, c->generation, check.submission, OD_BC_VALID_PROOF, now);
         q->expected = OD_BC_COMMIT;
         return OD_BC_CONFIRM_B;
     }
@@ -424,14 +467,14 @@ static enum od_bc_reply fragment(struct od_bc_controller *c, struct od_bc_snapsh
     return OD_BC_DROP;
 
 invalid:
-    terminate(c, now);
+    terminate(c, check.kind == OD_BC_COMMIT ? OD_BC_INVALID_COMMIT : OD_BC_CRYPTO, now);
     return OD_BC_END;
 }
 
 /* Dispatch already decoded controls (version, suite and shape validated)
  * before comparing submission IDs. The connection cursor outlives cleanup. */
 struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer *peer, bool direct_ble,
-                              struct od_bc_snapshot s, struct od_bc_request r, enum od_bc_verdict verdict, uint64_t now)
+                              struct od_bc_snapshot s, struct od_bc_request r, uint64_t now)
 {
     struct od_bc_result out = { .reply = OD_BC_REJECT };
     if (!direct_ble || !r.transaction || !same(peer->link, r.origin)) return out;
@@ -462,6 +505,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
         }
         peer->update = out.decision.reason == OD_BC_CHECKING ? r.transaction : 0;
         if (peer->update && !c->recheck && !(c->active && q->phase == OD_BC_RECOVERING)) {
+            ++c->recheck_id;
             c->recheck = true;
             if (!c->active) c->recheck_until = now + 5000;
         }
@@ -470,7 +514,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
     if (!owner || q->transaction != r.transaction) return (struct od_bc_result){.reply = OD_BC_DROP};
     if (r.kind == OD_BC_CANCEL) {
         if (q->phase < OD_BC_COMMITTING) {
-            terminate(c, now);
+            terminate(c, OD_BC_CANCELLED, now);
             out.reply = OD_BC_END;
         } else out.reply = OD_BC_DROP;
     } else if (r.kind == OD_BC_READINESS) {
@@ -479,9 +523,13 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
         else if (q->durable) out.reply = OD_BC_AUTH_READY;
         else if (pending(&c->budget)) out.reply = OD_BC_AUTH_UNRESOLVED;
     } else if (r.kind >= OD_BC_SHARE && r.kind <= OD_BC_COMMIT) {
-        out.reply = fragment(c, s, r, verdict, now);
+        out.reply = fragment(c, r, now);
+        if (out.reply == OD_BC_VERIFY) {
+            out.check = (struct od_bc_check){c->owner, c->generation, q->transaction, q->last_id, r.kind};
+            out.message = od_span_make(q->partial, q->used);
+        }
     }
-    if (out.reply == OD_BC_END) out.decision.seconds = admission_wait(&c->budget, now).seconds;
+    if (out.reply == OD_BC_END) out.decision.seconds = q->end.seconds;
     return out;
 }
 

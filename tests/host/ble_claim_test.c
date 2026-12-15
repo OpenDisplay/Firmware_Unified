@@ -151,8 +151,8 @@ static void cooldown_and_recovery(void)
     uint64_t later = t + 900000;
     expect(&c, working, later, OD_BC_CHECKING, 0);
     CHECK(od_bc_arm(&c, OD_BC_STORAGE, c.generation));
-    CHECK(!od_bc_publish(&c, OD_BC_STORAGE, old, true));
-    CHECK(od_bc_publish(&c, OD_BC_STORAGE, c.generation, false));
+    CHECK(!od_bc_publish(&c, OD_BC_STORAGE, old, true, 0));
+    CHECK(od_bc_publish(&c, OD_BC_STORAGE, c.generation, false, 0));
     bool success;
     CHECK(od_bc_take(&c, OD_BC_STORAGE, &success) && !success);
     CHECK(od_bc_retire(&c, OD_BC_STORAGE, c.generation, true));
@@ -184,7 +184,7 @@ static void callbacks(void)
     CHECK(!od_bc_retire(&c, OD_BC_PANEL, old, false));
     finish(&c, false, 1);
     CHECK(c.generation == old + 1);
-    CHECK(!od_bc_publish(&c, OD_BC_PANEL, old, true));
+    CHECK(!od_bc_publish(&c, OD_BC_PANEL, old, true, 0));
     accept_start(&c, working, reconnect, 1);
     uint64_t g = c.generation;
     CHECK(g == old + 2);
@@ -195,21 +195,21 @@ static void callbacks(void)
     CHECK(!od_bc_arm(&c, OD_BC_STORAGE, old));
     CHECK(!od_bc_retire(&c, OD_BC_PANEL, old, true));
     CHECK(!od_bc_arm(&c, OD_BC_PANEL, g));
-    CHECK(!od_bc_publish(&c, OD_BC_PANEL, old, true));
-    CHECK(od_bc_publish(&c, OD_BC_PANEL, g, false));
-    CHECK(!od_bc_publish(&c, OD_BC_PANEL, old, true));
-    CHECK(!od_bc_publish(&c, OD_BC_PANEL, g, true));
+    CHECK(!od_bc_publish(&c, OD_BC_PANEL, old, true, 0));
+    CHECK(od_bc_publish(&c, OD_BC_PANEL, g, false, 0));
+    CHECK(!od_bc_publish(&c, OD_BC_PANEL, old, true, 0));
+    CHECK(!od_bc_publish(&c, OD_BC_PANEL, g, true, 0));
     CHECK(!od_bc_retire(&c, OD_BC_PANEL, g, true));
     CHECK(od_bc_take(&c, OD_BC_PANEL, &ok) && !ok);
     CHECK(!od_bc_arm(&c, OD_BC_PANEL, g));
     CHECK(!od_bc_retire(&c, OD_BC_PANEL, g, false));
     CHECK(od_bc_retire(&c, OD_BC_PANEL, g, true));
-    CHECK(!od_bc_publish(&c, OD_BC_PANEL, g, true));
+    CHECK(!od_bc_publish(&c, OD_BC_PANEL, g, true, 0));
     CHECK(od_bc_arm(&c, OD_BC_PANEL, g));
     CHECK(od_bc_arm(&c, OD_BC_STORAGE, g));
     CHECK(od_bc_disconnect(&c, reconnect, g));
-    CHECK(od_bc_publish(&c, OD_BC_STORAGE, g, true));
-    CHECK(od_bc_publish(&c, OD_BC_PANEL, g, false));
+    CHECK(od_bc_publish(&c, OD_BC_STORAGE, g, true, 0));
+    CHECK(od_bc_publish(&c, OD_BC_PANEL, g, false, 0));
     CHECK(od_bc_take(&c, OD_BC_LOSS, &ok) && !ok);
     CHECK(od_bc_take(&c, OD_BC_PANEL, &ok) && !ok);
     CHECK(od_bc_take(&c, OD_BC_STORAGE, &ok) && ok);
@@ -225,7 +225,7 @@ static void callbacks(void)
 
 static void ready(struct od_bc_controller *c, uint64_t now)
 {
-    CHECK(od_bc_publish(c, OD_BC_PANEL, c->generation, true));
+    CHECK(od_bc_publish(c, OD_BC_PANEL, c->generation, true, now));
     od_bc_tick(c, now);
     CHECK(c->challenge.phase == OD_BC_WAITING && c->challenge.entry_until == now + 120000);
     CHECK(od_bc_retire(c, OD_BC_PANEL, c->generation, true));
