@@ -37,6 +37,12 @@ bool od_sd_esp_quiesce();
 bool od_sd_esp_guard_available();
 bool od_sd_esp_guarded();
 bool od_sd_esp_check_continuity();
+#if OD_SD_TRANSACTION_GUARD
+/* With no file open on a guarded mount: wait for pending writes, drop the FatFs volume and its
+ * sector window, mount it again on the same card without reinitializing the device, and check
+ * the card ID, volume size and serial again. A failure revokes further disk I/O. */
+bool od_sd_esp_remount_volume();
+#endif
 
 /* Close through the normal or discard path and report continuity/IRQ teardown.
  * Discard revokes writes before any callback can touch a stale FIL. */

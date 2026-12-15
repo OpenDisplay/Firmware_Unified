@@ -720,7 +720,7 @@ static void test_admission_error_order(void)
     od_store_display_request_t request = {0};
     CHECK(od_store_display_admit(binding, snapshot, 0u, 1u, 0u, UINT16_MAX, &request) ==
           OD_ERR_STORE_STALE);
-    snapshot->state = OD_STORE_STATE_QUARANTINED;
+    snapshot->state = OD_STORE_STATE_UNKNOWN;
     CHECK(od_store_display_admit(binding, snapshot, snapshot->slot_count, 1u, 0u,
                                  UINT16_MAX, &request) == OD_ERR_STORE_STALE);
     snapshot->state = OD_STORE_STATE_AVAILABLE;

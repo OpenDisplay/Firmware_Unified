@@ -851,6 +851,27 @@ bool od_sd_esp_guarded()
 #endif
 }
 
+#if OD_SD_TRANSACTION_GUARD
+bool od_sd_esp_remount_volume()
+{
+    if (s_mount == nullptr) return false;
+    CardMount &mount = *s_mount;
+    if (!mount.guarded || mount.closing || mount.lost || mount.io_failed || card_removed(mount) ||
+        !write_idle(mount, false)) {
+        return false;
+    }
+    const uint64_t capacity = mount.capacity;
+    const uint32_t serial = mount.serial;
+    if (f_mount(nullptr, mount.drive, 0) != FR_OK || f_mount(&mount.fs, mount.drive, 1) != FR_OK ||
+        !volume_info(mount) || mount.capacity != capacity || mount.serial != serial ||
+        !guard_same_card(mount)) {
+        poison(mount);
+        return false;
+    }
+    return true;
+}
+#endif
+
 bool od_sd_esp_check_continuity()
 {
     if (card_detect_lost() || s_mount->io_failed) return false;

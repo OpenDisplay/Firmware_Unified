@@ -33,6 +33,7 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
 
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 #include "od_sd_esp.h"
+#include "opendisplay_protocol.h"
 
 /* The inserted card as one qualified store. Open holds the card until close. A non-ReadOnly
  * intent needs a guarded mount, which latches removal and binds the live card ID for every
@@ -71,10 +72,12 @@ void od_cardstore_medium_discard();
 uint8_t od_cardstore_medium_check(uint8_t index);
 bool od_cardstore_medium_erase(uint8_t index);
 bool od_cardstore_medium_erase_all();
-/* 1 when a managed slot file exists, 0 when none does, -1 when that cannot be read. */
-int od_cardstore_medium_holds_images();
-/* Delete every managed file, then /OD if empty, and verify none remain. */
-bool od_cardstore_medium_scrub();
+/* The held card's OD_STORE_MARK_FILE: 1 with its bytes, 0 when absent or not exactly one mark
+ * long, -1 when it cannot be read. */
+int od_cardstore_medium_mark(uint8_t (&out)[OD_STORE_MARK_SIZE]);
+/* Under a guarded open: replace the mark file with mark, sync and close it, remount the same card
+ * and read it back. True only when the reread bytes are mark. Touches no slot file. */
+bool od_cardstore_medium_mark_write(const uint8_t (&mark)[OD_STORE_MARK_SIZE]);
 #if OD_CAP_STORE_WRITE
 /* Publish the open upload on a guarded mount only, and close the card. The data and an incomplete
  * header are synced before the VALID header. True only when the slot was reread VALID with this

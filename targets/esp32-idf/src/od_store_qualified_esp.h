@@ -8,11 +8,14 @@
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 /* True while a qualified operation holds a store. */
 bool od_store_qualified_esp_busy();
-/* True when INFO would report the medium QUARANTINED, or its records cannot be read: legacy image
- * access and playback are refused for it as well. */
-bool od_store_qualified_esp_partition_blocked();
+/* A mount of the partition or of a card: read the ownership mark it carries now, for the legacy
+ * commands' owner check. medium is null when the card could not be described; mark is the mark
+ * file's bytes, null when there is none. An unreadable mark file counts as adopted, so the owner
+ * check refuses rather than trusting a failed read. */
+void od_store_qualified_esp_partition_mounted();
 struct od_cardstore_medium;
-bool od_store_qualified_esp_card_blocked(const od_cardstore_medium &medium);
+void od_store_qualified_esp_card_mounted(const od_cardstore_medium *medium, const uint8_t *mark,
+                                         bool unreadable);
 
 /* Config reload. A changed socket configuration retires the card's proof. */
 struct FlashConfig;

@@ -10,9 +10,6 @@
 #include "od_watchdog_app.h"
 #include "od_test_bench.h"
 #include "od_epd_nordic.h"
-#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-#include "od_raw_nor_nrf52840.h"
-#endif
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action_nordic.h"
 #endif
@@ -115,9 +112,6 @@ int main(void)
 	od_health_app_boot();   /* before the radio: no link can predate its callbacks */
 	/* A setup screen drawn on this thread must keep the power-cycle count on time. */
 	od_epd_nordic_bind_loop_thread();
-#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-	od_nrf52840_nor_bind_loop_thread();
-#endif
 	opendisplay_ble_init();
 #if defined(OD_SEC2_BENCH_BUILD) && OD_SEC2_BENCH_BUILD
 	/* Bench image: the no-touch revert timer on top (src/od_test_bench.c). */

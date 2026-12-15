@@ -23,6 +23,12 @@ void od_cmd_flash_drop_closed_ble_arm(uint32_t live_tag);
 /* True while the owner holds a valid or invalidated arm, without spending it. */
 bool od_cmd_flash_has_arm(const od_reply_t *owner);
 #endif
+#if OD_CAP_STORE_ADOPT
+/* The family banner's OWNERSHIP rule for ERASE, a PRELOAD arm and an armed full START: false
+ * when the legacy store is adopted and the device is not CLAIMED or the request did not pass the
+ * session gate. */
+bool od_cmd_flash_owner_allows(const od_reply_t *owner, bool was_protected);
+#endif
 
 /* Open and bind the store to the transfer before acknowledging START. */
 bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry);

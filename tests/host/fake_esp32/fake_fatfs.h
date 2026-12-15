@@ -62,6 +62,9 @@ extern bool panel_warm;
 extern bool latch_unavailable, latch_armed, latch_edge, lease_open;
 extern unsigned latch_arms;
 extern unsigned loss_call, loss_after_call, partial_create_call, discards;
+// Volume remounts the code under test asked for; fail_remount refuses the next ones.
+extern unsigned remounts;
+extern bool fail_remount;
 extern Volume *replacement;
 extern std::vector<od_sd_mount_intent> intents, call_intents;
 #endif

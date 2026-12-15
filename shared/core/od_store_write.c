@@ -27,7 +27,7 @@
 #error "Qualified uploads do not coordinate with named group transfers"
 #endif
 
-/* Indexed SLOT_DETAIL starts at the echoed index (byte 2 of 0x004E). */
+/* Indexed SLOT_DETAIL starts at the echoed index. */
 enum {
     DETAIL_INDEX = 0u,
     DETAIL_STATE = 1u,
@@ -171,32 +171,6 @@ static uint16_t implemented_flag(const od_cmd_ctx_t *ctx, const od_store_write_r
     return 0u;
 }
 
-/* The mutation guard over the leased medium: adopted under the incarnation bound to the proof. */
-static uint8_t check_lease(const od_store_binding_t *binding, const od_store_write_lease_t *lease)
-{
-    const od_store_evidence_t *evidence = &lease->evidence;
-    const uint8_t backend = binding->kind == OD_STORE_KIND_SD ? OD_STORE_BACKEND_SD
-                                                               : OD_STORE_BACKEND_RAW;
-    if (!od_store_records_evidence_valid(evidence) || evidence->id != binding->id ||
-        evidence->backend != backend ||
-        (binding->length != 0u &&
-         (evidence->start != binding->offset || evidence->length != binding->length))) {
-        return OD_ERR_STORE_STALE;
-    }
-    if (lease->records == NULL) {
-        return OD_ERR_STORE_RECOVERY;
-    }
-    switch (od_store_records_load(lease->records)) {
-    case OD_STORE_RECORD_OK:
-        break;
-    case OD_STORE_RECORD_IO:
-        return OD_ERR_STORE_IO;
-    default:
-        return OD_ERR_STORE_RECOVERY;
-    }
-    return od_store_mutation_guard(lease->records, evidence, lease->nonce);
-}
-
 /* Compare the guard against the slot as SLOT_DETAIL, or else the ordinary SLOT_LIST projection,
  * reports it now. Named heads, members and reserved space are never ordinary destinations. */
 static uint8_t check_guard(const od_store_inventory_snapshot_t *snapshot,
@@ -243,9 +217,6 @@ uint8_t od_store_write_admit(const od_cmd_ctx_t *ctx, const od_store_binding_t *
                              const od_store_write_request_t *request, uint16_t reply_budget,
                              uint8_t ack_data[OD_STORE_WRITE_ACK_DATA_MAX], uint8_t *ack_len)
 {
-    if (snapshot->state == OD_STORE_STATE_QUARANTINED) {
-        return OD_ERR_STORE_RECOVERY;
-    }
     if (snapshot->state != OD_STORE_STATE_AVAILABLE && snapshot->state != OD_STORE_STATE_READ_ONLY) {
         return OD_ERR_STORE_UNAVAILABLE;
     }
@@ -296,7 +267,7 @@ uint8_t od_store_write_admit(const od_cmd_ctx_t *ctx, const od_store_binding_t *
         return error;
     }
     const uint32_t frame_bytes = panel.geometry.total_bytes;
-    error = check_lease(binding, &lease);
+    error = od_store_mutation_guard(lease.mark, lease.nonce);
     if (error == 0u &&
         (request->slot >= snapshot->slot_count || snapshot->frame_bytes != frame_bytes ||
          ((is_pipe(request) || request->compressed) && request->size != frame_bytes))) {

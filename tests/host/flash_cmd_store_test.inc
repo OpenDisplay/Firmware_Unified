@@ -9,9 +9,6 @@
 #include "opendisplay_sensor_npm1300.h"
 #include "protocol_pending.h"
 #endif
-#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
-#include "od_store_reset.h"
-#endif
 
 static const od_store_binding_t s_inventory_bindings[] = {
     { .id = 0xFEu, .kind = OD_STORE_KIND_INTERNAL },
@@ -91,11 +88,6 @@ static bool s_write_held;
 static od_store_inventory_snapshot_t s_write_peer;
 static bool write_fixture_slot(uint8_t index, od_store_slot_t *out);
 static bool write_fixture_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DETAIL_SIZE]);
-#endif
-#if OD_CAP_STORE_RESET_REPORT
-static unsigned s_inventory_reports;
-static uint64_t s_inventory_epoch;
-static uint16_t s_inventory_report_count;
 #endif
 
 const od_store_registry_t *od_store_inventory_app_registry(void)
@@ -271,50 +263,6 @@ uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp)
     return s_mtu;
 }
 
-#if OD_CAP_STORE_RESET_REPORT
-uint8_t od_store_inventory_app_reset_report(uint16_t start, uint8_t capacity,
-                                           od_store_reset_page_t *out)
-{
-    static const uint8_t records[][3] = {
-        { 2u, OD_STORE_BACKEND_SD, OD_STORE_RESET_ABSENT },
-        { 7u, OD_STORE_BACKEND_RAW, OD_STORE_RESET_VERIFIED },
-        { 0xFEu, OD_STORE_BACKEND_RAW, OD_STORE_RESET_ABSENT },
-    };
-    ++s_inventory_reports;
-    out->epoch = s_inventory_epoch;
-    out->count = s_inventory_report_count;
-    out->flags = s_inventory_epoch == 0u ? 0u : OD_STORE_REPORT_INCOMPLETE;
-    for (uint8_t i = 0u; i < capacity && start + i < out->count; ++i) {
-        out->records[i].id = records[start + i][0];
-        out->records[i].backend = records[start + i][1];
-        out->records[i].outcome = records[start + i][2];
-    }
-    return 0u;
-}
-
-#endif
-
-#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
-static unsigned s_recovery_calls;
-static uint8_t s_recovery_error;
-
-uint8_t od_store_reset_recover_entry(uint8_t sub, const od_cmd_ctx_t *ctx, uint64_t epoch,
-                                     uint16_t index, bool reply_fits)
-{
-    ++s_recovery_calls;
-    CHECK(ctx->was_protected && ctx->rp.origin == OD_ORIGIN_BLE);
-    const bool retry = sub == OD_STORE_RESET_RETRY;
-    CHECK(retry ? OD_CAP_STORE_RESET_RETRY : OD_CAP_STORE_RETIRE && sub == OD_STORE_RETIRE);
-    if (epoch != (retry ? UINT64_C(0x0102030405060708) : UINT64_C(0x0102030405060709))) {
-        return OD_ERR_STORE_STALE;
-    }
-    if (index != (retry ? 0u : 2u)) {
-        return OD_ERR_STORE_CONFLICT;
-    }
-    return reply_fits ? s_recovery_error : OD_ERR_STORE_MTU;
-}
-#endif
-
 void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out)
 {
     *out = (struct od_sec2_claim_mode){ .active = s_inventory_claim_mode };
@@ -338,6 +286,7 @@ bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
 
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
+    static uint8_t calls;
     const uint8_t seed[] = { 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x88u };
 
     CHECK(len == sizeof seed);
@@ -345,6 +294,7 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
         return OD_HAL_CRYPTO_ERROR;
     }
     memcpy(buf, seed, len);
+    buf[len - 1u] ^= calls++; /* the first draw keeps the seed; later ones (mark nonces) differ */
     return OD_HAL_CRYPTO_OK;
 }
 
@@ -371,16 +321,8 @@ static void expect_store(const od_reply_t *rp, bool protected, od_span_t request
           memcmp(s_reply + overhead, expected.p, expected.n) == 0);
 }
 
-#if OD_STORE_ORDERED_NAV && OD_CAP_STORE_RESET_RETRY && OD_CAP_STORE_RETIRE
-#define STORE_TEST_CAPS "\x0F\x00"
-#elif OD_CAP_STORE_RESET_RETRY && OD_CAP_STORE_RETIRE
-#define STORE_TEST_CAPS "\x07\x00"
-#elif OD_CAP_STORE_RESET_RETRY
-#define STORE_TEST_CAPS "\x03\x00"
-#elif OD_CAP_STORE_RETIRE
-#define STORE_TEST_CAPS "\x05\x00"
-#elif OD_CAP_STORE_RESET_REPORT
-#define STORE_TEST_CAPS "\x01\x00"
+#if OD_STORE_ORDERED_NAV
+#define STORE_TEST_CAPS "\x08\x00"
 #else
 #define STORE_TEST_CAPS "\x00\x00"
 #endif
@@ -459,12 +401,9 @@ static void test_store_binding_lifetime(od_reply_t rp)
     char slot_request[] = "\x00\x58\x03\x07\x00\x00\x00\x00\x00\x00\x00\x00\xF0\x01";
     char fresh_binding[OD_STORE_BINDING_SIZE];
 
-    CASE("a current binding distinguishes recovery, transient unavailability, and unsupported reads");
+    CASE("a current binding distinguishes transient unavailability and unsupported reads");
     read_store_binding(&rp, &slot_request[4]);
     const unsigned opens = s_inventory_opens;
-    s_inventory_raw.state = OD_STORE_STATE_QUARANTINED;
-    STORE_EXCHANGE(slot_request, "\xFF\x58\x0B\x03");
-    s_inventory_raw.state = OD_STORE_STATE_READ_ONLY;
     s_inventory_snapshot_error = OD_ERR_STORE_UNAVAILABLE;
     STORE_EXCHANGE(slot_request, "\xFF\x58\x04\x03");
     s_inventory_snapshot_error = 0u;
@@ -501,128 +440,19 @@ static void test_store_binding_lifetime(od_reply_t rp)
     s_sealed = false;
 }
 
-static void test_store_reset_report(od_reply_t rp)
+static void test_store_reserved(od_reply_t rp)
 {
-    const char report[] = "\x00\x58\x0C\x00\x00\x02";
-
-#if OD_CAP_STORE_RESET_REPORT
-    CASE("reset report verifies owner before examining the request or report");
-    STORE_EXCHANGE(report, "\xFF\x58\x06\x0C");
-    STORE_EXCHANGE("\x00\x58\x0C", "\xFF\x58\x06\x0C");
-    CHECK(s_inventory_reports == 0u);
-
-    s_sealed = true;
-    expect_store(&rp, false, STORE_FRAME(report), STORE_FRAME("\xFF\x58\x06\x0C"));
-    s_inventory_claim_mode = true;
-    STORE_EXCHANGE(report, "\xFF\x58\x06\x0C");
-    s_inventory_claim_mode = false;
-    const od_reply_t lan = { OD_ORIGIN_LAN_TLS, 1u };
-    expect_store(&lan, true, STORE_FRAME(report), STORE_FRAME("\xFF\x58\x06\x0C"));
-    CHECK(s_inventory_reports == 0u);
-
-    CASE("the live sealed owner gets canonical empty, first, and tail report pages");
-    STORE_EXCHANGE(report, "\x00\x58\x0C\x00\x00\x00\x00\x00\x00\x00\x00\x00\xFF\xFF\x00");
-    STORE_EXCHANGE("\x00\x58\x0C\x02\x00\x02\x00", "\xFF\x58\x01\x0C");
-    STORE_EXCHANGE("\x00\x58\x0C\xFF\xFF\x02", "\xFF\x58\x01\x0C");
-    s_inventory_epoch = UINT64_C(0x0102030405060708);
-    s_inventory_report_count = 3u;
-    STORE_EXCHANGE(report,
-        "\x00\x58\x0C\x08\x07\x06\x05\x04\x03\x02\x01\x01\x02\x00\x02"
-        "\x02\x02\x02\x07\x01\x00");
-    STORE_EXCHANGE("\x00\x58\x0C\x02\x00\x02",
-        "\x00\x58\x0C\x08\x07\x06\x05\x04\x03\x02\x01\x01\xFF\xFF\x01"
-        "\xFE\x01\x02");
-
-    CASE("sealed report obeys the same single-frame page budget");
-    s_mtu = 38u;
-    STORE_EXCHANGE(report,
-        "\x00\x58\x0C\x08\x07\x06\x05\x04\x03\x02\x01\x01\x01\x00\x01\x02\x02\x02");
-    --s_mtu;
-    STORE_EXCHANGE(report, "\xFF\x58\x0D\x0C");
-    s_mtu = 247u;
-
-    CASE("report stays available to the current owner after reclaim");
-    s_sealed = false;
-    STORE_EXCHANGE(report, "\xFF\x58\x06\x0C");
-    ++s_inventory_session_generation;
-    s_sealed = true;
-    STORE_EXCHANGE("\x00\x58\x0C\x02\x00\x02",
-        "\x00\x58\x0C\x08\x07\x06\x05\x04\x03\x02\x01\x01\xFF\xFF\x01"
-        "\xFE\x01\x02");
-#else
-    CASE("the sealed owner cannot read a report on a build without reporting");
-    s_sealed = true;
-    STORE_EXCHANGE(report, "\xFF\x58\x02\x0C");
-    STORE_EXCHANGE("\x00\x58\x0C", "\xFF\x58\x01\x0C");
-#endif
-    s_sealed = false;
-}
-
-static void test_store_recovery(od_reply_t rp)
-{
-    const char retry[] = "\x00\x58\x0D\x08\x07\x06\x05\x04\x03\x02\x01\x00\x00";
-    const char retire[] = "\x00\x58\x0E\x09\x07\x06\x05\x04\x03\x02\x01\x02\x00";
-
-    CASE("recovery verifies the sealed BLE owner before parsing");
-    STORE_EXCHANGE("\x00\x58\x0D", "\xFF\x58\x06\x0D");
-    STORE_EXCHANGE(retire, "\xFF\x58\x06\x0E");
-    const od_reply_t lan = { OD_ORIGIN_LAN_TLS, 1u };
-    s_sealed = true;
-    expect_store(&lan, true, STORE_FRAME(retry), STORE_FRAME("\xFF\x58\x06\x0D"));
-    s_inventory_claim_mode = true;
-    STORE_EXCHANGE(retire, "\xFF\x58\x06\x0E");
-    s_inventory_claim_mode = false;
-
-    CASE("recovery requires an exact epoch and entry frame");
-    STORE_EXCHANGE("\x00\x58\x0D\x08\x07\x06\x05\x04\x03\x02\x01\x00",
-                   "\xFF\x58\x01\x0D");
-    STORE_EXCHANGE("\x00\x58\x0E\x09\x07\x06\x05\x04\x03\x02\x01\x02\x00\x00",
-                   "\xFF\x58\x01\x0E");
-    STORE_EXCHANGE("\x00\x58\x0D\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-                   "\xFF\x58\x01\x0D");
-    STORE_EXCHANGE("\x00\x58\x0E\x09\x07\x06\x05\x04\x03\x02\x01\xFF\xFF",
-                   "\xFF\x58\x01\x0E");
-#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
-    CHECK(s_recovery_calls == 0u);
-#endif
-
-#if OD_CAP_STORE_RESET_RETRY
-    CASE("retry validates the report entry before requiring room for the sealed ACK");
-    s_mtu = 13u + 3u + OD_SEC2_D2H_OVERHEAD - 1u;
-    STORE_EXCHANGE("\x00\x58\x0D\x07\x07\x06\x05\x04\x03\x02\x01\x00\x00",
-                   "\xFF\x58\x05\x0D");
-    STORE_EXCHANGE("\x00\x58\x0D\x08\x07\x06\x05\x04\x03\x02\x01\x01\x00",
-                   "\xFF\x58\x08\x0D");
-    STORE_EXCHANGE(retry, "\xFF\x58\x0D\x0D");
-    ++s_mtu;
-    STORE_EXCHANGE(retry, retry);
-    CHECK(s_recovery_calls == 4u);
-    s_mtu = 247u;
-#else
-    STORE_EXCHANGE(retry, "\xFF\x58\x02\x0D");
-#endif
-
-#if OD_CAP_STORE_RETIRE
-    CASE("retirement validates the report entry before requiring room for the sealed ACK");
-    const unsigned calls = s_recovery_calls;
-    s_mtu = 13u + 3u + OD_SEC2_D2H_OVERHEAD - 1u;
-    STORE_EXCHANGE("\x00\x58\x0E\x08\x07\x06\x05\x04\x03\x02\x01\x02\x00",
-                   "\xFF\x58\x05\x0E");
-    STORE_EXCHANGE("\x00\x58\x0E\x09\x07\x06\x05\x04\x03\x02\x01\x03\x00",
-                   "\xFF\x58\x08\x0E");
-    STORE_EXCHANGE(retire, "\xFF\x58\x0D\x0E");
-    ++s_mtu;
-
-    CASE("retirement forwards action errors and echoes only a successful result");
-    s_recovery_error = OD_ERR_STORE_CONFIRMATION;
-    STORE_EXCHANGE(retire, "\xFF\x58\x0C\x0E");
-    s_recovery_error = 0u;
-    STORE_EXCHANGE(retire, retire);
-    CHECK(s_recovery_calls == calls + 5u);
-    s_mtu = 247u;
-#else
-    STORE_EXCHANGE(retire, "\xFF\x58\x02\x0E");
-#endif
+    CASE("0x07 and 0x0C-0x0E are reserved: UNSUPPORTED for any peer, sealed owner included");
+    static const uint8_t subs[] = { 0x07u, 0x0Cu, 0x0Du, 0x0Eu };
+    for (int sealed = 0; sealed < 2; ++sealed) {
+        s_sealed = sealed != 0;
+        for (size_t i = 0u; i < sizeof subs; ++i) {
+            const uint8_t request[] = { 0x00u, 0x58u, subs[i], 0x00u, 0x00u, 0x02u };
+            const uint8_t reply[] = { 0xFFu, 0x58u, OD_ERR_STORE_UNSUPPORTED, subs[i] };
+            expect_store(&rp, s_sealed, od_span_make(request, sizeof request),
+                         od_span_make(reply, sizeof reply));
+        }
+    }
     s_sealed = false;
 }
 
@@ -632,7 +462,7 @@ static void test_store_inventory(od_reply_t rp)
     const unsigned reloads = s_reloads, wakes = s_wakes;
     const od_span_t empty = od_span_make(NULL, 0u);
 
-    CASE("canonical enumeration sorts configured IDs and advertises the enabled reset operations");
+    CASE("canonical enumeration sorts configured IDs");
     CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
                                 sizeof s_inventory_bindings / sizeof s_inventory_bindings[0], 2u));
     STORE_EXCHANGE("\x00\x58\x01\x00\x02", "\x00\x58\x01" STORE_TEST_CAPS "\x08\x02\x02\x07");
@@ -668,7 +498,7 @@ static void test_store_inventory(od_reply_t rp)
                    "\xFF\x58\x02\x05");
 #endif
 #if !OD_CAP_STORE_INITIALIZE
-    STORE_EXCHANGE("\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x01",
+    STORE_EXCHANGE("\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x01\x01",
                    "\xFF\x58\x02\x06");
     STORE_EXCHANGE("\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88", "\xFF\x58\x02\x06");
     STORE_EXCHANGE("\x00\x58\x07\x07\x11\x22\x33\x44\x55\x66\x77\x88"
@@ -732,8 +562,7 @@ static void test_store_inventory(od_reply_t rp)
     STORE_EXCHANGE("\x00\x58\x02\x07",
         "\x00\x58\x02\x07\x01\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
         "\x00\x00\x00\x0F\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    test_store_reset_report(rp);
-    test_store_recovery(rp);
+    test_store_reserved(rp);
 
     CASE("legacy unmounted INFO survives qualified discovery without NOR or config writes");
     EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);

@@ -93,7 +93,6 @@ od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body); 
 od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body);       /* 0x0049 */
 od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body);     /* 0x004A */
 od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body);     /* 0x004B */
-od_cmd_result_t od_cmd_app_flash_detail(const od_cmd_ctx_t *ctx, od_span_t body);      /* 0x004E */
 #endif
 #if OD_CAP_ACTION
 od_cmd_result_t od_cmd_app_action_info(const od_cmd_ctx_t *ctx, od_span_t body);       /* 0x004C */

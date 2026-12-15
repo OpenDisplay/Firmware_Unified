@@ -43,7 +43,6 @@ typedef struct {
  * The publishing target invalidates it before changing config or medium, and
  * returns false while reevaluating. */
 bool od_named_app_store_snapshot(od_named_store_snapshot_t *out);
-uint16_t od_named_app_att_mtu(const od_reply_t *owner);
 
 /* Inspect the current qualified sets and a matching integrity hint without panel
  * I/O or a payload scan. PENDING and BOUND_MISMATCH require at least one possible

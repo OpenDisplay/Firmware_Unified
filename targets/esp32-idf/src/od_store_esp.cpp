@@ -55,7 +55,6 @@ static uint16_t s_panel_width, s_panel_height;
 static uint8_t s_panel_scheme;
 #if OD_CAP_STORE_INVENTORY
 static uint8_t s_partition_state;
-static bool s_partition_blocked;
 #endif
 #endif
 
@@ -74,10 +73,6 @@ static inline StoreBackend legacy_backend()
     }
 #if OD_ESP32_STORE_COEXISTENCE
     if (!s_partition_ready) return StoreBackend::Unavailable;
-#if OD_CAP_STORE_INVENTORY
-    // A quarantined partition stays closed to legacy image access and playback too.
-    if (s_partition_blocked) return StoreBackend::Unavailable;
-#endif
 #endif
     return binding != nullptr && binding->kind == OD_STORE_KIND_INTERNAL
         ? StoreBackend::Partition : StoreBackend::Unavailable;
@@ -174,7 +169,7 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
     od_store_qualified_esp_reload(sd_selection == OD_SD_RECORD_SELECTED ? sd : nullptr);
     s_partition_state = s_partition_ready ? OD_STORE_STATE_AVAILABLE
                                           : classify_partition(identity, valid_layout ? frame_size : 0u);
-    s_partition_blocked = s_partition_ready && od_store_qualified_esp_partition_blocked();
+    if (s_partition_ready) od_store_qualified_esp_partition_mounted();
 #endif
     if (sd_selection != OD_SD_RECORD_NONE) {
         od_cardstore_reload(display, frame_size, retained);
@@ -203,6 +198,11 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
 #if OD_ESP32_STORE_COEXISTENCE
 const od_store_registry_t *od_store_esp_registry()
 {
+    // Factory reset can run before the first config load; the board locations are fixed.
+    if (s_registry.count == 0u &&
+        !od_store_registry_init(&s_registry, kBindings, sizeof kBindings / sizeof kBindings[0], kPartitionId)) {
+        s_registry = {};
+    }
     return &s_registry;
 }
 

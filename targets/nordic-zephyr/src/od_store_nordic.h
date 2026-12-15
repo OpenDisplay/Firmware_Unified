@@ -18,31 +18,29 @@
  * the INFO flags offer SLOT_LIST only.
  *
  * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED, a test build). Adds adoption, owner-confirmed
- * initialization, uploads, erase, display and the physical factory reset for both stores.
+ * initialization, uploads, erase, display and the factory-reset erase for both stores.
  * Initialization is offered for a part with a unique ID whose format sector reads alike twice and
- * is erased (BLANK), FOREIGN or INCOMPATIBLE, while the store records admit it (otherwise the
- * part is QUARANTINED); it formats the layout this config mounts and adopts it.
+ * is erased (BLANK), FOREIGN or INCOMPATIBLE; it formats the layout this config mounts and adopts
+ * it.
  *
- *   - Evidence: each part's 128-bit factory unique ID (4Bh) is its identity, the whole part its
- *     bounds, and the CRC of the 32-byte layout prefix its layout key. Adoption is kept in the
- *     durable store records (od_hal_nvs_records.c).
- *   - Identification: JEDEC identity, unique ID and prefix are read when the module is mounted
- *     or requalified (an inventory snapshot does that once its proof is retired), when an
- *     inventory snapshot reads U5, and again at adoption's recheck; the factory-reset probe reads
- *     them fresh as record evidence. Both parts are soldered, so the part is trusted in between:
- *     the start of an upload, erase, listing or display does not identify it. Every U5
- *     transaction checks that the session it was set up in is still open in the same rail power
- *     epoch, with no abort pending, and fails as an I/O error otherwise. The module shares the
- *     MCU's supply.
+ *   - Evidence: each part's JEDEC bytes and 128-bit factory unique ID (4Bh) are its medium
+ *     identity, the whole part its bounds, and the 32-byte layout prefix with those bounds its
+ *     layout key. Adoption is the ownership mark in the format sector (protocol 13.5): the part
+ *     is adopted while its current mark names this device, that identity and that key.
+ *   - Identification: JEDEC identity, unique ID, prefix and marks are read when the module is
+ *     mounted or requalified (an inventory snapshot does that once its proof is retired), when
+ *     an inventory snapshot reads U5, and again at adoption; the factory reset reads identity
+ *     afresh. Both parts are soldered, so the part is trusted in between: the start of an
+ *     upload, erase, listing or display does not identify it. Every U5 transaction checks that
+ *     the session it was set up in is still open in the same rail power epoch, with no abort
+ *     pending, and fails as an I/O error otherwise. The module shares the MCU's supply.
  *   - Verification: a commit reads the payload back against the bytes sent before the header
- *     publishes it; an erase reads every erased byte back as FF; a display refreshes only if the
- *     bytes the panel took, in order, match the slot's digest.
- *   - Quarantine (protocol 13.4): records that block the module, or that cannot be read, also
- *     unmount its legacy layout, at mount, at the end of a reset lease and when an inventory
- *     sees them, so legacy upload, erase, listing and playback find no store until a later mount
- *     reads records that allow it. The reset inventory includes the module whenever any of its
- *     bytes is not erased, whatever its layout.
- *   - U5 is programmed through od_flash_nor on the open session's pins (od_carrier_nor_lend()).
+ *     publishes it; an erase reads every erased byte back as FF; a mark is read back page and
+ *     all; a display refreshes only if the bytes the panel took, in order, match the slot's
+ *     digest.
+ *   - Factory reset (protocol 13.4): each part's format sector, then every other sector, erased
+ *     and read back FF, whatever its layout or mark.
+   - U5 is programmed through od_flash_nor on the open session's pins (od_carrier_nor_lend()).
  *     od_flash_nor's module singleton excludes every device, so it is parked (deinitialized)
  *     while U5 is driven and restored by the next od_flash_store_wake(). One od_hal_spi bus and
  *     one loop thread: at most one of the two parts is ever selected.
@@ -87,10 +85,8 @@ bool od_store_nordic_identity(uint8_t id, uint8_t jedec[3], uint32_t *capacity);
 bool od_store_nordic_module_parked(void);
 bool od_store_nordic_module_unpark(void);
 
-/* od_cmd_flash.c: whether od_flash_store_wake() has the module bus open, and the legacy
- * layout's unmount, for a module the store records quarantine. */
+/* od_cmd_flash.c: whether od_flash_store_wake() has the module bus open. */
 bool od_flash_store_awake(void);
-void od_flash_store_unmount(void);
 /* od_cmd_flash.c: the legacy layout was just mounted with the bus open; as after its own mount,
  * the part is put to sleep and the bus closed. */
 void od_flash_store_mounted(void);
@@ -107,8 +103,8 @@ bool od_store_nordic_staged_verified(void);
 bool od_store_nordic_keep(uint32_t identity_crc, uint32_t frame_bytes);
 
 /* Ordered navigation, loop: open around od_action_service(). Inside, a slideshow step's cached read of a store with
- * no current evidence takes one full snapshot first: the module's records lookup after a mount,
- * or a U5 session after boot or a lost proof. Outside, cached reads never touch a part. */
+ * no current evidence takes one full snapshot first: the module after a mount or a lost
+ * proof, or a U5 session after boot or a lost proof. Outside, cached reads never touch a part. */
 void od_store_nordic_step_window(bool open);
 #endif
 

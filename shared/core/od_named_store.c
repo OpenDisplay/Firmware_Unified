@@ -10,17 +10,6 @@
 #include <string.h>
 
 enum {
-    PRELOAD_BINDING_PENDING = 0x01u,
-    PRELOAD_BINDING_FAILED = 0x02u,
-    PRELOAD_MODE = 0x03u,
-    PRELOAD_DESTINATION = 0x04u,
-    PRELOAD_BUSY = 0x05u,
-    PRELOAD_RESOURCES = 0x06u,
-    PRELOAD_BACKEND = 0x07u,
-    PRELOAD_RESTART = 0x01u,
-};
-
-enum {
     MARKED_HEADER = 5u,
     MARKED_PLAIN = MARKED_HEADER + sizeof(uint32_t),
     MARKED_COMPRESSED = MARKED_PLAIN + sizeof(uint32_t),
@@ -194,136 +183,27 @@ static od_named_mode_status_t inspect_mode(uint8_t head, uint8_t mode, od_epd_cf
     return OD_NAMED_MODE_OK;
 }
 
-static uint8_t preload_check(uint8_t head, uint8_t mode, bool restart, uint32_t generation,
-                             od_named_mode_t *out, bool *needs_binding)
-{
-    const od_epd_cfg_view_t views[] = { OD_EPD_CFG_VIEW_DEFAULT, OD_EPD_CFG_VIEW_ALTERNATE };
-    od_named_mode_t candidates[2];
-    bool possible[2] = {false, false};
-    bool any_mode = false;
-    bool any_destination = false;
-    bool any_fit = false;
-
-    if (!raw_writable() || (generation & 1u) != 0u) {
-        return PRELOAD_BACKEND;
-    }
-    const od_epd_cfg_view_t view = od_named_app_view();
-    for (size_t i = 0; i < sizeof views / sizeof views[0]; ++i) {
-        if (view != OD_EPD_CFG_VIEW_UNRESOLVED && view != views[i]) {
-            continue;
-        }
-        const od_named_mode_status_t status = inspect_mode(head, mode, views[i], generation,
-                                                           &candidates[i]);
-        if (status == OD_NAMED_MODE_IO) {
-            return PRELOAD_BACKEND;
-        }
-        possible[i] = status == OD_NAMED_MODE_OK;
-        any_mode = any_mode || possible[i];
-    }
-    if (!any_mode) {
-        return PRELOAD_MODE;
-    }
-    if (restart) {
-        return PRELOAD_DESTINATION;
-    }
-    for (size_t i = 0; i < sizeof views / sizeof views[0]; ++i) {
-        if (!possible[i]) {
-            continue;
-        }
-        const od_imgstore_group_dest_t dest =
-            od_imgstore_group_destination(head, candidates[i].group.passes);
-        if (dest == OD_IMGSTORE_GROUP_DEST_IO) {
-            return PRELOAD_BACKEND;
-        }
-        possible[i] = dest == OD_IMGSTORE_GROUP_DEST_AVAILABLE;
-        any_destination = any_destination || possible[i];
-    }
-    if (!any_destination) {
-        return PRELOAD_DESTINATION;
-    }
-    const uint32_t capacity = od_imgstore_group_frame_capacity();
-    for (size_t i = 0; i < sizeof views / sizeof views[0]; ++i) {
-        if (possible[i] && candidates[i].group.frame_bytes <= capacity &&
-            od_named_app_fits(&candidates[i].group, false)) {
-            *out = candidates[i];
-            any_fit = true;
-        }
-    }
-    if (!any_fit) {
-        return PRELOAD_RESOURCES;
-    }
-    if (od_config_store_generation() != generation) {
-        return PRELOAD_BACKEND;
-    }
-    *needs_binding = view == OD_EPD_CFG_VIEW_UNRESOLVED;
-    return 0u;
-}
-
 od_cmd_result_t od_named_preload(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     store_arm_t *arm = arm_for_origin(ctx->rp.origin);
     store_arm_t next = { .tag = ctx->rp.tag, .present = true };
-    uint8_t response[] = { RESP_ACK, RESP_FLASH_PRELOAD, 0, 0, 0 };
+    uint8_t response[] = { RESP_ACK, RESP_FLASH_PRELOAD, 0 };
 
-    if (!od_span_has(body, 1u) || body.n > 3u || arm == NULL) {
+    /* Only the ordinary [slot] form: multi-pass images are written through STORE WRITE_START. */
+    if (body.p == NULL || body.n != 1u || arm == NULL) {
         return preload_refuse(ctx, 0, 0, 0);
     }
     const uint8_t head = body.p[0];
-    if (body.n == 1u) {
-        if (head == 0xFFu) {
-            od_named_clear_arm(&ctx->rp);
-            return reply(ctx, od_span_make(response, 2u));
-        }
-        if (!od_named_allows_ordinary(head)) {
-            return preload_refuse(ctx, 0, 0, 0);
-        }
-        next.head = head;
-        *arm = next;
-        response[2] = head;
-        return reply(ctx, od_span_make(response, 3u));
+    if (head == 0xFFu) {
+        od_named_clear_arm(&ctx->rp);
+        return reply(ctx, od_span_make(response, 2u));
     }
-    const uint8_t mode = body.p[1];
-    const bool restart = body.n == 3u;
-    if (head == 0xFFu || mode == 0u || (restart && body.p[2] != PRELOAD_RESTART)) {
+    if (!od_named_allows_ordinary(head)) {
         return preload_refuse(ctx, 0, 0, 0);
     }
-    if (busy()) {
-        return preload_refuse(ctx, head, mode, PRELOAD_BUSY);
-    }
-    if (ctx->was_protected && ctx->rp.origin != OD_ORIGIN_BLE) {
-        return preload_refuse(ctx, head, mode, PRELOAD_BACKEND);
-    }
-
-    od_named_mode_t selected;
-    bool needs_binding = false;
-    const uint32_t generation = od_config_store_generation();
-
-    od_flash_store_wake();
-    uint8_t reason = preload_check(head, mode, restart, generation, &selected, &needs_binding);
-    od_flash_store_sleep();
-
-    if (reason == 0u && needs_binding) {
-        reason = od_named_app_request_binding(&ctx->rp, generation);
-        if (reason != PRELOAD_BINDING_PENDING && reason != PRELOAD_BINDING_FAILED) {
-            reason = PRELOAD_BUSY;
-        }
-    }
-    if (reason != 0u) {
-        return preload_refuse(ctx, head, mode, reason);
-    }
-    if (!snapshot(ctx, next.sid)) {
-        return preload_refuse(ctx, head, mode, PRELOAD_BACKEND);
-    }
-    next.protected = ctx->was_protected;
     next.head = head;
-    next.mode = mode;
-    next.passes = selected.group.passes;
-    next.key = selected.group.key;
-    next.generation = generation;
     *arm = next;
     response[2] = head;
-    response[3] = mode;
-    response[4] = next.passes;
     return reply(ctx, od_span_make(response, sizeof response));
 }
 

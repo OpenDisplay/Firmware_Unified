@@ -97,6 +97,14 @@ size_t internal_available, psram_available;
 unsigned frame_allocations, slot_completions;
 bool fault_after_panel_draw;
 bool radio_retry;
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+// Each mount first looks for the card's ownership mark file: one more FatFs call.
+constexpr unsigned kMarkCalls = 1u;
+#else
+constexpr unsigned kMarkCalls = 0u;
+#endif
+// Commands arrive in a protected session: an adopted legacy store refuses PRELOAD otherwise.
+bool session_protected;
 bool no_partition, fail_partition_erase;
 bool fail_partition_payload_read, fail_partition_header_read;
 bool raw_spi_open, upload_touch_suspended;
@@ -131,7 +139,7 @@ od_cmd_result_t command(Handler handler, std::initializer_list<uint8_t> body = {
     replies.clear();
     od_tx_reservation_t reservation = {};
     assert(od_txq_reserve(3, &reservation) == OD_TXQ_OK);
-    const auto ctx = od_test_cmd_ctx(owner, &reservation, body.size() + 2u, false);
+    const auto ctx = od_test_cmd_ctx(owner, &reservation, body.size() + 2u, session_protected);
     const auto rc = handler(&ctx, od_span_make(body.begin(), body.size()));
     od_txq_release(&reservation);
     (void)od_txq_process();
@@ -162,6 +170,7 @@ void put(const char *name, Bytes file)
 void setup()
 {
     idle();
+    session_protected = false;
     od_xfer_reset();
     od_cmd_flash_clear_arm(&owner);
     od_slideshow_reset();
@@ -276,7 +285,7 @@ void list()
     put(slot3, reserved);
     assert(state(3) == OD_SLOT_VALID);
 
-    fail_call = call_count + 2;  // Slot 0 is absent, and the following stat fails.
+    fail_call = call_count + kMarkCalls + 2;  // Slot 0 is absent, and the following stat fails.
     assert(command(od_cmd_app_flash_list) == OD_CMD_OK);
     assert(replies.back().size() == 9 && replies.back()[2] == 1);
     idle();
@@ -394,6 +403,7 @@ void upload()
         setup();
         put(slot3, image());
         preload();
+        const unsigned preload_calls = call_count;
         assert(transfer.start() == OD_CMD_OK && transaction() && od_store_storing());
         assert(card.files.at(slot3).data.size() == image().size());
         assert(card.files.at(slot3).data[0] == 0);
@@ -412,7 +422,7 @@ void upload()
         const unsigned end_calls = call_count;
         assert(draws == 0 && card.files.at(slot3).data == image());
 
-        for (unsigned failure = 1; failure <= end_calls; ++failure) {
+        for (unsigned failure = preload_calls + 1u; failure <= end_calls; ++failure) {
             setup();
             put(slot3, image());
             preload();
@@ -1452,7 +1462,9 @@ void remount()
         put(slot3, image(replacement));
         assert(od_slideshow_step(effect));
         assert(displaySlotPending() && od_slideshow_cursor() == 3 && mounts == mount_count + 2);
-        assert((unchanged_calls == std::vector<std::string>{"stat", "open", "read", "close"}));
+        std::vector<std::string> expected_calls(kMarkCalls, "stat");
+        expected_calls.insert(expected_calls.end(), {"stat", "open", "read", "close"});
+        assert(unchanged_calls == expected_calls);
         idle();
     }
 }
@@ -1800,7 +1812,7 @@ void reset_store()
 
     put(slot3, image());
     put("/OD/007.ODF", image());
-    fail_call = call_count + 3;  // Fail unlink of slot 3.
+    fail_call = call_count + kMarkCalls + 3;  // Fail unlink of slot 3.
     flash.back() = 0;
     assert(!od_store_esp_erase_partition());
     assert(card.files.count(slot3) && !card.files.count("/OD/007.ODF") && flash.back() == 0xff);
@@ -1842,7 +1854,7 @@ void reset_store()
         put(slot3, image());
         if (directory_only) card.files.erase(slot3);
         // FatFs can ignore a failed secondary FAT or FSInfo write during unlink.
-        ignored_unlink_error_call = call_count + (directory_only ? 4 : 3);
+        ignored_unlink_error_call = call_count + kMarkCalls + (directory_only ? 4 : 3);
         assert(!od_store_esp_erase_partition());
         assert(card.files.empty() && reset_warnings == 1u);
         idle();
@@ -2158,8 +2170,6 @@ void display_heap()
 
 #if OD_CAP_STORE_DISPLAY
 namespace {
-std::vector<uint8_t> store_records;
-bool store_records_present;
 bool qualified_bound;
 unsigned upload_invalidations, transfer_replacements;
 Volume *swap_to;
@@ -2185,16 +2195,19 @@ void qualified_setup()
     guard_enabled = true;
     card.cid = 0xa;
     put(slot3, image());
-    store_records.clear();
-    store_records_present = false;
     qualified_bound = false;
     upload_invalidations = transfer_replacements = 0u;
     const auto before = socket_snapshot();
     assert(before.state == OD_STORE_STATE_READ_ONLY);
     uint64_t proof = 0u;
     bool uncertain = true;
+    expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, 3});
+    od_xfer_reset();
     assert(od_store_adopt(socket_binding(), before.proof, true, true, &proof, &uncertain) == 0u);
     assert(socket_snapshot().state == OD_STORE_STATE_AVAILABLE);
+    // The card now carries this device's mark: legacy PRELOAD needs the claimed, protected session.
+    expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, RESP_AUTH_REQUIRED});
+    session_protected = true;
     idle();
 }
 
@@ -2831,29 +2844,6 @@ extern "C" void __wrap_od_xfer_replace_active(void)
     __real_od_xfer_replace_active();
 }
 
-int od_hal_nvs_store_size(uint32_t *len_out)
-{
-    if (!store_records_present) return OD_HAL_NVS_ENOENT;
-    *len_out = static_cast<uint32_t>(store_records.size());
-    return OD_HAL_NVS_OK;
-}
-
-int od_hal_nvs_store_read(uint32_t offset, void *buf, uint32_t len)
-{
-    if (!store_records_present) return OD_HAL_NVS_ENOENT;
-    if (offset > store_records.size() || len > store_records.size() - offset) return OD_HAL_NVS_E2BIG;
-    std::memcpy(buf, store_records.data() + offset, len);
-    return OD_HAL_NVS_OK;
-}
-
-int od_hal_nvs_store_write(const void *record, uint32_t len)
-{
-    const auto *bytes = static_cast<const uint8_t *>(record);
-    store_records.assign(bytes, bytes + len);
-    store_records_present = true;
-    return OD_HAL_NVS_OK;
-}
-
 bool od_hal_secret_erase(enum od_hal_secret_id) { return true; }
 
 // The internal partition has no proof here unless a case gives it one.
@@ -2921,7 +2911,6 @@ int od_hal_nvs_store_cursor_erase(void)
 }
 bool od_action_busy() { return wake_slot; }
 // Key rotation is not exercised here.
-void od_sec2_app_uid(uint8_t uid[8]) { std::memset(uid, 0, 8); }
 enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t[16], const uint8_t *, uint32_t, uint8_t[16])
 {
     std::abort();
@@ -2934,6 +2923,8 @@ bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
 }
 #endif
 
+// The device identity a mark names.
+void od_sec2_app_uid(uint8_t uid[8]) { std::memset(uid, 0, 8); }
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
 bool od_sec2_session_live(const od_reply_t *) { return true; }
 bool od_sec2_session_snapshot(const od_reply_t *, uint8_t sid[16], uint32_t *now, uint32_t *remaining_ms)
@@ -3224,6 +3215,9 @@ void od_core_reset()
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
     std::memset(buf, 0, len);
+    // An ownership mark nonce must not be zero, whatever the seed.
+    static uint8_t nonce_draws;
+    if (random_seed == 0u && len == 8u) buf[0] = ++nonce_draws == 0u ? ++nonce_draws : nonce_draws;
     // A nonzero seed steps a sequence: a zero draw is rejected for some candidate counts.
     for (uint16_t i = 0u; random_seed != 0u && i < len; ++i) {
         random_seed = random_seed * 1103515245u + 12345u;

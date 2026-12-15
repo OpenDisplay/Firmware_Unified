@@ -16,16 +16,6 @@
 #include <stddef.h>
 #include <zephyr/kernel.h>
 
-#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-#include "od_raw_nor_nrf52840.h"
-
-#define SPI_IMPL(type, name) static type name##_unlocked
-K_MUTEX_DEFINE(s_bus_lock);
-static k_tid_t s_lease_owner;
-#else
-#define SPI_IMPL(type, name) type name
-#endif
-
 static od_hal_spi_pins_t s_pins;
 static bool s_open;
 static bool s_in_txn;
@@ -79,7 +69,7 @@ static uint8_t shift(uint8_t out)
     return in;
 }
 
-SPI_IMPL(int, od_hal_spi_open)(const od_hal_spi_pins_t *pins)
+int od_hal_spi_open(const od_hal_spi_pins_t *pins)
 {
     if (pins == NULL || pins->miso == 0xFFu || !fast_pin(pins->mosi, &s_mosi) ||
         !fast_pin(pins->miso, &s_miso) || !fast_pin(pins->sck, &s_sck)) {
@@ -95,7 +85,7 @@ SPI_IMPL(int, od_hal_spi_open)(const od_hal_spi_pins_t *pins)
     return OD_HAL_SPI_OK;
 }
 
-SPI_IMPL(void, od_hal_spi_close)(void)
+void od_hal_spi_close(void)
 {
     if (!s_open) {
         return;
@@ -108,7 +98,7 @@ SPI_IMPL(void, od_hal_spi_close)(void)
     s_in_txn = false;
 }
 
-SPI_IMPL(int, od_hal_spi_xfer)(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
+int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
     if (!s_open || s_in_txn) {
         return OD_HAL_SPI_EIO;
@@ -124,7 +114,7 @@ SPI_IMPL(int, od_hal_spi_xfer)(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, 
     return OD_HAL_SPI_OK;
 }
 
-SPI_IMPL(int, od_hal_spi_begin)(void)
+int od_hal_spi_begin(void)
 {
     if (!s_open || s_in_txn) {
         return OD_HAL_SPI_EIO;
@@ -134,7 +124,7 @@ SPI_IMPL(int, od_hal_spi_begin)(void)
     return OD_HAL_SPI_OK;
 }
 
-SPI_IMPL(int, od_hal_spi_cont)(const uint8_t *tx, uint32_t len)
+int od_hal_spi_cont(const uint8_t *tx, uint32_t len)
 {
     if (!s_in_txn) {
         return OD_HAL_SPI_EIO;
@@ -145,7 +135,7 @@ SPI_IMPL(int, od_hal_spi_cont)(const uint8_t *tx, uint32_t len)
     return OD_HAL_SPI_OK;
 }
 
-SPI_IMPL(int, od_hal_spi_end)(void)
+int od_hal_spi_end(void)
 {
     if (!s_in_txn) {
         return OD_HAL_SPI_EIO;
@@ -154,96 +144,3 @@ SPI_IMPL(int, od_hal_spi_end)(void)
     s_in_txn = false;
     return OD_HAL_SPI_OK;
 }
-
-#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-/* A recovery lease uses the recursive mutex also used by the normal HAL calls.
- * An open bus can contain a transaction or an incremental upload. */
-bool od_nrf52840_nor_bus_acquire(void)
-{
-    if (k_is_in_isr() || k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return false;
-    }
-    if (s_open || s_lease_owner != NULL) {
-        k_mutex_unlock(&s_bus_lock);
-        return false;
-    }
-    s_lease_owner = k_current_get();
-    return true;
-}
-
-bool od_nrf52840_nor_bus_owned(void)
-{
-    if (k_is_in_isr() || k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return false;
-    }
-    const bool leased = s_lease_owner == k_current_get();
-    k_mutex_unlock(&s_bus_lock);
-    return leased;
-}
-
-void od_nrf52840_nor_bus_release(void)
-{
-    if (od_nrf52840_nor_bus_owned()) {
-        s_lease_owner = NULL;
-        k_mutex_unlock(&s_bus_lock);
-    }
-}
-
-int od_hal_spi_open(const od_hal_spi_pins_t *pins)
-{
-    if (k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return OD_HAL_SPI_EIO;
-    }
-    const int rc = od_hal_spi_open_unlocked(pins);
-    k_mutex_unlock(&s_bus_lock);
-    return rc;
-}
-
-void od_hal_spi_close(void)
-{
-    if (k_mutex_lock(&s_bus_lock, K_NO_WAIT) == 0) {
-        od_hal_spi_close_unlocked();
-        k_mutex_unlock(&s_bus_lock);
-    }
-}
-
-int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
-{
-    if (k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return OD_HAL_SPI_EIO;
-    }
-    const int rc = od_hal_spi_xfer_unlocked(tx, tx_len, rx, rx_len);
-    k_mutex_unlock(&s_bus_lock);
-    return rc;
-}
-
-int od_hal_spi_begin(void)
-{
-    if (k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return OD_HAL_SPI_EIO;
-    }
-    const int rc = od_hal_spi_begin_unlocked();
-    k_mutex_unlock(&s_bus_lock);
-    return rc;
-}
-
-int od_hal_spi_cont(const uint8_t *tx, uint32_t len)
-{
-    if (k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return OD_HAL_SPI_EIO;
-    }
-    const int rc = od_hal_spi_cont_unlocked(tx, len);
-    k_mutex_unlock(&s_bus_lock);
-    return rc;
-}
-
-int od_hal_spi_end(void)
-{
-    if (k_mutex_lock(&s_bus_lock, K_NO_WAIT) != 0) {
-        return OD_HAL_SPI_EIO;
-    }
-    const int rc = od_hal_spi_end_unlocked();
-    k_mutex_unlock(&s_bus_lock);
-    return rc;
-}
-#endif

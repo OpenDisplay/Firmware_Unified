@@ -5,7 +5,6 @@
 
 #if OD_CAP_STORE_ERASE
 #include "od_store_inventory_app.h"
-#include "od_store_records.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,18 +21,16 @@ typedef struct {
 } od_store_erase_guard_t;
 
 typedef struct {
-    od_store_records_t *records;
-    /* The current medium and bounds, and the adopted nonce captured when proof was published. */
-    od_store_evidence_t evidence;
-    uint64_t nonce;
+    uint64_t nonce; /* the adopted incarnation captured when proof was published */
+    uint64_t mark;  /* the mark's nonce under this lease, as od_store_mutation_guard() takes it */
 } od_store_erase_lease_t;
 
 /* Re-prove the exact proof with only reads and take exclusive ownership of this store,
- * excluding transfers, arms, display, actions, reset and every record writer. Return BUSY
+ * excluding transfers, arms, display, actions and reset. Return BUSY
  * on contention and STALE, with the proof retired as for adoption, on uncertain
  * continuity. A failed open holds no resource. On success, od_store_inventory_app_slot and
  * od_store_inventory_app_detail read this store until finish, and continuity is held
- * throughout. Supply the records workspace and the evidence and nonce of this incarnation. */
+ * throughout. Supply the nonce published with this proof and the current mark. */
 uint8_t od_store_erase_app_open(const od_store_binding_t *binding, uint64_t proof,
                                 od_store_erase_lease_t *out);
 

@@ -42,8 +42,6 @@ od_epd_cfg_view_t od_named_app_view(void);
 od_named_mode_status_t od_named_app_mode(uint8_t mode, od_epd_cfg_view_t view,
                                          uint32_t generation, od_named_mode_t *out);
 bool od_named_app_fits(const od_imgstore_group_t *group, bool compressed);
-/* Post or coalesce deferred identification. Return 01 pending, 02 failed or 05 busy. */
-uint8_t od_named_app_request_binding(const od_reply_t *owner, uint32_t generation);
 
 /* Apply the active mode's qualified restrictions to exactly the offered bytes. */
 bool od_named_app_pixels(const od_imgstore_group_t *group, uint8_t pass, uint32_t pass_offset,

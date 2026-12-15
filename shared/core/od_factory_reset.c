@@ -212,11 +212,7 @@ enum {
     IMAGE_ERASED = OD_FR_MAX_ERASE_FAILS + 1u,
     IMAGE_WARNING_ATTEMPTED,
     IMAGE_PROGRESS_TAG = 0xFFu,
-    MARKER_VERSION_LEGACY = 2u,
-#if OD_STORE_FACTORY_RESET
-    MARKER_VERSION_QUALIFIED = 3u,
-    STAGE_STORE_RESET = 5u
-#endif
+    MARKER_VERSION_LEGACY = 2u
 };
 OD_STATIC_ASSERT(OD_FR_MAX_ERASE_FAILS <= 3u, "OS2R config erase counter has two bits");
 
@@ -233,11 +229,7 @@ void od_fr_marker_encode(const struct od_fr_marker *m, uint8_t out[OD_FR_OS2R_LE
     out[1] = 'S';
     out[2] = '2';
     out[3] = 'R';
-#if OD_STORE_FACTORY_RESET
-    out[4] = m->legacy ? MARKER_VERSION_LEGACY : MARKER_VERSION_QUALIFIED;
-#else
     out[4] = MARKER_VERSION_LEGACY;
-#endif
     out[5] = m->stage;
     out[6] = m->draw_attempts;
     out[7] = m->erase_attempts;
@@ -259,26 +251,10 @@ bool od_fr_marker_decode(const uint8_t in[OD_FR_OS2R_LEN], struct od_fr_marker *
     const uint32_t c = (uint32_t)in[8] | ((uint32_t)in[9] << 8) | ((uint32_t)in[10] << 16) |
                        ((uint32_t)in[11] << 24);
 
-#if OD_STORE_FACTORY_RESET
-    uint8_t last_stage = OD_FR_STAGE_KEY_FAILED;
-    if (in[0] != 'O' || in[1] != 'S' || in[2] != '2' || in[3] != 'R' || c != crc32_of(in, 8u)) {
-        return false;
-    }
-    if (in[4] == MARKER_VERSION_QUALIFIED) {
-        last_stage = STAGE_STORE_RESET;
-    } else if (in[4] != MARKER_VERSION_LEGACY) {
-        return false;
-    }
-    if (in[5] < OD_FR_STAGE_SCRUB || in[5] > last_stage) {
-        return false;
-    }
-    m->legacy = in[4] == MARKER_VERSION_LEGACY;
-#else
     if (in[0] != 'O' || in[1] != 'S' || in[2] != '2' || in[3] != 'R' || in[4] != MARKER_VERSION_LEGACY ||
         c != crc32_of(in, 8u) || in[5] < OD_FR_STAGE_SCRUB || in[5] > OD_FR_STAGE_KEY_FAILED) {
         return false;
     }
-#endif
     m->stage = in[5];
     m->draw_attempts = in[6];
     m->erase_attempts = in[7];
@@ -366,11 +342,7 @@ static bool erase_key(void)
     return od_hal_secret_erase(OD_HAL_SECRET_KEY);
 }
 
-#if OD_STORE_FACTORY_RESET
-static enum od_fr_result run(struct od_fr_marker m, bool physical)
-#else
 static enum od_fr_result run(struct od_fr_marker m)
-#endif
 {
     struct od_sec2_state_rec st;
 
@@ -378,35 +350,11 @@ static enum od_fr_result run(struct od_fr_marker m)
                   "draws=%u erase_fails=%u", (unsigned)m.stage, (unsigned)m.draw_attempts,
                   (unsigned)m.erase_attempts);
 
-#if OD_STORE_FACTORY_RESET
-    if (m.legacy) {
-        bool incomplete;
-        (void)od_store_reset_finish(false, false, &incomplete);
-        od_log_warn("factory reset: legacy marker requires a fresh reset-pin hold");
-        od_claim_app_signal(OD_CLAIM_SIG_FR_LOCKED, 0u);
-        return OD_FR_LOCKED;
-    }
-#endif
     od_claim_app_signal(OD_CLAIM_SIG_FR_ERASING, 0u);
     if (m.stage == OD_FR_STAGE_KEY_FAILED) {
         od_claim_app_signal(OD_CLAIM_SIG_FR_LOCKED, 0u);
         return OD_FR_LOCKED;
     }
-#if OD_STORE_FACTORY_RESET
-    bool incomplete;
-    if (od_store_reset_finish(physical && m.stage == STAGE_STORE_RESET, true, &incomplete) !=
-        OD_STORE_RECORD_OK) {
-        od_log_error("factory reset: store outcomes unavailable");
-        od_claim_app_signal(OD_CLAIM_SIG_FR_LOCKED, 0u);
-        return OD_FR_LOCKED;
-    }
-    if (m.stage == STAGE_STORE_RESET) {
-        m.stage = OD_FR_STAGE_SCRUB;
-        if (!marker_put(&m)) {
-            return OD_FR_REBOOT;
-        }
-    }
-#endif
     if (m.stage == OD_FR_STAGE_SCRUB) {
 #if OD_STORE_FACTORY_RESET
         /* Keep SCRUB resumable and the credentials intact if config cannot be sanitized. */
@@ -470,12 +418,11 @@ static enum od_fr_result run(struct od_fr_marker m)
     }
     OD_SEC2_TRACE("factory reset R4: marker stage 3");
 #if OD_STORE_FACTORY_RESET
-    if (incomplete && m.image_progress != IMAGE_WARNING_ATTEMPTED) {
-        m.image_progress = IMAGE_WARNING_ATTEMPTED;
-        if (!marker_put(&m)) {
-            return OD_FR_REBOOT;
-        }
-        (void)od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u);
+    /* R5a, protocol 13.4: fixed raw stores only, repeated on every resume while the store
+     * configuration is still present. No attempt is counted and the reset goes on whatever the
+     * outcome. */
+    if (od_store_reset_run() != 0u) {
+        od_log_error("factory reset: image store erase incomplete, continuing");
     }
 #else
     if (m.image_progress < OD_FR_MAX_ERASE_FAILS) {
@@ -546,38 +493,16 @@ static enum od_fr_result run(struct od_fr_marker m)
 
 enum od_fr_result od_fr_start(void)
 {
-#if OD_STORE_FACTORY_RESET
-    struct od_fr_marker m = { .stage = STAGE_STORE_RESET };
-    bool incomplete;
-
-    /* Recover an orphaned inventory from a cut before its reset marker was saved. */
-    od_store_record_result_t inventory = od_store_reset_finish(false, false, &incomplete);
-    if (inventory == OD_STORE_RECORD_OK) {
-        inventory = od_store_reset_begin();
-    }
-    if (inventory != OD_STORE_RECORD_OK) {
-        od_log_error("factory reset: store inventory refused (%u)", (unsigned)inventory);
-        return OD_FR_NONE;
-    }
-#else
     struct od_fr_marker m = { .stage = OD_FR_STAGE_SCRUB };
-#endif
 
-    /* R1 gates erasure on a durable marker. An inventory saved without its marker
-     * leaves pending stores quarantined until exact-entry recovery. */
+    /* R1 gates erasure on a durable marker. */
     if (!marker_put(&m)) {
         od_log_error("factory reset: marker write failed");
         return OD_FR_NONE;
     }
-#if OD_STORE_FACTORY_RESET
-    OD_SEC2_TRACE("factory reset R1: store reset marker written");
-    OD_SEC2_TRACE_PAUSE("factory reset R1");
-    return run(m, true);
-#else
     OD_SEC2_TRACE("factory reset R1: marker written (stage 1)");
     OD_SEC2_TRACE_PAUSE("factory reset R1");
     return run(m);
-#endif
 }
 
 enum od_fr_result od_fr_resume(void)
@@ -585,17 +510,7 @@ enum od_fr_result od_fr_resume(void)
     struct od_fr_marker m;
 
     if (!od_fr_pending(&m)) {
-#if OD_STORE_FACTORY_RESET
-        /* An inventory without a marker quarantines pending entries but grants no
-         * authority to interrupt ownership, clear config or erase images. */
-        bool incomplete;
-        (void)od_store_reset_finish(false, false, &incomplete);
-#endif
         return OD_FR_NONE;
     }
-#if OD_STORE_FACTORY_RESET
-    return run(m, false);
-#else
     return run(m);
-#endif
 }

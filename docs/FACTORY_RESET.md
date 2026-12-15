@@ -335,7 +335,7 @@ counter wraps to zero and it retries.
 | R2 | erase the **key record** OS2K (secure erase where the HAL supports it; best effort, SECURITY_V2 § 1.4 item 3), clear OS2C, and tear down any session. If the erase fails: increment `erase_attempts` in the marker and retry at the next boot. At 3 failures, write stage 4 KEY_ERASE_FAILED and stop: the device is **LOCKED** (§ 5.3) and shows the § 3.3 pattern; it never boot-loops | the key is not needed to draw |
 | R3 | write the marker {stage 2, draw_attempts + 1}. If `draw_attempts` ≤ 2 **and** mode 0 is drawable from the config, draw the RESET screen. The result is ignored | the attempt is counted *before* drawing, so a brown-out or watchdog reset during the refresh counts |
 | R4 | write the marker {stage 3, erase attempts 0} | config erase gets its own retry budget |
-| R5a | erase the **image store**. ESP32 erases its image partition and deletes slots from a supported card in the configured socket. Removing an empty `/OD` is best effort. A missing card or unsupported filesystem counts as empty. Count each image attempt before starting it. After three attempts without confirmed erasure, log an error, count and attempt one warning draw, then continue | the socket and mode-0 display still need the config |
+| R5a | erase the **image store**. ESP32 erases its image partition and deletes slots from a supported card in the configured socket. Removing an empty `/OD` is best effort. A missing card or unsupported filesystem counts as empty. Count each image attempt before starting it. After three attempts without confirmed erasure, log an error, count and attempt one warning draw, then continue. **Builds with qualified stores** (`OD_STORE_FACTORY_RESET`, protocol 13.4) instead erase every fixed raw store in the store registry: each store is proven again, its format sector is erased and read back FF first, then every other sector of its region. Nothing is programmed and no card is opened, so a card keeps its slots and `/OD/OWNER.ODM`. A store that cannot be proven or erased is logged and left; the reset continues and counts no attempt | the socket and mode-0 display still need the config |
 | R5b | attempt to erase the **claim-button snapshot** (OS2B). Erase the **BLE bonds** (nordic-zephyr `bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY)`; BG22 `sl_bt_sm_delete_bondings()`, if the SM ever stored any; ESP32 persists none) and the target extras: BG22 FMDN / FindMy runtime NVM3 objects, if any exist outside the config | an OS2B erase failure does not delay reset |
 | R5c | erase the **config record** (`od_config_store_clear()`; on ESP32 via `od_hal_nvs_secure_erase()`) | the last data erase |
 | R6 | write `OS2S {FRESH, MIGRATED, PURGE, short_boots 0, key_gen = previous key_gen + 1}`. The key_gen tombstone means an erased OS2K that a backend brings back is caught (SECURITY_V2 § 10.1 row 1). PURGE makes the next boot remove the superseded copies from the raw storage (SECURITY_V2 § 10.4a) | the device must come back fresh |
@@ -350,7 +350,7 @@ At every boot, after the reset-pin check (§ 3.1 step 4), if a valid marker exis
 |---|---|---|
 | 1 SCRUB | R1b | R1b and R2 are idempotent |
 | 2 DRAW | R3 | if `draw_attempts` is already 2, R3 skips drawing, so a draw that browned out twice will not loop |
-| 3 ERASE_REST | R5a | Retry within the image budget. Once erasure or the warning draw attempt is recorded, resume at R5b. ESP32's NVS wipe at R5b also removes the marker |
+| 3 ERASE_REST | R5a | Retry within the image budget. Once erasure or the warning draw attempt is recorded, resume at R5b. With qualified stores, R5a runs again in full on every resume while the marker is at stage 3. ESP32's NVS wipe at R5b also removes the marker |
 | 4 KEY_ERASE_FAILED | — | **LOCKED**, overriding the boot decision. Gated commands get FE, SEC_* answer LOCKED, and the radio runs so that a client can read SEC_STATUS. Recovery: a full USB/SWD erase. A storage that cannot erase one record is a hardware fault |
 
 A power failure between any two steps therefore repeats at most one step. The marker write itself
@@ -385,7 +385,7 @@ are left on an open device.
 | secrets in the config (SECURITY_V2 § 10.4: 0x26 `password`, 0x2D `eik` / `net_a_adv_key` / `advertisement_key`, the 0x27 key) | **scrubbed first** (R1b), then erased with the config | claimed: erased, but 0x27 kept at rest; unclaimed: erased | **scrubbed** (before the key is erased) |
 | ESP32 `nvs.net80211` WiFi copy | **erased** (R1b) | erased | erased |
 | config record: every packet (0x01/0x02/0x04 system, 0x20 display, 0x26 WiFi, 0x27, 0x2D FindMy, 0xAE-0xB3 drive data, 0xB2 actions) | **erased** (R5c) | **claimed device**: replaced by a config holding only 0x27 (claim evidence + sticky reset pin, SECURITY_V2 § 10.6); **unclaimed**: erased | kept, except the secrets |
-| image store slots | **erase attempted** (R5a). A removed card keeps its slots | kept | kept |
+| image store slots | **erase attempted** (R5a). A removed card keeps its slots; with qualified stores every card keeps its slots and ownership mark | kept | kept |
 | BLE bonds | **erased** (R5b) | kept | kept |
 | FindMy / FMDN runtime state outside the config (if a target keeps any) | **erased** (R5b) | kept | kept |
 | firmware, bootloader, MCUboot secondary slot, factory data (UICR, factory-embedded config) | **kept** | kept | kept |

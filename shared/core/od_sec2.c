@@ -21,7 +21,6 @@
 #include "od_sec2_kdf.h"
 #include "od_sec2_trace.h"
 #include "od_store_inventory_app.h"
-#include "od_store_reset.h"
 
 #include <string.h>
 
@@ -429,9 +428,6 @@ bool od_sec2_k_v1(uint8_t out[16])
 static void invalidate_store_session(void)
 {
     od_store_inventory_invalidate_bindings();
-#if OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE
-    od_store_reset_invalidate_confirmation();
-#endif
     od_txq_drop_store_ble();
 }
 #endif
@@ -469,8 +465,7 @@ bool od_sec2_session_live(const od_reply_t *rp)
     return rp == NULL || od_reply_same(rp, &s.owner);
 }
 
-#if OD_CAP_STORE_INVENTORY || (defined(OD_RAW_REINIT) && OD_RAW_REINIT) || \
-    (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
+#if OD_CAP_STORE_INVENTORY || (defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS)
 bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
                              uint32_t *now_ms, uint32_t *remaining_ms)
 {

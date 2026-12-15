@@ -41,6 +41,8 @@ bool guard_enabled, guard_unavailable, panel_busy, panel_warm;
 bool latch_unavailable, latch_armed, latch_edge, lease_open;
 unsigned latch_arms;
 unsigned loss_call, loss_after_call, partial_create_call, discards;
+unsigned remounts;
+bool fail_remount;
 Volume *replacement;
 std::vector<od_sd_mount_intent> intents, call_intents;
 #endif
@@ -144,6 +146,8 @@ void reset()
     latch_unavailable = latch_armed = latch_edge = lease_open = false;
     latch_arms = 0u;
     loss_call = loss_after_call = partial_create_call = discards = 0u;
+    remounts = 0u;
+    fail_remount = false;
     replacement = nullptr;
     intents.clear();
     call_intents.clear();
@@ -204,6 +208,17 @@ bool od_sd_esp_guarded()
     return false;
 #endif
 }
+
+#if OD_SD_TRANSACTION_GUARD
+// Every FIL from before the remount is stale afterwards, as FatFs drops its volume object.
+bool od_sd_esp_remount_volume()
+{
+    ++remounts;
+    if (!owns_bus() || !guarded || open_files != 0u || open_dirs != 0u || fail_remount) return false;
+    ++mount_id;
+    return od_sd_esp_check_continuity();
+}
+#endif
 
 bool od_sd_esp_check_continuity()
 {

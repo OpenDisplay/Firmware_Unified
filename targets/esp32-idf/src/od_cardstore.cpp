@@ -50,7 +50,7 @@ bool s_cache_valid;
 
 bool read_slot(uint8_t index, od_store_slot_t &slot);
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
-bool card_blocked();
+bool note_mark();
 #endif
 
 void invalidate()
@@ -132,8 +132,12 @@ bool open_card(od_sd_mount_intent intent, bool *no_store = nullptr)
         }
     }
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
-    // A quarantined card stays mounted for its own evidence but offers no slots to anyone.
-    if (card_blocked()) s_info = kUnmounted;
+    // The legacy commands consult the mark of the card they reach.
+    // A mark that cannot be read ends this mount; only a later request mounts again.
+    if (!note_mark()) {
+        discard_card();
+        return false;
+    }
 #endif
 #if OD_CAP_SLIDESHOW
     // The same FAT volume can hold a replacement for the panel slot.
@@ -676,21 +680,32 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
 
 #if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 namespace {
-// Counts the managed slot names under /OD; false when the directory cannot be read.
-bool count_managed_files(unsigned &count)
-{
-    const Path root;
-    FF_DIR dir;
-    FILINFO entry;
-    count = 0u;
-    FRESULT result = f_opendir(&dir, root.name);
-    if (missing(result)) return current_card();
-    if (result != FR_OK) return false;
-    while ((result = f_readdir(&dir, &entry)) == FR_OK && entry.fname[0] != '\0') {
-        count += slot_index(entry) >= 0;
+struct MarkPath {
+    char name[2u + sizeof OD_STORE_MARK_FILE];
+
+    MarkPath()
+        : name{s_drive[0], ':'}
+    {
+        std::memcpy(name + 2, OD_STORE_MARK_FILE, sizeof OD_STORE_MARK_FILE);
     }
-    const FRESULT closed = f_closedir(&dir);
-    return result == FR_OK && closed == FR_OK && current_card();
+};
+
+// The open card's mark file: 1 with its bytes, 0 when there is none or it is not exactly one
+// mark long, -1 when it cannot be read. Uses the shared FIL, so only with no file open.
+int read_mark(uint8_t (&out)[OD_STORE_MARK_SIZE])
+{
+    if (s_drive == nullptr || !current_card() || !alloc_file()) return -1;
+    const MarkPath path;
+    FILINFO entry;
+    const FRESULT stat = f_stat(path.name, &entry);
+    if (!current_card()) return -1;
+    if (missing(stat)) return 0;
+    if (stat != FR_OK) return -1;
+    if ((entry.fattrib & AM_DIR) != 0u || entry.fsize != OD_STORE_MARK_SIZE) return 0;
+    if (f_open(s_file, path.name, FA_READ) != FR_OK) return -1;
+    const bool read = read_bytes(out, OD_STORE_MARK_SIZE);
+    const FRESULT closed = close_file();
+    return read && closed == FR_OK && !od_sd_esp_io_failed() && current_card() ? 1 : -1;
 }
 
 // The mounted card as qualified evidence: its card ID, size and the layout it is read under.
@@ -715,11 +730,16 @@ bool describe(od_cardstore_medium &out)
     return true;
 }
 
-bool card_blocked()
+// False when the mark file could not be read: the mount is then treated as failed.
+bool note_mark()
 {
     od_cardstore_medium medium = {};
-    if (!describe(medium)) return true;
-    return od_store_qualified_esp_card_blocked(medium);
+    uint8_t mark[OD_STORE_MARK_SIZE];
+    const bool described = describe(medium);
+    const int found = described ? read_mark(mark) : 0;
+    od_store_qualified_esp_card_mounted(described ? &medium : nullptr, found == 1 ? mark : nullptr,
+                                        found < 0);
+    return found >= 0;
 }
 
 // Set while the open card is closed for a panel handoff. Any later mount must be the same card,
@@ -842,22 +862,40 @@ bool od_cardstore_medium_erase_all()
     return current_card();
 }
 
-int od_cardstore_medium_holds_images()
+int od_cardstore_medium_mark(uint8_t (&out)[OD_STORE_MARK_SIZE])
 {
-    unsigned count;
-    if (s_drive == nullptr || !count_managed_files(count)) return -1;
-    return count != 0u ? 1 : 0;
+    if (s_handed_off || od_cardstore_storing()) return -1;
+    return read_mark(out);
 }
 
-bool od_cardstore_medium_scrub()
+bool od_cardstore_medium_mark_write(const uint8_t (&mark)[OD_STORE_MARK_SIZE])
 {
-    if (s_drive == nullptr || !guarded() || od_cardstore_storing()) return false;
-    invalidate();
-    unsigned left;
-    const bool scrubbed = scan_slots(true, true) && count_managed_files(left) && left == 0u &&
-                          !od_sd_esp_io_failed();
-    if (scrubbed) std::memset(s_candidates, 0, sizeof s_candidates);
-    return scrubbed;
+    if (s_drive == nullptr || s_handed_off || !guarded() || od_cardstore_storing() ||
+        !current_card() || !alloc_file()) {
+        return false;
+    }
+    const Path root;
+    const MarkPath path;
+    FILINFO entry;
+    const FRESULT stat = f_stat(path.name, &entry);
+    if (!current_card()) return false;
+    if (!missing(stat)) {
+        // A directory under the mark's name is not the device's to remove.
+        if (stat != FR_OK || (entry.fattrib & AM_DIR) != 0u) return false;
+        if ((entry.fattrib & AM_RDO) != 0u && f_chmod(path.name, 0u, AM_RDO) != FR_OK) return false;
+        if (!current_card() || f_unlink(path.name) != FR_OK || !current_card()) return false;
+    }
+    const FRESULT made = f_mkdir(root.name);
+    if ((made != FR_OK && made != FR_EXIST) || !current_card() ||
+        f_open(s_file, path.name, FA_WRITE | FA_CREATE_NEW) != FR_OK) {
+        return false;
+    }
+    const bool wrote = write_bytes(mark, OD_STORE_MARK_SIZE) && f_sync(s_file) == FR_OK;
+    if (close_file() != FR_OK || !wrote || od_sd_esp_io_failed() || !current_card()) return false;
+    // Read back from the card, not from a cache, on the same guarded card.
+    uint8_t back[OD_STORE_MARK_SIZE];
+    return od_sd_esp_remount_volume() && current_card() && same_held_card() && read_mark(back) == 1 &&
+           std::memcmp(back, mark, sizeof back) == 0 && current_card();
 }
 
 #if OD_CAP_STORE_WRITE

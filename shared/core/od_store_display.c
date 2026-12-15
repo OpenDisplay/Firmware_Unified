@@ -16,7 +16,7 @@
 #include "od_slideshow_sources.h"
 #endif
 
-/* Indexed SLOT_DETAIL starts at the echoed index (byte 2 of 0x004E). */
+/* Indexed SLOT_DETAIL starts at the echoed index. */
 enum {
     DETAIL_INDEX = 0u,
     DETAIL_STATE = 1u,
@@ -100,9 +100,6 @@ static uint8_t check_store(const od_store_inventory_snapshot_t *snapshot, uint64
 {
     if (snapshot->proof != proof || proof == 0u) {
         return OD_ERR_STORE_STALE;
-    }
-    if (snapshot->state == OD_STORE_STATE_QUARANTINED) {
-        return OD_ERR_STORE_RECOVERY;
     }
     if (snapshot->state != OD_STORE_STATE_AVAILABLE && snapshot->state != OD_STORE_STATE_READ_ONLY) {
         return OD_ERR_STORE_UNAVAILABLE;

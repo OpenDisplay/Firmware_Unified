@@ -7,7 +7,6 @@
 #include "od_cmd.h"
 #include "od_span.h"
 #include "od_store_inventory_app.h"
-#include "od_store_records.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,19 +32,18 @@ typedef struct {
 } od_store_write_request_t;
 
 typedef struct {
-    od_store_records_t *records;
-    od_store_evidence_t evidence;
-    uint64_t nonce;         /* the adopted incarnation published with this proof */
+    uint64_t nonce; /* the adopted incarnation published with this proof */
+    uint64_t mark;  /* the mark's nonce under this lease, as od_store_mutation_guard() takes it */
 } od_store_write_lease_t;
 
 /* Target hooks for one qualified upload at a time.
  *
- * Acquire takes exclusive ownership of the medium and the records workspace for this binding and
+ * Acquire takes exclusive ownership of the medium for this binding and
  * re-proves the exact proof with reads only. Return zero or a wire error; STALE retires the proof
  * as for adoption, BUSY reports contention. A failed acquire holds nothing. While held,
  * od_store_inventory_app_slot and od_store_inventory_app_detail read the leased store, and legacy
- * access to the same medium sees it as storing. Report the evidence and the nonce that was
- * committed with this proof; the records need not be loaded.
+ * access to the same medium sees it as storing. Report the nonce that was published with this
+ * proof and the current mark.
  *
  * Current reports, with reads only, whether the leased store is still the proven medium of this
  * lease. Shared code asks it before open, every write, commit and the release cleanup, and skips

@@ -1,5 +1,5 @@
-/* Qualified ERASE and ERASE_ALL over store 7's slot model, with adoption recorded in the real
- * F7 journal. The legacy NOR and the other configured stores must never change. */
+/* Qualified ERASE and ERASE_ALL over store 7's slot model, with adoption read from the store's
+ * live mark. The legacy NOR and the other configured stores must never change. */
 #include "od_store_erase.h"
 
 enum {
@@ -54,7 +54,7 @@ uint8_t od_store_erase_app_open(const od_store_binding_t *binding, uint64_t proo
     }
     s_erase_held = true;
     *out = (od_store_erase_lease_t){
-        .records = &s_adopt_records, .evidence = s_adopt_evidence, .nonce = s_erase_nonce,
+        .nonce = s_erase_nonce, .mark = s_adopt_live.nonce,
     };
     return 0u;
 }
@@ -186,28 +186,22 @@ static const uint8_t *erase_info(const od_reply_t *rp, uint8_t binding[8])
     return info;
 }
 
-/* Fresh journal and store 7 described as an unadopted raw store offering both erase forms. */
+/* A fresh medium in store 7 described as an unadopted raw store offering both erase forms. */
 static void erase_fixture_start(uint8_t legacy_id, uint64_t proof)
 {
     CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
                                  sizeof s_inventory_bindings / sizeof s_inventory_bindings[0],
                                  legacy_id));
-    s_adopt_len = 0u;
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
     od_store_inventory_invalidate_bindings();
     const od_store_binding_t *binding = od_store_registry_find(&s_inventory_registry, 7u);
     CHECK(binding != NULL);
-    s_adopt_evidence = (od_store_evidence_t){
-        .capacity = sizeof s_nor, .start = binding->offset, .length = binding->length,
-        .layout = 1u, .identity = {0x45u, 0x52u}, .id = 7u, .backend = OD_STORE_BACKEND_RAW,
-        .proven = true, .compatible = true,
-    };
+    adopt_medium(7u, 0x45u);
     s_inventory_raw = (od_store_inventory_snapshot_t){
         .proof = proof, .frame_bytes = 2u, .stride_bytes = OD_NOR_SECTOR_SIZE,
         .region_bytes = binding->length, .erase_bytes = OD_NOR_SECTOR_SIZE,
         .location = OD_STORE_LOCATION_MODULE, .slot_count = ERASE_TEST_SLOTS,
     };
-    describe_adoption(OD_STORE_RECORD_UNADOPTED);
+    describe_adoption(false);
     s_inventory_raw.flags |= OD_STORE_FLAG_ERASE | OD_STORE_FLAG_ERASE_ALL;
     seed_erase_slots();
     s_erase_fixture = true;
@@ -230,8 +224,6 @@ static void erase_fixture_end(void)
 {
     s_erase_fixture = false;
     s_inventory_raw = (od_store_inventory_snapshot_t){ 0 };
-    s_adopt_len = 0u;
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
     od_store_inventory_invalidate_bindings();
     s_sealed = false;
 }
@@ -250,7 +242,7 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     const unsigned nor_erases = s_erase_attempts, programs = s_program_attempts;
 
     erase_fixture_start(2u, 0x3000u);
-    const unsigned snapshots = s_inventory_snapshots;
+    const unsigned snapshots = s_inventory_snapshots, marks = s_adopt_writes;
 
     CASE("ERASE and ERASE_ALL require the sealed BLE owner before the body is examined");
     erase_frame(erase, (const uint8_t *)"\x11\x22\x33\x44\x55\x66\x77\x88", 1u, OD_SLOT_VALID,
@@ -290,7 +282,7 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     erase_all_frame(all, binding);
     refuse_erase(&rp, true, erase, sizeof erase, OD_ERR_STORE_FORBIDDEN);
     refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_FORBIDDEN);
-    CHECK(s_erase_opens == 0u && s_adopt_len == 0u);
+    CHECK(s_erase_opens == 0u && s_adopt_writes == marks);
 
     CASE("adoption offers both erase operations on the ACK binding");
     erase_adopt(&rp, binding);
@@ -314,9 +306,7 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     all[4] ^= 1u;
     CHECK(s_erase_opens == 0u);
 
-    CASE("recovery, unavailability, read-only and missing flags refuse before ownership");
-    s_inventory_raw.state = OD_STORE_STATE_QUARANTINED;
-    refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_RECOVERY);
+    CASE("unavailability, read-only and missing flags refuse before ownership");
     s_inventory_raw.state = OD_STORE_STATE_AVAILABLE;
     s_inventory_snapshot_error = OD_ERR_STORE_UNAVAILABLE;
     refuse_erase(&rp, true, erase, sizeof erase, OD_ERR_STORE_UNAVAILABLE);
@@ -335,18 +325,21 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     s_inventory_raw.flags |= OD_STORE_FLAG_ADOPTED;
     CHECK(s_erase_opens == 0u);
 
-    CASE("contention, durable recovery evidence and a changed incarnation refuse under ownership");
+    CASE("contention, a missing mark and another incarnation's mark refuse under ownership");
     s_erase_open_error = OD_ERR_STORE_BUSY;
     refuse_erase(&rp, true, erase, sizeof erase, OD_ERR_STORE_BUSY);
     s_erase_open_error = 0u;
-    const uint32_t journal_len = s_adopt_len;
-    s_adopt_len = 1u;
-    refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_RECOVERY);
-    s_adopt_len = journal_len;
-    s_adopt_evidence.identity[0] ^= 1u;
+    const uint64_t live_nonce = s_adopt_live.nonce;
+    s_adopt_live.nonce = 0u;
     refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_FORBIDDEN);
-    s_adopt_evidence.identity[0] ^= 1u;
+    s_adopt_live.nonce = live_nonce ^ 1u;
+    refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_STALE);
+    s_adopt_live.nonce = live_nonce;
     CHECK(s_erase_opens == 3u && s_erase_finishes == 2u);
+    refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_STALE);
+    CHECK(s_erase_opens == 3u);
+    erase_info(&rp, binding);
+    erase_all_frame(all, binding);
 
     CASE("ERASE guards the exact state, digest and fingerprint of the addressed slot");
     erase_frame(erase, binding, ERASE_TEST_SLOTS, OD_SLOT_VALID, 0u, 0u);
@@ -472,11 +465,8 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
         CHECK(s_erase_slots[i].state == OD_SLOT_FREE);
     }
 
-    CASE("ERASE_ALL is not a factory reset: adoption, binding, journal and config survive");
-    uint64_t nonce = 0u;
-    CHECK(od_store_records_lookup(&s_adopt_records, &s_adopt_evidence, &nonce) ==
-          OD_STORE_RECORD_ADOPTED && nonce == s_erase_nonce);
-    CHECK(s_adopt_writes == writes);
+    CASE("ERASE_ALL is not a factory reset: adoption, binding, mark and config survive");
+    CHECK(s_adopt_live.nonce == s_erase_nonce && s_adopt_writes == writes);
     info = erase_info(&rp, current);
     CHECK(memcmp(current, binding, sizeof current) == 0 && info[6] == OD_STORE_STATE_AVAILABLE);
 
@@ -486,22 +476,17 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     expect_erase(&rp, true, all, sizeof all, OD_ERR_STORE_IO);
     s_erase_finish_error = 0u;
 
-    CASE("replaced media and a lease for other bounds are stale before any erase");
+    CASE("replaced media and a mark of another incarnation are stale before any erase");
     const unsigned opens_before_stale = s_erase_opens;
     ++s_inventory_raw.proof;
     refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_STALE);
     CHECK(s_erase_opens == opens_before_stale);
     erase_info(&rp, binding);
     erase_all_frame(all, binding);
-    s_adopt_evidence.length -= OD_NOR_SECTOR_SIZE;
+    s_adopt_live.nonce ^= 2u;
     refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_STALE);
-    s_adopt_evidence.length += OD_NOR_SECTOR_SIZE;
-    erase_info(&rp, binding);
-    erase_all_frame(all, binding);
-    s_adopt_evidence.id = 0xFEu;
-    refuse_erase(&rp, true, all, sizeof all, OD_ERR_STORE_STALE);
-    s_adopt_evidence.id = 7u;
-    CHECK(s_erase_opens == opens_before_stale + 2u);
+    s_adopt_live.nonce ^= 2u;
+    CHECK(s_erase_opens == opens_before_stale + 1u);
     erase_info(&rp, binding);
     erase_all_frame(all, binding);
 

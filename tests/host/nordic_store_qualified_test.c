@@ -1,68 +1,40 @@
 /* nordic_store_qualified: the qualified operations od_store_nordic.c adds in the
- * CONFIG_OD_NORDIC_STORE_QUALIFIED test build -- adoption, uploads, erase, display and the
- * physical factory reset -- on the module flash and EN04 U5, driven through the target hooks in
- * the order shared code calls them. Over the real legacy store, carrier session, store records
- * (od_store_records.c on od_hal_nvs_records.c and od_ab_record.c) and the two faked parts of
- * nordic_store_fakes.inc. The records partition is a 16 KiB array behind the flash_area calls.
+ * CONFIG_OD_NORDIC_STORE_QUALIFIED test build -- adoption by ownership mark, uploads, erase,
+ * display and the physical factory reset -- on the module flash and EN04 U5, driven through
+ * shared od_store_adopt.c and od_store_reset.c or the target hooks in the order shared code calls
+ * them. Over the real legacy store, carrier session, mark log and the two faked parts of
+ * nordic_store_fakes.inc.
  *
  * Every case also asserts that the part not addressed was never written and that no module
  * transaction ran while U5 was selected. */
 #include "nordic_store_fakes.inc"
 
-#include <sys/types.h>
-#include <zephyr/storage/flash_map.h>
-
+#include "od_hal_crypto.h"
 #include "od_store_adopt.h"
 #include "od_store_display.h"
 #include "od_store_erase.h"
-#include "od_store_records.h"
+#include "od_store_mark.h"
 #include "od_store_reset.h"
 #include "od_store_write.h"
 
-/* ---- the records partition ---------------------------------------------------------------- */
+/* ---- randomness and authority ------------------------------------------------------------ */
 
-static uint8_t rec_mem[0x4000];
+static uint64_t rng_state = 1u;
 
-int flash_area_open(uint8_t id, const struct flash_area **fa)
+/* A distinct nonce for every mark. */
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *out, uint16_t len)
 {
-    static const struct flash_area area = { 7u };
-
-    *fa = &area;
-    return id == 7u ? 0 : -1;
-}
-
-int flash_area_read(const struct flash_area *fa, off_t off, void *dst, size_t len)
-{
-    (void)fa;
-    if (off < 0 || (size_t)off + len > sizeof rec_mem) {
-        return -1;
-    }
-    memcpy(dst, &rec_mem[off], len);
-    return 0;
-}
-
-int flash_area_write(const struct flash_area *fa, off_t off, const void *src, size_t len)
-{
-    const uint8_t *s = src;
-
-    (void)fa;
-    if (off < 0 || (size_t)off + len > sizeof rec_mem) {
-        return -1;
-    }
     for (size_t i = 0u; i < len; i++) {
-        rec_mem[(size_t)off + i] &= s[i];
+        rng_state = rng_state * 6364136223846793005u + 1442695040888963407u;
+        out[i] = (uint8_t)(rng_state >> 56);
     }
-    return 0;
+    return OD_HAL_CRYPTO_OK;
 }
 
-int flash_area_erase(const struct flash_area *fa, off_t off, size_t len)
+bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
 {
-    (void)fa;
-    if (off < 0 || (size_t)off + len > sizeof rec_mem) {
-        return -1;
-    }
-    memset(&rec_mem[off], 0xFF, len);
-    return 0;
+    (void)ctx;
+    return true;
 }
 
 /* ---- the rest of the target ---------------------------------------------------------------- */
@@ -137,10 +109,11 @@ static void keep(void)
 static bool module_untouched(void) { return memcmp(mod_before, mod_mem, sizeof mod_mem) == 0; }
 static bool u5_untouched(void) { return memcmp(u5_before, u5_mem, sizeof u5_mem) == 0; }
 
-/* Both parts formatted and the module mounted, over a records partition holding `records`. */
-static void board_over(uint8_t records)
+/* Both parts formatted, unmarked, and the module mounted. */
+static void board(void)
 {
-    memset(rec_mem, records, sizeof rec_mem);
+    memcpy(dev_uid, (const uint8_t[8]){ 0xD0u, 0x0Du, 1u, 2u, 3u, 4u, 5u, 6u }, 8u);
+    memset(mod_mem, 0xFF, sizeof mod_mem);
     memcpy(u5_uid, (const uint8_t[16]){ 0xC5u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
                                         12u, 13u, 14u, 15u }, 16u);
     memcpy(mod_uid, (const uint8_t[16]){ 0x3Du, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u, 1u, 2u,
@@ -158,39 +131,106 @@ static void board_over(uint8_t records)
     u5_spi_programs = u5_spi_erases = 0u;
 }
 
-static void board(void)
-{
-    board_over(0xFFu);
-}
-
 static bool isolated(void)
 {
     return v_cs_overlap == 0u && v_u5_unpowered == 0u && v_unadmitted == 0u &&
            v_drop_driven == 0u && mod_foreign_opens == 0u;
 }
 
-/* Adoption as od_store_adopt.c drives it. Returns the new proof, or zero. */
+/* ADOPT under the proof INFO issued, through shared od_store_adopt(). The wire error. */
+static uint8_t adopt_under(uint8_t id, uint64_t proof, uint64_t *fresh)
+{
+    bool uncertain = false;
+
+    return od_store_adopt(binding(id), proof, true, true, fresh, &uncertain);
+}
+
+/* ADOPT as STORE INFO offers it. Returns the new proof, or zero. */
 static uint64_t adopt(uint8_t id)
 {
     od_store_inventory_snapshot_t s;
-    od_store_adopt_lease_t lease;
-    uint64_t nonce = 0u;
+    uint64_t fresh = 0u;
 
-    if (snap(id, &s) != 0u || (s.flags & OD_STORE_FLAG_ADOPT) == 0u) {
+    if (snap(id, &s) != 0u || (s.flags & OD_STORE_FLAG_ADOPT) == 0u ||
+        adopt_under(id, s.proof, &fresh) != 0u) {
         return 0u;
     }
-    if (od_store_adopt_app_open(binding(id), s.proof, &lease) != 0u) {
+    return snap(id, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE && s.proof == fresh ? fresh
+                                                                                          : 0u;
+}
+
+/* ---- marks ---------------------------------------------------------------------------------- */
+
+static uint8_t *mem(uint8_t id)
+{
+    return id == OD_STORE_NORDIC_MODULE_ID ? mod_mem : u5_mem;
+}
+
+static const uint8_t *before(uint8_t id)
+{
+    return id == OD_STORE_NORDIC_MODULE_ID ? mod_before : u5_before;
+}
+
+static uint32_t part_size(uint8_t id)
+{
+    return id == OD_STORE_NORDIC_MODULE_ID ? MODULE_SIZE : CARRIER_SIZE;
+}
+
+/* The medium a mark on this part names: JEDEC, then the unique ID with its last three bytes folded
+ * onto its first three. */
+static void medium(uint8_t id, uint8_t out[OD_STORE_MARK_ID_SIZE])
+{
+    const uint8_t *jedec = id == OD_STORE_NORDIC_MODULE_ID ? mod_id : u5_id;
+    const uint8_t *uid = id == OD_STORE_NORDIC_MODULE_ID ? mod_uid : u5_uid;
+
+    memcpy(out, jedec, 3u);
+    memcpy(&out[3], uid, 13u);
+    for (unsigned i = 0u; i < 3u; i++) {
+        out[3u + i] ^= uid[13u + i];
+    }
+}
+
+static uint32_t bind_of(uint8_t id)
+{
+    return od_store_mark_bind_raw(mem(id), 0u, part_size(id));
+}
+
+/* The mark in this page names this device, this part and its layout. Its nonce, or zero. */
+static uint64_t mark_in(uint8_t id, uint8_t page)
+{
+    const uint8_t *p = &mem(id)[(uint32_t)page * OD_STORE_MARK_PAGE_SIZE];
+    uint8_t device[OD_STORE_MARK_ID_SIZE] = { 0 };
+    uint8_t med[OD_STORE_MARK_ID_SIZE];
+    od_store_mark_t m;
+
+    memcpy(device, dev_uid, sizeof dev_uid);
+    medium(id, med);
+    if (!od_store_mark_page_holds(p, p) || !od_store_mark_decode(p, &m)) {
         return 0u;
     }
-    if (od_store_records_load(lease.records) != OD_STORE_RECORD_OK ||
-        od_store_records_adopt_check(lease.records, &lease.evidence) != OD_STORE_RECORD_OK ||
-        od_store_adopt_app_recheck(binding(id), s.proof) != 0u ||
-        od_store_records_adopt(lease.records, &lease.evidence, &nonce) != OD_STORE_RECORD_OK) {
-        od_store_adopt_app_finish(binding(id), 0u, true);
-        return 0u;
-    }
-    od_store_adopt_app_finish(binding(id), nonce, false);
-    return snap(id, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE ? s.proof : 0u;
+    return od_store_mark_adopted(&m, device, med, bind_of(id));
+}
+
+/* Since keep(), only this mark page of the part changed. */
+static bool only_page_changed(uint8_t id, uint8_t page)
+{
+    const uint32_t at = (uint32_t)page * OD_STORE_MARK_PAGE_SIZE;
+
+    return memcmp(mem(id), before(id), at) == 0 &&
+           memcmp(&mem(id)[at + OD_STORE_MARK_PAGE_SIZE], &before(id)[at + OD_STORE_MARK_PAGE_SIZE],
+                  part_size(id) - at - OD_STORE_MARK_PAGE_SIZE) == 0;
+}
+
+/* A valid mark in this page naming another bind, as a layout written over this one would. */
+static void foreign_layout_mark(uint8_t id, uint8_t page)
+{
+    od_store_mark_t m = { .nonce = 0x1234u, .bind = bind_of(id) ^ 1u };
+    uint8_t enc[OD_STORE_MARK_SIZE];
+
+    memcpy(m.device, dev_uid, sizeof dev_uid);
+    medium(id, m.medium);
+    od_store_mark_encode(&m, enc);
+    memcpy(&mem(id)[(uint32_t)page * OD_STORE_MARK_PAGE_SIZE], enc, sizeof enc);
 }
 
 static void frame(uint8_t *buf, uint8_t seed)
@@ -326,23 +366,86 @@ static bool blank(const uint8_t *p, size_t n)
     return true;
 }
 
-/* First: the partition is prepared once, at its first access after boot. */
-static void residue_from_the_older_layout(void)
+static void marks(void)
 {
-    od_store_inventory_snapshot_t m;
+    static const uint8_t ids[2] = { OD_STORE_NORDIC_MODULE_ID, OD_STORE_NORDIC_CARRIER_ID };
+    od_store_inventory_snapshot_t st;
+    uint64_t fresh, proof;
 
-    CASE("older-layout bytes in the records partition are erased at first access, then adoptable");
-    board_over(0x5Au); /* the module mount is the first access */
-    CHECK(blank(rec_mem, sizeof rec_mem));
-    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_READ_ONLY &&
-          (m.flags & OD_STORE_FLAG_ADOPT) != 0u);
-    CHECK(adopt(OD_STORE_NORDIC_MODULE_ID) != 0u);
+    for (unsigned k = 0u; k < 2u; k++) {
+        const uint8_t id = ids[k];
 
-    CASE("later, the same bytes are not erased: the store is quarantined");
+        CASE("ADOPT writes the mark in page 1 of an unmarked part, and it reads back");
+        board();
+        keep();
+        CHECK(snap(id, &st) == 0u && (st.flags & OD_STORE_FLAG_ADOPT) != 0u);
+        proof = st.proof;
+        CHECK(adopt_under(id, proof, &fresh) == 0u && fresh != 0u && fresh != proof);
+        CHECK(mark_in(id, 1u) != 0u && only_page_changed(id, 1u) && isolated());
+        CHECK(snap(id, &st) == 0u && st.state == OD_STORE_STATE_AVAILABLE && st.proof == fresh &&
+              (st.flags & OD_STORE_FLAG_ADOPTED) != 0u);
+
+        CASE("an adopted store refuses ADOPT with CONFLICT and writes nothing");
+        keep();
+        CHECK(adopt_under(id, fresh, &proof) == OD_ERR_STORE_CONFLICT && proof == 0u);
+        CHECK(only_page_changed(id, 1u) && memcmp(mem(id), before(id), part_size(id)) == 0);
+
+        CASE("the mark goes in the lowest erased page above the highest page in use");
+        board();
+        mem(id)[3u * OD_STORE_MARK_PAGE_SIZE + 100u] = 0x00u;
+        CHECK(module_mount(IDENTITY, FRAME));
+        keep();
+        CHECK(adopt(id) != 0u && mark_in(id, 4u) != 0u && only_page_changed(id, 4u));
+
+        CASE("a mark log whose last page is not erased: CAPACITY, nothing written");
+        board();
+        mem(id)[15u * OD_STORE_MARK_PAGE_SIZE + 255u] = 0x7Fu;
+        CHECK(module_mount(IDENTITY, FRAME));
+        keep();
+        CHECK(snap(id, &st) == 0u && (st.flags & OD_STORE_FLAG_ADOPT) != 0u);
+        CHECK(adopt_under(id, st.proof, &fresh) == OD_ERR_STORE_CAPACITY && fresh == 0u);
+        CHECK(memcmp(mem(id), before(id), part_size(id)) == 0);
+        CHECK(snap(id, &st) == 0u && st.state == OD_STORE_STATE_READ_ONLY);
+
+        CASE("after a reboot the store reads adopted from the mark naming this device and part");
+        board();
+        CHECK(adopt(id) != 0u);
+        CHECK(module_mount(IDENTITY, FRAME));
+        CHECK(snap(id, &st) == 0u && st.state == OD_STORE_STATE_AVAILABLE &&
+              (st.flags & OD_STORE_FLAG_ADOPTED) != 0u);
+
+        CASE("the same mark read by another device: unadopted, ADOPT offered");
+        dev_uid[7] ^= 0x01u;
+        CHECK(module_mount(IDENTITY, FRAME));
+        CHECK(snap(id, &st) == 0u && st.state == OD_STORE_STATE_READ_ONLY &&
+              (st.flags & OD_STORE_FLAG_ADOPT) != 0u);
+        dev_uid[7] ^= 0x01u;
+
+        CASE("the same mark on another part: unadopted, ADOPT offered");
+        (id == OD_STORE_NORDIC_MODULE_ID ? mod_uid : u5_uid)[5] ^= 0x01u;
+        CHECK(module_mount(IDENTITY, FRAME));
+        CHECK(snap(id, &st) == 0u && st.state == OD_STORE_STATE_READ_ONLY &&
+              (st.flags & OD_STORE_FLAG_ADOPT) != 0u);
+        (id == OD_STORE_NORDIC_MODULE_ID ? mod_uid : u5_uid)[5] ^= 0x01u;
+
+        CASE("a later mark naming another layout supersedes ours: unadopted");
+        foreign_layout_mark(id, 2u);
+        CHECK(module_mount(IDENTITY, FRAME));
+        CHECK(snap(id, &st) == 0u && st.state == OD_STORE_STATE_READ_ONLY &&
+              (st.flags & OD_STORE_FLAG_ADOPT) != 0u);
+        CHECK(adopt(id) != 0u && mark_in(id, 3u) != 0u);
+    }
+
+    CASE("legacy access counts as adopted only while the module carries our mark");
     board();
-    memset(rec_mem, 0x5A, sizeof rec_mem);
-    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && !blank(rec_mem, sizeof rec_mem));
-    CHECK(m.state == OD_STORE_STATE_QUARANTINED && m.flags == 0u);
+    CHECK(!od_store_adopt_app_legacy_adopted());
+    CHECK(adopt(OD_STORE_NORDIC_CARRIER_ID) != 0u && !od_store_adopt_app_legacy_adopted());
+    CHECK(adopt(OD_STORE_NORDIC_MODULE_ID) != 0u && od_store_adopt_app_legacy_adopted());
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_adopted());
+    dev_uid[0] ^= 0x01u;
+    CHECK(module_mount(IDENTITY, FRAME) && !od_store_adopt_app_legacy_adopted());
+    dev_uid[0] ^= 0x01u;
+    CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_adopted());
 }
 
 static void unadopted_offers_adopt_only(void)
@@ -372,7 +475,7 @@ static void adoption(void)
     od_store_inventory_snapshot_t m, c;
     uint64_t pm, pc;
 
-    CASE("adopting writes only the records; the stores become available with a fresh proof");
+    CASE("adopting writes only a mark page; the stores become available with a fresh proof");
     board();
     keep();
     CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u);
@@ -387,29 +490,25 @@ static void adoption(void)
                       OD_STORE_FLAG_DISPLAY | OD_STORE_FLAG_ERASE | OD_STORE_FLAG_ERASE_ALL));
     CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.proof == pc &&
           c.state == OD_STORE_STATE_AVAILABLE);
-    CHECK(module_untouched() && u5_untouched() && mod_mutations == 0u && u5_mutations == 0u &&
-          u5_spi_programs == 0u && u5_spi_erases == 0u && isolated());
+    CHECK(only_page_changed(OD_STORE_NORDIC_MODULE_ID, 1u) &&
+          only_page_changed(OD_STORE_NORDIC_CARRIER_ID, 1u) && u5_mutations == 0u &&
+          u5_spi_erases == 0u && isolated());
 
-    CASE("the adoption survives a reboot of the inventory: records, not RAM");
+    CASE("the adoption survives a reboot of the inventory: the marks, not RAM");
     CHECK(module_mount(IDENTITY, FRAME));
     CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_AVAILABLE);
     CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_AVAILABLE);
 
-    CASE("records changed behind the inventory: every incarnation change is a new proof");
+    CASE("the mark erased behind the inventory: the next mount reads unadopted, new proof");
     {
-        static uint8_t adopted[sizeof rec_mem];
-        uint64_t p1, p2;
+        uint64_t p1;
 
-        memcpy(adopted, rec_mem, sizeof rec_mem);
         CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u);
         p1 = m.proof;
-        memset(rec_mem, 0xFF, sizeof rec_mem);
+        memset(&mod_mem[OD_STORE_MARK_PAGE_SIZE], 0xFF, OD_STORE_MARK_PAGE_SIZE);
+        CHECK(module_mount(IDENTITY, FRAME));
         CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_READ_ONLY);
         CHECK(m.proof != p1);
-        p2 = m.proof;
-        memcpy(rec_mem, adopted, sizeof rec_mem);
-        CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_AVAILABLE);
-        CHECK(m.proof != p2 && m.proof != p1);
     }
 
     CASE("a part changed between adoption's open and its recheck is not adopted");
@@ -813,172 +912,108 @@ static void displays(void)
     }
 }
 
+/* The erase log since `from` covers every sector of the part once, the format sector first. */
+static bool erased_in_order(char part, uint32_t size, size_t from)
+{
+    static bool seen[CARRIER_SIZE / 4096u];
+    size_t n = 0u;
+    bool first = true;
+
+    memset(seen, 0, sizeof seen);
+    for (size_t i = from; i < erase_log_n; i++) {
+        if (erase_log[i].part != part) {
+            continue;
+        }
+        if (first && erase_log[i].addr != 0u) {
+            return false;
+        }
+        first = false;
+        if (erase_log[i].addr >= size || seen[erase_log[i].addr / 4096u]) {
+            return false;
+        }
+        seen[erase_log[i].addr / 4096u] = true;
+        ++n;
+    }
+    return n == size / 4096u;
+}
+
 static void factory_reset(void)
 {
-    od_store_evidence_t inv[OD_STORE_RECORD_ACTIVE_MAX];
-    od_store_evidence_t cur;
-    size_t count = 9u;
-    uint64_t pc;
+    od_store_inventory_snapshot_t m, c;
+    uint64_t pm, pc;
     uint32_t crc;
 
-    CASE("reset inventory: the provisioned module is the one implicit store");
+    CASE("factory reset erases the module and U5 sector by sector, each format sector first");
     board();
+    pm = adopt(OD_STORE_NORDIC_MODULE_ID);
     pc = adopt(OD_STORE_NORDIC_CARRIER_ID);
-    CHECK(upload(OD_STORE_NORDIC_CARRIER_ID, pc, 1u, 1u, CUT_NONE, -1, &crc));
-    keep();
-    CHECK(od_store_reset_app_acquire());
-    CHECK(!od_store_reset_app_acquire());
-    CHECK(od_store_reset_app_inventory(inv, &count) == 0u && count == 1u);
-    CHECK(inv[0].id == OD_STORE_NORDIC_MODULE_ID && inv[0].length == MODULE_SIZE &&
-          memcmp(inv[0].identity, mod_uid, 16u) == 0);
-    CHECK(module_untouched() && u5_untouched() && mod_mutations == 0u && u5_mutations == 0u);
-
-    CASE("probe 0 the module, 1 U5, then the end; no writes");
-    CHECK(od_store_reset_app_probe(1u, &cur) == OD_STORE_RESET_PENDING);
-    CHECK(cur.id == OD_STORE_NORDIC_CARRIER_ID && memcmp(cur.identity, u5_uid, 16u) == 0);
-    CHECK(od_store_reset_app_probe(2u, &cur) == OD_STORE_RESET_SCAN_END);
-    CHECK(module_untouched() && u5_untouched());
-
-    CASE("scrub U5: every byte erased and read back blank; the module untouched");
-    CHECK(od_store_reset_app_probe(1u, &cur) == OD_STORE_RESET_PENDING);
+    CHECK(upload(OD_STORE_NORDIC_MODULE_ID, pm, 1u, 0x31u, CUT_NONE, -1, &crc));
+    CHECK(upload(OD_STORE_NORDIC_CARRIER_ID, pc, 1u, 0x41u, CUT_NONE, -1, &crc));
+    erase_log_n = 0u;
     services = 0u;
-    CHECK(od_store_reset_app_scrub(&cur) == OD_STORE_RESET_VERIFIED);
-    CHECK(blank(u5_mem, sizeof u5_mem) && module_untouched() && isolated());
-    CHECK(services >= 2u * (CARRIER_SIZE / 4096u)); /* every sector erased, every sector read */
-
-    CASE("scrub the module: blank, its legacy layout gone, U5 untouched");
-    keep();
-    CHECK(od_store_reset_app_probe(0u, &cur) == OD_STORE_RESET_PENDING);
-    CHECK(cur.id == OD_STORE_NORDIC_MODULE_ID && memcmp(cur.identity, mod_uid, 16u) == 0);
-    CHECK(od_store_reset_app_scrub(&cur) == OD_STORE_RESET_VERIFIED);
-    CHECK(blank(mod_mem, sizeof mod_mem) && u5_untouched() && isolated());
-    CHECK(!od_store_status()->mounted);
-    od_store_reset_app_release();
+    CHECK(od_store_reset_run() == 0u);
+    CHECK(blank(mod_mem, sizeof mod_mem) && blank(u5_mem, sizeof u5_mem) && isolated());
+    CHECK(erased_in_order('M', MODULE_SIZE, 0u) && erased_in_order('U', CARRIER_SIZE, 0u));
+    CHECK(erase_log_n == (MODULE_SIZE + CARRIER_SIZE) / 4096u);
+    CHECK(services >= (MODULE_SIZE + CARRIER_SIZE) / 4096u);
     CHECK(!rail_on && carrier_parked());
 
-    CASE("a scrub against evidence other than the pinned probe is refused");
-    board();
-    CHECK(od_store_reset_app_acquire());
-    CHECK(od_store_reset_app_probe(0u, &cur) == OD_STORE_RESET_PENDING);
-    {
-        od_store_evidence_t module = cur;
-        CHECK(od_store_reset_app_probe(1u, &cur) == OD_STORE_RESET_PENDING);
-        keep();
-        CHECK(od_store_reset_app_scrub(&module) == OD_STORE_RESET_UNPROVEN);
-        CHECK(module_untouched() && u5_untouched());
-    }
+    CASE("after the reset the module layout is unmounted and neither part reads adopted");
+    CHECK(!od_store_status()->mounted && !od_store_adopt_app_legacy_adopted());
+    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state != OD_STORE_STATE_AVAILABLE);
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state != OD_STORE_STATE_AVAILABLE);
 
-    CASE("a U5 erase the part ignores leaves the scrub unverified");
-    CHECK(od_store_reset_app_probe(1u, &cur) == OD_STORE_RESET_PENDING);
+    CASE("a second run erases both parts again");
+    memset(mod_mem, 0x5A, 4096u);
+    memset(&u5_mem[CARRIER_SIZE - 4096u], 0x5A, 4096u);
+    erase_log_n = 0u;
+    CHECK(od_store_reset_run() == 0u);
+    CHECK(blank(mod_mem, sizeof mod_mem) && blank(u5_mem, sizeof u5_mem));
+    CHECK(erased_in_order('M', MODULE_SIZE, 0u) && erased_in_order('U', CARRIER_SIZE, 0u));
+
+    CASE("an unformatted module is still erased");
+    board();
+    memset(mod_mem, 0x00, 4096u);
+    (void)module_mount(IDENTITY, FRAME);
+    erase_log_n = 0u;
+    CHECK(od_store_reset_run() == 0u && blank(mod_mem, sizeof mod_mem) &&
+          erased_in_order('M', MODULE_SIZE, 0u));
+
+    CASE("a U5 erase the part ignores: U5 counted unverified, the module still erased");
+    board();
     u5_ignore_program = true;
-    CHECK(od_store_reset_app_scrub(&cur) == OD_STORE_RESET_IO);
+    erase_log_n = 0u;
+    CHECK(od_store_reset_run() == 1u);
     u5_ignore_program = false;
+    CHECK(blank(mod_mem, sizeof mod_mem) && !blank(u5_mem, sizeof u5_mem));
+    CHECK(!rail_on);
 
-    od_store_reset_app_release();
-
-    CASE("a module whose superblock is damaged is still in the reset inventory");
-    board();
-    mod_mem[0] ^= 1u;
-    CHECK(od_store_reset_app_acquire());
-    CHECK(od_store_reset_app_inventory(inv, &count) == 0u && count == 1u);
-    CHECK(inv[0].id == OD_STORE_NORDIC_MODULE_ID);
-    CASE("a module with a single non-erased byte anywhere is in the inventory");
-    memset(mod_mem, 0xFF, sizeof mod_mem);
-    mod_mem[MODULE_SIZE - 1u] = 0x7Fu;
-    CHECK(od_store_reset_app_inventory(inv, &count) == 0u && count == 1u);
-    CASE("only a module read back wholly erased is left out");
-    mod_mem[MODULE_SIZE - 1u] = 0xFFu;
-    CHECK(od_store_reset_app_inventory(inv, &count) == 0u && count == 0u);
-    od_store_reset_app_release();
-
-    CASE("no EN04 declared: U5 is ABSENT and never powered");
+    CASE("no EN04 declared: U5 never powered, the module erased");
     board();
     declare_en04(false);
     reset_counts();
-    CHECK(od_store_reset_app_acquire());
-    CHECK(od_store_reset_app_probe(1u, &cur) == OD_STORE_RESET_ABSENT);
-    CHECK(rail_rises == 0u && u5_commands == 0u);
-    od_store_reset_app_release();
+    keep();
+    (void)od_store_reset_run();
+    CHECK(rail_rises == 0u && u5_commands == 0u && u5_untouched());
+    CHECK(blank(mod_mem, sizeof mod_mem));
 
-    CASE("an unreadable module makes the inventory RECOVERY");
+    CASE("an unreadable module is left as it is and counted");
     board();
-    CHECK(od_store_reset_app_acquire());
     mod_fail_reads = true;
-    CHECK(od_store_reset_app_inventory(inv, &count) == OD_ERR_STORE_RECOVERY);
+    CHECK(od_store_reset_run() >= 1u);
     mod_fail_reads = false;
-    od_store_reset_app_release();
-}
+    CHECK(blank(u5_mem, sizeof u5_mem));
 
-/* Legacy image access, as the legacy commands and playback reach it: the layout must be mounted
- * and a slot must read VALID. */
-static bool legacy_reaches_module(void)
-{
-    od_store_slot_t s;
-    bool reached;
-
-    od_flash_store_wake();
-    reached = od_store_status()->mounted &&
-              (od_store_slot(1u, &s) || od_imgstore_begin(5u, 296u, 152u, 1u, 1u, FRAME));
-    if (od_store_storing()) {
-        od_imgstore_abort();
+    CASE("reset waits for a held lease");
+    board();
+    pc = adopt(OD_STORE_NORDIC_CARRIER_ID);
+    {
+        od_store_write_lease_t w;
+        CHECK(od_store_write_app_acquire(binding(OD_STORE_NORDIC_CARRIER_ID), pc, &w) == 0u);
+        keep();
+        CHECK(od_store_reset_run() == 1u && module_untouched());
+        od_store_write_app_release(true, false);
     }
-    od_flash_store_sleep();
-    return reached;
-}
-
-static void quarantine(void)
-{
-    static od_store_records_t records;
-    od_store_inventory_snapshot_t m, c;
-    od_store_evidence_t inv[OD_STORE_RECORD_ACTIVE_MAX];
-    size_t count = 0u;
-    uint64_t pm;
-    uint32_t crc;
-
-    CASE("unreadable records quarantine both parts: no slot list, no legacy access");
-    board();
-    pm = adopt(OD_STORE_NORDIC_MODULE_ID);
-    CHECK(adopt(OD_STORE_NORDIC_CARRIER_ID) != 0u);
-    CHECK(upload(OD_STORE_NORDIC_MODULE_ID, pm, 1u, 0x61u, CUT_NONE, -1, &crc));
-    CHECK(legacy_reaches_module());
-    rec_mem[8] ^= 1u; /* the first body byte, past the copy's marker */
-    keep();
-    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_QUARANTINED &&
-          m.flags == 0u);
-    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_QUARANTINED &&
-          c.flags == 0u);
-    CHECK(!legacy_reaches_module() && !od_store_erase(1u) && !od_store_erase_all());
-    CHECK(od_store_inventory_app_open(binding(OD_STORE_NORDIC_MODULE_ID), pm) != 0u);
-    CHECK(module_untouched() && u5_untouched());
-
-    CASE("a mount over records that block the module leaves its layout unmounted");
-    CHECK(!module_mount(IDENTITY, FRAME));
-    CHECK(!legacy_reaches_module());
-    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_QUARANTINED);
-    CHECK(module_untouched());
-
-    CASE("a reset left in progress blocks legacy access to the module in the same boot");
-    board();
-    (void)adopt(OD_STORE_NORDIC_CARRIER_ID);
-    CHECK(legacy_reaches_module());
-    CHECK(od_store_reset_app_acquire());
-    CHECK(od_store_reset_app_inventory(inv, &count) == 0u && count == 1u);
-    CHECK(od_store_records_load(&records) == OD_STORE_RECORD_OK);
-    CHECK(od_store_records_reset_begin(&records, inv, count) == OD_STORE_RECORD_OK);
-    od_store_reset_app_release();
-    keep();
-    CHECK(!legacy_reaches_module());
-    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_QUARANTINED);
-    CHECK(module_untouched());
-
-    CASE("records that do not block the module leave legacy access alone");
-    board();
-    (void)adopt(OD_STORE_NORDIC_CARRIER_ID);
-    CHECK(od_store_reset_app_acquire());
-    od_store_reset_app_release();
-    CHECK(legacy_reaches_module());
-    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_READ_ONLY &&
-          (m.flags & OD_STORE_FLAG_SLOT_LIST) != 0u);
 }
 
 static void exclusion(void)
@@ -1025,7 +1060,7 @@ static void exclusion(void)
 
 int main(void)
 {
-    residue_from_the_older_layout();
+    marks();
     unadopted_offers_adopt_only();
     adoption();
     uploads_land_on_the_addressed_part_only();
@@ -1035,7 +1070,6 @@ int main(void)
     erases();
     displays();
     factory_reset();
-    quarantine();
     exclusion();
     return OD_CHECK_REPORT("nordic_store_qualified");
 }

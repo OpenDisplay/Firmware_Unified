@@ -23,6 +23,7 @@
 #include "od_hal_spi.h"
 #include "od_store.h"
 #include "od_slot_hint.h"
+#include "od_store_mark.h"
 
 #ifndef OD_IMGSTORE_GROUPS
 #define OD_IMGSTORE_GROUPS 0
@@ -77,11 +78,13 @@ bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 bool od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                                 uint32_t slot_payload_max, bool observe_legacy);
 #if OD_CAP_STORE_INITIALIZE
-/* Owner-confirmed initialization (protocol 12.3): erase and read back the superblock sector and
- * every slot header sector, publish the prefix once and read it back, then mount only that layout.
- * Whatever the medium held is discarded. False leaves nothing mounted. */
+/* Owner-confirmed initialization (protocols 12.3 and 13.2): erase and read back the format
+ * sector and every slot header sector, publish the prefix once and read it back, program mark
+ * into the first mark page and read it back, then mount only that layout. Whatever the medium
+ * held is discarded. A SCRUB erases the rest of the image region beforehand. False leaves
+ * nothing mounted. */
 bool od_imgstore_initialize(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
-                            uint32_t slot_payload_max);
+                            uint32_t slot_payload_max, const uint8_t mark[OD_STORE_MARK_SIZE]);
 #endif
 #endif
 
@@ -281,7 +284,8 @@ bool od_imgstore_ctx_mount(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t ident
 #if OD_CAP_STORE_INITIALIZE
 /* As od_imgstore_initialize(), for the context's route. */
 bool od_imgstore_ctx_initialize(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t identity_crc,
-                                uint32_t slot_payload_max, bool write_once);
+                                uint32_t slot_payload_max, bool write_once,
+                                const uint8_t mark[OD_STORE_MARK_SIZE]);
 #endif
 /* Finish or abort active operations first. The board owns the NOR lifecycle. */
 bool od_imgstore_ctx_unmount(od_imgstore_ctx_t *ctx);

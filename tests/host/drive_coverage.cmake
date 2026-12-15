@@ -258,7 +258,7 @@ add_library(od_shared_silabs_store_write STATIC ${OD_SHARED_SOURCES}
 target_include_directories(od_shared_silabs_store_write PUBLIC ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_shared_silabs_store_write PUBLIC ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2
     OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1
-    OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1)
+    OD_STORE_FACTORY_RESET=1)
 add_executable(od_drive_cmd_store_write_test drive_cmd_test.c od_log_test_stub.c imgstore_app_test_stub.c
     ${OD_SHARED_CORE}/od_cmd_drive.c ${OD_SHARED_CORE}/od_drive_rect.c ${OD_SHARED_CORE}/od_cmd_spi_raw.c
     ${OD_SHARED_CORE}/od_epd_cfg.c ${OD_SHARED_CORE}/od_epd.c ${OD_SHARED_CORE}/od_epd_lut.c ${OD_SHARED_CORE}/od_cfg_index.c)

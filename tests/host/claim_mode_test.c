@@ -22,8 +22,11 @@
 #include "od_sec2_wire.h"
 #include "od_txq.h"
 #if OD_STORE_FACTORY_RESET
+#include "od_flash_nor.h"
+#include "od_store_inventory_app.h"
 #include "od_store_reset.h"
-enum { LEGACY, EXCLUDED, MISSING, FOREIGN, EXTRA, STORE_COUNT };
+enum { MODULE, CARRIER, CARD, STORE_COUNT };
+enum { STORE_SECTORS = 3 };
 #endif
 
 #include <stdio.h>
@@ -62,9 +65,7 @@ struct storage {
     uint8_t       slideshow[64];
 #endif
 #if OD_STORE_FACTORY_RESET
-    uint32_t      evidence_len;
-    uint8_t       evidence[OD_STORE_RECORD_BYTES];
-    uint8_t       store_bytes[STORE_COUNT][4];
+    uint8_t       store_bytes[STORE_COUNT][STORE_SECTORS];
 #endif
 };
 static struct storage g_st;
@@ -72,8 +73,8 @@ static struct storage g_st;
 static bool g_slideshow_erase_fails;
 #endif
 #if OD_STORE_FACTORY_RESET
-static bool g_check_store_report;
-static void require_finished_store_report(void);
+static bool g_check_stores;
+static void require_stores_erased(void);
 #endif
 
 /* Power-cut injection: the mutation numbered g_cut_at (0-based) does not happen, and nothing
@@ -129,8 +130,8 @@ int od_hal_nvs_slideshow_write(const void *record, uint32_t len)
 int od_hal_nvs_slideshow_erase(void)
 {
 #if OD_STORE_FACTORY_RESET
-    if (g_check_store_report && !g_dead && g_st.slideshow_len != 0u) {
-        require_finished_store_report();
+    if (g_check_stores && !g_dead && g_st.slideshow_len != 0u) {
+        require_stores_erased();
         CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present);
     }
 #endif
@@ -173,9 +174,6 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 }
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
-#if OD_STORE_FACTORY_RESET
-    if (id == OD_HAL_SECRET_KEY) require_finished_store_report();
-#endif
     if (id == OD_HAL_SECRET_KEY && g_erase_fail_key > 0) {
         --g_erase_fail_key;
         return false;
@@ -206,9 +204,6 @@ int od_hal_nvs_read(uint32_t off, void *buf, uint32_t len)
 }
 int od_hal_nvs_write(const void *rec, uint32_t len)
 {
-#if OD_STORE_FACTORY_RESET
-    require_finished_store_report();
-#endif
     if (!mutate()) { return OD_HAL_NVS_EIO; }
     if (g_config_write_failures != 0u) {
         --g_config_write_failures;
@@ -222,7 +217,7 @@ int od_hal_nvs_write(const void *rec, uint32_t len)
 int od_hal_nvs_erase(void)
 {
 #if OD_STORE_FACTORY_RESET
-    require_finished_store_report();
+    require_stores_erased();
 #endif
     if (!mutate()) { return OD_HAL_NVS_EIO; }
     ++g_config_erase_calls;
@@ -467,7 +462,7 @@ static void wipe_device(void)
     g_erase_fail_buttons = 0u;
     g_image_failures = g_config_failures = g_config_write_failures = 0u;
 #if OD_STORE_FACTORY_RESET
-    g_check_store_report = false;
+    g_check_stores = false;
 #endif
     g_image_calls = g_config_erase_calls = g_warning_draws = 0u;
     g_marker_writes_before_fail = -1;
@@ -1169,12 +1164,6 @@ static void test_power_cut_everywhere(void)
     {
         struct od_fr_marker m = { .stage = OD_FR_STAGE_DRAW, .draw_attempts = 2u };
         uint8_t r[OD_FR_OS2R_LEN];
-#if OD_STORE_FACTORY_RESET
-        bool incomplete;
-        CHECK(od_store_reset_begin() == OD_STORE_RECORD_OK);
-        CHECK(od_store_reset_finish(false, true, &incomplete) == OD_STORE_RECORD_OK);
-        CHECK(!incomplete);
-#endif
         od_fr_marker_encode(&m, r);
         CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, r, sizeof r));
     }
@@ -1336,6 +1325,7 @@ static void test_image_retries(void)
         CHECK(g_image_calls <= OD_FR_MAX_ERASE_FAILS && g_warning_draws <= 1u);
     }
 }
+#endif
 
 static void test_marker_codec(void)
 {
@@ -1383,9 +1373,6 @@ static void test_marker_codec(void)
     od_fr_marker_encode(&m, r);
     CHECK(!od_fr_marker_decode(r, &o));
 }
-
-
-#endif
 
 /* ------------------------------------------------------------- MSD in every state --- */
 
@@ -2500,81 +2487,13 @@ static void test_quarantine(void)
 #if OD_STORE_FACTORY_RESET
 #include "claim_store_reset_test.inc"
 
-static void test_qualified_reset_marker_codec(void)
-{
-    CASE("qualified decoder validates marker stage, version and checksum");
-    const struct {
-        uint8_t stage;
-        uint8_t version;
-        bool bad_crc;
-        bool valid;
-    } vectors[] = {
-        { 5u, 3u, false, true },
-        { 5u, 2u, false, false },
-        { 6u, 3u, false, false },
-        { 1u, 4u, false, false },
-        { 1u, 3u, true, false },
-    };
-    for (size_t i = 0; i < sizeof vectors / sizeof vectors[0]; ++i) {
-        const struct od_fr_marker marker = {.stage = vectors[i].stage};
-        struct od_fr_marker decoded = {0};
-        uint8_t bytes[OD_FR_OS2R_LEN];
-        od_fr_marker_encode(&marker, bytes);
-        bytes[4] = vectors[i].version;
-        uint32_t crc = od_config_store_crc32(bytes, 8u);
-        if (vectors[i].bad_crc) crc ^= 1u;
-        for (unsigned byte = 0; byte < 4u; ++byte) {
-            bytes[8u + byte] = (uint8_t)(crc >> (8u * byte));
-        }
-        CHECK(od_fr_marker_decode(bytes, &decoded) == vectors[i].valid);
-        if (vectors[i].valid) CHECK(decoded.stage == marker.stage && !decoded.legacy);
-    }
-}
-
-static void test_legacy_reset_marker_with_pattern_enabled(void)
-{
-    CASE("legacy pending marker suppresses a counted reset with the pattern enabled");
-    setup_store_reset();
-    const struct od_fr_marker marker = {.stage = OD_FR_STAGE_SCRUB, .legacy = true};
-    uint8_t marker_bytes[OD_FR_OS2R_LEN];
-    od_fr_marker_encode(&marker, marker_bytes);
-    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, marker_bytes, sizeof marker_bytes));
-    const struct od_sec2_state_rec history = {OD_SEC2_OS2S_MIGRATED, OD_FR_PATTERN_SHORT_BOOTS, 1u};
-    uint8_t history_bytes[OD_SEC2_OS2S_LEN];
-    od_sec2_os2s_encode(&history, history_bytes);
-    CHECK(od_hal_secret_write(OD_HAL_SECRET_STATE, history_bytes, sizeof history_bytes));
-    const struct storage before = g_st;
-    static const uint8_t released[] = {0u};
-    g_pin_trace = released;
-    g_pin_n = 1u;
-    g_pin_i = 0u;
-    boot(OD_HAL_RESET_POWER_ON);
-    g_pin_trace = NULL;
-    CHECK(g_parsed_present && (g_parsed.flags & OD_SECURITY_FLAG_NO_RESET_PATTERN) == 0u);
-    CHECK(od_claim_cause_counted(g_rep.cause) && g_rep.short_boots == OD_FR_PATTERN_SHORT_BOOTS);
-    CHECK(g_rep.pattern == OD_PATTERN_NONE && g_rep.reset_locked && g_reboots == 0u);
-    CHECK(memcmp(&g_st, &before, sizeof before) == 0);
-    CHECK(probes == 0u && writes == 0u);
-}
 #endif
 
 #if OD_STORE_FACTORY_RESET && OD_STORE_SLIDESHOW
 static void test_store_reset_slideshow(void)
 {
-    CASE("refused store inventory preserves the owner and playback preference");
-    setup_store_reset();
-    od_claim_app_config_changed();
-    save_slideshow_preference();
-    inventory_failure = true;
-    const struct storage before = g_st;
-    CHECK(od_fr_start() == OD_FR_NONE);
-    CHECK(memcmp(&before, &g_st, sizeof before) == 0);
-    CHECK(!od_fr_pending(NULL) && probes == 0u && writes == 0u);
-
-    CASE("reset cuts preserve playback preference until store outcomes and key deletion are durable");
+    CASE("the playback preference is erased only after the fixed stores");
     int total = 0;
-    bool cut_before_config_clear = false;
-    bool cut_during_store_reset = false;
     for (int cut = -1; cut < total; ++cut) {
         setup_store_reset();
         od_claim_app_config_changed();
@@ -2594,20 +2513,7 @@ static void test_store_reset_slideshow(void)
         g_dead = false;
         g_cut_at = -1;
         locked = false;
-
-        od_store_records_t records = {0};
-        const od_store_record_report_t report = load_report(&records);
-        if ((report.flags & OD_STORE_REPORT_IN_PROGRESS) != 0u) {
-            CHECK(g_st.slideshow_len != 0u && g_st.rec_present);
-            CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
-            cut_during_store_reset = true;
-        }
-        if (g_st.slideshow_len == 0u) {
-            require_finished_store_report();
-            CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present);
-            cut_before_config_clear |= g_st.rec_present;
-        }
-
+        pinned = -1;
         (void)od_fr_resume();
         if (g_st.sec[OD_HAL_SECRET_KEY].present) {
             CHECK(g_st.rec_present && g_st.slideshow_len != 0u);
@@ -2616,7 +2522,6 @@ static void test_store_reset_slideshow(void)
             CHECK(g_st.slideshow_len == 0u);
         }
     }
-    CHECK(cut_during_store_reset && cut_before_config_clear);
 }
 #endif
 
@@ -2643,15 +2548,13 @@ int main(void)
     test_reset_slideshow_erase_failure();
 #endif
     test_reset_button_record();
+    test_marker_codec();
 #if OD_STORE_FACTORY_RESET
     run_store_reset_tests();
-    test_qualified_reset_marker_codec();
-    test_legacy_reset_marker_with_pattern_enabled();
 #if OD_STORE_SLIDESHOW
     test_store_reset_slideshow();
 #endif
 #else
-    test_marker_codec();
     test_image_retries();
 #endif
     printf("claim_mode: %u checks, %u failures\n", g_checks, g_failures);

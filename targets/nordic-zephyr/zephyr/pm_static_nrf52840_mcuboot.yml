@@ -56,10 +56,10 @@ settings_storage:
   size: 0x7000
   region: flash_primary
 
-# Store evidence (0xF0000, two 4 kB copies) and the slideshow preference (0xF2000, two 4 kB
-# copies) for the qualified-store test build: kept out of settings_storage, which the claim purge
-# and SMP storage erase rewrite whole, and inside the span the Adafruit bootloader preserves
-# across a serial DFU. src/od_hal_nvs_records.c owns the format.
+# The slideshow preference (0xF2000, two 4 kB copies) for the qualified-store test build; the
+# first 8 kB is unused. Kept out of settings_storage, which the claim purge and SMP storage erase
+# rewrite whole, and inside the span the Adafruit bootloader preserves across a serial DFU.
+# src/od_hal_nvs_records.c owns the format.
 od_records:
   address: 0xF0000
   size: 0x4000

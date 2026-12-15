@@ -522,6 +522,9 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_CAP_IMGSTORE
     if (slot != OD_FLASH_ARM_NONE) {
         if (slot < 0 ||
+#if OD_CAP_STORE_ADOPT
+            !od_cmd_flash_owner_allows(&ctx->rp, ctx->was_protected) ||
+#endif
 #if OD_IMGSTORE_GROUPS
             !od_named_allows_ordinary((uint8_t)slot) ||
 #endif

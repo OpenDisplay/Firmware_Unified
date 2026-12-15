@@ -68,14 +68,8 @@
 #ifndef OD_CAP_STORE_INVENTORY
 #define OD_CAP_STORE_INVENTORY 0
 #endif
-#ifndef OD_CAP_STORE_RESET_REPORT
-#define OD_CAP_STORE_RESET_REPORT 0
-#endif
 #if OD_CAP_STORE_INVENTORY && !OD_STORE_REGISTRY
 #error "Store inventory requires a store registry"
-#endif
-#if OD_CAP_STORE_RESET_REPORT && !OD_CAP_STORE_INVENTORY
-#error "Store reset reporting requires store inventory"
 #endif
 #ifndef OD_CAP_STORE_DISPLAY
 #define OD_CAP_STORE_DISPLAY 0
@@ -84,17 +78,13 @@
 #error "Qualified display requires store inventory"
 #endif
 
-/* Durable store identity and reset evidence; requires a reset-surviving NVS object. */
-#ifndef OD_STORE_RECORDS
-#define OD_STORE_RECORDS 0
-#endif
-
-/* Physical reset coordinator. Requires proof and scrub adapters for each approved route. */
+/* Factory reset erases every fixed raw store in the registry (protocol 13.4). Requires an erase
+ * adapter for each approved raw route. */
 #ifndef OD_STORE_FACTORY_RESET
 #define OD_STORE_FACTORY_RESET 0
 #endif
-#if OD_STORE_FACTORY_RESET && !OD_STORE_RECORDS
-#error "Multi-store factory reset requires durable store records"
+#if OD_STORE_FACTORY_RESET && !OD_CAP_STORE_INVENTORY
+#error "Store factory reset requires store inventory"
 #endif
 /* Explicit owner adoption requires qualified inventory and durable physical reset.
  * OD_SEC2 defaults to 1 in od_cfg_policy.h. */
@@ -125,16 +115,6 @@
 #endif
 #if OD_CAP_STORE_WRITE && !OD_CAP_STORE_ADOPT
 #error "Qualified uploads require store adoption"
-#endif
-#ifndef OD_CAP_STORE_RESET_RETRY
-#define OD_CAP_STORE_RESET_RETRY 0
-#endif
-#ifndef OD_CAP_STORE_RETIRE
-#define OD_CAP_STORE_RETIRE 0
-#endif
-#if (OD_CAP_STORE_RESET_RETRY || OD_CAP_STORE_RETIRE) && \
-    (!OD_STORE_FACTORY_RESET || !OD_CAP_STORE_RESET_REPORT)
-#error "Store reset recovery actions require physical reset and durable reporting"
 #endif
 
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and

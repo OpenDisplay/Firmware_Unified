@@ -1,47 +1,44 @@
-/* INITIALIZE over the fake NOR. The format hook models the target's SECTION 12 sequence with a
- * one-byte route recovery record; the durable store record is the real F7 journal used by
- * adoption. A cut stops the sequence at the named step, as a power loss would. Refusal codes
- * follow initialization_refusals in opendisplay-protocol/tests/store_vectors.json. */
-
-#include "od_config_store.h"
+/* INITIALIZE over the fake NOR. The format hook models the target's sequence: an optional scrub
+ * of the whole region, then the format sector, the slot headers, the layout prefix and the mark
+ * in page 1 of the format sector. A cut stops the sequence at the named step, as a power loss
+ * would; reboot requalifies from the medium alone. Refusal codes follow initialization_refusals
+ * in opendisplay-protocol/tests/store_vectors.json. */
 
 enum init_cut {
     INIT_NO_CUT,
-    INIT_CUT_CLEARING,   /* CLEARING not durable: no erase */
-    INIT_CUT_BEFORE_ERASE, /* CLEARING durable, nothing erased */
-    INIT_CUT_ERASE,      /* after the first erase */
-    INIT_CUT_PUBLISHING, /* all erased, PUBLISHING not durable */
-    INIT_CUT_PREFIX,     /* prefix programmed, record still PUBLISHING */
-    INIT_CUT_CLEAR,      /* record clear failed */
-    INIT_CUT_COMMIT,     /* layout verified, adopted record not committed */
-    INIT_CUT_AFTER_COMMIT, /* adopted record committed, readback failed */
+    INIT_CUT_SCRUB,   /* scrub requested: after its first erase */
+    INIT_CUT_FORMAT,  /* format sector erased, nothing programmed */
+    INIT_CUT_HEADERS, /* format and header sectors erased */
+    INIT_CUT_PREFIX,  /* layout prefix programmed, no mark */
+    INIT_CUT_MARK,    /* mark programmed, readback failed */
     INIT_CUT_END
 };
 
 enum {
     INIT_ID = 7u,
     INIT_HEADERS = 2u,
-    INIT_LAYOUT = 2u,
-    INIT_RECORD_CLEAN = 0u,
-    INIT_RECORD_CLEARING = 1u,
-    INIT_RECORD_PUBLISHING = 2u,
+    INIT_BIND = 0x494E4954u,
     INIT_REGION_BYTES = (1u + INIT_HEADERS) * OD_NOR_SECTOR_SIZE,
-    INIT_REQUEST_SIZE = 13u,
+    INIT_REQUEST_SIZE = 14u,
     INIT_SECTOR_EVIDENCE = 16u,
+    INIT_MARK_ADDR = OD_STORE_MARK_PAGE_FIRST * OD_STORE_MARK_PAGE_SIZE,
+    /* A payload sector past the layout sectors: only a scrub erases it. */
+    INIT_PAYLOAD_ADDR = 5u * OD_NOR_SECTOR_SIZE,
 };
 
-static od_store_evidence_t s_init_evidence;
 static enum init_cut s_init_cut;
-static uint8_t s_init_record, s_init_open_error, s_init_recheck_error;
-static uint32_t s_init_retire_bytes, s_init_commit_bytes;
-static bool s_init_recheck_new_session, s_init_recheck_claim_mode, s_init_recovery_full;
+static uint8_t s_init_open_error, s_init_recheck_error;
+static bool s_init_recheck_new_session, s_init_recheck_claim_mode, s_init_scrub;
 static unsigned s_init_opens, s_init_rechecks, s_init_formats, s_init_finishes;
-static uint64_t s_init_nonce;
+static uint64_t s_init_nonce, s_init_live_nonce;
 static bool s_init_invalidated;
 static uint8_t s_init_region[INIT_REGION_BYTES];
-/* What the current evidence binding stands for: the inspected format sector and the route's
- * recovery record. */
-static uint8_t s_init_bound_sector[INIT_SECTOR_EVIDENCE], s_init_bound_record;
+static uint8_t s_init_medium[OD_STORE_MARK_ID_SIZE];
+/* The format sector bytes the current evidence binding stands for. */
+static uint8_t s_init_bound_sector[INIT_SECTOR_EVIDENCE];
+
+static const uint8_t s_init_prefix[32] = { 'I', 'D', 'I', 'S', 2u, INIT_HEADERS, 0u, 0u,
+                                          0x00u, 0x10u, 0u, 0u, 0x5Au, 0xA5u, 0x5Au, 0xA5u };
 
 /* A foreign format sector over existing header bytes. */
 static void write_foreign_region(void)
@@ -53,8 +50,21 @@ static void write_foreign_region(void)
     memcpy(s_init_region, s_nor, sizeof s_init_region);
 }
 
-static const uint8_t s_init_prefix[32] = { 'I', 'D', 'I', 'S', 2u, INIT_HEADERS, 0u, 0u,
-                                          0x00u, 0x10u, 0u, 0u, 0x5Au, 0xA5u, 0x5Au, 0xA5u };
+/* An earlier layout this device adopted: its prefix differs in the layout byte, and page 1
+ * holds this device's mark for the same medium. Returns that mark's nonce. */
+static uint64_t write_old_layout(void)
+{
+    uint8_t mark[OD_STORE_MARK_SIZE];
+    uint64_t nonce = 0u;
+    memset(s_nor, 0xFF, INIT_REGION_BYTES);
+    memcpy(s_nor, s_init_prefix, sizeof s_init_prefix);
+    s_nor[4] = 1u;
+    CHECK(od_store_mark_new(s_init_medium, INIT_BIND, mark, &nonce));
+    memcpy(s_nor + INIT_MARK_ADDR, mark, sizeof mark);
+    s_nor[OD_NOR_SECTOR_SIZE] = 0x42u;
+    memcpy(s_init_region, s_nor, sizeof s_init_region);
+    return nonce;
+}
 
 /* The adapter retires a proof it can no longer stand behind; INFO then issues a new one. */
 static void retire_init_proof(void)
@@ -72,27 +82,15 @@ uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t
         return s_init_open_error;
     }
     if (s_init_open_error == OD_ERR_STORE_STALE ||
-        memcmp(s_nor, s_init_bound_sector, sizeof s_init_bound_sector) != 0 ||
-        s_init_record != s_init_bound_record) {
+        memcmp(s_nor, s_init_bound_sector, sizeof s_init_bound_sector) != 0) {
         retire_init_proof();
         return OD_ERR_STORE_STALE;
     }
     s_adopt_held = true;
     s_adopt_verified = false;
-    *out = (od_store_initialize_lease_t){
-        .records = &s_adopt_records, .evidence = s_init_evidence, .next_proof = proof + 1u,
-    };
+    *out = (od_store_initialize_lease_t){ .bind = INIT_BIND, .next_proof = proof + 1u };
+    memcpy(out->medium, s_init_medium, sizeof out->medium);
     return 0u;
-}
-
-bool od_store_initialize_app_reserve(const od_store_binding_t *binding, uint32_t retire_bytes,
-                                     uint32_t commit_bytes)
-{
-    CHECK(s_adopt_held && binding->id == INIT_ID && commit_bytes != 0u);
-    s_init_retire_bytes = retire_bytes;
-    s_init_commit_bytes = commit_bytes;
-    return !s_init_recovery_full && s_adopt_nvs_room >= retire_bytes &&
-           s_adopt_nvs_room - retire_bytes >= commit_bytes;
 }
 
 uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint64_t proof)
@@ -111,42 +109,52 @@ uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint6
 }
 
 uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
-                                       const od_store_initialize_lease_t *lease)
+                                       const od_store_initialize_lease_t *lease, bool scrub,
+                                       const uint8_t mark[OD_STORE_MARK_SIZE])
 {
-    CHECK(s_adopt_held && s_adopt_verified && binding->id == INIT_ID &&
-          lease->evidence.layout == INIT_LAYOUT && s_init_record == INIT_RECORD_CLEAN);
+    od_store_mark_t decoded;
+    uint8_t device[OD_STORE_MARK_ID_SIZE];
+
+    CHECK(s_adopt_held && s_adopt_verified && binding->id == INIT_ID && binding->offset == 0u);
+    CHECK(memcmp(lease->medium, s_init_medium, sizeof s_init_medium) == 0 &&
+          lease->bind == INIT_BIND);
+    CHECK(od_store_mark_decode(mark, &decoded) && decoded.nonce != 0u &&
+          memcmp(decoded.medium, lease->medium, sizeof decoded.medium) == 0 &&
+          decoded.bind == lease->bind);
+    od_store_mark_device(device);
+    CHECK(memcmp(decoded.device, device, sizeof device) == 0);
     ++s_init_formats;
+    s_init_scrub = scrub;
     const bool awake = s_awake;
     uint8_t error = OD_ERR_STORE_IO;
     s_awake = true;
-    if (s_init_cut == INIT_CUT_CLEARING) {
-        goto cleanup;
-    }
-    s_init_record = INIT_RECORD_CLEARING;
-    if (s_init_cut == INIT_CUT_BEFORE_ERASE) {
-        goto cleanup;
-    }
-    for (uint32_t i = 0u; i <= INIT_HEADERS; ++i) {
-        CHECK(od_flash_nor_erase_sector_sync(binding->offset + i * OD_NOR_SECTOR_SIZE, 400u));
-        if (s_init_cut == INIT_CUT_ERASE) {
-            goto cleanup;
+    if (scrub) {
+        for (uint32_t addr = 0u; addr < binding->length; addr += OD_NOR_SECTOR_SIZE) {
+            CHECK(od_flash_nor_erase_sector_sync(addr, 400u));
+            if (s_init_cut == INIT_CUT_SCRUB) {
+                goto cleanup;
+            }
         }
     }
-    if (s_init_cut == INIT_CUT_PUBLISHING) {
+    CHECK(od_flash_nor_erase_sector_sync(0u, 400u));
+    if (s_init_cut == INIT_CUT_FORMAT) {
         goto cleanup;
     }
-    s_init_record = INIT_RECORD_PUBLISHING;
-    CHECK(od_flash_nor_program_page_sync(binding->offset, s_init_prefix, sizeof s_init_prefix, 10u));
-    if (s_init_cut == INIT_CUT_PREFIX || s_init_cut == INIT_CUT_CLEAR) {
+    for (uint32_t i = 1u; i <= INIT_HEADERS; ++i) {
+        CHECK(od_flash_nor_erase_sector_sync(i * OD_NOR_SECTOR_SIZE, 400u));
+    }
+    if (s_init_cut == INIT_CUT_HEADERS) {
         goto cleanup;
     }
-    s_init_record = INIT_RECORD_CLEAN;
+    CHECK(od_flash_nor_program_page_sync(0u, s_init_prefix, sizeof s_init_prefix, 10u));
+    if (s_init_cut == INIT_CUT_PREFIX) {
+        goto cleanup;
+    }
+    CHECK(od_flash_nor_program_page_sync(INIT_MARK_ADDR, mark, OD_STORE_MARK_SIZE, 10u));
+    if (s_init_cut == INIT_CUT_MARK) {
+        goto cleanup;
+    }
     error = 0u;
-    if (s_init_cut == INIT_CUT_COMMIT) {
-        s_adopt_fault = ADOPT_CUT_BEFORE_COMMIT;
-    } else if (s_init_cut == INIT_CUT_AFTER_COMMIT) {
-        s_adopt_fault = ADOPT_CUT_AFTER_COMMIT;
-    }
 
 cleanup:
     s_awake = awake;
@@ -160,11 +168,11 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
     ++s_init_finishes;
     s_init_nonce = nonce;
     s_init_invalidated = invalidate;
-    s_adopt_fault = ADOPT_NO_CUT;
     if (invalidate || nonce != 0u) {
         retire_init_proof();
     }
     if (nonce != 0u) {
+        s_init_live_nonce = nonce;
         s_inventory_raw.state = OD_STORE_STATE_AVAILABLE;
         s_inventory_raw.flags = OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_ADOPTED;
         s_inventory_raw.slot_count = INIT_HEADERS;
@@ -175,12 +183,11 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
     s_adopt_held = false;
 }
 
-/* Bind a fresh proof to the format sector and recovery record as they read now. */
+/* Bind a fresh proof to the format sector as it reads now. */
 static void bind_init_evidence(void)
 {
     ++s_inventory_raw.proof;
     memcpy(s_init_bound_sector, s_nor, sizeof s_init_bound_sector);
-    s_init_bound_record = s_init_record;
 }
 
 /* Rediscovery of an unusable raw layout that the board approves for initialization. */
@@ -192,12 +199,9 @@ static void describe_initializable(uint8_t state)
     s_inventory_raw.slot_count = 0u;
 }
 
-static bool sector_is(uint32_t offset, const uint8_t *prefix, size_t prefix_len)
+static bool erased_bytes(uint32_t offset, uint32_t len)
 {
-    if (prefix_len != 0u && memcmp(s_nor + offset, prefix, prefix_len) != 0) {
-        return false;
-    }
-    for (size_t i = prefix_len; i < OD_NOR_SECTOR_SIZE; ++i) {
+    for (uint32_t i = 0u; i < len; ++i) {
         if (s_nor[offset + i] != 0xFFu) {
             return false;
         }
@@ -205,47 +209,47 @@ static bool sector_is(uint32_t offset, const uint8_t *prefix, size_t prefix_len)
     return true;
 }
 
-/* Reboot and read-only requalification as a target adapter performs it: SECTION 12 retires a
- * recovery record only over a blank or published format sector, any other interrupted record
- * keeps the store offline, and the durable store record decides adoption. */
-static void requalify_after_reboot(const od_store_evidence_t *proven)
+/* The nonce of a valid mark of this device for this medium in page 1, or zero. */
+static uint64_t init_page_mark(void)
+{
+    od_store_mark_t mark;
+    uint8_t device[OD_STORE_MARK_ID_SIZE];
+    od_store_mark_device(device);
+    if (!od_store_mark_page_holds(s_nor + INIT_MARK_ADDR, s_nor + INIT_MARK_ADDR) ||
+        !od_store_mark_decode(s_nor + INIT_MARK_ADDR, &mark) ||
+        memcmp(mark.device, device, sizeof device) != 0 ||
+        memcmp(mark.medium, s_init_medium, sizeof s_init_medium) != 0 || mark.bind != INIT_BIND) {
+        return 0u;
+    }
+    return mark.nonce;
+}
+
+/* Reboot and read-only requalification as a target adapter performs it: the format sector
+ * decides the state, and a valid mark of this device beside a layout decides adoption. */
+static void requalify_after_reboot(void)
 {
     od_store_inventory_invalidate_bindings();
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
-    CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-    const bool blank = sector_is(0u, NULL, 0u);
-    const bool published = sector_is(0u, s_init_prefix, sizeof s_init_prefix);
-    if (s_init_record != INIT_RECORD_CLEAN && (blank || published)) {
-        s_init_record = INIT_RECORD_CLEAN;
-    }
     bind_init_evidence();
-    s_inventory_raw.flags = 0u;
+    const bool ours = memcmp(s_nor, s_init_prefix, 4u) == 0 &&
+                      memcmp(s_nor + 5u, s_init_prefix + 5u, sizeof s_init_prefix - 5u) == 0;
+    s_init_live_nonce = ours ? init_page_mark() : 0u;
     s_inventory_raw.slot_count = 0u;
-    s_inventory_raw.state = OD_STORE_STATE_QUARANTINED;
-    if (s_init_record != INIT_RECORD_CLEAN) {
-        return;
-    }
-    if (published) {
-        switch (od_store_records_lookup(&s_adopt_records, proven, NULL)) {
-        case OD_STORE_RECORD_ADOPTED:
-            s_inventory_raw.state = OD_STORE_STATE_AVAILABLE;
-            s_inventory_raw.flags = OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_ADOPTED;
-            s_inventory_raw.slot_count = INIT_HEADERS;
-            break;
-        case OD_STORE_RECORD_UNADOPTED:
-            s_inventory_raw.state = OD_STORE_STATE_READ_ONLY;
-            s_inventory_raw.flags = OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_ADOPT;
-            s_inventory_raw.slot_count = INIT_HEADERS;
-            break;
-        default:
-            break;
-        }
-        return;
-    }
-    uint32_t retire_bytes, commit_bytes;
-    if (od_store_records_initialize_check(&s_adopt_records, proven, &retire_bytes,
-                                          &commit_bytes) == OD_STORE_RECORD_OK) {
-        s_inventory_raw.state = blank ? OD_STORE_STATE_BLANK : OD_STORE_STATE_FOREIGN;
+    if (erased_bytes(0u, OD_NOR_SECTOR_SIZE)) {
+        s_inventory_raw.state = OD_STORE_STATE_BLANK;
+        s_inventory_raw.flags = OD_STORE_FLAG_INITIALIZE;
+    } else if (ours && s_nor[4] == s_init_prefix[4]) {
+        s_inventory_raw.state = s_init_live_nonce != 0u ? OD_STORE_STATE_AVAILABLE
+                                                        : OD_STORE_STATE_READ_ONLY;
+        s_inventory_raw.flags = OD_STORE_FLAG_SLOT_LIST |
+                                (s_init_live_nonce != 0u ? OD_STORE_FLAG_ADOPTED
+                                                         : OD_STORE_FLAG_ADOPT);
+        s_inventory_raw.slot_count = INIT_HEADERS;
+    } else if (ours) {
+        s_inventory_raw.state = OD_STORE_STATE_INCOMPATIBLE;
+        s_inventory_raw.flags = OD_STORE_FLAG_INITIALIZE |
+                                (s_init_live_nonce != 0u ? OD_STORE_FLAG_ADOPTED : 0u);
+    } else {
+        s_inventory_raw.state = OD_STORE_STATE_FOREIGN;
         s_inventory_raw.flags = OD_STORE_FLAG_INITIALIZE;
     }
 }
@@ -270,12 +274,10 @@ static void refuse_init(const od_reply_t *rp, od_span_t request, uint8_t error)
     const uint8_t expected[] = { RESP_NACK, 0x58u, error, request.n > 2u ? request.p[2] : 0u };
     const unsigned erases = s_erase_attempts, programs = s_program_attempts;
     const unsigned writes = s_adopt_writes, formats = s_init_formats;
-    const uint8_t record = s_init_record;
     expect_store(rp, true, request, od_span_make(expected, sizeof expected));
     CHECK(!s_adopt_held && !s_inventory_open && s_erase_attempts == erases &&
           s_program_attempts == programs);
     CHECK(s_adopt_writes == writes && s_init_formats == formats && s_init_nonce == 0u);
-    CHECK(s_init_record == record);
     CHECK(memcmp(s_nor, s_init_region, sizeof s_init_region) == 0);
 }
 
@@ -286,31 +288,6 @@ static void expect_offer_held(const od_reply_t *rp, od_span_t request)
     s_mtu = 12u + 3u + OD_SEC2_D2H_OVERHEAD - 1u;
     refuse_init(rp, request, OD_ERR_STORE_MTU);
     s_mtu = 247u;
-}
-
-/* Replace the journal with one entry for old, adopted or not, then move its epoch when
- * nonzero. */
-static uint64_t init_journal(const od_store_evidence_t *old, bool adopt, uint64_t epoch)
-{
-    uint64_t nonce = 0u;
-    s_adopt_len = 0u;
-    s_adopt_held = s_adopt_verified = true;
-    CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-    CHECK((adopt ? od_store_records_adopt(&s_adopt_records, old, &nonce)
-                 : od_store_records_remember_legacy(&s_adopt_records, old)) == OD_STORE_RECORD_OK);
-    s_adopt_held = false;
-    if (epoch != 0u) {
-        for (unsigned i = 0u; i < 8u; ++i) {
-            s_adopt_blob[8u + i] = (uint8_t)(epoch >> (8u * i));
-        }
-        uint32_t crc = od_config_store_crc32_update(0u, s_adopt_blob, 16u);
-        crc = od_config_store_crc32_update(crc, s_adopt_blob + 20u, s_adopt_len - 20u);
-        for (unsigned i = 0u; i < 4u; ++i) {
-            s_adopt_blob[16u + i] = (uint8_t)(crc >> (8u * i));
-        }
-        CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-    }
-    return nonce;
 }
 
 /* The ACK for request is [06][id][new R]; returns the new R. */
@@ -342,15 +319,18 @@ static void test_initialize_offer_lifecycle(od_reply_t rp, char *init, od_span_t
     CHECK(s_inventory_snapshots == snapshots && s_init_opens == opens);
     expect_offer_held(&rp, frame);
 
-    CASE("a malformed attempt consumes the offer without consulting media");
+    CASE("a malformed attempt, a reserved option bit included, consumes the offer without media");
     static const char *const malformed[] = {
-        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88",         /* nine-byte body */
-        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x01\x00", /* trailing byte */
-        "\x00\x58\x06\xFF\x11\x22\x33\x44\x55\x66\x77\x88\x01",     /* reserved ID */
-        "\x00\x58\x06\x07\x00\x00\x00\x00\x00\x00\x00\x00\x01",     /* zero binding */
+        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88",             /* nine-byte body */
+        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x02",         /* ten-byte body */
+        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x02\x00\x00", /* trailing byte */
+        "\x00\x58\x06\xFF\x11\x22\x33\x44\x55\x66\x77\x88\x02\x00",     /* reserved ID */
+        "\x00\x58\x06\x07\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00",     /* zero binding */
+        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x02\x02",     /* reserved option */
+        "\x00\x58\x06\x07\x11\x22\x33\x44\x55\x66\x77\x88\x02\x81",     /* SCRUB + reserved */
         "\x00\x58\x06",
     };
-    static const size_t malformed_len[] = { 12u, 14u, 13u, 13u, 3u };
+    static const size_t malformed_len[] = { 12u, 13u, 15u, 14u, 14u, 14u, 14u, 3u };
     for (size_t i = 0u; i < sizeof malformed_len / sizeof malformed_len[0]; ++i) {
         init_offer(&rp, init);
         const unsigned before = s_inventory_snapshots;
@@ -360,13 +340,20 @@ static void test_initialize_offer_lifecycle(od_reply_t rp, char *init, od_span_t
     }
     static const uint8_t bad_states[] = {
         OD_STORE_STATE_ABSENT, OD_STORE_STATE_AVAILABLE, OD_STORE_STATE_READ_ONLY,
-        OD_STORE_STATE_QUARANTINED, OD_STORE_STATE_UNKNOWN, 0xFFu,
+        0x06u, OD_STORE_STATE_UNKNOWN, 0xFFu,
     };
     for (size_t i = 0u; i < sizeof bad_states; ++i) {
         init_offer(&rp, init);
         init[12] = (char)bad_states[i];
         refuse_init(&rp, frame, OD_ERR_STORE_MALFORMED);
         init[12] = OD_STORE_STATE_FOREIGN;
+        refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
+    }
+    for (unsigned bit = 1u; bit < 8u; ++bit) {
+        init_offer(&rp, init);
+        init[13] = (char)(1u << bit);
+        refuse_init(&rp, frame, OD_ERR_STORE_MALFORMED);
+        init[13] = 0;
         refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
     }
 
@@ -453,8 +440,7 @@ static void test_initialize_offer_lifecycle(od_reply_t rp, char *init, od_span_t
     od_store_initialize_cancel();
 }
 
-static void test_initialize_refusal_order(od_reply_t rp, char *init, od_span_t frame,
-                                          const od_store_evidence_t *proven)
+static void test_initialize_refusal_order(od_reply_t rp, char *init, od_span_t frame)
 {
     CASE("a reference already known stale refuses before ownership, even while busy");
     init_offer(&rp, init);
@@ -474,17 +460,6 @@ static void test_initialize_refusal_order(od_reply_t rp, char *init, od_span_t f
     s_init_open_error = 0u;
     CHECK(s_init_opens == opens + 1u);
     describe_initializable(OD_STORE_STATE_FOREIGN);
-
-    CASE("known recovery evidence refuses with RECOVERY before BUSY and leaves R current");
-    init_offer(&rp, init);
-    s_inventory_raw.state = OD_STORE_STATE_QUARANTINED;
-    s_init_open_error = OD_ERR_STORE_BUSY;
-    opens = s_init_opens;
-    refuse_init(&rp, frame, OD_ERR_STORE_RECOVERY);
-    CHECK(s_init_opens == opens);
-    s_init_open_error = 0u;
-    s_inventory_raw.state = OD_STORE_STATE_FOREIGN;
-    refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
 
     CASE("a temporarily unavailable medium with proven continuity leaves R current");
     init_offer(&rp, init);
@@ -551,43 +526,6 @@ static void test_initialize_refusal_order(od_reply_t rp, char *init, od_span_t f
     refuse_init(&rp, frame, OD_ERR_STORE_STALE);
     describe_initializable(OD_STORE_STATE_FOREIGN);
 
-    CASE("new recovery evidence under the lock invalidates R: route record, overlap, pending reset");
-    init_offer(&rp, init);
-    s_init_record = INIT_RECORD_CLEARING;
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    s_init_record = INIT_RECORD_CLEAN;
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    describe_initializable(OD_STORE_STATE_FOREIGN);
-    od_store_evidence_t neighbour = *proven;
-    neighbour.id = 0xFEu;
-    neighbour.start = proven->length - OD_NOR_SECTOR_SIZE;
-    neighbour.length = 2u * OD_NOR_SECTOR_SIZE;
-    (void)init_journal(&neighbour, false, 0u);
-    init_offer(&rp, init);
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    CHECK(s_init_invalidated);
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    describe_initializable(OD_STORE_STATE_FOREIGN);
-    s_adopt_len = 0u;
-    s_adopt_held = s_adopt_verified = true;
-    CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-    CHECK(od_store_records_reset_begin(&s_adopt_records, NULL, 0u) == OD_STORE_RECORD_OK);
-    s_adopt_held = false;
-    init_offer(&rp, init);
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    CHECK(s_init_invalidated);
-    s_adopt_len = 0u;
-    describe_initializable(OD_STORE_STATE_FOREIGN);
-
-    CASE("bounds that no longer match the approved region under the lock invalidate R");
-    init_offer(&rp, init);
-    s_init_evidence.length += OD_NOR_SECTOR_SIZE;
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    CHECK(s_init_invalidated);
-    s_init_evidence = *proven;
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    describe_initializable(OD_STORE_STATE_FOREIGN);
-
     CASE("a state other than expected_state is CONFLICT before an absent offer");
     init_offer(&rp, init);
     init[12] = OD_STORE_STATE_BLANK;
@@ -597,15 +535,10 @@ static void test_initialize_refusal_order(od_reply_t rp, char *init, od_span_t f
     refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
     CHECK(!s_init_invalidated);
 
-    CASE("an absent offer is CONFIRMATION before CAPACITY; CAPACITY precedes MTU");
-    s_adopt_nvs_room = 0u;
-    refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
-    init_offer(&rp, init);
+    CASE("an absent offer is CONFIRMATION before MTU");
     s_mtu = 12u + 3u + OD_SEC2_D2H_OVERHEAD - 1u;
-    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-    s_mtu = 247u;
-    s_adopt_nvs_room = UINT32_MAX;
     refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
+    s_mtu = 247u;
     init_offer(&rp, init);
     expect_offer_held(&rp, frame);
     refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
@@ -679,26 +612,19 @@ static void test_store_initialization(od_reply_t rp)
     const od_span_t frame = INIT_FRAME(init, INIT_REQUEST_SIZE);
     const od_store_binding_t *binding = od_store_registry_find(&s_inventory_registry, INIT_ID);
     CHECK(binding != NULL && binding->offset == 0u);
+    CHECK(INIT_PAYLOAD_ADDR + OD_NOR_SECTOR_SIZE <= binding->length);
     static uint8_t nor_before[sizeof s_nor];
     memcpy(nor_before, s_nor, sizeof nor_before);
 
+    memset(s_init_medium, 0x49, sizeof s_init_medium);
     write_foreign_region();
-    s_adopt_len = 0u;
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
     od_store_inventory_invalidate_bindings();
-    const od_store_evidence_t proven = {
-        .capacity = sizeof s_nor, .start = binding->offset, .length = binding->length,
-        .layout = INIT_LAYOUT, .identity = {0x49u, 0x4Eu}, .id = INIT_ID,
-        .backend = OD_STORE_BACKEND_RAW, .proven = true, .compatible = true,
-    };
-    s_init_evidence = proven;
     s_inventory_raw = (od_store_inventory_snapshot_t){
         .proof = 0x700u, .region_bytes = binding->length, .erase_bytes = OD_NOR_SECTOR_SIZE,
         .location = OD_STORE_LOCATION_MODULE,
     };
     describe_initializable(OD_STORE_STATE_FOREIGN);
     init[12] = OD_STORE_STATE_FOREIGN;
-    const unsigned erases = s_erase_attempts, programs = s_program_attempts;
     const unsigned saves = s_saves;
 
     CASE("only the owner's INFO offers INITIALIZE, with a read-only evidence binding");
@@ -714,36 +640,8 @@ static void test_store_initialization(od_reply_t rp)
     CHECK(s_init_opens == 1u && s_init_formats == 0u && s_init_finishes == 1u);
 
     test_initialize_offer_lifecycle(rp, init, frame);
-    test_initialize_refusal_order(rp, init, frame, &proven);
+    test_initialize_refusal_order(rp, init, frame);
     test_initialize_sd_and_adopted(rp, init, frame);
-
-    CASE("space for every durable write is proven before the first erase");
-    init_offer(&rp, init);
-    s_adopt_nvs_room = 0u;
-    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-    /* An empty journal needs no retirement and grows to its 20-byte header and one 48-byte
-     * entry. */
-    CHECK(s_init_retire_bytes == 0u && s_init_commit_bytes == 68u);
-    init_offer(&rp, init);
-    s_adopt_nvs_room = 67u;
-    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-    s_adopt_nvs_room = UINT32_MAX;
-    init_offer(&rp, init);
-    s_init_recovery_full = true;
-    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-    s_init_recovery_full = false;
-    s_adopt_held = s_adopt_verified = true;
-    CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-    for (uint8_t i = 0u; i < OD_STORE_RECORD_ACTIVE_MAX; ++i) {
-        od_store_evidence_t other = proven;
-        other.identity[0] = (uint8_t)(0x60u + i);
-        CHECK(od_store_records_remember_legacy(&s_adopt_records, &other) == OD_STORE_RECORD_OK);
-    }
-    s_adopt_held = false;
-    init_offer(&rp, init);
-    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-    s_adopt_len = 0u;
-    CHECK(s_erase_attempts == erases && s_program_attempts == programs && s_init_formats == 0u);
 
     CASE("a replaced medium at the final recheck refuses before any erase");
     init_offer(&rp, init);
@@ -756,10 +654,10 @@ static void test_store_initialization(od_reply_t rp)
     CASE("a session ending while the medium is re-proven refuses silently before the first write");
     init_offer(&rp, init);
     s_init_recheck_new_session = true;
-    const unsigned rechecks = s_init_rechecks, session_writes = s_adopt_writes;
+    const unsigned rechecks = s_init_rechecks, formats = s_init_formats;
     CHECK(send_store(&rp, true, frame) == OD_CMD_NACK && s_reply_calls == 0u);
     s_init_recheck_new_session = false;
-    CHECK(s_init_rechecks == rechecks + 1u && !s_adopt_held && s_adopt_writes == session_writes);
+    CHECK(s_init_rechecks == rechecks + 1u && !s_adopt_held && s_init_formats == formats);
     CHECK(memcmp(s_nor, s_init_region, sizeof s_init_region) == 0 && !s_init_invalidated);
 
     CASE("claim mode entered while the medium is re-proven refuses before the first write");
@@ -770,117 +668,81 @@ static void test_store_initialization(od_reply_t rp)
     s_inventory_claim_mode = false;
     CHECK(s_init_rechecks == rechecks + 2u && !s_init_invalidated);
 
-    CASE("a cut at each stage fails closed, reboot requalifies from media and records, and "
-         "an earlier incarnation's nonce never matches");
-    for (unsigned journal = 0u; journal < 2u; ++journal) {
-        for (s_init_cut = INIT_CUT_CLEARING; s_init_cut < INIT_CUT_END; ++s_init_cut) {
-            write_foreign_region();
-            s_init_record = INIT_RECORD_CLEAN;
-            s_adopt_len = 0u;
-            uint64_t old_nonce = 0u;
-            s_adopt_held = s_adopt_verified = true;
-            CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-            if (journal != 0u) {
-                /* A damaged region whose earlier adoption recorded the layout about to be
-                 * published again. */
-                CHECK(od_store_records_adopt(&s_adopt_records, &proven, &old_nonce) ==
-                      OD_STORE_RECORD_OK);
+    CASE("a cut at each step fails closed; reboot requalifies from the medium, and no earlier "
+         "mark survives the format sector erase");
+    for (unsigned adopted = 0u; adopted < 2u; ++adopted) {
+        for (s_init_cut = INIT_CUT_SCRUB; s_init_cut < INIT_CUT_END; ++s_init_cut) {
+            const uint64_t old_nonce = adopted != 0u ? write_old_layout() : 0u;
+            if (adopted == 0u) {
+                write_foreign_region();
             }
-            s_adopt_held = false;
-            describe_initializable(OD_STORE_STATE_FOREIGN);
-            init[12] = OD_STORE_STATE_FOREIGN;
+            requalify_after_reboot();
+            const uint8_t before = adopted != 0u ? OD_STORE_STATE_INCOMPATIBLE
+                                                 : OD_STORE_STATE_FOREIGN;
+            CHECK(s_inventory_raw.state == before && s_init_live_nonce == old_nonce);
+            init[12] = (char)before;
+            init[13] = s_init_cut == INIT_CUT_SCRUB ? OD_STORE_INITIALIZE_SCRUB : 0;
             init_offer(&rp, init);
-            const unsigned cut_erases = s_erase_attempts, cut_writes = s_adopt_writes;
+            const unsigned cut_erases = s_erase_attempts, cut_programs = s_program_attempts;
             const uint8_t io[] = { RESP_NACK, 0x58u, OD_ERR_STORE_IO, OD_STORE_INITIALIZE };
             expect_store(&rp, true, frame, od_span_make(io, sizeof io));
             CHECK(!s_adopt_held && s_init_invalidated && s_init_nonce == 0u);
+            CHECK(s_init_scrub == (s_init_cut == INIT_CUT_SCRUB));
             CHECK(s_erase_attempts - cut_erases ==
-                  (s_init_cut <= INIT_CUT_BEFORE_ERASE ? 0u : s_init_cut == INIT_CUT_ERASE ? 1u : 3u));
-            CHECK(s_adopt_writes - cut_writes == journal + (s_init_cut >= INIT_CUT_COMMIT ? 1u : 0u));
-            CHECK(s_init_record == (s_init_cut == INIT_CUT_CLEARING ? INIT_RECORD_CLEAN :
-                                    s_init_cut <= INIT_CUT_PUBLISHING ? INIT_RECORD_CLEARING :
-                                    s_init_cut <= INIT_CUT_CLEAR ? INIT_RECORD_PUBLISHING :
-                                    INIT_RECORD_CLEAN));
+                  (s_init_cut <= INIT_CUT_FORMAT ? 1u : 1u + INIT_HEADERS));
+            CHECK(s_program_attempts - cut_programs ==
+                  (s_init_cut <= INIT_CUT_HEADERS ? 0u : s_init_cut == INIT_CUT_PREFIX ? 1u : 2u));
             memcpy(s_init_region, s_nor, sizeof s_init_region);
             refuse_init(&rp, frame, OD_ERR_STORE_STALE);
 
-            requalify_after_reboot(&proven);
+            requalify_after_reboot();
             const uint8_t expected =
-                s_init_cut == INIT_CUT_CLEARING ? OD_STORE_STATE_FOREIGN :
-                s_init_cut == INIT_CUT_BEFORE_ERASE ? OD_STORE_STATE_QUARANTINED :
-                s_init_cut <= INIT_CUT_PUBLISHING ? OD_STORE_STATE_BLANK :
-                s_init_cut <= INIT_CUT_COMMIT ? OD_STORE_STATE_READ_ONLY : OD_STORE_STATE_AVAILABLE;
+                s_init_cut <= INIT_CUT_HEADERS ? OD_STORE_STATE_BLANK :
+                s_init_cut == INIT_CUT_PREFIX ? OD_STORE_STATE_READ_ONLY : OD_STORE_STATE_AVAILABLE;
             CHECK(s_inventory_raw.state == expected);
-            uint64_t nonce = 0u;
-            (void)od_store_records_lookup(&s_adopt_records, &proven, &nonce);
-            CHECK((nonce != 0u) == (s_init_cut == INIT_CUT_AFTER_COMMIT));
-            if (journal != 0u) {
-                CHECK(nonce != old_nonce &&
-                      od_store_mutation_guard(&s_adopt_records, &proven, old_nonce) != 0u);
+            CHECK((s_init_live_nonce != 0u) == (s_init_cut == INIT_CUT_MARK));
+            CHECK(s_init_live_nonce != old_nonce || old_nonce == 0u);
+            if (old_nonce != 0u) {
+                CHECK(od_store_mutation_guard(s_init_live_nonce, old_nonce) != 0u);
             }
 
             /* The old reference never reaches an erase; a new one needs fresh INFO and consent. */
             refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-            if (expected == OD_STORE_STATE_QUARANTINED) {
-                CHECK(send_store(&rp, true, STORE_FRAME("\x00\x58\x02\x07")) == OD_CMD_OK);
-                const uint8_t none[OD_STORE_BINDING_SIZE] = { 0 };
-                CHECK(info[6] == OD_STORE_STATE_QUARANTINED && info[7] == 0u &&
-                      memcmp(info + 26u, none, sizeof none) == 0);
-            } else {
-                const bool offered = (init_info(&rp, init) & OD_STORE_FLAG_INITIALIZE) != 0u;
-                CHECK(offered == (expected == OD_STORE_STATE_FOREIGN ||
-                                  expected == OD_STORE_STATE_BLANK));
-                if (offered) {
-                    od_store_initialize_cancel();
-                    init[12] = (char)expected;
-                }
-                refuse_init(&rp, frame, offered ? OD_ERR_STORE_CONFIRMATION
-                                                : OD_ERR_STORE_CONFLICT);
+            const bool offered = (init_info(&rp, init) & OD_STORE_FLAG_INITIALIZE) != 0u;
+            CHECK(offered == (expected == OD_STORE_STATE_BLANK));
+            if (offered) {
+                od_store_initialize_cancel();
+                init[12] = (char)expected;
             }
+            refuse_init(&rp, frame, offered ? OD_ERR_STORE_CONFIRMATION : OD_ERR_STORE_CONFLICT);
         }
     }
     s_init_cut = INIT_NO_CUT;
-    s_init_record = INIT_RECORD_CLEAN;
+    init[13] = 0;
+
+    CASE("INITIALIZE without SCRUB replaces an adopted incompatible layout with a fresh mark, "
+         "leaves payload sectors, and ACKs a new adopted binding");
+    const uint64_t old_nonce = write_old_layout();
+    s_nor[INIT_PAYLOAD_ADDR] = 0x55u;
+    requalify_after_reboot();
+    CHECK(s_inventory_raw.state == OD_STORE_STATE_INCOMPATIBLE &&
+          (s_inventory_raw.flags & OD_STORE_FLAG_ADOPTED) != 0u);
     init[12] = OD_STORE_STATE_INCOMPATIBLE;
-
-    CASE("an earlier incompatible adoption is offered with an evidence binding, and needs space "
-         "for its retirement and the commit before any erase");
-    write_foreign_region();
-    od_store_evidence_t old_layout = proven;
-    old_layout.layout = 1u;
-    const uint64_t old_nonce = init_journal(&old_layout, true, 0u);
-    describe_initializable(OD_STORE_STATE_INCOMPATIBLE);
-    s_inventory_raw.flags |= OD_STORE_FLAG_ADOPTED;
-    init_offer(&rp, init);
-    s_adopt_nvs_room = 135u;
-    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-    CHECK(s_init_retire_bytes == 68u && s_init_commit_bytes == 68u);
-    init_offer(&rp, init);
-    s_nor[2] = 'Q';
-    s_init_region[2] = 'Q';
-    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-    describe_initializable(OD_STORE_STATE_INCOMPATIBLE);
-
-    CASE("INITIALIZE replaces an adopted incompatible layout and ACKs a new adopted binding");
-    s_adopt_nvs_room = 136u;
     init_offer(&rp, init);
     const unsigned ok_erases = s_erase_attempts, ok_programs = s_program_attempts;
-    const unsigned ok_writes = s_adopt_writes;
+    const unsigned ok_marks = s_adopt_writes;
     char new_binding[OD_STORE_BINDING_SIZE];
     expect_init_ack(&rp, frame, new_binding);
-    CHECK(s_adopt_nvs_room == 0u);
-    s_adopt_nvs_room = UINT32_MAX;
-    CHECK(s_erase_attempts == ok_erases + 1u + INIT_HEADERS && s_program_attempts == ok_programs + 1u);
-    /* One write retires the old incarnation before the erase, one commits the new one. */
-    CHECK(s_adopt_writes == ok_writes + 2u && !s_init_invalidated && s_init_nonce > old_nonce);
+    CHECK(!s_init_scrub && s_init_nonce != 0u && s_init_nonce != old_nonce && !s_init_invalidated);
+    CHECK(s_erase_attempts == ok_erases + 1u + INIT_HEADERS &&
+          s_program_attempts == ok_programs + 2u && s_adopt_writes == ok_marks);
     CHECK(memcmp(s_nor, s_init_prefix, sizeof s_init_prefix) == 0 &&
-          s_nor[OD_NOR_SECTOR_SIZE] == 0xFFu && s_nor[2u * OD_NOR_SECTOR_SIZE] == 0xFFu);
+          erased_bytes(OD_NOR_SECTOR_SIZE, INIT_HEADERS * OD_NOR_SECTOR_SIZE));
+    CHECK(init_page_mark() == s_init_nonce && s_nor[INIT_PAYLOAD_ADDR] == 0x55u);
+    CHECK(od_store_mutation_guard(init_page_mark(), s_init_nonce) == 0u);
+    CHECK(od_store_mutation_guard(init_page_mark(), old_nonce) == OD_ERR_STORE_STALE);
     memcpy(s_init_region, s_nor, sizeof s_init_region);
-    uint64_t nonce = 0u;
-    CHECK(od_store_records_lookup(&s_adopt_records, &proven, &nonce) == OD_STORE_RECORD_ADOPTED &&
-          nonce == s_init_nonce);
-    CHECK(od_store_records_lookup(&s_adopt_records, &old_layout, &nonce) == OD_STORE_RECORD_BLOCKED);
-    CHECK(od_store_mutation_guard(&s_adopt_records, &proven, s_init_nonce) == 0u);
+    const uint64_t first_nonce = s_init_nonce;
     s_init_nonce = 0u;
 
     CASE("after success the old R is STALE; INFO reports the adopted layout with the ACK binding");
@@ -890,57 +752,38 @@ static void test_store_initialization(od_reply_t rp)
     CHECK(memcmp(init + 4u, new_binding, sizeof new_binding) == 0 &&
           info[6] == OD_STORE_STATE_AVAILABLE);
     refuse_init(&rp, frame, OD_ERR_STORE_CONFLICT);
-    CHECK(s_saves == saves);
 
-    CASE("the canonical exchange: a BLANK region offered by INFO initializes on one request");
+    CASE("reboot reads the same adoption back from the mark alone");
+    requalify_after_reboot();
+    CHECK(s_inventory_raw.state == OD_STORE_STATE_AVAILABLE && s_init_live_nonce == first_nonce);
+
+    CASE("the canonical exchange with SCRUB: a BLANK region offered by INFO initializes on one "
+         "request and the scrub reaches every sector of the region");
     memset(s_nor, 0xFF, INIT_REGION_BYTES);
+    s_nor[INIT_PAYLOAD_ADDR] = 0x55u;
+    s_nor[binding->length - 1u] = 0x66u;
     memcpy(s_init_region, s_nor, sizeof s_init_region);
-    s_adopt_len = 0u;
     describe_initializable(OD_STORE_STATE_BLANK);
     init_offer(&rp, init);
     CHECK(info[6] == OD_STORE_STATE_BLANK && info[9] == 0u);
     init[12] = OD_STORE_STATE_BLANK;
+    init[13] = OD_STORE_INITIALIZE_SCRUB;
+    const unsigned scrub_erases = s_erase_attempts;
     expect_init_ack(&rp, frame, new_binding);
-    CHECK(s_init_nonce != 0u && memcmp(s_nor, s_init_prefix, sizeof s_init_prefix) == 0);
+    CHECK(s_init_scrub && s_init_nonce != 0u && s_init_nonce != first_nonce);
+    CHECK(s_erase_attempts == scrub_erases + binding->length / OD_NOR_SECTOR_SIZE + 1u +
+                                  INIT_HEADERS);
+    CHECK(s_nor[INIT_PAYLOAD_ADDR] == 0xFFu && s_nor[binding->length - 1u] == 0xFFu);
+    CHECK(memcmp(s_nor, s_init_prefix, sizeof s_init_prefix) == 0 &&
+          init_page_mark() == s_init_nonce);
     memcpy(s_init_region, s_nor, sizeof s_init_region);
     s_init_nonce = 0u;
     refuse_init(&rp, frame, OD_ERR_STORE_STALE);
-
-    CASE("admission spends the journal epoch for every publication, and nothing after the erase "
-         "refuses what admission accepted");
-    init[12] = OD_STORE_STATE_INCOMPATIBLE;
-    for (uint64_t left = 3u; left >= 1u; --left) {
-        write_foreign_region();
-        (void)init_journal(&old_layout, true, UINT64_MAX - left);
-        describe_initializable(OD_STORE_STATE_INCOMPATIBLE);
-        init_offer(&rp, init);
-        if (left == 1u) {
-            refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
-            break;
-        }
-        const unsigned epoch_writes = s_adopt_writes;
-        expect_init_ack(&rp, frame, new_binding);
-        CHECK(s_adopt_writes == epoch_writes + 2u && s_init_nonce == UINT64_MAX - left + 2u);
-        CHECK(od_store_records_lookup(&s_adopt_records, &proven, &nonce) ==
-                  OD_STORE_RECORD_ADOPTED && nonce == s_init_nonce);
-        s_init_nonce = 0u;
-    }
-    /* With nothing to retire one publication is enough. */
-    write_foreign_region();
-    (void)init_journal(&proven, false, UINT64_MAX - 1u);
-    describe_initializable(OD_STORE_STATE_FOREIGN);
-    init[12] = OD_STORE_STATE_FOREIGN;
-    init_offer(&rp, init);
-    const unsigned one_write = s_adopt_writes;
-    expect_init_ack(&rp, frame, new_binding);
-    CHECK(s_init_retire_bytes == 0u && s_adopt_writes == one_write + 1u &&
-          s_init_nonce == UINT64_MAX);
-    s_init_nonce = 0u;
+    init[13] = 0;
+    CHECK(s_saves == saves);
 
     memcpy(s_nor, nor_before, sizeof s_nor);
     s_inventory_raw = (od_store_inventory_snapshot_t){ 0 };
-    s_adopt_len = 0u;
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
     od_store_inventory_invalidate_bindings();
     s_sealed = false;
 }

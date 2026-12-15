@@ -19,8 +19,8 @@ typedef struct {
 } write_slot_t;
 
 static write_slot_t s_write_slots[2][WRITE_SLOTS];
-static od_store_evidence_t s_write_evidence[2];
-static uint64_t s_write_nonce[2];
+/* Per medium: the adopted incarnation published with the proof, and the mark the medium holds. */
+static uint64_t s_write_nonce[2], s_write_mark[2];
 static unsigned s_write_media[2];
 static unsigned s_write_acquires, s_write_opens, s_write_releases, s_write_commits;
 static unsigned s_write_cleanups;
@@ -87,7 +87,7 @@ uint8_t od_store_write_app_acquire(const od_store_binding_t *binding, uint64_t p
     s_write_slot = -1;
     s_write_committed = false;
     *out = (od_store_write_lease_t){
-        .records = &s_adopt_records, .evidence = s_write_evidence[i], .nonce = s_write_nonce[i],
+        .nonce = s_write_nonce[i], .mark = s_write_mark[i],
     };
     return 0u;
 }
@@ -227,7 +227,7 @@ static void read_write_binding(const od_reply_t *rp, uint8_t id, uint8_t token[O
     memcpy(token, reply + 26u, OD_STORE_BINDING_SIZE);
 }
 
-/* A refusal leaves the media, the durable records and any active transfer untouched. */
+/* A refusal leaves the media, the marks and any active transfer untouched. */
 static void refuse_write(const od_reply_t *rp, const write_request_t *request, uint8_t error)
 {
     const uint8_t expected[] = { RESP_NACK, 0x58u, error, OD_STORE_WRITE_START };
@@ -327,27 +327,10 @@ static void test_store_write(od_reply_t rp)
         od_flash_store_mount();
     }
 
-    /* Adopt both media in the durable records, as STORE ADOPT leaves them. */
-    s_adopt_len = 0u;
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
+    /* Both media carry this device's mark, as STORE ADOPT leaves them. */
     od_store_inventory_invalidate_bindings();
-    s_write_evidence[0] = (od_store_evidence_t){
-        .capacity = sizeof s_nor, .start = raw->offset, .length = raw->length, .layout = 1u,
-        .identity = { 0x71u }, .id = 7u, .backend = OD_STORE_BACKEND_RAW, .proven = true,
-        .compatible = true,
-    };
-    s_write_evidence[1] = (od_store_evidence_t){
-        .capacity = 1u << 20, .start = 0u, .length = 1u << 16, .layout = 1u,
-        .identity = { 0xFEu }, .id = 0xFEu, .backend = OD_STORE_BACKEND_RAW, .proven = true,
-        .compatible = true,
-    };
-    s_adopt_held = s_adopt_verified = true;
-    CHECK(od_store_records_load(&s_adopt_records) == OD_STORE_RECORD_OK);
-    CHECK(od_store_records_adopt(&s_adopt_records, &s_write_evidence[0], &s_write_nonce[0]) ==
-          OD_STORE_RECORD_OK);
-    CHECK(od_store_records_adopt(&s_adopt_records, &s_write_evidence[1], &s_write_nonce[1]) ==
-          OD_STORE_RECORD_OK);
-    s_adopt_held = s_adopt_verified = false;
+    s_write_nonce[0] = s_write_mark[0] = 0x7171717171717171u;
+    s_write_nonce[1] = s_write_mark[1] = 0xFEFEFEFEFEFEFEFEu;
 
     s_inventory_raw = (od_store_inventory_snapshot_t){
         .proof = 0x700u, .frame_bytes = WRITE_FRAME, .stride_bytes = OD_NOR_SECTOR_SIZE,
@@ -467,11 +450,9 @@ static void test_store_write(od_reply_t rp)
     refuse_write(&rp, &request, OD_ERR_STORE_UNSUPPORTED);
     CHECK(s_write_acquires == acquires);
 
-    CASE("store state gives RECOVERY, UNAVAILABLE and FORBIDDEN before contention");
+    CASE("store state gives UNAVAILABLE and FORBIDDEN before contention");
     write_request_t direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u,
                                            CMD_DIRECT_WRITE_START, NULL, 0u);
-    s_inventory_raw.state = OD_STORE_STATE_QUARANTINED;
-    refuse_write(&rp, &direct, OD_ERR_STORE_RECOVERY);
     s_inventory_raw.state = OD_STORE_STATE_UNKNOWN;
     refuse_write(&rp, &direct, OD_ERR_STORE_UNAVAILABLE);
     s_inventory_raw.state = OD_STORE_STATE_AVAILABLE;
@@ -568,12 +549,12 @@ static void test_store_write(od_reply_t rp)
     CHECK(s_write_opens == 0u);
 
     CASE("an unadopted medium behind an adopted snapshot is FORBIDDEN by the mutation guard");
-    ++s_write_evidence[0].identity[1];
+    s_write_mark[0] = 0u;
     refuse_write(&rp, &direct, OD_ERR_STORE_FORBIDDEN);
     CHECK(!s_write_invalidated);
-    --s_write_evidence[0].identity[1];
+    s_write_mark[0] = s_write_nonce[0];
 
-    CASE("another incarnation, bounds or contention refuse before any write");
+    CASE("another incarnation's mark or contention refuse before any write");
     ++s_write_nonce[0];
     refuse_write(&rp, &direct, OD_ERR_STORE_STALE);
     CHECK(s_write_invalidated);
@@ -582,9 +563,9 @@ static void test_store_write(od_reply_t rp)
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);
-    s_write_evidence[0].length -= OD_NOR_SECTOR_SIZE;
+    ++s_write_mark[0];
     refuse_write(&rp, &direct, OD_ERR_STORE_STALE);
-    s_write_evidence[0].length += OD_NOR_SECTOR_SIZE;
+    --s_write_mark[0];
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);
@@ -1090,7 +1071,7 @@ static void test_store_write(od_reply_t rp)
     direct = write_request(0xFEu, peer_token, 1u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
                            CMD_DIRECT_WRITE_START, NULL, 0u);
     accept_write(&rp, &direct, NULL, 0u);
-    s_adopt_evidence = s_write_evidence[0];
+    s_adopt_live.nonce = s_write_mark[0];
     s_erase_nonce = s_write_nonce[0];
     seed_erase_slots();
     const unsigned all_calls = s_erase_all_calls, finishes = s_erase_finishes;
@@ -1121,8 +1102,6 @@ static void test_store_write(od_reply_t rp)
 
     s_write_peer = (od_store_inventory_snapshot_t){ 0 };
     s_inventory_raw = (od_store_inventory_snapshot_t){ 0 };
-    s_adopt_len = 0u;
-    memset(&s_adopt_records, 0, sizeof s_adopt_records);
     od_store_inventory_invalidate_bindings();
     s_sealed = false;
 }

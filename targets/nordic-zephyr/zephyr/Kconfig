@@ -20,13 +20,6 @@ config OD_PLATFORM_NRF52840
 	  Nordic pin numbers, Adafruit bootloader, and board-specific EPD power
 	  sequencing.
 
-config OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-	bool "Compile XIAO raw recovery adapter for testing"
-	depends on OD_PLATFORM_NRF52840
-	help
-	  Compile the dormant XIAO SPI NOR recovery hooks and bus lease.
-	  This test option is for unversioned developer builds.
-
 config OD_CARRIER_NOR
 	bool "Build EN04 carrier SPI NOR (U5) session control for testing"
 	depends on OD_PLATFORM_NRF52840
@@ -49,10 +42,9 @@ config OD_NORDIC_STORE_QUALIFIED
 	depends on OD_NORDIC_STORE_REGISTRY
 	help
 	  Adds qualified STORE operations on the module flash and the EN04 U5
-	  flash: adoption, Direct and PIPE uploads, erase, display and the
-	  physical factory reset, with store evidence kept in the od_records
-	  partition. Needs the nRF52840 MCUboot layout. No initialization.
-	  Test builds only.
+	  flash: adoption and initialization with an ownership mark on the
+	  part, Direct and PIPE uploads, erase, display and the factory-reset
+	  erase. Needs the nRF52840 MCUboot layout. Test builds only.
 
 config OD_PLATFORM_NRF54
 	bool

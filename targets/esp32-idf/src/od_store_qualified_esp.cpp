@@ -13,7 +13,7 @@
 #include "od_sd_esp.h"
 #include "od_slideshow.h"
 #include "od_store_inventory_app.h"
-#include "od_store_records.h"
+#include "od_store_mark.h"
 #include "od_watchdog_app.h"
 #include "od_xfer.h"
 #include "opendisplay_protocol.h"
@@ -34,8 +34,8 @@
 #include "od_store_display.h"
 #endif
 
-#if !OD_STORE_RECORDS
-#error "ESP32 qualified stores need durable store records"
+#if !OD_CAP_STORE_ADOPT
+#error "ESP32 qualified stores need adoption"
 #endif
 
 namespace {
@@ -47,18 +47,31 @@ constexpr uint32_t kEraseChunk = 64u * 1024u;
 
 enum class Hold : uint8_t { None, Read, Adopt, Write, Erase, Reset };
 
-// What a proof was published for. Any difference publishes a new proof.
+// What a store is read as: the medium a mark names, its bounds and the layout this config reads.
+// identity is the flash part's unique ID and JEDEC ID, or the card's CID.
+struct Evidence {
+    uint64_t capacity;
+    uint32_t start;
+    uint32_t length;
+    uint32_t layout;
+    uint32_t serial;
+    uint8_t identity[OD_STORE_MARK_ID_SIZE];
+    bool compatible;
+};
+
+// What a proof was published for. Any difference publishes a new proof. nonce is the adopted
+// incarnation read with the evidence (zero: unadopted). marked is the last mark read at a mount
+// or snapshot, for the legacy commands; it outlives a retired proof.
 struct Location {
     od_store_inventory_snapshot_t cached;
-    od_store_evidence_t evidence;
+    Evidence evidence;
     uint64_t nonce;
     uint32_t changes;
-    uint8_t access;
+    bool marked;
 };
 
 Location s_locations[kLocations];
 uint64_t s_last_proof;
-od_store_records_t s_records;
 Hold s_hold;
 size_t s_held;
 bool s_card_open;
@@ -98,11 +111,10 @@ size_t location_of(const od_store_binding_t *binding)
 }
 
 
-bool same_evidence(const od_store_evidence_t &a, const od_store_evidence_t &b)
+bool same_evidence(const Evidence &a, const Evidence &b)
 {
     return a.capacity == b.capacity && a.start == b.start && a.length == b.length &&
-           a.layout == b.layout && a.id == b.id && a.backend == b.backend &&
-           a.proven == b.proven && a.compatible == b.compatible &&
+           a.layout == b.layout && a.serial == b.serial && a.compatible == b.compatible &&
            std::memcmp(a.identity, b.identity, sizeof a.identity) == 0;
 }
 
@@ -113,70 +125,100 @@ void retire(size_t location)
     s_locations[location].evidence = {};
 }
 
-bool partition_present()
+const esp_partition_t *partition()
 {
-    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs") !=
-           nullptr;
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
 }
 
-// Internal flash cannot be swapped, so the board MAC with the chip's unique ID, where the part
-// has one, names the medium for good.
-bool raw_evidence(uint8_t id, od_store_evidence_t &out)
+bool partition_present()
+{
+    return partition() != nullptr;
+}
+
+// The medium a mark names for the partition: the flash part's unique ID, where it has one, then
+// its three JEDEC ID bytes. Internal flash cannot be swapped; the device identity names the chip.
+bool raw_evidence(Evidence &out)
 {
     od_flash_nor_esp_media media;
     out = {};
-    out.id = id;
-    out.backend = OD_STORE_BACKEND_RAW;
-    if (!od_flash_nor_esp_probe(&media) || media.board_mac_len == 0u) return false;
-    out.identity[0] = 'I';
-    std::memcpy(out.identity + 1, media.board_mac, 6u);
+    if (!od_flash_nor_esp_probe(&media)) return false;
     if (media.has_flash_uid) {
-        for (unsigned i = 0; i < 8u; ++i) out.identity[7 + i] = static_cast<uint8_t>(media.flash_uid >> (8u * i));
+        for (unsigned i = 0; i < 8u; ++i) out.identity[i] = static_cast<uint8_t>(media.flash_uid >> (8u * i));
     }
-    out.identity[15] = static_cast<uint8_t>(media.jedec_id);
+    out.identity[8] = static_cast<uint8_t>(media.jedec_id >> 16);
+    out.identity[9] = static_cast<uint8_t>(media.jedec_id >> 8);
+    out.identity[10] = static_cast<uint8_t>(media.jedec_id);
     out.capacity = media.capacity;
     out.start = media.start;
     out.length = media.length;
-    out.proven = true;
     out.compatible = od_store_esp_partition_layout(out.layout);
     return true;
 }
 
-void card_evidence(uint8_t id, const od_cardstore_medium &medium, od_store_evidence_t &out)
+void card_evidence(const od_cardstore_medium &medium, Evidence &out)
 {
     out = {};
-    out.id = id;
-    out.backend = OD_STORE_BACKEND_SD;
     std::memcpy(out.identity, medium.id, sizeof out.identity);
     out.capacity = medium.capacity;
+    out.serial = medium.serial;
     out.layout = medium.layout;
-    out.proven = true;
     out.compatible = medium.compatible;
 }
 
-// True when the durable records were readable; access and nonce describe this evidence.
-bool records_access(const od_store_evidence_t &evidence, uint8_t &access, uint64_t &nonce)
+// The partition's marks read now against this evidence: false when a page cannot be read.
+bool raw_marks(const Evidence &evidence, od_store_mark_log_t &log, uint32_t &bind)
 {
-    nonce = 0u;
-    const od_store_record_result_t loaded = od_store_records_load(&s_records);
-    if (loaded == OD_STORE_RECORD_RECOVERY) {
-        access = OD_STORE_RECORD_BLOCKED;
-        return true;
+    static uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+    const esp_partition_t *part = partition();
+    od_store_mark_log_init(&log);
+    if (part == nullptr || esp_partition_read(part, 0u, page, OD_STORE_MARK_PREFIX_SIZE) != ESP_OK) {
+        return false;
     }
-    if (loaded != OD_STORE_RECORD_OK) return false;
-    access = od_store_records_lookup(&s_records, &evidence, &nonce);
+    bind = od_store_mark_bind_raw(page, evidence.start, evidence.length);
+    for (uint8_t i = OD_STORE_MARK_PAGE_FIRST; i <= OD_STORE_MARK_PAGE_LAST; ++i) {
+        if (esp_partition_read(part, static_cast<uint32_t>(i) * OD_STORE_MARK_PAGE_SIZE, page,
+                               sizeof page) != ESP_OK ||
+            !od_store_mark_log_page(&log, i, page)) {
+            return false;
+        }
+    }
     return true;
 }
 
-// The state and flags STORE INFO reports for this access.
-void cache_access(Location &at, const od_store_binding_t *binding, uint8_t access)
+// The live mark state of the partition. A failed read reads unadopted with no room: a mark never
+// makes a store unavailable.
+void raw_live(const Evidence &evidence, od_store_mark_live_t &out)
+{
+    od_store_mark_log_t log;
+    uint8_t device[OD_STORE_MARK_ID_SIZE];
+    uint32_t bind = 0u;
+    od_store_mark_device(device);
+    out = {};
+    if (!raw_marks(evidence, log, bind)) {
+        std::memcpy(out.medium, evidence.identity, sizeof out.medium);
+        out.bind = bind;
+        return;
+    }
+    od_store_mark_log_live(&log, device, evidence.identity, bind, &out);
+}
+
+// The adopted incarnation a card's mark file names for this card, or zero.
+uint64_t card_nonce(const Evidence &evidence, const uint8_t *file)
+{
+    od_store_mark_t mark;
+    uint8_t device[OD_STORE_MARK_ID_SIZE];
+    if (file == nullptr || !od_store_mark_file(file, OD_STORE_MARK_SIZE, &mark)) return 0u;
+    od_store_mark_device(device);
+    return od_store_mark_adopted(&mark, device, evidence.identity,
+                                 od_store_mark_bind_sd(evidence.capacity, evidence.serial));
+}
+
+// The state and flags STORE INFO reports for the cached incarnation.
+void cache_access(Location &at, const od_store_binding_t *binding)
 {
     uint16_t flags = OD_STORE_FLAG_SLOT_LIST;
     uint8_t state = OD_STORE_STATE_READ_ONLY;
-    if (access == OD_STORE_RECORD_BLOCKED) {
-        state = OD_STORE_STATE_QUARANTINED;
-        flags = 0u;
-    } else if (access == OD_STORE_RECORD_ADOPTED) {
+    if (at.nonce != 0u) {
         state = OD_STORE_STATE_AVAILABLE;
         flags |= OD_STORE_FLAG_ADOPTED | OD_STORE_FLAG_DISPLAY | OD_STORE_FLAG_WRITE_DIRECT |
                  OD_STORE_FLAG_WRITE_PIPE | OD_STORE_FLAG_ERASE | OD_STORE_FLAG_ERASE_ALL;
@@ -189,25 +231,24 @@ void cache_access(Location &at, const od_store_binding_t *binding, uint8_t acces
     at.cached.state = state;
 }
 
-void publish(size_t location, const od_store_binding_t *binding, const od_store_evidence_t &evidence,
-             uint32_t changes, uint8_t access, uint64_t nonce, uint32_t frame_bytes,
-             uint8_t slot_count, uint32_t stride, od_store_inventory_snapshot_t &out)
+void publish(size_t location, const od_store_binding_t *binding, const Evidence &evidence,
+             uint32_t changes, uint64_t nonce, uint32_t frame_bytes, uint8_t slot_count,
+             uint32_t stride, od_store_inventory_snapshot_t &out)
 {
     Location &at = s_locations[location];
     if (at.cached.proof == 0u || !same_evidence(at.evidence, evidence) || at.changes != changes ||
-        at.access != access || at.nonce != nonce) {
+        at.nonce != nonce) {
         at.cached.proof = next_proof();
         at.evidence = evidence;
         at.changes = changes;
-        at.access = access;
         at.nonce = nonce;
     }
+    at.marked = nonce != 0u;
     const bool card = location == kCard;
-    cache_access(at, binding, access);
-    const uint8_t state = at.cached.state;
+    cache_access(at, binding);
     at.cached.location = card ? OD_STORE_LOCATION_REMOVABLE : OD_STORE_LOCATION_INTERNAL;
-    at.cached.frame_bytes = state == OD_STORE_STATE_QUARANTINED ? 0u : frame_bytes;
-    at.cached.slot_count = state == OD_STORE_STATE_QUARANTINED ? 0u : slot_count;
+    at.cached.frame_bytes = frame_bytes;
+    at.cached.slot_count = slot_count;
     at.cached.stride_bytes = card ? 0u : stride;
     at.cached.region_bytes = card ? 0u : evidence.length;
     at.cached.erase_bytes = card ? 0u : kSector;
@@ -230,25 +271,25 @@ void unproven(size_t location, const od_store_binding_t *binding, uint8_t state,
 
 uint8_t raw_snapshot(const od_store_binding_t *binding, od_store_inventory_snapshot_t &out)
 {
-    od_store_evidence_t evidence;
+    Evidence evidence;
     if (!partition_present()) {
         unproven(kRaw, binding, OD_STORE_STATE_ABSENT, out);
         return 0u;
     }
-    uint8_t access;
-    uint64_t nonce;
-    if (!raw_evidence(binding->id, evidence) || !records_access(evidence, access, nonce)) {
+    if (!raw_evidence(evidence)) {
         unproven(kRaw, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
     }
     // Not mounted for this layout: what reload found there, with nothing addressable.
-    if (!evidence.compatible && access != OD_STORE_RECORD_BLOCKED) {
+    if (!evidence.compatible) {
         const uint8_t state = od_store_esp_partition_state();
         unproven(kRaw, binding, state == OD_STORE_STATE_AVAILABLE ? OD_STORE_STATE_UNKNOWN : state, out);
         return 0u;
     }
+    od_store_mark_live_t live;
+    raw_live(evidence, live);
     const od_imgstore_info_t *info = od_imgstore_status();
-    publish(kRaw, binding, evidence, 0u, access, nonce, od_store_esp_frame_size(), info->slot_count,
+    publish(kRaw, binding, evidence, 0u, live.nonce, od_store_esp_frame_size(), info->slot_count,
             info->slot_stride, out);
     return 0u;
 }
@@ -282,18 +323,18 @@ uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snap
         unproven(kCard, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
     }
-    od_store_evidence_t evidence;
-    card_evidence(binding->id, medium, evidence);
-    uint8_t access;
-    uint64_t nonce;
-    const bool known = records_access(evidence, access, nonce);
+    Evidence evidence;
+    card_evidence(medium, evidence);
+    uint8_t file[OD_STORE_MARK_SIZE];
+    // An unreadable mark file reads unadopted.
+    const uint64_t nonce = card_nonce(evidence, od_cardstore_medium_mark(file) == 1 ? file : nullptr);
     const bool closed = od_cardstore_medium_close();
-    if (!known || !closed || (!evidence.compatible && access != OD_STORE_RECORD_BLOCKED)) {
+    if (!closed || !evidence.compatible) {
         unproven(kCard, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
     }
-    publish(kCard, binding, evidence, medium.changes, access, nonce, medium.frame_bytes,
-            medium.slot_count, 0u, out);
+    publish(kCard, binding, evidence, medium.changes, nonce, medium.frame_bytes, medium.slot_count,
+            0u, out);
     return 0u;
 }
 
@@ -311,11 +352,11 @@ uint8_t hold(const od_store_binding_t *binding, uint64_t proof, Hold kind, od_sd
     const size_t location = location_of(binding);
     Location &at = s_locations[location];
     if (proof == 0u || at.cached.proof != proof) return OD_ERR_STORE_STALE;
-    od_store_evidence_t evidence;
+    Evidence evidence;
     if (location == kRaw) {
         // An erase excludes transfers and display work on any medium.
         if (kind == Hold::Erase && od_sd_esp_panel_owns_bus()) return OD_ERR_STORE_BUSY;
-        if (!raw_evidence(binding->id, evidence) || !same_evidence(evidence, at.evidence)) {
+        if (!raw_evidence(evidence) || !same_evidence(evidence, at.evidence)) {
             retire(location);
             return OD_ERR_STORE_STALE;
         }
@@ -335,7 +376,7 @@ uint8_t hold(const od_store_binding_t *binding, uint64_t proof, Hold kind, od_sd
             retire(location);
             return OD_ERR_STORE_STALE;
         }
-        card_evidence(binding->id, medium, evidence);
+        card_evidence(medium, evidence);
         if (!same_evidence(evidence, at.evidence) || medium.changes != at.changes) {
             (void)od_cardstore_medium_close();
             release_lease();
@@ -389,30 +430,34 @@ bool od_store_qualified_esp_busy()
     return s_hold != Hold::None;
 }
 
-namespace {
-// A lease holds s_records for its own update; lookups then use the copy it was admitted with.
-bool blocked(const od_store_evidence_t &evidence)
+void od_store_qualified_esp_partition_mounted()
 {
-    if (s_hold == Hold::Adopt || s_hold == Hold::Write || s_hold == Hold::Erase) {
-        return od_store_records_lookup(&s_records, &evidence, nullptr) == OD_STORE_RECORD_BLOCKED;
+    Evidence evidence;
+    od_store_mark_live_t live;
+    if (!raw_evidence(evidence) || !evidence.compatible) {
+        s_locations[kRaw].marked = false;
+        return;
     }
-    uint8_t access;
-    uint64_t nonce;
-    return !records_access(evidence, access, nonce) || access == OD_STORE_RECORD_BLOCKED;
-}
-} // namespace
-
-bool od_store_qualified_esp_partition_blocked()
-{
-    od_store_evidence_t evidence;
-    return !raw_evidence(OD_STORE_ESP_PARTITION_ID, evidence) || blocked(evidence);
+    raw_live(evidence, live);
+    s_locations[kRaw].marked = live.nonce != 0u;
 }
 
-bool od_store_qualified_esp_card_blocked(const od_cardstore_medium &medium)
+void od_store_qualified_esp_card_mounted(const od_cardstore_medium *medium, const uint8_t *mark,
+                                         bool unreadable)
 {
-    od_store_evidence_t evidence;
-    card_evidence(OD_STORE_ESP_SOCKET_ID, medium, evidence);
-    return blocked(evidence);
+    Evidence evidence;
+    if (unreadable || medium == nullptr) {
+        s_locations[kCard].marked = unreadable;
+        return;
+    }
+    card_evidence(*medium, evidence);
+    s_locations[kCard].marked = card_nonce(evidence, mark) != 0u;
+}
+
+extern "C" bool od_store_adopt_app_legacy_adopted(void)
+{
+    const od_store_binding_t *binding = od_store_registry_legacy(od_store_esp_registry());
+    return binding != nullptr && s_locations[location_of(binding)].marked;
 }
 
 void od_store_qualified_esp_reload(const FlashConfig *socket)
@@ -445,7 +490,7 @@ extern "C" uint64_t od_slideshow_app_incarnation(const od_store_binding_t *bindi
     const size_t location = location_of(binding);
     const Location &at = s_locations[location];
     if (s_hold != Hold::Read || s_held != location || proof == 0u || at.cached.proof != proof ||
-        at.access != OD_STORE_RECORD_ADOPTED) {
+        at.nonce == 0u) {
         return 0u;
     }
     return at.nonce;
@@ -677,14 +722,29 @@ bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *dst, uint32_t len, uint
 }
 #endif
 
-#if OD_CAP_STORE_ADOPT
 extern "C" uint8_t od_store_adopt_app_open(const od_store_binding_t *binding, uint64_t proof,
                                            od_store_adopt_lease_t *out)
 {
     const uint8_t error = hold(binding, proof, Hold::Adopt, od_sd_mount_intent::Modify);
     if (error != 0u) return error;
+    const Evidence &evidence = s_locations[s_held].evidence;
+    *out = {};
+    if (s_held == kRaw) {
+        raw_live(evidence, out->live);
+    } else {
+        uint8_t file[OD_STORE_MARK_SIZE];
+        const int found = od_cardstore_medium_mark(file);
+        if (found < 0) {
+            const bool current = release_hold();
+            return current ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+        }
+        std::memcpy(out->live.medium, evidence.identity, sizeof out->live.medium);
+        out->live.bind = od_store_mark_bind_sd(evidence.capacity, evidence.serial);
+        out->live.nonce = card_nonce(evidence, found == 1 ? file : nullptr);
+        out->live.room = true;
+    }
     s_reserved = next_proof();
-    *out = {&s_records, s_locations[s_held].evidence, s_reserved};
+    out->next_proof = s_reserved;
     return 0u;
 }
 
@@ -697,6 +757,40 @@ extern "C" uint8_t od_store_adopt_app_recheck(const od_store_binding_t *binding,
     return held_current() ? 0u : OD_ERR_STORE_STALE;
 }
 
+namespace {
+// Program the next mark page of the partition and read it back whole.
+uint8_t raw_mark(const uint8_t (&mark)[OD_STORE_MARK_SIZE])
+{
+    static uint8_t back[OD_STORE_MARK_PAGE_SIZE];
+    od_store_mark_log_t log;
+    uint32_t bind;
+    const esp_partition_t *part = partition();
+    if (part == nullptr || !raw_marks(s_locations[kRaw].evidence, log, bind)) {
+        return held_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+    }
+    const uint8_t page = od_store_mark_log_next(&log);
+    if (page == 0u) return OD_ERR_STORE_CAPACITY;
+    const uint32_t offset = static_cast<uint32_t>(page) * OD_STORE_MARK_PAGE_SIZE;
+    if (esp_partition_write(part, offset, mark, sizeof mark) != ESP_OK ||
+        esp_partition_read(part, offset, back, sizeof back) != ESP_OK ||
+        !od_store_mark_page_holds(back, mark)) {
+        return held_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+    }
+    return 0u;
+}
+} // namespace
+
+extern "C" uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
+                                           const uint8_t mark[OD_STORE_MARK_SIZE])
+{
+    if (s_hold != Hold::Adopt || location_of(binding) != s_held) return OD_ERR_STORE_STALE;
+    if (!held_current()) return OD_ERR_STORE_STALE;
+    const auto &bytes = *reinterpret_cast<const uint8_t(*)[OD_STORE_MARK_SIZE]>(mark);
+    if (s_held == kRaw) return raw_mark(bytes);
+    if (od_cardstore_medium_mark_write(bytes)) return 0u;
+    return held_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+}
+
 extern "C" void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
 {
     if (s_hold != Hold::Adopt) return;
@@ -706,15 +800,40 @@ extern "C" void od_store_adopt_app_finish(const od_store_binding_t *binding, uin
     if (nonce != 0u && current) {
         at.cached.proof = s_reserved;
         at.nonce = nonce;
-        at.access = OD_STORE_RECORD_ADOPTED;
+        at.marked = true;
         // Navigation reads the cached snapshot, which must report the adoption as INFO would.
-        cache_access(at, binding, at.access);
+        cache_access(at, binding);
     } else if (nonce != 0u || invalidate) {
         retire(location);
     }
     s_reserved = 0u;
 }
-#endif
+
+namespace {
+// The incarnation the held medium's mark names now: the cached one for the fixed partition,
+// the mark file reread for a card. False when the file cannot be read.
+bool held_mark(uint64_t &nonce)
+{
+    const Location &at = s_locations[s_held];
+    if (s_held == kRaw) {
+        nonce = at.nonce;
+        return true;
+    }
+    uint8_t file[OD_STORE_MARK_SIZE];
+    const int found = od_cardstore_medium_mark(file);
+    nonce = card_nonce(at.evidence, found == 1 ? file : nullptr);
+    return found >= 0;
+}
+
+// The lease for a write or erase hold, or the error that ends it.
+uint8_t mutation_lease(uint64_t &nonce, uint64_t &mark)
+{
+    nonce = s_locations[s_held].nonce;
+    if (held_mark(mark)) return 0u;
+    const bool current = release_hold();
+    return current ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+}
+} // namespace
 
 #if OD_CAP_STORE_WRITE
 extern "C" uint8_t od_store_write_app_acquire(const od_store_binding_t *binding, uint64_t proof,
@@ -724,8 +843,7 @@ extern "C" uint8_t od_store_write_app_acquire(const od_store_binding_t *binding,
     if (error != 0u) return error;
     s_opened = false;
     s_committed = false;
-    *out = {&s_records, s_locations[s_held].evidence, s_locations[s_held].nonce};
-    return 0u;
+    return mutation_lease(out->nonce, out->mark);
 }
 
 extern "C" bool od_store_write_app_current(void)
@@ -814,15 +932,14 @@ extern "C" uint8_t od_store_erase_app_open(const od_store_binding_t *binding, ui
 {
     const uint8_t error = hold(binding, proof, Hold::Erase, od_sd_mount_intent::Modify);
     if (error != 0u) return error;
-    *out = {&s_records, s_locations[s_held].evidence, s_locations[s_held].nonce};
-    return 0u;
+    return mutation_lease(out->nonce, out->mark);
 }
 
 extern "C" uint8_t od_store_erase_app_check(const od_store_binding_t *, uint8_t slot)
 {
     if (s_hold != Hold::Erase) return OD_ERR_STORE_IO;
     if (!held_current()) return OD_ERR_STORE_STALE;
-    // ERASE_ALL removes managed slot files and raw headers only, so it has nothing to protect.
+    // ERASE_ALL removes managed slot files and raw headers only; the mark stays.
     if (slot == OD_STORE_ERASE_EVERY) return 0u;
     if (s_held == kRaw) {
         od_store_slot_t meta;
@@ -873,73 +990,9 @@ extern "C" uint8_t od_store_erase_app_finish(const od_store_binding_t *)
 
 #if OD_STORE_FACTORY_RESET
 namespace {
-void unpin()
-{
-    if (s_pinned == kCard && s_card_open) {
-        (void)od_cardstore_medium_close();
-        s_card_open = false;
-    }
-    s_pinned = SIZE_MAX;
-}
-
-// Reset runs before the registry is loaded, so it names the fixed board locations. Its evidence
-// carries no layout: the partition is not mounted yet then.
-bool raw_reset_evidence(od_store_evidence_t &out)
-{
-    if (!raw_evidence(OD_STORE_ESP_PARTITION_ID, out)) return false;
-    out.layout = 0u;
-    out.compatible = true;
-    return true;
-}
-
-// Opens the card on success; the caller closes it.
-od_cardstore_open card_reset_evidence(od_sd_mount_intent intent, od_store_evidence_t &out)
-{
-    out = {};
-    out.id = OD_STORE_ESP_SOCKET_ID;
-    out.backend = OD_STORE_BACKEND_SD;
-    od_cardstore_medium medium = {};
-    const od_cardstore_open opened = od_cardstore_medium_open(intent, medium);
-    if (opened != od_cardstore_open::Ok) return opened;
-    card_evidence(OD_STORE_ESP_SOCKET_ID, medium, out);
-    out.layout = 0u;
-    out.compatible = true;
-    return opened;
-}
-
-bool verify_blank(const esp_partition_t *partition)
-{
-    static uint8_t buf[256];
-    for (uint32_t off = 0u; off < partition->size; off += sizeof buf) {
-        if (esp_partition_read(partition, off, buf, sizeof buf) != ESP_OK) return false;
-        for (uint8_t b : buf) {
-            if (b != 0xffu) return false;
-        }
-        if ((off & (kEraseChunk - 1u)) == 0u) od_watchdog_app_service();
-    }
-    return true;
-}
-
-uint8_t scrub_partition(const od_store_evidence_t &pinned)
-{
-    const esp_partition_t *partition =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
-    od_store_evidence_t current;
-    if (partition == nullptr || !raw_reset_evidence(current) || !same_evidence(current, pinned)) {
-        return OD_STORE_RESET_UNPROVEN;
-    }
-#if OD_CAP_SLIDESHOW
-    od_slideshow_reset();
-#endif
-    od_imgstore_unmount();
-    for (uint32_t off = 0u; off < partition->size; off += kEraseChunk) {
-        const uint32_t len = partition->size - off < kEraseChunk ? partition->size - off : kEraseChunk;
-        if (esp_partition_erase_range(partition, off, len) != ESP_OK) return OD_STORE_RESET_IO;
-        od_watchdog_app_service();
-    }
-    if (!verify_blank(partition)) return OD_STORE_RESET_IO;
-    return OD_STORE_RESET_VERIFIED;
-}
+// The partition's erase reaches whole 64 KiB blocks where it can: erased_to is the end of the
+// last block erased, so a later sector call inside it erases nothing more.
+uint32_t s_erased_to;
 } // namespace
 
 extern "C" bool od_store_reset_app_acquire(void)
@@ -953,79 +1006,62 @@ extern "C" bool od_store_reset_app_acquire(void)
 extern "C" void od_store_reset_app_release(void)
 {
     if (s_hold != Hold::Reset) return;
-    unpin();
+    s_pinned = SIZE_MAX;
     s_hold = Hold::None;
 }
 
-extern "C" uint8_t od_store_reset_app_inventory(od_store_evidence_t out[OD_STORE_RECORD_ACTIVE_MAX],
-                                                size_t *count)
+// The partition is the device's own: whatever it holds is erased. A card is never opened.
+extern "C" bool od_store_reset_app_open(const od_store_binding_t *binding, uint32_t *region_bytes)
 {
-    *count = 0u;
-    if (s_hold != Hold::Reset) return OD_ERR_STORE_BUSY;
-    // The partition is the device's own: whatever it holds is provisioned image storage.
-    if (partition_present()) {
-        if (!raw_reset_evidence(out[*count])) return OD_ERR_STORE_RECOVERY;
-        ++*count;
+    const esp_partition_t *part = partition();
+    if (s_hold != Hold::Reset || s_pinned != SIZE_MAX || binding->kind == OD_STORE_KIND_SD ||
+        part == nullptr) {
+        return false;
     }
-    // An absent card keeps its files. A present one holding slot files is the implicit legacy
-    // store unless the socket's records name another card: slot names alone do not make a
-    // foreign card provisioned, so it is left alone and the recorded card is reported instead.
-    od_store_evidence_t card;
-    switch (card_reset_evidence(od_sd_mount_intent::ReadOnly, card)) {
-    case od_cardstore_open::Ok: {
-        const int images = od_cardstore_medium_holds_images();
-        if (!od_cardstore_medium_close() || images < 0) return OD_ERR_STORE_RECOVERY;
-        if (od_store_records_load(&s_records) != OD_STORE_RECORD_OK) return OD_ERR_STORE_RECOVERY;
-        if (images > 0 && !od_store_records_implicit_replacement(&s_records, &card)) {
-            out[(*count)++] = card;
-        }
-        break;
-    }
-    case od_cardstore_open::Absent:
-        break;
-    default:
-        return OD_ERR_STORE_RECOVERY;
-    }
-    return 0u;
+#if OD_CAP_SLIDESHOW
+    od_slideshow_reset();
+#endif
+    od_imgstore_unmount();
+    retire(kRaw);
+    s_locations[kRaw].nonce = 0u;
+    s_locations[kRaw].marked = false;
+    s_pinned = kRaw;
+    s_erased_to = 0u;
+    *region_bytes = part->size;
+    return true;
 }
 
-extern "C" uint8_t od_store_reset_app_probe(size_t candidate, od_store_evidence_t *current)
+extern "C" bool od_store_reset_app_erase(uint32_t offset)
 {
-    if (s_hold != Hold::Reset) return OD_STORE_RESET_SCAN_END;
-    unpin();
-    if (candidate == kRaw) {
-        *current = {};
-        current->id = OD_STORE_ESP_PARTITION_ID;
-        current->backend = OD_STORE_BACKEND_RAW;
-        if (!partition_present()) return OD_STORE_RESET_ABSENT;
-        if (!raw_reset_evidence(*current)) return OD_STORE_RESET_UNPROVEN;
-        s_pinned = kRaw;
-        return OD_STORE_RESET_PENDING;
-    }
-    if (candidate == kCard) {
-        switch (card_reset_evidence(od_sd_mount_intent::Modify, *current)) {
-        case od_cardstore_open::Ok:
-            s_pinned = kCard;
-            s_card_open = true;
-            return OD_STORE_RESET_PENDING;
-        case od_cardstore_open::Absent:
-            return OD_STORE_RESET_ABSENT;
-        default:
-            return OD_STORE_RESET_UNPROVEN;
-        }
-    }
-    return OD_STORE_RESET_SCAN_END;
+    const esp_partition_t *part = partition();
+    if (s_hold != Hold::Reset || s_pinned != kRaw || part == nullptr) return false;
+    od_watchdog_app_service();
+    if (offset < s_erased_to) return true;
+    const uint32_t len = offset % kEraseChunk == 0u && part->size - offset >= kEraseChunk ? kEraseChunk
+                                                                                       : kSector;
+    if (esp_partition_erase_range(part, offset, len) != ESP_OK) return false;
+    s_erased_to = offset + len;
+    return true;
 }
 
-extern "C" uint8_t od_store_reset_app_scrub(const od_store_evidence_t *current)
+extern "C" bool od_store_reset_app_erased(uint32_t offset, uint32_t len)
 {
-    if (s_hold != Hold::Reset || current == nullptr) return OD_STORE_RESET_UNPROVEN;
-    if (s_pinned == kRaw) return scrub_partition(*current);
-    if (s_pinned != kCard || !s_card_open) return OD_STORE_RESET_UNPROVEN;
-    // Without a continuity guard nothing on the card may be deleted.
-    if (!od_sd_esp_guarded() || !od_cardstore_medium_current()) return OD_STORE_RESET_UNPROVEN;
-    if (od_cardstore_medium_scrub() && od_cardstore_medium_current()) return OD_STORE_RESET_VERIFIED;
-    return od_cardstore_medium_current() ? OD_STORE_RESET_IO : OD_STORE_RESET_UNPROVEN;
+    static uint8_t buf[256];
+    const esp_partition_t *part = partition();
+    if (s_hold != Hold::Reset || s_pinned != kRaw || part == nullptr) return false;
+    for (uint32_t off = 0u; off < len; off += sizeof buf) {
+        if (esp_partition_read(part, offset + off, buf, sizeof buf) != ESP_OK) return false;
+        for (uint8_t b : buf) {
+            if (b != 0xffu) return false;
+        }
+    }
+    return true;
+}
+
+extern "C" void od_store_reset_app_close(void)
+{
+    if (s_hold != Hold::Reset) return;
+    s_pinned = SIZE_MAX;
 }
 #endif
 
