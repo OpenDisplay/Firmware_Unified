@@ -1399,6 +1399,13 @@ target_sources(od_cfg_policy_bindings_admission_test PRIVATE
 target_compile_definitions(od_cfg_policy_bindings_admission_test PRIVATE
     OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
 
+# Keep the replacement claim path out of all target and legacy dispatch builds.
+foreach(fixture ble_claim ble_claim_dispatch)
+    add_executable(od_${fixture}_test ${fixture}_test.c ${OD_BLE_CLAIM_SOURCE})
+    target_include_directories(od_${fixture}_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    add_test(NAME ${fixture} COMMAND od_${fixture}_test)
+endforeach()
+
 # claim_mode: od_security_boot, the boot history (gesture + five-cycle factory reset), the claim
 # session and the factory reset with a power cut at every storage mutation, over the real od_sec2,
 # od_cfg_policy and od_config_store. Its own secret store, medium and inert crypto.

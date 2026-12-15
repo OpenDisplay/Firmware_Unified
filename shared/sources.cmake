@@ -141,6 +141,9 @@ set(OD_CLAIM_CRYPTO_SOURCES
 # A tier is a statement about LINKAGE, not about quality or readiness: od_config_tlv.c is PURE and
 # also the most wire-sensitive file here.
 
+# Isolated controller, linked only by the host fixtures.
+set(OD_BLE_CLAIM_SOURCE "${CMAKE_CURRENT_LIST_DIR}/core/od_ble_claim.c")
+
 set(OD_SHARED_SOURCES_PURE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_boot_payload.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_color.c"
