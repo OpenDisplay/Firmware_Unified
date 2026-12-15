@@ -641,7 +641,13 @@ static void test_71_slot_upgrade()
 
         spiffs.size = original_size;
         const uint8_t version = flash[4];
+        const auto prefix = od_span_make(flash, OD_IMGSTORE_PREFIX_SIZE);
+        flash[5] = 0u;
+        assert(od_imgstore_claimed_extent(prefix) == UINT32_MAX);
+        assert(!od_imgstore_mount(nullptr, identity, sizeof payload));
+        flash[5] = 71u;
         flash[4] = version + 1u;
+        assert(od_imgstore_claimed_extent(prefix) == UINT32_MAX);
         od_store_esp_reload(config, sizeof payload);
         assert(!od_store_status()->mounted && partition_mutations == mutations);
         flash[4] = version;

@@ -292,6 +292,17 @@ static void test_installed_layouts()
             // 71 x 49,152-byte slots would reach into the new settings partition.
             raw_claim = 0x1000u + 71u * 49152u;
             assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_INVALID);
+            std::strcpy(entries[3].label, "nvs");
+            assert(!od_partition_esp_nvs_writable());
+            entries[3].address = partition.address + raw_claim;
+            assert(od_partition_esp_nvs_writable());
+            raw_claim = UINT32_MAX;
+            assert(!od_partition_esp_nvs_writable());
+            entries[3].address = 0x9000u;
+            entries[3].size = 0x5000u;
+            assert(od_partition_esp_nvs_writable());
+            check_smp(true, true);
+            raw_claim = 0x1000u + 71u * 49152u;
             check_smp(true, true);
             // Move RAW between the apps. The table is disjoint, but the retained tail
             // reaches into the next slot or OTA metadata.
@@ -305,10 +316,18 @@ static void test_installed_layouts()
             check_smp(false, false);
             entries[2].address = partition.address + raw_claim;
             check_smp(true, true);
+            raw_claim = UINT32_MAX;
+            check_smp(false, false);
+            entries[2].address = 0xe000u;
+            check_smp(false, true);
+            entries[2].address = 0x655000u;
+            entries[3].address = 0xfde000u;
+            std::strcpy(entries[3].label, "odstore");
+            assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_INVALID);
+            raw_claim = 0u;
             read_result = ESP_FAIL;
             check_smp(false, false);
             read_result = ESP_OK;
-            raw_claim = 0u;
         }
     }
 

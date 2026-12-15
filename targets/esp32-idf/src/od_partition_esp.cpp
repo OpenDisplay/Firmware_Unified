@@ -146,21 +146,31 @@ static bool outside_raw(const esp_partition_t *part, const esp_partition_t *slot
     return true;
 }
 
-od_esp_settings_state_t od_partition_esp_settings_state(void)
+static od_esp_settings_state_t nvs_state(const char *label)
 {
     if (!od_partition_esp_layout_valid()) return OD_ESP_SETTINGS_INVALID;
     bool missing = false;
-    const auto *part = unique(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, "odstore",
-                              "odstore", &missing);
+    const auto *part = unique(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, label,
+                              label, &missing);
     if (part == nullptr) return missing ? OD_ESP_SETTINGS_ABSENT : OD_ESP_SETTINGS_INVALID;
     if (part->readonly || part->type != ESP_PARTITION_TYPE_DATA ||
         part->subtype != ESP_PARTITION_SUBTYPE_DATA_NVS || part->size < 3u * kSector) {
-        od_log_error("partition layout: odstore needs a writable NVS partition of at least 12 KiB");
+        od_log_error("partition layout: %s needs a writable NVS partition of at least 12 KiB", label);
         return OD_ESP_SETTINGS_INVALID;
     }
 
     // NVS initialization can mutate flash.
     return outside_raw(part) ? OD_ESP_SETTINGS_READY : OD_ESP_SETTINGS_INVALID;
+}
+
+bool od_partition_esp_nvs_writable(void)
+{
+    return nvs_state("nvs") == OD_ESP_SETTINGS_READY;
+}
+
+od_esp_settings_state_t od_partition_esp_settings_state(void)
+{
+    return nvs_state("odstore");
 }
 
 static bool ota_writable(const esp_partition_t *slot)

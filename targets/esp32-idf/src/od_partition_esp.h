@@ -1,6 +1,8 @@
 #ifndef OD_PARTITION_ESP_H
 #define OD_PARTITION_ESP_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 #include "esp_partition.h"
 
@@ -19,6 +21,7 @@ typedef enum {
     OD_ESP_SETTINGS_INVALID,
 } od_esp_settings_state_t;
 
+bool od_partition_esp_nvs_writable(void);
 od_esp_settings_state_t od_partition_esp_settings_state(void);
 
 #ifdef __cplusplus

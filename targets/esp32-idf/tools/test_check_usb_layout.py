@@ -67,6 +67,36 @@ class CheckUsbLayoutTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reserved bootloader or table"):
                 parse_table(table.to_binary(), 0x1000000, PartitionTable)
 
+    @unittest.skipUnless(os.environ.get("IDF_PATH"), "requires ESP-IDF partition parser")
+    def test_unchanged_shortened_raw(self):
+        sys.path.insert(0, str(Path(os.environ["IDF_PATH"]) / "components/partition_table"))
+        from gen_esp32part import PartitionTable
+
+        def table(app, data):
+            entries = PartitionTable.from_csv(f"""nvs,data,nvs,0x9000,0x5000
+otadata,data,ota,0xe000,0x2000
+app0,app,ota_0,0x10000,0x2f0000
+spiffs,data,spiffs,0x300000,0x34e000
+app1,app,ota_1,{app:#x},0x640000""")
+            entries[1].offset = data
+            entries.sort(key=lambda p: p.offset)
+            return parse_table(entries.to_binary(), 0x1000000, PartitionTable)
+
+        self.raw = dataclasses.replace(self.raw, offset=0x300000)
+        self.recognized()
+        installed = table(0x660000, 0xe000)
+        with self.assertRaisesRegex(ValueError, "retained RAW slots"):
+            preflight(installed, table(0x650000, 0xe000), 0x170000, self.read)
+        overlap = table(0x660000, 0x64e000)
+        with self.assertRaisesRegex(ValueError, "retained RAW slots"):
+            preflight(overlap, overlap, 0x170000, self.read)
+        disjoint = table(0x660000, 0x655000)
+        preflight(disjoint, disjoint, 0x170000, self.read)
+        self.recognized(version=3)
+        with self.assertRaisesRegex(ValueError, "RAW format version"):
+            preflight(disjoint, disjoint, 0x170000, self.read)
+        preflight(self.installed, self.installed, 0x170000, self.read)
+
     def test_empty_final_slot(self):
         self.recognized()
         self.conflict()

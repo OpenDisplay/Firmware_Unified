@@ -2326,7 +2326,8 @@ foreach(card_test IN ITEMS qualified_display qualified_display_swap qualified_dr
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_qualified_test ${card_test})
 endforeach()
 
-add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c
+add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c od_log_test_stub.c
+    ../../targets/esp32-idf/hal/od_hal_nvs.c
     ../../targets/esp32-idf/hal/od_hal_nvs_store.c)
 target_include_directories(od_esp32_nvs_store_test PRIVATE fake_esp32 ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_nvs_store_test PRIVATE
