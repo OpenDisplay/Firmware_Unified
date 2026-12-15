@@ -629,7 +629,13 @@ static void test_71_slot_upgrade()
         assert(!od_imgstore_read(70u, 0u, readback, sizeof readback));
         assert(partition_mutations == mutations);
 
+        assert(!od_imgstore_mount(nullptr, identity ^ 1u, sizeof payload));
+        assert(!od_imgstore_mount(nullptr, identity, sizeof payload / 2u));
+        assert(!od_imgstore_mount(nullptr, identity ^ 1u, sizeof payload / 2u));
+        assert(partition_mutations == mutations);
+
         spiffs.size = sizeof flash - 0x2000;
+        assert(!od_imgstore_mount(nullptr, identity ^ 1u, sizeof payload / 2u));
         od_store_esp_reload(config, sizeof payload);
         assert(!od_store_status()->mounted && partition_mutations == mutations);
 

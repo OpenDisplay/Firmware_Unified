@@ -1,6 +1,7 @@
 #include "od_partition_esp.h"
 
 #include <cstring>
+#include <initializer_list>
 
 #include "esp_flash.h"
 #include "od_log.h"
@@ -117,6 +118,34 @@ const esp_partition_t *od_partition_esp_raw(void)
     return od_partition_esp_layout_valid() ? part : nullptr;
 }
 
+static bool outside_raw(const esp_partition_t *part, const esp_partition_t *slot = nullptr)
+{
+    bool missing = false;
+    const auto *raw = unique(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, "spiffs",
+                             "spiffs", &missing);
+    if (raw == nullptr) return missing;
+    if (raw->type != ESP_PARTITION_TYPE_DATA ||
+        raw->subtype != ESP_PARTITION_SUBTYPE_DATA_SPIFFS || raw->encrypted) {
+        od_log_error("partition layout: cannot establish RAW geometry before writing %s", part->label);
+        return false;
+    }
+    // The validated table excludes overlap before the RAW base, even on a read failure.
+    if (part->address < raw->address && (!slot || slot->address < raw->address)) return true;
+    uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+    if (esp_partition_read(raw, 0u, prefix, sizeof prefix) != ESP_OK) {
+        od_log_error("partition layout: cannot check RAW header before writing %s", part->label);
+        return false;
+    }
+    const uint32_t extent = od_imgstore_claimed_extent(od_span_make(prefix, sizeof prefix));
+    for (const auto *target : {part, slot}) {
+        if (target && target->address > raw->address && target->address - raw->address < extent) {
+            od_log_error("partition layout: retained RAW slot geometry overlaps %s", target->label);
+            return false;
+        }
+    }
+    return true;
+}
+
 od_esp_settings_state_t od_partition_esp_settings_state(void)
 {
     if (!od_partition_esp_layout_valid()) return OD_ESP_SETTINGS_INVALID;
@@ -130,27 +159,21 @@ od_esp_settings_state_t od_partition_esp_settings_state(void)
         return OD_ESP_SETTINGS_INVALID;
     }
 
-    // NVS init can mutate flash. Refuse it when a retained RAW header claims this range.
-    missing = false;
-    const auto *raw = unique(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, "spiffs",
-                             "spiffs", &missing);
-    if (raw == nullptr) return missing ? OD_ESP_SETTINGS_READY : OD_ESP_SETTINGS_INVALID;
-    if (raw->type != ESP_PARTITION_TYPE_DATA ||
-        raw->subtype != ESP_PARTITION_SUBTYPE_DATA_SPIFFS || raw->encrypted) {
-        od_log_error("partition layout: cannot establish RAW geometry before opening odstore");
-        return OD_ESP_SETTINGS_INVALID;
-    }
-    uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
-    if (esp_partition_read(raw, 0u, prefix, sizeof prefix) != ESP_OK) {
-        od_log_error("partition layout: cannot check RAW header before opening odstore");
-        return OD_ESP_SETTINGS_INVALID;
-    }
-    const uint32_t extent = od_imgstore_claimed_extent(od_span_make(prefix, sizeof prefix));
-    if (part->address > raw->address && part->address - raw->address < extent) {
-        od_log_error("partition layout: retained RAW slot geometry overlaps odstore");
-        return OD_ESP_SETTINGS_INVALID;
-    }
-    return OD_ESP_SETTINGS_READY;
+    // NVS initialization can mutate flash.
+    return outside_raw(part) ? OD_ESP_SETTINGS_READY : OD_ESP_SETTINGS_INVALID;
+}
+
+static bool ota_writable(const esp_partition_t *slot)
+{
+    const auto *data = unique(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA,
+                              nullptr, "otadata");
+    return data && !data->readonly && data->size == 2u * kSector &&
+           od_partition_esp_layout_valid() && outside_raw(data, slot);
+}
+
+bool od_partition_esp_otadata_writable(void)
+{
+    return ota_writable(nullptr);
 }
 
 const esp_partition_t *od_partition_esp_ota(const esp_partition_t *running,
@@ -164,11 +187,9 @@ const esp_partition_t *od_partition_esp_ota(const esp_partition_t *running,
         return nullptr;
     }
     const auto *slot = unique(ESP_PARTITION_TYPE_APP, next->subtype, nullptr, "inactive OTA slot");
-    const auto *data = unique(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA,
-                              nullptr, "otadata");
-    if (slot != next || data == nullptr || data->readonly || data->size != 2u * kSector) {
+    if (slot != next || !ota_writable(slot)) {
         od_log_error("partition layout: invalid OTA slot or otadata");
         return nullptr;
     }
-    return od_partition_esp_layout_valid() ? slot : nullptr;
+    return slot;
 }

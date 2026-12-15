@@ -2048,6 +2048,19 @@ target_compile_definitions(od_store_mark_test PRIVATE OD_STORE_REGISTRY=1 OD_CAP
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1)
 add_test(NAME store_mark COMMAND od_store_mark_test)
 
+add_executable(od_esp32_smp_test
+    ../../targets/esp32-idf/tools/test_flash_nor_esp.cpp
+    ../../targets/esp32-idf/hal/od_flash_nor_esp_probe.cpp
+    ../../targets/esp32-idf/src/od_partition_esp.cpp
+    ../../targets/esp32-idf/src/od_smp.cpp
+    ../../targets/esp32-idf/src/od_health_app.cpp
+    ../../shared/core/od_health.c)
+target_include_directories(od_esp32_smp_test PRIVATE
+    ../../targets/esp32-idf/tools/fake_flash_nor_esp ../../targets/esp32-idf/src
+    ../../shared/hal ../../shared/core ../../shared/protocol)
+target_compile_features(od_esp32_smp_test PRIVATE cxx_std_20)
+add_test(NAME esp32_smp COMMAND od_esp32_smp_test)
+
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
 function(od_add_esp32_imgstore_test target)
     add_executable(${target} esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp

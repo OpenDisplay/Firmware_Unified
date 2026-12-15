@@ -1,11 +1,14 @@
 """Synthetic flash fixtures for the read-only ESP32 USB preflight."""
 
 import dataclasses
+import os
+from pathlib import Path
 import struct
+import sys
 import unittest
 import zlib
 
-from check_usb_layout import preflight
+from check_usb_layout import parse_table, preflight
 
 
 @dataclasses.dataclass
@@ -51,6 +54,18 @@ class CheckUsbLayoutTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "71 stored slots, 70 prospective"):
             preflight(self.installed, self.proposed, 0x170000, self.read)
         self.assertEqual(self.reads, [(self.raw.offset, 32)])
+
+    @unittest.skipUnless(os.environ.get("IDF_PATH"), "requires ESP-IDF partition parser")
+    def test_reserved_region(self):
+        sys.path.insert(0, str(Path(os.environ["IDF_PATH"]) / "components/partition_table"))
+        from gen_esp32part import PartitionTable
+
+        table = PartitionTable.from_csv("nvs,data,nvs,0x9000,0x3000")
+        self.assertIn("nvs", parse_table(table.to_binary(), 0x1000000, PartitionTable))
+        for offset in (0x3000, 0x8000):
+            table[0].offset = offset
+            with self.assertRaisesRegex(ValueError, "reserved bootloader or table"):
+                parse_table(table.to_binary(), 0x1000000, PartitionTable)
 
     def test_empty_final_slot(self):
         self.recognized()

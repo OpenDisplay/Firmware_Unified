@@ -1411,11 +1411,14 @@ static od_imgstore_inspection_t inspect_legacy_superblock(uint32_t identity_crc,
         return OD_IMGSTORE_INSPECT_UNREADABLE;
     }
     const od_imgstore_inspection_t result = decode_superblock(sb, identity_crc, info);
-    if (slot_count_changed != NULL && result == OD_IMGSTORE_INSPECT_MISMATCH &&
-        get32(sb + 8u) == info->slot_stride && get32(sb + 12u) == identity_crc) {
+    if (slot_count_changed != NULL && result == OD_IMGSTORE_INSPECT_MISMATCH) {
+        const uint32_t stride = get32(sb + 8u);
+        const uint32_t fits = (info->capacity - SB_SECTORS * OD_NOR_SECTOR_SIZE) / stride;
+        const uint32_t count = fits > OD_STORE_SLOT_MAX ? OD_STORE_SLOT_MAX : fits;
+        if (count == sb[5]) return result;
         *slot_count_changed = true;
         od_log_warn("imgstore: stored slot count %u, installed partition fits %u slots of %lu bytes",
-                    (unsigned)sb[5], (unsigned)info->slot_count, (unsigned long)info->slot_stride);
+                    (unsigned)sb[5], (unsigned)count, (unsigned long)stride);
     }
     return result;
 }

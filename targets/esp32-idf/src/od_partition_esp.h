@@ -9,6 +9,7 @@ extern "C" {
 /* ESP-IDF validates the table checksum before exposing its entries. */
 bool od_partition_esp_layout_valid(void);
 const esp_partition_t *od_partition_esp_raw(void);
+bool od_partition_esp_otadata_writable(void);
 const esp_partition_t *od_partition_esp_ota(const esp_partition_t *running,
                                              const esp_partition_t *next);
 #endif

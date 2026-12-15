@@ -440,7 +440,10 @@ static void handle_state_write(const uint8_t *hdr, const req_t *r)
     } else if (r->confirm && (!r->has_hash ||
                (r->hash_n == 32u && slot_hash(esp_ota_get_running_partition(), hash) &&
                 memcmp(hash, r->hash, 32u) == 0))) {
-        od_smp_confirm_running();
+        if (!od_smp_confirm_running()) {
+            reply_rc(hdr, SMP_OP_WRITE, RC_BADSTATE);
+            return;
+        }
     } else {
         reply_rc(hdr, SMP_OP_WRITE, RC_INVAL);
         return;
@@ -620,8 +623,10 @@ void od_smp_unlock(void)
     s_unlocked = true;
 }
 
-void od_smp_confirm_running(void)
+bool od_smp_confirm_running(void)
 {
+    if (!od_partition_esp_otadata_writable() ||
+        esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) return false;
     od_health_app_confirmed_externally();
-    (void)esp_ota_mark_app_valid_cancel_rollback();
+    return true;
 }

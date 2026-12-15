@@ -70,6 +70,9 @@ def parse_table(binary, capacity, partition_table):
     # A valid generated table includes the checksum and only erased bytes after it.
     if binary != entries.to_binary():
         raise ValueError("partition table is missing its checksum or contains unsupported entries")
+    # The IDF library defaults to a table offset of zero outside its CLI.
+    if any(e.offset < TABLE_OFFSET + SECTOR for e in entries):
+        raise ValueError("partition overlaps reserved bootloader or table region")
     entries.verify()
     entries.verify_size_fits(capacity)
     if not entries or any(e.size <= 0 or e.size % SECTOR for e in entries):
