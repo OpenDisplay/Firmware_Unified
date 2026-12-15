@@ -29,9 +29,9 @@ enum { OD_STORE_INDEX_DETAIL_SIZE = 18u };
 /* Main-loop hooks for board-approved locations. The registry stays valid throughout a command.
  * A snapshot is cached or obtained exclusively through read-only inspection. Never call a mount
  * that can write, recover by writing or access the panel. Use UNKNOWN for insufficient evidence
- * and BLANK only when the approved raw region is proven erased. Report the configured physical
- * location even when absent, and only report verified geometry. Snapshot returns zero or a wire
- * error. Report BUSY when contention bars a coherent snapshot.
+ * and BLANK only for a raw format sector proven erased under SECTION 12.3. Report the
+ * configured physical location even when absent, and only report verified geometry. Snapshot
+ * returns zero or a wire error. Report BUSY when contention bars a coherent snapshot.
  *
  * Proof is a nonzero boot-local incarnation for the independently verified physical medium,
  * layout and configuration at this location. Invalidate it before publishing replacement,
@@ -41,7 +41,12 @@ enum { OD_STORE_INDEX_DETAIL_SIZE = 18u };
  * read-only requalification. Zero gives no authority; use it when continuity cannot be proven. Flags
  * SLOT_LIST and SLOT_DETAIL denote actual read operations. ADOPTED requires durable adoption
  * evidence for this proof. ADOPT requires compatible layout, proven identity, live continuity
- * and eligibility under current recovery evidence for an unadopted store.
+ * and eligibility under current recovery evidence for an unadopted store. INITIALIZE marks a
+ * board-approved raw region in a BLANK, FOREIGN or INCOMPATIBLE state that meets 13.2's proof
+ * requirements, also over an earlier adoption; never set it for a current adoption. A target
+ * must not set it when the store-record journal is unloadable or BLOCKED or a reset is pending;
+ * it reports QUARANTINED instead. Its proof stands for the inspected format sector, recovery state, config, medium, bounds, non-overlap
+ * and layout: any change in them publishes a new proof, even when the state stays the same.
  * RESET_REPORT can be enabled only with a durable reader satisfying the canonical owner rules. */
 const od_store_registry_t *od_store_inventory_app_registry(void);
 uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
@@ -93,8 +98,8 @@ uint8_t od_store_inventory_app_reset_report(uint16_t start, uint8_t capacity,
 void od_store_inventory_invalidate_bindings(void);
 
 #if OD_CAP_STORE_INITIALIZE
-/* Call before sleep. Cancels a pending INITIALIZE preparation; invalidating bindings, a
- * session change or an expired proof cancels it too. */
+/* Call before sleep. Clears the session's initialization offer; invalidating bindings, a
+ * session change or an expired reference clears it too. */
 void od_store_initialize_cancel(void);
 #endif
 

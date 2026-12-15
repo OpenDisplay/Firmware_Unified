@@ -62,29 +62,18 @@ uint8_t od_store_adopt(const od_store_binding_t *binding, uint64_t proof, bool t
 #endif
 
 #if OD_CAP_STORE_INITIALIZE
-enum { OD_STORE_INITIALIZE_SNAPSHOT_SIZE = 16u };
-
-typedef struct {
-    od_store_records_t *records;
-    /* The current medium and board-approved bounds, with the layout initialization publishes. */
-    od_store_evidence_t evidence;
-    /* Digest of two independent stable reads of the whole format sector, the route's raw
-     * recovery record and the selected config. Equal digests mean unchanged evidence. */
-    uint8_t snapshot[OD_STORE_INITIALIZE_SNAPSHOT_SIZE];
-    uint64_t next_proof;
-} od_store_initialize_lease_t;
-
-/* Evidence pinned by PREPARE and compared by CONFIRM. */
-typedef struct {
-    od_store_evidence_t evidence;
-    uint8_t snapshot[OD_STORE_INITIALIZE_SNAPSHOT_SIZE];
-} od_store_initialize_pin_t;
+/* The current medium and board-approved bounds with the layout initialization publishes. */
+typedef od_store_adopt_lease_t od_store_initialize_lease_t;
 
 /* Open with only reads, under the same exclusive storage and config ownership as adoption.
- * Prove medium identity, current physical bounds, non-overlap with every other approved region,
- * and no pending reset or ambiguous raw recovery. Refuse serial-less media unless replacement
- * provably ends this session. A failed open holds no resource; STALE retires the proof as for
- * adoption. On success pin continuity, serialize all record writers and image work until
+ * Return BUSY before touching the medium when incompatible work holds it. Otherwise repeat
+ * independent stable reads of the format sector and re-prove medium identity, current physical
+ * bounds, non-overlap with every other approved region, the config and the raw recovery state
+ * against everything the INFO evidence binding for proof stands for. Refuse serial-less media
+ * unless replacement provably ends this session. A failed read gives IO only while continuity
+ * stays independently proven; otherwise, and on any difference including new recovery evidence
+ * or a pending reset, retire the proof as for adoption and return STALE. A failed open holds no
+ * resource. On success pin continuity, serialize all record writers and image work until
  * finish, and reserve a proof for the new incarnation and the format's time budget. */
 uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t proof,
                                      od_store_initialize_lease_t *out);
@@ -112,22 +101,17 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
 void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
                                     bool invalidate);
 
-/* Called after sealed-owner and INFO-reference checks. PREPARE writes nothing. */
-uint8_t od_store_initialize_prepare(const od_store_binding_t *binding, uint64_t proof,
-                                    bool token_available, bool reply_fits,
-                                    od_store_initialize_pin_t *out);
-
-/* Implemented by the STORE dispatcher. True while the consumed preparation still authorizes
- * this request: same live owner session, current reference and unexpired deadline. */
+/* Implemented by the STORE dispatcher: the requesting owner session is still live. */
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx);
 
-/* Prepared is the consumed preparation for this reference, or NULL. Token_valid says the
- * request carried its token. Set uncertain once a durable write may have started without
- * verified publication. */
-uint8_t od_store_initialize_confirm(const od_cmd_ctx_t *ctx, const od_store_binding_t *binding,
-                                    uint64_t proof, const od_store_initialize_pin_t *prepared,
-                                    bool token_valid, bool token_available, bool reply_fits,
-                                    uint64_t *new_proof, bool *uncertain);
+/* Steps 4 to 8 of 13.2's INITIALIZE refusal order, after the dispatcher has consumed the offer
+ * and applied steps 1 to 3 from coherent known state. State_matches says the reference's state
+ * is the expected_state; offered says the consumed offer was for this reference. Set uncertain
+ * once a durable write may have started without verified publication. */
+uint8_t od_store_initialize(const od_cmd_ctx_t *ctx, const od_store_binding_t *binding,
+                            uint64_t proof, bool state_matches, bool offered,
+                            bool token_available, bool reply_fits, uint64_t *new_proof,
+                            bool *uncertain);
 #endif
 
 #ifdef __cplusplus
