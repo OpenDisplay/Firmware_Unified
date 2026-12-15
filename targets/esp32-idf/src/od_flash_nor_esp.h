@@ -16,7 +16,7 @@ struct od_flash_nor_esp_media {
 };
 
 // Collect evidence from the boot flash behind the unambiguous raw image range.
-// An available UID is a candidate for hardware qualification.
+// Success without a UID means the chip explicitly reports it as unsupported.
 // The caller must serialize against store selection changes.
 bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out);
 

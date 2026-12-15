@@ -1,9 +1,9 @@
 /* nordic_slideshow: the action runner and the ordered slideshow across the module flash and EN04
  * U5 in the qualified Nordic test build. The real od_action, od_slideshow, od_slideshow_sources and
- * od_store_display run over the real od_store_nordic, carrier session, store records and the two
- * faked parts of nordic_store_fakes.inc; the loop's calls are od_action_app_nordic.c's. The config
- * index and the panel are faked: a table of HOST, TIMER and BUTTON entries, and a draw that streams
- * the staged image. Every case also asserts that no module transaction ran while U5 was selected. */
+ * od_store_display run over the real od_store_nordic, carrier session, ownership marks, slideshow
+ * preference object and the two faked parts of nordic_store_fakes.inc; the loop's calls are
+ * od_action_app_nordic.c's. The config index and the panel are faked: a table of HOST, TIMER and
+ * BUTTON entries, and a draw that streams the staged image. Every case also asserts that no module transaction ran while U5 was selected. */
 #include "nordic_store_fakes.inc"
 
 #include <sys/types.h>
@@ -22,7 +22,6 @@
 #include "od_spi_raw_app.h"
 #include "od_store_adopt.h"
 #include "od_store_display.h"
-#include "od_store_records.h"
 #include "od_store_write.h"
 #include "od_xfer.h"
 #include "od_txq.h"
@@ -30,7 +29,7 @@
 
 int fake_irq_depth;
 
-/* ---- the records partition ---------------------------------------------------------------- */
+/* ---- the od_records partition: the slideshow preference ---------------------------------- */
 
 static uint8_t rec_mem[0x4000];
 
@@ -280,24 +279,17 @@ static bool isolated(void)
            v_drop_driven == 0u && mod_foreign_opens == 0u && fake_irq_depth == 0;
 }
 
+/* ADOPT through shared od_store_adopt(), as STORE INFO offers it. The new proof, or zero. */
 static uint64_t adopt(uint8_t id)
 {
     od_store_inventory_snapshot_t s;
-    od_store_adopt_lease_t lease;
-    uint64_t nonce = 0u;
+    uint64_t fresh = 0u;
+    bool uncertain;
 
     if (snap(id, &s) != 0u || (s.flags & OD_STORE_FLAG_ADOPT) == 0u ||
-        od_store_adopt_app_open(binding(id), s.proof, &lease) != 0u) {
+        od_store_adopt(binding(id), s.proof, true, true, &fresh, &uncertain) != 0u) {
         return 0u;
     }
-    if (od_store_records_load(lease.records) != OD_STORE_RECORD_OK ||
-        od_store_records_adopt_check(lease.records, &lease.evidence) != OD_STORE_RECORD_OK ||
-        od_store_adopt_app_recheck(binding(id), s.proof) != 0u ||
-        od_store_records_adopt(lease.records, &lease.evidence, &nonce) != OD_STORE_RECORD_OK) {
-        od_store_adopt_app_finish(binding(id), 0u, true);
-        return 0u;
-    }
-    od_store_adopt_app_finish(binding(id), nonce, false);
     return snap(id, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE ? s.proof : 0u;
 }
 
@@ -342,6 +334,7 @@ static void order(uint8_t first, uint8_t second, uint8_t count)
 static void setup(void)
 {
     memset(rec_mem, 0xFF, sizeof rec_mem);
+    memset(mod_mem, 0xFF, sizeof mod_mem);
     u5_ignore_program = false;
     mod_ignore_program = false;
     draw_fails = xfer_busy = raw_open = claim_active = legacy_pending = false;
@@ -510,7 +503,7 @@ static void priming(void)
         CHECK(od_store_inventory_app_cached_snapshot(binding(OD_STORE_NORDIC_MODULE_ID), &s) ==
                   0u && s.proof != 0u);
         proof = s.proof;
-        od_flash_store_unmount();
+        module_unmount();
         CHECK(od_store_inventory_app_cached_snapshot(binding(OD_STORE_NORDIC_MODULE_ID), &s) ==
                   0u && s.proof == 0u && s.state == OD_STORE_STATE_UNKNOWN);
         CHECK(od_slideshow_app_incarnation(binding(OD_STORE_NORDIC_MODULE_ID), proof) == 0u);
@@ -548,31 +541,25 @@ static void priming(void)
     CHECK(rail_rises == 0u && u5_commands == 0u);
 }
 
-/* Owner-confirmed initialization over the hooks, in the order od_store_adopt.c calls them. */
+bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
+{
+    (void)ctx;
+    return true;
+}
+
+/* Owner-confirmed initialization through shared od_store_initialize(), without SCRUB. */
 static uint64_t initialize(uint8_t id)
 {
     od_store_inventory_snapshot_t s;
-    od_store_initialize_lease_t lease;
-    uint32_t retire_bytes, commit_bytes;
-    uint64_t nonce = 0u;
+    uint64_t fresh = 0u;
+    bool uncertain;
 
     if (snap(id, &s) != 0u || (s.flags & OD_STORE_FLAG_INITIALIZE) == 0u ||
-        od_store_initialize_app_open(binding(id), s.proof, &lease) != 0u) {
+        od_store_initialize(NULL, binding(id), s.proof, true, true, false, true, true, &fresh,
+                            &uncertain) != 0u) {
         return 0u;
     }
-    if (od_store_records_load(lease.records) != OD_STORE_RECORD_OK ||
-        od_store_records_initialize_check(lease.records, &lease.evidence, &retire_bytes,
-                                          &commit_bytes) != OD_STORE_RECORD_OK ||
-        !od_store_initialize_app_reserve(binding(id), retire_bytes, commit_bytes) ||
-        od_store_initialize_app_recheck(binding(id), s.proof) != 0u ||
-        od_store_records_initialize_begin(lease.records, &lease.evidence) != OD_STORE_RECORD_OK ||
-        od_store_initialize_app_format(binding(id), &lease) != 0u ||
-        od_store_records_initialize(lease.records, &lease.evidence, &nonce) != OD_STORE_RECORD_OK) {
-        od_store_initialize_app_finish(binding(id), 0u, true);
-        return 0u;
-    }
-    od_store_initialize_app_finish(binding(id), nonce, false);
-    return lease.next_proof;
+    return fresh;
 }
 
 static void initialized_carrier(void)

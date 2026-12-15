@@ -761,7 +761,7 @@ bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record)
 static bool store_unavailable(uint8_t error)
 {
     return error == OD_ERR_STORE_UNKNOWN_STORE || error == OD_ERR_STORE_UNAVAILABLE ||
-           error == OD_ERR_STORE_FORBIDDEN || error == OD_ERR_STORE_RECOVERY ||
+           error == OD_ERR_STORE_FORBIDDEN ||
            error == OD_ERR_STORE_UNSUPPORTED;
 }
 

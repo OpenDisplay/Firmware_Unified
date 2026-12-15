@@ -1,6 +1,7 @@
-/* nordic_ab_record: the store evidence and slideshow preference objects on the nRF52840's
- * od_records partition (od_hal_nvs_records.c over od_ab_record.c), against a NOR fake of the
- * partition that can cut power inside any program or erase, fail reads, and flip bits.
+/* nordic_ab_record: od_ab_record.c objects on the nRF52840's od_records partition, against a NOR
+ * fake of the partition that can cut power inside any program or erase, fail reads, and flip
+ * bits: a generic object in the unused first 8 kB, and the slideshow preference object through
+ * od_hal_nvs_records.c.
  *
  * After every cut the object must read as exactly the old record or exactly the new one (or, for
  * erase, the old one or durable absence), and the next replace must succeed. */
@@ -166,16 +167,48 @@ static void fill(uint8_t *p, size_t n, uint8_t seed)
     }
 }
 
-/* The evidence object reads back exactly `want` (n bytes), or is absent when want is NULL. */
+/* A generic A/B object in the partition's unused first 8 kB, prepared once on first access as
+ * od_hal_nvs_records.c prepares its objects. */
+static const od_ab_media_t s_obj = { 0u, COPY, 4u };
+static bool s_obj_prepared;
+
+static void obj_prepare(void)
+{
+    bool initialized;
+    if (!s_obj_prepared) {
+        s_obj_prepared = true;
+        (void)od_ab_prepare(&s_obj, &initialized);
+    }
+}
+
+static int obj_size(uint32_t *len)
+{
+    obj_prepare();
+    return od_ab_size(&s_obj, len);
+}
+
+static int obj_read(uint32_t offset, void *buf, uint32_t len)
+{
+    obj_prepare();
+    return od_ab_read(&s_obj, offset, buf, len);
+}
+
+static int obj_write(const void *record, uint32_t len)
+{
+    obj_prepare();
+    return od_ab_write(&s_obj, record, len);
+}
+
+/* The generic object reads back exactly `want` (n bytes), or is absent when want is NULL. */
 static bool evidence_is(const uint8_t *want, uint32_t n)
 {
     uint8_t got[4096];
     uint32_t len = 0xFFFFFFFFu;
-    const int rc = od_hal_nvs_store_size(&len);
+    const int rc = obj_size(&len);
     if (want == NULL) {
-        return rc == OD_HAL_NVS_ENOENT && od_hal_nvs_store_read(0u, got, 1u) == OD_HAL_NVS_ENOENT;
+        return rc == OD_HAL_NVS_ENOENT && obj_read(0u, got, 1u) == OD_HAL_NVS_ENOENT;
     }
-    return rc == OD_HAL_NVS_OK && len == n && od_hal_nvs_store_read(0u, got, n) == OD_HAL_NVS_OK &&
+    return rc == OD_HAL_NVS_OK && len == n && obj_read(0u, got, n) == OD_HAL_NVS_OK &&
            memcmp(got, want, n) == 0;
 }
 
@@ -193,18 +226,18 @@ static void test_empty_and_basic(void)
     CASE("replace and read back, offsets and bounds");
     fill(a, sizeof a, 1u);
     fill(b, sizeof b, 9u);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     CHECK(evidence_is(a, sizeof a));
-    CHECK(od_hal_nvs_store_read(500u, got, 96u) == OD_HAL_NVS_OK && memcmp(got, a + 500, 96u) == 0);
-    CHECK(od_hal_nvs_store_read(500u, got, 97u) == OD_HAL_NVS_E2BIG);
-    CHECK(od_hal_nvs_store_read(597u, got, 0u) == OD_HAL_NVS_E2BIG);
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
-    CHECK(od_hal_nvs_store_write(a, 0u) == OD_HAL_NVS_OK && od_hal_nvs_store_size(&len) == OD_HAL_NVS_OK &&
+    CHECK(obj_read(500u, got, 96u) == OD_HAL_NVS_OK && memcmp(got, a + 500, 96u) == 0);
+    CHECK(obj_read(500u, got, 97u) == OD_HAL_NVS_E2BIG);
+    CHECK(obj_read(597u, got, 0u) == OD_HAL_NVS_E2BIG);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
+    CHECK(obj_write(a, 0u) == OD_HAL_NVS_OK && obj_size(&len) == OD_HAL_NVS_OK &&
           len == 0u);
 
-    CASE("the evidence and the preference are independent objects");
-    CHECK(od_hal_nvs_store_write(b, 37u) == OD_HAL_NVS_OK);
+    CASE("the generic object and the preference are independent objects");
+    CHECK(obj_write(b, 37u) == OD_HAL_NVS_OK);
     CHECK(od_hal_nvs_slideshow_write(a, 13u) == OD_HAL_NVS_OK);
     CHECK(od_hal_nvs_slideshow_read(got, 13u) == OD_HAL_NVS_OK && memcmp(got, a, 13u) == 0);
     CHECK(od_hal_nvs_slideshow_read(got, 12u) == OD_HAL_NVS_E2BIG);
@@ -213,16 +246,16 @@ static void test_empty_and_basic(void)
     CHECK(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_OK);
     CHECK(od_hal_nvs_slideshow_read(got, 13u) == OD_HAL_NVS_ENOENT);
     CHECK(evidence_is(b, 37u));
-    CHECK(od_hal_nvs_store_write(a, 21u) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, 21u) == OD_HAL_NVS_OK);
     CHECK(od_hal_nvs_slideshow_read(got, 13u) == OD_HAL_NVS_ENOENT);
 
     CASE("a body larger than one copy is refused without a write");
     {
         static uint8_t big[COPY];
         const unsigned before = ops;
-        CHECK(od_hal_nvs_store_write(big, COPY - OD_AB_TRAILER_SIZE - OD_AB_STATUS_SIZE - OD_AB_MARK_SIZE + 1u) == OD_HAL_NVS_E2BIG);
+        CHECK(obj_write(big, COPY - OD_AB_TRAILER_SIZE - OD_AB_STATUS_SIZE - OD_AB_MARK_SIZE + 1u) == OD_HAL_NVS_E2BIG);
         CHECK(ops == before && evidence_is(a, 21u));
-        CHECK(od_hal_nvs_store_write(big, COPY - OD_AB_TRAILER_SIZE - OD_AB_STATUS_SIZE - OD_AB_MARK_SIZE) == OD_HAL_NVS_OK);
+        CHECK(obj_write(big, COPY - OD_AB_TRAILER_SIZE - OD_AB_STATUS_SIZE - OD_AB_MARK_SIZE) == OD_HAL_NVS_OK);
     }
     CHECK(opened);
 }
@@ -240,14 +273,14 @@ static void test_cut_replace(void)
             wipe();
             /* 0: nothing stored; 1: A in one copy; 2: A newest with an older record behind it. */
             if (history == 2u) {
-                CHECK(od_hal_nvs_store_write(b, 100u) == OD_HAL_NVS_OK);
+                CHECK(obj_write(b, 100u) == OD_HAL_NVS_OK);
             }
             if (history >= 1u) {
-                CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+                CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
             }
             ops = 0u;
             cut_at = cut;
-            const int rc = od_hal_nvs_store_write(b, sizeof b);
+            const int rc = obj_write(b, sizeof b);
             const bool was_cut = dead;
             reboot();
             CASE("a cut replace leaves the old record or the new one");
@@ -259,8 +292,8 @@ static void test_cut_replace(void)
                 CHECK(new_ok);
             }
             CASE("the replace after a cut succeeds");
-            CHECK(od_hal_nvs_store_write(a, 64u) == OD_HAL_NVS_OK && evidence_is(a, 64u));
-            CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
+            CHECK(obj_write(a, 64u) == OD_HAL_NVS_OK && evidence_is(a, 64u));
+            CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
             if (!was_cut) {
                 break;
             }
@@ -318,16 +351,16 @@ static void test_torn_erase_beside_record(void)
     fill(r3, sizeof r3, 3u);
     CASE("an erase of the replaced copy cut with every magic bit set leaves the newest record");
     wipe();
-    CHECK(od_hal_nvs_store_write(r1, sizeof r1) == OD_HAL_NVS_OK); /* copy 0 */
-    CHECK(od_hal_nvs_store_write(r2, sizeof r2) == OD_HAL_NVS_OK); /* copy 1 */
+    CHECK(obj_write(r1, sizeof r1) == OD_HAL_NVS_OK); /* copy 0 */
+    CHECK(obj_write(r2, sizeof r2) == OD_HAL_NVS_OK); /* copy 1 */
     torn_mode = TORN_TRAILER;
     ops = 0u;
     cut_at = 3; /* copy 1 marked replacing, copy 0 given up (magic, check), then its erase */
-    CHECK(od_hal_nvs_store_write(r3, sizeof r3) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(r3, sizeof r3) == OD_HAL_NVS_EIO);
     reboot();
     torn_mode = TORN_FIRST_HALF;
     CHECK(flash[COPY - 1u] == 0x7Fu && flash[COPY - 2u] == 0xFFu);
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_OK && len == sizeof r2);
+    CHECK(obj_size(&len) == OD_HAL_NVS_OK && len == sizeof r2);
     CHECK(evidence_is(r2, sizeof r2));
     ops = 0u;
     CHECK(od_ab_prepare(&evidence, &initialized) == OD_HAL_NVS_OK && !initialized && ops == 0u);
@@ -335,26 +368,26 @@ static void test_torn_erase_beside_record(void)
     flash[2u * COPY - OD_AB_TRAILER_SIZE - OD_AB_STATUS_SIZE] |= 0x01u;
     CHECK(evidence_is(r2, sizeof r2));
     CASE("the next replace goes through");
-    CHECK(od_hal_nvs_store_write(r3, sizeof r3) == OD_HAL_NVS_OK && evidence_is(r3, sizeof r3));
-    CHECK(od_hal_nvs_store_write(r1, sizeof r1) == OD_HAL_NVS_OK && evidence_is(r1, sizeof r1));
+    CHECK(obj_write(r3, sizeof r3) == OD_HAL_NVS_OK && evidence_is(r3, sizeof r3));
+    CHECK(obj_write(r1, sizeof r1) == OD_HAL_NVS_OK && evidence_is(r1, sizeof r1));
 
     CASE("a replace that committed and finished: a corrupt newer copy is EIO, not the older");
     flash[COPY + OD_AB_MARK_SIZE] ^= 0x01u; /* r1 lives in copy 1 */
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
 
     CASE("a replace-begun mark whose program was cut still guards the next replace's erase");
     wipe();
-    CHECK(od_hal_nvs_store_write(r1, sizeof r1) == OD_HAL_NVS_OK); /* copy 0 */
-    CHECK(od_hal_nvs_store_write(r2, sizeof r2) == OD_HAL_NVS_OK); /* copy 1 */
+    CHECK(obj_write(r1, sizeof r1) == OD_HAL_NVS_OK); /* copy 0 */
+    CHECK(obj_write(r2, sizeof r2) == OD_HAL_NVS_OK); /* copy 1 */
     ops = 0u;
     cut_at = 0; /* copy 1's mark, half programmed */
-    CHECK(od_hal_nvs_store_write(r3, sizeof r3) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(r3, sizeof r3) == OD_HAL_NVS_EIO);
     reboot();
     CHECK(evidence_is(r2, sizeof r2));
     torn_mode = TORN_TRAILER;
     ops = 0u;
     cut_at = 2; /* the mark already set, copy 0 given up (magic, check), then its erase */
-    CHECK(od_hal_nvs_store_write(r3, sizeof r3) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(r3, sizeof r3) == OD_HAL_NVS_EIO);
     reboot();
     torn_mode = TORN_FIRST_HALF;
     CHECK(evidence_is(r2, sizeof r2));
@@ -364,17 +397,17 @@ static void test_torn_erase_beside_record(void)
 
     CASE("a replace-begun mark the part refuses stops the replace before the other copy");
     wipe();
-    CHECK(od_hal_nvs_store_write(r1, sizeof r1) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(r2, sizeof r2) == OD_HAL_NVS_OK);
+    CHECK(obj_write(r1, sizeof r1) == OD_HAL_NVS_OK);
+    CHECK(obj_write(r2, sizeof r2) == OD_HAL_NVS_OK);
     ops = 0u;
     refuse_at = 0;
-    CHECK(od_hal_nvs_store_write(r3, sizeof r3) == OD_HAL_NVS_EIO && ops == 1u);
+    CHECK(obj_write(r3, sizeof r3) == OD_HAL_NVS_EIO && ops == 1u);
     reboot();
     CHECK(evidence_is(r2, sizeof r2));
 
     CASE("a committed copy that lost its marker is never residue, whatever is beside it");
     wipe();
-    CHECK(od_hal_nvs_store_write(r1, sizeof r1) == OD_HAL_NVS_OK); /* copy 0 */
+    CHECK(obj_write(r1, sizeof r1) == OD_HAL_NVS_OK); /* copy 0 */
     memset(flash, 0x00, OD_AB_MARK_SIZE);
     memset(flash + COPY, 0x5A, COPY);
     memset(flash + 2u * COPY - 4u, 0x7F, 4u); /* copy 1 reads corrupt, unmarked */
@@ -391,83 +424,83 @@ static void test_corruption(void)
 
     CASE("a corrupt newest copy is EIO, not the older record and not absence");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1, newest */
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1, newest */
     flash[COPY + 10u] ^= 0x01u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_read(0u, a, 1u) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_read(0u, a, 1u) == OD_HAL_NVS_EIO);
     CASE("a replace over a corrupt newest copy recovers");
     fill(a, sizeof a, 11u);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
 
     CASE("a corrupt older copy is EIO: its sequence cannot be trusted; a replace recovers");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK);
     flash[OD_AB_MARK_SIZE + 3u] ^= 0x80u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
 
     CASE("a replace over two corrupt copies leaves a readable record");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK);
     flash[OD_AB_MARK_SIZE + 3u] ^= 0x80u;
     flash[COPY + OD_AB_MARK_SIZE + 3u] ^= 0x80u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
 
     CASE("a raised bit in the older copy's sequence does not select it");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0, sequence 1 */
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1, sequence 2 */
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0, sequence 1 */
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1, sequence 2 */
     flash[COPY - 12u + 3u] |= 0x80u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
 
     CASE("two committed copies with one sequence are EIO");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     memcpy(flash + COPY, flash, COPY);
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
 
     CASE("a cleared bit in the sole committed magic is EIO, not absence");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     flash[COPY - 1u] ^= 0x01u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_read(0u, a, 1u) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_read(0u, a, 1u) == OD_HAL_NVS_EIO);
     fill(a, sizeof a, 11u);
     CASE("a cleared magic bit in the copy after the record is EIO, not a rollback");
     wipe();
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 0, sequence 3 */
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 0, sequence 3 */
     flash[COPY - 1u] ^= 0x01u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
 
     CASE("a committed magic that loses a programmed bit is still the record, alone or newest");
     wipe();
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 0 */
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 0 */
     flash[COPY - 1u] |= 0x80u;
     CHECK(evidence_is(b, sizeof b));
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 1, newest */
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 1, newest */
     flash[2u * COPY - 2u] |= 0x01u;
     CHECK(evidence_is(a, sizeof a));
 
     CASE("an impossible length under a valid magic is EIO");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     flash[COPY - OD_AB_TRAILER_SIZE + 2u] = 0x00u; /* len byte 2 -> huge, by clearing bits only */
     flash[COPY - OD_AB_TRAILER_SIZE + 3u] = 0x01u;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
 
     CASE("foreign bytes in both copies are EIO, never absence");
     wipe();
     memset(flash, 0x5A, 2u * COPY); /* say, sectors an older firmware's settings used */
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
 
     CASE("foreign bytes beside an erased copy are a write that never committed");
     wipe();
@@ -477,22 +510,22 @@ static void test_corruption(void)
     CASE("a torn trailer without its magic leaves the record absent");
     wipe();
     cut_at = 3; /* erase, marker, body, then the trailer's first program is cut */
-    CHECK(od_hal_nvs_store_write(a, 8u) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(a, 8u) == OD_HAL_NVS_EIO);
     reboot();
     CHECK(evidence_is(NULL, 0u));
 
     CASE("a program the flash acknowledges but does not keep is EIO; the old record stands");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     silent_programs = true;
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_EIO);
     silent_programs = false;
     CHECK(evidence_is(a, sizeof a));
 
     CASE("a consistent copy with a damaged magic and a later sequence beside the record is EIO");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0, sequence 1 */
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1, sequence 2 */
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0, sequence 1 */
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1, sequence 2 */
     {
         uint8_t *t = flash + 2u * COPY - OD_AB_TRAILER_SIZE;
         t[4] = 7u; /* sequence 7: a record newer than the next replace could have written */
@@ -503,13 +536,13 @@ static void test_corruption(void)
         }
         t[15] &= 0x0Fu; /* a cleared magic bit */
     }
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
 
     CASE("an erase cut inside the record's decommit is EIO; a replace then numbers above it");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0, sequence 3 */
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0, sequence 3 */
     ops = 0u;
     cut_at = 2; /* the older copy given up, then the newer one's magic half zeroed */
     {
@@ -517,18 +550,18 @@ static void test_corruption(void)
         CHECK(od_ab_erase(&evidence) == OD_HAL_NVS_EIO);
     }
     reboot();
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK && evidence_is(b, sizeof b));
 
     CASE("with neither copy committed, a replace overwrites foreign bytes, not proof of absence");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
     memset(flash + COPY - 4u, 0x00, 4u);                         /* decommitted */
     memset(flash + COPY, 0x5A, COPY);                             /* foreign */
     CHECK(evidence_is(NULL, 0u));
     ops = 0u;
     cut_at = 1; /* the erase, then the marker program cut */
-    CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_EIO);
     reboot();
     CHECK(evidence_is(NULL, 0u));
 
@@ -538,30 +571,30 @@ static void test_corruption(void)
         bool initialized;
 
         wipe();
-        CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
+        CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
         ops = 0u;
         cut_at = 3; /* copy 0 marked replacing, the erase, the marker, then the body cut */
-        CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_EIO);
+        CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_EIO);
         reboot();
         flash[OD_AB_MARK_SIZE + 5u] ^= 0x40u;
         flash[COPY - 1u] = 0x00u;
-        CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+        CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
         ops = 0u;
         CHECK(od_ab_prepare(&evidence, &initialized) == OD_HAL_NVS_EIO && !initialized && ops == 0u);
 
         CASE("a cut erase beside a committed copy whose body and magic are damaged is not residue");
         wipe();
-        CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
-        CHECK(od_hal_nvs_store_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1 */
+        CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK); /* copy 0 */
+        CHECK(obj_write(b, sizeof b) == OD_HAL_NVS_OK); /* copy 1 */
         ops = 0u;
         cut_at = 3; /* copy 1 marked replacing, copy 0 given up (magic, check), then its erase
                      * cut: copy 0's marker erased */
-        CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_EIO);
+        CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_EIO);
         reboot();
         CHECK(evidence_is(b, sizeof b));
         flash[COPY + OD_AB_MARK_SIZE + 5u] ^= 0x40u;
         flash[2u * COPY - 1u] = 0x00u;
-        CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
+        CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
         CHECK(od_ab_prepare(&evidence, &initialized) == OD_HAL_NVS_EIO && !initialized && ops == 0u);
         CASE("a marker with a few lost bits still counts as written by this format");
         flash[COPY] ^= 0x21u;
@@ -575,10 +608,10 @@ static void test_corruption(void)
     for (long k = 0;; ++k) {
         CASE("a program or erase that lands but reports failure: the failure is what a read shows");
         wipe();
-        CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+        CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
         ops = 0u;
         misreport_at = k;
-        const int rc = od_hal_nvs_store_write(b, sizeof b);
+        const int rc = obj_write(b, sizeof b);
         reboot();
         CHECK(rc == OD_HAL_NVS_OK ? evidence_is(b, sizeof b) : evidence_is(a, sizeof a));
         if (rc == OD_HAL_NVS_OK) {
@@ -613,8 +646,8 @@ static void test_corruption(void)
     CASE("a failed read is EIO, never absence");
     wipe();
     fail_reads = true;
-    CHECK(od_hal_nvs_store_size(&len) == OD_HAL_NVS_EIO);
-    CHECK(od_hal_nvs_store_write(a, 8u) == OD_HAL_NVS_EIO && ops == 0u);
+    CHECK(obj_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(obj_write(a, 8u) == OD_HAL_NVS_EIO && ops == 0u);
     CHECK(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_EIO && ops == 0u);
     reboot();
     CHECK(evidence_is(NULL, 0u));
@@ -643,7 +676,7 @@ static void test_foreign_residue(void)
 
     CASE("preparing leaves any trace of a record alone");
     wipe();
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     memset(flash + COPY, 0x5A, COPY);
     flash[COPY - 1u] ^= 0x01u; /* the committed copy, damaged */
     ops = 0u;
@@ -651,7 +684,7 @@ static void test_foreign_residue(void)
     wipe();
     memset(flash + COPY, 0x5A, COPY);
     CHECK(od_ab_prepare(&evidence, &initialized) == OD_HAL_NVS_ENOENT && !initialized && ops == 0u);
-    CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK);
+    CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK);
     CHECK(od_ab_prepare(&evidence, &initialized) == OD_HAL_NVS_OK && !initialized);
     CHECK(evidence_is(a, sizeof a));
 
@@ -668,7 +701,7 @@ static void test_foreign_residue(void)
             const int rc = od_ab_prepare(&evidence, &initialized);
             CHECK(rc == OD_HAL_NVS_ENOENT);
             CHECK(evidence_is(NULL, 0u));
-            CHECK(od_hal_nvs_store_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
+            CHECK(obj_write(a, sizeof a) == OD_HAL_NVS_OK && evidence_is(a, sizeof a));
         }
     }
     torn_mode = TORN_FIRST_HALF;

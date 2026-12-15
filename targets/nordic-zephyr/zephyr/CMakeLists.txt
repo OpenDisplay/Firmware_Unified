@@ -198,7 +198,7 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     OD_PLATFORM_NRF52840
     OD_BOARD_XIAO_NRF52840
     # The module's QSPI flash. The nRF54 boards have no flash wired to this path.
-    OD_CAP_IMGSTORE=1
+    OD_CAP_IMGSTORE=1 OD_STORE_LEGACY_OWNER=1
     OD_IMGSTORE_WRITE_ONCE_HEADER=1
     OD_PLATFORM_NAME=\"nRF52840\"
     OPENDISPLAY_BUILD_ID=\"nrf52840\"
@@ -407,7 +407,7 @@ if(CONFIG_OD_PLATFORM_NRF52840)
       OD_STORE_REGISTRY=1 OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1)
   endif()
   if(CONFIG_OD_NORDIC_STORE_QUALIFIED)
-    # The store evidence lives in od_records, which only the MCUboot map
+    # The slideshow preference lives in od_records, which only the MCUboot map
     # (pm_static_nrf52840_mcuboot.yml) declares.
     if(NOT CONFIG_BOOTLOADER_MCUBOOT)
       message(FATAL_ERROR "od: qualified Nordic stores need the nRF52840 MCUboot layout and its od_records partition; the Adafruit-only layout (OD_NRF52840_MCUBOOT=0) has none")
@@ -416,16 +416,10 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     target_sources(app PRIVATE ${SRC_DIR}/od_ab_record.c ${SRC_DIR}/od_hal_nvs_records.c
       ${SRC_DIR}/od_action_app_nordic.c ${OD_SHARED_SOURCES_APP_ACTION})
     target_compile_definitions(app PRIVATE
-      OD_STORE_RECORDS=1 OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
-      OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OD_CAP_STORE_RESET_REPORT=1
+      OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+      OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
       OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1 OD_CAP_SLIDESHOW=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
       OD_STORE_SLIDESHOW_CAPACITY=2)
-  endif()
-  if(CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST)
-    if(NOT OD_IDENT_BOARD STREQUAL "xiao_nrf52840" OR _od_fw_ver OR DEFINED ENV{CI})
-      message(FATAL_ERROR "od: Nordic raw recovery adapter test requires an unversioned XIAO nRF52840 build")
-    endif()
-    target_sources(app PRIVATE ${SRC_DIR}/platform/nrf52840/od_raw_nor_nrf52840.c)
   endif()
 elseif(CONFIG_SOC_NRF54LM20A)
   target_sources(app PRIVATE

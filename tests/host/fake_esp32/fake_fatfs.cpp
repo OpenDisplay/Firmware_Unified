@@ -41,6 +41,8 @@ bool guard_enabled, guard_unavailable, panel_busy, panel_warm;
 bool latch_unavailable, latch_armed, latch_edge, lease_open;
 unsigned latch_arms;
 unsigned loss_call, loss_after_call, partial_create_call, discards;
+unsigned remounts;
+bool fail_remount;
 Volume *replacement;
 std::vector<od_sd_mount_intent> intents, call_intents;
 #endif
@@ -144,6 +146,8 @@ void reset()
     latch_unavailable = latch_armed = latch_edge = lease_open = false;
     latch_arms = 0u;
     loss_call = loss_after_call = partial_create_call = discards = 0u;
+    remounts = 0u;
+    fail_remount = false;
     replacement = nullptr;
     intents.clear();
     call_intents.clear();
@@ -204,6 +208,17 @@ bool od_sd_esp_guarded()
     return false;
 #endif
 }
+
+#if OD_SD_TRANSACTION_GUARD
+// Every FIL from before the remount is stale afterwards, as FatFs drops its volume object.
+bool od_sd_esp_remount_volume()
+{
+    ++remounts;
+    if (!owns_bus() || !guarded || open_files != 0u || open_dirs != 0u || fail_remount) return false;
+    ++mount_id;
+    return od_sd_esp_check_continuity();
+}
+#endif
 
 bool od_sd_esp_check_continuity()
 {
@@ -320,10 +335,32 @@ bool od_sd_esp_card_identity(uint8_t (&id)[16])
 {
     if (!owns_bus() || mounted != inserted) return false;
     std::memset(id, 0, sizeof id);
-    id[0] = 'S';
-    id[15] = mounted->cid;
+    id[0] = mounted->cid;
+    id[15] = 0x41u;
     return true;
 }
+
+bool od_sd_esp_begin_legacy_mark()
+{
+    return owns_bus() && !io_failed && mounted == inserted;
+}
+
+bool od_sd_esp_end_legacy_mark(bool close_failed)
+{
+    if (!owns_bus() || mounted != inserted || poisoned || changes != guard_changes) return false;
+    if (close_failed) open_files = 0u;
+    const bool remount = guarded && (io_failed || close_failed);
+    io_failed = false;
+    return !remount || od_sd_esp_remount_volume();
+}
+
+bool od_sd_esp_recheck_mark_read()
+{
+    if (!owns_bus() || mounted != inserted || guarded || uploading) return false;
+    io_failed = false;
+    return true;
+}
+
 #endif
 
 FRESULT f_stat(const char *name, FILINFO *info)
@@ -387,6 +424,10 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
     validate(file);
     *read = 0;
     const auto &entry = *static_cast<File *>(file->entry);
+    if (entry.fail_disk_read) {
+        io_failed = true;
+        return FR_DISK_ERR;
+    }
     if (!call("read") || entry.fail_read ||
         (entry.fail_payload_read && file->pos >= OD_ODF_HEADER_SIZE)) return FR_DISK_ERR;
     if (on_header_read != nullptr && file->pos == 0 && bytes == OD_ODF_HEADER_SIZE) on_header_read();

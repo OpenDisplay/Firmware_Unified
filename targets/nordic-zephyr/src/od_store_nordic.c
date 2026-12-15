@@ -20,15 +20,17 @@
 
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #define QUALIFIED 1
-#if !OD_STORE_RECORDS || !OD_STORE_FACTORY_RESET || !OD_CAP_STORE_ADOPT || !OD_CAP_STORE_WRITE || \
-	!OD_CAP_STORE_ERASE || !OD_CAP_STORE_DISPLAY || !OD_CAP_STORE_RESET_REPORT || \
-	!OD_RAW_STORE_CONTEXTS || !OD_CAP_STORE_INITIALIZE || OD_IMGSTORE_GROUPS
-#error "the qualified Nordic stores need records, reset, adopt, initialize, write, erase, display and contexts"
+#if !OD_STORE_FACTORY_RESET || !OD_CAP_STORE_ADOPT || !OD_CAP_STORE_WRITE || \
+	!OD_CAP_STORE_ERASE || !OD_CAP_STORE_DISPLAY || !OD_RAW_STORE_CONTEXTS || \
+	!OD_CAP_STORE_INITIALIZE || OD_IMGSTORE_GROUPS
+#error "the qualified Nordic stores need reset, adopt, initialize, write, erase, display and contexts"
 #endif
 #include "od_rail.h"
+#include "od_module_mark.h"
 #include "od_store_adopt.h"
 #include "od_store_display.h"
 #include "od_store_erase.h"
+#include "od_store_mark.h"
 #include "od_store_reset.h"
 #include "od_store_write.h"
 #include "od_watchdog_app.h"
@@ -40,7 +42,7 @@
 #else
 #define QUALIFIED 0
 #if OD_CAP_STORE_ADOPT || OD_CAP_STORE_INITIALIZE || OD_CAP_STORE_WRITE || OD_CAP_STORE_ERASE || \
-	OD_CAP_STORE_DISPLAY || OD_CAP_STORE_RESET_REPORT
+	OD_CAP_STORE_DISPLAY
 #error "od_store_nordic offers inventory only"
 #endif
 #endif
@@ -72,9 +74,9 @@ static uint32_t s_frame_bytes;
 static uint64_t s_last_proof;
 
 /* identified: the approved part answered with its JEDEC bytes. proof: and the layout mounted.
- * Qualified: uid_valid, the unique ID was read twice alike; nonce, the adopted incarnation the
- * records held when proof was issued (zero: unadopted); blocked, the records block the part or
- * cannot be read, so its legacy layout was unmounted (protocol 13.4). */
+ * Qualified: uid_valid, the unique ID was read twice alike; nonce, the adopted incarnation of the
+ * current ownership mark when proof was issued (zero: unadopted); legacy_mark, the module mark evidence
+ * kept when the proof is retired, for the legacy commands. */
 static struct {
 	bool identified;
 	uint64_t proof;
@@ -85,7 +87,7 @@ static struct {
 	uint8_t uid[16];
 	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
 	uint64_t nonce;
-	bool blocked;
+	od_legacy_mark_t legacy_mark;
 #endif
 } s_module;
 
@@ -113,8 +115,6 @@ static const od_hal_spi_pins_t s_module_pins = { .mosi = 0x14u, .miso = 0x18u, .
 
 /* The module's od_flash_nor singleton was deinitialized so that U5 could be driven. */
 static bool s_module_parked;
-
-static od_store_records_t s_records;
 
 enum { LEASE_NONE = 0u, LEASE_WRITE, LEASE_ERASE, LEASE_ADOPT, LEASE_RESET, LEASE_INIT };
 
@@ -179,7 +179,6 @@ static uint8_t u5_open(uint64_t proof);
 static bool u5_close(void);
 static bool u5_held(void);
 static void qualify(od_store_inventory_snapshot_t *out, uint8_t id);
-static bool module_blocked_by_records(void);
 static uint8_t sector_stable(bool module, uint32_t *crc, bool *erased);
 static void offer(od_store_inventory_snapshot_t *out, uint8_t id, const uint8_t uid[16],
 		  bool stable, uint32_t crc, bool erased);
@@ -202,29 +201,57 @@ static uint32_t jedec_capacity(const uint8_t id[3])
 }
 
 #if QUALIFIED
-static bool filled(const uint8_t *p, uint32_t n, uint8_t v)
+static bool part_read(bool module, uint32_t addr, uint8_t *buf, uint32_t n);
+
+/* Mark pages 1 to 15 of the format sector, read now: the module singleton, the bound U5 device or
+ * the open carrier session. False on a failed read. */
+static bool marks_read(bool module, od_store_mark_log_t *log)
 {
-	for (uint32_t i = 0u; i < n; i++) {
-		if (p[i] != v) {
+	static uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+
+	od_store_mark_log_init(log);
+	for (uint8_t i = OD_STORE_MARK_PAGE_FIRST; i <= OD_STORE_MARK_PAGE_LAST; i++) {
+		if (!part_read(module, (uint32_t)i * OD_STORE_MARK_PAGE_SIZE, page, sizeof page)
+		    || !od_store_mark_log_page(log, i, page)) {
 			return false;
 		}
 	}
 	return true;
 }
 
-/* JEDEC bytes, then the unique ID twice (4Bh and four dummy bytes, P25Q16H section 10.41), on
- * the module bus the caller has open with the part awake. */
-static bool module_read_ids(uint8_t jedec[3], uint8_t uid[16])
+/* False when the mark log could not be read completely. */
+static bool marks_live(bool module, const uint8_t jedec[3], const uint8_t uid[16],
+		       const uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE], uint32_t bytes,
+		       od_store_mark_live_t *out)
 {
-	static const uint8_t uid_cmd[5] = { 0x4Bu, 0u, 0u, 0u, 0u };
-	const uint8_t jedec_cmd = 0x9Fu;
-	uint8_t again[16];
+	od_store_mark_log_t log;
+	uint8_t device[OD_STORE_MARK_ID_SIZE];
+	uint8_t medium[OD_STORE_MARK_ID_SIZE];
 
-	return od_hal_spi_xfer(&jedec_cmd, 1u, jedec, 3u) == OD_HAL_SPI_OK
-	       && od_hal_spi_xfer(uid_cmd, sizeof uid_cmd, uid, 16u) == OD_HAL_SPI_OK
-	       && od_hal_spi_xfer(uid_cmd, sizeof uid_cmd, again, sizeof again) == OD_HAL_SPI_OK
-	       && memcmp(uid, again, sizeof again) == 0 && !filled(uid, 16u, 0x00u)
-	       && !filled(uid, 16u, 0xFFu);
+	medium_of(jedec, uid, medium);
+	od_store_mark_device(device);
+	if (!marks_read(module, &log)) {
+		memset(out, 0, sizeof *out);
+		memcpy(out->medium, medium, sizeof medium);
+		out->bind = od_store_mark_bind_raw(prefix, 0u, bytes);
+		return false;
+	}
+	od_store_mark_log_live(&log, device, medium, od_store_mark_bind_raw(prefix, 0u, bytes), out);
+	return true;
+}
+
+/* Read the module's marks into its cached state, the bus open and the part awake. */
+static void module_marks(void)
+{
+	od_store_mark_live_t live;
+
+	const bool read = marks_live(true, s_module.jedec, s_module.uid, s_module.prefix, MODULE_BYTES,
+				     &live);
+
+	s_module.nonce = live.nonce;
+	s_module.legacy_mark = read ? (live.nonce != 0u ? OD_LEGACY_MARK_ADOPTED
+						       : OD_LEGACY_MARK_UNADOPTED)
+				    : OD_LEGACY_MARK_UNREADABLE;
 }
 #endif
 
@@ -261,7 +288,7 @@ void od_store_nordic_reload(uint32_t identity_crc, uint32_t frame_bytes)
 #if QUALIFIED
 bool od_store_nordic_keep(uint32_t identity_crc, uint32_t frame_bytes)
 {
-	if (s_module.proof == 0u || s_module.blocked || !od_imgstore_status()->mounted
+	if (s_module.proof == 0u || !od_imgstore_status()->mounted
 	    || frame_bytes == 0u || identity_crc != s_identity_crc || frame_bytes != s_frame_bytes
 	    || s_lease.kind != LEASE_NONE || s_open_id != OD_STORE_ID_NONE || od_store_storing()) {
 		return false;
@@ -329,23 +356,18 @@ bool od_store_nordic_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 	memcpy(s_module.prefix, prefix, sizeof prefix);
 #endif
 	if (mounted && info->capacity == nor.size_bytes) {
+#if QUALIFIED
+		/* The bus is still open from the mount. */
+		if (s_module.uid_valid) {
+			module_marks();
+		}
+#endif
 		s_module.proof = next_proof();
 	}
 	od_log_info("store %u: module %02X %02X %02X, %u bytes, layout %u",
 		    (unsigned)OD_STORE_NORDIC_MODULE_ID, (unsigned)nor.manufacturer,
 		    (unsigned)nor.mem_type, (unsigned)nor.capacity_code, (unsigned)nor.size_bytes,
 		    (unsigned)inspected);
-#if QUALIFIED
-	if (mounted && module_blocked_by_records()) {
-		/* The bus is still open from the mount; the unmount closes it. */
-		od_log_warn("store %u: quarantined by the store records",
-			    (unsigned)OD_STORE_NORDIC_MODULE_ID);
-		od_imgstore_unmount();
-		s_module.blocked = true;
-		s_module.proof = 0u;
-		return false;
-	}
-#endif
 	return mounted;
 }
 
@@ -418,12 +440,6 @@ static uint8_t module_snapshot(od_store_inventory_snapshot_t *out)
 	out->location = OD_STORE_LOCATION_MODULE;
 	out->state = OD_STORE_STATE_UNKNOWN;
 #if QUALIFIED
-	if (s_module.blocked) {
-		out->state = OD_STORE_STATE_QUARANTINED;
-		out->region_bytes = MODULE_BYTES;
-		out->erase_bytes = OD_NOR_SECTOR_SIZE;
-		return 0u;
-	}
 	if (s_module.proof == 0u && s_module.identified && info->mounted && s_lease.kind == LEASE_NONE
 	    && s_open_id == OD_STORE_ID_NONE && !od_store_storing()) {
 		module_requalify();
@@ -504,6 +520,10 @@ static uint8_t carrier_snapshot(od_store_inventory_snapshot_t *out)
 	/* The format sector only for a part this config does not mount: initialization evidence. */
 	const bool stable = read && uid_valid && inspected != OD_IMGSTORE_INSPECT_COMPATIBLE
 			    && sector_stable(false, &sector_crc, &erased) == 0u;
+	od_store_mark_live_t live = { 0 };
+	if (read && uid_valid && inspected == OD_IMGSTORE_INSPECT_COMPATIBLE) {
+		marks_live(false, jedec, uid, prefix, CARRIER_BYTES, &live);
+	}
 #endif
 	if (!od_carrier_nor_close() || !read) {
 		return 0u;
@@ -535,6 +555,7 @@ static uint8_t carrier_snapshot(od_store_inventory_snapshot_t *out)
 	s_carrier.uid_valid = uid_valid;
 	memcpy(s_carrier.uid, uid, sizeof uid);
 	s_carrier.pins = *nor;
+	s_carrier.nonce = live.nonce;
 #endif
 	od_log_info("store %u: carrier %02X %02X %02X, %u slots", (unsigned)OD_STORE_NORDIC_CARRIER_ID,
 		    (unsigned)jedec[0], (unsigned)jedec[1], (unsigned)jedec[2],
@@ -580,7 +601,7 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 static uint64_t current_proof(uint8_t id)
 {
 	if (id == OD_STORE_NORDIC_MODULE_ID) {
-		return od_imgstore_status()->mounted && !s_module.blocked ? s_module.proof : 0u;
+		return od_imgstore_status()->mounted ? s_module.proof : 0u;
 	}
 	return s_carrier.valid ? s_carrier.proof : 0u;
 }
@@ -702,7 +723,7 @@ bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 					  out);
 }
 
-/* Not offered: this target has no indexed 0x004E. */
+/* Not offered: this target reports no per-slot detail. */
 bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DETAIL_SIZE])
 {
 	(void)index;
@@ -736,40 +757,7 @@ uint8_t od_store_inventory_app_close(void)
 }
 
 #if QUALIFIED
-/* ---- evidence ---------------------------------------------------------------------------- */
-
-static void evidence(od_store_evidence_t *ev, uint8_t id, const uint8_t uid[16], uint32_t bytes,
-		     const uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE], bool compatible)
-{
-	memset(ev, 0, sizeof *ev);
-	ev->capacity = bytes;
-	ev->start = 0u;
-	ev->length = bytes;
-	ev->layout = od_imgstore_crc32(0u, prefix, OD_IMGSTORE_PREFIX_SIZE);
-	memcpy(ev->identity, uid, sizeof ev->identity);
-	ev->id = id;
-	ev->backend = OD_STORE_BACKEND_RAW;
-	ev->proven = true;
-	ev->compatible = compatible;
-}
-
-static bool module_evidence(od_store_evidence_t *ev)
-{
-	if (!s_module.uid_valid || s_module.proof == 0u) {
-		return false;
-	}
-	evidence(ev, OD_STORE_NORDIC_MODULE_ID, s_module.uid, MODULE_BYTES, s_module.prefix, true);
-	return true;
-}
-
-static bool carrier_evidence(od_store_evidence_t *ev)
-{
-	if (!s_carrier.valid || !s_carrier.uid_valid) {
-		return false;
-	}
-	evidence(ev, OD_STORE_NORDIC_CARRIER_ID, s_carrier.uid, CARRIER_BYTES, s_carrier.prefix, true);
-	return true;
-}
+/* ---- retirement -------------------------------------------------------------------------- */
 
 static void module_retire(void)
 {
@@ -862,14 +850,14 @@ static void module_requalify(void)
 	     && od_imgstore_decode_prefix(od_span_make(prefix, sizeof prefix), MODULE_BYTES,
 					  s_identity_crc, s_frame_bytes, &geometry)
 			== OD_IMGSTORE_INSPECT_COMPATIBLE;
-	od_flash_store_sleep();
 	if (ok) {
 		s_module.uid_valid = true;
 		memcpy(s_module.uid, uid, sizeof uid);
 		memcpy(s_module.prefix, prefix, sizeof prefix);
-		s_module.nonce = 0u;
+		module_marks();
 		s_module.proof = next_proof();
 	}
+	od_flash_store_sleep();
 }
 
 /* ---- media reads and erases ---------------------------------------------------------------- */
@@ -910,40 +898,6 @@ static bool erase_sector(bool module, uint32_t addr)
 	return od_imgstore_ctx_app_device(ROUTE_CARRIER) != NULL
 	       && od_flash_nor_device_erase_sector_sync(&s_u5_dev, addr,
 							OD_CARRIER_NOR_BUSY_TIMEOUT_MS);
-}
-
-/* ---- quarantine (protocol 13.4) ------------------------------------------------------------ */
-
-/* Records that block the mounted module, or that cannot be read, block it for legacy image
- * access and playback as well as qualified access. Without a proven unique ID the module is
- * checked as unproven evidence, which any active raw entry blocks. */
-static bool module_blocked_by_records(void)
-{
-	od_store_evidence_t ev;
-
-	if (!module_evidence(&ev)) {
-		memset(&ev, 0, sizeof ev);
-		ev.id = OD_STORE_NORDIC_MODULE_ID;
-		ev.backend = OD_STORE_BACKEND_RAW;
-	}
-	return od_store_records_load(&s_records) != OD_STORE_RECORD_OK
-	       || od_store_records_lookup(&s_records, &ev, NULL) == OD_STORE_RECORD_BLOCKED;
-}
-
-/* Unmount the module's legacy layout while the records block it, so every legacy path (upload,
- * erase, slot list, playback, slideshow) finds no store. Not while the layout is in use: the
- * next check catches it. The block lasts until the next mount re-reads the records. */
-static void module_quarantine(void)
-{
-	if (s_module.blocked || !od_imgstore_status()->mounted || od_store_storing()
-	    || s_open_id != OD_STORE_ID_NONE || s_lease.kind != LEASE_NONE
-	    || !module_blocked_by_records()) {
-		return;
-	}
-	od_log_warn("store %u: quarantined by the store records", (unsigned)OD_STORE_NORDIC_MODULE_ID);
-	od_flash_store_unmount();
-	module_retire();
-	s_module.blocked = true;
 }
 
 /* ---- U5 sessions ------------------------------------------------------------------------- */
@@ -1057,63 +1011,30 @@ static uint8_t u5_open(uint64_t proof)
 
 /* ---- inventory refinement ---------------------------------------------------------------- */
 
-/* The records' view of a readable store: adoption, quarantine, and the proof and nonce that go
- * with them. A changed incarnation gets a fresh proof, so a reference to the old one is STALE. */
+/* The cached mark state of a readable store, read with its identity: an adopted part is
+ * AVAILABLE for every qualified operation; an unadopted one with a proven unique ID offers ADOPT,
+ * which reads the marks again and refuses CAPACITY when no page is left. */
 static void qualify(od_store_inventory_snapshot_t *out, uint8_t id)
 {
 	const bool module = id == OD_STORE_NORDIC_MODULE_ID;
-	uint64_t *proof = module ? &s_module.proof : &s_carrier.proof;
-	uint64_t *held = module ? &s_module.nonce : &s_carrier.nonce;
-	od_store_evidence_t ev;
-	uint64_t nonce = 0u;
-	od_store_record_access_t access = OD_STORE_RECORD_BLOCKED;
 
 	if (out->state != OD_STORE_STATE_READ_ONLY) {
 		return;
 	}
-	/* Unproven evidence still meets the records: any active raw entry blocks it. */
-	const bool proven = module ? module_evidence(&ev) : carrier_evidence(&ev);
-	if (!proven) {
-		memset(&ev, 0, sizeof ev);
-		ev.id = id;
-		ev.backend = OD_STORE_BACKEND_RAW;
-	}
-	if (od_store_records_load(&s_records) == OD_STORE_RECORD_OK) {
-		access = od_store_records_lookup(&s_records, &ev, &nonce);
-	}
-	if (!proven && access == OD_STORE_RECORD_UNADOPTED) {
-		return;
-	}
-	switch (access) {
-	case OD_STORE_RECORD_ADOPTED:
-		if (nonce != *held) {
-			*held = nonce;
-			*proof = next_proof();
-		}
-		out->proof = *proof;
+	if ((module ? s_module.nonce : s_carrier.nonce) != 0u) {
 		out->state = OD_STORE_STATE_AVAILABLE;
 		out->flags |= OD_STORE_FLAG_ADOPTED | OD_STORE_FLAG_WRITE_DIRECT |
 			      OD_STORE_FLAG_WRITE_PIPE | OD_STORE_FLAG_DISPLAY | OD_STORE_FLAG_ERASE |
 			      OD_STORE_FLAG_ERASE_ALL;
-		break;
-	case OD_STORE_RECORD_UNADOPTED:
-		if (*held != 0u) {
-			*held = 0u;
-			*proof = next_proof();
-		}
-		out->proof = *proof;
-		if (od_store_records_adopt_check(&s_records, &ev) == OD_STORE_RECORD_OK) {
-			out->flags |= OD_STORE_FLAG_ADOPT;
-		}
-		break;
-	default:
-		out->state = OD_STORE_STATE_QUARANTINED;
-		out->flags = 0u;
-		if (module) {
-			module_quarantine();
-		}
-		break;
+	} else if (module ? s_module.uid_valid : s_carrier.uid_valid) {
+		out->flags |= OD_STORE_FLAG_ADOPT;
 	}
+}
+
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
+{
+	(void)erase;
+	return od_imgstore_status()->mounted ? s_module.legacy_mark : OD_LEGACY_MARK_UNPROVEN;
 }
 
 /* ---- leases ------------------------------------------------------------------------------ */
@@ -1127,7 +1048,7 @@ static bool lease_free(void)
 /* Take the store for a qualified mutation: reads only, the module left awake or the U5 session
  * bound. Zero, BUSY, STALE (proof retired), IO or UNKNOWN_STORE. */
 static uint8_t lease_take(uint8_t kind, const od_store_binding_t *binding, uint64_t proof,
-			  od_store_evidence_t *ev, uint64_t *nonce)
+			  uint64_t *nonce)
 {
 	uint8_t err;
 
@@ -1144,14 +1065,12 @@ static uint8_t lease_take(uint8_t kind, const od_store_binding_t *binding, uint6
 			od_flash_store_sleep();
 			return OD_ERR_STORE_IO;
 		}
-		(void)module_evidence(ev);
 		*nonce = s_module.nonce;
 	} else if (binding->id == OD_STORE_NORDIC_CARRIER_ID) {
 		err = u5_open(proof);
 		if (err != 0u) {
 			return err;
 		}
-		(void)carrier_evidence(ev);
 		*nonce = s_carrier.nonce;
 	} else {
 		return OD_ERR_STORE_UNKNOWN_STORE;
@@ -1180,7 +1099,7 @@ static bool lease_drop(void)
 	return closed;
 }
 
-/* Re-prove the leased store with reads, before adoption writes the store records. */
+/* Re-prove the leased store with reads, before adoption writes its mark. */
 static bool lease_reprove(void)
 {
 	if (s_lease.lost) {
@@ -1214,14 +1133,26 @@ static void retire_leased(void)
 uint8_t od_store_adopt_app_open(const od_store_binding_t *binding, uint64_t proof,
 				od_store_adopt_lease_t *out)
 {
+	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
 	uint64_t nonce = 0u;
-	const uint8_t err = lease_take(LEASE_ADOPT, binding, proof, &out->evidence, &nonce);
+	const uint8_t err = lease_take(LEASE_ADOPT, binding, proof, &nonce);
 
 	if (err != 0u) {
 		return err;
 	}
+	/* The marks as the part holds them now, not as they were cached. */
+	if (!marks_live(module, module ? s_module.jedec : s_carrier.jedec,
+			module ? s_module.uid : s_carrier.uid,
+			module ? s_module.prefix : s_carrier.prefix,
+			module ? MODULE_BYTES : CARRIER_BYTES, &out->live)) {
+		const bool current = lease_reprove();
+
+		if (!current) {
+			retire_leased();
+		}
+		return lease_drop() && current ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+	}
 	s_lease.reserved = next_proof();
-	out->records = &s_records;
 	out->next_proof = s_lease.reserved;
 	return 0u;
 }
@@ -1237,30 +1168,80 @@ uint8_t od_store_adopt_app_recheck(const od_store_binding_t *binding, uint64_t p
 	return lease_reprove() ? 0u : OD_ERR_STORE_STALE;
 }
 
-void od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
+/* Program one mark page and read it back whole. */
+static bool mark_program(bool module, uint8_t page, const uint8_t mark[OD_STORE_MARK_SIZE])
+{
+	static uint8_t back[OD_STORE_MARK_PAGE_SIZE];
+	const uint32_t addr = (uint32_t)page * OD_STORE_MARK_PAGE_SIZE;
+	const od_flash_nor_device_t *dev;
+	bool ok;
+
+	if (module) {
+		ok = od_flash_nor_program_page_sync(addr, mark, OD_STORE_MARK_SIZE,
+						    OD_CARRIER_NOR_BUSY_TIMEOUT_MS);
+	} else {
+		dev = od_imgstore_ctx_app_device(ROUTE_CARRIER);
+		ok = dev != NULL
+		     && od_flash_nor_device_program_page_sync(dev, addr,
+							      od_span_make(mark, OD_STORE_MARK_SIZE),
+							      OD_CARRIER_NOR_BUSY_TIMEOUT_MS);
+	}
+	return ok && part_read(module, addr, back, sizeof back) && od_store_mark_page_holds(back, mark);
+}
+
+uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
+				const uint8_t mark[OD_STORE_MARK_SIZE])
+{
+	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
+	od_store_mark_log_t log;
+	uint8_t page;
+
+	if (s_lease.kind != LEASE_ADOPT || s_lease.id != binding->id || s_lease.lost) {
+		return OD_ERR_STORE_STALE;
+	}
+	if (!marks_read(module, &log)) {
+		return lease_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+	}
+	page = od_store_mark_log_next(&log);
+	if (page == 0u) {
+		return OD_ERR_STORE_CAPACITY;
+	}
+	if (!mark_program(module, page, mark)) {
+		return lease_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
+	}
+	return 0u;
+}
+
+bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate)
 {
 	const uint64_t reserved = s_lease.reserved;
 	const bool lost = s_lease.lost;
 
 	if (s_lease.kind != LEASE_ADOPT || s_lease.id != binding->id) {
-		return;
+		return false;
 	}
-	(void)lease_drop();
-	if (nonce != 0u && !lost) {
+	const bool closed = lease_drop();
+	const bool current = closed && !lost &&
+		(binding->id == OD_STORE_NORDIC_MODULE_ID || s_carrier.valid);
+
+	if (nonce != 0u && current) {
 		if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
 			s_module.proof = reserved;
 			s_module.nonce = nonce;
-		} else if (s_carrier.valid) {
+			s_module.legacy_mark = OD_LEGACY_MARK_ADOPTED;
+		} else {
 			s_carrier.proof = reserved;
 			s_carrier.nonce = nonce;
 		}
-	} else if (invalidate || nonce != 0u) {
+	} else if (invalidate || nonce != 0u || lost) {
 		if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
+			s_module.legacy_mark = OD_LEGACY_MARK_UNPROVEN;
 			module_retire();
 		} else {
 			carrier_lost();
 		}
 	}
+	return current;
 }
 
 /* ---- initialization (protocol 13.2) ------------------------------------------------------- */
@@ -1338,41 +1319,23 @@ static bool intended_layout(uint8_t id, uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE],
 }
 
 /* After unreadable(): a format sector read alike twice and erased throughout is BLANK (protocol
- * 12.3 rule 1). A BLANK, FOREIGN or INCOMPATIBLE part with a unique ID, a layout this config can
- * format and store records that admit it is offered INITIALIZE under a proof of its own. Records
- * that cannot be loaded, or that block the location (a reset pending included), make it
- * QUARANTINED instead. */
+ * 12.3 rule 1). A BLANK, FOREIGN or INCOMPATIBLE part with a unique ID and a layout this config
+ * can format is offered INITIALIZE under a proof of its own. */
 static void offer(od_store_inventory_snapshot_t *out, uint8_t id, const uint8_t uid[16],
 		  bool stable, uint32_t crc, bool erased)
 {
 	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
 	od_imgstore_info_t geometry;
-	od_store_evidence_t ev;
-	uint32_t retire_bytes;
-	uint32_t commit_bytes;
-	od_store_record_result_t check = OD_STORE_RECORD_UNPROVEN;
 
+	(void)uid;
 	if (stable && erased && out->state == OD_STORE_STATE_UNKNOWN) {
 		out->state = OD_STORE_STATE_BLANK;
 	}
-	if (stable
-	    && (out->state == OD_STORE_STATE_BLANK || out->state == OD_STORE_STATE_FOREIGN
-		|| out->state == OD_STORE_STATE_INCOMPATIBLE)
-	    && intended_layout(id, prefix, &geometry)) {
-		evidence(&ev, id, uid, id == OD_STORE_NORDIC_MODULE_ID ? MODULE_BYTES : CARRIER_BYTES,
-			 prefix, true);
-		check = od_store_records_load(&s_records);
-		if (check == OD_STORE_RECORD_OK) {
-			check = od_store_records_initialize_check(&s_records, &ev, &retire_bytes,
-								  &commit_bytes);
-		}
-	}
-	if (check != OD_STORE_RECORD_OK && check != OD_STORE_RECORD_CAPACITY) {
+	if (!stable
+	    || (out->state != OD_STORE_STATE_BLANK && out->state != OD_STORE_STATE_FOREIGN
+		&& out->state != OD_STORE_STATE_INCOMPATIBLE)
+	    || !intended_layout(id, prefix, &geometry)) {
 		s_offer[id - 1u].proof = 0u;
-		/* Records unloadable, BLOCKED or mid-reset: QUARANTINED, never an offer. */
-		if (check != OD_STORE_RECORD_UNPROVEN) {
-			out->state = OD_STORE_STATE_QUARANTINED;
-		}
 		return;
 	}
 	if (s_offer[id - 1u].proof == 0u || s_offer[id - 1u].sector_crc != crc
@@ -1486,20 +1449,12 @@ uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t
 		return init_drop() ? err : OD_ERR_STORE_STALE;
 	}
 	memset(out, 0, sizeof *out);
-	evidence(&out->evidence, id, module ? s_module.uid : s_carrier.uid,
-		 module ? MODULE_BYTES : CARRIER_BYTES, prefix, true);
+	medium_of(module ? s_module.jedec : s_carrier.jedec, module ? s_module.uid : s_carrier.uid,
+		  out->medium);
+	out->bind = od_store_mark_bind_raw(prefix, 0u, module ? MODULE_BYTES : CARRIER_BYTES);
 	s_lease.reserved = next_proof();
-	out->records = &s_records;
 	out->next_proof = s_lease.reserved;
 	return 0u;
-}
-
-/* od_records is a fixed A/B pair: each publication rewrites one whole record copy. */
-bool od_store_initialize_app_reserve(const od_store_binding_t *binding, uint32_t retire_bytes,
-				     uint32_t commit_bytes)
-{
-	return s_lease.kind == LEASE_INIT && s_lease.id == binding->id
-	       && retire_bytes <= OD_STORE_RECORD_BYTES && commit_bytes <= OD_STORE_RECORD_BYTES;
 }
 
 /* The format sector still reads as it did when the owner was offered initialization. */
@@ -1512,11 +1467,25 @@ uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint6
 	return sector_reprove(binding->id);
 }
 
-/* Protocol 12.3's erase and verification order, through od_imgstore's format. The durable marker
- * is the unadopted store record initialize_begin wrote before this runs: the parts are soldered,
- * so a cut leaves an offline layout for fresh consent and no separate phase record is kept. */
+/* With SCRUB, every sector of the part erased and read back FF, the format sector first. */
+static bool scrub_part(bool module, uint32_t bytes)
+{
+	for (uint32_t addr = 0u; addr < bytes; addr += OD_NOR_SECTOR_SIZE) {
+		od_watchdog_app_service();
+		if (!erase_sector(module, addr)
+		    || range_state(module, addr, OD_NOR_SECTOR_SIZE) != RANGE_ERASED) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* Protocol 13.2's erase and verification order, through od_imgstore's format, which writes the
+ * mark last. The parts are soldered, so a cut leaves an offline layout, unadopted or adopted by
+ * the complete mark, for fresh consent; no phase record is kept. */
 uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
-				       const od_store_initialize_lease_t *lease)
+				       const od_store_initialize_lease_t *lease, bool scrub,
+				       const uint8_t mark[OD_STORE_MARK_SIZE])
 {
 	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
 	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
@@ -1530,9 +1499,12 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
 	/* Whatever this location held is gone from here on. */
 	s_offer[binding->id - 1u].proof = 0u;
 	s_staged.valid = false;
+	if (scrub && !scrub_part(module, module ? MODULE_BYTES : CARRIER_BYTES)) {
+		return OD_ERR_STORE_IO;
+	}
 	if (module) {
 		od_flash_nor_deinit();
-		if (!od_imgstore_initialize(&s_module_pins, s_identity_crc, s_frame_bytes)) {
+		if (!od_imgstore_initialize(&s_module_pins, s_identity_crc, s_frame_bytes, mark)) {
 			return OD_ERR_STORE_IO;
 		}
 		od_flash_store_mounted();
@@ -1543,7 +1515,7 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
 	/* The snapshot that issued the offer left the part's identity, unique ID and pins in
 	 * s_carrier, with no proof or nonce; the new layout completes it. */
 	if (!od_imgstore_ctx_initialize(&s_u5_ctx, ROUTE_CARRIER, s_identity_crc, s_frame_bytes,
-					true)) {
+					true, mark)) {
 		return OD_ERR_STORE_IO;
 	}
 	s_carrier.valid = true;
@@ -1552,7 +1524,7 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
 	return 0u;
 }
 
-void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
+bool od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
 				    bool invalidate)
 {
 	const uint64_t reserved = s_lease.reserved;
@@ -1560,14 +1532,18 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
 	const bool module = binding->id == OD_STORE_NORDIC_MODULE_ID;
 
 	if (s_lease.kind != LEASE_INIT || s_lease.id != binding->id) {
-		return;
+		return false;
 	}
 	const bool closed = init_drop();
-	if (nonce != 0u && !lost && closed) {
-		if (module && od_imgstore_status()->mounted) {
+	const bool current = closed && !lost && (nonce == 0u ||
+		(module ? od_imgstore_status()->mounted : s_carrier.valid));
+
+	if (nonce != 0u && current) {
+		if (module) {
 			s_module.proof = reserved;
 			s_module.nonce = nonce;
-		} else if (!module && s_carrier.valid) {
+			s_module.legacy_mark = OD_LEGACY_MARK_ADOPTED;
+		} else {
 			s_carrier.proof = reserved;
 			s_carrier.nonce = nonce;
 		}
@@ -1584,6 +1560,7 @@ void od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t 
 			carrier_lost();
 		}
 	}
+	return current;
 }
 
 /* ---- uploads ----------------------------------------------------------------------------- */
@@ -1604,11 +1581,9 @@ static bool panel_shape(uint16_t *w, uint16_t *h, uint8_t *scheme)
 uint8_t od_store_write_app_acquire(const od_store_binding_t *binding, uint64_t proof,
 				   od_store_write_lease_t *out)
 {
-	const uint8_t err = lease_take(LEASE_WRITE, binding, proof, &out->evidence, &out->nonce);
+	const uint8_t err = lease_take(LEASE_WRITE, binding, proof, &out->nonce);
 
-	if (err == 0u) {
-		out->records = &s_records;
-	}
+	out->mark = out->nonce;
 	return err;
 }
 
@@ -1706,11 +1681,9 @@ void od_store_write_app_release(bool cleanup, bool invalidate)
 uint8_t od_store_erase_app_open(const od_store_binding_t *binding, uint64_t proof,
 				od_store_erase_lease_t *out)
 {
-	const uint8_t err = lease_take(LEASE_ERASE, binding, proof, &out->evidence, &out->nonce);
+	const uint8_t err = lease_take(LEASE_ERASE, binding, proof, &out->nonce);
 
-	if (err == 0u) {
-		out->records = &s_records;
-	}
+	out->mark = out->nonce;
 	return err;
 }
 
@@ -1902,7 +1875,7 @@ void od_store_display_app_finish(void)
 	s_staged.valid = false;
 }
 
-/* ---- physical factory reset -------------------------------------------------------------- */
+/* ---- factory reset (protocol 13.4) -------------------------------------------------------- */
 
 static void reset_unpin(void)
 {
@@ -1912,9 +1885,13 @@ static void reset_unpin(void)
 		}
 	} else if (s_reset_pinned == OD_STORE_NORDIC_MODULE_ID) {
 		od_flash_store_sleep();
-		if (!od_imgstore_status()->mounted) {
+		if (od_imgstore_status()->mounted) {
+			/* The legacy layout went with the medium: the next mount reads the part again. */
+			od_imgstore_unmount();
+		} else {
 			od_flash_nor_deinit();
 		}
+		od_store_nordic_reload(0u, 0u);
 	}
 	s_reset_pinned = OD_STORE_ID_NONE;
 }
@@ -1936,8 +1913,6 @@ void od_store_reset_app_release(void)
 	}
 	reset_unpin();
 	memset(&s_lease, 0, sizeof s_lease);
-	/* A reset left in progress or incomplete blocks the module it did not scrub. */
-	module_quarantine();
 }
 
 /* The module with the bus open and the part awake: through the legacy wake when a layout is
@@ -1956,138 +1931,76 @@ static bool module_reach(od_flash_nor_info_t *nor)
 	return od_flash_nor_init(&s_module_pins, nor);
 }
 
-/* Fresh read-only evidence for the module, whatever its contents. With provisioned set, also
- * whether the part holds anything at all: a damaged or foreign layout over image bytes is as much
- * in scope for the reset as an intact one, so only a part read back wholly erased is left out. */
-static bool module_fresh(od_store_evidence_t *ev, bool *provisioned)
+/* The approved part at the location, identified afresh whatever it holds: its JEDEC capacity is
+ * the whole approved area and its unique ID reads alike twice. */
+bool od_store_reset_app_open(const od_store_binding_t *binding, uint32_t *region_bytes)
 {
-	od_flash_nor_info_t nor;
+	const struct od_board_carrier_nor *nor = od_carrier_pins_declared(opendisplay_get_global_config());
+	od_flash_nor_info_t info;
+	od_hal_spi_pins_t pins;
 	uint8_t jedec[3];
-	uint8_t uid[16];
 	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
+	uint8_t uid[16];
 
-	s_reset_pinned = OD_STORE_NORDIC_MODULE_ID;
-	if (!module_reach(&nor) || nor.size_bytes != MODULE_BYTES || !module_read_ids(jedec, uid)
-	    || jedec[0] != nor.manufacturer || jedec[1] != nor.mem_type
-	    || jedec[2] != nor.capacity_code || !od_flash_nor_read(0u, prefix, sizeof prefix)) {
+	if (s_lease.kind != LEASE_RESET || s_reset_pinned != OD_STORE_ID_NONE) {
 		return false;
 	}
-	if (provisioned != NULL) {
-		const range_t state = range_state(true, 0u, MODULE_BYTES);
-
-		if (state == RANGE_IO) {
+	if (binding->id == OD_STORE_NORDIC_MODULE_ID) {
+		s_reset_pinned = OD_STORE_NORDIC_MODULE_ID;
+		if (!module_reach(&info) || info.size_bytes != MODULE_BYTES || !module_read_ids(jedec, uid)
+		    || jedec[0] != info.manufacturer || jedec[1] != info.mem_type
+		    || jedec[2] != info.capacity_code) {
+			reset_unpin();
 			return false;
 		}
-		*provisioned = state == RANGE_DIRTY;
+		*region_bytes = MODULE_BYTES;
+		return true;
 	}
-	evidence(ev, OD_STORE_NORDIC_MODULE_ID, uid, MODULE_BYTES, prefix, true);
-	return true;
-}
-
-uint8_t od_store_reset_app_inventory(od_store_evidence_t out[OD_STORE_RECORD_ACTIVE_MAX],
-				     size_t *count)
-{
-	bool provisioned;
-
-	*count = 0u;
-	if (s_lease.kind != LEASE_RESET) {
-		return OD_ERR_STORE_BUSY;
-	}
-	reset_unpin();
-	/* The module is the only implicit store: U5 holds images only once adopted, and adoption
-	 * records it. */
-	const bool proven = module_fresh(&out[0], &provisioned);
-	reset_unpin();
-	if (!proven) {
-		return OD_ERR_STORE_RECOVERY;
-	}
-	*count = provisioned ? 1u : 0u;
-	return 0u;
-}
-
-uint8_t od_store_reset_app_probe(size_t candidate, od_store_evidence_t *current)
-{
-	const struct od_board_carrier_nor *nor = od_carrier_pins_declared(opendisplay_get_global_config());
-	uint8_t jedec[3];
-	uint8_t prefix[OD_IMGSTORE_PREFIX_SIZE];
-	uint8_t uid[16];
-
-	memset(current, 0, sizeof *current);
-	if (s_lease.kind != LEASE_RESET) {
-		return OD_STORE_RESET_UNPROVEN;
-	}
-	reset_unpin();
-	current->backend = OD_STORE_BACKEND_RAW;
-	if (candidate == 0u) {
-		current->id = OD_STORE_NORDIC_MODULE_ID;
-		return module_fresh(current, NULL) ? OD_STORE_RESET_PENDING : OD_STORE_RESET_UNPROVEN;
-	}
-	if (candidate != 1u) {
-		return OD_STORE_RESET_SCAN_END;
-	}
-	current->id = OD_STORE_NORDIC_CARRIER_ID;
-	if (nor == NULL) {
-		return OD_STORE_RESET_ABSENT;
-	}
-	if (!module_park() || od_carrier_nor_state() != OD_CARRIER_NOR_CLOSED
+	if (binding->id != OD_STORE_NORDIC_CARRIER_ID || nor == NULL || !module_park()
+	    || od_carrier_nor_state() != OD_CARRIER_NOR_CLOSED
 	    || od_carrier_nor_open() != OD_CARRIER_NOR_OK) {
-		return OD_STORE_RESET_UNPROVEN;
+		return false;
 	}
 	s_reset_pinned = OD_STORE_NORDIC_CARRIER_ID;
+	s_u5_bound = true;
 	s_u5_epoch = od_rail_power_epoch();
-	if (!carrier_read_evidence(jedec, prefix) || !od_carrier_nor_unique_id(uid)) {
-		reset_unpin();
-		return OD_STORE_RESET_UNPROVEN;
-	}
-	evidence(current, OD_STORE_NORDIC_CARRIER_ID, uid, CARRIER_BYTES, prefix, true);
-	return OD_STORE_RESET_PENDING;
-}
-
-/* Erase every sector of the pinned part, then read every byte back as FF. */
-static uint8_t scrub_part(bool module, uint32_t bytes)
-{
-	for (uint32_t addr = 0u; addr < bytes; addr += OD_NOR_SECTOR_SIZE) {
-		od_watchdog_app_service();
-		if (!erase_sector(module, addr)) {
-			return module || u5_held() ? OD_STORE_RESET_IO : OD_STORE_RESET_UNPROVEN;
-		}
-	}
-	return range_state(module, 0u, bytes) == RANGE_ERASED ? OD_STORE_RESET_VERIFIED
-							      : OD_STORE_RESET_IO;
-}
-
-uint8_t od_store_reset_app_scrub(const od_store_evidence_t *current)
-{
-	const struct od_board_carrier_nor *nor = od_carrier_pins_declared(opendisplay_get_global_config());
-	od_hal_spi_pins_t pins;
-	uint8_t outcome;
-
-	if (s_lease.kind != LEASE_RESET || current == NULL || current->id != s_reset_pinned) {
-		return OD_STORE_RESET_UNPROVEN;
-	}
-	if (current->id == OD_STORE_NORDIC_MODULE_ID) {
-		outcome = scrub_part(true, MODULE_BYTES);
-		/* The legacy layout went with the medium: the next mount reads the part again. */
-		od_imgstore_unmount();
-		od_store_nordic_reload(0u, 0u);
-		s_reset_pinned = OD_STORE_NORDIC_MODULE_ID;
-		return outcome;
-	}
-	if (nor == NULL) {
-		return OD_STORE_RESET_UNPROVEN;
-	}
 	pins = (od_hal_spi_pins_t){ .mosi = nor->mosi, .miso = nor->miso, .sck = nor->sck,
 				    .cs = nor->cs };
 	memset(&s_u5_dev, 0, sizeof s_u5_dev);
-	s_u5_bound = true;
-	if (s_u5_epoch != od_rail_power_epoch() || !module_park() || !u5_held()
+	if (!carrier_read_evidence(jedec, prefix) || !od_carrier_nor_unique_id(uid) || !u5_held()
 	    || !od_flash_nor_device_init(&s_u5_dev, &pins)) {
-		memset(&s_u5_dev, 0, sizeof s_u5_dev);
-		s_u5_bound = false;
-		return OD_STORE_RESET_UNPROVEN;
+		reset_unpin();
+		return false;
 	}
-	outcome = scrub_part(false, CARRIER_BYTES);
-	carrier_lost();
-	return outcome;
+	*region_bytes = CARRIER_BYTES;
+	return true;
+}
+
+bool od_store_reset_app_erase(uint32_t offset)
+{
+	if (s_lease.kind != LEASE_RESET || s_reset_pinned == OD_STORE_ID_NONE) {
+		return false;
+	}
+	od_watchdog_app_service();
+	return erase_sector(s_reset_pinned == OD_STORE_NORDIC_MODULE_ID, offset);
+}
+
+bool od_store_reset_app_erased(uint32_t offset, uint32_t len)
+{
+	return s_lease.kind == LEASE_RESET && s_reset_pinned != OD_STORE_ID_NONE
+	       && range_state(s_reset_pinned == OD_STORE_NORDIC_MODULE_ID, offset, len) == RANGE_ERASED;
+}
+
+void od_store_reset_app_close(void)
+{
+	const uint8_t id = s_reset_pinned;
+
+	if (s_lease.kind != LEASE_RESET) {
+		return;
+	}
+	reset_unpin();
+	if (id == OD_STORE_NORDIC_CARRIER_ID) {
+		carrier_lost();
+	}
 }
 #endif /* QUALIFIED */

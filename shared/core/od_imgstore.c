@@ -1417,13 +1417,13 @@ od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
     return result;
 }
 
-/* With verify (owner-confirmed initialization), every byte of the erased range reads back FF. */
-static bool erased(od_imgstore_ctx_t *ctx, bool verify, uint32_t addr, uint32_t bytes)
-{
 #if OD_CAP_STORE_INITIALIZE
+/* Every byte of the erased range reads back FF. */
+static bool erased(od_imgstore_ctx_t *ctx, uint32_t addr, uint32_t bytes)
+{
     uint8_t buf[64];
 
-    for (uint32_t o = 0u; verify && o < bytes; o += sizeof buf) {
+    for (uint32_t o = 0u; o < bytes; o += sizeof buf) {
         if (!store_read(ctx, addr + o, buf, sizeof buf)) {
             return false;
         }
@@ -1433,46 +1433,69 @@ static bool erased(od_imgstore_ctx_t *ctx, bool verify, uint32_t addr, uint32_t 
             }
         }
     }
-#else
-    (void)ctx;
-    (void)verify;
-    (void)addr;
-    (void)bytes;
-#endif
     return true;
 }
 
-/* The geometry in ctx->info, written fresh. With verify (protocol 12.3) each erased sector and
- * the published prefix are read back. */
-static bool format_layout(od_imgstore_ctx_t *ctx, uint32_t identity_crc, bool verify)
+/* The header sector of each slot, erased and read back so it reads FREE. */
+static bool erase_slot_headers(od_imgstore_ctx_t *ctx)
+{
+    for (uint8_t i = 0; i < ctx->info.slot_count; i++) {
+        if (!erase_range(ctx, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE) ||
+            !erased(ctx, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Program the ownership mark into the first mark page of the freshly erased format sector and
+ * read the page back. */
+static bool program_mark(od_imgstore_ctx_t *ctx, const uint8_t mark[OD_STORE_MARK_SIZE])
+{
+    const uint32_t addr = (uint32_t)OD_STORE_MARK_PAGE_FIRST * OD_STORE_MARK_PAGE_SIZE;
+    uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+
+    return store_program(ctx, addr, mark, OD_STORE_MARK_SIZE) &&
+           store_read(ctx, addr, page, sizeof page) && od_store_mark_page_holds(page, mark);
+}
+#endif
+
+/* The geometry in ctx->info, written fresh. */
+static bool format_layout(od_imgstore_ctx_t *ctx, uint32_t identity_crc)
 {
     /* Invalidate the old geometry before erasing anything it may still reference. */
-    if (!erase_range(ctx, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE) ||
-        !erased(ctx, verify, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE)) {
+    if (!erase_range(ctx, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE)) {
         return false;
     }
     /* Erase the header sector of each slot so it reads FREE. */
     for (uint8_t i = 0; i < ctx->info.slot_count; i++) {
-        if (!erase_range(ctx, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE) ||
-            !erased(ctx, verify, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE)) {
+        if (!erase_range(ctx, slot_addr(ctx, i), OD_NOR_SECTOR_SIZE)) {
             return false;
         }
     }
     /* Publish the new geometry only after every slot header has been erased. */
-    if (!write_superblock(ctx, identity_crc)) {
+    return write_superblock(ctx, identity_crc);
+}
+
+#if OD_CAP_STORE_INITIALIZE
+/* Format sector, slot headers, prefix once, then the mark; each step read back before the
+ * next. */
+static bool initialize_layout(od_imgstore_ctx_t *ctx, uint32_t identity_crc,
+                              const uint8_t mark[OD_STORE_MARK_SIZE])
+{
+    uint8_t want[SB_PREFIX_SIZE];
+    uint8_t got[SB_PREFIX_SIZE];
+
+    if (!erase_range(ctx, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE) ||
+        !erased(ctx, 0u, SB_SECTORS * OD_NOR_SECTOR_SIZE) ||
+        !erase_slot_headers(ctx) || !write_superblock(ctx, identity_crc)) {
         return false;
     }
-#if OD_CAP_STORE_INITIALIZE
-    if (verify) {
-        uint8_t want[SB_PREFIX_SIZE];
-        uint8_t got[SB_PREFIX_SIZE];
-
-        encode_superblock(want, &ctx->info, identity_crc);
-        return store_read(ctx, 0u, got, sizeof got) && memcmp(want, got, sizeof got) == 0;
-    }
-#endif
-    return true;
+    encode_superblock(want, &ctx->info, identity_crc);
+    return store_read(ctx, 0u, got, sizeof got) && memcmp(want, got, sizeof got) == 0 &&
+           program_mark(ctx, mark);
 }
+#endif
 
 static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                          uint32_t slot_payload_max, bool allow_format,
@@ -1538,7 +1561,7 @@ static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
          * different slot geometry cannot be reconciled with the slots behind it, and a
          * mismatched plane set rendered on this panel looks like a broken driver. */
         od_log_info("imgstore: formatting (%s)", fresh ? "no superblock" : "geometry changed");
-        if (!format_layout(ctx, identity_crc, false)) {
+        if (!format_layout(ctx, identity_crc)) {
             goto cleanup;
         }
     }
@@ -1585,7 +1608,7 @@ bool od_imgstore_mount_existing(const od_hal_spi_pins_t *pins, uint32_t identity
 
 #if OD_CAP_STORE_INITIALIZE
 bool od_imgstore_initialize(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
-                            uint32_t slot_payload_max)
+                            uint32_t slot_payload_max, const uint8_t mark[OD_STORE_MARK_SIZE])
 {
     od_imgstore_ctx_t *ctx = &s_store;
     od_flash_nor_info_t nor;
@@ -1600,7 +1623,7 @@ bool od_imgstore_initialize(const od_hal_spi_pins_t *pins, uint32_t identity_crc
     memset(&ctx->info, 0, sizeof ctx->info);
     ok = od_flash_nor_init(pins, &nor) &&
          store_geometry(nor.size_bytes, slot_payload_max, header_size(ctx), &ctx->info) &&
-         format_layout(ctx, identity_crc, true);
+         initialize_layout(ctx, identity_crc, mark);
     memset(&ctx->info, 0, sizeof ctx->info);
     od_flash_nor_deinit();
     return ok && od_imgstore_mount_existing(pins, identity_crc, slot_payload_max, true);
@@ -1680,7 +1703,8 @@ bool od_imgstore_ctx_mount(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t ident
 
 #if OD_CAP_STORE_INITIALIZE
 bool od_imgstore_ctx_initialize(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t identity_crc,
-                                uint32_t slot_payload_max, bool write_once)
+                                uint32_t slot_payload_max, bool write_once,
+                                const uint8_t mark[OD_STORE_MARK_SIZE])
 {
     const od_flash_nor_device_t *dev = od_imgstore_ctx_app_device(route);
     bool ok;
@@ -1694,7 +1718,7 @@ bool od_imgstore_ctx_initialize(od_imgstore_ctx_t *ctx, uint8_t route, uint32_t 
     ctx->write_once = write_once;
     ok = store_geometry(dev->info.size_bytes, slot_payload_max,
                         write_once ? HDR_WRITE_ONCE_SIZE : HDR_REWRITE_SIZE, &ctx->info) &&
-         format_layout(ctx, identity_crc, true);
+         initialize_layout(ctx, identity_crc, mark);
     memset(ctx, 0, sizeof *ctx);
     return ok && od_imgstore_ctx_mount(ctx, route, identity_crc, slot_payload_max, write_once);
 }

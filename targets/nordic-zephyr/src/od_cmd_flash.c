@@ -17,13 +17,44 @@
 #include "od_store_nordic.h"
 #endif
 
-#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-#include <hal/nrf_qspi.h>
-#include <zephyr/drivers/hwinfo.h>
-#include <zephyr/kernel.h>
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+#include "od_flash_nor.h"
+#include "od_module_mark.h"
 
-#include "od_raw_nor_nrf52840.h"
-#include "od_watchdog_app.h"
+static od_legacy_mark_t s_module_mark;
+
+/* The module stays fixed. Sample its identity and marks once while mount owns the bus. */
+static od_legacy_mark_t module_mark(void)
+{
+    static uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+    const od_flash_nor_info_t *nor = od_flash_nor_info();
+    uint8_t ids[3], uid[16], medium[OD_STORE_MARK_ID_SIZE], device[OD_STORE_MARK_ID_SIZE];
+    od_store_mark_log_t log;
+
+    if (!nor->present || nor->size_bytes != od_imgstore_status()->capacity ||
+        !module_read_ids(ids, uid) || ids[0] != nor->manufacturer || ids[1] != nor->mem_type ||
+        ids[2] != nor->capacity_code || !od_flash_nor_read(0u, page, OD_STORE_MARK_PREFIX_SIZE)) {
+        return OD_LEGACY_MARK_UNPROVEN;
+    }
+    const uint32_t bind = od_store_mark_bind_raw(page, 0u, nor->size_bytes);
+    od_store_mark_log_init(&log);
+    for (uint8_t i = OD_STORE_MARK_PAGE_FIRST; i <= OD_STORE_MARK_PAGE_LAST; ++i) {
+        if (!od_flash_nor_read((uint32_t)i * sizeof page, page, sizeof page) ||
+            !od_store_mark_log_page(&log, i, page)) {
+            return OD_LEGACY_MARK_UNREADABLE;
+        }
+    }
+    medium_of(ids, uid, medium);
+    od_store_mark_device(device);
+    return od_store_mark_adopted(od_store_mark_log_current(&log), device, medium, bind) != 0u
+        ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
+}
+
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
+{
+    (void)erase;
+    return od_imgstore_status()->mounted ? s_module_mark : OD_LEGACY_MARK_UNPROVEN;
+}
 #endif
 
 #define NOR_CMD_RELEASE_PD 0xABu
@@ -33,40 +64,6 @@
 static const od_hal_spi_pins_t s_pins = { .mosi = 0x14u, .miso = 0x18u, .sck = 0x15u, .cs = 0x19u };
 
 static bool s_awake;
-#ifdef CONFIG_OD_NORDIC_RAW_RECOVERY_ADAPTER_TEST
-static k_tid_t s_loop_thread;
-
-void od_nrf52840_nor_bind_loop_thread(void)
-{
-    s_loop_thread = k_current_get();
-}
-
-const od_hal_spi_pins_t *od_nrf52840_nor_claim(void)
-{
-    /* Config changes and direct GPIO flash power-down run on the main thread. */
-    if (IS_ENABLED(CONFIG_NORDIC_QSPI_NOR) ||
-        NRF_QSPI->ENABLE != (QSPI_ENABLE_ENABLE_Disabled << QSPI_ENABLE_ENABLE_Pos) ||
-        k_is_in_isr() || k_current_get() != s_loop_thread || !od_nrf52840_nor_bus_acquire()) {
-        return NULL;
-    }
-    if (s_awake || od_imgstore_status()->mounted) {
-        od_nrf52840_nor_bus_release();
-        return NULL;
-    }
-    return &s_pins;
-}
-
-bool od_nrf52840_nor_board_id(uint8_t id[8])
-{
-    return hwinfo_get_device_id(id, 8u) == 8;
-}
-
-void od_nrf52840_nor_yield(void)
-{
-    od_watchdog_app_service();
-    k_msleep(1);
-}
-#endif
 
 void od_flash_store_wake(void)
 {
@@ -91,15 +88,6 @@ void od_flash_store_wake(void)
 bool od_flash_store_awake(void)
 {
     return s_awake;
-}
-
-void od_flash_store_unmount(void)
-{
-    if (od_store_status()->mounted) {
-        od_flash_store_wake();
-        od_imgstore_unmount();
-        s_awake = false;
-    }
 }
 
 void od_flash_store_mounted(void)
@@ -166,6 +154,9 @@ void od_flash_store_mount(void)
     if (!od_imgstore_mount(&s_pins, od_cfg_frame_identity(d), g.total_bytes)) {
         od_log_warn("flash: image store not available");
     }
+#endif
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+    s_module_mark = od_imgstore_status()->mounted ? module_mark() : OD_LEGACY_MARK_UNPROVEN;
 #endif
     s_awake = true;
     od_flash_store_sleep();

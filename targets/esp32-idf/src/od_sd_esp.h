@@ -21,8 +21,8 @@ uint32_t od_sd_esp_card_insertions();
 #endif
 
 /* Open the card afresh. Yield aborts an open store upload. Close other FatFs objects first.
- * The returned drive prefix remains valid until yield. For factory reset, no_store reports
- * an absent card or unsupported filesystem separately from a mount failure. */
+ * The returned drive prefix remains valid until yield. When requested, no_store reports an
+ * absent card or unsupported filesystem separately from a mount failure. */
 enum class od_sd_mount_intent : uint8_t { ReadOnly, Upload, Modify };
 
 const char *od_sd_esp_mount(bool store_transaction, bool *no_store = nullptr);
@@ -37,6 +37,12 @@ bool od_sd_esp_quiesce();
 bool od_sd_esp_guard_available();
 bool od_sd_esp_guarded();
 bool od_sd_esp_check_continuity();
+#if OD_SD_TRANSACTION_GUARD
+/* With no file open on a guarded mount: wait for pending writes, drop the FatFs volume and its
+ * sector window, mount it again on the same card without reinitializing the device, and check
+ * the card ID, volume size and serial again. A failure revokes further disk I/O. */
+bool od_sd_esp_remount_volume();
+#endif
 
 /* Close through the normal or discard path and report continuity/IRQ teardown.
  * Discard revokes writes before any callback can touch a stale FIL. */
@@ -64,8 +70,14 @@ bool od_sd_esp_card_present_now();
 bool od_sd_esp_lease_latch_arm();
 bool od_sd_esp_lease_latch_current();
 bool od_sd_esp_lease_latch_release();
-/* The mounted card's CID fields, the card's own identity. False with no usable mount. */
+/* The mounted card's 16 raw CID bytes. False with no usable mount. */
 bool od_sd_esp_card_identity(uint8_t (&id)[16]);
+/* Bracket a legacy mark probe before any writes. A failed sector read needs a fresh
+ * continuity proof and, on a modifying mount, a clean FatFs volume. */
+bool od_sd_esp_begin_legacy_mark();
+bool od_sd_esp_end_legacy_mark(bool close_failed);
+/* Clear a read error before releasing a read-only mount if the CID can still be verified. */
+bool od_sd_esp_recheck_mark_read();
 #endif
 bool od_sd_esp_io_failed();
 bool od_sd_esp_mounted_present();

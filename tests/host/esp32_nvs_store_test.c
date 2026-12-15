@@ -131,10 +131,8 @@ int main(void)
     assert(od_hal_nvs_slideshow_write(NULL, sizeof preference) == OD_HAL_NVS_EIO);
     assert(od_hal_nvs_slideshow_write(preference, 0u) == OD_HAL_NVS_EIO);
 
-    /* Each object has its own key: the cursor and the store evidence are independent of it. */
-    uint32_t size = 1u;
+    /* Each object has its own key: the cursor is independent of it. */
     assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
-    assert(od_hal_nvs_store_size(&size) == OD_HAL_NVS_ENOENT && size == 0u);
     assert(od_hal_nvs_store_cursor_write(cursor, sizeof cursor) == OD_HAL_NVS_OK);
     assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_OK);
     assert(memcmp(got, cursor, sizeof cursor) == 0);

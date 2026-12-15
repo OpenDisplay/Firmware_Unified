@@ -5,9 +5,6 @@
 #include "od_caps.h"
 #include "od_span.h"
 
-#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
-#include "od_cmd.h"
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -142,58 +139,15 @@ typedef struct {
     uint8_t route;
 } od_raw_recovery_ctx_t;
 
-#if OD_STORE_FACTORY_RESET
-/* Qualified factory reset. The caller owns the exact route continuously from fresh
- * proof through this scrub and result publication, under durable inventory intent.
- * NULL uses the legacy raw route. A foreign recovery key is preserved. */
-od_raw_scrub_result_t od_raw_recovery_scrub_proven(const od_raw_recovery_ctx_t *ctx,
-                                                  const od_raw_media_t *current);
-#endif
-
 #if defined(OD_RAW_STORE_CONTEXTS) && OD_RAW_STORE_CONTEXTS
-/* Same admission and retirement policies as the legacy entry points. A format
- * result describes the layout and never grants permission to initialize it. */
-od_raw_recovery_result_t od_raw_recovery_ctx_inspect(const od_raw_recovery_ctx_t *ctx);
-od_raw_recovery_result_t od_raw_recovery_ctx_mount(const od_raw_recovery_ctx_t *ctx);
-
-/* Use the same ownership and I/O guarantees as the legacy hooks. Each route
- * uses a separate durable recovery record, including when media are absent. */
+/* A context store's media hooks, with the same ownership and I/O guarantees as the legacy ones. */
 bool od_raw_ctx_app_acquire(uint8_t route);
 void od_raw_ctx_app_release(uint8_t route);
 od_raw_media_t od_raw_ctx_app_probe(uint8_t route);
-bool od_raw_ctx_app_config(uint8_t route, od_raw_config_t *out);
-od_raw_key_state_t od_raw_ctx_app_key_read(uint8_t route, od_mut_span_t bytes);
-bool od_raw_ctx_app_key_clear(uint8_t route);
 bool od_raw_ctx_app_read(uint8_t route, uint32_t address, od_mut_span_t bytes);
 bool od_raw_ctx_app_erase_sector(uint8_t route, uint32_t address);
 bool od_raw_ctx_app_program_page(uint8_t route, uint32_t address, od_span_t bytes);
 void od_raw_ctx_app_service(uint8_t route);
-#endif
-
-#if defined(OD_RAW_REINIT) && OD_RAW_REINIT
-/* Dispatch only after the normal gates, with the current CCM-open context.
- * The command and invalidation run on the same serialized dispatch pump.
- * Call invalidate on sleep/reset/session end or any intervening change to
- * config, media selection, recovery key or store, including reversible ones. */
-od_cmd_result_t od_raw_reinit_command(const od_cmd_ctx_t *ctx, od_span_t body);
-void od_raw_reinit_invalidate(void);
-
-/* These hooks run under the raw mutation lock. Ready proves a qualified
- * NOR store and a real current BLE link, excludes transfer, pending arm,
- * queued display, raw SPI and config activity, and reports the ATT MTU.
- * For ordinary-only NOR, qualification must prove physical replacement
- * ends the session and continuity must include model, bus and CS. */
-bool od_raw_app_reinit_ready(const od_reply_t *owner, uint16_t *att_mtu);
-/* Reserve the timing, I/O ownership and durable key capacity until release.
- * No persistent writes. Reject before mutation if the watchdog, time budget,
- * power or storage guarantees cannot be met. */
-bool od_raw_app_reinit_reserve(const od_raw_media_t *media, unsigned erase_count,
-                              uint32_t budget_ms);
-/* Called once after final admission, before the first persistent mutation. */
-void od_raw_app_reinit_invalidate_store(void);
-/* Remount with the existing hold, clean key and checked v2 layout. Verify
- * that the exposed store really is empty. Never writes or auto-formats. */
-bool od_raw_app_reinit_mount_empty(void);
 #endif
 
 #ifdef __cplusplus

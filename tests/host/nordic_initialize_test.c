@@ -1,75 +1,36 @@
 /* nordic_initialize: owner-confirmed initialization of the module flash and EN04 U5 in the
  * CONFIG_OD_NORDIC_STORE_QUALIFIED test build. The offer comes from od_store_nordic.c's inventory
  * snapshot, as STORE INFO issues it; INITIALIZE runs the dispatcher's first steps here and the rest
- * through shared od_store_adopt.c, over the real legacy store, carrier session, store records and
- * the two faked parts of nordic_store_fakes.inc.
+ * through shared od_store_adopt.c, over the real legacy store, carrier session, mark log and the
+ * two faked parts of nordic_store_fakes.inc.
  *
  * Cuts are taken from inside the format, at the n-th program or erase it sends, then the
  * inventory is rebuilt as a reboot would: no cut leaves a store AVAILABLE before a fresh
  * consent or adoption, and none brings an earlier incarnation back. */
 #include "nordic_store_fakes.inc"
 
-#include <sys/types.h>
-#include <zephyr/storage/flash_map.h>
-
+#include "od_hal_crypto.h"
 #include "od_store_adopt.h"
-#include "od_store_records.h"
+#include "od_store_mark.h"
 #include "od_store_reset.h"
 
-/* ---- the records partition ---------------------------------------------------------------- */
+/* ---- randomness ---------------------------------------------------------------------------- */
 
-static uint8_t rec_mem[0x4000];
-static bool rec_fail; /* every records write and erase fails */
-static void (*on_records_write)(void); /* called before every records write, when set */
+static uint64_t rng_state = 1u;
 
-int flash_area_open(uint8_t id, const struct flash_area **fa)
+/* A distinct nonce for every mark. */
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *out, uint16_t len)
 {
-    static const struct flash_area area = { 7u };
-
-    *fa = &area;
-    return id == 7u ? 0 : -1;
-}
-
-int flash_area_read(const struct flash_area *fa, off_t off, void *dst, size_t len)
-{
-    (void)fa;
-    if (off < 0 || (size_t)off + len > sizeof rec_mem) {
-        return -1;
-    }
-    memcpy(dst, &rec_mem[off], len);
-    return 0;
-}
-
-int flash_area_write(const struct flash_area *fa, off_t off, const void *src, size_t len)
-{
-    const uint8_t *s = src;
-
-    (void)fa;
-    if (on_records_write != NULL) {
-        on_records_write();
-    }
-    if (rec_fail || off < 0 || (size_t)off + len > sizeof rec_mem) {
-        return -1;
-    }
     for (size_t i = 0u; i < len; i++) {
-        rec_mem[(size_t)off + i] &= s[i];
+        rng_state = rng_state * 6364136223846793005u + 1442695040888963407u;
+        out[i] = (uint8_t)(rng_state >> 56);
     }
-    return 0;
-}
-
-int flash_area_erase(const struct flash_area *fa, off_t off, size_t len)
-{
-    (void)fa;
-    if (rec_fail || off < 0 || (size_t)off + len > sizeof rec_mem) {
-        return -1;
-    }
-    memset(&rec_mem[off], 0xFF, len);
-    return 0;
+    return OD_HAL_CRYPTO_OK;
 }
 
 /* ---- the rest of the target ---------------------------------------------------------------- */
 
-typedef enum { CUT_NONE, CUT_MEDIA, CUT_RAIL, CUT_RECORDS, CUT_TAMPER, CUT_FAIL_READS, CUT_READS_BUSY } cut_t;
+typedef enum { CUT_NONE, CUT_MEDIA, CUT_RAIL, CUT_TAMPER, CUT_FAIL_READS, CUT_READS_BUSY } cut_t;
 
 static unsigned services;
 static unsigned writes; /* programs and erases either part was sent */
@@ -95,7 +56,6 @@ static void cut_now(void)
         (void)od_carrier_nor_open();
         mod_ignore_program = true;
         break;
-    case CUT_RECORDS: rec_fail = true; break;
     case CUT_TAMPER: *tamper ^= 0x01u; break;
     case CUT_FAIL_READS: mod_fail_reads = true; break;
     case CUT_READS_BUSY: /* reads fail, and U5 stays busy so its session cannot close */
@@ -168,12 +128,16 @@ static bool isolated(void)
            v_drop_driven == 0u && mod_foreign_opens == 0u;
 }
 
+/* INITIALIZE's SCRUB flag for the next command. */
+static bool scrub;
+
 /* Both parts formatted for IDENTITY, the module mounted, nothing adopted. */
 static void board(void)
 {
-    memset(rec_mem, 0xFF, sizeof rec_mem);
-    rec_fail = false;
-    on_records_write = NULL;
+    memcpy(dev_uid, (const uint8_t[8]){ 0xD0u, 0x0Du, 1u, 2u, 3u, 4u, 5u, 6u }, 8u);
+    memset(mod_mem, 0xFF, sizeof mod_mem);
+    on_u5_pin_command = NULL;
+    scrub = false;
     u5_ignore_program = mod_ignore_program = false;
     mod_fail_reads = false;
     cut_at = 0u;
@@ -192,7 +156,6 @@ static void board(void)
 static void reboot(uint32_t identity)
 {
     u5_ignore_program = mod_ignore_program = false;
-    rec_fail = false;
     cut_at = 0u;
     (void)od_carrier_nor_close();
     (void)module_mount(identity, FRAME);
@@ -241,9 +204,6 @@ static uint8_t initialize_cmd(uint8_t id, uint64_t proof, uint8_t expected, uint
     if (s.proof != proof) {
         return OD_ERR_STORE_STALE;
     }
-    if (s.state == OD_STORE_STATE_QUARANTINED) {
-        return OD_ERR_STORE_RECOVERY;
-    }
     if (s.state == OD_STORE_STATE_ABSENT || s.state == OD_STORE_STATE_UNKNOWN) {
         return OD_ERR_STORE_UNAVAILABLE;
     }
@@ -253,8 +213,8 @@ static uint8_t initialize_cmd(uint8_t id, uint64_t proof, uint8_t expected, uint
     if ((s.flags & OD_STORE_FLAG_INITIALIZE) == 0u) {
         return OD_ERR_STORE_UNSUPPORTED;
     }
-    return od_store_initialize(NULL, binding(id), proof, s.state == expected, offered, true, true,
-                               fresh, uncertain);
+    return od_store_initialize(NULL, binding(id), proof, s.state == expected, offered, scrub, true,
+                               true, fresh, uncertain);
 }
 
 /* INFO, then INITIALIZE for the state it reported. Returns the new proof, or zero. */
@@ -363,7 +323,7 @@ static void offers(void)
               s.flags == OD_STORE_FLAG_INITIALIZE && s.proof != 0u);
         CHECK(s.region_bytes == size(id) && s.erase_bytes == 4096u && s.slot_count == 0u);
         CHECK(snap(id, &again) == 0u && again.proof == s.proof);
-        CHECK(module_untouched() && u5_untouched() && blank(rec_mem, sizeof rec_mem) && isolated());
+        CHECK(module_untouched() && u5_untouched() && isolated());
 
         CASE("an erased prefix over a non-blank format sector is not BLANK and not offered");
         mem(id)[4000u] = 0x00u;
@@ -419,23 +379,6 @@ static void offers(void)
         CHECK(snap(id, &s) == 0u && (s.flags & OD_STORE_FLAG_INITIALIZE) == 0u && s.proof == 0u);
         restore_uids();
 
-        CASE("unloadable store records: QUARANTINED, not offered");
-        board();
-        part_blank(id);
-        memset(rec_mem, 0x5A, sizeof rec_mem);
-        CHECK(snap(id, &s) == 0u && s.state == OD_STORE_STATE_QUARANTINED && s.flags == 0u &&
-              s.proof == 0u);
-
-        CASE("a factory reset in progress: QUARANTINED, not offered");
-        board();
-        part_blank(id);
-        CHECK(snap(id, &s) == 0u && s.flags == OD_STORE_FLAG_INITIALIZE);
-        CHECK(od_store_reset_begin() == OD_STORE_RECORD_OK);
-        CHECK(snap(id, &again) == 0u && again.state == OD_STORE_STATE_QUARANTINED &&
-              again.flags == 0u && again.proof == 0u);
-        CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
-              OD_ERR_STORE_STALE);
-
         CASE("no layout inputs (no display config): no offer");
         board();
         part_blank(id);
@@ -459,7 +402,7 @@ static void initializes(void)
         part_foreign(id);
         keep();
         CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_FOREIGN);
-        CHECK(module_untouched() && u5_untouched() && blank(rec_mem, sizeof rec_mem));
+        CHECK(module_untouched() && u5_untouched());
         writes = 0u;
         CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_FOREIGN, &fresh, &uncertain) == 0u &&
               !uncertain);
@@ -478,7 +421,7 @@ static void initializes(void)
             CHECK(!rail_on && carrier_parked());
         }
 
-        CASE("the new incarnation survives a reboot, from the records");
+        CASE("the new incarnation survives a reboot, from the mark");
         reboot(IDENTITY);
         CHECK(snap(id, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE);
         CHECK(all_free(id, s.proof));
@@ -531,7 +474,7 @@ static void refusals(void)
         keep();
         CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
               OD_ERR_STORE_STALE);
-        CHECK(!uncertain && module_untouched() && u5_untouched() && blank(rec_mem, sizeof rec_mem));
+        CHECK(!uncertain && module_untouched() && u5_untouched());
 
         CASE("the layout inputs changed between INFO and INITIALIZE: STALE, no writes");
         board();
@@ -552,7 +495,7 @@ static void refusals(void)
             keep();
             CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
                   OD_ERR_STORE_STALE);
-            CHECK(u5_untouched() && blank(rec_mem, sizeof rec_mem));
+            CHECK(u5_untouched());
         }
 
         CASE("a state other than the one offered: CONFLICT, no writes, the offer's proof stands");
@@ -562,13 +505,13 @@ static void refusals(void)
         keep();
         CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_FOREIGN, &fresh, &uncertain) ==
               OD_ERR_STORE_CONFLICT);
-        CHECK(module_untouched() && u5_untouched() && blank(rec_mem, sizeof rec_mem));
+        CHECK(module_untouched() && u5_untouched());
         CHECK(snap(id, &again) == 0u && again.proof == s.proof);
 
         CASE("the offer consumed by that attempt: CONFIRMATION, no writes");
         CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
               OD_ERR_STORE_CONFIRMATION);
-        CHECK(module_untouched() && u5_untouched() && blank(rec_mem, sizeof rec_mem));
+        CHECK(module_untouched() && u5_untouched());
 
         CASE("an INFO for the other store replaced the offer: CONFIRMATION");
         CHECK(info(id, &s) == 0u && info(ids[1u - k], &again) == 0u);
@@ -582,7 +525,7 @@ static void refusals(void)
         CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
               OD_ERR_STORE_FORBIDDEN);
         authorized = true;
-        CHECK(!uncertain && module_untouched() && u5_untouched() && blank(rec_mem, sizeof rec_mem));
+        CHECK(!uncertain && module_untouched() && u5_untouched());
 
         CASE("a failed read under the lock: IO, no writes, the proof stands");
         CHECK(info(id, &s) == 0u);
@@ -594,7 +537,6 @@ static void refusals(void)
         cut_at = 0u;
         mod_fail_reads = false;
         CHECK(cut_done && !uncertain && module_untouched() && u5_untouched());
-        CHECK(blank(rec_mem, sizeof rec_mem));
         CHECK(snap(id, &again) == 0u && again.proof == s.proof &&
               again.flags == OD_STORE_FLAG_INITIALIZE);
 
@@ -608,7 +550,7 @@ static void refusals(void)
         CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
               OD_ERR_STORE_STALE);
         cut_at = 0u;
-        CHECK(cut_done && !uncertain && blank(rec_mem, sizeof rec_mem));
+        CHECK(cut_done && !uncertain);
         CHECK(snap(id, &again) == 0u && again.proof != s.proof);
         *tamper ^= 0x01u;
         CHECK(module_untouched() && u5_untouched());
@@ -643,27 +585,13 @@ static void refusals(void)
                                            &(od_store_initialize_lease_t){ 0 }) ==
               OD_ERR_STORE_STALE);
         CHECK(module_untouched() && u5_untouched());
-
-        CASE("the records refuse to retire the earlier incarnation: IO, no erase, offer retired");
-        board();
-        CHECK(adopt(id) != 0u);
-        reboot(IDENTITY ^ 1u);
-        CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_INCOMPATIBLE);
-        keep();
-        rec_fail = true;
-        CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_INCOMPATIBLE, &fresh, &uncertain) ==
-              OD_ERR_STORE_IO);
-        rec_fail = false;
-        CHECK(uncertain && fresh == 0u && module_untouched() && u5_untouched());
-        CHECK(snap(id, &again) == 0u && again.state == OD_STORE_STATE_INCOMPATIBLE &&
-              again.proof != 0u && again.proof != s.proof);
     }
 }
 
 /* Cut the initialization at every program or erase it sends, then reboot. */
 static void cuts(void)
 {
-    static const cut_t hows[3] = { CUT_MEDIA, CUT_RAIL, CUT_RECORDS };
+    static const cut_t hows[2] = { CUT_MEDIA, CUT_RAIL };
     od_store_inventory_snapshot_t s;
     uint64_t proof, fresh;
     bool uncertain;
@@ -680,7 +608,7 @@ static void cuts(void)
         total = writes;
         CHECK(total > 2u);
 
-        for (unsigned h = 0u; h < 3u; h++) {
+        for (unsigned h = 0u; h < 2u; h++) {
             if (hows[h] == CUT_RAIL && id == OD_STORE_NORDIC_MODULE_ID) {
                 continue;
             }
@@ -699,17 +627,21 @@ static void cuts(void)
                 cut_at = at;
                 err = initialize_cmd(id, proof, s.state, &fresh, &uncertain);
                 cut_at = 0u;
-                /* Every media write comes before the records commit, so every cut is felt. */
+                /* The mark is the last write and is read back, so every cut is felt. */
                 CHECK(cut_done && err != 0u && fresh == 0u && uncertain);
                 CHECK(!available(id, proof));
 
                 reboot(IDENTITY);
                 CHECK(snap(id, &s) == 0u);
-                CHECK(s.state != OD_STORE_STATE_AVAILABLE);
+                CHECK(isolated());
+                if (s.state == OD_STORE_STATE_AVAILABLE) {
+                    CASE("a cut after the mark landed: adopted by that mark, which was uncertain");
+                    CHECK(at == total && uncertain && all_free(id, s.proof));
+                    continue;
+                }
                 CHECK(s.state == OD_STORE_STATE_READ_ONLY ?
                           (s.flags & OD_STORE_FLAG_ADOPT) != 0u :
                           (s.flags & OD_STORE_FLAG_INITIALIZE) != 0u);
-                CHECK(isolated());
 
                 CASE("after the cut, fresh consent or adoption completes it");
                 fresh = s.state == OD_STORE_STATE_READ_ONLY ? adopt(id) : initialize(id);
@@ -719,10 +651,14 @@ static void cuts(void)
     }
 }
 
-/* U5 reads busy from the first records write after the format: the commit. */
-static void busy_at_commit(void)
+/* The programs and erases a whole initialization sends; the last is the mark. */
+static unsigned mark_write;
+
+/* U5 reads busy at the pins once every write was sent: the session cannot close after the
+ * commit. */
+static void busy_after_mark(void)
 {
-    if (writes > 0u) {
+    if (writes >= mark_write) {
         u5_busy = true;
     }
 }
@@ -739,10 +675,17 @@ static void failed_close(void)
     part_blank(id);
     CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_BLANK);
     writes = 0u;
-    on_records_write = busy_at_commit;
-    CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) == 0u &&
-          !uncertain && fresh != 0u);
-    on_records_write = NULL;
+    CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) == 0u);
+    mark_write = writes;
+    board();
+    part_blank(id);
+    CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_BLANK);
+    writes = 0u;
+    on_u5_pin_command = busy_after_mark;
+    CHECK(initialize_cmd(id, s.proof, OD_STORE_STATE_BLANK, &fresh, &uncertain) ==
+          OD_ERR_STORE_STALE);
+    CHECK(uncertain && fresh == 0u);
+    on_u5_pin_command = NULL;
     CHECK(od_carrier_nor_state() == OD_CARRIER_NOR_IN_RECOVERY && rail_on);
     CHECK(snap(id, &busy) == OD_ERR_STORE_BUSY);
     CHECK(od_store_initialize_app_open(binding(id), s.proof, &(od_store_initialize_lease_t){ 0 }) ==
@@ -770,7 +713,7 @@ static void failed_close(void)
           OD_ERR_STORE_STALE);
     cut_at = 0u;
     mod_fail_reads = false;
-    CHECK(cut_done && !uncertain && u5_untouched() && blank(rec_mem, sizeof rec_mem));
+    CHECK(cut_done && !uncertain && u5_untouched());
     CHECK(od_carrier_nor_state() == OD_CARRIER_NOR_IN_RECOVERY);
     u5_busy = false;
     od_carrier_nor_service();
@@ -796,7 +739,7 @@ static void open_refused(void)
     declare_en04(true);
     CHECK(snap(id, &again) == 0u && again.state == OD_STORE_STATE_BLANK &&
           again.flags == OD_STORE_FLAG_INITIALIZE && again.proof != 0u && again.proof != s.proof);
-    CHECK(u5_untouched() && blank(rec_mem, sizeof rec_mem));
+    CHECK(u5_untouched());
 }
 
 /* Last: the fault latch lasts until reboot. */
@@ -819,7 +762,7 @@ static void faulted_open(void)
     CHECK(od_store_initialize_app_open(binding(id), s.proof, &(od_store_initialize_lease_t){ 0 }) ==
           OD_ERR_STORE_STALE);
     CHECK((snap(id, &s) != 0u || (s.flags & OD_STORE_FLAG_INITIALIZE) == 0u) && s.proof == 0u);
-    CHECK(u5_untouched() && blank(rec_mem, sizeof rec_mem));
+    CHECK(u5_untouched());
 }
 
 /* Selects erase_residue for the cut_at-th program or erase only. */
@@ -876,18 +819,147 @@ static void residues(void)
     }
 }
 
+/* The mark in page 1 names this device, this part and the layout now on it. */
+static bool marked_page_1(uint8_t id)
+{
+    const uint8_t *jedec = id == OD_STORE_NORDIC_MODULE_ID ? mod_id : u5_id;
+    const uint8_t *uid = id == OD_STORE_NORDIC_MODULE_ID ? mod_uid : u5_uid;
+    uint8_t device[OD_STORE_MARK_ID_SIZE] = { 0 };
+    uint8_t medium[OD_STORE_MARK_ID_SIZE];
+    od_store_mark_t m;
+
+    memcpy(device, dev_uid, sizeof dev_uid);
+    memcpy(medium, jedec, 3u);
+    memcpy(&medium[3], uid, 13u);
+    for (unsigned i = 0u; i < 3u; i++) {
+        medium[3u + i] ^= uid[13u + i];
+    }
+    return od_store_mark_page_holds(&mem(id)[OD_STORE_MARK_PAGE_SIZE],
+                                    &mem(id)[OD_STORE_MARK_PAGE_SIZE]) &&
+           od_store_mark_decode(&mem(id)[OD_STORE_MARK_PAGE_SIZE], &m) &&
+           od_store_mark_adopted(&m, device, medium,
+                                 od_store_mark_bind_raw(mem(id), 0u, size(id))) != 0u &&
+           blank(&mem(id)[2u * OD_STORE_MARK_PAGE_SIZE],
+                 (OD_STORE_MARK_PAGE_LAST - 1u) * OD_STORE_MARK_PAGE_SIZE);
+}
+
+/* Sector erases of this part in the log, and whether the first `count` of them cover every
+ * sector of the part once, the format sector first. */
+static size_t erases_of(char part)
+{
+    size_t n = 0u;
+
+    for (size_t i = 0u; i < erase_log_n; i++) {
+        n += erase_log[i].part == part ? 1u : 0u;
+    }
+    return n;
+}
+
+static bool scrubbed_in_order(char part, uint32_t bytes)
+{
+    static bool seen[CARRIER_SIZE / 4096u];
+    size_t n = 0u;
+
+    memset(seen, 0, sizeof seen);
+    for (size_t i = 0u; i < erase_log_n && n < bytes / 4096u; i++) {
+        const uint32_t a = erase_log[i].addr;
+        if (erase_log[i].part != part) {
+            continue;
+        }
+        if ((n == 0u && a != 0u) || a >= bytes || seen[a / 4096u]) {
+            return false;
+        }
+        seen[a / 4096u] = true;
+        ++n;
+    }
+    return n == bytes / 4096u;
+}
+
+static void marks_and_scrub(void)
+{
+    uint8_t want[OD_IMGSTORE_PREFIX_SIZE];
+    od_store_inventory_snapshot_t s;
+    uint64_t fresh;
+    bool uncertain;
+    unsigned total;
+
+    for (unsigned k = 0u; k < 2u; k++) {
+        const uint8_t id = ids[k];
+        const char part = id == OD_STORE_NORDIC_MODULE_ID ? 'M' : 'U';
+
+        CASE("INITIALIZE writes the layout, then the ADOPTED mark in page 1; no scrub");
+        board();
+        part_foreign(id);
+        mem(id)[size(id) - 10u] = 0x00u; /* past every slot header: no scrub, no erase here */
+        erase_log_n = 0u;
+        writes = 0u;
+        fresh = initialize(id);
+        total = writes;
+        layout(size(id), IDENTITY, want);
+        CHECK(fresh != 0u && memcmp(mem(id), want, sizeof want) == 0 && marked_page_1(id));
+        CHECK(erases_of(part) < size(id) / 4096u && mem(id)[size(id) - 10u] == 0x00u);
+        CHECK(available(id, fresh));
+
+        CASE("the mark is the last write: cut there, the layout stands unadopted, ADOPT offered");
+        board();
+        part_foreign(id);
+        CHECK(info(id, &s) == 0u);
+        writes = 0u;
+        cut_done = false;
+        cut_how = CUT_MEDIA;
+        cut_at = total;
+        CHECK(initialize_cmd(id, s.proof, s.state, &fresh, &uncertain) != 0u && cut_done &&
+              uncertain);
+        cut_at = 0u;
+        reboot(IDENTITY);
+        CHECK(memcmp(mem(id), want, sizeof want) == 0 &&
+              blank(&mem(id)[OD_STORE_MARK_PAGE_SIZE], OD_STORE_MARK_PAGE_SIZE));
+        CHECK(snap(id, &s) == 0u && s.state == OD_STORE_STATE_READ_ONLY &&
+              (s.flags & OD_STORE_FLAG_ADOPT) != 0u);
+
+        CASE("SCRUB erases and reads back every sector, the format sector first, then formats");
+        board();
+        part_foreign(id);
+        mem(id)[size(id) - 10u] = 0x00u;
+        scrub = true;
+        erase_log_n = 0u;
+        services = 0u;
+        fresh = initialize(id);
+        scrub = false;
+        CHECK(fresh != 0u && scrubbed_in_order(part, size(id)) && marked_page_1(id));
+        CHECK(mem(id)[size(id) - 10u] == 0xFFu && available(id, fresh) && all_free(id, fresh));
+        CHECK(services >= size(id) / 4096u && isolated());
+
+        CASE("a scrubbed sector that reads back unerased fails INITIALIZE: IO, not AVAILABLE");
+        board();
+        part_foreign(id);
+        CHECK(info(id, &s) == 0u);
+        scrub = true;
+        writes = 0u;
+        erase_residues = 0u;
+        cut_at = 100u; /* a scrub erase in the middle of the part */
+        on_media_write = residue_write;
+        CHECK(initialize_cmd(id, s.proof, s.state, &fresh, &uncertain) == OD_ERR_STORE_IO &&
+              fresh == 0u && uncertain && erase_residues == 1u);
+        on_media_write = media_write;
+        erase_residue = false;
+        cut_at = 0u;
+        scrub = false;
+        CHECK(writes == 100u); /* nothing written after the failed sector */
+        CHECK(snap(id, &s) == 0u && s.state != OD_STORE_STATE_AVAILABLE);
+    }
+}
+
 static void after_factory_reset(void)
 {
-    bool incomplete = true;
     uint64_t pm, pc;
 
-    CASE("factory reset scrubs both parts; both then read BLANK and initialize");
+    CASE("factory reset erases both parts; both then read BLANK and initialize");
     board();
     pm = adopt(OD_STORE_NORDIC_MODULE_ID);
     pc = adopt(OD_STORE_NORDIC_CARRIER_ID);
     CHECK(pm != 0u && pc != 0u);
-    CHECK(od_store_reset_begin() == OD_STORE_RECORD_OK);
-    CHECK(od_store_reset_finish(true, true, &incomplete) == OD_STORE_RECORD_OK && !incomplete);
+    CHECK(od_store_reset_run() == 0u);
     CHECK(blank(mod_mem, sizeof mod_mem) && blank(u5_mem, sizeof u5_mem));
     reboot(IDENTITY);
     for (unsigned k = 0u; k < 2u; k++) {
@@ -910,6 +982,7 @@ int main(void)
     refusals();
     cuts();
     residues();
+    marks_and_scrub();
     after_factory_reset();
     failed_close();
     open_refused();

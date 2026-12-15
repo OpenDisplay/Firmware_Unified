@@ -17,7 +17,7 @@
 #if OD_STORE_REGISTRY
 #include "od_store_registry.h"
 #endif
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 #include "od_store_qualified_esp.h"
 #include "opendisplay_protocol.h"
 #endif
@@ -55,7 +55,6 @@ static uint16_t s_panel_width, s_panel_height;
 static uint8_t s_panel_scheme;
 #if OD_CAP_STORE_INVENTORY
 static uint8_t s_partition_state;
-static bool s_partition_blocked;
 #endif
 #endif
 
@@ -74,10 +73,6 @@ static inline StoreBackend legacy_backend()
     }
 #if OD_ESP32_STORE_COEXISTENCE
     if (!s_partition_ready) return StoreBackend::Unavailable;
-#if OD_CAP_STORE_INVENTORY
-    // A quarantined partition stays closed to legacy image access and playback too.
-    if (s_partition_blocked) return StoreBackend::Unavailable;
-#endif
 #endif
     return binding != nullptr && binding->kind == OD_STORE_KIND_INTERNAL
         ? StoreBackend::Partition : StoreBackend::Unavailable;
@@ -174,7 +169,7 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
     od_store_qualified_esp_reload(sd_selection == OD_SD_RECORD_SELECTED ? sd : nullptr);
     s_partition_state = s_partition_ready ? OD_STORE_STATE_AVAILABLE
                                           : classify_partition(identity, valid_layout ? frame_size : 0u);
-    s_partition_blocked = s_partition_ready && od_store_qualified_esp_partition_blocked();
+    if (s_partition_ready) od_store_qualified_esp_partition_mounted();
 #endif
     if (sd_selection != OD_SD_RECORD_NONE) {
         od_cardstore_reload(display, frame_size, retained);
@@ -193,6 +188,9 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
         frame_size != 0u && od_odf_build(&config.displays[0], 0u, od_mut_span_make(odf, sizeof odf))) {
         const uint32_t identity = od_odf_identity_crc(od_span_make(odf, sizeof odf));
         if (od_imgstore_mount(nullptr, identity, frame_size)) {
+#if OD_STORE_LEGACY_OWNER
+            od_store_qualified_esp_partition_mounted();
+#endif
             return;
         }
     }
@@ -203,6 +201,11 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
 #if OD_ESP32_STORE_COEXISTENCE
 const od_store_registry_t *od_store_esp_registry()
 {
+    // Factory reset can run before the first config load; the board locations are fixed.
+    if (s_registry.count == 0u &&
+        !od_store_registry_init(&s_registry, kBindings, sizeof kBindings / sizeof kBindings[0], kPartitionId)) {
+        s_registry = {};
+    }
     return &s_registry;
 }
 
@@ -217,11 +220,6 @@ bool od_store_esp_partition_layout(uint32_t &layout)
 {
     layout = s_partition_layout;
     return s_partition_ready && od_imgstore_status()->mounted;
-}
-
-bool od_store_esp_card_selected()
-{
-    return s_card_selection == OD_SD_RECORD_SELECTED;
 }
 
 uint32_t od_store_esp_frame_size()
@@ -250,6 +248,17 @@ bool od_store_esp_status(uint8_t store_id, od_store_info_t &status)
 }
 #endif
 
+#if OD_ESP32_STORE_COEXISTENCE || OD_STORE_LEGACY_OWNER
+bool od_store_esp_card_selected()
+{
+#if OD_STORE_REGISTRY
+    return s_card_selection == OD_SD_RECORD_SELECTED;
+#else
+    return legacy_backend() == StoreBackend::Card;
+#endif
+}
+#endif
+
 bool od_store_esp_erase_partition(void)
 {
 #if OD_CAP_SLIDESHOW
@@ -259,12 +268,10 @@ bool od_store_esp_erase_partition(void)
 #endif
 #endif
     od_imgstore_unmount();
-    // Factory reset can run before displayReloadStore(), using the configured socket.
-    const bool card_ok = od_cardstore_factory_reset();
     const esp_partition_t *partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
     if (partition == nullptr) {
-        return card_ok;
+        return true;
     }
 
     // Bound each blocking erase so the loop watchdog can be fed on large partitions.
@@ -278,7 +285,7 @@ bool od_store_esp_erase_partition(void)
         offset += len;
         od_watchdog_app_service();
     }
-    return card_ok;
+    return true;
 }
 
 const od_store_info_t *od_store_status(void)
@@ -347,6 +354,18 @@ bool od_store_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
            payload_len == s_frame_size &&
            od_imgstore_begin(index, w, h, scheme, passes, payload_len);
 }
+
+#if OD_STORE_LEGACY_OWNER
+bool od_store_esp_begin_legacy(uint8_t slot, uint16_t width, uint16_t height, uint8_t scheme,
+                               uint32_t len, bool was_protected)
+{
+    if (legacy_backend() == StoreBackend::Card) {
+        return od_store_esp_frame_fits(len) && od_cardstore_begin_legacy(slot, len, was_protected);
+    }
+    return od_cmd_flash_owner_allows(od_store_adopt_app_legacy_mark(false), was_protected) &&
+           od_store_begin(slot, width, height, scheme, 1u, len);
+}
+#endif
 
 bool od_store_write(const uint8_t *data, uint32_t len)
 {

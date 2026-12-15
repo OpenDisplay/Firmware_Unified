@@ -8,12 +8,6 @@
 #if OD_CAP_IMGSTORE && OD_CAP_PIPE
 #include "od_flash_app.h"
 #endif
-#if OD_IMGSTORE_GROUPS
-#include "od_config_store.h"
-#include "od_named_store.h"
-#include "od_sec2.h"
-#include "od_zlib_header.h"
-#endif
 
 #include <limits.h>
 #include <stdarg.h>
@@ -21,28 +15,6 @@
 #include <string.h>
 
 static od_xfer_state_t s_xfer;
-#if OD_IMGSTORE_GROUPS
-typedef enum {
-    NAMED_RECEIVING,
-    NAMED_IO,
-    NAMED_CANCELLED,
-    NAMED_COMMITTING,
-} named_phase_t;
-
-typedef struct {
-    uint8_t sid[16];
-    bool protected;
-} named_session_t;
-
-static struct {
-    od_imgstore_group_t desc;
-    uint32_t lease;
-    uint32_t last_activity_ms;
-    od_zlib_header_t header;
-    named_session_t session;
-    named_phase_t phase;
-} s_named;
-#endif
 static volatile uint8_t s_log_quiet;
 static bool s_sink_failed;
 static bool s_refresh_stored;   /* od_xfer_note_refresh_stored() during the current refresh */
@@ -170,17 +142,6 @@ bool od_xfer_active(void)
     return s_xfer.mode != OD_XFER_IDLE;
 }
 
-#if OD_IMGSTORE_GROUPS
-bool od_xfer_named_active(void)
-{
-    return s_xfer.mode == OD_XFER_DIRECT_NAMED;
-}
-
-bool od_xfer_named_busy(void)
-{
-    return od_xfer_named_active() && s_named.phase != NAMED_RECEIVING;
-}
-#endif
 
 bool od_xfer_owns_hardware(void)
 {
@@ -406,9 +367,6 @@ static const char *mode_text(od_xfer_mode_t mode)
 {
     switch (mode) {
     case OD_XFER_DIRECT_FULL: return "direct full";
-#if OD_IMGSTORE_GROUPS
-    case OD_XFER_DIRECT_NAMED: return "direct named";
-#endif
     case OD_XFER_DIRECT_PARTIAL: return "direct partial";
     case OD_XFER_PIPE_FULL: return "PIPE full";
     case OD_XFER_PIPE_PARTIAL: return "PIPE partial";
@@ -674,37 +632,9 @@ void od_xfer_fail_active(od_xfer_terminal_cause_t cause, const char *phase, int 
     od_xfer_abort_active(reason, clear_etag);
 }
 
-#if OD_IMGSTORE_GROUPS
-static void named_release(void)
-{
-    if (s_named.phase != NAMED_COMMITTING) {
-        s_named.phase = NAMED_CANCELLED;
-    }
-    od_imgstore_group_abort(s_named.lease);
-    od_config_store_hold_writes(false);
-    memset(&s_named, 0, sizeof s_named);
-    od_xfer_clear_state();
-}
-
-static void named_abort(void)
-{
-    if (s_named.phase == NAMED_RECEIVING) {
-        named_release();
-    } else if (s_named.phase != NAMED_COMMITTING) {
-        /* The group operation can service link teardown before returning. */
-        s_named.phase = NAMED_CANCELLED;
-    }
-}
-#endif
 
 void od_xfer_replace_active(void)
 {
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_active()) {
-        named_abort();
-        return;
-    }
-#endif
     if (od_xfer_active()) {
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
         terminal_ended("replaced", NULL);
@@ -718,12 +648,6 @@ void od_xfer_replace_active(void)
 
 void od_xfer_abort_active(od_xfer_abort_reason_t reason, bool clear_etag)
 {
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_active()) {
-        named_abort();
-        return;
-    }
-#endif
     if (od_xfer_owns_hardware()) {
         od_xfer_app_abort(reason);
     }
@@ -749,17 +673,8 @@ void od_xfer_reset(void)
 
 bool od_xfer_report_timeout(uint32_t now_ms, uint32_t limit_ms)
 {
-    uint32_t activity_ms = s_xfer.started_ms;
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_busy()) {
-        return false;
-    }
-    if (od_xfer_named_active()) {
-        activity_ms = s_named.last_activity_ms;
-    }
-#endif
     if (!od_xfer_active() || limit_ms == 0u
-        || (uint32_t)(now_ms - activity_ms) <= limit_ms) {
+        || (uint32_t)(now_ms - s_xfer.started_ms) <= limit_ms) {
         return false;
     }
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
@@ -829,16 +744,7 @@ static bool stream_sink(void *ctx, od_mut_span_t bytes)
         || bytes.n > (size_t)(state->expected_bytes - state->written_bytes)) {
         return false;
     }
-#if OD_IMGSTORE_GROUPS
-    if (od_xfer_named_active()) {
-        consumed = s_named.phase != NAMED_CANCELLED &&
-                   od_imgstore_group_write(s_named.lease, od_mut_span_const(bytes))
-            ? (uint32_t)bytes.n : 0u;
-    } else
-#endif
-    {
-        consumed = od_xfer_sink(state->written_bytes, od_mut_span_const(bytes));
-    }
+    consumed = od_xfer_sink(state->written_bytes, od_mut_span_const(bytes));
     SINK_NOTE(state->written_bytes, (uint32_t)bytes.n);
     if (consumed != (uint32_t)bytes.n) {
         s_sink_failed = true;
@@ -1028,10 +934,10 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
 #endif
 
 #if OD_CAP_IMGSTORE && OD_CAP_PIPE
-bool od_xfer_pipe_begin_store(uint8_t slot)
+bool od_xfer_pipe_begin_store(uint8_t slot, bool was_protected)
 {
     od_xfer_log_start();
-    return od_xfer_app_begin_store(slot, &s_xfer.geometry);
+    return od_xfer_app_begin_store(slot, &s_xfer.geometry, was_protected);
 }
 #endif
 
@@ -1056,9 +962,6 @@ bool od_xfer_pipe_activate(void)
 #endif
     case OD_XFER_IDLE:
     case OD_XFER_DIRECT_FULL:
-#if OD_IMGSTORE_GROUPS
-    case OD_XFER_DIRECT_NAMED:
-#endif
     case OD_XFER_DIRECT_PARTIAL:
     case OD_XFER_FATAL:
         break;
@@ -1238,221 +1141,16 @@ bool od_xfer_pipe_refresh(uint8_t mode, bool has_new_etag, uint32_t new_etag,
     return true;
 }
 
-#if OD_IMGSTORE_GROUPS
-static bool named_owner_current(const od_reply_t *owner, const named_session_t *session)
-{
-    if (!od_hal_radio_tag_is_live(owner->origin, owner->tag)) {
-        return false;
-    }
-    if (!session->protected) {
-        return !od_sec2_session_live(owner);
-    }
-
-    uint8_t sid[sizeof session->sid];
-    uint32_t now_ms;
-    uint32_t remaining_ms;
-    return od_sec2_session_snapshot(owner, sid, &now_ms, &remaining_ms) &&
-           memcmp(sid, session->sid, sizeof sid) == 0;
-}
-
-bool od_xfer_adopt_named(const od_cmd_ctx_t *ctx, const od_imgstore_group_t *desc,
-                         bool compressed, uint32_t generation)
-{
-    if (ctx == NULL || desc == NULL || od_xfer_active()) {
-        return false;
-    }
-    const od_mut_span_t scratch = od_xfer_app_inflate_scratch();
-    if (!od_mut_span_valid(scratch) || scratch.n == 0u) {
-        return false;
-    }
-
-    memset(&s_named, 0, sizeof s_named);
-    s_named.session.protected = ctx->was_protected;
-    if (s_named.session.protected) {
-        uint32_t now_ms;
-        uint32_t remaining_ms;
-        if (!od_sec2_session_snapshot(&ctx->rp, s_named.session.sid, &now_ms, &remaining_ms)) {
-            return false;
-        }
-    }
-    od_xfer_clear_state();
-    s_xfer.mode = OD_XFER_DIRECT_NAMED;
-    s_xfer.owner = ctx->rp;
-    s_named.phase = NAMED_IO;
-    od_config_store_hold_writes(true);
-    if ((generation & 1u) != 0u || generation != od_config_store_generation() ||
-        !named_owner_current(&ctx->rp, &s_named.session) || s_named.phase == NAMED_CANCELLED ||
-        !od_imgstore_group_begin(desc, &s_named.lease) ||
-        !named_owner_current(&ctx->rp, &s_named.session) || s_named.phase == NAMED_CANCELLED) {
-        named_release();
-        return false;
-    }
-
-    s_named.desc = *desc;
-    s_xfer.expected_bytes = desc->frame_bytes * desc->passes;
-    s_xfer.compressed = compressed;
-    s_xfer.started_ms = od_xfer_app_now_ms();
-    s_named.last_activity_ms = s_xfer.started_ms;
-    if (compressed) {
-        od_xfer_stream_reset(s_xfer.expected_bytes);
-    }
-    s_named.phase = NAMED_RECEIVING;
-    od_xfer_log_start();
-    return true;
-}
-
-static bool named_admit(const od_cmd_ctx_t *ctx)
-{
-    if (!od_xfer_owner_matches(ctx) || od_xfer_named_busy()) {
-        return false;
-    }
-    if (ctx->was_protected != s_named.session.protected ||
-        !named_owner_current(&s_xfer.owner, &s_named.session)) {
-        named_release();
-        return false;
-    }
-    return true;
-}
-
-static od_cmd_result_t named_refuse(const od_cmd_ctx_t *ctx, uint8_t opcode)
-{
-    od_xfer_reply_simple_error(ctx, opcode);
-    return OD_CMD_NACK;
-}
-
-static od_cmd_result_t named_data(const od_cmd_ctx_t *ctx, od_span_t body)
-{
-    const uint8_t opcode = RESP_DIRECT_WRITE_DATA_ACK;
-    if (!named_admit(ctx)) {
-        return named_refuse(ctx, opcode);
-    }
-    if (!od_span_valid(body) || body.n == 0u ||
-        body.n > UINT32_MAX - s_xfer.received_bytes ||
-        (!s_xfer.compressed && body.n > s_xfer.expected_bytes - s_xfer.written_bytes)) {
-        named_release();
-        return named_refuse(ctx, opcode);
-    }
-
-    od_xfer_log_chunk(body);
-    s_named.phase = NAMED_IO;
-    bool ok;
-    if (s_xfer.compressed) {
-        const od_zlib_header_result_t header =
-            od_zlib_header_observe(&s_named.header, body.p, body.n);
-        ok = (header == OD_ZLIB_HEADER_NEED_MORE ||
-              (header == OD_ZLIB_HEADER_OK && (s_named.header.cmf >> 4) <= 1u)) &&
-             od_xfer_stream_push(body, false) == OD_XFER_STREAM_OK;
-    } else {
-        ok = od_imgstore_group_write(s_named.lease, body);
-        if (ok) {
-            s_xfer.written_bytes += (uint32_t)body.n;
-        }
-    }
-    if (!ok || !named_owner_current(&s_xfer.owner, &s_named.session) || s_named.phase == NAMED_CANCELLED) {
-        named_release();
-        return named_refuse(ctx, opcode);
-    }
-
-    s_xfer.received_bytes += (uint32_t)body.n;
-    od_xfer_log_progress();
-    const uint8_t ack[] = { RESP_ACK, opcode };
-    if (od_xfer_reply_app(ctx, ack, sizeof ack) != OD_TXQ_OK ||
-        s_named.phase == NAMED_CANCELLED) {
-        named_release();
-        return OD_CMD_NACK;
-    }
-
-    s_named.last_activity_ms = od_xfer_app_now_ms();
-    s_named.phase = NAMED_RECEIVING;
-    return OD_CMD_OK;
-}
-
-static bool named_commit(void)
-{
-    if (!od_imgstore_group_verify_begin(s_named.lease)) {
-        return false;
-    }
-
-    const od_mut_span_t scratch = od_xfer_app_inflate_scratch();
-    od_imgstore_group_chunk_t chunk;
-    od_imgstore_group_step_t step;
-    while ((step = od_imgstore_group_next(s_named.lease, scratch, &chunk)) == OD_IMGSTORE_GROUP_CHUNK) {
-        const uint32_t pass_offset = chunk.offset % s_named.desc.frame_bytes;
-        const bool pixels_ok = od_named_app_pixels(&s_named.desc, chunk.pass, pass_offset, chunk.bytes);
-        if (!od_imgstore_group_accept(s_named.lease, pixels_ok)) {
-            return false;
-        }
-    }
-
-    return step == OD_IMGSTORE_GROUP_DONE &&
-           od_imgstore_group_finish(s_named.lease, scratch) == OD_IMGSTORE_GROUP_COMMITTED;
-}
-
-static od_cmd_result_t named_end(const od_cmd_ctx_t *ctx, od_span_t body)
-{
-    const uint8_t opcode = RESP_DIRECT_WRITE_END_ACK;
-    if (!named_admit(ctx)) {
-        return named_refuse(ctx, opcode);
-    }
-
-    s_named.phase = NAMED_IO;
-    const od_reply_t owner = s_xfer.owner;
-    const named_session_t session = s_named.session;
-    const bool valid = od_span_valid(body) && body.n <= 1u &&
-        (body.n == 0u || body.p[0] == 0u) &&
-        (!s_xfer.compressed ||
-         (s_named.header.validated && od_xfer_stream_push(od_span_none(), true) == OD_XFER_STREAM_OK)) &&
-        s_xfer.written_bytes == s_xfer.expected_bytes &&
-        named_owner_current(&owner, &session) && s_named.phase != NAMED_CANCELLED;
-
-    const uint8_t ack[] = { RESP_ACK, opcode };
-    const bool accepted = valid && od_xfer_reply_app(ctx, ack, sizeof ack) == OD_TXQ_OK &&
-        s_named.phase != NAMED_CANCELLED && od_named_app_before_commit(&owner) &&
-        named_owner_current(&owner, &session) && s_named.phase != NAMED_CANCELLED;
-    bool completed = false;
-    if (accepted) {
-        s_named.phase = NAMED_COMMITTING;
-        s_xfer.finalized_ms = od_xfer_app_now_ms();
-        s_xfer.finalized = true;
-        completed = named_commit();
-        od_xfer_note_refresh_stored();
-    }
-    named_release();
-
-    if (!valid) {
-        return named_refuse(ctx, opcode);
-    }
-    if (!accepted) {
-        return OD_CMD_NACK;
-    }
-    if (!named_owner_current(&owner, &session)) {
-        return OD_CMD_OK;
-    }
-    const uint8_t result[] = {
-        RESP_ACK, completed ? RESP_DIRECT_WRITE_REFRESH_SUCCESS : RESP_DIRECT_WRITE_REFRESH_TIMEOUT
-    };
-    return od_reply(ctx->r, &owner, result, sizeof result) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
-}
-#endif
 
 od_cmd_result_t od_xfer_data(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     if (!od_span_valid(body)) {
-#if OD_IMGSTORE_GROUPS
-        if (od_xfer_named_active()) {
-            return named_data(ctx, body);
-        }
-#endif
         od_xfer_reply_simple_error(ctx, RESP_DIRECT_WRITE_DATA_ACK);
         return OD_CMD_NACK;
     }
     switch (s_xfer.mode) {
     case OD_XFER_DIRECT_FULL:
         return od_xfer_direct_data_impl(ctx, body);
-#if OD_IMGSTORE_GROUPS
-    case OD_XFER_DIRECT_NAMED:
-        return named_data(ctx, body);
-#endif
 #if OD_CAP_PARTIAL
     case OD_XFER_DIRECT_PARTIAL:
         return od_xfer_partial_data_impl(ctx, body);
@@ -1474,21 +1172,12 @@ od_cmd_result_t od_xfer_data(const od_cmd_ctx_t *ctx, od_span_t body)
 od_cmd_result_t od_xfer_end(const od_cmd_ctx_t *ctx, od_span_t body)
 {
     if (!od_span_valid(body)) {
-#if OD_IMGSTORE_GROUPS
-        if (od_xfer_named_active()) {
-            return named_end(ctx, body);
-        }
-#endif
         od_xfer_reply_simple_error(ctx, RESP_DIRECT_WRITE_END_ACK);
         return OD_CMD_NACK;
     }
     switch (s_xfer.mode) {
     case OD_XFER_DIRECT_FULL:
         return od_xfer_direct_end_impl(ctx, body);
-#if OD_IMGSTORE_GROUPS
-    case OD_XFER_DIRECT_NAMED:
-        return named_end(ctx, body);
-#endif
 #if OD_CAP_PARTIAL
     case OD_XFER_DIRECT_PARTIAL:
         return od_xfer_partial_end_impl(ctx, body);

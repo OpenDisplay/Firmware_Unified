@@ -12,6 +12,10 @@
 #if OD_CAP_STORE_WRITE
 #include "od_store_write.h"
 #endif
+#if OD_STORE_LEGACY_OWNER
+#include "od_sec2.h"
+#include "od_store_mark.h"
+#endif
 #if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
 #include "od_named_store.h"
 #include "od_named_store_diag.h"
@@ -101,16 +105,13 @@ enum {
     DETAIL_BINDING_PENDING = 5u,
     DETAIL_STAGING_SHORT = 6u,
     DETAIL_READ_ONLY = 8u,
-    DETAIL_SIZE = 20u,
-    DIAGNOSTIC_SIZE = 5u,
-    DIAGNOSTIC_INDEX = 0xFFu,
     DIAGNOSTIC_READ_ONLY = 1u,
     TEMPERATURE_SENTINEL = 0x7Fu,
 };
 
 static bool slot_access_busy(void)
 {
-    return od_xfer_named_active() || od_store_storing() || od_named_app_busy();
+    return od_store_storing() || od_named_app_busy();
 }
 
 static bool read_index(const od_named_store_snapshot_t *snapshot, uint8_t index,
@@ -307,47 +308,6 @@ od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body)
                ? OD_CMD_OK : OD_CMD_NACK;
 }
 
-#if OD_IMGSTORE_GROUPS
-static bool detail_fits(const od_cmd_ctx_t *ctx, uint8_t len)
-{
-    return ctx->rp.origin != OD_ORIGIN_BLE ||
-           od_named_app_att_mtu(&ctx->rp) >=
-               len + 3u + (ctx->was_protected ? OD_SEC2_SEALED_OVERHEAD_D2H : 0u);
-}
-
-od_cmd_result_t od_cmd_app_flash_detail(const od_cmd_ctx_t *ctx, od_span_t body)
-{
-    od_named_store_snapshot_t snapshot;
-    if (!od_span_valid(body) || body.n != 1u || !od_named_app_store_snapshot(&snapshot)) {
-        return nack(ctx, CMD_FLASH_SLOT_DETAIL);
-    }
-    const uint8_t index = body.p[0];
-    if (index == DIAGNOSTIC_INDEX) {
-        const uint8_t r[DIAGNOSTIC_SIZE] = {
-            RESP_ACK, RESP_FLASH_SLOT_DETAIL, DIAGNOSTIC_INDEX, snapshot.reason, snapshot.arg,
-        };
-        if (!detail_fits(ctx, sizeof r)) {
-            return nack(ctx, CMD_FLASH_SLOT_DETAIL);
-        }
-        return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
-    }
-    if (!snapshot.indexed || !snapshot.info.mounted || snapshot.info.backend != 0u ||
-        snapshot.reason > DIAGNOSTIC_READ_ONLY || index >= snapshot.info.slot_count ||
-        slot_access_busy() || !detail_fits(ctx, DETAIL_SIZE)) {
-        return nack(ctx, CMD_FLASH_SLOT_DETAIL);
-    }
-    uint8_t r[DETAIL_SIZE] = { RESP_ACK, RESP_FLASH_SLOT_DETAIL, index };
-    od_store_slot_t slot;
-    od_flash_store_wake();
-    const bool ok = read_index(&snapshot, index, &slot, r);
-    od_flash_store_sleep();
-    if (!ok) {
-        return nack(ctx, CMD_FLASH_SLOT_DETAIL);
-    }
-    return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
-}
-#endif
-
 #if OD_CAP_STORE_WRITE
 /* A qualified upload holds its store whether or not the adapter reports it as storing. */
 static bool legacy_store_uploading(void)
@@ -364,6 +324,21 @@ static od_cmd_result_t ack_slot(const od_cmd_ctx_t *ctx, uint16_t op, uint8_t sl
     return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
 }
 
+#if OD_STORE_LEGACY_OWNER
+bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
+{
+    return mark == OD_LEGACY_MARK_UNADOPTED ||
+           ((mark == OD_LEGACY_MARK_ADOPTED || mark == OD_LEGACY_MARK_UNREADABLE) &&
+            od_sec2_state() == OD_SEC2_CLAIMED && was_protected);
+}
+
+/* RESP_AUTH_REQUIRED in the slot-ACK shape: [00][cmd_lo][FE]. */
+static od_cmd_result_t owner_refuse(const od_cmd_ctx_t *ctx, uint16_t op)
+{
+    return ack_slot(ctx, op, RESP_AUTH_REQUIRED);
+}
+#endif
+
 od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 {
 #if OD_IMGSTORE_GROUPS
@@ -379,14 +354,29 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 #endif
     bool ok;
 
-    if (!od_span_valid(body) || body.n < 1u || !st->mounted ||
+    const bool eligible = od_span_valid(body) && body.n >= 1u && st->mounted &&
 #if !OD_IMGSTORE_GROUPS
-        od_store_storing() ||
+                          !od_store_storing() &&
 #endif
 #if OD_CAP_STORE_WRITE
-        legacy_store_uploading() ||
+                          !legacy_store_uploading() &&
 #endif
-        (body.p[0] != FLASH_ERASE_ALL && body.p[0] >= st->slot_count)) {
+                          (body.p[0] == FLASH_ERASE_ALL || body.p[0] < st->slot_count);
+#if OD_STORE_LEGACY_OWNER
+    if (st->mounted) {
+        const od_legacy_mark_t mark = od_store_adopt_app_legacy_mark(eligible);
+
+        if (mark == OD_LEGACY_MARK_UNPROVEN) {
+            status_sleep();
+            return nack(ctx, CMD_FLASH_ERASE);
+        }
+        if (!od_cmd_flash_owner_allows(mark, ctx->was_protected)) {
+            status_sleep();
+            return owner_refuse(ctx, CMD_FLASH_ERASE);
+        }
+    }
+#endif
+    if (!eligible) {
 #if !OD_IMGSTORE_GROUPS
         status_sleep();
 #endif
@@ -440,8 +430,22 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
         od_cmd_flash_clear_arm(&ctx->rp);
         return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
     }
+#if OD_STORE_LEGACY_OWNER
+    status_wake();
+#endif
 #if OD_STORE_REPORT_BACKEND
     const od_store_info_t *st = od_store_status();
+#endif
+#if OD_STORE_LEGACY_OWNER
+    const od_legacy_mark_t mark = st->mounted ? od_store_adopt_app_legacy_mark(false)
+                                              : OD_LEGACY_MARK_UNPROVEN;
+    status_sleep();
+    if (mark == OD_LEGACY_MARK_UNPROVEN) {
+        return nack(ctx, CMD_FLASH_PRELOAD);
+    }
+    if (!od_cmd_flash_owner_allows(mark, ctx->was_protected)) {
+        return owner_refuse(ctx, CMD_FLASH_PRELOAD);
+    }
 #endif
     if (!st->mounted || body.p[0] >= st->slot_count) {
         return nack(ctx, CMD_FLASH_PRELOAD);
@@ -458,7 +462,7 @@ od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body
 {
 #if OD_IMGSTORE_GROUPS
     od_named_store_snapshot_t snapshot;
-    if (od_xfer_named_active() || !od_named_app_store_snapshot(&snapshot)) {
+    if (!od_named_app_store_snapshot(&snapshot)) {
         return nack(ctx, CMD_FLASH_DISPLAY);
     }
     const od_store_info_t *st = &snapshot.info;

@@ -163,8 +163,14 @@ static int u5_reply(unsigned idx)
     return -1;
 }
 
+/* Called for every command U5 takes at the pins, when set. */
+static void (*on_u5_pin_command)(void);
+
 static void u5_command(uint8_t c)
 {
+    if (on_u5_pin_command != NULL) {
+        on_u5_pin_command();
+    }
     ++u5_commands;
     u5_last = c;
     if (!allowed_command(c)) {
@@ -276,6 +282,7 @@ static uint8_t mod_id[3] = { 0x85u, 0x60u, 0x15u };
 static uint8_t mod_uid[16] = { 0x3Du, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u, 1u, 2u, 3u, 4u, 5u };
 static bool mod_open;
 static bool mod_fail_reads;
+static bool fail_mark_reads;
 static bool mod_ignore_program; /* program and erase accepted on the bus but not done */
 static bool mod_wel;
 static bool mod_dpd;
@@ -286,6 +293,20 @@ static size_t mod_frame_n;
 static bool mod_in_frame;
 /* Called before either part takes a program or erase command, when set. */
 static void (*on_media_write)(void);
+/* Every sector erase either part carried out, in order: 'M' or 'U' and the sector address. */
+typedef struct {
+    char part;
+    uint32_t addr;
+} erase_entry_t;
+static erase_entry_t erase_log[(MODULE_SIZE + CARRIER_SIZE) / 4096u];
+static size_t erase_log_n;
+
+static void erase_logged(char part, uint32_t addr)
+{
+    if (erase_log_n < sizeof erase_log / sizeof erase_log[0]) {
+        erase_log[erase_log_n++] = (erase_entry_t){ part, addr & ~4095u };
+    }
+}
 /* While set, a sector erase leaves byte 4000 of the sector at 00; counted in erase_residues. */
 static bool erase_residue;
 static unsigned erase_residues;
@@ -347,6 +368,7 @@ static void mod_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
             on_media_write();
         }
         if (mod_wel && n >= 4u && !mod_ignore_program) {
+            erase_logged('M', a24(&tx[1]) % MODULE_SIZE);
             memset(&mod_mem[(a24(&tx[1]) % MODULE_SIZE) & ~4095u], 0xFF, 4096u);
             if (erase_residue) {
                 mod_mem[((a24(&tx[1]) % MODULE_SIZE) & ~4095u) + 4000u] = 0x00u;
@@ -430,6 +452,7 @@ static void u5_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
         }
         ++u5_spi_erases;
         if (u5_wel && n >= 4u && !u5_ignore_program) {
+            erase_logged('U', a24(&tx[1]) % CARRIER_SIZE);
             memset(&u5_mem[(a24(&tx[1]) % CARRIER_SIZE) & ~4095u], 0xFF, 4096u);
             if (erase_residue) {
                 u5_mem[((a24(&tx[1]) % CARRIER_SIZE) & ~4095u) + 4000u] = 0x00u;
@@ -481,7 +504,9 @@ int od_hal_spi_open(const od_hal_spi_pins_t *pins)
 void od_hal_spi_close(void) { mod_open = false; }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
-    if (!mod_open || (mod_fail_reads && tx_len != 0u && tx[0] == 0x03u)) {
+    if (!mod_open || (mod_fail_reads && tx_len != 0u && tx[0] == 0x03u) ||
+        (fail_mark_reads && tx_len >= 4u && tx[0] == 0x03u &&
+         a24(tx + 1u) >= 256u && a24(tx + 1u) < 4096u)) {
         return OD_HAL_SPI_EIO;
     }
     spi_exec(tx, tx_len, rx, rx_len);
@@ -560,7 +585,10 @@ static void module_unmount(void)
 }
 
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
-void od_flash_store_unmount(void) { module_unmount(); }
+/* The SEC2 device UID a mark names, as od_store_mark_device() reads it. */
+static uint8_t dev_uid[8] = { 0xD0u, 0x0Du, 1u, 2u, 3u, 4u, 5u, 6u };
+void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, dev_uid, 8u); }
+
 void od_flash_store_mounted(void)
 {
     mod_awake = true;

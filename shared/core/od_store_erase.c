@@ -18,7 +18,7 @@
 #include "od_slideshow_sources.h"
 #endif
 
-/* Indexed SLOT_DETAIL starts at the echoed index (byte 2 of 0x004E). */
+/* Indexed SLOT_DETAIL starts at the echoed index. */
 enum {
     DETAIL_INDEX = 0u,
     DETAIL_STATE = 1u,
@@ -116,27 +116,6 @@ static void invalidate(uint8_t store_id, uint64_t proof, uint8_t slot)
 #endif
 }
 
-static uint8_t lease_error(const od_store_binding_t *binding, const od_store_erase_lease_t *lease)
-{
-    const od_store_evidence_t *evidence = &lease->evidence;
-    const uint8_t backend = binding->kind == OD_STORE_KIND_SD ?
-                            OD_STORE_BACKEND_SD : OD_STORE_BACKEND_RAW;
-    if (evidence->id != binding->id || evidence->backend != backend ||
-        (binding->length != 0u &&
-         (evidence->start != binding->offset || evidence->length != binding->length))) {
-        return OD_ERR_STORE_STALE;
-    }
-    if (lease->records == NULL) {
-        return OD_ERR_STORE_IO;
-    }
-    const od_store_record_result_t load = od_store_records_load(lease->records);
-    if (load != OD_STORE_RECORD_OK) {
-        return load == OD_STORE_RECORD_RECOVERY ? OD_ERR_STORE_RECOVERY : OD_ERR_STORE_IO;
-    }
-    /* Durable adoption of this exact incarnation; an unadopted medium is FORBIDDEN. */
-    return od_store_mutation_guard(lease->records, evidence, lease->nonce);
-}
-
 uint8_t od_store_erase_qualified(const od_store_binding_t *binding,
                                  const od_store_inventory_snapshot_t *snapshot, uint8_t slot,
                                  const od_store_erase_guard_t *guard, bool reply_fits)
@@ -152,7 +131,8 @@ uint8_t od_store_erase_qualified(const od_store_binding_t *binding,
     if (error != 0u) {
         return error;
     }
-    error = lease_error(binding, &lease);
+    /* Adoption of this exact incarnation; an unadopted medium is FORBIDDEN. */
+    error = od_store_mutation_guard(lease.mark, lease.nonce);
     if (error == 0u && slot != OD_STORE_ERASE_EVERY) {
         error = slot >= snapshot->slot_count ? OD_ERR_STORE_CONFLICT :
                 check_guard(snapshot, slot, guard);

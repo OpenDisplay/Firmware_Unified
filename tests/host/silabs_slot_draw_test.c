@@ -478,7 +478,7 @@ static void test_slot_draw_preserves_preload(void)
     bool complete = false;
     check(od_color_direct_geometry(OD_COLOR_SCHEME_BWR, 200u, 40u, &geometry) == OD_COLOR_OK,
           "upload geometry");
-    check(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&ctx.rp), &geometry) && s_upload_active, "upload opens slot 1");
+    check(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&ctx.rp), &geometry, false) && s_upload_active, "upload opens slot 1");
     check(od_xfer_app_write(0u, od_span_make(s_stored, s_slot.payload_len)) == s_slot.payload_len,
           "upload writes to slot 1");
     check(od_xfer_app_refresh(0u, &complete) && complete, "upload commits slot 1");
@@ -697,7 +697,7 @@ static void test_slideshow_refresh(void)
     const uint8_t replacement[] = { 0xAAu, 0xBBu };
     check(od_color_direct_geometry(OD_COLOR_SCHEME_MONO, 8u, 2u, &geometry) == OD_COLOR_OK,
           "replacement geometry");
-    check(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&ctx.rp), &geometry),
+    check(od_xfer_app_begin_store((uint8_t)od_cmd_flash_take_arm(&ctx.rp), &geometry, false),
           "upload writes the visible slot");
     check(od_xfer_app_write(0u, od_span_make(replacement, sizeof replacement)) ==
           sizeof replacement, "write replacement pixels");

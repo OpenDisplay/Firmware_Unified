@@ -1302,15 +1302,22 @@ static bool nativeStarted(const char *what) {
     return false;
 }
 
-extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry) {
+extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected) {
     if (!globalConfig.loaded || globalConfig.display_count == 0u ||
         opendisplay_display_spi_raw_is_open() || epdRefreshInProgress) {
         return false;
     }
     // The SD driver powers down the panel before taking the shared bus.
     const struct DisplayConfig &d = globalConfig.displays[0];
+#if OD_STORE_LEGACY_OWNER
+    return od_store_esp_begin_legacy(slot, d.pixel_width, d.pixel_height, d.color_scheme,
+                                     geometry->total_bytes, was_protected);
+#else
+    (void)was_protected;
     return od_store_begin(slot, d.pixel_width, d.pixel_height, d.color_scheme, 1u,
                           geometry->total_bytes);
+#endif
 }
 
 extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry) {

@@ -22,7 +22,8 @@ static uint32_t usable_capacity;
 static esp_err_t size_result;
 static esp_err_t usable_result;
 static unsigned uid_reads;
-static esp_err_t uid_result;
+static esp_err_t uid_results[2];
+static bool uid_untouched[2];
 static uint64_t uids[2];
 static esp_err_t read_result;
 static unsigned reads;
@@ -89,8 +90,9 @@ esp_err_t esp_flash_get_size(esp_flash_t *chip, uint32_t *size)
 esp_err_t esp_flash_read_unique_chip_id(esp_flash_t *chip, uint64_t *uid)
 {
     assert(chip == partition.flash_chip && chip == &main_flash && uid_reads < 2u);
-    *uid = uids[uid_reads++];
-    return uid_result;
+    const unsigned read = uid_reads++;
+    if (!uid_untouched[read]) *uid = uids[read];
+    return uid_results[read];
 }
 
 esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
@@ -127,7 +129,8 @@ static void reset()
     size_result = ESP_OK;
     usable_result = ESP_OK;
     uid_reads = 0u;
-    uid_result = ESP_OK;
+    uid_results[0] = uid_results[1] = ESP_OK;
+    uid_untouched[0] = uid_untouched[1] = false;
     uids[0] = default_uid;
     uids[1] = default_uid;
     reads = 0u;
@@ -138,14 +141,14 @@ static void reset()
     memcpy(factory_mac, sample, sizeof factory_mac);
 }
 
-static void expect_no_medium()
+static void expect_no_medium(unsigned expected_uid_reads = 0u)
 {
     od_flash_nor_esp_media out = {};
     out.flash_uid = default_uid;
     out.has_flash_uid = true;
     assert(!od_flash_nor_esp_probe(&out));
     assert(out.length == 0u && out.flash_uid == 0u && !out.has_flash_uid);
-    assert(!iterator.live && uid_reads == 0u);
+    assert(!iterator.live && uid_reads == expected_uid_reads);
 }
 
 int main()
@@ -224,20 +227,56 @@ int main()
     expect_no_medium();
 
     reset();
-    uid_result = ESP_ERR_NOT_SUPPORTED;
-    assert(od_flash_nor_esp_probe(&out) && !out.has_flash_uid);
+    uid_untouched[0] = uid_untouched[1] = true;
+    uid_results[0] = uid_results[1] = ESP_ERR_NOT_SUPPORTED;
+    assert(od_flash_nor_esp_probe(&out) && !out.has_flash_uid && out.flash_uid == 0u);
+    assert(uid_reads == 2u && out.jedec_id == expected_jedec_id && out.length == partition.size);
     reset();
-    uid_result = ESP_FAIL;
-    assert(od_flash_nor_esp_probe(&out) && !out.has_flash_uid);
+    uid_untouched[0] = uid_untouched[1] = true;
+    uid_results[0] = ESP_ERR_NOT_SUPPORTED;
+    uid_results[1] = ESP_FAIL;
+    expect_no_medium(2u);
+    reset();
+    uid_untouched[0] = true;
+    uid_results[0] = ESP_ERR_NOT_SUPPORTED;
+    expect_no_medium(2u);
+    reset();
+    uid_untouched[1] = true;
+    uid_results[1] = ESP_ERR_NOT_SUPPORTED;
+    expect_no_medium(2u);
+
+    // The generic driver writes an empty response before returning NOT_SUPPORTED.
+    const uint64_t empty[] = {0u, UINT64_MAX};
+    for (uint64_t value : empty) {
+        reset();
+        uids[0] = value;
+        uid_results[0] = ESP_ERR_NOT_SUPPORTED;
+        expect_no_medium(1u);
+        reset();
+        uid_untouched[0] = true;
+        uid_results[0] = ESP_ERR_NOT_SUPPORTED;
+        uids[1] = value;
+        uid_results[1] = ESP_ERR_NOT_SUPPORTED;
+        expect_no_medium(2u);
+    }
+    reset();
+    uid_results[0] = ESP_FAIL;
+    expect_no_medium(1u);
+    reset();
+    uid_results[1] = ESP_FAIL;
+    expect_no_medium(2u);
+    reset();
+    uid_results[1] = ESP_ERR_NOT_SUPPORTED;
+    expect_no_medium(2u);
     reset();
     uids[1] ^= 1u;
-    assert(od_flash_nor_esp_probe(&out) && !out.has_flash_uid);
+    expect_no_medium(2u);
     reset();
     uids[0] = uids[1] = UINT64_MAX;
-    assert(od_flash_nor_esp_probe(&out) && !out.has_flash_uid);
+    expect_no_medium(2u);
     reset();
     uids[0] = uids[1] = 0u;
-    assert(od_flash_nor_esp_probe(&out) && !out.has_flash_uid);
+    expect_no_medium(2u);
     reset();
     mac_ok = false;
     assert(od_flash_nor_esp_probe(&out) && out.board_mac_len == 0u);

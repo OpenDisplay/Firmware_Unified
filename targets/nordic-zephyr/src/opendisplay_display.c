@@ -22,6 +22,7 @@
 #include "od_epd_nordic.h"
 #include "od_epd_sizes.h"
 #include "od_epd_spi.h"
+#include "od_flash_app.h"
 #include "od_gpio.h"
 #include "od_hal_time.h"
 #include "od_ident_app.h"
@@ -717,8 +718,16 @@ bool opendisplay_display_config_busy(void)
 }
 
 #if OD_CAP_IMGSTORE
-bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry)
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
 {
+#if OD_STORE_LEGACY_OWNER
+    if (!od_cmd_flash_owner_allows(od_store_adopt_app_legacy_mark(false), was_protected)) {
+        return false;
+    }
+#else
+    (void)was_protected;
+#endif
   const struct DisplayConfig *d = display_cfg();
 
   if (d == NULL || !od_flash_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
