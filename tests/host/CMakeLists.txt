@@ -246,6 +246,14 @@ add_executable(od_boot_screen_test boot_screen_test.c
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
 target_link_libraries(od_boot_screen_test od_shared)
 add_test(NAME boot_screen COMMAND od_boot_screen_test)
+# The same suite against a renderer without the scale-3 logo, as nRF52840 builds it. This object's
+# definitions are linked first, so od_shared's od_boot_screen.o is never pulled in.
+add_executable(od_boot_screen_logo2_test boot_screen_test.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../shared/core/od_boot_screen.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
+target_compile_definitions(od_boot_screen_logo2_test PRIVATE OD_BOOT_LOGO_SIZES=2 BOOT_TEST_EXPECT_LOGO_SIZES=2)
+target_link_libraries(od_boot_screen_logo2_test od_shared)
+add_test(NAME boot_screen_logo2 COMMAND od_boot_screen_logo2_test)
 
 # shared/build_id.cmake, the boot screen's build ID, against throwaway git repositories.
 add_test(NAME build_id_script COMMAND ${CMAKE_COMMAND}

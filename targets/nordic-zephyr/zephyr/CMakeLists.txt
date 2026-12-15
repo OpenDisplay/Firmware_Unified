@@ -203,7 +203,10 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     OD_PLATFORM_NAME=\"nRF52840\"
     OPENDISPLAY_BUILD_ID=\"nrf52840\"
     # READ_IDENT byte 3: one value per MCU family.
-    OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+    OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840
+    # Leave out the 16 KB scale-3 boot logo so the image fits the nRF52840 MCUboot swap-move
+    # slot. nRF52840 boards drive panels up to 800x480, where S3 is never selected.
+    OD_BOOT_LOGO_SIZES=2)
 elseif(CONFIG_OD_PLATFORM_NRF54)
   target_compile_definitions(app PRIVATE
     OD_PLATFORM_NRF54

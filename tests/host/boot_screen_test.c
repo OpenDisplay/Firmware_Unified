@@ -8,6 +8,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The logo set od_boot_screen.c was compiled with (logo_bitmap.h defaults it to 3). */
+#ifdef OD_BOOT_LOGO_SIZES
+#define BOOT_TEST_LOGO_SIZES OD_BOOT_LOGO_SIZES
+#else
+#define BOOT_TEST_LOGO_SIZES 3
+#endif
+#if defined(BOOT_TEST_EXPECT_LOGO_SIZES) && BOOT_TEST_LOGO_SIZES != BOOT_TEST_EXPECT_LOGO_SIZES
+#error "boot_screen_test: built with a different OD_BOOT_LOGO_SIZES than its target expects"
+#endif
+
 static bool g_direct_2bpp;
 static uint8_t g_scheme;
 static int g_fail_begin_frame;
@@ -531,6 +541,19 @@ int main(void)
     assert(od_boot_screen_render(&cfg, false, &bufs));
     assert(g_begin_planes == 2 && g_hash == without_partial);
   }
+
+  /* 1872x1404 (e.g. the ED103) reaches S3: maxLogoH 264 and maxLogoW 561 admit its 499x260. S3
+   * is chosen by logical header height and width, so other large geometries qualify too. A build
+   * without S3 (OD_BOOT_LOGO_SIZES=2, nRF52840) draws S2 wherever S3 would otherwise fit. */
+  reset_fake();
+  make_case(&cfg, 1872, 1404, OD_COLOR_SCHEME_MONO);
+  assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
+  assert(g_begin_planes == 1 && g_writes == 1404 && g_end_frames == 1);
+#if BOOT_TEST_LOGO_SIZES >= 3
+  PIN(0x94EAE2AFu);
+#else
+  PIN(0x13B21042u);
+#endif
 
   /* BWGBRY + frame_split HALVES at 1600x1200, the real dual-controller geometry (the E1004's
    * 13.3" Spectra6 glass), which also renders the footer scheme text 400x300 does not. The
