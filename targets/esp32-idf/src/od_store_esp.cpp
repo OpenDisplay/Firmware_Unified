@@ -243,7 +243,7 @@ bool od_store_esp_partition_identity(uint32_t &identity)
 bool od_store_esp_partition_remount()
 {
     uint8_t page[OD_STORE_MARK_PAGE_SIZE];
-    const auto *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
+    const auto *part = od_partition_esp_raw();
     const bool valid = s_panel_width != 0u && s_panel_height != 0u && part != nullptr &&
         esp_partition_read(part, 0u, page, sizeof page) == ESP_OK && od_store_esp_partition_padding(page);
     s_partition_ready = od_imgstore_mount_existing(nullptr, s_partition_identity, valid ? s_frame_size : 0u,

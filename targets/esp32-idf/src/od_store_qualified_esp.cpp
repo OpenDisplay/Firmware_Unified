@@ -5,6 +5,10 @@
 #include <cstring>
 
 #include "od_partition_esp.h"
+#if OD_CAP_STORE_INITIALIZE
+#include "ble_transport.h"
+#include "link_owner.h"
+#endif
 
 #include "od_cardstore.h"
 #include "od_flash_nor_esp.h"
@@ -136,13 +140,13 @@ od_legacy_mark_t s_raw_mark;
 
 const esp_partition_t *partition()
 {
-    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
+    return od_partition_esp_raw();
 }
 
 #if OD_CAP_STORE_INVENTORY
 bool partition_present()
 {
-    return partition() != nullptr;
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs") != nullptr;
 }
 #endif
 
@@ -152,7 +156,11 @@ bool raw_evidence(Evidence &out)
 {
     od_flash_nor_esp_media media;
     out = {};
+#if OD_CAP_STORE_INITIALIZE
+    if (!od_flash_nor_esp_probe(&media, od_imgstore_status()->mounted)) return false;
+#else
     if (!od_flash_nor_esp_probe(&media)) return false;
+#endif
     if (media.has_flash_uid) {
         for (unsigned i = 0; i < 8u; ++i) out.identity[i] = static_cast<uint8_t>(media.flash_uid >> (8u * i));
     }
@@ -401,6 +409,14 @@ uint8_t raw_snapshot(const od_store_binding_t *binding, od_store_inventory_snaps
         unproven(kRaw, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
     }
+#if OD_CAP_STORE_INITIALIZE
+    // A transient page read can leave a valid layout unmounted. Retry without formatting.
+    if (!evidence.compatible && !od_imgstore_status()->mounted && !od_imgstore_storing() &&
+        !od_xfer_active() && s_hold == Hold::None &&
+        od_store_esp_partition_remount()) {
+        evidence.compatible = od_store_esp_partition_layout(evidence.layout);
+    }
+#endif
     if (!evidence.compatible) {
         s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
 #if OD_CAP_STORE_INITIALIZE
@@ -986,8 +1002,12 @@ uint8_t reprove(uint64_t proof, RawLayout &layout)
 
 bool erase_verified(const esp_partition_t *part, uint32_t offset)
 {
-    od_watchdog_app_service();
-    if (!raw_current() || offset > part->size - kSector ||
+    // Sector zero's probe precedes the final owner check.
+    if (offset != 0u) {
+        od_watchdog_app_service();
+        if (!raw_current()) return false;
+    }
+    if (offset > part->size - kSector ||
         esp_partition_erase_range(part, offset, kSector) != ESP_OK) return false;
     uint8_t page[OD_STORE_MARK_PAGE_SIZE];
     for (uint32_t off = 0u; off < kSector; off += sizeof page) {
@@ -998,15 +1018,45 @@ bool erase_verified(const esp_partition_t *part, uint32_t offset)
 }
 } // namespace
 
-extern "C" uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t proof,
-                                                od_store_initialize_lease_t *out)
+extern "C" bool od_store_initialize_app_live(const od_reply_t *rp)
+{
+    const auto owner = linkUnpackWord(rp->tag);
+    return owner.who == OWNER_BLE && linkIsOwnerWord(rp->tag) &&
+           ble.instanceLive(owner.handle, owner.epoch);
+}
+
+static uint8_t initialize_guard(const od_store_binding_t *binding, uint64_t proof)
 {
     if (!raw_binding(binding)) return OD_ERR_STORE_UNSUPPORTED;
+    if (proof == 0u || proof != s_locations[kRaw].cached.proof) return OD_ERR_STORE_STALE;
     if (s_hold != Hold::None || od_xfer_active() || od_imgstore_storing() ||
         od_sd_esp_panel_owns_bus()) return OD_ERR_STORE_BUSY;
 #if OD_STORE_ORDERED_NAV
     if (od_store_display_busy()) return OD_ERR_STORE_BUSY;
 #endif
+    return 0u;
+}
+
+extern "C" uint8_t od_store_initialize_app_snapshot(const od_store_binding_t *binding, uint64_t proof,
+                                                    od_store_inventory_snapshot_t *out)
+{
+    if (raw_binding(binding)) {
+        const uint8_t error = initialize_guard(binding, proof);
+        if (error != 0u) return error;
+        // An offer is re-proven under the exclusive hold. Do not probe it before admission.
+        if (s_locations[kRaw].cached.flags & OD_STORE_FLAG_INITIALIZE) {
+            *out = s_locations[kRaw].cached;
+            return 0u;
+        }
+    }
+    return od_store_inventory_app_snapshot(binding, out);
+}
+
+extern "C" uint8_t od_store_initialize_app_open(const od_store_binding_t *binding, uint64_t proof,
+                                                od_store_initialize_lease_t *out)
+{
+    const uint8_t guard = initialize_guard(binding, proof);
+    if (guard != 0u) return guard;
     s_hold = Hold::Initialize;
     s_held = kRaw;
     RawLayout layout;
@@ -1040,7 +1090,13 @@ extern "C" uint8_t od_store_initialize_app_format(const od_store_binding_t *bind
         lease->next_proof != s_reserved ||
         !intended(at.evidence, layout)) return OD_ERR_STORE_IO;
     const auto *part = partition();
+    if (part == nullptr || part->address != at.evidence.start || part->size != at.evidence.length) {
+        return OD_ERR_STORE_IO;
+    }
     const auto &g = layout.geometry;
+    od_watchdog_app_service();
+    if (!raw_current()) return OD_ERR_STORE_IO;
+    if (!od_store_initialize_authorized(lease->ctx)) return OD_ERR_STORE_FORBIDDEN;
 #if OD_STORE_ORDERED_NAV
     od_store_display_invalidate(binding->id, at.cached.proof);
 #endif

@@ -353,6 +353,23 @@ fit the 70-slot coexistence partition even when its final slot is empty.
 Firmware reports the conflict without formatting the store. Merged images
 are for fresh installation and overwrite the configuration.
 
+If the smaller table is already installed, the coexistence build keeps
+`odstore` closed while the retained RAW layout overlaps it. To discard the
+old images and create an empty 70-slot store, connect as the authenticated
+BLE owner. The current firmware advertises 2.10, so py-opendisplay hosts
+requiring 2.14 for store discovery cannot offer this recovery yet.
+
+With a host and firmware supporting discovery and the 11-byte INITIALIZE
+request, run `await device.stores.discover()` and inspect the RAW store with
+`info = await device.stores.info(raw_id)`. Check for INCOMPATIBLE and
+INITIALIZE, then use `prepared = await device.stores.prepare_initialize(info.ref)`.
+Show the device and store details to the owner before calling
+`await device.stores.confirm_initialize(prepared, confirmed=True)`.
+This destroys access to **all RAW images**. Pass `scrub=True` to
+`prepare_initialize` to erase and verify the entire current RAW partition
+instead of only the layout and slot headers. Neither mode touches SD or
+the region beyond the current RAW partition.
+
 
 ## Phase A (complete) — sources imported unchanged
 

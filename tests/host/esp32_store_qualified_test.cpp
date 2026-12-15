@@ -8,7 +8,12 @@
 #include "od_cardstore.h"
 #include "od_config.h"
 #include "od_flash_app.h"
-#include "od_flash_nor_esp.h"
+#include "esp_mac.h"
+#include "od_partition_esp.h"
+#include "ble_transport.h"
+#include "link_owner.h"
+#include "od_reply.h"
+#include "od_sec2.h"
 #include "od_flash_record.h"
 #include "od_hal_crypto.h"
 #include "od_hal_nvs.h"
@@ -41,13 +46,28 @@
 
 static constexpr size_t sector_size = 4096;
 static constexpr size_t partition_size = 16 * sector_size;
-static esp_partition_t spiffs = {0xc90000, partition_size, false};
+static esp_flash_t chip = {0x204018};
+esp_flash_t *esp_flash_default_chip = &chip;
+static esp_partition_t spiffs = {&chip, ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS,
+                                 0xc90000, partition_size, sector_size, "spiffs", false, false};
+static esp_partition_t settings = {&chip, ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
+                                   0, 65536, sector_size, "odstore", false, false};
+static bool with_settings;
+static bool transfer, disconnected, disconnect_on_read, disconnect_on_probe, mark_generated;
+static uint32_t owner_tag = linkPackWord(OWNER_BLE, 7, 1);
+BleTransport ble;
+uint32_t linkOwnerWord() { return owner_tag; }
+bool BleTransport::instanceLive(uint16_t handle, uint16_t epoch) const
+{
+    return !disconnected && handle == 7 && epoch == 1;
+}
 static uint8_t flash[143 * sector_size];
 static size_t dirty_erase = SIZE_MAX;
 static bool unstable_sector;
 static bool partition_missing;
 static bool fail_erase;
 static size_t fail_read_at = SIZE_MAX;
+static size_t fail_once = SIZE_MAX;
 // Called after each program of the partition, as a wait inside the flash driver would end.
 static void (*on_partition_write)(const uint8_t *src, size_t size);
 static bool probe_fails;
@@ -68,6 +88,11 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t, esp_partit
 esp_err_t esp_partition_read(const esp_partition_t *partition, size_t offset, void *dst, size_t size)
 {
     assert(partition == &spiffs && offset + size <= partition->size);
+    if (disconnect_on_read && offset + size == sector_size) disconnected = true;
+    if (fail_once >= offset && fail_once < offset + size) {
+        fail_once = SIZE_MAX;
+        return ESP_FAIL;
+    }
     if (fail_read_at >= offset && fail_read_at < offset + size) return ESP_FAIL;
     std::memcpy(dst, flash + offset, size);
     if (unstable_sector && offset + size == sector_size) flash[offset] ^= 1u;
@@ -104,21 +129,37 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t off
     return ESP_OK;
 }
 
-bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
+struct esp_partition_iterator { const esp_partition_t *entry; };
+static esp_partition_iterator it;
+esp_partition_iterator_t esp_partition_find(int type, int subtype, const char *label)
 {
-    *out = {};
-    if (partition_missing || probe_fails) return false;
-    out->start = spiffs.address;
-    out->length = spiffs.size;
-    out->capacity = 16u * 1024u * 1024u;
-    out->jedec_id = 0x204018u;
-    out->flash_uid = 0x0123456789abcdefull;
-    out->has_flash_uid = true;
-    const uint8_t mac[] = {0x24, 0x6f, 0x28, 0x01, 0x02, 0x03};
-    std::memcpy(out->board_mac, mac, sizeof mac);
-    out->board_mac_len = 6u;
-    return true;
+    assert(type == ESP_PARTITION_TYPE_ANY && subtype == ESP_PARTITION_SUBTYPE_ANY && !label);
+    it.entry = &spiffs;
+    return partition_missing ? nullptr : &it;
 }
+const esp_partition_t *esp_partition_get(esp_partition_iterator_t i) { return i->entry; }
+void esp_partition_iterator_release(esp_partition_iterator_t) {}
+esp_partition_iterator_t esp_partition_next(esp_partition_iterator_t i)
+{
+    if (!with_settings || i->entry == &settings) return nullptr;
+    i->entry = &settings;
+    return i;
+}
+esp_err_t esp_flash_read_id(esp_flash_t *, uint32_t *id)
+{
+    if (disconnect_on_probe && mark_generated) disconnected = true;
+    *id = chip.chip_id;
+    return probe_fails ? ESP_FAIL : ESP_OK;
+}
+esp_err_t esp_flash_get_size(esp_flash_t *, uint32_t *size) { *size = 1u << 24; return ESP_OK; }
+esp_err_t esp_flash_get_physical_size(esp_flash_t *c, uint32_t *size) { return esp_flash_get_size(c, size); }
+esp_err_t esp_flash_read_unique_chip_id(esp_flash_t *, uint64_t *uid)
+{
+    *uid = 0x0123456789abcdefull;
+    return ESP_OK;
+}
+esp_err_t esp_efuse_mac_get_default(uint8_t *) { return ESP_FAIL; }
+size_t esp_mac_addr_len_get(esp_mac_type_t) { return 0u; }
 
 size_t heap_caps_get_largest_free_block(uint32_t) { return 1u << 20; }
 void *heap_caps_malloc(size_t size, uint32_t) { return std::malloc(size); }
@@ -133,6 +174,7 @@ void od_sec2_app_uid(uint8_t uid[8])
 
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
+    mark_generated = true;
     static uint8_t next = 1u;
     for (uint16_t i = 0; i < len; ++i) buf[i] = next++;
     return OD_HAL_CRYPTO_OK;
@@ -142,7 +184,7 @@ uint32_t od_hal_uptime_ms() { return 0u; }
 void od_watchdog_app_service(void) {}
 
 /* Collaborators outside the adapter. */
-bool od_xfer_active(void) { return false; }
+bool od_xfer_active(void) { return transfer; }
 void od_xfer_replace_active() { ++replacements; }
 bool od_store_write_active(void) { return write_bound; }
 bool od_store_write_bound_to(uint8_t) { return write_bound; }
@@ -813,7 +855,42 @@ static void test_raw_states()
 
 static constexpr uint8_t raw_id = OD_STORE_ESP_PARTITION_ID;
 static bool owner = true;
-bool od_store_initialize_authorized(const od_cmd_ctx_t *) { return owner; }
+extern "C" bool __real_od_store_initialize_authorized(const od_cmd_ctx_t *);
+extern "C" bool __wrap_od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
+{
+    return ctx ? __real_od_store_initialize_authorized(ctx) : owner;
+}
+
+static uint8_t reply[34];
+od_txq_status_t od_reply(od_tx_reservation_t *, const od_reply_t *, const uint8_t *data, uint16_t len)
+{
+    assert(len <= sizeof reply);
+    std::memcpy(reply, data, len);
+    return OD_TXQ_OK;
+}
+uint16_t od_store_inventory_app_att_mtu(const od_reply_t *) { return 200u; }
+enum od_sec2_state od_sec2_state() { return OD_SEC2_CLAIMED; }
+bool od_sec2_session_live(const od_reply_t *) { return true; }
+bool od_sec2_session_snapshot(const od_reply_t *, uint8_t sid[16], uint32_t *now, uint32_t *remaining)
+{
+    std::memset(sid, 1, 16);
+    *now = 0;
+    *remaining = 500;
+    return true;
+}
+void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { *out = {}; }
+void od_store_write_invalidate(uint8_t, uint64_t) {}
+void od_store_write_cancel() { std::abort(); }
+uint8_t od_store_write_parse(const od_cmd_ctx_t *, od_span_t, od_store_write_request_t *) { std::abort(); }
+uint8_t od_store_write_admit(const od_cmd_ctx_t *, const od_store_binding_t *,
+                             const od_store_inventory_snapshot_t *, const od_store_write_request_t *,
+                             uint16_t, uint8_t *, uint8_t *) { std::abort(); }
+void od_store_display_queue(const od_store_display_request_t *) { std::abort(); }
+uint8_t od_store_display_admit(const od_store_binding_t *, const od_store_inventory_snapshot_t *,
+                               uint8_t, uint32_t, uint32_t, uint16_t, od_store_display_request_t *)
+{
+    std::abort();
+}
 
 static uint8_t initialize(uint64_t proof, bool scrub = false)
 {
@@ -833,12 +910,104 @@ static uint8_t initialize(uint64_t proof, bool scrub = false)
     return result;
 }
 
+static uint8_t request[12] = {OD_STORE_INITIALIZE, raw_id};
+
+static uint8_t wire(const uint8_t *body, size_t size)
+{
+    od_cmd_ctx_t ctx = {};
+    ctx.rp.origin = OD_ORIGIN_BLE;
+    ctx.rp.tag = linkPackWord(OWNER_BLE, 7, 1);
+    ctx.was_protected = true;
+    std::memset(reply, 0, sizeof reply);
+    const auto result = od_cmd_store(&ctx, od_span_make(body, size));
+    assert(reply[1] == CMD_STORE);
+    if (result == OD_CMD_OK) {
+        assert(reply[0] == RESP_ACK && reply[2] == body[0]);
+        return 0u;
+    }
+    assert(reply[0] == RESP_NACK && reply[3] == body[0]);
+    return reply[2];
+}
+
+static void raw_info(uint8_t state, bool scrub = false)
+{
+    const uint8_t info[] = {OD_STORE_INFO, raw_id};
+    assert(wire(info, sizeof info) == 0u && reply[6] == state);
+    std::memcpy(request + 2, reply + 26, OD_STORE_BINDING_SIZE);
+    request[10] = state == OD_STORE_STATE_READ_ONLY ? OD_STORE_STATE_BLANK : state;
+    request[11] = scrub ? OD_STORE_INITIALIZE_SCRUB : 0u;
+}
+
+static void test_raw_wire()
+{
+    fresh(true);
+    erase_offsets.clear();
+    const auto card = snapshot(OD_STORE_ESP_SOCKET_ID);
+    for (size_t byte : {32u, 255u}) {
+        fail_once = byte;
+        reload(true);
+        assert(fail_once == SIZE_MAX && !od_imgstore_status()->mounted);
+        raw_info(OD_STORE_STATE_READ_ONLY);
+        assert((reply[7] & OD_STORE_FLAG_INITIALIZE) == 0u && reply[9] != 0u);
+    }
+    for (bool compatible : {true, false}) {
+        if (!compatible) {
+            flash[0] = 0u;
+            reload(true);
+            raw_info(OD_STORE_STATE_FOREIGN);
+        }
+        fake_fatfs::panel_busy = true;
+        request[2] ^= 0x80u;
+        assert(wire(request, sizeof request) == OD_ERR_STORE_STALE);
+        request[2] ^= 0x80u;
+        flash[sector_size - 1] ^= 1u;
+        assert(wire(request, sizeof request) == OD_ERR_STORE_BUSY);
+        fake_fatfs::panel_busy = false;
+        transfer = true;
+        fail_once = 0u;
+        assert(wire(request, sizeof request) == OD_ERR_STORE_BUSY && fail_once == 0u);
+        transfer = false;
+        assert(od_store_inventory_app_open(binding(OD_STORE_ESP_SOCKET_ID), card.proof) == 0u);
+        assert(wire(request, sizeof request) == OD_ERR_STORE_BUSY && fail_once == 0u);
+        assert(od_store_inventory_app_close() == 0u);
+        fail_once = SIZE_MAX;
+        flash[sector_size - 1] ^= 1u;
+        if (compatible) assert(wire(request, sizeof request) == OD_ERR_STORE_CONFLICT);
+    }
+    raw_info(OD_STORE_STATE_FOREIGN);
+    uint8_t token[OD_STORE_BINDING_SIZE];
+    std::memcpy(token, request + 2, sizeof token);
+    fail_once = 0u;
+    assert(wire(request, sizeof request) == OD_ERR_STORE_IO && fail_once == SIZE_MAX);
+    assert(wire(request, sizeof request) == OD_ERR_STORE_CONFIRMATION);
+    raw_info(OD_STORE_STATE_FOREIGN);
+    assert(std::memcmp(token, request + 2, sizeof token) == 0);
+    mark_generated = false;
+    disconnect_on_read = true;
+    assert(wire(request, sizeof request) == OD_ERR_STORE_FORBIDDEN && disconnected && !mark_generated);
+    disconnected = disconnect_on_read = false;
+    raw_info(OD_STORE_STATE_FOREIGN);
+    mark_generated = false;
+    disconnect_on_probe = true;
+    assert(wire(request, sizeof request) == OD_ERR_STORE_FORBIDDEN && disconnected);
+    disconnected = disconnect_on_probe = false;
+    raw_info(OD_STORE_STATE_FOREIGN);
+    ++owner_tag;
+    assert(wire(request, sizeof request) == OD_ERR_STORE_FORBIDDEN);
+    --owner_tag;
+    raw_info(OD_STORE_STATE_FOREIGN);
+    spiffs.readonly = true;
+    assert(wire(request, sizeof request) == OD_ERR_STORE_STALE);
+    assert(erase_offsets.empty());
+}
+
 // A two-sector stride loses its last slot when the installed RAW partition shrinks.
-static void test_raw_initialize()
+static void test_raw_initialize(bool scrub)
 {
     fresh(true);
     const auto card = adopt(OD_STORE_ESP_SOCKET_ID);
     const auto files = card_a.files;
+    std::memset(flash, 0xff, sizeof flash);
     spiffs.size = 143 * sector_size;
     od_store_esp_reload(config, sector_size);
     uint32_t identity;
@@ -851,6 +1020,9 @@ static void test_raw_initialize()
     assert(od_store_mark_decode(flash + 256u, &old_mark));
     std::memset(flash + sector_size, 0xab, sizeof flash - sector_size);
     spiffs.size -= sector_size;
+    settings.address = spiffs.address + spiffs.size;
+    with_settings = true;
+    assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_INVALID);
     const std::vector<uint8_t> before(flash, flash + sizeof flash);
     erase_offsets.clear();
     od_store_esp_reload(config, sector_size);
@@ -858,12 +1030,16 @@ static void test_raw_initialize()
     assert(offer.state == OD_STORE_STATE_INCOMPATIBLE && (offer.flags & OD_STORE_FLAG_INITIALIZE));
     assert(offer.region_bytes == spiffs.size && offer.erase_bytes == sector_size);
     assert(erase_offsets.empty() && std::equal(before.begin(), before.end(), flash));
-    assert(initialize(offer.proof) == 0u);
-    assert(erase_offsets.size() == 71u && erase_offsets.front() == 0u);
+    raw_info(OD_STORE_STATE_INCOMPATIBLE, scrub);
+    assert(reply[7] & OD_STORE_FLAG_INITIALIZE);
+    assert(wire(request, sizeof request) == 0u);
+    assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_READY);
+    assert(erase_offsets.size() == (scrub ? 142u : 71u) && erase_offsets.front() == 0u);
+    assert(std::equal(before.begin() + spiffs.size, before.end(), flash + spiffs.size));
     assert(snapshot(raw_id).slot_count == 70u);
     for (uint8_t i = 0; i < 70; ++i) {
         assert(slot_state(raw_id, i) == OD_SLOT_FREE);
-        assert(flash[(2u + 2u * i) * sector_size] == 0xab);
+        assert(flash[(2u + 2u * i) * sector_size] == (scrub ? 0xff : 0xab));
     }
     od_store_mark_t new_mark;
     assert(od_store_mark_decode(flash + 256u, &new_mark) && new_mark.nonce != old_mark.nonce);
@@ -1395,7 +1571,9 @@ int main(int argc, char **argv)
     else if (name == "handoff_identity") test_handoff_identity();
     else if (name == "panel_owns_bus") test_panel_owns_bus();
     else if (name == "reformat") test_reformat();
-    else if (name == "raw_initialize") test_raw_initialize();
+    else if (name == "raw_initialize") test_raw_initialize(false);
+    else if (name == "raw_scrub") test_raw_initialize(true);
+    else if (name == "raw_wire") test_raw_wire();
     else if (name == "raw_refusal") test_raw_refusal();
     else if (name == "raw_cuts") test_raw_cuts();
     else if (name == "raw_states") test_raw_states();
