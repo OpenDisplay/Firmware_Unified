@@ -27,7 +27,7 @@
 #include "opendisplay_sensor_npm1300.h"
 #include "opendisplay_nfc.h"
 #include "od_board.h"
-#include "od_flash_record.h"
+#include "od_flash_reload.h"
 #ifdef CONFIG_OD_CARRIER_NOR
 #include "od_carrier_nor.h"
 #endif
@@ -1025,39 +1025,9 @@ static void request_adv_restart(void)
 	s_adv_restart_pending = true;
 }
 
-/* Put a configured external SPI NOR flash into deep power-down after every
- * config load (matches nRF52840 Firmware powerDownExternalFlashFromConfig). */
-static void flash_powerdown_from_config(void)
-{
-	if (!s_od_global_config.loaded) {
-		return;
-	}
-	const struct FlashConfig *fc = od_nor_record_select(s_od_global_config.flash_configs,
-							   s_od_global_config.flash_config_count, NULL);
-	if (fc == NULL || fc->mosi_pin == 0xFFu || fc->sck_pin == 0xFFu || fc->cs_pin == 0xFFu) {
-		return;
-	}
-	od_log_info("flash powerdown MOSI=%u SCK=%u CS=%u MISO=%u WP=%u HOLD=%u",
-		    fc->mosi_pin, fc->sck_pin, fc->cs_pin,
-		    fc->miso_pin, fc->wp_pin, fc->hold_pin);
-	od_board_flash_powerdown(fc->mosi_pin, fc->sck_pin, fc->cs_pin,
-				 fc->miso_pin, fc->wp_pin, fc->hold_pin);
-}
-
 void opendisplay_ble_reload_config_from_nvm(void)
 {
-#ifdef CONFIG_OD_CARRIER_NOR
-	/* The session was admitted against the config being replaced. */
-	od_carrier_nor_abort();
-#endif
-	if (!loadGlobalConfig(&s_od_global_config)) {
-		memset(&s_od_global_config, 0, sizeof(s_od_global_config));
-	}
-	flash_powerdown_from_config();
-	od_rail_park_carrier_pins();
-#if OD_CAP_IMGSTORE
-	od_flash_store_mount();
-#endif
+	od_flash_reload_config(&s_od_global_config);
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 	od_action_nordic_reload(false);
 #endif
@@ -1163,7 +1133,7 @@ void opendisplay_ble_init(void)
 		s_config_changed = false;
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
-	flash_powerdown_from_config();
+	od_flash_powerdown_from_config(&s_od_global_config);
 	/* An EN04 config's carrier flash pins stay disconnected until a storage session admits
 	 * them; a soft reset may have left them driven. */
 	od_rail_park_carrier_pins();

@@ -1,4 +1,4 @@
-/* The loop's calls into the action runner, in the qualified store test build
+/* The loop's calls into the action runner, in the qualified store build
  * (CONFIG_OD_NORDIC_STORE_QUALIFIED). Loop thread only. */
 #ifndef OD_ACTION_NORDIC_H
 #define OD_ACTION_NORDIC_H

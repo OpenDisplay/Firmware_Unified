@@ -64,10 +64,12 @@ void od_epd_nordic_delay_ms(uint32_t ms) { now_us += (uint64_t)ms * 1000u; }
 static struct od_config cfg;
 static unsigned display_parks;
 static unsigned invalidations;
+static unsigned flash_powerdowns;
 
 void od_board_flash_powerdown(uint8_t mosi_cfg, uint8_t sck_cfg, uint8_t cs_cfg,
                               uint8_t miso_cfg, uint8_t wp_cfg, uint8_t hold_cfg)
 {
+    ++flash_powerdowns;
     (void)mosi_cfg; (void)sck_cfg; (void)cs_cfg; (void)miso_cfg; (void)wp_cfg; (void)hold_cfg;
 }
 const struct od_config *opendisplay_get_global_config(void) { return &cfg; }
@@ -536,6 +538,17 @@ int od_hal_spi_end(void)
     return OD_HAL_SPI_OK;
 }
 
+#ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
+#include "od_cmd_flash.h"
+
+static void module_unmount(void)
+{
+    const bool loaded = cfg.loaded;
+    cfg.loaded = false;
+    od_flash_store_mount();
+    cfg.loaded = loaded;
+}
+#else
 /* od_cmd_flash.c's wake, sleep and mount, over the same calls. */
 static bool mod_awake;
 
@@ -581,16 +594,17 @@ static void module_unmount(void)
     }
 }
 
-#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
-/* The SEC2 device UID a mark names, as od_store_mark_device() reads it. */
-static uint8_t dev_uid[8] = { 0xD0u, 0x0Du, 1u, 2u, 3u, 4u, 5u, 6u };
-void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, dev_uid, 8u); }
-
 void od_flash_store_mounted(void)
 {
     mod_awake = true;
     od_flash_store_sleep();
 }
+#endif
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* The SEC2 device UID a mark names, as od_store_mark_device() reads it. */
+static uint8_t dev_uid[8] = { 0xD0u, 0x0Du, 1u, 2u, 3u, 4u, 5u, 6u };
+void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, dev_uid, 8u); }
 #endif
 
 /* od_flash_store_mount() in the registry build. */
@@ -600,8 +614,7 @@ static bool module_mount(uint32_t identity, uint32_t frame)
     if (!od_store_nordic_mount(&module_pins, identity, frame)) {
         return false;
     }
-    mod_awake = true;
-    od_flash_store_sleep();
+    od_flash_store_mounted();
     return true;
 }
 
@@ -610,7 +623,7 @@ static void module_format(uint32_t identity)
 {
     module_unmount();
     (void)od_imgstore_mount(&module_pins, identity, FRAME);
-    mod_awake = true;
+    od_flash_store_mounted();
     module_unmount();
 }
 
