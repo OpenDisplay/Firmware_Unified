@@ -17,6 +17,46 @@
 #include "od_store_nordic.h"
 #endif
 
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+#include "od_flash_nor.h"
+#include "od_module_mark.h"
+
+static od_legacy_mark_t s_module_mark;
+
+/* The module stays fixed. Sample its identity and marks once while mount owns the bus. */
+static od_legacy_mark_t module_mark(void)
+{
+    static uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+    const od_flash_nor_info_t *nor = od_flash_nor_info();
+    uint8_t ids[3], uid[16], medium[OD_STORE_MARK_ID_SIZE], device[OD_STORE_MARK_ID_SIZE];
+    od_store_mark_log_t log;
+
+    if (!nor->present || nor->size_bytes != od_imgstore_status()->capacity ||
+        !module_read_ids(ids, uid) || ids[0] != nor->manufacturer || ids[1] != nor->mem_type ||
+        ids[2] != nor->capacity_code || !od_flash_nor_read(0u, page, OD_STORE_MARK_PREFIX_SIZE)) {
+        return OD_LEGACY_MARK_UNPROVEN;
+    }
+    const uint32_t bind = od_store_mark_bind_raw(page, 0u, nor->size_bytes);
+    od_store_mark_log_init(&log);
+    for (uint8_t i = OD_STORE_MARK_PAGE_FIRST; i <= OD_STORE_MARK_PAGE_LAST; ++i) {
+        if (!od_flash_nor_read((uint32_t)i * sizeof page, page, sizeof page) ||
+            !od_store_mark_log_page(&log, i, page)) {
+            return OD_LEGACY_MARK_UNREADABLE;
+        }
+    }
+    medium_of(ids, uid, medium);
+    od_store_mark_device(device);
+    return od_store_mark_adopted(od_store_mark_log_current(&log), device, medium, bind) != 0u
+        ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
+}
+
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
+{
+    (void)erase;
+    return od_imgstore_status()->mounted ? s_module_mark : OD_LEGACY_MARK_UNPROVEN;
+}
+#endif
+
 #define NOR_CMD_RELEASE_PD 0xABu
 #define NOR_CMD_POWER_DOWN 0xB9u
 
@@ -114,6 +154,9 @@ void od_flash_store_mount(void)
     if (!od_imgstore_mount(&s_pins, od_cfg_frame_identity(d), g.total_bytes)) {
         od_log_warn("flash: image store not available");
     }
+#endif
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+    s_module_mark = od_imgstore_status()->mounted ? module_mark() : OD_LEGACY_MARK_UNPROVEN;
 #endif
     s_awake = true;
     od_flash_store_sleep();

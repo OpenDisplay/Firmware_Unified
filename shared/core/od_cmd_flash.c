@@ -12,9 +12,9 @@
 #if OD_CAP_STORE_WRITE
 #include "od_store_write.h"
 #endif
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
 #include "od_sec2.h"
-#include "od_store_adopt.h"
+#include "od_store_mark.h"
 #endif
 #if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
 #include "od_named_store.h"
@@ -324,7 +324,7 @@ static od_cmd_result_t ack_slot(const od_cmd_ctx_t *ctx, uint16_t op, uint8_t sl
     return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
 }
 
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
 bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
 {
     return mark == OD_LEGACY_MARK_UNADOPTED ||
@@ -362,7 +362,7 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
                           !legacy_store_uploading() &&
 #endif
                           (body.p[0] == FLASH_ERASE_ALL || body.p[0] < st->slot_count);
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
     if (st->mounted) {
         const od_legacy_mark_t mark = od_store_adopt_app_legacy_mark(eligible);
 
@@ -430,13 +430,13 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
         od_cmd_flash_clear_arm(&ctx->rp);
         return od_reply(ctx->r, &ctx->rp, r, sizeof r) == OD_TXQ_OK ? OD_CMD_OK : OD_CMD_NACK;
     }
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
     status_wake();
 #endif
 #if OD_STORE_REPORT_BACKEND
     const od_store_info_t *st = od_store_status();
 #endif
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
     const od_legacy_mark_t mark = st->mounted ? od_store_adopt_app_legacy_mark(false)
                                               : OD_LEGACY_MARK_UNPROVEN;
     status_sleep();

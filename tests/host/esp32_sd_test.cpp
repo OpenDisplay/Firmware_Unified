@@ -121,6 +121,8 @@ void expect_shutdown(std::initializer_list<ShutdownStep> steps)
 }
 
 #if OD_SD_TRANSACTION_GUARD
+sdmmc_host_t disk_host;
+bool command_error;
 bool guard_expected, guard_pin_available, latch_armed, latch_arm_fails;
 bool latch_disarm_fails, latch_disarm_attempted, power_cut_discard;
 bool equal_cid, cid_read_fails, remove_after_cid, swap_after_write;
@@ -863,6 +865,63 @@ void guard_edge()
     CHECK(disk_ops->write(0, sector, 2u, 1u) != RES_OK);
     CHECK(card_index == 1u && writes_by_card[0] == 1u && writes_by_card[1] == 0u);
     check_poisoned_disk();
+}
+
+void guard_mark_errors()
+{
+    BYTE sector[512] = {};
+    for (auto intent : {od_sd_mount_intent::Modify, od_sd_mount_intent::Upload,
+                        od_sd_mount_intent::ReadOnly}) {
+        for (bool command : {false, true}) {
+            if (intent == od_sd_mount_intent::ReadOnly) {
+                setup();
+                od_sd_esp_reload();
+                CHECK(od_sd_esp_mount(intent) != nullptr);
+            } else {
+                mount_guarded(intent);
+            }
+            CHECK(od_sd_esp_begin_legacy_mark());
+            command_error = command;
+            sector_faults = 1u;
+            sector_error = ESP_FAIL;
+            CHECK(disk_ops->read(0, sector, 2u, 1u) == RES_ERROR && od_sd_esp_io_failed());
+            command_error = false;
+            const auto cids = cid_reads;
+            CHECK(od_sd_esp_end_legacy_mark(true) && !od_sd_esp_io_failed() && cid_reads > cids);
+            if (intent != od_sd_mount_intent::ReadOnly) {
+                CHECK(disk_ops->write(0, sector, 2u, 1u) == RES_OK);
+            }
+            CHECK(od_sd_esp_finish());
+        }
+    }
+    setup();
+    volume_start = 8u;
+    volume_sectors = 64u;
+    od_sd_esp_reload();
+    CHECK(od_sd_esp_mount(od_sd_mount_intent::Modify) != nullptr);
+    CHECK(od_sd_esp_begin_legacy_mark());
+    sector_faults = 1u;
+    sector_error = ESP_FAIL;
+    CHECK(disk_ops->read(0, sector, volume_start, 1u) == RES_ERROR);
+    CHECK(od_sd_esp_end_legacy_mark(false));
+    CHECK(disk_ops->write(0, sector, 0u, 1u) == RES_PARERR);
+    CHECK(od_sd_esp_finish());
+
+    for (unsigned fault = 0u; fault < 6u; ++fault) {
+        mount_guarded();
+        CHECK(od_sd_esp_begin_legacy_mark());
+        sector_faults = 1u;
+        sector_error = ESP_FAIL;
+        CHECK(disk_ops->read(0, sector, 2u, 1u) == RES_ERROR);
+        if (fault == 0u) ++latch_generation;
+        if (fault == 1u) card_index = 1u;
+        if (fault == 2u) cid_read_fails = true;
+        if (fault == 3u) fail_mount = true;
+        if (fault == 4u) --volume_sectors;
+        if (fault == 5u) ++volume_start;
+        CHECK(!od_sd_esp_end_legacy_mark(true));
+        check_poisoned_disk();
+    }
 }
 
 void guard_disk_errors()
@@ -1719,6 +1778,7 @@ esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)
 {
 #if OD_SD_TRANSACTION_GUARD
     CHECK(!guard_expected || latch_armed);
+    disk_host = *host;
 #endif
     ++card_inits;
     if (fail_init) return ESP_FAIL;
@@ -1745,6 +1805,13 @@ esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *buf, size_t lba, size_t count
         --sector_faults;
         if (pull_on_read) fake_esp32_input_level = 1;
 #if OD_SD_TRANSACTION_GUARD
+        if (command_error) {
+            sdmmc_command_t cmd = {};
+            fail_init_probe = true;
+            const auto result = disk_host.do_transaction(disk_host.slot, &cmd);
+            fail_init_probe = false;
+            return result;
+        }
         if (remove_during_retry) remove_and_return();
         else if (swap_during_retry) card_index ^= 1u;
 #endif
@@ -1890,6 +1957,7 @@ int main(int argc, char **argv)
 #if OD_SD_TRANSACTION_GUARD
     else if (std::strcmp(argv[1], "guard_replacement") == 0) guard_replacement();
     else if (std::strcmp(argv[1], "guard_edge") == 0) guard_edge();
+    else if (std::strcmp(argv[1], "guard_mark_errors") == 0) guard_mark_errors();
     else if (std::strcmp(argv[1], "guard_disk_errors") == 0) guard_disk_errors();
     else if (std::strcmp(argv[1], "guard_lifecycle") == 0) guard_lifecycle();
     else if (std::strcmp(argv[1], "guard_lease") == 0) guard_lease();

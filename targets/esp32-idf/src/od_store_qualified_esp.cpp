@@ -1,6 +1,6 @@
 #include "od_store_qualified_esp.h"
 
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 
 #include <cstring>
 
@@ -34,11 +34,12 @@
 #include "od_store_display.h"
 #endif
 
-#if !OD_CAP_STORE_ADOPT
+#if OD_CAP_STORE_INVENTORY && !OD_CAP_STORE_ADOPT
 #error "ESP32 qualified stores need adoption"
 #endif
 
 namespace {
+#if OD_CAP_STORE_INVENTORY
 constexpr size_t kRaw = 0u;
 constexpr size_t kCard = 1u;
 constexpr size_t kLocations = 2u;
@@ -46,6 +47,7 @@ constexpr uint32_t kSector = 4096u;
 constexpr uint32_t kEraseChunk = 64u * 1024u;
 
 enum class Hold : uint8_t { None, Read, Adopt, Write, Erase, Reset };
+#endif
 
 // What a store is read as: the medium a mark names, its bounds and the layout this config reads.
 // identity is the flash part's unique ID and JEDEC ID, or the card's CID.
@@ -59,6 +61,7 @@ struct Evidence {
     bool compatible;
 };
 
+#if OD_CAP_STORE_INVENTORY
 // What a proof was published for. Any difference publishes a new proof. nonce is the adopted
 // incarnation read with the evidence (zero: unadopted). legacy_mark is the mark evidence from a mount
 // or snapshot, for the legacy commands; it outlives a retired proof.
@@ -124,16 +127,21 @@ void retire(size_t location)
     s_locations[location].cached.proof = 0u;
     s_locations[location].evidence = {};
 }
+#else
+od_legacy_mark_t s_raw_mark;
+#endif
 
 const esp_partition_t *partition()
 {
     return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
 }
 
+#if OD_CAP_STORE_INVENTORY
 bool partition_present()
 {
     return partition() != nullptr;
 }
+#endif
 
 // The medium a mark names for the partition: the flash part's unique ID, where it has one, then
 // its three JEDEC ID bytes. Internal flash cannot be swapped; the device identity names the chip.
@@ -151,7 +159,11 @@ bool raw_evidence(Evidence &out)
     out.capacity = media.capacity;
     out.start = media.start;
     out.length = media.length;
+#if OD_CAP_STORE_INVENTORY
     out.compatible = od_store_esp_partition_layout(out.layout);
+#else
+    out.compatible = od_imgstore_status()->mounted;
+#endif
     return true;
 }
 
@@ -217,6 +229,7 @@ uint64_t card_nonce(const Evidence &evidence, const uint8_t *file)
                                  od_store_mark_bind_sd(evidence.capacity, evidence.serial));
 }
 
+#if OD_CAP_STORE_INVENTORY
 // The state and flags STORE INFO reports for the cached incarnation.
 void cache_access(Location &at, const od_store_binding_t *binding)
 {
@@ -430,21 +443,20 @@ bool slot_is(uint8_t index, uint8_t state)
     od_store_slot_t slot;
     return od_imgstore_slot(index, &slot) && slot.state == state;
 }
+#endif
 } // namespace
-
-bool od_store_qualified_esp_busy()
-{
-    return s_hold != Hold::None;
-}
 
 void od_store_qualified_esp_partition_mounted()
 {
     Evidence evidence;
     od_store_mark_live_t live;
-    s_locations[kRaw].legacy_mark = OD_LEGACY_MARK_UNPROVEN;
-    if (raw_evidence(evidence) && evidence.compatible) {
-        s_locations[kRaw].legacy_mark = raw_live(evidence, live);
-    }
+#if OD_CAP_STORE_INVENTORY
+    auto &mark = s_locations[kRaw].legacy_mark;
+#else
+    auto &mark = s_raw_mark;
+#endif
+    mark = raw_evidence(evidence) && evidence.compatible ? raw_live(evidence, live)
+                                                         : OD_LEGACY_MARK_UNPROVEN;
 }
 
 od_legacy_mark_t od_store_qualified_esp_card_mounted(const od_cardstore_medium &medium,
@@ -457,10 +469,21 @@ od_legacy_mark_t od_store_qualified_esp_card_mounted(const od_cardstore_medium &
 
 extern "C" od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
 {
+#if OD_CAP_STORE_INVENTORY
     const od_store_binding_t *binding = od_store_registry_legacy(od_store_esp_registry());
     if (binding == nullptr) return OD_LEGACY_MARK_UNPROVEN;
     if (binding->kind == OD_STORE_KIND_SD) return od_cardstore_legacy_mark(erase);
     return s_locations[kRaw].legacy_mark;
+#else
+    return od_store_esp_card_selected() ? od_cardstore_legacy_mark(erase)
+         : od_imgstore_status()->mounted ? s_raw_mark : OD_LEGACY_MARK_UNPROVEN;
+#endif
+}
+
+#if OD_CAP_STORE_INVENTORY
+bool od_store_qualified_esp_busy()
+{
+    return s_hold != Hold::None;
 }
 
 void od_store_qualified_esp_reload(const FlashConfig *socket)
@@ -1079,4 +1102,5 @@ extern "C" void od_store_reset_app_close(void)
 }
 #endif
 
+#endif
 #endif

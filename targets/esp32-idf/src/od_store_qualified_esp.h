@@ -5,17 +5,18 @@
 
 #include "od_store_esp.h"
 
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
-/* True while a qualified operation holds a store. */
-bool od_store_qualified_esp_busy();
+#if OD_STORE_LEGACY_OWNER
+#include "od_store_mark.h"
 /* Cache the fixed partition's ownership evidence on mount. */
 void od_store_qualified_esp_partition_mounted();
-#if OD_CAP_STORE_ADOPT
-#include "od_store_adopt.h"
 struct od_cardstore_medium;
 od_legacy_mark_t od_store_qualified_esp_card_mounted(const od_cardstore_medium &medium,
                                                     const uint8_t *mark);
 #endif
+
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+/* True while a qualified operation holds a store. */
+bool od_store_qualified_esp_busy();
 
 /* Config reload. A changed socket configuration retires the card's proof. */
 struct FlashConfig;

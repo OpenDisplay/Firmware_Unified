@@ -72,6 +72,10 @@ bool od_sd_esp_lease_latch_current();
 bool od_sd_esp_lease_latch_release();
 /* The mounted card's 16 raw CID bytes. False with no usable mount. */
 bool od_sd_esp_card_identity(uint8_t (&id)[16]);
+/* Bracket a legacy mark probe before any writes. A failed sector read needs a fresh
+ * continuity proof and, on a modifying mount, a clean FatFs volume. */
+bool od_sd_esp_begin_legacy_mark();
+bool od_sd_esp_end_legacy_mark(bool close_failed);
 /* Clear a read error before releasing a read-only mount if the CID can still be verified. */
 bool od_sd_esp_recheck_mark_read();
 #endif

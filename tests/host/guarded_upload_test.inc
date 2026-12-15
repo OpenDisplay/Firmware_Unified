@@ -353,6 +353,19 @@ static void test_upload_typed_preload_withdrawn(void)
         check_no_panel();
     }
 
+    CASE("a truncated marked START follows normal malformed-header precedence");
+    upload_setup(false);
+    uint8_t body[13];
+    (void)marked_body(body, false);
+    const unsigned before_header = s_ops;
+    for (unsigned len = 3u; len < 5u; ++len) {
+        CHECK(upload_command(CMD_DRIVE_WRITE_START, &UPLOAD_OWNER, od_span_make(body, len), false)
+              == OD_CMD_NACK);
+        UPLOAD_REPLY(0u, 0xffu, 0x85u, OD_ERR_DRIVE_BAD_ARGS, 0u);
+        CHECK(s_ops == before_header && !od_xfer_active() && !raw_owned);
+        check_no_panel();
+    }
+
     CASE("with no typed arm a marked START is refused before any media access");
     for (unsigned compressed = 0u; compressed <= 1u; ++compressed) {
         upload_setup(false);

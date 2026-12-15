@@ -17,7 +17,7 @@
 #if OD_STORE_REGISTRY
 #include "od_store_registry.h"
 #endif
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 #include "od_store_qualified_esp.h"
 #include "opendisplay_protocol.h"
 #endif
@@ -188,6 +188,9 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
         frame_size != 0u && od_odf_build(&config.displays[0], 0u, od_mut_span_make(odf, sizeof odf))) {
         const uint32_t identity = od_odf_identity_crc(od_span_make(odf, sizeof odf));
         if (od_imgstore_mount(nullptr, identity, frame_size)) {
+#if OD_STORE_LEGACY_OWNER
+            od_store_qualified_esp_partition_mounted();
+#endif
             return;
         }
     }
@@ -219,11 +222,6 @@ bool od_store_esp_partition_layout(uint32_t &layout)
     return s_partition_ready && od_imgstore_status()->mounted;
 }
 
-bool od_store_esp_card_selected()
-{
-    return s_card_selection == OD_SD_RECORD_SELECTED;
-}
-
 uint32_t od_store_esp_frame_size()
 {
     return s_frame_size;
@@ -247,6 +245,17 @@ bool od_store_esp_status(uint8_t store_id, od_store_info_t &status)
         status = legacy_backend() == StoreBackend::Card ? *od_cardstore_status() : kOfflineCard;
     }
     return true;
+}
+#endif
+
+#if OD_ESP32_STORE_COEXISTENCE || OD_STORE_LEGACY_OWNER
+bool od_store_esp_card_selected()
+{
+#if OD_STORE_REGISTRY
+    return s_card_selection == OD_SD_RECORD_SELECTED;
+#else
+    return legacy_backend() == StoreBackend::Card;
+#endif
 }
 #endif
 
@@ -346,7 +355,7 @@ bool od_store_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
            od_imgstore_begin(index, w, h, scheme, passes, payload_len);
 }
 
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 bool od_store_esp_begin_legacy(uint8_t slot, uint16_t width, uint16_t height, uint8_t scheme,
                                uint32_t len, bool was_protected)
 {

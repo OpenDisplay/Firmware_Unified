@@ -340,6 +340,20 @@ bool od_sd_esp_card_identity(uint8_t (&id)[16])
     return true;
 }
 
+bool od_sd_esp_begin_legacy_mark()
+{
+    return owns_bus() && !io_failed && mounted == inserted;
+}
+
+bool od_sd_esp_end_legacy_mark(bool close_failed)
+{
+    if (!owns_bus() || mounted != inserted || poisoned || changes != guard_changes) return false;
+    if (close_failed) open_files = 0u;
+    const bool remount = guarded && (io_failed || close_failed);
+    io_failed = false;
+    return !remount || od_sd_esp_remount_volume();
+}
+
 bool od_sd_esp_recheck_mark_read()
 {
     if (!owns_bus() || mounted != inserted || guarded || uploading) return false;
@@ -410,6 +424,10 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
     validate(file);
     *read = 0;
     const auto &entry = *static_cast<File *>(file->entry);
+    if (entry.fail_disk_read) {
+        io_failed = true;
+        return FR_DISK_ERR;
+    }
     if (!call("read") || entry.fail_read ||
         (entry.fail_payload_read && file->pos >= OD_ODF_HEADER_SIZE)) return FR_DISK_ERR;
     if (on_header_read != nullptr && file->pos == 0 && bytes == OD_ODF_HEADER_SIZE) on_header_read();

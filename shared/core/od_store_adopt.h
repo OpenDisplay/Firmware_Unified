@@ -24,17 +24,6 @@ extern "C" {
  * unadopted medium, or STALE for another incarnation. Writes nothing. */
 uint8_t od_store_mutation_guard(uint64_t mark_nonce, uint64_t expected_nonce);
 
-typedef enum {
-    OD_LEGACY_MARK_UNPROVEN,
-    OD_LEGACY_MARK_UNADOPTED,
-    OD_LEGACY_MARK_ADOPTED,
-    OD_LEGACY_MARK_UNREADABLE,
-} od_legacy_mark_t;
-
-/* Ownership evidence for the selected legacy store. For an erase with storage held,
- * a removable backend opens the final guarded mount and reads its mark. */
-od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase);
-
 typedef struct {
     od_store_mark_live_t live;
     uint64_t next_proof;

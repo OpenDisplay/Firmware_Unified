@@ -581,8 +581,16 @@ target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
 
+# Exercise the grouped START branch alongside the shipped BG22 handler.
+add_library(od_silabs_grouped_start OBJECT ../../targets/efr32bg22-slc/od_cmd_drive.c)
+target_include_directories(od_silabs_grouped_start PRIVATE fake_silabs ../../targets/efr32bg22-slc)
+target_compile_definitions(od_silabs_grouped_start PRIVATE OD_IMGSTORE_GROUPS=1
+    od_cmd_app_drive_write_start=grouped_drive_write_start)
+target_link_libraries(od_silabs_grouped_start PRIVATE od_shared_silabs)
+target_sources(od_silabs_drive_mode_test PRIVATE $<TARGET_OBJECTS:od_silabs_grouped_start>)
+
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
-foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_adopt_ordered
+foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recovery nordic_adopt_ordered
                        nordic_erase nordic_actions)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
@@ -629,9 +637,13 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_recovery nordic_ad
             ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
-            OD_CAP_STORE_INVENTORY=1
-            OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+        if(target STREQUAL "nordic_owner")
+            target_compile_definitions(${flash_test} PRIVATE OD_STORE_LEGACY_OWNER=1)
+        else()
+            target_compile_definitions(${flash_test} PRIVATE
+                OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+        endif()
         if(target STREQUAL "nordic" OR target STREQUAL "nordic_adopt_ordered" OR
            target STREQUAL "nordic_erase" OR target STREQUAL "nordic_actions")
             target_sources(${flash_test} PRIVATE
@@ -2149,6 +2161,7 @@ add_test(NAME esp32_sd_policy_reload COMMAND od_esp32_sd_test policy_reload)
 add_test(NAME esp32_config_clear_warm_panel COMMAND od_esp32_sd_test config_clear)
 add_test(NAME esp32_sd_guard_replacement COMMAND od_esp32_sd_guard_test guard_replacement)
 add_test(NAME esp32_sd_guard_edge COMMAND od_esp32_sd_guard_test guard_edge)
+add_test(NAME esp32_sd_guard_mark_errors COMMAND od_esp32_sd_guard_test guard_mark_errors)
 add_test(NAME esp32_sd_guard_disk_errors COMMAND od_esp32_sd_guard_test guard_disk_errors)
 add_test(NAME esp32_sd_guard_lifecycle COMMAND od_esp32_sd_guard_test guard_lifecycle)
 add_test(NAME esp32_sd_guard_lease COMMAND od_esp32_sd_guard_test guard_lease)
@@ -2301,6 +2314,13 @@ foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered
                            sleep_identity reset deferred_boot conflict_reload guard_transfer_loss
                            guard_erase_loss guard_abort guard_magic_loss)
     add_test(NAME esp32_cardstore_${card_test}_ordered COMMAND od_esp32_cardstore_ordered_test ${card_test})
+endforeach()
+
+od_add_cardstore_test(od_esp32_cardstore_owner_test)
+target_sources(od_esp32_cardstore_owner_test PRIVATE ../../targets/esp32-idf/src/od_store_qualified_esp.cpp)
+target_compile_definitions(od_esp32_cardstore_owner_test PRIVATE OD_STORE_LEGACY_OWNER=1 OD_SD_TRANSACTION_GUARD=1)
+foreach(medium IN ITEMS raw sd)
+    add_test(NAME esp32_production_owner_${medium} COMMAND od_esp32_cardstore_owner_test ${medium})
 endforeach()
 
 od_add_cardstore_test(od_esp32_cardstore_test)

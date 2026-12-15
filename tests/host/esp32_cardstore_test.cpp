@@ -38,7 +38,7 @@
 #if OD_ESP32_STORE_COEXISTENCE
 #include "od_imgstore.h"
 #endif
-#if OD_CAP_STORE_DISPLAY
+#if OD_STORE_LEGACY_OWNER
 #include "od_cardstore.h"
 #include "od_flash_nor_esp.h"
 #include "od_hal_nvs.h"
@@ -169,7 +169,7 @@ void setup()
     od_slideshow_reset();
     displayDropPendingSlot();
     reset();
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
     guard_enabled = true;
 #endif
     no_partition = fail_partition_erase = false;
@@ -392,6 +392,71 @@ void preload()
     expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, 3});
     idle();
 }
+
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+bool fail_mark_read;
+
+void production_owner(bool sd)
+{
+    setup();
+    od_store_mark_t mark = {};
+    mark.nonce = 17u;
+    od_store_mark_device(mark.device);
+    if (sd) {
+        put(slot3, image());
+        mark.medium[0] = card.cid;
+        mark.medium[15] = 0x41u;
+        mark.bind = od_store_mark_bind_sd(card.capacity, card.serial);
+    } else {
+        globalConfig.flash_config_count = 0u;
+        displayReloadStore();
+        mark.medium[8] = 0x20u;
+        mark.medium[9] = 0x40u;
+        mark.medium[10] = 0x18u;
+        mark.bind = od_store_mark_bind_raw(flash.data(), partition.address, partition.size);
+    }
+    Bytes bytes(OD_STORE_MARK_SIZE);
+    for (unsigned mismatch = 0; mismatch < 4u; ++mismatch) {
+        auto other = mark;
+        if (mismatch == 0u) ++other.device[0];
+        if (mismatch == 1u) ++other.medium[0];
+        if (mismatch == 2u) ++other.bind;
+        od_store_mark_encode(&other, bytes.data());
+        if (sd) put(OD_STORE_MARK_FILE, bytes);
+        else std::copy(bytes.begin(), bytes.end(), flash.begin() + OD_STORE_MARK_PAGE_SIZE);
+        displayReloadStore();
+        if (mismatch < 3u) {
+            preload();
+            assert(od_cmd_flash_take_arm(&owner) == 3);
+        }
+    }
+    for (bool unreadable : {false, true}) {
+        if (sd) card.files.at(OD_STORE_MARK_FILE).fail_disk_read = unreadable;
+        else fail_mark_read = unreadable;
+        displayReloadStore();
+        session_protected = false;
+        expect(od_cmd_app_flash_preload, {3}, {0, 0x4a, RESP_AUTH_REQUIRED});
+        expect(od_cmd_app_flash_erase, {3}, {0, 0x49, RESP_AUTH_REQUIRED});
+        expect(od_cmd_app_flash_erase, {255}, {0, 0x49, RESP_AUTH_REQUIRED});
+        for (const Transfer transfer : {Transfer{false}, Transfer{true, true}}) {
+            session_protected = true;
+            preload();
+            session_protected = false;
+            assert(transfer.start() == OD_CMD_NACK && !od_store_storing());
+            assert((replies.back() == Bytes{255, transfer.start_op(), OD_ERR_STORE_FAILED, 0}));
+            session_protected = true;
+            preload();
+            assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+            transfer.end(0x73u);
+        }
+        expect(od_cmd_app_flash_erase, {3}, {0, 0x49, 3});
+        expect(od_cmd_app_flash_erase, {255}, {0, 0x49, 255});
+        if (sd) assert(card.files.at(OD_STORE_MARK_FILE).data == bytes);
+        else assert(std::equal(bytes.begin(), bytes.end(), flash.begin() + OD_STORE_MARK_PAGE_SIZE));
+        idle();
+    }
+}
+#endif
 
 void upload()
 {
@@ -2160,6 +2225,17 @@ void qualified_setup()
 
 void qualified_legacy_owner()
 {
+    qualified_setup();
+    card.files.at(OD_STORE_MARK_FILE).fail_disk_read = true;
+    preload();
+    fail_remount = true;
+    expect(od_cmd_app_flash_erase, {3}, {255, 0x49});
+    assert(Transfer{false}.start() == OD_CMD_NACK && card.files.at(slot3).data == image());
+    fail_remount = false;
+    expect(od_cmd_app_flash_erase, {3}, {0, 0x49, 3});
+    assert(!card.files.count(slot3));
+    idle();
+
     for (bool all : {false, true}) {
         qualified_setup();
         card.files.at(OD_STORE_MARK_FILE).fail_read = true;
@@ -2826,11 +2902,16 @@ extern "C" void __wrap_od_xfer_replace_active(void)
 
 bool od_hal_secret_erase(enum od_hal_secret_id) { return true; }
 
+#endif
+
+#if OD_STORE_LEGACY_OWNER
 // The internal partition has no proof here unless a case gives it one.
 bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
 {
     *out = {};
+#if OD_CAP_STORE_DISPLAY
     if (!raw_media) return false;
+#endif
     out->start = partition.address;
     out->length = partition.size;
     out->capacity = 16u * 1024u * 1024u;
@@ -2906,6 +2987,8 @@ bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
 // The device identity a mark names.
 void od_sec2_app_uid(uint8_t uid[8]) { std::memset(uid, 0, 8); }
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
+#endif
+#if OD_CAP_STORE_DISPLAY
 bool od_sec2_session_live(const od_reply_t *) { return true; }
 bool od_sec2_session_snapshot(const od_reply_t *, uint8_t sid[16], uint32_t *now, uint32_t *remaining_ms)
 {
@@ -2937,6 +3020,9 @@ int main(int argc, char **argv)
     assert(argc == 2);
     const std::string test = argv[1];
     if (test == "list") list();
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+    else if (test == "raw" || test == "sd") production_owner(test == "sd");
+#endif
     else if (test == "upload") upload();
     else if (test == "upload_magic") upload_magic();
     else if (test == "erase_magic") erase_magic();
@@ -3214,6 +3300,9 @@ const esp_partition_t *esp_partition_find_first(esp_partition_type_t,
 }
 esp_err_t esp_partition_read(const esp_partition_t *, size_t offset, void *dst, size_t size)
 {
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+    if (fail_mark_read && offset == OD_STORE_MARK_PAGE_SIZE) return ESP_FAIL;
+#endif
     if (fail_partition_header_read && size != sizeof frame) return ESP_FAIL;
     if (fail_partition_payload_read && size == sizeof frame) {
         std::memcpy(dst, flash.data() + offset, size - 1u);

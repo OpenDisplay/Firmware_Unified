@@ -91,6 +91,10 @@
 #ifndef OD_CAP_STORE_ADOPT
 #define OD_CAP_STORE_ADOPT 0
 #endif
+/* Legacy commands must honor marks retained across firmware changes, even without ADOPT. */
+#ifndef OD_STORE_LEGACY_OWNER
+#define OD_STORE_LEGACY_OWNER OD_CAP_STORE_ADOPT
+#endif
 #if OD_CAP_STORE_ADOPT && \
     (!OD_CAP_STORE_INVENTORY || !OD_STORE_FACTORY_RESET || (defined(OD_SEC2) && !OD_SEC2))
 #error "Store adoption requires qualified inventory, physical reset and SEC2"

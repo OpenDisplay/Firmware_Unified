@@ -209,6 +209,8 @@ static od_cmd_result_t command(od_cmd_result_t (*handler)(const od_cmd_ctx_t *, 
     return result;
 }
 
+od_cmd_result_t grouped_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t body);
+
 static od_cmd_result_t start(const uint8_t *body, uint16_t len)
 {
     return command(od_cmd_app_drive_write_start, body, len);
@@ -520,6 +522,13 @@ int main(void)
     CASE("disabled STORE_ONLY never reaches BG22 live drive or changes the displayed etag");
     const uint8_t marked_start[] = { 1u, 0u, DRIVE_WRITE_FLAG_STORE_ONLY, 2u, 3u, 0u, 0u, 0u, 0u };
     od_xfer_app_set_displayed_etag(0x11223344u);
+    for (unsigned len = 3u; len <= 5u; ++len) {
+        CHECK(command(grouped_drive_write_start, marked_start, len) == OD_CMD_NACK);
+        CHECK(reply_count == 1u && reply_len == 4u && reply[0] == RESP_NACK &&
+              reply[1] == RESP_DRIVE_WRITE_START);
+        CHECK(reply[2] == (len < 5u ? OD_ERR_DRIVE_BAD_ARGS : OD_ERR_DRIVE_STORE_REFUSED));
+        CHECK(reply[3] == (len < 5u ? 0u : 1u) && od_xfer_app_displayed_etag() == 0x11223344u);
+    }
     CHECK(start(marked_start, sizeof marked_start) == OD_CMD_NACK);
     CHECK(reply_len == 4u && memcmp(reply, (uint8_t[]){
         RESP_NACK, RESP_DRIVE_WRITE_START, OD_ERR_DRIVE_BAD_ARGS, 1u

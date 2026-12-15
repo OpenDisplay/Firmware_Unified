@@ -7,6 +7,8 @@
 #include "od_config_store.h"
 #if OD_CAP_STORE_ADOPT
 #include "od_hal_crypto.h"
+#endif
+#if OD_STORE_LEGACY_OWNER
 #include "od_sec2_app.h"
 #endif
 
@@ -188,13 +190,15 @@ bool od_store_mark_page_holds(const uint8_t page[OD_STORE_MARK_PAGE_SIZE],
            od_store_mark_decode(page, &decoded);
 }
 
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
 void od_store_mark_device(uint8_t out[OD_STORE_MARK_ID_SIZE])
 {
     memset(out, 0, OD_STORE_MARK_ID_SIZE);
     od_sec2_app_uid(out);
 }
+#endif
 
+#if OD_CAP_STORE_ADOPT
 bool od_store_mark_new(const uint8_t medium[OD_STORE_MARK_ID_SIZE], uint32_t bind,
                        uint8_t out[OD_STORE_MARK_SIZE], uint64_t *nonce)
 {

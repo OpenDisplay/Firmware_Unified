@@ -275,6 +275,16 @@ bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out)
     return true;
 }
 
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x41, 8u); }
+const od_flash_nor_info_t *od_flash_nor_info(void)
+{
+    static od_flash_nor_info_t info;
+    info = (od_flash_nor_info_t){ 0x85u, 0x60u, 0x15u, s_capacity, true };
+    return &info;
+}
+#endif
+
 void od_flash_nor_deinit(void) { s_awake = false; }
 
 bool od_flash_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
@@ -350,6 +360,16 @@ int od_hal_spi_open(const od_hal_spi_pins_t *pins) { (void)pins; return OD_HAL_S
 void od_hal_spi_close(void) { }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+    if (*tx == 0x9Fu && rx_len == 3u) {
+        memcpy(rx, (uint8_t[]){ 0x85u, 0x60u, 0x15u }, 3u);
+        return OD_HAL_SPI_OK;
+    }
+    if (*tx == 0x4Bu && rx_len == 16u) {
+        memset(rx, 0x5a, 16u);
+        return OD_HAL_SPI_OK;
+    }
+#endif
     (void)rx;
     CHECK(tx_len == 1u && rx_len == 0u);
     CHECK(*tx == 0xABu || *tx == 0xB9u);
@@ -1445,6 +1465,61 @@ int main(void)
 #endif
 #if !OD_TEST_NORDIC
     test_nor_config_selection();
+#endif
+#if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
+    CASE("production module honors the qualified mark across mounts");
+    od_imgstore_unmount();
+    s_capacity = sizeof s_nor;
+    memset(s_nor, 0xff, sizeof s_nor);
+    od_flash_store_mount();
+    od_store_mark_t mark = { .medium = { 0x85u, 0x60u, 0x15u }, .nonce = 19u };
+    memset(mark.medium + 6u, 0x5a, 10u);
+    od_store_mark_device(mark.device);
+    mark.bind = od_store_mark_bind_raw(s_nor, 0u, sizeof s_nor);
+    index = 3u;
+    for (unsigned mismatch = 0u; mismatch < 3u; ++mismatch) {
+        od_store_mark_t other = mark;
+        if (mismatch == 0u) ++other.device[0];
+        if (mismatch == 1u) ++other.medium[0];
+        if (mismatch == 2u) ++other.bind;
+        od_store_mark_encode(&other, s_nor + OD_STORE_MARK_PAGE_SIZE);
+        od_flash_store_mount();
+        CHECK(od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_UNADOPTED);
+    }
+    od_store_mark_encode(&mark, s_nor + OD_STORE_MARK_PAGE_SIZE);
+    for (unsigned failed = 0u; failed < 2u; ++failed) {
+        s_fail_read = failed ? OD_STORE_MARK_PAGE_SIZE : UINT32_MAX;
+        od_flash_store_mount();
+        CHECK(od_store_adopt_app_legacy_mark(false) ==
+              (failed ? OD_LEGACY_MARK_UNREADABLE : OD_LEGACY_MARK_ADOPTED));
+        s_sealed = false;
+        EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, RESP_AUTH_REQUIRED);
+        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
+        index = 0xffu;
+        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
+        index = 3u;
+        for (unsigned pipe = 0u; pipe < 2u; ++pipe) {
+            const uint8_t request[] = { PIPE_VERSION, 0u, 1u, 1u, 244u, 0u, 2u, 0u, 0u, 0u };
+            s_sealed = true;
+            CHECK(run(od_cmd_app_flash_preload, &rp, operand) == OD_CMD_OK);
+            s_sealed = false;
+            CHECK(run(pipe ? od_pipe_start : od_xfer_direct_start, &rp,
+                      pipe ? od_span_make(request, sizeof request) : empty) == OD_CMD_NACK);
+            CHECK(s_reply[2] == OD_ERR_STORE_FAILED && !od_store_storing());
+            s_sealed = true;
+            CHECK(run(od_cmd_app_flash_preload, &rp, operand) == OD_CMD_OK);
+            CHECK(run(pipe ? od_pipe_start : od_xfer_direct_start, &rp,
+                      pipe ? od_span_make(request, sizeof request) : empty) == OD_CMD_OK);
+            CHECK(od_store_storing());
+            od_xfer_replace_active();
+        }
+        CHECK(run(od_cmd_app_flash_erase, &rp, operand) == OD_CMD_OK);
+        CHECK(s_reply[OD_SEC2_D2H_OVERHEAD + 2u] == index);
+        index = 0xffu;
+        CHECK(run(od_cmd_app_flash_erase, &rp, operand) == OD_CMD_OK);
+        CHECK(s_reply[OD_SEC2_D2H_OVERHEAD + 2u] == index);
+        index = 3u;
+    }
 #endif
     return OD_CHECK_REPORT("flash commands");
 }

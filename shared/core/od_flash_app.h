@@ -4,8 +4,8 @@
 
 #include "od_color.h"
 #include "od_txq.h"
-#if OD_CAP_STORE_ADOPT
-#include "od_store_adopt.h"
+#if OD_STORE_LEGACY_OWNER
+#include "od_store_mark.h"
 #endif
 
 #include <stdbool.h>
@@ -26,7 +26,7 @@ void od_cmd_flash_drop_closed_ble_arm(uint32_t live_tag);
 /* True while the owner holds a valid or invalidated arm, without spending it. */
 bool od_cmd_flash_has_arm(const od_reply_t *owner);
 #endif
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
 /* The legacy write admission for the mark of the medium reached by the operation. */
 bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected);
 #endif

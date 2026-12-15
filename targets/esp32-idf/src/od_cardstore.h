@@ -30,9 +30,9 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
 #define OD_ESP32_STORE_COEXISTENCE 0
 #endif
 
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 #include "od_sd_esp.h"
-#include "od_store_adopt.h"
+#include "od_store_mark.h"
 #include "opendisplay_protocol.h"
 
 od_legacy_mark_t od_cardstore_legacy_mark(bool erase);
@@ -52,6 +52,9 @@ struct od_cardstore_medium {
     bool compatible;
     bool guarded;
 };
+#endif
+
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 enum class od_cardstore_open : uint8_t { Ok, Absent, Busy, Failed };
 
 od_cardstore_open od_cardstore_medium_open(od_sd_mount_intent intent, od_cardstore_medium &out);

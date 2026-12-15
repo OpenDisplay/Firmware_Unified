@@ -2,6 +2,7 @@
 #define OD_STORE_ESP_H
 
 #include <stdint.h>
+#include "od_caps.h"
 
 #ifndef OD_ESP32_STORE_COEXISTENCE
 #define OD_ESP32_STORE_COEXISTENCE 0
@@ -24,16 +25,22 @@ bool od_store_esp_status(uint8_t store_id, od_store_info_t &status);
 /* The partition's INFO state when it is not mounted for the current config: ABSENT, BLANK,
  * FOREIGN, INCOMPATIBLE or UNKNOWN. AVAILABLE when it is mounted. Evaluated at reload. */
 uint8_t od_store_esp_partition_state();
-bool od_store_esp_begin_legacy(uint8_t slot, uint16_t width, uint16_t height, uint8_t scheme,
-                               uint32_t len, bool was_protected);
 #endif
 /* Layout key of the partition store; false unless it is mounted for the current config. */
 bool od_store_esp_partition_layout(uint32_t &layout);
-/* True when the config selects an SD record, which makes the card the legacy store. */
-bool od_store_esp_card_selected();
 uint32_t od_store_esp_frame_size();
 /* The panel the stores are laid out for; false without one. */
 bool od_store_esp_panel(uint16_t &width, uint16_t &height, uint8_t &scheme);
+#endif
+
+#if OD_ESP32_STORE_COEXISTENCE || OD_STORE_LEGACY_OWNER
+/* True when the config selects an SD record, which makes the card the legacy store. */
+bool od_store_esp_card_selected();
+#endif
+
+#if OD_STORE_LEGACY_OWNER
+bool od_store_esp_begin_legacy(uint8_t slot, uint16_t width, uint16_t height, uint8_t scheme,
+                               uint32_t len, bool was_protected);
 #endif
 
 struct od_config;

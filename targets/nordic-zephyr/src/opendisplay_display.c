@@ -721,7 +721,7 @@ bool opendisplay_display_config_busy(void)
 bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
                              bool was_protected)
 {
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
     if (!od_cmd_flash_owner_allows(od_store_adopt_app_legacy_mark(false), was_protected)) {
         return false;
     }

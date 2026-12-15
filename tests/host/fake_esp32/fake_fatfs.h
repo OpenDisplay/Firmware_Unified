@@ -16,6 +16,7 @@ struct File {
     bool read_only = false;
     bool fail_read = false;
     bool fail_payload_read = false;
+    bool fail_disk_read = false;
 };
 struct Volume {
     std::map<std::string, File> files;

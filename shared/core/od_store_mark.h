@@ -88,11 +88,24 @@ void od_store_mark_log_live(const od_store_mark_log_t *log,
 bool od_store_mark_page_holds(const uint8_t page[OD_STORE_MARK_PAGE_SIZE],
                               const uint8_t mark[OD_STORE_MARK_SIZE]);
 
-#if OD_CAP_STORE_ADOPT
+#if OD_STORE_LEGACY_OWNER
+typedef enum {
+    OD_LEGACY_MARK_UNPROVEN,
+    OD_LEGACY_MARK_UNADOPTED,
+    OD_LEGACY_MARK_ADOPTED,
+    OD_LEGACY_MARK_UNREADABLE,
+} od_legacy_mark_t;
+
+/* Ownership evidence for the selected legacy store. For an erase with storage held,
+ * a removable backend opens the final guarded mount and reads its mark. */
+od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase);
+
 /* This device in a mark: the SECURITY_V2 uid (od_sec2_app_uid(), stable on one chip across
  * firmware updates, unclaim and factory reset) followed by eight zero bytes. Not secret. */
 void od_store_mark_device(uint8_t out[OD_STORE_MARK_ID_SIZE]);
+#endif
 
+#if OD_CAP_STORE_ADOPT
 /* A fresh mark for this device naming medium and bind, with a nonzero nonce from the
  * cryptographic random source. False when the source fails. */
 bool od_store_mark_new(const uint8_t medium[OD_STORE_MARK_ID_SIZE], uint32_t bind,

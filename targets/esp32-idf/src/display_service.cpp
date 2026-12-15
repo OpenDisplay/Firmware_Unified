@@ -1310,7 +1310,7 @@ extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t 
     }
     // The SD driver powers down the panel before taking the shared bus.
     const struct DisplayConfig &d = globalConfig.displays[0];
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
     return od_store_esp_begin_legacy(slot, d.pixel_width, d.pixel_height, d.color_scheme,
                                      geometry->total_bytes, was_protected);
 #else

@@ -19,7 +19,7 @@
 #if OD_CAP_STORE_WRITE
 #include "od_store_write.h"
 #endif
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 #include "od_store_qualified_esp.h"
 #endif
 
@@ -50,7 +50,7 @@ uint32_t s_changes;
 bool s_cache_valid;
 
 bool read_slot(uint8_t index, od_store_slot_t &slot);
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 od_legacy_mark_t open_mark();
 #endif
 
@@ -530,7 +530,7 @@ static bool begin(uint8_t index, uint32_t len, const bool *legacy_protected)
         index >= s_info.slot_count || od_sd_esp_io_failed() || !alloc_file()) {
         goto cleanup;
     }
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
     if (legacy_protected != nullptr &&
         (!guarded() || !od_cmd_flash_owner_allows(open_mark(), *legacy_protected) || !current_card())) {
         goto cleanup;
@@ -664,7 +664,7 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
     return ok;
 }
 
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_STORE_LEGACY_OWNER
 namespace {
 struct MarkPath {
     char name[2u + sizeof OD_STORE_MARK_FILE];
@@ -720,13 +720,18 @@ od_legacy_mark_t open_mark()
 {
     od_cardstore_medium medium = {};
     uint8_t mark[OD_STORE_MARK_SIZE];
-    if (!describe(medium) || !medium.compatible) return OD_LEGACY_MARK_UNPROVEN;
+    if (!describe(medium) || !medium.compatible || !od_sd_esp_begin_legacy_mark()) {
+        return OD_LEGACY_MARK_UNPROVEN;
+    }
     const int found = read_mark(mark);
-    if (s_file_close_failed || !current_card()) return OD_LEGACY_MARK_UNPROVEN;
-    return found < 0 ? OD_LEGACY_MARK_UNREADABLE
-                     : od_store_qualified_esp_card_mounted(medium, found == 1 ? mark : nullptr);
+    const bool failed = found < 0 || od_sd_esp_io_failed() || s_file_close_failed;
+    if (!od_sd_esp_end_legacy_mark(s_file_close_failed)) return OD_LEGACY_MARK_UNPROVEN;
+    s_file_close_failed = false;
+    return failed ? OD_LEGACY_MARK_UNREADABLE
+                  : od_store_qualified_esp_card_mounted(medium, found == 1 ? mark : nullptr);
 }
 
+#if OD_CAP_STORE_INVENTORY
 // Set while the open card is closed for a panel handoff. Any later mount must be the same card,
 // by card ID, size and FAT serial; a different one breaks the hold for good.
 bool s_handed_off;
@@ -741,6 +746,7 @@ bool same_held_card()
            now.capacity == s_held_medium.capacity && now.serial == s_held_medium.serial &&
            now.layout == s_held_medium.layout;
 }
+#endif
 } // namespace
 
 od_legacy_mark_t od_cardstore_legacy_mark(bool erase)
@@ -761,7 +767,9 @@ bool od_cardstore_begin_legacy(uint8_t index, uint32_t len, bool was_protected)
 {
     return begin(index, len, &was_protected);
 }
+#endif
 
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
 od_cardstore_open od_cardstore_medium_open(od_sd_mount_intent intent, od_cardstore_medium &out)
 {
     if (od_cardstore_storing()) return od_cardstore_open::Busy;
