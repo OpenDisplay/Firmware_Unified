@@ -142,7 +142,12 @@ endfunction()
 
 od_assert_fastepd_list("${OD_BOARD}" "${CMAKE_CURRENT_LIST_DIR}/../boards/${OD_BOARD}.cmake")
 
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+set(OD_FASTEPD_ENABLED FALSE)
+if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS OR
+   (_od_store_coexistence AND OD_BOARD STREQUAL "s3-n32r8-extuart-debug"))
+    set(OD_FASTEPD_ENABLED TRUE)
+endif()
+if(OD_FASTEPD_ENABLED)
     list(APPEND OD_APP_SOURCES ${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
                                ${OD_TP_DIR}/FastEPD/src/Group5.cpp)
     message(STATUS "od: FastEPD board -- parallel panels on FastEPD")
@@ -320,7 +325,7 @@ set_source_files_properties(${OD_SRC_DIR}/boot_screen.cpp
 set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../vendor/fastepd/fastepd_adapter.cpp
     TARGET_DIRECTORY ${COMPONENT_LIB}
     PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_ADAPTER_DIR}")
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+if(OD_FASTEPD_ENABLED)
     set_source_files_properties(${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
         TARGET_DIRECTORY ${COMPONENT_LIB}
         PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_INC_DIR};${OD_FASTEPD_ADAPTER_DIR}")
@@ -370,6 +375,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_SPI_RAW=1
     OD_CAP_READ_IDENT=1
     OD_CAP_IMGSTORE=1 OD_STORE_LEGACY_OWNER=1 OD_SD_TRANSACTION_GUARD=1
+    OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1
     OD_STORE_REPORT_BACKEND=1
     OD_CAP_ACTION=1
     OD_CAP_WAKE_ACTION=1
@@ -401,7 +407,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 #
 # Both this define and the patch disappear when FastEPD gains a real esp_idf IO backend
 # upstream. See third_party/NOTICE.md § "FastEPD has no ESP-IDF IO backend".
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+if(OD_FASTEPD_ENABLED)
     set_source_files_properties(${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
         TARGET_DIRECTORY ${COMPONENT_LIB}
         PROPERTIES COMPILE_DEFINITIONS "OD_FASTEPD_IDF_SPI=1")

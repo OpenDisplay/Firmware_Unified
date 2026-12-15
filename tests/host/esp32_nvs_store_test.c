@@ -1,3 +1,4 @@
+#include "od_partition_esp.h"
 /* The odstore partition beside the store evidence: the slideshow preference and the persisted
  * ordered cursor, each under its own key, with the results od_hal_nvs.h asks for. */
 #include "nvs.h"
@@ -13,6 +14,13 @@ int od_hal_nvs_store_cursor_write(const void *record, uint32_t len);
 int od_hal_nvs_store_cursor_erase(void);
 
 enum { KEYS = 4, BLOB_MAX = 64 };
+
+static od_esp_settings_state_t partition_state = OD_ESP_SETTINGS_READY;
+
+od_esp_settings_state_t od_partition_esp_settings_state(void)
+{
+    return partition_state;
+}
 
 static struct {
     char key[16];
@@ -114,6 +122,11 @@ int main(void)
     assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_EIO);
     assert(od_hal_nvs_slideshow_write(preference, sizeof preference) == OD_HAL_NVS_EIO);
     assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_EIO);
+    partition_state = OD_ESP_SETTINGS_ABSENT;
+    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
+    assert(od_hal_nvs_store_cursor_erase() == OD_HAL_NVS_OK);
+    assert(od_hal_nvs_store_cursor_write(cursor, sizeof cursor) == OD_HAL_NVS_EIO);
+    partition_state = OD_ESP_SETTINGS_READY;
     assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_EIO);
     s_init_fails = false;
 

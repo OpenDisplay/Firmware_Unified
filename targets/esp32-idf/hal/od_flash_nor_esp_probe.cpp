@@ -3,41 +3,22 @@
 
 #include "esp_flash.h"
 #include "esp_mac.h"
-#include "esp_partition.h"
+#include "od_partition_esp.h"
 
 bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
 {
     if (out == nullptr) return false;
     *out = {};
 
-    // Match the same selection as mount and reset, and require a unique label.
-    auto it = esp_partition_find(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
-    if (it == nullptr) return false;
-    const esp_partition_t *partition = esp_partition_get(it);
-    it = esp_partition_next(it);
-    if (it != nullptr) {
-        esp_partition_iterator_release(it);
-        return false;
-    }
-    if (partition->subtype != ESP_PARTITION_SUBTYPE_DATA_SPIFFS || partition->encrypted ||
-        partition->readonly || partition->flash_chip == nullptr ||
-        partition->flash_chip != esp_flash_default_chip ||
-        partition->erase_size != OD_NOR_SECTOR_SIZE ||
-        partition->address % OD_NOR_SECTOR_SIZE != 0u ||
-        partition->size < OD_NOR_SECTOR_SIZE || partition->size % OD_NOR_SECTOR_SIZE != 0u) {
-        return false;
-    }
+    const auto *partition = od_partition_esp_raw();
+    if (partition == nullptr) return false;
 
     auto *chip = partition->flash_chip;
     uint32_t jedec_id;
     uint32_t capacity;
-    uint32_t usable;
     if (esp_flash_read_id(chip, &jedec_id) != ESP_OK || jedec_id == 0u ||
         jedec_id == 0xffffffu || jedec_id != chip->chip_id ||
-        esp_flash_get_physical_size(chip, &capacity) != ESP_OK ||
-        esp_flash_get_size(chip, &usable) != ESP_OK ||
-        partition->address > capacity || partition->size > capacity - partition->address ||
-        partition->address > usable || partition->size > usable - partition->address) {
+        esp_flash_get_physical_size(chip, &capacity) != ESP_OK) {
         return false;
     }
 

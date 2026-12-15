@@ -3,9 +3,12 @@
 #include "esp_mac.h"
 #include "esp_partition.h"
 #include "od_flash_nor.h"
+#include "od_imgstore.h"
+#include "od_partition_esp.h"
 
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 
 static constexpr uint32_t expected_jedec_id = 0xef4016u;
 static esp_flash_t main_flash = {expected_jedec_id};
@@ -14,7 +17,10 @@ esp_flash_t *esp_flash_default_chip = &main_flash;
 static constexpr uint32_t default_capacity = 0x400000u;
 static constexpr uint64_t default_uid = 0x123456789abcdef0u;
 static esp_partition_t partition;
+static esp_partition_t entries[4];
 static unsigned matches;
+
+extern "C" void _od_log(int, const char *, ...) {}
 static uint32_t jedec_id;
 static esp_err_t read_id_result;
 static uint32_t physical_capacity;
@@ -27,6 +33,14 @@ static bool uid_untouched[2];
 static uint64_t uids[2];
 static esp_err_t read_result;
 static unsigned reads;
+static uint8_t raw_prefix[OD_IMGSTORE_PREFIX_SIZE];
+static uint32_t raw_claim;
+
+uint32_t od_imgstore_claimed_extent(od_span_t prefix)
+{
+    assert(prefix.n == sizeof raw_prefix && memcmp(prefix.p, raw_prefix, prefix.n) == 0);
+    return raw_claim;
+}
 static bool mac_ok;
 static bool ieee802154;
 static uint8_t factory_mac[8];
@@ -34,30 +48,50 @@ static uint8_t factory_mac[8];
 struct esp_partition_iterator {
     unsigned index;
     bool live;
+    int type;
+    int subtype;
+    const char *label;
 };
 static esp_partition_iterator iterator;
 
+static const esp_partition_t *entry(unsigned index)
+{
+    return index == 0 ? &partition : &entries[index - 1u];
+}
+
+static esp_partition_iterator_t find_match()
+{
+    while (iterator.index < matches) {
+        const auto *part = entry(iterator.index);
+        if ((iterator.type == ESP_PARTITION_TYPE_ANY || iterator.type == part->type) &&
+            (iterator.subtype == ESP_PARTITION_SUBTYPE_ANY || iterator.subtype == part->subtype) &&
+            (iterator.label == nullptr || strcmp(iterator.label, part->label) == 0)) {
+            return &iterator;
+        }
+        ++iterator.index;
+    }
+    esp_partition_iterator_release(&iterator);
+    return nullptr;
+}
+
 esp_partition_iterator_t esp_partition_find(int type, int subtype, const char *label)
 {
-    assert(type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_ANY);
-    assert(strcmp(label, "spiffs") == 0 && !iterator.live);
-    if (matches == 0u) return nullptr;
-    iterator = {0u, true};
-    return &iterator;
+    assert(!iterator.live);
+    iterator = {0u, true, type, subtype, label};
+    return find_match();
 }
 
 esp_partition_iterator_t esp_partition_next(esp_partition_iterator_t it)
 {
     assert(it->live);
-    if (++it->index < matches) return it;
-    esp_partition_iterator_release(it);
-    return nullptr;
+    ++it->index;
+    return find_match();
 }
 
 const esp_partition_t *esp_partition_get(esp_partition_iterator_t it)
 {
-    assert(it->live && it->index == 0u);
-    return &partition;
+    assert(it->live && it->index < matches);
+    return entry(it->index);
 }
 
 void esp_partition_iterator_release(esp_partition_iterator_t it)
@@ -109,17 +143,18 @@ size_t esp_mac_addr_len_get(esp_mac_type_t type)
 
 esp_err_t esp_partition_read(const esp_partition_t *part, size_t offset, void *out, size_t len)
 {
-    assert(part == &partition && offset == 0u && len == 1u);
+    assert(part == &partition && offset == 0u && (len == 1u || len == sizeof raw_prefix));
     ++reads;
-    memset(out, 0xff, len);
+    memcpy(out, raw_prefix, len);
     return read_result;
 }
 
 static void reset()
 {
     assert(!iterator.live);
-    partition = {&main_flash, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, 0x3d0000u, 0x1e000u,
-                 OD_NOR_SECTOR_SIZE, false, false};
+    partition = {&main_flash, ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS,
+                 0x3d0000u, 0x1e000u, OD_NOR_SECTOR_SIZE, "spiffs", false, false};
+    entries[0] = partition;
     matches = 1u;
     jedec_id = expected_jedec_id;
     main_flash.chip_id = expected_jedec_id;
@@ -134,6 +169,8 @@ static void reset()
     uids[0] = default_uid;
     uids[1] = default_uid;
     reads = 0u;
+    memset(raw_prefix, 0xff, sizeof raw_prefix);
+    raw_claim = 0u;
     read_result = ESP_OK;
     mac_ok = true;
     ieee802154 = true;
@@ -151,8 +188,59 @@ static void expect_no_medium(unsigned expected_uid_reads = 0u)
     assert(!iterator.live && uid_reads == expected_uid_reads);
 }
 
+static void test_installed_layouts()
+{
+    reset();
+    matches = 5;
+    physical_capacity = 0x2000000u;
+    for (bool large : {false, true}) {
+        usable_capacity = large ? physical_capacity : 0x1000000u;
+        const uint32_t slot_size = large ? 0x280000u : 0x640000u;
+        partition.address = 0x10000u + 2u * slot_size;
+        partition.size = large ? 0x1ace000u : 0x34e000u;
+        entries[0] = {&main_flash, ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_MIN,
+                      0x10000u, slot_size, OD_NOR_SECTOR_SIZE, "app0", false, false};
+        entries[1] = entries[0];
+        entries[1].address += slot_size;
+        entries[1].subtype++;
+        std::strcpy(entries[1].label, "app1");
+        entries[2] = {&main_flash, ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA,
+                      0xe000u, 0x2000u, OD_NOR_SECTOR_SIZE, "otadata", false, false};
+        entries[3] = {&main_flash, ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
+                      partition.address + partition.size, 0x10000u, OD_NOR_SECTOR_SIZE,
+                      "odstore", false, false};
+        assert(od_partition_esp_raw() == &partition && (od_partition_esp_settings_state() == OD_ESP_SETTINGS_READY));
+        const auto *next = od_partition_esp_ota(&entries[0], &entries[1]);
+        assert(next == &entries[1] && next->size == slot_size);
+        assert(!od_partition_esp_ota(&entries[0], &entries[0]));
+        assert((0x300000u <= next->size) == !large);
+        if (!large) {
+            // 71 x 49,152-byte slots would reach into the new settings partition.
+            raw_claim = 0x1000u + 71u * 49152u;
+            assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_INVALID);
+            raw_claim = 0u;
+        }
+    }
+
+    --matches; // Older, otherwise compatible layout without playback settings.
+    assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_ABSENT);
+    assert(od_partition_esp_raw() == &partition);
+    assert(od_partition_esp_ota(&entries[0], &entries[1]) == &entries[1]);
+    ++matches;
+
+    entries[3].address -= OD_NOR_SECTOR_SIZE;
+    assert(!od_partition_esp_raw() && !(od_partition_esp_settings_state() == OD_ESP_SETTINGS_READY));
+    assert(!od_partition_esp_ota(&entries[0], &entries[1]));
+    entries[3].address += OD_NOR_SECTOR_SIZE;
+    physical_capacity = 0x1000000u;
+    assert(!od_partition_esp_raw() && !(od_partition_esp_settings_state() == OD_ESP_SETTINGS_READY));
+    assert(!od_partition_esp_ota(&entries[0], &entries[1]));
+    assert(!iterator.live);
+}
+
 int main()
 {
+    test_installed_layouts();
     reset();
     od_flash_nor_esp_media out = {};
     assert(od_flash_nor_esp_probe(&out));

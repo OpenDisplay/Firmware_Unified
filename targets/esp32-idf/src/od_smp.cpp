@@ -16,7 +16,7 @@
 #include "esp_app_format.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
-#include "esp_partition.h"
+#include "od_partition_esp.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -269,7 +269,8 @@ static void reply_rc(const uint8_t *hdr, uint8_t op, uint8_t rc)
 
 static const esp_partition_t *other_slot(void)
 {
-    return esp_ota_get_next_update_partition(NULL);
+    const auto *running = esp_ota_get_running_partition();
+    return od_partition_esp_ota(running, esp_ota_get_next_update_partition(running));
 }
 
 static bool slot_hash(const esp_partition_t *part, uint8_t out[32])
@@ -373,6 +374,8 @@ static void handle_upload(const uint8_t *hdr, const req_t *r)
             return;
         }
         if (!r->has_len || r->len == 0u || r->len > part->size) {
+            od_log_warn("smp: requested image %u bytes, inactive OTA slot holds %lu",
+                        (unsigned)r->len, (unsigned long)part->size);
             reply_rc(hdr, SMP_OP_WRITE, RC_INVAL);
             return;
         }

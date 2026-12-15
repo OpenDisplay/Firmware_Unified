@@ -21,8 +21,8 @@
 # tools/web_flash_parts.py):
 #   release/opendisplay-<board>-{bootloader,partition-table,ota-data,app}.bin
 #   release/opendisplay-<board>-manifest.json   esp-web-tools manifest over those parts. They
-#       skip NVS (0x9000-0xDFFF), so a browser update keeps the device config; the merged
-#       image does not.
+#       skip NVS (0x9000-0xDFFF), so browser updates on the same partition layout keep config.
+#       Run tools/check_usb_layout.py before changing the table on an installed device.
 #   release/opendisplay-<board>-app.bin is also the BLE (SMP) OTA image.
 #
 # The chip is not guessable from the filename, so release/MANIFEST.txt records it per image

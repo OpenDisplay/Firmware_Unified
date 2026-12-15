@@ -4,15 +4,25 @@
 #include <stddef.h>
 #include "esp_flash.h"
 
+using esp_partition_type_t = int;
+using esp_partition_subtype_t = int;
+constexpr int ESP_PARTITION_TYPE_APP = 0;
 constexpr int ESP_PARTITION_TYPE_DATA = 1;
+constexpr int ESP_PARTITION_TYPE_ANY = 0xff;
+constexpr int ESP_PARTITION_SUBTYPE_APP_OTA_MIN = 0x10;
+constexpr int ESP_PARTITION_SUBTYPE_APP_OTA_MAX = 0x20;
+constexpr int ESP_PARTITION_SUBTYPE_DATA_OTA = 0;
+constexpr int ESP_PARTITION_SUBTYPE_DATA_NVS = 2;
 constexpr int ESP_PARTITION_SUBTYPE_DATA_SPIFFS = 0x82;
 constexpr int ESP_PARTITION_SUBTYPE_ANY = 0xff;
 struct esp_partition_t {
     esp_flash_t *flash_chip;
+    int type;
     int subtype;
     uint32_t address;
     uint32_t size;
     uint32_t erase_size;
+    char label[17];
     bool encrypted;
     bool readonly;
 };
