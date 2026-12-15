@@ -1,4 +1,4 @@
-/* od_action_app on nRF52840, in the qualified store test build (CONFIG_OD_NORDIC_STORE_QUALIFIED),
+/* od_action_app on nRF52840, in the qualified store build (CONFIG_OD_NORDIC_STORE_QUALIFIED),
  * and the loop's calls into the action runner.
  *
  * Each effect hands off to the subsystem that already owns the hardware. The LED goes through

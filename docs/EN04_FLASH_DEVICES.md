@@ -16,7 +16,7 @@ or the PCB is marked *unverified*.
 |---|---|---|---|---|---|---|---|
 | 1 | nRF52840 die | Nordic NVMC | 1 MB (256 × 4 KB pages) | yes | internal | VDD | code, MCUboot slots, settings, bootloaders |
 | 2 | XIAO nRF52840 Plus module | Puya **P25Q16H-UXH-IR** | 2 MB (16 Mbit) | yes | QSPI pins, driven as plain SPI | module 3V3, always on | image store (0x0047–0x004B) |
-| 3 | EN04 carrier, U5 | Zbit **ZB25VQ32DSJG** | 4 MB (32 Mbit) | yes | SPI1, CS P1.01 | `VCC_3V3`, switched by `PWR_EN` | **no** |
+| 3 | EN04 carrier, U5 | Zbit **ZB25VQ32DSJG** | 4 MB (32 Mbit) | yes | SPI1, CS P1.01 | `VCC_3V3`, switched by `PWR_EN` | image store 2 on MCUboot |
 | 4 | EN04 carrier, U6 | Genitop **GT30L32S4W** font ROM | – | **no** (DNP) | SPI1, CS P0.19 | `VCC_3V3`, switched by `PWR_EN` | no |
 
 ## 1. nRF52840 internal flash
@@ -46,7 +46,7 @@ The default build (dual-slot MCUboot, SoftDevice erased) uses
 | `0x0D000–0x7B000` | 440 KB | slot 0 (`mcuboot_primary`): `mcuboot_pad` plus the signed application |
 | `0x7B000–0xE9000` | 440 KB | slot 1 (`mcuboot_secondary`): BLE OTA target and rollback copy |
 | `0xE9000–0xF0000` | 28 KB | settings: config and bonds. Its first page is below the bootloader's 40 KB `DFU_APP_DATA_RESERVED` span (`0xEA000–0xF4000`); see `docs/UPGRADING.md` |
-| `0xF0000–0xF4000` | 16 KB | `od_records`: slideshow preference (the first 8 KB unused), used only by the qualified-store test build (`CONFIG_OD_NORDIC_STORE_QUALIFIED`). Inside the preserved span, outside settings |
+| `0xF0000–0xF4000` | 16 KB | `od_records`: slideshow preference (the first 8 KB unused), used by the default MCUboot build (`CONFIG_OD_NORDIC_STORE_QUALIFIED`). Inside the preserved span, outside settings |
 | `0xF4000–0x100000` | 48 KB | Adafruit bootloader (read-only). The EN04 has no UF2 drive, so this is the only USB recovery path. Never erase it |
 
 The Adafruit-only build (`OD_NRF52840_MCUBOOT=0`) uses Zephyr's `nrf52840_partition_uf2_sdv7.dtsi`:
@@ -162,7 +162,13 @@ or read from the part with 9Fh.
 
 The `en04` and `opendisplay-73-color-kit` presets declare U5 in `flash_config` (0x2B).
 They leave `OD_FLASH_FLAG_ENABLED` clear so the generic NOR power-down path cannot drive U5
-while the panel rail is off. Production firmware still uses the XIAO module flash for storage.
+while the panel rail is off. The default nRF52840 MCUboot build recognizes both boards by
+their Seeed board type (1 or 11), including older configs without this record. Legacy flash
+commands still address only the XIAO module (store 1).
+
+Use STORE INFO to inspect U5 (store 2). Discovery leaves both parts unchanged. For qualified
+writes, the authenticated owner must adopt an existing compatible store or explicitly initialize
+a blank store. Initialization replaces the layout. Factory reset erases both fixed stores.
 
 ## 4. GT30L32S4W font ROM on the EN04 carrier (U6, not fitted)
 

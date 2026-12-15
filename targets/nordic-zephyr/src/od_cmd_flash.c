@@ -199,7 +199,7 @@ void od_flash_store_abort(void)
 }
 
 #ifndef CONFIG_OD_NORDIC_STORE_QUALIFIED
-/* The qualified test build links the action runner (od_cmd_action.c). */
+/* The qualified build links the action runner (od_cmd_action.c). */
 static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint16_t op)
 {
     const uint8_t r[2] = { RESP_NACK, (uint8_t)op };

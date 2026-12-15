@@ -781,6 +781,7 @@ add_test(NAME nordic_store_qualified COMMAND od_nordic_store_qualified_test)
 # nordic_initialize: owner-confirmed initialization of either part in the qualified test build,
 # driven through the shared single INITIALIZE (od_store_adopt.c), with cuts.
 add_executable(od_nordic_initialize_test nordic_initialize_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     nvs_empty_test_stub.c
     ../../targets/nordic-zephyr/src/od_rail.c
     ../../targets/nordic-zephyr/src/od_carrier_nor.c

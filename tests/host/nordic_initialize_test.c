@@ -9,6 +9,7 @@
  * consent or adoption, and none brings an earlier incarnation back. */
 #include "nordic_store_fakes.inc"
 
+#include "od_flash_record.h"
 #include "od_hal_crypto.h"
 #include "od_store_adopt.h"
 #include "od_store_mark.h"
@@ -975,8 +976,44 @@ static void after_factory_reset(void)
     CHECK(isolated());
 }
 
+static void preset_upgrade(uint8_t board_type)
+{
+    od_store_inventory_snapshot_t m, c;
+    od_store_slot_t slot;
+
+    CASE("an old config, the U5 preset and an old-host rewrite preserve the legacy image");
+    board();
+    cfg.manufacturer_data.board_type = board_type;
+    const uint32_t digest = module_upload(0u, 0x52u);
+    memset(u5_mem, 0xFF, sizeof u5_mem);
+    keep();
+    cfg.flash_configs[0] = (struct FlashConfig){
+        .bus_instance = 0xFFu, .flags = 0u, .mosi_pin = MOSI, .sck_pin = SCK, .cs_pin = CS,
+        .power_pin = RAIL, .power_active = 1u, .miso_pin = MISO, .wp_pin = 0xFFu, .hold_pin = 0xFFu
+    };
+    for (unsigned pass = 0u; pass < 3u; ++pass) {
+        cfg.flash_config_count = pass == 1u ? 1u : 0u;
+        CHECK(od_nor_record_select(cfg.flash_configs, cfg.flash_config_count, NULL) == NULL);
+        reset_counts();
+        reboot(IDENTITY);
+        CHECK(od_store_registry_legacy(od_store_inventory_app_registry())->id == OD_STORE_NORDIC_MODULE_ID);
+        CHECK(info(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_READ_ONLY);
+        CHECK(list(OD_STORE_NORDIC_MODULE_ID, m.proof, 0u, 1u, &slot) == 0u);
+        CHECK(slot.state == OD_SLOT_VALID && slot.digest == digest);
+        CHECK(u5_commands == 0u && rail_rises == 0u);
+        CHECK(info(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_BLANK);
+        CHECK(c.flags == OD_STORE_FLAG_INITIALIZE && c.region_bytes == CARRIER_SIZE);
+        CHECK(mod_mutations == 0u && u5_mutations == 0u && module_untouched() && u5_untouched());
+        CHECK(!rail_on && carrier_parked() && isolated());
+    }
+    CHECK(initialize(OD_STORE_NORDIC_CARRIER_ID) != 0u);
+    CHECK(module_untouched() && !u5_untouched() && isolated());
+}
+
 int main(void)
 {
+    preset_upgrade(1u);
+    preset_upgrade(11u);
     offers();
     initializes();
     refusals();

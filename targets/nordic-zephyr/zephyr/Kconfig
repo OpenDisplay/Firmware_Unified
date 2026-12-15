@@ -21,7 +21,7 @@ config OD_PLATFORM_NRF52840
 	  sequencing.
 
 config OD_CARRIER_NOR
-	bool "Build EN04 carrier SPI NOR (U5) session control for testing"
+	bool "Build EN04 carrier SPI NOR (U5) session control"
 	depends on OD_PLATFORM_NRF52840
 	help
 	  Builds session control for the EN04 U5 flash on the switched panel
@@ -29,25 +29,24 @@ config OD_CARRIER_NOR
 	  after every power-up and parked on every release. Used only when
 	  the loaded config names the EN04 (Seeed type 1) or, with
 	  OD_NORDIC_STORE_QUALIFIED, the 7.3-inch Color Kit (Seeed type 11).
-	  Test builds only.
 
 config OD_NORDIC_STORE_REGISTRY
-	bool "Register the module and EN04 carrier flash as image stores for testing"
+	bool "Register the module and EN04 carrier flash as image stores"
 	depends on OD_CARRIER_NOR
 	help
 	  Lists the module flash (the legacy store) and the EN04 U5 flash
 	  in the CMD_STORE registry, with read-only INFO and SLOT_LIST.
-	  No adoption or qualified writes. Test builds only.
+	  Enable OD_NORDIC_STORE_QUALIFIED for adoption and writes.
 
 config OD_NORDIC_STORE_QUALIFIED
-	bool "Adopt, write, erase, display and factory-reset the registry stores, for testing"
+	bool "Adopt, write, erase, display and factory-reset the registry stores"
 	depends on OD_NORDIC_STORE_REGISTRY
 	help
 	  Adds qualified STORE operations on the module flash and the EN04 U5
 	  flash: adoption and initialization with an ownership mark on the
 	  part, Direct and PIPE uploads, erase, display and the factory-reset
 	  erase. Also recognizes U5 on the 7.3-inch Color Kit.
-	  Needs the nRF52840 MCUboot layout. Test builds only.
+	  Enabled by default in the nRF52840 MCUboot layout only.
 
 config OD_PLATFORM_NRF54
 	bool
