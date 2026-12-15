@@ -34,6 +34,7 @@ static const struct od_board_carrier_nor s_en04_nor = {
 	.mosi = 0x27u, /* P1.07 */
 };
 #define EN04_BOARD_TYPE 1u
+#define KIT73_BOARD_TYPE 11u
 
 #if defined(CONFIG_USB_DEVICE_STACK_NEXT) && \
 	defined(CONFIG_CDC_ACM_SERIAL_INITIALIZE_AT_BOOT)
@@ -206,10 +207,18 @@ bool od_board_epd_pin_reserved(uint8_t port, uint8_t pin)
 const struct od_board_carrier_nor *od_board_carrier_nor(uint16_t manufacturer_id,
 							 uint8_t board_type)
 {
-	if (manufacturer_id == OD_MANUFACTURER_SEEED && board_type == EN04_BOARD_TYPE) {
-		return &s_en04_nor;
+	if (manufacturer_id != OD_MANUFACTURER_SEEED) {
+		return NULL;
 	}
-	return NULL;
+	switch (board_type) {
+	case EN04_BOARD_TYPE:
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	case KIT73_BOARD_TYPE:
+#endif
+		return &s_en04_nor;
+	default:
+		return NULL;
+	}
 }
 
 bool od_board_spim_pin_ok(uint8_t sck_port, uint8_t sck_pin,

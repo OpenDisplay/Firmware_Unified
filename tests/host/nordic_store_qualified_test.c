@@ -452,6 +452,32 @@ static void marks(void)
     CHECK(module_mount(IDENTITY, FRAME) && od_store_adopt_app_legacy_mark(false) == OD_LEGACY_MARK_ADOPTED);
 }
 
+static void kit73_discovery(void)
+{
+    od_store_inventory_snapshot_t m, c;
+
+    CASE("only a loaded Seeed kit73 config declares U5 for board type 11");
+    board();
+    cfg.manufacturer_data.board_type = 11u;
+    cfg.loaded = false;
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_ABSENT);
+    cfg.loaded = true;
+    cfg.manufacturer_data.manufacturer_id = 2u;
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_ABSENT);
+    cfg.manufacturer_data.manufacturer_id = 1u;
+    cfg.manufacturer_data.board_type = 7u;
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_ABSENT);
+    CHECK(rail_rises == 0u && u5_commands == 0u);
+
+    cfg.manufacturer_data.board_type = 11u;
+    keep();
+    CHECK(snap(OD_STORE_NORDIC_MODULE_ID, &m) == 0u && m.state == OD_STORE_STATE_READ_ONLY);
+    CHECK(snap(OD_STORE_NORDIC_CARRIER_ID, &c) == 0u && c.state == OD_STORE_STATE_READ_ONLY);
+    CHECK(m.region_bytes == MODULE_SIZE && c.region_bytes == CARRIER_SIZE);
+    CHECK(od_store_registry_legacy(od_store_inventory_app_registry())->id == OD_STORE_NORDIC_MODULE_ID);
+    CHECK(!rail_on && carrier_parked() && module_untouched() && u5_untouched() && isolated());
+}
+
 static void unadopted_offers_adopt_only(void)
 {
     od_store_inventory_snapshot_t m, c;
@@ -1101,6 +1127,7 @@ static void exclusion(void)
 int main(void)
 {
     marks();
+    kit73_discovery();
     unadopted_offers_adopt_only();
     adoption();
     uploads_land_on_the_addressed_part_only();

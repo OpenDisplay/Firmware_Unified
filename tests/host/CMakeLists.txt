@@ -826,6 +826,12 @@ target_compile_options(od_nordic_slideshow_test PRIVATE -ffunction-sections -fda
 target_link_options(od_nordic_slideshow_test PRIVATE -Wl,--gc-sections)
 add_test(NAME nordic_slideshow COMMAND od_nordic_slideshow_test)
 
+foreach(suite IN ITEMS store_registry store_qualified initialize slideshow)
+    target_sources(od_nordic_${suite}_test PRIVATE
+        ../../targets/nordic-zephyr/src/platform/nrf52840/od_board_nrf52840.c)
+    target_compile_definitions(od_nordic_${suite}_test PRIVATE CONFIG_OD_PLATFORM_NRF52840=1)
+endforeach()
+
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
 # 64 bits before the public millisecond result is narrowed.

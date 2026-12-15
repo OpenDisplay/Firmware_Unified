@@ -61,18 +61,15 @@ void od_epd_nordic_delay_ms(uint32_t ms) { now_us += (uint64_t)ms * 1000u; }
 
 /* ---- board, config, display, dispatcher ---------------------------------------------------- */
 
-static const struct od_board_carrier_nor desc = { RAIL, CS, SCK, MISO, MOSI };
 static struct od_config cfg;
 static unsigned display_parks;
 static unsigned invalidations;
 
-const struct od_board_carrier_nor *od_board_carrier_nor(uint16_t manufacturer_id,
-                                                        uint8_t board_type)
+void od_board_flash_powerdown(uint8_t mosi_cfg, uint8_t sck_cfg, uint8_t cs_cfg,
+                              uint8_t miso_cfg, uint8_t wp_cfg, uint8_t hold_cfg)
 {
-    return manufacturer_id == 1u && board_type == 1u ? &desc : NULL;
+    (void)mosi_cfg; (void)sck_cfg; (void)cs_cfg; (void)miso_cfg; (void)wp_cfg; (void)hold_cfg;
 }
-bool od_board_epd_requires_cold_cycle(void) { return true; }
-void od_board_prepare_epd_rail(void) {}
 const struct od_config *opendisplay_get_global_config(void) { return &cfg; }
 void opendisplay_display_park_pins(void) { ++display_parks; }
 void od_store_inventory_invalidate_bindings(void) { ++invalidations; }

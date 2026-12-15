@@ -40,6 +40,7 @@ void od_gpio_park(uint8_t cfg)
 
 int main(void)
 {
+	assert(od_board_carrier_nor(1u, 11u) == NULL);
 #if defined(OD_TEST_POLICY_NRF52840)
 	/* A config naming the EN04 (Seeed, board_type 1) declares its carrier flash. */
 	const struct od_board_carrier_nor *nor = od_board_carrier_nor(1u, 1u);
