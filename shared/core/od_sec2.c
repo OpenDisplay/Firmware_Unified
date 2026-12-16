@@ -323,8 +323,43 @@ static bool prepare_wrap(void)
     uint8_t record[OD_SEC2_OS2S_LEN];
     next.key_gen = 0;
     od_sec2_os2s_encode(&next, record);
-    return writer_idle() && od_hal_secret_write(OD_HAL_SECRET_STATE, record, sizeof record) &&
-           floor_confirmed(0);
+    if (!writer_idle() || !od_hal_secret_write(OD_HAL_SECRET_STATE, record, sizeof record) ||
+        !floor_confirmed(0)) return false;
+    /* History writes must preserve this floor even if publication is uncertain. */
+    s.os2s = next;
+    s.os2s_valid = true;
+    return true;
+}
+
+/* A failed OS2K operation can have landed. Only a durable match permits
+ * success or continued use of the old session after crossing the floor. */
+static bool wrap_published(const uint8_t *next, bool *uncertain)
+{
+#if OD_CAP_BLE_CLAIM
+    uint8_t record[OD_SEC2_OS2K_LEN];
+    struct od_sec2_key_rec key;
+    bool published = false;
+    *uncertain = true;
+    if (!writer_idle()) return false;
+    enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_KEY, record, sizeof record);
+    if (status == OD_SECRET_MISSING) {
+        published = next == NULL;
+        *uncertain = !published && !s.legacy_pending;
+    } else if (status == OD_SECRET_OK && od_sec2_os2k_decode(record, &key)) {
+        published = next && key.gen == 0 && key.origin == OD_SEC2_ORIGIN_CLAIMED &&
+                    ct_equal(key.key, next, sizeof key.key);
+        *uncertain = !published && !(key.gen == s.gen && key.origin == s.origin &&
+                                     ct_equal(key.key, s.k_dev, sizeof key.key));
+    }
+    wipe(&key, sizeof key);
+    wipe(record, sizeof record);
+    return published;
+#else
+    /* A boolean read cannot confirm an erase. */
+    (void)next;
+    *uncertain = true;
+    return false;
+#endif
 }
 
 /* Keep the original 0x27 usable until OS2K can stand on its own. */
@@ -1309,6 +1344,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
     uint8_t err = 0u;
     uint8_t n = 3u;
     bool teardown = false;
+    bool uncertain = false;
     enum { KEEP, ROTATED, UNCLAIMED } after = KEEP;
     /* A provisional legacy owner can have a higher surviving state floor. */
     const uint16_t floor = s.os2s.key_gen > s.gen ? s.os2s.key_gen : s.gen;
@@ -1343,7 +1379,8 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
                 err = OD_SEC_ERR_STORAGE_ERROR;
 #endif
             } else if ((gen == 0 && !prepare_wrap()) ||
-                       !write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.k_new)) {
+                       (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.k_new) &&
+                        (gen != 0 || !wrap_published(s.u.k_new, &uncertain)))) {
                 err = OD_SEC_ERR_STORAGE_ERROR;
             } else {
                 OD_SEC2_TRACE_PAUSE("rotate step 2 (OS2K gen+1 written)");
@@ -1357,7 +1394,8 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
     } else if (sub == OD_SEC2_KEY_UNCLAIM && body.n == 3u && body.p[1] == 0xA5u &&
                body.p[2] == 0x5Au) {
         if ((gen == 0 && !prepare_wrap()) ||
-            !od_sec2_app_scrub() || !od_hal_secret_erase(OD_HAL_SECRET_KEY)) {
+            !od_sec2_app_scrub() || (!od_hal_secret_erase(OD_HAL_SECRET_KEY) &&
+                                     (gen != 0 || !wrap_published(NULL, &uncertain)))) {
             err = OD_SEC_ERR_STORAGE_ERROR;
         } else {
             after = UNCLAIMED;
@@ -1386,7 +1424,10 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
     }
     /* Sealed under the CURRENT session, so before the RAM state moves. */
     (void)od_reply(ctx->r, &ctx->rp, f, n);
-    if (after == ROTATED) {
+    if (uncertain) {
+        od_sec2_force_locked();
+        s.boot_uncertain = true;
+    } else if (after == ROTATED) {
         set_key(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.k_new);
         od_sec2_app_rest_sync();
         OD_SEC2_TRACE_PAUSE("rotate step 4 (0x27 at rest rewritten)");

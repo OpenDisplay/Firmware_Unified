@@ -554,7 +554,7 @@ static void test_owner_evidence(void)
 }
 
 #ifndef SEC2_CTR_SUITE
-static bool idle = true, io_failure, state_io, scan_failure;
+static bool idle = true, io_failure, state_io, scan_failure, erase_io;
 static enum od_secret_status key_readback;
 static uint16_t state_readback;
 static unsigned puts_count, revocations;
@@ -575,6 +575,7 @@ enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *bu
 {
     CHECK(idle);
     if (io_failure || (state_io && id == OD_HAL_SECRET_STATE)) return OD_SECRET_IO;
+    if (id == OD_HAL_SECRET_KEY && erase_io && !g_secret[id].present) return OD_SECRET_IO;
     if (!g_secret[id].present) return OD_SECRET_MISSING;
     if (id == OD_HAL_SECRET_STATE && state_readback) {
         struct od_sec2_state_rec state = {.key_gen = state_readback};
@@ -774,6 +775,8 @@ static void legacy_rotate(uint8_t next[16], bool success)
     if (success) {
         CHECK(rn == 3 && r[0] == RESP_ACK && !od_sec2_session_live(NULL));
         od_cfg_policy_rest_sync();
+    } else if (g_secret_key_uncertain) {
+        CHECK(rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR && od_sec2_boot_uncertain());
     } else {
         CHECK(rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR && od_sec2_session_live(&BLE));
     }
@@ -830,9 +833,66 @@ static void test_legacy_duplicates(void)
         CHECK(!g_secret[0].present && od_sec2_key_is(MASTER));
         state_readback = 0;
         g_secret_fail_after = -1;
+        if (cut == 1) {
+            CHECK(od_sec2_os2s_put(0, 1));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0);
+        }
         od_security_boot(NULL, true, false, NULL);
         sec2c_init(&C, MASTER, UID);
         CHECK(od_sec2_key_is(MASTER) && sec2c_auth(&C, &BLE) == 0);
+    }
+
+    CASE("published wrap survives a reported failure, history persistence and reboot");
+    for (unsigned release = 0; release < 2; ++release) {
+        for (unsigned delayed = 0; delayed < 2; ++delayed) {
+            if (release) {
+                setup(false);
+                legacy_config(false, 5);
+                g_app_sec = NULL;
+                put_os2k(OD_SEC2_ORIGIN_CLAIMED, UINT16_MAX, MASTER);
+                put_os2s(UINT16_MAX);
+                od_security_boot(NULL, false, false, NULL);
+                CHECK(sec2c_auth(&C, &BLE) == 0);
+            } else {
+                legacy_owner(0, UINT16_MAX);
+                g_secret_fail_after = -1;
+            }
+            g_secret_key_uncertain = true;
+            if (release) {
+                uint8_t p[] = { OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a }, r[256];
+                uint16_t rn;
+                CHECK(od_cfg_policy_scrub());
+                erase_io = delayed;
+                CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
+                CHECK(sec2c_open(&C, f0, n0, r, &rn));
+                CHECK(delayed ? rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR : rn == 3 && r[0] == RESP_ACK);
+                CHECK(!g_secret[0].present);
+            } else {
+                if (delayed) key_readback = OD_SECRET_IO;
+                legacy_rotate(next, !delayed);
+            }
+            g_secret_key_uncertain = false;
+            erase_io = false;
+            CHECK(!od_sec2_session_live(NULL) && !od_sec2_key_is(MASTER));
+            if (delayed) {
+                CHECK(od_sec2_state() == OD_SEC2_LOCKED && !od_sec2_os2s_put(0, 1));
+                key_readback = OD_SECRET_OK;
+                struct od_bc_controller c = {.recheck = true};
+                od_bc_storage_pump(&c);
+                CHECK(!od_sec2_boot_uncertain());
+                if (!release) od_cfg_policy_rest_sync();
+            }
+            od_sec2_os2s_get(&state, NULL);
+            CHECK(od_sec2_os2s_put(state.flags, 1));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0 && state.short_boots == 1);
+            od_security_boot(NULL, !release, false, NULL);
+            if (release) {
+                CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+            } else {
+                sec2c_init(&C, next, UID);
+                CHECK(od_sec2_key_is(next) && sec2c_auth(&C, &BLE) == 0);
+            }
+        }
     }
 
     CASE("authenticated release advances the surviving floor before a new boot");
