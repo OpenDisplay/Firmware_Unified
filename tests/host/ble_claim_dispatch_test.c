@@ -377,6 +377,13 @@ static void occupancy(void)
     od_bc_tick(&f.c, 279996);
     CHECK(od_bc_storage(&f.c, 1, true, true, 284995));
     CHECK(control(&f, OD_BC_READINESS, 1, 284995).reply == OD_BC_AUTH_RESERVED);
+    struct od_bc_fixture expired = f;
+    CHECK(control(&expired, OD_BC_READINESS, 1, 286996).reply == OD_BC_AUTH_PENDING);
+    expired.peer.link = reused;
+    expired.s.claimed = true;
+    CHECK(control(&expired, OD_BC_DISCOVER, 2, 286997).auth == OD_BC_AUTH_PENDING);
+    CHECK(od_bc_close_claim(&expired.c, 1, true, 286998));
+    CHECK(control(&expired, OD_BC_DISCOVER, 3, 286999).auth == OD_BC_AUTH_READY);
     CHECK(!od_bc_hello(&f.c, reused, 284996));
     CHECK(od_bc_hello(&f.c, original, 286995));
     CHECK(!od_bc_hello(&f.c, original, 286995));

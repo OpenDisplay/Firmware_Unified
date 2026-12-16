@@ -101,7 +101,7 @@ static void send_one(struct od_bc_service *s)
         little(f + 4, c->challenge.transaction, 4);
         little(f + 8, 0, 2);
         f[10] = c->challenge.verification == OD_BC_RESERVED ?
-            OD_BLE_CLAIM_AUTH_RESERVED : OD_BLE_CLAIM_AUTH_READY;
+            OD_BLE_CLAIM_AUTH_RESERVED : OD_BLE_CLAIM_AUTH_PENDING;
         n = 1;
     } else if (t->kind == OD_BLE_CLAIM_KIND_READY && !t->offset) {
         remaining = od_bc_remaining(c, od_claim_app_now_ms());
@@ -110,7 +110,13 @@ static void send_one(struct od_bc_service *s)
     }
     if (!s->readiness) memcpy(f + 10, t->payload + t->offset, n);
     od_radio_result_t rc = od_hal_radio_send(OD_ORIGIN_BLE, t->link.handle, f, 10 + n);
-    if (rc == OD_RADIO_RETRY) return;
+    if (rc == OD_RADIO_RETRY) {
+        /* Give each terminal notice one final attempt after release. */
+        if (!c->active && (t->kind == OD_BLE_CLAIM_KIND_END ||
+                           t->kind == OD_BLE_CLAIM_KIND_CLEANUP_FAILED))
+            discard_output(s);
+        return;
+    }
     if (rc != OD_RADIO_SENT) {
         od_bc_disconnect(c, t->link, c->generation);
         discard_output(s);
@@ -269,7 +275,8 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
         } else reply(s, OD_BLE_CLAIM_KIND_REFUSED, 3, false);
         p[0] = result.decision.reason;
         little(p + 1, result.decision.seconds, 2);
-    } else if (result.reply == OD_BC_AUTH_RESERVED || result.reply == OD_BC_AUTH_READY) {
+    } else if (result.reply == OD_BC_AUTH_RESERVED ||
+               (result.reply == OD_BC_AUTH_PENDING && c->challenge.durable)) {
         s->tx.link = source;
         s->readiness = true;
         return true;
@@ -305,7 +312,7 @@ void od_bc_recovery_update(struct od_bc_service *s, struct od_bc_peer *peer,
     little(s->tx.payload + 1, d.seconds, 2);
     s->tx.payload[3] = d.reason == OD_BC_CHECKING ? OD_BLE_CLAIM_AUTH_UNRESOLVED :
         d.reason != OD_BC_CLAIMED ? OD_BLE_CLAIM_AUTH_UNAVAILABLE :
-        snapshot.auth_busy ? OD_BLE_CLAIM_AUTH_PENDING : OD_BLE_CLAIM_AUTH_READY;
+        s->controller.active || snapshot.auth_busy ? OD_BLE_CLAIM_AUTH_PENDING : OD_BLE_CLAIM_AUTH_READY;
 }
 
 void od_bc_panel_done(struct od_bc_service *s, uint64_t generation, enum od_bc_panel_job job,
@@ -354,6 +361,9 @@ static void cleanup(struct od_bc_service *s)
         s->tx.payload[0] = end.cause;
         little(s->tx.payload + 1, end.seconds, 2);
     }
+    /* A complete Receipt also prompts HELLO, which cleanup now excludes. */
+    if (q->verification == OD_BC_NONE && s->tx.kind == OD_BLE_CLAIM_KIND_RECEIPT)
+        next_output(s);
     if (q->lost || q->verification >= OD_BC_HANDSHAKE) {
         discard_output(s);
     }

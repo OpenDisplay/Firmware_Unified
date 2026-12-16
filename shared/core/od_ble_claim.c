@@ -507,7 +507,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
             if (out.decision.reason == OD_BC_CHECKING)
                 out.auth = c->unresolved && !c->recheck ? OD_BC_AUTH_UNRESOLVED : OD_BC_AUTH_PENDING;
             else if (out.decision.reason == OD_BC_CLAIMED)
-                out.auth = s.auth_busy ? OD_BC_AUTH_PENDING : OD_BC_AUTH_READY;
+                out.auth = c->active || s.auth_busy ? OD_BC_AUTH_PENDING : OD_BC_AUTH_READY;
         }
         peer->update = out.decision.reason == OD_BC_CHECKING ? r.transaction : 0;
         if (peer->update && !c->recheck && !(c->active && q->phase == OD_BC_RECOVERING)) {
@@ -526,7 +526,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
     } else if (r.kind == OD_BC_READINESS) {
         if (q->phase < OD_BC_CLEANUP) out.reply = OD_BC_AUTH_PENDING;
         else if (q->verification == OD_BC_RESERVED) out.reply = OD_BC_AUTH_RESERVED;
-        else if (q->durable) out.reply = OD_BC_AUTH_READY;
+        else if (q->durable) out.reply = OD_BC_AUTH_PENDING;
         else if (pending(&c->budget)) out.reply = OD_BC_AUTH_UNRESOLVED;
     } else if (r.kind >= OD_BC_SHARE && r.kind <= OD_BC_COMMIT) {
         out.reply = fragment(c, r, now);

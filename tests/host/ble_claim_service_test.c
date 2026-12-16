@@ -159,6 +159,39 @@ static void complete(enum od_bc_panel_job job, bool ok)
     pump();
 }
 
+static void expired_reservation(const od_reply_t *rp, od_span_t hello)
+{
+    struct od_bc_service saved = service;
+    uint64_t before = now;
+    pump();
+    CHECK(service.tx.offset == 30);
+    retry = true;
+    submit(7, 0, NULL, 0);
+    pump();
+    CHECK(service.readiness);
+    now += 2001;
+    retry = false;
+    pump();
+    CHECK(last == 0x89 && sent[0] == 1 && service.panel == OD_BC_RESTORE);
+    CHECK(!od_bc_permit(&service, rp, instance, hello));
+    last = 0;
+    pump();
+    CHECK(!last && !service.tx.kind);
+    submit(7, 0, NULL, 0);
+    pump();
+    CHECK(last == 0x89 && sent[0] == 1);
+    struct od_bc_peer waiting = {.link = peer.link, .update = 2};
+    struct od_bc_snapshot owned = panel;
+    owned.claimed = true;
+    od_bc_recovery_update(&service, &waiting, owned);
+    pump();
+    CHECK(last == 0x8c && sent[3] == 1);
+    complete(OD_BC_RESTORE, true);
+    CHECK(od_bc_permit(&service, rp, instance, hello));
+    service = saved;
+    now = before;
+}
+
 int main(void)
 {
     struct od_bc_controller *c = &service.controller;
@@ -268,6 +301,7 @@ int main(void)
     pump();
     CHECK(last == 0x88 && service.tx.offset == 20);
     match(service.tx.payload + 2, 32, vectors[2].V);
+    expired_reservation(&rp, frame);
     submit(7, 0, NULL, 0);
     memset(sec2, 0x55, sizeof sec2);
     CHECK(!od_bc_permit(&service, &rp, 8, frame));
@@ -328,6 +362,33 @@ int main(void)
     session = false;
     pump();
     CHECK(last == 0x82 && !service.tx.kind);
+    for (unsigned failed = 0; failed < 2; ++failed) {
+        now += 1000000;
+        start();
+        submit(5, 0, NULL, 0);
+        retry = !failed;
+        pump();
+        retry = true;
+        complete(OD_BC_RESTORE, !failed);
+        if (failed) complete(OD_BC_RESTORE_RETRY, false);
+        CHECK(!c->active && service.tx.kind == (failed ? 0x8b : 0x8a));
+        pump();
+        CHECK(!service.tx.kind && !service.failure_pending);
+        if (failed) {
+            peer.update = 3;
+            od_bc_recovery_update(&service, &peer, panel);
+            retry = false;
+            pump();
+            CHECK(!peer.update && last == 0x8c);
+        } else {
+            discover[4] = 2;
+            CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_BLE, peer.link, panel, request));
+            retry = false;
+            pump();
+            pump();
+            CHECK(last == 0x81 && peer.discover_high == 2);
+        }
+    }
     for (unsigned lost = 0; lost < 2; ++lost) {
         now += 1000000;
         start();
