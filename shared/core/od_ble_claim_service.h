@@ -20,15 +20,18 @@ struct od_bc_service {
     struct od_bc_output tx;
     uint32_t remaining;
     enum od_bc_panel_job panel;
+    uint64_t panel_completed;
+    bool panel_reported, panel_ok;
     unsigned redraws;
     bool readiness, failure_pending;
     bool calculating, cleared, cleanup_started, restored, reported;
 };
 
-/* The driver copies arguments and reports physical completion after releasing
- * buffers. Drain retires callbacks before reuse. All events run on the pump. */
+/* A rejected start leaves no work. Otherwise copy arguments and publish
+ * physical completion on the pump. Drain polls buffer release and callback
+ * retirement for that job, initiating cancellation when requested. */
 bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code);
-bool od_claim_app_panel_drain(uint64_t generation);
+bool od_claim_app_panel_drain(uint64_t generation, enum od_bc_panel_job job, bool cancel);
 void od_bc_panel_done(struct od_bc_service *s, uint64_t generation, enum od_bc_panel_job job,
                       bool ok, uint64_t completed);
 
@@ -46,6 +49,5 @@ void od_bc_pump(struct od_bc_service *s, struct od_bc_snapshot snapshot);
  * The first reserved HELLO consumes its reservation here. */
 bool od_bc_permit(struct od_bc_service *s, const od_reply_t *rp, uint32_t instance, od_span_t frame);
 bool od_bc_pinned(const struct od_bc_service *s, struct od_bc_link link);
-void od_claim_app_rebase(uint32_t instance, uint64_t released);
 
 #endif

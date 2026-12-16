@@ -127,6 +127,14 @@ struct od_bc_controller {
     unsigned config_id, draw_max_ms;
 };
 
+/* Loop-side timeout checks use the original admission even after retries. */
+static inline bool od_bc_holds_link(const struct od_bc_controller *c, unsigned tag,
+                                    unsigned instance, uint64_t now)
+{
+    return c && c->active && !c->challenge.lost && instance && c->owner.handle == tag &&
+           c->owner.instance == instance && now - c->challenge.admitted < 358000;
+}
+
 enum od_bc_event {
     OD_BC_FIRST_A, OD_BC_INVALID_A, OD_BC_CONTINUATION, OD_BC_INVALID_CONTINUATION,
     OD_BC_MISMATCH_BLOCKED, OD_BC_MISMATCH_SENT, OD_BC_VALID_PROOF

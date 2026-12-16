@@ -1,5 +1,6 @@
 #include "od_sec2.h"
 #include "od_claim_app.h"
+#include "od_ble_claim.h"
 #include "od_claim_mode.h"
 #include "od_diag.h"
 #include "od_fmt.h"
@@ -691,6 +692,20 @@ uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap)
 bool od_claim_app_hold_blank(void)
 {
   return od_xfer_active() || opendisplay_led_running();
+}
+
+static const struct od_bc_controller *s_claim_reservation;
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+  s_claim_reservation = controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+  if (od_claim_app_link_id(true) == instance) {
+    s_connection_open_ms = (uint32_t)released;
+  }
 }
 
 uint32_t od_claim_app_link_id(bool verify)
@@ -2361,6 +2376,8 @@ void opendisplay_ble_process(void)
   }
   if (g_connection != 0xFFu
       && !s_connection_timeout_close_requested
+      && !(s_claim_reservation && od_bc_holds_link(s_claim_reservation,
+          opendisplay_pipe_connection_tag(), od_claim_app_link_id(false), od_claim_app_now_ms()))
       && (now_ms - s_connection_open_ms) >= OD_MAX_CONNECTION_MS) {
     sl_status_t sc = sl_bt_connection_close(g_connection);
     if (sc == SL_STATUS_OK) {
@@ -2394,7 +2411,7 @@ void opendisplay_ble_process(void)
     }
     if (s_pending_deep_sleep) {
       s_pending_deep_sleep = false;
-      if (!od_claim_mode_before_sleep()) {
+      if (s_claim_reservation || !od_claim_mode_before_sleep()) {
         return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
       }
       opendisplay_display_power_off();

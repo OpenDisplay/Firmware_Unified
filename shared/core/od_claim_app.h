@@ -99,6 +99,12 @@ uint32_t od_claim_app_link_id(bool verify);
 /* Monotonic across sleep and retention, reset only on cold startup. */
 uint64_t od_claim_app_now_ms(void);
 
+/* The loop binds the persistent controller at admission and clears it after
+ * final release. Rebase only the still-live verified connection. */
+struct od_bc_controller;
+void od_claim_app_reserve(const struct od_bc_controller *controller);
+void od_claim_app_rebase(uint32_t instance, uint64_t released);
+
 /* ------------------------------------------------------------------ factory reset --- */
 
 /* R5a: erase every image-store slot. true when done or when there is no store to erase. */

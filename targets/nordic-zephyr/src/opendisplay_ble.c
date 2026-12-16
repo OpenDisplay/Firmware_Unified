@@ -19,6 +19,7 @@
 #include "opendisplay_buzzer.h"
 #include "opendisplay_pipe.h"
 #include "od_claim_mode.h"
+#include "od_claim_app.h"
 #include "od_sec2.h"
 #include "factory_config.h"
 #include "opendisplay_battery.h"
@@ -1328,9 +1329,23 @@ void opendisplay_ble_schedule_dfu(void)
 	(void)k_work_schedule(&s_dfu_work, K_MSEC(500));
 }
 
+static const struct od_bc_controller *s_claim_reservation;
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+	s_claim_reservation = controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+	/* No local connection timeout. */
+	(void)instance;
+	(void)released;
+}
+
 void opendisplay_ble_schedule_deep_sleep(void)
 {
-	if (!od_claim_mode_before_sleep()) {
+	if (s_claim_reservation || !od_claim_mode_before_sleep()) {
 		return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
 	}
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED

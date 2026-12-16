@@ -130,6 +130,7 @@ uint32_t linkMsSinceOwnerCommand(void);   // 0 when unowned
 // activity: LAN calls it at TLS handshake COMPLETION, because handshake traffic is
 // not a command and the window must not run from TCP accept.
 void     linkStampOwnerCommand(void);
+void     linkRebaseOwner(LinkId owner, uint32_t released);
 void     linkStampRefreshEnd(void);       // endRefresh(), both bracket sites
 
 #endif  // LINK_OWNER_H

@@ -177,6 +177,13 @@ uint32_t linkMsSinceOwnerCommand(void) {
     return od_hal_uptime_ms() - base;
 }
 
+void linkRebaseOwner(LinkId owner, uint32_t released) {
+    const AdmissionLock lock;
+    if (!linkIsOwner(owner)) return;
+    __atomic_store_n(&s_baselineMs, released, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_baselineOwner, linkIdWord(owner), __ATOMIC_RELEASE);
+}
+
 void linkStampOwnerCommand(void) {
     // Loop-task-only, and only ever for the live owner, so the tag is already this
     // owner's -- but stamp it the same way regardless, so the two writers publish

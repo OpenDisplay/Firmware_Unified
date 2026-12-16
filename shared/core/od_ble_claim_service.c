@@ -255,6 +255,7 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
         return true;
     }
     if (result.reply == OD_BC_ACCEPTED) {
+        od_claim_app_reserve(c);
         c->challenge.partial = body.p;
         uint8_t uid[8];
         od_sec2_app_uid(uid);
@@ -320,12 +321,27 @@ void od_bc_panel_done(struct od_bc_service *s, uint64_t generation, enum od_bc_p
 {
     struct od_bc_controller *c = &s->controller;
     if (!c->active || generation != c->generation || !job || job != s->panel) return;
-    if (completed < c->challenge.admitted || completed > od_claim_app_now_ms()) ok = false;
+    if (s->panel_reported) return;
+    s->panel_reported = true;
+    s->panel_completed = completed;
+    s->panel_ok = ok && completed >= c->challenge.admitted && completed <= od_claim_app_now_ms();
+}
+
+static void retire_panel(struct od_bc_service *s, bool ok, uint64_t completed)
+{
+    struct od_bc_controller *c = &s->controller;
+    enum od_bc_panel_job job = s->panel;
+    s->panel_reported = false;
     s->panel = OD_BC_IDLE;
-    if (job == OD_BC_RESTORE || job == OD_BC_RESTORE_RETRY)
-        s->restored = ok && completed < c->challenge.cleanup_until;
-    else if (job == OD_BC_CLEAR && ok) s->cleared = true;
-    else od_bc_publish(c, OD_BC_PANEL, generation, ok, completed);
+    uint64_t retired = od_claim_app_now_ms();
+    if (job == OD_BC_RESTORE || job == OD_BC_RESTORE_RETRY) {
+        s->restored = ok && retired < c->challenge.cleanup_until;
+        return;
+    }
+    /* Entry time starts at physical completion, but the draw budget includes drain. */
+    ok = ok && retired - c->challenge.admitted <= c->draw_max_ms;
+    if (job == OD_BC_CLEAR && ok) s->cleared = true;
+    else od_bc_publish(c, OD_BC_PANEL, c->generation, ok, completed);
 }
 
 static void draw(struct od_bc_service *s, enum od_bc_panel_job job)
@@ -335,7 +351,7 @@ static void draw(struct od_bc_service *s, enum od_bc_panel_job job)
         for (unsigned i = 0; i < 6; ++i) code = code * 10 + s->crypto.digits[i] - '0';
     s->panel = job;
     if (!od_claim_app_panel_start(s->controller.generation, job, code))
-        od_bc_panel_done(s, s->controller.generation, job, false, od_claim_app_now_ms());
+        retire_panel(s, false, od_claim_app_now_ms());
 }
 
 static void cleanup(struct od_bc_service *s)
@@ -371,7 +387,8 @@ static void cleanup(struct od_bc_service *s)
     if (!q->cleanup_until) return;
     if (s->panel) {
         if ((s->panel == OD_BC_RESTORE || s->panel == OD_BC_RESTORE_RETRY) && !q->cleaned) return;
-        if (!od_claim_app_panel_drain(c->generation)) return;
+        if (!od_claim_app_panel_drain(c->generation, s->panel, true)) return;
+        s->panel_reported = false;
         s->panel = OD_BC_IDLE;
     }
     if (!s->restored && !q->cleaned && s->redraws < 2) {
@@ -391,6 +408,7 @@ static void cleanup(struct od_bc_service *s)
     if (od_bc_close_claim(c, c->generation, true, released)) {
         if (q->verification == OD_BC_VERIFIED && live(c->owner))
             od_claim_app_rebase(c->owner.instance, released);
+        od_claim_app_reserve(NULL);
         /* Terminal retries own only the original link and transaction. */
         s->readiness = false;
         if (s->tx.kind != OD_BLE_CLAIM_KIND_END && s->tx.kind != OD_BLE_CLAIM_KIND_CLEANUP_FAILED)
@@ -405,6 +423,8 @@ void od_bc_pump(struct od_bc_service *s, struct od_bc_snapshot snapshot)
 {
     struct od_bc_controller *c = &s->controller;
     struct od_bc_challenge *q = &c->challenge;
+    if (s->panel_reported && od_claim_app_panel_drain(c->generation, s->panel, false))
+        retire_panel(s, s->panel_ok, s->panel_completed);
     tick(c);
     if (c->active && q->phase == OD_BC_CLEANUP) {
         cleanup(s);
@@ -431,9 +451,7 @@ void od_bc_pump(struct od_bc_service *s, struct od_bc_snapshot snapshot)
 bool od_bc_pinned(const struct od_bc_service *s, struct od_bc_link link)
 {
     const struct od_bc_controller *c = &s->controller;
-    return c->active && !c->challenge.lost && c->owner.handle == link.handle &&
-           c->owner.instance == link.instance && live(link) &&
-           od_claim_app_now_ms() - c->challenge.admitted < 358000;
+    return od_bc_holds_link(c, link.handle, link.instance, od_claim_app_now_ms()) && live(link);
 }
 
 bool od_bc_permit(struct od_bc_service *s, const od_reply_t *rp, uint32_t instance, od_span_t frame)

@@ -50,9 +50,15 @@ static bool busy, retry, draining, session, transfer;
 static unsigned fail_entropy;
 static unsigned capacity = 82;
 static unsigned draws, codes, stores, rebases;
+static const struct od_bc_controller *reserved;
+void od_claim_app_reserve(const struct od_bc_controller *c)
+{
+    CHECK(c ? c == &service.controller && c->active && !reserved : reserved && !reserved->active);
+    reserved = c;
+}
 void od_claim_app_rebase(uint32_t id, uint64_t released)
 {
-    CHECK(id == instance && released == now);
+    CHECK(reserved && id == instance && released == now);
     ++rebases;
 }
 static uint8_t scratch[sizeof(struct od_claim_scratch) + 32], sent[66], last;
@@ -112,9 +118,10 @@ bool od_claim_app_panel_start(uint64_t gen, enum od_bc_panel_job job, uint32_t c
     return true;
 }
 
-bool od_claim_app_panel_drain(uint64_t gen)
+bool od_claim_app_panel_drain(uint64_t gen, enum od_bc_panel_job job, bool cancel)
 {
-    CHECK(gen == service.controller.generation);
+    CHECK(gen == service.controller.generation && job == service.panel);
+    CHECK(cancel || service.panel_reported);
     return !draining;
 }
 
@@ -189,6 +196,7 @@ static void expired_reservation(const od_reply_t *rp, od_span_t hello)
     complete(OD_BC_RESTORE, true);
     CHECK(od_bc_permit(&service, rp, instance, hello));
     service = saved;
+    reserved = &service.controller;
     now = before;
 }
 
@@ -230,14 +238,23 @@ int main(void)
     transfer = false;
     start();
     CHECK(last == 0x82 && c->active);
-    CHECK(od_bc_pinned(&service, peer.link));
+    CHECK(reserved == c && od_bc_pinned(&service, peer.link));
+    CHECK(od_bc_holds_link(c, 55, 7, now + 300001));
+    CHECK(!od_bc_holds_link(c, 55, 7, now + 358000));
+    CHECK(!od_bc_holds_link(c, 55, 8, now));
+    CHECK(!od_bc_holds_link(c, 56, 7, now));
     CHECK(!od_bc_permit(&service, &rp, instance, frame));
     uint8_t config[] = {0, 0x41};
     rp.origin = OD_ORIGIN_LAN_TLS;
     CHECK(!od_bc_permit(&service, &rp, instance, od_span_make(config, sizeof config)));
     rp.origin = OD_ORIGIN_BLE;
     pump();
+    draining = true;
     complete(OD_BC_CLEAR, true);
+    CHECK(!codes && service.panel == OD_BC_CLEAR);
+    od_bc_panel_done(&service, c->generation, OD_BC_CLEAR, false, now);
+    draining = false;
+    pump();
     CHECK(codes == 1 && service.panel == OD_BC_CODE);
     od_bc_panel_done(&service, c->generation + 1, OD_BC_CODE, true, now);
     pump();
@@ -314,7 +331,7 @@ int main(void)
     CHECK(od_bc_verified(c, peer.link, c->generation, true, now));
     pump();
     complete(OD_BC_RESTORE, true);
-    CHECK(!c->active && rebases == 1);
+    CHECK(!c->active && !reserved && rebases == 1);
     for (unsigned i = 0; i < sizeof sec2; ++i) CHECK(sec2[i] == 0x55);
     start();
     pump();
@@ -405,6 +422,19 @@ int main(void)
         else CHECK(last == 0x8a && sent[0] == 6);
         peer.link.instance = instance;
     }
+    now += 1000000;
+    start();
+    pump();
+    complete(OD_BC_CLEAR, true);
+    draining = true;
+    complete(OD_BC_CODE, true);
+    CHECK(service.panel == OD_BC_CODE && last == 0x82);
+    now += panel.draw_max_ms + 1;
+    draining = false;
+    pump();
+    CHECK(last == 0x8a && service.panel == OD_BC_RESTORE);
+    complete(OD_BC_RESTORE, true);
+    now += 1000000;
     start();
     pump();
     ++instance;

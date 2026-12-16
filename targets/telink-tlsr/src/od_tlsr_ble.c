@@ -591,7 +591,21 @@ bool od_tlsr_ble_idle(void)
            ota != OD_TLSR_OTA_INSTALLING;
 }
 
+static const struct od_bc_controller *s_claim_reservation;
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+    s_claim_reservation = controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+    /* No local connection timeout. */
+    (void)instance;
+    (void)released;
+}
+
 void od_tlsr_ble_power(bool app_idle)
 {
-    pm_set(app_idle && od_tlsr_ble_idle());
+    pm_set(!s_claim_reservation && app_idle && od_tlsr_ble_idle());
 }
