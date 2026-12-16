@@ -18,6 +18,7 @@ struct od_flash_nor_esp_media {
 // Collect evidence from the boot flash behind the unambiguous raw image range.
 // Success without a UID means the chip explicitly reports it as unsupported.
 // The caller must serialize against store selection changes.
-bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out);
+// A caller reading the format sector itself can prove identity independently of data I/O.
+bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out, bool check_read = true);
 
 #endif

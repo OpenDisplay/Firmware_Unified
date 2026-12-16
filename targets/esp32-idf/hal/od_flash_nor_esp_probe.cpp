@@ -5,7 +5,7 @@
 #include "esp_mac.h"
 #include "od_partition_esp.h"
 
-bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
+bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out, bool check_read)
 {
     if (out == nullptr) return false;
     *out = {};
@@ -23,7 +23,7 @@ bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
     }
 
     uint8_t byte;
-    if (esp_partition_read(partition, 0, &byte, sizeof byte) != ESP_OK) return false;
+    if (check_read && esp_partition_read(partition, 0, &byte, sizeof byte) != ESP_OK) return false;
 
     // ESP-IDF 5.5.4 returns NOT_SUPPORTED both for a missing capability (output untouched)
     // and for an empty RDUID response (output zero or all ones). Use distinct initial values

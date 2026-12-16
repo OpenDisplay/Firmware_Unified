@@ -2935,7 +2935,7 @@ bool od_hal_secret_erase(enum od_hal_secret_id) { return true; }
 
 #if OD_STORE_LEGACY_OWNER
 // The internal partition has no proof here unless a case gives it one.
-bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
+bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out, bool)
 {
     *out = {};
 #if OD_CAP_STORE_DISPLAY
