@@ -840,8 +840,14 @@ extern "C" bool od_claim_app_teardown_pending(void)
 
 extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
-    if (controller) s_claim_history = controller;
     s_claim_reservation = controller;
+    if (controller) {
+        s_claim_history = controller;
+        // Only an admitted START reserves the panel. Both playback deadlines
+        // belong to this loop, so stopping the runners also retires their ticks.
+        ledActionStop();
+        buzzerStopPlayback();
+    }
 }
 
 extern "C" bool od_claim_app_reserved(const struct od_bc_controller *controller)
@@ -1401,8 +1407,8 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // Silencing here rather than waiting means sleep is never delayed by an effect.
     //
     // Deep sleep ONLY: power-latch off deliberately plays a chirp on the way down.
-    buzzerStopForSleep();
-    ledStopForSleep();
+    buzzerStopPlayback();
+    ledActionStop();
     woke_from_deep_sleep = true; // Will be true on next boot
     ble.stopAdvertising();
     od_hal_delay_ms(200);

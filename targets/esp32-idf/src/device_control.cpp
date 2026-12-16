@@ -386,14 +386,6 @@ od_cmd_result_t handleLedActivate(const od_cmd_ctx_t *ctx, uint8_t* data, uint16
     return OD_CMD_OK;
 }
 
-void ledStopForSleep(void) {
-    // Sleep API, not teardown -- see buzzerStopForSleep(). The observable result is the same as
-    // the client having sent LED_STOP.
-    (void)od_led_stop(0, false);
-    s_led_running = false;
-    activeLedInstance = 0xFF;
-}
-
 od_cmd_result_t handleLedStop(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len) {
     const bool instance_given = (len >= 1);
     const uint8_t instance = instance_given ? data[0] : 0u;

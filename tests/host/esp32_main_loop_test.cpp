@@ -510,9 +510,9 @@ void initTouchInput() {}
 void processTouchInput() {}
 void touchPrepareForDeepSleep() {}
 void processLedFlash() {}
-void ledStopForSleep() {}
+void ledActionStop() {}
 void buzzerService() {}
-void buzzerStopForSleep() {}
+void buzzerStopPlayback() {}
 bool od_smp_upload_held() { return false; }
 bool od_ble_service_advertising(bool allowed) { CHECK(allowed); return true; }
 void serviceBleAuthAbuseDisconnect() {}

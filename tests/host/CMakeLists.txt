@@ -2447,6 +2447,20 @@ target_compile_options(od_esp32_sleep_hold_test PRIVATE -ffunction-sections -fda
 target_link_options(od_esp32_sleep_hold_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
 
+add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
+    ../../targets/esp32-idf/src/main.cpp ../../targets/esp32-idf/src/device_control.cpp
+    ../../targets/esp32-idf/src/buzzer_control.cpp ../../targets/esp32-idf/src/boot_screen.cpp
+    ../../shared/core/od_ble_claim_service.c ${OD_BLE_CLAIM_SOURCE}
+    ../../shared/core/od_led.c ../../shared/core/od_buzzer.c od_log_test_stub.c)
+target_include_directories(od_esp32_claim_indicators_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc)
+target_compile_definitions(od_esp32_claim_indicators_test PRIVATE DISABLE_USB_SERIAL
+    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_CAP_ACTION=1 OD_EPD_WITH_ASYNC=1 OD_DISPLAY_SHARED_BOOT_SINK=0)
+target_compile_options(od_esp32_claim_indicators_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_claim_indicators_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_claim_indicators COMMAND od_esp32_claim_indicators_test)
+
 add_executable(od_esp32_claim_sleep_test esp32_claim_sleep_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp
     ../../shared/core/od_deep_sleep.c ../../shared/core/od_config_tlv.c od_log_test_stub.c)
