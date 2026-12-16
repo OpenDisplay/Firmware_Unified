@@ -306,25 +306,29 @@ bool od_sec2_owner_config(const struct od_sec2_records *records,
 
 /* A lower generation must be durable before replacing a higher key.
  * Until that replacement succeeds the current owner still works at boot. */
-static bool floor_confirmed(uint16_t gen)
+static bool floor_confirmed(uint16_t gen, uint8_t required_flags)
 {
     struct od_sec2_records records;
     struct od_sec2_state_rec state;
     bool ok = od_sec2_owner_read(&records) && completed(records.key_status) &&
               records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &state) &&
-              state.key_gen == gen;
+              state.key_gen == gen && (state.flags & required_flags) == required_flags;
     wipe(&records, sizeof records);
     return ok;
 }
 
-static bool prepare_wrap(void)
+static bool prepare_wrap(bool release)
 {
     struct od_sec2_state_rec next = s.os2s;
     uint8_t record[OD_SEC2_OS2S_LEN];
+    /* Erase may land without a conclusive reply. The next boot must
+     * already know to reclaim raw copies, even if scrub is the last write. */
+    const uint8_t required = release ? OD_SEC2_OS2S_PURGE : 0u;
+    next.flags |= required;
     next.key_gen = 0;
     od_sec2_os2s_encode(&next, record);
     if (!writer_idle() || !od_hal_secret_write(OD_HAL_SECRET_STATE, record, sizeof record) ||
-        !floor_confirmed(0)) return false;
+        !floor_confirmed(0, required)) return false;
     /* History writes must preserve this floor even if publication is uncertain. */
     s.os2s = next;
     s.os2s_valid = true;
@@ -374,7 +378,7 @@ static bool migrate(const uint8_t key[16])
     const bool higher = s.os2s.key_gen > 1u;
     s.os2s.key_gen = 1u;
     s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
-    if (write_os2s() && (!higher || floor_confirmed(1u)) && writer_idle())
+    if (write_os2s() && (!higher || floor_confirmed(1u, 0u)) && writer_idle())
         (void)write_os2k(OD_SEC2_ORIGIN_LEGACY, 1u, key);
     if (!od_sec2_owner_read(&records) || !completed(records.key_status) ||
         !completed(records.state_status)) goto cleanup;
@@ -492,6 +496,14 @@ void od_sec2_owner_repair(void)
     od_sec2_app_rest_sync();
 }
 
+#if OD_STORE_SLIDESHOW
+static bool wrapped_release(void)
+{
+    return s.state == OD_SEC2_UNCLAIMED && s.os2s_valid && s.os2s.key_gen == 0 &&
+           (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u;
+}
+#endif
+
 bool od_sec2_owner_refresh(const struct od_sec2_records *records,
                            const struct SecurityConfig *sec, bool has_secrets)
 {
@@ -500,7 +512,13 @@ bool od_sec2_owner_refresh(const struct od_sec2_records *records,
         struct od_sec2_evidence result = od_sec2_evaluate(records, sec, has_secrets, NULL);
         return result.known && result.state == s.state;
     }
+#if OD_STORE_SLIDESHOW
+    const bool recovering = s.boot_uncertain;
+#endif
     struct od_sec2_evidence result = evaluate(records, sec, has_secrets, NULL, true);
+#if OD_STORE_SLIDESHOW
+    if (recovering && result.known && wrapped_release()) od_slideshow_sources_unclaim();
+#endif
     if (result.known) s.repair_marker = result.state == OD_SEC2_CLAIMED;
     return result.known;
 }
@@ -582,6 +600,10 @@ enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const 
     if (!has_secrets) goto cleanup;
 #endif
     (void)evaluate(&records, sec, *has_secrets, NULL, true);
+#if OD_STORE_SLIDESHOW
+    /* Navigation has not started yet, so only the stored preference needs clearing. */
+    if (wrapped_release()) (void)od_slideshow_sources_clear();
+#endif
     repair_state();
 cleanup:
     s.tick_ms = od_sec2_app_now_ms();
@@ -1378,7 +1400,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
             } else if (!od_slideshow_sources_prepare_rotation(s.u.k_new, gen)) {
                 err = OD_SEC_ERR_STORAGE_ERROR;
 #endif
-            } else if ((gen == 0 && !prepare_wrap()) ||
+            } else if ((gen == 0 && !prepare_wrap(false)) ||
                        (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.k_new) &&
                         (gen != 0 || !wrap_published(s.u.k_new, &uncertain)))) {
                 err = OD_SEC_ERR_STORAGE_ERROR;
@@ -1393,7 +1415,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
         }
     } else if (sub == OD_SEC2_KEY_UNCLAIM && body.n == 3u && body.p[1] == 0xA5u &&
                body.p[2] == 0x5Au) {
-        if ((gen == 0 && !prepare_wrap()) ||
+        if ((gen == 0 && !prepare_wrap(true)) ||
             !od_sec2_app_scrub() || (!od_hal_secret_erase(OD_HAL_SECRET_KEY) &&
                                      (gen != 0 || !wrap_published(NULL, &uncertain)))) {
             err = OD_SEC_ERR_STORAGE_ERROR;
@@ -1410,7 +1432,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
             /* 10.4a: the scrubbed secrets and the erased key leave the medium at the next boot */
             s.os2s.flags = (uint8_t)(s.os2s.flags | OD_SEC2_OS2S_PURGE);
         }
-        if (gen != 0 || after == UNCLAIMED) (void)write_os2s();
+        if (gen != 0) (void)write_os2s();
         OD_SEC2_TRACE_PAUSE(after == ROTATED ? "rotate step 3 (OS2S key_gen written)"
                                              : "unclaim (OS2S tombstone written)");
         teardown = true;

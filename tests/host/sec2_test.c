@@ -553,10 +553,15 @@ static void test_owner_evidence(void)
     CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
 }
 
+#if OD_STORE_SLIDESHOW
+#include "sec2_slideshow_test.inc"
+#endif
+
 #ifndef SEC2_CTR_SUITE
 static bool idle = true, io_failure, state_io, scan_failure, erase_io;
 static enum od_secret_status key_readback;
 static uint16_t state_readback;
+static bool hide_purge;
 static unsigned puts_count, revocations;
 static uint64_t storage_time;
 static uint32_t link_instance = 7;
@@ -577,7 +582,7 @@ enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *bu
     if (io_failure || (state_io && id == OD_HAL_SECRET_STATE)) return OD_SECRET_IO;
     if (id == OD_HAL_SECRET_KEY && erase_io && !g_secret[id].present) return OD_SECRET_IO;
     if (!g_secret[id].present) return OD_SECRET_MISSING;
-    if (id == OD_HAL_SECRET_STATE && state_readback) {
+    if (id == OD_HAL_SECRET_STATE && (state_readback || hide_purge)) {
         struct od_sec2_state_rec state = {.key_gen = state_readback};
         od_sec2_os2s_encode(&state, buf);
         return OD_SECRET_OK;
@@ -844,7 +849,10 @@ static void test_legacy_duplicates(void)
 
     CASE("published wrap survives a reported failure, history persistence and reboot");
     for (unsigned release = 0; release < 2; ++release) {
-        for (unsigned delayed = 0; delayed < 2; ++delayed) {
+        enum { IMMEDIATE, RECHECK, COLD_BOOT, RETAINED };
+        for (unsigned path = IMMEDIATE; path <= (release ? RETAINED : RECHECK); ++path) {
+            const bool delayed = path != IMMEDIATE;
+            struct od_security_boot_report report;
             if (release) {
                 setup(false);
                 legacy_config(false, 5);
@@ -861,6 +869,15 @@ static void test_legacy_duplicates(void)
             if (release) {
                 uint8_t p[] = { OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a }, r[256];
                 uint16_t rn;
+#if OD_STORE_SLIDESHOW
+                CHECK(od_slideshow_sources_set(&ordered) == 0);
+                g_slideshow_resets = 0;
+#endif
+                hide_purge = true;
+                CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
+                CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR);
+                CHECK(g_secret[0].present && od_sec2_session_live(&BLE));
+                hide_purge = false;
                 CHECK(od_cfg_policy_scrub());
                 erase_io = delayed;
                 CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
@@ -874,18 +891,46 @@ static void test_legacy_duplicates(void)
             g_secret_key_uncertain = false;
             erase_io = false;
             CHECK(!od_sec2_session_live(NULL) && !od_sec2_key_is(MASTER));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0);
+            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == release);
             if (delayed) {
                 CHECK(od_sec2_state() == OD_SEC2_LOCKED && !od_sec2_os2s_put(0, 1));
+#if OD_STORE_SLIDESHOW
+                if (release) CHECK(g_slideshow_len && !g_slideshow_resets);
+#endif
+                if (path == COLD_BOOT) {
+                    od_security_boot(NULL, true, false, &report);
+                    CHECK(report.purged && report.state == OD_SEC2_UNCLAIMED);
+#if OD_STORE_SLIDESHOW
+                    CHECK(!g_slideshow_len && !g_slideshow_resets);
+#endif
+                    continue;
+                }
+                if (path == RETAINED) put_os2k(OD_SEC2_ORIGIN_CLAIMED, UINT16_MAX, MASTER);
                 key_readback = OD_SECRET_OK;
                 struct od_bc_controller c = {.recheck = true};
                 od_bc_storage_pump(&c);
                 CHECK(!od_sec2_boot_uncertain());
+                if (path == RETAINED) {
+                    CHECK(od_sec2_key_is(MASTER));
+#if OD_STORE_SLIDESHOW
+                    expect_preference(&ordered);
+                    CHECK(!g_slideshow_resets && od_slideshow_sources_clear());
+#endif
+                    continue;
+                }
                 if (!release) od_cfg_policy_rest_sync();
             }
+#if OD_STORE_SLIDESHOW
+            if (release) CHECK(!g_slideshow_len && g_slideshow_resets == 1);
+#endif
             od_sec2_os2s_get(&state, NULL);
             CHECK(od_sec2_os2s_put(state.flags, 1));
             CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0 && state.short_boots == 1);
-            od_security_boot(NULL, !release, false, NULL);
+            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == release);
+            od_security_boot(NULL, !release, false, &report);
+            CHECK(report.purged == release);
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && !(state.flags & OD_SEC2_OS2S_PURGE));
             if (release) {
                 CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
             } else {
@@ -1654,10 +1699,6 @@ static void test_enter_dfu(void)
     CHECK(send_sealed(CMD_ENTER_DFU, NULL, 0u) == 1u && reply_is(ok, 3u));
     CHECK(g_hook_calls == 1u && g_hook_cmd == CMD_ENTER_DFU && g_hook_sealed);
 }
-
-#if OD_STORE_SLIDESHOW
-#include "sec2_slideshow_test.inc"
-#endif
 
 static void test_sec_key(void)
 {

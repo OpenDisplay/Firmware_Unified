@@ -4,6 +4,7 @@
 
 static uint8_t g_slideshow_record[64];
 static uint32_t g_slideshow_len;
+static unsigned g_slideshow_resets;
 static bool g_slideshow_read_fails, g_slideshow_erase_fails;
 
 int od_hal_nvs_slideshow_read(void *out, uint32_t len)
@@ -54,7 +55,7 @@ void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
                                       const od_slideshow_preference_t *next)
 {
     (void)previous;
-    (void)next;
+    if (next->mode == OD_SLIDESHOW_MODE_LEGACY) ++g_slideshow_resets;
 }
 
 
