@@ -70,6 +70,7 @@ struct scan {
     const uint8_t *base;
     uint32_t       last_end;        /* offset just past the last delivered body */
     uint32_t       insert_at;       /* header offset of the first packet with id > 0x27, or 0 */
+    const uint8_t *effective27;     /* last complete singleton, independent of rewrite capacity */
     uint8_t       *p27[4];          /* every 0x27 instance (singletons are not trusted) */
     uint8_t        n27;
     bool           too_many_27;
@@ -81,7 +82,7 @@ struct scan {
     bool           third_party;     /* a 0x02 with OD_FW_FLAG_THIRD_PARTY */
 };
 
-enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB, SCAN_STORED };
+enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB, SCAN_STORED, SCAN_REPAIR };
 
 static bool any_nonzero(const uint8_t *p, uint32_t n)
 {
@@ -196,6 +197,7 @@ static bool scan_cb(void *ctx, uint8_t id, od_span_t body)
         if (b[S27_ENABLED] != 0u || any_nonzero(b + S27_KEY, 16u)) {
             sc->key27 = true;
         }
+        sc->effective27 = b;
         if (sc->n27 < (uint8_t)(sizeof sc->p27 / sizeof sc->p27[0])) {
             sc->p27[sc->n27++] = b;
         } else {
@@ -220,9 +222,10 @@ static bool scan_blob(uint8_t *blob, uint32_t len, struct scan *sc, enum scan_mo
     sc->scrub = mode == SCAN_SCRUB;
     sc->last_end = OD_CFG_TLV_HEADER_LEN;
     r = od_config_tlv_walk(od_span_make(blob, len), scan_cb, sc, NULL, &unknown);
-    if (r != OD_CFG_TLV_OK || unknown || sc->too_many_27) return false;
+    if (r != OD_CFG_TLV_OK || unknown) return false;
+    if (sc->too_many_27 && mode != SCAN_RECORD && mode != SCAN_STORED) return false;
     /* The walker consumes burned legacy packets without a callback. */
-    if (mode == SCAN_RECORD || mode == SCAN_STORED) {
+    if (mode == SCAN_RECORD || mode == SCAN_STORED || mode == SCAN_REPAIR) {
         const uint32_t end = len - OD_CFG_TLV_CRC_LEN;
         while (sc->last_end < end) {
             if (end - sc->last_end < 2u) return false;
@@ -542,9 +545,9 @@ bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct Securit
     if (status != OD_CONFIG_STORE_OK) return status == OD_CONFIG_STORE_EMPTY;
     if (record) g.valid = od_hal_crypto_random(g.key, sizeof g.key) == OD_HAL_CRYPTO_OK;
     bool complete = scan_blob(blob, len, &sc, record ? SCAN_RECORD : SCAN_STORED);
-    if (security && sc.n27) {
+    if (security && sc.effective27) {
         /* Match the parser's last singleton, even if its startup read failed. */
-        *security = (const struct SecurityConfig *)sc.p27[sc.n27 - 1u];
+        *security = (const struct SecurityConfig *)sc.effective27;
     }
     *secrets = sc.secret;
     return complete;
@@ -662,7 +665,7 @@ void od_cfg_policy_rest_sync(void)
         }
         return;
     }
-    if (!scan_blob(blob, len, &sc, SCAN_STORED)) {
+    if (!scan_blob(blob, len, &sc, SCAN_REPAIR)) {
         return;   /* a record this firmware cannot walk is not rewritten in place */
     }
     crc_was_ok = crc_ok(blob, len);

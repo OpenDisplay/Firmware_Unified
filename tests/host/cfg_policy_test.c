@@ -384,6 +384,29 @@ static void test_branches(void)
     uint8_t pk[600], b[700], got[OD_CONFIG_MAX_SIZE];
     uint32_t n, gn;
 
+    CASE("ownership reads the last singleton and all secrets beyond the rewrite cap");
+    reset_all();
+    n = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        n += pkt27(pk + n, 0, NULL, 0, 0xff, i == 4 ? OD_SEC27_AT_REST_SEC2 : 0);
+    }
+    n += pkt26(pk + n, 1);
+    gn = frame_blob(pk, n, b);
+    store_blob(b, gn);
+    const struct SecurityConfig *last = NULL;
+    bool found;
+    CHECK(od_cfg_policy_scan_secrets(false, &found, &last) && found);
+    CHECK(last && last->reserved[0] == OD_SEC27_AT_REST_SEC2);
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1, K1);
+    boot();
+    od_cfg_policy_rest_sync();
+    CHECK(stored(got) == gn && memcmp(got, b, gn) == 0);
+    CHECK(save(b, gn) == OD_ERR_CONFIG_WRITE_FAILED);
+    pk[n++] = 0;
+    gn = frame_blob(pk, n, b);
+    store_blob(b, gn);
+    CHECK(!od_cfg_policy_scan_secrets(true, &found, &last));
+
     CASE("unclaimed: a planted SEC2 marker is stored as 0 (no remote path to LOCKED)");
     reset_all();
     boot();
