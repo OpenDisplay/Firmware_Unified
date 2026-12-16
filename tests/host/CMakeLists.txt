@@ -1352,6 +1352,10 @@ add_executable(od_esp32_secret_test esp32_secret_test.c ../../targets/esp32-idf/
 target_include_directories(od_esp32_secret_test PRIVATE fake_esp32 ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME esp32_secret COMMAND od_esp32_secret_test)
 
+add_executable(od_nordic_secret_test nordic_secret_test.c ../../targets/nordic-zephyr/src/od_hal_secret.c)
+target_include_directories(od_nordic_secret_test PRIVATE fake_nordic_records ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nordic_secret COMMAND od_nordic_secret_test)
+
 add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
