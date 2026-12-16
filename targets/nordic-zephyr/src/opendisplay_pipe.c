@@ -44,10 +44,7 @@ uint32_t od_pipe_conn_gen(void)
 /* BT RX thread: copy into the queue only, no command processing here. */
 void opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, bool write_cmd)
 {
-  /* write_cmd is not carried into the ring: on_pipe_write() has always (void)'d it, so a per-frame
-   * field for it would be storage for a value nothing reads. Write-command vs write-request is a
-   * transport distinction the protocol does not act on. */
-  (void)write_cmd;
+  if (write_cmd && len >= 2 && !data[0] && data[1] == CMD_SEC_AUTH) return;
   /* The connection generation IS the frame's identity, and it travels with the frame rather than
    * being re-read at dispatch: a frame queued by a closed connection must not run against whoever
    * inherited the link. Same role as ESP32's packed owner word. */

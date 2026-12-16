@@ -1,22 +1,19 @@
-/* od_sec2.c -- see od_sec2.h; docs/SECURITY_V2.md is the specification.
+/* od_sec2.c -- see od_sec2.h; docs/SECURITY_V3.md is the specification.
  *
  * RAM: one static struct. The pending union holds exactly either
  * a handshake (Ta scratch, the expected client tag, the device tag, sid) or a rotation (K_new).
  * Record keys never sit here: a handshake installs them in HAL slots 0/1 at HELLO, and the
  * session only becomes live at FINISH.
  *
- * The 82-byte message buffer serves both directions: a request is reassembled into it, the reply
- * body is built over it, and the dispatcher defers the next SEC_AUTH frame until that
- * reply has left (od_sec2_tx_active), because BG22 has only two TX slots per dispatch and a
- * reply at ATT MTU 23 is up to six notifications.
+ * The claim controller borrows the body buffer under its exclusive reservation.
  */
 #include "od_sec2.h"
 #if OD_CAP_BLE_CLAIM
 #include "od_ble_claim_runtime.h"
 #include "od_cfg_policy.h"
-#else
-#define od_bc_verifying() false
-#define od_bc_finish(success) false
+#endif
+#if !OD_CAP_BLE_CLAIM_V2
+#define od_bc_candidate() NULL
 #endif
 #include "od_slideshow_sources.h"
 
@@ -36,7 +33,7 @@
 OD_STATIC_ASSERT(OD_HAL_CRYPTO_KEY_SLOTS >= 2u, "SEC2 needs one CCM slot per direction");
 
 /* Transcript layout (sections 8.2, 9.3): prefix || 0x02 || dflags || uid || Qc || Qd || Nc || Nd.
- * Offsets are relative to the end of the prefix: 9 bytes for Tc, 8 for Ta. */
+ * Offsets are relative to the end of the prefix: 8 bytes for Ta. */
 #define T_VER    0u
 #define T_DFLAGS 1u
 #define T_UID    2u
@@ -45,9 +42,7 @@ OD_STATIC_ASSERT(OD_HAL_CRYPTO_KEY_SLOTS >= 2u, "SEC2 needs one CCM slot per dir
 #define T_NC     138u
 #define T_ND     154u
 #define T_TAIL   170u
-#define TC_PFX   9u
 #define TA_PFX   8u
-OD_STATIC_ASSERT(TC_PFX + T_TAIL == OD_SEC2_TC_LEN, "Tc layout");
 OD_STATIC_ASSERT(TA_PFX + T_TAIL == OD_SEC2_TA_LEN, "Ta layout");
 
 enum pstep {
@@ -55,15 +50,6 @@ enum pstep {
     P_AUTH_HELLOED,
     P_ROTATE
 };
-
-/* Fragment framing: [00][cmd_lo][sub][frag][chunk] (section 3.3). */
-#define FRAG_HDR  4u
-#define FRAG_LAST 0x80u
-#define FRAG_IDX  0x7Fu
-#define FRAG_MAX_MIN 20u
-#define FRAG_MAX_MAX 244u
-
-#define NO_REPLY 0xFFu   /* internal: the fragment was absorbed, nothing to send */
 
 static struct {
     enum od_sec2_state state;
@@ -90,31 +76,17 @@ static struct {
     uint8_t    pstep;
     uint32_t   p_ms;
     od_reply_t p_rp;
-    uint8_t    frag_max;
     union {
         uint8_t k_new[16];
         struct {
-            uint8_t ta[OD_SEC2_TC_LEN];   /* Ta is built here; 178 used */
+            uint8_t ta[OD_SEC2_TA_LEN];
             uint8_t exp_c[16];
             uint8_t tag_d[16];
             uint8_t sid[16];
         } a;
     } u;
 
-    /* reassembly (rx) and fragment output (tx) over buf */
-    bool       rx;
-    uint16_t   rx_cmd;
-    uint8_t    rx_sub;
-    uint8_t    rx_next;
-    uint8_t    rx_need;
-    uint32_t   rx_ms;
-    bool       tx;
-    od_reply_t tx_rp;
-    uint8_t    tx_cmd;
-    uint8_t    tx_sub;
-    uint8_t    tx_idx;
-    uint8_t    tx_off;
-    uint8_t    len;               /* bytes in buf: received so far, or reply body length */
+    uint8_t    len;
     uint8_t    buf[OD_SEC2_BODY_MAX];
 
     /* handshake-start rate limiter (section 8.7): uptimes of the last 10 counted events */
@@ -230,13 +202,12 @@ static void set_key(uint8_t origin, uint16_t gen, const uint8_t key[16])
 
 static bool rate_allows(uint32_t now)
 {
-    return od_bc_verifying() || s.ring_n < OD_SEC2_RATE_EVENTS ||
+    return s.ring_n < OD_SEC2_RATE_EVENTS ||
            (uint32_t)(now - s.ring[s.ring_head]) >= OD_SEC2_RATE_WINDOW_MS;
 }
 
 static void rate_count(uint32_t now)
 {
-    if (od_bc_verifying()) return;
     s.ring[s.ring_head] = now;
     s.ring_head = (uint8_t)((s.ring_head + 1u) % OD_SEC2_RATE_EVENTS);
     if (s.ring_n < OD_SEC2_RATE_EVENTS) {
@@ -875,8 +846,6 @@ void od_sec2_disconnect(void)
 #endif
     od_sec2_teardown();
     clear_pending(true);
-    s.rx = false;
-    s.tx = false;
     s.len = 0u;
 }
 
@@ -889,9 +858,6 @@ static void stall_check(uint32_t now)
     if (gap > OD_SEC2_STALL_MS) {
         if (s.pstep != P_NONE) {
             s.p_ms += gap;
-        }
-        if (s.rx) {
-            s.rx_ms += gap;
         }
     }
     s.tick_ms = now;
@@ -988,70 +954,23 @@ enum od_sec2_seal od_sec2_seal(od_span_t frame, uint8_t *out, size_t out_cap, ui
     return OD_SEC2_SEAL_OK;
 }
 
-/* -------------------------------------------------------------------- fragment output --- */
-
-static od_txq_status_t emit_fragment(od_tx_reservation_t *r)
-{
-    uint8_t f[FRAG_HDR + FRAG_MAX_MAX];
-    const uint8_t room = (uint8_t)(s.frag_max - FRAG_HDR);
-    const uint8_t left = (uint8_t)(s.len - s.tx_off);
-    const uint8_t take = (left < room) ? left : room;
-    const bool last = take == left;
-    od_txq_status_t rc;
-
-    f[0] = RESP_ACK;
-    f[1] = s.tx_cmd;
-    f[2] = s.tx_sub;
-    f[3] = (uint8_t)(s.tx_idx | (last ? FRAG_LAST : 0u));
-    memcpy(&f[FRAG_HDR], &s.buf[s.tx_off], take);
-    rc = od_reply_plain(r, &s.tx_rp, f, (uint16_t)(FRAG_HDR + take));
-    if (rc != OD_TXQ_OK) {
-        return rc;
-    }
-    s.tx_off = (uint8_t)(s.tx_off + take);
-    s.tx_idx++;
-    if (last) {
-        s.tx = false;
-        s.len = 0u;
-    }
-    return OD_TXQ_OK;
-}
-
 void od_sec2_pump(void)
 {
-    od_tx_reservation_t r;
-    od_txq_status_t rc;
-
+    stall_check(od_sec2_app_now_ms());
 #if OD_CAP_BLE_CLAIM
     od_bc_runtime_pump();
 #endif
-    stall_check(od_sec2_app_now_ms());
-    if (!s.tx || od_txq_reserve(1u, &r) != OD_TXQ_OK) {
-        return;
-    }
-    rc = emit_fragment(&r);
-    od_txq_release(&r);
-    if (rc != OD_TXQ_OK && rc != OD_TXQ_FULL) {
-        s.tx = false;                     /* the peer is gone: the reply cannot complete */
-    }
+}
+
+uint16_t od_sec2_owner_generation(void)
+{
+    return s.os2s_valid ? s.os2s.key_gen : 0;
 }
 
 od_mut_span_t od_sec2_claim_buffer(void)
 {
-    if (s.rx || s.tx || s.live || s.pstep != P_NONE)
-        return od_mut_span_make(NULL, 0);
+    if (s.live || s.pstep != P_NONE) return od_mut_span_make(NULL, 0);
     return od_mut_span_make(s.buf, sizeof s.buf);
-}
-
-bool od_sec2_auth_busy(void)
-{
-    return s.tx || s.rx || s.pstep != P_NONE || od_sec2_app_display_busy() ||
-           !rate_allows(od_sec2_app_now_ms());
-}
-
-bool od_sec2_tx_active(void)
-{
-    return s.tx;
 }
 
 static void reply_error(od_tx_reservation_t *r, const od_reply_t *rp, uint8_t cmd_lo,
@@ -1068,35 +987,20 @@ static void reply_error(od_tx_reservation_t *r, const od_reply_t *rp, uint8_t cm
 
 /* -------------------------------------------------------------------------------- auth --- */
 
-static uint8_t body_len(uint16_t cmd, uint8_t sub)
-{
-    static const uint8_t auth[2] = { 82u, 16u };
-
-    if (cmd == CMD_SEC_AUTH && sub >= 1u && sub <= 2u) {
-        return auth[sub - 1u];
-    }
-    return NO_REPLY;
-}
-
-/* ------------------------------------------------------------------------------- auth --- */
-
 static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
 {
     uint8_t *const ta = s.u.a.ta;
     uint8_t *const t = ta + TA_PFX;
-    uint8_t frag_max = s.buf[1];
+    const uint8_t *candidate = od_bc_candidate();
     uint8_t z[32];
     uint8_t k[16];
     enum od_hal_crypto_status cs;
 
-    if (s.buf[0] != OD_SEC2_VERSION || frag_max < FRAG_MAX_MIN || frag_max > FRAG_MAX_MAX) {
-        clear_pending(true);
-        return OD_SEC_ERR_MALFORMED;
+    if (!candidate) {
+        if (!rate_allows(now)) return OD_SEC_ERR_RATE_LIMITED;
+        rate_count(now);
+        if (od_sec2_app_display_busy()) return OD_SEC_ERR_BUSY;
     }
-    if (!rate_allows(now)) {
-        return OD_SEC_ERR_RATE_LIMITED;
-    }
-    rate_count(now);
     od_sec2_teardown();                   /* a HELLO replaces the live session */
     clear_pending(true);
     if (!od_sec2_point_valid(&s.buf[2])) {
@@ -1104,9 +1008,15 @@ static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
     }
     memcpy(ta, "OD2/auth", TA_PFX);
     t[T_VER] = OD_SEC2_VERSION;
-    t[T_DFLAGS] = (uint8_t)(base_dflags() |
-                            (s.origin == OD_SEC2_ORIGIN_LEGACY ? OD_SEC2_DFLAG_KEY_LEGACY : 0u));
+    t[T_DFLAGS] = (uint8_t)(base_dflags() | (candidate ? OD_SEC2_DFLAG_INSTALL : 0u) |
+                            (!candidate && s.origin == OD_SEC2_ORIGIN_LEGACY ? OD_SEC2_DFLAG_KEY_LEGACY : 0u));
     od_sec2_app_uid(&t[T_UID]);
+#if OD_CAP_BLE_CLAIM_V2
+    if (candidate && !od_bc_uid_matches(&t[T_UID])) {
+        clear_pending(true);
+        return OD_SEC_ERR_BAD_STATE;
+    }
+#endif
     memcpy(&t[T_QC], &s.buf[2], OD_SEC2_POINT_LEN);
     memcpy(&t[T_NC], &s.buf[66], 16u);
 
@@ -1118,7 +1028,7 @@ static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
         cs = od_hal_crypto_ecdh_agree(&t[T_QC], z);
     }
     if (cs == OD_HAL_CRYPTO_OK) {
-        cs = od_sec2_kdf(s.k_dev, "OD2/k-ext", &t[T_UID], 8u, k);
+        cs = od_sec2_kdf(candidate ? candidate : s.k_dev, "OD2/k-ext", &t[T_UID], 8u, k);
     }
     if (cs == OD_HAL_CRYPTO_OK) {
         cs = od_sec2_extract(k, z, k);    /* k becomes PRK_auth */
@@ -1142,9 +1052,8 @@ static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
     s.buf[0] = t[T_DFLAGS];
     memcpy(&s.buf[1], &t[T_QD], OD_SEC2_POINT_LEN);
     memcpy(&s.buf[65], &t[T_ND], 16u);
-    wipe(ta, OD_SEC2_TC_LEN);             /* keep only the tags and sid */
+    wipe(ta, OD_SEC2_TA_LEN);             /* keep only the tags and sid */
     s.len = 81u;
-    s.frag_max = frag_max;
     s.p_ms = now;
     s.p_rp = *rp;
     return 0u;
@@ -1152,29 +1061,52 @@ static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
 
 static uint8_t auth_finish(const od_reply_t *rp, uint32_t now)
 {
-    uint16_t to;
-
     if ((uint32_t)(now - s.p_ms) > OD_SEC2_HELLO_TO_FINISH_MS) {
         clear_pending(true);
         return OD_SEC_ERR_EXPIRED;
     }
     if (!ct_equal(s.buf, s.u.a.exp_c, 16u)) {
-        rate_count(now);
+        if (!od_bc_candidate()) rate_count(now);
         clear_pending(true);
         return OD_SEC_ERR_AUTH_FAILED;
     }
-    if (od_bc_verifying() && !od_bc_finish(true)) {
-        clear_pending(true);
-        return OD_SEC_ERR_EXPIRED;
+#if OD_CAP_BLE_CLAIM_V2
+    if (od_bc_candidate()) {
+        if (!od_bc_accept()) return OD_SEC_ERR_EXPIRED;
+        wipe(s.u.a.exp_c, sizeof s.u.a.exp_c);
+        return 0;
     }
+#endif
     session_open(rp, s.u.a.sid, now);
-    memcpy(s.buf, s.u.a.tag_d, 16u);
-    to = timeout_s();
-    s.buf[16] = (uint8_t)to;
-    s.buf[17] = (uint8_t)(to >> 8);
+    od_sec2_install_reply(s.buf);
     s.len = 18u;
     clear_pending(false);
     return 0u;
+}
+
+void od_sec2_install_reply(uint8_t out[18])
+{
+    uint16_t to = timeout_s();
+    memcpy(out, s.u.a.tag_d, 16u);
+    out[16] = (uint8_t)to;
+    out[17] = (uint8_t)(to >> 8);
+}
+
+void od_sec2_install_hello_sent(void)
+{
+    s.p_ms = od_sec2_app_now_ms();
+}
+
+bool od_sec2_install_expired(void)
+{
+    return s.pstep == P_AUTH_HELLOED &&
+           od_sec2_app_now_ms() - s.p_ms > OD_SEC2_HELLO_TO_FINISH_MS;
+}
+
+void od_sec2_install_open(void)
+{
+    session_open(&s.p_rp, s.u.a.sid, od_sec2_app_now_ms());
+    clear_pending(false);
 }
 
 /* ------------------------------------------------------------------- command handling --- */
@@ -1215,78 +1147,10 @@ static void reply_status(od_tx_reservation_t *r, const od_reply_t *rp)
     f[16] = (uint8_t)(to >> 8);
     f[17] = df;
     f[18] = 0u;
+#if OD_CAP_BLE_CLAIM_V2
+    od_bc_status(rp, f);
+#endif
     (void)od_reply_plain(r, rp, f, sizeof f);
-}
-
-/* The state-level refusals of sections 8.7 / 9.3, before any reassembly. */
-static uint8_t state_check(const od_reply_t *rp, uint16_t cmd, uint8_t sub)
-{
-    (void)rp; (void)sub;
-
-    if (s.state == OD_SEC2_LOCKED) {
-        return OD_SEC_ERR_LOCKED;
-    }
-    if (cmd == CMD_SEC_AUTH) {
-        return (s.state == OD_SEC2_CLAIMED) ? 0u : OD_SEC_ERR_NOT_CLAIMED;
-    }
-    return OD_SEC_ERR_NOT_IN_CLAIM_MODE;
-}
-
-/* Append one fragment. NO_REPLY while the message is incomplete, 0 when it is, else MALFORMED. */
-static uint8_t reassemble(uint16_t cmd, uint8_t sub, uint8_t frag, od_span_t chunk, uint32_t now)
-{
-    const uint8_t idx = (uint8_t)(frag & FRAG_IDX);
-    const bool last = (frag & FRAG_LAST) != 0u;
-
-    if (s.rx && (uint32_t)(now - s.rx_ms) > OD_SEC2_FRAGMENT_GAP_MS) {
-        s.rx = false;                     /* abandoned: discarded without a reply */
-    }
-    if (!s.rx) {
-        if (idx != 0u || body_len(cmd, sub) == NO_REPLY) {
-            return OD_SEC_ERR_MALFORMED;
-        }
-        s.rx = true;
-        s.rx_cmd = cmd;
-        s.rx_sub = sub;
-        s.rx_next = 0u;
-        s.rx_need = body_len(cmd, sub);
-        s.len = 0u;
-    } else if (cmd != s.rx_cmd || sub != s.rx_sub || idx != s.rx_next) {
-        s.rx = false;
-        return OD_SEC_ERR_MALFORMED;
-    }
-    if ((!last && (chunk.n == 0u || idx == FRAG_IDX)) || s.len + chunk.n > s.rx_need) {
-        s.rx = false;
-        return OD_SEC_ERR_MALFORMED;
-    }
-    if (chunk.n != 0u) {
-        memcpy(&s.buf[s.len], chunk.p, chunk.n);
-    }
-    s.len = (uint8_t)(s.len + chunk.n);
-    s.rx_next++;
-    s.rx_ms = now;
-    if (!last) {
-        return NO_REPLY;
-    }
-    s.rx = false;
-    return (s.len == s.rx_need) ? 0u : OD_SEC_ERR_MALFORMED;
-}
-
-static uint8_t process(const od_reply_t *rp, uint16_t cmd, uint8_t sub, uint32_t now)
-{
-    const bool owner = od_reply_same(rp, &s.p_rp);
-
-    if (cmd == CMD_SEC_AUTH) {
-        if (sub == OD_SEC2_AUTH_HELLO) {
-            return auth_hello(rp, now);
-        }
-        if (s.pstep != P_AUTH_HELLOED || !owner) {
-            clear_pending(true);
-            return OD_SEC_ERR_BAD_STATE;
-        }
-        return auth_finish(rp, now);
-    }
-    return OD_SEC_ERR_NOT_IN_CLAIM_MODE;
 }
 
 od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp, uint16_t cmd,
@@ -1306,63 +1170,60 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
         return OD_FRAME_AUTH_CONTROL;
     }
     if (cmd == CMD_SEC_STATUS) {
+        if (body.n) {
+            reply_error(r, rp, cmd_lo, 0, OD_SEC_ERR_MALFORMED);
+            return OD_FRAME_AUTH_CONTROL;
+        }
         reply_status(r, rp);
         return OD_FRAME_DISCOVERY;
     }
     stall_check(now);
+    const bool install = od_bc_candidate() != NULL;
+    const bool hello = sub == OD_SEC2_AUTH_HELLO;
+    const struct od_sec2_link link = od_sec2_app_link(rp->tag);
     if (rp->origin != OD_ORIGIN_BLE) {
         err = OD_SEC_ERR_WRONG_TRANSPORT;
-    } else if (body.n < 2u) {
+    } else if (link.mtu < OD_SEC2_AUTH_MTU_MIN || link.write < OD_SEC2_AUTH_WRITE_MIN ||
+               link.notify < OD_SEC2_AUTH_NOTIFY_MIN) {
+        clear_pending(true);
+        if (link.notify < 4) {
+            od_sec2_app_close(rp->tag);
+            return OD_FRAME_AUTH_CONTROL;
+        }
+        err = OD_SEC_ERR_UNSUPPORTED;
+    } else if ((!hello && sub != OD_SEC2_AUTH_FINISH) ||
+               body.n != (hello ? 84u : 18u) || body.p[1] != 0x80 ||
+               (hello && (body.p[2] != OD_SEC2_VERSION || body.p[3] < OD_SEC2_AUTH_CEILING_MIN ||
+                          body.p[3] > OD_SEC2_AUTH_CEILING_MAX))) {
         err = OD_SEC_ERR_MALFORMED;
+        clear_pending(true);
+    } else if (!install && s.state != OD_SEC2_CLAIMED) {
+        err = s.state == OD_SEC2_LOCKED ? OD_SEC_ERR_LOCKED : OD_SEC_ERR_NOT_CLAIMED;
+    } else if (install && od_sec2_install_expired()) {
+        err = OD_SEC_ERR_EXPIRED;
+        clear_pending(true);
+    } else if (install && hello && s.pstep == P_AUTH_HELLOED) {
+        err = OD_SEC_ERR_BUSY;
+    } else if (!hello && (s.pstep != P_AUTH_HELLOED || !od_reply_same(rp, &s.p_rp))) {
+        err = OD_SEC_ERR_BAD_STATE;
     } else {
-        err = state_check(rp, cmd, sub);
-        if (err == 0u && (body.p[1] & FRAG_IDX) == 0u && sub == OD_SEC2_AUTH_HELLO &&
-            !od_bc_verifying() && od_sec2_app_display_busy()) {
-            /* A pass is running or queued: say so
-             * now rather than answer after it. Nothing pending is touched, but the start counts
-             * in the rate limiter (section 8.7): a BUSY answer is still a handshake start a peer
-             * can repeat, and a full ring answers RATE_LIMITED here as it would after the pass. */
-            if (!rate_allows(now)) {
-                err = OD_SEC_ERR_RATE_LIMITED;
-            } else {
-                rate_count(now);
-                err = OD_SEC_ERR_BUSY;
-            }
-        }
-        if (err == 0u) {
-            err = reassemble(cmd, sub, body.p[1], od_span_drop(body, 2u), now);
-            if (err == OD_SEC_ERR_MALFORMED) {
-                clear_pending(true);
-            } else if (err == 0u) {
-                err = process(rp, cmd, sub, now);
-                if (err == 0u) {
-                    s.tx = true;
-                    s.tx_rp = *rp;
-                    s.tx_cmd = cmd_lo;
-                    s.tx_sub = sub;
-                    s.tx_idx = 0u;
-                    s.tx_off = 0u;
-                    if (s.frag_max < FRAG_MAX_MIN) {
-                        s.frag_max = FRAG_MAX_MIN;
-                    }
-                    if (emit_fragment(r) != OD_TXQ_OK) {
-                        s.tx = false;
-                    }
-                    return s.live ? OD_FRAME_AUTH_ESTABLISHED : OD_FRAME_AUTH_CONTROL;
-                }
-            }
-        }
+        memcpy(s.buf, body.p + 2, body.n - 2);
+        err = hello ? auth_hello(rp, now) : auth_finish(rp, now);
     }
-    if (err != NO_REPLY) {
-        if (cmd == CMD_SEC_AUTH && od_bc_verifying()) {
-            (void)od_bc_finish(false);
-            clear_pending(true);
-            s.rx = false;
-        }
-        s.len = 0u;
+#if OD_CAP_BLE_CLAIM_V2
+    if (install) {
+        if (err || hello) od_bc_auth_reply(sub, s.buf, err ? 0 : s.len, err);
+        return OD_FRAME_AUTH_CONTROL;
+    }
+#endif
+    if (err) {
         reply_error(r, rp, cmd_lo, sub, err);
+        return OD_FRAME_AUTH_CONTROL;
     }
-    return OD_FRAME_AUTH_CONTROL;
+    uint8_t f[85] = {RESP_ACK, CMD_SEC_AUTH, sub, 0x80};
+    memcpy(f + 4, s.buf, s.len);
+    (void)od_reply_plain(r, rp, f, 4 + s.len);
+    return s.live ? OD_FRAME_AUTH_ESTABLISHED : OD_FRAME_AUTH_CONTROL;
 }
 
 /* ------------------------------------------------------------------------------ SEC_KEY --- */

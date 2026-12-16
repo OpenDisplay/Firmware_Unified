@@ -15,6 +15,7 @@
 #include "od_hal_radio.h"
 #include "od_hal_time.h"
 #include "od_sec2.h"
+#include "od_sec2_app.h"
 #include "od_span.h"
 #include "od_txq.h"
 
@@ -204,6 +205,8 @@ static int od_write_cb(void *p)
     if (!s.connected || len < 2u || len > OD_BLE_MTU) {
         return 0;
     }
+    const uint8_t *value = &req->value;
+    if (req->opcode != 0x12 && !value[0] && value[1] == CMD_SEC_AUTH) return 0;
     if (s.rx_count == RXQ_SLOTS) {
         s.rx_dropped++;
         return 0;
@@ -499,7 +502,7 @@ static void drain_rx(void)
         od_reply_t rp;
         od_frame_outcome_t outcome;
 
-        if (od_config_read_active() || od_sec2_tx_active() || od_txq_depth() != 0u) {
+        if (od_config_read_active() || od_txq_depth() != 0u) {
             return;
         }
         rp.origin = OD_ORIGIN_BLE;
@@ -591,7 +594,7 @@ bool od_tlsr_ble_idle(void)
     const enum od_tlsr_ota_state ota = od_tlsr_ota_state();
 
     return s.rx_count == 0u && !s.closed_pending && s.ota_reply_len == 0u &&
-           od_txq_depth() == 0u && !od_config_read_active() && !od_sec2_tx_active() &&
+           od_txq_depth() == 0u && !od_config_read_active() &&
            ota != OD_TLSR_OTA_ERASING && ota != OD_TLSR_OTA_VERIFYING &&
            ota != OD_TLSR_OTA_INSTALLING;
 }
@@ -633,4 +636,16 @@ void od_claim_app_rebase(uint32_t instance, uint64_t released)
 void od_tlsr_ble_power(bool app_idle)
 {
     pm_set(!s_claim_reservation && app_idle && od_tlsr_ble_idle());
+}
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+    if (!s.connected || tag != s.epoch || !(s_od_ccc[0] & 1))
+        return (struct od_sec2_link){0};
+    return (struct od_sec2_link){blc_att_getEffectiveMtuSize(BLS_CONN_HANDLE), 244, 244};
+}
+
+void od_sec2_app_close(uint32_t tag)
+{
+    od_tlsr_ble_close(tag);
 }

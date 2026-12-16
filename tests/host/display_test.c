@@ -971,7 +971,7 @@ static void claim_panel(void)
     store_commit();
     struct od_bc_snapshot s = {0};
     od_claim_app_panel_snapshot(&s);
-    CHECK(s.drawable && s.configured && !s.busy && !s.overlap);
+    CHECK(s.drawable && s.configured && !s.busy);
     g_disp->frame_scan = 0x80;
     od_claim_app_panel_snapshot(&s);
     CHECK(!s.drawable);

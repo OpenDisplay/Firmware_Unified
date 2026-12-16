@@ -74,8 +74,6 @@ void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
     if (draw.epd) s->busy = true;
     s->drawable = inspect(s, &bufs, &cfg, &epd, NULL);
     s->config_id = od_config_store_generation();
-    s->overlap = false;
-    s->draw_max_ms = s->cleanup_ms = 60000;
 }
 
 od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)

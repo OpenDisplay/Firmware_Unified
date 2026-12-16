@@ -111,6 +111,7 @@ static void authenticate(void)
 {
     const od_reply_t rp = { OD_ORIGIN_BLE, opendisplay_pipe_connection_tag() };
 
+    exchange_mtu(7u, 89u);
     (void)od_sec2_boot(&g_sec);
     sec2c_init(&C, MASTER, UID);
     fake_silabs_sent_n = 0u;
@@ -894,6 +895,12 @@ static void test_reconnect_after_config_write(void)
         const od_reply_t rp8 = { OD_ORIGIN_BLE, opendisplay_pipe_connection_tag() };
         g_pop = fake_silabs_sent_n;
         sec2c_init(&C, MASTER, UID);
+        CHECK(sec2c_auth(&C, &rp8) == OD_SEC_ERR_UNSUPPORTED);
+        exchange_mtu(7u, 247u);
+        CHECK(sec2c_auth(&C, &rp8) == OD_SEC_ERR_UNSUPPORTED);
+        exchange_mtu(8u, 88u);
+        CHECK(sec2c_auth(&C, &rp8) == OD_SEC_ERR_UNSUPPORTED);
+        exchange_mtu(8u, 89u);
         CHECK(sec2c_auth(&C, &rp8) == 0);
         CHECK(od_sec2_session_live(&rp8));
     }

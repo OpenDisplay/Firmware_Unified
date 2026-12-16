@@ -1,5 +1,6 @@
 /* BG22 transport binding for shared dispatch/session/egress. */
 
+#include "od_sec2_app.h"
 #include "opendisplay_pipe.h"
 #include "od_diag.h"
 
@@ -36,6 +37,8 @@ static uint16_t s_attr;
 static uint8_t s_connection = 0xFFu;
 static uint32_t s_connection_epoch;
 static bool s_notify;
+static uint16_t s_mtu;
+
 static bool s_tx_report_ok = true;
 static bool s_tx_report_warned;
 static uint32_t s_hold_started_ms;
@@ -45,6 +48,18 @@ static bool s_read_active;
 static uint8_t s_auth_abuse;
 
 void od_cmd_silabs_reset(void);
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+  if (!s_notify || s_connection == 0xFFu || tag != s_connection_epoch)
+    return (struct od_sec2_link){0};
+  return (struct od_sec2_link){s_mtu, 244, 244};
+}
+
+void od_sec2_app_close(uint32_t tag)
+{
+  opendisplay_pipe_close_tag(tag);
+}
 
 static uint32_t now_ms(void)
 {
@@ -181,7 +196,7 @@ bool sl_bt_can_process_event(uint32_t len)
 {
   bool held;
   (void)len;
-  held = od_config_read_active() || od_sec2_tx_active() || od_txq_depth() != 0u;
+  held = od_config_read_active() || od_txq_depth() != 0u;
   if (held && !s_hold_active) {
     s_hold_started_ms = now_ms();
     s_hold_active = true;
@@ -238,15 +253,15 @@ void opendisplay_pipe_handle_gatt_event(sl_bt_msg_t *evt)
   switch (SL_BT_MSG_ID(evt->header)) {
   case sl_bt_evt_connection_opened_id:
     s_connection = evt->data.evt_connection_opened.connection;
+    s_mtu = 23;
     s_connection_epoch++;
     if (s_connection_epoch == 0u) s_connection_epoch = 1u;
     s_notify = false;
     s_auth_abuse = 0u;
     break;
   case sl_bt_evt_gatt_mtu_exchanged_id:
-    /* Diagnostic only. The stack enforces the bound on every send; recording the negotiated value
-     * is what lets a field log distinguish "peer negotiated small" from "device refused". */
     if (evt->data.evt_gatt_mtu_exchanged.connection == s_connection) {
+      s_mtu = evt->data.evt_gatt_mtu_exchanged.mtu;
       OD_DIAG("[OD] ATT MTU negotiated=%u (value max=%u)\r\n",
              (unsigned)evt->data.evt_gatt_mtu_exchanged.mtu,
              (unsigned)(evt->data.evt_gatt_mtu_exchanged.mtu - 3u));
@@ -260,6 +275,8 @@ void opendisplay_pipe_handle_gatt_event(sl_bt_msg_t *evt)
     if (e->attribute == s_attr && e->offset == 0u &&
         (e->att_opcode == (uint8_t)sl_bt_gatt_write_request ||
          e->att_opcode == (uint8_t)sl_bt_gatt_write_command)) {
+      if (e->att_opcode == sl_bt_gatt_write_command && e->value.len >= 2 &&
+          !e->value.data[0] && e->value.data[1] == CMD_SEC_AUTH) break;
       dispatch_write(e->value.data, e->value.len);
     }
     break;

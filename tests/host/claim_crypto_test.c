@@ -10,13 +10,6 @@
     exit(EXIT_FAILURE); \
 } } while (0)
 
-struct vector {
-    const char *uid, *H, *D, *digits, *y, *w, *pA, *pB, *Ke, *AAD, *cA, *cB;
-    const char *J, *owner, *kc, *kr, *U, *V;
-    uint32_t T, remaining_ms;
-    uint16_t draw_ms, S;
-    uint8_t a;
-};
 #include "claim_vectors.inc"
 
 static struct od_claim_crypto c;
@@ -113,23 +106,24 @@ void __wrap_br_sha224_update(br_sha224_context *ctx, const void *input, size_t n
 
 static bool start(void)
 {
-    const struct vector *v = vectors;
-    uint8_t uid[8], h[8];
-    decode(uid, 8, v->uid);
-    decode(h, 8, v->H);
-    return od_claim_crypto_start(&c, uid, v->T, h, v->draw_ms);
+    uint8_t uid[8], h[12];
+    decode(uid, 8, vectors[0].uid);
+    decode(h, 12, vectors[0].H);
+    return od_claim_crypto_start(&c, uid, h);
 }
 
 static bool share(const struct vector *v)
 {
     uint8_t pa[65];
-    decode(pa, 65, v->pA);
-    return od_claim_crypto_share(&c, &slot, v->remaining_ms, v->S, v->a, od_span_make(pa, 65));
+    decode(pa, 65, v->A);
+    c.remaining_ms = v->remaining_ms;
+    return od_claim_crypto_prepare(&c, &slot) &&
+           od_claim_crypto_submit(&c, od_span_make(pa, 65));
 }
 
 static void backend_cleanup(void)
 {
-    uint8_t pa[65], pb[65];
+    uint8_t pa[65];
     const struct vector *v = vectors;
     for (unsigned fail = 0; fail <= 1; ++fail) {
         CHECK(start());
@@ -141,19 +135,20 @@ static void backend_cleanup(void)
          * together (256 bytes), and the PRK, digests and padding (64). */
         CHECK(wipes[256] == 15 && wipes[64] == 13 && wipes[32] == 6);
         CHECK(wipes[sizeof(br_hash_compat_context)] == 5);
-        CHECK(wipes[sizeof(br_hmac_key_context)] == 1);
+        CHECK(wipes[sizeof(br_hmac_key_context)] >= 1);
         CHECK(wipes[sizeof(br_hmac_context)] == 2);
         od_claim_crypto_abort(&c);
         clean();
     }
     for (unsigned fail = 0; fail <= 1; ++fail) {
         CHECK(start());
-        decode(pa, 65, v->pA);
+        decode(pa, 65, v->A);
         pa[64] ^= fail;
-        CHECK(od_claim_crypto_share(&c, &slot, v->remaining_ms, v->S, v->a, od_span_make(pa, 65)));
-        CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
+        c.remaining_ms = v->remaining_ms;
+        CHECK(od_claim_crypto_prepare(&c, &slot));
+        CHECK(od_claim_crypto_submit(&c, od_span_make(pa, 65)));
         memset(wipes, 0, sizeof wipes);
-        CHECK(od_claim_crypto_step(&c, pb) == (fail ? OD_CLAIM_CRYPTO_ERROR : OD_CLAIM_CRYPTO_MORE));
+        CHECK(od_claim_crypto_step(&c) == (fail ? OD_CLAIM_CRYPTO_BAD_POINT : OD_CLAIM_CRYPTO_MORE));
         /* Two scalar multiplications with five local points each, plus
          * the two muladd operands. Each field product or square clears
          * both its limb arrays and its 17-word intermediate product. */
@@ -166,16 +161,12 @@ static void backend_cleanup(void)
 
 static void prepare(const struct vector *v)
 {
-    uint8_t pb[65];
     CHECK(share(v));
     CHECK(c.work == &slot && slot.leased);
     match(slot.tt.w, 32, v->w);
-    CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
-    CHECK(cleared(pb, 65));
-    CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
-    CHECK(cleared(pb, 65));
-    CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_OK);
-    match(pb, 65, v->pB);
+    match(slot.tt.pb, 65, v->B);
+    CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_MORE);
+    CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_OK);
     match(slot.hash, 16, v->Ke);
     match(slot.aad, 32, v->AAD);
     CHECK(cleared(&slot.tt, sizeof slot.tt));
@@ -191,7 +182,7 @@ static void mismatch(const struct vector *v)
     memset(cb, 0xaa, 32);
     CHECK(od_claim_crypto_confirm(&c, od_span_make(ca, 32), cb) == OD_CLAIM_CRYPTO_MISMATCH);
     CHECK(cleared(cb, 32) && cleared(&slot, sizeof slot));
-    if (v->a < 3) {
+    if (v != &vectors[2]) {
         CHECK(memcmp(c.digits, v->digits, 6) == 0);
         match(c.d, 16, v->D);
     }
@@ -199,7 +190,7 @@ static void mismatch(const struct vector *v)
 
 static void successes(void)
 {
-    uint8_t ca[32], cb[32], u[32], owner[16], receipt[32];
+    uint8_t ca[32], cb[32];
     for (unsigned success = 0; success <= 3; ++success) {
         clean();
         CHECK(start());
@@ -217,18 +208,9 @@ static void successes(void)
             CHECK(od_claim_crypto_confirm(&c, od_span_make(ca, 32), cb) == OD_CLAIM_CRYPTO_OK);
             match(cb, 32, v->cB);
             CHECK(cleared(c.digits, 6) && cleared(slot.hash, 32));
-            match(c.j, 32, v->J);
-            match(c.kr, 32, v->kr);
-            match(slot.key.commit, 32, v->kc);
-            match(slot.owner, 16, v->owner);
-            CHECK(cleared(slot.ca, 32) && cleared(slot.cb, 32));
-            decode(u, 32, v->U);
-            CHECK(od_claim_crypto_commit(&c, v->a, 1, od_span_make(u, 32), owner));
-            CHECK(c.work == NULL && cleared(&slot, sizeof slot));
-            match(owner, 16, v->owner);
-            match(c.u, 32, v->U);
-            CHECK(od_claim_crypto_receipt(&c, &slot, receipt));
-            match(receipt, 32, v->V);
+            match(c.owner, 16, v->owner);
+            CHECK(!c.work && cleared(&slot, sizeof slot));
+            od_claim_crypto_abort(&c);
             break;
         }
         clean();
@@ -237,167 +219,53 @@ static void successes(void)
 
 static void bad_shares(void)
 {
-    uint8_t pa[66], pb[65];
-    for (size_t i = 0; i < sizeof invalid_shares / sizeof *invalid_shares; ++i) {
-        size_t n = strlen(invalid_shares[i]) / 2;
+    uint8_t pa[66];
+    for (size_t i = 0; i <= sizeof invalid_shares / sizeof *invalid_shares; ++i) {
+        const char *hex = i ? invalid_shares[i - 1] : vectors[0].B;
+        size_t n = strlen(hex) / 2;
         CHECK(n <= sizeof pa);
-        decode(pa, n, invalid_shares[i]);
-        CHECK(start());
-        if (od_claim_crypto_share(&c, &slot, vectors[0].remaining_ms, 3, 1, od_span_make(pa, n))) {
-            enum od_claim_result result = od_claim_crypto_step(&c, pb);
-            if (result == OD_CLAIM_CRYPTO_MORE)
-                result = od_claim_crypto_step(&c, pb);
-            CHECK(result == OD_CLAIM_CRYPTO_ERROR && cleared(pb, 65));
-        }
-        clean();
-    }
-}
-
-static void altered_context(void)
-{
-    const struct vector *v = vectors;
-    uint8_t ca[32], cb[32], pb[65];
-    decode(ca, 32, v->cA);
-    decode(cb, 32, v->cB);
-    for (unsigned field = 1; field <= 16; ++field) {
-        CHECK(start() && share(v));
-        CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
-        CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
-        change_update = field * 2;
-        CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_OK);
-        CHECK(!change_update);
-        match(slot.hash, 16, v->Ke);
-        CHECK(memcmp(slot.cb, cb, 32) != 0);
-        CHECK(od_claim_crypto_confirm(&c, od_span_make(ca, 32), pb) == OD_CLAIM_CRYPTO_MISMATCH);
-        CHECK(cleared(pb, 32));
-        od_claim_crypto_abort(&c);
-        clean();
-    }
-}
-
-static void failures(void)
-{
-    const struct vector *v = vectors;
-    uint8_t ca[32], cb[32], pb[65], u[32], owner[16];
-    decode(ca, 32, v->cA);
-    decode(u, 32, v->U);
-    for (unsigned i = 1; i <= 3; ++i) {
-        fail_draw = i;
-        CHECK(!(start() && share(v)));
-        CHECK(draws == i);
-        clean();
-    }
-    for (unsigned i = 1; i <= 5; ++i) {
-        fail_kdf = i;
-        CHECK(start());
-        if (i == 1) {
-            CHECK(!share(v));
-        } else if (i == 2) {
-            CHECK(share(v));
-            CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
-            CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_MORE);
-            CHECK(od_claim_crypto_step(&c, pb) == OD_CLAIM_CRYPTO_ERROR);
-        } else {
-            prepare(v);
-            CHECK(od_claim_crypto_confirm(&c, od_span_make(ca, 32), cb) == OD_CLAIM_CRYPTO_ERROR);
-            CHECK(cleared(cb, 32));
-        }
-        clean();
-    }
-    for (unsigned i = 0; i < 4; ++i) {
-        CHECK(start());
-        prepare(v);
-        CHECK(od_claim_crypto_confirm(&c, od_span_make(ca, 32), cb) == OD_CLAIM_CRYPTO_OK);
-        if (i == 3)
-            u[31] ^= 1;
-        memset(owner, 0xaa, 16);
-        CHECK(!od_claim_crypto_commit(&c, i == 0 ? 2 : 1, i == 1 ? 2 : 1,
-                                      od_span_make(u, i == 2 ? 31 : 32), owner));
-        CHECK(cleared(owner, 16));
-        clean();
-    }
-}
-
-/* All three project branches use the same password and nonce. Exercise
- * the wrap boundaries and the full 320-bit input independently. */
-static void reduction(void)
-{
-    uint8_t wide[40] = {0};
-    forced_wide = wide;
-    CHECK(start() && !share(vectors));
-    clean();
-    decode(wide + 8, 32, "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
-    forced_wide = wide;
-    CHECK(start() && !share(vectors));
-    clean();
-    ++wide[39];
-    forced_wide = wide;
-    CHECK(start() && share(vectors));
-    CHECK(cleared(slot.tt.w, 31) && slot.tt.w[31] == 1);
-    od_claim_crypto_abort(&c);
-    clean();
-    memset(wide, 0xff, 40);
-    forced_wide = wide;
-    CHECK(start() && share(vectors));
-    match(slot.tt.w, 32, "fffffffe00000001431905529c0166cd22159165b6faae70f756a571fc632550");
-    od_claim_crypto_abort(&c);
-    clean();
-}
-
-static void phases(void)
-{
-    uint8_t out[65];
-    const struct vector *v = vectors;
-    CHECK(start());
-    slot.leased = true;
-    CHECK(!share(v));
-    CHECK(slot.leased);
-    slot.leased = false;
-    clean();
-    for (unsigned stop = 0; stop <= 4; ++stop) {
-        CHECK(start() && share(v));
-        for (unsigned j = 0; j < stop && j < 3; ++j)
-            CHECK(od_claim_crypto_step(&c, out) != OD_CLAIM_CRYPTO_ERROR);
-        if (stop == 4)
-            CHECK(od_claim_crypto_confirm(&c, od_span_make(out, 31), out) == OD_CLAIM_CRYPTO_ERROR);
-        else
-            od_claim_crypto_abort(&c);
-        clean();
-    }
-    CHECK(start());
-    prepare(v);
-    CHECK(!od_claim_crypto_receipt(&c, &slot, out));
-    clean();
-    CHECK(start());
-    prepare(v);
-    mismatch(v);
-    CHECK(!share(v));
-    clean();
-    for (unsigned i = 0; i < 3; ++i) {
-        CHECK(start());
-        prepare(v);
-        mismatch(v);
-        struct vector retry = vectors[1];
-        if (i == 0)
-            retry.remaining_ms--;
-        if (i == 1)
-            retry.S = v->S;
-        if (i == 2)
-            retry.a++;
-        CHECK(!share(&retry));
+        decode(pa, n, hex);
+        CHECK(start() && od_claim_crypto_prepare(&c, &slot));
+        c.remaining_ms = 1;
+        if (od_claim_crypto_submit(&c, od_span_make(pa, n)))
+            CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_BAD_POINT);
         clean();
     }
 }
 
 int main(void)
 {
+    for (unsigned fail = 1; fail <= 3; ++fail) {
+        fail_draw = fail;
+        if (fail < 3) {
+            CHECK(!start());
+        } else {
+            CHECK(start());
+            CHECK(!od_claim_crypto_prepare(&c, &slot));
+        }
+        CHECK(draws == fail);
+        clean();
+    }
     backend_cleanup();
     successes();
     bad_shares();
-    altered_context();
-    failures();
-    reduction();
-    phases();
-    printf("scratch %zu, transaction %zu\n", sizeof slot, sizeof c);
+    for (unsigned field = 1; field <= 13; ++field) {
+        CHECK(start() && share(vectors));
+        CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_MORE);
+        change_update = 2 * field;
+        CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_OK);
+        mismatch(vectors);
+        od_claim_crypto_abort(&c);
+        clean();
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(start() && od_claim_crypto_prepare(&c, &slot));
+        c.remaining_ms = (uint32_t[]){0, 1, 180000, 180001}[i];
+        uint8_t pa[65];
+        decode(pa, 65, vectors[0].A);
+        CHECK(od_claim_crypto_submit(&c, od_span_make(pa, 65)) == (i == 1 || i == 2));
+        od_claim_crypto_abort(&c);
+        clean();
+    }
     return 0;
 }

@@ -606,20 +606,20 @@ static void test_control_opcodes(void)
     ver[0] = (uint8_t)((CMD_FIRMWARE_VERSION >> 8) & 0xFFu);
     ver[1] = (uint8_t)(CMD_FIRMWARE_VERSION & 0xFFu);
 
-    CASE("disabled claiming: no Start handler, and no legacy fallback");
-    setup(false, false);
-    const uint8_t start[20] = {0, 0x59, 2, 0x80, 1, 0, 0, 0, 0, 0, 1, 1};
-    const uint8_t old[] = {0, 0x55, 3, 1};
-    for (unsigned i = 0; i < 4; ++i) {
-        CHECK(od_dispatch_frame(&BLE, od_span_make(start, sizeof start)) == OD_FRAME_UNKNOWN_OPCODE);
-        (void)od_txq_process();
-        CHECK(g_sent[i].len == 2 && g_sent[i].data[0] == 0xff && g_sent[i].data[1] == 0x59);
+    CASE("disabled claiming refuses START and retired opcodes, including in a session");
+    for (unsigned live = 0; live <= 1; ++live) {
+        setup(live, live);
+        const uint8_t requests[][16] = {{0, 0x59, 2}, {0, 0x55, 3}, {0, 0x5a, 0x10, 0x80, 1}};
+        const uint8_t replies[][7] = {{0xff, 0x59, 2, 0x11}, {0xff, 0x55, 3, 0x11},
+                                      {0, 0x5a, 0x91, 0x80, 9}};
+        for (unsigned i = 0; i < 3; ++i) {
+            CHECK(od_dispatch_frame(&BLE, od_span_make(requests[i], 16)) == OD_FRAME_AUTH_CONTROL);
+            (void)od_txq_process();
+            CHECK(g_sent[i].len == (i == 2 ? 7 : 4));
+            CHECK(!memcmp(g_sent[i].data, replies[i], i == 2 ? 7 : 4));
+        }
+        CHECK(!g_handler_calls && g_sent_n == 3 && od_sec2_session_live(&BLE) == !!live);
     }
-    CHECK(od_dispatch_frame(&BLE, od_span_make(old, sizeof old)) == OD_FRAME_AUTH_CONTROL);
-    (void)od_txq_process();
-    CHECK(!g_handler_calls && g_sent_n == 5 && g_sent[4].len == 4);
-    CHECK(memcmp(g_sent[4].data, "\xff\x55\x03\x11", 4) == 0);
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
 
     CASE("AUTHENTICATE on a claimed device refuses with [00][50][05] and reaches no handler");
     setup(true, false);

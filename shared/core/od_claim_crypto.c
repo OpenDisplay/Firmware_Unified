@@ -7,14 +7,14 @@
 
 #define EC br_ec_p256_m31
 #define CURVE BR_EC_secp256r1
-#define LABEL "OD/claim/1/"
+#define LABEL "OD/claim/2/"
 
-enum phase { IDLE, WAITING, SEND_SHARE, UNMASK, MULTIPLY, CONFIRM, COMMIT, DURABLE };
+enum phase { IDLE, WAITING, PREPARED, UNMASK, MULTIPLY, CONFIRM, PROVED };
 
 typedef struct od_claim_scratch scratch;
 typedef struct od_claim_crypto claim;
 
-_Static_assert(sizeof(((scratch *)0)->tt) == 300, "RFC 9382 transcript");
+_Static_assert(sizeof(((scratch *)0)->tt) == 316, "RFC 9382 transcript");
 _Static_assert(sizeof(scratch) <= 1072, "claim scratch budget");
 
 /* RFC 9382 section 6. Negate M so muladd can unmask the incoming share. */
@@ -125,16 +125,13 @@ static bool reduce_password(uint8_t r[32], const uint8_t wide[40], uint8_t tmp[3
     return !equal(od_span_make(r, 32), (const uint8_t[32]){0});
 }
 
-bool od_claim_crypto_start(claim *c, const uint8_t uid[8], uint32_t t,
-                           const uint8_t h[8], uint16_t draw_ms)
+bool od_claim_crypto_start(claim *c, const uint8_t uid[8], const uint8_t h[12])
 {
-    if (c->phase != IDLE || !t || !draw_ms || draw_ms > 60000)
+    if (c->phase != IDLE || !(h[0] | h[1] | h[2] | h[3]))
         return false;
     c->phase = WAITING;
     memcpy(c->uid, uid, 8);
-    memcpy(c->h, h, 8);
-    c->t = t;
-    c->draw_ms = draw_ms;
+    memcpy(c->h, h, 12);
     if (od_hal_crypto_random(c->d, 16) != OD_HAL_CRYPTO_OK || !od_claim_random_digits(c->digits)) {
         od_claim_crypto_abort(c);
         return false;
@@ -142,18 +139,11 @@ bool od_claim_crypto_start(claim *c, const uint8_t uid[8], uint32_t t,
     return true;
 }
 
-bool od_claim_crypto_share(claim *c, scratch *w, uint32_t remaining_ms, uint16_t s,
-                           uint8_t attempt, od_span_t pa)
+bool od_claim_crypto_prepare(claim *c, scratch *w)
 {
-    if (c->phase != WAITING || !remaining_ms || remaining_ms > 120000 ||
-        (c->attempt && remaining_ms != c->remaining_ms) ||
-        attempt != c->attempt + 1 || attempt > 3 || s <= c->s ||
-        !pa.p || pa.n != 65 || pa.p[0] != 4 || !acquire(c, w))
+    if (c->phase != WAITING || c->attempt >= 3 || !acquire(c, w))
         goto fail;
-    c->remaining_ms = remaining_ms;
-    c->attempt = attempt;
-    c->s = s;
-    memcpy(w->tt.pa, pa.p, 65);
+    ++c->attempt;
     memcpy(w->tt.pb, point_n, 65);
     memcpy(w->tt.k, minus_m, 65);
 
@@ -166,9 +156,10 @@ bool od_claim_crypto_share(claim *c, scratch *w, uint32_t remaining_ms, uint16_t
     wipe(wide, sizeof wide);
     wipe(&w->engine, sizeof w->engine);
     wipe(w->ca, 32);
-    if (!ok || !od_claim_random_scalar(w->key.y))
+    if (!ok || !od_claim_random_scalar(w->key.y) ||
+        !EC.muladd(w->tt.pb, NULL, 65, w->tt.w, 32, w->key.y, 32, CURVE))
         goto fail;
-    c->phase = SEND_SHARE;
+    c->phase = PREPARED;
     return true;
 fail:
     od_claim_crypto_abort(c);
@@ -207,15 +198,12 @@ static void hash_context(const claim *c, scratch *w)
     hash_field(h, FIELD(w->tt.ia));
     hash_field(h, FIELD(w->tt.ib));
     hash_number(h, 2, 1); /* SEC2 */
-    hash_number(h, 1, 1); /* profile */
+    hash_number(h, 2, 1); /* profile */
     hash_number(h, 1, 1); /* suite */
     hash_field(h, FIELD(c->uid));
-    hash_number(h, c->t, 4);
     hash_field(h, FIELD(c->h));
     hash_field(h, FIELD(c->d));
-    hash_number(h, c->draw_ms, 2);
     hash_number(h, c->remaining_ms, 4);
-    hash_number(h, c->s, 2);
     hash_number(h, c->attempt, 1);
     hash_field(h, FIELD(w->tt.pa));
     hash_field(h, FIELD(w->tt.pb));
@@ -224,47 +212,53 @@ static void hash_context(const claim *c, scratch *w)
 
 static bool proofs(const claim *c, scratch *w)
 {
-    w->tt.la[0] = 7;
-    w->tt.lb[0] = 18;
+    w->tt.la[0] = 15;
+    w->tt.lb[0] = 26;
     w->tt.lpa[0] = w->tt.lpb[0] = w->tt.lk[0] = 65;
     w->tt.lw[0] = 32;
-    memcpy(w->tt.ia, "OD/host", 7);
-    memcpy(w->tt.ib, "OD/display", 10);
-    memcpy(w->tt.ib + 10, c->uid, 8);
+    memcpy(w->tt.ia, LABEL "host", 15);
+    memcpy(w->tt.ib, LABEL "display", 18);
+    memcpy(w->tt.ib + 18, c->uid, 8);
     hash_context(c, w);
     od_span_t tt = od_span_make((const uint8_t *)&w->tt, sizeof w->tt);
     br_sha256_init(&w->engine.sha);
     br_sha256_update(&w->engine.sha, tt.p, tt.n);
     br_sha256_out(&w->engine.sha, w->hash);
-    return derive(w, od_span_make(w->hash + 16, 16), "ConfirmationKeys", FIELD(w->aad),
+    return derive(w, od_span_make(w->hash + 16, 16), LABEL "ConfirmationKeys", FIELD(w->aad),
                   od_mut_span_make(w->key.confirmation, 32)) &&
            mac(w, od_span_make(w->key.confirmation, 16), tt, w->ca) &&
            mac(w, od_span_make(w->key.confirmation + 16, 16), tt, w->cb);
 }
 
-enum od_claim_result od_claim_crypto_step(claim *c, uint8_t pb[65])
+bool od_claim_crypto_submit(claim *c, od_span_t pa)
+{
+    if (c->phase != PREPARED || !c->remaining_ms || c->remaining_ms > 180000 ||
+        !pa.p || pa.n != 65 || pa.p[0] != 4 || equal(pa, c->work->tt.pb)) {
+        od_claim_crypto_abort(c);
+        return false;
+    }
+    memcpy(c->work->tt.pa, pa.p, 65);
+    c->phase = UNMASK;
+    return true;
+}
+
+enum od_claim_result od_claim_crypto_step(claim *c)
 {
     static const uint8_t one = 1;
     scratch *w = c->work;
-    wipe(pb, 65);
     switch (c->phase) {
-    case SEND_SHARE:
-        if (!EC.muladd(w->tt.pb, NULL, 65, w->tt.w, 32, w->key.y, 32, CURVE) ||
-            equal(FIELD(w->tt.pa), w->tt.pb))
-            break;
-        c->phase = UNMASK;
-        return OD_CLAIM_CRYPTO_MORE;
     case UNMASK:
         /* m31 checks the SEC1 prefix, coordinate bounds, curve equation
          * and a nonidentity sum. P-256 has cofactor one. */
-        if (!EC.muladd(w->tt.k, w->tt.pa, 65, w->tt.w, 32, &one, 1, CURVE))
-            break;
+        if (!EC.muladd(w->tt.k, w->tt.pa, 65, w->tt.w, 32, &one, 1, CURVE)) {
+            od_claim_crypto_abort(c);
+            return OD_CLAIM_CRYPTO_BAD_POINT;
+        }
         c->phase = MULTIPLY;
         return OD_CLAIM_CRYPTO_MORE;
     case MULTIPLY:
         if (!EC.mul(w->tt.k, 65, w->key.y, 32, CURVE) || !proofs(c, w))
             break;
-        memcpy(pb, w->tt.pb, 65);
         wipe(&w->tt, sizeof w->tt);
         wipe(&w->engine, sizeof w->engine);
         wipe(w->hash + 16, 16);
@@ -296,77 +290,16 @@ enum od_claim_result od_claim_crypto_confirm(claim *c, od_span_t ca, uint8_t cb[
     hash_field(&w->engine.sha, FIELD(w->aad));
     hash_field(&w->engine.sha, FIELD(w->ca));
     hash_field(&w->engine.sha, FIELD(w->cb));
-    br_sha256_out(&w->engine.sha, c->j);
-
-    od_span_t ke = od_span_make(w->hash, 16);
-    if (!derive(w, ke, LABEL "owner", FIELD(c->j), od_mut_span_make(w->owner, 16)) ||
-        !derive(w, ke, LABEL "commit", FIELD(c->j), od_mut_span_make(w->key.commit, 32)) ||
-        !derive(w, ke, LABEL "receipt", FIELD(c->j), od_mut_span_make(c->kr, 32)))
+    br_sha256_out(&w->engine.sha, w->aad);
+    if (!derive(w, od_span_make(w->hash, 16), LABEL "owner", FIELD(w->aad),
+                od_mut_span_make(c->owner, 16)))
         goto fail;
     memcpy(cb, w->cb, 32);
-    wipe(w->cb, 32);
-    wipe(w->ca, 32);
-    wipe(w->hash, 32);
-    wipe(&w->engine, sizeof w->engine);
-    c->phase = COMMIT;
+    release(c);
+    c->phase = PROVED;
     return OD_CLAIM_CRYPTO_OK;
 fail:
     wipe(cb, 32);
     od_claim_crypto_abort(c);
     return OD_CLAIM_CRYPTO_ERROR;
-}
-
-static uint8_t *append(uint8_t *dst, od_span_t field)
-{
-    memset(dst, 0, 8);
-    dst[0] = (uint8_t)field.n;
-    memcpy(dst + 8, field.p, field.n);
-    return dst + 8 + field.n;
-}
-
-/* Reuse the retired transcript. Commit and receipt have distinct keys,
- * direction labels and inputs. Only the durable receipt includes U. */
-static bool install_tag(const claim *c, scratch *w, bool receipt, uint8_t tag[32])
-{
-    static const uint8_t to_b[] = LABEL "A-to-B";
-    static const uint8_t to_a[] = LABEL "B-to-A";
-    static const uint8_t install = 1, durable = 1;
-    uint8_t *start = (uint8_t *)&w->tt;
-    uint8_t num[4];
-    uint8_t *p = append(start, od_span_make(receipt ? to_a : to_b, sizeof to_b - 1));
-    p = append(p, FIELD(c->j));
-    little(num, c->t);
-    p = append(p, od_span_make(num, 4));
-    little(num, c->s);
-    p = append(p, od_span_make(num, 2));
-    p = append(p, od_span_make(&c->attempt, 1));
-    if (receipt)
-        p = append(p, FIELD(c->u));
-    p = append(p, od_span_make(receipt ? &durable : &install, 1));
-    return mac(w, od_span_make(receipt ? c->kr : w->key.commit, 32),
-               od_span_make(start, (size_t)(p - start)), tag);
-}
-
-bool od_claim_crypto_commit(claim *c, uint8_t attempt, uint8_t action, od_span_t tag,
-                            uint8_t owner[16])
-{
-    if (c->phase != COMMIT || attempt != c->attempt || action != 1 || !tag.p || tag.n != 32 ||
-        !install_tag(c, c->work, false, c->u) || !equal(tag, c->u)) {
-        wipe(owner, 16);
-        od_claim_crypto_abort(c);
-        return false;
-    }
-    memcpy(owner, c->work->owner, 16);
-    release(c);
-    c->phase = DURABLE;
-    return true;
-}
-
-bool od_claim_crypto_receipt(claim *c, scratch *work, uint8_t tag[32])
-{
-    bool ok = c->phase == DURABLE && acquire(c, work) && install_tag(c, work, true, tag);
-    if (!ok)
-        wipe(tag, 32);
-    od_claim_crypto_abort(c);
-    return ok;
 }

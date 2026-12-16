@@ -295,6 +295,15 @@ od_txq_status_t od_txq_flush(uint32_t now_ms, uint32_t deadline_ms)
     return (s_head == s_tail) ? OD_TXQ_OK : OD_TXQ_BUSY;
 }
 
+/* Dispatch admits AUTH only on an empty queue. Its one complete reply
+ * therefore stays at the head until the transport releases it. */
+bool od_txq_auth_pending(void)
+{
+    const struct od_txq_entry *e = &s_ring[s_head];
+    return s_head != s_tail && e->len >= 4 && e->origin == OD_ORIGIN_BLE &&
+           (e->data[0] == RESP_ACK || e->data[0] == RESP_NACK) && e->data[1] == CMD_SEC_AUTH;
+}
+
 uint16_t od_txq_depth(void)
 {
     return queued();

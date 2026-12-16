@@ -121,6 +121,8 @@ The authentication transcript prefix is `OD2/auth` (8 bytes). Keep all existing 
 
 Use one ordinary ATT Write Request and a single application notification for each successful exchange. The complete claim or SEC_AUTH frame is `[00][cmd_lo][sub][80][body]` in hexadecimal. Require the fixed fourth byte and exact body length. No application splitting, reassembly, continuation, long writes or fragment timeout. The transport acknowledgment does not establish application success.
 
+**ESP32 qualification blocker.** The shared NimBLE characteristic allows Write Without Response for other commands. Its access callback reports the same characteristic write for an ATT Write Request, a Write Command and a completed Prepare/Execute sequence. ESP32 can therefore accept a complete SEC_AUTH value sent by either prohibited method. Hosts must use Write Requests even when testing saved-owner login on ESP32. Qualification of ordinary login and enablement of BLE claiming (F4-ESP, 0x005A) both require enforcing the ATT procedure before dispatch and verifying that Write Commands and long writes cannot reach either handler.
+
 | Exchange | Maximum write bytes | Maximum notify bytes | Minimum ATT MTU |
 |---|---:|---:|---:|
 | Claim including installation | 101 | 97 | 104 |

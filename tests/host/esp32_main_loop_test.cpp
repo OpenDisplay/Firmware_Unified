@@ -210,9 +210,9 @@ void testClaimDeadline()
     CHECK(sdPolls == 1 && inventoryPolls == 1);
     claim.challenge.admitted = now;
     od_claim_app_reserve(&claim);
-    now += 358000u - 1u;
+    now += 180000u - 1u;
     loop();
-    CHECK(sessionAborts == 0u && now == claim.challenge.admitted + 358000u);
+    CHECK(sessionAborts == 0u && now == claim.challenge.admitted + 180000u);
     loop();
     CHECK(sessionAborts == 1u);
     od_claim_app_reserve(nullptr);

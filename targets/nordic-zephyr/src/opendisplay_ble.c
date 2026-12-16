@@ -1,3 +1,4 @@
+#include "od_sec2_app.h"
 #include "od_sec2.h"
 #include "opendisplay_ble.h"
 #include "od_health_app.h"
@@ -623,7 +624,8 @@ static ssize_t od_gatt_write(struct bt_conn *conn, const struct bt_gatt_attr *at
 {
 	ARG_UNUSED(conn);
 	ARG_UNUSED(attr);
-	ARG_UNUSED(offset);
+	if (offset || (flags & (BT_GATT_WRITE_FLAG_PREPARE | BT_GATT_WRITE_FLAG_EXECUTE)))
+		return BT_GATT_ERR(BT_ATT_ERR_NOT_SUPPORTED);
 	if (len == 0) {
 		return 0;
 	}
@@ -1472,3 +1474,25 @@ uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp)
 	return mtu;
 }
 #endif
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+	uint16_t mtu = 0;
+	k_sched_lock();
+	if (s_conn && tag == od_pipe_conn_gen() &&
+		bt_gatt_is_subscribed(s_conn, &od_svc.attrs[2], BT_GATT_CCC_NOTIFY))
+		mtu = bt_gatt_get_mtu(s_conn);
+	k_sched_unlock();
+	return (struct od_sec2_link){mtu, 244, mtu ? 244 : 0};
+}
+
+void od_sec2_app_close(uint32_t tag)
+{
+	k_sched_lock();
+	struct bt_conn *conn = s_conn && tag == od_pipe_conn_gen() ? bt_conn_ref(s_conn) : NULL;
+	k_sched_unlock();
+	if (conn) {
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		bt_conn_unref(conn);
+	}
+}

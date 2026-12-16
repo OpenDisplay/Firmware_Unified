@@ -298,11 +298,6 @@ target_link_options(od_claim_crypto_test PRIVATE
     -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update -Wl,--wrap=br_wipe)
 add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
 
-add_executable(od_ble_claim_service_test ble_claim_service_test.c ${OD_BLE_CLAIM_SERVICE_SOURCES})
-target_include_directories(od_ble_claim_service_test PRIVATE
-    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-add_test(NAME ble_claim_service COMMAND od_ble_claim_service_test)
-
 # The BG22 printf family, checked against the host C library. The unit is compiled with its
 # entry points renamed so the host libc stays the reference it is compared with.
 add_library(od_printf_bg22 OBJECT ${CMAKE_CURRENT_LIST_DIR}/../../targets/efr32bg22-slc/od_printf.c)
@@ -1338,8 +1333,8 @@ add_executable(od_core_reset_test core_reset_test.c od_xfer_app_test_stub.c od_l
 target_link_libraries(od_core_reset_test od_session_fake)
 add_test(NAME core_reset COMMAND od_core_reset_test)
 
-# sec2: the SEC2 claim, auth, record layer, fragments, gate and SEC_KEY, driven end to end
-# through od_dispatch_frame() at MTU 23 by tests/host/sec2_client.c -- which is NOT an
+# sec2: the SEC2 claim, auth, record layer, whole values, gate and SEC_KEY, driven end to end
+# through od_dispatch_frame() by tests/host/sec2_client.c -- which is NOT an
 # independent implementation (its header says why). The primitives underneath are independent
 # where it is possible: host AES (FIPS-197 checked below), RFC 4493 CMAC, generic RFC 3610 CCM
 # and OpenSSL's P-256.
@@ -1368,9 +1363,17 @@ add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
 add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
+
+# ESP32 and Nordic use storage recovery with BLE claim admission disabled.
+add_executable(od_sec2_recovery_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+target_include_directories(od_sec2_recovery_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_compile_definitions(od_sec2_recovery_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_link_libraries(od_sec2_recovery_test od_session_fake_dispatch)
+add_test(NAME sec2_recovery COMMAND od_sec2_recovery_test)
 
 # STORE inventory extends the transmit reservation, so its producers and consumers
 # must all use the same profile in both SEC2 and claim/reset fixtures.
@@ -1382,7 +1385,7 @@ add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
 target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
 target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
 add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
 
@@ -1437,12 +1440,11 @@ target_sources(od_cfg_policy_bindings_admission_test PRIVATE
 target_compile_definitions(od_cfg_policy_bindings_admission_test PRIVATE
     OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
 
-# Keep the replacement claim path out of all target and legacy dispatch builds.
-foreach(fixture ble_claim ble_claim_dispatch)
-    add_executable(od_${fixture}_test ${fixture}_test.c ${OD_BLE_CLAIM_SOURCE})
-    target_include_directories(od_${fixture}_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
-    add_test(NAME ${fixture} COMMAND od_${fixture}_test)
-endforeach()
+add_executable(od_ble_claim_test ble_claim_test.c ${OD_BLE_CLAIM_SOURCE})
+target_include_directories(od_ble_claim_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME ble_claim COMMAND od_ble_claim_test)
+add_test(NAME ble_claim_dispatch COMMAND od_sec2_test dispatch)
+add_test(NAME ble_claim_service COMMAND od_sec2_test service)
 
 # claim_mode: od_security_boot, the boot history (gesture + five-cycle factory reset), the claim
 # session and the factory reset with a power cut at every storage mutation, over the real od_sec2,

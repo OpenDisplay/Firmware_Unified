@@ -368,6 +368,17 @@ enum od_hal_crypto_status od_hal_crypto_ecdh_keygen(uint8_t pub[64])
 
     od_hal_crypto_ecdh_discard();
     if (f != OD_HAL_CRYPTO_OK) { return f; }
+#if OD_CAP_BLE_CLAIM_V2
+    extern bool claim_device_key(uint8_t pub[64], uint8_t private_key[32]);
+    uint8_t scalar[32];
+    if (claim_device_key(pub, scalar)) {
+        EC_KEY *key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+        BIGNUM *d = BN_bin2bn(scalar, 32, NULL);
+        if (!key || !d || !EC_KEY_set_private_key(key, d)) abort();
+        BN_clear_free(d);
+        g_ecdh_key = key;
+    } else
+#endif
     g_ecdh_key = tp256_new(pub);
     if (g_ecdh_key == NULL) { return OD_HAL_CRYPTO_ERROR; }
     g_ecdh_live = true;
