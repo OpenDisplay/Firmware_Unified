@@ -226,9 +226,13 @@ void testClaimDeadline()
     claim.budget.count = 1;
     claim.budget.history[0].started = claim.challenge.admitted;
     od_claim_app_reserve(nullptr);
+    CHECK(claimBlocksDeepSleep());
     enterDeepSleep(true, 0);
     CHECK(!sdQuiesceAttempts && !sessionAborts);
-    now = claim.challenge.admitted + OD_BC_WINDOW_MS;
+    now = claim.challenge.admitted + OD_BC_WINDOW_MS - 1;
+    CHECK(claimBlocksDeepSleep());
+    ++now;
+    CHECK(!claimBlocksDeepSleep());
     claim.budget.cooldown_until = now + 1;
     enterDeepSleep(true, 0);
     CHECK(!sdQuiesceAttempts && !sessionAborts);
@@ -240,6 +244,35 @@ void testClaimDeadline()
     sdReleaseFailed = true;
     enterDeepSleep(true, 0);
     CHECK(sdQuiesceAttempts == 1u);
+}
+
+void testClaimIdle()
+{
+    startTimerWake();
+    admitClient();
+    loop();
+    od_bc_controller claim = {};
+    claim.budget.count = 1;
+    claim.budget.history[0].started = now;
+    od_claim_app_reserve(&claim);
+    od_claim_app_reserve(nullptr);
+    linkRelease(client);
+    client = {};
+    loop();
+    now += wakeWindowMs;
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto before = now;
+        loop();
+        CHECK(now == before + 5 && !sdQuiesceAttempts);
+    }
+    now = claim.budget.history[0].started + OD_BC_WINDOW_MS;
+    claim.unresolved = true;
+    const auto before = now;
+    loop();
+    CHECK(now == before + 5 && !sdQuiesceAttempts);
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client) && !connectEvent);
 }
 
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
@@ -264,6 +297,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
+    else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);

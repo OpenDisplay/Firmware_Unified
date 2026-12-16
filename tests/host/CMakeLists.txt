@@ -2447,6 +2447,15 @@ target_compile_options(od_esp32_sleep_hold_test PRIVATE -ffunction-sections -fda
 target_link_options(od_esp32_sleep_hold_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
 
+add_executable(od_esp32_claim_sleep_test esp32_claim_sleep_test.cpp
+    ../../targets/esp32-idf/src/device_control.cpp
+    ../../shared/core/od_deep_sleep.c ../../shared/core/od_config_tlv.c od_log_test_stub.c)
+target_include_directories(od_esp32_claim_sleep_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_claim_sleep_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_claim_sleep_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_claim_sleep COMMAND od_esp32_claim_sleep_test)
+
 add_executable(od_esp32_pin_range_test esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/hal/od_hal_adc.c
     ../../targets/esp32-idf/hal/od_hal_gpio.c
@@ -2511,7 +2520,7 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh low_battery claim_deadline host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+foreach(loop_test IN ITEMS refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 

@@ -823,8 +823,9 @@ bool od_ble_claim_tx_live(uint32_t tag)
 }
 
 // Deep sleep resets esp_timer and loses the admission budget.
-static bool claimNeedsClock()
+bool claimBlocksDeepSleep()
 {
+    if (s_claim_reservation) return true;
     if (!s_claim_history) return false;
     const auto &b = s_claim_history->budget;
     const uint64_t now = od_claim_app_now_ms();
@@ -1001,7 +1002,7 @@ static bool platformLoopPrologue(bool activityPolled) {
         const bool minHold = (s_wakeActions.posted() || idle_duration >= advertising_timeout_ms) &&
                              minWakeHoldActive();
         if (s_wakeActions.windowReadyForSleep(idle_duration, advertising_timeout_ms, minHold) &&
-            !od_smp_upload_held()) {
+            !od_smp_upload_held() && !claimBlocksDeepSleep()) {
             uint32_t advertisingElapsedMs = od_hal_uptime_ms() - advertising_start_time;
             od_log_info("BLE advertising timeout (idle %u ms of %u ms window) - requesting deep sleep",
                         (unsigned)idle_duration, (unsigned)advertisingElapsedMs);
@@ -1034,7 +1035,8 @@ static void platformIdle(bool waitingForSlide) {
         uint32_t idleMs = od_hal_uptime_ms() - lastActivityMs;
         // The min-wake hold covers first boot and connect-then-drop during a
         // button-wake window (woke_from_deep_sleep cleared on connect above).
-        if (waitingForSlide || idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held()) {
+        if (waitingForSlide || idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held() ||
+            claimBlocksDeepSleep()) {
             idleDelay(5);
         } else {
             od_log_info("Idle %u ms (hold %u ms) - entering deep sleep", (unsigned)idleMs, (unsigned)idleHoldMs);
@@ -1326,7 +1328,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         od_log_debug("Skipping deep sleep - deep_sleep_time_seconds is 0");
         return SleepRefusal::Policy;
     }
-    if (s_claim_reservation || claimNeedsClock() || !s_wakeActions.canSleep(force, lowBattery, !force && minWakeHoldActive())) {
+    if (claimBlocksDeepSleep() || !s_wakeActions.canSleep(force, lowBattery, !force && minWakeHoldActive())) {
         od_log_debug("Skipping deep sleep - wake hold, claim mode, link or action work active");
         return od_claim_mode_active() ? SleepRefusal::Policy : SleepRefusal::Busy;
     }

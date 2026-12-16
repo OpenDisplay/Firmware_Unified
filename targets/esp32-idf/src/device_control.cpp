@@ -797,6 +797,12 @@ od_cmd_result_t handleDeepSleepCommand(const od_cmd_ctx_t *ctx, const uint8_t* p
                     CMD_DEEP_SLEEP, (unsigned)req.first_s, (unsigned)req.cycle_s, (unsigned)req.persist);
         return deepSleepNack(ctx, parseErr);
     }
+    if (claimBlocksDeepSleep()) {
+        // Match the SEC2 restoration refusal before accepting a cycle or a one-shot sleep.
+        const uint8_t busy[] = {RESP_NACK, RESP_DEEP_SLEEP, OD_SEC_ERR_BUSY};
+        (void)od_cmd_reply_refusal(ctx, busy, sizeof busy);
+        return OD_CMD_NACK;
+    }
     if (!req.extended) {
         /* No reply on success, deliberately: the device enters deep sleep and the link drops.
          * The reservation goes unused and the caller releases it. */
