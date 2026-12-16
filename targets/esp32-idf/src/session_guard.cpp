@@ -12,6 +12,9 @@
 #include "od_hal_sleep.h"
 
 #include "session_guard.h"
+#if OD_CAP_STORE_INVENTORY
+#include "od_store_inventory_app.h"
+#endif
 
 #include "od_config_read.h"
 #include "od_txq.h"
@@ -84,7 +87,7 @@ bool bleDropAndWait(uint16_t handle, uint16_t epoch) {
 }
 
 
-static void resetLocalSession(LinkId ownerId) {
+static void resetLocalSession(LinkId ownerId, bool revoke) {
     // 3. Config chunked upload -- previously had no reset function at all, only
     //    open-coded inline assignments, so no teardown or watchdog touched it.
     resetChunkedWriteState();
@@ -131,7 +134,15 @@ static void resetLocalSession(LinkId ownerId) {
     //    RX is NOT in it, deliberately: od_core_reset() cannot own a ring whose producer differs
     //    per target, and this target's connection policy has stricter ordering around its own --
     //    hence step 6 above, where the drop count is also worth reporting.
-    od_core_reset();
+    if (revoke) {
+        // FINISH retains private session keys and proof until durable handoff.
+        od_core_revoke_producers();
+#if OD_CAP_STORE_INVENTORY
+        od_store_inventory_invalidate_bindings();
+#endif
+    } else {
+        od_core_reset();
+    }
     // A raw SPI session is not a transfer, so od_core_reset() does not end it. The protocol
     // says a disconnect force-closes it.
     opendisplay_display_spi_raw_close();
@@ -141,7 +152,7 @@ static void resetLocalSession(LinkId ownerId) {
 #if OD_CAP_BLE_CLAIM
 extern "C" void od_claim_app_revoke(void) {
     const LinkId owner = linkOwnerId();
-    resetLocalSession(owner);
+    resetLocalSession(owner, true);
 #ifdef OPENDISPLAY_HAS_WIFI
     if (owner.who == OWNER_LAN) {
         wifiLanRevoke();
@@ -171,7 +182,7 @@ void abortToKnownState(const char* reason, bool dropLink, LinkId ownerId) {
     //    than asking the abort to hold the link open. Two contradictory jobs in one
     //    routine is what that split avoids.
 
-    resetLocalSession(ownerId);
+    resetLocalSession(ownerId, false);
 
     // 8. The drop, dispatched on the OWNER'S TRANSPORT. This routine is not
     //     BLE-only: the transfer watchdog that calls it is origin-agnostic, so

@@ -294,35 +294,19 @@ static int od_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             s_chr_value_len = 0;
             return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
-        /* Retain it, exactly as NimBLECharacteristic::writeEvent() does with setValue()
-         * (NimBLE-Arduino/src/NimBLECharacteristic.cpp:334). See the READ case for why. */
-        s_chr_value_len = len;
+        const bool private_value = len >= 2 && !s_chr_value[0] &&
+            (s_chr_value[1] == CMD_SEC_AUTH || s_chr_value[1] == CMD_BLE_CLAIM_V2);
+        s_chr_value_len = private_value ? 0 : len;
         /* The handle travels with the frame. Without it the transport cannot tell an owner's
          * write from a gatecrasher's, and the non-owner filter -- which must run HERE, before
          * the bytes reach the RX ring, because during a ~16 s refresh no loop-side decision
          * runs at all -- would have nothing to decide on. */
         od_ble_evt_write(conn_handle, s_chr_value, len);
+        if (private_value) memset(s_chr_value, 0, len);
         return 0;
     }
     case BLE_GATT_ACCESS_OP_READ_CHR: {
-        /* RETURN THE LAST WRITTEN VALUE, restoring NimBLE-Arduino behaviour (2026-08-05).
-         *
-         * This case used to return an empty value, claiming it "matches what the Arduino
-         * characteristic did with no value set". THAT PREMISE WAS WRONG: a value was always
-         * set, by every write. NimBLECharacteristic::writeEvent() calls setValue() on each
-         * write (NimBLECharacteristic.cpp:334) and the READ path appends the stored value with
-         * os_mbuf_append() (NimBLEServer.cpp:743). So under the shipped firmware, reading the
-         * characteristic returned the last command written to it; under this port it returned
-         * zero bytes.
-         *
-         * The primary data path is notify-based and unaffected either way -- this matters to
-         * diagnostic and third-party clients that read rather than subscribe.
-         *
-         * CONSEQUENCE WORTH KNOWING: the last frame written is readable by any connected
-         * client, with no authentication. That is the shipped behaviour being restored, not a
-         * new exposure, and with app-layer encryption enabled the retained bytes are AES-CCM
-         * ciphertext. With encryption disabled they are the plaintext command. If that is not
-         * wanted, the fix is to stop retaining rather than to keep diverging silently. */
+        /* Ordinary writes retain diagnostic readback. */
         if (s_chr_value_len == 0) {
             return 0;
         }
@@ -933,24 +917,16 @@ bool od_ble_is_ready(void)
     return s_inited && od_ble_identity_valid();
 }
 
-bool od_ble_notify_handle(uint16_t conn_handle, const uint8_t *data, uint16_t len)
+od_radio_result_t od_ble_notify_handle(uint16_t conn_handle, const uint8_t *data, uint16_t len)
 {
-    if (!s_inited || !data || len == 0 || conn_handle == OD_BLE_CONN_NONE) {
-        return false;
-    }
-    if (s_chr_val_handle == 0) {
-        return false;
-    }
+    if (!s_inited || !data || !len || conn_handle == OD_BLE_CONN_NONE || !s_chr_val_handle)
+        return OD_RADIO_ERROR;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
-    if (!om) {
-        return false;   /* mbuf exhaustion -- backpressure; caller retries from its queue */
-    }
-    /* Copies the payload into the mbuf above before this returns, so a concurrent client
-     * WRITE_NR on this shared RX/TX characteristic cannot corrupt the outgoing frame.
-     * ble_gatts_notify_custom() takes ownership of the mbuf on every path, success or not --
-     * do not free it here. It fails when conn_handle is not connected or has not subscribed,
-     * which is what makes a stale handle a false return rather than a misdelivery. */
-    return ble_gatts_notify_custom(conn_handle, s_chr_val_handle, om) == 0;
+    if (!om) return OD_RADIO_RETRY;
+    /* NimBLE owns the copy on every path. A submission error cannot authorize
+     * another attempt at handing off a private proof. */
+    return ble_gatts_notify_custom(conn_handle, s_chr_val_handle, om) == 0
+        ? OD_RADIO_SENT : OD_RADIO_ERROR;
 }
 
 /* 7.5-15 ms, no latency, 4 s supervision: the same request the Nordic target makes on connect.
@@ -1054,7 +1030,7 @@ void od_ble_link_params(uint16_t conn_handle, uint8_t *tx_phy_out, uint8_t *rx_p
 {
     uint8_t tx_phy = 0;
     uint8_t rx_phy = 0;
-    if (s_inited && conn_handle != OD_BLE_CONN_NONE) {
+    if ((tx_phy_out || rx_phy_out) && s_inited && conn_handle != OD_BLE_CONN_NONE) {
         if (ble_gap_read_le_phy(conn_handle, &tx_phy, &rx_phy) != 0) {
             tx_phy = 0;
             rx_phy = 0;

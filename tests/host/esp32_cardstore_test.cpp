@@ -3063,6 +3063,7 @@ void *operator new(size_t size, const std::nothrow_t &) noexcept
 static bool lan_revoked;
 void wifiLanRevoke() { lan_revoked = true; }
 
+static unsigned revoked;
 static void claim_revoke()
 {
     const uint8_t data[] = {0, CMD_REBOOT};
@@ -3082,6 +3083,7 @@ static void claim_revoke()
         assert(od_txq_depth() == OD_TXQ_SLOTS - 1 && od_rxq_depth() == OD_RXQ_SLOTS - 1);
         const uint32_t before = now_ms;
         od_claim_app_revoke();
+        assert(revoked == (lan ? 2u : 1u));
         assert(now_ms == before && lan_revoked == lan);
         assert(!od_rxq_pending() && !od_txq_depth() && !od_txq_reserved());
         assert(linkIsOwnerWord(rp.tag) == !lan);
@@ -3357,6 +3359,15 @@ void wifiLanDropOwnedSocket()
 }
 void opendisplay_display_spi_raw_close() {}
 void touchForceResume() {}
+void od_core_revoke_producers()
+{
+#if OD_CAP_BLE_CLAIM
+    ++revoked;
+#endif
+    od_xfer_reset();
+    od_txq_reset();
+}
+
 void od_core_reset()
 {
     od_xfer_reset();

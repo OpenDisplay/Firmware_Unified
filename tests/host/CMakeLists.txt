@@ -2536,6 +2536,15 @@ target_compile_options(od_esp32_it8951_test PRIVATE
 target_link_options(od_esp32_it8951_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_it8951 COMMAND od_esp32_it8951_test)
 
+add_executable(od_esp32_ble_security_test esp32_ble_security_test.cpp
+    ../../targets/esp32-idf/src/ble_security.cpp
+    ../../targets/esp32-idf/hal/od_hal_radio.cpp
+    ../../targets/esp32-idf/src/od_rxq_app.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_ble_security_test PRIVATE
+    ../../targets/esp32-idf/ble ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_esp32_ble_security_test PRIVATE Threads::Threads)
+add_test(NAME esp32_ble_security COMMAND od_esp32_ble_security_test)
+
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     fake_fastepd/fake_fastepd.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_fastepd.cpp

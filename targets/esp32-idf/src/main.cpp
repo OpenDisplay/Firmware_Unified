@@ -1,6 +1,7 @@
 #include "od_claim_mode.h"
 #include "od_claim_app.h"
 #include "od_ble_claim.h"
+#include "od_ble_security.h"
 #include "od_epd_esp.h"
 #include "od_sec2_trace.h"
 #include "config_parser.h"
@@ -811,6 +812,25 @@ static void serviceContenderRefusal() {
 #endif
 
 static const struct od_bc_controller *s_claim_reservation;
+static const struct od_bc_controller *s_claim_history;
+
+bool od_ble_claim_tx_live(uint32_t tag)
+{
+    const auto *c = s_claim_reservation;
+    return !c || c->challenge.phase == OD_BC_CLEANUP ||
+        (!od_claim_app_teardown_pending() &&
+         od_bc_holds_link(c, tag, linkUnpackWord(tag).epoch, od_claim_app_now_ms()));
+}
+
+// Deep sleep resets esp_timer and loses the admission budget.
+static bool claimNeedsClock()
+{
+    if (!s_claim_history) return false;
+    const auto &b = s_claim_history->budget;
+    const uint64_t now = od_claim_app_now_ms();
+    return s_claim_history->writer || s_claim_history->unresolved ||
+           now < b.cooldown_until || (b.count && now - b.history[b.count - 1].started < OD_BC_WINDOW_MS);
+}
 
 extern "C" bool od_claim_app_teardown_pending(void)
 {
@@ -819,6 +839,7 @@ extern "C" bool od_claim_app_teardown_pending(void)
 
 extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
+    if (controller) s_claim_history = controller;
     s_claim_reservation = controller;
 }
 
@@ -866,9 +887,8 @@ static void serviceIdleTimeout() {
     if (owner.who == OWNER_LAN) limitMs = (uint32_t)OD_LAN_READ_TIMEOUT_S * 1000UL;
 #endif
 
-    if (owner.who == OWNER_BLE && s_claim_reservation &&
-        od_bc_holds_link(s_claim_reservation, linkIdWord(owner), owner.epoch, od_claim_app_now_ms()))
-        return;
+    // The claim pump owns expiry and teardown until the panel and writer drain.
+    if (owner.who == OWNER_BLE && s_claim_reservation) return;
     const uint32_t idleMs = linkMsSinceOwnerCommand();
     if (idleMs <= limitMs) return;   // 7c row 2
 
@@ -930,7 +950,9 @@ static void serviceBleRx() {
         if (!od_frame_policy(outcome).consume_rx) {
             break;
         }
-        od_rxq_consume();
+        // Installation revokes the old queue inside dispatch. A callback
+        // may already have published a new head while NVS was committing.
+        if (od_rxq_peek() == item) od_rxq_consume();
         drained++;
         (void)od_txq_process();
     }
@@ -1304,7 +1326,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         od_log_debug("Skipping deep sleep - deep_sleep_time_seconds is 0");
         return SleepRefusal::Policy;
     }
-    if (s_claim_reservation || !s_wakeActions.canSleep(force, lowBattery, !force && minWakeHoldActive())) {
+    if (s_claim_reservation || claimNeedsClock() || !s_wakeActions.canSleep(force, lowBattery, !force && minWakeHoldActive())) {
         od_log_debug("Skipping deep sleep - wake hold, claim mode, link or action work active");
         return od_claim_mode_active() ? SleepRefusal::Policy : SleepRefusal::Busy;
     }
