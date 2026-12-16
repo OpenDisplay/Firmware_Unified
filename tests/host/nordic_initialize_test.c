@@ -665,6 +665,42 @@ static void busy_after_mark(void)
     }
 }
 
+static void failed_module_remount(void)
+{
+    const uint8_t id = OD_STORE_NORDIC_MODULE_ID;
+    const uint8_t peer = OD_STORE_NORDIC_CARRIER_ID;
+    od_store_inventory_snapshot_t offer, s;
+    od_store_slot_t slot;
+    uint64_t fresh;
+    bool uncertain;
+
+    CASE("the mark verifies but the module cannot reread its prefix at mount");
+    board();
+    part_blank(id);
+    u5_slot(1u, OD_SLOT_VALID, 123u, true);
+    const uint64_t carrier = adopt(peer);
+    CHECK(carrier != 0u);
+    keep();
+    CHECK(info(id, &offer) == 0u && offer.state == OD_STORE_STATE_BLANK);
+    mod_fail_prefix_after_mark = true;
+    CHECK(initialize_cmd(id, offer.proof, offer.state, &fresh, &uncertain) == OD_ERR_STORE_IO);
+    CHECK(uncertain && fresh == 0u && !od_store_status()->mounted && u5_untouched());
+    CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_UNKNOWN && !s.flags && !s.proof);
+
+    CASE("INFO remounts the committed module without reboot or another write");
+    mod_fail_prefix_after_mark = false;
+    keep();
+    writes = 0u;
+    CHECK(info(id, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE);
+    CHECK(s.proof != 0u && s.proof != offer.proof && (s.flags & OD_STORE_FLAG_ADOPTED) != 0u);
+    CHECK((s.flags & OD_STORE_FLAG_INITIALIZE) == 0u && available(id, s.proof));
+    CHECK(od_store_status()->mounted && mod_dpd && !mod_open && !od_flash_store_awake());
+    CHECK(all_free(id, s.proof) && available(peer, carrier));
+    CHECK(list(peer, carrier, 1u, 1u, &slot) == 0u && slot.state == OD_SLOT_VALID &&
+          slot.digest == 123u);
+    CHECK(writes == 0u && module_untouched() && u5_untouched() && isolated());
+}
+
 static void failed_close(void)
 {
     const uint8_t id = OD_STORE_NORDIC_CARRIER_ID;
@@ -1092,6 +1128,7 @@ int main(void)
     residues();
     marks_and_scrub();
     after_factory_reset();
+    failed_module_remount();
     failed_close();
     open_refused();
     faulted_open();

@@ -281,6 +281,7 @@ static uint8_t mod_id[3] = { 0x85u, 0x60u, 0x15u };
 static uint8_t mod_uid[16] = { 0x3Du, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u, 1u, 2u, 3u, 4u, 5u };
 static bool mod_open;
 static bool mod_fail_reads;
+static bool mod_fail_prefix_after_mark;
 static bool fail_mark_reads;
 static bool mod_ignore_program; /* program and erase accepted on the bus but not done */
 static bool mod_wel;
@@ -504,6 +505,8 @@ void od_hal_spi_close(void) { mod_open = false; }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
     if (!mod_open || (mod_fail_reads && tx_len != 0u && tx[0] == 0x03u) ||
+        (mod_fail_prefix_after_mark && tx_len >= 4u && tx[0] == 0x03u &&
+         a24(tx + 1u) == 0u && mod_mem[256u] != 0xFFu) ||
         (fail_mark_reads && tx_len >= 4u && tx[0] == 0x03u &&
          a24(tx + 1u) >= 256u && a24(tx + 1u) < 4096u)) {
         return OD_HAL_SPI_EIO;
