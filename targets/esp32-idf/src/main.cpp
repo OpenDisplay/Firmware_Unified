@@ -1058,11 +1058,12 @@ void loop() {
     if (!s_claim_reservation && !od_claim_mode_active()) {
         WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields
     }
-    od_sd_esp_poll(od_hal_uptime_ms());
-#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
-    od_store_qualified_esp_poll(od_hal_uptime_ms());
-#endif
     if (!s_claim_reservation) {
+        // SD release and inventory mounts share the claim panel's rail.
+        od_sd_esp_poll(od_hal_uptime_ms());
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+        od_store_qualified_esp_poll(od_hal_uptime_ms());
+#endif
         epdSessionTick();
         displayServicePendingSlot();
         displayServiceDeferredBoot();

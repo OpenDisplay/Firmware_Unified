@@ -944,8 +944,9 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *e, uint8_t pass)
     return ++emitted == 8 ? OD_CLAIM_END_PASS : OD_CLAIM_MORE;
 }
 
-bool od_claim_epd_retired(bool aborting, bool *ok, uint64_t *completed)
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed)
 {
+    CHECK(deadline != 0);
     cancelled = aborting;
     *ok = true;
     *completed = now - 1;
@@ -985,7 +986,8 @@ static void test_claim_panel(void)
     CHECK(!od_claim_app_panel_start(5, OD_BC_RESTORE, 0, now + 1000));
     safe = true;
     CHECK(od_claim_app_panel_drain(5, OD_BC_CODE, true));
-    CHECK(od_claim_app_panel_start(6, OD_BC_CODE, 1234, now + 1));
+    CHECK(!od_claim_app_panel_start(6, OD_BC_CODE, 1234, now + 100));
+    CHECK(od_claim_app_panel_start(6, OD_BC_CODE, 1234, now + 101));
     now++;
     safe = true;
     CHECK(od_claim_app_panel_poll(6, OD_BC_CODE, &ok, &at));

@@ -151,14 +151,22 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
     return OD_CLAIM_NEXT_PLANE;
 }
 
-bool od_claim_epd_retired(bool aborting, bool *ok, uint64_t *completed)
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed)
 {
     od_epd_t *e = draw.epd;
     if (!e) return false;
-    /* All panel writes are synchronous. Keep the bus and rail leased through
-     * physical idle, including on permanently powered boards after cancel. */
+    /* Writes are synchronous. Deselect before polling or resetting, including
+     * on boards whose panel supply cannot be switched independently. */
     if (!od_epd_async_release_cs()) aborting = true;
-    if (od_epd_is_busy(e)) return false;
+    if (od_epd_is_busy(e)) {
+        uint64_t now = od_claim_app_now_ms();
+        /* Leave room for reset and the first redraw within the one-second
+         * cancellation budget. A stuck input cannot certify completion. */
+        if (aborting && !draw.drain_until) draw.drain_until = now + 500;
+        if (now < deadline && (!aborting || now < draw.drain_until)) return false;
+        e->io->reset(10);
+        aborting = true;
+    }
     if (aborting && !e->desc->busy_usable && e->io_started) {
         uint64_t now = od_claim_app_now_ms();
         if (!draw.drain_until) draw.drain_until = now + draw.drain_ms;

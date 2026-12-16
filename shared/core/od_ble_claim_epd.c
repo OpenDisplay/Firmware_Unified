@@ -26,12 +26,16 @@ static bool matches(uint64_t generation, enum od_bc_panel_job job)
 bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code,
                               uint64_t deadline)
 {
-    if (panel.epd || !generation || !job || od_claim_app_now_ms() >= deadline) return false;
+    /* Reserve three 10 ms reset edges plus scheduling and power-down time.
+     * A cleanup retry must not start inside the isolation interval. */
+    const uint32_t isolation_ms = 100;
+    if (panel.epd || !generation || !job || od_claim_app_now_ms() + isolation_ms >= deadline)
+        return false;
     panel.epd = od_claim_epd_prepare(job, code);
     if (!panel.epd) return false;
     panel.generation = generation;
     panel.job = job;
-    panel.deadline = deadline;
+    panel.deadline = deadline - (panel.epd->desc->busy_usable ? isolation_ms : 0);
     panel.step = BEGIN;
     panel.pass = 0;
     panel.waiting = panel.aborted = panel.retired = false;
@@ -93,7 +97,7 @@ bool od_claim_app_panel_poll(uint64_t generation, enum od_bc_panel_job job,
     }
     *ok = false;
     *completed = od_claim_app_now_ms();
-    if (!od_claim_epd_retired(panel.aborted, ok, completed)) return false;
+    if (!od_claim_epd_retired(panel.aborted, panel.deadline, ok, completed)) return false;
     panel.retired = true;
     *ok = *ok && !panel.aborted;
     return true;
@@ -107,7 +111,7 @@ bool od_claim_app_panel_drain(uint64_t generation, enum od_bc_panel_job job, boo
         stop();
         bool ok;
         uint64_t completed;
-        if (!od_claim_epd_retired(true, &ok, &completed)) return false;
+        if (!od_claim_epd_retired(true, panel.deadline, &ok, &completed)) return false;
     }
     panel.epd = NULL;
     return true;

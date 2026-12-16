@@ -35,7 +35,7 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass);
 /* Poll for physical completion and retirement, including isolation on abort.
  * Only return true once no DMA, callback or waveform can outlive this job.
  * On normal completion supply the actual physical timestamp and outcome. */
-bool od_claim_epd_retired(bool aborting, bool *ok, uint64_t *completed);
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed);
 
 #ifdef __cplusplus
 }

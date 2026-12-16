@@ -22,6 +22,12 @@
 #define OD_SMP_UNLOCK_CONNECT_MS 120000u
 #endif
 
+/* The single SMP worker and the claim loop compete for the same slot.
+ * A scheduled OS reset retains it through reboot, including after CMD_DONE. */
+enum od_smp_owner { OD_SMP_IDLE, OD_SMP_COMMAND, OD_SMP_CLAIM, OD_SMP_RESET };
+bool od_smp_transition(enum od_smp_owner from, enum od_smp_owner to);
+bool od_smp_pending(void);
+
 struct od_smp_lock {
     bool     unlocked;
     uint32_t opens_at_unlock;  /* `opens` when the unlock was granted */

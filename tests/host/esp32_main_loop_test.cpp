@@ -187,6 +187,8 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
+unsigned sdPolls, inventoryPolls;
+
 void testClaimDeadline()
 {
     startTimerWake();
@@ -197,9 +199,17 @@ void testClaimDeadline()
     claim.active = true;
     claim.owner.handle = linkIdWord(client);
     claim.owner.instance = client.epoch;
-    claim.challenge.admitted = now;
+    CHECK(sdPolls && inventoryPolls);
+    sdPolls = inventoryPolls = 0;
     od_claim_app_reserve(&claim);
 
+    loop();
+    CHECK(!sdPolls && !inventoryPolls);
+    od_claim_app_reserve(nullptr);
+    loop();
+    CHECK(sdPolls == 1 && inventoryPolls == 1);
+    claim.challenge.admitted = now;
+    od_claim_app_reserve(&claim);
     now += 358000u - 1u;
     loop();
     CHECK(sessionAborts == 0u && now == claim.challenge.admitted + 358000u);
@@ -416,7 +426,18 @@ void epdSessionTick() {}
 void epdSessionForceOff() {}
 bool displayConfigBusy() { return pendingSlot >= 0; }
 void checkTransferTimeouts() {}
-void od_sd_esp_poll(uint32_t) {}
+bool slideshowRetainedAtBoot(esp_reset_reason_t) { return true; }
+void slideshowRestoreCursorIfLost(bool) {}
+bool slideshowSaveCursor() { return true; }
+bool powerLatchConfigured() { return false; }
+extern "C" bool od_slideshow_legacy_mode() { return true; }
+extern "C" void od_slideshow_note_slot(uint8_t) {}
+extern "C" bool od_slideshow_step(uint8_t) { std::abort(); }
+extern "C" void od_store_display_drop() {}
+void od_store_qualified_esp_wake(bool, bool, uint32_t) {}
+void od_sd_esp_poll(uint32_t) { ++sdPolls; }
+void od_store_qualified_esp_poll(uint32_t) { ++inventoryPolls; }
+bool od_store_qualified_esp_sleep(bool) { return true; }
 bool od_sd_esp_transaction_active() { return sdTransactionActive; }
 bool od_sd_esp_quiesce()
 {

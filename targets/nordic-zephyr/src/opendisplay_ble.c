@@ -68,6 +68,8 @@
 #include <zephyr/settings/settings.h>
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
+#include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
+#include <zephyr/mgmt/mcumgr/mgmt/mgmt_defines.h>
 #endif
 #include <errno.h>
 
@@ -326,6 +328,38 @@ static void request_fast_link(struct bt_conn *conn)
 
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 static bool s_smp_visible = true;
+
+BUILD_ASSERT(IS_ENABLED(CONFIG_MCUMGR_SMP_COMMAND_STATUS_HOOKS) &&
+	     IS_ENABLED(CONFIG_MCUMGR_GRP_OS_RESET_HOOK));
+
+/* Unregistering GATT does not cancel packets queued on the SMP worker.
+ * Arbitrate immediately before the handler, including for queued OS resets. */
+static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
+				    int32_t *rc, uint16_t *group, bool *abort_more,
+				    void *data, size_t size)
+{
+	if (event == MGMT_EVT_OP_CMD_DONE) {
+		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
+	} else if (prev == MGMT_CB_OK) {
+		bool acquired = event == MGMT_EVT_OP_OS_MGMT_RESET
+			? od_smp_transition(OD_SMP_COMMAND, OD_SMP_RESET)
+			: od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND);
+		if (!acquired) {
+			*rc = MGMT_ERR_EBUSY;
+			return MGMT_CB_ERROR_RC;
+		}
+	}
+	return MGMT_CB_OK;
+}
+
+static struct mgmt_callback smp_commands = {
+	.callback = smp_guard,
+	.event_id = MGMT_EVT_OP_CMD_RECV | MGMT_EVT_OP_CMD_DONE,
+};
+static struct mgmt_callback smp_reset = {
+	.callback = smp_guard,
+	.event_id = MGMT_EVT_OP_OS_MGMT_RESET,
+};
 #endif
 
 static void od_smp_sync(void)
@@ -1156,6 +1190,10 @@ void opendisplay_ble_init(void)
 	od_adv_control_init(&s_adv);
 
 	od_log_info("enabling Bluetooth");
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	mgmt_callback_register(&smp_commands);
+	mgmt_callback_register(&smp_reset);
+#endif
 	err = bt_enable(NULL);
 	if (err != 0) {
 		/* Without the stack the unit is unreachable and nothing would ever reset it: the loop
@@ -1346,17 +1384,23 @@ bool opendisplay_ble_claim_reserved(void)
 
 bool od_claim_app_teardown_pending(void)
 {
-	return s_config_changed || s_ota_unlocked || k_work_busy_get(&s_dfu_work.work) != 0 ||
+	return s_config_changed || s_ota_unlocked || od_smp_pending() ||
+		   k_work_busy_get(&s_dfu_work.work) != 0 ||
 		   __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
 }
 
 bool od_claim_app_update_hold(bool acquire)
 {
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	if (acquire && !od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM)) return false;
+	if (!acquire) (void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
+#endif
 	s_update_hold = acquire;
 	od_smp_sync();
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 	if (acquire && s_smp_visible) {
 		s_update_hold = false;
+		(void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
 		return false;
 	}
 #endif

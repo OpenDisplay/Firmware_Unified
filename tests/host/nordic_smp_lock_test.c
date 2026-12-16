@@ -122,6 +122,21 @@ static void test_locked_stays_quiet(void)
 
 int main(void)
 {
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(od_smp_pending());
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+    CHECK(od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(!od_smp_pending());
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(!od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE));
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(od_smp_transition(OD_SMP_COMMAND, OD_SMP_RESET));
+    CHECK(!od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(od_smp_pending());
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+
     test_session_link_close_relocks();
     test_edges_seen_late_in_one_pass();
     test_unlock_recorded_after_drop();

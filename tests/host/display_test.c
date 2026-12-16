@@ -994,6 +994,31 @@ static void claim_panel(void)
     CHECK(od_claim_app_panel_drain(2, OD_BC_RESTORE, true));
     CHECK(!locked && g_panel_down == 2);
 
+    CASE("cancel with stuck BUSY isolates the panel before allowing redraw");
+    CHECK(od_claim_app_panel_start(4, OD_BC_CODE, 123456, g_now + 60000));
+    g_busy = true;
+    CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_drain(4, OD_BC_CODE, true));
+    g_now += 499;
+    CHECK(!od_claim_app_panel_drain(4, OD_BC_CODE, true) && locked);
+    ++g_now;
+    unsigned before_reset = g_nops;
+    CHECK(od_claim_app_panel_drain(4, OD_BC_CODE, true));
+    CHECK(!locked && g_panel_down == 3 && g_nops == before_reset + 1);
+    CHECK(g_ops[before_reset].kind == OP_RESET);
+
+    CASE("stuck BUSY at restore deadline cannot retain the lease or report success");
+    uint64_t deadline = g_now + 200;
+    CHECK(od_claim_app_panel_start(5, OD_BC_RESTORE, 0, deadline));
+    CHECK(!od_claim_app_panel_poll(5, OD_BC_RESTORE, &ok, &at));
+    g_now = deadline - 100;
+    CHECK(od_claim_app_panel_poll(5, OD_BC_RESTORE, &ok, &at));
+    CHECK(!ok && !locked && g_panel_down == 4 && at == g_now);
+    CHECK(od_claim_app_panel_drain(5, OD_BC_RESTORE, false));
+    CHECK(g_now < deadline);
+    CHECK(!od_claim_app_panel_start(5, OD_BC_RESTORE_RETRY, 0, deadline));
+    g_busy = false;
+
     CASE("claim fixed-delay BWR uses both planes");
     static const uint8_t two[] = {1, 0x10, 0, 3, 1, 0x13, 0, 3, 1, 0x12, 0, 1, 0, 0};
     uint8_t fixed[] = {0, 0, 1, 0xe8, 3, 40, 0, 0, 1, 2, 3, 1, 0};
