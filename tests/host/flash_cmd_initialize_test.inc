@@ -607,6 +607,51 @@ static void test_initialize_sd_and_adopted(od_reply_t rp, char *init, od_span_t 
     describe_initializable(OD_STORE_STATE_FOREIGN);
 }
 
+static void test_initialize_capacity(od_reply_t rp)
+{
+    CASE("INITIALIZE needs a replacement token even when INFO can reuse the current proof");
+    CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
+                                sizeof s_inventory_bindings / sizeof s_inventory_bindings[0], 2u));
+    s_sealed = true;
+    write_foreign_region();
+    describe_initializable(OD_STORE_STATE_FOREIGN);
+    const uint64_t proof = s_inventory_raw.proof;
+    s_inventory_sd = (od_store_inventory_snapshot_t){
+        .proof = 0x2000u, .flags = OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_ADOPT,
+        .location = OD_STORE_LOCATION_REMOVABLE, .state = OD_STORE_STATE_READ_ONLY,
+        .slot_count = 2u,
+    };
+
+    uint8_t image_before[sizeof s_inventory_sd_image];
+    memcpy(image_before, s_inventory_sd_image, sizeof image_before);
+    char init[INIT_REQUEST_SIZE] = "\x00\x58\x06\x07";
+    init[12] = OD_STORE_STATE_FOREIGN;
+    const od_span_t frame = INIT_FRAME(init, sizeof init);
+    s_seed_penultimate_token = true;
+    init_offer(&rp, init);
+    char target[OD_STORE_BINDING_SIZE];
+    memcpy(target, init + 4u, sizeof target);
+    CHECK(send_store(&rp, true, STORE_FRAME("\x00\x58\x02\x02")) == OD_CMD_OK);
+    uint8_t peer[34];
+    CHECK(s_reply_len == sizeof peer + OD_SEC2_D2H_OVERHEAD);
+    memcpy(peer, s_reply + OD_SEC2_D2H_OVERHEAD, sizeof peer);
+    for (unsigned i = 0u; i < OD_STORE_BINDING_SIZE; ++i) {
+        CHECK(peer[26u + i] == 0xFFu);
+    }
+
+    init_offer(&rp, init);
+    CHECK(memcmp(target, init + 4u, sizeof target) == 0);
+    refuse_init(&rp, frame, OD_ERR_STORE_CAPACITY);
+    CHECK(s_init_opens == 1u && s_init_finishes == 1u && !s_init_invalidated);
+    CHECK(s_inventory_raw.proof == proof);
+    refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
+    CHECK(s_init_opens == 2u && s_init_finishes == 2u && !s_init_invalidated);
+    CHECK(s_inventory_raw.proof == proof);
+    CHECK(s_inventory_sd.proof == 0x2000u);
+    CHECK(memcmp(image_before, s_inventory_sd_image, sizeof image_before) == 0);
+    expect_store(&rp, true, STORE_FRAME("\x00\x58\x02\x02"), od_span_make(peer, sizeof peer));
+}
+
 static void test_store_initialization(od_reply_t rp)
 {
     char init[INIT_REQUEST_SIZE] = "\x00\x58\x06\x07";

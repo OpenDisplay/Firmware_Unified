@@ -696,6 +696,10 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
     # flash_cmd_nordic links the real opendisplay_display.c and needs --gc-sections to drop unused code.
     target_link_options(${flash_test} PRIVATE -Wl,--gc-sections)
     add_test(NAME flash_cmd_${target} COMMAND ${flash_test})
+    if(target STREQUAL "nordic_recovery")
+        # The process-wide binding counter cannot issue new tokens after this case.
+        add_test(NAME flash_cmd_initialize_capacity COMMAND ${flash_test} --initialize-capacity)
+    endif()
 endforeach()
 
 add_executable(od_nor_record_test nor_record_test.c ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
