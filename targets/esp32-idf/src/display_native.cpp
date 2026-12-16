@@ -108,6 +108,14 @@ void native_full_update(void) {
     PARALLEL(fastepd_full_update());
 }
 
+bool native_setup_refresh(void) {
+    if (is_it8951()) {
+        it8951_update_temperature();
+        return od_it8951_setup_refresh();
+    }
+    return PARALLEL_OR(fastepd_setup_refresh(), false);
+}
+
 bool native_wait_refresh(int timeout_sec) {
     if (is_it8951()) return od_it8951_wait_refresh(timeout_sec);
     return PARALLEL_OR(fastepd_wait_refresh(timeout_sec), false);

@@ -14,6 +14,7 @@
  *   record lost whenever the controller loses its supply. */
 #include "display_it8951.h"
 #include "display_native.h"
+#include "native_setup.h"
 #include "driver/gpio.h"
 #include "fake_esp32.h"
 #include "od_cfg_index.h"
@@ -23,6 +24,8 @@
 #include <initializer_list>
 #include <stdio.h>
 #include <string.h>
+
+bool native_setup_stopped() { return false; }
 
 static unsigned g_checks;
 static unsigned g_failures;

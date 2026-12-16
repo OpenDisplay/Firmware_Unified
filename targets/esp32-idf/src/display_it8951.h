@@ -83,6 +83,8 @@ bool od_it8951_partial_refresh(void);
  * GC16. */
 void od_it8951_boot_write_row(uint16_t y, const uint8_t *row, unsigned pitch);
 void od_it8951_full_update(void);
+void od_it8951_setup_worker(bool active);
+bool od_it8951_setup_refresh(void);
 
 #ifdef __cplusplus
 }
