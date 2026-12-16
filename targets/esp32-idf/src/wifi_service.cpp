@@ -800,7 +800,7 @@ static void restartLanService(void) {
     const char* mac = advertisedBleMacLower();
     const char* tls = (od_sec2_state() == OD_SEC2_CLAIMED) ? "1" : "0";
     char pv[8];
-    snprintf(pv, sizeof(pv), "%u.%u", (unsigned)OD_PROTOCOL_VERSION_MAJOR,
+    snprintf(pv, sizeof(pv), "%u.%u", (unsigned)OD_IMPLEMENTED_PROTOCOL_MAJOR,
              (unsigned)OD_IMPLEMENTED_PROTOCOL_MINOR);
 
     // Value pointers need only outlive the call -- the component copies both key and
