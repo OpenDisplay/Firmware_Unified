@@ -654,6 +654,10 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+        if(target STREQUAL "nordic")
+            target_sources(${flash_test} PRIVATE ${OD_BLE_CLAIM_SOURCE})
+            target_compile_definitions(${flash_test} PRIVATE OD_EPD_WITH_ASYNC=1)
+        endif()
         if(target STREQUAL "nordic_owner")
             target_compile_definitions(${flash_test} PRIVATE OD_STORE_LEGACY_OWNER=1)
         else()

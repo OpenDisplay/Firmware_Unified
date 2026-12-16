@@ -28,6 +28,9 @@
 
 #if OD_TEST_NORDIC
 #include "od_board.h"
+#include "od_ble_claim_epd.h"
+#include "opendisplay_buzzer.h"
+#include "opendisplay_led.h"
 #include "od_boot_render_gate.h"
 #include "od_claim_mode.h"
 #include "od_claim_app.h"
@@ -239,6 +242,43 @@ static unsigned disconnects, cancels, pumps;
 static bool installing;
 void od_config_read_cancel(void) { ++cancels; }
 void od_nfc_reset(void) { ++cancels; }
+
+#if OD_EPD_WITH_ASYNC
+static bool led_running, buzzer_running;
+bool opendisplay_led_running(void) { return led_running; }
+bool opendisplay_buzzer_running(void) { return buzzer_running; }
+
+static enum od_bc_reason start_claim(struct od_bc_controller *controller)
+{
+    struct od_boot_bufs bufs;
+    struct od_bc_snapshot snapshot = {.configured = true, .drawable = true};
+    bool native;
+
+    od_claim_app_screen(&bufs, &snapshot.busy, &native);
+    return od_bc_start(controller, snapshot, (struct od_bc_link){1, 1}, 100).reason;
+}
+
+static void test_claim_outputs(void)
+{
+    struct od_bc_controller controller = {0};
+
+    CASE("an LED pattern blocks claim before debit");
+    led_running = true;
+    CHECK(start_claim(&controller) == OD_BC_BUSY);
+    CHECK(!controller.active && !controller.budget.count);
+    led_running = false;
+
+    CASE("buzzer playback blocks claim before debit");
+    buzzer_running = true;
+    CHECK(start_claim(&controller) == OD_BC_BUSY);
+    CHECK(!controller.active && !controller.budget.count);
+    buzzer_running = false;
+
+    CASE("claim can start once both outputs finish");
+    CHECK(start_claim(&controller) == OD_BC_ELIGIBLE);
+    CHECK(controller.active && controller.budget.count == 1);
+}
+#endif
 
 static void test_claim_writes(void)
 {
@@ -948,6 +988,9 @@ int main(int argc, char **argv)
 #endif
 #if OD_TEST_NORDIC
     test_claim_writes();
+#if OD_EPD_WITH_ASYNC
+    test_claim_outputs();
+#endif
 #endif
     if (argc != 1) {
         fprintf(stderr, "Unexpected argument: %s\n", argv[1]);
