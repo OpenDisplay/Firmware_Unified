@@ -309,11 +309,24 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
     error = OD_ERR_STORE_CONFLICT;
     for (uint8_t slot = first; slot < end; ++slot) {
         request.image.ref.slot = slot;
-        error = read_image(snapshot, &request, false, true);
-        if (error == 0u &&
-            ((expected != NULL && !od_store_display_identity_equal(&request.image, expected)) ||
-             (excluded != NULL && od_store_display_identity_equal(&request.image, excluded)))) {
+        uint8_t eligibility;
+        error = read_slot(snapshot, slot, &request.image, &request.passes, &eligibility);
+        /* Glass follows the observed identity even if the image is temporarily ineligible
+         * or the selected draw is canceled before refresh. */
+        if (excluded != NULL && excluded->proof == snapshot->proof &&
+            excluded->ref.store_id == binding->id && excluded->ref.slot == slot) {
+            if (error == 0u && od_store_display_identity_equal(&request.image, excluded)) {
+                error = OD_ERR_STORE_CONFLICT;
+            } else {
+                od_store_display_forget_glass();
+            }
+        }
+        if (error == 0u && expected != NULL &&
+            !od_store_display_identity_equal(&request.image, expected)) {
             error = OD_ERR_STORE_CONFLICT;
+        }
+        if (error == 0u) {
+            error = eligibility;
         }
         if (error == 0u) {
             error = od_store_display_app_check(&request.image);

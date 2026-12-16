@@ -516,6 +516,82 @@ static void test_capacity(void)
     step(NEXT, MODULE, 0u);
 }
 
+static void test_next_glass(void)
+{
+    CASE("NEXT forgets a freed glass slot without advancing the cursor or losing history");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    put(CARRIER, 1u, 2u);
+    step(NEXT, MODULE, 1u);
+    step(NEXT, CARRIER, 1u);
+    medium(MODULE)->snapshot.state = OD_STORE_STATE_ABSENT;
+    medium(CARRIER)->images[1].passes = 0u;
+    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
+    CHECK(status().glass.proof == 0u);
+    expect_ref(status().cursor, CARRIER, 1u);
+    medium(MODULE)->snapshot.state = OD_STORE_STATE_AVAILABLE;
+    step(PREV, MODULE, 1u);
+
+    CASE("NEXT forgets the old digest before a queued replacement can be canceled");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    step(NEXT, MODULE, 1u);
+    put(MODULE, 1u, 2u);
+    CHECK(od_slideshow_step(NEXT) && od_store_display_pending());
+    expect_ref(status().cursor, MODULE, 1u);
+    CHECK(status().glass.proof == 0u);
+    od_action_reload(++s_now);
+    CHECK(!od_store_display_pending() && status().glass.proof == 0u);
+    step(NEXT, MODULE, 1u);
+
+    CASE("NEXT keeps matching glass until its slot becomes unreadable");
+    CHECK(!od_slideshow_step(NEXT));
+    expect_ref(status().glass, MODULE, 1u);
+    medium(MODULE)->images[1].unreadable = true;
+    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
+    CHECK(status().glass.proof == 0u);
+    expect_ref(status().cursor, MODULE, 1u);
+
+    CASE("NEXT ignores another proof and forgets a single BAD observation on the original");
+    start(ordered);
+    put(MODULE, 1u, 1u);
+    step(NEXT, MODULE, 1u);
+    medium(MODULE)->snapshot.proof++;
+    medium(MODULE)->images[1].unreadable = true;
+    CHECK(!od_slideshow_step(NEXT));
+    medium(MODULE)->snapshot.proof--;
+    expect_ref(status().glass, MODULE, 1u);
+    medium(MODULE)->images[1].unreadable = false;
+    medium(MODULE)->images[1].bad_at = 1u;
+    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
+    CHECK(status().glass.proof == 0u && medium(MODULE)->images[1].reads == 1u);
+
+    CASE("NEXT stops at the same index on a peer without observing the glass slot");
+    start(ordered);
+    medium(SOCKET)->snapshot.proof = medium(MODULE)->snapshot.proof;
+    put(MODULE, 1u, 1u);
+    put(SOCKET, 1u, 2u);
+    step(NEXT, MODULE, 1u);
+    medium(MODULE)->images[1].unreadable = true;
+    CHECK(od_slideshow_step(NEXT));
+    expect_ref(status().cursor, SOCKET, 1u);
+    expect_ref(status().glass, MODULE, 1u);
+
+    CASE("NEXT checks identity even for a temporarily unavailable group");
+    start(ordered);
+    put(CARRIER, 5u, 3u);
+    image_t *head = &medium(CARRIER)->images[5];
+    head->passes = 2u;
+    head->fingerprint = 0x55u;
+    step(NEXT, CARRIER, 5u);
+    head->availability = 3u;
+    CHECK(!od_slideshow_step(NEXT));
+    expect_ref(status().glass, CARRIER, 5u);
+    head->fingerprint++;
+    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
+    CHECK(status().glass.proof == 0u);
+}
+
 static void test_history(void)
 {
     CASE("PREV drops the oldest entries and skips stale proof and changed image identity");
@@ -1580,6 +1656,7 @@ int main(void)
     test_walk();
     test_walk_faults();
     test_capacity();
+    test_next_glass();
     test_history();
     test_retained();
     test_refusal();
