@@ -72,7 +72,7 @@ static struct {
     struct od_sec2_state_rec os2s;
     bool     os2s_valid;
     uint64_t owner_transaction;
-    bool boot_uncertain, boot_secrets;
+    bool boot_uncertain, repair_state, repair_marker;
 
     /* the live session */
     bool       live;
@@ -244,7 +244,7 @@ static void rate_count(uint32_t now)
 
 /* ------------------------------------------------------------------------- state, boot --- */
 
-/* SECURITY_V2 section 10.1. Only completed lookups enter the table.
+/* Only completed lookups enter the recovery table.
  * NULL denotes an absent or invalid record. No startup actions run here. */
 enum owner_row {
     DOWNGRADE, STORED_KEY, MISSING_KEY, MIGRATE_KEY,
@@ -278,187 +278,46 @@ static bool completed(enum od_secret_status status)
     return status == OD_SECRET_OK || status == OD_SECRET_MISSING || status == OD_SECRET_MALFORMED;
 }
 
-struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
-                                         const struct SecurityConfig *sec, bool has_secrets,
-                                         const uint16_t *expected)
+static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
+                                        const struct SecurityConfig *sec, bool has_secrets,
+                                        const struct od_sec2_key_rec *expected, bool apply)
 {
     struct od_sec2_evidence result = { .state = OD_SEC2_LOCKED };
-    struct od_sec2_key_rec key;
-    struct od_sec2_state_rec state;
-
-    if (!completed(records->key_status) || !completed(records->state_status)) {
-        return result;
-    }
-    bool have_key = records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &key);
-    bool have_state = records->state_status == OD_SECRET_OK && od_sec2_os2s_decode(records->state, &state);
-    result.known = true;
-    switch (owner_row(have_key ? &key : NULL, have_state ? &state : NULL, sec, has_secrets)) {
-    case DOWNGRADE:
-    case MISSING_KEY:
-    case LOST_SECRETS_KEY:
-        break;
-    case STORED_KEY:
-        result.durable = expected != NULL && key.gen == *expected && key.origin == OD_SEC2_ORIGIN_CLAIMED;
-        result.state = OD_SEC2_CLAIMED;
-        break;
-    case MIGRATE_KEY:
-        result.state = OD_SEC2_CLAIMED;
-        break;
-    case FIRST_LEGACY_SECRETS:
-    case LEGACY_SECRETS:
-    case EMPTY:
-        result.state = OD_SEC2_UNCLAIMED;
-        break;
-    }
-    wipe(&key, sizeof key);
-    return result;
-}
-
-bool od_sec2_owner_refresh(const struct od_sec2_records *records,
-                           const struct SecurityConfig *sec, bool has_secrets)
-{
-    struct od_sec2_evidence result = od_sec2_evaluate(records, sec, has_secrets, NULL);
-    if (!result.known || s.owner_transaction) return false;
-    if (!s.boot_uncertain) return result.state == s.state;
-    s.boot_uncertain = false;
-    if (result.state == OD_SEC2_LOCKED) {
-        od_sec2_force_locked();
-        return true;
-    }
-    s.os2s_valid = records->state_status == OD_SECRET_OK &&
-                   od_sec2_os2s_decode(records->state, &s.os2s);
-    if (!s.os2s_valid) memset(&s.os2s, 0, sizeof s.os2s);
-    if (result.state == OD_SEC2_CLAIMED) {
-        struct od_sec2_key_rec key;
-        if (records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &key)) {
-            set_key(key.origin, key.gen, key.key);
-            s.os2s.key_gen = key.gen;
-            wipe(&key, sizeof key);
-        } else {
-            set_key(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
-            s.os2s.key_gen = 1u;
-        }
-    } else {
-        s.state = OD_SEC2_UNCLAIMED;
-    }
-    return true;
-}
-
-bool od_sec2_boot_uncertain(void)
-{
-    return s.boot_uncertain;
-}
-
-bool od_sec2_boot_secrets(void)
-{
-    return s.boot_secrets;
-}
-
-bool od_sec2_owner_pending(void)
-{
-    return s.owner_transaction != 0;
-}
-
-bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
-                         uint8_t out[OD_SEC2_OS2K_LEN])
-{
-    if (!transaction || od_sec2_owner_pending() || s.state != OD_SEC2_UNCLAIMED ||
-        s.os2s.key_gen == UINT16_MAX) {
-        return false;
-    }
-    struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = s.os2s.key_gen + 1u };
-    memcpy(key.key, owner, sizeof key.key);
-    od_sec2_os2k_encode(&key, out);
-    wipe(&key, sizeof key);
-    s.owner_transaction = transaction;
-    return true;
-}
-
-struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
-                                             const struct od_sec2_records *records,
-                                             const struct SecurityConfig *sec, bool has_secrets)
-{
-    if (!transaction || transaction != s.owner_transaction || s.state != OD_SEC2_UNCLAIMED) {
-        return (struct od_sec2_evidence){ .state = OD_SEC2_LOCKED };
-    }
-    const uint16_t expected = (uint16_t)(s.os2s.key_gen + 1u);
-    struct od_sec2_evidence result = od_sec2_evaluate(records, sec, has_secrets, &expected);
-    if (!result.known) {
-        return result;
-    }
-    if (result.durable) {
-        struct od_sec2_key_rec key;
-        (void)od_sec2_os2k_decode(records->key, &key);
-        set_key(key.origin, key.gen, key.key);
-        wipe(&key, sizeof key);
-        s.os2s.key_gen = expected;
-        s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
-        (void)write_os2s();
-        od_sec2_app_rest_sync();
-    } else if (result.state != OD_SEC2_UNCLAIMED) {
-        /* Unexpected ownership cannot grant access under the submitted key. */
-        od_sec2_force_locked();
-        result.state = OD_SEC2_LOCKED;
-    }
-    s.owner_transaction = 0;
-    return result;
-}
-
-enum od_sec2_state od_sec2_boot(const struct SecurityConfig *sec)
-{
-    return od_sec2_boot_ex(sec, false);
-}
-
-enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_secrets)
-{
-    uint8_t rec[OD_SEC2_OS2K_LEN];
     struct od_sec2_key_rec k;
-    bool key_valid;
+    struct od_sec2_state_rec state = {0};
 
-    od_hal_crypto_ecdh_discard();
-    od_hal_crypto_key_clear(SLOT_H2D);
-    od_hal_crypto_key_clear(SLOT_D2H);
-    wipe(&s, sizeof s);
-
-    s.boot_secrets = has_secrets;
-#if OD_CAP_BLE_CLAIM
-    if (!od_hal_secret_idle()) goto uncertain;
-    enum od_secret_status key = od_hal_secret_lookup(OD_HAL_SECRET_KEY, rec, OD_SEC2_OS2K_LEN);
-    key_valid = key == OD_SECRET_OK && od_sec2_os2k_decode(rec, &k);
-    enum od_secret_status state = od_hal_secret_lookup(OD_HAL_SECRET_STATE, rec, OD_SEC2_OS2S_LEN);
-    if (!completed(key) || !completed(state)) {
-uncertain:
-        /* Block ordinary access until an explicit idle check. */
-        s.boot_uncertain = true;
-        s.state = OD_SEC2_LOCKED;
-        goto cleanup;
+    if (!completed(records->key_status) || !completed(records->state_status)) return result;
+    bool key_valid = records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &k);
+    bool state_valid = records->state_status == OD_SECRET_OK && od_sec2_os2s_decode(records->state, &state);
+    result.known = true;
+    if (apply) {
+        s.boot_uncertain = false;
+        s.os2s_valid = state_valid;
+        s.os2s = state;
+        s.repair_state = false;
+        wipe(s.k_dev, sizeof s.k_dev);
     }
-    s.os2s_valid = state == OD_SECRET_OK && od_sec2_os2s_decode(rec, &s.os2s);
-#else
-    key_valid = od_hal_secret_read(OD_HAL_SECRET_KEY, rec, OD_SEC2_OS2K_LEN) &&
-                od_sec2_os2k_decode(rec, &k);
-    s.os2s_valid = od_hal_secret_read(OD_HAL_SECRET_STATE, rec, OD_SEC2_OS2S_LEN) &&
-                   od_sec2_os2s_decode(rec, &s.os2s);
-#endif
-    if (!s.os2s_valid) {
-        memset(&s.os2s, 0, sizeof s.os2s);
-    }
-
-    switch (owner_row(key_valid ? &k : NULL, s.os2s_valid ? &s.os2s : NULL, sec, has_secrets)) {
+    switch (owner_row(key_valid ? &k : NULL, state_valid ? &state : NULL, sec, has_secrets)) {
     case DOWNGRADE:
     case MISSING_KEY:
     case LOST_SECRETS_KEY:
-        s.state = OD_SEC2_LOCKED;
+        if (apply) s.state = OD_SEC2_LOCKED;
         break;
     case STORED_KEY:
+        result.state = OD_SEC2_CLAIMED;
+        result.durable = expected && k.origin == OD_SEC2_ORIGIN_CLAIMED &&
+                         k.gen == expected->gen && ct_equal(k.key, expected->key, sizeof k.key);
+        if (!apply) break;
         set_key(k.origin, k.gen, k.key);
         if (!s.os2s_valid || s.os2s.key_gen != k.gen) {
             s.os2s.key_gen = k.gen;
             s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
-            (void)write_os2s();
+            s.repair_state = true;
         }
         break;
     case MIGRATE_KEY:
+        result.state = OD_SEC2_CLAIMED;
+        if (!apply) break;
         /* Row 4, migration B2. OS2S first: a cut between the writes then leaves key_gen 1 and
          * no OS2K, which re-runs this row, instead of an OS2K gen 1 under an older, higher
          * key_gen, which row 1 would lock. The key is in force for this boot either way. */
@@ -469,15 +328,21 @@ uncertain:
         set_key(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
         break;
     case FIRST_LEGACY_SECRETS:
-        s.state = OD_SEC2_UNCLAIMED;                        /* row 5: first 3.0 boot of a 2.x */
+        result.state = OD_SEC2_UNCLAIMED;
+        if (!apply) break;
+        s.state = result.state;
         s.os2s.flags = (uint8_t)(s.os2s.flags | OD_SEC2_OS2S_MIGRATED | OD_SEC2_OS2S_LEGACY_SECRETS);
         (void)write_os2s();
         break;
     case LEGACY_SECRETS:
-        s.state = OD_SEC2_UNCLAIMED;
+        result.state = OD_SEC2_UNCLAIMED;
+        if (!apply) break;
+        s.state = result.state;
         break;
     case EMPTY:
-        s.state = OD_SEC2_UNCLAIMED;
+        result.state = OD_SEC2_UNCLAIMED;
+        if (!apply) break;
+        s.state = result.state;
         if (s.os2s_valid && (s.os2s.flags & OD_SEC2_OS2S_LEGACY_SECRETS) != 0u) {
             /* the secrets were written away in normal mode: the flag goes with them */
             s.os2s.flags = (uint8_t)(s.os2s.flags & ~OD_SEC2_OS2S_LEGACY_SECRETS);
@@ -485,13 +350,146 @@ uncertain:
         }
         break;
     }
-#if OD_CAP_BLE_CLAIM
-cleanup:
-#endif
-    s.tick_ms = od_sec2_app_now_ms();
-    wipe(rec, sizeof rec);
     wipe(&k, sizeof k);
+    return result;
+}
+
+struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
+                                         const struct SecurityConfig *sec, bool has_secrets,
+                                         const struct od_sec2_key_rec *expected)
+{
+    return evaluate(records, sec, has_secrets, expected, false);
+}
+
+static bool writer_idle(void)
+{
+#if OD_CAP_BLE_CLAIM
+    return od_hal_secret_idle();
+#else
+    return true;
+#endif
+}
+
+static void repair_state(void)
+{
+    if (s.repair_state) {
+        s.repair_state = false;
+        (void)write_os2s();
+    }
+}
+
+void od_sec2_owner_repair(void)
+{
+    if (!s.repair_marker || s.state != OD_SEC2_CLAIMED || s.owner_transaction) return;
+    if (!writer_idle()) return;
+    repair_state();
+    if (!writer_idle()) return;
+    s.repair_marker = false;
+    od_sec2_app_rest_sync();
+}
+
+bool od_sec2_owner_refresh(const struct od_sec2_records *records,
+                           const struct SecurityConfig *sec, bool has_secrets)
+{
+    if (s.owner_transaction || !writer_idle()) return false;
+    if (!s.boot_uncertain && (s.state == OD_SEC2_LOCKED || s.live || s.pstep != P_NONE)) {
+        struct od_sec2_evidence result = od_sec2_evaluate(records, sec, has_secrets, NULL);
+        return result.known && result.state == s.state;
+    }
+    struct od_sec2_evidence result = evaluate(records, sec, has_secrets, NULL, true);
+    if (result.known) s.repair_marker = result.state == OD_SEC2_CLAIMED;
+    return result.known;
+}
+
+bool od_sec2_boot_uncertain(void)
+{
+    return s.boot_uncertain;
+}
+
+bool od_sec2_owner_pending(void)
+{
+    return s.owner_transaction != 0;
+}
+
+bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
+                         uint8_t out[OD_SEC2_OS2K_LEN])
+{
+    if (!transaction || od_sec2_owner_pending() || !writer_idle() || s.state != OD_SEC2_UNCLAIMED ||
+        s.os2s.key_gen == UINT16_MAX) {
+        return false;
+    }
+    struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = s.os2s.key_gen + 1u };
+    memcpy(key.key, owner, sizeof key.key);
+    od_sec2_os2k_encode(&key, out);
+    wipe(&key, sizeof key);
+    /* Keep the expected owner inaccessible to ordinary SEC2 until readback. */
+    s.state = OD_SEC2_LOCKED;
+    memcpy(s.k_dev, owner, sizeof s.k_dev);
+    s.owner_transaction = transaction;
+    return true;
+}
+
+struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
+                                             const struct od_sec2_records *records,
+                                             const struct SecurityConfig *sec, bool has_secrets)
+{
+    if (!transaction || transaction != s.owner_transaction || !writer_idle()) {
+        return (struct od_sec2_evidence){ .state = OD_SEC2_LOCKED };
+    }
+    struct od_sec2_key_rec expected = { .gen = (uint16_t)(s.os2s.key_gen + 1u) };
+    memcpy(expected.key, s.k_dev, sizeof expected.key);
+    struct od_sec2_evidence result = evaluate(records, sec, has_secrets, &expected, true);
+    wipe(&expected, sizeof expected);
+    if (result.known) {
+        s.owner_transaction = 0;
+        s.repair_marker = result.state == OD_SEC2_CLAIMED;
+    }
+    return result;
+}
+
+enum od_sec2_state od_sec2_boot(const struct SecurityConfig *sec)
+{
+    return od_sec2_boot_ex(sec, false);
+}
+
+enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_secrets)
+{
+    return od_sec2_boot_checked(sec, &has_secrets);
+}
+
+enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const bool *has_secrets)
+{
+    struct od_sec2_records records;
+    od_hal_crypto_ecdh_discard();
+    od_hal_crypto_key_clear(SLOT_H2D);
+    od_hal_crypto_key_clear(SLOT_D2H);
+    wipe(&s, sizeof s);
+
+    s.state = OD_SEC2_LOCKED;
+    s.boot_uncertain = true;
+    if (!has_secrets) goto cleanup;
+    if (!od_sec2_owner_read(&records)) goto cleanup;
+    (void)evaluate(&records, sec, *has_secrets, NULL, true);
+    repair_state();
+cleanup:
+    s.tick_ms = od_sec2_app_now_ms();
+    wipe(&records, sizeof records);
     return s.state;
+}
+
+bool od_sec2_owner_read(struct od_sec2_records *records)
+{
+#if OD_CAP_BLE_CLAIM
+    if (!writer_idle()) return false;
+    records->key_status = od_hal_secret_lookup(OD_HAL_SECRET_KEY, records->key, sizeof records->key);
+    records->state_status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, records->state, sizeof records->state);
+#else
+    records->key_status = od_hal_secret_read(OD_HAL_SECRET_KEY, records->key, sizeof records->key)
+                          ? OD_SECRET_OK : OD_SECRET_MISSING;
+    records->state_status = od_hal_secret_read(OD_HAL_SECRET_STATE, records->state, sizeof records->state)
+                            ? OD_SECRET_OK : OD_SECRET_MISSING;
+#endif
+    return true;
 }
 
 void od_sec2_force_locked(void)
@@ -512,7 +510,7 @@ void od_sec2_os2s_get(struct od_sec2_state_rec *out, bool *valid)
 
 bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
-    if (od_sec2_owner_pending() || s.boot_uncertain) return false;
+    if (od_sec2_owner_pending() || s.boot_uncertain || s.repair_state || !writer_idle()) return false;
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
     return write_os2s();
@@ -525,7 +523,7 @@ bool od_sec2_key_is(const uint8_t key[16])
 
 bool od_sec2_legacy_secrets(void)
 {
-    return s.state == OD_SEC2_UNCLAIMED && s.os2s_valid &&
+    return s.state == OD_SEC2_UNCLAIMED &&
            (s.os2s.flags & OD_SEC2_OS2S_LEGACY_SECRETS) != 0u;
 }
 

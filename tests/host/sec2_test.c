@@ -498,7 +498,7 @@ static void test_owner_evidence(void)
     struct od_sec2_evidence result;
     struct od_sec2_state_rec state = { .key_gen = 8 };
     struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 8, .key = {1} };
-    const uint16_t expected = 8;
+    const struct od_sec2_key_rec expected = key;
 
     CASE("runtime lookup leaves boot migration and active credentials alone");
     fake_reset();
@@ -554,7 +554,7 @@ static void test_owner_evidence(void)
 }
 
 #ifndef SEC2_CTR_SUITE
-static bool idle = true, io_failure;
+static bool idle = true, io_failure, state_io, scan_failure;
 static unsigned puts_count, revocations;
 static uint64_t storage_time;
 static uint32_t link_instance = 7;
@@ -572,20 +572,140 @@ void od_claim_app_revoke(void)
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
     CHECK(idle);
-    if (io_failure) return OD_SECRET_IO;
+    if (io_failure || (state_io && id == OD_HAL_SECRET_STATE)) return OD_SECRET_IO;
     if (!g_secret[id].present) return OD_SECRET_MISSING;
     return od_hal_secret_read(id, buf, len) ? OD_SECRET_OK : OD_SECRET_MALFORMED;
 }
 
 enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
+    CHECK(idle);
+    idle = false;
     ++puts_count;
     CHECK(id == OD_HAL_SECRET_KEY);
     return od_hal_secret_write(id, buf, len) ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
 }
 
+static void test_recovery_rows(void)
+{
+    CASE("boot and idle evaluation apply the same legacy restrictions");
+    for (unsigned row = 0; row < 6; ++row) {
+        for (unsigned retry = 0; retry < 2; ++retry) {
+            fake_reset();
+            g_app_sec = NULL;
+            put_os2k(OD_SEC2_ORIGIN_CLAIMED, 42, MASTER);
+            g_secret[0].data[8] ^= 1;
+            if (row == 1 || row == 2 || row == 3) {
+                struct od_sec2_state_rec state = {.key_gen = 41,
+                    .flags = row == 3 ? OD_SEC2_OS2S_LEGACY_SECRETS : 0};
+                put_os2s(41);
+                od_sec2_os2s_encode(&state, g_secret[1].data);
+                if (row == 1) g_secret[1].data[15] ^= 1;
+            }
+            if (row >= 4) {
+                sec_init(0u);
+                if (row == 4) g_sec.reserved[0] = OD_SEC27_AT_REST_SEC2;
+                g_app_sec = &g_sec;
+            }
+            idle = !retry;
+            (void)od_sec2_boot_ex(g_app_sec, true);
+            if (retry) {
+                CHECK(od_sec2_boot_uncertain());
+                idle = true;
+                struct od_sec2_records records;
+                CHECK(od_sec2_owner_read(&records));
+                CHECK(od_sec2_owner_refresh(&records, g_app_sec, true));
+                CHECK(!od_sec2_boot_uncertain());
+            }
+            if (row == 2 || row == 4) {
+                CHECK(od_sec2_state() == OD_SEC2_LOCKED);
+            } else if (row == 5) {
+                struct od_sec2_key_rec key;
+                CHECK(od_sec2_key_is(MASTER));
+                CHECK(od_sec2_os2k_decode(g_secret[0].data, &key) && key.origin == OD_SEC2_ORIGIN_LEGACY);
+            } else {
+                struct od_sec2_state_rec state;
+                CHECK(od_sec2_legacy_secrets());
+                CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
+                CHECK(state.key_gen == (row == 3 ? 41 : 0));
+                CHECK(state.flags & OD_SEC2_OS2S_LEGACY_SECRETS);
+            }
+        }
+    }
+    CASE("a failed scan blocks even with an otherwise empty store");
+    fake_reset();
+    g_app_sec = NULL;
+    CHECK(od_sec2_boot_checked(NULL, NULL) == OD_SEC2_LOCKED);
+    struct od_bc_controller c = {.recheck = true};
+    scan_failure = true;
+    od_bc_storage_pump(&c);
+    CHECK(c.unresolved && od_sec2_boot_uncertain());
+    scan_failure = false;
+    c.recheck = true;
+    od_bc_storage_pump(&c);
+    CHECK(!c.unresolved && od_sec2_state() == OD_SEC2_UNCLAIMED);
+    g_secret_fail_after = 0;
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED && od_sec2_legacy_secrets());
+}
+
+static void test_owner_readback(void)
+{
+    CASE("installation requires exact durable evidence before secondary writes");
+    for (unsigned i = 0; i < 6; ++i) {
+        struct od_sec2_records records = {.key_status = OD_SECRET_OK, .state_status = OD_SECRET_IO};
+        struct od_sec2_key_rec key;
+        uint16_t floor = i == 0 ? 65534 : 41;
+        fake_reset();
+        put_os2s(floor);
+        CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+        idle = false;
+        CHECK(!od_sec2_owner_begin(12, MASTER, records.key));
+        idle = true;
+        CHECK(od_sec2_owner_begin(12, MASTER, records.key));
+        CHECK(od_sec2_os2k_decode(records.key, &key) && key.gen == floor + 1);
+        CHECK(!od_sec2_owner_settle(12, &records, NULL, false).known);
+        CHECK(od_sec2_owner_pending() && !od_sec2_key_is(MASTER));
+        CHECK(od_sec2_state() == OD_SEC2_LOCKED && od_sec2_needs_session());
+        if (i == 1) key.key[15] ^= 1;
+        if (i == 2) key.origin = OD_SEC2_ORIGIN_LEGACY;
+        if (i == 3) key.gen++;
+        if (i == 4) key.gen = 40;
+        od_sec2_os2k_encode(&key, records.key);
+        if (i == 5) records.key[27] ^= 1;
+        records.state_status = OD_SECRET_OK;
+        memcpy(records.state, g_secret[1].data, sizeof records.state);
+        g_rest_syncs = 0;
+        idle = false;
+        CHECK(!od_sec2_owner_settle(12, &records, NULL, false).known);
+        idle = true;
+        struct od_sec2_evidence result = od_sec2_owner_settle(12, &records, NULL, false);
+        CHECK(result.known && result.durable == (i == 0));
+        CHECK(!od_sec2_owner_pending() && !g_rest_syncs && !g_secret_writes);
+        if (i < 4) {
+            CHECK(od_sec2_key_is(key.key));
+            CHECK(!od_sec2_os2s_put(0, 1));
+            idle = false;
+            od_sec2_owner_repair();
+            CHECK(!g_rest_syncs && !g_secret_writes);
+            idle = true;
+            g_secret_fail_after = 0;
+            od_sec2_owner_repair();
+            od_sec2_owner_repair();
+            CHECK(g_rest_syncs == 1 && od_sec2_key_is(key.key));
+            g_secret_fail_after = -1;
+            CHECK(od_sec2_owner_refresh(&records, NULL, false));
+            od_sec2_owner_repair();
+            CHECK(g_rest_syncs == 2 && g_secret_writes == 1 && !g_secret[0].present);
+        } else {
+            CHECK(od_sec2_state() == (i == 4 ? OD_SEC2_LOCKED : OD_SEC2_UNCLAIMED));
+        }
+    }
+}
+
 static void test_publication(void)
 {
+    test_recovery_rows();
+    test_owner_readback();
     CASE("boot I/O stays blocked until an explicit quiescent pass");
     fake_reset();
     g_app_sec = NULL;
@@ -603,7 +723,7 @@ static void test_publication(void)
     CHECK(!boot.unresolved && !od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_UNCLAIMED);
 
     CASE("storage is fenced through host waits, loss and late completion");
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 7; ++i) {
         struct od_bc_controller c = {0};
         struct od_bc_snapshot s = {.configured = true, .drawable = true, .draw_max_ms = 60000,
                                    .cleanup_ms = 60000};
@@ -617,7 +737,7 @@ static void test_publication(void)
         c.writer = c.generation;
         link_instance = 7;
         storage_time = 100;
-        idle = io_failure = false;
+        io_failure = false;
         revocations = puts_count = 0;
         if (i == 1) g_secret_fail_after = 0;
         od_bc_store_owner(&c, MASTER);
@@ -635,8 +755,10 @@ static void test_publication(void)
         }
         idle = true;
         io_failure = i == 0;
+        state_io = i == 5;
+        scan_failure = i == 6;
         od_bc_storage_pump(&c);
-        if (io_failure) {
+        if (io_failure || state_io || scan_failure) {
             CHECK(c.reconciling && c.writer && od_sec2_owner_pending());
             od_bc_storage_pump(&c);
             CHECK(c.unresolved && !c.writer && od_sec2_owner_pending());
@@ -644,7 +766,7 @@ static void test_publication(void)
             CHECK(od_bc_close_claim(&c, 1, true, ++storage_time));
             c.recheck = true;
             c.recheck_id = 1;
-            io_failure = false;
+            io_failure = state_io = scan_failure = false;
             od_bc_storage_pump(&c);
             CHECK(!c.unresolved && !c.recheck);
         }

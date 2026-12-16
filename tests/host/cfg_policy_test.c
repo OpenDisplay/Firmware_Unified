@@ -65,12 +65,13 @@ static size_t unhex(const char *h, uint8_t *out, size_t cap)
 
 static uint8_t  g_rec[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t g_rec_len;
-static bool     g_rec_present;
+static bool     g_rec_present, g_read_failed;
 static int      g_nvs_fail;    /* writes left before a failure; < 0 never */
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
 int od_hal_nvs_size(uint32_t *len)
 {
+    if (g_read_failed) return OD_HAL_NVS_EIO;
     if (!g_rec_present) { return OD_HAL_NVS_ENOENT; }
     *len = g_rec_len;
     return OD_HAL_NVS_OK;
@@ -415,6 +416,10 @@ static void test_branches(void)
     reset_all();
     n = frame_blob(pk, pkt27(pk, 1u, K1, 0u, 0xFFu, OD_SEC27_AT_REST_SEC2), b);
     store_blob(b, n);
+    const struct SecurityConfig *recovered = NULL;
+    bool secrets;
+    CHECK(od_cfg_policy_scan_secrets(false, &secrets, &recovered) && !secrets);
+    CHECK(recovered && recovered->reserved[0] == OD_SEC27_AT_REST_SEC2);
     boot();
     CHECK(od_sec2_state() == OD_SEC2_LOCKED);
     n = frame_blob(pk, pkt26(pk, 7u), b);
@@ -755,6 +760,16 @@ static void test_claimed_binding_rewrites(void)
 
 int main(void)
 {
+    CASE("an unreadable or incomplete configuration is not an empty scan");
+    bool secrets;
+    CHECK(od_cfg_policy_scan_secrets(true, &secrets, NULL) && !secrets);
+    g_read_failed = true;
+    CHECK(!od_cfg_policy_scan_secrets(false, &secrets, NULL));
+    g_read_failed = false;
+    g_nvs_fail = -1;
+    store_blob((const uint8_t[]){0}, 1);
+    CHECK(!od_cfg_policy_scan_secrets(true, &secrets, NULL));
+    CHECK(od_hal_nvs_erase() == OD_HAL_NVS_OK);
     test_v1_kdf();
     test_v10_secrets();
     test_v11_at_rest();

@@ -12,6 +12,7 @@ static unsigned opens, closes, commits;
 static enum nvs_open_mode_t access_mode;
 static uint8_t blob[28];
 static size_t stored;
+static bool cache_only;
 
 int od_hal_nvs_init(void) { return init_rc; }
 
@@ -46,7 +47,7 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *value, size_
 {
     CHECK(h == opens && access_mode == NVS_READWRITE && strcmp(key, "os2k") == 0);
     CHECK(len == sizeof(blob));
-    memcpy(blob, value, len);
+    if (!cache_only) memcpy(blob, value, len);
     stored = len;
     return set_rc;
 }
@@ -105,5 +106,11 @@ int main(void)
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_OK && commits == 2);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_OK);
     CHECK(memcmp(out, data, sizeof(data)) == 0 && opens == closes);
+    cache_only = true;
+    data[0]++;
+    CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_OK);
+    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_OK);
+    CHECK(memcmp(data, out, sizeof(data)) != 0);
+    cache_only = false;
     return 0;
 }

@@ -1,6 +1,7 @@
 #include "od_ble_claim_storage.h"
 
 #include "od_claim_app.h"
+#include "od_cfg_policy.h"
 #include "od_hal_radio.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -30,28 +31,23 @@ void od_bc_storage_pump(struct od_bc_controller *c)
 {
     const bool advisory = !c->writer;
     if (advisory && (c->active || !c->recheck)) return;
-    if (!od_hal_secret_idle()) return;
 
     struct od_sec2_records records;
-    records.key_status = od_hal_secret_lookup(OD_HAL_SECRET_KEY, records.key, sizeof records.key);
-    records.state_status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, records.state, sizeof records.state);
-    /* Re-scanning would replace the startup digest and overwrite scratch. */
-    const bool secrets = od_sec2_boot_secrets();
+    if (!od_sec2_owner_read(&records)) return;
+    bool secrets;
     const struct SecurityConfig *sec = od_sec2_app_security();
-    struct od_sec2_evidence evidence;
+    bool scanned = od_cfg_policy_scan_secrets(od_sec2_boot_uncertain(), &secrets, &sec);
+    struct od_sec2_evidence evidence = {0};
     if (od_sec2_owner_pending()) {
         uint64_t expected = advisory ? c->unresolved_writer : c->writer;
-        evidence = od_sec2_owner_settle(expected, &records, sec, secrets);
+        if (scanned) evidence = od_sec2_owner_settle(expected, &records, sec, secrets);
         c->unresolved_writer = evidence.known ? 0 : expected;
-        if (evidence.durable) od_claim_app_revoke();
-    } else {
-        evidence = od_sec2_evaluate(&records, sec, secrets, NULL);
-        if (evidence.known) {
-            bool claimed = od_sec2_state() == OD_SEC2_CLAIMED;
-            evidence.known = od_sec2_owner_refresh(&records, sec, secrets);
-            if (evidence.known && !claimed && evidence.state == OD_SEC2_CLAIMED)
-                od_claim_app_revoke();
-        }
+        if (evidence.state == OD_SEC2_CLAIMED) od_claim_app_revoke();
+    } else if (scanned) {
+        bool claimed = od_sec2_state() == OD_SEC2_CLAIMED;
+        evidence.known = od_sec2_owner_refresh(&records, sec, secrets);
+        if (evidence.known && !claimed && od_sec2_state() == OD_SEC2_CLAIMED)
+            od_claim_app_revoke();
     }
     clear((uint8_t *)&records, sizeof records);
     if (advisory) {

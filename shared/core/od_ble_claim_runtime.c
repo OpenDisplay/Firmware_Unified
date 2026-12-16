@@ -14,7 +14,7 @@ static uint64_t handshake;
 
 static struct od_bc_snapshot snapshot(void)
 {
-    const bool checking = od_sec2_boot_uncertain();
+    const bool checking = od_sec2_boot_uncertain() || od_sec2_owner_pending();
     return (struct od_bc_snapshot){
         .locked = !checking && od_sec2_state() == OD_SEC2_LOCKED,
         .recovering = checking,
@@ -71,5 +71,7 @@ void od_bc_runtime_pump(void)
 {
     od_bc_pump(&service, snapshot());
     expire();
+    if (!service.controller.active && !service.controller.unresolved && !service.controller.recheck)
+        od_sec2_owner_repair();
     if (peer.update) od_bc_recovery_update(&service, &peer, snapshot());
 }

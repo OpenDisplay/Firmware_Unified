@@ -322,6 +322,12 @@ static void secret_evidence(void)
     fake_flash_reset();
     reboot();
     CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
+    CHECK(od_hal_secret_write(id, key, sizeof key));
+    reboot();
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
+    CHECK(od_hal_secret_read(id, got, sizeof got) && memcmp(got, key, sizeof key) == 0);
+    fake_flash_reset();
+    reboot();
     CHECK(od_hal_secret_write(OD_HAL_SECRET_STATE, state, sizeof state));
     CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
     CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, marker, sizeof marker));

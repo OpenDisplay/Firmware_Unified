@@ -14,6 +14,7 @@ static int locked, init_rc, storage_rc, save_rc;
 static uint16_t last, fail_id;
 static uint8_t blob[32];
 static size_t stored;
+static bool cache_only;
 static bool duplicate;
 
 int od_hal_nvs_init(void) { return init_rc; }
@@ -35,7 +36,7 @@ int settings_delete(const char *name)
 int settings_save_one(const char *name, const void *value, size_t len)
 {
     CHECK(strcmp(name, "od/os2k") == 0 && len <= sizeof(blob));
-    memcpy(blob, value, len);
+    if (!cache_only) memcpy(blob, value, len);
     last = NVS_NAMECNT_ID + 3;
     stored = len;
     return save_rc;
@@ -85,6 +86,12 @@ int main(void)
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_OK);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_OK);
     CHECK(memcmp(data, out, sizeof(data)) == 0);
+    cache_only = true;
+    data[0]++;
+    CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_OK);
+    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_OK);
+    CHECK(memcmp(data, out, sizeof(data)) != 0);
+    cache_only = false;
     save_rc = -EIO;
     data[0]++;
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_UNCERTAIN);

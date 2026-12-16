@@ -159,8 +159,13 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         rep.reset_locked = true;
     } else {
         (void)od_cfg_policy_zero_stale_key();
+#if OD_CAP_BLE_CLAIM
+        bool known = od_cfg_policy_scan_secrets(true, &has_secrets, &sec);
+        (void)od_sec2_boot_checked(sec, known ? &has_secrets : NULL);
+#else
         has_secrets = od_cfg_policy_stored_has_secrets();
         (void)od_sec2_boot_ex(sec, has_secrets);
+#endif
         if (od_sec2_state() == OD_SEC2_CLAIMED) {
             od_cfg_policy_rest_sync();   /* 10.1 row 2 repair, idempotent */
         }
@@ -169,7 +174,7 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
 
     /* 3b. A LOCKED device ignores the config's NO_RESET_PATTERN: its stored config may be what
      * locked it, and the pattern is its one way out without a reset pin. Known only now. */
-    if (pattern_off && rep.state == OD_SEC2_LOCKED && !rep.reset_locked) {
+    if (pattern_off && rep.state == OD_SEC2_LOCKED && !rep.reset_locked && !od_sec2_boot_uncertain()) {
         rep.pattern = pattern_of(c.k, c.counted, true);
         if (rep.pattern == OD_PATTERN_FACTORY_RESET) {
             od_log_warn("factory reset: power-cycle pattern (LOCKED overrides the config)");

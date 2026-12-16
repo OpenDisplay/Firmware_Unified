@@ -7,8 +7,8 @@
  * OS2B.
  *
  * BOOLEAN READS SAY ONLY "GOT EXACTLY len BYTES" OR NOT. A missing object, a short one, a read error and a
- * backend that silently dropped a corrupt entry are deliberately the same answer: the boot decision
- * (section 10.1) is written so that it never needs to tell them apart.
+ * backend that silently dropped a corrupt entry give the same answer. Claim-capable profiles
+ * use typed ownership lookups instead.
  *
  * WRITES ARE ATOMIC in the od_hal_nvs_write sense: after a power cut the id holds either the old
  * blob or the new one, never a mix. Erase of an absent id succeeds.
@@ -36,7 +36,9 @@ enum od_hal_secret_id {
 };
 
 /* Ownership reconciliation must distinguish an absent record from a failed
- * lookup. A write error after submission leaves publication uncertain. */
+ * lookup. A write error after submission leaves publication uncertain.
+ * The serialized consumer requires idle after all submitted writes have
+ * drained. Lookup must read the medium independently of any write cache. */
 enum od_secret_status {
     OD_SECRET_OK,
     OD_SECRET_MISSING,

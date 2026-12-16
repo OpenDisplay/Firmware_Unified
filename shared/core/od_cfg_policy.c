@@ -452,24 +452,29 @@ enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspa
 
 /* --------------------------------------------------------- stored-record rewrites --- */
 
-/* The record loaded into the workspace: *blob / *len. false = none, busy or unreadable. */
-static bool load_ws(uint8_t **ws_out, uint32_t *cap_out, uint8_t **blob, uint32_t *len)
+/* The record loaded into the workspace: *blob / *len. */
+static enum od_config_store_result read_ws(uint8_t **ws_out, uint32_t *cap_out, uint8_t **blob, uint32_t *len)
 {
     uint32_t cap = 0u;
     uint8_t *ws;
 
     if (od_claim_app_workspace_busy()) {
-        return false;
+        return OD_CONFIG_STORE_BUSY;
     }
     ws = od_claim_app_workspace(&cap);
     if (ws == NULL || cap < OD_CONFIG_STORE_MAX_RECORD) {
-        return false;
+        return OD_CONFIG_STORE_BUSY;
     }
     *blob = od_config_store_payload(ws);
     *len = cap - OD_CONFIG_STORE_HEADER_SIZE;
     *ws_out = ws;
     *cap_out = cap;
-    return od_config_store_load(*blob, len) == OD_CONFIG_STORE_OK;
+    return od_config_store_load(*blob, len);
+}
+
+static bool load_ws(uint8_t **ws, uint32_t *cap, uint8_t **blob, uint32_t *len)
+{
+    return read_ws(ws, cap, blob, len) == OD_CONFIG_STORE_OK;
 }
 
 static bool store_only_27(uint8_t *ws, uint32_t cap, bool rest_sync)
@@ -513,7 +518,7 @@ enum od_config_store_result od_cfg_policy_clear_store(void)
     return od_config_store_clear();
 }
 
-bool od_cfg_policy_stored_has_secrets(void)
+bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct SecurityConfig **security)
 {
     uint8_t *ws;
     uint8_t *blob;
@@ -521,14 +526,25 @@ bool od_cfg_policy_stored_has_secrets(void)
     uint32_t len;
     struct scan sc;
 
-    memset(&g, 0, sizeof g);
-    if (!load_ws(&ws, &cap, &blob, &len)) {
-        return false;
+    enum od_config_store_result status = read_ws(&ws, &cap, &blob, &len);
+    *secrets = false;
+    if (record) memset(&g, 0, sizeof g);
+    if (status != OD_CONFIG_STORE_OK) return status == OD_CONFIG_STORE_EMPTY;
+    if (record) g.valid = od_hal_crypto_random(g.key, sizeof g.key) == OD_HAL_CRYPTO_OK;
+    bool complete = scan_blob(blob, len, &sc, record ? SCAN_RECORD : SCAN_CHECK);
+    if (security && sc.n27) {
+        /* Match the parser's last singleton, even if its startup read failed. */
+        *security = (const struct SecurityConfig *)sc.p27[sc.n27 - 1u];
     }
-    g.valid = od_hal_crypto_random(g.key, sizeof g.key) == OD_HAL_CRYPTO_OK;
-    /* Scanned even when the walk is not clean: what it reached is what the loader stored. */
-    (void)scan_blob(blob, len, &sc, SCAN_RECORD);
-    return sc.secret;
+    *secrets = sc.secret;
+    return complete;
+}
+
+bool od_cfg_policy_stored_has_secrets(void)
+{
+    bool secrets;
+    (void)od_cfg_policy_scan_secrets(true, &secrets, NULL);
+    return secrets;
 }
 
 bool od_cfg_policy_zero_stale_key(void)
