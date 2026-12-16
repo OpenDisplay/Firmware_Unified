@@ -1365,7 +1365,9 @@ add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.
 target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
 
-add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
+add_executable(od_sec2_test sec2_test.c od_log_test_stub.c
+    ../../shared/core/od_sec2.c ../../shared/core/od_ble_claim_storage.c ${OD_BLE_CLAIM_SOURCE})
+target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
@@ -1376,7 +1378,9 @@ target_include_directories(od_shared_slideshow_fixture PUBLIC ${OD_SHARED_INCLUD
 target_compile_definitions(od_shared_slideshow_fixture PUBLIC
     OD_STORE_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
 add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
+    ../../shared/core/od_sec2.c ../../shared/core/od_ble_claim_storage.c ${OD_BLE_CLAIM_SOURCE}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
+target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1)
 target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
 add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
 

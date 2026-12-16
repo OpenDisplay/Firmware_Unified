@@ -72,6 +72,7 @@ static struct {
     struct od_sec2_state_rec os2s;
     bool     os2s_valid;
     uint64_t owner_transaction;
+    bool boot_uncertain, boot_secrets;
 
     /* the live session */
     bool       live;
@@ -318,6 +319,46 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
     return result;
 }
 
+bool od_sec2_owner_refresh(const struct od_sec2_records *records,
+                           const struct SecurityConfig *sec, bool has_secrets)
+{
+    struct od_sec2_evidence result = od_sec2_evaluate(records, sec, has_secrets, NULL);
+    if (!result.known || s.owner_transaction) return false;
+    if (!s.boot_uncertain) return result.state == s.state;
+    s.boot_uncertain = false;
+    if (result.state == OD_SEC2_LOCKED) {
+        od_sec2_force_locked();
+        return true;
+    }
+    s.os2s_valid = records->state_status == OD_SECRET_OK &&
+                   od_sec2_os2s_decode(records->state, &s.os2s);
+    if (!s.os2s_valid) memset(&s.os2s, 0, sizeof s.os2s);
+    if (result.state == OD_SEC2_CLAIMED) {
+        struct od_sec2_key_rec key;
+        if (records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &key)) {
+            set_key(key.origin, key.gen, key.key);
+            s.os2s.key_gen = key.gen;
+            wipe(&key, sizeof key);
+        } else {
+            set_key(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
+            s.os2s.key_gen = 1u;
+        }
+    } else {
+        s.state = OD_SEC2_UNCLAIMED;
+    }
+    return true;
+}
+
+bool od_sec2_boot_uncertain(void)
+{
+    return s.boot_uncertain;
+}
+
+bool od_sec2_boot_secrets(void)
+{
+    return s.boot_secrets;
+}
+
 bool od_sec2_owner_pending(void)
 {
     return s.owner_transaction != 0;
@@ -384,10 +425,26 @@ enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_se
     od_hal_crypto_key_clear(SLOT_D2H);
     wipe(&s, sizeof s);
 
+    s.boot_secrets = has_secrets;
+#if OD_CAP_BLE_CLAIM
+    if (!od_hal_secret_idle()) goto uncertain;
+    enum od_secret_status key = od_hal_secret_lookup(OD_HAL_SECRET_KEY, rec, OD_SEC2_OS2K_LEN);
+    key_valid = key == OD_SECRET_OK && od_sec2_os2k_decode(rec, &k);
+    enum od_secret_status state = od_hal_secret_lookup(OD_HAL_SECRET_STATE, rec, OD_SEC2_OS2S_LEN);
+    if (!completed(key) || !completed(state)) {
+uncertain:
+        /* Block ordinary access until an explicit idle check. */
+        s.boot_uncertain = true;
+        s.state = OD_SEC2_LOCKED;
+        goto cleanup;
+    }
+    s.os2s_valid = state == OD_SECRET_OK && od_sec2_os2s_decode(rec, &s.os2s);
+#else
     key_valid = od_hal_secret_read(OD_HAL_SECRET_KEY, rec, OD_SEC2_OS2K_LEN) &&
                 od_sec2_os2k_decode(rec, &k);
     s.os2s_valid = od_hal_secret_read(OD_HAL_SECRET_STATE, rec, OD_SEC2_OS2S_LEN) &&
                    od_sec2_os2s_decode(rec, &s.os2s);
+#endif
     if (!s.os2s_valid) {
         memset(&s.os2s, 0, sizeof s.os2s);
     }
@@ -433,6 +490,9 @@ enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_se
         }
         break;
     }
+#if OD_CAP_BLE_CLAIM
+cleanup:
+#endif
     s.tick_ms = od_sec2_app_now_ms();
     wipe(rec, sizeof rec);
     wipe(&k, sizeof k);
@@ -441,6 +501,7 @@ enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_se
 
 void od_sec2_force_locked(void)
 {
+    s.boot_uncertain = false;
     od_sec2_teardown();
     wipe(s.k_dev, sizeof s.k_dev);
     s.state = OD_SEC2_LOCKED;
@@ -456,7 +517,7 @@ void od_sec2_os2s_get(struct od_sec2_state_rec *out, bool *valid)
 
 bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
-    if (od_sec2_owner_pending()) return false;
+    if (od_sec2_owner_pending() || s.boot_uncertain) return false;
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
     return write_os2s();

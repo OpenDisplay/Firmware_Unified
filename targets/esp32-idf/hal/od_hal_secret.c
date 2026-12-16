@@ -50,6 +50,13 @@ enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *bu
     return err == ESP_OK ? OD_SECRET_OK : OD_SECRET_IO;
 }
 
+/* The serialized consumer closes the handle after synchronous set/commit.
+ * IDF NVS does not enqueue work retaining the caller's blob. */
+bool od_hal_secret_idle(void)
+{
+    return true;
+}
+
 enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
     nvs_handle_t h;

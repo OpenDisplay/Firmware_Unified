@@ -31,9 +31,6 @@ struct od_bc_service {
 void od_bc_panel_done(struct od_bc_service *s, uint64_t generation, enum od_bc_panel_job job,
                       bool ok, uint64_t completed);
 
-/* Storage copies the verified key before returning. */
-void od_bc_store_owner(uint64_t generation, const uint8_t owner[16]);
-
 /* Source contains the RX tag and connection instance captured at enqueue.
  * False defers the unmodified frame until the current reply has left. */
 bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t origin,

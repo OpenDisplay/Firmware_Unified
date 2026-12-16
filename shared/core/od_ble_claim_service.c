@@ -1,4 +1,5 @@
 #include "od_ble_claim_service.h"
+#include "od_ble_claim_storage.h"
 #include "od_claim_app.h"
 #include "od_ble_claim_epd.h"
 #include "od_config_store.h"
@@ -174,7 +175,7 @@ static void verify(struct od_bc_service *s, struct od_bc_snapshot snapshot, stru
                                          od_span_drop(r.message, 2), owner);
         validated(s, snapshot, ok ? OD_CLAIM_CRYPTO_OK : OD_CLAIM_CRYPTO_ERROR);
         if (ok && c->challenge.phase == OD_BC_COMMITTING)
-            od_bc_store_owner(c->generation, owner);
+            od_bc_store_owner(c, owner);
         for (unsigned i = 0; i < sizeof owner; ++i) ((volatile uint8_t *)owner)[i] = 0;
     }
 }
@@ -385,7 +386,10 @@ static void cleanup(struct od_bc_service *s)
         }
         s->tx.payload[0] = q->attempts;
         s->tx.payload[1] = OD_BLE_CLAIM_OUTCOME_DURABLE;
-        if (od_claim_crypto_receipt(&s->crypto, workspace(), s->tx.payload + 2))
+        /* At-rest repair may have reused the released assembler. */
+        struct od_claim_scratch *w = workspace();
+        if (w) memset(w, 0, sizeof *w);
+        if (od_claim_crypto_receipt(&s->crypto, w, s->tx.payload + 2))
             reply(s, OD_BLE_CLAIM_KIND_RECEIPT, 34, true);
     }
     s->cleanup_started = true;
@@ -463,6 +467,7 @@ void od_bc_pump(struct od_bc_service *s, struct od_bc_snapshot snapshot)
     if (s->panel_reported && od_claim_app_panel_drain(c->generation, s->panel, false))
         retire_panel(s, s->panel_ok, s->panel_completed);
     tick(c);
+    od_bc_storage_pump(c);
     if (c->active && q->phase == OD_BC_CLEANUP) {
         cleanup(s);
         return;

@@ -14,6 +14,7 @@
 #include "od_dispatch.h"
 
 #include "od_claim_app.h"
+#include "od_ble_claim_storage.h"
 #include "od_cmd_app.h"
 #include "od_config_read.h"
 #include "od_gate.h"
@@ -580,6 +581,104 @@ static void test_owner_evidence(void)
     records.key_status = OD_SECRET_MALFORMED;
     result = od_sec2_evaluate(&records, NULL, false, &expected);
     CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
+}
+
+static bool idle = true, io_failure;
+static unsigned puts_count, revocations;
+static uint64_t storage_time;
+static uint32_t link_instance;
+
+uint64_t od_claim_app_now_ms(void) { return storage_time; }
+uint32_t od_claim_app_link_id(bool verify) { CHECK(verify); return link_instance; }
+bool od_hal_secret_idle(void) { return idle; }
+void od_claim_app_revoke(void) { ++revocations; }
+
+enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
+{
+    CHECK(idle);
+    if (io_failure) return OD_SECRET_IO;
+    if (!g_secret[id].present) return OD_SECRET_MISSING;
+    return od_hal_secret_read(id, buf, len) ? OD_SECRET_OK : OD_SECRET_MALFORMED;
+}
+
+enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
+{
+    ++puts_count;
+    CHECK(id == OD_HAL_SECRET_KEY);
+    return od_hal_secret_write(id, buf, len) ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
+}
+
+static void test_publication(void)
+{
+    CASE("boot I/O stays blocked until an explicit quiescent pass");
+    fake_reset();
+    g_app_sec = NULL;
+    io_failure = true;
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    struct od_bc_controller boot = {.recheck = true, .recheck_id = 1};
+    od_bc_storage_pump(&boot);
+    CHECK(boot.unresolved && !boot.recheck && od_sec2_boot_uncertain());
+    io_failure = false;
+    od_bc_storage_pump(&boot);
+    CHECK(od_sec2_boot_uncertain());
+    boot.recheck = true;
+    ++boot.recheck_id;
+    od_bc_storage_pump(&boot);
+    CHECK(!boot.unresolved && !od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_UNCLAIMED);
+
+    CASE("storage is fenced through host waits, loss and late completion");
+    for (unsigned i = 0; i < 5; ++i) {
+        struct od_bc_controller c = {0};
+        struct od_bc_snapshot s = {.configured = true, .drawable = true, .draw_max_ms = 60000,
+                                   .cleanup_ms = 60000};
+        struct od_bc_link link = {1, 7};
+        fake_reset();
+        g_app_sec = NULL;
+        CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+        CHECK(od_bc_start(&c, s, link, 0).reason == OD_BC_ELIGIBLE);
+        c.challenge.phase = OD_BC_COMMITTING;
+        CHECK(od_bc_arm(&c, OD_BC_STORAGE, c.generation));
+        c.writer = c.generation;
+        link_instance = 7;
+        storage_time = 100;
+        idle = io_failure = false;
+        revocations = puts_count = 0;
+        if (i == 1) g_secret_fail_after = 0;
+        od_bc_store_owner(&c, MASTER);
+        od_bc_store_owner(&c, MASTER);
+        CHECK(puts_count == 1 && od_sec2_owner_pending());
+        storage_time += 10001;
+        od_bc_storage_pump(&c);
+        CHECK(c.budget.history[0].outcome == OD_BC_PENDING && !revocations);
+        if (i == 2) link_instance++;
+        if (i == 3) {
+            storage_time = 290000;
+            od_bc_tick(&c, storage_time);
+            CHECK(od_bc_close_claim(&c, 1, true, 350000));
+            storage_time = 500000;
+        }
+        idle = true;
+        io_failure = i == 0;
+        od_bc_storage_pump(&c);
+        if (io_failure) {
+            CHECK(c.reconciling && c.writer && od_sec2_owner_pending());
+            od_bc_storage_pump(&c);
+            CHECK(c.unresolved && !c.writer && od_sec2_owner_pending());
+            CHECK(od_bc_take_end(&c).cause == OD_BC_UNRESOLVED);
+            CHECK(od_bc_close_claim(&c, 1, true, ++storage_time));
+            c.recheck = true;
+            c.recheck_id = 1;
+            io_failure = false;
+            od_bc_storage_pump(&c);
+            CHECK(!c.unresolved && !c.recheck);
+        }
+        CHECK(puts_count == 1 && !od_sec2_owner_pending());
+        CHECK(od_sec2_key_is(MASTER) == (i != 1));
+        CHECK(revocations == (i != 1));
+        CHECK(c.budget.history[0].outcome == (i == 1 ? OD_BC_FAILED : OD_BC_DURABLE));
+        CHECK(c.challenge.verification == (i == 4 ? OD_BC_RESERVED : OD_BC_NONE));
+        if (i == 1) CHECK(od_bc_take_end(&c).cause == OD_BC_NO_OWNER);
+    }
 }
 
 static void test_auth_happy(void)
@@ -1598,6 +1697,7 @@ int main(void)
     test_records();
     test_boot();
     test_owner_evidence();
+    test_publication();
     test_auth_happy();
     test_auth_failures();
     test_rate_limit();

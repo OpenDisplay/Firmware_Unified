@@ -169,9 +169,11 @@ bool od_claim_app_panel_drain(uint64_t gen, enum od_bc_panel_job job, bool cance
     return !draining;
 }
 
-void od_bc_store_owner(uint64_t gen, const uint8_t owner[16])
+void od_bc_storage_pump(struct od_bc_controller *c) { CHECK(c == &service.controller); }
+
+void od_bc_store_owner(struct od_bc_controller *c, const uint8_t owner[16])
 {
-    CHECK(gen == service.controller.generation);
+    CHECK(c == &service.controller);
     match(owner, 16, vectors[2].owner);
     ++stores;
 }

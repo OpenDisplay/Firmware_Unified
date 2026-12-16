@@ -22,6 +22,23 @@
 #include <zephyr/settings/settings.h>
 
 #include "od_hal_nvs.h"
+#include "od_hal_secret.h"
+#if defined(CONFIG_SOC_FLASH_NRF_RRAM)
+#include <hal/nrf_rramc.h>
+#else
+#include <hal/nrf_nvmc.h>
+#endif
+
+/* settings_save_one returns after the synchronous flash call. Also require
+ * completion at the peripheral before trusting a subsequent settings scan. */
+bool od_hal_secret_idle(void)
+{
+#if defined(CONFIG_SOC_FLASH_NRF_RRAM)
+	return nrf_rramc_ready_check(NRF_RRAMC);
+#else
+	return nrf_nvmc_ready_check(NRF_NVMC);
+#endif
+}
 
 /* The panel is the primary signal; LED/buzzer patterns are not implemented on this target yet
  * (od_claim_app.h allows a no-op). */

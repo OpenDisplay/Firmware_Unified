@@ -158,6 +158,10 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
 bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
                          uint8_t out[OD_SEC2_OS2K_LEN]);
 bool od_sec2_owner_pending(void);
+bool od_sec2_boot_uncertain(void);
+bool od_sec2_boot_secrets(void);
+bool od_sec2_owner_refresh(const struct od_sec2_records *records,
+                           const struct SecurityConfig *sec, bool has_secrets);
 struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
                                              const struct od_sec2_records *records,
                                              const struct SecurityConfig *sec, bool has_secrets);

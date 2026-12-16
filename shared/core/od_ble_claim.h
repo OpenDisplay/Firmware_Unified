@@ -124,7 +124,7 @@ struct od_bc_controller {
     struct od_bc_latch slot[OD_BC_SOURCES];
     bool active, recheck, unresolved;
     bool reconciling;
-    uint64_t writer, recheck_id;
+    uint64_t writer, unresolved_writer, recheck_id;
     struct od_bc_link owner;
     unsigned config_id, draw_max_ms;
 };

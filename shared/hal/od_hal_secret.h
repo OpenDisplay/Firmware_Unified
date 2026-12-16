@@ -45,6 +45,7 @@ enum od_secret_status {
     OD_SECRET_UNCERTAIN
 };
 
+bool od_hal_secret_idle(void);
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len);
 enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len);
 
