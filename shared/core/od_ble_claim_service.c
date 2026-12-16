@@ -61,15 +61,30 @@ static void reply(struct od_bc_service *s, uint8_t kind, uint8_t length, bool su
     s->tx.offset = 0;
 }
 
+static void discard_output(struct od_bc_service *s)
+{
+    s->readiness = s->failure_pending = false;
+    s->tx.kind = 0;
+}
+
+static void next_output(struct od_bc_service *s)
+{
+    s->tx.kind = 0;
+    if (s->failure_pending) {
+        s->failure_pending = false;
+        reply(s, OD_BLE_CLAIM_KIND_CLEANUP_FAILED, 0, false);
+    }
+}
+
 /* Advance on stack acceptance only. Ready samples the entry budget at
  * first successful handoff, even when the controller has been busy. */
 static void send_one(struct od_bc_service *s)
 {
     struct od_bc_output *t = &s->tx;
     struct od_bc_controller *c = &s->controller;
-    if (!t->kind) return;
+    if (!t->kind && !s->readiness) return;
     if (!live(t->link) || od_sec2_session_live(NULL)) {
-        t->kind = 0;
+        discard_output(s);
         return;
     }
     uint8_t f[OD_BLE_CLAIM_FRAME_MAX] = {0, CMD_BLE_CLAIM, t->kind, t->offset / OD_BC_CHUNK_BYTES};
@@ -79,17 +94,30 @@ static void send_one(struct od_bc_service *s)
     little(f + 4, t->transaction, 4);
     little(f + 8, t->submission, 2);
     uint32_t remaining = 0;
-    if (t->kind == OD_BLE_CLAIM_KIND_READY && !t->offset) {
+    /* A one-frame poll response may interrupt a fragmented Receipt. */
+    if (s->readiness) {
+        f[2] = OD_BLE_CLAIM_KIND_READINESS;
+        f[3] = OD_BLE_CLAIM_FRAG_LAST;
+        little(f + 4, c->challenge.transaction, 4);
+        little(f + 8, 0, 2);
+        f[10] = c->challenge.verification == OD_BC_RESERVED ?
+            OD_BLE_CLAIM_AUTH_RESERVED : OD_BLE_CLAIM_AUTH_READY;
+        n = 1;
+    } else if (t->kind == OD_BLE_CLAIM_KIND_READY && !t->offset) {
         remaining = od_bc_remaining(c, od_claim_app_now_ms());
         if (!remaining) return;
         little(t->payload + 16, remaining, 4);
     }
-    memcpy(f + 10, t->payload + t->offset, n);
+    if (!s->readiness) memcpy(f + 10, t->payload + t->offset, n);
     od_radio_result_t rc = od_hal_radio_send(OD_ORIGIN_BLE, t->link.handle, f, 10 + n);
     if (rc == OD_RADIO_RETRY) return;
     if (rc != OD_RADIO_SENT) {
         od_bc_disconnect(c, t->link, c->generation);
-        t->kind = 0;
+        discard_output(s);
+        return;
+    }
+    if (s->readiness) {
+        s->readiness = false;
         return;
     }
     if (remaining) s->remaining = remaining;
@@ -97,7 +125,7 @@ static void send_one(struct od_bc_service *s)
     if (t->offset != t->length) return;
     if (t->kind == OD_BLE_CLAIM_KIND_MISMATCH)
         od_bc_handoff(c, c->generation, t->submission, true, od_claim_app_now_ms());
-    t->kind = 0;
+    next_output(s);
 }
 
 static void validated(struct od_bc_service *s, struct od_bc_snapshot snapshot,
@@ -179,7 +207,10 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
     tick(c);
     if (c->active && c->challenge.verification >= OD_BC_HANDSHAKE) return true;
     uint8_t kind = f.p[2];
-    if ((s->tx.kind || s->calculating) && kind != OD_BLE_CLAIM_KIND_CANCEL) return false;
+    bool poll = kind == OD_BLE_CLAIM_KIND_READINESS_QUERY &&
+                s->tx.kind == OD_BLE_CLAIM_KIND_RECEIPT;
+    if ((s->tx.kind || s->calculating || s->readiness) && !poll &&
+        kind != OD_BLE_CLAIM_KIND_CANCEL) return false;
     struct od_bc_request r = {
         .origin = source, .index = f.p[3] & 127, .last = (f.p[3] & 128) != 0,
         .submission = f.p[8] | (f.p[9] << 8), .chunk = od_span_drop(f, 10)
@@ -222,7 +253,7 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
         uint8_t uid[8];
         od_sec2_app_uid(uid);
         if (!od_claim_crypto_start(&s->crypto, uid, r.transaction, r.chunk.p + 2, c->draw_max_ms)) {
-            od_bc_publish(c, OD_BC_PANEL, c->generation, false, od_claim_app_now_ms());
+            od_bc_entropy_failed(c, od_claim_app_now_ms());
             return true;
         }
         reply(s, OD_BLE_CLAIM_KIND_ACCEPTED, 2, false);
@@ -238,13 +269,17 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
         } else reply(s, OD_BLE_CLAIM_KIND_REFUSED, 3, false);
         p[0] = result.decision.reason;
         little(p + 1, result.decision.seconds, 2);
+    } else if (result.reply == OD_BC_AUTH_RESERVED || result.reply == OD_BC_AUTH_READY) {
+        s->tx.link = source;
+        s->readiness = true;
+        return true;
     } else if (auth(result.reply)) {
         reply(s, OD_BLE_CLAIM_KIND_READINESS, 1, false);
         p[0] = auth(result.reply);
     } else {
         error = OD_BLE_CLAIM_ERROR_STATE;
 reject:
-        if (s->tx.kind || s->calculating) return true;
+        if (s->tx.kind || s->calculating || s->readiness) return true;
         reply(s, OD_BLE_CLAIM_KIND_REJECTED, 2, false);
         s->tx.payload[0] = kind;
         s->tx.payload[1] = error;
@@ -258,7 +293,7 @@ reject:
 void od_bc_recovery_update(struct od_bc_service *s, struct od_bc_peer *peer,
                             struct od_bc_snapshot snapshot)
 {
-    if (!peer->update || s->tx.kind || s->calculating) return;
+    if (!peer->update || s->readiness || s->tx.kind || s->calculating) return;
     uint32_t t = od_bc_update(&s->controller, peer);
     if (!t || !live(peer->link)) return;
     if (!s->controller.active) (void)resources(&snapshot);
@@ -280,7 +315,8 @@ void od_bc_panel_done(struct od_bc_service *s, uint64_t generation, enum od_bc_p
     if (!c->active || generation != c->generation || !job || job != s->panel) return;
     if (completed < c->challenge.admitted || completed > od_claim_app_now_ms()) ok = false;
     s->panel = OD_BC_IDLE;
-    if (job == OD_BC_RESTORE) s->restored = ok && completed < c->challenge.cleanup_until;
+    if (job == OD_BC_RESTORE || job == OD_BC_RESTORE_RETRY)
+        s->restored = ok && completed < c->challenge.cleanup_until;
     else if (job == OD_BC_CLEAR && ok) s->cleared = true;
     else od_bc_publish(c, OD_BC_PANEL, generation, ok, completed);
 }
@@ -300,6 +336,10 @@ static void cleanup(struct od_bc_service *s)
     struct od_bc_controller *c = &s->controller;
     struct od_bc_challenge *q = &c->challenge;
     if (!s->cleanup_started && q->durable && !q->lost && q->verification == OD_BC_RESERVED) {
+        if (s->tx.kind == OD_BLE_CLAIM_KIND_READINESS) {
+            s->readiness = true;
+            s->tx.kind = 0;
+        }
         s->tx.payload[0] = q->attempts;
         s->tx.payload[1] = OD_BLE_CLAIM_OUTCOME_DURABLE;
         if (od_claim_crypto_receipt(&s->crypto, workspace(), s->tx.payload + 2))
@@ -314,32 +354,40 @@ static void cleanup(struct od_bc_service *s)
         s->tx.payload[0] = end.cause;
         little(s->tx.payload + 1, end.seconds, 2);
     }
-    if (q->lost || q->verification >= OD_BC_HANDSHAKE) s->tx.kind = 0;
+    if (q->lost || q->verification >= OD_BC_HANDSHAKE) {
+        discard_output(s);
+    }
     send_one(s);
     if (!q->cleanup_until) return;
     if (s->panel) {
-        if (s->panel == OD_BC_RESTORE && !q->cleaned) return;
+        if ((s->panel == OD_BC_RESTORE || s->panel == OD_BC_RESTORE_RETRY) && !q->cleaned) return;
         if (!od_claim_app_panel_drain(c->generation)) return;
         s->panel = OD_BC_IDLE;
     }
     if (!s->restored && !q->cleaned && s->redraws < 2) {
         ++s->redraws;
-        draw(s, OD_BC_RESTORE);
+        draw(s, s->redraws == 1 ? OD_BC_RESTORE : OD_BC_RESTORE_RETRY);
         return;
     }
-    if (!s->restored && !s->reported && !q->lost && q->verification < OD_BC_HANDSHAKE && !s->tx.kind) {
+    if (!s->restored && !s->reported && !q->lost && q->verification < OD_BC_HANDSHAKE) {
         s->reported = true;
-        reply(s, OD_BLE_CLAIM_KIND_CLEANUP_FAILED, 0, false);
-        send_one(s);
+        if (s->tx.kind) s->failure_pending = true;
+        else {
+            reply(s, OD_BLE_CLAIM_KIND_CLEANUP_FAILED, 0, false);
+            send_one(s);
+        }
     }
     uint64_t released = od_claim_app_now_ms();
     if (od_bc_close_claim(c, c->generation, true, released)) {
         if (q->verification == OD_BC_VERIFIED && live(c->owner))
             od_claim_app_rebase(c->owner.instance, released);
+        /* Terminal retries own only the original link and transaction. */
+        s->readiness = false;
+        if (s->tx.kind != OD_BLE_CLAIM_KIND_END && s->tx.kind != OD_BLE_CLAIM_KIND_CLEANUP_FAILED)
+            next_output(s);
         s->reported = false;
         s->cleared = s->cleanup_started = s->restored = false;
         s->remaining = s->redraws = 0;
-        s->tx.kind = 0;
     }
 }
 
@@ -395,6 +443,6 @@ bool od_bc_permit(struct od_bc_service *s, const od_reply_t *rp, uint32_t instan
                (frame.p[2] == OD_SEC2_AUTH_HELLO && (frame.p[3] & 127));
     if (frame.p[2] != OD_SEC2_AUTH_HELLO || (frame.p[3] & 127) ||
         !od_bc_hello(c, source, od_claim_app_now_ms())) return false;
-    s->tx.kind = 0;
+    discard_output(s);
     return true;
 }

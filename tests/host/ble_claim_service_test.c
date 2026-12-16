@@ -47,6 +47,7 @@ static struct od_bc_snapshot panel = {
 static uint64_t now = UINT64_C(5000000000);
 static uint32_t instance = 7;
 static bool busy, retry, draining, session, transfer;
+static unsigned fail_entropy;
 static unsigned capacity = 82;
 static unsigned draws, codes, stores, rebases;
 void od_claim_app_rebase(uint32_t id, uint64_t released)
@@ -72,6 +73,7 @@ void od_sec2_app_uid(uint8_t uid[8]) { decode(uid, 8, vectors[0].uid); }
 
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
+    if (len == fail_entropy) return OD_HAL_CRYPTO_ERROR;
     if (len == 16) decode(buf, len, vectors[0].D);
     else if (len == 3) memcpy(buf, "\x00\x12\x79", 3);
     else {
@@ -91,6 +93,8 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
     CHECK(od_hal_radio_tag_is_live(origin, tag) && n >= 10 && n <= 20);
     if (retry) return OD_RADIO_RETRY;
     CHECK(!f[0] && f[1] == 0x59);
+    if (f[2] == 0x89)
+        CHECK(n == 11 && f[3] == 128 && !memcmp(f + 4, "\x78\x56\x34\x12\0\0", 6));
     unsigned off = (f[3] & 127) * 10;
     CHECK(off + n - 10 <= sizeof sent);
     memcpy(sent + off, f + 10, n - 10);
@@ -244,12 +248,30 @@ int main(void)
     decode(body + 2, 32, vectors[2].U);
     submit(6, vectors[2].S, body, 34);
     CHECK(stores == 1 && od_bc_storage(c, c->generation, true, true, now));
+    submit(7, 0, NULL, 0);
+    pump();
+    CHECK(last == 0x89 && sent[0] == 3 && service.tx.offset == 0);
+    retry = true;
+    pump();
+    submit(7, 0, NULL, 0);
+    pump();
+    retry = false;
+    last = 0;
+    pump();
+    CHECK(last == 0x89 && sent[0] == 3 && service.tx.offset == 0);
     pump();
     CHECK(last == 0x88 && service.tx.offset == 10 && !c->challenge.partial);
     match(service.tx.payload + 2, 32, vectors[2].V);
+    submit(7, 0, NULL, 0);
+    pump();
+    CHECK(last == 0x89 && sent[0] == 3 && service.tx.offset == 10);
+    pump();
+    CHECK(last == 0x88 && service.tx.offset == 20);
+    match(service.tx.payload + 2, 32, vectors[2].V);
+    submit(7, 0, NULL, 0);
     memset(sec2, 0x55, sizeof sec2);
     CHECK(!od_bc_permit(&service, &rp, 8, frame));
-    CHECK(od_bc_permit(&service, &rp, 7, frame) && !service.tx.kind);
+    CHECK(od_bc_permit(&service, &rp, 7, frame) && !service.tx.kind && !service.readiness);
     pump();
     CHECK(!service.panel && !od_bc_permit(&service, &rp, 7, frame));
     hello[3] = 1;
@@ -270,8 +292,58 @@ int main(void)
     pump();
     complete(OD_BC_RESTORE, false);
     CHECK(service.redraws == 2);
-    complete(OD_BC_RESTORE, false);
-    CHECK(!c->active && last == 0x8b);
+    od_bc_panel_done(&service, c->generation, OD_BC_RESTORE, true, now);
+    pump();
+    CHECK(c->active && service.panel == OD_BC_RESTORE_RETRY);
+    retry = true;
+    complete(OD_BC_RESTORE_RETRY, false);
+    CHECK(!c->active && last == 0x8a);
+    retry = false;
+    pump();
+    CHECK(last == 0x8b);
+    for (fail_entropy = 16; fail_entropy; fail_entropy = fail_entropy == 16 ? 3 : 0) {
+        now += 1000000;
+        retry = true;
+        start();
+        CHECK(service.panel == OD_BC_RESTORE);
+        now += panel.cleanup_ms;
+        pump();
+        CHECK(!c->active && !service.panel);
+        retry = false;
+        pump();
+        CHECK(last == 0x8a && sent[0] == 4);
+        pump();
+        CHECK(last == 0x8b);
+    }
+    now += 1000000;
+    start();
+    retry = true;
+    submit(5, 0, NULL, 0);
+    pump();
+    complete(OD_BC_RESTORE, true);
+    CHECK(!c->active);
+    retry = false;
+    session = true;
+    pump();
+    session = false;
+    pump();
+    CHECK(last == 0x82 && !service.tx.kind);
+    for (unsigned lost = 0; lost < 2; ++lost) {
+        now += 1000000;
+        start();
+        retry = true;
+        submit(5, 0, NULL, 0);
+        pump();
+        complete(OD_BC_RESTORE, true);
+        CHECK(!c->active);
+        retry = false;
+        instance += lost;
+        pump();
+        CHECK(!service.tx.kind);
+        if (lost) CHECK(last == 0x82);
+        else CHECK(last == 0x8a && sent[0] == 6);
+        peer.link.instance = instance;
+    }
     start();
     pump();
     ++instance;

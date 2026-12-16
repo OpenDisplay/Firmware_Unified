@@ -150,6 +150,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
                               struct od_bc_snapshot s, struct od_bc_request r, uint64_t now);
 enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapshot s,
                                  struct od_bc_check check, enum od_bc_verdict verdict, uint64_t now);
+void od_bc_entropy_failed(struct od_bc_controller *c, uint64_t now);
 struct od_bc_end od_bc_take_end(struct od_bc_controller *c);
 /* Completed panel refresh and Ready handoff can have different timestamps. */
 uint32_t od_bc_remaining(const struct od_bc_controller *c, uint64_t now);

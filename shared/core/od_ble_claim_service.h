@@ -12,7 +12,7 @@ struct od_bc_output {
     uint8_t kind, length, offset, payload[66];
 };
 
-enum od_bc_panel_job { OD_BC_IDLE, OD_BC_CLEAR, OD_BC_CODE, OD_BC_RESTORE };
+enum od_bc_panel_job { OD_BC_IDLE, OD_BC_CLEAR, OD_BC_CODE, OD_BC_RESTORE, OD_BC_RESTORE_RETRY };
 struct od_bc_service {
     struct od_bc_controller controller;
     struct od_claim_crypto crypto;
@@ -21,6 +21,7 @@ struct od_bc_service {
     uint32_t remaining;
     enum od_bc_panel_job panel;
     unsigned redraws;
+    bool readiness, failure_pending;
     bool calculating, cleared, cleanup_started, restored, reported;
 };
 

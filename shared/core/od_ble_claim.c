@@ -178,6 +178,11 @@ static void terminate(struct od_bc_controller *c, enum od_bc_cause cause, uint64
     cleanup(c, now);
 }
 
+void od_bc_entropy_failed(struct od_bc_controller *c, uint64_t now)
+{
+    if (c->active && c->challenge.phase == OD_BC_DRAWING) terminate(c, OD_BC_CRYPTO, now);
+}
+
 struct od_bc_end od_bc_take_end(struct od_bc_controller *c)
 {
     struct od_bc_end end = c->challenge.end;
