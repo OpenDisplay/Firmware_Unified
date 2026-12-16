@@ -329,8 +329,9 @@ static bool prepare_wrap(bool release)
     od_sec2_os2s_encode(&next, record);
     if (!writer_idle() || !od_hal_secret_write(OD_HAL_SECRET_STATE, record, sizeof record) ||
         !floor_confirmed(0, required)) return false;
-    /* History writes must preserve this floor even if publication is uncertain. */
-    s.os2s = next;
+    /* History must preserve the floor. Add a new PURGE to RAM only once
+     * release succeeds. Uncertain publication blocks history until readback. */
+    s.os2s.key_gen = 0;
     s.os2s_valid = true;
     return true;
 }
@@ -366,6 +367,13 @@ static bool wrap_published(const uint8_t *next, bool *uncertain)
 #endif
 }
 
+/* A surviving pre-wrap owner means release did not complete. Discard
+ * the prepared purge before repairing the floor obscures that evidence. */
+static void retained_wrap_owner(void)
+{
+    if (s.os2s.key_gen == 0) s.os2s.flags &= (uint8_t)~OD_SEC2_OS2S_PURGE;
+}
+
 /* Keep the original 0x27 usable until OS2K can stand on its own. */
 static bool migrate(const uint8_t key[16])
 {
@@ -375,6 +383,7 @@ static bool migrate(const uint8_t key[16])
     bool known = false;
     bool published = false;
 
+    retained_wrap_owner();
     const bool higher = s.os2s.key_gen > 1u;
     s.os2s.key_gen = 1u;
     s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
@@ -384,6 +393,7 @@ static bool migrate(const uint8_t key[16])
         !completed(records.state_status)) goto cleanup;
     s.os2s_valid = records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &state);
     if (s.os2s_valid) s.os2s = state;
+    retained_wrap_owner();
     if (records.key_status == OD_SECRET_OK && od_sec2_os2k_decode(records.key, &stored)) {
         if (stored.origin != OD_SEC2_ORIGIN_LEGACY || stored.gen != 1u ||
             !ct_equal(stored.key, key, sizeof stored.key) || s.os2s.key_gen > stored.gen) goto cleanup;
@@ -429,6 +439,7 @@ static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
                          k.gen == expected->gen && ct_equal(k.key, expected->key, sizeof k.key);
         if (!apply) break;
         set_key(k.origin, k.gen, k.key);
+        if (k.gen == UINT16_MAX) retained_wrap_owner();
         if (!s.os2s_valid || s.os2s.key_gen != k.gen) {
             s.os2s.key_gen = k.gen;
             s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
