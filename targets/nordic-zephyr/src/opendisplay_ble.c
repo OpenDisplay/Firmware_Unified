@@ -625,7 +625,8 @@ static ssize_t od_gatt_write(struct bt_conn *conn, const struct bt_gatt_attr *at
 
 	ARG_UNUSED(attr);
 	if (conn != s_conn || !od_claim_app_link_id(true)) return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
-	if (offset || (flags & (BT_GATT_WRITE_FLAG_PREPARE | BT_GATT_WRITE_FLAG_EXECUTE)))
+	/* PREPARE validates a chunk. Zephyr delivers the assembled value on EXECUTE. */
+	if (offset || (flags & BT_GATT_WRITE_FLAG_PREPARE))
 		return BT_GATT_ERR(BT_ATT_ERR_NOT_SUPPORTED);
 	if (len == 0) {
 		return 0;
@@ -639,7 +640,7 @@ static ssize_t od_gatt_write(struct bt_conn *conn, const struct bt_gatt_attr *at
 	if (len > OD_RXQ_VALUE_MAX_BLE) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	}
-	if (!opendisplay_pipe_on_write(buf, len, flags != 0, tag))
+	if (!opendisplay_pipe_on_write(buf, len, tag))
 		return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
 	/* Evidence that this image serves GATT: confirms a freshly swapped-in MCUboot image. */
 	od_health_app_served();

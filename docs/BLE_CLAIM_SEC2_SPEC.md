@@ -40,28 +40,28 @@ The [single claim deadline](#single-claim-deadline) and [FINISH ordering](#finis
 | Live interaction | Existing START admission timestamp | Separate phase deadline, attempt origin and deadline extension logic |
 | Host countdown | Explicit selection timestamp | Per-click timers, transit margins and correction deadlines |
 | Restoration | One claim restoration request where ordinary refresh safely handles failure | Claim-specific redraw retry on those targets |
-| Claim and SEC_AUTH framing | One complete ATT value per message | No fragmentation or small-MTU fallback |
+| Claim and SEC_AUTH framing | One complete BLE driver value per message | No application fragmentation or small-MTU fallback |
 
 **Final design.** Use four request/reply exchanges, a single 128-byte logical body buffer and one implementation of ordinary SEC2 authentication. Keep the familiar 65-byte claim points and full confirmations. The display sends its public share B with the code-ready response. The host can now submit its share A and confirmation together. A correction repeats just that submission with fresh shares. No second claim protocol ships alongside this one.
 
 ## Complete successful path
 
-**One complete message per ATT write or notification.** Use one ordinary ATT Write Request with response and one application notification. The ATT Write Response acknowledges transport only. Exclude long writes, Prepare/Execute sequences, split application writes and reassembly. Lower-layer Bluetooth packet splitting is transparent. The table gives required minima for these exchanges. An MTU over 200 is typical here, not a second admission threshold. MTU 23 is unsupported. These rules do not establish capacity for unrelated commands.
+**One complete BLE payload per message.** For both claiming and SEC_AUTH login, accept each complete value from the public BLE driver regardless of ATT write type. The driver handles any transport fragmentation. Keep raw Prepare chunks and partial offsets out of dispatch. Never combine separate application writes. Each successful exchange returns one application notification. A transport acknowledgment alone cannot establish success. The table gives required minima for these exchanges. An MTU over 200 is typical here, not a second admission threshold. MTU 23 is unsupported. These rules do not establish capacity for unrelated commands.
 
 | Operation | Largest framed write (bytes) | Largest framed notification (bytes) | Minimum ATT MTU (bytes) |
 |---|---:|---:|---:|
 | Claim including installation | 101 | 97 | 104 |
 | Ordinary SEC2 login or recovery | 86 | 85 | 89 |
 
-Sizes include the four-byte application header. Each ATT operation adds three bytes. Before START the host must establish the claim row and enable notifications. Before admitting START the device must establish that row on the subscribed connection. Use the smaller row for ordinary login and recovery. Recheck per connection. A short START cannot demonstrate capacity.
+Sizes include the four-byte application header. The minimum MTU allows three bytes of overhead for an ordinary write or notification. Before START the host must establish the claim row and enable notifications. Before admitting START the device must establish that row on the subscribed connection. Use the smaller row for ordinary login and recovery. Recheck per connection. A short START cannot demonstrate capacity.
 
 * Native clients, including Python and Home Assistant, use the active adapter’s effective single-write and notification limits, or a qualified platform guarantee covering both directions. A reported MTU alone is insufficient if the API imposes smaller limits.
-* Browser clients require a qualified browser, OS and adapter guarantee covering this connection, including single Write Request semantics. If that guarantee and usable limits are unavailable, report unsupported locally. Do not probe the display.
+* Browser clients require a qualified browser, OS and adapter guarantee covering this connection, including delivery of each complete application value. If that guarantee and usable limits are unavailable, report unsupported locally. Do not probe the display.
 * Firmware uses its existing connection MTU, characteristic limits, subscription and stack guarantees. Check the smaller of each applicable limit. A platform unable to enforce whole-value delivery cannot qualify. Unknown or insufficient capacity prevents admission without draw, debit, fallback or credential change. Use the refusal rule below if START has already arrived.
 
 Counts start at START and exclude connection setup, optional advisory status and transport acknowledgments. Each row contains exactly one request and one reply.
 
-| Round | Host → firmware (body bytes) | Firmware → host (body bytes) | ATT values |
+| Round | Host → firmware (body bytes) | Firmware → host (body bytes) | Application values |
 |---|---|---|---:|
 | 1 | START with H, 12 bytes | Draw, prepare B₁, return READY including B₁, 93 bytes | 1 + 1 |
 | 2 | SUBMIT₁ with A₁ and host confirmation, 97 bytes | Verify, consume code and return PROOF₁ with display confirmation, 32 bytes | 1 + 1 |
@@ -70,7 +70,7 @@ Counts start at START and exclude connection setup, optional advisory status and
 
 After the full server reply verifies while the host claim is live, the host durably promotes the key. While live, on a wrong confirmation in round 2, return MISMATCH with the next B in place of PROOF. On the third failure send only the terminal MISMATCH. No new draw or START for corrections.
 
-| Outcome | Application round trips | ATT values |
+| Outcome | Application round trips | Application values |
 |---|---:|---:|
 | First entry succeeds | 4 | 8 |
 | Second succeeds | 5 | 10 |
@@ -343,7 +343,7 @@ Acceptance checks before release follow.
 
 17. Trace workspace acquisition through initial and retry B, idle entry, sleep, cancellation, expiry and teardown. Check immediate next messages, stack borrows, stale callbacks, value size boundaries, identical frozen READY bytes and independent A and B on every correction. Expire during retry B preparation. Confirm no late response.
 
-18. Exercise ordinary login, installation and recovery with whole messages, wrong constants, split inputs, oversize and truncated values. Check HELLO ceilings 84, 85, 86, 244 and 245. Confirm no continuation state or fragment timeout. Verify ordinary login on an upgraded claimed device and old single-value host. Exercise TX congestion, delayed release, busy READY resampling and immediate SUBMIT.
+18. Exercise ordinary login, installation and recovery with whole messages from Write Requests, Write Commands and any driver-supported assembled writes. Check that raw Prepare chunks never reach dispatch. Test wrong constants, split application inputs, oversize and truncated values. Check HELLO ceilings 84, 85, 86, 244 and 245. Confirm no continuation state or fragment timeout. Verify ordinary login on an upgraded claimed device and old single-value host. Exercise TX congestion, delayed release, busy READY resampling and immediate SUBMIT.
 19. Exercise slow staging on all three ordinals without renewing the deadline. Test exact OS2K with OS2S read error versus later repair failure. Test admissions at 0, 200 and 590 seconds with failures at 60, 260 and 620. Expect no three-admission cooldown at 620. Test recovery with a frozen pass older than a lost installation reply. Repeat with the third failure at 595 instead. Confirm rate limiting at 601 and 1,194.999 and cooldown expiry at 1,195, subject to other eligibility checks.
 
 20. For each ordinal verify one preparation per fresh B, unchanged B and ordinal on rejected enqueue, one advance per accepted correction and no fourth B. Check the body sizes in this report and B offsets 28 and 3. Verify that a sampled value never changes the host countdown.

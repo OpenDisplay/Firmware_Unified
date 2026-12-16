@@ -242,24 +242,26 @@ void od_nfc_reset(void) { ++cancels; }
 
 static void test_claim_writes(void)
 {
-    const uint8_t claim[] = {0, CMD_BLE_CLAIM_V2};
-    const uint8_t auth[] = {0, CMD_SEC_AUTH};
-    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    const uint8_t claim[16] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_START, 0x80, 1};
+    const uint8_t auth[86] = {0, CMD_SEC_AUTH, OD_SEC2_AUTH_HELLO, 0x80, 2, 86};
     uint32_t tag = od_pipe_conn_gen();
 
-    CASE("claim and SEC_AUTH require a Write Request on the current generation");
-    CHECK(!opendisplay_pipe_on_write(claim, sizeof claim, true, tag));
-    CHECK(!opendisplay_pipe_on_write(auth, sizeof auth, true, tag));
-    CHECK(!opendisplay_pipe_on_write(auth, sizeof auth, false, tag + 1));
-    CHECK(opendisplay_pipe_on_write(status, sizeof status, true, tag));
-    CHECK(opendisplay_pipe_on_write(claim, sizeof claim, false, tag));
-    CHECK(opendisplay_pipe_on_write(auth, sizeof auth, false, tag));
-    CHECK(od_rxq_depth() == 3);
+    CASE("each driver value reaches the queue intact on the current generation");
+    CHECK(!opendisplay_pipe_on_write(auth, sizeof auth, tag + 1));
+    CHECK(opendisplay_pipe_on_write(claim, sizeof claim, tag));
+    CHECK(opendisplay_pipe_on_write(auth, sizeof auth, tag));
+    const od_rxq_item_t *item = od_rxq_peek();
+    CHECK(item && item->tag == tag && item->len == sizeof claim &&
+          !memcmp(item->data, claim, sizeof claim));
+    od_rxq_consume();
+    item = od_rxq_peek();
+    CHECK(item && item->tag == tag && item->len == sizeof auth &&
+          !memcmp(item->data, auth, sizeof auth));
     od_claim_app_revoke();
     CHECK(!od_rxq_pending() && cancels == 2 && !disconnects);
 
     CASE("revocation during dispatch leaves the first post-revoke write queued");
-    CHECK(opendisplay_pipe_on_write(auth, sizeof auth, false, tag));
+    CHECK(opendisplay_pipe_on_write(auth, sizeof auth, tag));
     installing = true;
     opendisplay_pipe_process();
     installing = false;
@@ -284,7 +286,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
     if (installing) {
         CHECK(pumps == 0);
         od_claim_app_revoke();
-        CHECK(opendisplay_pipe_on_write(frame.p, frame.n, false, owner->tag));
+        CHECK(opendisplay_pipe_on_write(frame.p, frame.n, owner->tag));
         return OD_FRAME_AUTH_CONTROL;
     }
 #endif

@@ -20,7 +20,6 @@
 #include "od_rxq.h"
 #include "od_sec2.h"
 #include "od_span.h"
-#include "opendisplay_protocol.h"
 
 #include <zephyr/kernel.h>
 
@@ -44,10 +43,8 @@ uint32_t od_pipe_conn_gen(void)
  */
 
 /* BT RX thread: copy into the queue only, no command processing here. */
-bool opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, bool write_cmd, uint32_t tag)
+bool opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, uint32_t tag)
 {
-  if (write_cmd && len >= 2 && !data[0] &&
-      (data[1] == CMD_SEC_AUTH || data[1] == CMD_BLE_CLAIM_V2)) return false;
   /* The connection generation IS the frame's identity, and it travels with the frame rather than
    * being re-read at dispatch: a frame queued by a closed connection must not run against whoever
    * inherited the link. Same role as ESP32's packed owner word. */
