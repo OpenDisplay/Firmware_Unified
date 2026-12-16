@@ -13,6 +13,7 @@
 #include "od_action.h"
 #include "od_action_app.h"
 #include "od_ble.h"
+#include "od_ble_claim.h"
 #include "od_cfg_index.h"
 #include "od_check.h"
 #include "od_claim_app.h"
@@ -186,6 +187,27 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
+void testClaimDeadline()
+{
+    startTimerWake();
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client));
+    od_bc_controller claim = {};
+    claim.active = true;
+    claim.owner.handle = linkIdWord(client);
+    claim.owner.instance = client.epoch;
+    claim.challenge.admitted = now;
+    od_claim_app_reserve(&claim);
+
+    now += 358000u - 1u;
+    loop();
+    CHECK(sessionAborts == 0u && now == claim.challenge.admitted + 358000u);
+    loop();
+    CHECK(sessionAborts == 1u);
+    od_claim_app_reserve(nullptr);
+}
+
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
 {
     startTimerWake();
@@ -207,6 +229,7 @@ int main(int argc, char **argv)
     CASE(argv[1]);
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
+    else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
@@ -342,12 +365,17 @@ size_t heap_caps_get_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_minimum_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_total_size(uint32_t) { return 0; }
 size_t heap_caps_get_largest_free_block(uint32_t) { return 0; }
+uint64_t od_claim_app_now_ms() { return now; }
 uint32_t od_hal_uptime_ms() { return now; }
 void od_hal_delay_ms(uint32_t delay) { now += delay; }
 
 void abortToKnownState(const char *, bool dropLink, LinkId owner)
 {
-    CHECK(!dropLink && owner.who == OWNER_NONE && linkOwnerId().who == OWNER_TERMINAL);
+    if (dropLink) {
+        CHECK(powerLatchClaimReserved() && linkIsOwner(owner) && linkIsOwner(client));
+    } else {
+        CHECK(owner.who == OWNER_NONE && linkOwnerId().who == OWNER_TERMINAL);
+    }
     ++sessionAborts;
 }
 
