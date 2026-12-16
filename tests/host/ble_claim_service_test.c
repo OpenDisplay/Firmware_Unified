@@ -138,4 +138,24 @@ static void test_claim_service(void)
     pump_claim(2);
     CHECK(!od_sec2_owner_pending() && od_sec2_state() == OD_SEC2_CLAIMED);
     CHECK(send(&BLE, status, sizeof status) == 1 && f0[3] == 2 && f0[18] == 3);
+
+    CASE("START entropy failure spends one admission and releases holds after restore");
+    select_device(0);
+    g_force_status = OD_HAL_CRYPTO_ERROR;
+    g_force_once = true;
+    request(v->start);
+    CHECK(reservation && update_held && g_force_status == OD_HAL_CRYPTO_OK);
+    if (!reservation) return;
+    const struct od_bc_budget *budget = &reservation->budget;
+    CHECK(budget->count == 1 && budget->history[0].outcome == OD_BC_PENDING);
+    hold_panel = true;
+    pump_claim(3);
+    expect_value("005a9f80100a");
+    CHECK(reservation && update_held && !code_count && !puts_count);
+    CHECK(od_config_store_save(scratch, sizeof scratch, UID, sizeof UID) == OD_CONFIG_STORE_BUSY);
+    hold_panel = false;
+    pump_claim(1);
+    CHECK(!reservation && !update_held && !code_count && !puts_count && g_sent_n == 1);
+    CHECK(budget->count == 1 && budget->history[0].outcome == OD_BC_FAILED);
+    CHECK(od_config_store_save(scratch, sizeof scratch, UID, sizeof UID) == OD_CONFIG_STORE_OK);
 }

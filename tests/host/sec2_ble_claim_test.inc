@@ -44,7 +44,8 @@ bool claim_entropy(uint8_t *out, uint16_t len)
     return true;
 }
 
-bool od_claim_app_update_hold(bool on) { (void)on; return true; }
+static bool update_held;
+bool od_claim_app_update_hold(bool on) { update_held = on; return true; }
 bool od_claim_app_workspace_busy(void) { return scan_failure; }
 bool od_claim_app_teardown_pending(void) { return reset_pending; }
 uint8_t *od_claim_app_workspace(uint32_t *cap) { *cap = sizeof scratch; return scratch; }

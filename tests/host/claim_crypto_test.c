@@ -235,6 +235,17 @@ static void bad_shares(void)
 
 int main(void)
 {
+    for (unsigned fail = 1; fail <= 3; ++fail) {
+        fail_draw = fail;
+        if (fail < 3) {
+            CHECK(!start());
+        } else {
+            CHECK(start());
+            CHECK(!od_claim_crypto_prepare(&c, &slot));
+        }
+        CHECK(draws == fail);
+        clean();
+    }
     backend_cleanup();
     successes();
     bad_shares();
