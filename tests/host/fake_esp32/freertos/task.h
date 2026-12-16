@@ -4,6 +4,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#define pdPASS 1
+int xTaskCreate(void (*task)(void *), const char *, unsigned, void *, unsigned, void **);
+void vTaskDelete(void *);
 void vTaskDelay(TickType_t ticks);
 #define taskYIELD() ((void)0)
 #ifdef __cplusplus

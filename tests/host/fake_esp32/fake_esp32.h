@@ -66,6 +66,7 @@ void fake_it8951_enable(int cs_pin, int en_pin, uint16_t w, uint16_t h, uint32_t
 void fake_it8951_disable(void);
 uint8_t *fake_it8951_mem(uint32_t addr);   /* NULL out of range */
 uint8_t fake_it8951_glass(uint16_t x, uint16_t y);
+extern unsigned fake_it8951_busy_reads;
 extern unsigned fake_it8951_ghosts;        /* refreshes that drew against a stale record */
 extern unsigned fake_it8951_refreshes;
 extern unsigned fake_it8951_oob;           /* memory accesses outside the model */
@@ -74,6 +75,7 @@ extern unsigned fake_it8951_oob;           /* memory accesses outside the model 
 size_t fake_esp32_live_blocks(void);
 bool fake_esp32_guards_intact(void);
 void fake_esp32_reset(void);
+extern void (*fake_esp32_delay_hook)(void);
 
 #ifdef __cplusplus
 }
