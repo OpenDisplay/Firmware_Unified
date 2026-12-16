@@ -17,6 +17,7 @@
  * waveforms that need it are replaced with GC16.
  */
 #include "display_it8951.h"
+#include "native_setup.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +96,27 @@ static bool s_running;
 /* A wait ran out during the current frame: the refresh is reported failed and the controller
  * re-initialised before the next one. */
 static bool s_timed_out;
+/* The setup worker cannot tick main-loop claim state or retire on a failed idle read. */
+static bool s_setup_worker;
+static bool s_setup_fault;
+static bool s_draining;
+
+/* Only the final DPY_AREA mode word can launch a waveform. From that
+ * transfer until confirmed idle even a failed SPI result requires drain. */
+static bool setup_aborted()
+{
+    return s_setup_worker && !s_draining &&
+           (s_setup_fault || s_timed_out || native_setup_stopped());
+}
+
+static void transmit(spi_transaction_t *t)
+{
+    if (setup_aborted()) return;
+    if (spi_device_polling_transmit(s_dev, t) != ESP_OK && s_setup_worker) {
+        s_setup_fault = true;
+    }
+}
+
 static uint32_t s_img_buf;
 static int s_temp_c = TEMP_DEFAULT_C;
 
@@ -146,7 +168,7 @@ static void panel_delay_ms(uint32_t ms)
         const uint32_t step = ms > 10u ? 10u : ms;
         vTaskDelay(pdMS_TO_TICKS(step));
         ms -= step;
-        od_claim_mode_tick_wait();
+        if (!s_setup_worker) od_claim_mode_tick_wait();
     }
 }
 
@@ -155,13 +177,17 @@ static void wait_hrdy(void)
     const int64_t start = esp_timer_get_time();
 
     while (gpio_get_level((gpio_num_t)s_busy) == 0) {
+        if (setup_aborted()) return;
         if (esp_timer_get_time() - start > HRDY_TIMEOUT_US) {
             od_log_warn("it8951: HRDY timeout");
             s_timed_out = true;
+            if (s_draining) {
+                while (gpio_get_level((gpio_num_t)s_busy) == 0) vTaskDelay(1);
+            }
             return;
         }
         vTaskDelay(1);
-        od_claim_mode_tick_wait();
+        if (!s_setup_worker) od_claim_mode_tick_wait();
     }
 }
 
@@ -174,7 +200,7 @@ static uint16_t xfer16(uint16_t v)
     t.rxlength = 16;
     t.tx_data[0] = (uint8_t)(v >> 8);
     t.tx_data[1] = (uint8_t)v;
-    (void)spi_device_polling_transmit(s_dev, &t);
+    transmit(&t);
     return (uint16_t)((t.rx_data[0] << 8) | t.rx_data[1]);
 }
 
@@ -188,12 +214,13 @@ static void write_cmd(uint16_t cmd)
     cs(1);
 }
 
-static void write_data(uint16_t v)
+static void write_data(uint16_t v, bool launches_waveform = false)
 {
     cs(0);
     wait_hrdy();
     (void)xfer16(PRE_WRITE);
     wait_hrdy();
+    if (launches_waveform && s_setup_worker && !setup_aborted()) s_draining = true;
     (void)xfer16(v);
     cs(1);
 }
@@ -244,7 +271,23 @@ static void wait_lut(void)
 {
     const int64_t start = esp_timer_get_time();
 
-    while (read_reg(REG_LUTAFSR) != 0u) {
+    /* A failed SPI read may look like an idle LUT. Preserve the failure but
+     * keep the worker until a complete status transaction confirms idle. */
+    if (s_draining) {
+        bool failed = s_setup_fault;
+        for (;;) {
+            s_setup_fault = false;
+            const uint16_t busy = read_reg(REG_LUTAFSR);
+            failed |= s_setup_fault;
+            if (!s_setup_fault && !busy) break;
+            if (esp_timer_get_time() - start > LUT_TIMEOUT_US) s_timed_out = true;
+            panel_delay_ms(10);
+        }
+        s_draining = false;
+        s_setup_fault = failed;
+        return;
+    }
+    while (!setup_aborted() && read_reg(REG_LUTAFSR) != 0u) {
         if (esp_timer_get_time() - start > LUT_TIMEOUT_US) {
             od_log_warn("it8951: LUT busy timeout");
             s_timed_out = true;
@@ -414,7 +457,7 @@ static void send_row_bytes(const uint8_t *p, size_t n)
 
     t.length = n * 8u;
     t.tx_buffer = p;
-    (void)spi_device_polling_transmit(s_dev, &t);
+    transmit(&t);
 }
 
 /* Controller memory, n bytes (even, at most MEM_BURST_MAX) at an even address. Memory holds each
@@ -454,7 +497,7 @@ static void mem_read(uint32_t addr, uint8_t *buf, uint32_t n)
     t.length = n * 8u;
     t.rxlength = n * 8u;
     t.rx_buffer = buf;
-    (void)spi_device_polling_transmit(s_dev, &t);
+    transmit(&t);
     cs(1);
     write_cmd(CMD_MEM_BST_END);
     swap_pairs(buf, n);
@@ -473,7 +516,7 @@ static void mem_write(uint32_t addr, uint8_t *buf, uint32_t n)
     wait_hrdy();
     t.length = n * 8u;
     t.tx_buffer = buf;
-    (void)spi_device_polling_transmit(s_dev, &t);
+    transmit(&t);
     cs(1);
     write_cmd(CMD_MEM_BST_END);
 }
@@ -606,7 +649,7 @@ static void display_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
     write_data(y);
     write_data(w);
     write_data(h);
-    write_data(mode);
+    write_data(mode, true);
 }
 
 /* A rectangle row in wire order (1-bit: MSB the leftmost pixel, 1 white; 16-gray: high nibble
@@ -691,7 +734,7 @@ static void flush_row(void)
         expand_row(s_row, s_stream_gray16, s_wide, 0x11u);
         mem_write(state_base() + s_rows_sent * s_w, s_wide, s_w);
     } else {
-        if (!s_cal_have && s_state_gap == -1) {
+        if (!s_setup_worker && !s_cal_have && s_state_gap == -1) {
             for (uint32_t i = 1u; i < s_pitch; i++) {
                 if (s_row[i] != s_row[0]) {
                     memcpy(s_cal, s_row, s_pitch);
@@ -741,7 +784,7 @@ static void stream_close(void)
 static void stream_open(uint8_t kind, bool gray16)
 {
     stream_close();
-    s_timed_out = false;
+    if (!s_setup_worker) s_timed_out = false;
     s_kind = kind;
     s_stream_gray16 = gray16;
     s_cal_have = false;
@@ -793,6 +836,10 @@ static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t wa
 {
     wait_hrdy();
     panel_delay_ms(DPY_SETTLE_MS);
+    if (s_setup_worker && (s_timed_out || s_setup_fault || native_setup_stopped())) {
+        s_setup_fault = true;
+        return;
+    }
     display_rect(x, y, w, h, waveform);
     wait_hrdy();
     wait_lut();
@@ -835,9 +882,9 @@ static void refresh(uint8_t waveform, uint8_t then)
     }
     apply_temperature();
     draw_rect(0u, 0u, s_w, s_h, waveform, then);
-    if (!s_timed_out) {
+    if (!s_timed_out && !s_setup_fault) {
         s_state_valid = true;
-        state_calibrate(gray16);
+        if (!s_setup_worker) state_calibrate(gray16);
     }
 }
 
@@ -978,7 +1025,7 @@ extern "C" void od_it8951_boot_write_row(uint16_t y, const uint8_t *row, unsigne
 {
     const unsigned need = s_gray16 ? gray_pitch() : mono_pitch();
 
-    if (!s_hw_ready || row == NULL || pitch < need || y >= s_h) {
+    if (setup_aborted() || !s_hw_ready || row == NULL || pitch < need || y >= s_h) {
         return;
     }
     /* The renderer emits every row once, top to bottom. */
@@ -990,6 +1037,32 @@ extern "C" void od_it8951_boot_write_row(uint16_t y, const uint8_t *row, unsigne
     if (y == s_rows_sent && s_row_fill == 0u) {
         stream_append(row, need);
     }
+}
+
+extern "C" void od_it8951_setup_worker(bool active)
+{
+    if (!active && s_hw_ready && (s_streaming || setup_aborted())) {
+        /* Polling SPI has returned. Reset discards a partial LD_IMG_AREA
+         * without clocking padding or relying on a responsive controller. */
+        cs(1);
+        pin_level(s_rst, 0);
+        supplies_off();
+        od_it8951_mark_hw_deinitialized();
+    }
+    s_setup_worker = active;
+    s_setup_fault = false;
+    if (active) s_timed_out = false;
+}
+
+extern "C" bool od_it8951_setup_refresh(void)
+{
+    if (!s_hw_ready || s_setup_fault || s_timed_out || !s_streaming || s_kind != STREAM_IMAGE ||
+        s_rows_sent != s_h || s_row_fill != 0u) return false;
+    od_it8951_full_update();
+    if (!s_timed_out && !s_setup_fault) return true;
+
+    s_state_valid = false;
+    return false;
 }
 
 extern "C" void od_it8951_full_update(void)
