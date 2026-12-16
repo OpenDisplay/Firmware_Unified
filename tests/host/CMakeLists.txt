@@ -2497,6 +2497,8 @@ add_test(NAME esp32_it8951 COMMAND od_esp32_it8951_test)
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     fake_fastepd/fake_fastepd.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_fastepd.cpp
+    ../../targets/esp32-idf/src/display_native.cpp
+    ../../targets/esp32-idf/src/native_setup.cpp
     ../../targets/esp32-idf/src/display_it8951.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_fastepd_test PRIVATE

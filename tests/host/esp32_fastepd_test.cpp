@@ -8,6 +8,11 @@
  * check that nothing is written past it, that the wrong panel is never refreshed, and that the
  * driver reports the failure. */
 #include "display_fastepd.h"
+#include "display_native.h"
+#include "native_setup.h"
+#include "od_boot_screen.h"
+#include "freertos/task.h"
+#include "driver/spi_master.h"
 #include "display_service.h"
 #include "fake_esp32.h"
 #include "fake_fastepd.h"
@@ -171,6 +176,158 @@ static void test_unknown_parallel_panel(void)
     }
 }
 
+static void (*worker)(void *);
+static bool fail_create, short_frame, cancel_render, fail_spi;
+static unsigned waits;
+static unsigned busy_after_render;
+
+int xTaskCreate(void (*task)(void *), const char *, unsigned, void *, unsigned, void **)
+{
+    if (fail_create) return 0;
+    worker = task;
+    return pdPASS;
+}
+
+void vTaskDelete(void *) { worker = nullptr; }
+bool displayUsesNativeDriver() { return true; }
+int displayBootBitsPerPixel(uint8_t) { return 1; }
+const od_boot_bufs *bootScreenBufs() { return nullptr; }
+
+bool od_boot_screen_render_setup(const od_config *cfg, od_setup_screen kind, uint32_t code,
+                                 const od_boot_bufs *)
+{
+    CHECK(kind == OD_SETUP_SCREEN_CODE && code == 123456);
+    const auto &d = cfg->displays[0];
+    for (unsigned y = 0; y < d.pixel_height - (unsigned)short_frame; ++y)
+        native_boot_write_row(y, g_data, d.pixel_width / 8);
+    if (cancel_render) native_setup_cancel();
+    fake_it8951_busy_reads = busy_after_render;
+    if (fail_spi) fake_esp32_spi_fail_tx_at = fake_esp32_spi_tx_attempts + 1;
+    return true;
+}
+
+static bool start(unsigned timeout = 60000)
+{
+    return native_setup_start(OD_SETUP_SCREEN_CODE, 123456, timeout);
+}
+
+static void drain_dma()
+{
+    CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+    CHECK(!start());
+    native_setup_cancel();
+    if (++waits == 3) dma_is_done = true;
+}
+
+static void hold_lut()
+{
+    if (fake_it8951_refreshes == 2) ++waits;
+    if (fake_it8951_busy_reads) {
+        CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+        CHECK(fake_esp32_pin_level(5) == 1);
+    }
+}
+
+/* Fail the first retry after a busy status. A failed read returns zero data. */
+static void fault_lut()
+{
+    if (fake_it8951_refreshes != 3) return;
+    CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+    fake_esp32_spi_rx_result = ++waits == 1 ? ESP_FAIL : ESP_OK;
+}
+
+static void test_setup()
+{
+    config(OD_CTRL_PARALLEL_M5PAPERS3, 960, 540, false);
+    fail_create = true;
+    CHECK(!start() && native_setup_poll() == NATIVE_SETUP_IDLE);
+    fail_create = false;
+    const int before = fake_fastepd_updates;
+    CHECK(!start(0) && !start(60001));
+    CHECK(start() && !start() && native_setup_poll() == NATIVE_SETUP_PENDING);
+    CHECK(fake_fastepd_updates == before);
+    native_setup_cancel();
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    CHECK(start(1));
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    cancel_render = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    cancel_render = false;
+    short_frame = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    short_frame = false;
+    CHECK(fake_fastepd_updates == before);
+
+    dma_is_done = false;
+    fake_esp32_delay_hook = drain_dma;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits == 3 && fake_fastepd_updates == before + 1);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    fake_fastepd_result = -1;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    fake_fastepd_result = 0;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(!start());
+    native_setup_cancel();
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_COMPLETE);
+    CHECK(native_setup_poll() == NATIVE_SETUP_IDLE);
+    sleep_panel();
+
+    config(0, 64, 16, false);
+    g_desc.cls = OD_CTRL_CLASS_IT8951;
+    auto &d = globalConfig.displays[0];
+    d.cs_pin = 10;
+    d.data_pin = 9;
+    d.clk_pin = 7;
+    d.busy_pin = 13;
+    d.reset_pin = 12;
+    g_desc.en_pin = 5;
+    fake_it8951_enable(10, 5, 64, 16, 0x10000, 16);
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_COMPLETE && fake_it8951_refreshes == 1);
+    native_direct_sleep();
+    fail_spi = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && fake_it8951_refreshes == 1);
+    native_direct_sleep();
+    fail_spi = false;
+    waits = 0;
+    busy_after_render = 2000;
+    fake_esp32_delay_hook = hold_lut;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits > 0 && fake_it8951_busy_reads == 0);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    native_direct_sleep();
+    waits = 0;
+    busy_after_render = 1;
+    fake_esp32_delay_hook = fault_lut;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits >= 2 && fake_esp32_spi_rx_result == ESP_OK);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    native_direct_sleep();
+    fake_it8951_disable();
+}
+
 int main(void)
 {
     fake_esp32_reset();
@@ -178,6 +335,7 @@ int main(void)
     test_native_size_works();
     test_panel_changes_with_buffer();
     test_unknown_parallel_panel();
+    test_setup();
     printf("esp32_fastepd: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

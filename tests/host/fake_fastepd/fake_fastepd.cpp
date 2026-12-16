@@ -16,6 +16,8 @@ SPIClass SPI;
 int fake_fastepd_init_panel_calls;
 int fake_fastepd_init_rc = BBEP_SUCCESS;
 int fake_fastepd_updates;
+int fake_fastepd_result;
+volatile bool dma_is_done = true;
 int fake_fastepd_it8951_calls;
 
 static void panel_size(int panel, int *w, int *h)
@@ -63,7 +65,7 @@ int FASTEPD::initIT8951(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, ui
 int FASTEPD::setPanelSize(int) { return BBEP_ERROR_NOT_SUPPORTED; }
 int FASTEPD::setMode(int iMode) { _state.mode = (uint8_t)iMode; return BBEP_SUCCESS; }
 int FASTEPD::einkPower(int bOn) { _state.pwr_on = (uint8_t)bOn; return BBEP_SUCCESS; }
-int FASTEPD::fullUpdate(int, bool, BB_RECT *) { ++fake_fastepd_updates; return BBEP_SUCCESS; }
+int FASTEPD::fullUpdate(int, bool, BB_RECT *) { ++fake_fastepd_updates; return fake_fastepd_result; }
 int FASTEPD::fastUpdate(bool) { ++fake_fastepd_updates; return BBEP_SUCCESS; }
 void FASTEPD::backupPlane(void) {}
 

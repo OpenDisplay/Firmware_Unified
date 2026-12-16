@@ -155,6 +155,7 @@ static uint32_t s_it_img, s_it_gap;
 static uint8_t s_it_mem[IT_MEM_SIZE];
 static uint8_t s_it_glass[IT_PIX_MAX];
 static uint32_t s_it_seed = 1u;
+unsigned fake_it8951_busy_reads;
 unsigned fake_it8951_ghosts, fake_it8951_refreshes, fake_it8951_oob;
 
 static unsigned s_it_word;            /* words since CS went low */
@@ -282,6 +283,10 @@ static void it_command_done(void)
     switch (s_it_cmd) {
     case 0x0010u:                                       /* REG_RD */
         s_it_rdq[0] = s_it_regs[(a[0] / 2u) % 0x2000u];
+        if (a[0] == 0x1224 && fake_it8951_busy_reads) {
+            --fake_it8951_busy_reads;
+            s_it_rdq[0] = 1;
+        }
         s_it_rdn = 1u;
         s_it_rdi = 0u;
         break;
@@ -707,4 +712,9 @@ int64_t esp_timer_get_time(void)
     return s_now_us;
 }
 
-void vTaskDelay(TickType_t ticks) { s_now_us += (int64_t)ticks * 1000; }
+void (*fake_esp32_delay_hook)(void);
+void vTaskDelay(TickType_t ticks)
+{
+    s_now_us += (int64_t)ticks * 1000;
+    if (fake_esp32_delay_hook) fake_esp32_delay_hook();
+}

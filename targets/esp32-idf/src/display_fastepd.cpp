@@ -11,6 +11,8 @@
 #include <SPI.h>
 #include <string.h>
 #include <FastEPD.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 extern struct od_config globalConfig;
 
@@ -48,6 +50,7 @@ static bool fastepd_panel_is_4gray(void);
 static OdFastEPD g_epd;
 static uint32_t s_direct_offset;
 static bool s_hw_initialized = false;
+static unsigned s_boot_rows;
 /* The panel FastEPD's buffer was allocated for (fastepd_parallel_panel() value). FastEPD sizes
  * that buffer once, from the panel's native size, and cannot free or re-allocate it, so a
  * config that names another panel or another size takes a reboot. */
@@ -142,6 +145,7 @@ static void blit_1bpp_rect(uint8_t* dst, const uint8_t* src, uint32_t src_len,
 }
 
 void fastepd_epaper_begin(void) {
+    s_boot_rows = 0;
     s_init_failed = false;
     initOrRestoreWireForOpenDisplay();
 
@@ -188,11 +192,24 @@ void fastepd_epaper_begin(void) {
 // REFRESH_FULL: parallel panels flash-clear to flush ghosting. PaperS3 needs the
 // library-default 10-pass clear: CLEAR_FAST's 8 passes leave residual banding there.
 // Inkplates keep the faster clear they were tuned with.
-static void fastepd_full_refresh_impl(void) {
+static int fastepd_full_refresh_impl(void) {
     const int clear = (od_controller_esp()->parallel_panel == OD_CTRL_PARALLEL_M5PAPERS3)
                           ? CLEAR_SLOW
                           : CLEAR_FAST;
-    g_epd.fullUpdate(clear, true, NULL);
+    return g_epd.fullUpdate(clear, true, NULL);
+}
+
+bool fastepd_setup_refresh(void) {
+    if (!s_hw_initialized || !fb() || s_boot_rows != (unsigned)g_epd.state()->native_height)
+        return false;
+    const int rc = fastepd_full_refresh_impl();
+    /* FastEPD's final neutral row can still be queued when fullUpdate returns.
+     * The vendor's transfer-complete ISR sets this after deasserting SPH. */
+    extern volatile bool dma_is_done;
+    while (!dma_is_done) vTaskDelay(1);
+    if (rc != BBEP_SUCCESS) return false;
+    g_epd.backupPlane();
+    return true;
 }
 
 void fastepd_full_update(void) {
@@ -218,6 +235,7 @@ void fastepd_boot_write_row(uint16_t y, const uint8_t* row, unsigned pitch) {
     unsigned rp = row_pitch_bytes();
     if (pitch < rp) return;
     memcpy(p + (size_t)y * rp, row, rp);
+    if (y == s_boot_rows) ++s_boot_rows;
 }
 
 void fastepd_direct_write_reset(void) {
