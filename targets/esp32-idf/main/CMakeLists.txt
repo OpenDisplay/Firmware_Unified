@@ -102,6 +102,7 @@ set(OD_FASTEPD_BOARDS
     s3-n8r8
     s3-n32r8
     s3-n32r8-e1001
+    s3-n32r8-extuart-debug
     s3-n16r8-extuart
     s3-n16r8-extuart-debug
     esp32-wrover-e-n4r8)
@@ -143,7 +144,11 @@ endfunction()
 
 od_assert_fastepd_list("${OD_BOARD}" "${CMAKE_CURRENT_LIST_DIR}/../boards/${OD_BOARD}.cmake")
 
+set(OD_FASTEPD_ENABLED FALSE)
 if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+    set(OD_FASTEPD_ENABLED TRUE)
+endif()
+if(OD_FASTEPD_ENABLED)
     list(APPEND OD_APP_SOURCES ${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
                                ${OD_TP_DIR}/FastEPD/src/Group5.cpp)
     message(STATUS "od: FastEPD board -- parallel panels on FastEPD")
@@ -236,6 +241,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND DEFINED OD_SEC2_TEST_CM_WINDOW_MS)
 endif()
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND OD_STORE_COEXISTENCE_DEFINES)
+    message(STATUS "od: ESP32 store coexistence enabled")
     list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
                                ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs_store.c)
 endif()
@@ -308,7 +314,7 @@ set_source_files_properties(${OD_SRC_DIR}/boot_screen.cpp
 set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../vendor/fastepd/fastepd_adapter.cpp
     TARGET_DIRECTORY ${COMPONENT_LIB}
     PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_ADAPTER_DIR}")
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+if(OD_FASTEPD_ENABLED)
     set_source_files_properties(${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
         TARGET_DIRECTORY ${COMPONENT_LIB}
         PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_INC_DIR};${OD_FASTEPD_ADAPTER_DIR}")
@@ -358,6 +364,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_SPI_RAW=1
     OD_CAP_READ_IDENT=1
     OD_CAP_IMGSTORE=1 OD_STORE_LEGACY_OWNER=1 OD_SD_TRANSACTION_GUARD=1
+    OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1
     OD_STORE_REPORT_BACKEND=1
     OD_CAP_ACTION=1
     OD_CAP_WAKE_ACTION=1
@@ -389,7 +396,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 #
 # Both this define and the patch disappear when FastEPD gains a real esp_idf IO backend
 # upstream. See third_party/NOTICE.md § "FastEPD has no ESP-IDF IO backend".
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+if(OD_FASTEPD_ENABLED)
     set_source_files_properties(${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
         TARGET_DIRECTORY ${COMPONENT_LIB}
         PROPERTIES COMPILE_DEFINITIONS "OD_FASTEPD_IDF_SPI=1")

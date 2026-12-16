@@ -8,6 +8,7 @@
 #include "esp_err.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "od_partition_esp.h"
 
 #include <string.h>
 
@@ -22,20 +23,18 @@
 
 static bool s_ready;
 
-/* Never erases: a reformatted partition would report absence that is not durable truth. */
-static bool store_init(void)
-{
-    if (!s_ready) {
-        s_ready = nvs_flash_init_partition(STORE_PARTITION) == ESP_OK;
-    }
-    return s_ready;
-}
-
-/* ENOENT only when the partition is readable and holds no object. */
+/* ENOENT only when the partition is absent or readable and holds no object. */
 static int store_open(nvs_open_mode_t mode, nvs_handle_t *h)
 {
-    if (!store_init()) {
-        return OD_HAL_NVS_EIO;
+    if (!s_ready) {
+        const od_esp_settings_state_t state = od_partition_esp_settings_state();
+        if (state == OD_ESP_SETTINGS_ABSENT && mode == NVS_READONLY) {
+            return OD_HAL_NVS_ENOENT;
+        }
+        s_ready = state == OD_ESP_SETTINGS_READY && nvs_flash_init_partition(STORE_PARTITION) == ESP_OK;
+        if (!s_ready) {
+            return OD_HAL_NVS_EIO;
+        }
     }
     const esp_err_t err = nvs_open_from_partition(STORE_PARTITION, STORE_NAMESPACE, mode, h);
     if (err == ESP_ERR_NVS_NOT_FOUND && mode == NVS_READONLY) {

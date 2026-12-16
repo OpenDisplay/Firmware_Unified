@@ -99,6 +99,10 @@
     (!OD_CAP_STORE_INVENTORY || !OD_STORE_FACTORY_RESET || (defined(OD_SEC2) && !OD_SEC2))
 #error "Store adoption requires qualified inventory, physical reset and SEC2"
 #endif
+/* Targets with live inventory probes and deferred disconnect cleanup. */
+#ifndef OD_STORE_INITIALIZE_GUARD
+#define OD_STORE_INITIALIZE_GUARD 0
+#endif
 /* Owner-confirmed initialization of board-approved raw regions, with adoption's guarantees. */
 #ifndef OD_CAP_STORE_INITIALIZE
 #define OD_CAP_STORE_INITIALIZE 0

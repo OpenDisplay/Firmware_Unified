@@ -316,6 +316,60 @@ rather than building:
   the sdkconfig console choice (`CONFIG_ESP_CONSOLE_USB_CDC`), which is why they appear in
   `sdkconfig.defaults.esp32s3` and not in the board fragment's define list.
 
+### E1001 storage qualification and USB updates
+
+The E1001 H3 bench build uses the N32R8 external-UART profile, 8 MiB PSRAM,
+FastEPD and internal RAW / SD coexistence. It requires at least 32 MiB of
+measured physical flash. Run `python -m esptool --port PORT flash_id` before a
+first install and check the detected capacity.
+
+```sh
+./build.sh s3-n32r8-extuart-debug
+```
+
+The default table for this bench build has 2.5 MiB OTA slots at `0x10000`
+and `0x290000`, RAW at `0x510000` and a separate 64 KiB `odstore` partition.
+The firmware uses the installed table and the actual inactive OTA slot
+capacity. Existing devices without `odstore` can still use RAW and
+application OTA. They cannot save an ordered slideshow preference or cursor.
+
+Use BLE SMP OTA to update the application on the current partition table.
+The generic browser USB update manifest assumes an unchanged layout. For a
+USB update that would replace the layout, run the read-only preflight after
+activating the pinned ESP-IDF environment. Pass the target build's table and
+application from that same build.
+
+```sh
+python tools/check_usb_layout.py --port PORT \
+  --table build/e1001-h3/partition_table/partition-table.bin \
+  --app build/e1001-h3/opendisplay.bin
+```
+
+Proceed with a configuration-preserving split USB flash only after a pass,
+with the same device, build and download session. A refusal means you must
+keep the installed table. For example, an existing 71-slot RAW store cannot
+fit the 70-slot coexistence partition even when its final slot is empty.
+Firmware reports the conflict without formatting the store. Merged images
+are for fresh installation and overwrite the configuration.
+
+If the smaller table is already installed, the coexistence build keeps
+`odstore` closed while the retained RAW layout overlaps it. To discard the
+old images and create an empty 70-slot store, connect as the authenticated
+BLE owner. The current firmware advertises 2.10, so py-opendisplay hosts
+requiring 2.14 for store discovery cannot offer this recovery yet.
+
+With a host and firmware supporting discovery and the 11-byte INITIALIZE
+request, run `await device.stores.discover()` and inspect the RAW store with
+`info = await device.stores.info(raw_id)`. Check for INCOMPATIBLE and
+INITIALIZE, then use `prepared = await device.stores.prepare_initialize(info.ref)`.
+Show the device and store details to the owner before calling
+`await device.stores.confirm_initialize(prepared, confirmed=True)`.
+This destroys access to **all RAW images**. Pass `scrub=True` to
+`prepare_initialize` to erase and verify the entire current RAW partition
+instead of only the layout and slot headers. Neither mode touches SD or
+the region beyond the current RAW partition.
+
+
 ## Phase A (complete) — sources imported unchanged
 
 | | |

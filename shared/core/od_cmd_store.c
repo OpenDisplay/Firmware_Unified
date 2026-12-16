@@ -865,6 +865,9 @@ static const uint8_t *s_initializing_sid;
 
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
 {
+#if OD_STORE_INITIALIZE_GUARD
+    if (!od_store_initialize_app_live(&ctx->rp)) return false;
+#endif
     return s_initializing_sid != NULL && is_owner(ctx) && same_session(ctx, s_initializing_sid);
 }
 
@@ -890,7 +893,11 @@ static od_cmd_result_t store_initialize(const od_cmd_ctx_t *ctx, od_span_t field
         od_store_registry_find(od_store_inventory_app_registry(), current->id);
     od_store_inventory_snapshot_t snapshot = { 0 };
     uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
+#if OD_STORE_INITIALIZE_GUARD
+                    od_store_initialize_app_snapshot(binding, current->proof, &snapshot);
+#else
                     od_store_inventory_app_snapshot(binding, &snapshot);
+#endif
     if (error == 0u && snapshot.proof != current->proof) {
         error = OD_ERR_STORE_STALE;
     }

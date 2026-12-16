@@ -107,7 +107,17 @@ uint8_t od_store_initialize(const od_cmd_ctx_t *ctx, const od_store_binding_t *b
      * rediscovery and fresh consent: the format sector is erased first, so a cut leaves no
      * earlier mark behind. */
     *uncertain = true;
-    if (od_store_initialize_app_format(binding, &lease, scrub, mark) != 0u) {
+#if OD_STORE_INITIALIZE_GUARD
+    lease.ctx = ctx;
+#endif
+    error = od_store_initialize_app_format(binding, &lease, scrub, mark);
+#if OD_STORE_INITIALIZE_GUARD
+    if (error == OD_ERR_STORE_FORBIDDEN) {
+        *uncertain = false;
+        goto cleanup;
+    }
+#endif
+    if (error != 0u) {
         error = OD_ERR_STORE_IO;
         nonce = 0u;
     }

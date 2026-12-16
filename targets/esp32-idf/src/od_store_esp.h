@@ -22,9 +22,15 @@ constexpr uint8_t OD_STORE_ESP_SOCKET_ID = 2u;
 const od_store_registry_t *od_store_esp_registry();
 bool od_store_esp_status(uint8_t store_id, od_store_info_t &status);
 #if OD_CAP_STORE_INVENTORY
+#if OD_CAP_STORE_INITIALIZE
+bool od_store_esp_partition_padding(const uint8_t *page);
+bool od_store_esp_partition_identity(uint32_t &identity);
+bool od_store_esp_partition_remount();
+#else
 /* The partition's INFO state when it is not mounted for the current config: ABSENT, BLANK,
  * FOREIGN, INCOMPATIBLE or UNKNOWN. AVAILABLE when it is mounted. Evaluated at reload. */
 uint8_t od_store_esp_partition_state();
+#endif
 #endif
 /* Layout key of the partition store; false unless it is mounted for the current config. */
 bool od_store_esp_partition_layout(uint32_t &layout);

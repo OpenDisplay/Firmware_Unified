@@ -23,6 +23,7 @@ extern "C" {
 #include "od_hal_nvs_esp.h"   /* a C header without its own extern "C" guard */
 }
 #include "od_log.h"
+#include "od_partition_esp.h"
 #include "od_sec2_trace.h"
 #include "od_watchdog_app.h"
 #include "wifi_service.h"
@@ -149,6 +150,7 @@ extern "C" bool od_claim_app_erase_images(void)
  * virgin device: FRESH claim mode, exactly where R6-R8 lead. */
 extern "C" bool od_claim_app_erase_bonds(void)
 {
+    if (!od_partition_esp_nvs_writable()) return false;
     esp_err_t err;
 
     (void)nvs_flash_deinit();
@@ -229,6 +231,7 @@ static bool purge_write(nvs_handle_t h, const struct purge_entry *e)
 
 extern "C" bool od_claim_app_storage_purge(void)
 {
+    if (!od_partition_esp_nvs_writable()) return false;
     struct purge_entry *list = NULL;
     size_t n = 0u, cap = 0u, i;
     nvs_iterator_t it = NULL;

@@ -1,6 +1,6 @@
 #include "od_flash_nor.h"
 
-#include "esp_partition.h"
+#include "od_partition_esp.h"
 
 static const esp_partition_t *s_partition;
 
@@ -17,12 +17,8 @@ bool od_flash_nor_init(const od_hal_spi_pins_t *, od_flash_nor_info_t *out)
         *out = {};
     }
 
-    const esp_partition_t *partition =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
-    // Slot headers are programmed in place, which encrypted writes cannot support.
-    if (partition == nullptr || partition->encrypted ||
-        partition->address % OD_NOR_SECTOR_SIZE != 0u ||
-        partition->size < OD_NOR_SECTOR_SIZE || partition->size % OD_NOR_SECTOR_SIZE != 0u) {
+    const auto *partition = od_partition_esp_raw();
+    if (partition == nullptr) {
         return false;
     }
 

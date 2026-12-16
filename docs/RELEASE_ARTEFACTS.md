@@ -95,7 +95,7 @@ addresses (`.hex`, `.s37`) or is not written raw (zip, gbl).
 | `opendisplay-B-partition-table.bin` | `partition-table` | 0x8000 | update part |
 | `opendisplay-B-ota-data.bin` | `ota-data` | 0xE000 | update part. It resets the boot selection to `app0`, which is where the app part goes. |
 | `opendisplay-B-app.bin` | `app` | 0x10000 | update part, **and the BLE OTA image** (mcumgr SMP, image 0) |
-| `opendisplay-B-manifest.json` | `web-manifest-update` | — | esp-web-tools manifest over the four parts, `new_install_prompt_erase: false`. It keeps NVS. Use it only when the device already runs 3.x. |
+| `opendisplay-B-manifest.json` | `web-manifest-update` | — | esp-web-tools manifest over the four parts, `new_install_prompt_erase: false`. It keeps NVS. Use it only when the device already runs 3.x with the same installed partition layout. |
 | `opendisplay-B-install-manifest.json` | `web-manifest-install` | — | esp-web-tools manifest over `merged.bin` at 0. It erases the config (fresh install, and every 2.x → 3.x move). |
 
 The four update parts never touch 0x9000-0xDFFF. The build fails if one would

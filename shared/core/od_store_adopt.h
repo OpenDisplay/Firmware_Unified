@@ -11,6 +11,7 @@
 #include "od_store_registry.h"
 #if OD_CAP_STORE_INITIALIZE
 #include "od_cmd.h"
+#include "od_store_inventory_app.h"
 #endif
 
 #ifdef __cplusplus
@@ -70,6 +71,9 @@ typedef struct {
     uint8_t medium[OD_STORE_MARK_ID_SIZE];
     uint32_t bind;
     uint64_t next_proof;
+#if OD_STORE_INITIALIZE_GUARD
+    const od_cmd_ctx_t *ctx;
+#endif
 } od_store_initialize_lease_t;
 
 /* Open with only reads, under the same exclusive storage and config ownership as adoption.
@@ -91,7 +95,9 @@ uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint6
  * erase and verify the whole format sector; erase and verify each slot header sector, or with
  * scrub every sector of the image region; publish the prefix once and verify it; program mark in
  * page OD_STORE_MARK_PAGE_FIRST and verify it. Recheck continuity around each step and stop on
- * loss. Return zero only after a read-only remount verifies the empty layout and the mark. */
+ * loss. Return zero only after a read-only remount verifies the empty layout and the mark.
+ * With OD_STORE_INITIALIZE_GUARD recheck authorization after the last probe and return
+ * FORBIDDEN only before changing anything. */
 uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
                                        const od_store_initialize_lease_t *lease, bool scrub,
                                        const uint8_t mark[OD_STORE_MARK_SIZE]);
@@ -99,6 +105,14 @@ uint8_t od_store_initialize_app_format(const od_store_binding_t *binding,
 /* Same contract as od_store_adopt_app_finish. */
 bool od_store_initialize_app_finish(const od_store_binding_t *binding, uint64_t nonce,
                                     bool invalidate);
+
+#if OD_STORE_INITIALIZE_GUARD
+/* Check known proof and ownership conflicts before a live snapshot, then the transport
+ * instance at first write when disconnect processing can lag behind the callback. */
+uint8_t od_store_initialize_app_snapshot(const od_store_binding_t *binding, uint64_t proof,
+                                         od_store_inventory_snapshot_t *out);
+bool od_store_initialize_app_live(const od_reply_t *rp);
+#endif
 
 /* Implemented by the STORE dispatcher: the requesting owner session is still live. */
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx);
