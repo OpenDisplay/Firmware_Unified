@@ -82,6 +82,7 @@ class OdEpdAdapter {
     uint16_t width(void) const  { return _desc.width; }
     uint16_t height(void) const { return _desc.height; }
     uint8_t  colourScheme(void) const { return _desc.colour_scheme; }
+    od_epd_t *selected() { return &_epd; }
     bool     ready(void) const  { return _ready; }
 
     /* Executor result of the latest beginPass or finishPass. */

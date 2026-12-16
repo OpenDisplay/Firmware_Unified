@@ -5,6 +5,7 @@
  * the other one, which is the shape mcumgr clients expect whichever partition is executing.
  */
 #include "od_claim_mode.h"
+#include "od_claim_app.h"
 #include "od_smp.h"
 #include "od_smp_hold.h"
 #include "od_health_app.h"
@@ -49,6 +50,7 @@ static uint8_t *s_rx;
 static uint8_t s_tx[512];
 static size_t s_rx_len;
 static volatile bool s_busy;
+static bool s_claim_hold, s_receiving;
 static bool s_unlocked;
 static uint16_t s_conn;
 static TaskHandle_t s_task;
@@ -541,7 +543,16 @@ static void smp_task(void *arg)
     }
 }
 
-void od_smp_rx(uint16_t conn_handle, const uint8_t *data, size_t len)
+extern "C" bool od_claim_app_update_hold(bool acquire)
+{
+    portENTER_CRITICAL(&s_hold_mux);
+    const bool available = !acquire || (!s_receiving && !s_busy && !s_rx_len && !s_ota_active);
+    if (available) s_claim_hold = acquire;
+    portEXIT_CRITICAL(&s_hold_mux);
+    return available;
+}
+
+static void receive(uint16_t conn_handle, const uint8_t *data, size_t len)
 {
     size_t want;
 
@@ -587,6 +598,18 @@ void od_smp_rx(uint16_t conn_handle, const uint8_t *data, size_t len)
         s_busy = true;
         xTaskNotifyGive(s_task);
     }
+}
+
+void od_smp_rx(uint16_t conn_handle, const uint8_t *data, size_t len)
+{
+    portENTER_CRITICAL(&s_hold_mux);
+    s_receiving = !s_claim_hold;
+    portEXIT_CRITICAL(&s_hold_mux);
+    if (!s_receiving) return;
+    receive(conn_handle, data, len);
+    portENTER_CRITICAL(&s_hold_mux);
+    s_receiving = false;
+    portEXIT_CRITICAL(&s_hold_mux);
 }
 
 /* Keeps the upload; a frame in flight finishes on the SMP task, which then clears s_rx_len.

@@ -454,3 +454,28 @@ bool BOOT_SINK(direct_2bpp)(void)
 {
     return false;
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+
+od_epd_t *od_claim_app_select(const struct DisplayConfig *d)
+{
+    od_epd_cfg_mode_t hdr;
+    uint8_t mode = 0;
+    if (od_display_active() || od_drive_app_panel_busy() ||
+        load_and_select(d, &mode, false, &hdr) != OD_DISPLAY_OK || !plain_mode(d, &hdr))
+        return NULL;
+    return od_epd_cfg_selected();
+}
+
+bool od_claim_app_power_up(const struct DisplayConfig *d)
+{
+    return od_drive_app_panel_up(d);
+}
+
+void od_claim_app_power_down(void)
+{
+    od_drive_app_panel_down();
+    phase(OD_DISPLAY_PHASE_IDLE);
+}
+#endif

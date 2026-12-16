@@ -43,7 +43,7 @@ static enum idle_wait_result idle_wait_until(int64_t deadline_ms)
 		 * requirement for a feed site. */
 		od_watchdog_app_service();
 		opendisplay_ble_process();
-		if (opendisplay_ble_is_connected()) {
+		if (opendisplay_ble_is_connected() || opendisplay_ble_claim_reserved()) {
 			return IDLE_WAIT_INTERRUPTED;
 		}
 
@@ -136,9 +136,9 @@ int main(void)
 			}
 		}
 
-		if (opendisplay_ble_is_connected()) {
+		if (opendisplay_ble_is_connected() || opendisplay_ble_claim_reserved()) {
 			opendisplay_ble_process();
-			k_msleep(10);
+			k_msleep(opendisplay_ble_claim_reserved() ? 1 : 10);
 			continue;
 		}
 

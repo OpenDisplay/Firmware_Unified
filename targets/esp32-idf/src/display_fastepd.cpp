@@ -225,6 +225,14 @@ bool fastepd_setup_refresh(void) {
            fastepd_refresh(false);
 }
 
+void fastepd_forget_setup(void) {
+    uint8_t *p = fb();
+    if (!p || !s_hw_initialized) return;
+    memset(p, 0xff, fb_byte_size());
+    g_epd.backupPlane();
+    s_refresh_failed = true;  // No longer a baseline for a partial update.
+}
+
 void fastepd_full_update(void) {
     fastepd_refresh(false);
 }

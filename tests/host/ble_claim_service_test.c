@@ -1,5 +1,7 @@
 #include "od_ble_claim_service.h"
 #include "od_claim_app.h"
+#include "od_ble_claim_epd.h"
+#include "od_config_store.h"
 #include "../../targets/efr32bg22-slc/od_bg22_teardown.h"
 #include "od_sec2_app.h"
 #include "od_sec2.h"
@@ -52,6 +54,20 @@ static unsigned fail_entropy;
 static unsigned capacity = 82;
 static unsigned draws, codes, stores, rebases;
 static const struct od_bc_controller *reserved;
+static bool held, updating, update_hold;
+bool od_claim_app_update_hold(bool on)
+{
+    if (on && updating) return false;
+    update_hold = on;
+    return true;
+}
+void od_config_store_claim_hold(bool on) { held = on; }
+void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
+{
+    CHECK(!s->busy && !s->locked && !s->claimed);
+    s->drawable = panel.drawable;
+    s->configured = panel.configured;
+}
 void od_claim_app_reserve(const struct od_bc_controller *c)
 {
     CHECK(c ? c == &service.controller && c->active && !reserved : reserved && !reserved->active);
@@ -167,7 +183,10 @@ static void submit(unsigned kind, uint16_t id, const uint8_t *p, unsigned n)
             memcpy(f + 10, p, take);
             p += take;
         }
-        CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_BLE, peer.link, panel, od_span_make(f, 10 + take)));
+        const od_reply_t rp = {OD_ORIGIN_BLE, peer.link.handle};
+        od_frame_outcome_t outcome;
+        CHECK(od_bc_route(&service, &peer, panel, &rp, od_span_make(f, 10 + take), &outcome));
+        CHECK(outcome == OD_FRAME_AUTH_CONTROL);
         n -= take;
     } while (n);
 }
@@ -265,9 +284,20 @@ int main(void)
     start();
     CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active);
     transfer = false;
+    updating = true;
+    start();
+    CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active && !update_hold);
+    updating = false;
     start();
     CHECK(last == 0x82 && c->active);
-    CHECK(reserved == c && od_bc_pinned(&service, peer.link));
+    CHECK(reserved == c && held && update_hold && od_bc_pinned(&service, peer.link));
+    od_frame_outcome_t outcome;
+    od_reply_t stale = {OD_ORIGIN_BLE, 54};
+    CHECK(od_bc_route(&service, &peer, panel, &stale, request, &outcome));
+    CHECK(outcome == OD_FRAME_STALE_TAG && peer.link.handle == 55);
+    od_reply_t lan = {OD_ORIGIN_LAN_TLS, 55};
+    CHECK(od_bc_route(&service, &peer, panel, &lan, frame, &outcome));
+    CHECK(outcome == OD_FRAME_REJECTED_FRAME);
     CHECK(!od_bg22_may_teardown(true, false, reserved));
     CHECK(!od_bg22_may_teardown(false, true, reserved));
     CHECK(od_bc_holds_link(c, 55, 7, now + 300001));
@@ -482,7 +512,11 @@ int main(void)
     pump();
     CHECK(service.panel == OD_BC_RESTORE && service.redraw_late);
     complete(OD_BC_RESTORE, true);
-    start();
-    CHECK(!c->active && stores == 1 && rebases == 1);
+    /* A stale queued Start carries the original connection instance. */
+    uint8_t stale_start[20] = {0, 0x59, 2, 128, 3, 0, 0, 0, 0, 0, 1, 1};
+    peer.start_high = 0;
+    CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_BLE, peer.link, panel,
+                        od_span_make(stale_start, sizeof stale_start)));
+    CHECK(!c->active && !held && !update_hold && stores == 1 && rebases == 1);
     return 0;
 }

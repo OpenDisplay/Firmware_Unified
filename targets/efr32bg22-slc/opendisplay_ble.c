@@ -697,10 +697,21 @@ bool od_claim_app_hold_blank(void)
 
 static const struct od_bc_controller *s_claim_reservation;
 
+bool opendisplay_ble_claim_reserved(void)
+{
+    return s_claim_reservation != NULL;
+}
+
 bool od_claim_app_teardown_pending(void)
 {
-  return od_bg22_teardown_pending(s_pending_dfu, s_pending_deep_sleep,
+  return s_config_changed || od_bg22_teardown_pending(s_pending_dfu, s_pending_deep_sleep,
                                   s_connection_timeout_close_requested);
+}
+
+bool od_claim_app_update_hold(bool acquire)
+{
+  /* DFU is scheduled and executed by this same superloop. */
+  return !acquire || !s_pending_dfu;
 }
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)
@@ -2353,11 +2364,11 @@ void opendisplay_ble_process(void)
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();
   }
-  if (!s_pending_dfu && !s_pending_deep_sleep) {
+  if (!s_claim_reservation && !s_pending_dfu && !s_pending_deep_sleep) {
     od_claim_mode_tick();
   }
   hold_timer_service();
-  if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
+  if (!s_claim_reservation && s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;
     opendisplay_display_boot_request();
   }

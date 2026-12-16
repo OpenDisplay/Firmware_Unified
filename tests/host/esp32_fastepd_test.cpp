@@ -259,6 +259,12 @@ int xTaskCreate(void (*task)(void *), const char *, unsigned, void *, unsigned, 
 }
 
 void vTaskDelete(void *) { worker = nullptr; }
+extern "C" void od_xfer_app_set_displayed_etag(uint32_t etag) { CHECK(!etag); }
+static bool rail, suspended, rail_fail;
+bool displayRailAcquire() { CHECK(!rail); return rail = !rail_fail; }
+void epdSessionForceOff() { CHECK(rail && suspended); rail = false; }
+void touchSuspendForEpdRefresh() { CHECK(rail && !suspended); suspended = true; }
+void touchResumeAfterEpdRefresh() { CHECK(!rail && suspended); suspended = false; }
 bool displayUsesNativeDriver() { return true; }
 int displayBootBitsPerPixel(uint8_t) { return 1; }
 static od_boot_bufs bufs{g_data, sizeof g_data, nullptr, 0};
@@ -269,6 +275,7 @@ unsigned od_boot_claim_row(const od_config *, od_bc_panel_job job, uint32_t code
                            uint16_t, const od_boot_bufs *)
 {
     CHECK(job == expected && code == 123456);
+    memset(g_data, 0x55, 120);
     return 120;
 }
 
@@ -279,6 +286,10 @@ static void test_claim_jobs()
     bool ok;
     uint64_t at;
     CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, 1));
+    rail_fail = true;
+    CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
+    CHECK(!rail && !suspended);
+    rail_fail = false;
     CHECK(od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
     CHECK(!od_claim_app_panel_drain(9, OD_BC_CODE, true));
     CHECK(!od_claim_app_panel_start(9, OD_BC_RESTORE, 0, until));
@@ -297,7 +308,9 @@ static void test_claim_jobs()
     CHECK(ok && at && at < after);
     CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
     CHECK(!od_claim_app_panel_start(10, OD_BC_RESTORE, 0, until));
+    CHECK(rail && suspended && !g_data[0]);
     CHECK(od_claim_app_panel_drain(10, OD_BC_CODE, false));
+    CHECK(!rail && !suspended);
     sleep_panel();
 }
 

@@ -1,6 +1,12 @@
 #include "od_ble_claim_epd.h"
 #include "od_claim_app.h"
 
+#if OD_CLAIM_NATIVE_PANEL
+#define od_claim_app_panel_start od_claim_epd_start
+#define od_claim_app_panel_poll od_claim_epd_poll
+#define od_claim_app_panel_drain od_claim_epd_drain
+#endif
+
 enum step { BEGIN, IMAGE, TAIL, SLEEP, RETIRE };
 
 static struct {

@@ -1042,3 +1042,22 @@ void opendisplay_display_service(void)
     }
   }
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+#include "od_cmd_config.h"
+
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *busy = od_cmd_config_active() || od_action_app_display_busy() || s_spi_raw_open || od_watchdog_app_safe_mode();
+    *native = false;
+    bufs->row = s_boot_row;
+    bufs->row_len = sizeof s_boot_row;
+    return opendisplay_get_global_config();
+}
+
+void od_claim_app_screen_lock(bool acquire)
+{
+    if (acquire) displayed_etag_forget();
+}
+#endif

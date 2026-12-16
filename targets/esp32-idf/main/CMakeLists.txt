@@ -54,7 +54,7 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES})
 # Every SPI panel is driven from the config's drive packets (od_display, src/od_display_esp.cpp):
 # uploads, partials, the boot screen, CMD_DRIVE_WRITE_START and CMD_SPI_RAW. No panel library.
-list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_SHARED_SOURCES_APP_DRIVE}
+list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY} ${OD_SHARED_SOURCES_APP_IDENT}
                            ${OD_SHARED_SOURCES_APP_SPI_RAW})
 # The 0xB2 action table (od_action + CMD_ACTION_INFO / CMD_ACTION_FIRE); effects in
@@ -354,6 +354,8 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     # 0x0085 and 0x0084 run on od_epd (src/od_display_esp.cpp); SPI panels only.
     OD_CAP_DRIVE_WRITE=1
     OD_EPD_WITH_CANDIDATE_ESC=1
+    OD_EPD_WITH_ASYNC=1
+    OD_CLAIM_NATIVE_PANEL=1
     OD_EPD_WITH_PIN_CHECK=1
     OD_CAP_PANEL_CANDIDATES=1
     # A display on the IT8951 takes drive modes too: each names a controller waveform.

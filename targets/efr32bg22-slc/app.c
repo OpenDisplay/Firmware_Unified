@@ -65,6 +65,12 @@ void app_process_action(void)
 {
   (void)app_is_process_required();
   opendisplay_ble_process();
+#if OD_EPD_WITH_ASYNC
+  if (opendisplay_ble_claim_reserved()) {
+    app_proceed();
+    return;
+  }
+#endif
   /* A queued display-from-slot refresh runs HERE, not in the command handler: the panel takes
    * 10-20 s and the ACK has to be on the wire long before that, or a successful display
    * reports to the host as a timeout. */

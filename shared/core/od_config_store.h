@@ -128,6 +128,8 @@ void od_config_store_app_unlock(void);
  * exactly the span of a pass, which streams its sequence from the medium and pauses at the image
  * marker while the frame arrives. */
 void od_config_store_hold_writes(bool held);
+/* Independent of the pass lock, spanning the gaps between claim draws. */
+void od_config_store_claim_hold(bool held);
 
 /* The config-write NACK data byte ([FF][41|42][err][00]) for the most recent failed save, read
  * once (the call clears it):

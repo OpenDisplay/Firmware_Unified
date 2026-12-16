@@ -1,5 +1,7 @@
 #include "od_ble_claim_service.h"
 #include "od_claim_app.h"
+#include "od_ble_claim_epd.h"
+#include "od_config_store.h"
 #include "od_config_asm.h"
 #include "od_xfer.h"
 #include "od_sec2_app.h"
@@ -192,6 +194,7 @@ static od_mut_span_t resources(struct od_bc_snapshot *snapshot)
     od_mut_span_t body = od_dispatch_claim_buffer();
     snapshot->busy = od_claim_app_teardown_pending() || od_xfer_active() ||
                      !body.p || body.n < OD_BC_BUFFER_BYTES || !workspace();
+    if (!snapshot->busy) od_claim_app_panel_snapshot(snapshot);
     return body;
 }
 
@@ -248,7 +251,13 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
         body = resources(&snapshot);
     if (c->active && c->challenge.phase == OD_BC_WAITING && !s->remaining &&
         r.kind >= OD_BC_SHARE) return false;
+    bool acquired = false;
+    if (r.kind == OD_BC_START && !c->active && body.p && !snapshot.busy && snapshot.drawable) {
+        acquired = od_claim_app_update_hold(true);
+        if (!acquired) snapshot.busy = true;
+    }
     struct od_bc_result result = od_bc_dispatch(c, peer, true, snapshot, r, od_claim_app_now_ms());
+    if (acquired && result.reply != OD_BC_ACCEPTED) (void)od_claim_app_update_hold(false);
     uint8_t *p = s->tx.payload;
     if (result.reply == OD_BC_DROP || result.reply == OD_BC_END) return true;
     if (result.reply == OD_BC_VERIFY) {
@@ -257,6 +266,7 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
     }
     if (result.reply == OD_BC_ACCEPTED) {
         s->redraw_started = s->redraw_late = false;
+        od_config_store_claim_hold(true);
         od_claim_app_reserve(c);
         c->challenge.partial = body.p;
         uint8_t uid[8];
@@ -422,7 +432,9 @@ static void cleanup(struct od_bc_service *s)
     if (od_bc_close_claim(c, c->generation, true, released)) {
         if (q->verification == OD_BC_VERIFIED && live(c->owner))
             od_claim_app_rebase(c->owner.instance, released);
+        od_config_store_claim_hold(false);
         od_claim_app_reserve(NULL);
+        (void)od_claim_app_update_hold(false);
         /* Terminal retries own only the original link and transaction. */
         s->readiness = false;
         if (s->tx.kind != OD_BLE_CLAIM_KIND_END && s->tx.kind != OD_BLE_CLAIM_KIND_CLEANUP_FAILED)
@@ -494,5 +506,33 @@ bool od_bc_permit(struct od_bc_service *s, const od_reply_t *rp, uint32_t instan
     if (frame.p[2] != OD_SEC2_AUTH_HELLO || (frame.p[3] & 127) ||
         !od_bc_hello(c, source, od_claim_app_now_ms())) return false;
     discard_output(s);
+    return true;
+}
+
+bool od_bc_route(struct od_bc_service *s, struct od_bc_peer *peer, struct od_bc_snapshot snapshot,
+                 const od_reply_t *rp, od_span_t frame, od_frame_outcome_t *outcome)
+{
+    if (!od_span_has(frame, 2)) {
+        *outcome = OD_FRAME_REJECTED_FRAME;
+        return true;
+    }
+    unsigned cmd = (frame.p[0] << 8) | frame.p[1];
+    const bool ble = rp->origin == OD_ORIGIN_BLE;
+    /* Every target queues its epoch in tag. Revalidate after reading the
+     * instance so a concurrent close cannot pair it with an older slot. */
+    struct od_bc_link source = {rp->tag, ble ? od_claim_app_link_id(true) : 0};
+    if ((ble && !source.instance) || !od_hal_radio_tag_is_live(rp->origin, rp->tag)) {
+        *outcome = OD_FRAME_STALE_TAG;
+        return true;
+    }
+    if (cmd == CMD_BLE_CLAIM) {
+        if (ble && (peer->link.handle != source.handle || peer->link.instance != source.instance))
+            *peer = (struct od_bc_peer){.link = source};
+        *outcome = od_bc_receive(s, peer, rp->origin, source, snapshot, frame)
+                   ? OD_FRAME_AUTH_CONTROL : OD_FRAME_DEFERRED;
+        return true;
+    }
+    if (od_bc_permit(s, rp, source.instance, frame)) return false;
+    *outcome = OD_FRAME_REJECTED_FRAME;
     return true;
 }

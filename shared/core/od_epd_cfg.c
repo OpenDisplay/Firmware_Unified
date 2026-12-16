@@ -2219,3 +2219,10 @@ void od_epd_cfg_raw_reset(uint8_t hold_ms)
         s_bus->reset(hold_ms == 0u ? 1u : hold_ms);
     }
 }
+
+#if OD_EPD_WITH_ASYNC
+od_epd_t *od_epd_cfg_selected(void)
+{
+    return s_loaded && !s_in_pass ? &s_epd : NULL;
+}
+#endif

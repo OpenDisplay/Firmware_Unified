@@ -67,6 +67,7 @@ uint32_t od_config_store_crc32(const uint8_t *data, uint32_t len)
 
 static uint32_t s_generation;
 static bool     s_writes_held;
+static bool     s_claim_held;
 static bool     s_last_save_busy;
 static uint8_t  s_last_save_err = OD_ERR_CONFIG_WRITE_FAILED;
 
@@ -87,6 +88,13 @@ static void advance_generation(void)
 #else
     ++s_generation;
 #endif
+}
+
+void od_config_store_claim_hold(bool held)
+{
+    od_config_store_app_lock();
+    s_claim_held = held;
+    od_config_store_app_unlock();
 }
 
 void od_config_store_hold_writes(bool held)
@@ -166,7 +174,7 @@ static enum od_config_store_result save_config(void *workspace, uint32_t workspa
         od_config_store_app_unlock();
         return OD_CONFIG_STORE_IO;
     }
-    if (s_writes_held) {
+    if (s_writes_held || s_claim_held) {
         od_config_store_app_unlock();
         od_log_warn("Config save refused: a display pass is reading the stored config");
         s_last_save_busy = true;

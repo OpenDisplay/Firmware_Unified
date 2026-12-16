@@ -247,6 +247,8 @@ static struct k_sem s_boot_display_done;
 /* When encryption is on, SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
  * (od_smp_lock.h). Set by dfu_work, cleared only by the loop thread. */
 static bool s_ota_unlocked;
+static const struct od_bc_controller *s_claim_reservation;
+static bool s_update_hold;
 /* Links opened/closed, counted by the BT callbacks; the unlock edge carries `opens` at the
  * moment SMP became visible. Drained into s_smp_lock on the loop thread. */
 static uint32_t s_link_opens;
@@ -322,15 +324,18 @@ static void request_fast_link(struct bt_conn *conn)
 	}
 }
 
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+static bool s_smp_visible = true;
+#endif
+
 static void od_smp_sync(void)
 {
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 	/* smp_bt_setup() already registers the SVC at boot when dynamic reg is on. */
-	static bool s_smp_visible = true;
 	/* SECURITY_V2 6.1 / 7.4: hidden until a sealed ENTER_DFU, so always on an unclaimed or
 	 * LOCKED device. From the security state, never from the 0x27 bytes at rest (10.2); the
 	 * same predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
-	const bool want = s_ota_unlocked || !od_sec2_dfu_needs_unlock();
+	const bool want = !s_update_hold && (s_ota_unlocked || !od_sec2_dfu_needs_unlock());
 	int err;
 
 	if (want == s_smp_visible) {
@@ -1240,6 +1245,7 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
+	if (s_claim_reservation) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
@@ -1279,6 +1285,10 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
+	if (s_claim_reservation) {
+		od_health_app_tick();
+		return;
+	}
 	opendisplay_led_process();
 	opendisplay_buzzer_process();
 	opendisplay_button_process();
@@ -1329,12 +1339,28 @@ void opendisplay_ble_schedule_dfu(void)
 	(void)k_work_schedule(&s_dfu_work, K_MSEC(500));
 }
 
-static const struct od_bc_controller *s_claim_reservation;
+bool opendisplay_ble_claim_reserved(void)
+{
+	return s_claim_reservation != NULL;
+}
 
 bool od_claim_app_teardown_pending(void)
 {
-	return k_work_busy_get(&s_dfu_work.work) != 0 ||
-	       __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
+	return s_config_changed || s_ota_unlocked || k_work_busy_get(&s_dfu_work.work) != 0 ||
+		   __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
+}
+
+bool od_claim_app_update_hold(bool acquire)
+{
+	s_update_hold = acquire;
+	od_smp_sync();
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	if (acquire && s_smp_visible) {
+		s_update_hold = false;
+		return false;
+	}
+#endif
+	return true;
 }
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)

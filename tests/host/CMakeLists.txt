@@ -1113,7 +1113,7 @@ endif()
 # display: the shared config-driven display path (od_display -> od_epd_cfg -> od_epd) from a
 # stored config record to the bytes on a recorded panel bus, for every colour class, the real
 # panel data in display_presets.inc, the boot screen and a config without drive packets.
-add_executable(od_display_test display_test.c boot_key_stub.c
+add_executable(od_display_test display_test.c boot_key_stub.c ${OD_CLAIM_PANEL_SOURCES}
     ../../shared/core/od_display.c
     ../../shared/core/od_epd_cfg.c
     ../../shared/core/od_epd.c
@@ -1121,7 +1121,7 @@ add_executable(od_display_test display_test.c boot_key_stub.c
     ../../shared/core/od_cfg_index.c
     od_log_test_stub.c
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
-target_compile_definitions(od_display_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1)
+target_compile_definitions(od_display_test PRIVATE OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 target_link_libraries(od_display_test od_shared)
 add_test(NAME display COMMAND od_display_test)
 

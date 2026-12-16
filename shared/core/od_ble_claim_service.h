@@ -44,6 +44,10 @@ void od_bc_pump(struct od_bc_service *s, struct od_bc_snapshot snapshot);
 /* Check at execution, after tag validation and before decrypt or reassembly.
  * The first reserved HELLO consumes its reservation here. */
 bool od_bc_permit(struct od_bc_service *s, const od_reply_t *rp, uint32_t instance, od_span_t frame);
+/* After tag liveness and before reserve/decrypt. True supplies the final
+ * frame outcome. One peer per live BLE connection, zero on boot. */
+bool od_bc_route(struct od_bc_service *s, struct od_bc_peer *peer, struct od_bc_snapshot snapshot,
+                 const od_reply_t *rp, od_span_t frame, od_frame_outcome_t *outcome);
 bool od_bc_pinned(const struct od_bc_service *s, struct od_bc_link link);
 
 #endif

@@ -175,3 +175,31 @@ static bool claim_app_draw(enum od_setup_screen kind, uint32_t code)
   od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
   return ok;
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+#include "od_config_asm.h"
+#include "od_action_app.h"
+#include "od_spi_raw_app.h"
+
+const od_config *od_claim_app_screen(od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *bufs = s_bufs;
+    extern struct od_config_asm g_configAsm;
+    *busy = g_configAsm.active || od_action_app_display_busy() || opendisplay_display_spi_raw_is_open() ||
+            od_display_active() || od_watchdog_app_safe_mode();
+    *native = NATIVE();
+    return &globalConfig;
+}
+
+void od_claim_app_screen_lock(bool acquire)
+{
+    if (acquire) {
+        od_xfer_app_set_displayed_etag(0u);
+        touchSuspendForEpdRefresh();
+    } else {
+        epdSessionForceOff();
+        touchResumeAfterEpdRefresh();
+    }
+}
+#endif

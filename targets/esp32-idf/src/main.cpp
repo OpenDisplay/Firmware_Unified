@@ -521,7 +521,7 @@ static void pollActivity() {
 // Deferred while a refresh is mid-flight; the flag stays set until a later pass
 // clears it. Also raised by the LAN transport, so it is not a BLE-only path.
 static void serviceBleDisconnectCleanup() {
-    if (!s_disconnectCleanupPending || epdRefreshInProgress) return;
+    if (!s_disconnectCleanupPending || epdRefreshInProgress || powerLatchClaimReserved()) return;
     const uint32_t forOwner = s_cleanupForOwner;
     s_disconnectCleanupPending = false;
     s_cleanupForOwner = 0;
@@ -1037,11 +1037,13 @@ void loop() {
 #if OD_SEC2_TRACE_BUILD
     sec2TestFaultHooks();
 #endif
-    od_claim_mode_tick();
-    serviceSecurityPolicyReload();
-    displayServiceDeferredStartup(s_bootScreenDeferred);
+    if (!s_claim_reservation) {
+        od_claim_mode_tick();
+        serviceSecurityPolicyReload();
+        displayServiceDeferredStartup(s_bootScreenDeferred);
+    }
     serviceBleEvents();
-    const bool hadPendingWake = s_wakeActions.pending();
+    const bool hadPendingWake = !s_claim_reservation && s_wakeActions.pending();
     if (hadPendingWake) {
         pollActivity();
         // Sample before WAKE can queue a refresh on the expiry pass.
@@ -1053,18 +1055,20 @@ void loop() {
     processLedFlash();
     WakeActions::cancelOnAdmission();
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
-    if (!od_claim_mode_active()) {
+    if (!s_claim_reservation && !od_claim_mode_active()) {
         WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields
     }
     od_sd_esp_poll(od_hal_uptime_ms());
 #if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
     od_store_qualified_esp_poll(od_hal_uptime_ms());
 #endif
-    epdSessionTick();   // od_hal_uptime_ms()-poll: power the panel down screen_timeout_seconds after last release
-    displayServicePendingSlot();
-    displayServiceDeferredBoot();   // boot screen owed by a config write that brought drive packets
+    if (!s_claim_reservation) {
+        epdSessionTick();
+        displayServicePendingSlot();
+        displayServiceDeferredBoot();
+    }
     buzzerService();
-    if (!hadPendingWake) lowBatteryTick(epdRefreshInProgress);
+    if (!s_claim_reservation && !hadPendingWake) lowBatteryTick(epdRefreshInProgress);
 
     // Reconcile advertising before any branch can claim the pass: this is the only path to
     // ble_gap_adv_start(), so a policy branch that returns early must not be able to skip it.
@@ -1193,7 +1197,7 @@ void loop() {
     // checkTransferTimeouts() instead. See
     // docs/PLAN_WORK_GATE_TRANSFER_TERMS_2026-07-29.md.
     const bool waitingForSlide = od_action_waiting_for_slide(od_hal_uptime_ms());
-    const bool workInFlight = od_rxq_pending() || od_txq_depth() > 0u ||
+    const bool workInFlight = s_claim_reservation || od_rxq_pending() || od_txq_depth() > 0u ||
                               od_config_read_active() ||
                               (od_action_busy() && !waitingForSlide) ||
                               ble.isConnected() ||
@@ -1207,8 +1211,10 @@ void loop() {
         platformIdle(waitingForSlide);
     }
     ble.tick();          // no-op on ESP32
-    processButtonEvents();
-    processTouchInput();
+    if (!s_claim_reservation) {
+        processButtonEvents();
+        processTouchInput();
+    }
     buzzerService();
 }
 

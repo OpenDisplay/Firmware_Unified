@@ -8,6 +8,7 @@
  * CS_SELECT, WINDOW/FILL, temperature policy and a config without drive packets. */
 
 #include "od_boot_app.h"
+#include "od_ble_claim_epd.h"
 #include "od_boot_screen.h"
 #include "od_color.h"
 #include "od_config.h"
@@ -164,7 +165,8 @@ static void rec(int kind, uint8_t a, const uint8_t *d, size_t n)
 static void bus_cmd(uint8_t c)                   { rec(OP_CMD, c, NULL, 0u); }
 static void bus_data(const uint8_t *d, size_t n) { rec(OP_DATA, g_cs, d, n); }
 static void bus_reset(uint32_t ms)               { g_now += ms * 3u; rec(OP_RESET, 0u, NULL, 0u); }
-static int  bus_busy(void)                       { return (int)od_epd_cfg_busy_idle_level(); }
+static bool g_busy;
+static int  bus_busy(void)                       { return g_busy ^ od_epd_cfg_busy_idle_level(); }
 static void bus_delay(uint32_t ms)               { g_now += ms; }
 static uint32_t bus_now(void)                    { return g_now; }
 
@@ -942,8 +944,87 @@ static void test_boot_screens(void)
               "boot SEVEN_COLOR: 4 bpp");
 }
 
+bool od_epd_async_release_cs(void) { return true; }
+static bool locked;
+static uint8_t claim_row[128];
+
+uint64_t od_claim_app_now_ms(void) { return g_now; }
+void od_claim_app_screen_lock(bool on) { CHECK(locked != on); locked = on; }
+
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *busy = locked;
+    *native = false;
+    bufs->row = claim_row;
+    bufs->row_len = sizeof claim_row;
+    return &g_cfg;
+}
+
+static void claim_panel(void)
+{
+    CASE("claim mode-0 row stream, busy drain and config lease");
+    static const uint8_t seq[] = { 1, 0x24, 0, 3, 1, 0x20, 0, 1, 0, 0 };
+    display(128, 48, OD_COLOR_SCHEME_MONO);
+    store_reset();
+    panel_packet(1);
+    mode_packet(0, "full", 0xff, 1, 0, 0, OD_DRIVE_TEMP_ADVISORY, seq, sizeof seq);
+    store_commit();
+    struct od_bc_snapshot s = {0};
+    od_claim_app_panel_snapshot(&s);
+    CHECK(s.drawable && s.configured && !s.busy && !s.overlap);
+    g_disp->frame_scan = 0x80;
+    od_claim_app_panel_snapshot(&s);
+    CHECK(!s.drawable);
+    g_disp->frame_scan = 0;
+    CHECK(od_claim_app_panel_start(1, OD_BC_CODE, 123456, g_now + 60000));
+    bool ok = false, done = false;
+    uint64_t at = 0;
+    for (unsigned i = 0; i < 1000 && !done; i++) {
+        g_now++;
+        done = od_claim_app_panel_poll(1, OD_BC_CODE, &ok, &at);
+    }
+    CHECK(done && ok && at == g_now && !locked && g_panel_down == 1);
+    CHECK(data_after(0x24, 0, NULL) == 768 && count_cmd(0x20) == 1);
+    CHECK(od_claim_app_panel_drain(1, OD_BC_CODE, false));
+    CHECK(od_claim_app_panel_start(2, OD_BC_RESTORE, 0, g_now + 60000));
+    g_busy = true;
+    CHECK(!od_claim_app_panel_drain(2, OD_BC_RESTORE, true));
+    CHECK(locked && g_panel_down == 1);
+    g_busy = false;
+    CHECK(od_claim_app_panel_drain(2, OD_BC_RESTORE, true));
+    CHECK(!locked && g_panel_down == 2);
+
+    CASE("claim fixed-delay BWR uses both planes");
+    static const uint8_t two[] = {1, 0x10, 0, 3, 1, 0x13, 0, 3, 1, 0x12, 0, 1, 0, 0};
+    uint8_t fixed[] = {0, 0, 1, 0xe8, 3, 40, 0, 0, 1, 2, 3, 1, 0};
+    display(128, 48, OD_COLOR_SCHEME_BWR);
+    store_reset();
+    store_packet(OD_PKT_DISPLAY_PANEL, fixed, sizeof fixed);
+    mode_packet(0, "full", 0xff, 1, 0, 0, 0, two, sizeof two);
+    store_commit();
+    g_busy = true;
+    CHECK(od_claim_app_panel_start(3, OD_BC_CLEAR, 0, g_now + 60000));
+    done = ok = false;
+    for (unsigned i = 0; i < 1000 && !done; ++i) {
+        ++g_now;
+        done = od_claim_app_panel_poll(3, OD_BC_CLEAR, &ok, &at);
+    }
+    CHECK(done && ok && !locked && g_now >= 40);
+    CHECK(data_after(0x10, 0, NULL) == 768 && data_after(0x13, 0, NULL) == 768);
+    CHECK(od_claim_app_panel_drain(3, OD_BC_CLEAR, false));
+    g_busy = false;
+    fixed[6] = 120;
+    store_reset();
+    store_packet(OD_PKT_DISPLAY_PANEL, fixed, sizeof fixed);
+    mode_packet(0, "full", 0xff, 1, 0, 0, 0, two, sizeof two);
+    store_commit();
+    od_claim_app_panel_snapshot(&s);
+    CHECK(!s.drawable);
+}
+
 int main(void)
 {
+    claim_panel();
     test_mono_synthetic();
     two_plane_case(OD_COLOR_SCHEME_BWR, "BWR synthetic: IMAGE, IMAGE take one plane each");
     two_plane_case(OD_COLOR_SCHEME_GRAY4, "GRAY4 synthetic: two 1 bpp controller planes");

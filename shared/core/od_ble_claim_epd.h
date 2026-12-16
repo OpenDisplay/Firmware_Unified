@@ -3,6 +3,27 @@
 
 #include "od_ble_claim_panel.h"
 #include "od_epd.h"
+#include "od_boot_screen.h"
+#include "od_ble_claim.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if OD_CLAIM_NATIVE_PANEL
+bool od_claim_epd_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code,
+                        uint64_t deadline);
+bool od_claim_epd_poll(uint64_t generation, enum od_bc_panel_job job, bool *ok, uint64_t *at);
+bool od_claim_epd_drain(uint64_t generation, enum od_bc_panel_job job, bool cancel);
+#endif
+
+/* Called on the service loop while admission owns the configuration. */
+void od_claim_app_panel_snapshot(struct od_bc_snapshot *snapshot);
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native);
+od_epd_t *od_claim_app_select(const struct DisplayConfig *display);
+bool od_claim_app_power_up(const struct DisplayConfig *display);
+void od_claim_app_power_down(void);
+void od_claim_app_screen_lock(bool acquire);
 
 /* The target binds the reserved descriptor, bus and renderer, with mode
  * selected. NULL means nothing started. Emit one bounded chunk per call,
@@ -16,4 +37,7 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass);
  * On normal completion supply the actual physical timestamp and outcome. */
 bool od_claim_epd_retired(bool aborting, bool *ok, uint64_t *completed);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

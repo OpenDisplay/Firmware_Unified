@@ -159,6 +159,7 @@ target_compile_definitions(app PRIVATE
   # Every display path runs on od_epd from the drive packets (shared/core/od_display.h); there
   # is no panel library and no panel-id table on this target.
   OD_CAP_DRIVE_WRITE=1
+  OD_EPD_WITH_ASYNC=1
   OD_EPD_WITH_PIN_CHECK=1
   # Power-down tells a panel failure from a refusal by the BUSY timeout latch.
   OD_EPD_WITH_BUSY_LATCH=1
@@ -367,7 +368,7 @@ target_sources(app PRIVATE ${OD_SHARED_SOURCES_PURE} ${OD_SHARED_SOURCES_HAL_CRY
                            ${OD_SHARED_SOURCES_APP_BUZZER}
                            ${OD_SHARED_SOURCES_APP_SENSOR}
                            ${OD_SHARED_SOURCES_APP_TOUCH}
-                           ${OD_SHARED_SOURCES_APP_EPD}
+                           ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES}
                            ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY}
                            ${OD_SHARED_SOURCES_APP_IDENT}

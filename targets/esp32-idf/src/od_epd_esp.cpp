@@ -438,3 +438,11 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
     s_fault = false;
     return true;
 }
+
+#if OD_EPD_WITH_ASYNC
+bool od_epd_async_release_cs(void)
+{
+    cs_release();
+    return !bus_faulted();
+}
+#endif

@@ -12,6 +12,7 @@ struct od_config;
 
 void opendisplay_ble_init(void);
 void opendisplay_ble_process(void);
+bool opendisplay_ble_claim_reserved(void);
 void opendisplay_ble_advertising_tick(void);
 bool opendisplay_ble_is_connected(void);
 bool opendisplay_ble_advertising_active(void);
