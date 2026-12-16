@@ -52,6 +52,14 @@ static write_slot_t *leased_slot(uint8_t index)
 static bool write_fixture_slot(uint8_t index, od_store_slot_t *out)
 {
     const write_slot_t *slot = leased_slot(index);
+#if OD_IMGSTORE_GROUPS
+    if (s_write_leased == 7u) {
+        od_flash_store_wake();
+        const bool ok = od_store_slot(index, out);
+        od_flash_store_sleep();
+        return ok;
+    }
+#endif
     *out = (od_store_slot_t){ .state = slot->state };
     out->digest = slot->state == OD_SLOT_VALID ? slot->digest :
                   slot->state == OD_SLOT_WRITING ? UINT32_MAX : 0u;
@@ -312,6 +320,40 @@ static void unpublish_slot(uint8_t index)
     s_write_slots[0][index] = (write_slot_t){ .bytes = { 0xFFu, 0xFFu }, .state = OD_SLOT_WRITING };
 }
 
+#if OD_IMGSTORE_GROUPS
+static void prepare_raw_group(void)
+{
+    const uint8_t pixels[] = { 0xA5u, 0x27u, 0x55u, 0xAAu };
+    const od_imgstore_group_t group = {
+        .head = 2u, .passes = 2u, .mode = 1u, .scheme = OD_COLOR_SCHEME_MONO,
+        .width = 8u, .height = 2u, .frame_bytes = WRITE_FRAME, .key = 0x50607080u,
+        .digest = od_imgstore_crc32(0u, pixels, sizeof pixels),
+    };
+    uint32_t lease = 0u;
+    uint8_t buffer[WRITE_FRAME];
+    const od_mut_span_t scratch = od_mut_span_make(buffer, sizeof buffer);
+    od_imgstore_group_chunk_t chunk;
+    od_flash_store_wake();
+    CHECK(od_imgstore_group_begin(&group, &lease));
+    CHECK(od_imgstore_group_write(lease, od_span_make(pixels, sizeof pixels)));
+    CHECK(od_imgstore_group_verify_begin(lease));
+    for (unsigned pass = 0; pass < group.passes; ++pass) {
+        CHECK(od_imgstore_group_next(lease, scratch, &chunk) == OD_IMGSTORE_GROUP_CHUNK);
+        CHECK(od_imgstore_group_accept(lease, true));
+    }
+    CHECK(od_imgstore_group_next(lease, scratch, &chunk) == OD_IMGSTORE_GROUP_DONE);
+    CHECK(od_imgstore_group_finish(lease, scratch) == OD_IMGSTORE_GROUP_COMMITTED);
+    od_imgstore_group_abort(lease);
+
+    /* A misplaced copy of the head at slot zero is protected BAD. */
+    memcpy(s_nor + OD_NOR_SECTOR_SIZE, s_nor + 3u * OD_NOR_SECTOR_SIZE, OD_NOR_PAGE_SIZE);
+    CHECK(od_imgstore_group_inspect(0u, NULL) == OD_IMGSTORE_GROUP_BAD);
+    CHECK(od_imgstore_group_inspect(2u, NULL) == OD_IMGSTORE_GROUP_HEAD);
+    CHECK(od_imgstore_group_inspect(3u, NULL) == OD_IMGSTORE_GROUP_MEMBER);
+    od_flash_store_sleep();
+}
+#endif
+
 static void test_store_write(od_reply_t rp)
 {
     const od_span_t empty = od_span_make(NULL, 0u);
@@ -355,6 +397,9 @@ static void test_store_write(od_reply_t rp)
                                           .state = OD_SLOT_VALID, .role = 1u };
     s_write_slots[0][3] = (write_slot_t){ .state = 0xF8u, .role = 2u };
     s_write_slots[1][3] = (write_slot_t){ .state = OD_SLOT_BAD };
+#if OD_IMGSTORE_GROUPS
+    prepare_raw_group();
+#endif
     memcpy(nor_before, s_nor, sizeof nor_before);
     const unsigned nor_programs = s_program_attempts, nor_erases = s_erase_attempts;
 
@@ -444,10 +489,39 @@ static void test_store_write(od_reply_t rp)
     CHECK(s_write_acquires == acquires && s_inventory_snapshots == snapshots);
 
     CASE("marked named storage is recognized but not offered");
+    const unsigned starts = s_panel_starts;
     const uint8_t named[] = { 1u, 0u, 0x20u, 1u, 2u, 0x12u, 0x34u, 0x56u, 0x78u };
+    const uint8_t restart[] = { 1u, 0u, 0x21u, 1u, 2u, 0x80u, 0x1Fu, 0u, 0u,
+                                0x12u, 0x34u, 0x56u, 0x78u };
+    s_inventory_raw.flags |= OD_STORE_FLAG_WRITE_NAMED;
+    read_write_binding(&rp, 7u, raw_token, raw_flags);
     request = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DRIVE_WRITE_START,
                             named, sizeof named);
     refuse_write(&rp, &request, OD_ERR_STORE_UNSUPPORTED);
+    request.bytes[13] = OD_STORE_GUARD_EXACT;
+    refuse_write(&rp, &request, OD_ERR_STORE_MALFORMED);
+    request.bytes[13] = OD_STORE_GUARD_EMPTY;
+    request.bytes[26] |= 0x80u;
+    refuse_write(&rp, &request, OD_ERR_STORE_MALFORMED);
+    request.bytes[26] = 0x20u;
+    --request.len;
+    refuse_write(&rp, &request, OD_ERR_STORE_MALFORMED);
+    s_inventory_raw.flags = raw_flags;
+
+    const od_store_inventory_snapshot_t saved_sd = s_inventory_sd;
+    s_inventory_sd = (od_store_inventory_snapshot_t){
+        .proof = 0x200u, .frame_bytes = WRITE_FRAME, .flags = peer_flags | OD_STORE_FLAG_WRITE_NAMED,
+        .location = OD_STORE_LOCATION_REMOVABLE, .state = OD_STORE_STATE_AVAILABLE,
+        .slot_count = WRITE_SLOTS,
+    };
+    uint8_t sd_token[OD_STORE_BINDING_SIZE];
+    read_write_binding(&rp, 2u, sd_token, peer_flags | OD_STORE_FLAG_LEGACY);
+    request = write_request(2u, sd_token, 1u, OD_STORE_GUARD_RESTART, 0u, CMD_DRIVE_WRITE_START,
+                            restart, sizeof restart);
+    memcpy(request.bytes + 18u, "\xA0\x90\x70\x50", 4u);
+    refuse_write(&rp, &request, OD_ERR_STORE_UNSUPPORTED);
+    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE && s_panel_starts == starts);
+    s_inventory_sd = saved_sd;
     CHECK(s_write_acquires == acquires);
 
     CASE("store state gives UNAVAILABLE and FORBIDDEN before contention");
@@ -483,10 +557,34 @@ static void test_store_write(od_reply_t rp)
     od_xfer_reset();
     uint8_t arm_slot = 1u;
     const od_span_t arm = od_span_make(&arm_slot, 1u);
+    const od_legacy_mark_t marks[] = { OD_LEGACY_MARK_ADOPTED, OD_LEGACY_MARK_UNREADABLE };
+    for (unsigned i = 0u; i < sizeof marks / sizeof marks[0]; ++i) {
+        s_legacy_mark = marks[i];
+        CHECK(run_legacy(od_cmd_app_flash_preload, &rp, arm, false) == OD_CMD_OK);
+        CHECK(legacy_reply_is((const uint8_t[]){ RESP_ACK, 0x4Au, RESP_AUTH_REQUIRED }, 3u));
+        CHECK(!od_cmd_flash_has_arm(&rp));
+        CHECK(run(od_cmd_app_flash_preload, &rp, arm) == OD_CMD_OK);
+        expect_plain((const uint8_t[]){ RESP_ACK, 0x4Au, 1u }, 3u);
+        CHECK(!od_cmd_flash_has_arm(&lan));
+        CHECK(!od_cmd_flash_has_arm(&(od_reply_t){ rp.origin, rp.tag + 1u }));
+        refuse_write(&rp, &direct, OD_ERR_STORE_BUSY);
+        CHECK(od_cmd_flash_take_arm(&rp) == 1);
+    }
     CHECK(run(od_cmd_app_flash_preload, &rp, arm) == OD_CMD_OK);
-    expect_plain((const uint8_t[]){ RESP_ACK, 0x4Au, 1u }, 3u);
+    const uint8_t malformed[] = { 1u, 0u };
+    CHECK(run(od_cmd_app_flash_preload, &rp, od_span_make(malformed, sizeof malformed)) == OD_CMD_NACK);
+    expect_plain((const uint8_t[]){ RESP_NACK, 0x4Au }, 2u);
+    od_cmd_flash_invalidate_arms();
     refuse_write(&rp, &direct, OD_ERR_STORE_BUSY);
-    CHECK(od_cmd_flash_take_arm(&rp) == 1);
+    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_INVALID);
+    CHECK(run(od_cmd_app_flash_preload, &rp, arm) == OD_CMD_OK);
+    s_legacy_mark = OD_LEGACY_MARK_UNPROVEN;
+    const uint8_t disarm = 0xFFu;
+    CHECK(run(od_cmd_app_flash_preload, &rp, od_span_make(&disarm, 1u)) == OD_CMD_OK);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x4Au }, 2u);
+    CHECK(!od_cmd_flash_has_arm(&rp));
+    CHECK(run(od_cmd_app_flash_preload, &rp, arm) == OD_CMD_NACK);
+    s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
     CHECK(s_write_acquires == acquires);
 
     CASE("slot range and frame size conflicts precede media access");
@@ -516,6 +614,28 @@ static void test_store_write(od_reply_t rp)
     opendisplay_display_spi_raw_close();
     CHECK(!s_raw_spi_active);
 
+#if OD_IMGSTORE_GROUPS
+    CASE("RAW SLOT_LIST protects a bad header, a live head and its member");
+    s_inventory_raw.flags &= (uint16_t)~OD_STORE_FLAG_SLOT_DETAIL;
+    const uint8_t protected_slots[] = { 0u, 2u, 3u };
+    for (unsigned i = 0u; i < sizeof protected_slots; ++i) {
+        const uint8_t slot = protected_slots[i];
+        CHECK(run(od_cmd_app_flash_preload, &rp, od_span_make(&slot, 1u)) == OD_CMD_NACK);
+        CHECK(!od_cmd_flash_has_arm(&rp));
+        od_store_slot_t observed;
+        od_flash_store_wake();
+        CHECK(od_store_slot(slot, &observed));
+        od_flash_store_sleep();
+        CHECK(observed.state == (slot == 3u ? OD_FLASH_SLOT_MEMBER : OD_SLOT_BAD));
+        request = write_request(7u, raw_token, slot, OD_STORE_GUARD_EMPTY, 0u,
+                                CMD_DIRECT_WRITE_START, NULL, 0u);
+        refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
+        request = write_request(7u, raw_token, slot, OD_STORE_GUARD_EXACT, observed.digest,
+                                CMD_DIRECT_WRITE_START, NULL, 0u);
+        refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
+    }
+    s_inventory_raw.flags = raw_flags;
+#endif
     CASE("guards protect occupied, named and reserved slots with zero writes");
     const uint8_t guarded[][3] = {
         { 0u, OD_STORE_GUARD_EMPTY, 0u },   /* VALID ordinary */
@@ -533,6 +653,11 @@ static void test_store_write(od_reply_t rp)
                                 CMD_DIRECT_WRITE_START, NULL, 0u);
         refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
     }
+    /* A zero fingerprint cannot make a named role ordinary. */
+    s_write_slots[0][2].fingerprint = 0u;
+    request = write_request(7u, raw_token, 2u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
+                            CMD_DIRECT_WRITE_START, NULL, 0u);
+    refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
     /* EXACT needs a compatible image: 1, 2, 7, 8 and reserved availability refuse. */
     const uint8_t incompatible[] = { 1u, 2u, 7u, 8u, 9u, 0xFFu };
     request = write_request(7u, raw_token, 0u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
@@ -609,6 +734,9 @@ static void test_store_write(od_reply_t rp)
     CASE("an accepted Direct upload lands in the bound slot while legacy requests interleave");
     accept_write(&rp, &direct, NULL, 0u);
     CHECK(s_write_slots[0][1].state == OD_SLOT_WRITING && s_write_media[0] == 1u);
+    request = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DRIVE_WRITE_START,
+                            named, sizeof named);
+    refuse_write(&rp, &request, OD_ERR_STORE_UNSUPPORTED);
     CHECK(run(od_cmd_app_flash_info, &rp, empty) == OD_CMD_OK);
     CHECK(s_reply[OD_SEC2_D2H_OVERHEAD] == RESP_ACK && s_reply[OD_SEC2_D2H_OVERHEAD + 1u] == 0x47u);
     CHECK(run(od_xfer_direct_start, &rp, empty) == OD_CMD_NACK);

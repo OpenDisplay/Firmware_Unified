@@ -23,10 +23,6 @@
 #endif
 #include "od_hal_radio.h"
 
-#if defined(OD_IMGSTORE_GROUPS) && OD_IMGSTORE_GROUPS
-#error "Qualified uploads do not coordinate with named group transfers"
-#endif
-
 /* Indexed SLOT_DETAIL starts at the echoed index. */
 enum {
     DETAIL_INDEX = 0u,

@@ -14,14 +14,14 @@ static uint8_t s_adopt_open_error, s_adopt_recheck_error, s_adopt_mark_error;
 static bool s_adopt_mark_lands;
 static bool s_adopt_held, s_adopt_verified, s_adopt_invalidated;
 static bool s_adopt_replace_session;
-static bool s_legacy_adopted;
+static od_legacy_mark_t s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
 
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, s_adopt_uid, sizeof s_adopt_uid); }
 
 od_legacy_mark_t od_store_adopt_app_legacy_mark(bool erase)
 {
     (void)erase;
-    return s_legacy_adopted ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
+    return s_legacy_mark;
 }
 
 static od_store_inventory_snapshot_t *adoption_snapshot(void)
@@ -169,7 +169,7 @@ static void test_legacy_owner(od_reply_t rp, uint8_t slot)
     memset(s_nor + mark_page, 0xFF, sizeof mark_pages);
     memcpy(s_nor + mark_page, s_adopt_mark, sizeof s_adopt_mark);
     memcpy(mark_pages, s_nor + mark_page, sizeof mark_pages);
-    s_legacy_adopted = true;
+    s_legacy_mark = OD_LEGACY_MARK_ADOPTED;
 
     CASE("an adopted store refuses legacy ERASE and PRELOAD to an unclaimed device with FE");
     s_sealed = false;
@@ -214,7 +214,7 @@ static void test_legacy_owner(od_reply_t rp, uint8_t slot)
     s_slideshow_legacy_erases = 0u; /* test_slideshow_sources counts its own legacy erases */
 #endif
     s_sealed = false;
-    s_legacy_adopted = false;
+    s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
 }
 
 static void test_store_adoption(od_reply_t rp, const od_hal_spi_pins_t *pins)
