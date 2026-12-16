@@ -25,8 +25,8 @@ struct od_bc_decision od_bc_eligibility(const struct od_bc_controller *c, struct
     const struct od_bc_budget *b = &c->budget;
     if (s.locked) return (struct od_bc_decision){.reason = OD_BC_LOCKED};
     if (s.recovering || c->recheck || c->unresolved ||
-        (c->active && c->challenge.phase == OD_BC_RECOVERING) ||
-        (!c->active && (pending(b) || c->slot[OD_BC_STORAGE].state != OD_BC_FREE)))
+        c->reconciling ||
+        (!c->active && (c->writer || pending(b) || c->slot[OD_BC_STORAGE].state != OD_BC_FREE)))
         return (struct od_bc_decision){.reason = OD_BC_CHECKING};
     if (s.claimed) return (struct od_bc_decision){.reason = OD_BC_CLAIMED};
     if (c->active || s.busy) return (struct od_bc_decision){.reason = OD_BC_BUSY};
@@ -195,32 +195,30 @@ void od_bc_tick(struct od_bc_controller *c, uint64_t now)
 {
     struct od_bc_challenge *q = &c->challenge;
     bool ok;
-    if (!c->active) {
-        if (c->recheck && !c->recheck_until)
-            c->recheck_until = now + 5000;
-        if (c->recheck && now >= c->recheck_until)
-            od_bc_rechecked(c, c->generation, c->recheck_id, false, false, now);
-        return;
-    }
+    if (!c->active) return;
     if (od_bc_take(c, OD_BC_LOSS, &ok)) {
         q->lost = true;
         q->verification = OD_BC_NONE;
         if (q->phase < OD_BC_COMMITTING) terminate(c, OD_BC_EXPIRED, now);
     }
+    /* Leave room for verification and the full cleanup budget. Retiring
+     * presentation never decides ownership or cancels a writer. */
+    if (c->writer && q->phase != OD_BC_CLEANUP &&
+        now - q->admitted >= 358000u - q->cleanup_ms - 8000u) {
+        q->lost = true;
+        cleanup(c, now);
+    }
     if (now - q->admitted >= 358000) {
         if (q->phase < OD_BC_COMMITTING) terminate(c, OD_BC_EXPIRED, now);
-        else if (q->phase < OD_BC_CLEANUP) terminate(c, OD_BC_UNRESOLVED, now);
         if (q->verification != OD_BC_VERIFIED) q->verification = OD_BC_NONE;
         q->cleanup_until = q->admitted + 358000;
         q->cleaned = true;
         return;
     }
-    if (q->phase == OD_BC_COMMITTING && now >= q->storage_until) {
-        q->phase = OD_BC_RECOVERING;
-        q->storage_until += 5000;
-    }
     if ((q->phase == OD_BC_COMMITTING || q->phase == OD_BC_RECOVERING) &&
-        od_bc_take(c, OD_BC_STORAGE, &ok) && c->slot[OD_BC_STORAGE].completed < q->storage_until) {
+        od_bc_take(c, OD_BC_STORAGE, &ok)) {
+        c->writer = 0;
+        c->reconciling = false;
         if (!ok) terminate(c, OD_BC_NO_OWNER, now);
         else {
             od_bc_resolve(&c->budget, true, now);
@@ -232,8 +230,6 @@ void od_bc_tick(struct od_bc_controller *c, uint64_t now)
             cleanup(c, now);
         }
     }
-    if (q->phase == OD_BC_RECOVERING && now >= q->storage_until)
-        terminate(c, OD_BC_UNRESOLVED, now);
     if (q->phase == OD_BC_CLEANUP) {
         if ((q->verification == OD_BC_RESERVED && now - q->verify_at > 2000) ||
             (q->verification == OD_BC_HANDSHAKE && now - q->verify_at > 8000))
@@ -271,15 +267,22 @@ void od_bc_tick(struct od_bc_controller *c, uint64_t now)
  * reconciliation immediately, never converting a pending write to absence. */
 bool od_bc_storage(struct od_bc_controller *c, uint64_t generation, bool known, bool durable, uint64_t now)
 {
-    if (!c->active || c->generation != generation) return false;
+    if (!generation || generation != c->writer) return false;
     od_bc_tick(c, now);
     struct od_bc_challenge *q = &c->challenge;
-    if (q->phase != OD_BC_COMMITTING && q->phase != OD_BC_RECOVERING) return false;
-    if (!known) {
-        if (q->phase == OD_BC_COMMITTING) {
-            q->phase = OD_BC_RECOVERING;
-            q->storage_until = now + 5000;
-        }
+    bool live = c->active && q->phase != OD_BC_CLEANUP;
+    if (!known && !c->reconciling) {
+        c->reconciling = true;
+        if (live) q->phase = OD_BC_RECOVERING;
+        return true;
+    }
+    if (!live || !known) {
+        c->writer = 0;
+        c->reconciling = false;
+        c->slot[OD_BC_STORAGE].state = OD_BC_FREE;
+        if (known) od_bc_resolve(&c->budget, durable, now);
+        else if (live) terminate(c, OD_BC_UNRESOLVED, now);
+        else c->unresolved = true;
         return true;
     }
     if (!od_bc_publish(c, OD_BC_STORAGE, generation, durable, now)) return false;
@@ -338,10 +341,8 @@ bool od_bc_rechecked(struct od_bc_controller *c, uint64_t generation, uint64_t r
                      bool known, bool durable, uint64_t now)
 {
     if (c->active || generation != c->generation || !c->recheck ||
-        recheck_id != c->recheck_id || !c->recheck_until) return false;
-    if (now >= c->recheck_until) known = false;
+        recheck_id != c->recheck_id || c->writer) return false;
     c->recheck = false;
-    c->recheck_until = 0;
     c->unresolved = !known;
     if (known) od_bc_resolve(&c->budget, durable, now);
     return true;
@@ -470,7 +471,7 @@ enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapsh
         s.config_id != c->config_id ||
         !od_bc_arm(c, OD_BC_STORAGE, c->generation)) goto invalid;
     q->phase = OD_BC_COMMITTING;
-    q->storage_until = now + 5000;
+    c->writer = c->generation;
     return OD_BC_DROP;
 
 invalid:
@@ -514,7 +515,6 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
         if (peer->update && !c->recheck) {
             ++c->recheck_id;
             c->recheck = true;
-            if (!c->active) c->recheck_until = now + 5000;
         }
         return out;
     }
@@ -544,7 +544,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
  * Reporting the new snapshot must not itself queue another check. */
 uint32_t od_bc_update(struct od_bc_controller *c, struct od_bc_peer *peer)
 {
-    if (c->recheck || (c->active && c->challenge.phase == OD_BC_RECOVERING)) return 0;
+    if (c->recheck || c->reconciling) return 0;
     uint32_t transaction = peer->update;
     peer->update = 0;
     return transaction;

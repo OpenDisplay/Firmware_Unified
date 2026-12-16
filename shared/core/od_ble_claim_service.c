@@ -499,7 +499,7 @@ bool od_bc_permit(struct od_bc_service *s, const od_reply_t *rp, uint32_t instan
     struct od_bc_controller *c = &s->controller;
     tick(c);
     if (cmd == CMD_SEC_STATUS) return true;
-    if (!c->active) return !c->unresolved && !c->recheck;
+    if (!c->active) return !c->writer && !c->unresolved && !c->recheck;
     struct od_bc_link source = {rp->tag, instance};
     if (rp->origin != OD_ORIGIN_BLE || !od_bc_pinned(s, source) ||
         cmd != CMD_SEC_AUTH || !od_span_has(frame, 4)) return false;

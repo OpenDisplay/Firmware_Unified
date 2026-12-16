@@ -303,14 +303,25 @@ static void recovery(void)
     CHECK(od_bc_close_claim(&f.c, 1, true, 110));
     f = committing();
     CHECK(od_bc_storage(&f.c, 1, false, false, 108));
-    CHECK(f.c.challenge.phase == OD_BC_RECOVERING && f.c.challenge.storage_until == 5108);
+    CHECK(f.c.challenge.phase == OD_BC_RECOVERING);
     CHECK(od_bc_storage(&f.c, 1, true, false, 109));
     CHECK(!f.c.challenge.durable && f.c.budget.history[0].outcome == OD_BC_FAILED);
     expect_end(&f.c, OD_BC_NO_OWNER, 0);
     f = committing();
-    od_bc_tick(&f.c, 5105);
+    for (unsigned i = 0; i < 3; ++i) {
+        od_bc_tick(&f.c, 5104 + i);
+        od_bc_tick(&f.c, 10104 + i);
+        CHECK(f.c.challenge.phase == OD_BC_COMMITTING && f.c.writer == 1);
+        CHECK(f.c.budget.history[0].outcome == OD_BC_PENDING);
+        CHECK(od_bc_storage(&f.c, 1, true, true, 10104 + i));
+        CHECK(f.c.challenge.durable);
+        f = committing();
+    }
+    CHECK(od_bc_storage(&f.c, 1, false, false, 108));
+    od_bc_tick(&f.c, 10104);
     CHECK(f.c.challenge.phase == OD_BC_RECOVERING);
-    od_bc_tick(&f.c, 10105);
+    CHECK(control(&f, OD_BC_READINESS, 1, 10104).reply == OD_BC_AUTH_PENDING);
+    CHECK(od_bc_storage(&f.c, 1, false, false, 10105));
     CHECK(control(&f, OD_BC_READINESS, 1, 10105).reply == OD_BC_AUTH_UNRESOLVED);
     expect_end(&f.c, OD_BC_UNRESOLVED, 0);
     CHECK(f.c.slot[OD_BC_STORAGE].state == OD_BC_FREE);
@@ -347,14 +358,29 @@ static void recovery(void)
     status = control(&f, OD_BC_DISCOVER, 1, 109);
     CHECK(status.decision.reason == OD_BC_CHECKING && status.auth == OD_BC_AUTH_PENDING);
     CHECK(control(&f, OD_BC_START, 2, 110).decision.reason == OD_BC_CHECKING);
-    CHECK(f.c.recheck && f.c.recheck_id == 1 && !f.c.recheck_until);
+    CHECK(f.c.recheck && f.c.recheck_id == 1);
     CHECK(od_bc_storage(&f.c, 1, true, true, 111));
     CHECK(!od_bc_update(&f.c, &f.peer));
     CHECK(od_bc_close_claim(&f.c, 1, true, 112));
     od_bc_tick(&f.c, 113);
-    CHECK(f.c.recheck_until == 5113 && !f.c.active);
+    CHECK(f.c.recheck && !f.c.active);
     CHECK(od_bc_rechecked(&f.c, f.c.generation, 1, true, true, 114));
     CHECK(od_bc_update(&f.c, &f.peer) == 2 && !od_bc_update(&f.c, &f.peer));
+
+    f = committing();
+    od_bc_tick(&f.c, 290000);
+    CHECK(f.c.challenge.lost && f.c.challenge.phase == OD_BC_CLEANUP);
+    CHECK(od_bc_take_end(&f.c).cause == OD_BC_NO_END);
+    CHECK(od_bc_close_claim(&f.c, 1, true, 350000));
+    od_bc_tick(&f.c, 400000);
+    CHECK(f.c.writer == 1 && !f.c.active && !f.c.unresolved);
+    CHECK(f.c.budget.history[0].outcome == OD_BC_PENDING);
+    CHECK(control(&f, OD_BC_START, 3, 400001).decision.reason == OD_BC_CHECKING);
+    CHECK(!od_bc_rechecked(&f.c, 2, 1, true, false, 400002));
+    CHECK(!od_bc_storage(&f.c, 2, true, true, 400003));
+    CHECK(od_bc_storage(&f.c, 1, true, true, 400004));
+    CHECK(f.c.budget.history[0].outcome == OD_BC_DURABLE && !f.c.active);
+    CHECK(!od_bc_hello(&f.c, original, 400005));
 
     f = boot();
     f.s.recovering = true;
@@ -362,6 +388,8 @@ static void recovery(void)
     CHECK(status.decision.reason == OD_BC_CHECKING && status.auth == OD_BC_AUTH_PENDING);
     f.s.recovering = false;
     od_bc_tick(&f.c, 5000);
+    CHECK(!f.c.unresolved && f.c.recheck && !f.c.budget.count);
+    CHECK(od_bc_rechecked(&f.c, 0, 1, false, false, 5000));
     CHECK(f.c.unresolved && !f.c.recheck && !f.c.budget.count);
     CHECK(od_bc_update(&f.c, &f.peer) == 1);
     CHECK(control(&f, OD_BC_START, 2, 5001).decision.reason == OD_BC_CHECKING);

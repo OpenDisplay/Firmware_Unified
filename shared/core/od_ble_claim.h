@@ -103,7 +103,7 @@ struct od_bc_result {
 enum { OD_BC_SHARE_BYTES = 65, OD_BC_CONFIRM_BYTES = 32, OD_BC_COMMIT_BYTES = 34,
        OD_BC_CHUNK_BYTES = 10, OD_BC_BUFFER_BYTES = 82 };
 struct od_bc_challenge {
-    uint64_t admitted, storage_until, verify_at, cleanup_until, progress;
+    uint64_t admitted, verify_at, cleanup_until, progress;
     uint32_t transaction;
     unsigned cleanup_ms, used;
     enum od_bc_verify verification;
@@ -123,7 +123,8 @@ struct od_bc_controller {
     uint64_t generation;
     struct od_bc_latch slot[OD_BC_SOURCES];
     bool active, recheck, unresolved;
-    uint64_t recheck_until, recheck_id;
+    bool reconciling;
+    uint64_t writer, recheck_id;
     struct od_bc_link owner;
     unsigned config_id, draw_max_ms;
 };
