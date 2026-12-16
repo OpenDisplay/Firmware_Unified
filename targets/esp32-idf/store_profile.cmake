@@ -1,0 +1,25 @@
+include(${CMAKE_CURRENT_LIST_DIR}/../../shared/profiles.cmake)
+
+set(OD_TARGET_HAS_SD ON)
+option(OD_ESP32_STORE_COEXISTENCE "Use the qualified flash and SD stores" ${OD_TARGET_HAS_SD})
+od_select_sd_registry("${OD_TARGET_HAS_SD}" "${OD_ESP32_STORE_COEXISTENCE}" OD_STORE_COEXISTENCE_DEFINES)
+if(OD_STORE_COEXISTENCE_DEFINES)
+    list(APPEND OD_STORE_COEXISTENCE_DEFINES
+         OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_CAP_STORE_INVENTORY=1
+         OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INITIALIZE=1 OD_IMGSTORE_DECODE=1
+         OD_STORE_INITIALIZE_GUARD=1
+         OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
+         OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
+         OD_STORE_RUNTIME_SETTINGS=1)
+endif()
+
+if(OD_BOARD STREQUAL "s3-n32r8-e1001" OR OD_BOARD STREQUAL "s3-n32r8-extuart-debug")
+    set(OD_PARTITION_CSV "partitions/default_32MB_stores.csv")
+    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence_32MB")
+elseif(OD_ESP32_STORE_LAYOUT)
+    if(NOT OD_PARTITION_CSV STREQUAL "partitions/default_16MB.csv")
+        message(FATAL_ERROR "od: the optional odstore layout needs a 16 MB default layout")
+    endif()
+    set(OD_PARTITION_CSV "partitions/default_16MB_stores.csv")
+    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence")
+endif()

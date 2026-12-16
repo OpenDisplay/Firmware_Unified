@@ -38,6 +38,13 @@
 #include "od_store_display.h"
 #endif
 
+#if OD_STORE_RUNTIME_SETTINGS
+bool od_store_inventory_app_has_settings()
+{
+    return od_partition_esp_settings_state() == OD_ESP_SETTINGS_READY;
+}
+#endif
+
 #if OD_CAP_STORE_INVENTORY && !OD_CAP_STORE_ADOPT
 #error "ESP32 qualified stores need adoption"
 #endif

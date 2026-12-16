@@ -97,3 +97,13 @@ function(od_select_log_profile profile out_var)
 
   set(${out_var} ${${out_var}} ${_definition} PARENT_SCOPE)
 endfunction()
+
+# A target with an SD adapter registers the socket by default. A disabled registry or
+# a target without a socket implementation must never expose an SD binding.
+function(od_select_sd_registry has_sd enabled out_var)
+  if(has_sd AND enabled)
+    set(${out_var} OD_STORE_REGISTRY_SD=1 PARENT_SCOPE)
+  else()
+    set(${out_var} "" PARENT_SCOPE)
+  endif()
+endfunction()
