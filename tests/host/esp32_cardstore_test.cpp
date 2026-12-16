@@ -2907,6 +2907,15 @@ void ordered_legacy()
     expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
     display(3u);
     assert(!preference_present && !cursor_present && cursor_writes == 0u);
+
+    // A legacy config without an SD record selects the existing RAW image without probing SD.
+    const auto before = flash;
+    globalConfig.flash_config_count = 0u;
+    displayReloadStore();
+    const unsigned inactive_mounts = mounts;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    display(0u);
+    assert(flash == before && mounts == inactive_mounts);
 }
 #endif
 } // namespace
@@ -2935,7 +2944,7 @@ bool od_hal_secret_erase(enum od_hal_secret_id) { return true; }
 
 #if OD_STORE_LEGACY_OWNER
 // The internal partition has no proof here unless a case gives it one.
-bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out)
+bool od_flash_nor_esp_probe(od_flash_nor_esp_media *out, bool)
 {
     *out = {};
 #if OD_CAP_STORE_DISPLAY

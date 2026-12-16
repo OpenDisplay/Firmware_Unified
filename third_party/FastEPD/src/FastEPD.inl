@@ -325,6 +325,7 @@ static uint8_t u8Cache[1024]; // used also for masking a row of 2-bit codes, nee
 #ifndef __LINUX__
 static gpio_num_t u8CKV, u8SPH;
 static uint8_t bSlowSPH = 0;
+#include "FastEPD_dma.inl"
 
 #ifdef CONFIG_IDF_TARGET_ESP32C5
 parlio_tx_unit_config_t parlio_tx_config;
@@ -1630,9 +1631,7 @@ void bbepWriteRow(FASTEPDSTATE *pState, uint8_t *pData, int iLen, int bRowStep)
 #else
     err = esp_lcd_panel_io_tx_color(io_handle, -1, pData, iLen + pState->panelDef.iLinePadding);
 #endif // S3/C5
-    if (err != ESP_OK) {
-       // Serial.printf("Error %d sending row data\n", (int)err);
-    }
+    bbepCheckSubmission(err);
 //    while (!dma_is_done) {
 //        delayMicroseconds(1);
 //        vTaskDelay(0);

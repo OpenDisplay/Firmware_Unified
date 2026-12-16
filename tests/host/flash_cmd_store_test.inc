@@ -15,15 +15,22 @@ static const od_store_binding_t s_inventory_bindings[] = {
     { .id = 7u, .kind = OD_STORE_KIND_SPI_NOR, .chip_select = 4u, .length = 983040u },
     { .id = 2u, .kind = OD_STORE_KIND_SD, .chip_select = 5u },
 };
+#if OD_STORE_RUNTIME_SETTINGS
+static bool s_has_settings = true;
+bool od_store_inventory_app_has_settings(void) { return s_has_settings; }
+#endif
 static od_store_registry_t s_inventory_registry;
 static od_store_inventory_snapshot_t s_inventory_raw;
 static bool s_inventory_claim_mode;
 static uint8_t s_inventory_session_generation;
 static uint32_t s_inventory_now_ms;
 static uint8_t s_inventory_snapshot_error, s_inventory_open_error, s_inventory_close_error;
-static uint8_t s_inventory_read_error_index;
+static uint8_t s_inventory_read_error_index = UINT8_MAX;
 static unsigned s_inventory_snapshots, s_inventory_opens, s_inventory_closes, s_inventory_reads;
 static bool s_inventory_open;
+#if OD_CAP_STORE_DISPLAY || (OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS)
+static uint8_t s_inventory_open_id;
+#endif
 #if OD_CAP_STORE_ADOPT
 static od_store_inventory_snapshot_t s_inventory_sd = {
     .location = OD_STORE_LOCATION_REMOVABLE, .state = OD_STORE_STATE_ABSENT,
@@ -41,7 +48,6 @@ static uint8_t s_inventory_sd_image[3][512] = {
 enum { DISPLAY_TEST_SLOT = 5u, DISPLAY_TEST_REQUEST_SIZE = 21u };
 static bool s_display_fixture;
 static od_store_inventory_snapshot_t s_inventory_peer;
-static uint8_t s_inventory_open_id;
 static uint8_t s_display_detail_role, s_display_detail_availability;
 static uint8_t s_display_detail_passes = 1u;
 static uint32_t s_display_detail_fingerprint;
@@ -140,6 +146,9 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
     ++s_inventory_opens;
+#if OD_CAP_STORE_DISPLAY || (OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS)
+    s_inventory_open_id = binding->id;
+#endif
 #if OD_CAP_STORE_ADOPT
     if (binding->id == 2u) {
         CHECK(!s_inventory_open && proof == s_inventory_sd.proof);
@@ -152,7 +161,6 @@ uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t 
     if (s_display_fixture) {
         CHECK(!s_inventory_open && (binding->id == 7u || binding->id == 0xFEu));
         CHECK(proof == (binding->id == 7u ? s_inventory_raw.proof : s_inventory_peer.proof));
-        s_inventory_open_id = binding->id;
     } else
 #endif
     {
@@ -172,6 +180,16 @@ uint8_t od_store_inventory_app_close(void)
 #endif
     return s_inventory_close_error;
 }
+
+#if OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS
+static bool grouped_raw_slot(uint8_t index, od_store_slot_t *out)
+{
+    od_flash_store_wake();
+    const bool ok = od_store_slot(index, out);
+    od_flash_store_sleep();
+    return ok;
+}
+#endif
 
 bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 {
@@ -208,6 +226,11 @@ bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
             .width = 8u, .height = 2u, .colour_scheme = OD_COLOR_SCHEME_MONO, .payload_len = 2u,
         };
         return true;
+    }
+#endif
+#if OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS
+    if (s_inventory_open_id == 7u) {
+        return grouped_raw_slot(index, out);
     }
 #endif
     if (index == 238u) {
@@ -289,6 +312,12 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     static uint8_t calls;
     const uint8_t seed[] = { 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x88u };
 
+#if OD_CAP_SLIDESHOW
+    if (len == sizeof(uint32_t)) {
+        memset(buf, 0, len); /* Pick the first eligible slot. */
+        return OD_HAL_CRYPTO_OK;
+    }
+#endif
     CHECK(len == sizeof seed);
     if (len != sizeof seed) {
         return OD_HAL_CRYPTO_ERROR;
@@ -462,6 +491,13 @@ static void test_store_inventory(od_reply_t rp)
     const unsigned reloads = s_reloads, wakes = s_wakes;
     const od_span_t empty = od_span_make(NULL, 0u);
 
+    CASE("LIST returns an empty terminal page for an empty registry");
+    CHECK(od_store_registry_init(&s_inventory_registry, NULL, 0u, OD_STORE_ID_NONE));
+    STORE_EXCHANGE("\x00\x58\x01\x00\x20", "\x00\x58\x01" STORE_TEST_CAPS "\xFF\x00");
+    CHECK(s_inventory_snapshots == 0u && s_inventory_opens == 0u);
+    CHECK(s_erase_attempts == erases && s_program_attempts == programs && s_wakes == wakes);
+    CHECK(s_saves == saves && s_reloads == reloads);
+
     CASE("canonical enumeration sorts configured IDs");
     CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
                                 sizeof s_inventory_bindings / sizeof s_inventory_bindings[0], 2u));
@@ -472,6 +508,17 @@ static void test_store_inventory(od_reply_t rp)
 
     CASE("LIST advertises SLIDESHOW only on a build with ordered navigation");
     CHECK(((s_reply[3] & OD_STORE_CAP_SLIDESHOW) != 0u) == (OD_STORE_ORDERED_NAV != 0));
+
+#if OD_STORE_RUNTIME_SETTINGS
+    CASE("without independent settings LIST retains the stores and omits ordered playback");
+    s_has_settings = false;
+    STORE_EXCHANGE("\x00\x58\x01\x00\x02", "\x00\x58\x01\x00\x00\x08\x02\x02\x07");
+    STORE_EXCHANGE("\x00\x58\x0F", "\xFF\x58\x02\x0F");
+    STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x06\x10");
+    s_sealed = true;
+    STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x02\x10");
+    s_has_settings = true;
+#endif
 
     CASE("sealed enumeration uses the available ATT reply budget");
     s_sealed = true;

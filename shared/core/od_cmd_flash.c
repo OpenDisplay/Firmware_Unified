@@ -403,8 +403,8 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 #endif
         ok = od_store_erase_all();
     } else {
-#if OD_STORE_ORDERED_NAV
-        od_slideshow_slot_changed(body.p[0]);
+#if OD_CAP_SLIDESHOW
+        od_slideshow_slot_erased(body.p[0]);
 #endif
         ok = od_store_erase(body.p[0]);
     }
@@ -414,13 +414,6 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 
 od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body)
 {
-#if OD_IMGSTORE_GROUPS
-    return od_named_preload(ctx, body);
-#else
-#if !OD_STORE_REPORT_BACKEND
-    const od_store_info_t *st = od_store_status();
-#endif
-
     if (!od_span_valid(body) || body.n != 1u) {
         return nack(ctx, CMD_FLASH_PRELOAD);
     }
@@ -433,7 +426,7 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
 #if OD_STORE_LEGACY_OWNER
     status_wake();
 #endif
-#if OD_STORE_REPORT_BACKEND
+#if !OD_IMGSTORE_GROUPS || OD_STORE_LEGACY_OWNER
     const od_store_info_t *st = od_store_status();
 #endif
 #if OD_STORE_LEGACY_OWNER
@@ -447,6 +440,11 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
         return owner_refuse(ctx, CMD_FLASH_PRELOAD);
     }
 #endif
+#if OD_IMGSTORE_GROUPS
+    if (!od_named_arm_ordinary(&ctx->rp, body.p[0])) {
+        return nack(ctx, CMD_FLASH_PRELOAD);
+    }
+#else
     if (!st->mounted || body.p[0] >= st->slot_count) {
         return nack(ctx, CMD_FLASH_PRELOAD);
     }
@@ -454,8 +452,8 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
     s_arm_origin = (uint8_t)ctx->rp.origin;
     s_arm_slot = body.p[0];
     od_log_info("flash: next upload -> slot %u (not displayed)", (unsigned)s_arm_slot);
-    return ack_slot(ctx, CMD_FLASH_PRELOAD, body.p[0]);
 #endif
+    return ack_slot(ctx, CMD_FLASH_PRELOAD, body.p[0]);
 }
 
 od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body)

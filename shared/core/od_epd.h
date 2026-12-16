@@ -182,6 +182,10 @@ extern "C" {
 #define OD_EPD_WITH_PIN_CHECK 0
 #endif
 
+#ifndef OD_EPD_WITH_ASYNC
+#define OD_EPD_WITH_ASYNC 0
+#endif
+
 /* 1: a BUSY wait that times out (pass, refresh, sleep or LUT step) also sets a latch, for a
  * target that tells a panel failure from a refusal at power-down (od_epd_busy_timed_out()). */
 #ifndef OD_EPD_WITH_BUSY_LATCH
@@ -389,7 +393,41 @@ typedef struct {
     bool                   pixel_map_set;
     bool                   image_transformed;
 #endif
+#if OD_EPD_WITH_ASYNC
+    uint32_t               wait_start, wait_ms;
+    uint8_t                phase;
+    bool                   wait_busy, wait_armed;
+#endif
 } od_epd_t;
+
+#if OD_EPD_WITH_ASYNC
+#define OD_EPD_RC_WAIT       2
+#define OD_EPD_RC_CANCELLED -11
+
+/* Async targets must finish the command and release CS without sleeping.
+ * Return true if CS is already idle, false on a bus error. */
+bool od_epd_async_release_cs(void);
+
+/* Exclusive, serialized session. After init and mode selection, call async_begin for
+ * each pass, write_image_chunk at each image, async_advance(true) for another plane
+ * or async_advance(false) for the tail, then async_sleep after the last pass.
+ * WAIT suspends that operation. While WAIT and !e->wait_armed, poll immediately
+ * with fresh monotonic ms to start the wait AFTER preceding I/O. Once armed,
+ * poll periodically until a new wait, OK or error (unsigned clock wrap).
+ * Keep enforcing the outer deadline including scheduling, reset and synchronous
+ * bus work. No other operations except cancel are allowed during a wait.
+ *
+ * Cancel between calls. Cancellation and execution failures stop the walk without
+ * sending sleep or touching the bus again. The adapter MUST drain outstanding I/O
+ * and establish physical panel safety (e.g. qualified power isolation) before
+ * reinit, retry or release. Neither cancellation nor sequence completion proves
+ * physical completion. Never mix blocking calls into this session. */
+int od_epd_async_begin(od_epd_t *e, uint8_t pass);
+int od_epd_async_advance(od_epd_t *e, bool another_plane);
+int od_epd_async_sleep(od_epd_t *e);
+int od_epd_async_poll(od_epd_t *e, uint32_t now_ms);
+int od_epd_async_cancel(od_epd_t *e);
+#endif
 
 int  od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io);
 int  od_epd_select_mode(od_epd_t *e, uint8_t mode);

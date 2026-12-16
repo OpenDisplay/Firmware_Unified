@@ -98,6 +98,11 @@ addresses (`.hex`, `.s37`) or is not written raw (zip, gbl).
 | `opendisplay-B-manifest.json` | `web-manifest-update` | — | esp-web-tools manifest over the four parts, `new_install_prompt_erase: false`. It keeps NVS. Use it only when the device already runs 3.x with the same installed partition layout. |
 | `opendisplay-B-install-manifest.json` | `web-manifest-install` | — | esp-web-tools manifest over `merged.bin` at 0. It erases the config (fresh install, and every 2.x → 3.x move). |
 
+For `s3-n32r8-e1001`, releases omit the update manifest and `usb-update` flow.
+Use app-only BLE OTA to preserve the installed layout. Manual USB updates require
+[`check_usb_layout.py`](../targets/esp32-idf/tools/check_usb_layout.py) before writing the parts.
+Never substitute the merged install for an update.
+
 The four update parts never touch 0x9000-0xDFFF. The build fails if one would
 (`targets/esp32-idf/tools/web_flash_parts.py`). Offsets come from IDF's `flash_args`, never
 from a table.
@@ -306,7 +311,7 @@ Per-board flows in 3.0:
 
 | board(s) | `usb-install` | `usb-update` | `ble-ota` | `ble-ota-from-2x` |
 |---|---|---|---|---|
-| ESP32 (all) | merged.bin @0 (erases config) | 4 parts (keeps NVS) | app.bin over SMP | — (2.x has no SMP; 2.x → 3.x is a fresh install) |
+| ESP32 (all) | merged.bin @0 (erases config) | 4 parts (keeps NVS), unavailable on E1001 | app.bin over SMP | — (2.x has no SMP; 2.x → 3.x is a fresh install) |
 | nRF54 | merged.hex (SWD/DAP) | merged.hex | ota.bin / dfu.zip over SMP | ota.bin from Firmware_NRF54 1.1.x: same partition map and key, **untested** |
 | nRF52840 | usb-1-sd-erase.zip, then usb-2-install.zip (serial DFU) | usb-2-install.zip | ota.bin / dfu.zip over SMP | — (2.x has no SMP; the bootloader move needs USB) |
 | BG22 | SWD: bootloader-s37 (when shipped) + app.s37 | — | ota.gbl via AppLoader | ota.gbl, **then the config migration** |
@@ -314,7 +319,7 @@ Per-board flows in 3.0:
 ## 6. What the consumers have to change (as of 2026-11-10)
 
 - **Website sync**: a new workflow that reads `OpenDisplay/Firmware_Unified` `releases/latest`
-  and `manifest.json`. ESP32 boards use `opendisplay-B-manifest.json` for updates and
+  and `manifest.json`. ESP32 boards with `usb-update` use `opendisplay-B-manifest.json` for updates and
   `-install-manifest.json` for new installs or 2.x devices. nRF52840 uses a two-package serial
   DFU (the toolbox's `NrfWebTools` takes one package today). nRF54 uses `merged.hex`. The
   existing `OpenDisplay/Firmware` / `Firmware_NRF54` syncs stay for the 2.x lines.

@@ -54,7 +54,9 @@ static bool s_partition_ready;
 static uint32_t s_partition_layout;
 static uint16_t s_panel_width, s_panel_height;
 static uint8_t s_panel_scheme;
-#if OD_CAP_STORE_INVENTORY
+#if OD_CAP_STORE_INITIALIZE
+static uint32_t s_partition_identity;
+#elif OD_CAP_STORE_INVENTORY
 static uint8_t s_partition_state;
 #endif
 #endif
@@ -98,7 +100,7 @@ uint8_t *od_store_esp_alloc_frame(uint32_t frame_size)
     return static_cast<uint8_t *>(frame);
 }
 
-#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY
+#if OD_ESP32_STORE_COEXISTENCE && OD_CAP_STORE_INVENTORY && !OD_CAP_STORE_INITIALIZE
 // BLANK when every byte reads erased, FOREIGN at the first byte that does not, UNKNOWN when a read
 // fails before either is known.
 static uint8_t erased_partition_state(const esp_partition_t *partition)
@@ -158,11 +160,15 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
     const bool valid_layout = display != nullptr && frame_size != 0u &&
         od_odf_build(display, 0u, od_mut_span_make(odf, sizeof odf));
     const uint32_t identity = valid_layout ? od_odf_identity_crc(od_span_make(odf, sizeof odf)) : 0u;
+#if OD_CAP_STORE_INITIALIZE
+    s_partition_identity = identity;
+#else
     const bool partition_selected = sd_selection == OD_SD_RECORD_NONE &&
         od_store_registry_legacy(&s_registry) != nullptr;
     // A refused mount can leave a busy backend intact. Only a mount for this layout is visible.
     s_partition_ready = od_imgstore_mount_existing(nullptr, identity, valid_layout ? frame_size : 0u,
                                                    partition_selected);
+#endif
     s_panel_width = valid_layout ? display->pixel_width : 0u;
     s_panel_height = valid_layout ? display->pixel_height : 0u;
     s_panel_scheme = valid_layout ? display->color_scheme : 0u;
@@ -170,8 +176,12 @@ void od_store_esp_reload(const struct od_config &config, uint32_t frame_size, bo
     s_partition_layout = od_imgstore_crc32(0u, reinterpret_cast<const uint8_t *>(key), sizeof key);
 #if OD_CAP_STORE_INVENTORY
     od_store_qualified_esp_reload(sd_selection == OD_SD_RECORD_SELECTED ? sd : nullptr);
+#if OD_CAP_STORE_INITIALIZE
+    od_store_esp_partition_remount();
+#else
     s_partition_state = s_partition_ready ? OD_STORE_STATE_AVAILABLE
                                           : classify_partition(identity, valid_layout ? frame_size : 0u);
+#endif
     if (s_partition_ready) od_store_qualified_esp_partition_mounted();
 #endif
     if (sd_selection != OD_SD_RECORD_NONE) {
@@ -212,7 +222,36 @@ const od_store_registry_t *od_store_esp_registry()
     return &s_registry;
 }
 
-#if OD_CAP_STORE_INVENTORY
+#if OD_CAP_STORE_INITIALIZE
+// Section 12.3 also constrains bytes the legacy prefix decoder does not use.
+bool od_store_esp_partition_padding(const uint8_t *page)
+{
+    if (page[6] != 0u || page[7] != 0u) return false;
+    for (unsigned i = 16u; i < OD_STORE_MARK_PREFIX_SIZE; ++i) if (page[i] != 0u) return false;
+    for (unsigned i = OD_STORE_MARK_PREFIX_SIZE; i < OD_STORE_MARK_PAGE_SIZE; ++i) {
+        if (page[i] != 0xffu) return false;
+    }
+    return true;
+}
+
+bool od_store_esp_partition_identity(uint32_t &identity)
+{
+    identity = s_partition_identity;
+    return s_panel_width != 0u && s_panel_height != 0u && s_frame_size != 0u;
+}
+
+bool od_store_esp_partition_remount()
+{
+    uint8_t page[OD_STORE_MARK_PAGE_SIZE];
+    const auto *part = od_partition_esp_raw();
+    const bool valid = s_panel_width != 0u && s_panel_height != 0u && part != nullptr &&
+        esp_partition_read(part, 0u, page, sizeof page) == ESP_OK && od_store_esp_partition_padding(page);
+    s_partition_ready = od_imgstore_mount_existing(nullptr, s_partition_identity, valid ? s_frame_size : 0u,
+                                                   s_card_selection == OD_SD_RECORD_NONE &&
+                                                   od_store_registry_legacy(&s_registry) != nullptr);
+    return s_partition_ready;
+}
+#elif OD_CAP_STORE_INVENTORY
 uint8_t od_store_esp_partition_state()
 {
     return s_partition_state;

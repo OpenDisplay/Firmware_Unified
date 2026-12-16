@@ -2,8 +2,6 @@
 
 #if OD_IMGSTORE_GROUPS
 #include "od_flash_app.h"
-#include "od_reply.h"
-
 
 typedef struct {
     uint32_t tag;
@@ -84,43 +82,21 @@ bool od_named_allows_ordinary(uint8_t slot)
     return ok;
 }
 
-static od_cmd_result_t reply(const od_cmd_ctx_t *ctx, od_span_t bytes)
+bool od_named_arm_ordinary(const od_reply_t *owner, uint8_t slot)
 {
-    return od_reply(ctx->r, &ctx->rp, bytes.p, (uint16_t)bytes.n) == OD_TXQ_OK
-         ? OD_CMD_OK : OD_CMD_NACK;
+    store_arm_t *arm = arm_for_origin(owner->origin);
+    if (arm == NULL || !od_named_allows_ordinary(slot)) {
+        return false;
+    }
+    *arm = (store_arm_t){ .tag = owner->tag, .head = slot, .present = true };
+    return true;
 }
 
-static od_cmd_result_t preload_refuse(const od_cmd_ctx_t *ctx, uint8_t head, uint8_t mode,
-                                       uint8_t reason)
+#if OD_CAP_STORE_WRITE
+bool od_cmd_flash_has_arm(const od_reply_t *owner)
 {
-    const uint8_t response[] = { RESP_NACK, RESP_FLASH_PRELOAD, head, mode, reason };
-
-    (void)reply(ctx, od_span_make(response, reason == 0u ? 2u : sizeof response));
-    return OD_CMD_NACK;
+    return owner_arm(owner) != NULL;
 }
-
-od_cmd_result_t od_named_preload(const od_cmd_ctx_t *ctx, od_span_t body)
-{
-    store_arm_t *arm = arm_for_origin(ctx->rp.origin);
-    store_arm_t next = { .tag = ctx->rp.tag, .present = true };
-    uint8_t response[] = { RESP_ACK, RESP_FLASH_PRELOAD, 0 };
-
-    /* Only the ordinary [slot] form: multi-pass images are written through STORE WRITE_START. */
-    if (body.p == NULL || body.n != 1u || arm == NULL) {
-        return preload_refuse(ctx, 0, 0, 0);
-    }
-    const uint8_t head = body.p[0];
-    if (head == 0xFFu) {
-        od_named_clear_arm(&ctx->rp);
-        return reply(ctx, od_span_make(response, 2u));
-    }
-    if (!od_named_allows_ordinary(head)) {
-        return preload_refuse(ctx, 0, 0, 0);
-    }
-    next.head = head;
-    *arm = next;
-    response[2] = head;
-    return reply(ctx, od_span_make(response, sizeof response));
-}
+#endif
 
 #endif

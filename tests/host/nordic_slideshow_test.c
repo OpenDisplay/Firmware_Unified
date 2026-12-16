@@ -584,6 +584,26 @@ static void initialized_carrier(void)
     CHECK(fire(1u) == M0 && fire(1u) == M1 && fire(1u) == M0 && isolated());
 }
 
+static void module_remount(void)
+{
+    const uint8_t module = OD_STORE_NORDIC_MODULE_ID;
+    const uint8_t carrier = OD_STORE_NORDIC_CARRIER_ID;
+    od_store_inventory_snapshot_t s;
+
+    CASE("module rediscovery preserves the carrier cursor and PREV history");
+    setup();
+    module_unmount();
+    memset(mod_mem, 0xFF, sizeof mod_mem);
+    CHECK(!module_mount(IDENTITY, FRAME));
+    CHECK(fire(1u) == U0 && fire(1u) == U1);
+    mod_fail_prefix_after_mark = true;
+    CHECK(initialize(module) == 0u);
+    mod_fail_prefix_after_mark = false;
+    CHECK(snap(module, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE);
+    CHECK(od_slideshow_app_incarnation(binding(module), s.proof) != 0u);
+    CHECK(cursor_is(carrier, 1u) && fire(2u) == U0 && isolated());
+}
+
 static void contention(void)
 {
     CASE("SPI_RAW open: the step queues nothing and navigation is unchanged");
@@ -873,6 +893,7 @@ int main(void)
     shuffle_covers_both_stores();
     priming();
     initialized_carrier();
+    module_remount();
     contention();
     retained_navigation();
     failed_refresh();

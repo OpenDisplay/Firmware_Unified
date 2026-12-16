@@ -227,7 +227,12 @@ static od_cmd_result_t store_list(const od_cmd_ctx_t *ctx, od_span_t fields)
     }
     const od_store_registry_t *registry = od_store_inventory_app_registry();
     const uint8_t capacity = page_count(budget, LIST_HEAD_SIZE, 1u, fields.p[1]);
-    const uint16_t capabilities = OD_STORE_ORDERED_NAV ? OD_STORE_CAP_SLIDESHOW : 0u;
+    uint16_t capabilities = 0u;
+#if OD_STORE_ORDERED_NAV
+    if (od_store_inventory_app_has_settings()) {
+        capabilities |= OD_STORE_CAP_SLIDESHOW;
+    }
+#endif
     uint8_t reply[LIST_HEAD_SIZE + OD_STORE_REGISTRY_MAX] = {
         RESP_ACK, (uint8_t)CMD_STORE, OD_STORE_LIST,
     };
@@ -683,6 +688,9 @@ static od_cmd_result_t store_slideshow_info(const od_cmd_ctx_t *ctx, od_span_t f
         return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
     }
 #if OD_STORE_SLIDESHOW
+    if (!od_store_inventory_app_has_settings()) {
+        return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+    }
     od_slideshow_preference_t preference;
     uint8_t err = od_slideshow_sources_get(&preference);
     if (err != 0u) {
@@ -736,6 +744,9 @@ static od_cmd_result_t store_slideshow_config(const od_cmd_ctx_t *ctx, od_span_t
         return nack(ctx, sub, OD_ERR_STORE_MALFORMED);
     }
 #if OD_STORE_SLIDESHOW
+    if (!od_store_inventory_app_has_settings()) {
+        return nack(ctx, sub, OD_ERR_STORE_UNSUPPORTED);
+    }
     const od_store_registry_t *registry = od_store_inventory_app_registry();
     for (uint8_t i = 0u; i < next.count; ++i) {
         if (od_store_registry_find(registry, next.ids[i]) == NULL) {
@@ -854,6 +865,9 @@ static const uint8_t *s_initializing_sid;
 
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
 {
+#if OD_STORE_INITIALIZE_GUARD
+    if (!od_store_initialize_app_live(&ctx->rp)) return false;
+#endif
     return s_initializing_sid != NULL && is_owner(ctx) && same_session(ctx, s_initializing_sid);
 }
 
@@ -879,7 +893,11 @@ static od_cmd_result_t store_initialize(const od_cmd_ctx_t *ctx, od_span_t field
         od_store_registry_find(od_store_inventory_app_registry(), current->id);
     od_store_inventory_snapshot_t snapshot = { 0 };
     uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
+#if OD_STORE_INITIALIZE_GUARD
+                    od_store_initialize_app_snapshot(binding, current->proof, &snapshot);
+#else
                     od_store_inventory_app_snapshot(binding, &snapshot);
+#endif
     if (error == 0u && snapshot.proof != current->proof) {
         error = OD_ERR_STORE_STALE;
     }

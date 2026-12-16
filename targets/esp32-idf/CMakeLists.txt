@@ -73,21 +73,8 @@ if(DEFINED OD_PARTITION_CSV)
     endif()
 endif()
 
-# The store coexistence test build keeps its store evidence in a partition of its own.
-set(OD_STORES_PARTITION_CSV "partitions/default_16MB_stores.csv")
-set(_od_store_coexistence FALSE)
-if(OD_ESP32_STORE_COEXISTENCE)
-    set(_od_store_coexistence TRUE)
-    if(OD_BOARD STREQUAL "s3-n32r8-extuart-debug")
-        set(OD_STORES_PARTITION_CSV "partitions/default_32MB_stores.csv")
-        list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence_32MB")
-        list(APPEND OD_BOARD_DEFINES OPENDISPLAY_FASTEPD OD_ESP32_MIN_FLASH_BYTES=0x2000000u)
-    elseif(OD_PARTITION_CSV STREQUAL "partitions/default_16MB.csv")
-        list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence")
-    else()
-        message(FATAL_ERROR "od: unsupported board for the store coexistence build")
-    endif()
-endif()
+# The application discovers the installed layout. Never shrink RAW to enable SD.
+include(${CMAKE_CURRENT_LIST_DIR}/store_profile.cmake)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
@@ -96,37 +83,20 @@ if(NOT DEFINED PROJECT_VER)
 endif()
 project(opendisplay)
 
-# A saved sdkconfig outranks SDKCONFIG_DEFAULTS, so a build directory configured once for the
-# coexistence build keeps its partition table when reconfigured without the flag, and the other
-# way round. The table that takes effect, resolved as ESP-IDF resolves it and judged by whether
-# it holds the odstore partition, must match the flag of this configure.
-set(_od_effective_csv "")
-if(CONFIG_PARTITION_TABLE_CUSTOM)
-    get_filename_component(_od_effective_csv "${CONFIG_PARTITION_TABLE_FILENAME}" ABSOLUTE
-                           BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(OD_PARTITION_CSV STREQUAL "partitions/default_32MB_stores.csv" AND
+   (NOT CONFIG_ESPTOOLPY_FLASHSIZE STREQUAL "32MB" OR NOT CONFIG_BOOTLOADER_FLASH_32BIT_ADDR))
+    message(FATAL_ERROR "od: E1001 needs 32 MB flash with 32-bit addressing")
 endif()
-set(_od_has_odstore FALSE)
-if(_od_effective_csv AND EXISTS "${_od_effective_csv}")
-    file(STRINGS "${_od_effective_csv}" _od_odstore_rows REGEX "^[ \t]*odstore[ \t]*,")
-    if(_od_odstore_rows)
-        set(_od_has_odstore TRUE)
-    endif()
-endif()
-if(_od_store_coexistence AND OD_BOARD STREQUAL "s3-n32r8-extuart-debug" AND
-   NOT CONFIG_ESPTOOLPY_FLASHSIZE STREQUAL "32MB")
-    message(FATAL_ERROR "od: the E1001 coexistence build needs a 32 MB sdkconfig. Use a build directory of its own.")
-endif()
-if(_od_store_coexistence AND NOT _od_has_odstore)
+
+# A saved sdkconfig outranks the defaults. Refuse stale builds across layout changes.
+get_filename_component(_od_effective_csv "${CONFIG_PARTITION_TABLE_FILENAME}" REALPATH
+                       BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+get_filename_component(_od_expected_csv "${OD_PARTITION_CSV}" REALPATH
+                       BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR NOT _od_effective_csv STREQUAL _od_expected_csv)
     message(FATAL_ERROR
-        "od: the store coexistence build needs ${OD_STORES_PARTITION_CSV}, but ${SDKCONFIG} selects "
-        "${CONFIG_PARTITION_TABLE_FILENAME}, which has no odstore partition. Use a build directory "
-        "of its own.")
-endif()
-if(NOT _od_store_coexistence AND _od_has_odstore)
-    message(FATAL_ERROR
-        "od: ${SDKCONFIG} selects ${CONFIG_PARTITION_TABLE_FILENAME}, which holds the store "
-        "coexistence partition odstore, without -DOD_ESP32_STORE_COEXISTENCE=ON. Use a build "
-        "directory of its own.")
+        "od: ${OD_BOARD} needs ${OD_PARTITION_CSV}, but ${SDKCONFIG} selects "
+        "${CONFIG_PARTITION_TABLE_FILENAME}. Use a separate build directory.")
 endif()
 
 # ---------------------------------------------------------------------------------------

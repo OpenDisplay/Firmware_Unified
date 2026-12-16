@@ -1364,8 +1364,7 @@ static uint8_t module_offer(od_store_inventory_snapshot_t *out)
 		return 0u;
 	}
 	/* Contention bars a coherent read; the offer stands. */
-	if (s_lease.kind != LEASE_NONE || s_open_id != OD_STORE_ID_NONE || s_u5_bound
-	    || od_flash_store_awake() || od_flash_nor_info()->present
+	if (!lease_free() || od_flash_store_awake() || od_flash_nor_info()->present
 	    || od_carrier_nor_state() != OD_CARRIER_NOR_CLOSED) {
 		return OD_ERR_STORE_BUSY;
 	}
@@ -1378,6 +1377,20 @@ static uint8_t module_offer(od_store_inventory_snapshot_t *out)
 							       s_frame_bytes, &geometry);
 		memcpy(s_module.prefix, prefix, sizeof prefix);
 		unreadable(out, s_module.inspected, MODULE_BYTES);
+		/* INITIALIZE can publish the mark before its final mount fails. Recover only
+		 * the module here so the carrier keeps its proof and navigation history. */
+		if (s_module.inspected == OD_IMGSTORE_INSPECT_COMPATIBLE) {
+			s_offer[0].proof = 0u;
+			od_flash_nor_deinit();
+			if (od_imgstore_mount_existing(&s_module_pins, s_identity_crc, s_frame_bytes, false)) {
+				module_marks();
+				od_flash_store_mounted();
+				s_module.proof = next_proof();
+				readable(out, s_module.proof, od_imgstore_status(), MODULE_BYTES);
+				qualify(out, OD_STORE_NORDIC_MODULE_ID);
+			}
+			return 0u;
+		}
 		stable = sector_stable(true, &crc, &erased) == 0u;
 	}
 	od_flash_nor_deinit();

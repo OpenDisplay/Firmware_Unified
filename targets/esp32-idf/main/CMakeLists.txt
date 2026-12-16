@@ -101,6 +101,8 @@ set(OD_FASTEPD_BOARDS
     s3-n16r8
     s3-n8r8
     s3-n32r8
+    s3-n32r8-e1001
+    s3-n32r8-extuart-debug
     s3-n16r8-extuart
     s3-n16r8-extuart-debug
     esp32-wrover-e-n4r8)
@@ -143,8 +145,7 @@ endfunction()
 od_assert_fastepd_list("${OD_BOARD}" "${CMAKE_CURRENT_LIST_DIR}/../boards/${OD_BOARD}.cmake")
 
 set(OD_FASTEPD_ENABLED FALSE)
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS OR
-   (_od_store_coexistence AND OD_BOARD STREQUAL "s3-n32r8-extuart-debug"))
+if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
     set(OD_FASTEPD_ENABLED TRUE)
 endif()
 if(OD_FASTEPD_ENABLED)
@@ -239,22 +240,10 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND DEFINED OD_SEC2_TEST_CM_WINDOW_MS)
     endif()
 endif()
 
-# Bench build: idf.py -DOD_BOARD=<board> -DOD_ESP32_STORE_COEXISTENCE=ON build
-set(OD_STORE_COEXISTENCE_DEFINES "")
-if(NOT CMAKE_BUILD_EARLY_EXPANSION AND OD_ESP32_STORE_COEXISTENCE)
-    unset(OD_ESP32_STORE_COEXISTENCE CACHE)
-    if(DEFINED ENV{OD_FW_VERSION} OR DEFINED ENV{CI})
-        message(FATAL_ERROR "od: ESP32 store coexistence is a test-only build")
-    endif()
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND OD_STORE_COEXISTENCE_DEFINES)
+    message(STATUS "od: ESP32 store coexistence enabled")
     list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
                                ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs_store.c)
-    list(APPEND OD_STORE_COEXISTENCE_DEFINES
-         OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
-         OD_CAP_STORE_INVENTORY=1
-         OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1
-         OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
-         OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2)
-    message(STATUS "od: ESP32 store coexistence test build")
 endif()
 
 idf_component_register(
@@ -334,10 +323,7 @@ if(OD_FASTEPD_ENABLED)
         PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_INC_DIR}")
 endif()
 
-# READ_IDENT reports the release board (the release manifest's boards[].board), which is
-# OD_BOARD. A -debug board is the same hardware, so it reports that board and a host update moves
-# it to the release image.
-string(REGEX REPLACE "-debug$" "" OD_IDENT_BOARD "${OD_BOARD}")
+include("${CMAKE_CURRENT_LIST_DIR}/../board_identity.cmake")
 if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
     message(FATAL_ERROR "od: board name '${OD_IDENT_BOARD}' is not [a-z0-9_-]+ (READ_IDENT)")
 endif()

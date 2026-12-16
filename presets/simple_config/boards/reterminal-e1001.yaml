@@ -7,7 +7,7 @@ defaults:
   power: "battery-2000"
 install:
   type: "esp32"
-  board: "s3-n16r8"
+  board: "s3-n32r8-e1001"
   firmwareLetter: "O"
   githubRepo: "https://github.com/OpenDisplay/Firmware_Unified"
 system_config:

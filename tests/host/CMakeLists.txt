@@ -611,7 +611,7 @@ target_sources(od_silabs_drive_mode_test PRIVATE $<TARGET_OBJECTS:od_silabs_grou
 
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
 foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recovery nordic_adopt_ordered
-                       nordic_erase nordic_actions)
+                       nordic_erase nordic_actions nordic_groups)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
         flash_cmd_test.c
@@ -674,18 +674,21 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
                 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1
                 OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
         endif()
-        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_adopt_ordered" OR
-           target STREQUAL "nordic_erase")
+        if(target STREQUAL "nordic_groups")
+            target_compile_definitions(${flash_test} PRIVATE OD_IMGSTORE_GROUPS=1)
+        endif()
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_groups" OR
+           target STREQUAL "nordic_adopt_ordered" OR target STREQUAL "nordic_erase")
             target_compile_definitions(${flash_test} PRIVATE
                 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_ERASE=1 OD_STORE_FACTORY_RESET=1)
         endif()
-        if(target STREQUAL "nordic_recovery")
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_groups")
             target_sources(${flash_test} PRIVATE ../../shared/core/od_cmd_spi_raw.c)
             target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_INITIALIZE=1
                 OD_CAP_STORE_WRITE=1)
         endif()
         if(target STREQUAL "nordic_adopt_ordered")
-            target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1)
+            target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1 OD_STORE_RUNTIME_SETTINGS=1)
         endif()
         # The qualified test build's wiring of the action runner into the display queue and the
         # config-write remount; the store adapter and the runner are faked.
@@ -1040,7 +1043,8 @@ set_tests_properties(silabs_epd_fault PROPERTIES TIMEOUT 10)
 # on the bench exercises (CS_SELECT, READ/WRITE_SCRATCH) and the refuse-before-any-I/O rule.
 # od_epd.c is compiled in directly: it is the APP_EPD tier, which od_shared does not take.
 add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c)
-target_compile_definitions(od_epd_seq_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1)
+target_compile_definitions(od_epd_seq_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1
+    OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_BUSY_LATCH=1)
 target_link_libraries(od_epd_seq_test od_shared)
 add_test(NAME epd_seq COMMAND od_epd_seq_test)
 
@@ -2096,6 +2100,8 @@ function(od_add_esp32_imgstore_test target)
 endfunction()
 
 od_add_esp32_imgstore_test(od_esp32_imgstore_test)
+add_test(NAME esp32_store_profile COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/esp32_store_profile_test.cmake)
+add_test(NAME esp32_sdkconfig COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/esp32_sdkconfig_test.sh)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
 add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
@@ -2285,7 +2291,9 @@ add_executable(od_esp32_store_qualified_test esp32_store_qualified_test.cpp fake
     ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
     ../../targets/esp32-idf/src/od_cardstore.cpp
     ../../targets/esp32-idf/src/od_store_esp.cpp
-    fake_esp32/partition_raw.cpp
+    ../../targets/esp32-idf/src/od_partition_esp.cpp
+    ../../targets/esp32-idf/hal/od_flash_nor_esp_probe.cpp
+    ../../shared/core/od_cmd_store.c
     ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
     ../../targets/esp32-idf/src/od_action_app_esp.cpp
     ../../shared/core/od_slideshow.c
@@ -2300,17 +2308,18 @@ add_executable(od_esp32_store_qualified_test esp32_store_qualified_test.cpp fake
     nvs_empty_test_stub.c
     od_log_test_stub.c)
 target_include_directories(od_esp32_store_qualified_test PRIVATE
-    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+    ../../targets/esp32-idf/tools/fake_flash_nor_esp fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
 target_compile_definitions(od_esp32_store_qualified_test PRIVATE
     OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
-    OD_SD_TRANSACTION_GUARD=1 OD_CAP_STORE_INVENTORY=1
-    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1
+    OD_SD_TRANSACTION_GUARD=1 OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INITIALIZE=1 OD_IMGSTORE_DECODE=1 OD_STORE_INITIALIZE_GUARD=1
     OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1)
+target_link_options(od_esp32_store_qualified_test PRIVATE -Wl,--wrap=od_store_initialize_authorized)
 target_link_libraries(od_esp32_store_qualified_test od_shared)
 foreach(qualified_test IN ITEMS inventory scoped card_files card_swap replace_guards card_mark raw_mark
                                legacy_mark factory_reset publish_waits handoff_identity panel_owns_bus
-                               reformat raw_states handoff_removal raw_erase_busy socket_config panel_warm)
+                               reformat raw_states raw_initialize raw_scrub raw_wire raw_refusal raw_cuts handoff_removal raw_erase_busy socket_config panel_warm)
     add_test(NAME esp32_store_qualified_${qualified_test}
              COMMAND od_esp32_store_qualified_test ${qualified_test})
 endforeach()
@@ -2499,6 +2508,8 @@ add_test(NAME esp32_it8951 COMMAND od_esp32_it8951_test)
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     fake_fastepd/fake_fastepd.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_fastepd.cpp
+    ../../targets/esp32-idf/src/display_native.cpp
+    ../../targets/esp32-idf/src/native_setup.cpp
     ../../targets/esp32-idf/src/display_it8951.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_fastepd_test PRIVATE
