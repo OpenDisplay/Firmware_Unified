@@ -618,6 +618,11 @@ void od_claim_app_reserve(const struct od_bc_controller *controller)
     s_claim_reservation = controller;
 }
 
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+    return s_claim_reservation == controller;
+}
+
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
     /* No local connection timeout. */

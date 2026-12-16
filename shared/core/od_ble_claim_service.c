@@ -140,6 +140,9 @@ static void validated(struct od_bc_service *s, struct od_bc_snapshot snapshot,
                       enum od_claim_result result)
 {
     struct od_bc_controller *c = &s->controller;
+    if (s->check.kind == OD_BC_COMMIT &&
+        (!od_claim_app_reserved(c) || od_sec2_state() != OD_SEC2_UNCLAIMED))
+        snapshot.busy = true;
     tick(c);
     enum od_bc_verdict verdict = result == OD_CLAIM_CRYPTO_OK ? OD_BC_VALID :
         result == OD_CLAIM_CRYPTO_MISMATCH ? OD_BC_WRONG : OD_BC_ERROR;

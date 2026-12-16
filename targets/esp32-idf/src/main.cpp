@@ -822,6 +822,11 @@ extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
     s_claim_reservation = controller;
 }
 
+extern "C" bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+    return s_claim_reservation == controller;
+}
+
 bool powerLatchClaimReserved()
 {
     return s_claim_reservation != nullptr;

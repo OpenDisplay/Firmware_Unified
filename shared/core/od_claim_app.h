@@ -106,6 +106,7 @@ bool od_claim_app_teardown_pending(void);
 /* Serialize admission with out-of-band firmware updates. */
 bool od_claim_app_update_hold(bool acquire);
 void od_claim_app_reserve(const struct od_bc_controller *controller);
+bool od_claim_app_reserved(const struct od_bc_controller *controller);
 void od_claim_app_rebase(uint32_t instance, uint64_t released);
 
 /* ------------------------------------------------------------------ factory reset --- */

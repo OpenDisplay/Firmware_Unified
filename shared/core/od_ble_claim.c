@@ -447,7 +447,8 @@ enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapsh
     struct od_bc_challenge *q = &c->challenge;
     if (!c->active || !q->validating || !same(c->owner, check.link) ||
         check.generation != c->generation || check.transaction != q->transaction ||
-        check.submission != q->last_id || check.kind != q->expected) return OD_BC_DROP;
+        check.submission != q->last_id || check.kind != q->expected ||
+        check.attempt != q->attempts) return OD_BC_DROP;
     od_bc_tick(c, now);
     if (!q->validating) return OD_BC_DROP;
     discard(q);
@@ -510,7 +511,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
                 out.auth = c->active || s.auth_busy ? OD_BC_AUTH_PENDING : OD_BC_AUTH_READY;
         }
         peer->update = out.decision.reason == OD_BC_CHECKING ? r.transaction : 0;
-        if (peer->update && !c->recheck && !(c->active && q->phase == OD_BC_RECOVERING)) {
+        if (peer->update && !c->recheck) {
             ++c->recheck_id;
             c->recheck = true;
             if (!c->active) c->recheck_until = now + 5000;
@@ -531,7 +532,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
     } else if (r.kind >= OD_BC_SHARE && r.kind <= OD_BC_COMMIT) {
         out.reply = fragment(c, r, now);
         if (out.reply == OD_BC_VERIFY) {
-            out.check = (struct od_bc_check){c->owner, c->generation, q->transaction, q->last_id, r.kind};
+            out.check = (struct od_bc_check){c->owner, c->generation, q->transaction, q->last_id, r.kind, q->attempts};
             out.message = od_span_make(q->partial, q->used);
         }
     }

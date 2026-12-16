@@ -120,6 +120,9 @@ static void delayed_validation(void)
         wrong.link = reused;
         CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
         wrong = out.check;
+        ++wrong.attempt;
+        CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
+        wrong = out.check;
         ++wrong.generation;
         CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
         wrong = out.check;
@@ -141,6 +144,12 @@ static void delayed_validation(void)
         CHECK(control(&cancelled, OD_BC_CANCEL, 1, now).reply == OD_BC_END);
         CHECK(od_bc_validated(&cancelled.c, f.s, out.check, OD_BC_VALID, now) == OD_BC_DROP);
         expect_end(&cancelled.c, OD_BC_CANCELLED, 0);
+        struct od_bc_fixture lost = f;
+        lost.c.challenge.partial = lost.body;
+        CHECK(od_bc_disconnect(&lost.c, original, lost.c.generation));
+        CHECK(od_bc_validated(&lost.c, f.s, out.check, OD_BC_VALID, now) == OD_BC_DROP);
+        CHECK(lost.c.challenge.lost && lost.c.challenge.phase == OD_BC_CLEANUP);
+        CHECK(lost.c.slot[OD_BC_STORAGE].state == OD_BC_FREE);
         CHECK(od_bc_validated(&f.c, f.s, out.check, OD_BC_VALID, i < 2 ? now + 6000 : 15001)
               == replies[i]);
         CHECK(!f.c.challenge.validating && !f.c.challenge.used && !f.c.challenge.partial[0]);
@@ -328,6 +337,24 @@ static void recovery(void)
     CHECK(control(&f, OD_BC_DISCOVER, 5, 10115).auth == OD_BC_AUTH_PENDING);
     f.s.auth_busy = false;
     CHECK(control(&f, OD_BC_DISCOVER, 6, 10116).auth == OD_BC_AUTH_READY);
+
+    /* A checking reply on a replacement link queues one idle read even
+     * if the original transaction is still in immediate reconciliation. */
+    f = committing();
+    CHECK(od_bc_disconnect(&f.c, original, 1));
+    CHECK(od_bc_storage(&f.c, 1, false, false, 108));
+    f.peer = (struct od_bc_peer){.link = reused};
+    status = control(&f, OD_BC_DISCOVER, 1, 109);
+    CHECK(status.decision.reason == OD_BC_CHECKING && status.auth == OD_BC_AUTH_PENDING);
+    CHECK(control(&f, OD_BC_START, 2, 110).decision.reason == OD_BC_CHECKING);
+    CHECK(f.c.recheck && f.c.recheck_id == 1 && !f.c.recheck_until);
+    CHECK(od_bc_storage(&f.c, 1, true, true, 111));
+    CHECK(!od_bc_update(&f.c, &f.peer));
+    CHECK(od_bc_close_claim(&f.c, 1, true, 112));
+    od_bc_tick(&f.c, 113);
+    CHECK(f.c.recheck_until == 5113 && !f.c.active);
+    CHECK(od_bc_rechecked(&f.c, f.c.generation, 1, true, true, 114));
+    CHECK(od_bc_update(&f.c, &f.peer) == 2 && !od_bc_update(&f.c, &f.peer));
 
     f = boot();
     f.s.recovering = true;

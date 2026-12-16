@@ -73,6 +73,12 @@ void od_claim_app_reserve(const struct od_bc_controller *c)
     CHECK(c ? c == &service.controller && c->active && !reserved : reserved && !reserved->active);
     reserved = c;
 }
+static enum od_sec2_state owner_state;
+enum od_sec2_state od_sec2_state(void) { return owner_state; }
+bool od_claim_app_reserved(const struct od_bc_controller *c)
+{
+    return reserved == c && held && update_hold;
+}
 void od_claim_app_rebase(uint32_t id, uint64_t released)
 {
     CHECK(reserved && id == instance && released == now);
@@ -358,6 +364,19 @@ int main(void)
     body[0] = 3;
     body[1] = 1;
     decode(body + 2, 32, vectors[2].U);
+    struct od_bc_service before_commit = service;
+    uint8_t before_scratch[sizeof scratch];
+    memcpy(before_scratch, scratch, sizeof scratch);
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        owner_state = fault == 0 ? OD_SEC2_LOCKED : fault == 1 ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED;
+        held = fault != 2;
+        submit(6, vectors[2].S, body, 34);
+        CHECK(!stores && c->challenge.phase == OD_BC_CLEANUP);
+        CHECK(od_bc_take_end(c).cause == OD_BC_INVALID_COMMIT);
+        service = before_commit;
+        memcpy(scratch, before_scratch, sizeof scratch);
+    }
+    held = true;
     submit(6, vectors[2].S, body, 34);
     CHECK(stores == 1 && od_bc_storage(c, c->generation, true, true, now));
     submit(7, 0, NULL, 0);

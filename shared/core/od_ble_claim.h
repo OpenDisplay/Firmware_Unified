@@ -91,6 +91,7 @@ struct od_bc_check {
     uint32_t transaction;
     uint16_t submission;
     enum od_bc_kind kind;
+    unsigned attempt;
 };
 struct od_bc_result {
     struct od_bc_check check;
