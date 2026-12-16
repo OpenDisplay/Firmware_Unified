@@ -36,16 +36,14 @@ static constexpr size_t payload_size = sector_size - 32;
 static constexpr uint8_t factory_byte = 0x5a;
 
 static esp_partition_t spiffs = {0x3d0000, partition_size, false};
-static uint8_t flash[full_partition_size + 0x2000]; // spiffs followed immediately by odfactory
+static uint8_t flash[0x36a000 + 0x2000]; // spiffs followed immediately by odfactory
 static bool missing;
 static bool io_error;
 static bool track_partition_erase;
 static size_t partition_erase_end;
 static unsigned partition_erases;
 static unsigned partition_accesses;
-#if OD_ESP32_STORE_COEXISTENCE
 static unsigned partition_mutations;
-#endif
 static unsigned watchdog_services;
 static size_t internal_available = payload_size;
 static size_t psram_available;
@@ -133,9 +131,7 @@ esp_err_t esp_partition_write(const esp_partition_t *partition, size_t offset,
 {
     check_io(partition, offset, size);
     assert(src != nullptr && size <= page_size - offset % page_size);
-#if OD_ESP32_STORE_COEXISTENCE
     ++partition_mutations;
-#endif
     if (io_error) {
         return ESP_FAIL;
     }
@@ -150,9 +146,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t off
 {
     check_io(partition, offset, size);
     assert(offset % sector_size == 0 && size % sector_size == 0);
-#if OD_ESP32_STORE_COEXISTENCE
     ++partition_mutations;
-#endif
     if (io_error) {
         return ESP_FAIL;
     }
@@ -593,11 +587,99 @@ static void test_coexistence_discovery()
 }
 #endif
 
+static void test_71_slot_upgrade()
+{
+    constexpr uint32_t original_size = 0x35e000;
+    constexpr uint32_t coexistence_size = 0x34e000;
+    constexpr uint32_t stride = 49152;
+    static uint8_t payload[48000];
+    static uint8_t readback[sizeof payload];
+    std::memset(payload, 0x5a, sizeof payload);
+
+    od_config config = {};
+    config.loaded = true;
+    config.display_count = 1;
+    auto &display = config.displays[0];
+    display.pixel_width = 800u;
+    display.pixel_height = 480u;
+    display.color_scheme = OD_COLOR_SCHEME_MONO;
+    uint8_t odf[OD_ODF_HEADER_SIZE];
+    assert(od_odf_build(&display, 0u, od_mut_span_make(odf, sizeof odf)));
+    const uint32_t identity = od_odf_identity_crc(od_span_make(odf, sizeof odf));
+    spiffs.address = 0xc90000u;
+
+    for (bool occupied : {false, true}) {
+        spiffs.size = original_size;
+        std::memset(flash, 0xff, sizeof flash);
+        assert(od_imgstore_mount(nullptr, identity, sizeof payload));
+        assert(od_imgstore_status()->slot_stride == stride);
+        assert(od_imgstore_status()->slot_count == 71u);
+        assert(od_imgstore_claimed_extent(od_span_make(flash, OD_IMGSTORE_PREFIX_SIZE)) == sector_size + 71u * stride);
+        if (occupied) {
+            assert(od_imgstore_begin(70u, 800u, 480u, OD_COLOR_SCHEME_MONO, 1u, sizeof payload));
+            assert(od_imgstore_write(payload, sizeof payload) && od_imgstore_finish(nullptr));
+        }
+        od_imgstore_unmount();
+
+        const uint32_t before = od_imgstore_crc32(0u, flash, sizeof flash);
+        const unsigned mutations = partition_mutations;
+        spiffs.size = coexistence_size;
+        od_store_esp_reload(config, sizeof payload);
+        assert(!od_store_status()->mounted);
+        assert(!od_imgstore_read(70u, 0u, readback, sizeof readback));
+        assert(partition_mutations == mutations);
+
+        assert(!od_imgstore_mount(nullptr, identity ^ 1u, sizeof payload));
+        assert(!od_imgstore_mount(nullptr, identity, sizeof payload / 2u));
+        assert(!od_imgstore_mount(nullptr, identity ^ 1u, sizeof payload / 2u));
+        assert(partition_mutations == mutations);
+
+        spiffs.size = sizeof flash - 0x2000;
+        assert(!od_imgstore_mount(nullptr, identity ^ 1u, sizeof payload / 2u));
+        od_store_esp_reload(config, sizeof payload);
+        assert(!od_store_status()->mounted && partition_mutations == mutations);
+
+        spiffs.size = original_size;
+        const uint8_t version = flash[4];
+        const auto prefix = od_span_make(flash, OD_IMGSTORE_PREFIX_SIZE);
+        flash[5] = 0u;
+        assert(od_imgstore_claimed_extent(prefix) == UINT32_MAX);
+        assert(!od_imgstore_mount(nullptr, identity, sizeof payload));
+        flash[5] = 71u;
+        flash[4] = version + 1u;
+        assert(od_imgstore_claimed_extent(prefix) == UINT32_MAX);
+        od_store_esp_reload(config, sizeof payload);
+        assert(!od_store_status()->mounted && partition_mutations == mutations);
+        flash[4] = version;
+        od_store_esp_reload(config, sizeof payload);
+        assert(od_store_status()->mounted && od_store_status()->slot_count == 71u);
+        if (occupied) {
+            assert(od_imgstore_read(70u, 0u, readback, sizeof readback));
+            assert(std::memcmp(readback, payload, sizeof payload) == 0);
+        }
+        assert(od_imgstore_crc32(0u, flash, sizeof flash) == before);
+        od_imgstore_unmount();
+    }
+
+    // The same app can mount an independently formatted compatible table at another offset.
+    spiffs.address = 0x510000u;
+    spiffs.size = coexistence_size;
+    std::memset(flash, 0xff, sizeof flash);
+    assert(od_imgstore_mount(nullptr, identity, sizeof payload));
+    od_imgstore_unmount();
+    const unsigned mutations = partition_mutations;
+    od_store_esp_reload(config, sizeof payload);
+    assert(od_store_status()->mounted && od_store_status()->slot_count == 70u);
+    assert(partition_mutations == mutations);
+    od_imgstore_unmount();
+}
+
 int main(int argc, char **argv)
 {
 #if OD_ESP32_STORE_COEXISTENCE
     if (argc == 2 && std::strcmp(argv[1], "coexistence") == 0) {
         test_coexistence_discovery();
+        test_71_slot_upgrade();
         return 0;
     }
 #else
@@ -612,4 +694,5 @@ int main(int argc, char **argv)
     assert(std::all_of(flash + partition_size, flash + sizeof flash,
                        [](uint8_t byte) { return byte == factory_byte; }));
     test_full_store();
+    test_71_slot_upgrade();
 }

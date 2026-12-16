@@ -4,7 +4,7 @@
 
 #include <cstring>
 
-#include "esp_partition.h"
+#include "od_partition_esp.h"
 
 #include "od_cardstore.h"
 #include "od_flash_nor_esp.h"

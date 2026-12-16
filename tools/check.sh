@@ -1550,6 +1550,8 @@ check "release: in-source version defaults agree" tools/release/version.sh --che
 check "release: artefact collector selftest" bash tools/release/selftest.sh
 check "esp32: factory partition in every table, manifest lookup" \
     python3 targets/esp32-idf/tools/web_flash_parts.py --selftest
+check "esp32: USB layout preservation preflight" \
+    python3 targets/esp32-idf/tools/test_check_usb_layout.py
 
 # ============================================================================== wire corpus ==
 # The cross-repo wire contract: the same vectors decoded by this repo's C core and by the

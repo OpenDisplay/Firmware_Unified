@@ -68,7 +68,15 @@ typedef enum {
 od_imgstore_inspection_t od_imgstore_inspect(const od_hal_spi_pins_t *pins,
                                             uint32_t identity_crc, uint32_t slot_payload_max);
 
-/* Mount, or format if the superblock does not match the full replay identity. */
+#define OD_IMGSTORE_PREFIX_SIZE 32u
+
+/* Extent claimed by a superblock, zero for non-IDIS data, or UINT32_MAX to protect
+ * all later addresses if the prefix is incomplete or IDIS geometry cannot be decoded.
+ * A claim does not authorize access. The owner must check the installed partition bounds. */
+uint32_t od_imgstore_claimed_extent(od_span_t prefix);
+
+/* Mount, or format an incompatible layout. OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT
+ * refuses a recognized store with a changed slot count or undecodable geometry. */
 bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
                        uint32_t slot_payload_max);
 
@@ -135,7 +143,6 @@ uint32_t od_imgstore_crc32(uint32_t crc, const uint8_t *data, uint32_t len);
  * The prefix is the first OD_IMGSTORE_PREFIX_SIZE bytes of the medium; a slot header is the
  * first OD_IMGSTORE_SLOT_HEADER_SIZE bytes at od_imgstore_slot_address(). Geometry is
  * computed for `capacity` whatever the result; only COMPATIBLE vouches for it. */
-#define OD_IMGSTORE_PREFIX_SIZE 32u
 #if OD_IMGSTORE_WRITE_ONCE_HEADER
 #define OD_IMGSTORE_SLOT_HEADER_SIZE 24u
 #else

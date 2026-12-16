@@ -2,6 +2,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
+#include "od_partition_esp.h"
 
 #include "od_cardstore.h"
 #include "od_config.h"
@@ -117,9 +118,11 @@ static uint8_t erased_partition_state(const esp_partition_t *partition)
 // evidence. An erased superblock alone proves nothing about the rest of the region.
 static uint8_t classify_partition(uint32_t identity, uint32_t frame_size)
 {
-    const esp_partition_t *partition =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
-    if (partition == nullptr) return OD_STORE_STATE_ABSENT;
+    const auto *partition = od_partition_esp_raw();
+    if (partition == nullptr) {
+        return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs")
+            == nullptr ? OD_STORE_STATE_ABSENT : OD_STORE_STATE_UNKNOWN;
+    }
     switch (od_imgstore_inspect(nullptr, identity, frame_size)) {
     case OD_IMGSTORE_INSPECT_ERASED_PREFIX:
         return erased_partition_state(partition);
@@ -268,10 +271,10 @@ bool od_store_esp_erase_partition(void)
 #endif
 #endif
     od_imgstore_unmount();
-    const esp_partition_t *partition =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
+    const auto *partition = od_partition_esp_raw();
     if (partition == nullptr) {
-        return true;
+        return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs")
+            == nullptr;
     }
 
     // Bound each blocking erase so the loop watchdog can be fed on large partitions.

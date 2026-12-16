@@ -3,6 +3,7 @@
 #include "od_hal_nvs.h"
 #include "od_hal_nvs_esp.h"
 #include "od_log.h"
+#include "od_partition_esp.h"
 
 #include <string.h>
 
@@ -26,6 +27,9 @@ int od_hal_nvs_init(void)
         return OD_HAL_NVS_OK;
     }
 
+    if (!od_partition_esp_nvs_writable()) {
+        return OD_HAL_NVS_EIO;
+    }
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         /* The partition is unusable as-is: either full of dead entries or written by a newer
