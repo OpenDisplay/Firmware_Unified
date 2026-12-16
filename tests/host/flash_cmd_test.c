@@ -268,16 +268,15 @@ static void test_claim_writes(void)
     opendisplay_pipe_process();
     CHECK(pumps == 2);
 }
-#endif
 
+void od_sec2_disconnect(void) { ++disconnects; }
+#else
 void od_core_reset(void)
 {
-#if OD_TEST_NORDIC
-    ++disconnects;
-#endif
     od_xfer_reset();
     od_txq_reset();
 }
+#endif
 
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 {

@@ -16,8 +16,6 @@
 #include "od_flash_app.h"
 #include "od_dispatch.h"
 #include "od_log.h"
-#include "od_nfc.h"
-#include "od_xfer.h"
 #include "od_store_inventory_app.h"
 #include "od_rxq.h"
 #include "od_sec2.h"
@@ -185,11 +183,7 @@ void od_claim_app_revoke(void)
 {
   s_revoked = true;
   (void)od_rxq_reset();
-  /* Retire old producers without clearing SEC2's private installation transcript. */
-  od_nfc_reset();
-  od_xfer_reset();
-  od_config_read_cancel();
-  od_txq_reset();
+  od_core_revoke_producers();
 #if OD_CAP_STORE_INVENTORY
   od_store_inventory_invalidate_bindings();
 #endif
