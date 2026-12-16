@@ -50,6 +50,7 @@ static struct od_bc_snapshot panel = {
 static uint64_t now = UINT64_C(5000000000);
 static uint32_t instance = 7;
 static bool busy, retry, draining, session, transfer;
+static unsigned drain_ms;
 static unsigned fail_entropy;
 static unsigned capacity = 82;
 static unsigned draws, codes, stores, rebases;
@@ -166,7 +167,9 @@ bool od_claim_app_panel_drain(uint64_t gen, enum od_bc_panel_job job, bool cance
 {
     CHECK(gen == service.controller.generation && job == service.panel);
     CHECK(cancel || service.panel_reported);
-    return !draining;
+    if (draining) return false;
+    now += drain_ms;
+    return true;
 }
 
 void od_bc_storage_pump(struct od_bc_controller *c) { CHECK(c == &service.controller); }
@@ -507,18 +510,24 @@ int main(void)
         else CHECK(last == 0x8a && sent[0] == 6);
         peer.link.instance = instance;
     }
-    now += 1000000;
-    start();
-    pump();
-    complete(OD_BC_CLEAR, true);
-    draining = true;
-    complete(OD_BC_CODE, true);
-    CHECK(service.panel == OD_BC_CODE && last == 0x82);
-    now += panel.draw_max_ms + 1;
-    draining = false;
-    pump();
-    CHECK(last == 0x8a && service.panel == OD_BC_RESTORE);
-    complete(OD_BC_RESTORE, true);
+    /* Expire before the pump, then inside a successful drain after its first tick. */
+    for (unsigned delay = 0; delay <= 2; delay += 2) {
+        now += 1000000;
+        start();
+        pump();
+        complete(OD_BC_CLEAR, true);
+        draining = true;
+        complete(OD_BC_CODE, true);
+        CHECK(service.panel == OD_BC_CODE && last == 0x82);
+        now = c->challenge.admitted + panel.draw_max_ms + 1 - delay;
+        draining = false;
+        drain_ms = delay;
+        pump();
+        drain_ms = 0;
+        CHECK(last == 0x8a && sent[0] == OD_BC_DRAW_FAILED && service.panel == OD_BC_RESTORE);
+        CHECK(!service.readiness && !service.remaining);
+        complete(OD_BC_RESTORE, true);
+    }
     now += 1000000;
     start();
     pump();
