@@ -1311,7 +1311,7 @@ static void test_auth_happy(void)
     uint8_t body[4] = { 1, 2, 3, 4 };
     unsigned frames;
 
-    CASE("auth happy path at MTU 23");
+    CASE("saved owner authenticates with whole values");
     setup(true);
     CHECK(sec2c_auth(&C, &BLE) == 0);
     CHECK(od_sec2_session_live(&BLE));
@@ -1749,10 +1749,16 @@ static void test_plaintext_set(void)
         uint8_t s[2] = { 0x00u, (uint8_t)CMD_SEC_STATUS };
         CHECK(send(&BLE, s, 2u) == 1u && n0 == OD_SEC2_STATUS_LEN);
         CHECK(f0[0] == 0x00u && f0[1] == 0x54u && f0[2] == 2u && f0[3] == OD_SEC2_STATE_CLAIMED);
-        CHECK(f0[4] == (OD_SEC2_SFLAG_CLAIM_V2 | OD_SEC2_SFLAG_SESSION_ACTIVE | OD_SEC2_SFLAG_ROTATION_SUGGESTED));
+        uint8_t flags = OD_SEC2_SFLAG_SESSION_ACTIVE | OD_SEC2_SFLAG_ROTATION_SUGGESTED;
+        uint8_t reason = 0;
+#if OD_CAP_BLE_CLAIM_V2
+        flags |= OD_SEC2_SFLAG_CLAIM_V2;
+        reason = OD_BLE_CLAIM_REASON_CLAIMED;
+#endif
+        CHECK(f0[4] == flags);
         CHECK(f0[5] == 0u && f0[6] == 0u && memcmp(&f0[7], UID, 8u) == 0);
         CHECK(f0[15] == (3600u & 0xFFu) && f0[16] == (3600u >> 8));
-        CHECK(f0[17] == (OD_SEC2_DFLAG_HAS_PANEL | OD_SEC2_DFLAG_KEY_LEGACY) && f0[18] == OD_BLE_CLAIM_REASON_CLAIMED);
+        CHECK(f0[17] == (OD_SEC2_DFLAG_HAS_PANEL | OD_SEC2_DFLAG_KEY_LEGACY) && f0[18] == reason);
         (void)send(&BLE2, s, 2u);                 /* another connection: no session there */
         CHECK((f0[4] & OD_SEC2_SFLAG_SESSION_ACTIVE) == 0u);
     }
@@ -2047,17 +2053,24 @@ static void test_busy_and_stall(void)
 
 #include "sec2_ble_claim_test.inc"
 
+#if OD_CAP_BLE_CLAIM_V2
 #include "ble_claim_dispatch_test.c"
 #include "ble_claim_service_test.c"
+#endif
 
 int main(int argc, char **argv)
 {
+#if OD_CAP_BLE_CLAIM_V2
     if (argc == 2) {
         if (!strcmp(argv[1], "dispatch")) test_claim_dispatch();
         else if (!strcmp(argv[1], "service")) test_claim_service();
         else return 2;
         return g_failures != 0;
     }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     test_busy_and_stall();
     test_primitives();
     test_point_validation();

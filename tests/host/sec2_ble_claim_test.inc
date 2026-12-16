@@ -110,8 +110,40 @@ static void test_ble_claim(void)
     }
     CHECK(!reservation && !code_count);
     limits = (struct od_sec2_link){247, 244, 244};
+#if !OD_CAP_BLE_CLAIM_V2
+    _Static_assert(OD_SEC2_BODY_MAX == 82, "ordinary SEC2 body");
+    CASE("storage recovery profile refuses START without disrupting saved owners");
+    const uint8_t refused[] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_REFUSED, 0x80,
+                               OD_BLE_CLAIM_REASON_UNSUPPORTED, 0, 0};
+    CHECK(send(&BLE, start, sizeof start) == 1 && plain_is(refused, sizeof refused));
+    put_os2k(OD_SEC2_ORIGIN_CLAIMED, 3, MASTER);
+    put_os2s(3);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    CHECK(sec2c_auth(&C, &BLE) == 0 && od_sec2_session_live(&BLE));
+    CHECK(send(&BLE, start, sizeof start) == 1 && plain_is(refused, sizeof refused));
+    CHECK(od_sec2_session_live(&BLE) && !reservation && !code_count);
+
+    CASE("uncertain storage drops ordinary authentication until explicit recheck");
+    io_failure = true;
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    uint8_t hello[86];
+    decode(hello, sizeof hello, vectors[0].hello);
+    CHECK(send(&BLE, hello, sizeof hello) == 0);
+    CHECK(send(&BLE, start, sizeof start) == 1 && plain_is(refused, sizeof refused));
+    pump_claim(1);
+    io_failure = false;
+    pump_claim(1);
+    CHECK(od_sec2_boot_uncertain());
+    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[3] == OD_SEC2_STATE_LOCKED);
+    CHECK(!(f0[4] & OD_SEC2_SFLAG_CLAIM_V2) && !f0[5] && !f0[6] && !f0[18]);
+    pump_claim(1);
+    CHECK(!od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_CLAIMED);
+    CHECK(sec2c_auth(&C, &BLE) == 0 && od_sec2_session_live(&BLE));
+#endif
 }
 
+#if OD_CAP_BLE_CLAIM_V2
 static void request(const char *hex)
 {
     uint8_t f[101];
@@ -173,3 +205,4 @@ static void prove(unsigned attempt)
     pump_claim(1);
     expect_value(v->hello_reply);
 }
+#endif

@@ -1367,6 +1367,14 @@ target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CL
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
+# ESP32 and Nordic use storage recovery with BLE claim admission disabled.
+add_executable(od_sec2_recovery_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+target_include_directories(od_sec2_recovery_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_compile_definitions(od_sec2_recovery_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_link_libraries(od_sec2_recovery_test od_session_fake_dispatch)
+add_test(NAME sec2_recovery COMMAND od_sec2_recovery_test)
+
 # STORE inventory extends the transmit reservation, so its producers and consumers
 # must all use the same profile in both SEC2 and claim/reset fixtures.
 add_library(od_shared_slideshow_fixture STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})

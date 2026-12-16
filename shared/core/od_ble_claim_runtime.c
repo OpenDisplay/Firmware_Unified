@@ -23,9 +23,10 @@ static struct od_bc_snapshot snapshot(void)
     };
 }
 
-void od_bc_status(uint8_t f[19])
+void od_bc_status(const od_reply_t *rp, uint8_t f[19])
 {
-    struct od_bc_decision d = od_bc_admission(&service, snapshot(), od_claim_app_link_id(true));
+    uint32_t instance = rp->origin == OD_ORIGIN_BLE ? od_claim_app_link_id(true) : 0;
+    struct od_bc_decision d = od_bc_admission(&service, snapshot(), instance, false);
     f[4] |= OD_SEC2_SFLAG_CLAIM_V2;
     if (service.controller.active) f[4] |= OD_SEC2_SFLAG_CONFIG_LOCKED;
     if (d.reason == OD_BC_CHECKING) f[3] = OD_SEC2_STATE_LOCKED;

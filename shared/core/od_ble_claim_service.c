@@ -55,13 +55,15 @@ static bool capable(struct od_sec2_link link)
 }
 
 struct od_bc_decision od_bc_admission(struct od_bc_service *s, struct od_bc_snapshot snapshot,
-                                     uint32_t instance)
+                                     uint32_t instance, bool start)
 {
     struct od_bc_controller *c = &s->controller;
     if (!c->active && !snapshot.claimed && !snapshot.locked && !snapshot.recovering) {
         od_mut_span_t body = od_dispatch_claim_buffer();
-        snapshot.busy |= !instance || instance == s->used_instance ||
-            od_claim_app_teardown_pending() || od_xfer_active() || od_txq_depth() ||
+        /* Advisory status can share the queue. Only START needs it drained. */
+        snapshot.busy |= (start && (!instance || od_txq_depth())) ||
+            (instance && instance == s->used_instance) ||
+            od_claim_app_teardown_pending() || od_xfer_active() ||
             !body.p || body.n < 128 || !workspace();
         if (!snapshot.busy) od_claim_app_panel_snapshot(&snapshot);
     }
@@ -309,10 +311,10 @@ static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
                   const od_reply_t *rp, struct od_bc_link source, const uint8_t *h)
 {
     struct od_bc_controller *c = &s->controller;
-    struct od_bc_decision d = od_bc_admission(s, snapshot, source.instance);
+    struct od_bc_decision d = od_bc_admission(s, snapshot, source.instance, true);
     if (!d.reason && !od_claim_app_update_hold(true)) d.reason = OD_BC_BUSY;
     if (!d.reason) {
-        d = od_bc_admission(s, snapshot, source.instance);
+        d = od_bc_admission(s, snapshot, source.instance, true);
         od_mut_span_t body = od_dispatch_claim_buffer();
         if (!live(source) || !body.p || od_config_store_generation() != snapshot.config_id)
             d.reason = OD_BC_BUSY;

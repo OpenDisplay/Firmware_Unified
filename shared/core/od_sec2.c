@@ -1148,7 +1148,7 @@ static void reply_status(od_tx_reservation_t *r, const od_reply_t *rp)
     f[17] = df;
     f[18] = 0u;
 #if OD_CAP_BLE_CLAIM_V2
-    od_bc_status(f);
+    od_bc_status(rp, f);
 #endif
     (void)od_reply_plain(r, rp, f, sizeof f);
 }

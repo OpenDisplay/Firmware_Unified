@@ -6,7 +6,7 @@
 /* Serialized with SEC2 dispatch, transport handoff and the storage pump. */
 bool od_bc_runtime_route(const od_reply_t *rp, od_span_t frame, od_frame_outcome_t *outcome);
 void od_bc_runtime_pump(void);
-void od_bc_status(uint8_t status[19]);
+void od_bc_status(const od_reply_t *rp, uint8_t status[19]);
 bool od_bc_restoring(void);
 const uint8_t *od_bc_candidate(void);
 bool od_bc_uid_matches(const uint8_t uid[8]);

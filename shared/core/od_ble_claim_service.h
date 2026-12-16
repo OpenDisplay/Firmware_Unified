@@ -19,7 +19,7 @@ struct od_bc_service {
 };
 
 struct od_bc_decision od_bc_admission(struct od_bc_service *s, struct od_bc_snapshot snapshot,
-                                     uint32_t instance);
+                                     uint32_t instance, bool start);
 bool od_bc_guard(struct od_bc_service *s);
 void od_bc_pump(struct od_bc_service *s);
 bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,

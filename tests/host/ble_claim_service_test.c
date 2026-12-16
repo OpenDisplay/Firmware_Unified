@@ -1,6 +1,28 @@
 /* Included by sec2_test.c to exercise the serialized service with delayed I/O. */
 static void test_claim_service(void)
 {
+    CASE("advisory status follows its origin and ignores queued status replies");
+    select_device(0);
+    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    link_instance = 0;
+    CHECK(send(&LAN, status, sizeof status) == 1 && n0 == 19 && f0[18] == OD_BLE_CLAIM_REASON_ELIGIBLE);
+    ++link_instance;
+    clear_capture();
+    CHECK(od_dispatch_frame(&LAN, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
+    (void)od_txq_process();
+    CHECK(g_sent_n == 2 && g_sent[1].data[18] == OD_BLE_CLAIM_REASON_ELIGIBLE);
+    CHECK(od_dispatch_frame(&LAN, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
+    request(v->start);
+    CHECK(!reservation && g_sent_n == 1 && g_sent[0].data[4] == OD_BLE_CLAIM_REASON_BUSY);
+    (void)od_txq_process();
+    begin_claim(0);
+    storage_time += v->remaining_ms;
+    pump_claim(3);
+    CHECK(!reservation);
+    CHECK(send(&BLE, status, sizeof status) == 1 && f0[18] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(send(&TLS, status, sizeof status) == 1 && f0[18] == OD_BLE_CLAIM_REASON_ELIGIBLE);
+
     for (unsigned i = 0; i < 3; ++i) {
         CASE("handoff versus claim expiry");
         prove(0);
@@ -112,7 +134,6 @@ static void test_claim_service(void)
     state_io = false;
     pump_claim(5);
     CHECK(od_sec2_owner_pending());
-    const uint8_t status[] = {0, CMD_SEC_STATUS};
     CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[3] == 3 && f0[18] == 1);
     pump_claim(2);
     CHECK(!od_sec2_owner_pending() && od_sec2_state() == OD_SEC2_CLAIMED);
