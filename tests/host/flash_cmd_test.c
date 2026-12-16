@@ -1459,6 +1459,9 @@ int main(void)
 #elif OD_CAP_STORE_ERASE
     test_store_erase(rp, &pins);
 #endif
+#if OD_CAP_STORE_ERASE && OD_CAP_SLIDESHOW
+    test_legacy_slot_erase(rp, &pins);
+#endif
 #endif
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
     test_action_wiring(rp);

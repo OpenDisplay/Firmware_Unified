@@ -403,8 +403,8 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
 #endif
         ok = od_store_erase_all();
     } else {
-#if OD_STORE_ORDERED_NAV
-        od_slideshow_slot_changed(body.p[0]);
+#if OD_CAP_SLIDESHOW
+        od_slideshow_slot_erased(body.p[0]);
 #endif
         ok = od_store_erase(body.p[0]);
     }
