@@ -487,6 +487,27 @@ static void test_boot(void)
     ev.reserved[0] = OD_SEC27_AT_REST_SEC2;
     CHECK(od_sec2_boot(&ev) == OD_SEC2_LOCKED);
 
+    CASE("boot row 5: first boot with legacy secrets records their origin");
+    fake_reset();
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED);
+    CHECK(od_sec2_legacy_secrets());
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &st));
+    CHECK(st.flags == (OD_SEC2_OS2S_LEGACY_SECRETS | OD_SEC2_OS2S_MIGRATED));
+
+    CASE("boot row 6: legacy secrets remain unclaimed across restart");
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED);
+    CHECK(od_sec2_legacy_secrets());
+
+    CASE("boot row 8: removing the secrets clears only their flag");
+    CHECK(od_sec2_boot_ex(NULL, false) == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_legacy_secrets());
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &st));
+    CHECK(st.flags == OD_SEC2_OS2S_MIGRATED);
+
+    CASE("boot row 7: secrets without legacy origin require the missing owner");
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_LOCKED);
+    CHECK(!od_sec2_legacy_secrets());
+
     CASE("corrupt OS2K without evidence and without a 2.x key -> UNCLAIMED");
     fake_reset();
     put_os2k(OD_SEC2_ORIGIN_CLAIMED, 1u, MASTER);
@@ -498,6 +519,54 @@ static void test_boot(void)
     sec_init(0u);
     memset(g_sec.encryption_key, 0, 16u);
     CHECK(od_sec2_boot(&g_sec) == OD_SEC2_UNCLAIMED);
+}
+
+static void test_owner_evidence(void)
+{
+    struct od_sec2_records records = { .key_status = OD_SECRET_MISSING, .state_status = OD_SECRET_MISSING };
+    struct od_sec2_evidence result;
+    struct od_sec2_state_rec state = { .key_gen = 8 };
+    struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 8, .key = {1} };
+    const uint16_t expected = 8;
+
+    CASE("runtime lookup leaves boot migration and active credentials alone");
+    fake_reset();
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    sec_init(0u);
+    result = od_sec2_evaluate(&records, &g_sec, false, NULL);
+    CHECK(result.known && result.state == OD_SEC2_CLAIMED && !result.durable);
+    result = od_sec2_evaluate(&records, NULL, true, NULL);
+    CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
+    CHECK(!g_secret[0].present && !g_secret[1].present);
+
+    CASE("runtime claim requires claimed origin and the expected generation");
+    records.key_status = OD_SECRET_OK;
+    od_sec2_os2k_encode(&key, records.key);
+    result = od_sec2_evaluate(&records, NULL, false, &expected);
+    CHECK(result.known && result.state == OD_SEC2_CLAIMED && result.durable);
+    CHECK(!g_secret[1].present && od_sec2_state() == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, NULL).durable);
+    key.origin = OD_SEC2_ORIGIN_LEGACY;
+    od_sec2_os2k_encode(&key, records.key);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).durable);
+    key.origin = OD_SEC2_ORIGIN_CLAIMED;
+    key.gen--;
+    od_sec2_os2k_encode(&key, records.key);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).durable);
+    records.state_status = OD_SECRET_OK;
+    od_sec2_os2s_encode(&state, records.state);
+    result = od_sec2_evaluate(&records, NULL, false, &expected);
+    CHECK(result.known && result.state == OD_SEC2_LOCKED && !result.durable);
+
+    CASE("an incomplete read cannot select a boot row");
+    records.state_status = OD_SECRET_IO;
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).known);
+    records.state_status = OD_SECRET_MISSING;
+    records.key_status = OD_SECRET_UNCERTAIN;
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).known);
+    records.key_status = OD_SECRET_MALFORMED;
+    result = od_sec2_evaluate(&records, NULL, false, &expected);
+    CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
 }
 
 static void test_auth_happy(void)
@@ -1515,6 +1584,7 @@ int main(void)
     test_point_validation();
     test_records();
     test_boot();
+    test_owner_evidence();
     test_auth_happy();
     test_auth_failures();
     test_rate_limit();

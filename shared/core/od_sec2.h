@@ -27,6 +27,7 @@
 #include "od_caps.h"
 #include "od_cmd.h"
 #include "od_hal_crypto.h"
+#include "od_hal_secret.h"
 #include "od_sec2_wire.h"
 #include "od_span.h"
 #include "od_txq.h"
@@ -133,6 +134,23 @@ enum od_sec2_state od_sec2_boot(const struct SecurityConfig *sec);
 /* The full boot decision: as od_sec2_boot(), plus rows 5-7. `has_secrets` says the stored config
  * carries a WiFi password or FindMy key material (od_cfg_policy_stored_has_secrets()). */
 enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_secrets);
+
+/* A single quiescent read of both records. The caller wipes the snapshot
+ * after consuming it. An idle check after boot has no expected generation. */
+struct od_sec2_records {
+    enum od_secret_status key_status, state_status;
+    uint8_t key[OD_SEC2_OS2K_LEN], state[OD_SEC2_OS2S_LEN];
+};
+
+struct od_sec2_evidence {
+    enum od_sec2_state state;
+    bool known, durable;
+};
+
+/* Evaluate without changing live state or repeating migration or reset. */
+struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
+                                         const struct SecurityConfig *sec, bool has_secrets,
+                                         const uint16_t *expected);
 
 /* A factory reset that could not erase the key (FACTORY_RESET.md stage 4): LOCKED for this boot,
  * whatever the records say. */

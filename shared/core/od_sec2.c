@@ -247,6 +247,76 @@ static void rate_count(uint32_t now)
 
 /* ------------------------------------------------------------------------- state, boot --- */
 
+/* SECURITY_V2 section 10.1. Only completed lookups enter the table.
+ * NULL denotes an absent or invalid record. No startup actions run here. */
+enum owner_row {
+    DOWNGRADE, STORED_KEY, MISSING_KEY, MIGRATE_KEY,
+    FIRST_LEGACY_SECRETS, LEGACY_SECRETS, LOST_SECRETS_KEY, EMPTY
+};
+
+static enum owner_row owner_row(const struct od_sec2_key_rec *key,
+                                const struct od_sec2_state_rec *state,
+                                const struct SecurityConfig *sec, bool has_secrets)
+{
+    if (key != NULL) {
+        return state != NULL && key->gen < state->key_gen ? DOWNGRADE : STORED_KEY;
+    }
+    if (sec != NULL && sec->reserved[0] == OD_SEC27_AT_REST_SEC2) {
+        return MISSING_KEY;
+    }
+    if (sec != NULL && sec->encryption_enabled != 0u && !all_zero(sec->encryption_key, 16u)) {
+        return MIGRATE_KEY;
+    }
+    if (!has_secrets) {
+        return EMPTY;
+    }
+    if (state == NULL) {
+        return FIRST_LEGACY_SECRETS;
+    }
+    return (state->flags & OD_SEC2_OS2S_LEGACY_SECRETS) ? LEGACY_SECRETS : LOST_SECRETS_KEY;
+}
+
+static bool completed(enum od_secret_status status)
+{
+    return status == OD_SECRET_OK || status == OD_SECRET_MISSING || status == OD_SECRET_MALFORMED;
+}
+
+struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
+                                         const struct SecurityConfig *sec, bool has_secrets,
+                                         const uint16_t *expected)
+{
+    struct od_sec2_evidence result = { .state = OD_SEC2_LOCKED };
+    struct od_sec2_key_rec key;
+    struct od_sec2_state_rec state;
+
+    if (!completed(records->key_status) || !completed(records->state_status)) {
+        return result;
+    }
+    bool have_key = records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &key);
+    bool have_state = records->state_status == OD_SECRET_OK && od_sec2_os2s_decode(records->state, &state);
+    result.known = true;
+    switch (owner_row(have_key ? &key : NULL, have_state ? &state : NULL, sec, has_secrets)) {
+    case DOWNGRADE:
+    case MISSING_KEY:
+    case LOST_SECRETS_KEY:
+        break;
+    case STORED_KEY:
+        result.durable = expected != NULL && key.gen == *expected && key.origin == OD_SEC2_ORIGIN_CLAIMED;
+        result.state = OD_SEC2_CLAIMED;
+        break;
+    case MIGRATE_KEY:
+        result.state = OD_SEC2_CLAIMED;
+        break;
+    case FIRST_LEGACY_SECRETS:
+    case LEGACY_SECRETS:
+    case EMPTY:
+        result.state = OD_SEC2_UNCLAIMED;
+        break;
+    }
+    wipe(&key, sizeof key);
+    return result;
+}
+
 enum od_sec2_state od_sec2_boot(const struct SecurityConfig *sec)
 {
     return od_sec2_boot_ex(sec, false);
@@ -271,21 +341,21 @@ enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_se
         memset(&s.os2s, 0, sizeof s.os2s);
     }
 
-    if (key_valid) {
-        if (s.os2s_valid && k.gen < s.os2s.key_gen) {
-            s.state = OD_SEC2_LOCKED;                       /* row 1: an older key came back */
-        } else {
-            set_key(k.origin, k.gen, k.key);                /* row 2 */
-            if (!s.os2s_valid || s.os2s.key_gen != k.gen) {
-                s.os2s.key_gen = k.gen;
-                s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
-                (void)write_os2s();
-            }
+    switch (owner_row(key_valid ? &k : NULL, s.os2s_valid ? &s.os2s : NULL, sec, has_secrets)) {
+    case DOWNGRADE:
+    case MISSING_KEY:
+    case LOST_SECRETS_KEY:
+        s.state = OD_SEC2_LOCKED;
+        break;
+    case STORED_KEY:
+        set_key(k.origin, k.gen, k.key);
+        if (!s.os2s_valid || s.os2s.key_gen != k.gen) {
+            s.os2s.key_gen = k.gen;
+            s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
+            (void)write_os2s();
         }
-    } else if (sec != NULL && sec->reserved[0] == OD_SEC27_AT_REST_SEC2) {
-        s.state = OD_SEC2_LOCKED;                           /* row 3: claim evidence, no key */
-    } else if (sec != NULL && sec->encryption_enabled != 0u &&
-               !all_zero(sec->encryption_key, 16u)) {
+        break;
+    case MIGRATE_KEY:
         /* Row 4, migration B2. OS2S first: a cut between the writes then leaves key_gen 1 and
          * no OS2K, which re-runs this row, instead of an OS2K gen 1 under an older, higher
          * key_gen, which row 1 would lock. The key is in force for this boot either way. */
@@ -294,22 +364,23 @@ enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_se
         (void)write_os2s();
         (void)write_os2k(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
         set_key(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
-    } else if (has_secrets && !s.os2s_valid) {
+        break;
+    case FIRST_LEGACY_SECRETS:
         s.state = OD_SEC2_UNCLAIMED;                        /* row 5: first 3.0 boot of a 2.x */
         s.os2s.flags = (uint8_t)(s.os2s.flags | OD_SEC2_OS2S_MIGRATED | OD_SEC2_OS2S_LEGACY_SECRETS);
         (void)write_os2s();
-    } else if (has_secrets) {
-        /* Row 6 with the flag; row 7 without: 3.0 never stores secrets on an unclaimed device,
-         * so these come from a claim whose key is gone. */
-        s.state = ((s.os2s.flags & OD_SEC2_OS2S_LEGACY_SECRETS) != 0u) ? OD_SEC2_UNCLAIMED
-                                                                        : OD_SEC2_LOCKED;
-    } else {
-        s.state = OD_SEC2_UNCLAIMED;                        /* row 8 */
+        break;
+    case LEGACY_SECRETS:
+        s.state = OD_SEC2_UNCLAIMED;
+        break;
+    case EMPTY:
+        s.state = OD_SEC2_UNCLAIMED;
         if (s.os2s_valid && (s.os2s.flags & OD_SEC2_OS2S_LEGACY_SECRETS) != 0u) {
             /* the secrets were written away in normal mode: the flag goes with them */
             s.os2s.flags = (uint8_t)(s.os2s.flags & ~OD_SEC2_OS2S_LEGACY_SECRETS);
             (void)write_os2s();
         }
+        break;
     }
     s.tick_ms = od_sec2_app_now_ms();
     wipe(rec, sizeof rec);
