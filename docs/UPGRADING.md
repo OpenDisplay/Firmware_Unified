@@ -59,7 +59,7 @@ link has carried GATT traffic; a link that cannot serve is a failure.**
 | BG22 (no rollback slot) | the first GATT write it serves (stored as a marker for that image) | while not yet confirmed: the stack reports a heap failure on a link with no ATT, or three ≥ 8 s dead links: the device enters the AppLoader (advertises as `OTA`) and takes a `.gbl`. A confirmed image never does | UNTESTED (host-tested, builds) |
 
 **A BLE OTA needs a claimed device.** An unclaimed 3.x device refuses ENTER_DFU with
-`[FF][51][FC]` and keeps every update transport shut (SECURITY_V2.md § 6.1): claim it, then
+`[FF][51][FC]` and keeps every update transport shut (SECURITY_V3.md § 6.1): claim it, then
 update it, or flash it by wire.
 
 So **after an OTA, connect once and send any command** (reading the identity is enough): that
