@@ -19,23 +19,43 @@ static bool ready(void)
   return nvm3_defaultHandle->hasBeenOpened || nvm3_initDefault() == SL_STATUS_OK;
 }
 
-bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
+enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
   uint32_t type = 0;
   size_t n = 0;
+  sl_status_t sc;
 
-  if (buf == NULL || id > OD_HAL_SECRET_BUTTONS || !ready() ||
-      nvm3_getObjectInfo(nvm3_defaultHandle, key_of(id), &type, &n) != SL_STATUS_OK ||
-      type != NVM3_OBJECTTYPE_DATA || n != len) {
-    return false;
+  if (buf == NULL || (unsigned)id > OD_HAL_SECRET_BUTTONS || !ready()) {
+    return OD_SECRET_IO;
   }
-  return nvm3_readData(nvm3_defaultHandle, key_of(id), buf, len) == SL_STATUS_OK;
+  sc = nvm3_getObjectInfo(nvm3_defaultHandle, key_of(id), &type, &n);
+  if (sc != SL_STATUS_OK) {
+    return sc == ECODE_NVM3_ERR_KEY_NOT_FOUND ? OD_SECRET_MISSING : OD_SECRET_IO;
+  }
+  if (type != NVM3_OBJECTTYPE_DATA || n != len) {
+    return OD_SECRET_MALFORMED;
+  }
+  return nvm3_readData(nvm3_defaultHandle, key_of(id), buf, len) == SL_STATUS_OK
+         ? OD_SECRET_OK : OD_SECRET_IO;
+}
+
+enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
+{
+  if (buf == NULL || (unsigned)id > OD_HAL_SECRET_BUTTONS || !ready()) {
+    return OD_SECRET_IO;
+  }
+  return nvm3_writeData(nvm3_defaultHandle, key_of(id), buf, len) == SL_STATUS_OK
+         ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
+}
+
+bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
+{
+  return od_hal_secret_lookup(id, buf, len) == OD_SECRET_OK;
 }
 
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
-  return buf != NULL && id <= OD_HAL_SECRET_BUTTONS && ready() &&
-         nvm3_writeData(nvm3_defaultHandle, key_of(id), buf, len) == SL_STATUS_OK;
+  return od_hal_secret_put(id, buf, len) == OD_SECRET_OK;
 }
 
 bool od_hal_secret_erase(enum od_hal_secret_id id)

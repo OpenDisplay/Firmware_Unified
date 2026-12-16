@@ -1356,6 +1356,11 @@ add_executable(od_nordic_secret_test nordic_secret_test.c ../../targets/nordic-z
 target_include_directories(od_nordic_secret_test PRIVATE fake_nordic_records ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_secret COMMAND od_nordic_secret_test)
 
+add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c)
+target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
+
 add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
