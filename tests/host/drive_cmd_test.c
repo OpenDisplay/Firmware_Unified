@@ -1013,16 +1013,28 @@ static void test_store_write_bound(void)
     g_temp = OD_DRIVE_TEMP_UNKNOWN;
     g_store_write_bound = true;
 
-    CASE("a bound STORE upload refuses drive START before the etag claim touches state");
+    CASE("a bound STORE upload takes precedence over a mismatched claim and clears the etag");
     {
         const uint8_t mismatch[9] = { 0, 0, E, 0, 0, 0x55, 0x66, 0x77, 0x88 };
         const unsigned ups = g_ups;
         g_displayed_etag = 0x11223344u;
         CHECK(start(mismatch, sizeof mismatch) == OD_CMD_NACK &&
               reply_is(NACK(OD_ERR_DRIVE_PANEL_BUSY, 0u)));
-        CHECK(g_displayed_etag == 0x11223344u && g_ups == ups && fx_cmd_count == 0u);
+        CHECK(g_displayed_etag == 0u && g_ups == ups && fx_cmd_count == 0u);
         CHECK(!od_xfer_active());
+    }
+    CASE("an unclaimed live START also clears the etag on STORE contention");
+    {
+        const uint8_t full[5] = { 1, 0, 0, 0, 0 };
+        g_displayed_etag = 0x11223344u;
+        CHECK(start(full, sizeof full) == OD_CMD_NACK &&
+              reply_is(NACK(OD_ERR_DRIVE_PANEL_BUSY, 1u)));
+        CHECK(g_displayed_etag == 0u && od_store_write_active());
+    }
+    CASE("a malformed START during a STORE upload preserves the etag");
+    {
         const uint8_t cut[7] = { 0, 0, E, 0, 0, 0x11, 0x22 };
+        g_displayed_etag = 0x11223344u;
         CHECK(start(cut, sizeof cut) == OD_CMD_NACK && reply_is(NACK(OD_ERR_DRIVE_BAD_ARGS, 0u)));
         CHECK(g_displayed_etag == 0x11223344u);
     }
