@@ -122,6 +122,11 @@ static int wait_idle(od_epd_t *e, uint32_t timeout_ms)
 
 bool od_epd_wait_idle(od_epd_t *e, uint32_t timeout_ms)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e->phase) {
+        return false;
+    }
+#endif
     return !panel_faulted(e) && wait_idle(e, timeout_ms) == OD_OK;
 }
 
@@ -719,7 +724,7 @@ static int stream_lut(od_epd_t *e, uint8_t slot, uint8_t vsn1,
  * can do is clock out nonsense and time out -- which the raw-SPI debug command
  * can already do deliberately.
  *
- * Returns OD_OK at end of sequence, 1 when it paused on the image marker, or a
+ * Returns OD_OK at end, 1 at an image, OD_EPD_RC_WAIT for an async wait or a
  * negative error. `e->seq_pos` is where to resume.
  */
 #if OD_EPD_WITH_WINDOW
@@ -842,6 +847,28 @@ static bool write_transformed_image(od_epd_t *e, od_span_t image)
 }
 #endif
 
+#if OD_EPD_WITH_ASYNC
+enum { BLOCKING, TO_IMAGE, IMAGE, TO_END, PASS_DONE, SLEEPING, STOPPED };
+
+static int suspend_wait(od_epd_t *e, bool busy, uint32_t ms)
+{
+    e->wait_armed = false;
+    e->wait_busy = busy && e->desc->busy_usable;
+    if (busy && !e->wait_busy && e->desc->busy_fixed_delay_ms) {
+        ms = e->desc->busy_fixed_delay_ms;
+    }
+    e->wait_ms = ms;
+    return OD_EPD_RC_WAIT;
+}
+
+static int stop_session(od_epd_t *e, int rc)
+{
+    e->phase = STOPPED;
+    e->paused = false;
+    return rc;
+}
+#endif
+
 static int run_sequence(od_epd_t *e)
 {
     const uint16_t len = e->seq_len;
@@ -876,6 +903,14 @@ static int run_sequence(od_epd_t *e)
             i = (uint16_t)(i + st.size);
             continue;
         }
+#if OD_EPD_WITH_ASYNC
+        if (e->phase && (st.esc == OD_EPD_ESC_BUSY || st.esc == OD_EPD_ESC_DELAY)) {
+            e->seq_pos = (uint16_t)(i + st.size);
+            bool busy = st.esc == OD_EPD_ESC_BUSY;
+            return suspend_wait(e, busy, busy ? e->desc->busy_timeout_ms :
+                                (uint32_t)a[0] | ((uint32_t)a[1] << 8));
+        }
+#endif
         switch (st.esc) {
             case OD_EPD_SEQ_END:
                 e->seq_pos = len;
@@ -1057,6 +1092,11 @@ cleanup:
 
 bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return false;
+    }
+#endif
 #if OD_CAP_IMGSTORE
     return check_probe(e, seq, mask, NULL);
 #else
@@ -1075,6 +1115,11 @@ bool od_epd_check_stored_probe(const od_epd_io_t *io, od_span_t sequence, od_spa
 
 int od_epd_run_probe(od_epd_t *e, od_span_t seq)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     int rc = OD_ERR_IO;
 
     seq_open(e, SRC_RESIDENT, 0u, (uint16_t)seq.n);
@@ -1104,6 +1149,11 @@ int od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io)
 
 int od_epd_select_mode(od_epd_t *e, uint8_t mode)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     if (!e || mode >= e->desc->mode_count || !e->io->mode_read) {
         return OD_ERR_MODE;
     }
@@ -1173,6 +1223,11 @@ static bool window_drawable(const od_epd_t *e)
 static int pass_failed(od_epd_t *e, int rc)
 {
     e->paused = false;
+#if OD_EPD_WITH_ASYNC
+    if (e->phase) {
+        return stop_session(e, rc);
+    }
+#endif
     if (e->io_started && !panel_faulted(e)) {
         (void)od_epd_sleep(e);
         e->slept_on_fail = true;
@@ -1196,6 +1251,11 @@ uint8_t od_epd_drive_begin_error(int rc, bool io_started)
 
 int od_epd_check_pass(od_epd_t *e, uint8_t pass)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     const od_epd_mode_t *m = &e->active;
     int vrc;
 
@@ -1229,19 +1289,12 @@ static bool tail_has_temp_patch(od_epd_t *e, int mode)
     return od_epd_validate(e) == OD_OK && e->seq_tail != 0u &&
            e->seq_temp_patch > e->seq_tail;
 }
-
-int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
-{
-    return od_epd_begin_pass_with_tail(e, pass, -1);
-}
-
-int od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode)
-#else
-int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
 #endif
+
+static int prepare_pass(od_epd_t *e, uint8_t pass, int tail_mode)
 {
     const od_epd_mode_t *m = &e->active;
-    int rc;
+    (void)tail_mode;
 
     e->io_started = false;
     if (panel_faulted(e)) {
@@ -1286,7 +1339,13 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
         e->pass_temp_c = e->io->temperature_c();
     }
 #endif
+#if OD_EPD_WITH_ASYNC
+    if (!seq_start(e) && e->phase) {
+        return OD_ERR_IO;
+    }
+#else
     (void)seq_start(e);
+#endif
     if (e->bus_faulted) {
         return OD_ERR_IO;
     }
@@ -1309,6 +1368,32 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
     e->io->reset(10);
     if (panel_faulted(e)) {
         return pass_failed(e, OD_ERR_IO);
+    }
+    return OD_OK;
+}
+
+#if OD_EPD_WITH_CANDIDATE_ESC
+int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
+{
+    return od_epd_begin_pass_with_tail(e, pass, -1);
+}
+
+int od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode)
+#else
+int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
+#endif
+{
+#if !OD_EPD_WITH_CANDIDATE_ESC
+    const int tail_mode = -1;
+#endif
+#if OD_EPD_WITH_ASYNC
+    if (e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
+    int rc = prepare_pass(e, pass, tail_mode);
+    if (rc != OD_OK) {
+        return rc;
     }
     /* A panel with a lying BUSY line gets a short post-reset settle, not busy_fixed_delay_ms:
      * that value is sized for a refresh (35 s on the GDEM042F52) and would be spent once per
@@ -1343,6 +1428,11 @@ int od_epd_write_image_chunk(od_epd_t *e, const uint8_t *buf, size_t n)
     if (panel_faulted(e)) {
         return pass_failed(e, OD_ERR_IO);
     }
+#if OD_EPD_WITH_ASYNC
+    if (e->phase && config_moved(e)) {
+        return stop_session(e, OD_ERR_STALE);
+    }
+#endif
 #if OD_EPD_WITH_CANDIDATE_ESC
     if (e->image_transformed) {
         return write_transformed_image(e, od_span_make(buf, n)) ? OD_OK : pass_failed(e, OD_ERR_IO);
@@ -1373,6 +1463,11 @@ static int resume(od_epd_t *e)
 
 int od_epd_next_plane(od_epd_t *e)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     /* Panels that take two 1bpp planes (3-colour black/white/red) have a second
      * image command between them -- bb_epaper spelled this startWrite(PLANE_1).
      * Here it is a second image marker in the same sequence, so the register
@@ -1393,6 +1488,11 @@ int od_epd_next_plane(od_epd_t *e)
 
 int od_epd_finish_pass(od_epd_t *e)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     if (!e || !e->paused) {
         return OD_ERR_STATE;
     }
@@ -1408,6 +1508,11 @@ int od_epd_finish_pass(od_epd_t *e)
 
 int od_epd_finish_with_tail(od_epd_t *e, uint8_t mode)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     od_epd_mode_t m;
     int rc;
 
@@ -1444,8 +1549,27 @@ int od_epd_finish_with_tail(od_epd_t *e, uint8_t mode)
     return (rc < 0) ? pass_failed(e, rc) : OD_OK;
 }
 
+static int prepare_sleep(od_epd_t *e)
+{
+    if (e->desc->sleep_seq_len > OD_EPD_SLEEP_SEQ_MAX) {
+        return OD_ERR_SEQ;
+    }
+    seq_open(e, SRC_SLEEP, 0u, e->desc->sleep_seq_len);
+    e->paused = false;
+    e->lut_have = false;
+    /* The sleep sequence is config data like any mode sequence: same validator, before any
+     * panel I/O. run_sequence() relies on it (FILL's bpp code, CS_SELECT's range). It is held
+     * in the descriptor, so it does not depend on the stored config staying put. */
+    return od_epd_validate(e);
+}
+
 int od_epd_sleep(od_epd_t *e)
 {
+#if OD_EPD_WITH_ASYNC
+    if (e && e->phase) {
+        return OD_ERR_STATE;
+    }
+#endif
     if (e != NULL && panel_faulted(e)) {
         e->paused = false;
         return OD_ERR_IO;
@@ -1457,16 +1581,7 @@ int od_epd_sleep(od_epd_t *e)
     if (!e || e->desc->sleep_seq_len == 0u) {
         return OD_OK;            /* panel declares no sleep sequence */
     }
-    if (e->desc->sleep_seq_len > OD_EPD_SLEEP_SEQ_MAX) {
-        return OD_ERR_SEQ;
-    }
-    seq_open(e, SRC_SLEEP, 0u, e->desc->sleep_seq_len);
-    e->paused = false;
-    e->lut_have = false;
-    /* The sleep sequence is config data like any mode sequence: same validator, before any
-     * panel I/O. run_sequence() relies on it (FILL's bpp code, CS_SELECT's range). It is held
-     * in the descriptor, so it does not depend on the stored config staying put. */
-    int rc = od_epd_validate(e);
+    int rc = prepare_sleep(e);
     if (rc != OD_OK) {
         return rc;
     }
@@ -1480,3 +1595,120 @@ int od_epd_sleep(od_epd_t *e)
     }
     return (rc < 0) ? rc : OD_OK;
 }
+
+#if OD_EPD_WITH_ASYNC
+static int async_run(od_epd_t *e)
+{
+    int rc = run_sequence(e);
+    if (rc == OD_EPD_RC_WAIT) {
+        return rc;
+    }
+    if (rc < 0 || (rc == 1) != (e->phase == TO_IMAGE)) {
+        return stop_session(e, rc < 0 ? rc : OD_ERR_SEQ);
+    }
+    e->paused = rc == 1;
+    if (e->phase == SLEEPING) {
+        return stop_session(e, OD_OK);
+    }
+    e->phase = e->paused ? IMAGE : PASS_DONE;
+    return OD_OK;
+}
+
+int od_epd_async_begin(od_epd_t *e, uint8_t pass)
+{
+    if (!e || e->paused || (e->phase != BLOCKING && e->phase != PASS_DONE)) {
+        return OD_ERR_STATE;
+    }
+    if (e->phase == PASS_DONE && config_moved(e)) {
+        return stop_session(e, OD_ERR_STALE);
+    }
+    e->phase = TO_IMAGE;
+    int rc = prepare_pass(e, pass, -1);
+    if (rc != OD_OK) {
+        return stop_session(e, rc);
+    }
+    if (!e->desc->busy_usable) {
+        return suspend_wait(e, false, OD_EPD_RESET_SETTLE_MS);
+    }
+    return suspend_wait(e, true, e->desc->busy_timeout_ms);
+}
+
+int od_epd_async_advance(od_epd_t *e, bool another_plane)
+{
+    if (!e || e->phase != IMAGE) {
+        return OD_ERR_STATE;
+    }
+    if (panel_faulted(e)) {
+        return stop_session(e, OD_ERR_IO);
+    }
+    if (config_moved(e)) {
+        return stop_session(e, OD_ERR_STALE);
+    }
+    e->paused = false;
+    e->phase = another_plane ? TO_IMAGE : TO_END;
+    return async_run(e);
+}
+
+int od_epd_async_sleep(od_epd_t *e)
+{
+    if (!e || e->phase != PASS_DONE) {
+        return OD_ERR_STATE;
+    }
+    if (panel_faulted(e)) {
+        return stop_session(e, OD_ERR_IO);
+    }
+    if (!e->desc->sleep_seq_len) {
+        return stop_session(e, OD_OK);
+    }
+    int rc = prepare_sleep(e);
+    if (rc != OD_OK || !seq_start(e)) {
+        return stop_session(e, rc != OD_OK ? rc : OD_ERR_IO);
+    }
+    e->phase = SLEEPING;
+    return async_run(e);
+}
+
+int od_epd_async_poll(od_epd_t *e, uint32_t now_ms)
+{
+    if (!e || (e->phase != TO_IMAGE && e->phase != TO_END && e->phase != SLEEPING)) {
+        return OD_ERR_STATE;
+    }
+    if (panel_faulted(e)) {
+        return stop_session(e, OD_ERR_IO);
+    }
+    if (e->phase != SLEEPING && config_moved(e)) {
+        return stop_session(e, OD_ERR_STALE);
+    }
+    if (!e->wait_armed) {
+        e->wait_start = now_ms;
+        e->wait_armed = true;
+    }
+    uint32_t elapsed = now_ms - e->wait_start;
+    if (e->wait_busy) {
+        bool busy = od_epd_is_busy(e);
+        if (panel_faulted(e)) {
+            return stop_session(e, OD_ERR_IO);
+        }
+        if (elapsed > e->wait_ms || (busy && elapsed == e->wait_ms)) {
+#if OD_EPD_WITH_BUSY_LATCH
+            s_busy_timed_out = true;
+#endif
+            return stop_session(e, OD_ERR_BUSY);
+        }
+        if (busy) {
+            return OD_EPD_RC_WAIT;
+        }
+    } else if (elapsed < e->wait_ms) {
+        return OD_EPD_RC_WAIT;
+    }
+    return async_run(e);
+}
+
+int od_epd_async_cancel(od_epd_t *e)
+{
+    if (!e || e->phase == BLOCKING || e->phase == STOPPED) {
+        return OD_ERR_STATE;
+    }
+    return stop_session(e, OD_EPD_RC_CANCELLED);
+}
+#endif

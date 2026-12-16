@@ -903,8 +903,147 @@ static void test_window_refuses_second_controller(void)
 }
 #endif
 
+static void test_async_pass(void)
+{
+    static const uint8_t seq[] = {
+        1, 0x11, 0, 5, 255, 255, 1, 0x12, 0, 3,
+        0, 5, 1, 0, 1, 0x13, 0, 3, 1, 0x14, 0, 1, 1, 0x15, 0, 0
+    };
+    static const uint8_t sleep[] = { 0, 5, 200, 0, 1, 0x16, 0, 0 };
+
+    CASE("async fixed waits, wrap, two planes, tail and sleep");
+    setup(seq, sizeof seq, 1, false, false);
+    g_desc.busy_usable = false;
+    g_desc.busy_fixed_delay_ms = 35000;
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, UINT32_MAX - 99) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 99) == OD_EPD_RC_WAIT && g_nops == 1);
+    CHECK(od_epd_async_poll(&g_epd, 100) == OD_EPD_RC_WAIT && g_nops == 2);
+    CHECK(g_ops[1].a == 0x11);
+    CHECK(od_epd_async_poll(&g_epd, 110) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 65644) == OD_EPD_RC_WAIT && g_nops == 2);
+    CHECK(od_epd_async_poll(&g_epd, 65645) == OD_EPD_RC_OK && g_ops[2].a == 0x12);
+    CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, true) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 66000) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 66001) == OD_EPD_RC_OK && g_ops[4].a == 0x13);
+    CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT && g_ops[6].a == 0x14);
+    CHECK(od_epd_async_poll(&g_epd, 67000) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 101999) == OD_EPD_RC_WAIT && g_nops == 7);
+    CHECK(od_epd_async_poll(&g_epd, 102000) == OD_EPD_RC_OK && g_ops[7].a == 0x15);
+    CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 102001) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 102200) == OD_EPD_RC_WAIT && g_nops == 8);
+    CHECK(od_epd_async_poll(&g_epd, 102201) == OD_EPD_RC_OK && g_ops[8].a == 0x16);
+    CHECK(od_epd_async_poll(&g_epd, 102202) == OD_EPD_RC_STATE);
+    CHECK(g_nops == 9 && g_ndelays == 0);
+}
+
+static void test_async_stop(void)
+{
+    static const uint8_t seq[] = { 0, 3, 1, 0x20, 0, 1, 1, 0x21, 0, 0 };
+    static const uint8_t sleep[] = { 0, 5, 255, 255, 1, 0x22, 0, 0 };
+
+    CASE("abort during reset, image, BUSY or sleep requires a fresh hardware session");
+    for (unsigned stage = 0; stage < 4; ++stage) {
+        setup(seq, sizeof seq, 1, false, false);
+        memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+        g_desc.sleep_seq_len = sizeof sleep;
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+        if (stage >= 1) {
+            CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+        }
+        if (stage >= 2) {
+            CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+            g_busy_stuck = true;
+            CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_WAIT);
+        }
+        if (stage == 3) {
+            g_busy_stuck = false;
+            CHECK(od_epd_async_poll(&g_epd, 101) == OD_EPD_RC_OK);
+            CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_WAIT);
+        }
+        unsigned before = g_nops;
+        CHECK(od_epd_async_cancel(&g_epd) == OD_EPD_RC_CANCELLED);
+        CHECK(od_epd_async_cancel(&g_epd) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_poll(&g_epd, 80000) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_STATE);
+        CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_STATE);
+        CHECK(od_epd_begin_pass(&g_epd, 0) == OD_EPD_RC_STATE);
+        CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_STATE);
+        CHECK(g_nops == before && g_ndelays == 0);
+    }
+
+    CASE("BUSY deadline, late idle, changed config and fault cannot resume or auto-sleep");
+    const int errors[] = { OD_EPD_RC_BUSY, OD_EPD_RC_BUSY, OD_EPD_RC_STALE, OD_EPD_RC_IO };
+    for (unsigned i = 0; i < 4; ++i) {
+        setup(seq, sizeof seq, 1, false, false);
+        memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+        g_desc.sleep_seq_len = sizeof sleep;
+        g_io.config_gen = io_config_gen;
+        od_epd_busy_timeout_clear();
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+        CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+        CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+        g_busy_stuck = true;
+        CHECK(od_epd_async_poll(&g_epd, 50) == OD_EPD_RC_WAIT);
+        CHECK(od_epd_async_poll(&g_epd, 149) == OD_EPD_RC_WAIT);
+        g_busy_stuck = i == 0;
+        if (i == 2) ++g_gen;
+        if (i == 3) {
+            g_fault_after_op = g_nops;
+            g_io.faulted = io_faulted;
+        }
+        CHECK(od_epd_async_poll(&g_epd, i == 1 ? 151 : 150) == errors[i]);
+        CHECK(od_epd_busy_timed_out() == (i < 2));
+        CHECK(od_epd_async_poll(&g_epd, 152) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_STATE);
+        CHECK(g_nops == 2 && g_ndelays == 0);
+    }
+
+    g_fault_after_op = 0;
+    CASE("generation pinned between passes");
+    setup(seq, sizeof seq, 2, false, false);
+    g_io.config_gen = io_config_gen;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_OK);
+    ++g_gen;
+    CHECK(od_epd_async_begin(&g_epd, 1) == OD_EPD_RC_STALE);
+    CHECK(g_nops == 3 && g_ndelays == 0);
+
+    CASE("image I/O fault locks out the tail and sleep");
+    setup(seq, sizeof seq, 1, false, false);
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+    g_io.faulted = io_faulted;
+    g_fault_after_op = g_nops + 1;
+    CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_IO);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_STATE);
+    CHECK(g_nops == 2 && g_ndelays == 0);
+    g_fault_after_op = 0;
+
+    CASE("retry after hardware reinitialization");
+    setup(seq, sizeof seq, 1, false, false);
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 200) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 201) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_OK);
+    CHECK(g_nops == 3 && g_ndelays == 0);
+}
+
 int main(void)
 {
+    test_async_pass();
+    test_async_stop();
     test_pixel_xform();
     test_temp_patch();
     test_refused_escapes_execute_nothing();
