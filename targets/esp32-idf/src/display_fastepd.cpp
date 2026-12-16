@@ -11,6 +11,8 @@
 #include <SPI.h>
 #include <string.h>
 #include <FastEPD.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 extern struct od_config globalConfig;
 
@@ -48,6 +50,7 @@ static bool fastepd_panel_is_4gray(void);
 static OdFastEPD g_epd;
 static uint32_t s_direct_offset;
 static bool s_hw_initialized = false;
+static unsigned s_boot_rows;
 /* The panel FastEPD's buffer was allocated for (fastepd_parallel_panel() value). FastEPD sizes
  * that buffer once, from the panel's native size, and cannot free or re-allocate it, so a
  * config that names another panel or another size takes a reboot. */
@@ -142,6 +145,7 @@ static void blit_1bpp_rect(uint8_t* dst, const uint8_t* src, uint32_t src_len,
 }
 
 void fastepd_epaper_begin(void) {
+    s_boot_rows = 0;
     s_init_failed = false;
     initOrRestoreWireForOpenDisplay();
 
@@ -188,22 +192,46 @@ void fastepd_epaper_begin(void) {
 // REFRESH_FULL: parallel panels flash-clear to flush ghosting. PaperS3 needs the
 // library-default 10-pass clear: CLEAR_FAST's 8 passes leave residual banding there.
 // Inkplates keep the faster clear they were tuned with.
-static void fastepd_full_refresh_impl(void) {
+static int fastepd_full_refresh_impl(void) {
     const int clear = (od_controller_esp()->parallel_panel == OD_CTRL_PARALLEL_M5PAPERS3)
                           ? CLEAR_SLOW
                           : CLEAR_FAST;
-    g_epd.fullUpdate(clear, true, NULL);
+    return g_epd.fullUpdate(clear, true, NULL);
+}
+
+// FastEPD can overwrite its previous plane before the last row is accepted.
+// After a failure only a successful full draw restores a usable baseline.
+static bool s_refresh_failed;
+
+static bool fastepd_refresh(bool fast) {
+    if (!fb()) return false;
+    extern bool bbep_dma_failed;
+    bbep_dma_failed = false;
+    const int rc = fast && !s_refresh_failed && !fastepd_panel_is_4gray()
+                       ? g_epd.fastUpdate(true)
+                       : fastepd_full_refresh_impl();
+    /* FastEPD's final neutral row can still be queued when the update returns.
+     * The vendor's transfer-complete ISR sets this after deasserting SPH. */
+    extern volatile bool dma_is_done;
+    while (!dma_is_done) vTaskDelay(1);
+    s_refresh_failed = rc != BBEP_SUCCESS || bbep_dma_failed;
+    if (s_refresh_failed) return false;
+    g_epd.backupPlane();
+    return true;
+}
+
+bool fastepd_setup_refresh(void) {
+    return s_hw_initialized && s_boot_rows == (unsigned)g_epd.state()->native_height &&
+           fastepd_refresh(false);
 }
 
 void fastepd_full_update(void) {
-    if (!fb()) return;
-    fastepd_full_refresh_impl();
-    g_epd.backupPlane();
+    fastepd_refresh(false);
 }
 
 bool fastepd_wait_refresh(int timeout_sec) {
     (void)timeout_sec;
-    return !s_init_failed;
+    return !s_init_failed && !s_refresh_failed;
 }
 
 void fastepd_sleep_after_refresh(void) {
@@ -218,6 +246,7 @@ void fastepd_boot_write_row(uint16_t y, const uint8_t* row, unsigned pitch) {
     unsigned rp = row_pitch_bytes();
     if (pitch < rp) return;
     memcpy(p + (size_t)y * rp, row, rp);
+    if (y == s_boot_rows) ++s_boot_rows;
 }
 
 void fastepd_direct_write_reset(void) {
@@ -249,16 +278,7 @@ bool fastepd_direct_write_chunk(const uint8_t* data, uint32_t len) {
 }
 
 void fastepd_direct_refresh(int refresh_mode) {
-    if (!fb()) return;
-    if (refresh_mode == 1) {
-        // FAST: 1bpp uses FastEPD's native diff. 4bpp has no fast path (fastUpdate is
-        // 1bpp-only) -> fall back to full.
-        if (fastepd_panel_is_4gray()) fastepd_full_refresh_impl();
-        else g_epd.fastUpdate(true);
-    } else {
-        fastepd_full_refresh_impl();
-    }
-    g_epd.backupPlane();
+    fastepd_refresh(refresh_mode == 1);
 }
 
 // FastEPD's Inkplate einkPower(0) drops the rails but leaves the TPS65186 WAKEUP
@@ -336,16 +356,7 @@ bool fastepd_partial_write_chunk(const uint8_t* data, uint32_t len) {
 
 bool fastepd_partial_refresh(int refresh_mode) {
     if (s_partial_bytes_written != s_partial_expected) return false;
-    if (!fb()) return false;
-
-    if (refresh_mode == 0 || fastepd_panel_is_4gray()) {
-        // Rect already blitted into the framebuffer; 4bpp has no fast path.
-        fastepd_full_refresh_impl();
-    } else {
-        g_epd.fastUpdate(true);
-    }
-    g_epd.backupPlane();
-    return true;
+    return fastepd_refresh(refresh_mode != 0);
 }
 
 

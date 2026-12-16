@@ -8,6 +8,12 @@
  * check that nothing is written past it, that the wrong panel is never refreshed, and that the
  * driver reports the failure. */
 #include "display_fastepd.h"
+#include "display_native.h"
+#include "display_it8951.h"
+#include "native_setup.h"
+#include "od_boot_screen.h"
+#include "freertos/task.h"
+#include "driver/spi_master.h"
 #include "display_service.h"
 #include "fake_esp32.h"
 #include "fake_fastepd.h"
@@ -171,6 +177,296 @@ static void test_unknown_parallel_panel(void)
     }
 }
 
+static void test_rejected_rows()
+{
+    config(OD_CTRL_PARALLEL_M5PAPERS3, 960u, 540u, false);
+    fastepd_epaper_begin();
+    for (int path = 0; path < 4; ++path) {
+        const int backups = fake_backups;
+        const int fast = fake_fast_updates;
+        static unsigned rejected_waits;
+        rejected_waits = 0;
+        fake_esp32_delay_hook = [] {
+            ++rejected_waits;
+            dma_is_done = true;
+        };
+        fake_reject_dma = true;
+        if (path == 0) {
+            fastepd_full_update();
+        } else if (path == 1 || path == 2) {
+            fastepd_direct_refresh(path - 1);
+        } else {
+            fastepd_partial_prepare(0, 0, 8, 1);
+            CHECK(fastepd_partial_write_chunk(g_data, 2));
+            CHECK(!fastepd_partial_refresh(1));
+        }
+        CHECK(!fastepd_wait_refresh(1) && fake_backups == backups);
+        fake_esp32_delay_hook = nullptr;
+        CHECK(rejected_waits == 0 && dma_is_done && fake_esp32_pin_level(6) == 1);
+        CHECK(fake_fast_updates == fast + (path >= 2));
+        fake_reject_dma = false;
+        sleep_panel();
+        fastepd_epaper_begin();
+        fastepd_direct_refresh(1);
+        CHECK(fastepd_wait_refresh(1) && fake_backups == backups + 1);
+        CHECK(fake_fast_updates == fast + (path >= 2));
+        fastepd_direct_refresh(1);
+        CHECK(fastepd_wait_refresh(1) && fake_fast_updates == fast + (path >= 2) + 1);
+    }
+    sleep_panel();
+}
+
+static void (*worker)(void *);
+static bool fail_create, short_frame, cancel_render, fail_spi;
+static unsigned waits;
+static unsigned busy_after_render;
+static bool fail_preload;
+static unsigned rows;
+
+static void cancel_row(const spi_transaction_t *t)
+{
+    if (!(t->flags & SPI_TRANS_USE_TXDATA) && t->tx_buffer && ++rows == 2) native_setup_cancel();
+}
+
+static unsigned display_words;
+static bool reject_prefix, cancel_on_mode;
+
+static void observe_display_command(const spi_transaction_t *t)
+{
+    if (!(t->flags & SPI_TRANS_USE_TXDATA)) return;
+    if (!display_words && (t->tx_data[0] != 0 || t->tx_data[1] != 0x34)) return;
+    ++display_words;
+    if (reject_prefix && display_words == 1) fake_esp32_spi_rx_result = ESP_FAIL;
+    // DPY_AREA plus four arguments and the mode preamble. HRDY blocks the mode.
+    if (!cancel_on_mode && display_words == 10) fake_esp32_input_level = 0;
+    if (cancel_on_mode && display_words == 11) native_setup_cancel();
+}
+
+static void release_stuck()
+{
+    if (++waits == 5000) {
+        fake_esp32_input_level = 1;
+        fake_esp32_spi_rx_result = ESP_OK;
+    }
+}
+
+int xTaskCreate(void (*task)(void *), const char *, unsigned, void *, unsigned, void **)
+{
+    if (fail_create) return 0;
+    worker = task;
+    return pdPASS;
+}
+
+void vTaskDelete(void *) { worker = nullptr; }
+bool displayUsesNativeDriver() { return true; }
+int displayBootBitsPerPixel(uint8_t) { return 1; }
+const od_boot_bufs *bootScreenBufs() { return nullptr; }
+
+bool od_boot_screen_render_setup(const od_config *cfg, od_setup_screen kind, uint32_t code,
+                                 const od_boot_bufs *)
+{
+    CHECK(kind == OD_SETUP_SCREEN_CODE && code == 123456);
+    if (fail_preload) fake_esp32_spi_rx_result = ESP_FAIL;
+    const auto &d = cfg->displays[0];
+    for (unsigned y = 0; y < d.pixel_height - (unsigned)short_frame; ++y)
+        native_boot_write_row(y, g_data, d.pixel_width / 8);
+    if (cancel_render) native_setup_cancel();
+    if (busy_after_render) fake_it8951_busy_reads = busy_after_render;
+    if (fail_spi) fake_esp32_spi_fail_tx_at = fake_esp32_spi_tx_attempts + 1;
+    return true;
+}
+
+static bool start(unsigned timeout = 60000)
+{
+    return native_setup_start(OD_SETUP_SCREEN_CODE, 123456, timeout);
+}
+
+static void drain_dma()
+{
+    CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+    CHECK(!start());
+    native_setup_cancel();
+    if (++waits == 3) dma_is_done = true;
+}
+
+static void hold_lut()
+{
+    if (fake_it8951_refreshes == 2) ++waits;
+    if (fake_it8951_busy_reads) {
+        CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+        CHECK(fake_esp32_pin_level(5) == 1);
+    }
+}
+
+/* Fail the first retry after a busy status. A failed read returns zero data. */
+static void fault_lut()
+{
+    if (fake_it8951_refreshes != 3) return;
+    CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+    fake_esp32_spi_rx_result = ++waits == 1 ? ESP_FAIL : ESP_OK;
+}
+
+static void test_setup()
+{
+    config(OD_CTRL_PARALLEL_M5PAPERS3, 960, 540, false);
+    fail_create = true;
+    CHECK(!start() && native_setup_poll() == NATIVE_SETUP_IDLE);
+    fail_create = false;
+    const int before = fake_fastepd_updates;
+    CHECK(!start(0) && !start(60001));
+    CHECK(start() && !start() && native_setup_poll() == NATIVE_SETUP_PENDING);
+    CHECK(fake_fastepd_updates == before);
+    native_setup_cancel();
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    CHECK(start(1));
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    cancel_render = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    cancel_render = false;
+    short_frame = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    short_frame = false;
+    CHECK(fake_fastepd_updates == before);
+
+    dma_is_done = false;
+    fake_esp32_delay_hook = drain_dma;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits == 3 && fake_fastepd_updates == before + 1);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    fake_reject_dma = true;
+    waits = 0;
+    fake_esp32_delay_hook = drain_dma;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits == 0 && dma_is_done && fake_esp32_pin_level(6) == 1);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    fake_reject_dma = false;
+    fake_fastepd_result = -1;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    fake_fastepd_result = 0;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(!start());
+    native_setup_cancel();
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_COMPLETE);
+    CHECK(native_setup_poll() == NATIVE_SETUP_IDLE);
+    sleep_panel();
+
+    config(0, 64, 16, false);
+    g_desc.cls = OD_CTRL_CLASS_IT8951;
+    auto &d = globalConfig.displays[0];
+    d.cs_pin = 10;
+    d.data_pin = 9;
+    d.clk_pin = 7;
+    d.busy_pin = 13;
+    d.reset_pin = 12;
+    g_desc.en_pin = 5;
+    fake_it8951_enable(10, 5, 64, 16, 0x10000, 16);
+    fake_esp32_delay_hook = release_stuck;
+    waits = 0;
+    fake_esp32_input_level = 0;
+    CHECK(start(250));
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && waits < 200);
+    fake_esp32_input_level = 1;
+    waits = 0;
+    fail_preload = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && waits < 200);
+    fail_preload = false;
+    fake_esp32_spi_rx_result = ESP_OK;
+    fake_esp32_delay_hook = nullptr;
+    fake_it8951_busy_reads = 1000;
+    CHECK(start(500));
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && fake_it8951_busy_reads > 990);
+    fake_it8951_busy_reads = 0;
+    fake_esp32_spi_observe = cancel_row;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_spi_observe = nullptr;
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && rows == 2);
+    CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 1);
+    CHECK(fake_esp32_pin_level(12) == 0 && fake_esp32_pin_level(5) == 0);
+    fake_esp32_spi_observe = observe_display_command;
+    fake_esp32_delay_hook = release_stuck;
+    for (int i = 0; i < 2; ++i) {
+        reject_prefix = i != 0;
+        waits = display_words = 0;
+        CHECK(start(1500));
+        worker(nullptr);
+        CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && waits < 5000);
+        CHECK(display_words == (reject_prefix ? 1u : 10u));
+        CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 1);
+        CHECK(fake_esp32_pin_level(12) == 0 && fake_esp32_pin_level(5) == 0);
+        fake_esp32_input_level = 1;
+        fake_esp32_spi_rx_result = ESP_OK;
+    }
+    fake_esp32_spi_observe = nullptr;
+    fake_esp32_delay_hook = nullptr;
+    g_data[0] = 0x01;
+    fake_esp32_word_count = 0;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_COMPLETE && fake_it8951_refreshes == 1);
+    CHECK(!od_it8951_state_known());
+    CHECK(fake_esp32_word_count <= FAKE_ESP32_WORDS_MAX);
+    for (unsigned i = 0; i < fake_esp32_word_count && i < FAKE_ESP32_WORDS_MAX; ++i)
+        CHECK(fake_esp32_words[i] != 0x0012u); /* MEM_BST_RD_T */
+    native_direct_sleep();
+    fail_spi = true;
+    CHECK(start());
+    worker(nullptr);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && fake_it8951_refreshes == 1);
+    native_direct_sleep();
+    fail_spi = false;
+    waits = 0;
+    busy_after_render = 2000;
+    fake_esp32_delay_hook = hold_lut;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits > 0 && fake_it8951_busy_reads == 0);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    native_direct_sleep();
+    waits = 0;
+    busy_after_render = 1;
+    fake_esp32_delay_hook = fault_lut;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_delay_hook = nullptr;
+    CHECK(waits >= 2 && fake_esp32_spi_rx_result == ESP_OK);
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    native_direct_sleep();
+    reject_prefix = false;
+    cancel_on_mode = true;
+    display_words = 0;
+    fake_esp32_spi_observe = observe_display_command;
+    busy_after_render = 3;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_spi_observe = nullptr;
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    CHECK(fake_it8951_refreshes == 4 && fake_it8951_busy_reads == 0);
+    native_direct_sleep();
+    fake_it8951_disable();
+}
+
 int main(void)
 {
     fake_esp32_reset();
@@ -178,6 +474,8 @@ int main(void)
     test_native_size_works();
     test_panel_changes_with_buffer();
     test_unknown_parallel_panel();
+    test_rejected_rows();
+    test_setup();
     printf("esp32_fastepd: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }
