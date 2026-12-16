@@ -66,6 +66,7 @@ LEGACY_NAMES = {
     "s3-n16r8-extuart": ["esp32-s3-N16R8-extuart"],
     "s3-n32r8": ["esp32-s3-N32R8"],
     "s3-n32r8-extuart": ["esp32-s3-N32R8-extuart"],
+    "s3-n32r8-e1001": [],
     "s3-n8r8": ["esp32-s3-N8R8"],
     "s3-n4r2": ["esp32-s3-N4R2"],
     "s3-n8": [],
@@ -154,6 +155,9 @@ def _drop(d: Path, name: str, why: str) -> None:
 # ---------------------------------------------------------------- fragments ---
 
 def fragment_esp32(d: Path) -> dict:
+    sys.path.insert(0, str(REPO_ROOT / "targets/esp32-idf/tools"))
+    from web_flash_parts import find_partition
+
     boards, artefacts = [], []
     for name in sorted(p.name for p in d.iterdir()):
         if name.startswith("opendisplay-") and "-debug" in name:
@@ -171,6 +175,20 @@ def fragment_esp32(d: Path) -> dict:
         merged = f"opendisplay-{board}-merged.bin"
         if not (d / merged).is_file():
             _fail(f"{board}: update manifest without {merged}")
+
+        # Only the dedicated E1001 install ships odstore. The optional 16 MiB
+        # layout would shrink RAW under an existing release board name.
+        e1001 = board == "s3-n32r8-e1001"
+        table_name = f"opendisplay-{board}-partition-table.bin"
+        if not (d / table_name).is_file():
+            _fail(f"{board}: missing partition table")
+        table = (d / table_name).read_bytes()
+        with (d / merged).open("rb") as image:
+            image.seek(0x8000)
+            if not table or image.read(len(table)) != table:
+                _fail(f"{board}: merged image and partition table disagree")
+        if (find_partition(table, "odstore") is not None) != e1001:
+            _fail(f"{board}: unexpected odstore layout")
 
         install = {
             "name": m.get("name", "OpenDisplay Firmware"),
@@ -199,7 +217,6 @@ def fragment_esp32(d: Path) -> dict:
             _fail(f"{board}: update manifest has no app part")
         artefacts += [
             _artefact(d, merged, board, "merged", offset=0),
-            _artefact(d, upd.name, board, "web-manifest-update"),
             _artefact(d, install_name, board, "web-manifest-install"),
         ]
         usb_install = {"files": [merged], "web_manifest": install_name, "erases_config": True}
@@ -209,16 +226,23 @@ def fragment_esp32(d: Path) -> dict:
         if factory is not None:
             usb_install["factory_config"] = {"offset": int(factory["offset"]),
                                              "size": int(factory["size"])}
+        flows = {
+            "usb-install": usb_install,
+            "ble-ota": {"files": [app], "protocol": "mcumgr-smp",
+                        "erases_config": False, "requires": "device runs 3.x"},
+        }
+        if e1001:
+            # App-only OTA can leave the old RAW base installed. A browser
+            # update cannot check that table before replacing it.
+            _drop(d, upd.name, "E1001 USB update requires a layout check")
+        else:
+            artefacts.append(_artefact(d, upd.name, board, "web-manifest-update"))
+            flows["usb-update"] = {"files": parts, "web_manifest": upd.name,
+                                   "erases_config": False, "requires": "device runs 3.x"}
         boards.append({
             "board": board, "target": "esp32-idf", "chip": chip,
             "legacy_names": LEGACY_NAMES.get(board, []),
-            "flows": {
-                "usb-install": usb_install,
-                "usb-update": {"files": parts, "web_manifest": upd.name,
-                               "erases_config": False, "requires": "device runs 3.x"},
-                "ble-ota": {"files": [app], "protocol": "mcumgr-smp",
-                            "erases_config": False, "requires": "device runs 3.x"},
-            },
+            "flows": flows,
         })
     if not boards:
         _fail("esp32-idf: no opendisplay-<board>-manifest.json in the release directory")

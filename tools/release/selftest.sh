@@ -24,14 +24,25 @@ PY
 }
 
 mk_esp32() {
-  local d="$1" b=c3-n4
+  local d="$1" b="${2:-c3-n4}" family="${3:-ESP32-C3}" factory="${4:-4120576}"
   for k in bootloader partition-table ota-data app merged; do blob "$d/opendisplay-$b-$k.bin" 64; done
+  "$PY" - "$d/opendisplay-$b" "$factory" <<'PY'
+import struct, sys
+prefix, factory = sys.argv[1], int(sys.argv[2])
+table = struct.pack("<HBBII16sI", 0x50AA, 1, 0x40, factory, 8192, b"odfactory", 0)
+if factory > 0x400000:
+    table += struct.pack("<HBBII16sI", 0x50AA, 1, 2, factory - 0x10000, 0x10000, b"odstore", 0)
+open(prefix + "-partition-table.bin", "wb").write(table)
+with open(prefix + "-merged.bin", "r+b") as image:
+    image.seek(0x8000)
+    image.write(table)
+PY
   blob "$d/opendisplay-s3-n16r8-extuart-debug-merged.bin" 16
   cat > "$d/opendisplay-$b-manifest.json" <<EOF
 {"name":"OpenDisplay Firmware","version":"3.0.0","home_assistant_domain":"open_display",
  "new_install_prompt_erase":false,"new_install_improv_wait_time":0,
- "opendisplay":{"factory_config":{"offset":4120576,"size":8192}},
- "builds":[{"chipFamily":"ESP32-C3","parts":[
+ "opendisplay":{"factory_config":{"offset":$factory,"size":8192}},
+ "builds":[{"chipFamily":"$family","parts":[
   {"path":"opendisplay-$b-bootloader.bin","offset":0},
   {"path":"opendisplay-$b-partition-table.bin","offset":32768},
   {"path":"opendisplay-$b-ota-data.bin","offset":57344},
@@ -61,6 +72,7 @@ mk_bg22() {
 
 # --- happy path: three jobs, then one merge ---------------------------------------------
 for t in esp32 nordic bg22; do mkdir -p "${WORK}/$t"; "mk_$t" "${WORK}/$t"; done
+mk_esp32 "${WORK}/esp32" s3-n32r8-e1001 ESP32-S3 $((0x1fee000))
 "$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/esp32" >/dev/null
 "$PY" "$COLLECT" fragment --target nordic-zephyr "${WORK}/nordic" >/dev/null
 "$PY" "$COLLECT" fragment --target efr32bg22-slc "${WORK}/bg22" >/dev/null
@@ -77,12 +89,26 @@ cp "${WORK}"/{esp32,nordic,bg22}/* "${OUT}/"
 [[ -f "${OUT}/opendisplay-c3-n4-install-manifest.json" ]] || fail "no ESP32 install manifest"
 (cd "${OUT}" && sha256sum -c --quiet SHA256SUMS) || fail "SHA256SUMS does not verify"
 "$PY" - "${OUT}/manifest.json" <<'PY' || fail "manifest content"
+from pathlib import Path
 import json, sys
 m = json.load(open(sys.argv[1]))
 assert m["version"] == "3.0.0" and m["tag"] == "v3.0.0", m["version"]
 assert m["signing"] == {"esp32": "unsigned", "mcuboot": "debug-key", "bg22": "unsigned"}, m["signing"]
 b = {x["board"]: x for x in m["boards"]}
-assert set(b) == {"c3-n4", "xiao_nrf52840", "xiao_nrf54l15", "bg22"}, set(b)
+assert set(b) == {"c3-n4", "s3-n32r8-e1001", "xiao_nrf52840", "xiao_nrf54l15", "bg22"}, set(b)
+out = Path(sys.argv[1]).parent
+presets = json.loads((out / "simple_config_presets.json").read_text())
+board = next(x for x in presets["boards"] if x["id"] == "reterminal-e1001")["install"]["board"]
+assert board == "s3-n32r8-e1001"
+flows = b[board]["flows"]
+assert set(flows) == {"usb-install", "ble-ota"}
+assert not (out / f"opendisplay-{board}-manifest.json").exists()
+assert flows["ble-ota"]["files"] == [f"opendisplay-{board}-app.bin"]
+install = flows["usb-install"]
+assert install["factory_config"] == {"offset": 0x1fee000, "size": 8192}
+assert install["erases_config"] is True
+assert json.loads((out / install["web_manifest"]).read_text())["builds"][0]["parts"] == [
+    {"path": f"opendisplay-{board}-merged.bin", "offset": 0}]
 assert b["c3-n4"]["flows"]["usb-update"]["erases_config"] is False
 assert b["c3-n4"]["flows"]["usb-install"]["erases_config"] is True
 assert b["c3-n4"]["flows"]["usb-install"]["factory_config"] == {"offset": 4120576, "size": 8192}
@@ -108,6 +134,12 @@ cmp -s "${OUT}/simple_config_presets.json" "${HERE}/../../presets/generated/simp
   || fail "simple_config_presets.json in the release is not the committed one"
 
 # --- refusals ------------------------------------------------------------------------------
+mkdir "${WORK}/opt-in"
+mk_esp32 "${WORK}/opt-in" s3-n16r8 ESP32-S3 $((0xfee000))
+if "$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/opt-in" >/dev/null 2>&1; then
+  fail "optional 16 MiB odstore layout shipped under a standard board name"
+fi
+
 # A BG22 dev build: RTT linked (symbol in the ELF), or the "bg22-dev" build id in the image.
 for bad in elf-rtt gbl-devid; do
   B="${WORK}/bg22-$bad"; mkdir -p "$B"; mk_bg22 "$B"

@@ -2092,6 +2092,7 @@ endfunction()
 
 od_add_esp32_imgstore_test(od_esp32_imgstore_test)
 add_test(NAME esp32_store_profile COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/esp32_store_profile_test.cmake)
+add_test(NAME esp32_sdkconfig COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/esp32_sdkconfig_test.sh)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
 add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
