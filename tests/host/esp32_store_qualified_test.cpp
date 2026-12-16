@@ -6,6 +6,7 @@
 #include "esp_partition.h"
 #include "fake_fatfs.h"
 #include "od_cardstore.h"
+#include "od_cmd_app.h"
 #include "od_config.h"
 #include "od_flash_app.h"
 #include "esp_mac.h"
@@ -192,7 +193,8 @@ void od_store_display_invalidate(uint8_t, uint64_t) {}
 void od_store_display_invalidate_slot(uint8_t, uint64_t, uint8_t) {}
 void od_store_display_forget_glass(void) {}
 float od_hal_adc_die_temp_c(void) { return -999.0f; }
-bool od_display_from_slot_arm(uint8_t) { return true; }
+static unsigned display_arms;
+bool od_display_from_slot_arm(uint8_t) { ++display_arms; return true; }
 void displayDropPendingSlot() {}
 void ledActionFlash(uint8_t, uint8_t) {}
 void ledActionStop() {}
@@ -861,10 +863,12 @@ extern "C" bool __wrap_od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
     return ctx ? __real_od_store_initialize_authorized(ctx) : owner;
 }
 
-static uint8_t reply[34];
+static uint8_t reply[3 + OD_FLASH_MAX_SLOTS * sizeof(FlashSlotRecord)];
+static uint16_t reply_len;
 od_txq_status_t od_reply(od_tx_reservation_t *, const od_reply_t *, const uint8_t *data, uint16_t len)
 {
     assert(len <= sizeof reply);
+    reply_len = len;
     std::memcpy(reply, data, len);
     return OD_TXQ_OK;
 }
@@ -1300,11 +1304,6 @@ static void device_id(uint8_t (&out)[OD_STORE_MARK_ID_SIZE])
     std::memcpy(out, device_uid, sizeof device_uid);
 }
 
-bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
-{
-    return mark == OD_LEGACY_MARK_UNADOPTED || (mark != OD_LEGACY_MARK_UNPROVEN && was_protected);
-}
-
 /* ADOPT on a card writes exactly one mark naming this device, the CID and the FAT layout, reads it
  * back after a remount, and nothing that deletes images removes it. */
 static void test_card_mark()
@@ -1479,6 +1478,86 @@ static void test_raw_mark()
     fail_read_at = SIZE_MAX;
 }
 
+static void check_legacy_view(const od_cmd_ctx_t &ctx, bool card, uint32_t digest)
+{
+    const auto info = snapshot(card ? OD_STORE_ESP_SOCKET_ID : raw_id);
+    assert(od_cmd_app_flash_info(&ctx, {}) == OD_CMD_OK);
+    assert(reply_len == 2u + sizeof(FlashInfoResponse) + card);
+    assert(reply[0] == RESP_ACK && reply[1] == CMD_FLASH_INFO && reply[2] == 1u);
+    assert(reply[3] == info.slot_count && (!card || reply[12] == OD_FLASH_BACKEND_SD_CARD));
+
+    assert(od_cmd_app_flash_list(&ctx, {}) == OD_CMD_OK);
+    assert(reply[0] == RESP_ACK && reply[1] == CMD_FLASH_LIST && reply[2] >= 2u);
+    assert(reply_len == 3u + reply[2] * sizeof(FlashSlotRecord));
+    for (unsigned i = 0; i < 2; ++i) {
+        FlashSlotRecord record;
+        std::memcpy(&record, reply + 3 + i * sizeof record, sizeof record);
+        assert(record.index == i && record.state == (digest ? OD_SLOT_VALID : OD_SLOT_FREE));
+        assert(record.digest == digest);
+    }
+}
+
+static void test_legacy_selection()
+{
+    const uint8_t other[] = {0x12, 0x34};
+    const uint32_t raw_crc = od_imgstore_crc32(0, frame, sizeof frame);
+    const uint32_t card_crc = od_imgstore_crc32(0, other, sizeof other);
+    od_cmd_ctx_t ctx = {};
+    ctx.rp.origin = OD_ORIGIN_BLE;
+    ctx.rp.tag = owner_tag;
+    const uint8_t slot = 0, all = FLASH_ERASE_ALL;
+
+    for (bool card : {true, false}) {
+        fresh(true);
+        adopt(raw_id);
+        adopt(OD_STORE_ESP_SOCKET_ID);
+        for (uint8_t i = 0; i < 2; ++i) {
+            assert(write_slot(raw_id, i) == 0u);
+            assert(write_slot(OD_STORE_ESP_SOCKET_ID, i, other) == 0u);
+        }
+        const std::vector<uint8_t> raw(flash, flash + sizeof flash);
+        const auto files = card_a.files;
+        const auto mark = mark_file(card_a).data;
+
+        ctx.was_protected = true;
+        fake_fatfs::inserted = nullptr;
+        assert(od_cmd_app_flash_info(&ctx, {}) == OD_CMD_OK);
+        assert(reply_len == 13u && reply[0] == RESP_ACK && reply[1] == CMD_FLASH_INFO);
+        assert(reply[2] == 0u && reply[12] == OD_FLASH_BACKEND_SD_CARD);
+        assert(od_cmd_app_flash_list(&ctx, {}) == OD_CMD_NACK);
+        assert(reply_len == 2u && reply[0] == RESP_NACK && reply[1] == CMD_FLASH_LIST);
+        assert(od_cmd_app_flash_display(&ctx, od_span_make(&slot, 1)) == OD_CMD_NACK);
+        assert(reply_len == 2u && reply[0] == RESP_NACK && reply[1] == CMD_FLASH_DISPLAY);
+        assert(display_arms == 0u);
+        assert(od_cmd_app_flash_erase(&ctx, od_span_make(&all, 1)) == OD_CMD_NACK);
+        assert(reply_len == 2u && reply[0] == RESP_NACK && reply[1] == CMD_FLASH_ERASE);
+        assert(std::equal(raw.begin(), raw.end(), flash));
+        fake_fatfs::inserted = &card_a;
+
+        reload(card);
+        check_legacy_view(ctx, card, card ? card_crc : raw_crc);
+        ctx.was_protected = false;
+        assert(od_cmd_app_flash_erase(&ctx, od_span_make(&all, 1)) == OD_CMD_OK);
+        assert(reply_len == 3u && reply[0] == RESP_ACK && reply[1] == CMD_FLASH_ERASE);
+        assert(reply[2] == RESP_AUTH_REQUIRED);
+        assert(std::equal(raw.begin(), raw.end(), flash) && same_files(card_a.files, files));
+
+        ctx.was_protected = true;
+        assert(od_cmd_app_flash_erase(&ctx, od_span_make(&all, 1)) == OD_CMD_OK);
+        assert(reply_len == 3u && reply[0] == RESP_ACK && reply[1] == CMD_FLASH_ERASE && reply[2] == all);
+        check_legacy_view(ctx, card, 0u);
+        assert(std::equal(raw.begin(), raw.begin() + sector_size, flash));
+        assert(mark_file(card_a).data == mark);
+        if (card) {
+            assert(managed_files(card_a) == 0u && std::equal(raw.begin(), raw.end(), flash));
+        } else {
+            assert(same_files(card_a.files, files));
+        }
+        reload(!card);
+        check_legacy_view(ctx, !card, card ? raw_crc : card_crc);
+    }
+}
+
 /* A mark-only read error leaves the compatible card visible for read-only inventory. */
 static void test_legacy_mark()
 {
@@ -1565,6 +1644,7 @@ int main(int argc, char **argv)
     else if (name == "replace_guards") test_replace_guards();
     else if (name == "card_mark") test_card_mark();
     else if (name == "raw_mark") test_raw_mark();
+    else if (name == "legacy_selection") test_legacy_selection();
     else if (name == "legacy_mark") test_legacy_mark();
     else if (name == "factory_reset") test_factory_reset();
     else if (name == "publish_waits") test_publish_waits();
