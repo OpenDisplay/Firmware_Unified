@@ -879,7 +879,7 @@ bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
 }
 #endif
 
-int main(void)
+int main(int argc, char **argv)
 {
     od_reply_t rp = { .origin = OD_ORIGIN_BLE };
     uint8_t index = 3u;
@@ -887,6 +887,18 @@ int main(void)
     const od_span_t empty = od_span_make(NULL, 0u);
     const od_span_t invalid = od_span_make(NULL, 1u);
     const od_hal_spi_pins_t pins = { 0 };
+
+#if OD_CAP_STORE_INITIALIZE
+    if (argc == 2 && strcmp(argv[1], "--initialize-capacity") == 0) {
+        rp.tag = od_pipe_conn_gen();
+        test_initialize_capacity(rp);
+        return OD_CHECK_REPORT("INITIALIZE binding capacity");
+    }
+#endif
+    if (argc != 1) {
+        fprintf(stderr, "Unexpected argument: %s\n", argv[1]);
+        return 1;
+    }
 
     memset(s_nor, 0xFF, sizeof s_nor);
 #if OD_TEST_NORDIC
