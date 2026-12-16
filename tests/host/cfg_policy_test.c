@@ -399,9 +399,26 @@ static void test_branches(void)
     CHECK(last && last->reserved[0] == OD_SEC27_AT_REST_SEC2);
     put_key(OD_SEC2_ORIGIN_CLAIMED, 1, K1);
     boot();
+    g_nvs_fail = 0;
     od_cfg_policy_rest_sync();
     CHECK(stored(got) == gn && memcmp(got, b, gn) == 0);
+    g_nvs_fail = 1;
+    od_cfg_policy_rest_sync();
+    CHECK(stored(got) == gn && g_nvs_fail == 0);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t *body = got + 5 + 66 * i;
+        CHECK(body[0] && body[21] == OD_SEC27_AT_REST_SEC2);
+        CHECK(memcmp(body + 1, got + 6, 16) == 0);
+    }
+    CHECK(memcmp(got + 3 + 5 * 66, b + 3 + 5 * 66, 162) == 0);
+    g_nvs_fail = -1;
     CHECK(save(b, gn) == OD_ERR_CONFIG_WRITE_FAILED);
+    CHECK(od_cfg_policy_scrub() && stored(got) == gn);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t *body = got + 5 + 66 * i;
+        CHECK(!body[0] && !body[21] && memcmp(body + 1, (uint8_t[16]){0}, 16) == 0);
+    }
+    CHECK(got[5 + 5 * 66] == 'N' && !got[5 + 5 * 66 + 32]);
     pk[n++] = 0;
     gn = frame_blob(pk, n, b);
     store_blob(b, gn);

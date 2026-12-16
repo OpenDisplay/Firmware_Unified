@@ -82,7 +82,7 @@ struct scan {
     bool           third_party;     /* a 0x02 with OD_FW_FLAG_THIRD_PARTY */
 };
 
-enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB, SCAN_STORED, SCAN_REPAIR };
+enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB, SCAN_STORED };
 
 static bool any_nonzero(const uint8_t *p, uint32_t n)
 {
@@ -223,9 +223,9 @@ static bool scan_blob(uint8_t *blob, uint32_t len, struct scan *sc, enum scan_mo
     sc->last_end = OD_CFG_TLV_HEADER_LEN;
     r = od_config_tlv_walk(od_span_make(blob, len), scan_cb, sc, NULL, &unknown);
     if (r != OD_CFG_TLV_OK || unknown) return false;
-    if (sc->too_many_27 && mode != SCAN_RECORD && mode != SCAN_STORED) return false;
+    if (sc->too_many_27 && mode == SCAN_CHECK) return false;
     /* The walker consumes burned legacy packets without a callback. */
-    if (mode == SCAN_RECORD || mode == SCAN_STORED || mode == SCAN_REPAIR) {
+    if (mode != SCAN_CHECK) {
         const uint32_t end = len - OD_CFG_TLV_CRC_LEN;
         while (sc->last_end < end) {
             if (end - sc->last_end < 2u) return false;
@@ -597,6 +597,25 @@ bool od_cfg_policy_zero_stale_key(void)
 
 /* ------------------------------------------------- scrub and 0x27 at rest (od_sec2) --- */
 
+/* A validated stored record can have more singletons than admission
+ * accepts. Rewrite all of them in the workspace before one atomic save. */
+static bool rewrite_27(void *ctx, uint8_t id, od_span_t body)
+{
+    if (id != 0x27u) return true;
+    if (body.n != S27_LEN) return false;
+    uint8_t *packet = (uint8_t *)(uintptr_t)body.p;
+    if (!ctx) {
+        unclaimed_form(packet);
+        return true;
+    }
+    uint8_t before[S27_LEN];
+    memcpy(before, body.p, sizeof before);
+    bool ok = at_rest(packet, od_sec2_app_security());
+    if (ok && memcmp(before, body.p, sizeof before) != 0) *(bool *)ctx = true;
+    memset(before, 0, sizeof before);
+    return ok;
+}
+
 bool od_cfg_policy_scrub(void)
 {
     uint8_t *ws;
@@ -605,7 +624,6 @@ bool od_cfg_policy_scrub(void)
     uint32_t len;
     struct scan sc;
     bool crc_was_ok;
-    uint8_t i;
 
     if (!load_ws(&ws, &cap, &blob, &len)) {
         uint8_t probe;
@@ -624,9 +642,8 @@ bool od_cfg_policy_scrub(void)
          * so the record goes whole (it may hold a secret the walk never reached). */
         return od_config_store_clear() == OD_CONFIG_STORE_OK && od_claim_app_scrub_extras();
     }
-    for (i = 0u; i < sc.n27; ++i) {
-        unclaimed_form(sc.p27[i]);
-    }
+    if (sc.n27 && od_config_tlv_walk(od_span_make(blob, len), rewrite_27, NULL, NULL, NULL) != OD_CFG_TLV_OK)
+        return false;
     if (crc_was_ok) {
         crc_put(blob, len);
     }
@@ -644,10 +661,8 @@ void od_cfg_policy_rest_sync(void)
     uint32_t cap;
     uint32_t len;
     struct scan sc;
-    uint8_t before[S27_LEN];
     bool changed = false;
     bool crc_was_ok;
-    uint8_t i;
 
     if (od_sec2_state() != OD_SEC2_CLAIMED) {
         return;
@@ -665,19 +680,14 @@ void od_cfg_policy_rest_sync(void)
         }
         return;
     }
-    if (!scan_blob(blob, len, &sc, SCAN_REPAIR)) {
+    if (!scan_blob(blob, len, &sc, SCAN_STORED)) {
         return;   /* a record this firmware cannot walk is not rewritten in place */
     }
     crc_was_ok = crc_ok(blob, len);
-    for (i = 0u; i < sc.n27; ++i) {
-        memcpy(before, sc.p27[i], S27_LEN);
-        (void)at_rest(sc.p27[i], od_sec2_app_security());
-        if (memcmp(before, sc.p27[i], S27_LEN) != 0) {
-            changed = true;
-        }
-    }
-    memset(before, 0, sizeof before);
-    if (sc.n27 == 0u) {
+    if (sc.n27) {
+        if (od_config_tlv_walk(od_span_make(blob, len), rewrite_27, &changed, NULL, NULL) != OD_CFG_TLV_OK)
+            return;
+    } else {
         uint8_t body[S27_LEN];
         const uint32_t at = sc.insert_at != 0u ? sc.insert_at : len - OD_CFG_TLV_CRC_LEN;
 
