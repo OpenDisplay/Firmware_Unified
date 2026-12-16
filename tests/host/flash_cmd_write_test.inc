@@ -54,10 +54,7 @@ static bool write_fixture_slot(uint8_t index, od_store_slot_t *out)
     const write_slot_t *slot = leased_slot(index);
 #if OD_IMGSTORE_GROUPS
     if (s_write_leased == 7u) {
-        od_flash_store_wake();
-        const bool ok = od_store_slot(index, out);
-        od_flash_store_sleep();
-        return ok;
+        return grouped_raw_slot(index, out);
     }
 #endif
     *out = (od_store_slot_t){ .state = slot->state };
@@ -275,17 +272,22 @@ static void expect_plain(const uint8_t *expected, size_t len)
           memcmp(s_reply + OD_SEC2_D2H_OVERHEAD, expected, len) == 0);
 }
 
-static void send_direct_frame(const od_reply_t *rp, bool expect_commit)
+static void send_direct_payload(const od_reply_t *rp, od_span_t payload, bool expect_commit)
 {
     const od_span_t empty = od_span_make(NULL, 0u);
     s_reply_calls = 0u;
-    CHECK(run(od_xfer_data, rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    CHECK(run(od_xfer_data, rp, payload) == OD_CMD_OK);
     expect_plain((const uint8_t[]){ RESP_ACK, 0x71u }, 2u);
     s_reply_calls = 0u;
     CHECK(run(od_xfer_end, rp, empty) == OD_CMD_OK);
     CHECK(s_reply_calls == 2u);
     expect_plain((const uint8_t[]){ RESP_ACK, expect_commit ? 0x73u : 0x74u }, 2u);
     CHECK(!od_xfer_active() && !od_store_write_active() && !s_write_held);
+}
+
+static void send_direct_frame(const od_reply_t *rp, bool expect_commit)
+{
+    send_direct_payload(rp, od_span_make(s_frame, sizeof s_frame), expect_commit);
 }
 
 /* DATA and an END whose ACK is the last reply: the completion is not sent. */
@@ -321,7 +323,7 @@ static void unpublish_slot(uint8_t index)
 }
 
 #if OD_IMGSTORE_GROUPS
-static void prepare_raw_group(void)
+static uint32_t prepare_raw_group(void)
 {
     const uint8_t pixels[] = { 0xA5u, 0x27u, 0x55u, 0xAAu };
     const od_imgstore_group_t group = {
@@ -351,6 +353,7 @@ static void prepare_raw_group(void)
     CHECK(od_imgstore_group_inspect(2u, NULL) == OD_IMGSTORE_GROUP_HEAD);
     CHECK(od_imgstore_group_inspect(3u, NULL) == OD_IMGSTORE_GROUP_MEMBER);
     od_flash_store_sleep();
+    return group.digest;
 }
 #endif
 
@@ -398,7 +401,7 @@ static void test_store_write(od_reply_t rp)
     s_write_slots[0][3] = (write_slot_t){ .state = 0xF8u, .role = 2u };
     s_write_slots[1][3] = (write_slot_t){ .state = OD_SLOT_BAD };
 #if OD_IMGSTORE_GROUPS
-    prepare_raw_group();
+    const uint32_t group_digest = prepare_raw_group();
 #endif
     memcpy(nor_before, s_nor, sizeof nor_before);
     const unsigned nor_programs = s_program_attempts, nor_erases = s_erase_attempts;
@@ -622,15 +625,22 @@ static void test_store_write(od_reply_t rp)
         const uint8_t slot = protected_slots[i];
         CHECK(run(od_cmd_app_flash_preload, &rp, od_span_make(&slot, 1u)) == OD_CMD_NACK);
         CHECK(!od_cmd_flash_has_arm(&rp));
-        od_store_slot_t observed;
-        od_flash_store_wake();
-        CHECK(od_store_slot(slot, &observed));
-        od_flash_store_sleep();
-        CHECK(observed.state == (slot == 3u ? OD_FLASH_SLOT_MEMBER : OD_SLOT_BAD));
+        uint8_t list[] = { 0u, 0x58u, OD_STORE_SLOT_LIST, 7u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                           slot, 1u };
+        memcpy(list + 4u, raw_token, sizeof raw_token);
+        CHECK(send_store(&rp, true, od_span_make(list, sizeof list)) == OD_CMD_OK);
+        const uint8_t *reply = s_reply + OD_SEC2_D2H_OVERHEAD;
+        CHECK(s_reply_calls == 1u && s_reply_len == OD_SEC2_D2H_OVERHEAD + sizeof list + 6u);
+        CHECK(memcmp(reply, list, sizeof list) == 0);
+        const uint8_t *row = reply + sizeof list;
+        CHECK(row[0] == slot && row[1] == (slot == 3u ? OD_FLASH_SLOT_MEMBER : OD_SLOT_BAD));
+        const uint32_t digest = (uint32_t)row[2] | (uint32_t)row[3] << 8u |
+                                (uint32_t)row[4] << 16u | (uint32_t)row[5] << 24u;
+        CHECK(digest == (slot == 2u ? group_digest : 0u));
         request = write_request(7u, raw_token, slot, OD_STORE_GUARD_EMPTY, 0u,
                                 CMD_DIRECT_WRITE_START, NULL, 0u);
         refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
-        request = write_request(7u, raw_token, slot, OD_STORE_GUARD_EXACT, observed.digest,
+        request = write_request(7u, raw_token, slot, OD_STORE_GUARD_EXACT, digest,
                                 CMD_DIRECT_WRITE_START, NULL, 0u);
         refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
     }
@@ -763,6 +773,19 @@ static void test_store_write(od_reply_t rp)
     send_direct_frame(&rp, true);
     CHECK(s_write_media[1] == 0u);
 
+    CASE("compressed Direct inflates into the selected adopted store");
+    /* PIPE sequence zero followed by the zlib stream shared with Direct. */
+    const uint8_t compressed[] = { 0u, 0x18u, 0x95u, 0x5bu, 0xaau, 0x0eu, 0x00u,
+                                   0x01u, 0x73u, 0x00u, 0xcdu };
+    s_cfg.displays[0].transmission_modes = OD_TRANSMISSION_MODE_STREAMING_DECOMPRESSION;
+    request = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
+                            CMD_DIRECT_WRITE_START, size_only, sizeof size_only);
+    accept_write(&rp, &request, NULL, 0u);
+    send_direct_payload(&rp, od_span_make(compressed + 1u, sizeof compressed - 1u), true);
+    CHECK(s_write_slots[0][1].state == OD_SLOT_VALID && s_write_media[1] == 0u);
+    CHECK(memcmp(s_write_slots[0][1].bytes, s_frame, sizeof s_frame) == 0);
+    s_cfg.displays[0].transmission_modes = 0u;
+
     CASE("PIPE into the peer store uses the ordinary projection and its own medium only");
     const unsigned raw_media = s_write_media[0];
     /* The canonical write_pipe vector's negotiated START ACK body. */
@@ -779,8 +802,6 @@ static void test_store_write(od_reply_t rp)
     CHECK(!od_xfer_active() && !s_write_held);
 
     CASE("compressed PIPE inflates into the bound store");
-    const uint8_t compressed[] = { 0u, 0x18u, 0x95u, 0x5bu, 0xaau, 0x0eu, 0x00u,
-                                   0x01u, 0x73u, 0x00u, 0xcdu };
     pipe_body[1] = PIPE_FLAG_COMPRESSED;
     request = write_request(0xFEu, peer_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_PIPE_WRITE_START,
                             pipe_body, sizeof pipe_body);

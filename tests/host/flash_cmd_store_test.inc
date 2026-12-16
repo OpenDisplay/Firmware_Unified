@@ -21,9 +21,12 @@ static bool s_inventory_claim_mode;
 static uint8_t s_inventory_session_generation;
 static uint32_t s_inventory_now_ms;
 static uint8_t s_inventory_snapshot_error, s_inventory_open_error, s_inventory_close_error;
-static uint8_t s_inventory_read_error_index;
+static uint8_t s_inventory_read_error_index = UINT8_MAX;
 static unsigned s_inventory_snapshots, s_inventory_opens, s_inventory_closes, s_inventory_reads;
 static bool s_inventory_open;
+#if OD_CAP_STORE_DISPLAY || (OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS)
+static uint8_t s_inventory_open_id;
+#endif
 #if OD_CAP_STORE_ADOPT
 static od_store_inventory_snapshot_t s_inventory_sd = {
     .location = OD_STORE_LOCATION_REMOVABLE, .state = OD_STORE_STATE_ABSENT,
@@ -41,7 +44,6 @@ static uint8_t s_inventory_sd_image[3][512] = {
 enum { DISPLAY_TEST_SLOT = 5u, DISPLAY_TEST_REQUEST_SIZE = 21u };
 static bool s_display_fixture;
 static od_store_inventory_snapshot_t s_inventory_peer;
-static uint8_t s_inventory_open_id;
 static uint8_t s_display_detail_role, s_display_detail_availability;
 static uint8_t s_display_detail_passes = 1u;
 static uint32_t s_display_detail_fingerprint;
@@ -140,6 +142,9 @@ uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *binding,
 uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
     ++s_inventory_opens;
+#if OD_CAP_STORE_DISPLAY || (OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS)
+    s_inventory_open_id = binding->id;
+#endif
 #if OD_CAP_STORE_ADOPT
     if (binding->id == 2u) {
         CHECK(!s_inventory_open && proof == s_inventory_sd.proof);
@@ -152,7 +157,6 @@ uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t 
     if (s_display_fixture) {
         CHECK(!s_inventory_open && (binding->id == 7u || binding->id == 0xFEu));
         CHECK(proof == (binding->id == 7u ? s_inventory_raw.proof : s_inventory_peer.proof));
-        s_inventory_open_id = binding->id;
     } else
 #endif
     {
@@ -172,6 +176,16 @@ uint8_t od_store_inventory_app_close(void)
 #endif
     return s_inventory_close_error;
 }
+
+#if OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS
+static bool grouped_raw_slot(uint8_t index, od_store_slot_t *out)
+{
+    od_flash_store_wake();
+    const bool ok = od_store_slot(index, out);
+    od_flash_store_sleep();
+    return ok;
+}
+#endif
 
 bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 {
@@ -208,6 +222,11 @@ bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
             .width = 8u, .height = 2u, .colour_scheme = OD_COLOR_SCHEME_MONO, .payload_len = 2u,
         };
         return true;
+    }
+#endif
+#if OD_CAP_STORE_WRITE && OD_IMGSTORE_GROUPS
+    if (s_inventory_open_id == 7u) {
+        return grouped_raw_slot(index, out);
     }
 #endif
     if (index == 238u) {
