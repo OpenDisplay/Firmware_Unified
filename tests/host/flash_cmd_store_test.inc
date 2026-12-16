@@ -462,6 +462,13 @@ static void test_store_inventory(od_reply_t rp)
     const unsigned reloads = s_reloads, wakes = s_wakes;
     const od_span_t empty = od_span_make(NULL, 0u);
 
+    CASE("LIST returns an empty terminal page for an empty registry");
+    CHECK(od_store_registry_init(&s_inventory_registry, NULL, 0u, OD_STORE_ID_NONE));
+    STORE_EXCHANGE("\x00\x58\x01\x00\x20", "\x00\x58\x01" STORE_TEST_CAPS "\xFF\x00");
+    CHECK(s_inventory_snapshots == 0u && s_inventory_opens == 0u);
+    CHECK(s_erase_attempts == erases && s_program_attempts == programs && s_wakes == wakes);
+    CHECK(s_saves == saves && s_reloads == reloads);
+
     CASE("canonical enumeration sorts configured IDs");
     CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
                                 sizeof s_inventory_bindings / sizeof s_inventory_bindings[0], 2u));
