@@ -296,7 +296,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
 | 0x0050 | AUTHENTICATE (v1) | `[00][50][03]` NOT_CONFIG | `[00][50][05]` V2_REQUIRED | `[00][50][05]` (plaintext; no teardown) | `[00][50][05]` | the v1 machine is deleted |
 | 0x0051 | ENTER_DFU | **FC** CLAIM_FIRST, and every DFU transport is refused (§ 6.1) | FE | sealed | FE | |
 | 0x0052 | POWER_OFF | open | FE | sealed | FE | |
-| 0x0053 | DEEP_SLEEP | open | FE | sealed | FE | |
+| 0x0053 | DEEP_SLEEP | open | FE | sealed | FE | ESP32 returns BUSY (`FF 53 0C`) for both short and extended requests while claim history or unresolved storage requires the clock. The device stays awake and leaves the sleep cycle unchanged. |
 | 0x0054 | SEC_STATUS | open | open | **plaintext** | open | |
 | 0x0056 | SEC_AUTH | NOT_CLAIMED | open (handshake) | open; a HELLO tears the live session down (§ 9.6) | LOCKED | BLE only |
 | 0x0057 | SEC_KEY | NOT_CLAIMED (4-byte error) | FE | sealed | FE | rotation / unclaim, BLE only |
