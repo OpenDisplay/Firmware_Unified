@@ -184,6 +184,12 @@ static void test_rejected_rows()
     for (int path = 0; path < 4; ++path) {
         const int backups = fake_backups;
         const int fast = fake_fast_updates;
+        static unsigned rejected_waits;
+        rejected_waits = 0;
+        fake_esp32_delay_hook = [] {
+            ++rejected_waits;
+            dma_is_done = true;
+        };
         fake_reject_dma = true;
         if (path == 0) {
             fastepd_full_update();
@@ -195,6 +201,8 @@ static void test_rejected_rows()
             CHECK(!fastepd_partial_refresh(1));
         }
         CHECK(!fastepd_wait_refresh(1) && fake_backups == backups);
+        fake_esp32_delay_hook = nullptr;
+        CHECK(rejected_waits == 0 && dma_is_done && fake_esp32_pin_level(6) == 1);
         CHECK(fake_fast_updates == fast + (path >= 2));
         fake_reject_dma = false;
         sleep_panel();
