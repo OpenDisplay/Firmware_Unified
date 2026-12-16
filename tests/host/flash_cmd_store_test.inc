@@ -312,6 +312,12 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     static uint8_t calls;
     const uint8_t seed[] = { 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x88u };
 
+#if OD_CAP_SLIDESHOW
+    if (len == sizeof(uint32_t)) {
+        memset(buf, 0, len); /* Pick the first eligible slot. */
+        return OD_HAL_CRYPTO_OK;
+    }
+#endif
     CHECK(len == sizeof seed);
     if (len != sizeof seed) {
         return OD_HAL_CRYPTO_ERROR;

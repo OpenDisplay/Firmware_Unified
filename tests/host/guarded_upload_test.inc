@@ -205,6 +205,7 @@ static unsigned upload_observations, upload_refreshes;
 void od_slideshow_observe_slot(uint8_t slot, const od_store_slot_t *metadata)
 { (void)slot; (void)metadata; ++upload_observations; }
 void od_slideshow_slot_changed(uint8_t slot) { (void)slot; }
+void od_slideshow_slot_erased(uint8_t slot) { (void)slot; }
 void od_slideshow_media_changed(void) { }
 void od_slideshow_reset(void) { }
 void od_slideshow_note_slot(uint8_t slot) { (void)slot; }
