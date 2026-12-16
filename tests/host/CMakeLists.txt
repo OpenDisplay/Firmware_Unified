@@ -701,6 +701,10 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
     # flash_cmd_nordic links the real opendisplay_display.c and needs --gc-sections to drop unused code.
     target_link_options(${flash_test} PRIVATE -Wl,--gc-sections)
     add_test(NAME flash_cmd_${target} COMMAND ${flash_test})
+    if(target STREQUAL "nordic_recovery")
+        # The process-wide binding counter cannot issue new tokens after this case.
+        add_test(NAME flash_cmd_initialize_capacity COMMAND ${flash_test} --initialize-capacity)
+    endif()
 endforeach()
 
 add_executable(od_nor_record_test nor_record_test.c ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
@@ -2302,6 +2306,7 @@ add_test(NAME esp32_imgstore_coexistence COMMAND od_esp32_imgstore_coexistence_t
 add_test(NAME esp32_cardstore_coexistence COMMAND od_esp32_cardstore_coexistence_test coexistence)
 
 add_executable(od_esp32_store_qualified_test esp32_store_qualified_test.cpp fake_esp32/fake_fatfs.cpp
+    ../../shared/core/od_cmd_flash.c
     ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
     ../../targets/esp32-idf/src/od_cardstore.cpp
     ../../targets/esp32-idf/src/od_store_esp.cpp
@@ -2332,7 +2337,7 @@ target_compile_definitions(od_esp32_store_qualified_test PRIVATE
 target_link_options(od_esp32_store_qualified_test PRIVATE -Wl,--wrap=od_store_initialize_authorized)
 target_link_libraries(od_esp32_store_qualified_test od_shared)
 foreach(qualified_test IN ITEMS inventory scoped card_files card_swap replace_guards card_mark raw_mark
-                               legacy_mark factory_reset publish_waits handoff_identity panel_owns_bus
+                               legacy_mark legacy_selection factory_reset publish_waits handoff_identity panel_owns_bus
                                reformat raw_states raw_initialize raw_scrub raw_wire raw_refusal raw_cuts handoff_removal raw_erase_busy socket_config panel_warm)
     add_test(NAME esp32_store_qualified_${qualified_test}
              COMMAND od_esp32_store_qualified_test ${qualified_test})

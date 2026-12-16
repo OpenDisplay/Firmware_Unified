@@ -307,6 +307,8 @@ bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
     return true;
 }
 
+static bool s_seed_penultimate_token;
+
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
     static uint8_t calls;
@@ -321,6 +323,12 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     CHECK(len == sizeof seed);
     if (len != sizeof seed) {
         return OD_HAL_CRYPTO_ERROR;
+    }
+    if (s_seed_penultimate_token) {
+        memset(buf, 0xFF, len);
+        buf[0] = 0xFEu;
+        s_seed_penultimate_token = false;
+        return OD_HAL_CRYPTO_OK;
     }
     memcpy(buf, seed, len);
     buf[len - 1u] ^= calls++; /* the first draw keeps the seed; later ones (mark nonces) differ */

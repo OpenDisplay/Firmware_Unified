@@ -822,6 +822,56 @@ static void u5_open_failures(void)
     CHECK(show(OD_STORE_NORDIC_CARRIER_ID, pc, 3u, crc));
 }
 
+static void u5_close_failures(void)
+{
+    const uint8_t id = OD_STORE_NORDIC_CARRIER_ID;
+    const uint8_t peer = OD_STORE_NORDIC_MODULE_ID;
+    od_store_inventory_snapshot_t s;
+    od_store_erase_lease_t lease;
+    od_store_slot_t slot;
+    uint32_t module_crc, crc;
+
+    board();
+    const uint64_t pm = adopt(peer);
+    uint64_t pc = adopt(id);
+    CHECK(pm != 0u && pc != 0u);
+    CHECK(upload(peer, pm, 1u, 0x42u, CUT_NONE, -1, &module_crc));
+    CHECK(upload(id, pc, 1u, 0x61u, CUT_NONE, -1, &crc));
+    reset_counts();
+    keep();
+
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (i == 0u) {
+            CASE("U5 busy at inventory close retires only the carrier proof");
+            CHECK(od_store_inventory_app_open(binding(id), pc) == 0u);
+            CHECK(od_store_inventory_app_slot(1u, &slot) && slot.state == OD_SLOT_VALID &&
+                  slot.digest == crc);
+            u5_busy = true;
+            CHECK(od_store_inventory_app_close() == OD_ERR_STORE_IO);
+        } else {
+            CASE("U5 busy at erase lease release retires only the carrier proof");
+            CHECK(od_store_erase_app_open(binding(id), pc, &lease) == 0u);
+            CHECK(od_store_erase_app_check(binding(id), 1u) == 0u);
+            u5_busy = true;
+            CHECK(od_store_erase_app_finish(binding(id)) == OD_ERR_STORE_IO);
+        }
+        CHECK(od_carrier_nor_state() == OD_CARRIER_NOR_IN_RECOVERY && rail_on);
+        CHECK(od_store_inventory_app_open(binding(id), pc) == OD_ERR_STORE_STALE);
+        CHECK(snap(id, &s) == OD_ERR_STORE_BUSY);
+        u5_busy = false;
+        od_carrier_nor_service();
+        CHECK(od_carrier_nor_state() == OD_CARRIER_NOR_CLOSED && !rail_on);
+        CHECK(od_store_inventory_app_open(binding(id), pc) == OD_ERR_STORE_STALE);
+        CHECK(snap(id, &s) == 0u && s.state == OD_STORE_STATE_AVAILABLE &&
+              s.proof != 0u && s.proof != pc);
+        pc = s.proof;
+        CHECK(slot_of(id, pc, 1u, &slot) && slot.state == OD_SLOT_VALID && slot.digest == crc);
+        CHECK(slot_of(peer, pm, 1u, &slot) && slot.state == OD_SLOT_VALID &&
+              slot.digest == module_crc);
+        CHECK(module_untouched() && mod_mutations == 0u && u5_untouched() && isolated());
+    }
+}
+
 static void erases(void)
 {
     od_store_slot_t s;
@@ -1134,6 +1184,7 @@ int main(void)
     legacy_between_u5_writes();
     continuity_failures();
     u5_open_failures();
+    u5_close_failures();
     erases();
     displays();
     factory_reset();
