@@ -323,10 +323,7 @@ if(OD_FASTEPD_ENABLED)
         PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_INC_DIR}")
 endif()
 
-# READ_IDENT reports the release board (the release manifest's boards[].board), which is
-# OD_BOARD. A -debug board is the same hardware, so it reports that board and a host update moves
-# it to the release image.
-string(REGEX REPLACE "-debug$" "" OD_IDENT_BOARD "${OD_BOARD}")
+include("${CMAKE_CURRENT_LIST_DIR}/../board_identity.cmake")
 if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
     message(FATAL_ERROR "od: board name '${OD_IDENT_BOARD}' is not [a-z0-9_-]+ (READ_IDENT)")
 endif()

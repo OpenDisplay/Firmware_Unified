@@ -327,6 +327,9 @@ first install and check the detected capacity.
 ./build.sh s3-n32r8-extuart-debug
 ```
 
+This bench build reports `s3-n32r8-e1001` via `READ_IDENT`. The
+`s3-n32r8-extuart` release remains the Sticky image.
+
 The default table for this bench build has 2.5 MiB OTA slots at `0x10000`
 and `0x290000`, RAW at `0x510000` and a separate 64 KiB `odstore` partition.
 The firmware uses the installed table and the actual inactive OTA slot
