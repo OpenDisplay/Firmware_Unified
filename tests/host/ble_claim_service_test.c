@@ -1,0 +1,284 @@
+#include "od_ble_claim_service.h"
+#include "od_claim_app.h"
+#include "od_sec2_app.h"
+#include "od_sec2.h"
+#include "od_dispatch.h"
+#include "od_xfer.h"
+#include "od_hal_crypto.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "Claim service check failed at line %d: %s\n", __LINE__, #expr); \
+    exit(EXIT_FAILURE); \
+} } while (0)
+
+struct vector {
+    const char *uid, *H, *D, *digits, *y, *w, *pA, *pB, *Ke, *AAD, *cA, *cB;
+    const char *J, *owner, *kc, *kr, *U, *V;
+    uint32_t T, remaining_ms;
+    uint16_t draw_ms, S;
+    uint8_t a;
+};
+#include "claim_vectors.inc"
+
+static void decode(uint8_t *out, size_t n, const char *hex)
+{
+    CHECK(strlen(hex) == n * 2);
+    for (size_t i = 0; i < n; ++i)
+        CHECK(sscanf(hex + i * 2, "%2hhx", out + i) == 1);
+}
+
+static void match(const uint8_t *out, size_t n, const char *hex)
+{
+    uint8_t expected[65];
+    CHECK(n <= sizeof expected);
+    decode(expected, n, hex);
+    CHECK(memcmp(out, expected, n) == 0);
+}
+
+static struct od_bc_service service;
+static struct od_bc_peer peer = { .link = { 55, 7 } };
+static struct od_bc_snapshot panel = {
+    .configured = true, .drawable = true, .draw_max_ms = 60000, .cleanup_ms = 2000
+};
+static uint64_t now = UINT64_C(5000000000);
+static uint32_t instance = 7;
+static bool busy, retry, draining, session, transfer;
+static unsigned capacity = 82;
+static unsigned draws, codes, stores, rebases;
+void od_claim_app_rebase(uint32_t id, uint64_t released)
+{
+    CHECK(id == instance && released == now);
+    ++rebases;
+}
+static uint8_t scratch[sizeof(struct od_claim_scratch) + 32], sent[66], last;
+
+static uint8_t sec2[82];
+od_mut_span_t od_dispatch_claim_buffer(void) { return od_mut_span_make(sec2, capacity); }
+uint64_t od_claim_app_now_ms(void) { return now; }
+uint32_t od_claim_app_link_id(bool verify) { CHECK(verify); return instance; }
+bool od_sec2_session_live(const od_reply_t *rp) { CHECK(!rp); return session; }
+bool od_xfer_active(void) { return transfer; }
+bool od_claim_app_workspace_busy(void) { return busy; }
+uint8_t *od_claim_app_workspace(uint32_t *cap)
+{
+    *cap = sizeof scratch - 1;
+    return scratch + 1;
+}
+void od_sec2_app_uid(uint8_t uid[8]) { decode(uid, 8, vectors[0].uid); }
+
+enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
+{
+    if (len == 16) decode(buf, len, vectors[0].D);
+    else if (len == 3) memcpy(buf, "\x00\x12\x79", 3);
+    else {
+        CHECK(len == 32 && draws < 3);
+        decode(buf, len, vectors[draws++].y);
+    }
+    return OD_HAL_CRYPTO_OK;
+}
+
+bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
+{
+    return (origin == OD_ORIGIN_BLE || origin == OD_ORIGIN_LAN_TLS) && tag == 55;
+}
+
+od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint8_t *f, uint16_t n)
+{
+    CHECK(od_hal_radio_tag_is_live(origin, tag) && n >= 10 && n <= 20);
+    if (retry) return OD_RADIO_RETRY;
+    CHECK(!f[0] && f[1] == 0x59);
+    unsigned off = (f[3] & 127) * 10;
+    CHECK(off + n - 10 <= sizeof sent);
+    memcpy(sent + off, f + 10, n - 10);
+    last = f[2];
+    return OD_RADIO_SENT;
+}
+
+bool od_claim_app_panel_start(uint64_t gen, enum od_bc_panel_job job, uint32_t code)
+{
+    CHECK(gen == service.controller.generation);
+    if (job == OD_BC_CODE) {
+        CHECK(code == 4729);
+        ++codes;
+    }
+    return true;
+}
+
+bool od_claim_app_panel_drain(uint64_t gen)
+{
+    CHECK(gen == service.controller.generation);
+    return !draining;
+}
+
+void od_bc_store_owner(uint64_t gen, const uint8_t owner[16])
+{
+    CHECK(gen == service.controller.generation);
+    match(owner, 16, vectors[2].owner);
+    ++stores;
+}
+
+static void pump(void) { od_bc_pump(&service, panel); }
+
+static void submit(unsigned kind, uint16_t id, const uint8_t *p, unsigned n)
+{
+    uint8_t f[20] = {0, 0x59, kind, 0, 0x78, 0x56, 0x34, 0x12, id, id >> 8};
+    unsigned i = 0;
+    do {
+        unsigned take = n > 10 ? 10 : n;
+        f[3] = i++ | (n <= 10 ? 128 : 0);
+        if (take) {
+            memcpy(f + 10, p, take);
+            p += take;
+        }
+        CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_BLE, peer.link, panel, od_span_make(f, 10 + take)));
+        n -= take;
+    } while (n);
+}
+
+static void start(void)
+{
+    uint8_t body[10] = {1, 1};
+    decode(body + 2, 8, vectors[0].H);
+    peer.start_high = 0;
+    submit(2, 0, body, 10);
+    pump();
+}
+
+static void complete(enum od_bc_panel_job job, bool ok)
+{
+    CHECK(service.panel == job);
+    od_bc_panel_done(&service, service.controller.generation, job, ok, now);
+    pump();
+}
+
+int main(void)
+{
+    struct od_bc_controller *c = &service.controller;
+    od_reply_t rp = {.origin = OD_ORIGIN_BLE, .tag = 55};
+    uint8_t hello[] = {0, 0x56, 1, 0};
+    od_span_t frame = od_span_make(hello, sizeof hello);
+    uint8_t discover[] = {0, 0x59, 1, 128, 1, 0, 0, 0, 0, 0, 1, 1};
+    od_span_t request = od_span_make(discover, sizeof discover);
+    CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_LAN_TLS, peer.link, panel, request));
+    CHECK(last == 0x8f && sent[1] == 3 && !peer.discover_high);
+    session = true;
+    CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_BLE, peer.link, panel, request));
+    CHECK(!peer.discover_high);
+    session = false;
+    panel.recovering = true;
+    CHECK(od_bc_receive(&service, &peer, OD_ORIGIN_BLE, peer.link, panel, request));
+    pump();
+    pump();
+    CHECK(last == 0x81 && sent[10] == OD_BC_CHECKING && peer.update == 1);
+    CHECK(od_bc_rechecked(c, c->generation, c->recheck_id, true, false, now));
+    panel.recovering = false;
+    od_bc_recovery_update(&service, &peer, panel);
+    pump();
+    CHECK(last == 0x8c && !peer.update && sent[0] == OD_BC_ELIGIBLE);
+    busy = true;
+    start();
+    CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active);
+    busy = false;
+    capacity = 81;
+    start();
+    CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active);
+    capacity = 82;
+    transfer = true;
+    start();
+    CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active);
+    transfer = false;
+    start();
+    CHECK(last == 0x82 && c->active);
+    CHECK(od_bc_pinned(&service, peer.link));
+    CHECK(!od_bc_permit(&service, &rp, instance, frame));
+    uint8_t config[] = {0, 0x41};
+    rp.origin = OD_ORIGIN_LAN_TLS;
+    CHECK(!od_bc_permit(&service, &rp, instance, od_span_make(config, sizeof config)));
+    rp.origin = OD_ORIGIN_BLE;
+    pump();
+    complete(OD_BC_CLEAR, true);
+    CHECK(codes == 1 && service.panel == OD_BC_CODE);
+    od_bc_panel_done(&service, c->generation + 1, OD_BC_CODE, true, now);
+    pump();
+    CHECK(last == 0x82 && service.panel == OD_BC_CODE);
+    retry = true;
+    complete(OD_BC_CODE, true);
+    CHECK(!service.remaining);
+    now += 679;
+    retry = false;
+    pump();
+    pump();
+    CHECK(last == 0x84 && service.remaining == vectors[0].remaining_ms);
+    match(sent, 16, vectors[0].D);
+    uint8_t body[65];
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct vector *v = vectors + i;
+        decode(body, 65, v->pA);
+        submit(3, v->S, body, 65);
+        for (unsigned j = 0; j < 10; ++j) pump();
+        CHECK(last == 0x85 && sent[0] == i + 1);
+        match(sent + 1, 65, v->pB);
+        decode(body, 32, v->cA);
+        if (i < 2) body[0] ^= 1;
+        submit(4, v->S, body, 32);
+        if (i < 2) {
+            retry = true;
+            pump();
+            CHECK(c->challenge.phase == OD_BC_RETRY_PENDING);
+            retry = false;
+            pump();
+            CHECK(last == 0x87 && sent[1] == 2 - i && c->challenge.phase == OD_BC_WAITING);
+        } else {
+            for (unsigned j = 0; j < 4; ++j) pump();
+            CHECK(last == 0x86);
+            match(sent + 1, 32, v->cB);
+        }
+    }
+    CHECK(codes == 1 && stores == 0);
+    body[0] = 3;
+    body[1] = 1;
+    decode(body + 2, 32, vectors[2].U);
+    submit(6, vectors[2].S, body, 34);
+    CHECK(stores == 1 && od_bc_storage(c, c->generation, true, true, now));
+    pump();
+    CHECK(last == 0x88 && service.tx.offset == 10 && !c->challenge.partial);
+    match(service.tx.payload + 2, 32, vectors[2].V);
+    memset(sec2, 0x55, sizeof sec2);
+    CHECK(!od_bc_permit(&service, &rp, 8, frame));
+    CHECK(od_bc_permit(&service, &rp, 7, frame) && !service.tx.kind);
+    pump();
+    CHECK(!service.panel && !od_bc_permit(&service, &rp, 7, frame));
+    hello[3] = 1;
+    CHECK(od_bc_permit(&service, &rp, 7, frame));
+    CHECK(!od_bc_permit(&service, &rp, 8, frame));
+    CHECK(od_bc_verified(c, peer.link, c->generation, true, now));
+    pump();
+    complete(OD_BC_RESTORE, true);
+    CHECK(!c->active && rebases == 1);
+    for (unsigned i = 0; i < sizeof sec2; ++i) CHECK(sec2[i] == 0x55);
+    start();
+    pump();
+    draining = true;
+    submit(5, 0, NULL, 0);
+    pump();
+    CHECK(c->active && last == 0x8a && service.panel == OD_BC_CLEAR);
+    draining = false;
+    pump();
+    complete(OD_BC_RESTORE, false);
+    CHECK(service.redraws == 2);
+    complete(OD_BC_RESTORE, false);
+    CHECK(!c->active && last == 0x8b);
+    start();
+    pump();
+    ++instance;
+    pump();
+    CHECK(c->challenge.lost && service.panel == OD_BC_RESTORE);
+    complete(OD_BC_RESTORE, true);
+    start();
+    CHECK(!c->active && stores == 1 && rebases == 1);
+    return 0;
+}

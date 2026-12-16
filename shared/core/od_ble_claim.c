@@ -150,7 +150,7 @@ static bool same(struct od_bc_link a, struct od_bc_link b)
 
 static void discard(struct od_bc_challenge *q)
 {
-    memset(q->partial, 0, sizeof q->partial);
+    if (q->used && q->partial) memset(q->partial, 0, OD_BC_BUFFER_BYTES);
     q->used = 0;
     q->validating = false;
 }
@@ -159,6 +159,7 @@ static void cleanup(struct od_bc_controller *c, uint64_t now)
 {
     struct od_bc_challenge *q = &c->challenge;
     discard(q);
+    q->partial = NULL;
     q->phase = OD_BC_CLEANUP;
     if (q->overlap || q->verification == OD_BC_NONE) q->cleanup_until = now + q->cleanup_ms;
 }
@@ -398,7 +399,7 @@ enum od_bc_reply od_bc_handoff(struct od_bc_controller *c, uint64_t generation,
 static enum od_bc_reply fragment(struct od_bc_controller *c, struct od_bc_request r, uint64_t now)
 {
     struct od_bc_challenge *q = &c->challenge;
-    if (!r.submission || q->phase >= OD_BC_COMMITTING) return OD_BC_REJECT;
+    if (!q->partial || !r.submission || q->phase >= OD_BC_COMMITTING) return OD_BC_REJECT;
     if (q->attempts && r.submission < q->last_id) return OD_BC_DROP;
     if (!q->attempts || r.submission > q->last_id) {
         if (q->phase != OD_BC_WAITING || r.kind != OD_BC_SHARE || r.index != 0) goto invalid;

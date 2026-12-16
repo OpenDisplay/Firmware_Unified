@@ -109,9 +109,8 @@ struct od_bc_challenge {
     enum od_bc_kind expected;
     bool lost, overlap, cleaned, durable, validating;
     struct od_bc_end end;
-    /* Decoded share, confirmation or commit. The integration adapter must
-     * lease the same scratch to SEC2 when claim reception ends. */
-    uint8_t partial[OD_BC_BUFFER_BYTES];
+    /* Bind the SEC2 body after admission and detach before verification. */
+    uint8_t *partial;
     enum od_bc_phase phase;
     unsigned attempts;
     uint64_t entry_until, exchange_start;

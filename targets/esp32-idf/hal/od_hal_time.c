@@ -6,12 +6,18 @@
  */
 
 #include "od_hal_time.h"
+#include "od_claim_app.h"
 #include "od_hal_sleep.h"
 
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+uint64_t od_claim_app_now_ms(void)
+{
+    return (uint64_t)(esp_timer_get_time() / 1000);
+}
 
 uint32_t od_hal_uptime_ms(void)
 {

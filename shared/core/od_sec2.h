@@ -221,6 +221,8 @@ void od_sec2_pump(void);
 /* A reply is still being fragmented out. The dispatcher defers further SEC_CLAIM / SEC_AUTH
  * frames while it is. */
 bool od_sec2_tx_active(void);
+/* Borrow only under serialized dispatch exclusion. Give back before HELLO. */
+od_mut_span_t od_sec2_claim_buffer(void);
 
 /* -------------------------------------------------------------------------- record layer --- */
 

@@ -143,6 +143,9 @@ set(OD_CLAIM_CRYPTO_SOURCES
 
 # Isolated controller, linked only by the host fixtures.
 set(OD_BLE_CLAIM_SOURCE "${CMAKE_CURRENT_LIST_DIR}/core/od_ble_claim.c")
+set(OD_BLE_CLAIM_SERVICE_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_ble_claim_service.c"
+    ${OD_BLE_CLAIM_SOURCE} ${OD_CLAIM_CRYPTO_SOURCES})
 
 set(OD_SHARED_SOURCES_PURE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_boot_payload.c"

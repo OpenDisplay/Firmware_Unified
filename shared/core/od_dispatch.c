@@ -247,6 +247,13 @@ static od_frame_outcome_t outcome_of(uint16_t cmd, od_cmd_result_t rc)
     return OD_FRAME_HANDLER_NACK;
 }
 
+od_mut_span_t od_dispatch_claim_buffer(void)
+{
+    if (od_config_read_active() || od_sec2_app_display_busy())
+        return od_mut_span_make(NULL, 0);
+    return od_sec2_claim_buffer();
+}
+
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
 {
     od_tx_reservation_t r;

@@ -1,4 +1,5 @@
 #include "od_tlsr_sdk.h"
+#include "od_claim_app.h"
 
 #include "od_tlsr_ble.h"
 
@@ -279,6 +280,12 @@ static void on_terminate(u8 e, u8 *p, int n)
 }
 
 /* ---- od_hal_radio ---- */
+
+uint32_t od_claim_app_link_id(bool verify)
+{
+    (void)verify;
+    return s.connected ? s.epoch : 0u;
+}
 
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {

@@ -727,6 +727,13 @@ void od_sec2_pump(void)
     }
 }
 
+od_mut_span_t od_sec2_claim_buffer(void)
+{
+    if (s.rx || s.tx || s.live || s.pstep != P_NONE)
+        return od_mut_span_make(NULL, 0);
+    return od_mut_span_make(s.buf, sizeof s.buf);
+}
+
 bool od_sec2_tx_active(void)
 {
     return s.tx;

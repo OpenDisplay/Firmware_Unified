@@ -10,6 +10,7 @@
 static const struct od_bc_link original = {7, 1}, reused = {7, 2};
 struct od_bc_fixture {
     struct od_bc_controller c;
+    uint8_t body[OD_BC_BUFFER_BYTES];
     struct od_bc_peer peer;
     struct od_bc_snapshot s;
 };
@@ -27,6 +28,7 @@ static struct od_bc_fixture boot(void)
 static struct od_bc_result control(struct od_bc_fixture *f, enum od_bc_kind kind, uint32_t t, uint64_t now)
 {
     struct od_bc_request r = {.origin = f->peer.link, .kind = kind, .transaction = t, .last = true};
+    if (f->c.active) f->c.challenge.partial = f->body;
     return od_bc_dispatch(&f->c, &f->peer, true, f->s, r, now);
 }
 
@@ -38,6 +40,7 @@ static enum od_bc_reply part(struct od_bc_fixture *f, unsigned id, enum od_bc_ki
     struct od_bc_request r = {.origin = f->peer.link, .kind = kind, .transaction = 1,
                         .submission = id, .index = i, .last = last,
                         .chunk = od_span_make(data, len)};
+    f->c.challenge.partial = f->body;
     struct od_bc_result result = od_bc_dispatch(&f->c, &f->peer, true, f->s, r, now);
     if (result.reply != OD_BC_VERIFY) return result.reply;
     CHECK(result.message.n == i * 10 + len);
@@ -93,6 +96,7 @@ static void panel_timing(void)
 static void delayed_validation(void)
 {
     struct od_bc_fixture f = waiting(1);
+    f.c.challenge.partial = f.body;
     const unsigned sizes[] = {65, 32, 34};
     const enum od_bc_reply replies[] = {OD_BC_SHARE_B, OD_BC_CONFIRM_B, OD_BC_DROP};
     for (unsigned i = 0; i < 3; ++i) {
@@ -129,9 +133,10 @@ static void delayed_validation(void)
         CHECK(od_bc_validated(&f.c, f.s, wrong, OD_BC_VALID, now) == OD_BC_DROP);
         CHECK(f.c.challenge.validating && f.c.challenge.used == sizes[i]);
         struct od_bc_fixture expired = f;
+        expired.c.challenge.partial = expired.body;
         CHECK(od_bc_validated(&expired.c, f.s, out.check, OD_BC_VALID, 15002) == OD_BC_DROP);
         expect_end(&expired.c, OD_BC_EXPIRED, 0);
-        CHECK(!expired.c.challenge.used && !expired.c.challenge.partial[0]);
+        CHECK(!expired.c.challenge.used && !expired.body[0]);
         struct od_bc_fixture cancelled = f;
         CHECK(control(&cancelled, OD_BC_CANCEL, 1, now).reply == OD_BC_END);
         CHECK(od_bc_validated(&cancelled.c, f.s, out.check, OD_BC_VALID, now) == OD_BC_DROP);
@@ -223,7 +228,7 @@ static void fragments(void)
     CHECK(bad.c.challenge.attempts == 1);
     bad = f;
     CHECK(control(&bad, OD_BC_CANCEL, 1, 3).reply == OD_BC_END);
-    CHECK(!bad.c.challenge.used && !bad.c.challenge.partial[0]);
+    CHECK(!bad.c.challenge.used && !bad.body[0]);
     uint8_t changed[10] = {0};
     struct od_bc_request r = {.origin = reused, .kind = OD_BC_SHARE, .transaction = 1, .submission = 2,
                         .chunk = od_span_make(changed, sizeof changed)};
@@ -269,6 +274,7 @@ static struct od_bc_fixture committing(void)
     CHECK(control(&f, OD_BC_CANCEL, 1, 106).reply == OD_BC_DROP);
     CHECK(f.c.challenge.phase == OD_BC_COMMITTING);
     CHECK(part(&f, 10, OD_BC_SHARE, 0, 10, false, OD_BC_VALID, 107) == OD_BC_REJECT);
+    f.c.challenge.partial = NULL;
     return f;
 }
 

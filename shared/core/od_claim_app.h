@@ -96,6 +96,9 @@ bool od_claim_app_hold_blank(void);
  * its close event could still be queued. Called only from the ordinary loop. */
 uint32_t od_claim_app_link_id(bool verify);
 
+/* Monotonic across sleep and retention, reset only on cold startup. */
+uint64_t od_claim_app_now_ms(void);
+
 /* ------------------------------------------------------------------ factory reset --- */
 
 /* R5a: erase every image-store slot. true when done or when there is no store to erase. */

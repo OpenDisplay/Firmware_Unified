@@ -298,6 +298,11 @@ target_link_options(od_claim_crypto_test PRIVATE
     -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update -Wl,--wrap=br_wipe)
 add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
 
+add_executable(od_ble_claim_service_test ble_claim_service_test.c ${OD_BLE_CLAIM_SERVICE_SOURCES})
+target_include_directories(od_ble_claim_service_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+add_test(NAME ble_claim_service COMMAND od_ble_claim_service_test)
+
 # The BG22 printf family, checked against the host C library. The unit is compiled with its
 # entry points renamed so the host libc stays the reference it is compared with.
 add_library(od_printf_bg22 OBJECT ${CMAKE_CURRENT_LIST_DIR}/../../targets/efr32bg22-slc/od_printf.c)
