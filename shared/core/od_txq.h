@@ -153,6 +153,7 @@ od_txq_status_t od_txq_flush(uint32_t now_ms, uint32_t deadline_ms);
 void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t why);
 
 /* Observability, for tests and for a target's diagnostics. */
+bool od_txq_auth_pending(void);
 uint16_t od_txq_depth(void);      /* entries currently queued */
 uint8_t  od_txq_reserved(void);   /* units claimed by live tokens and not yet spent */
 

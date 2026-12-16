@@ -5,9 +5,9 @@
  * marks a frame to SEAL with the live session's real key before delivery (its first two bytes are
  * the opcode), so the post-decrypt path -- the gate's sealed branch, the record parser's length
  * arithmetic, SEC_KEY -- is reachable at all; random bytes never forge a CCM tag. A len byte of
- * 0x7F advances the clock by the next byte * 256 ms, for the fragment gap and handshake timeouts.
+ * 0x7F advances the clock by the next byte * 256 ms, for handshake timeouts.
  *
- * This reaches the SEC2 fragment reassembler, both handshakes, SEC_STATUS, the record opener, the
+ * This reaches the SEC2 whole-value parser, claim refusals, SEC_STATUS, the record opener, the
  * replay window, the gate table and the claim-mode allow-list. The invariant checked beyond
  * ASan/UBSan: on a claimed device, no gated command runs from a frame the harness did not seal.
  *
@@ -25,7 +25,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 static bool plaintext_set(uint16_t cmd)
 {
     return cmd == CMD_FIRMWARE_VERSION || cmd == CMD_READ_MSD || cmd == 0x0046u ||
-           cmd == 0x0050u || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_CLAIM || cmd == CMD_SEC_AUTH;
+           cmd == 0x0050u || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_CLAIM || cmd == CMD_SEC_AUTH ||
+           cmd == CMD_BLE_CLAIM || cmd == CMD_BLE_CLAIM_V2;
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)

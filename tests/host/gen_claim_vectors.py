@@ -1,5 +1,5 @@
 """Emit the device fixtures from opendisplay-protocol at
-80456af7617e3cf91cabcbfcdf112c13c438561d.
+6fbe1622d6912540008802805ba16dad07a3adc3.
 Run gen_claim_vectors.py PATH/TO/tests/ble_claim_vectors.json > claim_vectors.inc
 """
 import hashlib
@@ -8,18 +8,25 @@ from pathlib import Path
 import sys
 
 raw = Path(sys.argv[1]).read_bytes()
-if hashlib.sha256(raw).hexdigest() != "a9a84dbf3cdd14e1a4a50b7ea9a1bd54fd5de158e3cf2a114d4b3db822e91062":
+if hashlib.sha256(raw).hexdigest() != "96f25475a8a697a53dda54a2ac560a7046cc45e3dae2ab071b636e84af9346d8":
     sys.exit("Unexpected claim fixture revision")
 data = json.loads(raw)
 print("/* Generated from opendisplay-protocol by gen_claim_vectors.py. */")
-print("static const struct vector vectors[] = {")
-for case in data["success"]:
-    inputs, expected = case["input"], case["expected"]
+fields = ("uid", "H", "D", "digits", "y", "w", "A", "B", "Ke", "AAD", "cA", "cB", "owner",
+          "start", "ready", "submit", "proof", "mismatch", "wrong", "hello", "hello_reply",
+          "finish", "finish_reply", "dd", "Nd", "h2d", "d2h", "ordinary_finish", "ordinary_reply")
+print("static const struct vector {")
+for field in fields:
+    print(f"    const char *{field};")
+print("    unsigned remaining_ms;")
+print("} vectors[] = {")
+for case, wrong in zip(data["expected"]["success"], data["expected"]["wrong"], strict=True):
+    values = {**data["input"], **data["expected"], **case, **case["host"], **case["install"],
+              "mismatch": wrong["mismatch"], "wrong": wrong["submit"],
+              "ordinary_finish": case["ordinary"]["finish"], "ordinary_reply": case["ordinary"]["finish_reply"]}
     print("    {")
-    for field in ("uid", "T", "H", "D", "draw_ms", "remaining_ms", "S", "a", "digits", "y"):
-        print(f"        .{field} = {json.dumps(inputs[field])},")
-    for field in ("w", "pA", "pB", "Ke", "AAD", "cA", "cB", "J", "owner", "kc", "kr", "U", "V"):
-        print(f'        .{field} = "{expected[field]}",')
+    for field in (*fields, "remaining_ms"):
+        print(f"        .{field} = {json.dumps(values[field])},")
     print("    },")
 print("};")
 print("static const char *const invalid_shares[] = {")

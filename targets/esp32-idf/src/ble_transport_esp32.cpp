@@ -26,6 +26,7 @@
 // The claim is the one thing beyond "copy and flag", and it belongs here because
 // the write filter must be able to test ownership before any loop pass runs.
 
+#include "od_sec2_app.h"
 #include <string.h>
 
 #include "od_health_app.h"
@@ -655,3 +656,15 @@ extern "C" uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp) {
     return mtu;
 }
 #endif
+
+extern "C" od_sec2_link od_sec2_app_link(uint32_t tag) {
+    if (!linkIsOwnerWord(tag) || !ble.notifyReady()) return {};
+    uint16_t mtu = 0;
+    od_ble_link_params(linkUnpackWord(tag).handle, nullptr, nullptr, &mtu, nullptr);
+    return {mtu, 244, 244};
+}
+
+extern "C" void od_sec2_app_close(uint32_t tag) {
+    const LinkId id = linkUnpackWord(tag);
+    if (id.who == OWNER_BLE && linkIsOwnerWord(tag)) ble.disconnect(id.handle, id.epoch);
+}

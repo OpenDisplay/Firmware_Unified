@@ -4,13 +4,6 @@
 #include "od_config_store.h"
 #include "od_claim_crypto.h"
 
-struct vector {
-    const char *uid, *H, *D, *digits, *y, *w, *pA, *pB, *Ke, *AAD, *cA, *cB;
-    const char *J, *owner, *kc, *kr, *U, *V;
-    uint32_t T, remaining_ms;
-    uint16_t draw_ms, S;
-    uint8_t a;
-};
 #include "claim_vectors.inc"
 
 static void decode(uint8_t *out, size_t n, const char *hex)
@@ -21,11 +14,28 @@ static void decode(uint8_t *out, size_t n, const char *hex)
 }
 static const struct od_bc_controller *reservation;
 bool od_xfer_active(void) { return false; }
-static unsigned scalar, code_count, rebases;
+static unsigned scalar, code_count, rebases, closes;
+static bool reset_pending, borrowed, fixed_key, hold_panel;
+static const struct vector *v;
+
+bool od_claim_app_released(uint32_t tag) { CHECK(tag == BLE.tag); return !borrowed; }
+void od_sec2_app_close(uint32_t tag) { CHECK(tag == BLE.tag); ++closes; }
+
+bool claim_device_key(uint8_t pub[64], uint8_t private_key[32])
+{
+    if (!fixed_key) return false;
+    uint8_t reply[85];
+    decode(reply, sizeof reply, v->hello_reply);
+    memcpy(pub, reply + 5, 64);
+    decode(private_key, 32, v->dd);
+    return true;
+}
+
 static uint8_t scratch[OD_CONFIG_STORE_MAX_RECORD];
 
 bool claim_entropy(uint8_t *out, uint16_t len)
 {
+    if (fixed_key && len == 16) { decode(out, len, v->Nd); return true; }
     if (!reservation) return false;
     if (len == 16) decode(out, len, vectors[0].D);
     else if (len == 3) memcpy(out, "\x00\x12\x79", 3);
@@ -36,7 +46,7 @@ bool claim_entropy(uint8_t *out, uint16_t len)
 
 bool od_claim_app_update_hold(bool on) { (void)on; return true; }
 bool od_claim_app_workspace_busy(void) { return scan_failure; }
-bool od_claim_app_teardown_pending(void) { return false; }
+bool od_claim_app_teardown_pending(void) { return reset_pending; }
 uint8_t *od_claim_app_workspace(uint32_t *cap) { *cap = sizeof scratch; return scratch; }
 void od_claim_app_reserve(const struct od_bc_controller *c) { reservation = c; }
 bool od_claim_app_reserved(const struct od_bc_controller *c) { return reservation == c; }
@@ -48,7 +58,6 @@ void od_claim_app_rebase(uint32_t id, uint64_t released)
 void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
 {
     s->configured = s->drawable = true;
-    s->draw_max_ms = s->cleanup_ms = 60000;
 }
 bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code,
                               uint64_t deadline)
@@ -60,31 +69,16 @@ bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uin
 bool od_claim_app_panel_poll(uint64_t gen, enum od_bc_panel_job job, bool *ok, uint64_t *completed)
 {
     *ok = true;
-    *completed = storage_time - (job == OD_BC_CODE ? 679 : 0);
+    (void)job;
+    *completed = storage_time;
     return reservation && reservation->generation == gen;
 }
 bool od_claim_app_panel_drain(uint64_t gen, enum od_bc_panel_job job, bool cancel)
 {
     (void)job;
     (void)cancel;
+    if (hold_panel) return false;
     return reservation && reservation->generation == gen;
-}
-
-static void submit_claim(uint8_t kind, uint16_t id, const uint8_t *body, size_t n)
-{
-    uint8_t f[20] = {0, 0x59, kind, 0, 0x78, 0x56, 0x34, 0x12, id, id >> 8};
-    unsigned index = 0;
-    do {
-        unsigned take = n > 10 ? 10 : n;
-        f[3] = index++ | (n <= 10 ? 128 : 0);
-        /* A Commit can cross both host waits before the last fragment,
-         * with every gap below 5 s and the whole exchange below 15 s. */
-        if (kind == 6 && index > 1) storage_time += 3500;
-        memcpy(f + 10, body, take);
-        CHECK(od_dispatch_frame(&BLE, od_span_make(f, 10 + take)) == OD_FRAME_AUTH_CONTROL);
-        body += take;
-        n -= take;
-    } while (n);
 }
 
 static void pump_claim(unsigned n)
@@ -105,77 +99,77 @@ static void test_ble_claim(void)
     }
     CHECK(!reservation && !code_count);
 
-    CASE("a boot read error has a correlated idle pass without a claim or reservation");
-    const uint8_t discover[] = {1, 1};
-    io_failure = true;
-    CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
-    clear_capture();
-    submit_claim(1, 0, discover, sizeof discover);
-    pump_claim(3);
-    CHECK(g_sent_n == 3 && g_sent[0].data[2] == 0x81 && g_sent[0].data[4] == 0x78);
-    CHECK(g_sent[1].data[10] == 2 && g_sent[1].data[13] == 1);
-    CHECK(g_sent[2].data[2] == 0x8c && g_sent[2].data[10] == 2 && g_sent[2].data[13] == 4);
-    io_failure = false;
-    pump_claim(2);
-    CHECK(od_sec2_boot_uncertain() && !reservation);
-    ++link_instance;
-    clear_capture();
-    submit_claim(1, 0, discover, sizeof discover);
-    ++link_instance;  /* A reused handle cannot collect the other link's update. */
-    pump_claim(3);
-    CHECK(!g_sent_n && !od_sec2_boot_uncertain() && !reservation);
-
-    CASE("reserved verification after losing the receipt, ordinary ring already full");
-    setup(true);
-    for (unsigned i = 0; i < OD_SEC2_RATE_EVENTS; ++i) CHECK(sec2c_auth(&C, &BLE) == 0);
-    uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
-    CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && od_sec2_auth_busy());
-    g_app_sec = NULL;
-    uint8_t uid[8], key[16], body[65] = {1, 1};
-    decode(uid, sizeof uid, vectors[0].uid);
-    current_uid = uid;
-    storage_time = 100000;
-    decode(body + 2, 8, vectors[0].H);
-    submit_claim(2, 0, body, 10);
-    pump_claim(3);
-    storage_time += 1000;
-    pump_claim(3);
-    CHECK(reservation && code_count == 1);
+    old[1] = CMD_BLE_CLAIM;
+    CHECK(send(&BLE, old, sizeof old) == 1 && f0[1] == CMD_BLE_CLAIM && f0[3] == 0x11);
+    uint8_t start[16];
+    decode(start, sizeof start, vectors[0].start);
+    const struct od_sec2_link narrow[] = {{103, 101, 97}, {104, 100, 97}, {104, 101, 96}};
     for (unsigned i = 0; i < 3; ++i) {
-        decode(body, 65, vectors[i].pA);
-        submit_claim(3, vectors[i].S, body, 65);
-        pump_claim(10);
-        decode(body, 32, vectors[i].cA);
-        if (i < 2) body[0] ^= 1;
-        submit_claim(4, vectors[i].S, body, 32);
-        pump_claim(4);
+        limits = narrow[i];
+        CHECK(send(&BLE, start, sizeof start) == 1 && n0 == 7 && f0[4] == 9);
     }
-    body[0] = 3;
-    body[1] = 1;
-    decode(body + 2, 32, vectors[2].U);
-    submit_claim(6, vectors[2].S, body, 34);
-    storage_time += 11000;
-    pump_claim(2);
-    CHECK(od_sec2_owner_pending());
-    const uint8_t stale[] = {0, CMD_REBOOT};
-    CHECK(od_dispatch_frame(&BLE, od_span_make(stale, sizeof stale)) == OD_FRAME_REJECTED_FRAME);
+    CHECK(!reservation && !code_count);
+    limits = (struct od_sec2_link){247, 244, 244};
+}
+
+static void request(const char *hex)
+{
+    uint8_t f[101];
+    size_t len = strlen(hex) / 2;
+    CHECK(len <= sizeof f);
+    decode(f, len, hex);
     clear_capture();
+    od_frame_outcome_t result = od_dispatch_frame(&BLE, od_span_make(f, len));
+    CHECK(result == (hex == v->ordinary_finish ? OD_FRAME_AUTH_ESTABLISHED : OD_FRAME_AUTH_CONTROL));
+}
+
+static void expect_value(const char *hex)
+{
+    uint8_t expected[101];
+    size_t len = strlen(hex) / 2;
+    decode(expected, len, hex);
+    CHECK(g_sent_n == 1 && g_sent[0].len == len && !memcmp(g_sent[0].data, expected, len));
+}
+
+static void select_device(unsigned attempt)
+{
+    static uint8_t uid[8];
     idle = true;
-    g_rest_syncs = 0;
+    fixed_key = reset_pending = borrowed = false;
+    setup(false);
+    g_app_sec = NULL;
+    limits = (struct od_sec2_link){104, 101, 97};
+    ++link_instance;
+    storage_time += 700000;
+    scalar = code_count = closes = puts_count = revocations = rebases = 0;
+    v = &vectors[attempt];
+    decode(uid, 8, v->uid);
+    current_uid = uid;
+}
+
+static void begin_claim(unsigned attempt)
+{
+    select_device(attempt);
+    request(v->start);
+    storage_time += 180000 - v->remaining_ms;
+    pump_claim(4);
+    CHECK(reservation && code_count == 1);
+    expect_value(v->ready);
+}
+
+static void prove(unsigned attempt)
+{
+    begin_claim(attempt);
+    for (unsigned i = 0; i < attempt; ++i) {
+        request(vectors[i].wrong);
+        pump_claim(2);
+        expect_value(vectors[i].mismatch);
+    }
+    request(v->submit);
+    pump_claim(2);
+    expect_value(v->proof);
+    fixed_key = true;
+    request(v->hello);
     pump_claim(1);
-    CHECK(!g_rest_syncs);
-    CHECK(g_sent_n == 1 && g_sent[0].data[2] == 0x88);
-    decode(key, 16, vectors[2].owner);
-    CHECK(code_count == 1 && od_sec2_key_is(key));
-    CHECK(reservation && reservation->challenge.verification == OD_BC_RESERVED);
-    clear_capture();
-    sec2c_init(&C, key, uid);
-    CHECK(sec2c_auth(&C, &BLE) == 0);
-    pump_claim(3);
-    CHECK(g_rest_syncs == 1);
-    CHECK(!reservation && rebases == 1 && od_sec2_session_live(&BLE));
-    CHECK(send_sealed(CMD_REBOOT, body, 0) == 1 && g_hook_sealed);
-    CHECK(sec2c_auth(&C, &BLE) == OD_SEC_ERR_RATE_LIMITED);
-    current_uid = UID;
+    expect_value(v->hello_reply);
 }

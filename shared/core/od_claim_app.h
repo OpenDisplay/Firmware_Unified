@@ -108,6 +108,9 @@ bool od_claim_app_update_hold(bool acquire);
 void od_claim_app_reserve(const struct od_bc_controller *controller);
 bool od_claim_app_reserved(const struct od_bc_controller *controller);
 void od_claim_app_revoke(void);
+/* A claim-capable adapter serializes send with link loss and reset.
+ * RETRY guarantees nonacceptance. Keep the source pinned until released. */
+bool od_claim_app_released(uint32_t tag);
 void od_claim_app_rebase(uint32_t instance, uint64_t released);
 
 /* ------------------------------------------------------------------ factory reset --- */

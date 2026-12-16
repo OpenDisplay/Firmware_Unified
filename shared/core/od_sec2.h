@@ -1,9 +1,9 @@
 /* od_sec2.h -- SEC2: device key, claim, authenticated sessions, sealed records.
  *
- * The normative text is docs/SECURITY_V2.md (revision 2). This module implements sections 2-6,
+ * The normative text is docs/SECURITY_V3.md. This module implements sections 2-6,
  * 8, 9 and 11 for one BLE application connection:
  *   - the key records OS2K / OS2S and the claim evidence part of the boot decision (10.1);
- *   - SEC_STATUS 0x0054, SEC_AUTH 0x0056 (plaintext, fragmented, 3.3);
+ *   - SEC_STATUS 0x0054, SEC_AUTH 0x0056 (plaintext, whole values);
  *   - SEC_KEY 0x0057 (sealed only);
  *   - the record layer: per-direction CCM keys and counters (9.4, 9.5);
  *   - the handshake rate limiter (8.7).
@@ -41,9 +41,12 @@ extern "C" {
 
 #define OD_SEC2_UID_LEN        8u
 #define OD_SEC2_POINT_LEN      64u
-#define OD_SEC2_TC_LEN         179u   /* "OD2/claim"(9) 02 dflags uid Qc Qd Nc Nd */
 #define OD_SEC2_TA_LEN         178u   /* "OD2/auth"(8)  02 dflags uid Qc Qd Nc Nd */
-#define OD_SEC2_BODY_MAX       82u    /* HELLO, the largest fragmented body */
+#if OD_CAP_BLE_CLAIM_V2
+#define OD_SEC2_BODY_MAX       128u
+#else
+#define OD_SEC2_BODY_MAX       82u
+#endif
 #define OD_SEC2_REC_HDR        4u     /* ctr:4 LE */
 #define OD_SEC2_TAG_LEN        OD_HAL_CRYPTO_TAG_LEN
 #define OD_SEC2_H2D_MIN        (OD_SEC2_REC_HDR + OD_SEC2_TAG_LEN)          /* 16 after cmd */
@@ -62,18 +65,14 @@ extern "C" {
 #define OD_SEC2_OS2K_LEN       28u
 #define OD_SEC2_OS2S_LEN       16u
 
-OD_STATIC_ASSERT(OD_SEC2_TC_LEN == 9u + 1u + 1u + 8u + 64u + 64u + 16u + 16u, "Tc is 179 bytes");
-OD_STATIC_ASSERT(OD_SEC2_TA_LEN == OD_SEC2_TC_LEN - 1u, "Ta is one byte shorter than Tc");
+OD_STATIC_ASSERT(OD_SEC2_TA_LEN == 8u + 1u + 1u + 8u + 64u + 64u + 16u + 16u, "Ta is 178 bytes");
 OD_STATIC_ASSERT(OD_SEC2_TAG_LEN == 12u, "SEC2 records carry a 12-byte tag");
 OD_STATIC_ASSERT(OD_SEC2_PLAIN_RESP_MAX == 236u, "a sealed D->H frame carries 236 bytes");
 OD_STATIC_ASSERT(OD_SEC2_STATUS_LEN == 2u + 1u + 1u + 1u + 2u + 8u + 2u + 1u + 1u,
                  "SEC_STATUS is 19 bytes");
 
 /* Timing (section 17). */
-#define OD_SEC2_BEGIN_TO_NONCE_MS   30000u
-#define OD_SEC2_NONCE_TO_CONFIRM_MS 300000u
 #define OD_SEC2_HELLO_TO_FINISH_MS  30000u
-#define OD_SEC2_FRAGMENT_GAP_MS     5000u
 #define OD_SEC2_RATE_WINDOW_MS      60000u
 #define OD_SEC2_RATE_EVENTS         10u
 #define OD_SEC2_STRIKES             3u
@@ -223,14 +222,7 @@ bool od_sec2_session_snapshot(const od_reply_t *rp, uint8_t sid[16],
 bool od_sec2_session_peek(const od_reply_t *rp, uint8_t sid[16]);
 #endif
 
-/* Kind HOLD (section 8.9). The accept hold completed: persist the claim that answered
- * ACCEPT_PENDING. false = nothing was waiting, or the key could not be stored (the claim is
- * then discarded as a failed one). The client's next CONFIRM collects the reply. */
-bool od_sec2_claim_accept(void);
-/* The accept window closed without the hold: the waiting claim is a failed claim. */
-void od_sec2_claim_accept_expired(void);
-
-/* Drop the session, the pending handshake / rotation, reassembly and fragment output.
+/* Drop the session and the pending handshake or rotation.
  * For disconnect and od_core_reset(). */
 void od_sec2_disconnect(void);
 
@@ -246,21 +238,21 @@ bool od_sec2_k_dev(uint8_t out[16]);
 /* ---------------------------------------------------------------------------- commands --- */
 
 /* 0x0050, 0x0054, 0x0056: always plaintext (section 6 rule 1). Spends one unit of `r`
- * at most; further fragments of a reply leave through od_sec2_pump(). Never ACCEPTED. */
+ * at most. Never ACCEPTED. */
 od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp, uint16_t cmd,
                                    od_span_t body);
 
 /* 0x0057, reached only through the gate with a verified record. */
 od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body);
 
-/* Emit the next D->H fragment of a multi-fragment reply, one slot per pass, like
- * od_config_read_pump(). Call from the loop. */
+/* Service claim work and the ordinary pending-handshake clock. */
 void od_sec2_pump(void);
+uint16_t od_sec2_owner_generation(void);
+bool od_sec2_install_expired(void);
+void od_sec2_install_open(void);
+void od_sec2_install_hello_sent(void);
+void od_sec2_install_reply(uint8_t out[18]);
 
-/* A reply is still being fragmented out. The dispatcher defers further SEC_AUTH
- * frames while it is. */
-bool od_sec2_tx_active(void);
-bool od_sec2_auth_busy(void);
 /* Borrow only under serialized dispatch exclusion. Give back before HELLO. */
 od_mut_span_t od_sec2_claim_buffer(void);
 

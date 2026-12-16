@@ -7,7 +7,7 @@
  *
  * Coverage map (brief): handshake happy path and every failure branch; replay, reflection and
  * reordering; counter exhaustion (OD_SEC2_TEST_CTR_MAX build); tag failures and teardown; rate
- * limiting; fragmentation at MTU 23; storage corruption -> LOCKED; SEC_STATUS; SEC_KEY; the
+ * limiting; whole-value authentication; storage corruption -> LOCKED; SEC_STATUS; SEC_KEY; the
  * BLE claim service with simulated display and storage.
  */
 
@@ -52,13 +52,15 @@ static struct { od_origin_t origin; uint32_t tag; uint16_t len; uint8_t data[256
 static unsigned g_sent_n;
 static unsigned g_pop;
 static unsigned g_radio_budget = 1000u;   /* frames the radio accepts before RETRY */
-static unsigned g_tx_total;               /* every notification sent, for fragment counts */
+static unsigned g_tx_total;               /* every notification sent, for notification counts */
+static bool indeterminate;
 static bool g_radio_flaky;                /* RETRY every other send */
 static unsigned g_radio_retries;
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
                                     const uint8_t *frame, uint16_t len)
 {
+    if (indeterminate) return OD_RADIO_ERROR;
     if (g_radio_budget == 0u || (g_radio_flaky && (++g_radio_retries % 2u) == 1u)) {
         return OD_RADIO_RETRY;
     }
@@ -109,6 +111,9 @@ bool od_cmd_mutates_config(uint16_t cmd) { (void)cmd; return false; }
 
 /* ------------------------------------------------------------------------- od_sec2_app hooks --- */
 
+static struct od_sec2_link limits = {247, 244, 244};
+struct od_sec2_link od_sec2_app_link(uint32_t tag) { (void)tag; return limits; }
+
 static uint32_t g_now_ms = 1000u;
 static const struct SecurityConfig *g_app_sec;
 static struct od_sec2_claim_mode g_cm;
@@ -128,7 +133,7 @@ static unsigned g_rest_syncs;
 uint32_t od_sec2_app_now_ms(void) { return g_now_ms; }
 static const uint8_t *current_uid = UID;
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, current_uid, 8u); }
-uint8_t od_sec2_app_dflags(void) { return OD_SEC2_DFLAG_HAS_PANEL | 0xF0u; }
+uint8_t od_sec2_app_dflags(void) { return current_uid != UID ? 3u : OD_SEC2_DFLAG_HAS_PANEL | 0xF0u; }
 const struct SecurityConfig *od_sec2_app_security(void) { return g_app_sec; }
 
 void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { *out = g_cm; }
@@ -573,7 +578,7 @@ bool od_claim_app_storage_purge(void) { ++purge_calls; return !purge_fails; }
 void od_claim_app_revoke(void)
 {
     ++revocations;
-    od_sec2_disconnect();
+    if (!od_sec2_owner_pending()) od_sec2_disconnect();
     od_txq_reset();
 }
 
@@ -1247,15 +1252,14 @@ static void test_publication(void)
     CASE("storage is fenced through host waits, loss and late completion");
     for (unsigned i = 0; i < 7; ++i) {
         struct od_bc_controller c = {0};
-        struct od_bc_snapshot s = {.configured = true, .drawable = true, .draw_max_ms = 60000,
-                                   .cleanup_ms = 60000};
+        struct od_bc_snapshot s = {.configured = true, .drawable = true};
         struct od_bc_link link = {1, 7};
         fake_reset();
         g_app_sec = NULL;
         CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
         CHECK(od_bc_start(&c, s, link, 0).reason == OD_BC_ELIGIBLE);
-        c.challenge.phase = OD_BC_COMMITTING;
-        CHECK(od_bc_arm(&c, OD_BC_STORAGE, c.generation));
+        c.challenge.phase = OD_BC_INSTALLING;
+        c.challenge.accepted = true;
         c.writer = c.generation;
         link_instance = 7;
         storage_time = 100;
@@ -1267,12 +1271,11 @@ static void test_publication(void)
         CHECK(puts_count == 1 && od_sec2_owner_pending());
         storage_time += 10001;
         od_bc_storage_pump(&c);
-        CHECK(c.budget.history[0].outcome == OD_BC_PENDING && !revocations);
-        if (i == 2) link_instance++;
+        CHECK(c.budget.history[0].outcome == OD_BC_PENDING && revocations == 1);
+        if (i == 2) { link_instance++; c.challenge.phase = OD_BC_CLEANUP; }
         if (i == 3) {
             storage_time = 290000;
-            od_bc_tick(&c, storage_time);
-            CHECK(od_bc_close_claim(&c, 1, true, 350000));
+            c.active = false;
             storage_time = 500000;
         }
         idle = true;
@@ -1284,8 +1287,7 @@ static void test_publication(void)
             CHECK(c.reconciling && c.writer && od_sec2_owner_pending());
             od_bc_storage_pump(&c);
             CHECK(c.unresolved && !c.writer && od_sec2_owner_pending());
-            CHECK(od_bc_take_end(&c).cause == OD_BC_UNRESOLVED);
-            CHECK(od_bc_close_claim(&c, 1, true, ++storage_time));
+            c.active = false;
             c.recheck = true;
             c.recheck_id = 1;
             io_failure = state_io = scan_failure = false;
@@ -1294,11 +1296,10 @@ static void test_publication(void)
         }
         CHECK(puts_count == 1 && !od_sec2_owner_pending());
         CHECK(od_sec2_key_is(MASTER) == (i != 1));
-        CHECK(revocations == (i != 1));
+        CHECK(revocations == 1);
         CHECK(c.budget.history[0].outcome == (i == 1 ? OD_BC_FAILED : OD_BC_DURABLE));
-        CHECK(c.challenge.verification == ((i == 4 || i == 6) ? OD_BC_RESERVED : OD_BC_NONE));
+        CHECK(c.challenge.durable == (i == 4 || i == 6));
         scan_failure = false;
-        if (i == 1) CHECK(od_bc_take_end(&c).cause == OD_BC_NO_OWNER);
     }
 }
 
@@ -1330,21 +1331,21 @@ static void test_auth_happy(void)
     frames = send_sealed(CMD_REBOOT, NULL, 0u);
     CHECK(frames == 1u && g_hook_calls == 1u && g_hook_body_n == 0u);
 
-    CASE("fragment count: HELLO at frag_max 20 is 6 writes, its reply 6 notifications");
+    CASE("HELLO at minimum receive ceiling returns one complete notification");
     {
         uint8_t b[82] = {0}, r[96];
         int n;
         void *k = tp256_new(&b[2]);
         b[0] = 2u;
-        b[1] = 20u;
+        b[1] = 85u;
         g_tx_total = 0u;
         n = sec2c_xchg(&C, &BLE, CMD_SEC_AUTH, OD_SEC2_AUTH_HELLO, b, 82u, r, sizeof r);
         CHECK(n == 81);
-        CHECK(g_tx_total == 6u);          /* 81 B at 16 B a notification */
+        CHECK(g_tx_total == 1u);
         tp256_free(k);
     }
 
-    CASE("frag_max 244: one fragment each way");
+    CASE("maximum receive ceiling");
     setup(true);
     C.frag_max = 244u;
     CHECK(sec2c_auth(&C, &BLE) == 0);
@@ -1425,11 +1426,11 @@ static void test_auth_failures(void)
     CASE("HELLO content: version, frag_max, point");
     setup(true);
     k = tp256_new(qc);
-    CHECK(hello_with(qc, 1u, 20u) == -(int)OD_SEC_ERR_MALFORMED);
-    CHECK(hello_with(qc, 2u, 19u) == -(int)OD_SEC_ERR_MALFORMED);
+    CHECK(hello_with(qc, 1u, 86u) == -(int)OD_SEC_ERR_MALFORMED);
+    CHECK(hello_with(qc, 2u, 84u) == -(int)OD_SEC_ERR_MALFORMED);
     CHECK(hello_with(qc, 2u, 245u) == -(int)OD_SEC_ERR_MALFORMED);
     qc[5] ^= 1u;
-    CHECK(hello_with(qc, 2u, 20u) == -(int)OD_SEC_ERR_BAD_POINT);
+    CHECK(hello_with(qc, 2u, 86u) == -(int)OD_SEC_ERR_BAD_POINT);
     CHECK(!g_ecdh_live);
     tp256_free(k);
 
@@ -1442,7 +1443,7 @@ static void test_auth_failures(void)
     CASE("FINISH from another connection: BAD_STATE");
     setup(true);
     k = tp256_new(qc);
-    CHECK(hello_with(qc, 2u, 20u) == 81);
+    CHECK(hello_with(qc, 2u, 86u) == 81);
     CHECK(sec2c_xchg(&C, &BLE2, CMD_SEC_AUTH, OD_SEC2_AUTH_FINISH, tag, 16u, qc, 64u) ==
           -(int)OD_SEC_ERR_BAD_STATE);
     tp256_free(k);
@@ -1450,7 +1451,7 @@ static void test_auth_failures(void)
     CASE("FINISH after 30 s: EXPIRED");
     setup(true);
     k = tp256_new(qc);
-    CHECK(hello_with(qc, 2u, 20u) == 81);
+    CHECK(hello_with(qc, 2u, 86u) == 81);
     live_advance(OD_SEC2_HELLO_TO_FINISH_MS + 1u);
     CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_AUTH, OD_SEC2_AUTH_FINISH, tag, 16u, qc, 64u) ==
           -(int)OD_SEC_ERR_EXPIRED);
@@ -1485,7 +1486,7 @@ static void test_auth_failures(void)
     setup(true);
     CHECK(sec2c_auth(&C, &BLE) == 0);
     k = tp256_new(qc);
-    CHECK(hello_with(qc, 2u, 20u) == 81);
+    CHECK(hello_with(qc, 2u, 86u) == 81);
     CHECK(!od_sec2_session_live(NULL));
     tp256_free(k);
 }
@@ -1524,55 +1525,25 @@ static void frag(uint8_t sub, uint8_t fb, const uint8_t *chunk, uint8_t n)
     (void)send(&BLE, f, (uint16_t)(4u + n));
 }
 
-static void test_fragments(void)
+static void test_whole_auth(void)
 {
     uint8_t z[16] = {0};
-    const uint8_t mal[4] = { 0xFFu, (uint8_t)CMD_SEC_AUTH, OD_SEC2_AUTH_HELLO, OD_SEC_ERR_MALFORMED };
-
-    CASE("a non-LAST fragment draws no notification");
+    const uint8_t mal[] = {0xff, CMD_SEC_AUTH, 1, OD_SEC_ERR_MALFORMED};
+    CASE("split and truncated HELLO values cannot accumulate");
     setup(true);
-    frag(OD_SEC2_AUTH_HELLO, 0x00u, z, 16u);
-    CHECK(g_sent_n == 0u);
-
-    CASE("out-of-order index: MALFORMED");
-    frag(OD_SEC2_AUTH_HELLO, 0x02u, z, 16u);
-    CHECK(plain_is(mal, 4u));
-
-    CASE("first fragment not index 0: MALFORMED");
-    frag(OD_SEC2_AUTH_HELLO, 0x01u, z, 16u);
-    CHECK(plain_is(mal, 4u));
-
-    CASE("sub changes mid-message: MALFORMED");
-    frag(OD_SEC2_AUTH_HELLO, 0x00u, z, 16u);
-    frag(OD_SEC2_AUTH_FINISH, 0x01u, z, 16u);
-    CHECK(g_sent_n == 1u && f0[0] == 0xFFu && f0[3] == OD_SEC_ERR_MALFORMED);
-
-    CASE("empty non-LAST fragment: MALFORMED");
-    frag(OD_SEC2_AUTH_HELLO, 0x00u, z, 0u);
-    CHECK(plain_is(mal, 4u));
-
-    CASE("a body past its fixed length: MALFORMED");
-    frag(OD_SEC2_AUTH_FINISH, 0x00u, z, 16u);
-    {
-        const uint8_t m2[4] = { 0xFFu, (uint8_t)CMD_SEC_AUTH, OD_SEC2_AUTH_FINISH, OD_SEC_ERR_MALFORMED };
-        frag(OD_SEC2_AUTH_FINISH, 0x81u, z, 1u);
-        CHECK(plain_is(m2, 4u));
+    for (unsigned i = 0; i < 256; ++i) {
+        frag(OD_SEC2_AUTH_HELLO, i, z, sizeof z);
+        CHECK(plain_is(mal, sizeof mal));
     }
-
-    CASE("LAST leaves the body short: MALFORMED");
-    frag(OD_SEC2_AUTH_HELLO, 0x80u, z, 16u);
-    CHECK(plain_is(mal, 4u));
-
-    CASE("a gap over 5 s discards silently");
-    frag(OD_SEC2_AUTH_HELLO, 0x00u, z, 16u);
-    live_advance(OD_SEC2_FRAGMENT_GAP_MS + 1u);
-    frag(OD_SEC2_AUTH_HELLO, 0x01u, z, 16u);
-    CHECK(plain_is(mal, 4u));                     /* index 1 with nothing open */
-
-    CASE("a frag_max below 20 is refused even when the fragments themselves arrive whole");
-    setup(true);
-    C.frag_max = 5u;                              /* 1-byte H->D chunks: 82 writes */
-    CHECK(sec2c_auth(&C, &BLE) == OD_SEC_ERR_MALFORMED);
+    CASE("ordinary authentication requires both effective limits and negotiated MTU");
+    const struct od_sec2_link cases[] = {
+        {88, 86, 85}, {89, 85, 85}, {89, 86, 84},
+        {247, 244, 0}, {89, 86, 85}, {247, 244, 244}
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        limits = cases[i];
+        CHECK(sec2c_auth(&C, &BLE) == (i == 3 ? 1000 : i < 3 ? (int)OD_SEC_ERR_UNSUPPORTED : 0));
+    }
 
     CASE("too short to carry sub and frag");
     {
@@ -1584,11 +1555,23 @@ static void test_fragments(void)
         CHECK(n0 == 4u && f0[2] == 0x00u);        /* no sub: reported as 0 (A18.5) */
     }
 
-    CASE("D->H fragments under TX back-pressure: every other notification is refused");
+    CASE("AUTH owns the queue through transport release");
+    setup(true);
+    {
+        const uint8_t finish[20] = {0, CMD_SEC_AUTH, OD_SEC2_AUTH_FINISH, 0x80};
+        const uint8_t status[] = {0, CMD_SEC_STATUS};
+        CHECK(od_dispatch_frame(&BLE, od_span_make(finish, sizeof finish)) == OD_FRAME_AUTH_CONTROL);
+        CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DEFERRED);
+        (void)od_txq_process();
+        CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
+        (void)od_txq_process();
+    }
+
+    CASE("whole replies under TX back-pressure: every other notification is refused");
     setup(true);
     g_radio_flaky = true;
     CHECK(sec2c_auth(&C, &BLE) == 0);
-    CHECK(g_radio_retries >= 6u);
+    CHECK(g_radio_retries >= 4u);
     g_radio_flaky = false;
 }
 
@@ -1766,10 +1749,10 @@ static void test_plaintext_set(void)
         uint8_t s[2] = { 0x00u, (uint8_t)CMD_SEC_STATUS };
         CHECK(send(&BLE, s, 2u) == 1u && n0 == OD_SEC2_STATUS_LEN);
         CHECK(f0[0] == 0x00u && f0[1] == 0x54u && f0[2] == 2u && f0[3] == OD_SEC2_STATE_CLAIMED);
-        CHECK(f0[4] == (OD_SEC2_SFLAG_SESSION_ACTIVE | OD_SEC2_SFLAG_ROTATION_SUGGESTED));
+        CHECK(f0[4] == (OD_SEC2_SFLAG_CLAIM_V2 | OD_SEC2_SFLAG_SESSION_ACTIVE | OD_SEC2_SFLAG_ROTATION_SUGGESTED));
         CHECK(f0[5] == 0u && f0[6] == 0u && memcmp(&f0[7], UID, 8u) == 0);
         CHECK(f0[15] == (3600u & 0xFFu) && f0[16] == (3600u >> 8));
-        CHECK(f0[17] == (OD_SEC2_DFLAG_HAS_PANEL | OD_SEC2_DFLAG_KEY_LEGACY) && f0[18] == 0u);
+        CHECK(f0[17] == (OD_SEC2_DFLAG_HAS_PANEL | OD_SEC2_DFLAG_KEY_LEGACY) && f0[18] == OD_BLE_CLAIM_REASON_CLAIMED);
         (void)send(&BLE2, s, 2u);                 /* another connection: no session there */
         CHECK((f0[4] & OD_SEC2_SFLAG_SESSION_ACTIVE) == 0u);
     }
@@ -2003,7 +1986,7 @@ static void test_busy_and_stall(void)
     setup(true);
     k = tp256_new(qc);
     g_busy = true;
-    CHECK(hello_with(qc, 2u, 20u) == -(int)OD_SEC_ERR_BUSY);
+    CHECK(hello_with(qc, 2u, 86u) == -(int)OD_SEC_ERR_BUSY);
     CHECK(!g_ecdh_live);
     memset(tag, 0, sizeof tag);
     CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_AUTH, OD_SEC2_AUTH_FINISH, tag, 16u, qc, 64u) ==
@@ -2017,7 +2000,7 @@ static void test_busy_and_stall(void)
     setup(true);
     k = tp256_new(qc);
     g_busy = true;
-    CHECK(hello_with(qc, 2u, 20u) == -(int)OD_SEC_ERR_BUSY);
+    CHECK(hello_with(qc, 2u, 86u) == -(int)OD_SEC_ERR_BUSY);
     tp256_free(k);
     g_busy = false;
     CHECK(sec2c_auth(&C, &BLE) == 0);
@@ -2027,14 +2010,14 @@ static void test_busy_and_stall(void)
     k = tp256_new(qc);
     g_busy = true;
     for (unsigned i = 0; i < OD_SEC2_RATE_EVENTS - 1u; ++i) {
-        CHECK(hello_with(qc, 2u, 20u) == -(int)OD_SEC_ERR_BUSY);
+        CHECK(hello_with(qc, 2u, 86u) == -(int)OD_SEC_ERR_BUSY);
         g_now_ms += 100u;
     }
     g_busy = false;
     CHECK(sec2c_auth(&C, &BLE) == 0);                         /* the 10th start */
     CHECK(sec2c_auth(&C, &BLE) == OD_SEC_ERR_RATE_LIMITED);   /* 9 BUSY + 1 HELLO filled it */
     g_busy = true;
-    CHECK(hello_with(qc, 2u, 20u) == -(int)OD_SEC_ERR_RATE_LIMITED);   /* full ring beats BUSY */
+    CHECK(hello_with(qc, 2u, 86u) == -(int)OD_SEC_ERR_RATE_LIMITED);   /* full ring beats BUSY */
     g_busy = false;
     g_now_ms += OD_SEC2_RATE_WINDOW_MS;
     CHECK(sec2c_auth(&C, &BLE) == 0);
@@ -2044,7 +2027,7 @@ static void test_busy_and_stall(void)
     CASE("a stalled loop does not expire the peer's step");
     setup(true);
     k = tp256_new(qc);
-    CHECK(hello_with(qc, 2u, 20u) == 81);
+    CHECK(hello_with(qc, 2u, 86u) == 81);
     g_now_ms += OD_SEC2_HELLO_TO_FINISH_MS + 5000u;   /* one blocking refresh, no pump */
     CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_AUTH, OD_SEC2_AUTH_FINISH, tag, 16u, qc, 64u) !=
           -(int)OD_SEC_ERR_EXPIRED);
@@ -2053,7 +2036,7 @@ static void test_busy_and_stall(void)
     CASE("a short gap is not a stall: the step still expires on time");
     setup(true);
     k = tp256_new(qc);
-    CHECK(hello_with(qc, 2u, 20u) == 81);
+    CHECK(hello_with(qc, 2u, 86u) == 81);
     live_advance(OD_SEC2_HELLO_TO_FINISH_MS - 1000u);
     g_now_ms += OD_SEC2_STALL_MS - 100u;   /* with the next 100 ms step: not over the threshold */
     live_advance(1001u);
@@ -2064,8 +2047,17 @@ static void test_busy_and_stall(void)
 
 #include "sec2_ble_claim_test.inc"
 
-int main(void)
+#include "ble_claim_dispatch_test.c"
+#include "ble_claim_service_test.c"
+
+int main(int argc, char **argv)
 {
+    if (argc == 2) {
+        if (!strcmp(argv[1], "dispatch")) test_claim_dispatch();
+        else if (!strcmp(argv[1], "service")) test_claim_service();
+        else return 2;
+        return g_failures != 0;
+    }
     test_busy_and_stall();
     test_primitives();
     test_point_validation();
@@ -2076,7 +2068,7 @@ int main(void)
     test_auth_happy();
     test_auth_failures();
     test_rate_limit();
-    test_fragments();
+    test_whole_auth();
     test_records_layer();
     test_plaintext_set();
     test_enter_dfu();
