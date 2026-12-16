@@ -1040,6 +1040,23 @@ static void test_async_stop(void)
     }
 
     g_fault_after_op = 0;
+    CASE("a fault during a fixed delay stops the pass before the deadline");
+    static const uint8_t delayed[] = { 0, 3, 1, 0x20, 0, 5, 100, 0, 1, 0x21, 0, 0 };
+    setup(delayed, sizeof delayed, 1, false, false);
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    g_io.faulted = io_faulted;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 50) == OD_EPD_RC_WAIT);
+    g_fault_after_op = g_nops;
+    CHECK(od_epd_async_poll(&g_epd, 149) == OD_EPD_RC_IO);
+    g_fault_after_op = 0;
+    CHECK(od_epd_async_poll(&g_epd, 150) == OD_EPD_RC_STATE);
+    CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_STATE);
+    CHECK(g_nops == 2 && g_ndelays == 0);
+
     CASE("generation pinned between passes");
     setup(seq, sizeof seq, 2, false, false);
     g_io.config_gen = io_config_gen;
