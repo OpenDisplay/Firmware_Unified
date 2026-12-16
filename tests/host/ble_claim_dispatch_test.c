@@ -368,6 +368,9 @@ static void recovery(void)
     CHECK(od_bc_update(&f.c, &f.peer) == 2 && !od_bc_update(&f.c, &f.peer));
 
     f = committing();
+    struct od_bc_fixture just_in_time = f;
+    CHECK(od_bc_storage(&just_in_time.c, 1, true, true, 289999));
+    CHECK(just_in_time.c.challenge.verification == OD_BC_RESERVED);
     od_bc_tick(&f.c, 290000);
     CHECK(f.c.challenge.lost && f.c.challenge.phase == OD_BC_CLEANUP);
     CHECK(od_bc_take_end(&f.c).cause == OD_BC_NO_END);

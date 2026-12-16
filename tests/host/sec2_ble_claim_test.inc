@@ -77,6 +77,9 @@ static void submit_claim(uint8_t kind, uint16_t id, const uint8_t *body, size_t 
     do {
         unsigned take = n > 10 ? 10 : n;
         f[3] = index++ | (n <= 10 ? 128 : 0);
+        /* A Commit can cross both host waits before the last fragment,
+         * with every gap below 5 s and the whole exchange below 15 s. */
+        if (kind == 6 && index > 1) storage_time += 3500;
         memcpy(f + 10, body, take);
         CHECK(od_dispatch_frame(&BLE, od_span_make(f, 10 + take)) == OD_FRAME_AUTH_CONTROL);
         body += take;
@@ -101,6 +104,26 @@ static void test_ble_claim(void)
         CHECK(send(&TLS, old, i ? 4 : 2) == 1 && f0[3] == OD_SEC_ERR_WRONG_TRANSPORT);
     }
     CHECK(!reservation && !code_count);
+
+    CASE("a boot read error has a correlated idle pass without a claim or reservation");
+    const uint8_t discover[] = {1, 1};
+    io_failure = true;
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    clear_capture();
+    submit_claim(1, 0, discover, sizeof discover);
+    pump_claim(3);
+    CHECK(g_sent_n == 3 && g_sent[0].data[2] == 0x81 && g_sent[0].data[4] == 0x78);
+    CHECK(g_sent[1].data[10] == 2 && g_sent[1].data[13] == 1);
+    CHECK(g_sent[2].data[2] == 0x8c && g_sent[2].data[10] == 2 && g_sent[2].data[13] == 4);
+    io_failure = false;
+    pump_claim(2);
+    CHECK(od_sec2_boot_uncertain() && !reservation);
+    ++link_instance;
+    clear_capture();
+    submit_claim(1, 0, discover, sizeof discover);
+    ++link_instance;  /* A reused handle cannot collect the other link's update. */
+    pump_claim(3);
+    CHECK(!g_sent_n && !od_sec2_boot_uncertain() && !reservation);
 
     CASE("reserved verification after losing the receipt, ordinary ring already full");
     setup(true);
@@ -136,8 +159,12 @@ static void test_ble_claim(void)
     storage_time += 11000;
     pump_claim(2);
     CHECK(od_sec2_owner_pending());
+    const uint8_t stale[] = {0, CMD_REBOOT};
+    CHECK(od_dispatch_frame(&BLE, od_span_make(stale, sizeof stale)) == OD_FRAME_REJECTED_FRAME);
+    clear_capture();
     idle = true;
     pump_claim(1);
+    CHECK(g_sent_n == 1 && g_sent[0].data[2] == 0x88);
     decode(key, 16, vectors[2].owner);
     CHECK(code_count == 1 && od_sec2_key_is(key));
     CHECK(reservation && reservation->challenge.verification == OD_BC_RESERVED);

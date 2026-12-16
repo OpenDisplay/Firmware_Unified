@@ -2414,6 +2414,8 @@ foreach(medium IN ITEMS raw sd)
 endforeach()
 
 od_add_cardstore_test(od_esp32_cardstore_test)
+target_compile_definitions(od_esp32_cardstore_test PRIVATE OD_CAP_BLE_CLAIM=1)
+add_test(NAME esp32_claim_revoke COMMAND od_esp32_cardstore_test claim_revoke)
 od_add_cardstore_test(od_esp32_cardstore_guard_test)
 target_compile_definitions(od_esp32_cardstore_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
 foreach(card_test IN ITEMS guard_transfer_loss guard_erase_loss guard_abort guard_magic_loss)
