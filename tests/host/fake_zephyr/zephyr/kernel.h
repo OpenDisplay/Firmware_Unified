@@ -16,6 +16,20 @@
 extern "C" {
 #endif
 
+#if defined(CONFIG_OD_NORDIC_STORE_QUALIFIED) && OD_EPD_WITH_ASYNC
+#define ARG_UNUSED(arg) ((void)(arg))
+#define K_MSEC(ms) ((ms) * 1000u)
+#define K_USEC(us) (us)
+#define K_NO_WAIT 0
+struct k_timer {
+    void (*expire)(struct k_timer *);
+    bool armed;
+};
+void k_timer_init(struct k_timer *timer, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *));
+void k_timer_start(struct k_timer *timer, uint32_t delay, uint32_t period);
+void k_timer_stop(struct k_timer *timer);
+#endif
+
 #ifdef OD_TEST_NORDIC_RADIO
 #define CONFIG_MP_MAX_NUM_CPUS 1
 #define CONFIG_NUM_METAIRQ_PRIORITIES 0

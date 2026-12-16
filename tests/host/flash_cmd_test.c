@@ -49,6 +49,8 @@
 #include "opendisplay_touch.h"
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action_app.h"
+#include "od_action.h"
+#include <zephyr/kernel.h>
 #include "od_drive_app.h"
 #include "od_store_nordic.h"
 #endif
@@ -242,43 +244,6 @@ static unsigned disconnects, cancels, pumps;
 static bool installing;
 void od_config_read_cancel(void) { ++cancels; }
 void od_nfc_reset(void) { ++cancels; }
-
-#if OD_EPD_WITH_ASYNC
-static bool led_running, buzzer_running;
-bool opendisplay_led_running(void) { return led_running; }
-bool opendisplay_buzzer_running(void) { return buzzer_running; }
-
-static enum od_bc_reason start_claim(struct od_bc_controller *controller)
-{
-    struct od_boot_bufs bufs;
-    struct od_bc_snapshot snapshot = {.configured = true, .drawable = true};
-    bool native;
-
-    od_claim_app_screen(&bufs, &snapshot.busy, &native);
-    return od_bc_start(controller, snapshot, (struct od_bc_link){1, 1}, 100).reason;
-}
-
-static void test_claim_outputs(void)
-{
-    struct od_bc_controller controller = {0};
-
-    CASE("an LED pattern blocks claim before debit");
-    led_running = true;
-    CHECK(start_claim(&controller) == OD_BC_BUSY);
-    CHECK(!controller.active && !controller.budget.count);
-    led_running = false;
-
-    CASE("buzzer playback blocks claim before debit");
-    buzzer_running = true;
-    CHECK(start_claim(&controller) == OD_BC_BUSY);
-    CHECK(!controller.active && !controller.budget.count);
-    buzzer_running = false;
-
-    CASE("claim can start once both outputs finish");
-    CHECK(start_claim(&controller) == OD_BC_ELIGIBLE);
-    CHECK(controller.active && controller.budget.count == 1);
-}
-#endif
 
 static void test_claim_writes(void)
 {
@@ -591,6 +556,90 @@ od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_set
     return OD_DISPLAY_OK;
 }
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+static struct k_timer *timers[3];
+static unsigned timer_count, writes;
+static bool pins[4], script_running;
+
+bool od_action_busy(void) { return script_running; }
+
+void k_timer_init(struct k_timer *timer, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *))
+{
+    CHECK(!stop && timer_count < 3);
+    timer->expire = expire;
+    timers[timer_count++] = timer;
+}
+void k_timer_start(struct k_timer *timer, uint32_t delay, uint32_t period)
+{
+    CHECK(delay && !period);
+    timer->armed = true;
+}
+void k_timer_stop(struct k_timer *timer) { timer->armed = false; }
+void od_gpio_write(uint8_t pin, bool high)
+{
+    CHECK(pin < sizeof pins / sizeof *pins);
+    if (pin < sizeof pins / sizeof *pins) pins[pin] = high;
+    ++writes;
+}
+
+static struct od_bc_snapshot claim_snapshot(void)
+{
+    struct od_boot_bufs bufs;
+    struct od_bc_snapshot snapshot = {.configured = true, .drawable = true};
+    bool native;
+
+    od_claim_app_screen(&bufs, &snapshot.busy, &native);
+    return snapshot;
+}
+
+static void test_claim_outputs(void)
+{
+    struct od_bc_controller controller = {0};
+    const struct od_bc_link link = {1, 1};
+    const uint8_t pattern[12] = {1, 0xe0, 0x11, [10] = 0xff};
+    const uint8_t melody[] = {0, 1, 1, 1, 120, 2};
+
+    s_cfg.led_count = s_cfg.passive_buzzer_count = 1;
+    s_cfg.leds[0] = (struct LedConfig){.led_1_r = 1, .led_2_g = OD_PIN_UNUSED,
+                                     .led_3_b = OD_PIN_UNUSED, .led_flags = 1};
+    s_cfg.passive_buzzers[0] = (struct BuzzerConfig){.drive_pin = 2, .enable_pin = 3};
+    opendisplay_led_init();
+    opendisplay_buzzer_init();
+    CHECK(opendisplay_led_activate(0, pattern, sizeof pattern) == 0);
+    CHECK(opendisplay_buzzer_activate(melody, sizeof melody) == 0);
+    CHECK(timer_count == 3 && timers[0]->armed && timers[1]->armed && timers[2]->armed);
+    CHECK(pins[2] && !pins[3]);
+
+    CASE("status and refused START preserve standalone effects");
+    unsigned before = writes;
+    CHECK(od_bc_eligibility(&controller, claim_snapshot(), 100).reason == OD_BC_ELIGIBLE);
+    script_running = true;
+    CHECK(od_bc_start(&controller, claim_snapshot(), link, 100).reason == OD_BC_BUSY);
+    CHECK(!controller.active && !controller.budget.count && writes == before);
+    CHECK(opendisplay_led_running() && opendisplay_buzzer_running());
+    CHECK(timers[0]->armed && timers[1]->armed && timers[2]->armed);
+
+    CASE("accepted START stops the pattern, step timer, tone and active-low enable");
+    script_running = false;
+    CHECK(od_bc_start(&controller, claim_snapshot(), link, 100).reason == OD_BC_ELIGIBLE);
+    od_claim_app_reserve(&controller);
+    CHECK(controller.budget.count == 1 && od_claim_app_reserved(&controller));
+    CHECK(!opendisplay_led_running() && !opendisplay_buzzer_running());
+    CHECK(!timers[0]->armed && !timers[1]->armed && !timers[2]->armed);
+    CHECK(pins[1] && !pins[2] && pins[3]);
+
+    CASE("late callbacks cannot restart output through cleanup or release");
+    before = writes;
+    controller.challenge.phase = OD_BC_CLEANUP;
+    for (unsigned i = 0; i < timer_count; ++i) timers[i]->expire(timers[i]);
+    CHECK(opendisplay_ble_claim_reserved() && writes == before);
+    od_claim_app_reserve(NULL);
+    opendisplay_led_process();
+    opendisplay_buzzer_process();
+    CHECK(!opendisplay_ble_claim_reserved() && writes == before);
+    CHECK(!timers[0]->armed && !timers[1]->armed && !timers[2]->armed);
+    s_cfg.led_count = s_cfg.passive_buzzer_count = 0;
+}
+
 /* The qualified build's store adapter, reduced to what od_flash_store_mount() asks of it. */
 static bool s_keep_answer;
 static unsigned s_keep_calls, s_nordic_mounts;

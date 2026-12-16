@@ -654,10 +654,6 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
-        if(target STREQUAL "nordic")
-            target_sources(${flash_test} PRIVATE ${OD_BLE_CLAIM_SOURCE})
-            target_compile_definitions(${flash_test} PRIVATE OD_EPD_WITH_ASYNC=1)
-        endif()
         if(target STREQUAL "nordic_owner")
             target_compile_definitions(${flash_test} PRIVATE OD_STORE_LEGACY_OWNER=1)
         else()
@@ -693,8 +689,12 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
         # The qualified test build's wiring of the action runner into the display queue and the
         # config-write remount; the store adapter and the runner are faked.
         if(target STREQUAL "nordic_actions")
+            target_sources(${flash_test} PRIVATE ${OD_BLE_CLAIM_SOURCE}
+                ${OD_SHARED_SOURCES_APP_LED} ${OD_SHARED_SOURCES_APP_BUZZER}
+                ../../targets/nordic-zephyr/src/opendisplay_led.c
+                ../../targets/nordic-zephyr/src/opendisplay_buzzer.c)
             target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_NORDIC_STORE_REGISTRY=1
-                CONFIG_OD_NORDIC_STORE_QUALIFIED=1)
+                CONFIG_OD_NORDIC_STORE_QUALIFIED=1 OD_EPD_WITH_ASYNC=1)
         endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)

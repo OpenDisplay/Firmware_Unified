@@ -193,6 +193,8 @@ Use the same ownership evaluator for live and detached completions and the same 
 
 ### Admission barrier and key generation
 
+SEC_STATUS and refused START requests leave LED patterns and buzzer tones untouched and spend no admission. If a script is running or an effect cannot be stopped safely, return BUSY before debit. For an otherwise eligible START, establish exclusive access before the single admission debit. Once accepted, stop standalone LED patterns and buzzer tones and cancel their pending timers and callbacks before drawing. Keep those outputs off through cleanup and discard the interrupted effects without replay.
+
 At START, serialize all transport and local producers against one reservation. Refuse Busy before spending a Start if any previous mutating operation, pending write, readback, display job, DMA transfer or callback can still change protected state or expose challenge pixels. Include work between steps and queued work unless definitively retired. From reservation through safe cleanup, reject competing mutations on BLE and every other transport, including configuration, scripts, raw writes, display and firmware updates. Enforce the barrier before touching shared buffers, at execution and at each deferred step or commit. Only claim-owned work, its one authentication and nonconflicting status reads may proceed. A physical reset follows the ordering below.
 
 A definitive no-write restores the evaluator’s access policy after safe cleanup. Never replay dropped commands. Durable success releases the barrier under the new owner only. If unresolved, release display resources when safe but keep the ownership access block across disconnect and sleep until reconciliation. Power loss runs boot evaluation before ordinary access.

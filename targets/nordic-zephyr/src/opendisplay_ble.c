@@ -249,7 +249,6 @@ static struct k_sem s_boot_display_done;
 /* When encryption is on, SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
  * (od_smp_lock.h). Set by dfu_work, cleared only by the loop thread. */
 static bool s_ota_unlocked;
-static const struct od_bc_controller *s_claim_reservation;
 static bool s_update_hold;
 /* Links opened/closed, counted by the BT callbacks; the unlock edge carries `opens` at the
  * moment SMP became visible. Drained into s_smp_lock on the loop thread. */
@@ -817,11 +816,6 @@ void opendisplay_ble_copy_msd_bytes(uint8_t out[16])
 	memcpy(out, msd_payload, 16);
 }
 
-const struct od_bc_controller *opendisplay_ble_reservation(void)
-{
-	return s_claim_reservation;
-}
-
 int opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len)
 {
 	return bt_gatt_notify(s_conn, &od_svc.attrs[2], data, len);
@@ -1284,7 +1278,7 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
-	if (s_claim_reservation) return;
+	if (opendisplay_ble_claim_reserved()) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
@@ -1324,7 +1318,7 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
-	if (s_claim_reservation) {
+	if (opendisplay_ble_claim_reserved()) {
 		od_health_app_tick();
 		return;
 	}
@@ -1378,11 +1372,6 @@ void opendisplay_ble_schedule_dfu(void)
 	(void)k_work_schedule(&s_dfu_work, K_MSEC(500));
 }
 
-bool opendisplay_ble_claim_reserved(void)
-{
-	return s_claim_reservation != NULL;
-}
-
 bool od_claim_app_teardown_pending(void)
 {
 	return s_boot_screen_deferred || k_work_busy_get(&s_boot_display_work) != 0 ||
@@ -1409,16 +1398,6 @@ bool od_claim_app_update_hold(bool acquire)
 	return true;
 }
 
-void od_claim_app_reserve(const struct od_bc_controller *controller)
-{
-	s_claim_reservation = controller;
-}
-
-bool od_claim_app_reserved(const struct od_bc_controller *controller)
-{
-	return s_claim_reservation == controller;
-}
-
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
 	/* No local connection timeout. */
@@ -1428,7 +1407,7 @@ void od_claim_app_rebase(uint32_t instance, uint64_t released)
 
 void opendisplay_ble_schedule_deep_sleep(void)
 {
-	if (s_claim_reservation || !od_claim_mode_before_sleep()) {
+	if (opendisplay_ble_claim_reserved() || !od_claim_mode_before_sleep()) {
 		return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
 	}
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED

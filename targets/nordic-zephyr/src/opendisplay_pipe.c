@@ -8,6 +8,9 @@
 
 #include "od_spi_raw_app.h"
 #include "opendisplay_pipe.h"
+#include "opendisplay_ble.h"
+#include "opendisplay_buzzer.h"
+#include "opendisplay_led.h"
 
 #include "od_claim_app.h"
 #include "od_cmd_config.h"
@@ -174,6 +177,34 @@ void opendisplay_pipe_process(void)
    * A silent link and a full RX ring both get one step per main-loop pass. */
   od_sec2_pump();
   (void)od_txq_process();
+}
+
+static const struct od_bc_controller *s_claim_reservation;
+
+const struct od_bc_controller *opendisplay_ble_reservation(void)
+{
+  return s_claim_reservation;
+}
+
+bool opendisplay_ble_claim_reserved(void)
+{
+  return s_claim_reservation != NULL;
+}
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+  s_claim_reservation = controller;
+  if (controller) {
+    /* Only the loop starts effects. Both stops are synchronous and the
+     * unscoped LED stop cannot fail an instance check. */
+    (void)opendisplay_led_stop(0u, false);
+    opendisplay_buzzer_stop();
+  }
+}
+
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+  return s_claim_reservation == controller;
 }
 
 void od_claim_app_revoke(void)

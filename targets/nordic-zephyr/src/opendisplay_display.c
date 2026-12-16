@@ -1046,14 +1046,10 @@ void opendisplay_display_service(void)
 #if OD_EPD_WITH_ASYNC
 #include "od_ble_claim_epd.h"
 #include "od_cmd_config.h"
-#include "opendisplay_buzzer.h"
-#include "opendisplay_led.h"
 
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
     *busy = od_cmd_config_active() || s_boot_pending || s_spi_raw_open || od_watchdog_app_safe_mode();
-    /* Both outputs need main-loop service to finish while a claim would suspend it. */
-    *busy |= opendisplay_led_running() || opendisplay_buzzer_running();
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
     *busy |= od_action_busy();
 #endif
