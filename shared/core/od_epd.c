@@ -852,6 +852,11 @@ enum { BLOCKING, TO_IMAGE, IMAGE, TO_END, PASS_DONE, SLEEPING, STOPPED };
 
 static int suspend_wait(od_epd_t *e, bool busy, uint32_t ms)
 {
+    /* End the command before the caller samples the wait start time. */
+    if (!od_epd_async_release_cs() || panel_faulted(e)) {
+        e->bus_faulted = true;
+        return OD_ERR_IO;
+    }
     e->wait_armed = false;
     e->wait_busy = busy && e->desc->busy_usable;
     if (busy && !e->wait_busy && e->desc->busy_fixed_delay_ms) {
@@ -1627,10 +1632,9 @@ int od_epd_async_begin(od_epd_t *e, uint8_t pass)
     if (rc != OD_OK) {
         return stop_session(e, rc);
     }
-    if (!e->desc->busy_usable) {
-        return suspend_wait(e, false, OD_EPD_RESET_SETTLE_MS);
-    }
-    return suspend_wait(e, true, e->desc->busy_timeout_ms);
+    rc = e->desc->busy_usable ? suspend_wait(e, true, e->desc->busy_timeout_ms)
+                              : suspend_wait(e, false, OD_EPD_RESET_SETTLE_MS);
+    return rc < 0 ? stop_session(e, rc) : rc;
 }
 
 int od_epd_async_advance(od_epd_t *e, bool another_plane)

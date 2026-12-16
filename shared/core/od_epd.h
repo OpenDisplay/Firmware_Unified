@@ -404,6 +404,10 @@ typedef struct {
 #define OD_EPD_RC_WAIT       2
 #define OD_EPD_RC_CANCELLED -11
 
+/* Async targets must finish the command and release CS without sleeping.
+ * Return true if CS is already idle, false on a bus error. */
+bool od_epd_async_release_cs(void);
+
 /* Exclusive, serialized session. After init and mode selection, call async_begin for
  * each pass, write_image_chunk at each image, async_advance(true) for another plane
  * or async_advance(false) for the tail, then async_sleep after the last pass.

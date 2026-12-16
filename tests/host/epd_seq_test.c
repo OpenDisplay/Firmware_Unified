@@ -43,11 +43,25 @@ static uint8_t  g_seq[2048];
 static uint16_t g_seq_len;
 static uint8_t  g_read_src[16];
 static bool     g_cs2_wired;
+static bool     g_cs_held;
+static bool     g_release_failed;
+
+bool od_epd_async_release_cs(void)
+{
+    if (g_release_failed) {
+        return false;
+    }
+    g_cs_held = false;
+    return true;
+}
 
 static void rec(int kind, uint8_t a, const uint8_t *d, size_t n)
 {
     if (g_nops >= sizeof g_ops / sizeof g_ops[0]) {
         return;
+    }
+    if (kind == OP_CMD || kind == OP_DATA) {
+        g_cs_held = true;
     }
     struct op *o = &g_ops[g_nops++];
     memset(o, 0, sizeof *o);
@@ -167,6 +181,8 @@ static void setup(const uint8_t *seq, uint16_t len, uint8_t passes, bool cs_hook
     memcpy(g_seq, seq, len);
     g_seq_len = len;
     g_cs2_wired = true;
+    g_cs_held = false;
+    g_release_failed = false;
     g_busy_stuck = false;
     for (unsigned k = 0; k < sizeof g_read_src; ++k) {
         g_read_src[k] = (uint8_t)(0xA0u + k);
@@ -921,20 +937,23 @@ static void test_async_pass(void)
     CHECK(od_epd_async_poll(&g_epd, UINT32_MAX - 99) == OD_EPD_RC_WAIT);
     CHECK(od_epd_async_poll(&g_epd, 99) == OD_EPD_RC_WAIT && g_nops == 1);
     CHECK(od_epd_async_poll(&g_epd, 100) == OD_EPD_RC_WAIT && g_nops == 2);
-    CHECK(g_ops[1].a == 0x11);
+    CHECK(g_ops[1].a == 0x11 && !g_cs_held);
     CHECK(od_epd_async_poll(&g_epd, 110) == OD_EPD_RC_WAIT);
     CHECK(od_epd_async_poll(&g_epd, 65644) == OD_EPD_RC_WAIT && g_nops == 2);
     CHECK(od_epd_async_poll(&g_epd, 65645) == OD_EPD_RC_OK && g_ops[2].a == 0x12);
     CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_OK);
     CHECK(od_epd_async_advance(&g_epd, true) == OD_EPD_RC_WAIT);
+    CHECK(!g_cs_held);
     CHECK(od_epd_async_poll(&g_epd, 66000) == OD_EPD_RC_WAIT);
     CHECK(od_epd_async_poll(&g_epd, 66001) == OD_EPD_RC_OK && g_ops[4].a == 0x13);
     CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_OK);
     CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT && g_ops[6].a == 0x14);
+    CHECK(!g_cs_held);
     CHECK(od_epd_async_poll(&g_epd, 67000) == OD_EPD_RC_WAIT);
     CHECK(od_epd_async_poll(&g_epd, 101999) == OD_EPD_RC_WAIT && g_nops == 7);
     CHECK(od_epd_async_poll(&g_epd, 102000) == OD_EPD_RC_OK && g_ops[7].a == 0x15);
     CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_WAIT);
+    CHECK(!g_cs_held);
     CHECK(od_epd_async_poll(&g_epd, 102001) == OD_EPD_RC_WAIT);
     CHECK(od_epd_async_poll(&g_epd, 102200) == OD_EPD_RC_WAIT && g_nops == 8);
     CHECK(od_epd_async_poll(&g_epd, 102201) == OD_EPD_RC_OK && g_ops[8].a == 0x16);
@@ -947,6 +966,20 @@ static void test_async_stop(void)
     static const uint8_t seq[] = { 0, 3, 1, 0x20, 0, 1, 1, 0x21, 0, 0 };
     static const uint8_t sleep[] = { 0, 5, 255, 255, 1, 0x22, 0, 0 };
 
+    CASE("CS release failure at reset or before BUSY stops the session");
+    for (unsigned stage = 0; stage < 2; ++stage) {
+        setup(seq, sizeof seq, 1, false, false);
+        if (stage) {
+            CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+            CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+        }
+        g_release_failed = true;
+        CHECK((stage ? od_epd_async_advance(&g_epd, false) :
+                       od_epd_async_begin(&g_epd, 0)) == OD_EPD_RC_IO);
+        CHECK(g_epd.bus_faulted);
+        CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_STATE);
+    }
+
     CASE("abort during reset, image, BUSY or sleep requires a fresh hardware session");
     for (unsigned stage = 0; stage < 4; ++stage) {
         setup(seq, sizeof seq, 1, false, false);
@@ -958,6 +991,7 @@ static void test_async_stop(void)
         }
         if (stage >= 2) {
             CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+            CHECK(!g_cs_held);
             g_busy_stuck = true;
             CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_WAIT);
         }
