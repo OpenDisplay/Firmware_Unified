@@ -162,6 +162,13 @@ def fragment_esp32(d: Path) -> dict:
     for name in sorted(p.name for p in d.iterdir()):
         if name.startswith("opendisplay-") and "-debug" in name:
             _drop(d, name, "debug board")
+    # Collection consumes the E1001 update manifest. A retry must not silently
+    # replace the fragment with one listing only the other boards.
+    e1001_board = "s3-n32r8-e1001"
+    source = f"opendisplay-{e1001_board}-manifest.json"
+    if not (d / source).is_file() and any(d.glob(f"opendisplay-{e1001_board}-*")):
+        _fail(f"restore {source} from the original build before retrying collection")
+
     for upd in sorted(d.glob("opendisplay-*-manifest.json")):
         if upd.name.endswith("-install-manifest.json"):
             continue
@@ -178,7 +185,7 @@ def fragment_esp32(d: Path) -> dict:
 
         # Only the dedicated E1001 install ships odstore. The optional 16 MiB
         # layout would shrink RAW under an existing release board name.
-        e1001 = board == "s3-n32r8-e1001"
+        e1001 = board == e1001_board
         table_name = f"opendisplay-{board}-partition-table.bin"
         if not (d / table_name).is_file():
             _fail(f"{board}: missing partition table")

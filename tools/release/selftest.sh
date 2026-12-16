@@ -7,7 +7,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COLLECT="${HERE}/collect.py"
 PY="${PYTHON:-python3}"
-WORK="$(mktemp -d)"
+mkdir -p "${HERE}/../../build"
+WORK="$(mktemp -d "${HERE}/../../build/release-test.XXXXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 
 fail() { echo "selftest FAIL: $*" >&2; exit 1; }
@@ -73,7 +74,32 @@ mk_bg22() {
 # --- happy path: three jobs, then one merge ---------------------------------------------
 for t in esp32 nordic bg22; do mkdir -p "${WORK}/$t"; "mk_$t" "${WORK}/$t"; done
 mk_esp32 "${WORK}/esp32" s3-n32r8-e1001 ESP32-S3 $((0x1fee000))
-"$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/esp32" >/dev/null
+# Retry both a completed collection and one interrupted before the fragment was saved.
+mkdir "${WORK}/single"
+cp "${WORK}"/esp32/{MANIFEST-esp32-idf.txt,opendisplay-s3-n32r8-e1001-*} "${WORK}/single/"
+update=opendisplay-s3-n32r8-e1001-manifest.json
+cp "${WORK}/esp32/$update" "${WORK}/"
+for d in "${WORK}/single" "${WORK}/esp32"; do
+  fragment="$d/fragment-esp32-idf.json"
+  "$PY" "$COLLECT" fragment --target esp32-idf "$d" >/dev/null
+  cp "$fragment" "${WORK}/expected"
+  for state in complete interrupted; do
+    if "$PY" "$COLLECT" fragment --target esp32-idf "$d" >"${WORK}/retry.log" 2>&1; then
+      fail "accepted $state retry without E1001 input"
+    fi
+    grep -Fq "restore $update" "${WORK}/retry.log" || fail "missing retry instructions"
+    if [[ $state == complete ]]; then
+      cmp "$fragment" "${WORK}/expected" || fail "replaced valid fragment"
+      rm "$fragment"
+    else
+      [[ ! -e "$fragment" ]] || fail "wrote incomplete fragment"
+    fi
+  done
+  cp "${WORK}/$update" "$d/"
+  "$PY" "$COLLECT" fragment --target esp32-idf "$d" >/dev/null
+  cmp "$fragment" "${WORK}/expected" || fail "retry changed fragment"
+  [[ ! -e "$d/$update" ]] || fail "E1001 update shipped"
+done
 "$PY" "$COLLECT" fragment --target nordic-zephyr "${WORK}/nordic" >/dev/null
 "$PY" "$COLLECT" fragment --target efr32bg22-slc "${WORK}/bg22" >/dev/null
 OUT="${WORK}/out"; mkdir -p "${OUT}"
