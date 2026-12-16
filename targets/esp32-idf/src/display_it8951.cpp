@@ -99,9 +99,19 @@ static bool s_timed_out;
 /* The setup worker cannot tick main-loop claim state or retire on a failed idle read. */
 static bool s_setup_worker;
 static bool s_setup_fault;
+static bool s_draining;
+
+/* Before DPY_AREA a failed or cancelled load can be abandoned at a polling
+ * transfer boundary. Once the command starts, only a confirmed idle retires it. */
+static bool setup_aborted()
+{
+    return s_setup_worker && !s_draining &&
+           (s_setup_fault || s_timed_out || native_setup_stopped());
+}
 
 static void transmit(spi_transaction_t *t)
 {
+    if (setup_aborted()) return;
     if (spi_device_polling_transmit(s_dev, t) != ESP_OK && s_setup_worker) {
         s_setup_fault = true;
     }
@@ -167,10 +177,11 @@ static void wait_hrdy(void)
     const int64_t start = esp_timer_get_time();
 
     while (gpio_get_level((gpio_num_t)s_busy) == 0) {
+        if (setup_aborted()) return;
         if (esp_timer_get_time() - start > HRDY_TIMEOUT_US) {
             od_log_warn("it8951: HRDY timeout");
             s_timed_out = true;
-            if (s_setup_worker) {
+            if (s_draining) {
                 while (gpio_get_level((gpio_num_t)s_busy) == 0) vTaskDelay(1);
             }
             return;
@@ -199,6 +210,7 @@ static void write_cmd(uint16_t cmd)
     wait_hrdy();
     (void)xfer16(PRE_CMD);
     wait_hrdy();
+    if (s_setup_worker && cmd == CMD_DPY_AREA && !setup_aborted()) s_draining = true;
     (void)xfer16(cmd);
     cs(1);
 }
@@ -261,7 +273,7 @@ static void wait_lut(void)
 
     /* A failed SPI read may look like an idle LUT. Preserve the failure but
      * keep the worker until a complete status transaction confirms idle. */
-    if (s_setup_worker) {
+    if (s_draining) {
         bool failed = s_setup_fault;
         for (;;) {
             s_setup_fault = false;
@@ -274,7 +286,7 @@ static void wait_lut(void)
         s_setup_fault = failed;
         return;
     }
-    while (read_reg(REG_LUTAFSR) != 0u) {
+    while (!setup_aborted() && read_reg(REG_LUTAFSR) != 0u) {
         if (esp_timer_get_time() - start > LUT_TIMEOUT_US) {
             od_log_warn("it8951: LUT busy timeout");
             s_timed_out = true;
@@ -721,7 +733,7 @@ static void flush_row(void)
         expand_row(s_row, s_stream_gray16, s_wide, 0x11u);
         mem_write(state_base() + s_rows_sent * s_w, s_wide, s_w);
     } else {
-        if (!s_cal_have && s_state_gap == -1) {
+        if (!s_setup_worker && !s_cal_have && s_state_gap == -1) {
             for (uint32_t i = 1u; i < s_pitch; i++) {
                 if (s_row[i] != s_row[0]) {
                     memcpy(s_cal, s_row, s_pitch);
@@ -835,6 +847,7 @@ static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t wa
         wait_hrdy();
         wait_lut();
     }
+    s_draining = false;
 }
 
 static bool rect_refresh(uint8_t waveform, uint8_t then)
@@ -871,7 +884,7 @@ static void refresh(uint8_t waveform, uint8_t then)
     draw_rect(0u, 0u, s_w, s_h, waveform, then);
     if (!s_timed_out && !s_setup_fault) {
         s_state_valid = true;
-        state_calibrate(gray16);
+        if (!s_setup_worker) state_calibrate(gray16);
     }
 }
 
@@ -1012,7 +1025,7 @@ extern "C" void od_it8951_boot_write_row(uint16_t y, const uint8_t *row, unsigne
 {
     const unsigned need = s_gray16 ? gray_pitch() : mono_pitch();
 
-    if (!s_hw_ready || row == NULL || pitch < need || y >= s_h) {
+    if (setup_aborted() || !s_hw_ready || row == NULL || pitch < need || y >= s_h) {
         return;
     }
     /* The renderer emits every row once, top to bottom. */
@@ -1028,7 +1041,14 @@ extern "C" void od_it8951_boot_write_row(uint16_t y, const uint8_t *row, unsigne
 
 extern "C" void od_it8951_setup_worker(bool active)
 {
-    if (!active && s_streaming) stream_close();
+    if (!active && s_hw_ready && (s_streaming || setup_aborted())) {
+        /* Polling SPI has returned. Reset discards a partial LD_IMG_AREA
+         * without clocking padding or relying on a responsive controller. */
+        cs(1);
+        pin_level(s_rst, 0);
+        supplies_off();
+        od_it8951_mark_hw_deinitialized();
+    }
     s_setup_worker = active;
     s_setup_fault = false;
     if (active) s_timed_out = false;

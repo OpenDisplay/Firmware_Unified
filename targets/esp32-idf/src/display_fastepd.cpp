@@ -202,12 +202,14 @@ static int fastepd_full_refresh_impl(void) {
 bool fastepd_setup_refresh(void) {
     if (!s_hw_initialized || !fb() || s_boot_rows != (unsigned)g_epd.state()->native_height)
         return false;
+    extern bool bbep_dma_failed;
+    bbep_dma_failed = false;
     const int rc = fastepd_full_refresh_impl();
     /* FastEPD's final neutral row can still be queued when fullUpdate returns.
      * The vendor's transfer-complete ISR sets this after deasserting SPH. */
     extern volatile bool dma_is_done;
     while (!dma_is_done) vTaskDelay(1);
-    if (rc != BBEP_SUCCESS) return false;
+    if (rc != BBEP_SUCCESS || bbep_dma_failed) return false;
     g_epd.backupPlane();
     return true;
 }
