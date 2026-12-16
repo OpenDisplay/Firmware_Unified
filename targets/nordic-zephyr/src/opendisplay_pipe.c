@@ -9,6 +9,7 @@
 #include "od_spi_raw_app.h"
 #include "opendisplay_pipe.h"
 
+#include "od_claim_app.h"
 #include "od_cmd_config.h"
 #include "od_config_read.h"
 #include "od_core.h"
@@ -171,4 +172,18 @@ void opendisplay_pipe_process(void)
   }
 
   (void)od_txq_process();
+}
+
+void od_claim_app_revoke(void)
+{
+  (void)od_rxq_reset();
+  od_core_reset();
+  od_cmd_config_reset();
+#if OD_CAP_IMGSTORE
+  const od_reply_t owner = { OD_ORIGIN_BLE, od_pipe_conn_gen() };
+  od_cmd_flash_clear_arm(&owner);
+#endif
+#if OD_CAP_SPI_RAW
+  opendisplay_display_spi_raw_close();
+#endif
 }

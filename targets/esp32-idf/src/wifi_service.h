@@ -79,6 +79,7 @@ void disconnectWiFiServer();
  * unlike a BLE disconnect.
  */
 void wifiLanDropOwnedSocket(void);
+void wifiLanRevoke(void);
 /**
  * Tear down a LAN session whose peer has already closed the socket.
  *

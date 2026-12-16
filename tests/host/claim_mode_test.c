@@ -598,7 +598,7 @@ static void test_history_edges(void)
     cycle(1900u);
     CHECK(g_os2s_writes == 0u);
 
-    CASE("cut at 1.9 s does not count; cut at 9.9 s counts (unclaimed: GESTURE next)");
+    CASE("cut at 1.9 s does not count; cut at 9.9 s counts");
     wipe_device();
     provision(false, false, 0u, 0xFFu);
     cycle(1900u);
@@ -606,7 +606,7 @@ static void test_history_edges(void)
     CHECK(g_rep.short_boots == 0u && g_rep.kind == OD_CLAIM_KIND_NONE);
     run_until(9900u);
     boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.short_boots == 1u && g_rep.kind == OD_CLAIM_KIND_GESTURE);
+    CHECK(g_rep.short_boots == 1u && g_rep.kind == OD_CLAIM_KIND_NONE);
 
     for (size_t i = 0; i < sizeof uncounted / sizeof uncounted[0]; ++i) {
         CASE("every uncounted reset clears a pending count and opens nothing");
@@ -627,7 +627,7 @@ static void test_history_edges(void)
     boot(OD_HAL_RESET_PIN);
     run_until(3000u);
     boot(OD_HAL_RESET_PIN);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE);
+    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE);
 
     CASE("deep sleep / planned reboot inside the window disarm the count");
     wipe_device();
@@ -651,7 +651,7 @@ static void test_gesture_claimed(void)
     cycle(3000u);
     boot(OD_HAL_RESET_POWER_ON);
     CHECK(g_rep.state == OD_SEC2_CLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
-    CHECK(g_rep.pattern == OD_PATTERN_CLAIM);
+    CHECK(g_rep.pattern == OD_PATTERN_COUNTING);
     CHECK(!od_claim_mode_active());
     CHECK(od_claim_mode_defer_boot_screen());
     run_until(3000u);
@@ -665,7 +665,7 @@ static void test_five_cycles(void)
 {
     unsigned i;
 
-    CASE("five quick power-cycles factory-reset a CLAIMED device; it comes back FRESH");
+    CASE("five quick power-cycles factory-reset a CLAIMED device; it comes back unclaimed");
     wipe_device();
     provision(true, true, 0u, 0xFFu);
     for (i = 0; i < 4u; ++i) {
@@ -684,7 +684,7 @@ static void test_five_cycles(void)
     CHECK(short_boots() == 0u);
     g_purges = 0u;
     boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
     CHECK(g_purges == 1u && g_rep.purged && (os2s_flags() & OD_SEC2_OS2S_PURGE) == 0u);
     CHECK((os2s_flags() & OD_SEC2_OS2S_FRESH) != 0u);  /* the purge keeps FRESH */
     boot(OD_HAL_RESET_SOFTWARE);
@@ -719,7 +719,7 @@ static void test_five_cycles(void)
     cycle(3000u);
     CHECK(g_rep.pattern == OD_PATTERN_NONE && g_rep.state == OD_SEC2_CLAIMED);
     boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.pattern == OD_PATTERN_CLAIM && g_st.sec[OD_HAL_SECRET_KEY].present);
+    CHECK(g_rep.pattern == OD_PATTERN_COUNTING && g_st.sec[OD_HAL_SECRET_KEY].present);
 
     CASE("a brown-out or watchdog in the middle restarts the pattern");
     wipe_device();
@@ -730,20 +730,20 @@ static void test_five_cycles(void)
     CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
     CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
 
-    CASE("unclaimed: claim mode does not swallow the count; SETUP waits out the pattern");
+    CASE("unclaimed: short boots count without drawing a setup screen");
     wipe_device();
     provision(false, false, 0u, 0xFFu);
     cycle(3000u);
     cycle(3000u);                                 /* k=1: GESTURE, SETUP drawn (k < 2) */
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE && g_draws[OD_SETUP_SCREEN_SETUP] == 1u);
+    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE && g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
     cycle(3000u);                                 /* k=2: GESTURE, no SETUP before 10 s */
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE && g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
+    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE && g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
     cycle(3000u);
     CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
     boot(OD_HAL_RESET_POWER_ON);                  /* k=4 */
     CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
 
-    CASE("k=2 in claim mode, then left on: SETUP is drawn at 10 s");
+    CASE("k=2: the count clears without drawing a setup screen");
     wipe_device();
     provision(false, false, 0u, 0xFFu);
     cycle(3000u);
@@ -752,7 +752,7 @@ static void test_five_cycles(void)
     run_until(9950u);
     CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
     run_until(10100u);
-    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 1u);
+    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
 
     CASE("LOCKED (claim evidence, no key): five cycles reset it too");
     wipe_device();
@@ -764,133 +764,7 @@ static void test_five_cycles(void)
     boot(OD_HAL_RESET_POWER_ON);
     CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
     boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
-}
-
-static void test_session(void)
-{
-    struct od_sec2_claim_mode cm;
-
-    CASE("virgin (no OS2S, no config): FRESH, OS2S {FRESH, MIGRATED} written");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_FRESH);
-    CHECK(os2s_flags() == (OD_SEC2_OS2S_FRESH | OD_SEC2_OS2S_MIGRATED));
-    od_claim_mode_status(&cm);
-    CHECK(cm.active && cm.fresh && !cm.config_locked && cm.renders_left == 3u && cm.window_s == 600u);
-    run_until(100u);
-    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 1u);
-
-    CASE("a configured, never-claimed 2.x device is not virgin: normal mode");
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    memset(&g_st.sec[OD_HAL_SECRET_STATE], 0, sizeof g_st.sec[0]);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE);
-
-    CASE("three code renders end the session (ATTEMPTS) and clear FRESH (Q15)");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 123456u);
-    run_until(1000u);
-    CHECK(g_draws[OD_SETUP_SCREEN_CODE] == 1u && g_last_code == 123456u);
-    od_claim_mode_status(&cm);
-    CHECK(cm.config_locked && cm.renders_left == 2u);
-    od_claim_mode_event(OD_SEC2_EV_DISCARDED, 1u);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 1u);
-    od_claim_mode_event(OD_SEC2_EV_DISCARDED, 1u);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 2u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_NONE);
-    od_claim_mode_event(OD_SEC2_EV_DISCARDED, 1u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_ATTEMPTS);
-    CHECK(od_claim_mode_active());                /* until the reboot: ATTEMPTS_EXHAUSTED answers */
-    CHECK((os2s_flags() & OD_SEC2_OS2S_FRESH) == 0u);
-    run_until(g_now + 600u);
-    CHECK(g_reboots == 1u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE && !g_rep.continued);
-
-    CASE("the deadline: TIMEOUT after 600 s; a pending code extends it to its CONFIRM");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    run_until(599000u);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 7u);
-    run_until(700000u);
-    CHECK(g_reboots == 0u);
-    run_until(905000u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_TIMEOUT && g_reboots == 1u);
-
-    CASE("EXIT before a claim: CANCEL; claimed then disconnect: CLAIMED");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_CANCEL);
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 7u);
-    od_claim_mode_event(OD_SEC2_EV_CLAIMED, 0u);
-    CHECK(g_signals[OD_CLAIM_SIG_CM_CLAIMED] == 1u);
-    run_until(2000u);
-    CHECK(g_draws[OD_SETUP_SCREEN_CODE] == 0u);   /* the claim landed first: no code redraw */
-    CHECK(od_claim_mode_active() && od_claim_mode_end_reason() == OD_CLAIM_END_NONE);
-    od_claim_mode_event(OD_SEC2_EV_DISCONNECTED, 0u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_CLAIMED);
-
-    CASE("claim mode never deep-sleeps");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(!od_claim_mode_before_sleep());
-
-    CASE("a planned reboot CONTINUEs: renders and restarts carry, the 4th restart ends it");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 7u);
-    od_claim_mode_event(OD_SEC2_EV_DISCARDED, 1u);
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.continued && g_rep.kind == OD_CLAIM_KIND_FRESH);
-    CHECK(od_claim_mode_renders_used() == 1u && od_claim_mode_restarts_used() == 1u);
-    od_claim_mode_status(&cm);
-    CHECK(cm.config_locked && cm.renders_left == 2u);
-    (void)od_claim_mode_before_reboot();
-    boot(OD_HAL_RESET_SOFTWARE);
-    (void)od_claim_mode_before_reboot();
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.continued && od_claim_mode_restarts_used() == 3u);
-    (void)od_claim_mode_before_reboot();
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_RESTART_CAP);
-    run_until(1000u);
-    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u && g_reboots == 1u);
-
-    CASE("OS2C after a power loss is garbage: no CONTINUE (FRESH starts a new session)");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 7u);
-    (void)od_claim_mode_before_reboot();
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(!g_rep.continued && g_rep.kind == OD_CLAIM_KIND_FRESH && od_claim_mode_renders_used() == 0u);
-
-    CASE("a valid OS2C with a non-software cause is not a CONTINUE");
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    cycle(3000u);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE);
-    (void)od_claim_mode_before_reboot();
-    g_cause = OD_HAL_RESET_WATCHDOG;
-    od_claim_mode_test_reset();
-    od_security_boot(NULL, true, false, &g_rep);
-    CHECK(!g_rep.continued && g_rep.kind == OD_CLAIM_KIND_NONE);
-
-    CASE("claimed inside claim mode, then a planned reboot: END(CLAIMED), normal boot");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_event(OD_SEC2_EV_CLAIMED, 0u);
-    CHECK(od_claim_mode_before_reboot());
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_CLAIMED);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(!g_rep.continued && g_rep.kind == OD_CLAIM_KIND_NONE);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
 }
 
 /* ------------------------------------------------------------------ factory reset --- */
@@ -1013,16 +887,16 @@ static void test_reset_pattern_flag(void)
     }
     CHECK(g_reboots == 1u && !g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
 
-    CASE("pattern off, UNCLAIMED: the claim gesture still works; k >= 4 stays claim mode");
+    CASE("pattern off, UNCLAIMED: no gesture and no reset");
     wipe_device();
     provision(false, false, off, 0xFFu);
     cycle(3000u);
     cycle(3000u);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE);
+    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE);
     for (i = 0; i < 3u; ++i) { cycle(3000u); }
-    CHECK(short_boots() >= 4u);
+    CHECK(short_boots() == 0u);
     boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.pattern == OD_PATTERN_CLAIM && g_reboots == 0u && g_rep.kind == OD_CLAIM_KIND_GESTURE);
+    CHECK(g_rep.pattern == OD_PATTERN_NONE && g_reboots == 0u && g_rep.kind == OD_CLAIM_KIND_NONE);
     CHECK(g_st.rec_present);
 
     CASE("pattern off, LOCKED: the stored flag is ignored, five cycles reset it");
@@ -1040,7 +914,7 @@ static void test_reset_pattern_flag(void)
     CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
     CHECK(!g_st.rec_present && !g_st.sec[OD_HAL_SECRET_MARKER].present);
     boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
 
     CASE("pattern on again: a config without bit 6 restores the default");
     wipe_device();
@@ -1122,7 +996,7 @@ static void test_power_cut_everywhere(void)
             CHECK(g_st.slideshow_len != 0u);
 #endif
         } else {
-            CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
+            CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
             CHECK(stored_secret_free());
             CHECK(!g_st.sec[OD_HAL_SECRET_MARKER].present);
 #if OD_STORE_SLIDESHOW
@@ -1141,7 +1015,7 @@ static void test_power_cut_everywhere(void)
     for (int i = 0; i < 4; ++i) { cycle(3000u); }
     g_erase_fail_key = 2;
     settle(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
     CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present);
 
     CASE("R2: three key-erase failures: stage 4, LOCKED, no boot loop, secrets already gone");
@@ -1201,9 +1075,9 @@ static void test_reset_slideshow_erase_failure(void)
     CHECK(g_config_erase_calls == OD_FR_MAX_ERASE_FAILS && g_image_calls == (OD_STORE_FACTORY_RESET ? 0u : 1u));
     CHECK(g_st.slideshow_len != 0u);
 
-    CASE("a reset with surviving preference bytes enters FRESH and a new claim reads LEGACY");
+    CASE("a reset with surviving preference bytes boots unclaimed and a new claim reads LEGACY");
     boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_FRESH);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && g_rep.kind == OD_CLAIM_KIND_NONE);
     od_slideshow_preference_t current;
     CHECK(od_slideshow_sources_get(&current) == 0u);
     CHECK(current.mode == OD_SLIDESHOW_MODE_LEGACY && current.count == 0u);
@@ -1454,11 +1328,11 @@ static void provision_v1_key(void)
 
 static void test_msd_states(void)
 {
-    CASE("MSD: virgin device = FRESH claim mode, bit2 set, bit3 clear");
+    CASE("MSD: virgin device: bits 2 and 3 clear");
     wipe_device();
     boot(OD_HAL_RESET_POWER_ON);
-    CHECK(od_claim_mode_active() && g_rep.kind == OD_CLAIM_KIND_FRESH);
-    check_msd_dyn(OD_MSD_STATUS_CLAIM_MODE, FF11);   /* claim mode AND unconfigured */
+    CHECK(!od_claim_mode_active() && g_rep.kind == OD_CLAIM_KIND_NONE);
+    check_msd_dyn(0u, FF11);   /* unconfigured */
 
     CASE("MSD: unclaimed, normal mode: bits 2 and 3 clear");
     wipe_device();
@@ -1470,13 +1344,13 @@ static void test_msd_states(void)
     check_msd_dyn(0u, FF11);
     g_no_drive_data = false;
 
-    CASE("MSD: gesture claim mode: bit2 set, bit3 clear");
+    CASE("MSD: short reboot: bits 2 and 3 clear");
     wipe_device();
     provision(false, false, 0u, 0xFFu);
     cycle(3000u);
     boot(OD_HAL_RESET_POWER_ON);
-    CHECK(od_claim_mode_active() && g_rep.kind == OD_CLAIM_KIND_GESTURE);
-    check_msd(OD_MSD_STATUS_CLAIM_MODE);
+    CHECK(!od_claim_mode_active() && g_rep.kind == OD_CLAIM_KIND_NONE);
+    check_msd(0u);
 
     CASE("MSD: claimed: bit3 set, bit2 clear (also after the gesture)");
     wipe_device();
@@ -1510,7 +1384,7 @@ static void test_msd_states(void)
     g_no_drive_data = false;
     check_msd(OD_MSD_STATUS_SESSION_REQUIRED);
 
-    CASE("MSD: claim mode after the factory reset: bit2 set, FF x 11 (config erased)");
+    CASE("MSD: after factory reset: bit2 clear, FF x 11 (config erased)");
     wipe_device();
     provision(false, false, 0u, 0xFFu);
     cycle(3000u); cycle(3000u); cycle(3000u); cycle(3000u);
@@ -1518,685 +1392,14 @@ static void test_msd_states(void)
     for (int k = 0; k < 4 && g_reboots != 0u; k++) {
         boot(OD_HAL_RESET_SOFTWARE);
     }
-    CHECK(od_claim_mode_active() && g_rep.kind == OD_CLAIM_KIND_FRESH && !g_st.rec_present);
-    check_msd_dyn(OD_MSD_STATUS_CLAIM_MODE, FF11);
-}
-
-/* ------------------------------------------------- the claim-mode advertising boost --- */
-
-static unsigned g_boosts;
-static uint32_t g_boost_first, g_boost_last;
-
-void od_adv_app_boost(void)
-{
-    if (g_boosts++ == 0u) {
-        g_boost_first = g_now;
-    }
-    g_boost_last = g_now;
-}
-
-static void boost_reset(void) { g_boosts = 0u; g_boost_first = g_boost_last = 0u; }
-
-static void test_boost(void)
-{
-    CASE("boost: FRESH claim mode re-arms the 3 s window every second for 60 s, then never");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(od_claim_mode_active());
-    boost_reset();
-    run_until(120000u);
-    CHECK(g_boosts >= 59u && g_boosts <= 61u);
-    CHECK(g_boost_first <= 100u);
-    CHECK(g_boost_last < 5u + OD_CM_BOOST_MS);
-    CHECK(g_boost_last + 3000u >= 5u + OD_CM_BOOST_MS - OD_CM_BOOST_REARM_MS);  /* no gap */
-
-    CASE("boost: none before the first loop tick (the radio is not up during the boot)");
-    wipe_device();
-    boost_reset();
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_boosts == 0u);
-
-    CASE("boost: GESTURE claim mode boosts too");
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    cycle(3000u);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE);
-    boost_reset();
-    run_until(90000u);
-    CHECK(g_boosts >= 59u && g_boosts <= 61u && g_boost_last < 5u + OD_CM_BOOST_MS);
-
-    CASE("boost: a CONTINUE boot (planned reboot) gets its own 60 s");
-    (void)od_claim_mode_before_reboot();
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(od_claim_mode_active() && g_rep.continued);
-    boost_reset();
-    run_until(70000u);
-    CHECK(g_boosts >= 59u && g_boosts <= 61u);
-
-    CASE("boost: normal mode (unclaimed or claimed) never boosts");
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    boot(OD_HAL_RESET_POWER_ON);
-    boost_reset();
-    run_until(70000u);
-    CHECK(!od_claim_mode_active() && g_boosts == 0u);
-    wipe_device();
-    provision(true, true, 0u, 0xFFu);
-    boot(OD_HAL_RESET_POWER_ON);
-    boost_reset();
-    run_until(70000u);
-    CHECK(g_boosts == 0u);
-}
-
-/* --------------------------------------------------------------- the button hold --- */
-
-static uint32_t g_ht;                /* the pure machine's clock */
-
-/* Feed `ms` of one level, a sample every 10 ms. Returns the last verdict; *done counts DONEs. */
-static enum od_hold_verdict feed(struct od_hold_pin *p, bool down, bool blank, uint32_t ms,
-                                 unsigned *done)
-{
-    enum od_hold_verdict v = OD_HOLD_RUNNING;
-    uint32_t i;
-
-    for (i = 0u; i < ms; i += 10u) {
-        v = od_hold_pin_step(p, down, blank, g_ht);
-        g_ht += 10u;
-        if (v == OD_HOLD_DONE && done != NULL) { ++*done; }
-    }
-    return v;
-}
-
-/* released `pre`, held `hold`, released `post`: how many times the pattern completed */
-static unsigned pattern(struct od_hold_pin *p, uint32_t pre, uint32_t hold, uint32_t post)
-{
-    unsigned done = 0u;
-
-    (void)feed(p, false, false, pre, &done);
-    (void)feed(p, true, false, hold, &done);
-    (void)feed(p, false, false, post, &done);
-    return done;
-}
-
-static void test_hold_pin(void)
-{
-    struct od_hold_pin p;
-    unsigned done;
-
-    CASE("hold pin: released 1 s, held 3-8 s, released 0.5 s completes once");
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 1100u, 3200u, 700u) == 1u);
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 1100u, 7800u, 700u) == 1u);
-
-    CASE("hold pin: completes only once the release has lasted 0.5 s");
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 1100u, 3200u, 400u) == 0u);
-    done = 0u;
-    (void)feed(&p, false, false, 200u, &done);
-    CHECK(done == 1u);
-
-    CASE("hold pin: not released for 1 s first -> nothing");
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 900u, 3200u, 700u) == 0u);
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 0u, 5000u, 700u) == 0u);
-
-    CASE("hold pin: held under 3 s -> nothing, and the next full pattern counts");
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 1100u, 2800u, 700u) == 0u);
-    CHECK(pattern(&p, 500u, 3200u, 700u) == 1u);     /* 700 + 500 ms released */
-
-    CASE("hold pin: held 8 s -> STUCK, out until the next init");
-    od_hold_pin_init(&p, false);
-    (void)feed(&p, false, false, 1100u, NULL);
-    CHECK(feed(&p, true, false, 7900u, NULL) == OD_HOLD_RUNNING);
-    CHECK(feed(&p, true, false, 300u, NULL) == OD_HOLD_STUCK);
-    CHECK(feed(&p, false, false, 2000u, NULL) == OD_HOLD_STUCK);
-    CHECK(pattern(&p, 1100u, 3200u, 700u) == 0u);
-    od_hold_pin_init(&p, false);
-    CHECK(pattern(&p, 1100u, 3200u, 700u) == 1u);
-
-    CASE("hold pin: debounce -- a 30 ms bounce inside the hold does not end it");
-    od_hold_pin_init(&p, false);
-    done = 0u;
-    (void)feed(&p, false, false, 1100u, &done);
-    (void)feed(&p, true, false, 1500u, &done);
-    (void)feed(&p, false, false, 30u, &done);
-    (void)feed(&p, true, false, 1700u, &done);
-    (void)feed(&p, false, false, 700u, &done);
-    CHECK(done == 1u);
-
-    CASE("hold pin: a 30 ms press is a glitch, and a press in the first second starts it over");
-    od_hold_pin_init(&p, false);
-    done = 0u;
-    (void)feed(&p, false, false, 1100u, &done);
-    (void)feed(&p, true, false, 30u, &done);
-    (void)feed(&p, false, false, 500u, &done);
-    (void)feed(&p, true, false, 3200u, &done);       /* only 500 ms released before it */
-    (void)feed(&p, false, false, 700u, &done);
-    CHECK(done == 0u);
-
-    CASE("hold pin: pressed again within the 0.5 s -> nothing");
-    od_hold_pin_init(&p, false);
-    done = 0u;
-    (void)feed(&p, false, false, 1100u, &done);
-    (void)feed(&p, true, false, 3200u, &done);
-    (void)feed(&p, false, false, 300u, &done);
-    (void)feed(&p, true, false, 200u, &done);
-    (void)feed(&p, false, false, 700u, &done);
-    CHECK(done == 0u);
-
-    CASE("hold pin: a blanked sample starts the pattern over");
-    od_hold_pin_init(&p, false);
-    done = 0u;
-    (void)feed(&p, false, false, 1100u, &done);
-    (void)feed(&p, true, false, 2000u, &done);
-    (void)feed(&p, true, true, 10u, &done);
-    (void)feed(&p, true, false, 3000u, &done);
-    (void)feed(&p, false, false, 700u, &done);
-    CHECK(done == 0u);
-    CHECK(pattern(&p, 400u, 3200u, 700u) == 1u);
-    od_hold_pin_init(&p, false);
-    done = 0u;
-    (void)feed(&p, false, false, 1100u, &done);
-    (void)feed(&p, true, false, 3200u, &done);
-    (void)feed(&p, false, false, 200u, &done);
-    (void)feed(&p, false, true, 10u, &done);         /* blanked during the release */
-    (void)feed(&p, false, false, 700u, &done);
-    CHECK(done == 0u);
-
-    CASE("hold pin: held_now skips the released-first second, once");
-    od_hold_pin_init(&p, true);
-    CHECK(pattern(&p, 0u, 3200u, 700u) == 1u);
-    CHECK(pattern(&p, 0u, 3200u, 700u) == 0u);       /* only 700 ms released before it */
-}
-
-#define BTN 7u
-
-static void press(bool down)
-{
-    g_btn_level_set[BTN] = true;
-    g_btn_level[BTN] = down ? 0u : 1u;      /* active low */
-}
-
-/* The loop for `ms`, a tick every 10 ms. Stops at a reboot. */
-static void run_ms(uint32_t ms)
-{
-    const uint32_t until = g_now + ms;
-
-    while (g_now < until && g_reboots == 0u) {
-        g_now += 10u;
-        od_claim_mode_tick();
-    }
-}
-
-static void do_hold(uint32_t pre, uint32_t hold, uint32_t post)
-{
-    press(false);
-    run_ms(pre);
-    press(true);
-    run_ms(hold);
-    press(false);
-    run_ms(post);
-}
-
-/* An unclaimed, configured device with one active-low button, booted from power-on and past
- * the boot-history window. */
-static void hold_device(void)
-{
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    g_btn_n = 1u;
-    g_btn[0].pin = BTN;
-    g_btn[0].flags = OD_HOLD_BTN_ACTIVE_LOW | OD_HOLD_BTN_PULL_UP;
-    press(false);
-    boot(OD_HAL_RESET_POWER_ON);
-    run_until(11000u);
-}
-
-static bool retained_is(uint8_t kind)
-{
-    return memcmp(g_retained, "OS2C", 4u) == 0 && g_retained[5] == kind;
-}
-
-static void wait_ms(uint32_t ms)
-{
-    const uint32_t end = g_now + ms;
-    uint8_t retained[sizeof g_retained];
-
-    memcpy(retained, g_retained, sizeof retained);
-    g_waiting = true;
-    while (g_now < end && g_reboots == 0u) {
-        g_now += 10u;
-        od_claim_mode_tick_wait();
-    }
-    g_waiting = false;
-    CHECK(g_reboots == 0u && memcmp(retained, g_retained, sizeof retained) == 0);
-}
-
-static void refresh_press(uint32_t held, uint32_t refresh)
-{
-    hold_device();
-    g_link = 1u;
-    run_ms(1100u);
-    press(true);
-    if (held < refresh) {
-        wait_ms(held);
-        press(false);
-        wait_ms(refresh - held);
-    } else {
-        wait_ms(refresh);
-        run_ms(held - refresh);
-        press(false);
-    }
-}
-
-static void test_hold_refresh(void)
-{
-    static const uint32_t refreshes[] = { 5000u, 10000u, 25000u };
-    uint32_t held;
-    unsigned i;
-
-    CASE("entry: samples require a connection seen by the loop");
-    hold_device();
-    wait_ms(2000u);
-    CHECK(g_wait_pin_reads == 0u);
-    g_link = 1u;
-    run_ms(10u);
-    press(true);
-    wait_ms(4000u);
-    press(false);
-    wait_ms(1000u);
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-
-    CASE("entry: a refresh samples 4 s and 7 s holds, with the reset outside the wait");
-    for (held = 4000u; held <= 7000u; held += 3000u) {
-        for (i = 0u; i < sizeof refreshes / sizeof refreshes[0]; ++i) {
-            refresh_press(held, refreshes[i]);
-            CHECK(g_wait_pin_reads != 0u);
-            od_claim_mode_tick();
-            if (held + 600u < refreshes[i]) {
-                CHECK(g_reboots == 1u);
-            }
-            run_ms(700u);
-            CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
-        }
-    }
-
-    CASE("entry: even the initial released second can be sampled during a wait");
-    hold_device();
-    g_link = 1u;
-    run_ms(10u);
-    wait_ms(1100u);
-    press(true);
-    wait_ms(4000u);
-    press(false);
-    wait_ms(600u);
-    od_claim_mode_tick();
-    CHECK(g_reboots == 1u);
-
-    CASE("entry: a too-long hold stays stuck during the wait and until reconnect");
-    refresh_press(8500u, 10000u);
-    do_hold(1100u, 4000u, 700u);
-    CHECK(g_reboots == 0u);
-    g_link = 2u;
-    do_hold(1100u, 4000u, 700u);
-    CHECK(g_reboots == 1u);
-
-    CASE("entry: disconnect during the wait discards an apparent completion");
-    hold_device();
-    g_link = 1u;
-    run_ms(1100u);
-    press(true);
-    wait_ms(2000u);
-    g_link = 0u;
-    wait_ms(2000u);
-    press(false);
-    wait_ms(1000u);
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-
-    CASE("entry: a completed hold is lost with its connection, even after reconnect");
-    for (i = 0u; i < 2u; ++i) {
-        refresh_press(4000u, 10000u);
-        g_link = i == 0u ? 0u : 2u;
-        od_claim_mode_tick();
-        CHECK(g_reboots == 0u);
-    }
-
-    CASE("entry: a queued close leaves a cached link that fails stack verification");
-    refresh_press(4000u, 10000u);
-    g_stack_closed = true;
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-
-    CASE("entry: a config commit that removes the button discards the completion");
-    refresh_press(4000u, 10000u);
-    g_btn_n = 0u;
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-
-    CASE("entry: becoming claimed discards the completion");
-    refresh_press(4000u, 10000u);
-    provision(true, false, 0u, 0xFFu);
-    CHECK(od_sec2_boot_ex(NULL, false) == OD_SEC2_CLAIMED);
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-
-    CASE("entry: reboot or sleep takes precedence over the remembered hold");
-    refresh_press(4000u, 10000u);
-    CHECK(od_claim_mode_before_reboot());
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-    refresh_press(4000u, 10000u);
-    CHECK(od_claim_mode_before_sleep());
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u);
-
-    CASE("entry: a boot gesture takes precedence over the remembered hold");
-    refresh_press(4000u, 10000u);
-    CHECK(od_sec2_os2s_put(os2s_flags(), 1u));
-    boot(OD_HAL_RESET_POWER_ON);
-    od_claim_mode_tick();
-    CHECK(g_reboots == 0u && od_claim_mode_kind() == OD_CLAIM_KIND_GESTURE);
-}
-
-static void test_hold_entry(void)
-{
-    struct od_sec2_claim_mode cm;
-
-    CASE("HOLD entry: armed is reported, and nothing is sampled without a link");
-    hold_device();
-    od_claim_mode_status(&cm);
-    CHECK(!cm.active && cm.hold && !cm.quarantined);
-    CHECK(!od_claim_mode_hold_wanted());
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-
-    CASE("HOLD entry: the pattern on an open link writes OS2C{HOLD} and resets");
-    g_link = true;
-    CHECK(od_claim_mode_hold_wanted());
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && g_rep.continued);
-    CHECK(od_claim_mode_restarts_used() == 0u);          /* the entry is not a restart */
-    od_claim_mode_status(&cm);
-    CHECK(cm.active && cm.hold && !cm.fresh && cm.config_locked && cm.renders_left == 3u);
-    CHECK(cm.window_s == 600u);
-    run_until(100u);
-    CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);         /* the first refresh is the code */
-
-    CASE("HOLD: a planned reboot after the entry is restart 1; the caps are the usual ones");
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && od_claim_mode_restarts_used() == 1u);
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(od_claim_mode_restarts_used() == 3u && od_claim_mode_end_reason() == OD_CLAIM_END_NONE);
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_RESTART_CAP);
-
-    CASE("HOLD: after a code was drawn, a restart draws SETUP over the stale code");
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    run_until(100u);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 424242u);
-    run_until(OD_CM_CODE_FLUSH_MS + 200u);
-    CHECK(g_draws[OD_SETUP_SCREEN_CODE] == 1u && g_last_code == 424242u);
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    run_until(100u);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && g_draws[OD_SETUP_SCREEN_SETUP] == 1u);
-
-    CASE("HOLD: no entry while claim mode is already active, and a power cut ends the session");
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD);
-    CHECK(!od_claim_mode_hold_wanted());
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE);
-
-    CASE("HOLD entry: the whole pattern must happen on the link");
-    hold_device();
-    press(false);
-    run_ms(1100u);
-    press(true);
-    run_ms(1000u);
-    g_link = true;                           /* connects one second into the hold */
-    run_ms(2500u);
-    press(false);
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-    do_hold(600u, 3200u, 700u);              /* 700 + 600 ms released on the link: counts */
-    CHECK(g_reboots == 1u);
-
-    CASE("HOLD entry: the link closes during the hold -> nothing");
-    hold_device();
-    g_link = true;
-    press(false);
-    run_ms(1100u);
-    press(true);
-    run_ms(2000u);
-    g_link = false;
-    run_ms(1500u);
-    press(false);
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-
-    CASE("HOLD entry: held 8 s is stuck for the rest of this link, usable on the next");
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 8500u, 1200u);
-    do_hold(0u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-    g_link = false;
-    run_ms(50u);
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 1u);
-
-    CASE("HOLD entry: too short, and released too late");
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 2700u, 1200u);
-    CHECK(g_reboots == 0u);
-
-    CASE("HOLD entry: activity does not blank the entry samples");
-    hold_device();
-    g_link = true;
-    g_blank = true;
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 1u);
-
-    CASE("HOLD entry: no reset when the retained record cannot be written");
-    hold_device();
-    g_link = true;
-    g_retained_fail = true;
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u && !od_claim_mode_active());
-
-    CASE("HOLD entry: never on a claimed device");
-    wipe_device();
-    provision(true, false, 0u, 0xFFu);
-    g_btn_n = 1u;
-    g_btn[0].pin = BTN;
-    g_btn[0].flags = OD_HOLD_BTN_ACTIVE_LOW;
-    press(false);
-    boot(OD_HAL_RESET_POWER_ON);
-    run_until(11000u);
-    g_link = true;
-    od_claim_mode_status(&cm);
-    CHECK(!cm.hold && !od_claim_mode_hold_wanted());
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-
-    CASE("HOLD entry: no buttons, nothing armed");
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    boot(OD_HAL_RESET_POWER_ON);
-    g_link = true;
-    od_claim_mode_status(&cm);
-    CHECK(!cm.hold && !od_claim_mode_hold_wanted());
-}
-
-static void test_hold_wake(void)
-{
-    CASE("wake: the button that woke the device is held from the first sample, link or not");
-    hold_device();
-    press(true);
-    boot(OD_HAL_RESET_SLEEP_WAKE);
-    CHECK(od_claim_mode_hold_wanted());      /* no link yet */
-    run_ms(1500u);
-    g_link = true;                           /* the client connects during the hold */
-    run_ms(1700u);
-    press(false);
-    run_ms(700u);
-    CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
-
-    CASE("wake: losing the link restarts the carried hold");
-    hold_device();
-    press(true);
-    boot(OD_HAL_RESET_SLEEP_WAKE);
-    run_ms(1000u);
-    g_link = 1u;
-    run_ms(1000u);
-    g_link = 0u;
-    run_ms(10u);
-    CHECK(!od_claim_mode_hold_wanted());
-    g_link = 2u;
-    run_ms(1700u);
-    press(false);
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-    do_hold(500u, 4000u, 700u);
-    CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
-
-    CASE("wake: without a link at the end, nothing");
-    hold_device();
-    press(true);
-    boot(OD_HAL_RESET_SLEEP_WAKE);
-    run_ms(3200u);
-    press(false);
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-    run_ms(10000u);
-    CHECK(!od_claim_mode_hold_wanted());     /* the carry is over: no sampling without a link */
-
-    CASE("wake: a timer wake with no button down carries nothing");
-    hold_device();
-    press(false);
-    boot(OD_HAL_RESET_SLEEP_WAKE);
-    CHECK(!od_claim_mode_hold_wanted());
-
-    CASE("a button held through any other reset is not a wake: released first");
-    hold_device();
-    press(true);
-    boot(OD_HAL_RESET_WATCHDOG);
-    CHECK(!od_claim_mode_hold_wanted());
-    g_link = true;
-    run_ms(3200u);
-    press(false);
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-}
-
-static void test_hold_snapshot(void)
-{
-    CASE("snapshot: written at a counted boot, and only when the buttons changed");
-    hold_device();
-    CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present && g_st.sec[OD_HAL_SECRET_BUTTONS].len == 26u);
-    g_os2b_writes = 0u;
-    boot(OD_HAL_RESET_POWER_ON);
-    boot(OD_HAL_RESET_PIN);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_os2b_writes == 0u);
-
-    CASE("snapshot: a button added over the radio is not usable until a counted boot");
-    g_btn_n = 2u;
-    g_btn[1].pin = 9u;
-    g_btn[1].flags = OD_HOLD_BTN_ACTIVE_LOW;
-    g_btn_level_set[9] = true;
-    g_btn_level[9] = 1u;
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_os2b_writes == 0u);
-    g_link = true;
-    run_ms(1100u);
-    g_btn_level[9] = 0u;
-    run_ms(3200u);
-    g_btn_level[9] = 1u;
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-    boot(OD_HAL_RESET_WATCHDOG);
-    run_ms(1100u);
-    g_btn_level[9] = 0u;
-    run_ms(3200u);
-    g_btn_level[9] = 1u;
-    run_ms(700u);
-    CHECK(g_reboots == 0u);
-    do_hold(1100u, 3200u, 700u);             /* the snapshot's own button still works */
-    CHECK(g_reboots == 1u);
-    g_link = false;
-    boot(OD_HAL_RESET_POWER_ON);             /* someone at the device */
-    CHECK(g_os2b_writes == 1u);
-    run_until(11000u);
-    g_link = true;
-    run_ms(1100u);
-    g_btn_level[9] = 0u;
-    run_ms(3200u);
-    g_btn_level[9] = 1u;
-    run_ms(700u);
-    CHECK(g_reboots == 1u);
-
-    CASE("snapshot: a button removed from the config is out at once, without a boot");
-    hold_device();
-    g_btn_n = 0u;
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-
-    CASE("snapshot: the same pin with another polarity is another button");
-    hold_device();
-    g_btn[0].flags = OD_HOLD_BTN_PULL_DOWN;
-    boot(OD_HAL_RESET_SOFTWARE);
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-
-    CASE("snapshot: no buttons left at a counted boot erases the record");
-    hold_device();
-    g_btn_n = 0u;
-    g_os2b_writes = 0u;
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(!g_st.sec[OD_HAL_SECRET_BUTTONS].present && g_os2b_writes == 1u);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_os2b_writes == 1u);
-
-    CASE("snapshot: a corrupt record is no buttons");
-    hold_device();
-    g_st.sec[OD_HAL_SECRET_BUTTONS].data[7] ^= 1u;
-    boot(OD_HAL_RESET_SOFTWARE);
-    g_link = true;
-    CHECK(!od_claim_mode_hold_wanted());
+    CHECK(!od_claim_mode_active() && g_rep.kind == OD_CLAIM_KIND_NONE && !g_st.rec_present);
+    check_msd_dyn(0u, FF11);
 }
 
 static void test_reset_button_record(void)
 {
     CASE("factory reset erases the stored button snapshot");
-    hold_device();
+    wipe_device(); g_st.sec[OD_HAL_SECRET_BUTTONS].present = true;
     CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present);
     g_mut = 0;
     CHECK(finish_reset(od_fr_start()) == 0u);
@@ -2205,7 +1408,7 @@ static void test_reset_button_record(void)
 
     CASE("factory reset resumes the button snapshot erase across power cuts");
     for (int cut = 1; cut < total; ++cut) {
-        hold_device();
+        wipe_device(); g_st.sec[OD_HAL_SECRET_BUTTONS].present = true;
         CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present);
         g_mut = 0;
         g_cut_at = cut;
@@ -2233,255 +1436,11 @@ static void test_reset_button_record(void)
     }
 
     CASE("button snapshot erase failure does not retry or block factory reset");
-    hold_device();
+    wipe_device(); g_st.sec[OD_HAL_SECRET_BUTTONS].present = true;
     CHECK(g_st.sec[OD_HAL_SECRET_BUTTONS].present);
     g_erase_fail_buttons = 1u;
     CHECK(finish_reset(od_fr_start()) == 0u);
     CHECK(g_erase_fail_buttons == 0u && g_st.sec[OD_HAL_SECRET_BUTTONS].present);
-}
-
-/* A HOLD session with a verified claim waiting for the accept hold. */
-static void accept_device(void)
-{
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    run_ms(200u);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 123456u);
-    run_ms(1000u);
-    memset(g_signals, 0, sizeof g_signals);
-    od_claim_mode_event(OD_SEC2_EV_ACCEPT, 0u);
-}
-
-static void test_hold_accept(void)
-{
-    struct od_sec2_claim_mode cm;
-
-    CASE("accept: the window opens, the indicator stops, the hold closes it");
-    accept_device();
-    CHECK(od_claim_mode_hold_wanted());
-    CHECK(g_signals[OD_CLAIM_SIG_NONE] == 1u);
-    do_hold(2100u, 3200u, 700u);
-    CHECK(!od_claim_mode_hold_wanted());     /* od_sec2_claim_accept() was called */
-    CHECK(g_reboots == 0u && od_claim_mode_end_reason() == OD_CLAIM_END_NONE);
-
-    CASE("accept: a long wait never samples or completes the hold");
-    accept_device();
-    run_ms(2100u);
-    g_wait_pin_reads = 0u;
-    press(true);
-    wait_ms(4000u);
-    press(false);
-    wait_ms(600u);
-    CHECK(g_wait_pin_reads == 0u);
-    od_claim_mode_tick();
-    CHECK(od_claim_mode_hold_wanted());
-    do_hold(2100u, 3200u, 700u);
-    CHECK(!od_claim_mode_hold_wanted());
-
-    CASE("accept: the first second after CONFIRM does not count");
-    accept_device();
-    do_hold(600u, 3200u, 700u);              /* 600 ms released + 1 s blank: not released 1 s */
-    CHECK(od_claim_mode_hold_wanted());
-    do_hold(600u, 3200u, 700u);
-    CHECK(!od_claim_mode_hold_wanted());
-
-    CASE("accept: samples during activity, and for 1 s after, start the hold over");
-    accept_device();
-    press(false);
-    run_ms(2100u);
-    press(true);
-    run_ms(1500u);
-    g_blank = true;
-    run_ms(20u);
-    g_blank = false;
-    run_ms(2500u);
-    press(false);
-    run_ms(700u);
-    CHECK(od_claim_mode_hold_wanted());
-    g_blank = true;
-    do_hold(1100u, 3200u, 700u);
-    CHECK(od_claim_mode_hold_wanted());
-    g_blank = false;
-    do_hold(900u, 3200u, 700u);              /* under 1 s released + the 1 s tail */
-    CHECK(od_claim_mode_hold_wanted());
-    do_hold(600u, 3200u, 700u);
-    CHECK(!od_claim_mode_hold_wanted());
-
-    CASE("accept: a loop that stalls is activity");
-    accept_device();
-    press(false);
-    run_ms(2100u);
-    press(true);
-    run_ms(1500u);
-    g_now += 400u;                           /* no samples for 400 ms */
-    run_ms(2500u);
-    press(false);
-    run_ms(700u);
-    CHECK(od_claim_mode_hold_wanted());
-
-    CASE("accept: the window closes after OD_CM_ACCEPT_MS; a discarded claim closes it too");
-    accept_device();
-    run_ms(OD_CM_ACCEPT_MS - 100u);
-    CHECK(od_claim_mode_hold_wanted());
-    run_ms(200u);
-    CHECK(!od_claim_mode_hold_wanted());
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_NONE);
-    accept_device();
-    od_claim_mode_event(OD_SEC2_EV_DISCARDED, 1u);
-    CHECK(!od_claim_mode_hold_wanted());
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 0u);
-
-    CASE("accept: the window keeps the session alive past its 10 minutes");
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    run_until(599000u);
-    od_claim_mode_event(OD_SEC2_EV_CODE, 1u);
-    run_ms(20000u);
-    od_claim_mode_event(OD_SEC2_EV_ACCEPT, 0u);
-    run_ms(OD_CM_ACCEPT_MS - 1000u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_NONE && od_claim_mode_hold_wanted());
-
-    CASE("accept: a session of another kind never opens the hold on its own");
-    wipe_device();
-    boot(OD_HAL_RESET_POWER_ON);             /* FRESH */
-    od_claim_mode_status(&cm);
-    CHECK(cm.active && !cm.hold && !od_claim_mode_hold_wanted());
-}
-
-static bool quarantined(void)
-{
-    struct od_sec2_claim_mode cm;
-
-    od_claim_mode_status(&cm);
-    return cm.quarantined;
-}
-
-/* An unclaimed device in a GESTURE session. */
-static void gesture_session(void)
-{
-    wipe_device();
-    provision(false, false, 0u, 0xFFu);
-    cycle(5000u);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_GESTURE);
-    run_until(11000u);
-}
-
-static void test_quarantine(void)
-{
-    CASE("quarantine: EXIT without a claim -> 10 minutes, from the reboot that ends the session");
-    gesture_session();
-    CHECK(!quarantined());
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    CHECK(g_reboots == 1u && retained_is(0xF0u));
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE && quarantined());
-    run_until(599000u);
-    CHECK(quarantined());
-    run_until(601000u);
-    CHECK(!quarantined() && !retained_is(0xF0u));
-
-    CASE("quarantine: survives a watchdog reset and a sleep wake");
-    gesture_session();
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    boot(OD_HAL_RESET_WATCHDOG);
-    CHECK(quarantined());
-    boot(OD_HAL_RESET_SLEEP_WAKE);
-    CHECK(quarantined());
-
-    CASE("quarantine: a planned reboot and a sleep keep the time already served");
-    boot(OD_HAL_RESET_SOFTWARE);
-    run_until(240000u);
-    CHECK(od_claim_mode_before_reboot());
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(quarantined());
-    run_until(300000u);
-    CHECK(od_claim_mode_before_sleep());
-    boot(OD_HAL_RESET_SLEEP_WAKE);
-    run_until(59000u);
-    CHECK(quarantined());
-    run_until(62000u);
-    CHECK(!quarantined());
-
-    CASE("quarantine: a power cycle and the reset pin clear it");
-    gesture_session();
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    boot(OD_HAL_RESET_PIN);                  /* the RAM is intact, the cause is a person */
-    CHECK(!quarantined() && !retained_is(0xF0u));
-    gesture_session();
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    boot(OD_HAL_RESET_POWER_ON);
-    CHECK(!quarantined());
-
-    CASE("quarantine: after TIMEOUT, ATTEMPTS and the restart cap; not after a claim");
-    gesture_session();
-    run_until(601000u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_TIMEOUT);
-    run_ms(600u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(quarantined());
-    gesture_session();
-    od_claim_mode_event(OD_SEC2_EV_EXHAUSTED, 0u);
-    run_ms(600u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(quarantined());
-    gesture_session();
-    for (int i = 0; i < 4; ++i) {
-        CHECK(od_claim_mode_before_reboot());
-        boot(OD_HAL_RESET_SOFTWARE);
-    }
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_RESTART_CAP);
-    run_ms(600u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_NONE && quarantined());
-    gesture_session();
-    od_claim_mode_event(OD_SEC2_EV_CLAIMED, 0u);
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    CHECK(od_claim_mode_end_reason() == OD_CLAIM_END_CLAIMED && !retained_is(0xF0u));
-
-    CASE("quarantine: a new button hold enters claim mode again, and that session is not quarantined");
-    hold_device();
-    g_link = true;
-    do_hold(1100u, 3200u, 700u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(quarantined());
-    do_hold(1100u, 3200u, 700u);
-    CHECK(g_reboots == 1u && retained_is((uint8_t)OD_CLAIM_KIND_HOLD));
-    boot(OD_HAL_RESET_SOFTWARE);
-    CHECK(g_rep.kind == OD_CLAIM_KIND_HOLD && !quarantined());
-
-    CASE("quarantine: a forged or oversized remaining time is capped at 10 minutes");
-    gesture_session();
-    od_claim_mode_event(OD_SEC2_EV_EXIT, 0u);
-    run_ms(600u);
-    {
-        const uint32_t crc_at = 12u;
-        uint32_t crc;
-
-        g_retained[10] = 0xFFu;
-        g_retained[11] = 0xFFu;
-        crc = od_config_store_crc32(g_retained, crc_at);
-        g_retained[12] = (uint8_t)crc;
-        g_retained[13] = (uint8_t)(crc >> 8);
-        g_retained[14] = (uint8_t)(crc >> 16);
-        g_retained[15] = (uint8_t)(crc >> 24);
-    }
-    boot(OD_HAL_RESET_SOFTWARE);
-    run_until(601000u);
-    CHECK(!quarantined());
 }
 
 #if OD_STORE_FACTORY_RESET
@@ -2527,21 +1486,12 @@ static void test_store_reset_slideshow(void)
 
 int main(void)
 {
-    test_hold_pin();
-    test_hold_entry();
-    test_hold_refresh();
-    test_hold_wake();
-    test_hold_snapshot();
-    test_hold_accept();
-    test_quarantine();
-    test_boost();
     test_msd_states();
     test_causes();
     test_history_edges();
     test_gesture_claimed();
     test_five_cycles();
     test_reset_pattern_flag();
-    test_session();
     test_pin();
     test_power_cut_everywhere();
 #if OD_STORE_SLIDESHOW

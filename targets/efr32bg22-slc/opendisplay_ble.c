@@ -746,32 +746,6 @@ uint32_t od_claim_app_link_id(bool verify)
   return opendisplay_pipe_connection_tag();
 }
 
-/* The superloop sleeps between events: while a claim hold is being watched, this timer wakes it
- * every 10 ms so od_claim_mode_tick() samples the buttons. Off otherwise. */
-static sl_sleeptimer_timer_handle_t s_hold_timer;
-static bool s_hold_timer_on;
-
-static void hold_timer_cb(sl_sleeptimer_timer_handle_t *handle, void *data)
-{
-  (void)handle;
-  (void)data;
-  app_proceed();
-}
-
-static void hold_timer_service(void)
-{
-  const bool want = od_claim_mode_hold_wanted();
-
-  if (want == s_hold_timer_on) {
-    return;
-  }
-  if (want) {
-    (void)sl_sleeptimer_start_periodic_timer_ms(&s_hold_timer, 10u, hold_timer_cb, NULL, 0u, 0u);
-  } else {
-    (void)sl_sleeptimer_stop_timer(&s_hold_timer);
-  }
-  s_hold_timer_on = want;
-}
 
 static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
 {
@@ -2372,7 +2346,6 @@ void opendisplay_ble_process(void)
   if (!s_claim_reservation && !s_pending_dfu && !s_pending_deep_sleep) {
     od_claim_mode_tick();
   }
-  hold_timer_service();
   if (!s_claim_reservation && s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;
     opendisplay_display_boot_request();

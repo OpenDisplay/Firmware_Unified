@@ -1049,7 +1049,13 @@ void opendisplay_display_service(void)
 
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
-    *busy = od_cmd_config_active() || od_action_app_display_busy() || s_spi_raw_open || od_watchdog_app_safe_mode();
+    *busy = od_cmd_config_active() || s_boot_pending || s_spi_raw_open || od_watchdog_app_safe_mode();
+#if OD_CAP_IMGSTORE
+    *busy |= s_pending_slot >= 0;
+#endif
+#if OD_CAP_STORE_DISPLAY
+    *busy |= od_store_display_pending();
+#endif
     *native = false;
     bufs->row = s_boot_row;
     bufs->row_len = sizeof s_boot_row;

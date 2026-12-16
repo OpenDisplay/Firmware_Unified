@@ -146,7 +146,7 @@ add_custom_target(factory_config_gen DEPENDS ${FACTORY_GEN_STAMP})
 # holds the RAM-only types they also carried), and keeping shared/ ahead of src/ is what stops
 # another copy from quietly taking over if one reappears.
 target_include_directories(app PRIVATE
-  ${OD_SHARED_INCLUDE_DIRS}
+  ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src
   ${SRC_DIR}
   ${THIRD_PARTY_DIR}
   ${PANEL_DIR}
@@ -195,6 +195,8 @@ endif()
 target_compile_definitions(app PRIVATE OD_IDENT_BOARD="${OD_IDENT_BOARD}")
 
 if(CONFIG_OD_PLATFORM_NRF52840)
+  # Fit the qualified application and BLE claim service in the signed swap slot.
+  target_compile_options(app PRIVATE -flto)
   target_compile_definitions(app PRIVATE
     OD_PLATFORM_NRF52840
     OD_BOARD_XIAO_NRF52840
@@ -204,6 +206,7 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     OD_PLATFORM_NAME=\"nRF52840\"
     OPENDISPLAY_BUILD_ID=\"nrf52840\"
     # READ_IDENT byte 3: one value per MCU family.
+    OD_CAP_BLE_CLAIM=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840
     # Leave out the 16 KB scale-3 boot logo so the image fits the nRF52840 MCUboot swap-move
     # slot. nRF52840 boards drive panels up to 800x480, where S3 is never selected.
@@ -213,6 +216,7 @@ elseif(CONFIG_OD_PLATFORM_NRF54)
     OD_PLATFORM_NRF54
     OD_PLATFORM_NAME=\"nRF54\"
     OPENDISPLAY_BUILD_ID=\"nrf54\"
+    OD_CAP_BLE_CLAIM=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54)
   if(CONFIG_SOC_NRF54LM20A)
     target_compile_definitions(app PRIVATE OD_BOARD_NRF54LM20A)
@@ -368,7 +372,7 @@ target_sources(app PRIVATE ${OD_SHARED_SOURCES_PURE} ${OD_SHARED_SOURCES_HAL_CRY
                            ${OD_SHARED_SOURCES_APP_BUZZER}
                            ${OD_SHARED_SOURCES_APP_SENSOR}
                            ${OD_SHARED_SOURCES_APP_TOUCH}
-                           ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES}
+                           ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_BLE_CLAIM_RUNTIME_SOURCES}
                            ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY}
                            ${OD_SHARED_SOURCES_APP_IDENT}

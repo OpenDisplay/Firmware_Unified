@@ -54,7 +54,7 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES})
 # Every SPI panel is driven from the config's drive packets (od_display, src/od_display_esp.cpp):
 # uploads, partials, the boot screen, CMD_DRIVE_WRITE_START and CMD_SPI_RAW. No panel library.
-list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_SHARED_SOURCES_APP_DRIVE}
+list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_BLE_CLAIM_RUNTIME_SOURCES} ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY} ${OD_SHARED_SOURCES_APP_IDENT}
                            ${OD_SHARED_SOURCES_APP_SPI_RAW})
 # The 0xB2 action table (od_action + CMD_ACTION_INFO / CMD_ACTION_FIRE); effects in
@@ -259,7 +259,7 @@ idf_component_register(
         # Consumed directly, NOT copied into this target: that is the whole reason phase A left
         # include/opendisplay_protocol.h behind. The list comes from shared/sources.cmake so
         # this target cannot drift from the host build's view of shared/.
-        ${OD_SHARED_INCLUDE_DIRS}
+        ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src
     PRIV_REQUIRES esp_partition spi_flash esp_hw_support fatfs esp_driver_sdspi
     REQUIRES
         app_update bt nvs_flash esp_timer driver esp_wifi esp_event mbedtls spiffs vfs esp_adc
@@ -370,6 +370,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_SLIDESHOW=1
     # Match the IDF linker input section for RTC_DATA_ATTR.
     "OD_SLIDESHOW_STORAGE=__attribute__((section(\".rtc.data.od_slideshow\")))"
+    OD_CAP_BLE_CLAIM=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
     # READ_IDENT release board: the release manifest's boards[].board (set below).
     OD_IDENT_BOARD="${OD_IDENT_BOARD}"
