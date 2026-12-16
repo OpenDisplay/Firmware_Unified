@@ -43,6 +43,7 @@ static bool ladder_registered;
 static std::jmp_buf sleeping;
 static uint32_t now;
 static unsigned quiesce_attempts;
+static bool claim_reserved;
 static unsigned shutdown_alerts;
 
 static void check_pin(int pin) { assert(pin >= 0 && pin < GPIO_NUM_MAX); }
@@ -88,6 +89,8 @@ esp_err_t gpio_isr_handler_add(gpio_num_t pin, gpio_isr_t, void *)
 esp_err_t gpio_intr_enable(gpio_num_t pin) { check_pin(pin); return ESP_OK; }
 esp_err_t gpio_intr_disable(gpio_num_t pin) { check_pin(pin); return ESP_OK; }
 uint32_t od_hal_uptime_ms() { return now; }
+
+bool powerLatchClaimReserved() { return claim_reserved; }
 
 bool od_sd_esp_quiesce()
 {
@@ -233,6 +236,13 @@ static void test_configured_power_off()
     fake_esp32_input_level = 0;
     processButtonEvents();
     now = 1000u;
+    claim_reserved = true;
+    processButtonEvents();
+    assert(quiesce_attempts == 0u);
+    processButtonEvents();
+    assert(quiesce_attempts == 0u && shutdown_alerts == 0u && !fake_esp32_pin_held(latch_pin));
+
+    claim_reserved = false;
     processButtonEvents();
     assert(quiesce_attempts == 1u && shutdown_alerts == 0u);
     assert(fake_esp32_gpio_write_count == 0u && !fake_esp32_pin_held(latch_pin));

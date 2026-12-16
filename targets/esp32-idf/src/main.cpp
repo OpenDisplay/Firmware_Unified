@@ -817,6 +817,11 @@ extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
     s_claim_reservation = controller;
 }
 
+bool powerLatchClaimReserved()
+{
+    return s_claim_reservation != nullptr;
+}
+
 extern "C" void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
     const LinkId owner = linkOwnerId();

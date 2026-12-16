@@ -34,6 +34,7 @@ unsigned failures;
 unsigned waits;
 unsigned feeds;
 unsigned quiesce_attempts;
+bool claim_reserved;
 uint32_t now;
 bool controlled;
 bool held;
@@ -82,6 +83,13 @@ void test_button_retry()
     assert(!rail_cut && quiesce_attempts == 0u);
 
     now = 3000u;
+    claim_reserved = true;
+    powerButtonPoll();
+    assert(quiesce_attempts == 0u);
+    powerButtonPoll();
+    assert(quiesce_attempts == 0u && guarded && !rail_cut && !data_low);
+
+    claim_reserved = false;
     powerButtonPoll();
     assert(guarded && !rail_cut && !data_low && quiesce_attempts == 1u);
 
@@ -126,6 +134,8 @@ void od_sd_esp_discard_for_power_cut()
         guarded = false;
     }
 }
+
+bool powerLatchClaimReserved() { return claim_reserved; }
 
 bool od_sd_esp_quiesce()
 {
