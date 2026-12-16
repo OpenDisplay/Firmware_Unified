@@ -17,6 +17,7 @@
  * Delete this file when shared/ has real sources to compile. It is scaffolding.
  */
 
+#include "od_protocol_impl.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
@@ -34,8 +35,12 @@
 OD_STATIC_ASSERT(CONFIG_CHUNK_SIZE_WITH_PREFIX == CONFIG_CHUNK_SIZE + 2u,
                  "first chunk payload must be total(2) + CONFIG_CHUNK_SIZE");
 
-/* Protocol version the corpus's min_protocol fields are written against. */
-OD_STATIC_ASSERT(OD_PROTOCOL_VERSION_MAJOR == 2u, "protocol major is 2");
+/* The header revision is independent of READ_IDENT and the mDNS pv value. */
+OD_STATIC_ASSERT(OD_PROTOCOL_VERSION_MAJOR == 3u && OD_PROTOCOL_VERSION_MINOR == 0u,
+                 "protocol headers are 3.0");
+OD_STATIC_ASSERT(OD_IDENT_PROTO_MINOR_MAX == 15u, "READ_IDENT feature ceiling is 15");
+OD_STATIC_ASSERT(OD_IMPLEMENTED_PROTOCOL_MAJOR == 2u && OD_IMPLEMENTED_PROTOCOL_MINOR == 10u,
+                 "mDNS advertises 2.10");
 
 /* OD_PKT_NFC is canonical schema, not an extension — the fact that settles the NFC
  * placement decision (docs/SHARED_API_DESIGN.md § "NFC: standard packet, optional
