@@ -32,10 +32,14 @@ def slot_count(size, stride):
     return min(SLOT_LIMIT, (size - SECTOR) // stride)
 
 
-def check_raw(old, new, read):
-    if old.to_binary() == new.to_binary():
+def check_raw(old, new, proposed, read):
+    unchanged = old.to_binary() == new.to_binary()
+    following = [p for p in proposed.values() if p.offset > old.offset]
+    if unchanged and not following:
         return
     header = read_exact(read, old.offset, 32)
+    if unchanged and header[:4] != b"IDIS":
+        return
     if header == b"\xff" * len(header):
         require_erased(read, old.offset, old.offset + old.size, "existing RAW")
         if new.offset < old.offset:
@@ -49,6 +53,11 @@ def check_raw(old, new, read):
         stored = header[5]
         if stride == 0 or stride % SECTOR or not 1 <= stored <= SLOT_LIMIT:
             raise ValueError("invalid RAW slot count or stride")
+        if unchanged:
+            end = old.offset + SECTOR + stored * stride
+            if any(p.offset < end for p in following):
+                raise ValueError("retained RAW slots overlap a prospective partition")
+            return
         if stored != slot_count(old.size, stride):
             raise ValueError("RAW header already disagrees with the installed geometry")
         if new.offset != old.offset:
@@ -70,6 +79,9 @@ def parse_table(binary, capacity, partition_table):
     # A valid generated table includes the checksum and only erased bytes after it.
     if binary != entries.to_binary():
         raise ValueError("partition table is missing its checksum or contains unsupported entries")
+    # The IDF library defaults to a table offset of zero outside its CLI.
+    if any(e.offset < TABLE_OFFSET + SECTOR for e in entries):
+        raise ValueError("partition overlaps reserved bootloader or table region")
     entries.verify()
     entries.verify_size_fits(capacity)
     if not entries or any(e.size <= 0 or e.size % SECTOR for e in entries):
@@ -82,7 +94,7 @@ def preflight(installed, proposed, app_size, read):
     if any(p is None or (p.type, p.subtype) != (1, 0x82) or p.readonly or p.encrypted
            for p in (old, new)):
         raise ValueError("both tables need one writable unencrypted spiffs data partition")
-    check_raw(old, new, read)
+    check_raw(old, new, proposed, read)
 
     # OTA app partitions are replaceable. Every other installed data entry must keep its range.
     for name, entry in installed.items():

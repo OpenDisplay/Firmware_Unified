@@ -105,10 +105,11 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=undefined,address -I src \
     tools/test_smp_hold.c -o "$OUT/test_smp_hold"
 "$OUT/test_smp_hold"
 
-echo "==> raw ESP32 image-store probe: ASan + UBSan"
+echo "==> raw ESP32 image-store probe and OTA: ASan + UBSan"
+cc -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=undefined,address -c ../../shared/core/od_health.c -o "$OUT/od_health.o"
 g++ "${CXXFLAGS[@]}" -fsanitize=undefined,address -I tools/fake_flash_nor_esp \
     -I ../../shared/protocol tools/test_flash_nor_esp.cpp hal/od_flash_nor_esp_probe.cpp \
-    src/od_partition_esp.cpp -o "$OUT/test_flash_nor_esp"
+    src/od_partition_esp.cpp src/od_smp.cpp src/od_health_app.cpp "$OUT/od_health.o" -o "$OUT/test_flash_nor_esp"
 "$OUT/test_flash_nor_esp"
 
 echo "==> all host tests passed"

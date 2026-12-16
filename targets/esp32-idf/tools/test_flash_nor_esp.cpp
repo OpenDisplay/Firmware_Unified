@@ -1,6 +1,11 @@
 #include "od_flash_nor_esp.h"
 
 #include "esp_mac.h"
+#include "esp_ota_ops.h"
+#include "od_smp.h"
+#include "od_health_app.h"
+#include "od_health.h"
+#include "esp_timer.h"
 #include "esp_partition.h"
 #include "od_flash_nor.h"
 #include "od_imgstore.h"
@@ -188,6 +193,75 @@ static void expect_no_medium(unsigned expected_uid_reads = 0u)
     assert(!iterator.live && uid_reads == expected_uid_reads);
 }
 
+static unsigned begins, writes, selections, confirmations;
+static uint8_t reply;
+const esp_partition_t *esp_ota_get_running_partition() { return &entries[0]; }
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *) { return &entries[1]; }
+int esp_partition_get_sha256(const esp_partition_t *part, uint8_t *hash)
+{
+    memset(hash, part == &entries[0] ? 1 : 0, 32);
+    return ESP_OK;
+}
+int esp_ota_begin(const esp_partition_t *part, int, esp_ota_handle_t *handle)
+{
+    assert(part == &entries[1]);
+    *handle = 1;
+    ++begins;
+    return ESP_OK;
+}
+int esp_ota_write(esp_ota_handle_t, const void *, size_t) { ++writes; return ESP_OK; }
+int esp_ota_set_boot_partition(const esp_partition_t *part)
+{
+    assert(part == &entries[1]);
+    ++selections;
+    return ESP_OK;
+}
+int esp_ota_mark_app_valid_cancel_rollback() { ++confirmations; return ESP_OK; }
+static unsigned rollbacks, reboots;
+int esp_ota_mark_app_invalid_rollback() { ++rollbacks; return ESP_OK; }
+void reboot() { ++reboots; }
+extern "C" bool od_claim_mode_before_reboot() { return true; }
+bool od_smp_encryption_on() { return false; }
+void od_smp_note_activity() {}
+void od_ble_smp_fast_link(uint16_t) {}
+int od_ble_smp_notify(uint16_t, const uint8_t *data, size_t len)
+{
+    reply = len == 13 ? data[12] : 0;
+    return (int)len;
+}
+
+static void check_smp(bool upload, bool confirm)
+{
+    const uint8_t image[] = {2,0,0,18,0,1,0,1, 0xa3,0x63,'o','f','f',0,0x63,'l','e','n',1,
+                             0x64,'d','a','t','a',0x41,0xe9};
+    const uint8_t select[48] = {2,0,0,40,0,1,0,0, 0xa1,0x64,'h','a','s','h',0x58,32};
+    const uint8_t keep[] = {2,0,0,10,0,1,0,0, 0xa1,0x67,'c','o','n','f','i','r','m',0xf5};
+    begins = writes = selections = confirmations = 0;
+    reply = 0xff;
+    od_smp_rx(1, image, sizeof image);
+    assert(reply == (upload ? 0 : 8) && begins == upload && writes == upload);
+    od_smp_rx(1, select, sizeof select);
+    assert(reply == (upload ? 0 : 3) && selections == upload);
+    od_smp_rx(1, keep, sizeof keep);
+    assert(reply == (confirm ? 0 : 6) && confirmations == confirm);
+
+    od_health_app_boot();
+    od_health_app_tick(); // Consume any SMP confirmation.
+    od_health_app_boot();
+    confirmations = rollbacks = reboots = 0;
+    od_health_app_served();
+    od_health_app_tick();
+    assert(confirmations == confirm);
+    od_health_app_boot();
+    for (unsigned i = 0; i < OD_HEALTH_DEAD_LINKS; ++i) {
+        od_health_app_link_opened();
+        now_us += OD_HEALTH_DEAD_LINK_MS * 1000;
+        od_health_app_link_closed();
+        od_health_app_tick();
+    }
+    assert(rollbacks == confirm && reboots == confirm);
+}
+
 static void test_installed_layouts()
 {
     reset();
@@ -218,7 +292,42 @@ static void test_installed_layouts()
             // 71 x 49,152-byte slots would reach into the new settings partition.
             raw_claim = 0x1000u + 71u * 49152u;
             assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_INVALID);
+            std::strcpy(entries[3].label, "nvs");
+            assert(!od_partition_esp_nvs_writable());
+            entries[3].address = partition.address + raw_claim;
+            assert(od_partition_esp_nvs_writable());
+            raw_claim = UINT32_MAX;
+            assert(!od_partition_esp_nvs_writable());
+            entries[3].address = 0x9000u;
+            entries[3].size = 0x5000u;
+            assert(od_partition_esp_nvs_writable());
+            check_smp(true, true);
+            raw_claim = 0x1000u + 71u * 49152u;
+            check_smp(true, true);
+            // Move RAW between the apps. The table is disjoint, but the retained tail
+            // reaches into the next slot or OTA metadata.
+            partition.address = 0x300000u;
+            entries[0].size = 0x2f0000u;
+            entries[1].address = 0x650000u;
+            check_smp(false, true);
+            entries[1].address += 0x10000u;
+            check_smp(true, true);
+            entries[2].address = partition.address + partition.size;
+            check_smp(false, false);
+            entries[2].address = partition.address + raw_claim;
+            check_smp(true, true);
+            raw_claim = UINT32_MAX;
+            check_smp(false, false);
+            entries[2].address = 0xe000u;
+            check_smp(false, true);
+            entries[2].address = 0x655000u;
+            entries[3].address = 0xfde000u;
+            std::strcpy(entries[3].label, "odstore");
+            assert(od_partition_esp_settings_state() == OD_ESP_SETTINGS_INVALID);
             raw_claim = 0u;
+            read_result = ESP_FAIL;
+            check_smp(false, false);
+            read_result = ESP_OK;
         }
     }
 

@@ -22,6 +22,22 @@ od_esp_settings_state_t od_partition_esp_settings_state(void)
     return partition_state;
 }
 
+static bool default_writable;
+static unsigned default_inits, default_erases;
+
+bool od_partition_esp_nvs_writable(void) { return default_writable; }
+esp_err_t nvs_flash_init(void) { return ++default_inits == 1 ? ESP_ERR_NVS_NO_FREE_PAGES : ESP_OK; }
+esp_err_t nvs_flash_erase(void) { ++default_erases; return ESP_OK; }
+const char *esp_err_to_name(esp_err_t err) { (void)err; return "NVS"; }
+esp_err_t nvs_open(const char *name, enum nvs_open_mode_t mode, nvs_handle_t *handle)
+{
+    (void)name;
+    (void)mode;
+    (void)handle;
+    assert(false);
+    return ESP_FAIL;
+}
+
 static struct {
     char key[16];
     uint8_t data[BLOB_MAX];
@@ -113,6 +129,12 @@ void nvs_close(nvs_handle_t handle)
 
 int main(void)
 {
+    assert(od_hal_nvs_init() == OD_HAL_NVS_EIO);
+    assert(default_inits == 0u && default_erases == 0u);
+    default_writable = true;
+    assert(od_hal_nvs_init() == OD_HAL_NVS_OK);
+    assert(default_inits == 2u && default_erases == 1u);
+
     uint8_t preference[43], cursor[21], got[44];
     memset(preference, 0xa5, sizeof preference);
     memset(cursor, 0x3c, sizeof cursor);

@@ -781,7 +781,11 @@ add_test(NAME nordic_store_qualified COMMAND od_nordic_store_qualified_test)
 # nordic_initialize: owner-confirmed initialization of either part in the qualified test build,
 # driven through the shared single INITIALIZE (od_store_adopt.c), with cuts.
 add_executable(od_nordic_initialize_test nordic_initialize_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     nvs_empty_test_stub.c
+    ../../shared/core/od_cfg_index.c
+    ../../targets/nordic-zephyr/src/opendisplay_config_parser.c
+    ../../targets/nordic-zephyr/src/od_cmd_flash.c
     ../../targets/nordic-zephyr/src/od_rail.c
     ../../targets/nordic-zephyr/src/od_carrier_nor.c
     ../../targets/nordic-zephyr/src/od_carrier_pins.c
@@ -797,6 +801,7 @@ target_include_directories(od_nordic_initialize_test PRIVATE fake_zephyr
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_link_libraries(od_nordic_initialize_test od_shared)
 target_compile_definitions(od_nordic_initialize_test PRIVATE OD_CARRIER_PINS=1
+    CONFIG_OD_CARRIER_NOR=1 CONFIG_OD_NORDIC_STORE_REGISTRY=1
     OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
     OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
@@ -2048,6 +2053,19 @@ target_compile_definitions(od_store_mark_test PRIVATE OD_STORE_REGISTRY=1 OD_CAP
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1)
 add_test(NAME store_mark COMMAND od_store_mark_test)
 
+add_executable(od_esp32_smp_test
+    ../../targets/esp32-idf/tools/test_flash_nor_esp.cpp
+    ../../targets/esp32-idf/hal/od_flash_nor_esp_probe.cpp
+    ../../targets/esp32-idf/src/od_partition_esp.cpp
+    ../../targets/esp32-idf/src/od_smp.cpp
+    ../../targets/esp32-idf/src/od_health_app.cpp
+    ../../shared/core/od_health.c)
+target_include_directories(od_esp32_smp_test PRIVATE
+    ../../targets/esp32-idf/tools/fake_flash_nor_esp ../../targets/esp32-idf/src
+    ../../shared/hal ../../shared/core ../../shared/protocol)
+target_compile_features(od_esp32_smp_test PRIVATE cxx_std_20)
+add_test(NAME esp32_smp COMMAND od_esp32_smp_test)
+
 # Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
 function(od_add_esp32_imgstore_test target)
     add_executable(${target} esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp
@@ -2316,7 +2334,8 @@ foreach(card_test IN ITEMS qualified_display qualified_display_swap qualified_dr
     add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_qualified_test ${card_test})
 endforeach()
 
-add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c
+add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c od_log_test_stub.c
+    ../../targets/esp32-idf/hal/od_hal_nvs.c
     ../../targets/esp32-idf/hal/od_hal_nvs_store.c)
 target_include_directories(od_esp32_nvs_store_test PRIVATE fake_esp32 ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_nvs_store_test PRIVATE

@@ -1,6 +1,6 @@
-/* od_store_nordic -- the nRF52840's image stores in the shared registry, read only.
+/* od_store_nordic -- the nRF52840's image stores in the shared registry.
  *
- * Built only with CONFIG_OD_NORDIC_STORE_REGISTRY, a test build. Two stable locations:
+ * Built only with CONFIG_OD_NORDIC_STORE_REGISTRY. Two stable locations:
  *
  *   1  the module's SPI NOR, the legacy store, always the legacy selection. Its evidence is
  *      taken when od_flash_store_mount() calls od_store_nordic_mount(), and cached.
@@ -17,7 +17,7 @@
  * CONFIG_OD_NORDIC_STORE_QUALIFIED there is no adoption, initialization, upload, erase or display:
  * the INFO flags offer SLOT_LIST only.
  *
- * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED, a test build). Adds adoption, owner-confirmed
+ * QUALIFIED (CONFIG_OD_NORDIC_STORE_QUALIFIED). Adds adoption, owner-confirmed
  * initialization, uploads, erase, display and the factory-reset erase for both stores.
  * Initialization is offered for a part with a unique ID whose format sector reads alike twice and
  * is erased (BLANK), FOREIGN or INCOMPATIBLE; it formats the layout this config mounts and adopts

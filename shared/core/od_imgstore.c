@@ -1366,11 +1366,11 @@ static uint32_t claimed_extent(uint8_t count, uint32_t stride)
 
 uint32_t od_imgstore_claimed_extent(od_span_t prefix)
 {
-    if (prefix.n < SB_PREFIX_SIZE || prefix.p == NULL || get32(prefix.p) != SB_MAGIC ||
-        prefix.p[4] != SB_VERSION) {
-        return 0u;
-    }
-    return claimed_extent(prefix.p[5], get32(prefix.p + 8u));
+    if (prefix.n < SB_PREFIX_SIZE || prefix.p == NULL) return UINT32_MAX;
+    if (get32(prefix.p) != SB_MAGIC) return 0u;
+    if (prefix.p[4] != SB_VERSION) return UINT32_MAX;
+    const uint32_t extent = claimed_extent(prefix.p[5], get32(prefix.p + 8u));
+    return extent != 0u ? extent : UINT32_MAX;
 }
 
 static od_imgstore_inspection_t decode_superblock(const uint8_t sb[SB_PREFIX_SIZE],
@@ -1411,11 +1411,14 @@ static od_imgstore_inspection_t inspect_legacy_superblock(uint32_t identity_crc,
         return OD_IMGSTORE_INSPECT_UNREADABLE;
     }
     const od_imgstore_inspection_t result = decode_superblock(sb, identity_crc, info);
-    if (slot_count_changed != NULL && result == OD_IMGSTORE_INSPECT_MISMATCH &&
-        get32(sb + 8u) == info->slot_stride && get32(sb + 12u) == identity_crc) {
+    if (slot_count_changed != NULL && result == OD_IMGSTORE_INSPECT_MISMATCH) {
+        const uint32_t stride = get32(sb + 8u);
+        const uint32_t fits = (info->capacity - SB_SECTORS * OD_NOR_SECTOR_SIZE) / stride;
+        const uint32_t count = fits > OD_STORE_SLOT_MAX ? OD_STORE_SLOT_MAX : fits;
+        if (count == sb[5]) return result;
         *slot_count_changed = true;
         od_log_warn("imgstore: stored slot count %u, installed partition fits %u slots of %lu bytes",
-                    (unsigned)sb[5], (unsigned)info->slot_count, (unsigned long)info->slot_stride);
+                    (unsigned)sb[5], (unsigned)count, (unsigned long)stride);
     }
     return result;
 }
@@ -1567,7 +1570,8 @@ static bool mount_legacy(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
 
     const od_imgstore_inspection_t inspected = inspect_legacy_superblock(identity_crc, &ctx->info, &slot_count_changed);
 #if OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT
-    if (slot_count_changed || inspected == OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION) {
+    if (slot_count_changed || inspected == OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION ||
+        inspected == OD_IMGSTORE_INSPECT_CORRUPT) {
         allow_format = false;
     }
 #endif
