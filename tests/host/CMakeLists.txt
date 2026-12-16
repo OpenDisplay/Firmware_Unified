@@ -1348,6 +1348,10 @@ add_library(od_session_fake STATIC session_fake.c sec2_client.c sec2_client_disp
 target_link_libraries(od_session_fake PUBLIC od_shared OpenSSL::Crypto)
 target_include_directories(od_session_fake PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
+add_executable(od_esp32_secret_test esp32_secret_test.c ../../targets/esp32-idf/hal/od_hal_secret.c)
+target_include_directories(od_esp32_secret_test PRIVATE fake_esp32 ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp32_secret COMMAND od_esp32_secret_test)
+
 add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)

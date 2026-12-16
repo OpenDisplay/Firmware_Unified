@@ -3,7 +3,8 @@
 #include "fake_esp32.h"
 
 typedef unsigned nvs_handle_t;
-enum { ESP_ERR_NVS_NOT_FOUND = 0x1102 };
+enum { ESP_ERR_NVS_NOT_FOUND = 0x1102, ESP_ERR_NVS_TYPE_MISMATCH = 0x1103,
+       ESP_ERR_NVS_INVALID_LENGTH = 0x110c };
 enum nvs_open_mode_t { NVS_READONLY, NVS_READWRITE };
 #ifndef __cplusplus
 typedef enum nvs_open_mode_t nvs_open_mode_t;
