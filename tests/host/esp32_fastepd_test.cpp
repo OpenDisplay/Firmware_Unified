@@ -177,6 +177,37 @@ static void test_unknown_parallel_panel(void)
     }
 }
 
+static void test_rejected_rows()
+{
+    config(OD_CTRL_PARALLEL_M5PAPERS3, 960u, 540u, false);
+    fastepd_epaper_begin();
+    for (int path = 0; path < 4; ++path) {
+        const int backups = fake_backups;
+        const int fast = fake_fast_updates;
+        fake_reject_dma = true;
+        if (path == 0) {
+            fastepd_full_update();
+        } else if (path == 1 || path == 2) {
+            fastepd_direct_refresh(path - 1);
+        } else {
+            fastepd_partial_prepare(0, 0, 8, 1);
+            CHECK(fastepd_partial_write_chunk(g_data, 2));
+            CHECK(!fastepd_partial_refresh(1));
+        }
+        CHECK(!fastepd_wait_refresh(1) && fake_backups == backups);
+        CHECK(fake_fast_updates == fast + (path >= 2));
+        fake_reject_dma = false;
+        sleep_panel();
+        fastepd_epaper_begin();
+        fastepd_direct_refresh(1);
+        CHECK(fastepd_wait_refresh(1) && fake_backups == backups + 1);
+        CHECK(fake_fast_updates == fast + (path >= 2));
+        fastepd_direct_refresh(1);
+        CHECK(fastepd_wait_refresh(1) && fake_fast_updates == fast + (path >= 2) + 1);
+    }
+    sleep_panel();
+}
+
 static void (*worker)(void *);
 static bool fail_create, short_frame, cancel_render, fail_spi;
 static unsigned waits;
@@ -187,6 +218,20 @@ static unsigned rows;
 static void cancel_row(const spi_transaction_t *t)
 {
     if (!(t->flags & SPI_TRANS_USE_TXDATA) && t->tx_buffer && ++rows == 2) native_setup_cancel();
+}
+
+static unsigned display_words;
+static bool reject_prefix, cancel_on_mode;
+
+static void observe_display_command(const spi_transaction_t *t)
+{
+    if (!(t->flags & SPI_TRANS_USE_TXDATA)) return;
+    if (!display_words && (t->tx_data[0] != 0 || t->tx_data[1] != 0x34)) return;
+    ++display_words;
+    if (reject_prefix && display_words == 1) fake_esp32_spi_rx_result = ESP_FAIL;
+    // DPY_AREA plus four arguments and the mode preamble. HRDY blocks the mode.
+    if (!cancel_on_mode && display_words == 10) fake_esp32_input_level = 0;
+    if (cancel_on_mode && display_words == 11) native_setup_cancel();
 }
 
 static void release_stuck()
@@ -350,6 +395,22 @@ static void test_setup()
     CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && rows == 2);
     CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 1);
     CHECK(fake_esp32_pin_level(12) == 0 && fake_esp32_pin_level(5) == 0);
+    fake_esp32_spi_observe = observe_display_command;
+    fake_esp32_delay_hook = release_stuck;
+    for (int i = 0; i < 2; ++i) {
+        reject_prefix = i != 0;
+        waits = display_words = 0;
+        CHECK(start(1500));
+        worker(nullptr);
+        CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && waits < 5000);
+        CHECK(display_words == (reject_prefix ? 1u : 10u));
+        CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 1);
+        CHECK(fake_esp32_pin_level(12) == 0 && fake_esp32_pin_level(5) == 0);
+        fake_esp32_input_level = 1;
+        fake_esp32_spi_rx_result = ESP_OK;
+    }
+    fake_esp32_spi_observe = nullptr;
+    fake_esp32_delay_hook = nullptr;
     g_data[0] = 0x01;
     fake_esp32_word_count = 0;
     CHECK(start());
@@ -384,6 +445,17 @@ static void test_setup()
     CHECK(waits >= 2 && fake_esp32_spi_rx_result == ESP_OK);
     CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
     native_direct_sleep();
+    reject_prefix = false;
+    cancel_on_mode = true;
+    display_words = 0;
+    fake_esp32_spi_observe = observe_display_command;
+    busy_after_render = 3;
+    CHECK(start());
+    worker(nullptr);
+    fake_esp32_spi_observe = nullptr;
+    CHECK(native_setup_poll() == NATIVE_SETUP_FAILED);
+    CHECK(fake_it8951_refreshes == 4 && fake_it8951_busy_reads == 0);
+    native_direct_sleep();
     fake_it8951_disable();
 }
 
@@ -394,6 +466,7 @@ int main(void)
     test_native_size_works();
     test_panel_changes_with_buffer();
     test_unknown_parallel_panel();
+    test_rejected_rows();
     test_setup();
     printf("esp32_fastepd: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

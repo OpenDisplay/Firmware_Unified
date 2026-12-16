@@ -101,8 +101,8 @@ static bool s_setup_worker;
 static bool s_setup_fault;
 static bool s_draining;
 
-/* Before DPY_AREA a failed or cancelled load can be abandoned at a polling
- * transfer boundary. Once the command starts, only a confirmed idle retires it. */
+/* Only the final DPY_AREA mode word can launch a waveform. From that
+ * transfer until confirmed idle even a failed SPI result requires drain. */
 static bool setup_aborted()
 {
     return s_setup_worker && !s_draining &&
@@ -210,17 +210,17 @@ static void write_cmd(uint16_t cmd)
     wait_hrdy();
     (void)xfer16(PRE_CMD);
     wait_hrdy();
-    if (s_setup_worker && cmd == CMD_DPY_AREA && !setup_aborted()) s_draining = true;
     (void)xfer16(cmd);
     cs(1);
 }
 
-static void write_data(uint16_t v)
+static void write_data(uint16_t v, bool launches_waveform = false)
 {
     cs(0);
     wait_hrdy();
     (void)xfer16(PRE_WRITE);
     wait_hrdy();
+    if (launches_waveform && s_setup_worker && !setup_aborted()) s_draining = true;
     (void)xfer16(v);
     cs(1);
 }
@@ -283,6 +283,7 @@ static void wait_lut(void)
             if (esp_timer_get_time() - start > LUT_TIMEOUT_US) s_timed_out = true;
             panel_delay_ms(10);
         }
+        s_draining = false;
         s_setup_fault = failed;
         return;
     }
@@ -648,7 +649,7 @@ static void display_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
     write_data(y);
     write_data(w);
     write_data(h);
-    write_data(mode);
+    write_data(mode, true);
 }
 
 /* A rectangle row in wire order (1-bit: MSB the leftmost pixel, 1 white; 16-gray: high nibble
@@ -847,7 +848,6 @@ static void draw_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t wa
         wait_hrdy();
         wait_lut();
     }
-    s_draining = false;
 }
 
 static bool rect_refresh(uint8_t waveform, uint8_t then)

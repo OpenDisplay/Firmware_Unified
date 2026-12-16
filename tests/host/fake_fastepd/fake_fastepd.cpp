@@ -70,7 +70,8 @@ int FASTEPD::initIT8951(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, ui
 int FASTEPD::setPanelSize(int) { return BBEP_ERROR_NOT_SUPPORTED; }
 int FASTEPD::setMode(int iMode) { _state.mode = (uint8_t)iMode; return BBEP_SUCCESS; }
 int FASTEPD::einkPower(int bOn) { _state.pwr_on = (uint8_t)bOn; return BBEP_SUCCESS; }
-int FASTEPD::fullUpdate(int, bool, BB_RECT *) {
+int fake_fast_updates, fake_backups;
+static int update() {
     ++fake_fastepd_updates;
     if (fake_reject_dma) {
         gpio_set_level(u8SPH, 0);
@@ -81,8 +82,9 @@ int FASTEPD::fullUpdate(int, bool, BB_RECT *) {
     }
     return fake_fastepd_result;
 }
-int FASTEPD::fastUpdate(bool) { ++fake_fastepd_updates; return BBEP_SUCCESS; }
-void FASTEPD::backupPlane(void) {}
+int FASTEPD::fullUpdate(int, bool, BB_RECT *) { return update(); }
+int FASTEPD::fastUpdate(bool) { ++fake_fast_updates; return update(); }
+void FASTEPD::backupPlane(void) { ++fake_backups; }
 
 void it8951WaitForReady(FASTEPDSTATE *) {}
 void it8951WaitForLUTReady(FASTEPDSTATE *) {}
