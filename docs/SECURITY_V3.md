@@ -1003,6 +1003,11 @@ is not an option on BG22 and Nordic. Residuals:
 - On Nordic, a store whose live entries nearly fill a sector cannot complete the purge. It then
   retries at every boot, costing a few writes and a GC each time, until the config shrinks.
 - Between UNCLAIM and the next boot, the old secrets are still in the raw medium.
+- A new claim before reboot keeps the completed release's purge pending. One overlap is
+  unhandled. If the new owner reaches generation 65535 and an authenticated rotation or
+  release wraps to zero but stops before replacing or removing the key, the records look
+  like an interrupted release with the old owner still present. Recovery protects that
+  owner and can discard the earlier purge request, leaving retired credentials in raw storage.
 - Flash encryption is not used on any target. A device with a flash read-out port open is read
   by anyone who holds it; the purge only removes what is no longer current.
 

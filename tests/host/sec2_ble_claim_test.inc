@@ -22,7 +22,7 @@ static void decode(uint8_t *out, size_t n, const char *hex)
 static const struct od_bc_controller *reservation;
 bool od_xfer_active(void) { return false; }
 static unsigned scalar, code_count, rebases;
-static uint8_t scratch[sizeof(struct od_claim_scratch) + 32];
+static uint8_t scratch[OD_CONFIG_STORE_MAX_RECORD];
 
 bool claim_entropy(uint8_t *out, uint16_t len)
 {
@@ -35,7 +35,7 @@ bool claim_entropy(uint8_t *out, uint16_t len)
 }
 
 bool od_claim_app_update_hold(bool on) { (void)on; return true; }
-bool od_claim_app_workspace_busy(void) { return false; }
+bool od_claim_app_workspace_busy(void) { return scan_failure; }
 bool od_claim_app_teardown_pending(void) { return false; }
 uint8_t *od_claim_app_workspace(uint32_t *cap) { *cap = sizeof scratch; return scratch; }
 void od_claim_app_reserve(const struct od_bc_controller *c) { reservation = c; }
@@ -154,7 +154,6 @@ static void test_ble_claim(void)
     body[0] = 3;
     body[1] = 1;
     decode(body + 2, 32, vectors[2].U);
-    idle = false;
     submit_claim(6, vectors[2].S, body, 34);
     storage_time += 11000;
     pump_claim(2);
@@ -163,7 +162,9 @@ static void test_ble_claim(void)
     CHECK(od_dispatch_frame(&BLE, od_span_make(stale, sizeof stale)) == OD_FRAME_REJECTED_FRAME);
     clear_capture();
     idle = true;
+    g_rest_syncs = 0;
     pump_claim(1);
+    CHECK(!g_rest_syncs);
     CHECK(g_sent_n == 1 && g_sent[0].data[2] == 0x88);
     decode(key, 16, vectors[2].owner);
     CHECK(code_count == 1 && od_sec2_key_is(key));
@@ -172,6 +173,7 @@ static void test_ble_claim(void)
     sec2c_init(&C, key, uid);
     CHECK(sec2c_auth(&C, &BLE) == 0);
     pump_claim(3);
+    CHECK(g_rest_syncs == 1);
     CHECK(!reservation && rebases == 1 && od_sec2_session_live(&BLE));
     CHECK(send_sealed(CMD_REBOOT, body, 0) == 1 && g_hook_sealed);
     CHECK(sec2c_auth(&C, &BLE) == OD_SEC_ERR_RATE_LIMITED);

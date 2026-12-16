@@ -150,7 +150,10 @@ struct od_sec2_evidence {
 /* Evaluate without changing live state or repeating migration or reset. */
 struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
                                          const struct SecurityConfig *sec, bool has_secrets,
-                                         const uint16_t *expected);
+                                         const struct od_sec2_key_rec *expected);
+bool od_sec2_owner_read(struct od_sec2_records *records);
+/* After the live reply is handed off or abandoned. */
+void od_sec2_owner_repair(void);
 
 /* The serialized consumer hands the encoded record to the writer once and
  * wipes it after submission. Only a fresh snapshot after writer drain may
@@ -159,7 +162,11 @@ bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
                          uint8_t out[OD_SEC2_OS2K_LEN]);
 bool od_sec2_owner_pending(void);
 bool od_sec2_boot_uncertain(void);
-bool od_sec2_boot_secrets(void);
+/* Only rows without valid OS2K require the stored configuration scan.
+ * Pass NULL at boot to perform that scan on claim-capable targets. */
+bool od_sec2_owner_config(const struct od_sec2_records *records,
+                          const struct SecurityConfig **sec, bool *secrets);
+enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const bool *has_secrets);
 bool od_sec2_owner_refresh(const struct od_sec2_records *records,
                            const struct SecurityConfig *sec, bool has_secrets);
 struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
@@ -230,7 +237,7 @@ void od_sec2_disconnect(void);
 /* K_lan = KDF(K_dev, "OD2/k-lan", uid), the LAN TLS-PSK. false unless CLAIMED. */
 bool od_sec2_k_lan(uint8_t out[16]);
 
-/* K_v1 (section 10.2), the 0x27 key at rest. false unless CLAIMED. */
+/* K_v1 (section 10.2), the 0x27 key at rest. Requires a durable owner. */
 bool od_sec2_k_v1(uint8_t out[16]);
 
 /* K_dev itself, for the claimed read view of 0x27 (section 10.2; a sealed read only). */

@@ -65,12 +65,13 @@ static size_t unhex(const char *h, uint8_t *out, size_t cap)
 
 static uint8_t  g_rec[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t g_rec_len;
-static bool     g_rec_present;
+static bool     g_rec_present, g_read_failed;
 static int      g_nvs_fail;    /* writes left before a failure; < 0 never */
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
 int od_hal_nvs_size(uint32_t *len)
 {
+    if (g_read_failed) return OD_HAL_NVS_EIO;
     if (!g_rec_present) { return OD_HAL_NVS_ENOENT; }
     *len = g_rec_len;
     return OD_HAL_NVS_OK;
@@ -383,6 +384,46 @@ static void test_branches(void)
     uint8_t pk[600], b[700], got[OD_CONFIG_MAX_SIZE];
     uint32_t n, gn;
 
+    CASE("ownership reads the last singleton and all secrets beyond the rewrite cap");
+    reset_all();
+    n = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        n += pkt27(pk + n, 0, NULL, 0, 0xff, i == 4 ? OD_SEC27_AT_REST_SEC2 : 0);
+    }
+    n += pkt26(pk + n, 1);
+    gn = frame_blob(pk, n, b);
+    store_blob(b, gn);
+    const struct SecurityConfig *last = NULL;
+    bool found;
+    CHECK(od_cfg_policy_scan_secrets(false, &found, &last) && found);
+    CHECK(last && last->reserved[0] == OD_SEC27_AT_REST_SEC2);
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1, K1);
+    boot();
+    g_nvs_fail = 0;
+    od_cfg_policy_rest_sync();
+    CHECK(stored(got) == gn && memcmp(got, b, gn) == 0);
+    g_nvs_fail = 1;
+    od_cfg_policy_rest_sync();
+    CHECK(stored(got) == gn && g_nvs_fail == 0);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t *body = got + 5 + 66 * i;
+        CHECK(body[0] && body[21] == OD_SEC27_AT_REST_SEC2);
+        CHECK(memcmp(body + 1, got + 6, 16) == 0);
+    }
+    CHECK(memcmp(got + 3 + 5 * 66, b + 3 + 5 * 66, 162) == 0);
+    g_nvs_fail = -1;
+    CHECK(save(b, gn) == OD_ERR_CONFIG_WRITE_FAILED);
+    CHECK(od_cfg_policy_scrub() && stored(got) == gn);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t *body = got + 5 + 66 * i;
+        CHECK(!body[0] && !body[21] && memcmp(body + 1, (uint8_t[16]){0}, 16) == 0);
+    }
+    CHECK(got[5 + 5 * 66] == 'N' && !got[5 + 5 * 66 + 32]);
+    pk[n++] = 0;
+    gn = frame_blob(pk, n, b);
+    store_blob(b, gn);
+    CHECK(!od_cfg_policy_scan_secrets(true, &found, &last));
+
     CASE("unclaimed: a planted SEC2 marker is stored as 0 (no remote path to LOCKED)");
     reset_all();
     boot();
@@ -415,6 +456,10 @@ static void test_branches(void)
     reset_all();
     n = frame_blob(pk, pkt27(pk, 1u, K1, 0u, 0xFFu, OD_SEC27_AT_REST_SEC2), b);
     store_blob(b, n);
+    const struct SecurityConfig *recovered = NULL;
+    bool secrets;
+    CHECK(od_cfg_policy_scan_secrets(false, &secrets, &recovered) && !secrets);
+    CHECK(recovered && recovered->reserved[0] == OD_SEC27_AT_REST_SEC2);
     boot();
     CHECK(od_sec2_state() == OD_SEC2_LOCKED);
     n = frame_blob(pk, pkt26(pk, 7u), b);
@@ -755,6 +800,16 @@ static void test_claimed_binding_rewrites(void)
 
 int main(void)
 {
+    CASE("an unreadable or incomplete configuration is not an empty scan");
+    bool secrets;
+    CHECK(od_cfg_policy_scan_secrets(true, &secrets, NULL) && !secrets);
+    g_read_failed = true;
+    CHECK(!od_cfg_policy_scan_secrets(false, &secrets, NULL));
+    g_read_failed = false;
+    g_nvs_fail = -1;
+    store_blob((const uint8_t[]){0}, 1);
+    CHECK(!od_cfg_policy_scan_secrets(true, &secrets, NULL));
+    CHECK(od_hal_nvs_erase() == OD_HAL_NVS_OK);
     test_v1_kdf();
     test_v10_secrets();
     test_v11_at_rest();

@@ -247,6 +247,8 @@ static void test_owner_publication_cuts(void)
         CHECK(result.known && result.durable == (cut != 0));
         CHECK(!od_sec2_owner_pending() && od_sec2_key_is(K1) == (cut != 0));
         CHECK(!od_sec2_owner_settle(7, &records, NULL, false).known);
+        CHECK(g_mut == 1);
+        od_sec2_owner_repair();
         CHECK(g_dead == (cut < 3));
         if (!g_dead) {
             CHECK(g_parsed.reserved[0] == OD_SEC27_AT_REST_SEC2);

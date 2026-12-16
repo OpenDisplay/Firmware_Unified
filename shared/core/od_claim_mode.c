@@ -113,7 +113,6 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     enum od_fr_result fr = OD_FR_NONE;
     struct od_sec2_state_rec st;
     bool st_valid;
-    bool has_secrets;
     const bool pattern_off = reset_pattern_off_by_config(sec, config_present);
 
     memset(&rep, 0, sizeof rep);
@@ -159,8 +158,12 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         rep.reset_locked = true;
     } else {
         (void)od_cfg_policy_zero_stale_key();
-        has_secrets = od_cfg_policy_stored_has_secrets();
+#if OD_CAP_BLE_CLAIM
+        (void)od_sec2_boot_checked(sec, NULL);
+#else
+        bool has_secrets = od_cfg_policy_stored_has_secrets();
         (void)od_sec2_boot_ex(sec, has_secrets);
+#endif
         if (od_sec2_state() == OD_SEC2_CLAIMED) {
             od_cfg_policy_rest_sync();   /* 10.1 row 2 repair, idempotent */
         }
@@ -169,7 +172,7 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
 
     /* 3b. A LOCKED device ignores the config's NO_RESET_PATTERN: its stored config may be what
      * locked it, and the pattern is its one way out without a reset pin. Known only now. */
-    if (pattern_off && rep.state == OD_SEC2_LOCKED && !rep.reset_locked) {
+    if (pattern_off && rep.state == OD_SEC2_LOCKED && !rep.reset_locked && !od_sec2_boot_uncertain()) {
         rep.pattern = pattern_of(c.k, c.counted, true);
         if (rep.pattern == OD_PATTERN_FACTORY_RESET) {
             od_log_warn("factory reset: power-cycle pattern (LOCKED overrides the config)");
@@ -188,10 +191,10 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         }
     }
 
-    /* 4a. SECURITY_V2 10.4a: an UNCLAIM or a factory reset left superseded secrets in the raw
-     * medium. Purged before the radio; the flag stays until a purge succeeds. */
+    /* 4a. A completed release still needs purge if a new owner claimed
+     * before reboot. Recovery excludes an interrupted wrap before repair. */
     od_sec2_os2s_get(&st, &st_valid);
-    if (st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
+    if (rep.state != OD_SEC2_LOCKED && st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
 #if OD_STORE_FACTORY_RESET
         && !rep.reset_locked
 #endif

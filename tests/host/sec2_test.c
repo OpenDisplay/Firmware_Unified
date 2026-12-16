@@ -498,7 +498,7 @@ static void test_owner_evidence(void)
     struct od_sec2_evidence result;
     struct od_sec2_state_rec state = { .key_gen = 8 };
     struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 8, .key = {1} };
-    const uint16_t expected = 8;
+    const struct od_sec2_key_rec expected = key;
 
     CASE("runtime lookup leaves boot migration and active credentials alone");
     fake_reset();
@@ -553,15 +553,23 @@ static void test_owner_evidence(void)
     CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
 }
 
+#if OD_STORE_SLIDESHOW
+#include "sec2_slideshow_test.inc"
+#endif
+
 #ifndef SEC2_CTR_SUITE
-static bool idle = true, io_failure;
-static unsigned puts_count, revocations;
+static bool idle = true, io_failure, state_io, scan_failure, erase_io;
+static enum od_secret_status key_readback;
+static uint16_t state_readback;
+static bool hide_purge, purge_fails;
+static unsigned puts_count, revocations, purge_calls;
 static uint64_t storage_time;
 static uint32_t link_instance = 7;
 
 uint64_t od_claim_app_now_ms(void) { return storage_time; }
 uint32_t od_claim_app_link_id(bool verify) { CHECK(verify); return link_instance; }
 bool od_hal_secret_idle(void) { return idle; }
+bool od_claim_app_storage_purge(void) { ++purge_calls; return !purge_fails; }
 void od_claim_app_revoke(void)
 {
     ++revocations;
@@ -572,20 +580,654 @@ void od_claim_app_revoke(void)
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
     CHECK(idle);
-    if (io_failure) return OD_SECRET_IO;
+    if (io_failure || (state_io && id == OD_HAL_SECRET_STATE)) return OD_SECRET_IO;
+    if (id == OD_HAL_SECRET_KEY && erase_io && !g_secret[id].present) return OD_SECRET_IO;
     if (!g_secret[id].present) return OD_SECRET_MISSING;
+    if (id == OD_HAL_SECRET_STATE && (state_readback || hide_purge)) {
+        struct od_sec2_state_rec state = {.key_gen = state_readback};
+        od_sec2_os2s_encode(&state, buf);
+        return OD_SECRET_OK;
+    }
+    if (id == OD_HAL_SECRET_KEY && key_readback != OD_SECRET_OK) return key_readback;
     return od_hal_secret_read(id, buf, len) ? OD_SECRET_OK : OD_SECRET_MALFORMED;
 }
 
 enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
+    CHECK(idle);
+    idle = false;
     ++puts_count;
     CHECK(id == OD_HAL_SECRET_KEY);
     return od_hal_secret_write(id, buf, len) ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
 }
 
+#include "od_claim_mode.h"
+#include "od_cfg_policy.h"
+#include "od_config.h"
+#include "od_hal_nvs.h"
+
+static uint8_t config_record[OD_CONFIG_STORE_MAX_RECORD];
+static uint32_t config_length;
+int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
+int od_hal_nvs_size(uint32_t *len)
+{
+    *len = config_length;
+    return config_length ? OD_HAL_NVS_OK : OD_HAL_NVS_ENOENT;
+}
+int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
+{
+    if (offset > config_length || len > config_length - offset) return OD_HAL_NVS_EIO;
+    memcpy(buf, config_record + offset, len);
+    return OD_HAL_NVS_OK;
+}
+int od_hal_nvs_write(const void *record, uint32_t len)
+{
+    if (len > sizeof config_record) return OD_HAL_NVS_EIO;
+    memcpy(config_record, record, len);
+    config_length = len;
+    return OD_HAL_NVS_OK;
+}
+int od_hal_nvs_erase(void) { config_length = 0; return OD_HAL_NVS_OK; }
+
+static void legacy_config(bool burned, unsigned copies)
+{
+    static uint8_t workspace[OD_CONFIG_STORE_MAX_RECORD];
+    static struct od_config parsed;
+    uint8_t *blob = od_config_store_payload(workspace);
+    memset(workspace, 0, sizeof workspace);
+    blob[2] = 1;
+    unsigned end = 3;
+    for (unsigned i = 0; i < copies; ++i) {
+        blob[end + 1] = 0x27;
+        if (i == copies - 1) memcpy(blob + end + 2, &g_sec, sizeof g_sec);
+        end += 2 + sizeof g_sec;
+    }
+    if (burned) {
+        for (unsigned id = OD_CFG_TLV_BURNED_2E; id <= OD_CFG_TLV_BURNED_31; ++id) {
+            blob[end + 1] = id;
+            end += 2 + od_config_tlv_body_size(id);
+        }
+    }
+    uint16_t crc = od_config_tlv_crc16(od_span_make(blob, end));
+    blob[end] = (uint8_t)crc;
+    blob[end + 1] = (uint8_t)(crc >> 8);
+    CHECK(od_config_parse(&parsed, od_span_make(blob, end + 2), NULL) == OD_CFG_TLV_OK);
+    CHECK(parsed.loaded && parsed.security_loaded);
+    CHECK(od_config_store_save(workspace, sizeof workspace, blob, end + 2) == OD_CONFIG_STORE_OK);
+}
+
+static void test_legacy_storage(void)
+{
+    CASE("burned packets permit saved owner login on boot and after an idle recheck");
+    setup(true);
+    legacy_config(true, 1);
+    od_security_boot(&g_sec, true, false, NULL);
+    CHECK(od_sec2_key_is(MASTER) && sec2c_auth(&C, &BLE) == 0);
+    state_io = true;
+    od_security_boot(&g_sec, true, false, NULL);
+    CHECK(od_sec2_boot_uncertain());
+    state_io = false;
+    struct od_bc_controller c = {.recheck = true};
+    od_bc_storage_pump(&c);
+    CHECK(!c.unresolved && od_sec2_key_is(MASTER));
+    sec2c_init(&C, MASTER, UID);
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+
+    CASE("migration cannot publish a marker on missing or unreadable readback");
+    for (unsigned i = 0; i < 2; ++i) {
+        setup(false);
+        legacy_config(false, 1);
+        key_readback = i ? OD_SECRET_IO : OD_SECRET_MISSING;
+        od_security_boot(NULL, true, false, NULL);
+        CHECK(g_secret[0].present && od_sec2_boot_uncertain() == (i != 0));
+        const struct SecurityConfig *sec = NULL;
+        bool secrets;
+        CHECK(od_cfg_policy_scan_secrets(false, &secrets, &sec));
+        CHECK(sec && !sec->reserved[0]);
+        key_readback = OD_SECRET_OK;
+        c = (struct od_bc_controller){.recheck = true};
+        od_bc_storage_pump(&c);
+        CHECK(!c.unresolved && od_sec2_key_is(MASTER));
+        od_sec2_owner_repair();
+        CHECK(g_rest_syncs == 1);
+    }
+
+    CASE("failed migration preserves legacy login and the original 0x27 across reboot");
+    for (unsigned path = 0; path < 3; ++path) {
+        setup(false);
+        legacy_config(path == 1, 1);
+        g_secret_fail_after = 1;
+        if (path == 0) {
+            od_security_boot(&g_sec, true, false, NULL);
+        } else if (path == 1) {
+            state_io = true;
+            od_security_boot(&g_sec, true, false, NULL);
+            CHECK(od_sec2_boot_uncertain());
+            state_io = false;
+            c = (struct od_bc_controller){.recheck = true};
+            od_bc_storage_pump(&c);
+            CHECK(!c.unresolved);
+        } else {
+            uint8_t encoded[OD_SEC2_OS2K_LEN];
+            CHECK(od_sec2_owner_begin(12, MASTER, encoded));
+            c = (struct od_bc_controller){.recheck = true, .unresolved_writer = 12};
+            od_bc_storage_pump(&c);
+            CHECK(!c.unresolved && !od_sec2_owner_pending());
+        }
+        CHECK(!g_secret[0].present && od_sec2_key_is(MASTER));
+        od_sec2_owner_repair();
+        CHECK(!g_rest_syncs);
+        od_cfg_policy_rest_sync();
+        CHECK(od_cfg_policy_clear_store() == OD_CONFIG_STORE_IO);
+        const struct SecurityConfig *sec = NULL;
+        bool secrets;
+        CHECK(od_cfg_policy_scan_secrets(false, &secrets, &sec));
+        CHECK(sec && sec->reserved[0] == 0 && sec->encryption_enabled);
+        CHECK(sec2c_auth(&C, &BLE) == 0);
+        g_secret_fail_after = -1;
+        od_security_boot(NULL, true, false, NULL);
+        CHECK(od_sec2_key_is(MASTER) && g_secret[0].present);
+        CHECK(od_cfg_policy_scan_secrets(false, &secrets, &sec));
+        CHECK(sec && sec->reserved[0] == OD_SEC27_AT_REST_SEC2);
+        sec2c_init(&C, MASTER, UID);
+        CHECK(sec2c_auth(&C, &BLE) == 0);
+    }
+    config_length = 0;
+}
+
+static void legacy_owner(unsigned path, uint16_t floor)
+{
+    setup(false);
+    legacy_config(false, 5);
+    g_app_sec = NULL;
+    if (path == 2) {
+        uint8_t encoded[OD_SEC2_OS2K_LEN];
+        CHECK(od_sec2_owner_begin(12, MASTER, encoded));
+    }
+    if (floor) {
+        put_os2s(floor);
+        g_secret_fail_after = 0;
+    }
+    if (path != 2) {
+        state_io = path == 1;
+        od_security_boot(NULL, true, false, NULL);
+        CHECK(od_sec2_boot_uncertain() == state_io);
+        state_io = false;
+    }
+    if (path) {
+        struct od_bc_controller c = {.recheck = true, .unresolved_writer = path == 2 ? 12 : 0};
+        od_bc_storage_pump(&c);
+        CHECK(!c.unresolved && !od_sec2_owner_pending());
+    }
+    CHECK(od_sec2_key_is(MASTER) && g_secret[0].present == !floor);
+    od_cfg_policy_rest_sync();
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+}
+
+static void legacy_rotate(uint8_t next[16], bool success)
+{
+    uint8_t p[17] = { OD_SEC2_KEY_ROTATE }, r[256], ctx[24], kconf[16];
+    uint16_t rn;
+    CHECK(send_sealed(CMD_SEC_KEY, p, 1u) == 1u);
+    CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 19u);
+    memcpy(next, r + 3, 16);
+    memcpy(ctx, UID, 8u);
+    memcpy(ctx + 8, C.sid, 16u);
+    sec2c_kdf(next, "OD2/k-conf", UID, 8u, kconf);
+    p[0] = OD_SEC2_KEY_ROTATE_CONFIRM;
+    sec2c_kdf(kconf, "OD2/rotate-c", ctx, sizeof ctx, p + 1);
+    CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1u);
+    CHECK(sec2c_open(&C, f0, n0, r, &rn));
+    if (success) {
+        CHECK(rn == 3 && r[0] == RESP_ACK && !od_sec2_session_live(NULL));
+        od_cfg_policy_rest_sync();
+    } else if (g_secret_key_uncertain) {
+        CHECK(rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR && od_sec2_boot_uncertain());
+    } else {
+        CHECK(rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR && od_sec2_session_live(&BLE));
+    }
+}
+
+static void expect_retained_boot(void)
+{
+    struct od_security_boot_report report;
+    struct od_sec2_state_rec state;
+    od_security_boot(NULL, true, false, &report);
+    CHECK(report.state == OD_SEC2_CLAIMED && !report.purged && !purge_calls);
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && !(state.flags & OD_SEC2_OS2S_PURGE));
+    od_security_boot(NULL, true, false, &report);
+    CHECK(!report.purged && !purge_calls);
+    sec2c_init(&C, MASTER, UID);
+    CHECK(od_sec2_key_is(MASTER) && sec2c_auth(&C, &BLE) == 0);
+#if OD_STORE_SLIDESHOW
+    expect_preference(&ordered);
+    CHECK(!g_slideshow_resets && od_slideshow_sources_clear());
+#endif
+}
+
+static void test_reclaim_purge(void)
+{
+    const uint16_t generations[] = {41, UINT16_MAX - 2, UINT16_MAX};
+    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
+    uint8_t next[16];
+    memcpy(next, MASTER, sizeof next);
+    next[0] ^= 1;
+    CASE("a completed release still purges after a new owner claims before reboot");
+    for (unsigned i = 0; i < sizeof generations / sizeof generations[0]; ++i) {
+        for (unsigned repaired = 0; repaired < 2; ++repaired) {
+            struct od_security_boot_report report;
+            struct od_sec2_records records;
+            struct od_sec2_state_rec state;
+            setup(false);
+            legacy_config(false, 1);
+            g_app_sec = NULL;
+            put_os2k(OD_SEC2_ORIGIN_CLAIMED, generations[i], MASTER);
+            put_os2s(generations[i]);
+            od_security_boot(NULL, true, false, NULL);
+            CHECK(sec2c_auth(&C, &BLE) == 0);
+            CHECK(od_cfg_policy_scrub());
+            CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+            CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+            CHECK(od_sec2_owner_begin(42, next, records.key));
+            CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, records.key, sizeof records.key));
+            CHECK(od_sec2_owner_read(&records));
+            CHECK(od_sec2_owner_settle(42, &records, NULL, false).durable);
+            if (repaired) od_sec2_owner_repair();
+            purge_calls = 0;
+            purge_fails = true;
+            od_security_boot(NULL, true, false, &report);
+            CHECK(purge_calls == 1 && !report.purged && od_sec2_key_is(next));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && (state.flags & OD_SEC2_OS2S_PURGE));
+            purge_fails = false;
+            od_security_boot(NULL, true, false, &report);
+            CHECK(purge_calls == 2 && report.purged && report.state == OD_SEC2_CLAIMED);
+            od_security_boot(NULL, true, false, &report);
+            CHECK(purge_calls == 2 && !report.purged);
+            sec2c_init(&C, next, UID);
+            CHECK(od_sec2_key_is(next) && sec2c_auth(&C, &BLE) == 0);
+        }
+    }
+
+    CASE("pending purge allows wrap and favors a surviving owner after interruption");
+    for (unsigned unclaim = 0; unclaim < 2; ++unclaim) {
+        for (unsigned cut = 0; cut < 2; ++cut) {
+            struct od_security_boot_report report;
+            struct od_sec2_state_rec state;
+            setup(false);
+            legacy_config(false, 1);
+            g_app_sec = NULL;
+            put_os2k(OD_SEC2_ORIGIN_CLAIMED, UINT16_MAX, MASTER);
+            put_os2s(UINT16_MAX);
+            od_security_boot(NULL, true, false, NULL);
+            CHECK(od_sec2_os2s_put(OD_SEC2_OS2S_PURGE, 0));
+            CHECK(sec2c_auth(&C, &BLE) == 0);
+            purge_calls = 0;
+            if (unclaim) {
+                g_scrub_ok = !cut;
+                if (!cut) CHECK(od_cfg_policy_scrub());
+                CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+                CHECK((od_sec2_state() == OD_SEC2_UNCLAIMED) == !cut);
+                g_scrub_ok = true;
+            } else {
+                if (cut) g_secret_fail_after = 1;
+                legacy_rotate(next, !cut);
+            }
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0 &&
+                  (state.flags & OD_SEC2_OS2S_PURGE));
+            g_secret_fail_after = cut ? 0 : -1;
+            od_security_boot(NULL, true, false, &report);
+            CHECK(report.purged == !cut && purge_calls == !cut);
+            if (cut) {
+                CHECK(od_sec2_key_is(MASTER));
+                g_secret_fail_after = -1;
+                od_security_boot(NULL, true, false, &report);
+                CHECK(!purge_calls && od_sec2_key_is(MASTER));
+            } else if (!unclaim) {
+                CHECK(od_sec2_key_is(next));
+            }
+        }
+    }
+    config_length = 0;
+}
+
+static void test_legacy_duplicates(void)
+{
+    uint8_t next[16];
+    struct od_sec2_state_rec state;
+    struct od_sec2_key_rec key;
+    CASE("rotation retires every legacy singleton across boot, recheck and detached settlement");
+    for (unsigned path = 0; path < 3; ++path) {
+        legacy_owner(path, 0);
+        legacy_rotate(next, true);
+        uint8_t kv1[16];
+        CHECK(od_sec2_k_v1(kv1) && memcmp(kv1, MASTER, 16) != 0);
+        for (unsigned i = 0; i < 5; ++i) {
+            const uint8_t *body = od_config_store_payload(config_record) + 5 + 66 * i;
+            CHECK(body[21] == OD_SEC27_AT_REST_SEC2 && memcmp(body + 1, kv1, 16) == 0);
+        }
+        if (path == 0) g_secret[0].present = false;
+        else g_secret[0].data[27] ^= 1;
+        od_security_boot(NULL, true, false, NULL);
+        CHECK(od_sec2_state() == OD_SEC2_LOCKED && !od_sec2_boot_uncertain());
+        CHECK(!od_sec2_key_is(MASTER));
+    }
+
+    CASE("rotation survives an incomplete floor migration and a lost secondary write");
+    for (unsigned path = 0; path < 3; ++path) {
+        for (unsigned wrap = 0; wrap < 2; ++wrap) {
+            const uint16_t floor = wrap ? UINT16_MAX : 41;
+            const uint16_t gen = wrap ? 0 : 42;
+            legacy_owner(path, floor);
+            bool valid;
+            od_sec2_os2s_get(&state, &valid);
+            CHECK(valid && state.key_gen == floor);
+            g_secret_fail_after = wrap ? 2 : 1;
+            legacy_rotate(next, true);
+            CHECK(od_sec2_os2k_decode(g_secret[0].data, &key) && key.gen == gen);
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == (wrap ? 0 : 41));
+            g_secret_fail_after = -1;
+            od_security_boot(NULL, true, false, NULL);
+            sec2c_init(&C, next, UID);
+            CHECK(od_sec2_key_is(next) && sec2c_auth(&C, &BLE) == 0);
+        }
+    }
+
+    CASE("wrap cannot acknowledge a cached floor, failed floor or failed key");
+    for (unsigned cut = 0; cut < 3; ++cut) {
+        legacy_owner(0, UINT16_MAX);
+        g_secret_fail_after = cut;
+        if (cut == 2) state_readback = UINT16_MAX;
+        legacy_rotate(next, false);
+        CHECK(!g_secret[0].present && od_sec2_key_is(MASTER));
+        state_readback = 0;
+        g_secret_fail_after = -1;
+        if (cut == 1) {
+            CHECK(od_sec2_os2s_put(0, 1));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0);
+        }
+        od_security_boot(NULL, true, false, NULL);
+        sec2c_init(&C, MASTER, UID);
+        CHECK(od_sec2_key_is(MASTER) && sec2c_auth(&C, &BLE) == 0);
+    }
+
+    CASE("published wrap survives a reported failure, history persistence and reboot");
+    for (unsigned release = 0; release < 2; ++release) {
+        enum { IMMEDIATE, RECHECK, COLD_BOOT, RETAINED, SCRUB_FAILED };
+        for (unsigned path = IMMEDIATE; path <= (release ? SCRUB_FAILED : RECHECK); ++path) {
+            const bool delayed = path != IMMEDIATE;
+            struct od_security_boot_report report;
+            if (release) {
+                setup(false);
+                legacy_config(false, 5);
+                g_app_sec = NULL;
+                put_os2k(OD_SEC2_ORIGIN_CLAIMED, UINT16_MAX, MASTER);
+                put_os2s(UINT16_MAX);
+                od_security_boot(NULL, false, false, NULL);
+                CHECK(sec2c_auth(&C, &BLE) == 0);
+            } else {
+                legacy_owner(0, UINT16_MAX);
+                g_secret_fail_after = -1;
+            }
+            purge_calls = 0;
+            g_secret_key_uncertain = true;
+            if (release) {
+                uint8_t p[] = { OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a }, r[256];
+                uint16_t rn;
+#if OD_STORE_SLIDESHOW
+                CHECK(od_slideshow_sources_set(&ordered) == 0);
+                g_slideshow_resets = 0;
+#endif
+                hide_purge = true;
+                CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
+                CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR);
+                CHECK(g_secret[0].present && od_sec2_session_live(&BLE));
+                hide_purge = false;
+                if (path == SCRUB_FAILED) {
+                    g_scrub_ok = false;
+                    CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
+                    CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR);
+                    CHECK(g_secret[0].present && od_sec2_session_live(&BLE));
+                    g_scrub_ok = true;
+                    g_secret_key_uncertain = false;
+                    key_readback = OD_SECRET_MALFORMED;
+                    od_security_boot(NULL, true, false, &report);
+                    CHECK(report.state == OD_SEC2_LOCKED && !report.purged && !purge_calls);
+                    key_readback = OD_SECRET_OK;
+                    expect_retained_boot();
+                    continue;
+                }
+                CHECK(od_cfg_policy_scrub());
+                erase_io = delayed;
+                CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
+                CHECK(sec2c_open(&C, f0, n0, r, &rn));
+                CHECK(delayed ? rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR : rn == 3 && r[0] == RESP_ACK);
+                CHECK(!g_secret[0].present);
+            } else {
+                if (delayed) key_readback = OD_SECRET_IO;
+                legacy_rotate(next, !delayed);
+            }
+            g_secret_key_uncertain = false;
+            erase_io = false;
+            CHECK(!od_sec2_session_live(NULL) && !od_sec2_key_is(MASTER));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0);
+            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == release);
+            if (delayed) {
+                CHECK(od_sec2_state() == OD_SEC2_LOCKED && !od_sec2_os2s_put(0, 1));
+#if OD_STORE_SLIDESHOW
+                if (release) CHECK(g_slideshow_len && !g_slideshow_resets);
+#endif
+                if (path == COLD_BOOT) {
+                    erase_io = true;
+                    od_security_boot(NULL, true, false, &report);
+                    CHECK(od_sec2_boot_uncertain() && !report.purged && !purge_calls);
+                    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && (state.flags & OD_SEC2_OS2S_PURGE));
+                    erase_io = false;
+                    od_security_boot(NULL, true, false, &report);
+                    CHECK(report.purged && purge_calls == 1 && report.state == OD_SEC2_UNCLAIMED);
+#if OD_STORE_SLIDESHOW
+                    CHECK(!g_slideshow_len && !g_slideshow_resets);
+#endif
+                    continue;
+                }
+                if (path == RETAINED) put_os2k(OD_SEC2_ORIGIN_CLAIMED, UINT16_MAX, MASTER);
+                key_readback = OD_SECRET_OK;
+                struct od_bc_controller c = {.recheck = true};
+                od_bc_storage_pump(&c);
+                CHECK(!od_sec2_boot_uncertain());
+                if (path == RETAINED) {
+                    CHECK(od_sec2_key_is(MASTER));
+                    expect_retained_boot();
+                    continue;
+                }
+                if (!release) od_cfg_policy_rest_sync();
+            }
+#if OD_STORE_SLIDESHOW
+            if (release) CHECK(!g_slideshow_len && g_slideshow_resets == 1);
+#endif
+            od_sec2_os2s_get(&state, NULL);
+            CHECK(od_sec2_os2s_put(state.flags, 1));
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0 && state.short_boots == 1);
+            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == release);
+            od_security_boot(NULL, !release, false, &report);
+            CHECK(report.purged == release && purge_calls == release);
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && !(state.flags & OD_SEC2_OS2S_PURGE));
+            if (release) {
+                CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+            } else {
+                sec2c_init(&C, next, UID);
+                CHECK(od_sec2_key_is(next) && sec2c_auth(&C, &BLE) == 0);
+            }
+        }
+    }
+
+    CASE("a failed wrapped legacy scrub cannot expose the retained owner to purge");
+    legacy_owner(0, UINT16_MAX);
+    g_secret_fail_after = -1;
+    g_scrub_ok = false;
+    purge_calls = 0;
+    const uint8_t unclaim[] = { OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a };
+    CHECK(send_sealed(CMD_SEC_KEY, unclaim, sizeof unclaim) == 1);
+    CHECK(od_sec2_session_live(&BLE) && !g_secret[0].present);
+    g_scrub_ok = true;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        g_secret_fail_after = pass ? -1 : 0;
+        od_security_boot(NULL, true, false, NULL);
+        CHECK(!purge_calls && od_sec2_key_is(MASTER));
+    }
+
+    CASE("authenticated release advances the surviving floor before a new boot");
+    for (unsigned wrap = 0; wrap < 2; ++wrap) {
+        legacy_owner(1, wrap ? UINT16_MAX : 41);
+        uint8_t release[] = { OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a };
+        if (wrap) {
+            CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+            CHECK(od_sec2_key_is(MASTER) && od_sec2_session_live(&BLE));
+        }
+        g_secret_fail_after = -1;
+        CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+        CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+        CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == (wrap ? 0 : 42));
+        CHECK(od_cfg_policy_scrub());
+        od_security_boot(NULL, false, false, NULL);
+        CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+    }
+
+    CASE("a cached generation-one write cannot publish below the durable floor");
+    setup(false);
+    legacy_config(false, 1);
+    put_os2s(41);
+    state_readback = 41;
+    od_security_boot(NULL, true, false, NULL);
+    CHECK(!g_secret[0].present && od_sec2_key_is(MASTER) && !od_sec2_boot_uncertain());
+    state_readback = 0;
+    CHECK(od_sec2_os2s_put(0, 1));
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 41);
+    config_length = 0;
+}
+
+static void test_recovery_rows(void)
+{
+    CASE("boot and idle evaluation apply the same legacy restrictions");
+    for (unsigned row = 0; row < 6; ++row) {
+        for (unsigned retry = 0; retry < 2; ++retry) {
+            fake_reset();
+            g_app_sec = NULL;
+            put_os2k(OD_SEC2_ORIGIN_CLAIMED, 42, MASTER);
+            g_secret[0].data[8] ^= 1;
+            if (row == 1 || row == 2 || row == 3) {
+                struct od_sec2_state_rec state = {.key_gen = 41,
+                    .flags = row == 3 ? OD_SEC2_OS2S_LEGACY_SECRETS : 0};
+                put_os2s(41);
+                od_sec2_os2s_encode(&state, g_secret[1].data);
+                if (row == 1) g_secret[1].data[15] ^= 1;
+            }
+            if (row >= 4) {
+                sec_init(0u);
+                if (row == 4) g_sec.reserved[0] = OD_SEC27_AT_REST_SEC2;
+                g_app_sec = &g_sec;
+            }
+            idle = !retry;
+            (void)od_sec2_boot_ex(g_app_sec, true);
+            if (retry) {
+                CHECK(od_sec2_boot_uncertain());
+                idle = true;
+                struct od_sec2_records records;
+                CHECK(od_sec2_owner_read(&records));
+                CHECK(od_sec2_owner_refresh(&records, g_app_sec, true));
+                CHECK(!od_sec2_boot_uncertain());
+            }
+            if (row == 2 || row == 4) {
+                CHECK(od_sec2_state() == OD_SEC2_LOCKED);
+            } else if (row == 5) {
+                struct od_sec2_key_rec key;
+                CHECK(od_sec2_key_is(MASTER));
+                CHECK(od_sec2_os2k_decode(g_secret[0].data, &key) && key.origin == OD_SEC2_ORIGIN_LEGACY);
+            } else {
+                struct od_sec2_state_rec state;
+                CHECK(od_sec2_legacy_secrets());
+                CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
+                CHECK(state.key_gen == (row == 3 ? 41 : 0));
+                CHECK(state.flags & OD_SEC2_OS2S_LEGACY_SECRETS);
+            }
+        }
+    }
+    CASE("a failed scan blocks even with an otherwise empty store");
+    fake_reset();
+    g_app_sec = NULL;
+    scan_failure = true;
+    CHECK(od_sec2_boot_checked(NULL, NULL) == OD_SEC2_LOCKED);
+    struct od_bc_controller c = {.recheck = true};
+    od_bc_storage_pump(&c);
+    CHECK(c.unresolved && od_sec2_boot_uncertain());
+    scan_failure = false;
+    c.recheck = true;
+    od_bc_storage_pump(&c);
+    CHECK(!c.unresolved && od_sec2_state() == OD_SEC2_UNCLAIMED);
+    g_secret_fail_after = 0;
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED && od_sec2_legacy_secrets());
+}
+
+static void test_owner_readback(void)
+{
+    CASE("installation requires exact durable evidence before secondary writes");
+    for (unsigned i = 0; i < 6; ++i) {
+        struct od_sec2_records records = {.key_status = OD_SECRET_OK, .state_status = OD_SECRET_IO};
+        struct od_sec2_key_rec key;
+        uint16_t floor = i == 0 ? 65534 : 41;
+        fake_reset();
+        put_os2s(floor);
+        CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+        idle = false;
+        CHECK(!od_sec2_owner_begin(12, MASTER, records.key));
+        idle = true;
+        CHECK(od_sec2_owner_begin(12, MASTER, records.key));
+        CHECK(od_sec2_os2k_decode(records.key, &key) && key.gen == floor + 1);
+        CHECK(!od_sec2_owner_settle(12, &records, NULL, false).known);
+        CHECK(od_sec2_owner_pending() && !od_sec2_key_is(MASTER));
+        CHECK(od_sec2_state() == OD_SEC2_LOCKED && od_sec2_needs_session());
+        if (i == 1) key.key[15] ^= 1;
+        if (i == 2) key.origin = OD_SEC2_ORIGIN_LEGACY;
+        if (i == 3) key.gen++;
+        if (i == 4) key.gen = 40;
+        od_sec2_os2k_encode(&key, records.key);
+        if (i == 5) records.key[27] ^= 1;
+        records.state_status = OD_SECRET_OK;
+        memcpy(records.state, g_secret[1].data, sizeof records.state);
+        g_rest_syncs = 0;
+        idle = false;
+        CHECK(!od_sec2_owner_settle(12, &records, NULL, false).known);
+        idle = true;
+        struct od_sec2_evidence result = od_sec2_owner_settle(12, &records, NULL, false);
+        CHECK(result.known && result.durable == (i == 0));
+        CHECK(!od_sec2_owner_pending() && !g_rest_syncs && !g_secret_writes);
+        if (i < 4) {
+            CHECK(od_sec2_key_is(key.key));
+            CHECK(!od_sec2_os2s_put(0, 1));
+            idle = false;
+            od_sec2_owner_repair();
+            CHECK(!g_rest_syncs && !g_secret_writes);
+            idle = true;
+            g_secret_fail_after = 0;
+            od_sec2_owner_repair();
+            od_sec2_owner_repair();
+            CHECK(g_rest_syncs == 1 && od_sec2_key_is(key.key));
+            g_secret_fail_after = -1;
+            CHECK(od_sec2_owner_refresh(&records, NULL, false));
+            od_sec2_owner_repair();
+            CHECK(g_rest_syncs == 2 && g_secret_writes == 1 && !g_secret[0].present);
+        } else {
+            CHECK(od_sec2_state() == (i == 4 ? OD_SEC2_LOCKED : OD_SEC2_UNCLAIMED));
+        }
+    }
+}
+
 static void test_publication(void)
 {
+    test_legacy_storage();
+    test_legacy_duplicates();
+    test_reclaim_purge();
+    test_recovery_rows();
+    test_owner_readback();
     CASE("boot I/O stays blocked until an explicit quiescent pass");
     fake_reset();
     g_app_sec = NULL;
@@ -603,7 +1245,7 @@ static void test_publication(void)
     CHECK(!boot.unresolved && !od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_UNCLAIMED);
 
     CASE("storage is fenced through host waits, loss and late completion");
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 7; ++i) {
         struct od_bc_controller c = {0};
         struct od_bc_snapshot s = {.configured = true, .drawable = true, .draw_max_ms = 60000,
                                    .cleanup_ms = 60000};
@@ -617,7 +1259,7 @@ static void test_publication(void)
         c.writer = c.generation;
         link_instance = 7;
         storage_time = 100;
-        idle = io_failure = false;
+        io_failure = false;
         revocations = puts_count = 0;
         if (i == 1) g_secret_fail_after = 0;
         od_bc_store_owner(&c, MASTER);
@@ -635,8 +1277,10 @@ static void test_publication(void)
         }
         idle = true;
         io_failure = i == 0;
+        state_io = i == 5;
+        scan_failure = i == 6;   /* a valid key already decides this row */
         od_bc_storage_pump(&c);
-        if (io_failure) {
+        if (io_failure || state_io) {
             CHECK(c.reconciling && c.writer && od_sec2_owner_pending());
             od_bc_storage_pump(&c);
             CHECK(c.unresolved && !c.writer && od_sec2_owner_pending());
@@ -644,7 +1288,7 @@ static void test_publication(void)
             CHECK(od_bc_close_claim(&c, 1, true, ++storage_time));
             c.recheck = true;
             c.recheck_id = 1;
-            io_failure = false;
+            io_failure = state_io = scan_failure = false;
             od_bc_storage_pump(&c);
             CHECK(!c.unresolved && !c.recheck);
         }
@@ -652,7 +1296,8 @@ static void test_publication(void)
         CHECK(od_sec2_key_is(MASTER) == (i != 1));
         CHECK(revocations == (i != 1));
         CHECK(c.budget.history[0].outcome == (i == 1 ? OD_BC_FAILED : OD_BC_DURABLE));
-        CHECK(c.challenge.verification == (i == 4 ? OD_BC_RESERVED : OD_BC_NONE));
+        CHECK(c.challenge.verification == ((i == 4 || i == 6) ? OD_BC_RESERVED : OD_BC_NONE));
+        scan_failure = false;
         if (i == 1) CHECK(od_bc_take_end(&c).cause == OD_BC_NO_OWNER);
     }
 }
@@ -1190,10 +1835,6 @@ static void test_enter_dfu(void)
     CHECK(send_sealed(CMD_ENTER_DFU, NULL, 0u) == 1u && reply_is(ok, 3u));
     CHECK(g_hook_calls == 1u && g_hook_cmd == CMD_ENTER_DFU && g_hook_sealed);
 }
-
-#if OD_STORE_SLIDESHOW
-#include "sec2_slideshow_test.inc"
-#endif
 
 static void test_sec_key(void)
 {

@@ -73,6 +73,7 @@ struct fake_secret {
 extern struct fake_secret g_secret[3];
 extern unsigned g_secret_writes;
 extern int32_t  g_secret_fail_after;
+extern bool g_secret_key_uncertain; /* report failure after persisting the key write or erase */
 
 /* ----------------------------------------------------------------------------- the fixture --- */
 

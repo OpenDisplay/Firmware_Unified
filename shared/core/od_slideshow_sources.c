@@ -142,12 +142,14 @@ bool od_slideshow_sources_clear(void)
 void od_slideshow_sources_unclaim(void)
 {
     od_slideshow_preference_t previous;
-    const uint8_t err = od_slideshow_sources_get(&previous);
+    /* Delayed release has already retired the key needed to read the old preference. */
+    const bool known = od_sec2_state() == OD_SEC2_CLAIMED &&
+                       od_slideshow_sources_get(&previous) == 0u;
 
     /* Key removal makes any surviving copy unusable by a later claim. */
     (void)od_slideshow_sources_clear();
-    if (err != 0u || previous.mode != OD_SLIDESHOW_MODE_LEGACY) {
-        od_slideshow_sources_app_changed(err == 0u ? &previous : NULL, &legacy);
+    if (!known || previous.mode != OD_SLIDESHOW_MODE_LEGACY) {
+        od_slideshow_sources_app_changed(known ? &previous : NULL, &legacy);
     }
 }
 #endif
