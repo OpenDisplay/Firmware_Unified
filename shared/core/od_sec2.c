@@ -13,6 +13,7 @@
 #include "od_sec2.h"
 #if OD_CAP_BLE_CLAIM
 #include "od_ble_claim_runtime.h"
+#include "od_cfg_policy.h"
 #else
 #define od_bc_verifying() false
 #define od_bc_finish(success) false
@@ -72,7 +73,7 @@ static struct {
     struct od_sec2_state_rec os2s;
     bool     os2s_valid;
     uint64_t owner_transaction;
-    bool boot_uncertain, repair_state, repair_marker;
+    bool boot_uncertain, repair_state, repair_marker, legacy_pending;
 
     /* the live session */
     bool       live;
@@ -221,6 +222,7 @@ static bool write_os2k(uint8_t origin, uint16_t gen, const uint8_t key[16])
 static void set_key(uint8_t origin, uint16_t gen, const uint8_t key[16])
 {
     s.state = OD_SEC2_CLAIMED;
+    s.legacy_pending = false;
     s.origin = origin;
     s.gen = gen;
     memcpy(s.k_dev, key, 16u);
@@ -278,6 +280,61 @@ static bool completed(enum od_secret_status status)
     return status == OD_SECRET_OK || status == OD_SECRET_MISSING || status == OD_SECRET_MALFORMED;
 }
 
+static bool writer_idle(void)
+{
+#if OD_CAP_BLE_CLAIM
+    return od_hal_secret_idle();
+#else
+    return true;
+#endif
+}
+
+#if OD_CAP_BLE_CLAIM
+bool od_sec2_owner_config(const struct od_sec2_records *records,
+                          const struct SecurityConfig **sec, bool *secrets)
+{
+    struct od_sec2_key_rec key;
+    *secrets = false;
+    if (!completed(records->key_status) || !completed(records->state_status)) return false;
+    if (records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &key)) {
+        wipe(&key, sizeof key);
+        return true;
+    }
+    return od_cfg_policy_scan_secrets(s.boot_uncertain, secrets, sec);
+}
+#endif
+
+/* Keep the original 0x27 usable until OS2K can stand on its own. */
+static bool migrate(const uint8_t key[16])
+{
+    struct od_sec2_records records;
+    struct od_sec2_key_rec stored;
+    struct od_sec2_state_rec state;
+    bool known = false;
+    bool published = false;
+
+    /* Lower any old state floor before publishing generation one. */
+    s.os2s.key_gen = 1u;
+    s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
+    if (write_os2s() && writer_idle()) (void)write_os2k(OD_SEC2_ORIGIN_LEGACY, 1u, key);
+    if (!od_sec2_owner_read(&records) || !completed(records.key_status) ||
+        !completed(records.state_status)) goto cleanup;
+    if (records.key_status == OD_SECRET_OK && od_sec2_os2k_decode(records.key, &stored)) {
+        if (stored.origin != OD_SEC2_ORIGIN_LEGACY || stored.gen != 1u ||
+            !ct_equal(stored.key, key, sizeof stored.key) ||
+            (records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &state) &&
+             state.key_gen > stored.gen)) goto cleanup;
+        published = true;
+    }
+    set_key(OD_SEC2_ORIGIN_LEGACY, 1u, key);
+    s.legacy_pending = !published;
+    known = true;
+cleanup:
+    wipe(&stored, sizeof stored);
+    wipe(&records, sizeof records);
+    return known;
+}
+
 static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
                                         const struct SecurityConfig *sec, bool has_secrets,
                                         const struct od_sec2_key_rec *expected, bool apply)
@@ -318,14 +375,11 @@ static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
     case MIGRATE_KEY:
         result.state = OD_SEC2_CLAIMED;
         if (!apply) break;
-        /* Row 4, migration B2. OS2S first: a cut between the writes then leaves key_gen 1 and
-         * no OS2K, which re-runs this row, instead of an OS2K gen 1 under an older, higher
-         * key_gen, which row 1 would lock. The key is in force for this boot either way. */
-        s.os2s.key_gen = 1u;
-        s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
-        (void)write_os2s();
-        (void)write_os2k(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
-        set_key(OD_SEC2_ORIGIN_LEGACY, 1u, sec->encryption_key);
+        if (!migrate(sec->encryption_key)) {
+            result.state = s.state = OD_SEC2_LOCKED;
+            result.known = false;
+            s.boot_uncertain = !s.owner_transaction;
+        }
         break;
     case FIRST_LEGACY_SECRETS:
         result.state = OD_SEC2_UNCLAIMED;
@@ -361,15 +415,6 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
     return evaluate(records, sec, has_secrets, expected, false);
 }
 
-static bool writer_idle(void)
-{
-#if OD_CAP_BLE_CLAIM
-    return od_hal_secret_idle();
-#else
-    return true;
-#endif
-}
-
 static void repair_state(void)
 {
     if (s.repair_state) {
@@ -380,7 +425,7 @@ static void repair_state(void)
 
 void od_sec2_owner_repair(void)
 {
-    if (!s.repair_marker || s.state != OD_SEC2_CLAIMED || s.owner_transaction) return;
+    if (!s.repair_marker || s.legacy_pending || s.state != OD_SEC2_CLAIMED || s.owner_transaction) return;
     if (!writer_idle()) return;
     repair_state();
     if (!writer_idle()) return;
@@ -467,8 +512,16 @@ enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const 
 
     s.state = OD_SEC2_LOCKED;
     s.boot_uncertain = true;
-    if (!has_secrets) goto cleanup;
     if (!od_sec2_owner_read(&records)) goto cleanup;
+#if OD_CAP_BLE_CLAIM
+    bool scanned;
+    if (!has_secrets) {
+        if (!od_sec2_owner_config(&records, &sec, &scanned)) goto cleanup;
+        has_secrets = &scanned;
+    }
+#else
+    if (!has_secrets) goto cleanup;
+#endif
     (void)evaluate(&records, sec, *has_secrets, NULL, true);
     repair_state();
 cleanup:
@@ -587,6 +640,7 @@ bool od_sec2_k_dev(uint8_t out[16])
 
 bool od_sec2_k_v1(uint8_t out[16])
 {
+    if (s.legacy_pending) return false;
     if (s.state == OD_SEC2_CLAIMED && s.origin == OD_SEC2_ORIGIN_LEGACY) {
         memcpy(out, s.k_dev, 16u);       /* a migrated, never rotated key IS the v1 key */
         return true;

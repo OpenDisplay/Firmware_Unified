@@ -1,7 +1,6 @@
 #include "od_ble_claim_storage.h"
 
 #include "od_claim_app.h"
-#include "od_cfg_policy.h"
 #include "od_hal_radio.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -36,7 +35,7 @@ void od_bc_storage_pump(struct od_bc_controller *c)
     if (!od_sec2_owner_read(&records)) return;
     bool secrets;
     const struct SecurityConfig *sec = od_sec2_app_security();
-    bool scanned = od_cfg_policy_scan_secrets(od_sec2_boot_uncertain(), &secrets, &sec);
+    bool scanned = od_sec2_owner_config(&records, &sec, &secrets);
     struct od_sec2_evidence evidence = {0};
     if (od_sec2_owner_pending()) {
         uint64_t expected = advisory ? c->unresolved_writer : c->writer;

@@ -81,7 +81,7 @@ struct scan {
     bool           third_party;     /* a 0x02 with OD_FW_FLAG_THIRD_PARTY */
 };
 
-enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB };
+enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB, SCAN_STORED };
 
 static bool any_nonzero(const uint8_t *p, uint32_t n)
 {
@@ -220,8 +220,18 @@ static bool scan_blob(uint8_t *blob, uint32_t len, struct scan *sc, enum scan_mo
     sc->scrub = mode == SCAN_SCRUB;
     sc->last_end = OD_CFG_TLV_HEADER_LEN;
     r = od_config_tlv_walk(od_span_make(blob, len), scan_cb, sc, NULL, &unknown);
-    return r == OD_CFG_TLV_OK && unknown == 0u && len >= OD_CFG_TLV_HEADER_LEN + OD_CFG_TLV_CRC_LEN &&
-           sc->last_end == len - OD_CFG_TLV_CRC_LEN && !sc->too_many_27;
+    if (r != OD_CFG_TLV_OK || unknown || sc->too_many_27) return false;
+    /* The walker consumes burned legacy packets without a callback. */
+    if (mode == SCAN_RECORD || mode == SCAN_STORED) {
+        const uint32_t end = len - OD_CFG_TLV_CRC_LEN;
+        while (sc->last_end < end) {
+            if (end - sc->last_end < 2u) return false;
+            uint8_t id = blob[sc->last_end + 1u];
+            if (!od_config_tlv_is_burned(id)) return false;
+            sc->last_end += 2u + od_config_tlv_body_size(id);
+        }
+    }
+    return sc->last_end == len - OD_CFG_TLV_CRC_LEN;
 }
 
 static bool crc_ok(const uint8_t *blob, uint32_t len)
@@ -531,7 +541,7 @@ bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct Securit
     if (record) memset(&g, 0, sizeof g);
     if (status != OD_CONFIG_STORE_OK) return status == OD_CONFIG_STORE_EMPTY;
     if (record) g.valid = od_hal_crypto_random(g.key, sizeof g.key) == OD_HAL_CRYPTO_OK;
-    bool complete = scan_blob(blob, len, &sc, record ? SCAN_RECORD : SCAN_CHECK);
+    bool complete = scan_blob(blob, len, &sc, record ? SCAN_RECORD : SCAN_STORED);
     if (security && sc.n27) {
         /* Match the parser's last singleton, even if its startup read failed. */
         *security = (const struct SecurityConfig *)sc.p27[sc.n27 - 1u];
@@ -652,7 +662,7 @@ void od_cfg_policy_rest_sync(void)
         }
         return;
     }
-    if (!scan_blob(blob, len, &sc, SCAN_CHECK)) {
+    if (!scan_blob(blob, len, &sc, SCAN_STORED)) {
         return;   /* a record this firmware cannot walk is not rewritten in place */
     }
     crc_was_ok = crc_ok(blob, len);

@@ -113,7 +113,6 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     enum od_fr_result fr = OD_FR_NONE;
     struct od_sec2_state_rec st;
     bool st_valid;
-    bool has_secrets;
     const bool pattern_off = reset_pattern_off_by_config(sec, config_present);
 
     memset(&rep, 0, sizeof rep);
@@ -160,10 +159,9 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     } else {
         (void)od_cfg_policy_zero_stale_key();
 #if OD_CAP_BLE_CLAIM
-        bool known = od_cfg_policy_scan_secrets(true, &has_secrets, &sec);
-        (void)od_sec2_boot_checked(sec, known ? &has_secrets : NULL);
+        (void)od_sec2_boot_checked(sec, NULL);
 #else
-        has_secrets = od_cfg_policy_stored_has_secrets();
+        bool has_secrets = od_cfg_policy_stored_has_secrets();
         (void)od_sec2_boot_ex(sec, has_secrets);
 #endif
         if (od_sec2_state() == OD_SEC2_CLAIMED) {
