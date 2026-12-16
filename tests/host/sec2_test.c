@@ -562,13 +562,14 @@ static bool idle = true, io_failure, state_io, scan_failure, erase_io;
 static enum od_secret_status key_readback;
 static uint16_t state_readback;
 static bool hide_purge;
-static unsigned puts_count, revocations;
+static unsigned puts_count, revocations, purge_calls;
 static uint64_t storage_time;
 static uint32_t link_instance = 7;
 
 uint64_t od_claim_app_now_ms(void) { return storage_time; }
 uint32_t od_claim_app_link_id(bool verify) { CHECK(verify); return link_instance; }
 bool od_hal_secret_idle(void) { return idle; }
+bool od_claim_app_storage_purge(void) { ++purge_calls; return true; }
 void od_claim_app_revoke(void)
 {
     ++revocations;
@@ -787,6 +788,21 @@ static void legacy_rotate(uint8_t next[16], bool success)
     }
 }
 
+static void expect_retained_boot(void)
+{
+    struct od_security_boot_report report;
+    struct od_sec2_state_rec state;
+    od_security_boot(NULL, true, false, &report);
+    CHECK(report.state == OD_SEC2_CLAIMED && !report.purged && !purge_calls);
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && (state.flags & OD_SEC2_OS2S_PURGE));
+    sec2c_init(&C, MASTER, UID);
+    CHECK(od_sec2_key_is(MASTER) && sec2c_auth(&C, &BLE) == 0);
+#if OD_STORE_SLIDESHOW
+    expect_preference(&ordered);
+    CHECK(!g_slideshow_resets && od_slideshow_sources_clear());
+#endif
+}
+
 static void test_legacy_duplicates(void)
 {
     uint8_t next[16];
@@ -849,8 +865,8 @@ static void test_legacy_duplicates(void)
 
     CASE("published wrap survives a reported failure, history persistence and reboot");
     for (unsigned release = 0; release < 2; ++release) {
-        enum { IMMEDIATE, RECHECK, COLD_BOOT, RETAINED };
-        for (unsigned path = IMMEDIATE; path <= (release ? RETAINED : RECHECK); ++path) {
+        enum { IMMEDIATE, RECHECK, COLD_BOOT, RETAINED, SCRUB_FAILED };
+        for (unsigned path = IMMEDIATE; path <= (release ? SCRUB_FAILED : RECHECK); ++path) {
             const bool delayed = path != IMMEDIATE;
             struct od_security_boot_report report;
             if (release) {
@@ -865,6 +881,7 @@ static void test_legacy_duplicates(void)
                 legacy_owner(0, UINT16_MAX);
                 g_secret_fail_after = -1;
             }
+            purge_calls = 0;
             g_secret_key_uncertain = true;
             if (release) {
                 uint8_t p[] = { OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a }, r[256];
@@ -878,6 +895,20 @@ static void test_legacy_duplicates(void)
                 CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR);
                 CHECK(g_secret[0].present && od_sec2_session_live(&BLE));
                 hide_purge = false;
+                if (path == SCRUB_FAILED) {
+                    g_scrub_ok = false;
+                    CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
+                    CHECK(sec2c_open(&C, f0, n0, r, &rn) && rn == 4 && r[3] == OD_SEC_ERR_STORAGE_ERROR);
+                    CHECK(g_secret[0].present && od_sec2_session_live(&BLE));
+                    g_scrub_ok = true;
+                    g_secret_key_uncertain = false;
+                    key_readback = OD_SECRET_MALFORMED;
+                    od_security_boot(NULL, true, false, &report);
+                    CHECK(report.state == OD_SEC2_LOCKED && !report.purged && !purge_calls);
+                    key_readback = OD_SECRET_OK;
+                    expect_retained_boot();
+                    continue;
+                }
                 CHECK(od_cfg_policy_scrub());
                 erase_io = delayed;
                 CHECK(send_sealed(CMD_SEC_KEY, p, sizeof p) == 1);
@@ -899,8 +930,13 @@ static void test_legacy_duplicates(void)
                 if (release) CHECK(g_slideshow_len && !g_slideshow_resets);
 #endif
                 if (path == COLD_BOOT) {
+                    erase_io = true;
                     od_security_boot(NULL, true, false, &report);
-                    CHECK(report.purged && report.state == OD_SEC2_UNCLAIMED);
+                    CHECK(od_sec2_boot_uncertain() && !report.purged && !purge_calls);
+                    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && (state.flags & OD_SEC2_OS2S_PURGE));
+                    erase_io = false;
+                    od_security_boot(NULL, true, false, &report);
+                    CHECK(report.purged && purge_calls == 1 && report.state == OD_SEC2_UNCLAIMED);
 #if OD_STORE_SLIDESHOW
                     CHECK(!g_slideshow_len && !g_slideshow_resets);
 #endif
@@ -913,10 +949,7 @@ static void test_legacy_duplicates(void)
                 CHECK(!od_sec2_boot_uncertain());
                 if (path == RETAINED) {
                     CHECK(od_sec2_key_is(MASTER));
-#if OD_STORE_SLIDESHOW
-                    expect_preference(&ordered);
-                    CHECK(!g_slideshow_resets && od_slideshow_sources_clear());
-#endif
+                    expect_retained_boot();
                     continue;
                 }
                 if (!release) od_cfg_policy_rest_sync();
@@ -929,7 +962,7 @@ static void test_legacy_duplicates(void)
             CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 0 && state.short_boots == 1);
             CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == release);
             od_security_boot(NULL, !release, false, &report);
-            CHECK(report.purged == release);
+            CHECK(report.purged == release && purge_calls == release);
             CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && !(state.flags & OD_SEC2_OS2S_PURGE));
             if (release) {
                 CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);

@@ -191,10 +191,11 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         }
     }
 
-    /* 4a. SECURITY_V2 10.4a: an UNCLAIM or a factory reset left superseded secrets in the raw
-     * medium. Purged before the radio; the flag stays until a purge succeeds. */
+    /* 4a. A wrapped release records PURGE before removing the owner. Some
+     * targets erase and restore the entire partition, so wait for confirmed
+     * unclaimed state before purging. Keep the flag until purge succeeds. */
     od_sec2_os2s_get(&st, &st_valid);
-    if (st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
+    if (rep.state == OD_SEC2_UNCLAIMED && st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
 #if OD_STORE_FACTORY_RESET
         && !rep.reset_locked
 #endif
