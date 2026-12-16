@@ -670,6 +670,16 @@ static void test_ordered_erase(od_reply_t rp)
     CHECK(od_slideshow_cursor() == 6u);
     CHECK(od_slideshow_save_qualified(&saved) && saved.depth == 0u);
 
+    CASE("legacy single-slot erase by qualified command keeps the preceding visit");
+    seed_erase_slots();
+    od_slideshow_reset();
+    od_slideshow_note_qualified(&kept);
+    od_slideshow_note_qualified(&erased);
+    expect_erase(&rp, true, erase, sizeof erase, 0u);
+    od_slideshow_note_qualified(&last);
+    CHECK(od_slideshow_save_qualified(&saved) && saved.depth == 1u &&
+          saved.history[0].ref.slot == kept.ref.slot);
+
     CASE("a retired but still cached proof is stale for ERASE without opening the store");
     const unsigned opens_before_retire = s_erase_opens;
     od_store_display_invalidate(7u, s_inventory_raw.proof);
@@ -689,7 +699,6 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
 {
     const uint8_t slot = 1u;
     const od_span_t operand = od_span_make(&slot, 1u);
-    const uint8_t replacement[] = { 0x12, 0x34 };
 
     od_imgstore_unmount();
     memset(s_nor, 0xFF, sizeof s_nor);
@@ -711,12 +720,29 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && od_slideshow_cursor() == 1u);
     opendisplay_display_service();
 
-    CASE("legacy single-slot erase and partial erase both exclude a refill from PREV");
-    for (unsigned partial = 0u; partial < 2u; ++partial) {
+    CASE("legacy single-slot erase refusal preserves the shuffle round");
+    od_slideshow_reset();
+    CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 0u);
+    opendisplay_display_service();
+    CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 1u);
+    opendisplay_display_service();
+    s_legacy_adopted = true;
+    EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, RESP_ACK, 0x49, RESP_AUTH_REQUIRED);
+    s_legacy_adopted = false;
+    od_slideshow_media_changed();
+    CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 2u);
+    opendisplay_display_service();
+
+    CASE("legacy single-slot erase and partial erase expire only the erased visit and shuffle mark");
+    for (unsigned scenario = 0u; scenario < 4u; ++scenario) {
+        const bool partial = (scenario & 1u) != 0u;
+        const bool current = scenario >= 2u;
         od_slideshow_reset();
-        od_slideshow_note_slot(0u);
-        od_slideshow_note_slot(1u);
-        od_slideshow_note_slot(2u);
+        CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 0u);
+        opendisplay_display_service();
+        CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 1u);
+        opendisplay_display_service();
+        if (!current) od_slideshow_note_slot(2u);
         if (partial) {
             s_fail_erase = 4u * OD_NOR_SECTOR_SIZE;
             EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_NACK, 0xFF, 0x49);
@@ -724,15 +750,25 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
         } else {
             EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, 1);
         }
-        CHECK(od_slideshow_cursor() == 2u);
+        CHECK(od_slideshow_cursor() == (current ? 1u : 2u));
+        if (current && partial) {
+            CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && od_slideshow_cursor() == 2u);
+            opendisplay_display_service();
+        }
         od_flash_store_wake();
         od_store_slot_t metadata;
         CHECK(od_store_slot(slot, &metadata) && metadata.state == OD_SLOT_FREE);
-        CHECK(od_store_begin(slot, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof replacement));
-        CHECK(od_store_write(partial ? s_frame : replacement, sizeof replacement) &&
-              od_store_finish(NULL));
+        CHECK(od_store_begin(slot, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof s_frame));
+        CHECK(od_store_write(s_frame, sizeof s_frame) && od_store_finish(NULL));
         od_flash_store_sleep();
+        if (current && !partial) {
+            CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && od_slideshow_cursor() == 2u);
+            opendisplay_display_service();
+        }
         CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && od_slideshow_cursor() == 0u);
+        opendisplay_display_service();
+        od_slideshow_media_changed();
+        CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 1u);
         opendisplay_display_service();
     }
 }

@@ -365,6 +365,21 @@ static void test_shuffle(void)
     s_random = 0u;
     step(SHUFFLE, 1u);
 
+    CASE("an erased cursor becomes a visit again only on acceptance");
+    start();
+    add_slot(0u);
+    add_slot(1u);
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(1u);
+    od_slideshow_slot_erased(1u);
+    step(PREV, 0u);
+    step(NEXT, 1u);
+    step(PREV, 0u);
+    od_slideshow_slot_erased(0u);
+    od_slideshow_note_slot(0u);
+    step(NEXT, 1u);
+    step(PREV, 0u);
+
     CASE("an erased and refilled slot is neither a PREV target nor already shown to SHUFFLE");
     start();
     add_slot(1u);
@@ -393,6 +408,20 @@ static void test_shuffle(void)
     }
 
 #if defined(OD_SLIDESHOW_STORAGE) && OD_SLIDESHOW_HISTORY > 3
+    CASE("an erased cursor keeps its position across sleep without duplicating history");
+    start();
+    add_slot(0u);
+    add_slot(1u);
+    add_slot(2u);
+    od_slideshow_note_slot(0u);
+    od_slideshow_note_slot(2u);
+    od_slideshow_note_slot(1u);
+    od_slideshow_slot_erased(1u);
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 1u);
+    step(NEXT, 2u);
+    CHECK(od_slideshow_validate_retained());
+    step(PREV, 0u);
+
     CASE("an erased slot leaves valid retained history: no repeats and no current slot");
     start();
     const uint8_t repeat[] = {0u, 1u, 0u, 2u};
