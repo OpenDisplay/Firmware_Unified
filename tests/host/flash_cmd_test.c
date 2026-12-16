@@ -828,6 +828,57 @@ static void test_action_wiring(od_reply_t rp)
 }
 #endif
 
+#if OD_IMGSTORE_GROUPS
+#include "od_named_store_diag.h"
+#include "od_raw_recovery.h"
+
+bool od_named_app_busy(void) { return false; }
+bool od_named_app_writable(void) { return true; }
+bool od_named_app_store_snapshot(od_named_store_snapshot_t *out)
+{
+    *out = (od_named_store_snapshot_t){ .info = *od_store_status(), .indexed = true };
+    return true;
+}
+
+static bool s_raw_owned;
+bool od_raw_app_acquire(void)
+{
+    CHECK(!s_raw_owned);
+    s_raw_owned = true;
+    return true;
+}
+
+void od_raw_app_release(void)
+{
+    CHECK(s_raw_owned);
+    s_raw_owned = false;
+}
+
+void od_raw_app_service(void) { CHECK(s_raw_owned); }
+
+od_raw_media_t od_raw_app_probe(void)
+{
+    CHECK(s_raw_owned);
+    return (od_raw_media_t){ .proof = OD_RAW_MEDIA_IDENTIFIED, .medium = 1u, .continuity = 1u,
+                             .length = s_capacity, .capacity = s_capacity };
+}
+
+bool od_raw_app_read(uint32_t address, od_mut_span_t bytes)
+{
+    return s_raw_owned && od_flash_nor_read(address, bytes.p, (uint32_t)bytes.n);
+}
+
+bool od_raw_app_erase_sector(uint32_t address)
+{
+    return s_raw_owned && od_flash_nor_erase_sector_sync(address, 400u);
+}
+
+bool od_raw_app_program_page(uint32_t address, od_span_t bytes)
+{
+    return s_raw_owned && od_flash_nor_program_page_sync(address, bytes.p, (uint32_t)bytes.n, 20u);
+}
+#endif
+
 int main(void)
 {
     od_reply_t rp = { .origin = OD_ORIGIN_BLE };
@@ -845,6 +896,12 @@ int main(void)
     open_silabs_link();
     rp.tag = opendisplay_pipe_connection_tag();
     CHECK(od_imgstore_mount(&pins, 0u, 2u));
+#endif
+#if OD_IMGSTORE_GROUPS
+    CHECK(od_store_registry_init(&s_inventory_registry, s_inventory_bindings,
+                                sizeof s_inventory_bindings / sizeof s_inventory_bindings[0], 2u));
+    test_store_write(rp);
+    return OD_CHECK_REPORT("grouped store writes");
 #endif
     const uint8_t initial_count = OD_TEST_NORDIC ? 32u : 8u;
     const uint16_t initial_list_bytes = 3u + 6u * initial_count;

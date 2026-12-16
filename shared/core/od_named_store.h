@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-od_cmd_result_t od_named_preload(const od_cmd_ctx_t *ctx, od_span_t body);
+bool od_named_arm_ordinary(const od_reply_t *owner, uint8_t slot);
 int od_named_take_ordinary_arm(const od_reply_t *owner);
 void od_named_clear_arm(const od_reply_t *owner);
 void od_named_invalidate_arms(void);

@@ -606,7 +606,7 @@ target_sources(od_silabs_drive_mode_test PRIVATE $<TARGET_OBJECTS:od_silabs_grou
 
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
 foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recovery nordic_adopt_ordered
-                       nordic_erase nordic_actions)
+                       nordic_erase nordic_actions nordic_groups)
     set(flash_test od_flash_cmd_${target}_test)
     add_executable(${flash_test}
         flash_cmd_test.c
@@ -669,12 +669,15 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
                 OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1
                 OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
         endif()
-        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_adopt_ordered" OR
-           target STREQUAL "nordic_erase")
+        if(target STREQUAL "nordic_groups")
+            target_compile_definitions(${flash_test} PRIVATE OD_IMGSTORE_GROUPS=1)
+        endif()
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_groups" OR
+           target STREQUAL "nordic_adopt_ordered" OR target STREQUAL "nordic_erase")
             target_compile_definitions(${flash_test} PRIVATE
                 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_ERASE=1 OD_STORE_FACTORY_RESET=1)
         endif()
-        if(target STREQUAL "nordic_recovery")
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_groups")
             target_sources(${flash_test} PRIVATE ../../shared/core/od_cmd_spi_raw.c)
             target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_INITIALIZE=1
                 OD_CAP_STORE_WRITE=1)
