@@ -2,6 +2,7 @@
 
 #include "od_dispatch.h"
 
+#include "od_ble_claim_runtime.h"
 #include "od_cmd_app.h"
 #include "od_dispatch_ops.h"
 #include "od_cfg_policy.h"
@@ -247,6 +248,13 @@ static od_frame_outcome_t outcome_of(uint16_t cmd, od_cmd_result_t rc)
     return OD_FRAME_HANDLER_NACK;
 }
 
+od_mut_span_t od_dispatch_claim_buffer(void)
+{
+    if (od_config_read_active() || od_sec2_app_display_busy())
+        return od_mut_span_make(NULL, 0);
+    return od_sec2_claim_buffer();
+}
+
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
 {
     od_tx_reservation_t r;
@@ -269,7 +277,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     ceiling = origin_ceiling(rp->origin);
 
     /* ---- structural ---- */
-    if (frame.n > ceiling) {
+    if (frame.n > ceiling && cmd != CMD_SEC_CLAIM) {
         /* Refused by the DISPATCHER, deliberately, rather than dropped by the transport: the band
          * between this and the 253-byte value admission tells a host its frame was too big. */
         log_oversize_frame(cmd, (unsigned)frame.n, ceiling);
@@ -283,6 +291,22 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
         od_log_debug("Command 0x%04X ignored because its reply target is stale", (unsigned)cmd);
         return OD_FRAME_STALE_TAG;
     }
+
+    if (cmd == CMD_SEC_CLAIM) {
+        /* The withdrawn command never enters reassembly, even on a
+         * continuation, missing subcommand or an occupied SEC2 buffer. */
+        const uint8_t reply[] = {RESP_NACK, CMD_SEC_CLAIM, body.n ? body.p[0] : 0,
+            rp->origin == OD_ORIGIN_BLE ? OD_SEC_ERR_UNSUPPORTED : OD_SEC_ERR_WRONG_TRANSPORT};
+        if (od_txq_reserve(1, &r) != OD_TXQ_OK) return OD_FRAME_DEFERRED;
+        (void)od_reply_plain(&r, rp, reply, sizeof reply);
+        od_txq_release(&r);
+        return OD_FRAME_AUTH_CONTROL;
+    }
+#if OD_CAP_BLE_CLAIM
+    /* AUTH may consume a reservation. Check it only after securing its
+     * reply slot. It cannot conflict with a config producer. */
+    if (cmd != CMD_SEC_AUTH && od_bc_runtime_route(rp, frame, &outcome)) return outcome;
+#endif
 
     /* ---- producer conflict, BEFORE reserve and BEFORE decrypt ----
      * A live CONFIG_READ owns the config scratch, and a write reloads through the same buffer;
@@ -298,9 +322,9 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
         clear_config_deferred();
     }
 
-    /* A fragmented SEC reply is still leaving through od_sec2_pump(): the next CLAIM/AUTH frame
+    /* A fragmented SEC reply is still leaving through od_sec2_pump(): the next AUTH frame
      * would overwrite the buffer it is sent from. */
-    if ((cmd == CMD_SEC_CLAIM || cmd == CMD_SEC_AUTH) && od_sec2_tx_active()) {
+    if (cmd == CMD_SEC_AUTH && od_sec2_tx_active()) {
         return OD_FRAME_DEFERRED;
     }
 
@@ -320,8 +344,13 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     /* ---- the plaintext set (SECURITY_V2 section 6 rule 1) ----
      * Answered in plaintext in every state, inside a session too, and never parsed as a record.
      * Everything below has a slot. */
-    if (cmd == CMD_AUTHENTICATE || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_CLAIM ||
-        cmd == CMD_SEC_AUTH) {
+#if OD_CAP_BLE_CLAIM
+    if (cmd == CMD_SEC_AUTH && od_bc_runtime_route(rp, frame, &outcome)) {
+        od_txq_release(&r);
+        return outcome;
+    }
+#endif
+    if (cmd == CMD_AUTHENTICATE || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_AUTH) {
         outcome = od_sec2_command(&r, rp, cmd, body);
         od_txq_release(&r);
         return outcome;

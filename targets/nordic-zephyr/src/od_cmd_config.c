@@ -34,6 +34,11 @@ typedef struct {
 
 static od_chunked_config_t s_cfg_chunk;
 
+bool od_cmd_config_active(void)
+{
+  return s_cfg_chunk.active;
+}
+
 /* Test-trace builds: name every config ACK and whether it was queued, so a lost 0x0041/0x0042
  * acknowledgement on the host can be told apart from one the device never sent. */
 static void cfg_ack(const od_cmd_ctx_t *ctx, const uint8_t *ack, uint16_t len, const char *where)

@@ -11,6 +11,9 @@
 // Safe to call on every boot, including timer-wake from deep sleep.
 void powerLatchBegin();
 
+// Keep polling while claim verification and panel cleanup still need the loop.
+bool powerLatchClaimReserved();
+
 // Poll the hardware power button; perform a clean power-off on a long press.
 // Cheap; intended to be called from the existing button-polling path.
 void powerButtonPoll();

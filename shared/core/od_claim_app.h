@@ -96,6 +96,20 @@ bool od_claim_app_hold_blank(void);
  * its close event could still be queued. Called only from the ordinary loop. */
 uint32_t od_claim_app_link_id(bool verify);
 
+/* Monotonic across sleep and retention, reset only on cold startup. */
+uint64_t od_claim_app_now_ms(void);
+
+/* The loop binds the persistent controller at admission and clears it after
+ * final release. Rebase only the still-live verified connection. */
+struct od_bc_controller;
+bool od_claim_app_teardown_pending(void);
+/* Serialize admission with out-of-band firmware updates. */
+bool od_claim_app_update_hold(bool acquire);
+void od_claim_app_reserve(const struct od_bc_controller *controller);
+bool od_claim_app_reserved(const struct od_bc_controller *controller);
+void od_claim_app_revoke(void);
+void od_claim_app_rebase(uint32_t instance, uint64_t released);
+
 /* ------------------------------------------------------------------ factory reset --- */
 
 /* R5a: erase every image-store slot. true when done or when there is no store to erase. */

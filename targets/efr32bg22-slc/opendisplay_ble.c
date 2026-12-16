@@ -1,5 +1,7 @@
 #include "od_sec2.h"
 #include "od_claim_app.h"
+#include "od_bg22_teardown.h"
+#include "od_ble_claim.h"
 #include "od_claim_mode.h"
 #include "od_diag.h"
 #include "od_fmt.h"
@@ -693,6 +695,42 @@ bool od_claim_app_hold_blank(void)
   return od_xfer_active() || opendisplay_led_running();
 }
 
+static const struct od_bc_controller *s_claim_reservation;
+
+bool opendisplay_ble_claim_reserved(void)
+{
+    return s_claim_reservation != NULL;
+}
+
+bool od_claim_app_teardown_pending(void)
+{
+  return s_config_changed || od_bg22_teardown_pending(s_pending_dfu, s_pending_deep_sleep,
+                                  s_connection_timeout_close_requested);
+}
+
+bool od_claim_app_update_hold(bool acquire)
+{
+  /* DFU is scheduled and executed by this same superloop. */
+  return !acquire || !s_pending_dfu;
+}
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+  s_claim_reservation = controller;
+}
+
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+  return s_claim_reservation == controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+  if (od_claim_app_link_id(true) == instance) {
+    s_connection_open_ms = (uint32_t)released;
+  }
+}
+
 uint32_t od_claim_app_link_id(bool verify)
 {
   uint8_t security_mode, key_size, bonding;
@@ -708,32 +746,6 @@ uint32_t od_claim_app_link_id(bool verify)
   return opendisplay_pipe_connection_tag();
 }
 
-/* The superloop sleeps between events: while a claim hold is being watched, this timer wakes it
- * every 10 ms so od_claim_mode_tick() samples the buttons. Off otherwise. */
-static sl_sleeptimer_timer_handle_t s_hold_timer;
-static bool s_hold_timer_on;
-
-static void hold_timer_cb(sl_sleeptimer_timer_handle_t *handle, void *data)
-{
-  (void)handle;
-  (void)data;
-  app_proceed();
-}
-
-static void hold_timer_service(void)
-{
-  const bool want = od_claim_mode_hold_wanted();
-
-  if (want == s_hold_timer_on) {
-    return;
-  }
-  if (want) {
-    (void)sl_sleeptimer_start_periodic_timer_ms(&s_hold_timer, 10u, hold_timer_cb, NULL, 0u, 0u);
-  } else {
-    (void)sl_sleeptimer_stop_timer(&s_hold_timer);
-  }
-  s_hold_timer_on = want;
-}
 
 static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
 {
@@ -2331,11 +2343,10 @@ void opendisplay_ble_process(void)
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();
   }
-  if (!s_pending_dfu && !s_pending_deep_sleep) {
+  if (!s_claim_reservation && !s_pending_dfu && !s_pending_deep_sleep) {
     od_claim_mode_tick();
   }
-  hold_timer_service();
-  if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
+  if (!s_claim_reservation && s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;
     opendisplay_display_boot_request();
   }
@@ -2361,6 +2372,8 @@ void opendisplay_ble_process(void)
   }
   if (g_connection != 0xFFu
       && !s_connection_timeout_close_requested
+      && !(s_claim_reservation && od_bc_holds_link(s_claim_reservation,
+          opendisplay_pipe_connection_tag(), od_claim_app_link_id(false), od_claim_app_now_ms()))
       && (now_ms - s_connection_open_ms) >= OD_MAX_CONNECTION_MS) {
     sl_status_t sc = sl_bt_connection_close(g_connection);
     if (sc == SL_STATUS_OK) {
@@ -2380,7 +2393,7 @@ void opendisplay_ble_process(void)
     }
   }
 #endif
-  if (s_pending_dfu || s_pending_deep_sleep) {
+  if (od_bg22_may_teardown(s_pending_dfu, s_pending_deep_sleep, s_claim_reservation)) {
     if (g_connection != 0xFFu) {
       (void)sl_bt_connection_close(g_connection);
       return;

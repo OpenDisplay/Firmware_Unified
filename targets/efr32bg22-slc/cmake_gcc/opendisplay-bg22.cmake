@@ -314,7 +314,7 @@ add_library(slc OBJECT
     ${OD_SHARED_SOURCES_APP_XFER}
     ${OD_SHARED_SOURCES_APP_NFC}
     ${OD_SHARED_SOURCES_APP_LED}
-    ${OD_SHARED_SOURCES_APP_EPD}
+    ${OD_SHARED_SOURCES_APP_EPD} "${OD_SHARED_DIR}/core/od_boot_screen.c"
     ${OD_SHARED_SOURCES_APP_NET_A}
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_HAL_SPI_NOR}
@@ -426,6 +426,7 @@ target_compile_definitions(slc PUBLIC
     "NVM3_MAX_OBJECT_SIZE=2112"
     "SLI_PSA_CONFIG_AUTOGEN_OVERRIDE_FILE=\"od_psa_config_autogen.h\""
     ${OD_PROFILE_SILABS}
+    "OD_EPD_WITH_ASYNC=1"
     "OD_EPD_WITH_PIN_CHECK=1"
     "OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS"
     # READ_IDENT release board: the release manifest's boards[].board.

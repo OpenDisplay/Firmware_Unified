@@ -157,6 +157,9 @@ void    od_epd_cfg_forget_probe(void);
 #else
 #define od_epd_cfg_load_for_drive od_epd_cfg_load
 #endif
+#if OD_EPD_WITH_ASYNC
+od_epd_t *od_epd_cfg_selected(void);
+#endif
 bool    od_epd_cfg_loaded(void);
 /* The panel's BUSY idle level, for configuring the pin's pull. Valid after a load. */
 uint8_t od_epd_cfg_busy_idle_level(void);

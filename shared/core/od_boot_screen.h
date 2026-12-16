@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "od_claim_app.h"
+#include "od_ble_claim_panel.h"
 #include "od_config.h"
 
 #ifdef __cplusplus
@@ -18,6 +19,11 @@ struct od_boot_bufs {
   uint8_t *qr;
   size_t qr_len;
 };
+
+/* Native-order claim row for the reserved panel. Returns pitch or zero.
+ * The status page has no dependency on owner keys or configuration text. */
+unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job,
+                           uint32_t code, uint16_t y, const struct od_boot_bufs *bufs);
 
 /* The normal boot screen. Pass true to use the configured partial-update flag alone.
  * The key lines and QR use od_boot_screen_key(). */

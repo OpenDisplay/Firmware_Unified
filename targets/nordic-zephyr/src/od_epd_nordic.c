@@ -153,3 +153,11 @@ void od_epd_nordic_claim_pins(const struct DisplayConfig *d)
         od_gpio_configure_input(s_busy, idle_high, !idle_high);
     }
 }
+
+#if OD_EPD_WITH_ASYNC
+bool od_epd_async_release_cs(void)
+{
+    pin_write(s_cs, true);
+    return !od_epd_spi_faulted();
+}
+#endif

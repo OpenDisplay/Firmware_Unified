@@ -19,6 +19,7 @@
 #include "opendisplay_buzzer.h"
 #include "opendisplay_pipe.h"
 #include "od_claim_mode.h"
+#include "od_claim_app.h"
 #include "od_sec2.h"
 #include "factory_config.h"
 #include "opendisplay_battery.h"
@@ -67,6 +68,8 @@
 #include <zephyr/settings/settings.h>
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
+#include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
+#include <zephyr/mgmt/mcumgr/mgmt/mgmt_defines.h>
 #endif
 #include <errno.h>
 
@@ -246,6 +249,8 @@ static struct k_sem s_boot_display_done;
 /* When encryption is on, SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
  * (od_smp_lock.h). Set by dfu_work, cleared only by the loop thread. */
 static bool s_ota_unlocked;
+static const struct od_bc_controller *s_claim_reservation;
+static bool s_update_hold;
 /* Links opened/closed, counted by the BT callbacks; the unlock edge carries `opens` at the
  * moment SMP became visible. Drained into s_smp_lock on the loop thread. */
 static uint32_t s_link_opens;
@@ -321,15 +326,50 @@ static void request_fast_link(struct bt_conn *conn)
 	}
 }
 
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+static bool s_smp_visible = true;
+
+BUILD_ASSERT(IS_ENABLED(CONFIG_MCUMGR_SMP_COMMAND_STATUS_HOOKS) &&
+	     IS_ENABLED(CONFIG_MCUMGR_GRP_OS_RESET_HOOK));
+
+/* Unregistering GATT does not cancel packets queued on the SMP worker.
+ * Arbitrate immediately before the handler, including for queued OS resets. */
+static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
+				    int32_t *rc, uint16_t *group, bool *abort_more,
+				    void *data, size_t size)
+{
+	if (event == MGMT_EVT_OP_CMD_DONE) {
+		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
+	} else if (prev == MGMT_CB_OK) {
+		bool acquired = event == MGMT_EVT_OP_OS_MGMT_RESET
+			? od_smp_transition(OD_SMP_COMMAND, OD_SMP_RESET)
+			: od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND);
+		if (!acquired) {
+			*rc = MGMT_ERR_EBUSY;
+			return MGMT_CB_ERROR_RC;
+		}
+	}
+	return MGMT_CB_OK;
+}
+
+static struct mgmt_callback smp_commands = {
+	.callback = smp_guard,
+	.event_id = MGMT_EVT_OP_CMD_RECV | MGMT_EVT_OP_CMD_DONE,
+};
+static struct mgmt_callback smp_reset = {
+	.callback = smp_guard,
+	.event_id = MGMT_EVT_OP_OS_MGMT_RESET,
+};
+#endif
+
 static void od_smp_sync(void)
 {
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 	/* smp_bt_setup() already registers the SVC at boot when dynamic reg is on. */
-	static bool s_smp_visible = true;
 	/* SECURITY_V2 6.1 / 7.4: hidden until a sealed ENTER_DFU, so always on an unclaimed or
 	 * LOCKED device. From the security state, never from the 0x27 bytes at rest (10.2); the
 	 * same predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
-	const bool want = s_ota_unlocked || !od_sec2_dfu_needs_unlock();
+	const bool want = !s_update_hold && (s_ota_unlocked || !od_sec2_dfu_needs_unlock());
 	int err;
 
 	if (want == s_smp_visible) {
@@ -1150,6 +1190,10 @@ void opendisplay_ble_init(void)
 	od_adv_control_init(&s_adv);
 
 	od_log_info("enabling Bluetooth");
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	mgmt_callback_register(&smp_commands);
+	mgmt_callback_register(&smp_reset);
+#endif
 	err = bt_enable(NULL);
 	if (err != 0) {
 		/* Without the stack the unit is unreachable and nothing would ever reset it: the loop
@@ -1239,6 +1283,7 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
+	if (s_claim_reservation) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
@@ -1278,6 +1323,10 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
+	if (s_claim_reservation) {
+		od_health_app_tick();
+		return;
+	}
 	opendisplay_led_process();
 	opendisplay_buzzer_process();
 	opendisplay_button_process();
@@ -1328,9 +1377,56 @@ void opendisplay_ble_schedule_dfu(void)
 	(void)k_work_schedule(&s_dfu_work, K_MSEC(500));
 }
 
+bool opendisplay_ble_claim_reserved(void)
+{
+	return s_claim_reservation != NULL;
+}
+
+bool od_claim_app_teardown_pending(void)
+{
+	return s_config_changed || s_ota_unlocked || od_smp_pending() ||
+		   k_work_busy_get(&s_dfu_work.work) != 0 ||
+		   __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
+}
+
+bool od_claim_app_update_hold(bool acquire)
+{
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	if (acquire && !od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM)) return false;
+	if (!acquire) (void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
+#endif
+	s_update_hold = acquire;
+	od_smp_sync();
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	if (acquire && s_smp_visible) {
+		s_update_hold = false;
+		(void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
+		return false;
+	}
+#endif
+	return true;
+}
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+	s_claim_reservation = controller;
+}
+
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+	return s_claim_reservation == controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+	/* No local connection timeout. */
+	(void)instance;
+	(void)released;
+}
+
 void opendisplay_ble_schedule_deep_sleep(void)
 {
-	if (!od_claim_mode_before_sleep()) {
+	if (s_claim_reservation || !od_claim_mode_before_sleep()) {
 		return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
 	}
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED

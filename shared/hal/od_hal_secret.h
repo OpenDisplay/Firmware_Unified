@@ -6,7 +6,7 @@
  * stores opaque blobs of at most 32 bytes under four ids. A target without buttons may refuse
  * OS2B.
  *
- * READS SAY ONLY "GOT EXACTLY len BYTES" OR NOT. A missing object, a short one, a read error and a
+ * BOOLEAN READS SAY ONLY "GOT EXACTLY len BYTES" OR NOT. A missing object, a short one, a read error and a
  * backend that silently dropped a corrupt entry are deliberately the same answer: the boot decision
  * (section 10.1) is written so that it never needs to tell them apart.
  *
@@ -34,6 +34,20 @@ enum od_hal_secret_id {
     OD_HAL_SECRET_MARKER = 2,  /* OS2R */
     OD_HAL_SECRET_BUTTONS = 3  /* OS2B */
 };
+
+/* Ownership reconciliation must distinguish an absent record from a failed
+ * lookup. A write error after submission leaves publication uncertain. */
+enum od_secret_status {
+    OD_SECRET_OK,
+    OD_SECRET_MISSING,
+    OD_SECRET_MALFORMED,
+    OD_SECRET_IO,
+    OD_SECRET_UNCERTAIN
+};
+
+bool od_hal_secret_idle(void);
+enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len);
+enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len);
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len);
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len);

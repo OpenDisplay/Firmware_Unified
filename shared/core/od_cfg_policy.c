@@ -472,7 +472,7 @@ static bool load_ws(uint8_t **ws_out, uint32_t *cap_out, uint8_t **blob, uint32_
     return od_config_store_load(*blob, len) == OD_CONFIG_STORE_OK;
 }
 
-static bool store_only_27(uint8_t *ws, uint32_t cap)
+static bool store_only_27(uint8_t *ws, uint32_t cap, bool rest_sync)
 {
     uint8_t *p = od_config_store_payload(ws);
     const uint32_t n = OD_CFG_TLV_HEADER_LEN + INSERT_LEN + OD_CFG_TLV_CRC_LEN;
@@ -486,6 +486,7 @@ static bool store_only_27(uint8_t *ws, uint32_t cap)
         return false;
     }
     crc_put(p, n);
+    if (rest_sync) return od_config_store_save_rest(ws, cap, p, n) == OD_CONFIG_STORE_OK;
     return od_config_store_save(ws, cap, p, n) == OD_CONFIG_STORE_OK;
 }
 
@@ -497,7 +498,7 @@ enum od_config_store_result od_cfg_policy_clear_store(void)
 #if OD_SEC2
     if (od_sec2_state() == OD_SEC2_CLAIMED) {
         if (od_claim_app_workspace_busy() || (ws = od_claim_app_workspace(&cap)) == NULL ||
-            cap < OD_CONFIG_STORE_MAX_RECORD || !store_only_27(ws, cap)) {
+            cap < OD_CONFIG_STORE_MAX_RECORD || !store_only_27(ws, cap, false)) {
             return OD_CONFIG_STORE_IO;
         }
         od_claim_app_config_changed();
@@ -630,7 +631,7 @@ void od_cfg_policy_rest_sync(void)
         if (!od_claim_app_workspace_busy() &&
             od_config_store_load(&probe, &probe_len) == OD_CONFIG_STORE_EMPTY &&
             (ws = od_claim_app_workspace(&cap)) != NULL && cap >= OD_CONFIG_STORE_MAX_RECORD &&
-            store_only_27(ws, cap)) {
+            store_only_27(ws, cap, true)) {
             od_claim_app_config_changed();
         }
         return;
@@ -668,7 +669,7 @@ void od_cfg_policy_rest_sync(void)
     if (crc_was_ok) {
         crc_put(blob, len);
     }
-    if (od_config_store_save(ws, cap, blob, len) == OD_CONFIG_STORE_OK) {
+    if (od_config_store_save_rest(ws, cap, blob, len) == OD_CONFIG_STORE_OK) {
         od_claim_app_config_changed();
     }
 }

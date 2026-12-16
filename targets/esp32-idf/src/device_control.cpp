@@ -80,7 +80,7 @@ static void pollConfiguredPowerOffButtons() {
             continue;
         }
         if (!s_pwrOffDone[i] && od_hal_uptime_ms() - s_pwrOffStartMs[i] >= btn->power_off_hold_ms &&
-            od_sd_esp_quiesce()) {
+            !powerLatchClaimReserved() && od_sd_esp_quiesce()) {
             s_pwrOffDone[i] = true;
             passiveBuzzerPowerOffAlert();
             powerLatchTriggerOff();

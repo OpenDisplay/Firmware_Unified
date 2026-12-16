@@ -301,6 +301,10 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     uint16_t i;
 
     if (f != OD_HAL_CRYPTO_OK) { return f; }
+#if OD_CAP_BLE_CLAIM
+    extern bool claim_entropy(uint8_t *out, uint16_t len);
+    if (claim_entropy(buf, len)) return OD_HAL_CRYPTO_OK;
+#endif
     for (i = 0; i < len; ++i) { buf[i] = g_rand_next++; }
     return OD_HAL_CRYPTO_OK;
 }

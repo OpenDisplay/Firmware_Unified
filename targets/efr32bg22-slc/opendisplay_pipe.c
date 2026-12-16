@@ -143,6 +143,12 @@ void opendisplay_pipe_abort_xfer_barrier(uint32_t tag)
 
 void opendisplay_pipe_reset_transport(void)
 {
+#if OD_EPD_WITH_ASYNC
+  if (opendisplay_ble_claim_reserved()) {
+    reset_transport_state();
+    return;
+  }
+#endif
   if (!od_xfer_frames_may_arrive()) {
     /* A transport reset is also the target's fail-safe panel power-off path. */
     opendisplay_display_abort();

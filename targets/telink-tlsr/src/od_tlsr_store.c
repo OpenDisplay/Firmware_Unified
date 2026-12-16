@@ -299,6 +299,96 @@ static bool secret_save(const uint8_t rec[SECRET_REC_MAC])
     return od_tlsr_store_write(&s_sec, rec, len) == 0;
 }
 
+/* A status-less flash read cannot distinguish an erased or torn bank from
+ * a failed read hiding a newer publication. Only two intact generations
+ * establish which combined record may be read or replaced. */
+static enum od_secret_status secret_snapshot(uint8_t rec[SECRET_REC_MAC])
+{
+    uint32_t seq[2], len[2], n, crc;
+    uint8_t hdr[OD_TLSR_STORE_HDR];
+    int cur;
+
+    s_sec.valid = false;
+    if (!bank_valid(&s_sec, 0, &seq[0], &len[0]) ||
+        !bank_valid(&s_sec, 1, &seq[1], &len[1])) {
+        return OD_SECRET_IO;
+    }
+    cur = seq[1] > seq[0] ? 1 : 0;
+    if (seq[cur] != seq[1 - cur] + 1u) {
+        return OD_SECRET_IO;
+    }
+    n = len[cur];
+    if (n != SECRET_REC && n != SECRET_REC_MAC) {
+        return OD_SECRET_MALFORMED;
+    }
+    memset(rec, 0, SECRET_REC_MAC);
+    od_tlsr_flash_read(s_sec.bank[cur], hdr, sizeof hdr);
+    od_tlsr_flash_read(s_sec.bank[cur] + OD_TLSR_STORE_HDR, rec, n);
+    crc = od_config_store_crc32_update(0u, &hdr[4], 8u);
+    if (rd32(hdr) != STORE_MAGIC || rd32(&hdr[4]) != seq[cur] || rd32(&hdr[8]) != n ||
+        od_config_store_crc32_update(crc, rec, n) != rd32(&hdr[12])) {
+        return OD_SECRET_IO;
+    }
+    if (n == SECRET_REC_MAC && rec[SECRET_REC] != 6u) {
+        return OD_SECRET_MALFORMED;
+    }
+    s_sec.cur = (int8_t)cur;
+    s_sec.seq = seq[cur];
+    s_sec.len = n;
+    s_sec.valid = true;
+    return OD_SECRET_OK;
+}
+
+static void secret_clear(volatile uint8_t *rec)
+{
+    for (unsigned i = 0; i < SECRET_REC_MAC; ++i) {
+        rec[i] = 0;
+    }
+}
+
+enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
+{
+    uint8_t rec[SECRET_REC_MAC];
+    enum od_secret_status status;
+
+    if (buf == NULL || (unsigned)id >= SECRET_IDS || len > SECRET_CAP) {
+        return OD_SECRET_IO;
+    }
+    status = secret_snapshot(rec);
+    if (status == OD_SECRET_OK) {
+        const uint8_t *slot = &rec[(unsigned)id * (1u + SECRET_CAP)];
+        if (slot[0] == 0u) {
+            status = OD_SECRET_MISSING;
+        } else if (slot[0] != len) {
+            status = OD_SECRET_MALFORMED;
+        } else {
+            memcpy(buf, slot + 1, len);
+        }
+    }
+    secret_clear(rec);
+    return status;
+}
+
+enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
+{
+    uint8_t rec[SECRET_REC_MAC];
+    enum od_secret_status status;
+
+    if (buf == NULL || (unsigned)id >= SECRET_IDS || !len || len > SECRET_CAP) {
+        return OD_SECRET_IO;
+    }
+    status = secret_snapshot(rec);
+    if (status == OD_SECRET_OK) {
+        uint8_t *slot = &rec[(unsigned)id * (1u + SECRET_CAP)];
+        slot[0] = (uint8_t)len;
+        memcpy(slot + 1, buf, len);
+        memset(slot + 1 + len, 0, SECRET_CAP - len);
+        status = secret_save(rec) ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
+    }
+    secret_clear(rec);
+    return status;
+}
+
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
     uint8_t rec[SECRET_REC_MAC];

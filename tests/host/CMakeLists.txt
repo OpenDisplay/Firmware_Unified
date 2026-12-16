@@ -298,6 +298,11 @@ target_link_options(od_claim_crypto_test PRIVATE
     -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update -Wl,--wrap=br_wipe)
 add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
 
+add_executable(od_ble_claim_service_test ble_claim_service_test.c ${OD_BLE_CLAIM_SERVICE_SOURCES})
+target_include_directories(od_ble_claim_service_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+add_test(NAME ble_claim_service COMMAND od_ble_claim_service_test)
+
 # The BG22 printf family, checked against the host C library. The unit is compiled with its
 # entry points renamed so the host libc stays the reference it is compared with.
 add_library(od_printf_bg22 OBJECT ${CMAKE_CURRENT_LIST_DIR}/../../targets/efr32bg22-slc/od_printf.c)
@@ -1041,7 +1046,8 @@ set_tests_properties(silabs_epd_fault PROPERTIES TIMEOUT 10)
 # epd_seq: the shared od_epd sequence executor over a recording io table -- the escapes no panel
 # on the bench exercises (CS_SELECT, READ/WRITE_SCRATCH) and the refuse-before-any-I/O rule.
 # od_epd.c is compiled in directly: it is the APP_EPD tier, which od_shared does not take.
-add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c)
+add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c
+    ../../shared/core/od_ble_claim_epd.c)
 target_compile_definitions(od_epd_seq_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1
     OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_BUSY_LATCH=1)
 target_link_libraries(od_epd_seq_test od_shared)
@@ -1111,7 +1117,7 @@ endif()
 # display: the shared config-driven display path (od_display -> od_epd_cfg -> od_epd) from a
 # stored config record to the bytes on a recorded panel bus, for every colour class, the real
 # panel data in display_presets.inc, the boot screen and a config without drive packets.
-add_executable(od_display_test display_test.c boot_key_stub.c
+add_executable(od_display_test display_test.c boot_key_stub.c ${OD_CLAIM_PANEL_SOURCES}
     ../../shared/core/od_display.c
     ../../shared/core/od_epd_cfg.c
     ../../shared/core/od_epd.c
@@ -1119,7 +1125,7 @@ add_executable(od_display_test display_test.c boot_key_stub.c
     ../../shared/core/od_cfg_index.c
     od_log_test_stub.c
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
-target_compile_definitions(od_display_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1)
+target_compile_definitions(od_display_test PRIVATE OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 target_link_libraries(od_display_test od_shared)
 add_test(NAME display COMMAND od_display_test)
 
@@ -1346,7 +1352,23 @@ add_library(od_session_fake STATIC session_fake.c sec2_client.c sec2_client_disp
 target_link_libraries(od_session_fake PUBLIC od_shared OpenSSL::Crypto)
 target_include_directories(od_session_fake PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
-add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
+add_executable(od_esp32_secret_test esp32_secret_test.c ../../targets/esp32-idf/hal/od_hal_secret.c)
+target_include_directories(od_esp32_secret_test PRIVATE fake_esp32 ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp32_secret COMMAND od_esp32_secret_test)
+
+add_executable(od_nordic_secret_test nordic_secret_test.c ../../targets/nordic-zephyr/src/od_hal_secret.c)
+target_include_directories(od_nordic_secret_test PRIVATE fake_nordic_records ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nordic_secret COMMAND od_nordic_secret_test)
+
+add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c)
+target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
+
+add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
@@ -1357,7 +1379,10 @@ target_include_directories(od_shared_slideshow_fixture PUBLIC ${OD_SHARED_INCLUD
 target_compile_definitions(od_shared_slideshow_fixture PUBLIC
     OD_STORE_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
 add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
+    ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
+target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1)
 target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
 add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
 
@@ -2389,6 +2414,8 @@ foreach(medium IN ITEMS raw sd)
 endforeach()
 
 od_add_cardstore_test(od_esp32_cardstore_test)
+target_compile_definitions(od_esp32_cardstore_test PRIVATE OD_CAP_BLE_CLAIM=1)
+add_test(NAME esp32_claim_revoke COMMAND od_esp32_cardstore_test claim_revoke)
 od_add_cardstore_test(od_esp32_cardstore_guard_test)
 target_compile_definitions(od_esp32_cardstore_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
 foreach(card_test IN ITEMS guard_transfer_loss guard_erase_loss guard_abort guard_magic_loss)
@@ -2475,12 +2502,14 @@ target_include_directories(od_esp32_main_loop_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal
     ../../targets/esp32-idf/ble ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_main_loop_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
     DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1)
 set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh low_battery host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+foreach(loop_test IN ITEMS refresh low_battery claim_deadline host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 

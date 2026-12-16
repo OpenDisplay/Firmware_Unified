@@ -495,6 +495,7 @@ enum od_fr_result od_fr_start(void)
 {
     struct od_fr_marker m = { .stage = OD_FR_STAGE_SCRUB };
 
+    if (od_sec2_owner_pending()) return OD_FR_NONE;
     /* R1 gates erasure on a durable marker. */
     if (!marker_put(&m)) {
         od_log_error("factory reset: marker write failed");
@@ -509,7 +510,7 @@ enum od_fr_result od_fr_resume(void)
 {
     struct od_fr_marker m;
 
-    if (!od_fr_pending(&m)) {
+    if (od_sec2_owner_pending() || !od_fr_pending(&m)) {
         return OD_FR_NONE;
     }
     return run(m);

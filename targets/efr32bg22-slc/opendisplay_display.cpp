@@ -457,11 +457,13 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
   return true;
 }
 
+static uint8_t s_boot_row[256];
+
 static bool render_screen(const struct DisplayConfig *dc, const char *const *lines, unsigned n,
                           unsigned big, const char *url, bool qr_first, bool warning = false)
 {
   static uint8_t qr_buf[256];
-  static uint8_t s_boot_row[256];
+
   struct boot_layout L;
   QRCode qr;
   uint8_t qr_size = 0u;
@@ -1388,3 +1390,39 @@ static void display_slot(uint8_t index)
   display_power_set(false);
   memset(&s_xfer_app, 0, sizeof(s_xfer_app));
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *busy = s_spi_raw_open || od_action_app_display_busy() || opendisplay_display_config_busy();
+    *native = false;
+    bufs->row = s_boot_row;
+    bufs->row_len = sizeof s_boot_row;
+    return opendisplay_get_global_config();
+}
+
+void od_claim_app_screen_lock(bool acquire)
+{
+    if (acquire) displayed_etag_forget();
+}
+
+extern "C" int od_boot_app_bits_per_pixel(uint8_t scheme)
+{
+    return scheme == OD_COLOR_SCHEME_SEVEN_COLOR ? 4 : boot_bits_per_pixel(scheme);
+}
+
+bool od_claim_app_power_up(const DisplayConfig *d)
+{
+    extern void od_claim_bg22_init(const DisplayConfig *);
+    display_power_set(true);
+    od_claim_bg22_init(d);
+    return true;
+}
+
+void od_claim_app_power_down(void)
+{
+    display_power_set(false);
+}
+#endif

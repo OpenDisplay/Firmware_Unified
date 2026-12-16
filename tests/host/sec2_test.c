@@ -8,12 +8,13 @@
  * Coverage map (brief): handshake happy path and every failure branch; replay, reflection and
  * reordering; counter exhaustion (OD_SEC2_TEST_CTR_MAX build); tag failures and teardown; rate
  * limiting; fragmentation at MTU 23; storage corruption -> LOCKED; SEC_STATUS; SEC_KEY; the
- * claim with claim mode simulated here (WP3b owns the real one).
+ * BLE claim service with simulated display and storage.
  */
 
 #include "od_dispatch.h"
 
 #include "od_claim_app.h"
+#include "od_ble_claim_storage.h"
 #include "od_cmd_app.h"
 #include "od_config_read.h"
 #include "od_gate.h"
@@ -21,7 +22,6 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
-#include "od_sec2_code.h"
 #include "od_sec2_kdf.h"
 #include "od_xfer.h"
 #include "sec2_client.h"
@@ -126,7 +126,8 @@ bool od_claim_app_erase_images(void)
 static unsigned g_rest_syncs;
 
 uint32_t od_sec2_app_now_ms(void) { return g_now_ms; }
-void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, UID, 8u); }
+static const uint8_t *current_uid = UID;
+void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, current_uid, 8u); }
 uint8_t od_sec2_app_dflags(void) { return OD_SEC2_DFLAG_HAS_PANEL | 0xF0u; }
 const struct SecurityConfig *od_sec2_app_security(void) { return g_app_sec; }
 
@@ -299,10 +300,6 @@ static bool plain_is(const uint8_t *exp, uint16_t n)
 static void test_primitives(void)
 {
     uint8_t k[16], exp[16];
-    char s[8];
-    uint8_t qc[64], qd[64], nc[16], nd[16], in[160];
-    uint32_t code = 0u;
-    unsigned i;
 
     CASE("kdf matches the client's transcription");
     fake_reset();
@@ -312,32 +309,6 @@ static void test_primitives(void)
     CHECK(memcmp(k, exp, 16u) == 0);
     CHECK(od_sec2_kdf(MASTER, "OD2/v1-compat-too-long", UID, 8u, k) == OD_HAL_CRYPTO_ERROR);
 
-    CASE("code: input order and truncation");
-    for (i = 0; i < 64u; ++i) { qc[i] = (uint8_t)i; qd[i] = (uint8_t)(0x80u + i); }
-    memset(nc, 0x11, 16u);
-    memset(nd, 0x22, 16u);
-    CHECK(od_sec2_code(nc, UID, qc, qd, nd, &code) == OD_HAL_CRYPTO_OK);
-    memcpy(in, "OD2/code", 8u);
-    memcpy(&in[8], UID, 8u);
-    memcpy(&in[16], qc, 64u);
-    memcpy(&in[80], qd, 64u);
-    memcpy(&in[144], nd, 16u);
-    host_cmac(nc, in, 160u, exp);
-    CHECK(code == ((((uint32_t)exp[12] << 24) | ((uint32_t)exp[13] << 16) |
-                    ((uint32_t)exp[14] << 8) | exp[15]) % 1000000u));
-    od_sec2_code_format(123456u, s);
-    CHECK(strcmp(s, "123 456") == 0);
-    od_sec2_code_format(7u, s);
-    CHECK(strcmp(s, "000 007") == 0);
-
-    CASE("commitment input order");
-    CHECK(od_sec2_commit(nd, UID, qd, qc, k) == OD_HAL_CRYPTO_OK);
-    memcpy(in, "OD2/commit", 10u);
-    memcpy(&in[10], UID, 8u);
-    memcpy(&in[18], qd, 64u);
-    memcpy(&in[82], qc, 64u);
-    host_cmac(nd, in, 146u, exp);
-    CHECK(memcmp(k, exp, 16u) == 0);
 }
 
 static void put_be(uint8_t *p, const char *hex)
@@ -487,6 +458,27 @@ static void test_boot(void)
     ev.reserved[0] = OD_SEC27_AT_REST_SEC2;
     CHECK(od_sec2_boot(&ev) == OD_SEC2_LOCKED);
 
+    CASE("boot row 5: first boot with legacy secrets records their origin");
+    fake_reset();
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED);
+    CHECK(od_sec2_legacy_secrets());
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &st));
+    CHECK(st.flags == (OD_SEC2_OS2S_LEGACY_SECRETS | OD_SEC2_OS2S_MIGRATED));
+
+    CASE("boot row 6: legacy secrets remain unclaimed across restart");
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED);
+    CHECK(od_sec2_legacy_secrets());
+
+    CASE("boot row 8: removing the secrets clears only their flag");
+    CHECK(od_sec2_boot_ex(NULL, false) == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_legacy_secrets());
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &st));
+    CHECK(st.flags == OD_SEC2_OS2S_MIGRATED);
+
+    CASE("boot row 7: secrets without legacy origin require the missing owner");
+    CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_LOCKED);
+    CHECK(!od_sec2_legacy_secrets());
+
     CASE("corrupt OS2K without evidence and without a 2.x key -> UNCLAIMED");
     fake_reset();
     put_os2k(OD_SEC2_ORIGIN_CLAIMED, 1u, MASTER);
@@ -499,6 +491,173 @@ static void test_boot(void)
     memset(g_sec.encryption_key, 0, 16u);
     CHECK(od_sec2_boot(&g_sec) == OD_SEC2_UNCLAIMED);
 }
+
+static void test_owner_evidence(void)
+{
+    struct od_sec2_records records = { .key_status = OD_SECRET_MISSING, .state_status = OD_SECRET_MISSING };
+    struct od_sec2_evidence result;
+    struct od_sec2_state_rec state = { .key_gen = 8 };
+    struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 8, .key = {1} };
+    const uint16_t expected = 8;
+
+    CASE("runtime lookup leaves boot migration and active credentials alone");
+    fake_reset();
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    sec_init(0u);
+    result = od_sec2_evaluate(&records, &g_sec, false, NULL);
+    CHECK(result.known && result.state == OD_SEC2_CLAIMED && !result.durable);
+    result = od_sec2_evaluate(&records, NULL, true, NULL);
+    CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
+    CHECK(!g_secret[0].present && !g_secret[1].present);
+
+    CASE("runtime claim requires claimed origin and the expected generation");
+    records.key_status = OD_SECRET_OK;
+    od_sec2_os2k_encode(&key, records.key);
+    result = od_sec2_evaluate(&records, NULL, false, &expected);
+    CHECK(result.known && result.state == OD_SEC2_CLAIMED && result.durable);
+    CHECK(!g_secret[1].present && od_sec2_state() == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, NULL).durable);
+    key.origin = OD_SEC2_ORIGIN_LEGACY;
+    od_sec2_os2k_encode(&key, records.key);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).durable);
+    key.origin = OD_SEC2_ORIGIN_CLAIMED;
+    key.gen--;
+    od_sec2_os2k_encode(&key, records.key);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).durable);
+    records.state_status = OD_SECRET_OK;
+    od_sec2_os2s_encode(&state, records.state);
+    result = od_sec2_evaluate(&records, NULL, false, &expected);
+    CHECK(result.known && result.state == OD_SEC2_LOCKED && !result.durable);
+
+    CASE("a restart retires a pending writer token without reviving a receipt");
+    uint8_t encoded[OD_SEC2_OS2K_LEN];
+    CHECK(od_sec2_owner_begin(23, MASTER, encoded));
+    CHECK(od_sec2_owner_pending());
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_owner_pending());
+    CHECK(!od_sec2_owner_settle(23, &records, NULL, false).known);
+
+    CASE("the next claimed key cannot wrap below the state tombstone");
+    put_os2s(UINT16_MAX);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_owner_begin(24, MASTER, encoded) && !od_sec2_owner_pending());
+
+    CASE("an incomplete read cannot select a boot row");
+    records.state_status = OD_SECRET_IO;
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).known);
+    records.state_status = OD_SECRET_MISSING;
+    records.key_status = OD_SECRET_UNCERTAIN;
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).known);
+    records.key_status = OD_SECRET_MALFORMED;
+    result = od_sec2_evaluate(&records, NULL, false, &expected);
+    CHECK(result.known && result.state == OD_SEC2_UNCLAIMED && !result.durable);
+}
+
+#ifndef SEC2_CTR_SUITE
+static bool idle = true, io_failure;
+static unsigned puts_count, revocations;
+static uint64_t storage_time;
+static uint32_t link_instance = 7;
+
+uint64_t od_claim_app_now_ms(void) { return storage_time; }
+uint32_t od_claim_app_link_id(bool verify) { CHECK(verify); return link_instance; }
+bool od_hal_secret_idle(void) { return idle; }
+void od_claim_app_revoke(void)
+{
+    ++revocations;
+    od_sec2_disconnect();
+    od_txq_reset();
+}
+
+enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
+{
+    CHECK(idle);
+    if (io_failure) return OD_SECRET_IO;
+    if (!g_secret[id].present) return OD_SECRET_MISSING;
+    return od_hal_secret_read(id, buf, len) ? OD_SECRET_OK : OD_SECRET_MALFORMED;
+}
+
+enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
+{
+    ++puts_count;
+    CHECK(id == OD_HAL_SECRET_KEY);
+    return od_hal_secret_write(id, buf, len) ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
+}
+
+static void test_publication(void)
+{
+    CASE("boot I/O stays blocked until an explicit quiescent pass");
+    fake_reset();
+    g_app_sec = NULL;
+    io_failure = true;
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    struct od_bc_controller boot = {.recheck = true, .recheck_id = 1};
+    od_bc_storage_pump(&boot);
+    CHECK(boot.unresolved && !boot.recheck && od_sec2_boot_uncertain());
+    io_failure = false;
+    od_bc_storage_pump(&boot);
+    CHECK(od_sec2_boot_uncertain());
+    boot.recheck = true;
+    ++boot.recheck_id;
+    od_bc_storage_pump(&boot);
+    CHECK(!boot.unresolved && !od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_UNCLAIMED);
+
+    CASE("storage is fenced through host waits, loss and late completion");
+    for (unsigned i = 0; i < 5; ++i) {
+        struct od_bc_controller c = {0};
+        struct od_bc_snapshot s = {.configured = true, .drawable = true, .draw_max_ms = 60000,
+                                   .cleanup_ms = 60000};
+        struct od_bc_link link = {1, 7};
+        fake_reset();
+        g_app_sec = NULL;
+        CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+        CHECK(od_bc_start(&c, s, link, 0).reason == OD_BC_ELIGIBLE);
+        c.challenge.phase = OD_BC_COMMITTING;
+        CHECK(od_bc_arm(&c, OD_BC_STORAGE, c.generation));
+        c.writer = c.generation;
+        link_instance = 7;
+        storage_time = 100;
+        idle = io_failure = false;
+        revocations = puts_count = 0;
+        if (i == 1) g_secret_fail_after = 0;
+        od_bc_store_owner(&c, MASTER);
+        od_bc_store_owner(&c, MASTER);
+        CHECK(puts_count == 1 && od_sec2_owner_pending());
+        storage_time += 10001;
+        od_bc_storage_pump(&c);
+        CHECK(c.budget.history[0].outcome == OD_BC_PENDING && !revocations);
+        if (i == 2) link_instance++;
+        if (i == 3) {
+            storage_time = 290000;
+            od_bc_tick(&c, storage_time);
+            CHECK(od_bc_close_claim(&c, 1, true, 350000));
+            storage_time = 500000;
+        }
+        idle = true;
+        io_failure = i == 0;
+        od_bc_storage_pump(&c);
+        if (io_failure) {
+            CHECK(c.reconciling && c.writer && od_sec2_owner_pending());
+            od_bc_storage_pump(&c);
+            CHECK(c.unresolved && !c.writer && od_sec2_owner_pending());
+            CHECK(od_bc_take_end(&c).cause == OD_BC_UNRESOLVED);
+            CHECK(od_bc_close_claim(&c, 1, true, ++storage_time));
+            c.recheck = true;
+            c.recheck_id = 1;
+            io_failure = false;
+            od_bc_storage_pump(&c);
+            CHECK(!c.unresolved && !c.recheck);
+        }
+        CHECK(puts_count == 1 && !od_sec2_owner_pending());
+        CHECK(od_sec2_key_is(MASTER) == (i != 1));
+        CHECK(revocations == (i != 1));
+        CHECK(c.budget.history[0].outcome == (i == 1 ? OD_BC_FAILED : OD_BC_DURABLE));
+        CHECK(c.challenge.verification == (i == 4 ? OD_BC_RESERVED : OD_BC_NONE));
+        if (i == 1) CHECK(od_bc_take_end(&c).cause == OD_BC_NO_OWNER);
+    }
+}
+
+#endif
 
 static void test_auth_happy(void)
 {
@@ -1032,238 +1191,6 @@ static void test_enter_dfu(void)
     CHECK(g_hook_calls == 1u && g_hook_cmd == CMD_ENTER_DFU && g_hook_sealed);
 }
 
-/* Kind HOLD (SECURITY_V2 8.9): a verified CONFIRM waits for the accept hold. */
-static void hold_setup(void)
-{
-    setup(false);
-    g_cm.active = true;
-    g_cm.hold = true;
-    g_cm.config_locked = true;
-    g_cm.renders_left = 3u;
-}
-
-static void test_claim_hold(void)
-{
-    struct od_sec2_key_rec k;
-    const uint8_t ok[3] = { 0x00u, (uint8_t)CMD_REBOOT, 0x00u };
-    uint8_t s[2] = { 0x00u, (uint8_t)CMD_SEC_STATUS };
-
-    CASE("HOLD: a valid CONFIRM answers ACCEPT_PENDING and persists nothing");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    CHECK((C.dflags & OD_SEC2_DFLAG_HOLD) != 0u);          /* in the transcript */
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && !g_secret[0].present);
-    CHECK(!od_sec2_session_live(&BLE));
-    CHECK(g_ev[OD_SEC2_EV_ACCEPT] == 1u && g_ev[OD_SEC2_EV_CLAIMED] == 0u);
-    CHECK(send(&BLE, s, 2u) == 1u && f0[3] == OD_SEC2_STATE_CLAIM_PENDING);
-    CHECK((f0[17] & OD_SEC2_DFLAG_HOLD) != 0u);
-
-    CASE("HOLD: the same CONFIRM again, before the hold: ACCEPT_PENDING, no second event");
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ACCEPT_PENDING);
-    live_advance(OD_SEC2_NONCE_TO_CONFIRM_MS + 1000u);     /* the accept window is the app's */
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ACCEPT_PENDING);
-    CHECK(g_ev[OD_SEC2_EV_ACCEPT] == 1u && od_sec2_state() == OD_SEC2_UNCLAIMED);
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 0u);
-
-    CASE("HOLD: the accept hold persists; the repeated CONFIRM collects the reply and the session");
-    CHECK(od_sec2_claim_accept());
-    CHECK(od_sec2_state() == OD_SEC2_CLAIMED && g_ev[OD_SEC2_EV_CLAIMED] == 1u);
-    CHECK(g_rest_syncs == 1u && !od_sec2_session_live(&BLE));
-    CHECK(!od_sec2_claim_accept());                        /* once */
-    CHECK(sec2c_claim_confirm(&C, &BLE) == 0);
-    CHECK(od_sec2_session_live(&BLE));
-    CHECK(od_sec2_os2k_decode(g_secret[0].data, &k) && k.origin == OD_SEC2_ORIGIN_CLAIMED &&
-          memcmp(k.key, C.k_dev, 16u) == 0);
-    CHECK(send_sealed(CMD_REBOOT, NULL, 0u) == 1u && reply_is(ok, 3u));
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ALREADY_CLAIMED);   /* collected once */
-
-    CASE("HOLD: the reply is lost with the link, the key authenticates");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    CHECK(od_sec2_claim_accept());
-    od_sec2_disconnect();
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 0u);
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ALREADY_CLAIMED);
-    memcpy(C.k_dev, C.p_knew, 16u);
-    CHECK(sec2c_auth(&C, &BLE) == 0);
-
-    CASE("HOLD: only the claiming connection collects");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    CHECK(od_sec2_claim_accept());
-    CHECK(sec2c_claim_confirm(&C, &BLE2) == OD_SEC_ERR_ALREADY_CLAIMED);
-    CHECK(sec2c_claim_confirm(&C, &BLE) == 0);
-
-    CASE("HOLD: the window closes without a hold: a failed claim, counted, nothing stored");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    od_sec2_claim_accept_expired();
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u && od_sec2_state() == OD_SEC2_UNCLAIMED);
-    CHECK(!g_secret[0].present && !od_sec2_claim_accept());
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_BAD_STATE);
-    od_sec2_claim_accept_expired();                        /* nothing waiting: nothing happens */
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u);
-
-    CASE("HOLD: a disconnect while waiting is a failed claim");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    od_sec2_disconnect();
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u && !od_sec2_claim_accept());
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
-
-    CASE("HOLD: the third pending claim that fails answers nothing more: ATTEMPTS_EXHAUSTED");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    od_sec2_claim_accept_expired();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    od_sec2_claim_accept_expired();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    CHECK(g_cm.renders_left == 0u && g_ev[OD_SEC2_EV_EXHAUSTED] == 0u);
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_ACCEPT_PENDING);   /* still collectable */
-    od_sec2_claim_accept_expired();
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 3u && g_ev[OD_SEC2_EV_EXHAUSTED] == 1u);
-
-    CASE("HOLD: a wrong tag is AUTH_FAILED before any wait; a wrong tag while waiting ends the claim");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, true) == OD_SEC_ERR_AUTH_FAILED);
-    CHECK(g_ev[OD_SEC2_EV_ACCEPT] == 0u);
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    C.p_tag[3] ^= 1u;
-    CHECK(sec2c_claim_confirm(&C, &BLE) == OD_SEC_ERR_AUTH_FAILED);
-    CHECK(!od_sec2_claim_accept() && od_sec2_state() == OD_SEC2_UNCLAIMED);
-
-    CASE("HOLD: a storage failure at the accept hold discards the claim");
-    hold_setup();
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ACCEPT_PENDING);
-    g_secret_fail_after = 0;
-    CHECK(!od_sec2_claim_accept());
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && g_ev[OD_SEC2_EV_DISCARDED] == 1u);
-
-    CASE("HOLD armed, outside claim mode: SEC_STATUS carries the bit, a claimed device never");
-    setup(false);
-    g_cm.hold = true;
-    CHECK(send(&BLE, s, 2u) == 1u && (f0[17] & OD_SEC2_DFLAG_HOLD) != 0u);
-    g_cm.hold = false;
-    CHECK(send(&BLE, s, 2u) == 1u && (f0[17] & OD_SEC2_DFLAG_HOLD) == 0u);
-
-    CASE("the other kinds are unchanged: CONFIRM persists at once");
-    setup(false);
-    g_cm.active = true;
-    g_cm.renders_left = 3u;
-    CHECK(sec2c_claim(&C, &BLE, false) == 0);
-    CHECK((C.dflags & OD_SEC2_DFLAG_HOLD) == 0u && g_ev[OD_SEC2_EV_ACCEPT] == 0u);
-}
-
-static void test_claim(void)
-{
-    struct od_sec2_key_rec k;
-    struct od_sec2_state_rec st;
-    const uint8_t ok[3] = { 0x00u, (uint8_t)CMD_REBOOT, 0x00u };
-
-    CASE("not in claim mode: NOT_IN_CLAIM_MODE");
-    setup(false);
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_NOT_IN_CLAIM_MODE);
-
-    CASE("claimed: ALREADY_CLAIMED");
-    setup(true);
-    g_cm.active = true;
-    g_cm.renders_left = 3u;
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_ALREADY_CLAIMED);
-
-    CASE("claim happy path");
-    setup(false);
-    g_cm.active = true;
-    g_cm.fresh = true;
-    g_cm.renders_left = 3u;
-    CHECK(sec2c_claim(&C, &BLE, false) == 0);
-    CHECK(od_sec2_state() == OD_SEC2_CLAIMED && od_sec2_session_live(&BLE));
-    CHECK(g_ev[OD_SEC2_EV_CODE] == 1u && g_ev_code == C.code);
-    CHECK(g_ev[OD_SEC2_EV_CLAIMED] == 1u && g_rest_syncs == 1u);
-    CHECK((C.dflags & OD_SEC2_DFLAG_CLAIM_MODE_FRESH) != 0u);
-    CHECK((C.dflags & OD_SEC2_DFLAG_KEY_LEGACY) == 0u);
-    CHECK(od_sec2_os2k_decode(g_secret[0].data, &k) && k.origin == OD_SEC2_ORIGIN_CLAIMED &&
-          k.gen == 1u && memcmp(k.key, C.k_dev, 16u) == 0);
-    CHECK(od_sec2_os2s_decode(g_secret[1].data, &st) && st.key_gen == 1u);
-    CHECK(send_sealed(CMD_REBOOT, NULL, 0u) == 1u && reply_is(ok, 3u));
-
-    CASE("after the claim, the new key authenticates");
-    od_sec2_disconnect();
-    CHECK(sec2c_auth(&C, &BLE) == 0);
-
-    CASE("claim-mode refusal comes back sealed after the claim (C/s in CM)");
-    {
-        const uint8_t fd[3] = { 0xFFu, (uint8_t)CMD_LED_STOP, OD_GATE_CLAIM_MODE };
-        CHECK(send_sealed(CMD_LED_STOP, NULL, 0u) == 1u && reply_is(fd, 3u) && g_hook_calls == 0u);
-    }
-
-    CASE("wrong confirmation tag: AUTH_FAILED, still unclaimed, one render used");
-    setup(false);
-    g_cm.active = true;
-    g_cm.renders_left = 3u;
-    CHECK(sec2c_claim(&C, &BLE, true) == OD_SEC_ERR_AUTH_FAILED);
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && !g_secret[0].present);
-    CHECK(g_ev[OD_SEC2_EV_DISCARDED] == 1u && g_cm.renders_left == 2u);
-
-    CASE("the third failed render answers ATTEMPTS_EXHAUSTED");
-    CHECK(sec2c_claim(&C, &BLE, true) == OD_SEC_ERR_AUTH_FAILED);
-    CHECK(sec2c_claim(&C, &BLE, true) == OD_SEC_ERR_ATTEMPTS_EXHAUSTED);
-    CHECK(g_ev[OD_SEC2_EV_EXHAUSTED] == 1u);
-
-    CASE("storage failure at CONFIRM: STORAGE_ERROR, unclaimed");
-    setup(false);
-    g_cm.active = true;
-    g_cm.renders_left = 3u;
-    g_secret_fail_after = 0;
-    CHECK(sec2c_claim(&C, &BLE, false) == OD_SEC_ERR_STORAGE_ERROR);
-    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
-
-    CASE("NONCE without BEGIN: BAD_STATE; NONCE after 30 s: EXPIRED");
-    setup(false);
-    g_cm.active = true;
-    g_cm.renders_left = 3u;
-    {
-        uint8_t nc[16] = {0}, r[96], b[66];
-        void *key = tp256_new(&b[2]);
-        CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_NONCE, nc, 16u, r, 96u) ==
-              -(int)OD_SEC_ERR_BAD_STATE);
-        b[0] = 2u;
-        b[1] = 20u;
-        CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_BEGIN, b, 66u, r, 96u) == 81);
-        live_advance(OD_SEC2_BEGIN_TO_NONCE_MS + 1u);
-        CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_NONCE, nc, 16u, r, 96u) ==
-              -(int)OD_SEC_ERR_EXPIRED);
-        CHECK(!g_ecdh_live);
-        tp256_free(key);
-    }
-
-    CASE("ABORT and EXIT: empty replies");
-    {
-        uint8_t r[8];
-        CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_ABORT, NULL, 0u, r, 8u) == 0);
-        CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_EXIT, NULL, 0u, r, 8u) == 0);
-        CHECK(g_ev[OD_SEC2_EV_EXIT] == 1u);
-    }
-
-    CASE("claim mode allow-list (unclaimed): FD in plaintext, config writes while FRESH");
-    setup(false);
-    g_cm.active = true;
-    g_cm.fresh = true;
-    g_cm.renders_left = 3u;
-    {
-        uint8_t p[2] = { 0x00u, (uint8_t)CMD_LED_STOP };
-        const uint8_t fd[3] = { 0xFFu, (uint8_t)CMD_LED_STOP, OD_GATE_CLAIM_MODE };
-        CHECK(send(&BLE, p, 2u) == 1u && plain_is(fd, 3u) && g_hook_calls == 0u);
-        p[1] = (uint8_t)CMD_CONFIG_WRITE;
-        CHECK(send(&BLE, p, 2u) == 1u && g_hook_calls == 1u);
-        g_cm.config_locked = true;
-        CHECK(send(&BLE, p, 2u) == 1u && f0[2] == OD_GATE_CLAIM_MODE && g_hook_calls == 0u);
-        p[1] = (uint8_t)CMD_CONFIG_READ;
-        CHECK(send(&BLE, p, 2u) == 1u && g_hook_calls == 1u);
-        p[1] = (uint8_t)CMD_SEC_KEY;
-        CHECK(send(&BLE, p, 2u) == 1u && f0[2] == OD_GATE_CLAIM_MODE);
-    }
-}
-
 #if OD_STORE_SLIDESHOW
 #include "sec2_slideshow_test.inc"
 #endif
@@ -1428,7 +1355,7 @@ static void test_ident_and_klan(void)
  * and the device's own stall never expires a peer's step. */
 static void test_busy_and_stall(void)
 {
-    uint8_t qc[64], tag[16], r[96], b[66];
+    uint8_t qc[64], tag[16];
     void *k;
 
     CASE("HELLO during a display pass: BUSY, nothing pending");
@@ -1472,20 +1399,6 @@ static void test_busy_and_stall(void)
     CHECK(sec2c_auth(&C, &BLE) == 0);
     tp256_free(k);
 
-    CASE("BEGIN during a display pass: BUSY");
-    setup(false);
-    g_cm.active = true;
-    g_cm.renders_left = 3u;
-    k = tp256_new(&b[2]);
-    b[0] = 2u;
-    b[1] = 20u;
-    g_busy = true;
-    CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_BEGIN, b, 66u, r, 96u) ==
-          -(int)OD_SEC_ERR_BUSY);
-    CHECK(g_ev[OD_SEC2_EV_CODE] == 0u);
-    g_busy = false;
-    CHECK(sec2c_xchg(&C, &BLE, CMD_SEC_CLAIM, OD_SEC2_CLAIM_BEGIN, b, 66u, r, 96u) == 81);
-    tp256_free(k);
 
     CASE("a stalled loop does not expire the peer's step");
     setup(true);
@@ -1508,6 +1421,8 @@ static void test_busy_and_stall(void)
     tp256_free(k);
 }
 
+#include "sec2_ble_claim_test.inc"
+
 int main(void)
 {
     test_busy_and_stall();
@@ -1515,6 +1430,8 @@ int main(void)
     test_point_validation();
     test_records();
     test_boot();
+    test_owner_evidence();
+    test_publication();
     test_auth_happy();
     test_auth_failures();
     test_rate_limit();
@@ -1522,14 +1439,13 @@ int main(void)
     test_records_layer();
     test_plaintext_set();
     test_enter_dfu();
-    test_claim();
-    test_claim_hold();
     test_sec_key();
 #if OD_STORE_SLIDESHOW
     test_slideshow_reboot();
     test_slideshow_rotation_with_unusable_record();
 #endif
     test_ident_and_klan();
+    test_ble_claim();
     printf("sec2: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

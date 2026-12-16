@@ -247,6 +247,11 @@ static void test_activity_clock() {
     od_test_millis += 50000;
     check(linkMsSinceOwnerCommand() == 50000, "silence accrues from the last command");
 
+    linkRebaseOwner({OWNER_BLE, 2, 401}, od_test_millis);
+    check(linkMsSinceOwnerCommand() == 50000, "a different BLE epoch cannot rebase this owner");
+    linkRebaseOwner(owner, od_test_millis - 17);
+    check(linkMsSinceOwnerCommand() == 17, "idle age starts at the release timestamp");
+
     // The refresh exclusion. loop() does not run for a refresh's duration while
     // wall-clock time passes, so without the re-stamp at the transition the whole
     // refresh accrues and an engaged client is dropped the instant loop() resumes.

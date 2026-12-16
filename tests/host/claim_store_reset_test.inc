@@ -211,10 +211,70 @@ static void test_store_reset_cuts(void)
     CHECK(repeated);
 }
 
+static void test_owner_publication_cuts(void)
+{
+    CASE("the claimed key survives cuts before state repair and config sync");
+    for (int cut = 0; cut <= 3; ++cut) {
+        struct od_sec2_records records = {0};
+        uint8_t encoded[OD_SEC2_OS2K_LEN];
+        struct od_sec2_key_rec key;
+
+        wipe_device();
+        provision(false, false, 0u, 0xffu);
+        boot(OD_HAL_RESET_SOFTWARE);
+        od_config_store_claim_hold(true);
+        CHECK(od_sec2_owner_begin(7, K1, encoded));
+        CHECK(od_sec2_os2k_decode(encoded, &key));
+        CHECK(key.gen == 1 && key.origin == OD_SEC2_ORIGIN_CLAIMED);
+        CHECK(!od_sec2_owner_begin(8, K1, encoded));
+        CHECK(od_fr_start() == OD_FR_NONE && !od_fr_pending(NULL));
+        CHECK(!od_sec2_os2s_put(0, 1));
+        od_sec2_disconnect();
+        CHECK(od_sec2_owner_pending());
+        g_mut = 0;
+        g_cut_at = cut;
+        (void)od_hal_secret_write(OD_HAL_SECRET_KEY, encoded, sizeof encoded);
+        memset(encoded, 0, sizeof encoded);
+        records.key_status = OD_SECRET_IO;
+        CHECK(!od_sec2_owner_settle(7, &records, NULL, false).known);
+        CHECK(od_sec2_owner_pending());
+        records.key_status = od_hal_secret_read(OD_HAL_SECRET_KEY, records.key, sizeof records.key)
+                             ? OD_SECRET_OK : OD_SECRET_MISSING;
+        CHECK(od_hal_secret_read(OD_HAL_SECRET_STATE, records.state, sizeof records.state));
+        CHECK(!od_sec2_owner_settle(8, &records, NULL, false).known);
+        CHECK(od_sec2_owner_pending());
+        struct od_sec2_evidence result = od_sec2_owner_settle(7, &records, NULL, false);
+        CHECK(result.known && result.durable == (cut != 0));
+        CHECK(!od_sec2_owner_pending() && od_sec2_key_is(K1) == (cut != 0));
+        CHECK(!od_sec2_owner_settle(7, &records, NULL, false).known);
+        CHECK(g_dead == (cut < 3));
+        if (!g_dead) {
+            CHECK(g_parsed.reserved[0] == OD_SEC27_AT_REST_SEC2);
+            od_config_store_hold_writes(true);
+            CHECK(od_config_store_save_rest(s_ws, sizeof s_ws, encoded, sizeof encoded) == OD_CONFIG_STORE_BUSY);
+            od_config_store_hold_writes(false);
+            CHECK(od_config_store_save(s_ws, sizeof s_ws, encoded, sizeof encoded) == OD_CONFIG_STORE_BUSY);
+        }
+        od_config_store_claim_hold(false);
+        if (g_dead) g_st = g_cut_snap;
+        g_dead = false;
+        g_cut_at = -1;
+        boot(OD_HAL_RESET_POWER_ON);
+        CHECK(!od_sec2_owner_pending());
+        CHECK(od_sec2_state() == (cut ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED));
+        CHECK(od_sec2_key_is(K1) == (cut != 0));
+        if (cut) {
+            CHECK(g_parsed.reserved[0] == OD_SEC27_AT_REST_SEC2);
+            CHECK(!od_sec2_owner_begin(8, K1, encoded));
+        }
+    }
+}
+
 static void run_store_reset_tests(void)
 {
     test_store_reset_fixed_only();
     test_store_reset_failures();
     test_store_reset_cuts();
+    test_owner_publication_cuts();
     printf("claim_store_reset: %u checks, %u failures\n", g_checks, g_failures);
 }

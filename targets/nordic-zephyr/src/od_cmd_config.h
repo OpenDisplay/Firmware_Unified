@@ -7,9 +7,13 @@
 #ifndef OD_CMD_CONFIG_H
 #define OD_CMD_CONFIG_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+bool od_cmd_config_active(void);
 
 /* Drop any chunked write in progress. Consumer/main context only. */
 void od_cmd_config_reset(void);

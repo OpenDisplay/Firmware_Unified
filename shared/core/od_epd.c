@@ -1602,6 +1602,35 @@ int od_epd_sleep(od_epd_t *e)
 }
 
 #if OD_EPD_WITH_ASYNC
+bool od_epd_async_timing(od_epd_t *e, uint32_t *mandatory_ms, uint32_t *drain_ms)
+{
+    uint32_t total = e->desc->busy_usable ? 0 : OD_EPD_RESET_SETTLE_MS;
+    uint32_t longest = 0;
+    for (unsigned sleep = 0; sleep < 2; ++sleep) {
+        if (sleep && !e->desc->sleep_seq_len) break;
+        if ((sleep ? prepare_sleep(e) : od_epd_check_pass(e, 0)) != OD_OK) return false;
+        const uint16_t len = sleep ? e->desc->sleep_seq_len : e->active.seq_len;
+        for (uint16_t i = 0; i < len;) {
+            step_t st;
+            if (step_decode(e, i, &st) != OD_OK) return false;
+            i = (uint16_t)(i + st.size);
+            if (st.n) continue;
+            if (st.esc == OD_EPD_SEQ_END) break;
+            uint32_t wait = 0;
+            if (st.esc == OD_EPD_ESC_DELAY)
+                wait = st.a[0] | ((uint32_t)st.a[1] << 8);
+            if (st.esc == OD_EPD_ESC_BUSY && !e->desc->busy_usable)
+                wait = e->desc->busy_fixed_delay_ms ? e->desc->busy_fixed_delay_ms :
+                                                     e->desc->busy_timeout_ms;
+            total += wait;
+            if (wait > longest) longest = wait;
+        }
+    }
+    *mandatory_ms = total;
+    *drain_ms = e->desc->busy_usable ? 0 : longest;
+    return true;
+}
+
 static int async_run(od_epd_t *e)
 {
     int rc = run_sequence(e);

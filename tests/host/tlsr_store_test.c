@@ -312,6 +312,51 @@ static void mac_slot(void)
     CHECK(!od_hal_secret_read(OD_HAL_SECRET_KEY, got, sizeof key));
 }
 
+static void secret_evidence(void)
+{
+    uint8_t key[28] = {1}, got[28], state[16] = {2}, marker[12] = {3}, mac[6] = {4};
+    const enum od_hal_secret_id id = OD_HAL_SECRET_KEY;
+    struct od_tlsr_store stale;
+    uint8_t header[OD_TLSR_STORE_HDR];
+
+    fake_flash_reset();
+    reboot();
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_STATE, state, sizeof state));
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, marker, sizeof marker));
+    CHECK(od_tlsr_store_mac_write(mac));
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_MISSING);
+    for (unsigned i = 0; i < 2; ++i) {
+        stale = s_sec;
+        key[0]++;
+        CHECK(od_hal_secret_put(id, key, sizeof key) == OD_SECRET_OK);
+        s_sec = stale;
+        CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_OK);
+        CHECK(s_sec.cur != stale.cur && memcmp(got, key, sizeof got) == 0);
+    }
+    CHECK(od_hal_secret_lookup(id, got, sizeof got - 1) == OD_SECRET_MALFORMED);
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_STATE, got, sizeof state) == OD_SECRET_OK);
+    CHECK(memcmp(got, state, sizeof state) == 0);
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_MARKER, got, sizeof marker) == OD_SECRET_OK);
+    CHECK(memcmp(got, marker, sizeof marker) == 0);
+    CHECK(od_tlsr_store_mac_read(got) && memcmp(got, mac, sizeof mac) == 0);
+
+    uint8_t *latest = &fake_flash[s_sec.bank[s_sec.cur]];
+    memcpy(header, latest, sizeof header);
+    memset(latest + 8, 0xff, 8);
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
+    CHECK(od_hal_secret_put(id, key, sizeof key) == OD_SECRET_IO);
+    memcpy(latest, header, sizeof header);
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_OK);
+    CHECK(memcmp(got, key, sizeof got) == 0);
+    fake_flash_supply_low = true;
+    CHECK(od_hal_secret_put(id, key, sizeof key) == OD_SECRET_UNCERTAIN);
+    fake_flash_supply_low = false;
+    latest[OD_TLSR_STORE_HDR + 1] ^= 1;
+    CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
+}
+
 int main(void)
 {
     long w, e, p;
@@ -328,6 +373,7 @@ int main(void)
     secrets();
     low_supply();
     mac_slot();
+    secret_evidence();
     printf("tlsr_store: power cut at each of %ld write, %ld erase, %ld purge operations\n", w + 1,
            e + 1, p + 1);
     printf("tlsr_store: %u checks, %u failures\n", g_checks, g_failures);

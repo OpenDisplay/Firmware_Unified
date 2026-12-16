@@ -43,11 +43,6 @@ void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0, 8u); }
 uint8_t od_sec2_app_dflags(void) { return 0u; }
 const struct SecurityConfig *od_sec2_app_security(void) { return NULL; }
 void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { memset(out, 0, sizeof *out); }
-void od_sec2_app_claim_event(enum od_sec2_claim_event ev, uint32_t arg)
-{
-    (void)arg;
-    g_disconnected |= ev == OD_SEC2_EV_DISCONNECTED;
-}
 bool od_sec2_app_scrub(void) { return false; }
 void od_sec2_app_rest_sync(void) { }
 
@@ -56,6 +51,16 @@ bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
     (void)origin; (void)tag;
     return !g_disconnected;
 }
+
+static void disconnect_ble(void)
+{
+    CHECK(od_hal_radio_tag_is_live(OD_ORIGIN_BLE, 1u));
+    g_ecdh_live = true;
+    g_disconnected = true;
+    od_sec2_disconnect();
+    CHECK(!od_hal_radio_tag_is_live(OD_ORIGIN_BLE, 1u) && !g_ecdh_live);
+}
+
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
                                    const uint8_t *frame, uint16_t len)
 {
@@ -706,8 +711,7 @@ static void test_hold_and_invalidate(void)
     CHECK(od_action_service(2000u) == 100u);
     CHECK(cmd(od_cmd_app_action_fire, &id, 1u) == OD_CMD_OK);
     CHECK(g_rep_n == 3u && g_rep[0] == RESP_ACK && g_rep[2] == id);
-    od_sec2_disconnect();
-    CHECK(g_disconnected);
+    disconnect_ble();
     CHECK(od_action_service(2100u) == 0u && g_led == 2u);
     (void)od_action_service(2100u);
     CHECK(g_led == 3u && od_action_stats()->last_trigger == OD_TRIG_HOST);
@@ -1022,8 +1026,8 @@ static void test_timer_slot(void)
     (void)od_action_service(2u * MINUTE_MS);
     CHECK(g_slot == 1u && g_queued && od_action_busy());
     g_disconnected = false;
-    od_sec2_disconnect();
-    CHECK(g_disconnected && g_queued);
+    disconnect_ble();
+    CHECK(g_queued);
     g_queued = false;
     g_refreshing = true;
     (void)od_action_service(4u * MINUTE_MS);

@@ -876,3 +876,29 @@ uint32_t od_xfer_app_now_ms(void)
 {
     return od_hal_uptime_ms();
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *busy = s_spi_raw_open || s_boot_pending || od_display_active();
+    *native = false;
+    bufs->row = s_boot_row;
+    bufs->row_len = sizeof s_boot_row;
+    return config();
+}
+
+void od_claim_app_screen_lock(bool acquire)
+{
+    od_tlsr_hal_render_mark(acquire);
+}
+#endif
+
+#if OD_EPD_WITH_ASYNC
+bool od_epd_async_release_cs(void)
+{
+    pin_set(s_cs, true);
+    return true;
+}
+#endif

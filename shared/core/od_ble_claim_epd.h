@@ -1,0 +1,43 @@
+#ifndef OD_BLE_CLAIM_EPD_H
+#define OD_BLE_CLAIM_EPD_H
+
+#include "od_ble_claim_panel.h"
+#include "od_epd.h"
+#include "od_boot_screen.h"
+#include "od_ble_claim.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if OD_CLAIM_NATIVE_PANEL
+bool od_claim_epd_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code,
+                        uint64_t deadline);
+bool od_claim_epd_poll(uint64_t generation, enum od_bc_panel_job job, bool *ok, uint64_t *at);
+bool od_claim_epd_drain(uint64_t generation, enum od_bc_panel_job job, bool cancel);
+#endif
+
+/* Called on the service loop while admission owns the configuration. */
+void od_claim_app_panel_snapshot(struct od_bc_snapshot *snapshot);
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native);
+od_epd_t *od_claim_app_select(const struct DisplayConfig *display);
+bool od_claim_app_power_up(const struct DisplayConfig *display);
+void od_claim_app_power_down(void);
+void od_claim_app_screen_lock(bool acquire);
+
+/* The target binds the reserved descriptor, bus and renderer, with mode
+ * selected. NULL means nothing started. Emit one bounded chunk per call,
+ * ending on a bus-safe boundary. The renderer owns the plane layout. */
+od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code);
+enum od_claim_chunk { OD_CLAIM_MORE, OD_CLAIM_NEXT_PLANE, OD_CLAIM_END_PASS, OD_CLAIM_IO_ERROR };
+enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass);
+
+/* Poll for physical completion and retirement, including isolation on abort.
+ * Only return true once no DMA, callback or waveform can outlive this job.
+ * On normal completion supply the actual physical timestamp and outcome. */
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

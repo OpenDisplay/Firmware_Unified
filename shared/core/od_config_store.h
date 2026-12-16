@@ -128,6 +128,12 @@ void od_config_store_app_unlock(void);
  * exactly the span of a pass, which streams its sequence from the medium and pauses at the image
  * marker while the frame arrives. */
 void od_config_store_hold_writes(bool held);
+/* Independent of the pass lock, spanning the gaps between claim draws. */
+void od_config_store_claim_hold(bool held);
+/* Only for SEC2 at-rest repair after durable publication. Keep the claim
+ * hold on competing writers and honor an active display pass. */
+enum od_config_store_result od_config_store_save_rest(void *workspace, uint32_t workspace_cap,
+                                                      const uint8_t *payload, uint32_t len);
 
 /* The config-write NACK data byte ([FF][41|42][err][00]) for the most recent failed save, read
  * once (the call clears it):

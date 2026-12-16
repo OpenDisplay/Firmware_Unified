@@ -18,7 +18,7 @@ size_t nvm3_fake_last_write_len;
 unsigned nvm3_fake_writes;
 unsigned nvm3_fake_deletes;
 
-nvm3_fake_object_t nvm3_fake_config;
+nvm3_fake_object_t nvm3_fake_config, nvm3_fake_key;
 static nvm3_fake_object_t s_recovery, s_purge;
 static uint32_t s_purge_writes;
 
@@ -27,6 +27,9 @@ static uint32_t s_purge_writes;
 
 static nvm3_fake_object_t *object_at(nvm3_ObjectKey_t key)
 {
+    if (key == 0x0F4410u) {
+        return &nvm3_fake_key;
+    }
     if (key == 0x0F4401u) {
         return &nvm3_fake_config;
     }
@@ -54,6 +57,7 @@ void nvm3_fake_reset(void)
     nvm3_fake_last_write_len = 0u;
     nvm3_fake_writes = 0u;
     nvm3_fake_deletes = 0u;
+    memset(&nvm3_fake_key, 0, sizeof nvm3_fake_key);
     memset(&nvm3_fake_config, 0, sizeof nvm3_fake_config);
     memset(&s_recovery, 0, sizeof s_recovery);
     memset(&s_purge, 0, sizeof s_purge);
@@ -133,6 +137,11 @@ sl_status_t nvm3_getObjectInfo(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
     *type = object->type;
     *len = object->len;
     return SL_STATUS_OK;
+}
+
+sl_status_t nvm3_readData(nvm3_Handle_t *h, nvm3_ObjectKey_t key, void *value, size_t len)
+{
+    return nvm3_readPartialData(h, key, value, 0, len);
 }
 
 sl_status_t nvm3_readPartialData(nvm3_Handle_t *h, nvm3_ObjectKey_t key,

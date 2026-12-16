@@ -15,24 +15,31 @@
 
 #include "od_hal_reset.h"
 #include "od_hal_time.h"
+#include "od_claim_app.h"
 
 #include <math.h>
 #include <string.h>
 
 /* ---- time: the 16 MHz system timer, extended past its 268 s wrap ---- */
 
-static uint32_t s_last_tick, s_ms, s_rem_ticks;
+static uint32_t s_last_tick, s_rem_ticks;
+static uint64_t s_ms;
 
-uint32_t od_hal_uptime_ms(void)
+uint64_t od_claim_app_now_ms(void)
 {
     uint32_t now = clock_time();
-    uint32_t d = now - s_last_tick;
+    uint64_t d = (uint32_t)(now - s_last_tick);
 
     s_last_tick = now;
     d += s_rem_ticks;
     s_ms += d / (1000u * sys_tick_per_us);
     s_rem_ticks = d % (1000u * sys_tick_per_us);
     return s_ms;
+}
+
+uint32_t od_hal_uptime_ms(void)
+{
+    return (uint32_t)od_claim_app_now_ms();
 }
 
 void od_hal_delay_us(uint32_t us)

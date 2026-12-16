@@ -250,3 +250,21 @@ bool od_epd_shim_raw_reset(uint8_t hold_ms)
 {
     return s_epd.reset(hold_ms) == BBEP_SUCCESS;
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+
+od_epd_t *od_claim_app_select(const DisplayConfig *d)
+{
+    if (s_in_pass || !od_epd_shim_available(d) ||
+        s_epd.setPanelType(d->instance_number) != BBEP_SUCCESS ||
+        s_epd.selectModeIndex(0) != BBEP_SUCCESS) return nullptr;
+    s_epd.setRotation((int)d->rotation * 90);
+    return s_epd.selected();
+}
+
+void od_claim_bg22_init(const DisplayConfig *d)
+{
+    s_epd.initIO(d->dc_pin, d->reset_pin, d->busy_pin, d->cs_pin, d->data_pin, d->clk_pin, 0);
+}
+#endif

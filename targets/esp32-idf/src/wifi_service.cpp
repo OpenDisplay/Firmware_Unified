@@ -1379,7 +1379,18 @@ void initWiFi(bool waitForConnection) {
     }
 }
 
+// Invalidate the one LAN parser and its privileges locally. Socket teardown
+// may wait on a peer, so keep it out of the ownership transition.
+static bool s_revoked;
+void wifiLanRevoke(void) {
+    wifiServerConnected = false;
+    tcpReceiveBufferPos = 0;
+    s_lanEpoch = 0;
+    s_revoked = true;
+}
+
 void wifiLanDropOwnedSocket(void) {
+    s_revoked = false;
     // The LAN arm of abortToKnownState()'s step 10. It exists as its own seam
     // because tlsCloseSession() is file-static, so session_guard.cpp cannot reach
     // the pieces directly.
@@ -1479,6 +1490,10 @@ static int lanReadIntoBuffer(void) {
 }
 
 void wifiLanReapClosedSession(void) {
+    if (s_revoked) {
+        wifiLanDropOwnedSocket();
+        return;
+    }
     // Notice a peer-closed socket EARLY in the pass, so the deferred cleanup that
     // this raises releases the token before handleWiFiServer()'s accept runs later
     // in the same pass. See the call site in loop() for why "early" is the whole
@@ -1588,6 +1603,7 @@ static bool lanFrameBuffered(void) {
 }
 
 void handleWiFiServer() {
+    if (s_revoked) return;
     // Execute a queued roam (RSSI dropped below OD_LAN_ROAM_RSSI_THRESHOLD) before any
     // other work; it self-gates on idle, so this is a no-op mid-transfer.
     serviceLanRoam();

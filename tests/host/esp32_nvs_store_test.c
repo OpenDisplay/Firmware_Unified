@@ -26,7 +26,13 @@ static bool default_writable;
 static unsigned default_inits, default_erases;
 
 bool od_partition_esp_nvs_writable(void) { return default_writable; }
-esp_err_t nvs_flash_init(void) { return ++default_inits == 1 ? ESP_ERR_NVS_NO_FREE_PAGES : ESP_OK; }
+esp_err_t nvs_flash_init(void)
+{
+    ++default_inits;
+    if (default_inits == 1) return ESP_ERR_NVS_NO_FREE_PAGES;
+    if (default_inits == 2) return ESP_ERR_NVS_NEW_VERSION_FOUND;
+    return ESP_OK;
+}
 esp_err_t nvs_flash_erase(void) { ++default_erases; return ESP_OK; }
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "NVS"; }
 esp_err_t nvs_open(const char *name, enum nvs_open_mode_t mode, nvs_handle_t *handle)
@@ -132,8 +138,10 @@ int main(void)
     assert(od_hal_nvs_init() == OD_HAL_NVS_EIO);
     assert(default_inits == 0u && default_erases == 0u);
     default_writable = true;
+    assert(od_hal_nvs_init() == OD_HAL_NVS_EIO);
+    assert(od_hal_nvs_init() == OD_HAL_NVS_EIO);
     assert(od_hal_nvs_init() == OD_HAL_NVS_OK);
-    assert(default_inits == 2u && default_erases == 1u);
+    assert(default_inits == 3u && default_erases == 0u);
 
     uint8_t preference[43], cursor[21], got[44];
     memset(preference, 0xa5, sizeof preference);

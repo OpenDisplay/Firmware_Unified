@@ -1,4 +1,5 @@
 #include "od_tlsr_sdk.h"
+#include "od_claim_app.h"
 
 #include "od_tlsr_ble.h"
 
@@ -128,6 +129,7 @@ static struct {
     uint32_t epoch;           /* od_reply_t tag of the current link; 0 = none */
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
+    uint32_t rx_epoch;  /* teardown empties the whole ring before another link can enqueue */
     uint16_t rx_len[RXQ_SLOTS];
     uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
     uint32_t rx_dropped;
@@ -206,6 +208,7 @@ static int od_write_cb(void *p)
         s.rx_dropped++;
         return 0;
     }
+    if (!s.rx_count) s.rx_epoch = s.epoch;
     slot = (uint8_t)((s.rx_head + s.rx_count) % RXQ_SLOTS);
     memcpy(s.rx[slot], &req->value, len);
     s.rx_len[slot] = len;
@@ -214,8 +217,11 @@ static int od_write_cb(void *p)
     return 0;
 }
 
+static const struct od_bc_controller *s_claim_reservation;
+
 static int ota_write_cb(void *p)
 {
+    if (s_claim_reservation) return 0;
     rf_packet_att_write_t *req = (rf_packet_att_write_t *)p;
     uint16_t len = (uint16_t)(req->l2capLen - 3u);
     uint8_t n;
@@ -279,6 +285,12 @@ static void on_terminate(u8 e, u8 *p, int n)
 }
 
 /* ---- od_hal_radio ---- */
+
+uint32_t od_claim_app_link_id(bool verify)
+{
+    (void)verify;
+    return s.connected ? s.epoch : 0u;
+}
 
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
@@ -491,7 +503,7 @@ static void drain_rx(void)
             return;
         }
         rp.origin = OD_ORIGIN_BLE;
-        rp.tag = s.epoch;
+        rp.tag = s.rx_epoch;
         outcome = od_dispatch_frame(&rp, od_span_make(s.rx[s.rx_head], s.rx_len[s.rx_head]));
         od_core_frame_done(&rp, outcome);
         if (outcome == OD_FRAME_DEFERRED) {
@@ -584,7 +596,41 @@ bool od_tlsr_ble_idle(void)
            ota != OD_TLSR_OTA_INSTALLING;
 }
 
+bool od_tlsr_ble_claim_reserved(void)
+{
+    return s_claim_reservation != NULL;
+}
+
+bool od_claim_app_update_hold(bool acquire)
+{
+    /* ATT callbacks and admission run serially on the same superloop. */
+    return !acquire || od_tlsr_ota_state() == OD_TLSR_OTA_IDLE ||
+           od_tlsr_ota_state() == OD_TLSR_OTA_FAILED;
+}
+
+bool od_claim_app_teardown_pending(void)
+{
+    return s.closed_pending || s.ota_reply_len != 0u || !od_claim_app_update_hold(true);
+}
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+    s_claim_reservation = controller;
+}
+
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+    return s_claim_reservation == controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+    /* No local connection timeout. */
+    (void)instance;
+    (void)released;
+}
+
 void od_tlsr_ble_power(bool app_idle)
 {
-    pm_set(app_idle && od_tlsr_ble_idle());
+    pm_set(!s_claim_reservation && app_idle && od_tlsr_ble_idle());
 }

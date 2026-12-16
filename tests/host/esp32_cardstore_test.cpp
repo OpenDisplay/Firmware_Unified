@@ -62,6 +62,8 @@
 #include "od_xfer.h"
 #include "od_zlib_pump.h"
 #include "session_guard.h"
+#include "od_claim_app.h"
+#include "od_rxq.h"
 #include "touch_input.h"
 #include "wake_action.h"
 
@@ -3057,11 +3059,45 @@ void *operator new(size_t size, const std::nothrow_t &) noexcept
     }
 }
 
+#if OD_CAP_BLE_CLAIM
+static bool lan_revoked;
+void wifiLanRevoke() { lan_revoked = true; }
+
+static void claim_revoke()
+{
+    const uint8_t data[] = {0, CMD_REBOOT};
+    for (uint8_t transport : {OWNER_BLE, OWNER_LAN}) {
+        const LinkId owner = {transport, 2u, linkNextEpoch()};
+        assert(linkClaim(owner));
+        const bool lan = transport == OWNER_LAN;
+        const od_reply_t rp = {lan ? OD_ORIGIN_LAN_TLS : OD_ORIGIN_BLE, linkIdWord(owner)};
+        for (unsigned i = 1; i < OD_RXQ_SLOTS; ++i)
+            assert(od_rxq_push(data, sizeof data, rp.tag));
+        for (unsigned i = 1; i < OD_TXQ_SLOTS; ++i) {
+            od_tx_reservation_t r;
+            assert(od_txq_reserve(1, &r) == OD_TXQ_OK);
+            assert(od_txq_commit(&r, &rp, data, sizeof data) == OD_TXQ_OK);
+            od_txq_release(&r);
+        }
+        assert(od_txq_depth() == OD_TXQ_SLOTS - 1 && od_rxq_depth() == OD_RXQ_SLOTS - 1);
+        const uint32_t before = now_ms;
+        od_claim_app_revoke();
+        assert(now_ms == before && lan_revoked == lan);
+        assert(!od_rxq_pending() && !od_txq_depth() && !od_txq_reserved());
+        assert(linkIsOwnerWord(rp.tag) == !lan);
+        if (!lan) linkRelease(owner);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
     const std::string test = argv[1];
     if (test == "list") list();
+#if OD_CAP_BLE_CLAIM
+    else if (test == "claim_revoke") claim_revoke();
+#endif
 #if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
     else if (test == "raw" || test == "sd") production_owner(test == "sd");
 #endif
@@ -3312,7 +3348,13 @@ od_txq_status_t od_reply_or_drop(od_tx_reservation_t *r, const od_reply_t *rp,
 BleTransport ble;
 bool BleTransport::instanceLive(uint16_t, uint16_t) const { return false; }
 bool BleTransport::disconnect(uint16_t, uint16_t) { std::abort(); }
-void wifiLanDropOwnedSocket() { std::abort(); }
+void wifiLanDropOwnedSocket()
+{
+#if OD_CAP_BLE_CLAIM
+    if (lan_revoked) { now_ms += 60000; return; }
+#endif
+    std::abort();
+}
 void opendisplay_display_spi_raw_close() {}
 void touchForceResume() {}
 void od_core_reset()

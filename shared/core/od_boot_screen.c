@@ -161,6 +161,58 @@ static uint16_t bootTextWidth(const char* s, uint8_t scale) {
     return (!s || scale == 0) ? 0 : (uint16_t)(strlen(s) * 6U * scale);
 }
 
+static const uint8_t kSchemeWhiteValue[] = {
+    0xFF,  // 0: OD_COLOR_SCHEME_MONO — 1bpp, bit 1 = white
+    0xFF,  // 1: OD_COLOR_SCHEME_BWR — 1bpp bitplane, all-ones = white plane
+    0xFF,  // 2: OD_COLOR_SCHEME_BWY — 1bpp bitplane
+    0x55,  // 3: OD_COLOR_SCHEME_BWRY — 2bpp, code 01b per pixel = white
+    0x11,  // 4: OD_COLOR_SCHEME_BWGBRY — 4bpp Spectra6, nibble 1 = white
+    0xFF,  // 5: OD_COLOR_SCHEME_GRAY4 — 2bpp gray, code 11b per pixel = white
+    0xFF,  // 6: OD_COLOR_SCHEME_GRAY16 — 4bpp Seeed 16-gray, nibble 15 = white
+    0xFF,  // 7: OD_COLOR_SCHEME_SEVEN_COLOR — currently rendered as a mono stub
+};
+
+unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job,
+                           uint32_t code, uint16_t y, const struct od_boot_bufs *bufs)
+{
+    if (!cfg || !cfg->display_count || !bufs || !bufs->row) return 0;
+    const uint16_t w = cfg->displays[0].pixel_width, h = cfg->displays[0].pixel_height;
+    const uint8_t scheme = cfg->displays[0].color_scheme, rot = cfg->displays[0].rotation;
+    if (scheme >= sizeof kSchemeWhiteValue) return 0;
+    unsigned bits = od_boot_app_bits_per_pixel(scheme);
+    if (bits != 1 && bits != 2 && bits != 4) return 0;
+    const unsigned pitch = (w * bits + 7) / 8;
+    const uint16_t width = rot & 1 ? h : w, height = rot & 1 ? w : h;
+    if (pitch > bufs->row_len || y >= h || rot > 3 || width < 66 || height < 9 ||
+        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return 0;
+    uint8_t white = scheme == OD_COLOR_SCHEME_SEVEN_COLOR && bits == 4 ? 0x11 : kSchemeWhiteValue[scheme];
+    memset(bufs->row, white, pitch);
+    if (job == OD_BC_CLEAR) return pitch;
+    char digits[] = "000 000";
+    const char *text = "OpenDisplay";
+    if (job == OD_BC_CODE) {
+        for (int i = 6; i >= 0; --i) {
+            if (i == 3) continue;
+            digits[i] = (char)('0' + code % 10);
+            code /= 10;
+        }
+        text = digits;
+    }
+    unsigned scale = width / bootTextWidth(text, 1);
+    if (scale > height / 9u) scale = height / 9u;
+    if (scale > 32) scale = 32;
+    const uint16_t left = (width - bootTextWidth(text, scale)) / 2;
+    const uint16_t top = (height - 7 * scale) / 2;
+    for (uint16_t x = 0; x < w; ++x) {
+        uint16_t lx = rot & 1 ? y : x, ly = rot & 1 ? x : y;
+        if (rot >= 2) lx = width - 1 - lx;
+        if (rot == 1 || rot == 2) ly = height - 1 - ly;
+        if (bootTextPixelBlack(lx, ly, left, top, text, scale, width, -1))
+            setBootPixelBlack(bufs->row, x, pitch, bits, scheme);
+    }
+    return pitch;
+}
+
 static int bootLineStep(int scale) {
     return scale * 10;
 }
@@ -407,17 +459,6 @@ static void makeGray4PlaneRow(uint8_t *planeRow, const uint8_t* row2bpp,
         if ((code >> bitSel) & 0x01) planeRow[x >> 3] |= (uint8_t)(0x80 >> (x & 7));
     }
 }
-
-static const uint8_t kSchemeWhiteValue[] = {
-    0xFF,  // 0: OD_COLOR_SCHEME_MONO — 1bpp, bit 1 = white
-    0xFF,  // 1: OD_COLOR_SCHEME_BWR — 1bpp bitplane, all-ones = white plane
-    0xFF,  // 2: OD_COLOR_SCHEME_BWY — 1bpp bitplane
-    0x55,  // 3: OD_COLOR_SCHEME_BWRY — 2bpp, code 01b per pixel = white
-    0x11,  // 4: OD_COLOR_SCHEME_BWGBRY — 4bpp Spectra6, nibble 1 = white
-    0xFF,  // 5: OD_COLOR_SCHEME_GRAY4 — 2bpp gray, code 11b per pixel = white
-    0xFF,  // 6: OD_COLOR_SCHEME_GRAY16 — 4bpp Seeed 16-gray, nibble 15 = white
-    0xFF,  // 7: OD_COLOR_SCHEME_SEVEN_COLOR — currently rendered as a mono stub
-};
 
 // Spectra 6 footer swatches: palette order black/white/yellow/red/blue/green →
 // firmware nibbles 0,1,2,3,5,6 (4 unused). Same as py-opendisplay BWGBRY_MAP.

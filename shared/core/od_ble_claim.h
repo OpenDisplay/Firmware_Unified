@@ -91,6 +91,7 @@ struct od_bc_check {
     uint32_t transaction;
     uint16_t submission;
     enum od_bc_kind kind;
+    unsigned attempt;
 };
 struct od_bc_result {
     struct od_bc_check check;
@@ -102,16 +103,15 @@ struct od_bc_result {
 enum { OD_BC_SHARE_BYTES = 65, OD_BC_CONFIRM_BYTES = 32, OD_BC_COMMIT_BYTES = 34,
        OD_BC_CHUNK_BYTES = 10, OD_BC_BUFFER_BYTES = 82 };
 struct od_bc_challenge {
-    uint64_t admitted, storage_until, verify_at, cleanup_until, progress;
+    uint64_t admitted, verify_at, cleanup_until, progress;
     uint32_t transaction;
     unsigned cleanup_ms, used;
     enum od_bc_verify verification;
     enum od_bc_kind expected;
     bool lost, overlap, cleaned, durable, validating;
     struct od_bc_end end;
-    /* Decoded share, confirmation or commit. The integration adapter must
-     * lease the same scratch to SEC2 when claim reception ends. */
-    uint8_t partial[OD_BC_BUFFER_BYTES];
+    /* Bind the SEC2 body after admission and detach before verification. */
+    uint8_t *partial;
     enum od_bc_phase phase;
     unsigned attempts;
     uint64_t entry_until, exchange_start;
@@ -123,10 +123,19 @@ struct od_bc_controller {
     uint64_t generation;
     struct od_bc_latch slot[OD_BC_SOURCES];
     bool active, recheck, unresolved;
-    uint64_t recheck_until, recheck_id;
+    bool reconciling;
+    uint64_t writer, unresolved_writer, recheck_id;
     struct od_bc_link owner;
     unsigned config_id, draw_max_ms;
 };
+
+/* Loop-side timeout checks use the original admission even after retries. */
+static inline bool od_bc_holds_link(const struct od_bc_controller *c, unsigned tag,
+                                    unsigned instance, uint64_t now)
+{
+    return c && c->active && !c->challenge.lost && instance && c->owner.handle == tag &&
+           c->owner.instance == instance && now - c->challenge.admitted < 358000;
+}
 
 enum od_bc_event {
     OD_BC_FIRST_A, OD_BC_INVALID_A, OD_BC_CONTINUATION, OD_BC_INVALID_CONTINUATION,
@@ -151,6 +160,7 @@ struct od_bc_result od_bc_dispatch(struct od_bc_controller *c, struct od_bc_peer
                               struct od_bc_snapshot s, struct od_bc_request r, uint64_t now);
 enum od_bc_reply od_bc_validated(struct od_bc_controller *c, struct od_bc_snapshot s,
                                  struct od_bc_check check, enum od_bc_verdict verdict, uint64_t now);
+void od_bc_entropy_failed(struct od_bc_controller *c, uint64_t now);
 struct od_bc_end od_bc_take_end(struct od_bc_controller *c);
 /* Completed panel refresh and Ready handoff can have different timestamps. */
 uint32_t od_bc_remaining(const struct od_bc_controller *c, uint64_t now);

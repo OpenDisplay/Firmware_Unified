@@ -422,6 +422,8 @@ bool od_epd_async_release_cs(void);
  * and establish physical panel safety (e.g. qualified power isolation) before
  * reinit, retry or release. Neither cancellation nor sequence completion proves
  * physical completion. Never mix blocking calls into this session. */
+/* Mandatory waits in mode 0 and sleep. BUSY timeouts are failure limits. */
+bool od_epd_async_timing(od_epd_t *e, uint32_t *mandatory_ms, uint32_t *drain_ms);
 int od_epd_async_begin(od_epd_t *e, uint8_t pass);
 int od_epd_async_advance(od_epd_t *e, bool another_plane);
 int od_epd_async_sleep(od_epd_t *e);

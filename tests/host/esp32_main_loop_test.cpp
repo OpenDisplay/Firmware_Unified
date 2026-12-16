@@ -13,6 +13,7 @@
 #include "od_action.h"
 #include "od_action_app.h"
 #include "od_ble.h"
+#include "od_ble_claim.h"
 #include "od_cfg_index.h"
 #include "od_check.h"
 #include "od_claim_app.h"
@@ -186,6 +187,37 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
+unsigned sdPolls, inventoryPolls;
+
+void testClaimDeadline()
+{
+    startTimerWake();
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client));
+    od_bc_controller claim = {};
+    claim.active = true;
+    claim.owner.handle = linkIdWord(client);
+    claim.owner.instance = client.epoch;
+    CHECK(sdPolls && inventoryPolls);
+    sdPolls = inventoryPolls = 0;
+    od_claim_app_reserve(&claim);
+
+    loop();
+    CHECK(!sdPolls && !inventoryPolls);
+    od_claim_app_reserve(nullptr);
+    loop();
+    CHECK(sdPolls == 1 && inventoryPolls == 1);
+    claim.challenge.admitted = now;
+    od_claim_app_reserve(&claim);
+    now += 358000u - 1u;
+    loop();
+    CHECK(sessionAborts == 0u && now == claim.challenge.admitted + 358000u);
+    loop();
+    CHECK(sessionAborts == 1u);
+    od_claim_app_reserve(nullptr);
+}
+
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
 {
     startTimerWake();
@@ -207,6 +239,7 @@ int main(int argc, char **argv)
     CASE(argv[1]);
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
+    else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
@@ -342,12 +375,17 @@ size_t heap_caps_get_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_minimum_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_total_size(uint32_t) { return 0; }
 size_t heap_caps_get_largest_free_block(uint32_t) { return 0; }
+uint64_t od_claim_app_now_ms() { return now; }
 uint32_t od_hal_uptime_ms() { return now; }
 void od_hal_delay_ms(uint32_t delay) { now += delay; }
 
 void abortToKnownState(const char *, bool dropLink, LinkId owner)
 {
-    CHECK(!dropLink && owner.who == OWNER_NONE && linkOwnerId().who == OWNER_TERMINAL);
+    if (dropLink) {
+        CHECK(powerLatchClaimReserved() && linkIsOwner(owner) && linkIsOwner(client));
+    } else {
+        CHECK(owner.who == OWNER_NONE && linkOwnerId().who == OWNER_TERMINAL);
+    }
     ++sessionAborts;
 }
 
@@ -388,7 +426,18 @@ void epdSessionTick() {}
 void epdSessionForceOff() {}
 bool displayConfigBusy() { return pendingSlot >= 0; }
 void checkTransferTimeouts() {}
-void od_sd_esp_poll(uint32_t) {}
+bool slideshowRetainedAtBoot(esp_reset_reason_t) { return true; }
+void slideshowRestoreCursorIfLost(bool) {}
+bool slideshowSaveCursor() { return true; }
+bool powerLatchConfigured() { return false; }
+extern "C" bool od_slideshow_legacy_mode() { return true; }
+extern "C" void od_slideshow_note_slot(uint8_t) {}
+extern "C" bool od_slideshow_step(uint8_t) { std::abort(); }
+extern "C" void od_store_display_drop() {}
+void od_store_qualified_esp_wake(bool, bool, uint32_t) {}
+void od_sd_esp_poll(uint32_t) { ++sdPolls; }
+void od_store_qualified_esp_poll(uint32_t) { ++inventoryPolls; }
+bool od_store_qualified_esp_sleep(bool) { return true; }
 bool od_sd_esp_transaction_active() { return sdTransactionActive; }
 bool od_sd_esp_quiesce()
 {

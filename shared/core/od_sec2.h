@@ -3,11 +3,11 @@
  * The normative text is docs/SECURITY_V2.md (revision 2). This module implements sections 2-6,
  * 8, 9 and 11 for one BLE application connection:
  *   - the key records OS2K / OS2S and the claim evidence part of the boot decision (10.1);
- *   - SEC_STATUS 0x0054, SEC_CLAIM 0x0055, SEC_AUTH 0x0056 (plaintext, fragmented, 3.3);
+ *   - SEC_STATUS 0x0054, SEC_AUTH 0x0056 (plaintext, fragmented, 3.3);
  *   - SEC_KEY 0x0057 (sealed only);
  *   - the record layer: per-direction CCM keys and counters (9.4, 9.5);
  *   - the handshake rate limiter (8.7).
- * The KDF is od_sec2_kdf.h and the commitment/code od_sec2_code.h, each swappable on its own.
+ * BLE claim admission and proof are handled by od_ble_claim_service.h.
  *
  * NO KEY IN THIS HEADER'S STRUCTS. Record keys live in od_hal_crypto slots 0 (h2d) and 1 (d2h).
  *
@@ -27,6 +27,7 @@
 #include "od_caps.h"
 #include "od_cmd.h"
 #include "od_hal_crypto.h"
+#include "od_hal_secret.h"
 #include "od_sec2_wire.h"
 #include "od_span.h"
 #include "od_txq.h"
@@ -134,6 +135,37 @@ enum od_sec2_state od_sec2_boot(const struct SecurityConfig *sec);
  * carries a WiFi password or FindMy key material (od_cfg_policy_stored_has_secrets()). */
 enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_secrets);
 
+/* A single quiescent read of both records. The caller wipes the snapshot
+ * after consuming it. An idle check after boot has no expected generation. */
+struct od_sec2_records {
+    enum od_secret_status key_status, state_status;
+    uint8_t key[OD_SEC2_OS2K_LEN], state[OD_SEC2_OS2S_LEN];
+};
+
+struct od_sec2_evidence {
+    enum od_sec2_state state;
+    bool known, durable;
+};
+
+/* Evaluate without changing live state or repeating migration or reset. */
+struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
+                                         const struct SecurityConfig *sec, bool has_secrets,
+                                         const uint16_t *expected);
+
+/* The serialized consumer hands the encoded record to the writer once and
+ * wipes it after submission. Only a fresh snapshot after writer drain may
+ * settle the same transaction. Disconnect does not release this fence. */
+bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
+                         uint8_t out[OD_SEC2_OS2K_LEN]);
+bool od_sec2_owner_pending(void);
+bool od_sec2_boot_uncertain(void);
+bool od_sec2_boot_secrets(void);
+bool od_sec2_owner_refresh(const struct od_sec2_records *records,
+                           const struct SecurityConfig *sec, bool has_secrets);
+struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
+                                             const struct od_sec2_records *records,
+                                             const struct SecurityConfig *sec, bool has_secrets);
+
 /* A factory reset that could not erase the key (FACTORY_RESET.md stage 4): LOCKED for this boot,
  * whatever the records say. */
 void od_sec2_force_locked(void);
@@ -191,7 +223,7 @@ bool od_sec2_claim_accept(void);
 /* The accept window closed without the hold: the waiting claim is a failed claim. */
 void od_sec2_claim_accept_expired(void);
 
-/* Drop the session, the pending claim / handshake / rotation, reassembly and fragment output.
+/* Drop the session, the pending handshake / rotation, reassembly and fragment output.
  * For disconnect and od_core_reset(). */
 void od_sec2_disconnect(void);
 
@@ -206,7 +238,7 @@ bool od_sec2_k_dev(uint8_t out[16]);
 
 /* ---------------------------------------------------------------------------- commands --- */
 
-/* 0x0050, 0x0054, 0x0055, 0x0056: always plaintext (section 6 rule 1). Spends one unit of `r`
+/* 0x0050, 0x0054, 0x0056: always plaintext (section 6 rule 1). Spends one unit of `r`
  * at most; further fragments of a reply leave through od_sec2_pump(). Never ACCEPTED. */
 od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp, uint16_t cmd,
                                    od_span_t body);
@@ -218,9 +250,12 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body);
  * od_config_read_pump(). Call from the loop. */
 void od_sec2_pump(void);
 
-/* A reply is still being fragmented out. The dispatcher defers further SEC_CLAIM / SEC_AUTH
+/* A reply is still being fragmented out. The dispatcher defers further SEC_AUTH
  * frames while it is. */
 bool od_sec2_tx_active(void);
+bool od_sec2_auth_busy(void);
+/* Borrow only under serialized dispatch exclusion. Give back before HELLO. */
+od_mut_span_t od_sec2_claim_buffer(void);
 
 /* -------------------------------------------------------------------------- record layer --- */
 

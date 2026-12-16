@@ -75,7 +75,7 @@ _attribute_ram_code_ int main(void)
         blt_sdk_main_loop();
         od_claim_mode_tick();
         od_tlsr_ble_loop(od_hal_uptime_ms());
-        od_tlsr_display_service();
+        if (!od_tlsr_ble_claim_reserved()) od_tlsr_display_service();
         od_tlsr_ble_power(od_tlsr_display_idle());
     }
 }

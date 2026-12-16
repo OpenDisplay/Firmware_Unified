@@ -35,6 +35,7 @@ extern nvm3_Handle_t *nvm3_defaultHandle;
 
 sl_status_t nvm3_writeData(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
                            const void *value, size_t len);
+sl_status_t nvm3_readData(nvm3_Handle_t *h, nvm3_ObjectKey_t key, void *value, size_t len);
 sl_status_t nvm3_readPartialData(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
                                  void *value, size_t offset, size_t len);
 sl_status_t nvm3_getObjectInfo(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
@@ -77,6 +78,6 @@ typedef struct {
     uint32_t type;
 } nvm3_fake_object_t;
 
-extern nvm3_fake_object_t nvm3_fake_config;
+extern nvm3_fake_object_t nvm3_fake_config, nvm3_fake_key;
 
 #endif /* OD_TEST_FAKE_SILABS_NVM3_DEFAULT_H */

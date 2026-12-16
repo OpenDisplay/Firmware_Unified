@@ -425,3 +425,11 @@ const od_epd_io_t *od_epd_io_silabs(void)
     };
     return &io;
 }
+
+#if OD_EPD_WITH_ASYNC
+bool od_epd_async_release_cs(void)
+{
+    pin_out(s_io.cs, true);
+    return !io_faulted();
+}
+#endif

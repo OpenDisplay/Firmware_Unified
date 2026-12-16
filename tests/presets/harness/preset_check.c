@@ -30,6 +30,10 @@
 void _od_log(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 void od_config_log_dump(const struct od_config *cfg) { (void)cfg; }
 
+#if OD_EPD_WITH_ASYNC
+bool od_epd_async_release_cs(void) { return true; }
+#endif
+
 #if OD_CAP_SLIDESHOW
 void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 {

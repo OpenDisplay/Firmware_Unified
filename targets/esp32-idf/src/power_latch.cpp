@@ -230,7 +230,8 @@ void powerButtonPoll() {
         pressStartMs = od_hal_uptime_ms();
         return;
     }
-    if (od_hal_uptime_ms() - pressStartMs >= POWER_OFF_HOLD_MS && od_sd_esp_quiesce()) {
+    if (od_hal_uptime_ms() - pressStartMs >= POWER_OFF_HOLD_MS &&
+        !powerLatchClaimReserved() && od_sd_esp_quiesce()) {
         powerOff();
     }
 }
