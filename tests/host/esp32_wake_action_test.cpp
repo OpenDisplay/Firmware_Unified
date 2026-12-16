@@ -140,13 +140,14 @@ const od_store_info_t *od_store_status()
 }
 
 static void (*on_playable)();
+static bool slotOneErased;
 
 uint8_t od_store_playable(od_mut_span_t mask)
 {
     if (on_playable != nullptr) on_playable();
     assert(mask.n == OD_SHUFFLE_BYTES(OD_STORE_SLOT_MAX));
     std::memset(mask.p, 0, mask.n);
-    mask.p[0] = 0x07;
+    mask.p[0] = slotOneErased ? 0x05 : 0x07;
     return 3u;
 }
 
@@ -642,7 +643,8 @@ static void testCanceledSlideshow()
         table.len = 0u;
         action(OD_ACTION_TRIG_WAKE, effect);
         boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
-        od_slideshow_restore(0u);
+        od_slideshow_reset();
+        od_slideshow_note_slot(0u);
         od_slideshow_note_slot(1u);
         od_slideshow_note_slot(2u);
         od_slideshow_note_refresh(true, 2u, 2u);
@@ -741,7 +743,8 @@ static void testRetainedState()
     table.len = 0;
     action(OD_ACTION_TRIG_WAKE, OD_ACTION_EFF_DISPLAY_SHUFFLE);
     for (unsigned i = 0; i < 6; ++i) {
-        od_slideshow_restore(0u);
+        od_slideshow_reset();
+        od_slideshow_note_slot(0u);
         od_slideshow_note_slot(1u);
         od_slideshow_note_refresh(true, 1u, 1u);
         fake_slideshow_corrupt(i);
@@ -795,6 +798,32 @@ static void testRetainedState()
     fake_slideshow_corrupt(0);
     boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
     assert(od_slideshow_cursor() == OD_SLIDESHOW_NONE);
+}
+
+static void testRailCutHistory()
+{
+    table.len = 0;
+    action(OD_ACTION_TRIG_WAKE, OD_ACTION_EFF_DISPLAY_NEXT);
+    for (bool refillBeforeNext : {false, true}) {
+        od_slideshow_reset();
+        od_slideshow_note_slot(1u);
+        od_slideshow_slot_erased(1u);
+        slotOneErased = true;
+        assert(slideshowSaveCursor());
+        od_slideshow_reset();
+        boot(ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON);
+        assert(od_slideshow_cursor() == 1u);
+
+        slotOneErased = !refillBeforeNext;
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && queued == 2u);
+        finishDraw(1000u);
+        slotOneErased = false;
+        assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV));
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && queued == 0u);
+        finishDraw(2000u);
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && queued == 2u);
+        finishDraw(3000u);
+    }
 }
 
 static void testRtc()
@@ -858,5 +887,6 @@ int main(int argc, char **argv)
     testLowBattery();
     testTimerSlideReadFailure();
     testRetainedState();
+    testRailCutHistory();
     testRtc();
 }

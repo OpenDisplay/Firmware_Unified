@@ -281,6 +281,11 @@ static void test_panel_identity(void)
     add_slot(6u);
     od_slideshow_restore(5u);
     step(NEXT, 6u);
+    step(PREV, OD_SLIDESHOW_NONE);
+    od_slideshow_restore(5u);
+    od_slideshow_note_slot(5u);
+    step(NEXT, 6u);
+    step(PREV, 5u);
 }
 
 static void test_shuffle(void)

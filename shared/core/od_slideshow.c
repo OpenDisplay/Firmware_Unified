@@ -33,8 +33,8 @@ OD_SLIDESHOW_STORAGE static uint8_t s_history[OD_SLIDESHOW_HISTORY - 1u];
 OD_SLIDESHOW_STORAGE static uint8_t s_depth;
 OD_SLIDESHOW_STORAGE static uint8_t s_cursor = OD_SLIDESHOW_NONE;
 OD_SLIDESHOW_STORAGE static panel_known_t s_panel_known;
-/* An erased cursor still anchors NEXT, but no longer represents a visit. */
-OD_SLIDESHOW_STORAGE static uint8_t s_cursor_erased;
+/* Erasure and cursor-only restore preserve NEXT position without a PREV visit. */
+OD_SLIDESHOW_STORAGE static uint8_t s_cursor_anchor_only;
 #if OD_CAP_GROUP_SELECTION
 OD_SLIDESHOW_STORAGE static od_slideshow_identity_t s_panel_identity;
 #ifdef OD_SLIDESHOW_RETAINED
@@ -73,7 +73,7 @@ static struct {
 static void reset_legacy(void)
 {
     s_cursor = OD_SLIDESHOW_NONE;
-    s_cursor_erased = 0u;
+    s_cursor_anchor_only = 0u;
     s_depth = 0u;
     s_panel_known = false;
 #if OD_CAP_GROUP_SELECTION && defined(OD_SLIDESHOW_RETAINED)
@@ -103,12 +103,12 @@ static bool retained_valid(void)
         return false;
     }
 #endif
-    if (s_depth > sizeof s_history || s_panel_known > 1u || s_cursor_erased > 1u ||
+    if (s_depth > sizeof s_history || s_panel_known > 1u || s_cursor_anchor_only > 1u ||
         (s_cursor != OD_SLIDESHOW_NONE && s_cursor >= OD_STORE_SLOT_MAX)) {
         return false;
     }
     if (s_cursor == OD_SLIDESHOW_NONE) {
-        if (s_depth != 0u || s_panel_known != 0u || s_cursor_erased != 0u) return false;
+        if (s_depth != 0u || s_panel_known != 0u || s_cursor_anchor_only != 0u) return false;
         for (size_t i = 0u; i < sizeof s_shown; ++i) {
             if (s_shown[i] != 0u) return false;
         }
@@ -150,16 +150,17 @@ void od_slideshow_restore(uint8_t cursor)
     od_slideshow_reset();
     if (cursor < OD_STORE_SLOT_MAX) {
         s_cursor = cursor;
+        s_cursor_anchor_only = 1u;
     }
 }
 
 static void note_legacy_slot(uint8_t slot)
 {
     if (s_cursor == slot) {
-        s_cursor_erased = 0u;
+        s_cursor_anchor_only = 0u;
         return;
     }
-    if (s_cursor_erased) {
+    if (s_cursor_anchor_only) {
         /* Stepping back onto the last surviving visit collapses the transition. */
         if (s_depth != 0u && s_history[s_depth - 1u] == slot) {
             --s_depth;
@@ -167,7 +168,7 @@ static void note_legacy_slot(uint8_t slot)
             if (s_qualified_depth != 0u) --s_qualified_depth;
 #endif
         }
-        s_cursor_erased = 0u;
+        s_cursor_anchor_only = 0u;
     } else if (s_cursor != OD_SLIDESHOW_NONE) {
         if (s_depth == sizeof s_history) {
             memmove(s_history, s_history + 1u, sizeof s_history - 1u);
@@ -246,7 +247,7 @@ static void accept_image(const od_store_display_identity_t *image, uint8_t slot)
             remember_cursor();
         }
     } else {
-        if (!s_cursor_erased && s_cursor != OD_SLIDESHOW_NONE && s_cursor != slot) {
+        if (!s_cursor_anchor_only && s_cursor != OD_SLIDESHOW_NONE && s_cursor != slot) {
             remember_cursor();
         }
         note_legacy_slot(slot);
@@ -377,7 +378,7 @@ void od_slideshow_slot_changed(uint8_t slot)
 void od_slideshow_slot_erased(uint8_t slot)
 {
     od_slideshow_slot_changed(slot);
-    if (slot == s_cursor && slot != OD_SLIDESHOW_NONE) s_cursor_erased = 1u;
+    if (slot == s_cursor && slot != OD_SLIDESHOW_NONE) s_cursor_anchor_only = 1u;
     uint8_t kept = 0u;
     for (uint8_t i = 0u; i < s_depth; ++i) {
         /* Consecutive entries stay distinct, as retained validation requires. */
@@ -450,7 +451,7 @@ static bool step_prev(void)
         s_qualified_depth = s_qualified_depth > skipped ? (uint8_t)(s_qualified_depth - skipped) : 0u;
 #endif
         s_depth = depth;
-        s_cursor_erased = 0u;
+        s_cursor_anchor_only = 0u;
         s_cursor = slot;
         s_panel_known = false;
         return true;
