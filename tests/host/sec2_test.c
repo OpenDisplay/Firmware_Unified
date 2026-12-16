@@ -558,6 +558,19 @@ static void test_owner_evidence(void)
     result = od_sec2_evaluate(&records, NULL, false, &expected);
     CHECK(result.known && result.state == OD_SEC2_LOCKED && !result.durable);
 
+    CASE("a restart retires a pending writer token without reviving a receipt");
+    uint8_t encoded[OD_SEC2_OS2K_LEN];
+    CHECK(od_sec2_owner_begin(23, MASTER, encoded));
+    CHECK(od_sec2_owner_pending());
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_owner_pending());
+    CHECK(!od_sec2_owner_settle(23, &records, NULL, false).known);
+
+    CASE("the next claimed key cannot wrap below the state tombstone");
+    put_os2s(UINT16_MAX);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    CHECK(!od_sec2_owner_begin(24, MASTER, encoded) && !od_sec2_owner_pending());
+
     CASE("an incomplete read cannot select a boot row");
     records.state_status = OD_SECRET_IO;
     CHECK(!od_sec2_evaluate(&records, NULL, false, &expected).known);

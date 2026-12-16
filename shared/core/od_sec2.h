@@ -152,6 +152,16 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
                                          const struct SecurityConfig *sec, bool has_secrets,
                                          const uint16_t *expected);
 
+/* The serialized consumer hands the encoded record to the writer once and
+ * wipes it after submission. Only a fresh snapshot after writer drain may
+ * settle the same transaction. Disconnect does not release this fence. */
+bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
+                         uint8_t out[OD_SEC2_OS2K_LEN]);
+bool od_sec2_owner_pending(void);
+struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
+                                             const struct od_sec2_records *records,
+                                             const struct SecurityConfig *sec, bool has_secrets);
+
 /* A factory reset that could not erase the key (FACTORY_RESET.md stage 4): LOCKED for this boot,
  * whatever the records say. */
 void od_sec2_force_locked(void);

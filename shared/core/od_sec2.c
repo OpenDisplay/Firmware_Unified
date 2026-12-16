@@ -71,6 +71,7 @@ static struct {
     uint8_t  k_dev[16];
     struct od_sec2_state_rec os2s;
     bool     os2s_valid;
+    uint64_t owner_transaction;
 
     /* the live session */
     bool       live;
@@ -317,6 +318,56 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
     return result;
 }
 
+bool od_sec2_owner_pending(void)
+{
+    return s.owner_transaction != 0;
+}
+
+bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
+                         uint8_t out[OD_SEC2_OS2K_LEN])
+{
+    if (!transaction || od_sec2_owner_pending() || s.state != OD_SEC2_UNCLAIMED ||
+        s.os2s.key_gen == UINT16_MAX) {
+        return false;
+    }
+    struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = s.os2s.key_gen + 1u };
+    memcpy(key.key, owner, sizeof key.key);
+    od_sec2_os2k_encode(&key, out);
+    wipe(&key, sizeof key);
+    s.owner_transaction = transaction;
+    return true;
+}
+
+struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
+                                             const struct od_sec2_records *records,
+                                             const struct SecurityConfig *sec, bool has_secrets)
+{
+    if (!transaction || transaction != s.owner_transaction || s.state != OD_SEC2_UNCLAIMED) {
+        return (struct od_sec2_evidence){ .state = OD_SEC2_LOCKED };
+    }
+    const uint16_t expected = (uint16_t)(s.os2s.key_gen + 1u);
+    struct od_sec2_evidence result = od_sec2_evaluate(records, sec, has_secrets, &expected);
+    if (!result.known) {
+        return result;
+    }
+    if (result.durable) {
+        struct od_sec2_key_rec key;
+        (void)od_sec2_os2k_decode(records->key, &key);
+        set_key(key.origin, key.gen, key.key);
+        wipe(&key, sizeof key);
+        s.os2s.key_gen = expected;
+        s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
+        (void)write_os2s();
+        od_sec2_app_rest_sync();
+    } else if (result.state != OD_SEC2_UNCLAIMED) {
+        /* Unexpected ownership cannot grant access under the submitted key. */
+        od_sec2_force_locked();
+        result.state = OD_SEC2_LOCKED;
+    }
+    s.owner_transaction = 0;
+    return result;
+}
+
 enum od_sec2_state od_sec2_boot(const struct SecurityConfig *sec)
 {
     return od_sec2_boot_ex(sec, false);
@@ -405,6 +456,7 @@ void od_sec2_os2s_get(struct od_sec2_state_rec *out, bool *valid)
 
 bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
+    if (od_sec2_owner_pending()) return false;
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
     return write_os2s();
@@ -959,7 +1011,7 @@ static uint8_t claim_persist(void)
 {
     const uint16_t gen = (uint16_t)(s.os2s.key_gen + 1u);
 
-    if (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new)) {
+    if (od_sec2_owner_pending() || !write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.c.k_new)) {
         return OD_SEC_ERR_STORAGE_ERROR;
     }
     s.os2s.key_gen = gen;
@@ -1417,7 +1469,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
 
     if (ctx->rp.origin != OD_ORIGIN_BLE) {
         err = OD_SEC_ERR_WRONG_TRANSPORT;
-    } else if (s.state != OD_SEC2_CLAIMED || !s.live) {
+    } else if (od_sec2_owner_pending() || s.state != OD_SEC2_CLAIMED || !s.live) {
         err = OD_SEC_ERR_NOT_CLAIMED;
     } else if (sub == OD_SEC2_KEY_ROTATE && body.n == 1u) {
         if (od_hal_crypto_random(s.u.c.k_new, 16u) != OD_HAL_CRYPTO_OK) {

@@ -142,7 +142,7 @@ enum od_config_store_result od_config_store_init(void)
 
 static enum od_config_store_result save_config(void *workspace, uint32_t workspace_cap,
                                                const uint8_t *payload, uint32_t len,
-                                               const uint32_t *generation)
+                                               const uint32_t *generation, bool rest_sync)
 {
     uint8_t *ws = (uint8_t *)workspace;
     uint8_t *slot;
@@ -174,7 +174,7 @@ static enum od_config_store_result save_config(void *workspace, uint32_t workspa
         od_config_store_app_unlock();
         return OD_CONFIG_STORE_IO;
     }
-    if (s_writes_held || s_claim_held) {
+    if (s_writes_held || (s_claim_held && !rest_sync)) {
         od_config_store_app_unlock();
         od_log_warn("Config save refused: a display pass is reading the stored config");
         s_last_save_busy = true;
@@ -226,14 +226,20 @@ static enum od_config_store_result save_config(void *workspace, uint32_t workspa
 enum od_config_store_result od_config_store_save(void *workspace, uint32_t workspace_cap,
                                                  const uint8_t *payload, uint32_t len)
 {
-    return save_config(workspace, workspace_cap, payload, len, NULL);
+    return save_config(workspace, workspace_cap, payload, len, NULL, false);
+}
+
+enum od_config_store_result od_config_store_save_rest(void *workspace, uint32_t workspace_cap,
+                                                      const uint8_t *payload, uint32_t len)
+{
+    return save_config(workspace, workspace_cap, payload, len, NULL, true);
 }
 
 enum od_config_store_result od_config_store_save_current(void *workspace, uint32_t workspace_cap,
                                                          const uint8_t *payload, uint32_t len,
                                                          uint32_t generation)
 {
-    return save_config(workspace, workspace_cap, payload, len, &generation);
+    return save_config(workspace, workspace_cap, payload, len, &generation, false);
 }
 
 enum od_config_store_result od_config_store_load(uint8_t *payload, uint32_t *len)
