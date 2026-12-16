@@ -30,6 +30,9 @@
 #include "od_board.h"
 #include "od_boot_render_gate.h"
 #include "od_claim_mode.h"
+#include "od_claim_app.h"
+#include "od_rxq.h"
+#include "od_nfc.h"
 #include "od_display.h"
 #include "od_epd_cfg.h"
 #include "od_epd_nordic.h"
@@ -231,14 +234,61 @@ od_zlib_pump_status_t od_zlib_pump_push(od_span_t in, bool final, od_mut_span_t 
 }
 #endif
 
+#if OD_TEST_NORDIC
+static unsigned disconnects, cancels, pumps;
+static bool installing;
+void od_config_read_cancel(void) { ++cancels; }
+void od_nfc_reset(void) { ++cancels; }
+
+static void test_claim_writes(void)
+{
+    const uint8_t claim[] = {0, CMD_BLE_CLAIM_V2};
+    const uint8_t auth[] = {0, CMD_SEC_AUTH};
+    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    uint32_t tag = od_pipe_conn_gen();
+
+    CASE("claim and SEC_AUTH require a Write Request on the current generation");
+    CHECK(!opendisplay_pipe_on_write(claim, sizeof claim, true, tag));
+    CHECK(!opendisplay_pipe_on_write(auth, sizeof auth, true, tag));
+    CHECK(!opendisplay_pipe_on_write(auth, sizeof auth, false, tag + 1));
+    CHECK(opendisplay_pipe_on_write(status, sizeof status, true, tag));
+    CHECK(opendisplay_pipe_on_write(claim, sizeof claim, false, tag));
+    CHECK(opendisplay_pipe_on_write(auth, sizeof auth, false, tag));
+    CHECK(od_rxq_depth() == 3);
+    od_claim_app_revoke();
+    CHECK(!od_rxq_pending() && cancels == 2 && !disconnects);
+
+    CASE("revocation during dispatch leaves the first post-revoke write queued");
+    CHECK(opendisplay_pipe_on_write(auth, sizeof auth, false, tag));
+    installing = true;
+    opendisplay_pipe_process();
+    installing = false;
+    CHECK(od_rxq_depth() == 1 && cancels == 4 && pumps == 1);
+    (void)od_rxq_reset();
+    opendisplay_pipe_process();
+    CHECK(pumps == 2);
+}
+#endif
+
 void od_core_reset(void)
 {
+#if OD_TEST_NORDIC
+    ++disconnects;
+#endif
     od_xfer_reset();
     od_txq_reset();
 }
 
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 {
+#if OD_TEST_NORDIC
+    if (installing) {
+        CHECK(pumps == 0);
+        od_claim_app_revoke();
+        CHECK(opendisplay_pipe_on_write(frame.p, frame.n, false, owner->tag));
+        return OD_FRAME_AUTH_CONTROL;
+    }
+#endif
     (void)owner;
     (void)frame;
     CHECK(false);
@@ -247,7 +297,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 
 #if OD_TEST_NORDIC
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
-void od_sec2_pump(void) { }
+void od_sec2_pump(void) { ++pumps; }
 void od_claim_mode_tick_wait(void) { }
 void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 #else
@@ -894,6 +944,9 @@ int main(int argc, char **argv)
         test_initialize_capacity(rp);
         return OD_CHECK_REPORT("INITIALIZE binding capacity");
     }
+#endif
+#if OD_TEST_NORDIC
+    test_claim_writes();
 #endif
     if (argc != 1) {
         fprintf(stderr, "Unexpected argument: %s\n", argv[1]);

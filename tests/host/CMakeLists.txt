@@ -1580,10 +1580,12 @@ add_test(NAME esp_crypto_random COMMAND od_esp_crypto_random_test)
 # a different byte selection is a different device to every host. Expectations are hand-written.
 add_executable(od_nordic_sec2_app_test
     nordic_sec2_app_test.c
+    ../../targets/nordic-zephyr/src/od_hal_radio.c
     ../../targets/nordic-zephyr/src/od_sec2_app.c
     ../../targets/nordic-zephyr/src/od_boot_render_gate.c
     ../../shared/core/od_advert_state.c)
-target_compile_definitions(od_nordic_sec2_app_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54)
+target_compile_definitions(od_nordic_sec2_app_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54
+    OD_TEST_NORDIC_RADIO=1 OD_CAP_BLE_CLAIM_V2=1)
 target_include_directories(od_nordic_sec2_app_test PRIVATE
     ../../targets/nordic-zephyr/src
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)

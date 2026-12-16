@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-void opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, bool write_cmd);
+bool opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, bool write_cmd, uint32_t tag);
 void opendisplay_pipe_on_connection_closed(void);
 void opendisplay_pipe_on_notify_changed(bool enabled);
 void opendisplay_pipe_process(void);

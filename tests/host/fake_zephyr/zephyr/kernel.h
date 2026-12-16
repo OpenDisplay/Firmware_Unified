@@ -16,6 +16,20 @@
 extern "C" {
 #endif
 
+#ifdef OD_TEST_NORDIC_RADIO
+#define CONFIG_MP_MAX_NUM_CPUS 1
+#define CONFIG_NUM_METAIRQ_PRIORITIES 0
+#define CONFIG_SYSTEM_WORKQUEUE_PRIORITY (-1)
+#define CONFIG_MAIN_THREAD_PRIORITY 0
+#define BUILD_ASSERT(x) _Static_assert(x, #x)
+#define IS_ENABLED(x) 0
+struct k_work { void (*run)(struct k_work *); };
+#define K_WORK_DEFINE(name, func) struct k_work name = {func}
+int k_work_submit(struct k_work *job);
+void k_sched_lock(void);
+void k_sched_unlock(void);
+#endif
+
 /* Connection generation and deferred-close flag in the single-threaded transport test. */
 typedef int32_t atomic_t;
 static inline atomic_t atomic_get(const atomic_t *value) { return *value; }

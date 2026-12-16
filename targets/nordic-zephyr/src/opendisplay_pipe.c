@@ -16,6 +16,9 @@
 #include "od_flash_app.h"
 #include "od_dispatch.h"
 #include "od_log.h"
+#include "od_nfc.h"
+#include "od_xfer.h"
+#include "od_store_inventory_app.h"
 #include "od_rxq.h"
 #include "od_sec2.h"
 #include "od_span.h"
@@ -29,6 +32,7 @@ static atomic_t s_conn_gen;
 /* Raised by the BT RX thread on disconnect; the cleanup it triggers runs on main, because tearing
  * down the display and the session from a stack callback is what starved ATT in the first place. */
 static atomic_t s_close_pending;
+static bool s_revoked;
 
 uint32_t od_pipe_conn_gen(void)
 {
@@ -42,13 +46,14 @@ uint32_t od_pipe_conn_gen(void)
  */
 
 /* BT RX thread: copy into the queue only, no command processing here. */
-void opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, bool write_cmd)
+bool opendisplay_pipe_on_write(const uint8_t *data, uint16_t len, bool write_cmd, uint32_t tag)
 {
-  if (write_cmd && len >= 2 && !data[0] && data[1] == CMD_SEC_AUTH) return;
+  if (write_cmd && len >= 2 && !data[0] &&
+      (data[1] == CMD_SEC_AUTH || data[1] == CMD_BLE_CLAIM_V2)) return false;
   /* The connection generation IS the frame's identity, and it travels with the frame rather than
    * being re-read at dispatch: a frame queued by a closed connection must not run against whoever
    * inherited the link. Same role as ESP32's packed owner word. */
-  (void)od_rxq_push(data, len, (uint32_t)atomic_get(&s_conn_gen));
+  return tag == od_pipe_conn_gen() && od_rxq_push(data, len, tag);
 }
 
 void opendisplay_pipe_on_notify_changed(bool enabled)
@@ -128,11 +133,10 @@ void opendisplay_pipe_process(void)
 
     (void)od_txq_process();
     (void)od_config_read_pump();
-    od_sec2_pump();
 
     (void)od_rxq_discard_stale(rx_tag_is_live, NULL);
     item = od_rxq_peek();
-    if (item == NULL) {
+    if (item == NULL || atomic_get(&s_close_pending)) {
       break;
     }
     /* Close can advance the generation after the shared helper accepted this head. Recheck at the
@@ -149,8 +153,11 @@ void opendisplay_pipe_process(void)
      * frame must be answered on the identity that sent it, not on whatever the link has become. */
     rp.origin = OD_ORIGIN_BLE;
     rp.tag = item->tag;
+    s_revoked = false;
     outcome = od_dispatch_frame(&rp, od_span_make(item->data, item->len));
     od_core_frame_done(&rp, outcome);
+    /* Revocation consumed the current slot. A new write can already own the next one. */
+    if (s_revoked) break;
     /* The unknown-opcode line, kept where both the bytes and the verdict are visible. The opcode
      * map is shared now and shared/ cannot log; this is the one place that has the frame and the
      * dispatcher's conclusion at the same time. */
@@ -168,13 +175,24 @@ void opendisplay_pipe_process(void)
     od_rxq_consume();
   }
 
+  /* Route queued interleaving before advancing an outstanding claim reply.
+   * A silent link and a full RX ring both get one step per main-loop pass. */
+  od_sec2_pump();
   (void)od_txq_process();
 }
 
 void od_claim_app_revoke(void)
 {
+  s_revoked = true;
   (void)od_rxq_reset();
-  od_core_reset();
+  /* Retire old producers without clearing SEC2's private installation transcript. */
+  od_nfc_reset();
+  od_xfer_reset();
+  od_config_read_cancel();
+  od_txq_reset();
+#if OD_CAP_STORE_INVENTORY
+  od_store_inventory_invalidate_bindings();
+#endif
   od_cmd_config_reset();
 #if OD_CAP_IMGSTORE
   const od_reply_t owner = { OD_ORIGIN_BLE, od_pipe_conn_gen() };
