@@ -161,6 +161,45 @@ static uint16_t bootTextWidth(const char* s, uint8_t scale) {
     return (!s || scale == 0) ? 0 : (uint16_t)(strlen(s) * 6U * scale);
 }
 
+unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job,
+                           uint32_t code, uint16_t y, const struct od_boot_bufs *bufs)
+{
+    if (!cfg || !cfg->display_count || !bufs || !bufs->row) return 0;
+    const uint16_t w = cfg->displays[0].pixel_width, h = cfg->displays[0].pixel_height;
+    const uint8_t scheme = cfg->displays[0].color_scheme, rot = cfg->displays[0].rotation;
+    if (scheme != OD_COLOR_SCHEME_MONO && scheme != OD_COLOR_SCHEME_GRAY16) return 0;
+    const unsigned bits = scheme == OD_COLOR_SCHEME_MONO ? 1 : 4;
+    const unsigned pitch = (w * bits + 7) / 8;
+    const uint16_t width = rot & 1 ? h : w, height = rot & 1 ? w : h;
+    if (pitch > bufs->row_len || y >= h || rot > 3 || width < 66 || height < 9 ||
+        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return 0;
+    memset(bufs->row, 0xff, pitch);
+    if (job == OD_BC_CLEAR) return pitch;
+    char digits[] = "000 000";
+    const char *text = "OpenDisplay";
+    if (job == OD_BC_CODE) {
+        for (int i = 6; i >= 0; --i) {
+            if (i == 3) continue;
+            digits[i] = (char)('0' + code % 10);
+            code /= 10;
+        }
+        text = digits;
+    }
+    unsigned scale = width / bootTextWidth(text, 1);
+    if (scale > height / 9u) scale = height / 9u;
+    if (scale > 32) scale = 32;
+    const uint16_t left = (width - bootTextWidth(text, scale)) / 2;
+    const uint16_t top = (height - 7 * scale) / 2;
+    for (uint16_t x = 0; x < w; ++x) {
+        uint16_t lx = rot & 1 ? y : x, ly = rot & 1 ? x : y;
+        if (rot >= 2) lx = width - 1 - lx;
+        if (rot == 1 || rot == 2) ly = height - 1 - ly;
+        if (bootTextPixelBlack(lx, ly, left, top, text, scale, width, -1))
+            setBootPixelBlack(bufs->row, x, pitch, bits, scheme);
+    }
+    return pitch;
+}
+
 static int bootLineStep(int scale) {
     return scale * 10;
 }

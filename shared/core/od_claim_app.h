@@ -102,6 +102,7 @@ uint64_t od_claim_app_now_ms(void);
 /* The loop binds the persistent controller at admission and clears it after
  * final release. Rebase only the still-live verified connection. */
 struct od_bc_controller;
+bool od_claim_app_teardown_pending(void);
 void od_claim_app_reserve(const struct od_bc_controller *controller);
 void od_claim_app_rebase(uint32_t instance, uint64_t released);
 

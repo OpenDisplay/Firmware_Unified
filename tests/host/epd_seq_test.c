@@ -7,6 +7,8 @@
  * between two reads. Only the hardware beneath od_epd is faked. */
 
 #include "od_epd.h"
+#include "od_ble_claim_epd.h"
+#include "od_claim_app.h"
 #include "od_epd_lut.h"
 
 #include <stdio.h>
@@ -919,6 +921,78 @@ static void test_window_refuses_second_controller(void)
 }
 #endif
 
+static uint64_t now;
+static bool safe, cancelled;
+static unsigned emitted;
+
+uint64_t od_claim_app_now_ms(void) { return now; }
+
+od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
+{
+    CHECK(job == OD_BC_CODE && code == 1234);
+    static const uint8_t seq[] = {1, 0x12, 0, 3, 1, 0x14, 0, 5, 200, 0, 0, 0};
+    setup(seq, sizeof seq, 1, false, false);
+    emitted = 0;
+    safe = cancelled = false;
+    return &g_epd;
+}
+
+enum od_claim_chunk od_claim_epd_emit(od_epd_t *e, uint8_t pass)
+{
+    uint8_t row = 0xff;
+    CHECK(!pass && od_epd_write_image_chunk(e, &row, 1) == OD_EPD_RC_OK);
+    return ++emitted == 8 ? OD_CLAIM_END_PASS : OD_CLAIM_MORE;
+}
+
+bool od_claim_epd_retired(bool aborting, bool *ok, uint64_t *completed)
+{
+    cancelled = aborting;
+    *ok = true;
+    *completed = now - 1;
+    return safe;
+}
+
+static void test_claim_panel(void)
+{
+    CASE("claim panel keeps lease through delayed physical retirement");
+    now = UINT32_MAX - 30;
+    bool ok = false;
+    uint64_t at = 0;
+    CHECK(od_claim_app_panel_start(4, OD_BC_CODE, 1234, now + 1000));
+    for (unsigned i = 0; i < 9; ++i)
+        CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(emitted == 8 && !g_cs_held);
+    now += 199;
+    safe = true;
+    CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    now++;
+    safe = false;
+    for (unsigned i = 0; i < 5; ++i)
+        CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_drain(4, OD_BC_CODE, false));
+    safe = true;
+    CHECK(!od_claim_app_panel_poll(3, OD_BC_CODE, &ok, &at));
+    CHECK(od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(ok && at == now - 1 && !cancelled);
+    CHECK(od_claim_app_panel_drain(4, OD_BC_CODE, false));
+    CHECK(od_claim_app_panel_start(5, OD_BC_CODE, 1234, now + 1000));
+    g_busy_stuck = true;
+    CHECK(!od_claim_app_panel_poll(5, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_drain(4, OD_BC_CODE, true) && !cancelled);
+    CHECK(!od_claim_app_panel_drain(5, OD_BC_CLEAR, true) && !cancelled);
+    CHECK(!od_claim_app_panel_drain(5, OD_BC_CODE, true) && cancelled);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_STATE);
+    CHECK(!od_claim_app_panel_start(5, OD_BC_RESTORE, 0, now + 1000));
+    safe = true;
+    CHECK(od_claim_app_panel_drain(5, OD_BC_CODE, true));
+    CHECK(od_claim_app_panel_start(6, OD_BC_CODE, 1234, now + 1));
+    now++;
+    safe = true;
+    CHECK(od_claim_app_panel_poll(6, OD_BC_CODE, &ok, &at));
+    CHECK(!ok && cancelled && !emitted);
+    CHECK(od_claim_app_panel_drain(6, OD_BC_CODE, false));
+}
+
 static void test_async_pass(void)
 {
     static const uint8_t seq[] = {
@@ -1093,6 +1167,7 @@ static void test_async_stop(void)
 
 int main(void)
 {
+    test_claim_panel();
     test_async_pass();
     test_async_stop();
     test_pixel_xform();

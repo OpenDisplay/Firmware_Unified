@@ -593,6 +593,11 @@ bool od_tlsr_ble_idle(void)
 
 static const struct od_bc_controller *s_claim_reservation;
 
+bool od_claim_app_teardown_pending(void)
+{
+    return s.closed_pending || s.ota_reply_len != 0u;
+}
+
 void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
     s_claim_reservation = controller;

@@ -1,5 +1,6 @@
 #include "od_sec2.h"
 #include "od_claim_app.h"
+#include "od_bg22_teardown.h"
 #include "od_ble_claim.h"
 #include "od_claim_mode.h"
 #include "od_diag.h"
@@ -695,6 +696,12 @@ bool od_claim_app_hold_blank(void)
 }
 
 static const struct od_bc_controller *s_claim_reservation;
+
+bool od_claim_app_teardown_pending(void)
+{
+  return od_bg22_teardown_pending(s_pending_dfu, s_pending_deep_sleep,
+                                  s_connection_timeout_close_requested);
+}
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
@@ -2397,7 +2404,7 @@ void opendisplay_ble_process(void)
     }
   }
 #endif
-  if (s_pending_dfu || s_pending_deep_sleep) {
+  if (od_bg22_may_teardown(s_pending_dfu, s_pending_deep_sleep, s_claim_reservation)) {
     if (g_connection != 0xFFu) {
       (void)sl_bt_connection_close(g_connection);
       return;
@@ -2411,7 +2418,7 @@ void opendisplay_ble_process(void)
     }
     if (s_pending_deep_sleep) {
       s_pending_deep_sleep = false;
-      if (s_claim_reservation || !od_claim_mode_before_sleep()) {
+      if (!od_claim_mode_before_sleep()) {
         return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
       }
       opendisplay_display_power_off();

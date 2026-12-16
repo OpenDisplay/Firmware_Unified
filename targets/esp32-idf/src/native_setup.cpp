@@ -20,6 +20,22 @@ static std::atomic<bool> cancelled;
 static int64_t deadline;
 static od_setup_screen screen;
 static uint32_t screen_code;
+static od_bc_panel_job job;
+static uint64_t generation, completed;
+static bool retired;
+
+static bool render()
+{
+    if (!job) return od_boot_screen_render_setup(&globalConfig, screen, screen_code, bootScreenBufs());
+    const auto *bufs = bootScreenBufs();
+    for (uint16_t y = 0; y < globalConfig.displays[0].pixel_height; ++y) {
+        if (native_setup_stopped()) return false;
+        unsigned pitch = od_boot_claim_row(&globalConfig, job, screen_code, y, bufs);
+        if (!pitch) return false;
+        native_boot_write_row(y, bufs->row, pitch);
+    }
+    return true;
+}
 
 bool native_setup_stopped()
 {
@@ -37,10 +53,9 @@ static void draw(void *)
         native_epaper_begin();
         if (native_init_failed()) {
             native_mark_hw_deinitialized();
-        } else if (!native_setup_stopped() &&
-                   od_boot_screen_render_setup(&globalConfig, screen, screen_code, bootScreenBufs()) &&
-                   !native_setup_stopped()) {
+        } else if (!native_setup_stopped() && render() && !native_setup_stopped()) {
             ok = native_setup_refresh();
+            completed = esp_timer_get_time() / 1000;
         }
         if (it) od_it8951_setup_worker(false);
     }
@@ -49,13 +64,14 @@ static void draw(void *)
     vTaskDelete(nullptr);
 }
 
-bool native_setup_start(od_setup_screen kind, uint32_t code, unsigned timeout_ms)
+static bool launch(od_setup_screen kind, uint32_t code, int64_t until)
 {
-    if (result.load() != NATIVE_SETUP_IDLE || !timeout_ms || timeout_ms > 60000 ||
+    if (result.load() != NATIVE_SETUP_IDLE ||
         kind <= OD_SETUP_SCREEN_NORMAL || kind > OD_SETUP_SCREEN_LOW_BATTERY ||
         !globalConfig.display_count || !displayUsesNativeDriver() ||
         !displayBootBitsPerPixel(globalConfig.displays[0].color_scheme)) return false;
-    deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    deadline = until;
+    completed = 0;
     screen = kind;
     screen_code = code;
     cancelled.store(false);
@@ -68,15 +84,66 @@ bool native_setup_start(od_setup_screen kind, uint32_t code, unsigned timeout_ms
     return true;
 }
 
+bool native_setup_start(od_setup_screen kind, uint32_t code, unsigned timeout_ms)
+{
+    return !job && timeout_ms && timeout_ms <= 60000 &&
+           launch(kind, code, esp_timer_get_time() + (int64_t)timeout_ms * 1000);
+}
+
 void native_setup_cancel()
 {
     cancelled.store(true);
 }
 
-native_setup_result native_setup_poll()
+static native_setup_result consume()
 {
     const auto state = result.load();
     if (state == NATIVE_SETUP_PENDING || state == NATIVE_SETUP_IDLE) return state;
     result.store(NATIVE_SETUP_IDLE);
     return native_setup_stopped() ? NATIVE_SETUP_FAILED : state;
+}
+
+native_setup_result native_setup_poll()
+{
+    return job ? NATIVE_SETUP_PENDING : consume();
+}
+
+/* The pump owns job and generation until the worker publishes its terminal
+ * state. All resources listed in native_setup.h remain leased through drain. */
+bool od_claim_app_panel_start(uint64_t gen, od_bc_panel_job next, uint32_t code, uint64_t until)
+{
+    uint64_t now = esp_timer_get_time() / 1000;
+    if (job || result.load() != NATIVE_SETUP_IDLE || !gen || !next ||
+        until <= now || until - now > 60000) return false;
+    job = next;
+    generation = gen;
+    retired = false;
+    if (launch(OD_SETUP_SCREEN_CODE, code, (int64_t)until * 1000)) return true;
+    job = OD_BC_IDLE;
+    return false;
+}
+
+bool od_claim_app_panel_poll(uint64_t gen, od_bc_panel_job current, bool *ok, uint64_t *at)
+{
+    if (!job || job != current || gen != generation || retired) return false;
+    const auto state = consume();
+    if (state == NATIVE_SETUP_PENDING || state == NATIVE_SETUP_IDLE) return false;
+    retired = true;
+    *ok = state == NATIVE_SETUP_COMPLETE;
+    *at = *ok ? completed : esp_timer_get_time() / 1000;
+    return true;
+}
+
+bool od_claim_app_panel_drain(uint64_t gen, od_bc_panel_job current, bool cancel)
+{
+    if (!job || job != current || gen != generation) return false;
+    if (!retired) {
+        if (!cancel) return false;
+        native_setup_cancel();
+        bool ok;
+        uint64_t at;
+        if (!od_claim_app_panel_poll(gen, current, &ok, &at)) return false;
+    }
+    job = OD_BC_IDLE;
+    return true;
 }

@@ -1,5 +1,6 @@
 #include "od_ble_claim_service.h"
 #include "od_claim_app.h"
+#include "../../targets/efr32bg22-slc/od_bg22_teardown.h"
 #include "od_sec2_app.h"
 #include "od_sec2.h"
 #include "od_dispatch.h"
@@ -108,8 +109,29 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
     return OD_RADIO_SENT;
 }
 
-bool od_claim_app_panel_start(uint64_t gen, enum od_bc_panel_job job, uint32_t code)
+static unsigned teardown;
+static bool polled;
+bool od_claim_app_teardown_pending(void)
 {
+    return od_bg22_teardown_pending(teardown == 1, teardown == 2, teardown == 3);
+}
+
+bool od_claim_app_panel_poll(uint64_t gen, enum od_bc_panel_job job, bool *ok, uint64_t *completed)
+{
+    CHECK(gen == service.controller.generation && job == service.panel);
+    if (!polled) return false;
+    polled = false;
+    *ok = true;
+    *completed = now;
+    return true;
+}
+
+bool od_claim_app_panel_start(uint64_t gen, enum od_bc_panel_job job, uint32_t code,
+                              uint64_t deadline)
+{
+    struct od_bc_controller *c = &service.controller;
+    CHECK(deadline == (job >= OD_BC_RESTORE ? c->challenge.cleanup_until :
+                        c->challenge.admitted + c->draw_max_ms));
     CHECK(gen == service.controller.generation);
     if (job == OD_BC_CODE) {
         CHECK(code == 4729);
@@ -224,6 +246,13 @@ int main(void)
     od_bc_recovery_update(&service, &peer, panel);
     pump();
     CHECK(last == 0x8c && !peer.update && sent[0] == OD_BC_ELIGIBLE);
+    for (teardown = 3; teardown; --teardown) {
+        start();
+        CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active && !reserved);
+    }
+    CHECK(od_bg22_may_teardown(true, false, NULL));
+    CHECK(od_bg22_may_teardown(false, true, NULL));
+    CHECK(!od_bg22_may_teardown(false, false, NULL));
     busy = true;
     start();
     CHECK(last == 0x83 && sent[0] == OD_BC_BUSY && !c->active);
@@ -239,6 +268,8 @@ int main(void)
     start();
     CHECK(last == 0x82 && c->active);
     CHECK(reserved == c && od_bc_pinned(&service, peer.link));
+    CHECK(!od_bg22_may_teardown(true, false, reserved));
+    CHECK(!od_bg22_may_teardown(false, true, reserved));
     CHECK(od_bc_holds_link(c, 55, 7, now + 300001));
     CHECK(!od_bc_holds_link(c, 55, 7, now + 358000));
     CHECK(!od_bc_holds_link(c, 55, 8, now));
@@ -259,8 +290,9 @@ int main(void)
     od_bc_panel_done(&service, c->generation + 1, OD_BC_CODE, true, now);
     pump();
     CHECK(last == 0x82 && service.panel == OD_BC_CODE);
-    retry = true;
-    complete(OD_BC_CODE, true);
+    retry = polled = true;
+    pump();
+    CHECK(!polled && service.panel == OD_BC_IDLE);
     CHECK(!service.remaining);
     now += 679;
     retry = false;
@@ -339,8 +371,10 @@ int main(void)
     submit(5, 0, NULL, 0);
     pump();
     CHECK(c->active && last == 0x8a && service.panel == OD_BC_CLEAR);
+    now += 1000;
     draining = false;
     pump();
+    CHECK(service.panel == OD_BC_RESTORE && !service.redraw_late && service.redraw_started);
     complete(OD_BC_RESTORE, false);
     CHECK(service.redraws == 2);
     od_bc_panel_done(&service, c->generation, OD_BC_RESTORE, true, now);
@@ -438,8 +472,15 @@ int main(void)
     start();
     pump();
     ++instance;
+    draining = true;
     pump();
-    CHECK(c->challenge.lost && service.panel == OD_BC_RESTORE);
+    now += 1001;
+    pump();
+    CHECK(c->challenge.lost && service.panel == OD_BC_CLEAR && reserved == c);
+    CHECK(service.redraw_late && !service.redraw_started);
+    draining = false;
+    pump();
+    CHECK(service.panel == OD_BC_RESTORE && service.redraw_late);
     complete(OD_BC_RESTORE, true);
     start();
     CHECK(!c->active && stores == 1 && rebases == 1);

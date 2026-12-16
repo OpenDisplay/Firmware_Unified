@@ -812,6 +812,11 @@ static void serviceContenderRefusal() {
 
 static const struct od_bc_controller *s_claim_reservation;
 
+extern "C" bool od_claim_app_teardown_pending(void)
+{
+    return s_disconnectCleanupPending || linkOwnerId().who == OWNER_TERMINAL;
+}
+
 extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
     s_claim_reservation = controller;

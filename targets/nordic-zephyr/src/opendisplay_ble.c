@@ -1331,6 +1331,12 @@ void opendisplay_ble_schedule_dfu(void)
 
 static const struct od_bc_controller *s_claim_reservation;
 
+bool od_claim_app_teardown_pending(void)
+{
+	return k_work_busy_get(&s_dfu_work.work) != 0 ||
+	       __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
+}
+
 void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
 	s_claim_reservation = controller;

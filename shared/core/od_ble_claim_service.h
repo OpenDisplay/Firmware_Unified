@@ -2,6 +2,7 @@
 #define OD_BLE_CLAIM_SERVICE_H
 
 #include "od_ble_claim.h"
+#include "od_ble_claim_panel.h"
 #include "od_claim_crypto.h"
 #include "od_dispatch.h"
 
@@ -12,7 +13,6 @@ struct od_bc_output {
     uint8_t kind, length, offset, payload[66];
 };
 
-enum od_bc_panel_job { OD_BC_IDLE, OD_BC_CLEAR, OD_BC_CODE, OD_BC_RESTORE, OD_BC_RESTORE_RETRY };
 struct od_bc_service {
     struct od_bc_controller controller;
     struct od_claim_crypto crypto;
@@ -23,15 +23,11 @@ struct od_bc_service {
     uint64_t panel_completed;
     bool panel_reported, panel_ok;
     unsigned redraws;
+    bool redraw_started, redraw_late; /* local timing evidence until the next admission */
     bool readiness, failure_pending;
     bool calculating, cleared, cleanup_started, restored, reported;
 };
 
-/* A rejected start leaves no work. Otherwise copy arguments and publish
- * physical completion on the pump. Drain polls buffer release and callback
- * retirement for that job, initiating cancellation when requested. */
-bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code);
-bool od_claim_app_panel_drain(uint64_t generation, enum od_bc_panel_job job, bool cancel);
 void od_bc_panel_done(struct od_bc_service *s, uint64_t generation, enum od_bc_panel_job job,
                       bool ok, uint64_t completed);
 

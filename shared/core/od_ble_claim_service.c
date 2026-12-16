@@ -190,7 +190,8 @@ static od_mut_span_t resources(struct od_bc_snapshot *snapshot)
     if (snapshot->busy || snapshot->locked || snapshot->claimed || snapshot->recovering)
         return od_mut_span_make(NULL, 0);
     od_mut_span_t body = od_dispatch_claim_buffer();
-    snapshot->busy = od_xfer_active() || !body.p || body.n < OD_BC_BUFFER_BYTES || !workspace();
+    snapshot->busy = od_claim_app_teardown_pending() || od_xfer_active() ||
+                     !body.p || body.n < OD_BC_BUFFER_BYTES || !workspace();
     return body;
 }
 
@@ -255,6 +256,7 @@ bool od_bc_receive(struct od_bc_service *s, struct od_bc_peer *peer, od_origin_t
         return true;
     }
     if (result.reply == OD_BC_ACCEPTED) {
+        s->redraw_started = s->redraw_late = false;
         od_claim_app_reserve(c);
         c->challenge.partial = body.p;
         uint8_t uid[8];
@@ -350,8 +352,13 @@ static void draw(struct od_bc_service *s, enum od_bc_panel_job job)
     if (job == OD_BC_CODE)
         for (unsigned i = 0; i < 6; ++i) code = code * 10 + s->crypto.digits[i] - '0';
     s->panel = job;
-    if (!od_claim_app_panel_start(s->controller.generation, job, code))
+    struct od_bc_controller *c = &s->controller;
+    uint64_t deadline = job == OD_BC_CODE || job == OD_BC_CLEAR ?
+                        c->challenge.admitted + c->draw_max_ms : c->challenge.cleanup_until;
+    if (!od_claim_app_panel_start(c->generation, job, code, deadline))
         retire_panel(s, false, od_claim_app_now_ms());
+    else if (job >= OD_BC_RESTORE)
+        s->redraw_started = true;
 }
 
 static void cleanup(struct od_bc_service *s)
@@ -385,13 +392,20 @@ static void cleanup(struct od_bc_service *s)
     }
     send_one(s);
     if (!q->cleanup_until) return;
+    /* Continue safe cleanup after a timing miss. The deadline never
+     * authorizes reuse of a panel with outstanding hardware work. */
+    uint64_t due = q->cleanup_until - q->cleanup_ms + 1000;
+    if (!s->redraw_started && od_claim_app_now_ms() > due) s->redraw_late = true;
     if (s->panel) {
         if ((s->panel == OD_BC_RESTORE || s->panel == OD_BC_RESTORE_RETRY) && !q->cleaned) return;
         if (!od_claim_app_panel_drain(c->generation, s->panel, true)) return;
         s->panel_reported = false;
         s->panel = OD_BC_IDLE;
     }
-    if (!s->restored && !q->cleaned && s->redraws < 2) {
+    /* Drain can cross the deadline. Never grant a retry a fresh budget. */
+    if (!s->restored && !q->cleaned && s->redraws < 2 &&
+        od_claim_app_now_ms() < q->cleanup_until) {
+        if (!s->redraw_started && od_claim_app_now_ms() > due) s->redraw_late = true;
         ++s->redraws;
         draw(s, s->redraws == 1 ? OD_BC_RESTORE : OD_BC_RESTORE_RETRY);
         return;
@@ -423,6 +437,14 @@ void od_bc_pump(struct od_bc_service *s, struct od_bc_snapshot snapshot)
 {
     struct od_bc_controller *c = &s->controller;
     struct od_bc_challenge *q = &c->challenge;
+    if (s->panel) tick(c);
+    if (s->panel && !s->panel_reported &&
+        (q->phase == OD_BC_DRAWING || (s->panel >= OD_BC_RESTORE && !q->cleaned))) {
+        bool ok;
+        uint64_t completed;
+        if (od_claim_app_panel_poll(c->generation, s->panel, &ok, &completed))
+            od_bc_panel_done(s, c->generation, s->panel, ok, completed);
+    }
     if (s->panel_reported && od_claim_app_panel_drain(c->generation, s->panel, false))
         retire_panel(s, s->panel_ok, s->panel_completed);
     tick(c);

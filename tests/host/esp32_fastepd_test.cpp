@@ -11,6 +11,7 @@
 #include "display_native.h"
 #include "display_it8951.h"
 #include "native_setup.h"
+#include "esp_timer.h"
 #include "od_boot_screen.h"
 #include "freertos/task.h"
 #include "driver/spi_master.h"
@@ -260,7 +261,45 @@ int xTaskCreate(void (*task)(void *), const char *, unsigned, void *, unsigned, 
 void vTaskDelete(void *) { worker = nullptr; }
 bool displayUsesNativeDriver() { return true; }
 int displayBootBitsPerPixel(uint8_t) { return 1; }
-const od_boot_bufs *bootScreenBufs() { return nullptr; }
+static od_boot_bufs bufs{g_data, sizeof g_data, nullptr, 0};
+const od_boot_bufs *bootScreenBufs() { return &bufs; }
+
+static od_bc_panel_job expected;
+unsigned od_boot_claim_row(const od_config *, od_bc_panel_job job, uint32_t code,
+                           uint16_t, const od_boot_bufs *)
+{
+    CHECK(job == expected && code == 123456);
+    return 120;
+}
+
+static void test_claim_jobs()
+{
+    config(OD_CTRL_PARALLEL_M5PAPERS3, 960, 540, false);
+    uint64_t until = esp_timer_get_time() / 1000 + 60000;
+    bool ok;
+    uint64_t at;
+    CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, 1));
+    CHECK(od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
+    CHECK(!od_claim_app_panel_drain(9, OD_BC_CODE, true));
+    CHECK(!od_claim_app_panel_start(9, OD_BC_RESTORE, 0, until));
+    worker(nullptr);
+    CHECK(od_claim_app_panel_drain(9, OD_BC_CODE, true));
+    expected = OD_BC_CODE;
+    CHECK(od_claim_app_panel_start(10, OD_BC_CODE, 123456, until));
+    CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_drain(9, OD_BC_CODE, true));
+    CHECK(!od_claim_app_panel_drain(10, OD_BC_CLEAR, true));
+    worker(nullptr);
+    uint64_t after = esp_timer_get_time() / 1000;
+    CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
+    CHECK(!od_claim_app_panel_poll(9, OD_BC_CODE, &ok, &at));
+    CHECK(od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
+    CHECK(ok && at && at < after);
+    CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_start(10, OD_BC_RESTORE, 0, until));
+    CHECK(od_claim_app_panel_drain(10, OD_BC_CODE, false));
+    sleep_panel();
+}
 
 bool od_boot_screen_render_setup(const od_config *cfg, od_setup_screen kind, uint32_t code,
                                  const od_boot_bufs *)
@@ -475,6 +514,7 @@ int main(void)
     test_panel_changes_with_buffer();
     test_unknown_parallel_panel();
     test_rejected_rows();
+    test_claim_jobs();
     test_setup();
     printf("esp32_fastepd: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

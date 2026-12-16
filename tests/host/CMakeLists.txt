@@ -1042,7 +1042,8 @@ set_tests_properties(silabs_epd_fault PROPERTIES TIMEOUT 10)
 # epd_seq: the shared od_epd sequence executor over a recording io table -- the escapes no panel
 # on the bench exercises (CS_SELECT, READ/WRITE_SCRATCH) and the refuse-before-any-I/O rule.
 # od_epd.c is compiled in directly: it is the APP_EPD tier, which od_shared does not take.
-add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c)
+add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c
+    ../../shared/core/od_ble_claim_epd.c)
 target_compile_definitions(od_epd_seq_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1
     OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_BUSY_LATCH=1)
 target_link_libraries(od_epd_seq_test od_shared)

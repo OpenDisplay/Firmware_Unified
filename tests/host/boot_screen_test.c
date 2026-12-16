@@ -313,6 +313,22 @@ int main(void)
 {
   struct od_config cfg;
   uint8_t row[600];
+  const struct od_boot_bufs bufs = {row, sizeof row, NULL, 0};
+  make_case(&cfg, 132, 90, OD_COLOR_SCHEME_MONO);
+  uint8_t white[17], digits[17];
+  memset(white, 0xff, sizeof white);
+  assert(od_boot_claim_row(&cfg, OD_BC_CLEAR, 0, 45, &bufs) == 17);
+  assert(!memcmp(row, white, sizeof white));
+  assert(od_boot_claim_row(&cfg, OD_BC_CODE, 123, 45, &bufs) == 17);
+  memcpy(digits, row, sizeof digits);
+  assert(memcmp(row, white, sizeof white));
+  assert(od_boot_claim_row(&cfg, OD_BC_RESTORE, 123, 45, &bufs) == 17);
+  assert(memcmp(row, digits, sizeof digits) && memcmp(row, white, sizeof white));
+  cfg.displays[0].color_scheme = OD_COLOR_SCHEME_GRAY16;
+  cfg.displays[0].rotation = 1;
+  assert(od_boot_claim_row(&cfg, OD_BC_CODE, 0, 45, &bufs) == 66);
+  cfg.displays[0].color_scheme = OD_COLOR_SCHEME_GRAY8;
+  assert(!od_boot_claim_row(&cfg, OD_BC_CODE, 0, 45, &bufs));
   /* The E1004 glass is natively 1200x1600 (bb_ep.inl:4157) and reaches 1600x1200 by rotation,
    * so pixel_width is 1200 and pitch is computed from the NATIVE width: 1200 at 4 bpp = 600 B.
    * Kept separate from row[] so the other cases keep the exact workspace they were pinned at. */
