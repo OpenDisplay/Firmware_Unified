@@ -131,6 +131,10 @@ set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_APP_NFC}
     ${OD_SHARED_SOURCES_APP_IDENT}
     ${OD_SHARED_SOURCES_APP_EPD}
+    ${OD_SHARED_SOURCES_APP_DRIVE}
+    ${OD_SHARED_SOURCES_APP_BOOT}
+    ${OD_SHARED_SOURCES_APP_DISPLAY}
+    ${OD_SHARED_SOURCES_APP_SPI_RAW}
     ${OD_SHARED_SOURCES_HAL_LOG})
 
 set(OD_OM66_TARGET_SOURCES
@@ -143,7 +147,8 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_crypto_hw.c
     src/od_om66_cmd.c
     src/od_om66_seams.c
-    src/od_om66_display.c)
+    src/od_om66_display.c
+    "${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c")
 
 # CMD_READ_IDENT's fw_target byte. 0x07 is PROVISIONAL: the OD_IDENT_TARGET_* list is the
 # protocol's (shared/protocol is a byte copy of opendisplay-protocol), and a value for this

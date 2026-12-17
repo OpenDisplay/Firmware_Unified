@@ -37,6 +37,9 @@ void od_om66_hal_boot(void)
     drv_pmu_pin_mode_set(PMU_PIN_ALL_MASK & ~OD_OM66_PANEL_PIN_MASK, PMU_PIN_MODE_PU);
     drv_pmu_pin_driven_current_set(PMU_PIN_ALL_MASK, PMU_PIN_DRIVER_CURRENT_NORMAL);
     drv_pin_init(pins, sizeof(pins) / sizeof(pins[0]));
+    /* The panel and button pins are driven through the GPIO block's registers directly
+     * (od_om66_display.c), so its clock is enabled here, as drv_gpio_init would. */
+    (void)drv_gpio_control(OM_GPIO0, GPIO_CONTROL_CLK_ENABLE, NULL);
 
     /* The cycle counter times od_hal_delay_us. */
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
