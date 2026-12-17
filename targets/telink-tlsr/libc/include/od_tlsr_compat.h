@@ -10,6 +10,15 @@
 #ifndef OD_TLSR_COMPAT_H
 #define OD_TLSR_COMPAT_H
 
+#if defined(__tc32__) && __GNUC__ == 4 && __GNUC_MINOR__ < 6
+/* GCC 4.5 lacks _Static_assert. A bit-field width requires a constant even
+ * inside a function, where an array bound could be evaluated at runtime. */
+#define OD_TLSR_ASSERT_TAG_(n) od_tlsr_assert_##n
+#define OD_TLSR_ASSERT_TAG(n) OD_TLSR_ASSERT_TAG_(n)
+#define _Static_assert(expr, msg) \
+    struct OD_TLSR_ASSERT_TAG(__COUNTER__) { unsigned valid : (expr) ? 1 : -1; }
+#endif
+
 #if defined(__GNUC__) && (__GNUC__ < 4 || (__GNUC__ == 4 && __GNUC_MINOR__ < 7))
 
 #define __ATOMIC_RELAXED 0
