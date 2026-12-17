@@ -14,7 +14,7 @@
 FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive config_drive_candidates cfg_policy)
 
 fuzz_all() {
-    local dir="$BUILD_ROOT/fuzz" cpus limit="${OD_CHECK_FUZZ_JOBS-2}"
+    local dir="$BUILD_ROOT/fuzz" cpus limit="${OD_CHECK_FUZZ_JOBS-6}"
     local t corpus run pid rc interrupted=0 monitor=0 next=0 first=0
     local -a pids=() failures=()
     case "$limit" in

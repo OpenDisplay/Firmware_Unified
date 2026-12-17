@@ -10,7 +10,7 @@
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
 #   tools/check.sh --telink        Telink only (needs TC32_DIR and TELINK_SDK_DIR)
 #   tools/check.sh --fuzz-time 300 longer fuzz budget per target (default 60 s)
-#   OD_CHECK_FUZZ_JOBS=1 tools/check.sh   run fuzz jobs serially (default up to 2, range 1–6)
+#   OD_CHECK_FUZZ_JOBS=1 tools/check.sh   run fuzz jobs serially (1–6, default 6 capped by available CPUs)
 #   tools/check.sh --latest        also replay the corpus against the NEWEST py-opendisplay
 #   tools/check.sh --list          print the checks and exit
 #

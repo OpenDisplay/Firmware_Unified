@@ -16,7 +16,8 @@ wait() {
     if [[ ! -f "$REPO/first-wait" ]]; then
         printf '%s\n' "$@" > "$REPO/first-wait-args"
         printf '%s\n' "$-" > "$REPO/first-wait-options"
-        jobs -pr > "$REPO/first-wait"
+        jobs -pr > "$REPO/first-wait.tmp"
+        mv "$REPO/first-wait.tmp" "$REPO/first-wait"
     fi
     builtin wait "$@"
 }
@@ -75,7 +76,7 @@ class FuzzScheduler(unittest.TestCase):
         bin_dir.mkdir(parents=True)
         for name, script in [
             ("cmake", "#!/usr/bin/env bash\nexit 0\n"),
-            ("nproc", "#!/usr/bin/env bash\necho 6\n"),
+            ("nproc", '#!/usr/bin/env bash\necho "$DUMMY_CPUS"\n'),
             *[(f"od_fuzz_{t}", f"#!{sys.executable}\n{DUMMY_JOB}") for t in TARGETS],
         ]:
             path = bin_dir / name
@@ -86,9 +87,12 @@ class FuzzScheduler(unittest.TestCase):
                         PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         self.log = self.root / "stage.log"
 
-    def start(self, jobs, failures="", with_child=""):
-        env = dict(self.env, OD_CHECK_FUZZ_JOBS=str(jobs), DUMMY_FAILURES=failures,
+    def start(self, jobs=None, failures="", with_child="", cpus=6):
+        env = dict(self.env, DUMMY_CPUS=str(cpus), DUMMY_FAILURES=failures,
                    DUMMY_WITH_CHILD=with_child)
+        env.pop("OD_CHECK_FUZZ_JOBS", None)
+        if jobs is not None:
+            env["OD_CHECK_FUZZ_JOBS"] = str(jobs)
         with self.log.open("w") as log:
             process = subprocess.Popen(
                 ["bash", "-u", "-c", RUN_STAGE, "bash", str(SCHEDULER)],
@@ -165,6 +169,22 @@ class FuzzScheduler(unittest.TestCase):
         self.assertIn(f"{TARGETS[0]} exited 17", log)
         self.assertIn(f"{TARGETS[-1]} exited 17", log)
         self.assertEqual(log.count("new inputs (not committed): 1"), 4)
+
+    def assert_default_limit(self, cpus, expected):
+        process = self.start(cpus=cpus)
+        first_wait = self.root / "first-wait"
+        self.wait_until(first_wait.exists, "scheduler did not begin waiting")
+        self.assertEqual(len(first_wait.read_text().splitlines()), expected,
+                         "default worker count did not match the CPU-capped limit")
+        self.wait_for_jobs(process, TARGETS[:expected])
+        self.release(TARGETS)
+        self.assertEqual(process.wait(timeout=5), 0)
+
+    def test_default_starts_six_jobs(self):
+        self.assert_default_limit(cpus=8, expected=6)
+
+    def test_default_is_capped_by_available_cpus(self):
+        self.assert_default_limit(cpus=3, expected=3)
 
     def test_serial_jobs_complete_in_order(self):
         process = self.start(jobs=1)
