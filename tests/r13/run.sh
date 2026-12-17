@@ -2,6 +2,10 @@
 # From the firmware root, pass the directory containing the three sibling repos.
 # Needs Git, CMake, OpenSSL, Python 3.13 via uv, and Node with Web Crypto.
 set -euo pipefail
+# Each archive must resolve against its own repository, even from a Git hook.
+git_vars=$(git rev-parse --local-env-vars)
+for var in $git_vars; do unset "$var"; done
+git_dir=$(git rev-parse --absolute-git-dir)
 root=$PWD
 siblings=$(realpath "${1:-..}")
 mkdir -p build
@@ -53,7 +57,8 @@ for host in python historical; do
     uv sync --project "$out/$host" --python 3.13 --frozen --no-dev --no-install-project
 done
 for fw in draft current; do
-    cmake -S tests/r13 -B "$out/$fw-build" -DFIRMWARE="$out/$fw"
+    cmake -S tests/r13 -B "$out/$fw-build" -DFIRMWARE="$out/$fw" \
+        -DR13_GIT_DIR="$git_dir" -DR13_GIT_VARS="${git_vars//$'\n'/;}"
     cmake --build "$out/$fw-build" --target od_sec2_test -j4
     (cd "$out" && sha256sum "$fw-build/host/od_sec2_test") >>"$out/hashes"
 done
