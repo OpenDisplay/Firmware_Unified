@@ -186,7 +186,7 @@ static void bus_cmd(uint8_t c)
 }
 
 /* A boot-screen plane is rendered row by row between data writes, with no BUSY wait or delay in
- * between: on this core the QR and text tests per pixel take longer than the 4 s watchdog for
+ * between: on this core the QR and text tests per pixel take longer than 4 s for
  * one plane. So each write feeds the watchdog and, at most every 100 ms, ticks the power-cycle
  * count, so a render that starts before T_ARM still lets the factory-reset pattern count. */
 static void bus_data(const uint8_t *d, size_t n)
