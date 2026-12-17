@@ -122,11 +122,14 @@ target_compile_options(om66_sdk PRIVATE ${OM66_CFLAGS} -w)
 # ---- OpenDisplay: shared tiers + this target ----
 set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_PURE}
+    ${OD_SHARED_SOURCES_HAL_NVS}
     ${OD_SHARED_SOURCES_HAL_LOG})
 
 set(OD_OM66_TARGET_SOURCES
     src/main.c
-    src/od_om66_hal.c)
+    src/od_om66_hal.c
+    src/od_om66_flash.c
+    src/od_om66_store.c)
 
 set(OD_DEFS ${OD_PROFILE_OM6626}
     OD_FW_MAJOR=${OD_FW_MAJOR} OD_FW_MINOR=${OD_FW_MINOR} OD_FW_PATCH=${OD_FW_PATCH}

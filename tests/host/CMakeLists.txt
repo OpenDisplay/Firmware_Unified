@@ -1408,6 +1408,18 @@ add_executable(od_crypto_contract_telink crypto_hal_contract_test.c od_log_test_
 target_link_libraries(od_crypto_contract_telink od_tlsr_crypto_ref)
 add_test(NAME crypto_hal_contract_telink COMMAND od_crypto_contract_telink)
 
+# ---- targets/onmicro-om6626: its plain-C modules, over a simulated flash ----
+set(OD_OM66_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/onmicro-om6626/src)
+add_library(od_fake_om66_flash STATIC fake_om66/fake_om66_flash.c)
+target_include_directories(od_fake_om66_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC})
+target_link_libraries(od_fake_om66_flash PUBLIC od_shared)
+
+# om66_store: power cut at every erase/program of a write, an erase and a purge; the write guard
+# keeps the factory regions and the app slot out of reach.
+add_executable(od_om66_store_test om66_store_test.c od_log_test_stub.c)
+target_link_libraries(od_om66_store_test od_fake_om66_flash)
+add_test(NAME om66_store COMMAND od_om66_store_test)
+
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------
