@@ -1,11 +1,15 @@
 /* Board bring-up, the log UART, time and the hardware watchdog. */
 #include "od_om66_sdk.h"
 #include "od_om66_target.h"
+#include "od_om66_flash.h"
+#include "od_om66_mac.h"
+#include "od_om66_store.h"
 
 #include "od_hal_log.h"
 #include "od_hal_time.h"
 
 #include <stdbool.h>
+#include <string.h>
 
 /* The log UART is the ROM ISP's: GPIO5 TX (the board's "PIO7_TX" pad), GPIO6 RX. */
 #define OD_OM66_LOG_PAD     5
@@ -107,4 +111,23 @@ void od_hal_log_flush(void)
 uint32_t od_hal_log_cycle_count(void)
 {
     return 0u;
+}
+
+/* -------------------------------------------------------------------------------- MAC --- */
+
+void od_om66_mac(uint8_t mac[6])
+{
+    static uint8_t conf[OD_OM66_SECTOR];
+    uint32_t r;
+
+    od_om66_flash_read(OD_OM66_CONF_ADDR, conf, sizeof conf);
+    if (od_om66_mac_from_conf(conf, sizeof conf, mac) || od_om66_store_mac_read(mac)) {
+        return;
+    }
+    r = drv_rng_get();
+    memcpy(mac, &r, 4u);
+    r = drv_rng_get();
+    mac[4] = (uint8_t)r;
+    mac[5] = (uint8_t)((r >> 8) | 0xC0u); /* random static: the two top bits set */
+    (void)od_om66_store_mac_write(mac);
 }

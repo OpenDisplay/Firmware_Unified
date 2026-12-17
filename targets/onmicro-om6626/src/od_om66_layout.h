@@ -9,6 +9,9 @@
  *   0x55000 +---------------------+
  *           | (free: staging for  |
  *           |  a later update)    |
+ *   0xEE000 +---------------------+
+ *           | ROM stack NVDS      |  3 x 4 KB, the BLE stack's own settings store; the ROM
+ *           |                     |  writes it directly, so it never points at stock's
  *   0xF1000 +---------------------+
  *           | config bank A, B    |  2 x 8 KB: a 4096-byte config plus record header
  *   0xF5000 +---------------------+
@@ -30,6 +33,10 @@
 #define OD_OM66_APP_BASE        0x04000u
 #define OD_OM66_APP_MAX         0x51000u
 
+/* The ROM BLE stack's settings store (nvds_init), written by ROM code past our guard. */
+#define OD_OM66_NVDS_BASE       0xEE000u
+#define OD_OM66_NVDS_SIZE       0x3000u
+
 #define OD_OM66_CFG_BANK_A      0xF1000u
 #define OD_OM66_CFG_BANK_B      0xF3000u
 #define OD_OM66_CFG_BANK_SIZE   0x2000u
@@ -46,8 +53,11 @@
 #define OD_OM66_CONF_ADDR       0xFE000u
 #define OD_OM66_FACTORY_START   0xF9000u
 
-#if (OD_OM66_APP_BASE + OD_OM66_APP_MAX) > OD_OM66_CFG_BANK_A
-#error "app slot overlaps the config banks"
+#if (OD_OM66_APP_BASE + OD_OM66_APP_MAX) > OD_OM66_NVDS_BASE
+#error "app slot overlaps the ROM stack NVDS"
+#endif
+#if (OD_OM66_NVDS_BASE + OD_OM66_NVDS_SIZE) > OD_OM66_CFG_BANK_A
+#error "ROM stack NVDS overlaps the config banks"
 #endif
 #if (OD_OM66_CFG_BANK_B + OD_OM66_CFG_BANK_SIZE) > OD_OM66_SEC_BANK_A
 #error "config banks overlap the secrets banks"

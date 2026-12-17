@@ -1420,6 +1420,16 @@ add_executable(od_om66_store_test om66_store_test.c od_log_test_stub.c)
 target_link_libraries(od_om66_store_test od_fake_om66_flash)
 add_test(NAME om66_store COMMAND od_om66_store_test)
 
+# om66_pins: SWD, BOOT and the ISP UART are never config pins.
+add_executable(od_om66_pins_test om66_pins_test.c)
+target_include_directories(od_om66_pins_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_pins COMMAND od_om66_pins_test)
+
+# om66_mac: the factory address from the stock CONF records.
+add_executable(od_om66_mac_test om66_mac_test.c)
+target_include_directories(od_om66_mac_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_mac COMMAND od_om66_mac_test)
+
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------
