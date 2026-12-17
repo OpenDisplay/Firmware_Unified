@@ -172,8 +172,8 @@ this part.**
 - `tests/host/tlsr_crypto_test.c`: CCM and CMAC against RFC 4493 and OpenSSL, plus ECDH.
 - `crypto_hal_contract_telink`: the HAL buffer contract.
 
-All of them run over host stand-ins for the flash and the AES/P-256 primitives. The SDK-facing
-files are covered only by the target build.
+The host tests use the production p256-m binding and stand-ins for flash, AES and random.
+The SDK-facing files are covered only by the target build.
 
 ## Provisional numbers
 

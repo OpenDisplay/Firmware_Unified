@@ -205,3 +205,12 @@ byte wipe for local objects. `mac/hmac.c`, `kdf/hkdf.c`, `hash/sha2small.c`
 and `ec/ec_p256_m31.c` clear their stack buffers, local contexts and point
 temporaries after use. The caller still clears its own contexts and outputs.
 This does not guarantee erasure of registers or compiler-generated spills.
+
+---
+
+## p256-m
+
+Telink SEC2 key agreement uses [p256-m](https://github.com/mpg/p256-m) at
+`01dc850f1dacecfcf2ee462600f2a414857b35ac` under **Apache-2.0** from the upstream
+Apache-2.0 OR GPL-2.0-or-later dual licence. Kept only the unmodified `p256-m.c`,
+`p256-m.h` and `apache-2.0.txt`.
