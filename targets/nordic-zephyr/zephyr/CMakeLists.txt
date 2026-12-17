@@ -194,6 +194,9 @@ if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
 endif()
 target_compile_definitions(app PRIVATE OD_IDENT_BOARD="${OD_IDENT_BOARD}")
 
+zephyr_get(OD_CAP_BLE_CLAIM_V2)
+od_ble_claim_profile(app)
+
 if(CONFIG_OD_PLATFORM_NRF52840)
   # Fit the qualified application and BLE claim service in the signed swap slot.
   target_compile_options(app PRIVATE -flto)
@@ -206,7 +209,6 @@ if(CONFIG_OD_PLATFORM_NRF52840)
     OD_PLATFORM_NAME=\"nRF52840\"
     OPENDISPLAY_BUILD_ID=\"nrf52840\"
     # READ_IDENT byte 3: one value per MCU family.
-    OD_CAP_BLE_CLAIM=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840
     # Leave out the 16 KB scale-3 boot logo so the image fits the nRF52840 MCUboot swap-move
     # slot. nRF52840 boards drive panels up to 800x480, where S3 is never selected.
@@ -216,7 +218,6 @@ elseif(CONFIG_OD_PLATFORM_NRF54)
     OD_PLATFORM_NRF54
     OD_PLATFORM_NAME=\"nRF54\"
     OPENDISPLAY_BUILD_ID=\"nrf54\"
-    OD_CAP_BLE_CLAIM=1
     OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54)
   if(CONFIG_SOC_NRF54LM20A)
     target_compile_definitions(app PRIVATE OD_BOARD_NRF54LM20A)
