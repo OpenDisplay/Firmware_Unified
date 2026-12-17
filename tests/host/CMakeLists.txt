@@ -2002,7 +2002,7 @@ endif()
 
 # Telink TLSR825x (targets/telink-tlsr/). The target's plain-C modules -- the two-bank store,
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
-# AES/P-256 primitives; the SDK-facing files are not host-compiled.
+# AES and random primitives; the SDK-facing files are not host-compiled.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
@@ -2058,11 +2058,13 @@ add_test(NAME tlsr_mac COMMAND od_tlsr_mac_test)
 # tlsr_crypto: RFC 4493 vectors, a differential against OpenSSL CCM and ECDH; and the shared
 # buffer contract the other production HALs are held to.
 add_library(od_tlsr_crypto_ref STATIC fake_tlsr/tlsr_crypto_ref.c aes128.c
-    ${OD_TLSR_SRC}/od_tlsr_crypto.c)
+    ${OD_TLSR_SRC}/od_tlsr_crypto.c ${OD_TLSR_SRC}/od_tlsr_p256.c ../../third_party/p256-m/p256-m.c)
+target_include_directories(od_tlsr_crypto_ref PRIVATE ../../third_party/p256-m)
 target_include_directories(od_tlsr_crypto_ref PUBLIC ${OD_TLSR_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(od_tlsr_crypto_ref PUBLIC od_shared OpenSSL::Crypto)
 add_executable(od_tlsr_crypto_test tlsr_crypto_test.c od_log_test_stub.c nvs_empty_test_stub.c)
 target_link_libraries(od_tlsr_crypto_test od_tlsr_crypto_ref)
+target_link_options(od_tlsr_crypto_test PRIVATE -Wl,--wrap=od_tlsr_p256_agree -Wl,--wrap=od_tlsr_p256_keygen)
 add_test(NAME tlsr_crypto COMMAND od_tlsr_crypto_test)
 add_executable(od_crypto_contract_telink crypto_hal_contract_test.c od_log_test_stub.c nvs_empty_test_stub.c)
 target_link_libraries(od_crypto_contract_telink od_tlsr_crypto_ref)
