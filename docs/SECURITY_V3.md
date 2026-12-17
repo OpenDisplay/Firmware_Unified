@@ -554,6 +554,8 @@ The pattern is enabled by default where supported. SecurityConfig bit 6 NO_RESET
 
 ## 8. BLE claim and ownership
 
+ESP32 and Nordic builds enable BLE claiming by default. To disable new claims while keeping owner login and recovery, pass `-DOD_CAP_BLE_CLAIM_V2=OFF` to ESP-IDF or `-Dzephyr_OD_CAP_BLE_CLAIM_V2=OFF` to Nordic sysbuild. Reused build directories retain their cached setting, including OFF from earlier ESP32 builds. To enable claiming there, pass the same option with `=ON`. Look for `od: R13 BLE claiming ON` or `OFF` during configuration.
+
 Follow [Revision 13](BLE_CLAIM_SEC2_SPEC.md) for the complete four-exchange flow. START returns READY with the display share. SUBMIT carries the host share and confirmation. A correct proof allows the host to verify the device and stage the derived candidate durably. Only then send the unchanged SEC_AUTH HELLO, require INSTALL in the reply and complete FINISH. No owner key is transmitted during enrollment.
 
 Use one [180-second deadline](BLE_CLAIM_SEC2_SPEC.md#single-claim-deadline) on each endpoint, from selection on the host and admission on the device. Two inline corrections share the original time and code with fresh shares. No phase timer, extension or automatic retry. Cleanup and an authorized write may outlive the interaction.

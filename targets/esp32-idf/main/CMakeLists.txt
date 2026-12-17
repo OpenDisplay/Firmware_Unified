@@ -338,7 +338,7 @@ endif()
 # The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
 od_build_id_source(${COMPONENT_LIB})
 
-option(OD_CAP_BLE_CLAIM_V2 "Build the ESP32 R13 qualification candidate" OFF)
+od_ble_claim_profile(${COMPONENT_LIB})
 
 # Board defines from boards/<board>.cmake. These are the surviving half of the source repo's
 # build_flags: the -D flags that are genuinely application configuration, as opposed to the
@@ -372,8 +372,6 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_SLIDESHOW=1
     # Match the IDF linker input section for RTC_DATA_ATTR.
     "OD_SLIDESHOW_STORAGE=__attribute__((section(\".rtc.data.od_slideshow\")))"
-    OD_CAP_BLE_CLAIM=1
-    OD_CAP_BLE_CLAIM_V2=$<BOOL:${OD_CAP_BLE_CLAIM_V2}>
     OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
     # READ_IDENT release board: the release manifest's boards[].board (set below).
     OD_IDENT_BOARD="${OD_IDENT_BOARD}"
