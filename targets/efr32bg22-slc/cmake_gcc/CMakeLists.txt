@@ -179,7 +179,8 @@ target_compile_options(opendisplay-bg22 PUBLIC
 )
 
 target_link_options(opendisplay-bg22 PUBLIC
-    # Set additional linker flags here
+    # LTO emits machine code at link time. Keep unused functions and data eligible for --gc-sections.
+    -ffunction-sections -fdata-sections
 )
 
 # Link with the content defined in the SLC project

@@ -411,6 +411,16 @@ bg22_has_no_buzzer_runner() {
     fi
 }
 check "silabs: BG22 has no buzzer runner" bg22_has_no_buzzer_runner
+bg22_lto_sections() {
+    local flags flag
+    flags=$(sed -En '/^target_link_options\(opendisplay-bg22 (PUBLIC|PRIVATE)/,/^[)]/{s/#.*//;p;}' \
+        targets/efr32bg22-slc/cmake_gcc/CMakeLists.txt) || return 1
+    for flag in -ffunction-sections -fdata-sections; do
+        grep -Eq "(^|[[:space:]])$flag([[:space:]]|$)" <<<"$flags" || {
+            echo "BG22 LTO link missing $flag"; return 1; }
+    done
+}
+check "silabs: BG22 LTO section flags" bg22_lto_sections
 # PERMANENT. The BG22 heap is whatever RAM the statics leave (linkerfile.ld), and the Bluetooth
 # stack allocates each connection's ATT bearer from it at connect time: an image whose heap is
 # too small links, boots and advertises, then serves no GATT and cannot be commanded into the
