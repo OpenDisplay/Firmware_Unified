@@ -45,8 +45,10 @@ float opendisplay_ble_get_chip_temperature(void);
 float opendisplay_ble_read_chip_temperature(void);
 #endif
 
-bool opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len);
-bool opendisplay_ble_pipe_notify_enabled(void);
+const struct od_bc_controller *opendisplay_ble_reservation(void);
+uint16_t opendisplay_ble_pipe_mtu(uint32_t tag);
+/* Called with scheduler locked after checking the live subscribed connection. */
+int opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len);
 
 /* Low 24 bits of the advertised identity -- the "xxxxxx" in OD<xxxxxx>. Boards differ in
  * which FICR word this comes from, so every consumer must call this rather than re-derive it.

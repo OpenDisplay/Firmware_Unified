@@ -16,6 +16,34 @@
 extern "C" {
 #endif
 
+#if defined(CONFIG_OD_NORDIC_STORE_QUALIFIED) && OD_EPD_WITH_ASYNC
+#define ARG_UNUSED(arg) ((void)(arg))
+#define K_MSEC(ms) ((ms) * 1000u)
+#define K_USEC(us) (us)
+#define K_NO_WAIT 0
+struct k_timer {
+    void (*expire)(struct k_timer *);
+    bool armed;
+};
+void k_timer_init(struct k_timer *timer, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *));
+void k_timer_start(struct k_timer *timer, uint32_t delay, uint32_t period);
+void k_timer_stop(struct k_timer *timer);
+#endif
+
+#ifdef OD_TEST_NORDIC_RADIO
+#define CONFIG_MP_MAX_NUM_CPUS 1
+#define CONFIG_NUM_METAIRQ_PRIORITIES 0
+#define CONFIG_SYSTEM_WORKQUEUE_PRIORITY (-1)
+#define CONFIG_MAIN_THREAD_PRIORITY 0
+#define BUILD_ASSERT(x) _Static_assert(x, #x)
+#define IS_ENABLED(x) 0
+struct k_work { void (*run)(struct k_work *); };
+#define K_WORK_DEFINE(name, func) struct k_work name = {func}
+int k_work_submit(struct k_work *job);
+void k_sched_lock(void);
+void k_sched_unlock(void);
+#endif
+
 /* Connection generation and deferred-close flag in the single-threaded transport test. */
 typedef int32_t atomic_t;
 static inline atomic_t atomic_get(const atomic_t *value) { return *value; }
