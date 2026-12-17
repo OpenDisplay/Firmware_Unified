@@ -325,8 +325,8 @@ static void unpublish_slot(uint8_t index)
     s_write_slots[0][index] = (write_slot_t){ .bytes = { 0xFFu, 0xFFu }, .state = OD_SLOT_WRITING };
 }
 
-static void recover_lost_completion(od_reply_t *rp, write_request_t request, uint16_t flags,
-                                    od_span_t pipe_payload, od_span_t start_ack)
+static void recover_lost_end(od_reply_t *rp, write_request_t request, uint16_t flags,
+                             od_span_t pipe_payload, od_span_t start_ack)
 {
     const bool pipe = pipe_payload.n != 0u;
     const unsigned opens = s_write_opens, commits = s_write_commits;
@@ -338,13 +338,18 @@ static void recover_lost_completion(od_reply_t *rp, write_request_t request, uin
         CHECK(run(od_xfer_data, rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
     }
 
-    /* The barrier delivers the END ACK. Only the completion stays queued at disconnect. */
+    /* Only the PIPE tail SACK reaches the client. The completion stays queued. */
+    s_lost_end_ack = 0u;
     s_reply_calls = 0u;
     s_hold_completion = true;
     CHECK(run(pipe ? od_pipe_end : od_xfer_end, rp, od_span_none()) == OD_CMD_OK);
     s_hold_completion = false;
-    CHECK(s_reply_calls == (pipe ? 2u : 1u) && od_txq_depth() == 1u);
-    expect_plain((const uint8_t[]){ RESP_ACK, pipe ? 0x82u : 0x72u }, 2u);
+    CHECK(s_lost_end_ack == (pipe ? 0x82u : 0x72u));
+    CHECK(s_reply_calls == (pipe ? 1u : 0u) && od_txq_depth() == 1u);
+    if (pipe) {
+        CHECK(s_reply_len == OD_SEC2_D2H_OVERHEAD + 7u);
+        CHECK(memcmp(s_reply + OD_SEC2_D2H_OVERHEAD, "\x00\x81", 2u) == 0);
+    }
     CHECK(s_write_committed && !s_write_held && !od_store_write_active() && !od_xfer_active());
 
     const uint32_t old_tag = rp->tag;
@@ -1179,19 +1184,19 @@ static void test_store_write(od_reply_t rp)
     s_live = true;
     CHECK(!od_xfer_active() && !s_write_held && s_write_slots[0][1].state == OD_SLOT_WRITING);
 
-    CASE("Direct reconnect finds the published image after a lost completion");
+    CASE("Direct reconnect finds the published image after losing both END replies");
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     direct = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                            NULL, 0u);
-    recover_lost_completion(&rp, direct, raw_flags, empty, empty);
+    recover_lost_end(&rp, direct, raw_flags, empty, empty);
 
-    CASE("PIPE reconnect finds the published image after a lost completion");
+    CASE("PIPE reconnect finds the published image after losing both END replies");
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     pipe_body[1] = PIPE_FLAG_COMPRESSED; /* Require an explicit END. */
     request = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_PIPE_WRITE_START,
                             pipe_body, sizeof pipe_body);
-    recover_lost_completion(&rp, request, raw_flags, od_span_make(compressed, sizeof compressed),
-                            od_span_make(pipe_ack, sizeof pipe_ack));
+    recover_lost_end(&rp, request, raw_flags, od_span_make(compressed, sizeof compressed),
+                     od_span_make(pipe_ack, sizeof pipe_ack));
 
     CASE("legacy 0x49 erase of the store an upload is bound to is refused");
     read_write_binding(&rp, 7u, raw_token, raw_flags);
