@@ -1430,6 +1430,19 @@ add_executable(od_om66_mac_test om66_mac_test.c)
 target_include_directories(od_om66_mac_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_mac COMMAND od_om66_mac_test)
 
+# om66_crypto: CCM, CMAC and the ECDH key lifecycle over a reference backend (AES from aes128.c,
+# P-256 from OpenSSL), and the shared buffer contract.
+add_library(od_om66_crypto_ref STATIC fake_om66/om66_crypto_ref.c aes128.c
+    ${OD_OM66_SRC}/od_om66_crypto.c)
+target_include_directories(od_om66_crypto_ref PUBLIC ${OD_OM66_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(od_om66_crypto_ref PUBLIC od_shared OpenSSL::Crypto)
+add_executable(od_om66_crypto_test om66_crypto_test.c od_log_test_stub.c nvs_empty_test_stub.c)
+target_link_libraries(od_om66_crypto_test od_om66_crypto_ref)
+add_test(NAME om66_crypto COMMAND od_om66_crypto_test)
+add_executable(od_crypto_contract_om66 crypto_hal_contract_test.c od_log_test_stub.c nvs_empty_test_stub.c)
+target_link_libraries(od_crypto_contract_om66 od_om66_crypto_ref)
+add_test(NAME crypto_hal_contract_om66 COMMAND od_crypto_contract_om66)
+
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------

@@ -124,6 +124,7 @@ set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_PURE}
     ${OD_SHARED_SOURCES_HAL_NVS}
     ${OD_SHARED_SOURCES_HAL_RADIO}
+    ${OD_SHARED_SOURCES_HAL_CRYPTO}
     ${OD_SHARED_SOURCES_HAL_LOG})
 
 set(OD_OM66_TARGET_SOURCES
@@ -131,7 +132,9 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_hal.c
     src/od_om66_flash.c
     src/od_om66_store.c
-    src/od_om66_ble.c)
+    src/od_om66_ble.c
+    src/od_om66_crypto.c
+    src/od_om66_crypto_hw.c)
 
 set(OD_DEFS ${OD_PROFILE_OM6626}
     OD_FW_MAJOR=${OD_FW_MAJOR} OD_FW_MINOR=${OD_FW_MINOR} OD_FW_PATCH=${OD_FW_PATCH}
