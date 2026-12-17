@@ -1734,6 +1734,11 @@ else
     skip "telink: TLSR825x build" "needs --telink/--targets"
 fi
 
+# ===================================================================================== om6626 ==
+# Provisional target. The ISP flasher's guards (allow-list, app-slot-only writes) need no
+# hardware: they are checked against a fake port.
+check "host: om6626 ISP flasher selftest" python3 -I targets/onmicro-om6626/tools/om_isp.py selftest
+
 # ===================================================================================== summary ==
 printf '\n\033[1m======== summary ========\033[0m\n'
 printf '%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
