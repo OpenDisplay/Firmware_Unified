@@ -22,5 +22,7 @@ void od_om66_ble_copy_msd(uint8_t out[16]);
 
 /* Rebuild the advertising data soon (a config change, a reboot-flag change). */
 void od_om66_ble_refresh_adv(void);
+/* Raise the advert's reboot flag (a config reload) until the next connection. */
+void od_om66_ble_flag_reboot(void);
 
 #endif /* OD_OM66_BLE_H */

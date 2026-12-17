@@ -72,6 +72,7 @@ static struct {
     bool     tx_in_flight;     /* one notification at a time, until OB_GATT_EVT_TX_COMPLETE */
     uint16_t tx_id;
     bool     adv_on;
+    bool     reboot_flag;      /* rebooted or reconfigured since a host last connected */
     bool     boost_req;
     bool     boosting;
     uint32_t boost_start;
@@ -89,7 +90,7 @@ static struct {
     uint32_t hold_started;
     bool     read_active;
     uint32_t read_started;
-} s = { .conn = NO_CONN };
+} s = { .conn = NO_CONN, .reboot_flag = true };
 
 static uint8_t s_adv[OD_ADVERT_LEGACY_PDU_MAX];
 static ob_data_t s_adv_data = { s_adv, 0 };
@@ -126,6 +127,7 @@ static void build_adv(void)
     in.battery_10mv = od_advert_battery_10mv_from_mv(od_om66_battery_mv());
     in.chip_temperature_c = od_om66_chip_temperature_c();
     in.loop_counter = s.msd_counter;
+    in.reboot_flag = s.reboot_flag;
     od_advert_device_state_now(&st);
     od_advert_apply_device_state(&in, &st);
     od_advert_build(&in, s.msd);
@@ -178,6 +180,14 @@ static void adv_restart(bool fast)
 void od_om66_ble_copy_msd(uint8_t out[16])
 {
     memcpy(out, s.msd, sizeof s.msd);
+}
+
+/* A live config change is a reboot as far as a host is concerned, as on BG22 and Nordic: the
+ * flag tells a scanner that kept the config to read it again. */
+void od_om66_ble_flag_reboot(void)
+{
+    s.reboot_flag = true;
+    od_om66_ble_refresh_adv();
 }
 
 void od_om66_ble_refresh_adv(void)
@@ -258,6 +268,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
             teardown();
         }
         s.conn = evt->gap.conn_idx;
+        s.reboot_flag = false;
         s.abuse = 0u;
         od_log_info("BLE connected, interval %u x 1.25 ms", (unsigned)evt->gap.connected.conn_params.conn_intv);
         s.adv_on = false;

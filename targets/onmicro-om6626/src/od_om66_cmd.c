@@ -70,7 +70,7 @@ void od_om66_config_reload(void)
     od_om66_display_init();
     od_om66_button_init();
     od_om66_display_request_boot();
-    od_om66_ble_refresh_adv();
+    od_om66_ble_flag_reboot();
 }
 
 void od_om66_cmd_reset(void)
