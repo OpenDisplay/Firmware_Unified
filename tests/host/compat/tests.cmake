@@ -37,7 +37,7 @@ function(storage_fixture board era root)
         ${core}/od_imgstore.c ${core}/od_store_mark.c ${core}/od_sec2.c
         ${core}/od_sec2_rec.c ${core}/od_sec2_kdf.c)
     add_dependencies(storage_compat ${test})
-    target_sources(${test} PRIVATE ${core}/od_cfg_policy.c ${core}/od_config_asm.c)
+    target_sources(${test} PRIVATE ${core}/od_cfg_policy.c ${core}/od_config_asm.c ${core}/od_txq.c)
     target_include_directories(${test} PRIVATE ${core} ${root}/shared/hal ${root}/shared/protocol)
     target_compile_options(${test} PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
     target_link_options(${test} PRIVATE -Wl,--gc-sections)

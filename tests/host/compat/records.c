@@ -1,6 +1,7 @@
 #include "records.h"
 #include "od_cmd_app.h"
 #include "od_cmd_reply.h"
+#include "../od_cmd_test_ctx.h"
 #include "od_hal_secret.h"
 #include "od_config_store.h"
 #include "od_config_tlv.h"
@@ -26,9 +27,11 @@ void record_write(const char *path)
     expected_write = NULL;
 }
 
+static const od_reply_t owner_link = {OD_ORIGIN_BLE, 1u};
 static bool ack;
 od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
+    assert(od_reply_same(&ctx->rp, &owner_link) && ctx->r->remaining == 1);
     assert(ctx->was_protected && len == 4 && frame[0] == RESP_ACK && frame[1] == RESP_CONFIG_WRITE);
     ack = true;
     return OD_TXQ_OK;
@@ -47,15 +50,19 @@ void od_sec2_app_key_screen_changed(void) { assert(false); }
 
 static void commit(uint8_t *payload, size_t n)
 {
-    const od_cmd_ctx_t ctx = {.was_protected = true};
+    assert(n <= CONFIG_CHUNK_SIZE);
+    od_tx_reservation_t reservation;
+    assert(od_txq_reserve(1, &reservation) == OD_TXQ_OK);
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner_link, &reservation,
+                                              (uint16_t)(2u + OD_SEC2_H2D_MIN + n), true);
 #if OD_COMPAT_SD
     expected_write = "nvs.opendisplay.config";
 #else
     expected_write = "config";
 #endif
     ack = false;
-    assert(n <= CONFIG_CHUNK_SIZE);
     assert(od_cmd_app_config_write(&ctx, od_span_make(payload, n)) == OD_CMD_OK && ack && !expected_write);
+    od_txq_release(&reservation);
 }
 
 /* Board zero selects the ESP32 socket. The old Nordic host omits the disabled carrier. */
@@ -210,7 +217,6 @@ uint32_t od_xfer_app_now_ms(void) { return 0; }
 bool od_store_display_app_legacy_pending(void) { return false; }
 void od_xfer_app_set_displayed_etag(uint32_t tag) { (void)tag; }
 #endif
-uint16_t od_txq_depth(void) { return 0; }
 static uint8_t expected_slot, expected_fill;
 static bool queued;
 void expect_legacy(uint8_t slot, uint8_t fill)
@@ -242,8 +248,7 @@ bool od_store_write_bound_to(uint8_t id) { (void)id; return false; }
 static bool acknowledged;
 od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *data, uint16_t len)
 {
-    (void)r;
-    (void)rp;
+    assert(od_reply_same(rp, &owner_link) && r->remaining == 1);
     assert(len == 3 && data[0] == RESP_ACK && data[1] == CMD_FLASH_ERASE && data[2] == FLASH_ERASE_ALL);
     acknowledged = true;
     return OD_TXQ_OK;
@@ -252,8 +257,12 @@ od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uin
 void erase_visible(void)
 {
     const uint8_t all = FLASH_ERASE_ALL;
-    const od_cmd_ctx_t ctx = {.was_protected = true};
+    od_tx_reservation_t reservation;
+    assert(od_txq_reserve(1, &reservation) == OD_TXQ_OK);
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner_link, &reservation,
+                                              (uint16_t)(2u + OD_SEC2_H2D_MIN + sizeof all), true);
     assert(od_cmd_app_flash_erase(&ctx, od_span_make(&all, 1)) == OD_CMD_OK && acknowledged);
+    od_txq_release(&reservation);
     preference(false, true);
 }
 #endif

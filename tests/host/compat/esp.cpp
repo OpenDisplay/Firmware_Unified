@@ -43,6 +43,8 @@ void od_hal_gpio_config_output(uint8_t pin, bool high)
 }
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
 extern "C" void od_hal_delay_us(uint32_t) {}
+esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *, size_t, size_t) { assert(false); }
+esp_err_t sdmmc_write_sectors(sdmmc_card_t *, const void *, size_t, size_t) { assert(false); }
 esp_err_t sdspi_host_do_transaction(int, sdmmc_command_t *) { assert(false); }
 esp_err_t sdspi_host_remove_device(int) { assert(false); }
 void ff_diskio_register(BYTE, const ff_diskio_impl_t *) { assert(false); }
