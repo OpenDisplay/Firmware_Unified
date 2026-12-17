@@ -94,8 +94,10 @@ also knows an erase-all, which wipes the tag's factory data; the tool never send
 | 0xF9000 | 28 KB | the stock firmware's per-device data (board config, NVDS, CONF with the factory MAC) | never |
 
 The firmware writes only the config and secrets banks (`od_om66_flash_writable()`); a flash
-write runs from SRAM with interrupts masked and gives up after 1 s. Leaving 0xF9000 and up alone
-keeps the way back to the stock firmware open.
+write runs from SRAM with interrupts masked and gives up after 1 s. 0xF9000 and up are left alone
+so that the stock firmware's per-device data survives, but `om_isp.py` cannot put the stock
+firmware back: its app (0x6C804 bytes) is larger than the slot the tool writes. There is no
+restore path yet.
 
 ## Tests
 
