@@ -10,6 +10,7 @@
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
 #   tools/check.sh --telink        Telink only (needs TC32_DIR and TELINK_SDK_DIR)
 #   tools/check.sh --fuzz-time 300 longer fuzz budget per target (default 60 s)
+#   OD_CHECK_FUZZ_JOBS=1 tools/check.sh   run fuzz jobs serially (default up to 2, range 1–6)
 #   tools/check.sh --latest        also replay the corpus against the NEWEST py-opendisplay
 #   tools/check.sh --list          print the checks and exit
 #
@@ -43,7 +44,7 @@ while [ $# -gt 0 ]; do
         --list)
             grep -oP '^\s*check "\K[^"]+' "$0" | sed 's/^/  /'
             exit 0 ;;
-        -h|--help)    sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 0 ;;
+        -h|--help)    sed -n '2,21p' "$0" | sed 's/^# \?//'; exit 0 ;;
         *)            echo "unknown argument: $1" >&2; exit 64 ;;
     esac
     shift
@@ -1419,43 +1420,7 @@ if [ -f "$BUILD_ROOT/py-tool-deps-missing" ]; then
 fi
 
 # ======================================================================================== fuzz ==
-# MIGRATION.md Gate 1 requires fuzz coverage for anything reachable pre-authentication. Clang
-# only: -fsanitize=fuzzer is a Clang feature and gcc has no libFuzzer. The corpora under
-# tests/fuzz/corpus/ are committed, so each run starts from the coverage the last one found.
-# They are READ-ONLY here: libFuzzer writes new coverage into its FIRST corpus directory, so
-# that is a scratch directory under build/, and the committed corpus comes second. Promote
-# worthwhile inputs deliberately, e.g.
-#   od_fuzz_<t> -merge=1 tests/fuzz/corpus/<t> build/check/fuzz/new-corpus/<t>
-#
-# A crash writes its input to ./crash-<sha1>. Commit it to the corpus AND pin it as a numbered
-# case in the corresponding ordinary host test, so the regression fails without fuzzing too.
-FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive config_drive_candidates cfg_policy)
-
-fuzz_all() {
-    local dir="$BUILD_ROOT/fuzz" t corpus
-    cmake -S tests/host -B "$dir" -DCMAKE_C_COMPILER=clang >/dev/null \
-        && cmake --build "$dir" -j"$(nproc)" || return 1
-    # If tests/fuzz ever stops being registered -- a renamed guard, a moved directory -- the loop
-    # below would pass with nothing to run. Fail loudly instead.
-    for t in "${FUZZ_TARGETS[@]}"; do
-        if [ ! -x "$dir/fuzz/od_fuzz_$t" ]; then
-            echo "od_fuzz_$t was not built -- the pre-auth surface is UNFUZZED"
-            return 1
-        fi
-    done
-    for t in "${FUZZ_TARGETS[@]}"; do
-        echo "--- $t (${FUZZ_TIME}s)"
-        corpus="$t"
-        if [[ "$t" == config_drive_candidates ]]; then
-            corpus=config_drive
-        fi
-        mkdir -p "$dir/new-corpus/$t"
-        UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-            "$dir/fuzz/od_fuzz_$t" -max_total_time="$FUZZ_TIME" -runs=2000000 \
-            -print_final_stats=1 "$dir/new-corpus/$t" "tests/fuzz/corpus/$corpus" || return 1
-        echo "    new inputs (not committed): $(find "$dir/new-corpus/$t" -type f | wc -l)"
-    done
-}
+source "$REPO/tools/check-fuzz.sh"
 
 if command -v clang >/dev/null 2>&1; then
     check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all
