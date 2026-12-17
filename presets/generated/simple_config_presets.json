@@ -5366,7 +5366,27 @@
      "data_pin": 18,
      "clk_pin": 19,
      "transmission_modes": 19
-    }
+    },
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 11,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 0
+     }
+    ]
    },
    "packets": [
     {
@@ -5376,6 +5396,10 @@
     {
      "id": 2,
      "body_hex": "00000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001010bffffffffffffff01010100000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -5383,8 +5407,8 @@
    ],
    "largest_config": {
     "display": "slidetag-ep154-spectra-240x240",
-    "bytes": 531,
-    "with_options": 727
+    "bytes": 563,
+    "with_options": 759
    }
   }
  ],
