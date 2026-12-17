@@ -2674,3 +2674,5 @@ target_compile_definitions(od_esp32_sd_power_cut_ordered_test PRIVATE OD_SD_TRAN
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1
     OD_CAP_SLIDESHOW=1)
 add_test(NAME esp32_sd_power_cut_ordered COMMAND od_esp32_sd_power_cut_ordered_test)
+
+include(compat/tests.cmake)
