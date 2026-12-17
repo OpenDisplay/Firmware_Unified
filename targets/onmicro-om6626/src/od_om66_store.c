@@ -261,13 +261,14 @@ int od_hal_nvs_erase(void)
     return od_om66_store_write(&s_cfg, NULL, 0u) == 0 ? OD_HAL_NVS_OK : OD_HAL_NVS_EIO;
 }
 
-/* ---- od_hal_secret: the three SEC2 records, one store record holding all of them ----
+/* ---- od_hal_secret: the four SEC2 records (OS2K, OS2S, OS2R, OS2B), one store record holding
+ * all of them ----
  * Per id: a length byte (0 = absent) and up to SECRET_CAP bytes. One write rewrites the whole
  * record, so each id's update is as atomic as the store's. After them, only on a tag that has
- * needed one, the fallback address: a length byte (6) and the address. Without it the record
- * is SECRET_REC bytes, as on every tag before the slot existed. */
+ * needed one, the fallback address: a length byte (6) and the address; a tag with a factory
+ * address stores SECRET_REC bytes. */
 
-#define SECRET_IDS 3u
+#define SECRET_IDS 4u
 #define SECRET_CAP 32u
 #define SECRET_REC (SECRET_IDS * (1u + SECRET_CAP))
 #define MAC_SLOT   7u

@@ -199,12 +199,13 @@ static void purge_removes_superseded(void)
 
 static void secrets(void)
 {
-    uint8_t key[28], st[16], mk[12], got[28];
+    uint8_t key[28], st[16], mk[12], bt[26], got[28];
     long n;
 
     fill(key, sizeof key, 1);
     fill(st, sizeof st, 2);
     fill(mk, sizeof mk, 3);
+    fill(bt, sizeof bt, 4);
     fake_flash_reset();
     reboot();
     CHECK(!od_hal_secret_read(OD_HAL_SECRET_KEY, got, sizeof key));
@@ -216,7 +217,7 @@ static void secrets(void)
     CHECK(!od_hal_secret_read(OD_HAL_SECRET_KEY, got, 27u)); /* exact length only */
     CHECK(od_hal_secret_read(OD_HAL_SECRET_STATE, got, sizeof st) && memcmp(got, st, sizeof st) == 0);
     CHECK(!od_hal_secret_read(OD_HAL_SECRET_MARKER, got, sizeof mk));
-    CHECK(!od_hal_secret_write((enum od_hal_secret_id)3, key, 4u));
+    CHECK(!od_hal_secret_write((enum od_hal_secret_id)4, key, 4u));
     CHECK(!od_hal_secret_write(OD_HAL_SECRET_KEY, key, 33u));
 
     /* a cut while writing MARKER never disturbs KEY or STATE */
@@ -242,6 +243,26 @@ static void secrets(void)
     reboot();
     CHECK(!od_hal_secret_read(OD_HAL_SECRET_KEY, got, sizeof key));
     CHECK(od_hal_secret_read(OD_HAL_SECRET_STATE, got, sizeof st));
+
+    /* OS2B, the claim hold's button snapshot (26 bytes), is a fourth id; a cut while writing it
+     * never disturbs STATE */
+    for (n = 0; n < 32; ++n) {
+        volatile bool completed = false;
+        reboot();
+        if (setjmp(g_cut) == 0) {
+            fake_flash_cut_after(n, &g_cut);
+            (void)od_hal_secret_write(OD_HAL_SECRET_BUTTONS, bt, sizeof bt);
+            completed = true;
+        }
+        fake_flash_no_cut();
+        reboot();
+        CHECK(od_hal_secret_read(OD_HAL_SECRET_STATE, got, sizeof st) && memcmp(got, st, sizeof st) == 0);
+        if (completed) {
+            CHECK(od_hal_secret_read(OD_HAL_SECRET_BUTTONS, got, sizeof bt) && memcmp(got, bt, sizeof bt) == 0);
+            break;
+        }
+    }
+    CHECK(n < 32);
 }
 
 /* M1: below the supply floor nothing is erased or programmed; the stored record stays. */
