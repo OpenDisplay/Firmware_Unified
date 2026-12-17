@@ -14,6 +14,8 @@
 #include "od_action_app.h"
 #include "od_ble.h"
 #include "od_ble_claim.h"
+#include "od_ble_security.h"
+#include "od_rxq.h"
 #include "od_cfg_index.h"
 #include "od_check.h"
 #include "od_claim_app.h"
@@ -187,7 +189,7 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
-unsigned sdPolls, inventoryPolls;
+unsigned sdPolls, inventoryPolls, claimFrames;
 
 void testClaimDeadline()
 {
@@ -210,12 +212,67 @@ void testClaimDeadline()
     CHECK(sdPolls == 1 && inventoryPolls == 1);
     claim.challenge.admitted = now;
     od_claim_app_reserve(&claim);
+    const uint8_t finish[] = {0, CMD_SEC_AUTH};
+    CHECK(od_rxq_push(finish, sizeof finish, claim.owner.handle));
     now += 180000u - 1u;
+    CHECK(od_ble_claim_tx_live(claim.owner.handle));
+    CHECK(!od_ble_claim_tx_live(claim.owner.handle + 1));
     loop();
+    CHECK(claimFrames == 2u);
     CHECK(sessionAborts == 0u && now == claim.challenge.admitted + 180000u);
+    CHECK(!od_ble_claim_tx_live(claim.owner.handle));
     loop();
-    CHECK(sessionAborts == 1u);
+    CHECK(sessionAborts == 0u);
+    claim.budget.count = 1;
+    claim.budget.history[0].started = claim.challenge.admitted;
     od_claim_app_reserve(nullptr);
+    CHECK(claimBlocksDeepSleep());
+    enterDeepSleep(true, 0);
+    CHECK(!sdQuiesceAttempts && !sessionAborts);
+    now = claim.challenge.admitted + OD_BC_WINDOW_MS - 1;
+    CHECK(claimBlocksDeepSleep());
+    ++now;
+    CHECK(!claimBlocksDeepSleep());
+    claim.budget.cooldown_until = now + 1;
+    enterDeepSleep(true, 0);
+    CHECK(!sdQuiesceAttempts && !sessionAborts);
+    ++now;
+    claim.unresolved = true;
+    enterDeepSleep(true, 0);
+    CHECK(!sdQuiesceAttempts && !sessionAborts);
+    claim.unresolved = false;
+    sdReleaseFailed = true;
+    enterDeepSleep(true, 0);
+    CHECK(sdQuiesceAttempts == 1u);
+}
+
+void testClaimIdle()
+{
+    startTimerWake();
+    admitClient();
+    loop();
+    od_bc_controller claim = {};
+    claim.budget.count = 1;
+    claim.budget.history[0].started = now;
+    od_claim_app_reserve(&claim);
+    od_claim_app_reserve(nullptr);
+    linkRelease(client);
+    client = {};
+    loop();
+    now += wakeWindowMs;
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto before = now;
+        loop();
+        CHECK(now == before + 5 && !sdQuiesceAttempts);
+    }
+    now = claim.budget.history[0].started + OD_BC_WINDOW_MS;
+    claim.unresolved = true;
+    const auto before = now;
+    loop();
+    CHECK(now == before + 5 && !sdQuiesceAttempts);
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client) && !connectEvent);
 }
 
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
@@ -240,6 +297,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
+    else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
@@ -452,16 +510,27 @@ void initTouchInput() {}
 void processTouchInput() {}
 void touchPrepareForDeepSleep() {}
 void processLedFlash() {}
-void ledStopForSleep() {}
+void ledActionStop() {}
 void buzzerService() {}
-void buzzerStopForSleep() {}
+void buzzerStopPlayback() {}
 bool od_smp_upload_held() { return false; }
 bool od_ble_service_advertising(bool allowed) { CHECK(allowed); return true; }
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }
 od_txq_status_t od_config_read_pump() { return OD_TXQ_OK; }
 void od_sec2_pump() {}
-od_frame_outcome_t od_dispatch_app_frame(const od_reply_t *, uint8_t *, uint16_t) { std::abort(); }
+od_frame_outcome_t od_dispatch_app_frame(const od_reply_t *rp, uint8_t *data, uint16_t len)
+{
+    CHECK(len == 2 && rp->tag == linkIdWord(client));
+    if (++claimFrames == 1) {
+        CHECK(data[1] == CMD_SEC_AUTH && od_rxq_reset() == 1);
+        const uint8_t status[] = {0, CMD_SEC_STATUS};
+        CHECK(od_rxq_push(status, sizeof status, rp->tag));
+    } else {
+        CHECK(data[1] == CMD_SEC_STATUS);
+    }
+    return OD_FRAME_AUTH_CONTROL;
+}
 bool od_hal_radio_tag_is_live(od_origin_t, uint32_t) { std::abort(); }
 od_radio_result_t od_hal_radio_send(od_origin_t, uint32_t, const uint8_t *, uint16_t) { std::abort(); }
 void od_txq_app_dropped(const od_reply_t *, uint16_t, od_radio_result_t) { std::abort(); }

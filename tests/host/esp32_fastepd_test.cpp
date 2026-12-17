@@ -282,7 +282,7 @@ unsigned od_boot_claim_row(const od_config *, od_bc_panel_job job, uint32_t code
 static void test_claim_jobs()
 {
     config(OD_CTRL_PARALLEL_M5PAPERS3, 960, 540, false);
-    uint64_t until = esp_timer_get_time() / 1000 + 60000;
+    uint64_t until = esp_timer_get_time() / 1000 + OD_BLE_CLAIM_DEADLINE_MS;
     bool ok;
     uint64_t at;
     CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, 1));

@@ -8,6 +8,7 @@
  */
 
 #include "od_rxq_app.h"
+#include "opendisplay_protocol.h"
 
 #include "od_sec2.h"
 #include "od_xfer.h"
@@ -19,5 +20,5 @@ extern "C" bool od_rxq_app_encryption_enabled(void)
 
 extern "C" bool od_rxq_app_quiet(uint16_t cmd)
 {
-    return od_xfer_log_quiet(cmd);
+    return cmd == CMD_SEC_AUTH || cmd == CMD_BLE_CLAIM_V2 || od_xfer_log_quiet(cmd);
 }

@@ -126,7 +126,7 @@ bool od_claim_app_panel_start(uint64_t gen, od_bc_panel_job next, uint32_t code,
 {
     uint64_t now = esp_timer_get_time() / 1000;
     if (job || result.load() != NATIVE_SETUP_IDLE || !gen || !next ||
-        until <= now || until - now > 60000) return false;
+        until <= now || until - now > OD_BLE_CLAIM_DEADLINE_MS) return false;
 #if OD_CLAIM_NATIVE_PANEL
     if (!displayUsesNativeDriver()) return od_claim_epd_start(gen, next, code, until);
 #endif
