@@ -143,6 +143,8 @@ set(OD_TLSR_TARGET_SOURCES
     src/od_tlsr_store.c
     src/od_tlsr_crypto.c
     src/od_tlsr_crypto_hw.c
+    src/od_tlsr_p256.c
+    "${CMAKE_CURRENT_LIST_DIR}/../../third_party/p256-m/p256-m.c"
     src/od_tlsr_ota.c
     src/od_tlsr_install.c
     src/od_tlsr_fifo.c
@@ -165,6 +167,7 @@ target_compile_options(od_shared PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wal
 add_library(od_tlsr OBJECT ${OD_TLSR_TARGET_SOURCES})
 target_compile_definitions(od_tlsr PRIVATE ${OD_DEFS} ${SDK_DEFS})
 target_include_directories(od_tlsr PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../../third_party/p256-m"
     "${CMAKE_CURRENT_LIST_DIR}/src" "${CMAKE_CURRENT_LIST_DIR}/libc/include"
     ${OD_SHARED_INCLUDE_DIRS} ${SDK_INCLUDES})
 target_compile_options(od_tlsr PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wall)

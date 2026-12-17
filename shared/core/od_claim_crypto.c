@@ -2,38 +2,19 @@
 #include "od_claim_crypto.h"
 #include "od_claim_random.h"
 #include "od_hal_crypto.h"
-#include "bearssl_ec.h"
+#include "od_sec2.h"
+#include "od_spake2.h"
 #include <string.h>
 
-#define EC br_ec_p256_m31
-#define CURVE BR_EC_secp256r1
 #define LABEL "OD/claim/2/"
 
-enum phase { IDLE, WAITING, PREPARED, UNMASK, MULTIPLY, CONFIRM, PROVED };
+enum phase { IDLE, WAITING, PREPARED, SECRET, PROOFS, CONFIRM, PROVED };
 
 typedef struct od_claim_scratch scratch;
 typedef struct od_claim_crypto claim;
 
 _Static_assert(sizeof(((scratch *)0)->tt) == 316, "RFC 9382 transcript");
 _Static_assert(sizeof(scratch) <= 1072, "claim scratch budget");
-
-/* RFC 9382 section 6. Negate M so muladd can unmask the incoming share. */
-static const unsigned char minus_m[65] = {
-    0x04, 0x88, 0x6e, 0x2f, 0x97, 0xac, 0xe4, 0x6e, 0x55, 0xba, 0x9d, 0xd7,
-    0x24, 0x25, 0x79, 0xf2, 0x99, 0x3b, 0x64, 0xe1, 0x6e, 0xf3, 0xdc, 0xab,
-    0x95, 0xaf, 0xd4, 0x97, 0x33, 0x3d, 0x8f, 0xa1, 0x2f, 0xa0, 0x0c, 0xaa,
-    0xe8, 0xc1, 0xbc, 0x31, 0xde, 0xb1, 0xf4, 0xf1, 0x9a, 0x00, 0xfd, 0x53,
-    0x71, 0xa3, 0x84, 0x1f, 0x6c, 0xe6, 0x38, 0x7a, 0x1f, 0x35, 0xab, 0x82,
-    0xaa, 0x5e, 0xd1, 0xd2, 0xdf,
-};
-static const unsigned char point_n[65] = {
-    0x04, 0xd8, 0xbb, 0xd6, 0xc6, 0x39, 0xc6, 0x29, 0x37, 0xb0, 0x4d, 0x99,
-    0x7f, 0x38, 0xc3, 0x77, 0x07, 0x19, 0xc6, 0x29, 0xd7, 0x01, 0x4d, 0x49,
-    0xa2, 0x4b, 0x4f, 0x98, 0xba, 0xa1, 0x29, 0x2b, 0x49, 0x07, 0xd6, 0x0a,
-    0xa6, 0xbf, 0xad, 0xe4, 0x50, 0x08, 0xa6, 0x36, 0x33, 0x7f, 0x51, 0x68,
-    0xc6, 0x4d, 0x9b, 0xd3, 0x60, 0x34, 0x80, 0x8c, 0xd5, 0x64, 0x49, 0x0b,
-    0x1e, 0x65, 0x6e, 0xdb, 0xe7,
-};
 
 static void wipe(void *dest, size_t n)
 {
@@ -102,10 +83,6 @@ static bool mac(scratch *w, od_span_t key, od_span_t data, uint8_t tag[32])
  * the result. Both paths touch all 32 bytes on all 320 iterations. */
 static bool reduce_password(uint8_t r[32], const uint8_t wide[40], uint8_t tmp[32])
 {
-    size_t n;
-    const uint8_t *q = EC.order(CURVE, &n);
-    if (!q || n != 32)
-        return false;
     memset(r, 0, 32);
     for (unsigned bit = 0; bit < 320; ++bit) {
         uint32_t carry = (wide[bit / 8] >> (7 - bit % 8)) & 1u;
@@ -114,7 +91,7 @@ static bool reduce_password(uint8_t r[32], const uint8_t wide[40], uint8_t tmp[3
             uint32_t v = 2u * r[i] + carry;
             r[i] = (uint8_t)v;
             carry = v >> 8;
-            uint32_t sub = (uint32_t)r[i] - q[i] - borrow;
+            uint32_t sub = (uint32_t)r[i] - od_p256_order[i] - borrow;
             tmp[i] = (uint8_t)sub;
             borrow = sub >> 31;
         }
@@ -144,8 +121,6 @@ bool od_claim_crypto_prepare(claim *c, scratch *w)
     if (c->phase != WAITING || c->attempt >= 3 || !acquire(c, w))
         goto fail;
     ++c->attempt;
-    memcpy(w->tt.pb, point_n, 65);
-    memcpy(w->tt.k, minus_m, 65);
 
     /* Use proof buffers as temporary storage until the curve work ends. */
     memcpy(w->aad, c->uid, 8);
@@ -157,7 +132,7 @@ bool od_claim_crypto_prepare(claim *c, scratch *w)
     wipe(&w->engine, sizeof w->engine);
     wipe(w->ca, 32);
     if (!ok || !od_claim_random_scalar(w->key.y) ||
-        !EC.muladd(w->tt.pb, NULL, 65, w->tt.w, 32, w->key.y, 32, CURVE))
+        od_hal_crypto_spake2_share(w->tt.pb, w->key.y, w->tt.w) != OD_HAL_CRYPTO_OK)
         goto fail;
     c->phase = PREPARED;
     return true;
@@ -238,26 +213,29 @@ bool od_claim_crypto_submit(claim *c, od_span_t pa)
         return false;
     }
     memcpy(c->work->tt.pa, pa.p, 65);
-    c->phase = UNMASK;
+    c->phase = SECRET;
     return true;
 }
 
 enum od_claim_result od_claim_crypto_step(claim *c)
 {
-    static const uint8_t one = 1;
     scratch *w = c->work;
     switch (c->phase) {
-    case UNMASK:
-        /* m31 checks the SEC1 prefix, coordinate bounds, curve equation
-         * and a nonidentity sum. P-256 has cofactor one. */
-        if (!EC.muladd(w->tt.k, w->tt.pa, 65, w->tt.w, 32, &one, 1, CURVE)) {
+    case SECRET: {
+        enum od_hal_crypto_status status = OD_HAL_CRYPTO_BAD_POINT;
+        if (od_sec2_point_valid(w->tt.pa + 1))
+            status = od_hal_crypto_spake2_secret(w->tt.k, w->key.y, w->tt.w, w->tt.pa);
+        if (status == OD_HAL_CRYPTO_BAD_POINT) {
             od_claim_crypto_abort(c);
             return OD_CLAIM_CRYPTO_BAD_POINT;
         }
-        c->phase = MULTIPLY;
+        if (status != OD_HAL_CRYPTO_OK)
+            break;
+        c->phase = PROOFS;
         return OD_CLAIM_CRYPTO_MORE;
-    case MULTIPLY:
-        if (!EC.mul(w->tt.k, 65, w->key.y, 32, CURVE) || !proofs(c, w))
+    }
+    case PROOFS:
+        if (!proofs(c, w))
             break;
         wipe(&w->tt, sizeof w->tt);
         wipe(&w->engine, sizeof w->engine);

@@ -1,4 +1,4 @@
-/* od_hal_crypto.h -- the cryptography HAL every session-capable target implements.
+/* od_hal_crypto.h -- session and claim cryptography HAL.
  *
  * Link-time C functions, not a vtable: shared/ is plain C and binds to the target
  * implementation at link time (CLAUDE.md section "The one rule"). The panel bus
@@ -35,8 +35,7 @@ enum od_hal_crypto_status {
     OD_HAL_CRYPTO_AUTH_FAILED,
     OD_HAL_CRYPTO_UNSUPPORTED,
     OD_HAL_CRYPTO_ERROR,
-    /* ECDH only: the backend refused the peer point. Shared code validates every point first
-     * (od_sec2_point_valid), so this is the backend agreeing, not the check of record. */
+    /* ECDH or SPAKE2 secret: backend refusal after shared point validation. */
     OD_HAL_CRYPTO_BAD_POINT
 };
 
@@ -102,6 +101,22 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len);
 enum od_hal_crypto_status od_hal_crypto_ecdh_keygen(uint8_t pub[64]);
 enum od_hal_crypto_status od_hal_crypto_ecdh_agree(const uint8_t peer[64], uint8_t z[32]);
 void od_hal_crypto_ecdh_discard(void);
+
+/* RFC 9382 SPAKE2 on P-256, display role B. Only claim builds need these
+ * synchronous, stateless functions. Shared supplies distinct buffers, y and w
+ * in [1, q-1] and a validated host share A. Points are SEC1 0x04 || X || Y.
+ * Coordinates and scalars are 32-byte big-endian. See od_spake2.h for M and N.
+ * The backend wipes its temporaries. The caller wipes scalars and outputs
+ * and must not read output on failure. Engine/resource faults return ERROR.
+ *
+ * B = y*G + w*N. Return OK or ERROR (including identity or unsafe addition). */
+enum od_hal_crypto_status od_hal_crypto_spake2_share(uint8_t share[65],
+        const uint8_t y[32], const uint8_t w[32]);
+
+/* K = y*(peer - w*M). Return OK or ERROR, or BAD_POINT for an identity
+ * intermediate (required) or an unsupported addition (including doubling). */
+enum od_hal_crypto_status od_hal_crypto_spake2_secret(uint8_t k[65],
+        const uint8_t y[32], const uint8_t w[32], const uint8_t peer[65]);
 
 /* OD_CRYPTO_SOFT_CCM is deferred until a target lacks native CCM or native CCM has an
  * unacceptable flash cost. That implementation must add od_hal_crypto_ecb_prepared() so its

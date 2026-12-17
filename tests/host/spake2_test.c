@@ -4,31 +4,13 @@
 #include <string.h>
 #include "bearssl.h"
 
-#define CURVE BR_EC_secp256r1
-#define EC br_ec_p256_m31
+#include "od_hal_crypto.h"
+#include "od_spake2.h"
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "RFC 9382 check failed at line %d: %s\n", __LINE__, #expr); \
     exit(EXIT_FAILURE); \
 } } while (0)
-
-/* RFC 9382 section 6. Negate M so muladd can unmask the incoming share. */
-static const unsigned char minus_m[65] = {
-    0x04, 0x88, 0x6e, 0x2f, 0x97, 0xac, 0xe4, 0x6e, 0x55, 0xba, 0x9d, 0xd7,
-    0x24, 0x25, 0x79, 0xf2, 0x99, 0x3b, 0x64, 0xe1, 0x6e, 0xf3, 0xdc, 0xab,
-    0x95, 0xaf, 0xd4, 0x97, 0x33, 0x3d, 0x8f, 0xa1, 0x2f, 0xa0, 0x0c, 0xaa,
-    0xe8, 0xc1, 0xbc, 0x31, 0xde, 0xb1, 0xf4, 0xf1, 0x9a, 0x00, 0xfd, 0x53,
-    0x71, 0xa3, 0x84, 0x1f, 0x6c, 0xe6, 0x38, 0x7a, 0x1f, 0x35, 0xab, 0x82,
-    0xaa, 0x5e, 0xd1, 0xd2, 0xdf,
-};
-static const unsigned char point_n[65] = {
-    0x04, 0xd8, 0xbb, 0xd6, 0xc6, 0x39, 0xc6, 0x29, 0x37, 0xb0, 0x4d, 0x99,
-    0x7f, 0x38, 0xc3, 0x77, 0x07, 0x19, 0xc6, 0x29, 0xd7, 0x01, 0x4d, 0x49,
-    0xa2, 0x4b, 0x4f, 0x98, 0xba, 0xa1, 0x29, 0x2b, 0x49, 0x07, 0xd6, 0x0a,
-    0xa6, 0xbf, 0xad, 0xe4, 0x50, 0x08, 0xa6, 0x36, 0x33, 0x7f, 0x51, 0x68,
-    0xc6, 0x4d, 0x9b, 0xd3, 0x60, 0x34, 0x80, 0x8c, 0xd5, 0x64, 0x49, 0x0b,
-    0x1e, 0x65, 0x6e, 0xdb, 0xe7,
-};
 
 static const struct vector {
     const char *a, *b, *w, *y, *pa, *pb, *k, *hash, *kca, *kcb, *tag_a, *tag_b;
@@ -142,7 +124,6 @@ static void confirmation(const unsigned char *key, const unsigned char *tt,
 
 static void run(const struct vector *v)
 {
-    const unsigned char one = 1;
     unsigned char w[32], y[32], pa[65], pb[65], k[65];
     unsigned char tt[287], hash[32], keys[32];
     br_sha256_context sha;
@@ -151,12 +132,9 @@ static void run(const struct vector *v)
     decode(w, sizeof w, v->w);
     decode(y, sizeof y, v->y);
     decode(pa, sizeof pa, v->pa);
-    memcpy(pb, point_n, sizeof pb);
-    CHECK(EC.muladd(pb, NULL, sizeof pb, w, sizeof w, y, sizeof y, CURVE));
+    CHECK(od_hal_crypto_spake2_share(pb, y, w) == OD_HAL_CRYPTO_OK);
     check(pb, sizeof pb, v->pb);
-    memcpy(k, minus_m, sizeof k);
-    CHECK(EC.muladd(k, pa, sizeof k, w, sizeof w, &one, 1, CURVE));
-    CHECK(EC.mul(k, sizeof k, y, sizeof y, CURVE));
+    CHECK(od_hal_crypto_spake2_secret(k, y, w, pa) == OD_HAL_CRYPTO_OK);
     check(k, sizeof k, v->k);
 
     unsigned char *t = field(tt, v->a, strlen(v->a));
@@ -181,29 +159,25 @@ static void run(const struct vector *v)
     confirmation(keys + 16, tt, len, v->tag_b);
 }
 
-static void invalid_points(void)
+static void special_points(void)
 {
-    const unsigned char one = 1;
-    unsigned char p[65], q[65];
-    memcpy(p, point_n, sizeof p);
-    memcpy(q, minus_m, sizeof q);
-    p[0] = 0x06;
-    CHECK(!EC.muladd(q, p, sizeof q, &one, 1, &one, 1, CURVE));
-    p[0] = 0x04;
-    p[64] ^= 1;
-    CHECK(!EC.mul(p, sizeof p, &one, 1, CURVE));
-
-    /* M + (-M) gives the identity, an invalid unmasked share. */
-    decode(p, sizeof p, "04886e2f97ace46e55ba9dd7242579f2993b64e16ef3dcab95afd497333d8fa12f"
-                        "5ff355163e43ce224e0b0e65ff02ac8e5c7be09419c785e0ca547d55a12e2d20");
-    memcpy(q, minus_m, sizeof q);
-    CHECK(!EC.muladd(q, p, sizeof q, &one, 1, &one, 1, CURVE));
+    uint8_t y[32] = {0}, w[32] = {0}, k[65];
+    y[31] = w[31] = 1;
+    CHECK(od_hal_crypto_spake2_secret(k, y, w, od_spake2_m) == OD_HAL_CRYPTO_BAD_POINT);
+    enum od_hal_crypto_status status = od_hal_crypto_spake2_secret(k, y, w, od_spake2_minus_m);
+    if (status == OD_HAL_CRYPTO_OK) {
+        /* -2M */
+        check(k, sizeof k, "04d16089d3e325f7848fed7dc4720232f10eb74ba9668ba8801414c9729bf3e39e"
+                           "575222314c915300f710daf0e109c265e859dc875543bfe58d047b7e0f062434");
+    } else {
+        CHECK(status == OD_HAL_CRYPTO_BAD_POINT);
+    }
 }
 
 int main(void)
 {
     for (size_t i = 0; i < sizeof vectors / sizeof vectors[0]; ++i)
         run(&vectors[i]);
-    invalid_points();
+    special_points();
     return 0;
 }

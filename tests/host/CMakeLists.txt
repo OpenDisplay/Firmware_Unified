@@ -283,18 +283,21 @@ target_include_directories(od_qrcode_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode)
 add_test(NAME qrcode COMMAND od_qrcode_test)
 
-add_executable(od_spake2_test spake2_test.c ${OD_BEARSSL_SOURCES})
-target_include_directories(od_spake2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+add_executable(od_spake2_test spake2_test.c ${OD_CLAIM_SOFT_CURVE_SOURCES} ${OD_BEARSSL_HASH_SOURCES})
+target_include_directories(od_spake2_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 add_test(NAME spake2 COMMAND od_spake2_test)
 
 add_executable(od_claim_random_test claim_random_test.c ${OD_CLAIM_RANDOM_SOURCE})
 target_include_directories(od_claim_random_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME claim_random COMMAND od_claim_random_test)
 
-add_executable(od_claim_crypto_test claim_crypto_test.c ${OD_CLAIM_CRYPTO_SOURCES})
+set(spake2_wrap -Wl,--wrap=od_hal_crypto_spake2_share -Wl,--wrap=od_hal_crypto_spake2_secret)
+add_executable(od_claim_crypto_test claim_crypto_test.c ${OD_CLAIM_CRYPTO_SOURCES}
+    ../../shared/core/od_sec2_p256.c)
 target_include_directories(od_claim_crypto_test PRIVATE
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_link_options(od_claim_crypto_test PRIVATE
+target_link_options(od_claim_crypto_test PRIVATE ${spake2_wrap}
     -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update -Wl,--wrap=br_wipe)
 add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
 
@@ -1371,6 +1374,7 @@ add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
 target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 od_ble_claim_profile(od_sec2_test)
 target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1)
+target_link_options(od_sec2_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
@@ -1409,6 +1413,7 @@ add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
 target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
+target_link_options(od_sec2_slideshow_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
 add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
 
@@ -1997,7 +2002,7 @@ endif()
 
 # Telink TLSR825x (targets/telink-tlsr/). The target's plain-C modules -- the two-bank store,
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
-# AES/P-256 primitives; the SDK-facing files are not host-compiled.
+# AES and random primitives; the SDK-facing files are not host-compiled.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
@@ -2053,11 +2058,13 @@ add_test(NAME tlsr_mac COMMAND od_tlsr_mac_test)
 # tlsr_crypto: RFC 4493 vectors, a differential against OpenSSL CCM and ECDH; and the shared
 # buffer contract the other production HALs are held to.
 add_library(od_tlsr_crypto_ref STATIC fake_tlsr/tlsr_crypto_ref.c aes128.c
-    ${OD_TLSR_SRC}/od_tlsr_crypto.c)
+    ${OD_TLSR_SRC}/od_tlsr_crypto.c ${OD_TLSR_SRC}/od_tlsr_p256.c ../../third_party/p256-m/p256-m.c)
+target_include_directories(od_tlsr_crypto_ref PRIVATE ../../third_party/p256-m)
 target_include_directories(od_tlsr_crypto_ref PUBLIC ${OD_TLSR_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(od_tlsr_crypto_ref PUBLIC od_shared OpenSSL::Crypto)
 add_executable(od_tlsr_crypto_test tlsr_crypto_test.c od_log_test_stub.c nvs_empty_test_stub.c)
 target_link_libraries(od_tlsr_crypto_test od_tlsr_crypto_ref)
+target_link_options(od_tlsr_crypto_test PRIVATE -Wl,--wrap=od_tlsr_p256_agree -Wl,--wrap=od_tlsr_p256_keygen)
 add_test(NAME tlsr_crypto COMMAND od_tlsr_crypto_test)
 add_executable(od_crypto_contract_telink crypto_hal_contract_test.c od_log_test_stub.c nvs_empty_test_stub.c)
 target_link_libraries(od_crypto_contract_telink od_tlsr_crypto_ref)
