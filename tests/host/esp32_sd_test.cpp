@@ -1942,22 +1942,6 @@ void check_raw_busy()
 
 int main(int argc, char **argv)
 {
-#ifdef OD_COMPAT_PINS
-    if (argc == 3) {
-        uint8_t bytes[OD_CONFIG_STORE_MAX_RECORD];
-        auto *file = std::fopen(argv[1], "rb");
-        CHECK(file);
-        const size_t n = std::fread(bytes, 1, sizeof bytes, file);
-        CHECK(n > OD_CONFIG_STORE_HEADER_SIZE && std::fclose(file) == 0);
-        auto payload = od_span_make(bytes + OD_CONFIG_STORE_HEADER_SIZE, n - OD_CONFIG_STORE_HEADER_SIZE);
-        CHECK(od_config_parse(&globalConfig, payload, nullptr) == OD_CFG_TLV_OK);
-        od_sd_esp_reload();
-        for (uint8_t pin = 0; pin < GPIO_NUM_MAX; ++pin) {
-            CHECK(od_sd_esp_owns_idle_pin(pin) == (pin == 6 && std::strcmp(argv[2], "sd") == 0));
-        }
-        return 0;
-    }
-#endif
     CHECK(argc == 2);
     if (std::strcmp(argv[1], "records") == 0) records();
     else if (std::strcmp(argv[1], "mount") == 0) { mount(); reset_mount(); }

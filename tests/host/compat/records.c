@@ -1,5 +1,6 @@
 #include "records.h"
-#include "od_hal_nvs.h"
+#include "od_cmd_app.h"
+#include "od_cmd_reply.h"
 #include "od_hal_secret.h"
 #include "od_config_store.h"
 #include "od_config_tlv.h"
@@ -17,25 +18,44 @@ void read_bytes(const char *path, void *data, size_t size)
     assert(f && fread(data, 1, size, f) == size && fgetc(f) == EOF && fclose(f) == 0);
 }
 
-int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
-int od_hal_nvs_size(uint32_t *size)
+/* Count the underlying commits as well as comparing the bytes after reboot. */
+static const char *expected_write;
+void record_write(const char *path)
 {
-    FILE *f = fopen("config", "rb");
-    assert(f && fseek(f, 0, SEEK_END) == 0);
-    *size = (uint32_t)ftell(f);
-    assert(fclose(f) == 0);
-    return OD_HAL_NVS_OK;
+    assert(expected_write && !strcmp(path, expected_write));
+    expected_write = NULL;
 }
-int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
+
+static bool ack;
+od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
-    FILE *f = fopen("config", "rb");
-    assert(f && fseek(f, offset, SEEK_SET) == 0 && fread(buf, 1, len, f) == len && fclose(f) == 0);
-    return OD_HAL_NVS_OK;
+    assert(ctx->was_protected && len == 4 && frame[0] == RESP_ACK && frame[1] == RESP_CONFIG_WRITE);
+    ack = true;
+    return OD_TXQ_OK;
 }
-int od_hal_nvs_write(const void *record, uint32_t len)
+od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
-    save_bytes("config", record, len);
-    return OD_HAL_NVS_OK;
+    (void)ctx; (void)frame; (void)len;
+    assert(false);
+}
+od_txq_status_t od_cmd_reply_plain(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
+{
+    return od_cmd_reply_refusal(ctx, frame, len);
+}
+void od_cmd_flush_before_refresh(void) {}
+void od_sec2_app_key_screen_changed(void) { assert(false); }
+
+static void commit(uint8_t *payload, size_t n)
+{
+    const od_cmd_ctx_t ctx = {.was_protected = true};
+#if OD_COMPAT_SD
+    expected_write = "nvs.opendisplay.config";
+#else
+    expected_write = "config";
+#endif
+    ack = false;
+    assert(n <= CONFIG_CHUNK_SIZE);
+    assert(od_cmd_app_config_write(&ctx, od_span_make(payload, n)) == OD_CMD_OK && ack && !expected_write);
 }
 
 /* Board zero selects the ESP32 socket. The old Nordic host omits the disabled carrier. */
@@ -62,7 +82,6 @@ void save_config(unsigned board, bool expanded)
         {OD_PKT_DISPLAY, &display, sizeof display},
         {OD_PKT_FLASH, board ? &carrier : &sd, sizeof carrier}
     };
-    uint8_t workspace[OD_CONFIG_STORE_MAX_RECORD];
     uint8_t payload[OD_CONFIG_MAX_SIZE] = {0, 0, 1};
     size_t n = 3;
     for (unsigned i = 0; i < (expanded ? 4u : 3u); ++i) {
@@ -76,42 +95,19 @@ void save_config(unsigned board, bool expanded)
     uint16_t crc = od_config_tlv_crc16(od_span_make(payload, n));
     payload[n++] = (uint8_t)crc;
     payload[n++] = (uint8_t)(crc >> 8);
-#if HISTORICAL
-    save_bytes(expanded ? "host-sd" : "host-raw", payload, n);
-#endif
-    assert(od_config_store_save(workspace, sizeof workspace, payload, n) == OD_CONFIG_STORE_OK);
+    commit(payload, n);
 }
 
 void host_rewrite(bool socket)
 {
-    uint8_t workspace[OD_CONFIG_STORE_MAX_RECORD];
     uint8_t payload[OD_CONFIG_MAX_SIZE];
     FILE *f = fopen(socket ? "host-sd" : "host-raw", "rb");
     assert(f);
     size_t len = fread(payload, 1, sizeof payload, f);
     assert(feof(f) && fclose(f) == 0);
-    assert(od_config_store_save(workspace, sizeof workspace, payload, len) == OD_CONFIG_STORE_OK);
+    commit(payload, len);
 }
 
-void load_config(struct od_config *config)
-{
-    uint8_t buf[OD_CONFIG_MAX_SIZE];
-    uint32_t len = sizeof buf;
-    assert(od_config_store_load(buf, &len) == OD_CONFIG_STORE_OK);
-    assert(od_config_parse(config, od_span_make(buf, len), NULL) == OD_CFG_TLV_OK && config->loaded);
-}
-
-bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
-{
-    assert(id == OD_HAL_SECRET_KEY || id == OD_HAL_SECRET_STATE);
-    read_bytes(id == OD_HAL_SECRET_KEY ? "key" : "state", buf, len);
-    return true;
-}
-bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
-{
-    save_bytes(id == OD_HAL_SECRET_KEY ? "key" : "state", buf, len);
-    return true;
-}
 void od_hal_crypto_key_clear(od_hal_crypto_slot_t slot) { (void)slot; }
 void od_hal_crypto_ecdh_discard(void) {}
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
@@ -121,21 +117,18 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     return OD_HAL_CRYPTO_OK;
 }
 
-/* Encode genuine OS2K/OS2S records with the historical codec. Change just the key to
- * challenge preference binding even when the generation and origin match. */
+/* Use the old firmware's own boot writer. A different owner is provisioned
+ * from the same origin and generation so only the key distinguishes it. */
 void owner(bool create, bool changed)
 {
-    struct od_sec2_key_rec k = {.origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 7, .key = {1, 3, 5}};
-    if (changed) k.key[0]++;
+    struct SecurityConfig sec = {.encryption_enabled = 1, .encryption_key = {1, 3, 5}};
+    if (changed) sec.encryption_key[0]++;
     if (create) {
-        struct od_sec2_state_rec s = {.key_gen = k.gen};
-        uint8_t key[OD_SEC2_OS2K_LEN], state[OD_SEC2_OS2S_LEN];
-        od_sec2_os2k_encode(&k, key);
-        od_sec2_os2s_encode(&s, state);
-        assert(od_hal_secret_write(OD_HAL_SECRET_KEY, key, sizeof key));
-        assert(od_hal_secret_write(OD_HAL_SECRET_STATE, state, sizeof state));
+        assert(HISTORICAL);
+        if (changed) assert(od_hal_secret_erase(OD_HAL_SECRET_KEY));
+        assert(od_sec2_boot(&sec) == OD_SEC2_CLAIMED);
     }
-    assert(od_sec2_boot(NULL) == OD_SEC2_CLAIMED && od_sec2_key_is(k.key));
+    assert(od_sec2_boot(NULL) == OD_SEC2_CLAIMED && od_sec2_key_is(sec.encryption_key));
 }
 
 static uint32_t digest(uint8_t fill, uint32_t size)
@@ -163,7 +156,6 @@ void image_slot(uint8_t slot, uint8_t fill, uint32_t size, bool create)
     for (unsigned i = 0; i < size; ++i) assert(data[i] == fill);
 }
 
-#if !HISTORICAL
 enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t key[16], const uint8_t *msg,
                                             uint32_t len, uint8_t out[16])
 {
@@ -171,24 +163,19 @@ enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t key[16], const uint8_
         ? OD_HAL_CRYPTO_OK : OD_HAL_CRYPTO_ERROR;
 }
 
-int od_hal_nvs_slideshow_read(void *record, uint32_t len)
-{
-    FILE *f = fopen("preference", "rb");
-    if (!f) return OD_HAL_NVS_ENOENT;
-    assert(fclose(f) == 0);
-    read_bytes("preference", record, len);
-    return OD_HAL_NVS_OK;
-}
-int od_hal_nvs_slideshow_write(const void *record, uint32_t len)
-{
-    save_bytes("preference", record, len);
-    return OD_HAL_NVS_OK;
-}
+#if !HISTORICAL
 void preference(bool set, bool ordered)
 {
     const od_slideshow_preference_t next = {.mode = OD_SLIDESHOW_MODE_ORDERED, .count = 2, .ids = {1, 2}};
     od_slideshow_preference_t actual;
-    if (set) assert(od_slideshow_sources_set(&next) == 0);
+    if (set) {
+#if OD_COMPAT_SD
+        expected_write = "odstore.od_store.slideshow";
+#else
+        expected_write = "od_records";
+#endif
+        assert(od_slideshow_sources_set(&next) == 0 && !expected_write);
+    }
     assert(od_slideshow_sources_get(&actual) == 0);
     assert(actual.mode == (ordered ? OD_SLIDESHOW_MODE_ORDERED : OD_SLIDESHOW_MODE_LEGACY));
     if (ordered) assert(actual.count == 2 && actual.ids[0] == 1 && actual.ids[1] == 2);
@@ -215,17 +202,29 @@ void inspect(uint8_t id, uint8_t fill, bool adopt)
 #endif
 
 uint32_t od_sec2_app_now_ms(void) { return 0; }
-uint32_t od_xfer_app_now_ms(void) { return 0; }
 void od_action_slot_done(uint32_t now) { (void)now; }
 void od_watchdog_app_service(void) {}
 bool od_xfer_active(void) { return false; }
+#if !OD_COMPAT_SD
+uint32_t od_xfer_app_now_ms(void) { return 0; }
 bool od_store_display_app_legacy_pending(void) { return false; }
-int od_hal_nvs_slideshow_erase(void) { assert(false); }
-uint16_t od_txq_depth(void) { return 0; }
 void od_xfer_app_set_displayed_etag(uint32_t tag) { (void)tag; }
+#endif
+uint16_t od_txq_depth(void) { return 0; }
+static uint8_t expected_slot, expected_fill;
+static bool queued;
+void expect_legacy(uint8_t slot, uint8_t fill)
+{
+    expected_slot = slot;
+    expected_fill = fill;
+    queued = false;
+}
+bool legacy_queued(void) { return queued; }
 bool od_display_from_slot_arm(uint8_t slot)
 {
-    assert(HISTORICAL && slot == 0);
+    assert(HISTORICAL && !queued && slot == expected_slot);
+    image_slot(slot, expected_fill, 48000, false);
+    queued = true;
     return true;
 }
 bool od_action_app_display_busy(void) { return false; }
@@ -237,7 +236,6 @@ bool od_store_write_active(void) { return false; }
 void od_xfer_replace_active(void) {}
 
 #if !HISTORICAL
-#include "od_cmd_app.h"
 #include "od_reply.h"
 
 bool od_store_write_bound_to(uint8_t id) { (void)id; return false; }
