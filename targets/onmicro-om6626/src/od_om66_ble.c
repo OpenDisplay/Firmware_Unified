@@ -16,6 +16,7 @@
 #include "od_core.h"
 #include "od_dispatch.h"
 #include "od_hal_radio.h"
+#include "od_log.h"
 #include "od_sec2.h"
 #include "od_span.h"
 #include "od_txq.h"
@@ -121,6 +122,8 @@ static void build_adv(void)
     size_t n = 0u;
 
     memset(&in, 0, sizeof in);
+    in.battery_10mv = od_advert_battery_10mv_from_mv(od_om66_battery_mv());
+    in.chip_temperature_c = od_om66_chip_temperature_c();
     in.loop_counter = s.msd_counter;
     od_advert_device_state_now(&st);
     od_advert_apply_device_state(&in, &st);
@@ -255,6 +258,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         }
         s.conn = evt->gap.conn_idx;
         s.abuse = 0u;
+        od_log_info("BLE connected, interval %u x 1.25 ms", (unsigned)evt->gap.connected.conn_params.conn_intv);
         s.adv_on = false;
         s.notify_on = false;
         s.tx_in_flight = false;
@@ -264,6 +268,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         break;
 
     case OB_GAP_EVT_DISCONNECTED:
+        od_log_info("BLE disconnected, reason 0x%02x", (unsigned)evt->gap.disconnected.reason);
         s.conn = NO_CONN;
         s.closed_pending = true;
         s.notify_on = false;
