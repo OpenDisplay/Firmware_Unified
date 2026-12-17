@@ -615,12 +615,19 @@ nfc_target_machine_absent() {
 check "transfer: no target NFC assembler" nfc_target_machine_absent
 
 core_reset_owns_transfer() {
-    local rc=0 body xfer_line txq_line hits
-    body=$(sed -n '/^void od_core_reset(void)/,/^}/p' shared/core/od_core.c)
+    local rc=0 body xfer_line txq_line revoke_line disconnect_line
+    body=$(sed -n '/^void od_core_revoke_producers(void)/,/^}/p' shared/core/od_core.c)
     xfer_line=$(grep -n '\bod_xfer_reset[[:space:]]*(' <<<"$body" | head -n 1 | cut -d: -f1)
     txq_line=$(grep -n '\bod_txq_reset[[:space:]]*(' <<<"$body" | head -n 1 | cut -d: -f1)
     if [ -z "$xfer_line" ] || [ -z "$txq_line" ] || [ "$xfer_line" -ge "$txq_line" ]; then
         echo "od_core_reset must reset transfer state before the egress queue"
+        rc=1
+    fi
+    body=$(sed -n '/^void od_core_reset(void)/,/^}/p' shared/core/od_core.c)
+    revoke_line=$(grep -n '^[[:space:]]*od_core_revoke_producers();' <<<"$body" | head -n 1 | cut -d: -f1)
+    disconnect_line=$(grep -n '^[[:space:]]*od_sec2_disconnect();' <<<"$body" | head -n 1 | cut -d: -f1)
+    if [ -z "$revoke_line" ] || [ -z "$disconnect_line" ] || [ "$revoke_line" -ge "$disconnect_line" ]; then
+        echo "od_core_reset must revoke producers before disconnecting SEC2"
         rc=1
     fi
     absent_or_fail "target teardown bypassed od_core_reset transfer ownership" \

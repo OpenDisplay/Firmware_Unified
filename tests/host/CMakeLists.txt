@@ -644,6 +644,7 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
             ../../targets/nordic-zephyr/src/opendisplay_display.c
             ../../targets/nordic-zephyr/src/od_rail.c
             ../../targets/nordic-zephyr/src/opendisplay_pipe.c
+            ../../shared/core/od_core.c
             ../../targets/nordic-zephyr/src/od_inflate_app.c
             ${OD_SHARED_SOURCES_APP_RXQ}
             ${OD_SHARED_SOURCES_APP_INFLATE}
@@ -688,8 +689,12 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
         # The qualified test build's wiring of the action runner into the display queue and the
         # config-write remount; the store adapter and the runner are faked.
         if(target STREQUAL "nordic_actions")
+            target_sources(${flash_test} PRIVATE ${OD_BLE_CLAIM_SOURCE}
+                ${OD_SHARED_SOURCES_APP_LED} ${OD_SHARED_SOURCES_APP_BUZZER}
+                ../../targets/nordic-zephyr/src/opendisplay_led.c
+                ../../targets/nordic-zephyr/src/opendisplay_buzzer.c)
             target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_NORDIC_STORE_REGISTRY=1
-                CONFIG_OD_NORDIC_STORE_QUALIFIED=1)
+                CONFIG_OD_NORDIC_STORE_QUALIFIED=1 OD_EPD_WITH_ASYNC=1)
         endif()
     endif()
     target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
@@ -1361,6 +1366,7 @@ target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED
 add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
 
 add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_core.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
@@ -1382,6 +1388,7 @@ target_include_directories(od_shared_slideshow_fixture PUBLIC ${OD_SHARED_INCLUD
 target_compile_definitions(od_shared_slideshow_fixture PUBLIC
     OD_STORE_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
 add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
+    ../../shared/core/od_core.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
 target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
@@ -1580,10 +1587,12 @@ add_test(NAME esp_crypto_random COMMAND od_esp_crypto_random_test)
 # a different byte selection is a different device to every host. Expectations are hand-written.
 add_executable(od_nordic_sec2_app_test
     nordic_sec2_app_test.c
+    ../../targets/nordic-zephyr/src/od_hal_radio.c
     ../../targets/nordic-zephyr/src/od_sec2_app.c
     ../../targets/nordic-zephyr/src/od_boot_render_gate.c
     ../../shared/core/od_advert_state.c)
-target_compile_definitions(od_nordic_sec2_app_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54)
+target_compile_definitions(od_nordic_sec2_app_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54
+    OD_TEST_NORDIC_RADIO=1 OD_CAP_BLE_CLAIM_V2=1)
 target_include_directories(od_nordic_sec2_app_test PRIVATE
     ../../targets/nordic-zephyr/src
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)

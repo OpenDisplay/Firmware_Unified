@@ -24,7 +24,67 @@
 
 #include "od_txq.h"
 
+#include "opendisplay_protocol.h"
+#include "od_ble_claim.h"
+#include "od_claim_app.h"
+#include "od_sec2_app.h"
+
+#include <errno.h>
 #include <stddef.h>
+#include <zephyr/kernel.h>
+
+/* NCS 3.3.1 allocates ATT notifications with K_NO_WAIT on the system
+ * workqueue, K_FOREVER on main. The higher priority worker can preempt
+ * submit. If it cannot run now, withdraw the offer before returning. */
+BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS == 1 && CONFIG_NUM_METAIRQ_PRIORITIES == 0 &&
+             CONFIG_SYSTEM_WORKQUEUE_PRIORITY < CONFIG_MAIN_THREAD_PRIORITY);
+BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_EATT) && !IS_ENABLED(CONFIG_BT_GATT_NOTIFY_MULTIPLE));
+
+struct offer {
+  uint32_t tag;
+  const uint8_t *frame;
+  uint16_t len;
+  od_radio_result_t result;
+};
+static struct offer *pending;
+
+static od_radio_result_t notify(const struct offer *tx)
+{
+  if (tx->tag != od_pipe_conn_gen()) return OD_RADIO_GONE;
+  const struct od_bc_controller *c = opendisplay_ble_reservation();
+  const struct od_sec2_link link = od_sec2_app_link(tx->tag);
+  if (c && c->challenge.phase != OD_BC_CLEANUP &&
+      (!od_bc_holds_link(c, tx->tag, od_claim_app_link_id(true), od_claim_app_now_ms()) ||
+       od_claim_app_teardown_pending() || link.notify < OD_BLE_CLAIM_NOTIFY_MIN ||
+       link.write < OD_BLE_CLAIM_WRITE_MIN || link.mtu < OD_BLE_CLAIM_MTU_MIN))
+    return OD_RADIO_ERROR;
+  if (!link.notify) return OD_RADIO_RETRY;
+  if (tx->len > link.mtu - 3) return OD_RADIO_ERROR;
+  int rc = opendisplay_ble_pipe_notify(tx->frame, tx->len);
+  if (rc == 0) return OD_RADIO_SENT;
+  if (rc == -ENOMEM || rc == -EAGAIN) return OD_RADIO_RETRY;
+  return rc == -ENOTCONN ? OD_RADIO_GONE : OD_RADIO_ERROR;
+}
+
+static void send_work(struct k_work *work)
+{
+  (void)work;
+  /* Single CPU. Disconnect, CCC changes and withdrawal cannot interleave
+   * with checking the generation and copying the value into the ATT PDU. */
+  k_sched_lock();
+  if (pending) {
+    pending->result = notify(pending);
+    pending = NULL;
+  }
+  k_sched_unlock();
+}
+static K_WORK_DEFINE(send_job, send_work);
+
+bool od_claim_app_released(uint32_t tag)
+{
+  (void)tag;
+  return true; /* bt_gatt_notify copies the whole value before returning. */
+}
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint8_t *frame,
                                     uint16_t len)
@@ -40,12 +100,15 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
   if (!od_hal_radio_tag_is_live(origin, tag)) {
     return OD_RADIO_GONE;
   }
-  if (!opendisplay_ble_pipe_notify_enabled()) {
-    /* Connected but not yet subscribed, or mid-teardown. Retryable: the CCCD write may still
-     * arrive, and dropping here would lose the first response of every session. */
-    return OD_RADIO_RETRY;
-  }
-  return opendisplay_ble_pipe_notify(frame, len) ? OD_RADIO_SENT : OD_RADIO_RETRY;
+  struct offer tx = {tag, frame, len, OD_RADIO_RETRY};
+  k_sched_lock();
+  pending = &tx;
+  k_sched_unlock();
+  (void)k_work_submit(&send_job);
+  k_sched_lock();
+  pending = NULL;
+  k_sched_unlock();
+  return tx.result;
 }
 
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)

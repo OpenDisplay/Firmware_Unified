@@ -221,7 +221,6 @@ static uint8_t msd_payload[MSD_PAYLOAD_LEN];
 static uint8_t dynamic_return[OD_ADVERT_DYNAMIC_LEN];
 static char s_dev_name[16];
 static struct bt_conn *s_conn;
-static bool s_notify_enabled;
 static uint32_t s_adv_boost_start_ms;
 static bool s_adv_boost_on;
 static uint8_t s_msd_loop_counter;
@@ -250,7 +249,6 @@ static struct k_sem s_boot_display_done;
 /* When encryption is on, SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
  * (od_smp_lock.h). Set by dfu_work, cleared only by the loop thread. */
 static bool s_ota_unlocked;
-static const struct od_bc_controller *s_claim_reservation;
 static bool s_update_hold;
 /* Links opened/closed, counted by the BT callbacks; the unlock edge carries `opens` at the
  * moment SMP became visible. Drained into s_smp_lock on the loop thread. */
@@ -622,9 +620,12 @@ static void log_msd(int level, const char *tag)
 static ssize_t od_gatt_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			       const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
-	ARG_UNUSED(conn);
+	const uint32_t tag = od_pipe_conn_gen();
+
 	ARG_UNUSED(attr);
-	if (offset || (flags & (BT_GATT_WRITE_FLAG_PREPARE | BT_GATT_WRITE_FLAG_EXECUTE)))
+	if (conn != s_conn || !od_claim_app_link_id(true)) return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	/* PREPARE validates a chunk. Zephyr delivers the assembled value on EXECUTE. */
+	if (offset || (flags & BT_GATT_WRITE_FLAG_PREPARE))
 		return BT_GATT_ERR(BT_ATT_ERR_NOT_SUPPORTED);
 	if (len == 0) {
 		return 0;
@@ -638,7 +639,8 @@ static ssize_t od_gatt_write(struct bt_conn *conn, const struct bt_gatt_attr *at
 	if (len > OD_RXQ_VALUE_MAX_BLE) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	}
-	opendisplay_pipe_on_write(buf, len, (flags & BT_GATT_WRITE_FLAG_CMD) != 0);
+	if (!opendisplay_pipe_on_write(buf, len, tag))
+		return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
 	/* Evidence that this image serves GATT: confirms a freshly swapped-in MCUboot image. */
 	od_health_app_served();
 	return len;
@@ -647,9 +649,8 @@ static ssize_t od_gatt_write(struct bt_conn *conn, const struct bt_gatt_attr *at
 static void od_ccc_cfg_changed(const struct bt_gatt_attr *attr, uint16_t value)
 {
 	ARG_UNUSED(attr);
-	s_notify_enabled = (value == BT_GATT_CCC_NOTIFY);
 	od_health_app_att_seen();
-	opendisplay_pipe_on_notify_changed(s_notify_enabled);
+	opendisplay_pipe_on_notify_changed(value == BT_GATT_CCC_NOTIFY);
 }
 
 BT_GATT_SERVICE_DEFINE(
@@ -815,17 +816,9 @@ void opendisplay_ble_copy_msd_bytes(uint8_t out[16])
 	memcpy(out, msd_payload, 16);
 }
 
-bool opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len)
+int opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len)
 {
-	if (!s_notify_enabled || s_conn == NULL || len == 0) {
-		return false;
-	}
-	return bt_gatt_notify(s_conn, &od_svc.attrs[2], data, len) == 0;
-}
-
-bool opendisplay_ble_pipe_notify_enabled(void)
-{
-	return s_notify_enabled;
+	return bt_gatt_notify(s_conn, &od_svc.attrs[2], data, len);
 }
 
 void opendisplay_ble_set_dynamic_byte(uint8_t index, uint8_t value)
@@ -1285,7 +1278,7 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
-	if (s_claim_reservation) return;
+	if (opendisplay_ble_claim_reserved()) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
@@ -1325,7 +1318,7 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
-	if (s_claim_reservation) {
+	if (opendisplay_ble_claim_reserved()) {
 		od_health_app_tick();
 		return;
 	}
@@ -1379,16 +1372,12 @@ void opendisplay_ble_schedule_dfu(void)
 	(void)k_work_schedule(&s_dfu_work, K_MSEC(500));
 }
 
-bool opendisplay_ble_claim_reserved(void)
-{
-	return s_claim_reservation != NULL;
-}
-
 bool od_claim_app_teardown_pending(void)
 {
-	return s_config_changed || s_ota_unlocked || od_smp_pending() ||
-		   k_work_busy_get(&s_dfu_work.work) != 0 ||
-		   __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
+	return s_boot_screen_deferred || k_work_busy_get(&s_boot_display_work) != 0 ||
+	       s_config_changed || s_ota_unlocked || od_smp_pending() ||
+	       k_work_busy_get(&s_dfu_work.work) != 0 ||
+	       __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
 }
 
 bool od_claim_app_update_hold(bool acquire)
@@ -1409,16 +1398,6 @@ bool od_claim_app_update_hold(bool acquire)
 	return true;
 }
 
-void od_claim_app_reserve(const struct od_bc_controller *controller)
-{
-	s_claim_reservation = controller;
-}
-
-bool od_claim_app_reserved(const struct od_bc_controller *controller)
-{
-	return s_claim_reservation == controller;
-}
-
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
 	/* No local connection timeout. */
@@ -1428,7 +1407,7 @@ void od_claim_app_rebase(uint32_t instance, uint64_t released)
 
 void opendisplay_ble_schedule_deep_sleep(void)
 {
-	if (s_claim_reservation || !od_claim_mode_before_sleep()) {
+	if (opendisplay_ble_claim_reserved() || !od_claim_mode_before_sleep()) {
 		return;                      /* claim mode stays awake (SECURITY_V2 7.3) */
 	}
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
@@ -1475,15 +1454,15 @@ uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp)
 }
 #endif
 
-struct od_sec2_link od_sec2_app_link(uint32_t tag)
+uint16_t opendisplay_ble_pipe_mtu(uint32_t tag)
 {
 	uint16_t mtu = 0;
 	k_sched_lock();
-	if (s_conn && tag == od_pipe_conn_gen() &&
+	if (s_conn && tag == od_pipe_conn_gen() && od_claim_app_link_id(true) &&
 		bt_gatt_is_subscribed(s_conn, &od_svc.attrs[2], BT_GATT_CCC_NOTIFY))
 		mtu = bt_gatt_get_mtu(s_conn);
 	k_sched_unlock();
-	return (struct od_sec2_link){mtu, 244, mtu ? 244 : 0};
+	return mtu;
 }
 
 void od_sec2_app_close(uint32_t tag)

@@ -1050,6 +1050,9 @@ void opendisplay_display_service(void)
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
     *busy = od_cmd_config_active() || s_boot_pending || s_spi_raw_open || od_watchdog_app_safe_mode();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    *busy |= od_action_busy();
+#endif
 #if OD_CAP_IMGSTORE
     *busy |= s_pending_slot >= 0;
 #endif
