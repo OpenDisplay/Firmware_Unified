@@ -33,6 +33,8 @@ static void prior_failures(od_span_t start)
         (void)od_dispatch_frame(&BLE, start);
         pump_claim(8);
         CHECK(g_sent_n == 1 && g_sent[0].len == 97);
+        CHECK(service.controller.budget.history[i].outcome == OD_BC_PENDING);
+        storage_time += 60000;
         detach();
         CHECK(service.controller.budget.history[i].outcome == OD_BC_FAILED);
     }
@@ -82,6 +84,8 @@ int main(int argc, char **argv)
     g_secret_writes = 0;
 #if OD_CAP_BLE_CLAIM_V2
     unsigned when = !strcmp(argv[1], "early") ? 595000 : !strcmp(argv[1], "late") ? 620000 : 0;
+    const unsigned probes[] = {601000, 620000, 1194999, 1195000};
+    unsigned probe = when == 595000 ? 0 : 1;
     bool read_error = !strcmp(argv[1], "read-error");
     bool repair_error = !strcmp(argv[1], "repair-error");
     if (when) g_secret_fail_after = 0;
@@ -96,7 +100,10 @@ int main(int argc, char **argv)
         od_span_t value = od_span_make(frame, n / 2);
 #if OD_CAP_BLE_CLAIM_V2
         if (when && !code_count) prior_failures(value);
-        if (when && puts_count) storage_time = 620000;
+        if (when && puts_count) {
+            if (probe >= sizeof probes / sizeof probes[0]) return 11;
+            storage_time = probes[probe++];
+        }
         if (read_error && puts_count) ++link_instance;
 #endif
         clear_capture();

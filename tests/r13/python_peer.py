@@ -130,15 +130,65 @@ async def enroll(link, attempt):
     return sessions[0]
 
 
-async def recover(link):
+def security_view(link):
     from opendisplay.device.security import SecurityView
 
-    pending, = store().pending_claims(UID)
-    assert not store().confirmed(SLOT)
-    step = store().recovery_step(UID)
-    assert step.key == pending.key and step.transaction == pending.transaction
     legacy = SimpleNamespace(_conn=link, _channel=link, read_sec_status=link.read_sec_status)
-    view = SecurityView(legacy, key_store=store())
+    return SecurityView(legacy, key_store=store())
+
+
+def check_pass(cursor):
+    records = store().pending_claims(UID)
+    assert [p.key for p in records[-2:]] == [b"B" * 16, b"A" * 16]
+    frozen = json.loads(store().path.read_text())["recovery"][SLOT]
+    assert frozen == {"ids": [(k * 28).hex() for k in (b"B", b"A")], "cursor": cursor}
+
+
+def pending_after_loss(frozen):
+    pending, *older = store().pending_claims(UID)
+    assert len(older) == (2 if frozen else 0)
+    if frozen:
+        check_pass(1)
+    return pending
+
+
+async def exhaust(link):
+    from opendisplay.device import security
+
+    check_pass(1)
+    records = store().pending_claims(UID)
+    assert len(records) == 3 and store().recovery_step(UID).key == records[-1].key
+    with patch.object(security, "authenticate", wraps=session.authenticate) as login:
+        try:
+            await security_view(link).prepare_selection(claim.claim_time(), UID)
+        except claim.OwnershipUnconfirmed as error:
+            assert "Explicit recovery required" in str(error)
+        else:
+            raise AssertionError("appended key tried before explicit recovery")
+        assert login.await_count == 1 and login.await_args.args[1] == records[-1].key
+    assert link.history.pop(0)[0] == bytes.fromhex("0054")
+    finish, replies = link.history.pop()
+    assert finish[:4].hex() == "00560280" and len(finish) == 20 and replies == [bytes.fromhex("ff560207")]
+    link.rounds([(86, 85)])
+    assert link.counts == (0, 0, 0, 0)
+    check_pass(2)
+    assert store().recovery_step(UID) is None and store().pending_claims(UID) == records
+    assert not store().confirmed(SLOT)
+
+
+async def recover(link, frozen=False):
+    pending, *older = store().pending_claims(UID)
+    assert not store().confirmed(SLOT)
+    if frozen:
+        check_pass(2)
+        assert len(older) == 2 and store().recovery_step(UID) is None
+        assert pending.key in Path("device").read_bytes()
+    else:
+        step = store().recovery_step(UID)
+        assert not older and step.key == pending.key and step.transaction == pending.transaction
+    staged = json.loads(store().path.read_text())["pending_claims"][SLOT]
+    assert staged[-1] == {"transaction": pending.transaction.hex(), "key": pending.key.hex()}
+    view = security_view(link)
     snapshots = []
     replace = os.replace
 
@@ -149,10 +199,12 @@ async def recover(link):
 
     with patch("os.replace", publish):
         await view.prepare_selection(claim.claim_time(), UID, recovery="restart")
-    assert snapshots and store().confirmed(SLOT) == pending.key and not store().pending_claims(UID)
+    assert snapshots and store().confirmed(SLOT) == pending.key and store().pending_claims(UID) == older
+    assert SLOT not in snapshots[-1].get("recovery", {})
     for i, doc in enumerate(snapshots):
         active = doc["devices"].get(SLOT, {}).get("confirmed")
-        assert bool(doc["pending_claims"].get(SLOT)) == (i < len(snapshots) - 1)
+        rows = doc["pending_claims"].get(SLOT, [])
+        assert rows == (staged if i < len(snapshots) - 1 else staged[:-1])
         assert active == (None if i < len(snapshots) - 1 else pending.key.hex())
     assert link.history.pop(0)[0] == bytes.fromhex("0054")
     link.rounds([(86, 85), (20, 22)])
@@ -161,7 +213,22 @@ async def recover(link):
 
 
 async def main(binary, case):
-    if case == "migrate":
+    frozen = case.startswith("frozen-")
+    if frozen:
+        from opendisplay.sec2.keystore import PendingClaim
+
+        case = case.removeprefix("frozen-")
+        for key in (b"A", b"B"):
+            store().stage_claim(PendingClaim(UID, key * 28, key * 16))
+        store().advance_recovery(store().recovery_step(UID))
+        check_pass(1)
+    if case in ("exhaust", "restart"):
+        with Link(binary, "resume", LOGIN) as link:
+            if case == "exhaust":
+                await exhaust(link)
+            else:
+                await recover(link, frozen=True)
+    elif case == "migrate":
         historical = json.loads(store().path.read_text())
         assert historical["devices"] == {}
         record, = historical["pending_claims"][SLOT]
@@ -182,7 +249,7 @@ async def main(binary, case):
                 await enroll(link, 1)
             except claim.OwnershipUnconfirmed:
                 assert not link.is_connected and not store().confirmed(SLOT)
-                pending, = store().pending_claims(UID)
+                pending = pending_after_loss(frozen)
                 assert pending.key in Path("device").read_bytes()
             else:
                 raise AssertionError("loss did not leave a pending credential")
@@ -193,15 +260,31 @@ async def main(binary, case):
             except claim.OwnershipUnconfirmed:
                 assert case != "repair-error" and not link.is_connected
                 assert len(link.history) == 4 and link.history[-1][1] == []
-                pending, = store().pending_claims(UID)
+                pending = pending_after_loss(frozen)
                 assert (pending.key in Path("device").read_bytes()) == (case == "read-error")
                 assert link.counts == (1 if case == "read-error" else 3, 1, 0, 0)
                 # Probe eligibility on the replacement link after the lost FINISH.
-                status, = link.exchange(bytes.fromhex("0054"))
-                assert len(status) == 19 and status[:2] == bytes.fromhex("0054")
-                assert (status[3], int.from_bytes(status[5:7], "little"), status[18]) == {
-                    "read-error": (3, 0, 1), "early": (0, 575, 8), "late": (0, 0, 0),
-                }[case]
+                link.link_identity += 1
+                link.is_connected = True
+                if case == "read-error":
+                    try:
+                        await security_view(link).prepare_selection(claim.claim_time(), UID)
+                    except Sec2Error as error:
+                        assert "Checking storage" in str(error)
+                    else:
+                        raise AssertionError("unresolved owner accepted")
+                    assert len(link.history) == 5
+                    status, = link.history[-1][1]
+                    assert (status[3], status[5:7], status[18]) == (3, bytes(2), 1)
+                    if frozen:
+                        check_pass(1)
+                else:
+                    # Probe at 601 (early only), 620, 1194.999 and 1195 seconds.
+                    for wait in ([594, 575, 1, 0] if case == "early" else [0, 0, 0]):
+                        status, = link.exchange(bytes.fromhex("0054"))
+                        assert len(status) == 19 and status[:2] == bytes.fromhex("0054")
+                        seconds = int.from_bytes(status[5:7], "little")
+                        assert (status[3], seconds, status[18]) == (0, wait, 8 if wait else 0)
             else:
                 assert case == "repair-error" and store().confirmed(SLOT)
                 link.rounds([(16, 97), (101, 36), (86, 85), (20, 22)], True)

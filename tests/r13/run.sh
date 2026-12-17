@@ -112,4 +112,9 @@ test_case website current unsubscribed
 test_case website current loss
 test_case python current finish
 test_case python current recover python-current-finish
+for loss in frozen-finish frozen-read-error; do
+    test_case python current "$loss"
+    test_case python current exhaust "python-current-$loss"
+    test_case python current restart "python-current-exhaust-from-python-current-$loss"
+done
 wc -l "$out/matrix"
