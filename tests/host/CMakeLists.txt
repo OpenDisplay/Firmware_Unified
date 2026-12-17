@@ -1386,6 +1386,15 @@ target_compile_definitions(od_sec2_recovery_test PRIVATE OD_TEST_EXPECT_CLAIM=0)
 target_link_libraries(od_sec2_recovery_test od_session_fake_dispatch)
 add_test(NAME sec2_recovery COMMAND od_sec2_recovery_test)
 
+add_test(NAME ble_claim_invalid_option COMMAND ${CMAKE_COMMAND} -DOD_CAP_BLE_CLAIM_V2=OF
+    -P ${CMAKE_CURRENT_LIST_DIR}/ble_claim_invalid_option.cmake)
+set_tests_properties(ble_claim_invalid_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "Invalid OD_CAP_BLE_CLAIM_V2 value 'OF'")
+add_test(NAME ble_claim_empty_sysbuild_option COMMAND ${CMAKE_COMMAND} -Dzephyr_OD_CAP_BLE_CLAIM_V2=
+    -P ${CMAKE_CURRENT_LIST_DIR}/../../targets/nordic-zephyr/zephyr/sysbuild.cmake)
+set_tests_properties(ble_claim_empty_sysbuild_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "Invalid OD_CAP_BLE_CLAIM_V2 value ''")
+
 # STORE inventory extends the transmit reservation, so its producers and consumers
 # must all use the same profile in both SEC2 and claim/reset fixtures.
 add_library(od_shared_slideshow_fixture STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
