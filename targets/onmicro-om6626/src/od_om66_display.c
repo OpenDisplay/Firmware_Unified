@@ -32,6 +32,8 @@
 #include "od_xfer_app.h"
 #include "opendisplay_protocol.h"
 
+#include "evt.h"
+
 #include <string.h>
 
 #define PIN_UNUSED 0xFFu
@@ -208,9 +210,10 @@ static void bus_data(const uint8_t *d, size_t n)
     pin_set(s_cs, true);
 }
 
-/* Every BUSY poll and fixed delay of a pass lands here, on the superloop: the watchdog is fed
- * and claim mode's power-cycle count ticks in 100 ms slices. The link layer runs from
- * interrupts, so the connection survives the wait; host work waits for it. */
+/* Every BUSY poll and fixed delay of a pass lands here, on the superloop: the watchdog is fed,
+ * claim mode's power-cycle count ticks in 100 ms slices, and the BLE stack's events are run, so a
+ * connection survives a refresh of 15 s or more. The events only set link state and queue
+ * received writes (od_om66_ble.c); the frames wait in the ring until the refresh returns. */
 static void bus_delay_ms(uint32_t ms)
 {
     while (ms > 0u) {
@@ -221,6 +224,7 @@ static void bus_delay_ms(uint32_t ms)
             const uint32_t s = left > 20u ? 20u : left;
 
             od_om66_feed_watchdog();
+            evt_schedule();
             od_hal_delay_us(s * 1000u);
             left -= s;
         }
