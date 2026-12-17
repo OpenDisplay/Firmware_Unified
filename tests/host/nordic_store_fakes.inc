@@ -12,7 +12,9 @@
 #include "od_board.h"
 #include "od_carrier_nor.h"
 #include "od_carrier_pins.h"
+#if !HISTORICAL
 #include "od_check.h"
+#endif
 #include "od_config.h"
 #include "od_epd_nordic.h"
 #include "od_flash_app.h"
@@ -541,6 +543,7 @@ int od_hal_spi_end(void)
     return OD_HAL_SPI_OK;
 }
 
+#if !HISTORICAL
 #ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
 #include "od_cmd_flash.h"
 
@@ -719,7 +722,7 @@ static void reset_counts(void)
     display_parks = 0u;
 }
 
-static void fresh_board(bool en04)
+OD_FAKE_UNUSED static void fresh_board(bool en04)
 {
     (void)od_carrier_nor_close();
     declare_en04(en04);
@@ -774,3 +777,4 @@ OD_FAKE_UNUSED static uint8_t list(uint8_t id, uint64_t proof, uint8_t start, ui
     const uint8_t close_err = od_store_inventory_app_close();
     return err != 0u ? err : close_err;
 }
+#endif
