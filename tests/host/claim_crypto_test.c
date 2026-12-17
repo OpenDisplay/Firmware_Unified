@@ -11,6 +11,8 @@
 } } while (0)
 
 #include "claim_vectors.inc"
+#include "spake2_faults.inc"
+#include "od_spake2.h"
 
 static struct od_claim_crypto c;
 static struct od_claim_scratch slot;
@@ -59,6 +61,8 @@ static void clean(void)
     CHECK(cleared(&slot, sizeof slot));
     draws = fail_draw = kdfs = fail_kdf = 0;
     forced_wide = NULL;
+    fail_share = fail_secret = false;
+    share_calls = secret_calls = 0;
 }
 
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
@@ -130,6 +134,9 @@ static void backend_cleanup(void)
         memset(wipes, 0, sizeof wipes);
         fail_kdf = fail;
         CHECK(share(v) == !fail);
+        /* muladd: five local points, two operands and a generator
+         * accumulator with two temporaries per four-bit window. */
+        CHECK(wipes[108] == (fail ? 0 : 5 + 2 + 1 + 2 * 64));
         /* The 40-byte password KDF uses two HMAC key setups, one Extract
          * and two Expand blocks. Count the padded keys and SHA schedules
          * together (256 bytes), and the PRK, digests and padding (64). */
@@ -140,21 +147,67 @@ static void backend_cleanup(void)
         od_claim_crypto_abort(&c);
         clean();
     }
-    for (unsigned fail = 0; fail <= 1; ++fail) {
+    enum { VALID, OFF_CURVE, IDENTITY };
+    for (unsigned test = VALID; test <= IDENTITY; ++test) {
+        uint8_t one[40] = {0};
         CHECK(start());
         decode(pa, 65, v->A);
-        pa[64] ^= fail;
+        if (test == OFF_CURVE)
+            pa[64] ^= 1;
+        if (test == IDENTITY) {
+            one[39] = 1;
+            forced_wide = one;
+            memcpy(pa, od_spake2_m, sizeof pa);
+        }
         c.remaining_ms = v->remaining_ms;
         CHECK(od_claim_crypto_prepare(&c, &slot));
         CHECK(od_claim_crypto_submit(&c, od_span_make(pa, 65)));
         memset(wipes, 0, sizeof wipes);
-        CHECK(od_claim_crypto_step(&c) == (fail ? OD_CLAIM_CRYPTO_BAD_POINT : OD_CLAIM_CRYPTO_MORE));
-        /* Two scalar multiplications with five local points each, plus
-         * the two muladd operands. Each field product or square clears
-         * both its limb arrays and its 17-word intermediate product. */
-        CHECK(wipes[108] == 12 && wipes[36] != 0);
-        CHECK(wipes[72] != 0 && wipes[72] == wipes[144] && wipes[144] == wipes[136]);
-        od_claim_crypto_abort(&c);
+        CHECK(od_claim_crypto_step(&c) ==
+              (test == VALID ? OD_CLAIM_CRYPTO_MORE : OD_CLAIM_CRYPTO_BAD_POINT));
+        CHECK(secret_calls == (test != OFF_CURVE));
+        /* muladd wipes two operands and five points per multiplication.
+         * The final mul adds one operand and five more points. */
+        if (test == OFF_CURVE) {
+            CHECK(!wipes[108] && !wipes[36]);
+        } else {
+            CHECK(wipes[108] == (test == VALID ? 18 : 12) && wipes[36] != 0);
+            CHECK(wipes[72] != 0 && wipes[72] == wipes[144] && wipes[144] == wipes[136]);
+        }
+        if (test == VALID)
+            od_claim_crypto_abort(&c);
+        clean();
+    }
+}
+
+static void backend_errors(void)
+{
+    /* Reduction of q gives zero. Never pass it to the curve backend. */
+    uint8_t wide[40] = {0};
+    memcpy(wide + 8, od_p256_order, 32);
+    forced_wide = wide;
+    CHECK(start());
+    CHECK(!od_claim_crypto_prepare(&c, &slot));
+    CHECK(!share_calls);
+    clean();
+
+    for (unsigned secret = 0; secret <= 1; ++secret) {
+        CHECK(start());
+        if (secret) {
+            CHECK(share(vectors));
+            fail_secret = true;
+            CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_ERROR);
+        } else {
+            fail_share = true;
+            CHECK(!od_claim_crypto_prepare(&c, &slot));
+        }
+        CHECK(share_calls == 1 && secret_calls == secret && kdfs == 1);
+        clean();
+        uint8_t ca[32], cb[32];
+        decode(ca, 32, vectors[0].cA);
+        memset(cb, 0xa5, sizeof cb);
+        CHECK(od_claim_crypto_confirm(&c, od_span_make(ca, 32), cb) == OD_CLAIM_CRYPTO_ERROR);
+        CHECK(cleared(cb, sizeof cb));
         clean();
     }
 }
@@ -220,6 +273,12 @@ static void successes(void)
 static void bad_shares(void)
 {
     uint8_t pa[66];
+    memcpy(pa, od_spake2_n, 65);
+    pa[0] = 0x06;
+    CHECK(start() && od_claim_crypto_prepare(&c, &slot));
+    c.remaining_ms = 1;
+    CHECK(!od_claim_crypto_submit(&c, od_span_make(pa, 65)));
+    clean();
     for (size_t i = 0; i <= sizeof invalid_shares / sizeof *invalid_shares; ++i) {
         const char *hex = i ? invalid_shares[i - 1] : vectors[0].B;
         size_t n = strlen(hex) / 2;
@@ -227,7 +286,9 @@ static void bad_shares(void)
         decode(pa, n, hex);
         CHECK(start() && od_claim_crypto_prepare(&c, &slot));
         c.remaining_ms = 1;
-        if (od_claim_crypto_submit(&c, od_span_make(pa, n)))
+        bool framed = n == 65 && pa[0] == 4 && memcmp(pa, slot.tt.pb, 65) != 0;
+        CHECK(od_claim_crypto_submit(&c, od_span_make(pa, n)) == framed);
+        if (framed)
             CHECK(od_claim_crypto_step(&c) == OD_CLAIM_CRYPTO_BAD_POINT);
         clean();
     }
@@ -247,6 +308,7 @@ int main(void)
         clean();
     }
     backend_cleanup();
+    backend_errors();
     successes();
     bad_shares();
     for (unsigned field = 1; field <= 13; ++field) {
