@@ -1392,7 +1392,9 @@ set_tests_properties(ble_claim_invalid_option PROPERTIES
     PASS_REGULAR_EXPRESSION "Invalid OD_CAP_BLE_CLAIM_V2 value 'OF'")
 add_test(NAME ble_claim_empty_sysbuild_option COMMAND ${CMAKE_COMMAND} -Dzephyr_OD_CAP_BLE_CLAIM_V2=
     -P ${CMAKE_CURRENT_LIST_DIR}/../../targets/nordic-zephyr/zephyr/sysbuild.cmake)
-set_tests_properties(ble_claim_empty_sysbuild_option PROPERTIES
+add_test(NAME ble_claim_empty_global_sysbuild_option COMMAND ${CMAKE_COMMAND} -DOD_CAP_BLE_CLAIM_V2=
+    -P ${CMAKE_CURRENT_LIST_DIR}/../../targets/nordic-zephyr/zephyr/sysbuild.cmake)
+set_tests_properties(ble_claim_empty_sysbuild_option ble_claim_empty_global_sysbuild_option PROPERTIES
     PASS_REGULAR_EXPRESSION "Invalid OD_CAP_BLE_CLAIM_V2 value ''")
 
 # STORE inventory extends the transmit reservation, so its producers and consumers
