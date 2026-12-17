@@ -507,11 +507,21 @@ static bool boot_apply(void)
     return s_boot_applied;
 }
 
+/* Claim mode draws its own screen, and a boot that may be one on-period of a power-cycle pattern
+ * waits until the pattern can no longer continue (od_claim_mode_defer_boot_screen), so the
+ * gesture never cuts a refresh short. As on BG22 and Nordic. */
+static bool s_boot_deferred;
+
 void od_om66_display_request_boot(void)
 {
-    if (!s_boot_applied) {
-        s_boot_pending = true;
+    if (s_boot_applied || od_claim_mode_active()) {
+        return;
     }
+    if (od_claim_mode_defer_boot_screen()) {
+        s_boot_deferred = true;
+        return;
+    }
+    s_boot_pending = true;
 }
 
 /* SECURITY_V2 7.8 / FACTORY_RESET.md 4 (od_claim_app.h): a setup-family screen through the
@@ -688,6 +698,10 @@ bool od_om66_display_idle(void)
 /* On the superloop with the link idle: nothing queued, no transfer holding the panel. */
 void od_om66_display_service(void)
 {
+    if (s_boot_deferred && !od_claim_mode_defer_boot_screen()) {
+        s_boot_deferred = false;
+        od_om66_display_request_boot();
+    }
     if (!s_boot_pending || s_spi_raw_open || od_txq_depth() != 0u || od_xfer_active() ||
         od_display_active()) {
         return;
