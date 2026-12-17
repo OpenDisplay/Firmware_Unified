@@ -26,6 +26,11 @@
 
 static bool s_log_open;
 
+/* PMU USER_RETENTION, which survives every reset but a power-down: bit 0 is set while a boot
+ * screen renders, so a boot after a render that reset the chip can tell. */
+#define RETN_RENDERING 0x0001u
+static bool s_render_died;
+
 _Static_assert(sizeof(drv_adc_calib_t) == 6u, "CPFT eFuse-style block");
 _Static_assert(sizeof(drv_adc_flash_calib_t) == sizeof(((struct od_om66_adc_cal *)0)->flash), "CPFT table");
 _Static_assert(sizeof(drv_adc_flash_calib_ex_t) == sizeof(((struct od_om66_adc_cal *)0)->vbat), "CPFT VBAT");
@@ -58,6 +63,9 @@ void od_om66_hal_boot(void)
     static const pin_config_t pins[] = {
         {OD_OM66_LOG_PAD, {PINMUX_PAD5_UART1_TX_CFG}, PMU_PIN_MODE_PP, PMU_PIN_DRIVER_CURRENT_NORMAL},
     };
+
+    s_render_died = (drv_pmu_retention_reg_get() & RETN_RENDERING) != 0u;
+    drv_pmu_retention_reg_set((uint16_t)(drv_pmu_retention_reg_get() & ~RETN_RENDERING));
 
     drv_pmu_dcdc_enable(true);
     drv_pmu_select_32k(PMU_32K_SEL_RC);
@@ -148,6 +156,19 @@ void od_hal_log_flush(void)
 uint32_t od_hal_log_cycle_count(void)
 {
     return 0u;
+}
+
+void od_om66_render_mark(bool rendering)
+{
+    const uint16_t v = drv_pmu_retention_reg_get();
+
+    drv_pmu_retention_reg_set(rendering ? (uint16_t)(v | RETN_RENDERING)
+                                        : (uint16_t)(v & ~RETN_RENDERING));
+}
+
+bool od_om66_render_died(void)
+{
+    return s_render_died;
 }
 
 /* ------------------------------------------------------------------- battery, chip temp --- */

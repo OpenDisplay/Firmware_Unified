@@ -497,11 +497,21 @@ static bool boot_apply(void)
         s_boot_applied = true;
         return true;
     }
+    /* Once a boot-screen render has ended in a reset, none at boot until the next power-on: a
+     * render that resets the chip would otherwise do so on every boot, refreshing the panel each
+     * time, before a command could reach the tag. The key-state redraw still runs: a host asked
+     * for it, and if it resets the next boot skips the screen as before. */
+    if (od_om66_render_died() && !s_key_redraw) {
+        s_boot_applied = true;
+        return true;
+    }
     /* Not latched: the first config write that brings drive packets shows the boot screen. */
     if (od_display_needs_migration()) {
         return true;
     }
+    od_om66_render_mark(true);
     rc = od_display_boot(config(), od_sec2_app_security(), &bufs);
+    od_om66_render_mark(false);
     s_key_redraw = false;
     s_boot_applied = rc == OD_DISPLAY_OK;
     return s_boot_applied;

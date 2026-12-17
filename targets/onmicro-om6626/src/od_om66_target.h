@@ -21,6 +21,10 @@ bool od_om66_config_assembling(void);
 /* Power, pins and the log UART (USART1 TX on GPIO5, 115200 8N1), then the hardware watchdog. */
 void od_om66_hal_boot(void);
 void od_om66_feed_watchdog(void);
+/* Marks a boot-screen render in progress, in a register that survives a reset but not a
+ * power-down; od_om66_render_died() is true on a boot that followed a reset during one. */
+void od_om66_render_mark(bool rendering);
+bool od_om66_render_died(void);
 
 /* Supply voltage in mV from the internal VBAT channel (the SlideTag has no divider), cached for
  * a minute; 0 when the ADC gave no reading. */
