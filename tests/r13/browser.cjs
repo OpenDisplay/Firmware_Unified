@@ -2,9 +2,11 @@
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
-const [web, binary, scenario] = process.argv.slice(2);
+const [web, binary, scenario, firmware] = process.argv.slice(2);
 const {Sec2Session, Selection} = require(web + '/httpdocs/js/od-sec2-session.js');
-const {KeyStore, memoryStorage} = require(web + '/httpdocs/js/od-keystore.js');
+const fs = require('node:fs');
+const old = web.endsWith('/oldsite');
+const {KeyStore, memoryStorage, STORE_KEY} = require(web + '/httpdocs/js/od-keystore.js');
 const name = 'OD123456';
 const storage = memoryStorage();
 const keys = () => new KeyStore({storage, persisted: async () => true});
@@ -16,41 +18,46 @@ async function run(mode, test) {
   const done = new Promise(resolve => child.on('exit', resolve));
   const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
   const history = [];
+  const queue = [];
   const transport = {
     connected: true,
     capacity: () => ({direct:true, singleRequest:true, subscribed:true, mtu, write, notify}),
     async send(frame) {
-      assert(!this.reply);
+      if (scenario !== 'split') assert.equal(queue.length, 0);
       const hex = Buffer.from(frame).toString('hex');
       child.stdin.write(hex + '\n');
       const {value} = await lines.next();
       console.log(hex, '->', value);
       const [draws, writes, calls, sealed, ...replies] = value.split(' ');
       this.counts = [draws, writes, calls, sealed].map(Number);
+      queue.push(...replies.map(r => Uint8Array.from(Buffer.from(r, 'hex'))));
+      if (scenario === 'split' && frame[1] === 0x56) {
+        history.push([frame.length, replies]);
+        return;
+      }
       assert.equal(replies.length, 1);
-      this.reply = Uint8Array.from(Buffer.from(replies[0], 'hex'));
-      history.push([frame.length, this.reply.length]);
+      const reply = queue[0];
+      history.push([frame.length, reply.length]);
       if (frame[1] === 0x56 || frame[1] === 0x5a) {
         assert.equal(frame[3], 128);
-        if (this.reply[0] === 0) assert.equal(this.reply[3], 128);
+        if (reply[0] === 0) assert.equal(reply[3], 128);
         if (frame.length === 86) {
           assert.equal(frame[5], 86);
-          assert.equal(!!(this.reply[4] & 16), !login);
+          assert.equal(!!(reply[4] & 16), !login);
         }
       }
       if (scenario === 'loss' && !login && frame[1] === 0x56 && frame[2] === 2) {
         this.connected = false;
-        this.reply = null;
+        queue.length = 0;
       }
     },
     async receive(match) {
-      const reply = this.reply;
-      this.reply = null;
+      const reply = queue.shift();
       if (reply) assert(match(reply));
       return reply;
     }
   };
-  const session = new Sec2Session({name, keyStore:keys(), transport});
+  const session = new Sec2Session({name, keyStore:keys(), transport, fragMax:scenario === 'split' ? 20 : 86});
   try {
     await test(session, transport, history);
   } finally {
@@ -73,17 +80,44 @@ async function main() {
       assert.deepEqual(history, []);
     });
   }
-  if (scenario === 'saved' || scenario === 'locked') {
-    keys().promote(name, '00112233445566778899aabbccddeeff', {uid:'0123456789abcdef'});
-    return run(scenario === 'saved' ? 'legacy' : 'locked', async (s,t) => {
+  if (old && scenario === 'incompatible') {
+    return run('fresh', async (s,t,history) => {
+      await assert.rejects(s.claim({}), {code:'not_in_claim_mode'});
+      assert.deepEqual(history, [[2,19]]);
+      assert.deepEqual(t.counts, [0,0,0,0]);
+    });
+  }
+  if (['seed','saved','locked','split'].includes(scenario)) {
+    if (scenario === 'seed') {
+      assert(old);
+      keys().promote(name, '00112233445566778899aabbccddeeff', {uid:'0123456789abcdef'});
+    } else {
+      const snapshot = JSON.parse(fs.readFileSync('keys.json', 'utf8'));
+      for (const [key,value] of Object.entries(snapshot)) storage.setItem(key, value);
+    }
+    const {uid, confirmed} = keys().get(name);
+    assert.equal(uid, '0123456789abcdef');
+    assert(confirmed);
+    const mode = {seed:'legacy', locked:'locked'}[scenario] || 'resume';
+    await run(mode, async (s,t,history) => {
       if (scenario === 'locked') {
         await assert.rejects(s.authenticate(), {code:'locked'});
         assert.deepEqual(t.counts, [0,0,0,0]);
+      } else if (scenario === 'split' && firmware === 'current') {
+        await assert.rejects(s.authenticate(), {code:'not_authorised'});
+        assert.deepEqual(history.slice(1), [20,20,20,20,20,6].map(n => [n,['ff560101']]));
+        assert.deepEqual(t.counts, [0,0,0,0]);
       } else {
         await s.authenticate();
+        if (scenario === 'split') assert(history.length > 3);
+        else assert.deepEqual(history, [[2,19],[86,85],[20,22]]);
         await protectedCommand(s);
       }
     });
+    assert.equal(keys().get(name).confirmed, confirmed);
+    assert.equal(keys().get(name).uid, uid);
+    if (scenario === 'seed') fs.writeFileSync('keys.json', JSON.stringify({[STORE_KEY]:storage.getItem(STORE_KEY)}));
+    return;
   }
   const n = Number(scenario) || 1;
   await run('fresh', async (s,t,history) => {

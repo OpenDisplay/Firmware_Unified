@@ -74,6 +74,9 @@ class Link:
     async def write_command(self, frame, *, response, **kwargs):
         assert response
         replies = self.exchange(frame)
+        if not replies and frame[:3] == bytes.fromhex("005602"):
+            self.is_connected = False
+            raise ConnectionError("no installation reply")
         if self.drop and any(r[:3] == self.drop for r in replies):
             # Cut the link after OS2K publication and before the first byte
             # reaches the host. The draft Receipt spans four notifications.
@@ -183,6 +186,26 @@ async def main(binary, case):
                 assert pending.key in Path("device").read_bytes()
             else:
                 raise AssertionError("loss did not leave a pending credential")
+    elif case in ("early", "late", "read-error", "repair-error"):
+        with Link(binary, case, CLAIM) as link:
+            try:
+                auth = await enroll(link, 1)
+            except claim.OwnershipUnconfirmed:
+                assert case != "repair-error" and not link.is_connected
+                assert len(link.history) == 4 and link.history[-1][1] == []
+                pending, = store().pending_claims(UID)
+                assert (pending.key in Path("device").read_bytes()) == (case == "read-error")
+                assert link.counts == (1 if case == "read-error" else 3, 1, 0, 0)
+                # Probe eligibility on the replacement link after the lost FINISH.
+                status, = link.exchange(bytes.fromhex("0054"))
+                assert len(status) == 19 and status[:2] == bytes.fromhex("0054")
+                assert (status[3], int.from_bytes(status[5:7], "little"), status[18]) == {
+                    "read-error": (3, 0, 1), "early": (0, 575, 8), "late": (0, 0, 0),
+                }[case]
+            else:
+                assert case == "repair-error" and store().confirmed(SLOT)
+                link.rounds([(16, 97), (101, 36), (86, 85), (20, 22)], True)
+                link.protected(auth)
     elif case.startswith("claim"):
         n = int(case[-1])
         with Link(binary, "fresh", WIDE if n == 2 else CLAIM) as link:
@@ -264,9 +287,9 @@ async def main(binary, case):
                     else:
                         raise AssertionError("dispatcher accepted a narrow link")
     elif case == "split":
-        with Link(binary, "legacy", WIDE) as link:
+        with Link(binary, "resume", WIDE) as link:
             try:
-                await session.authenticate(link, MASTER, UID, frag_max=20)
+                await session.authenticate(link, store().confirmed(SLOT), UID, frag_max=20)
             except Sec2Error:
                 assert link.history[0][1] == [bytes.fromhex("ff560101")]
                 assert link.counts == (0, 0, 0, 0)
@@ -287,16 +310,23 @@ async def main(binary, case):
             assert link.counts == (0, 0, 0, 0)
             assert len(link.history) == 1
     else:
-        with Link(binary, "locked" if case == "locked" else "legacy", LOGIN) as link:
+        if case == "seed":
+            assert OLD
+            store().promote(SLOT, MASTER, uid=UID)
+        key, = store().keys_to_try(SLOT)
+        assert key == store().confirmed(SLOT) and store().uid(SLOT) == UID
+        mode = {"locked": "locked", "seed": "legacy", "saved": "resume"}[case]
+        with Link(binary, mode, LOGIN) as link:
             try:
-                auth = await session.authenticate(link, MASTER, UID, **({"frag_max": 86} if OLD else {}))
+                auth = await session.authenticate(link, key, UID, **({"frag_max": 86} if OLD else {}))
             except Sec2Error:
                 assert case == "locked" and link.counts == (0, 0, 0, 0)
                 assert link.history[0][1][0].hex() == "ff56010e"
             else:
-                assert case == "saved"
+                assert case in ("saved", "seed")
                 link.rounds([(86, 85), (20, 22)])
                 link.protected(auth)
+        assert store().confirmed(SLOT) == key and store().uid(SLOT) == UID
 
 
 asyncio.run(main(*sys.argv[1:]))
