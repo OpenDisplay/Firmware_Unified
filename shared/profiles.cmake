@@ -58,6 +58,14 @@ set(OD_PROFILE_SILABS
     # up to 1024 B still stream from NVM3.
     OD_EPD_LUT_CACHE=0)
 
+# Only adapters with BLE enrollment and durable owner recovery select this profile.
+# Opting out of new claims must keep recovery for previously installed keys.
+function(od_ble_claim_profile target)
+  option(OD_CAP_BLE_CLAIM_V2 "Enable R13 BLE claiming" ON)
+  target_compile_definitions(${target} PRIVATE
+      OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=$<BOOL:${OD_CAP_BLE_CLAIM_V2}>)
+endfunction()
+
 # Compile-time log level, one selector for every target.
 #
 # The two targets reached the same level by different routes: ESP32's debug board fragments put

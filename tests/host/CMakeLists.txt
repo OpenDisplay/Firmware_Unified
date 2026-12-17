@@ -1369,15 +1369,20 @@ add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_core.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_compile_definitions(od_sec2_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
+od_ble_claim_profile(od_sec2_test)
+target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1)
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
-# ESP32 and Nordic use storage recovery with BLE claim admission disabled.
+# Explicit opt-out retains SEC2 login and storage recovery.
 add_executable(od_sec2_recovery_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_core.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_recovery_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_compile_definitions(od_sec2_recovery_test PRIVATE OD_CAP_BLE_CLAIM=1)
+set(OD_CAP_BLE_CLAIM_V2 OFF)
+od_ble_claim_profile(od_sec2_recovery_test)
+unset(OD_CAP_BLE_CLAIM_V2)
+target_compile_definitions(od_sec2_recovery_test PRIVATE OD_TEST_EXPECT_CLAIM=0)
 target_link_libraries(od_sec2_recovery_test od_session_fake_dispatch)
 add_test(NAME sec2_recovery COMMAND od_sec2_recovery_test)
 
