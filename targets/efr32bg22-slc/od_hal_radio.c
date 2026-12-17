@@ -1,12 +1,24 @@
 /* BG22 notification adapter for the shared bounded response queue. */
 
 #include "od_hal_radio.h"
+#include "od_claim_app.h"
 #include "od_diag.h"
 
 #include "od_txq.h"
 #include "opendisplay_pipe.h"
 
 #include <stdio.h>
+
+#if OD_CAP_BLE_CLAIM
+bool od_claim_app_released(uint32_t tag)
+{
+  /* In Simplicity SDK 2025.12.2 the SoC send_notification wrapper calls
+   * sli_bgapi_start_soc_command_with_data, which copies the value into
+   * the command buffer before invoking the delegate. */
+  (void)tag;
+  return true;
+}
+#endif
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
                                     const uint8_t *frame, uint16_t len)

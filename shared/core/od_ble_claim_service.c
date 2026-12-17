@@ -5,6 +5,7 @@
 #include "od_config_store.h"
 #include "od_config_asm.h"
 #include "od_xfer.h"
+#include "od_reply.h"
 #include "od_sec2_app.h"
 #include "od_sec2.h"
 #include "opendisplay_protocol.h"
@@ -307,6 +308,21 @@ void od_bc_pump(struct od_bc_service *s)
     if (s->length && !od_txq_depth()) transmit(s);
 }
 
+static bool refuse_start(const od_reply_t *rp, const uint8_t *frame, uint16_t len)
+{
+#if OD_CAP_RXQ
+    return od_hal_radio_send(rp->origin, rp->tag, frame, len) != OD_RADIO_RETRY;
+#else
+    /* With no RX queue the input cannot be replayed after a busy send.
+     * Queue only the immediate refusal, never a proof or timed READY. */
+    od_tx_reservation_t r;
+    if (od_txq_reserve(1, &r) != OD_TXQ_OK) return false;
+    od_txq_status_t status = od_reply_plain(&r, rp, frame, len);
+    od_txq_release(&r);
+    return status == OD_TXQ_OK;
+#endif
+}
+
 static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
                   const od_reply_t *rp, struct od_bc_link source, const uint8_t *h)
 {
@@ -338,7 +354,7 @@ static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
     uint8_t frame[] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_REFUSED, 0x80,
                        (uint8_t)d.reason, 0, 0};
     little(frame + 5, d.seconds, 2);
-    return od_hal_radio_send(rp->origin, rp->tag, frame, sizeof frame) != OD_RADIO_RETRY;
+    return refuse_start(rp, frame, sizeof frame);
 }
 
 bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
@@ -389,7 +405,7 @@ bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
         if (!begin) return false;
         uint8_t malformed[] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_ERROR, 0x80,
                                sub, OD_BLE_CLAIM_ERROR_MALFORMED};
-        if (od_hal_radio_send(rp->origin, rp->tag, malformed, sizeof malformed) == OD_RADIO_RETRY)
+        if (!refuse_start(rp, malformed, sizeof malformed))
             *outcome = OD_FRAME_DEFERRED;
     } else if (!valid || q->phase != OD_BC_ENTRY || sub != OD_BLE_CLAIM_KIND_SUBMIT_1 + q->attempts) {
         error(s, sub, valid ? OD_BLE_CLAIM_ERROR_STATE : OD_BLE_CLAIM_ERROR_MALFORMED);

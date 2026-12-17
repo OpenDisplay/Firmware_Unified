@@ -1828,8 +1828,7 @@ if(Python3_FOUND)
     # Target-specific failure policy: production BGAPI transport + production command hooks over
     # scripted vendor drivers. This is separate from the corpus because ordering, time and driver
     # failures are state assertions rather than wire fixtures.
-    add_executable(od_silabs_fault_test
-        silabs_fault_test.c
+    set(silabs_transport_sources
         imgstore_app_test_stub.c
         drive_display_test_stub.c
         spi_raw_display_test_stub.c
@@ -1845,15 +1844,25 @@ if(Python3_FOUND)
         ../../targets/efr32bg22-slc/od_inflate_app.c
         ../../targets/efr32bg22-slc/opendisplay_pipe.c
         ../../targets/efr32bg22-slc/od_hal_radio.c)
-    target_include_directories(od_silabs_fault_test PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
-        ../../targets/efr32bg22-slc)
-    target_compile_definitions(od_silabs_fault_test PRIVATE
-        OD_TEST_REAL_SILABS_PIPE=1
-        OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS
-        OD_IDENT_BOARD="bg22"
-        OPENDISPLAY_BUILD_ID="1a2b3c4d")
-    target_link_libraries(od_silabs_fault_test od_session_fake_silabs)
+    add_executable(od_silabs_fault_test silabs_fault_test.c ${silabs_transport_sources})
+    add_executable(od_silabs_claim_test silabs_claim_test.c ${silabs_transport_sources}
+        session_fake.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c
+        ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+    target_include_directories(od_silabs_claim_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+    target_compile_definitions(od_silabs_claim_test PRIVATE
+        OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_EPD_WITH_ASYNC=1)
+    foreach(target od_silabs_fault_test od_silabs_claim_test)
+        target_include_directories(${target} PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
+            ../../targets/efr32bg22-slc)
+        target_compile_definitions(${target} PRIVATE
+            OD_TEST_REAL_SILABS_PIPE=1
+            OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS
+            OD_IDENT_BOARD="bg22"
+            OPENDISPLAY_BUILD_ID="1a2b3c4d")
+        target_link_libraries(${target} od_session_fake_silabs)
+    endforeach()
+    add_test(NAME silabs_claim COMMAND od_silabs_claim_test)
     add_test(NAME silabs_fault COMMAND od_silabs_fault_test)
 endif()
 
