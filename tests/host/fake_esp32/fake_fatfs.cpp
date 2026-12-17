@@ -363,6 +363,21 @@ bool od_sd_esp_recheck_mark_read()
 
 #endif
 
+#ifdef OD_COMPAT_SD
+extern void compat_sd_mutation(const char *op, const char *path);
+static void mutation(const char *op, const FIL *file)
+{
+    if (!file->write) return;
+    for (const auto &entry : mounted->files) {
+        if (&entry.second == file->entry) return compat_sd_mutation(op, entry.first.c_str());
+    }
+    assert(false);
+}
+#else
+#define mutation(op, file) ((void)0)
+#define compat_sd_mutation(op, path) ((void)0)
+#endif
+
 FRESULT f_stat(const char *name, FILINFO *info)
 {
     if (!call("stat")) return FR_DISK_ERR;
@@ -375,6 +390,7 @@ FRESULT f_stat(const char *name, FILINFO *info)
 
 FRESULT f_open(FIL *file, const char *name, BYTE mode)
 {
+    if (mode & FA_WRITE) compat_sd_mutation("open", path(name).c_str());
     ++opens;
     if (!call("open", (mode & FA_WRITE) != 0u)) return FR_DISK_ERR;
     auto full = path(name);
@@ -399,6 +415,7 @@ FRESULT f_open(FIL *file, const char *name, BYTE mode)
 
 FRESULT f_close(FIL *file)
 {
+    mutation("close", file);
     validate(file);
     assert(open_files != 0 && file->entry != nullptr);
     --open_files;
@@ -408,6 +425,7 @@ FRESULT f_close(FIL *file)
 
 FRESULT f_lseek(FIL *file, FSIZE_t position)
 {
+    mutation("lseek", file);
     validate(file);
     if (!call("seek", file->write)) return FR_DISK_ERR;
     auto &data = static_cast<File *>(file->entry)->data;
@@ -444,6 +462,7 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
 
 FRESULT f_write(FIL *file, const void *src, UINT bytes, UINT *written)
 {
+    mutation("write", file);
     validate(file);
     *written = 0;
     if (!call("write", true)) return FR_DISK_ERR;
@@ -461,12 +480,14 @@ FRESULT f_write(FIL *file, const void *src, UINT bytes, UINT *written)
 
 FRESULT f_sync(FIL *file)
 {
+    mutation("sync", file);
     validate(file);
     return call("sync", true) ? FR_OK : FR_DISK_ERR;
 }
 
 FRESULT f_mkdir(const char *name)
 {
+    compat_sd_mutation("mkdir", path(name).c_str());
     if (!call("mkdir", true)) return FR_DISK_ERR;
     const auto result = mounted->files.emplace(path(name), File{{}, true});
     return result.second ? FR_OK : FR_EXIST;
@@ -474,6 +495,7 @@ FRESULT f_mkdir(const char *name)
 
 FRESULT f_chmod(const char *name, BYTE attr, BYTE mask)
 {
+    compat_sd_mutation("chmod", path(name).c_str());
     assert(mask == AM_RDO);
     if (!call("chmod", true)) return FR_DISK_ERR;
     auto entry = mounted->files.find(path(name));
@@ -484,6 +506,7 @@ FRESULT f_chmod(const char *name, BYTE attr, BYTE mask)
 
 FRESULT f_unlink(const char *name)
 {
+    compat_sd_mutation("unlink", path(name).c_str());
     if (!call("unlink", true)) return FR_DISK_ERR;
     auto full = path(name);
     auto entry = mounted->files.find(full);
