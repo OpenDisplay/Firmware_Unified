@@ -12,7 +12,9 @@
 #include "od_board.h"
 #include "od_carrier_nor.h"
 #include "od_carrier_pins.h"
+#if !HISTORICAL
 #include "od_check.h"
+#endif
 #include "od_config.h"
 #include "od_epd_nordic.h"
 #include "od_flash_app.h"
@@ -35,7 +37,11 @@
 #define MISO 0x25u
 #define MOSI 0x27u
 
+#if HISTORICAL
+#define MODULE_SIZE  0x400000u /* also used to prepare a 4 MiB legacy image */
+#else
 #define MODULE_SIZE  0x200000u
+#endif
 #define CARRIER_SIZE 0x400000u
 #define FRAME        16000u
 #define IDENTITY     0x12345678u
@@ -354,6 +360,9 @@ static void mod_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
         if (on_media_write != NULL) {
             on_media_write();
         }
+#ifdef OD_COMPAT_PROGRAM
+        OD_COMPAT_PROGRAM(0, a24(tx + 1), n - 4);
+#endif
         if (mod_wel && n >= 4u && !mod_ignore_program) {
             /* A part reporting more than the fake holds wraps, as the address lines would. */
             const uint32_t a = a24(&tx[1]) % MODULE_SIZE;
@@ -438,6 +447,9 @@ static void u5_exec(const uint8_t *tx, size_t n, uint8_t *rx, uint32_t rx_n)
             on_media_write();
         }
         ++u5_spi_programs;
+#ifdef OD_COMPAT_PROGRAM
+        OD_COMPAT_PROGRAM(1, a24(tx + 1), n - 4);
+#endif
         if (u5_wel && n >= 4u && !u5_ignore_program) {
             const uint32_t a = a24(&tx[1]) % CARRIER_SIZE;
             for (size_t i = 4u; i < n; i++) {
@@ -541,6 +553,7 @@ int od_hal_spi_end(void)
     return OD_HAL_SPI_OK;
 }
 
+#if !HISTORICAL
 #ifdef CONFIG_OD_NORDIC_STORE_REGISTRY
 #include "od_cmd_flash.h"
 
@@ -719,7 +732,7 @@ static void reset_counts(void)
     display_parks = 0u;
 }
 
-static void fresh_board(bool en04)
+OD_FAKE_UNUSED static void fresh_board(bool en04)
 {
     (void)od_carrier_nor_close();
     declare_en04(en04);
@@ -774,3 +787,4 @@ OD_FAKE_UNUSED static uint8_t list(uint8_t id, uint64_t proof, uint8_t start, ui
     const uint8_t close_err = od_store_inventory_app_close();
     return err != 0u ? err : close_err;
 }
+#endif
