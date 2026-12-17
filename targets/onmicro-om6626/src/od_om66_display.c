@@ -470,16 +470,14 @@ void od_boot_app_firmware_version(uint8_t *major, uint8_t *minor, uint8_t *patch
     *patch = OD_FW_PATCH;
 }
 
-/* Battery and chip temperature arrive with the battery support; until then the boot screen
- * shows zero for both. */
 float od_boot_app_battery_volts(void)
 {
-    return 0.0f;
+    return (float)od_om66_battery_mv() / 1000.0f;
 }
 
 float od_boot_app_chip_temp_c(void)
 {
-    return 0.0f;
+    return od_om66_chip_temperature_c();
 }
 
 static bool boot_apply(void)

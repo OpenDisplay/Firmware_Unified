@@ -1,6 +1,7 @@
 /* Board bring-up, the log UART, time and the hardware watchdog. */
 #include "od_om66_sdk.h"
 #include "od_om66_target.h"
+#include "od_om66_cpft.h"
 #include "od_om66_flash.h"
 #include "od_om66_mac.h"
 #include "od_om66_store.h"
@@ -25,6 +26,33 @@
 
 static bool s_log_open;
 
+_Static_assert(sizeof(drv_adc_calib_t) == 6u, "CPFT eFuse-style block");
+_Static_assert(sizeof(drv_adc_flash_calib_t) == sizeof(((struct od_om66_adc_cal *)0)->flash), "CPFT table");
+_Static_assert(sizeof(drv_adc_flash_calib_ex_t) == sizeof(((struct od_om66_adc_cal *)0)->vbat), "CPFT VBAT");
+_Static_assert(sizeof(drv_adc_flash_calib_ex_2_t) == sizeof(((struct od_om66_adc_cal *)0)->ex2), "CPFT ex2");
+_Static_assert(sizeof(drv_adc_flash_calib_ex_3_t) == sizeof(((struct od_om66_adc_cal *)0)->ex3), "CPFT ex3");
+
+/* The ADC's factory gain and offset (od_om66_cpft.h). Without them it reads 0 on every channel,
+ * so battery and chip temperature stay 0 when the sector is missing. */
+static void adc_load_calibration(void)
+{
+    uint8_t raw[OD_OM66_CPFT_READ];
+    static struct od_om66_adc_cal cal;
+    drv_adc_cpft_calib_t p;
+
+    od_om66_flash_read(OD_OM66_CPFT_ADDR, raw, sizeof raw);
+    if (!od_om66_cpft_adc_cal(raw, sizeof raw, &cal)) {
+        return;
+    }
+    memset(&p, 0, sizeof p);
+    p.efuse = (const drv_adc_calib_t *)(const void *)cal.efuse;
+    p.flash = cal.has_flash ? (const drv_adc_flash_calib_t *)(const void *)cal.flash : NULL;
+    p.flash_ex = cal.has_vbat ? (const drv_adc_flash_calib_ex_t *)(const void *)cal.vbat : NULL;
+    p.flash_ex_2 = cal.has_ex2 ? (const drv_adc_flash_calib_ex_2_t *)(const void *)cal.ex2 : NULL;
+    p.flash_ex_3 = cal.has_ex3 ? (const drv_adc_flash_calib_ex_3_t *)(const void *)cal.ex3 : NULL;
+    (void)drv_adc_control(ADC_CONTROL_SET_PARAM, &p);
+}
+
 void od_om66_hal_boot(void)
 {
     static const pin_config_t pins[] = {
@@ -46,6 +74,7 @@ void od_om66_hal_boot(void)
     DWT->CYCCNT = 0u;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
+    adc_load_calibration();
     drv_wdt_init(OD_OM66_WDT_MS);
 }
 
@@ -119,6 +148,62 @@ void od_hal_log_flush(void)
 uint32_t od_hal_log_cycle_count(void)
 {
     return 0u;
+}
+
+/* ------------------------------------------------------------------- battery, chip temp --- */
+
+#define ADC_TTL_MS 60000u
+/* The vendor conversion (drv_adc's temperature channel at gain 1/3, with the factory CPFT
+ * calibration) reads about 21 C low on the SlideTag: 1.8 C in a 23 C room, and it tracks a
+ * change correctly. A single-tag fit at one temperature, not a vendor figure: whether the offset
+ * holds for other OM6626 chips is unknown. */
+#define OD_OM66_TEMP_OFFSET_C 21.0f
+
+/* One conversion of `channel` through the SDK's calibrated read (VBAT in mV, temperature in
+ * tenths of a degree), with the settings the SDK's own calibration uses. */
+static bool adc_read(uint16_t channel, int16_t *out)
+{
+    const drv_adc_config_t cfg = {
+        .channel = channel,
+        .mode = ADC_MODE_SINGLE,
+        .gain = ADC_GAIN_1_3,
+        .sum_num = ADC_SUM_NUM_2,
+        .sampling_cycles = ADC_SAMPLING_CYCLES_128,
+    };
+
+    return drv_adc_init(&cfg) == OM_ERROR_OK && drv_adc_read(channel, out, 1u) == OM_ERROR_OK;
+}
+
+uint16_t od_om66_battery_mv(void)
+{
+    static uint16_t mv;
+    static uint32_t at;
+    static bool valid;
+    const uint32_t now = od_hal_uptime_ms();
+    int16_t v;
+
+    if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
+        mv = (adc_read(ADC_CH_VBAT, &v) && v > 0) ? (uint16_t)v : 0u;
+        at = now;
+        valid = true;
+    }
+    return mv;
+}
+
+float od_om66_chip_temperature_c(void)
+{
+    static float c;
+    static uint32_t at;
+    static bool valid;
+    const uint32_t now = od_hal_uptime_ms();
+    int16_t v;
+
+    if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
+        c = adc_read(ADC_CH_TEMPERATURE, &v) ? (float)v / 10.0f + OD_OM66_TEMP_OFFSET_C : 0.0f;
+        at = now;
+        valid = true;
+    }
+    return c;
 }
 
 /* ------------------------------------------------------------------------------ reset --- */

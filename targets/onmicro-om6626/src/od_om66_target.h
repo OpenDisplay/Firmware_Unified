@@ -22,6 +22,12 @@ bool od_om66_config_assembling(void);
 void od_om66_hal_boot(void);
 void od_om66_feed_watchdog(void);
 
+/* Supply voltage in mV from the internal VBAT channel (the SlideTag has no divider), cached for
+ * a minute; 0 when the ADC gave no reading. */
+uint16_t od_om66_battery_mv(void);
+/* Die temperature in degrees C from the ADC's temperature channel, cached for a minute. */
+float od_om66_chip_temperature_c(void);
+
 /* od_om66_display.c */
 void od_om66_display_init(void);
 void od_om66_display_request_boot(void);

@@ -13,6 +13,7 @@
 #include "od_om66_flash.h"
 
 #include "od_om66_sdk.h"
+#include "od_om66_target.h"
 
 #include "od_log.h"
 
@@ -109,8 +110,10 @@ void od_om66_flash_read(uint32_t addr, uint8_t *buf, uint32_t len)
     drv_sfs_read(addr, buf, len);
 }
 
-/* No supply measurement yet: the battery reading arrives with the button and battery support. */
+/* No reading (0) is not a low supply: it is a supply that could not be measured. */
 bool od_om66_flash_supply_ok(void)
 {
-    return true;
+    const uint16_t mv = od_om66_battery_mv();
+
+    return mv == 0u || mv >= OD_OM66_FLASH_MIN_MV;
 }
