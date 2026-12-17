@@ -68,6 +68,7 @@ void od_om66_config_reload(void)
     (void)od_om66_config_load();
     (void)od_cfg_index_build();
     od_om66_display_init();
+    od_om66_button_init();
     od_om66_display_request_boot();
     od_om66_ble_refresh_adv();
 }

@@ -28,6 +28,12 @@ uint16_t od_om66_battery_mv(void);
 /* Die temperature in degrees C from the ADC's temperature channel, cached for a minute. */
 float od_om66_chip_temperature_c(void);
 
+/* od_om66_button.c */
+void od_om66_button_init(void);
+void od_om66_button_poll(void);
+/* The advert's dynamic area with the button bytes; NULL when no button is configured. */
+const uint8_t *od_om66_button_dynamic(void);
+
 /* od_om66_display.c */
 void od_om66_display_init(void);
 void od_om66_display_request_boot(void);

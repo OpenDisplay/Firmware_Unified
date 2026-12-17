@@ -148,6 +148,7 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_cmd.c
     src/od_om66_seams.c
     src/od_om66_display.c
+    src/od_om66_button.c
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c")
 
 # CMD_READ_IDENT's fw_target byte. 0x07 is PROVISIONAL: the OD_IDENT_TARGET_* list is the
@@ -155,7 +156,7 @@ set(OD_OM66_TARGET_SOURCES
 # family is proposed there, not added here.
 set(OD_DEFS ${OD_PROFILE_OM6626}
     OD_IDENT_TARGET=0x07u
-    OD_CM_HOLD_BUTTONS=0
+    OD_CM_HOLD_BUTTONS=1
     OD_FW_MAJOR=${OD_FW_MAJOR} OD_FW_MINOR=${OD_FW_MINOR} OD_FW_PATCH=${OD_FW_PATCH}
     OD_BUILD_ID="${OD_BUILD_ID}")
 od_select_log_profile("info" OD_DEFS)

@@ -122,6 +122,7 @@ static void build_adv(void)
     size_t n = 0u;
 
     memset(&in, 0, sizeof in);
+    in.dynamic = od_om66_button_dynamic();
     in.battery_10mv = od_advert_battery_10mv_from_mv(od_om66_battery_mv());
     in.chip_temperature_c = od_om66_chip_temperature_c();
     in.loop_counter = s.msd_counter;
