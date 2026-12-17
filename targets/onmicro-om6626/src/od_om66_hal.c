@@ -262,19 +262,26 @@ void od_hal_reset_reboot(void)
 
 /* -------------------------------------------------------------------------------- MAC --- */
 
+/* Worked out once per boot and kept: the BLE address, the SEC2 UID and the boot screen must
+ * agree even when a fallback address could not be saved. */
 void od_om66_mac(uint8_t mac[6])
 {
+    static uint8_t s_mac[6];
+    static bool s_have;
     static uint8_t conf[OD_OM66_SECTOR];
     uint32_t r;
 
-    od_om66_flash_read(OD_OM66_CONF_ADDR, conf, sizeof conf);
-    if (od_om66_mac_from_conf(conf, sizeof conf, mac) || od_om66_store_mac_read(mac)) {
-        return;
+    if (!s_have) {
+        od_om66_flash_read(OD_OM66_CONF_ADDR, conf, sizeof conf);
+        if (!od_om66_mac_from_conf(conf, sizeof conf, s_mac) && !od_om66_store_mac_read(s_mac)) {
+            r = drv_rng_get();
+            memcpy(s_mac, &r, 4u);
+            r = drv_rng_get();
+            s_mac[4] = (uint8_t)r;
+            s_mac[5] = (uint8_t)((r >> 8) | 0xC0u); /* random static: the two top bits set */
+            (void)od_om66_store_mac_write(s_mac);
+        }
+        s_have = true;
     }
-    r = drv_rng_get();
-    memcpy(mac, &r, 4u);
-    r = drv_rng_get();
-    mac[4] = (uint8_t)r;
-    mac[5] = (uint8_t)((r >> 8) | 0xC0u); /* random static: the two top bits set */
-    (void)od_om66_store_mac_write(mac);
+    memcpy(mac, s_mac, sizeof s_mac);
 }
