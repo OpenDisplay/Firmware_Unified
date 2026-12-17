@@ -1833,6 +1833,7 @@ if(Python3_FOUND)
         ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
         ../../targets/efr32bg22-slc)
     target_compile_definitions(od_silabs_fault_test PRIVATE
+        OD_CAP_BLE_CLAIM=1
         OD_TEST_REAL_SILABS_PIPE=1
         OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS
         OD_IDENT_BOARD="bg22"

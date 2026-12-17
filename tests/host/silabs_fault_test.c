@@ -1,6 +1,7 @@
 /* Fault injection around the production BG22 command and transport sources. */
 
 #include "fake_silabs.h"
+#include "od_claim_app.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_config.h"
@@ -15,6 +16,7 @@
 #include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "od_link_policy.h"
+#include "opendisplay_config_storage.h"
 #include "opendisplay_display.h"
 #include "opendisplay_pipe.h"
 #include "sec2_client.h"
@@ -49,6 +51,7 @@ const struct SecurityConfig *od_sec2_app_security(void) { return &g_sec; }
 
 /* The SEC2 client reads its handshake replies from the vendor-notify capture. */
 static unsigned g_pop;
+static bool revoke_after_hello;
 bool sec2c_radio_pop(uint8_t *buf, uint16_t *len)
 {
     if (g_pop >= fake_silabs_sent_n || g_pop >= FAKE_SILABS_SENT_MAX) {
@@ -57,6 +60,10 @@ bool sec2c_radio_pop(uint8_t *buf, uint16_t *len)
     memcpy(buf, fake_silabs_sent[g_pop].data, fake_silabs_sent[g_pop].len);
     *len = fake_silabs_sent[g_pop].len;
     ++g_pop;
+    if (revoke_after_hello && *len >= 4u && buf[1] == CMD_SEC_AUTH && buf[2] == OD_SEC2_AUTH_HELLO) {
+        revoke_after_hello = false;
+        od_claim_app_revoke();
+    }
     return true;
 }
 
@@ -573,6 +580,47 @@ static void test_transport_deadlines(void)
     CHECK(fake_silabs_aborts == 1u);
 }
 
+extern od_reply_t od_test_flash_cleared;
+
+static void test_claim_transport(void)
+{
+    static uint8_t blob[512];
+    od_tx_reservation_t r;
+    uint8_t value[] = { 1u, 2u, 3u };
+
+    CASE("claim notification releases its source on retry and acceptance");
+    setup();
+    const od_reply_t rp = { OD_ORIGIN_BLE, opendisplay_pipe_connection_tag() };
+    fake_silabs_notify_status = SL_STATUS_NO_MORE_RESOURCE;
+    CHECK(od_hal_radio_send(rp.origin, rp.tag, value, sizeof value) == OD_RADIO_RETRY);
+    CHECK(od_claim_app_released(rp.tag));
+    CHECK(fake_silabs_delivered_n == 0u);
+    fake_silabs_notify_status = SL_STATUS_OK;
+    CHECK(od_hal_radio_send(rp.origin, rp.tag, value, sizeof value) == OD_RADIO_SENT);
+    CHECK(od_claim_app_released(rp.tag));
+    value[0] = 0u;
+    CHECK(fake_silabs_delivered_n == 1u && fake_silabs_sent[1].data[0] == 1u);
+
+    CASE("revocation preserves the pending SEC2 handshake through FINISH");
+    revoke_after_hello = true;
+    authenticate();
+    CHECK(!revoke_after_hello);
+
+    CASE("claim revokes staged work without disconnecting SEC2");
+    CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&rp, &r, blob, sizeof blob) == OD_TXQ_OK);
+    CHECK(od_config_read_active() && od_txq_depth() != 0u);
+    opendisplay_config_assembler()->active = true;
+    CHECK(opendisplay_display_spi_raw_open(false) == 0);
+    od_test_flash_cleared = (od_reply_t){0};
+    od_claim_app_revoke();
+    CHECK(!od_config_read_active() && od_txq_depth() == 0u);
+    CHECK(!opendisplay_config_assembler()->active);
+    CHECK(!opendisplay_display_spi_raw_is_open());
+    CHECK(od_test_flash_cleared.origin == rp.origin && od_test_flash_cleared.tag == rp.tag);
+    CHECK(od_sec2_session_live(&rp));
+}
+
 static void test_transport_pressure_policy(void)
 {
     static uint8_t blob[2048];
@@ -1029,6 +1077,7 @@ int main(void)
     ref_run_table();
     test_direct_end_barrier();
     test_transport_deadlines();
+    test_claim_transport();
     test_transport_pressure_policy();
     test_degraded_boot_contracts();
     test_reconnect_after_config_write();

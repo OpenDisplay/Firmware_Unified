@@ -4,6 +4,7 @@
 #include "opendisplay_pipe.h"
 #include "od_diag.h"
 
+#include "od_claim_app.h"
 #include "od_cmd.h"
 #include "od_config_read.h"
 #include "od_core.h"
@@ -138,6 +139,22 @@ bool opendisplay_pipe_flush_before_refresh(uint32_t tag, uint32_t deadline_ms)
   }
   return wait_tx_idle(tag, deadline_ms);
 }
+
+#if OD_CAP_BLE_CLAIM
+void od_claim_app_revoke(void)
+{
+  /* FINISH still owns the pending SEC2 handshake during installation. */
+  od_core_revoke_producers();
+  od_cmd_silabs_reset();
+#if OD_CAP_IMGSTORE
+  const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = s_connection_epoch };
+  od_cmd_flash_clear_arm(&owner);
+#endif
+#if OD_CAP_SPI_RAW
+  opendisplay_display_spi_raw_close();
+#endif
+}
+#endif
 
 static void reset_transport_state(void)
 {

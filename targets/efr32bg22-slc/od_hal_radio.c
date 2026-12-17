@@ -1,12 +1,23 @@
 /* BG22 notification adapter for the shared bounded response queue. */
 
 #include "od_hal_radio.h"
+#include "od_claim_app.h"
 #include "od_diag.h"
 
 #include "od_txq.h"
 #include "opendisplay_pipe.h"
 
 #include <stdio.h>
+
+#if OD_CAP_BLE_CLAIM
+bool od_claim_app_released(uint32_t tag)
+{
+  /* The SoC BGAPI notification command copies the value before dispatch.
+   * The loop can reuse its source as soon as the call returns. */
+  (void)tag;
+  return true;
+}
+#endif
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
                                     const uint8_t *frame, uint16_t len)
