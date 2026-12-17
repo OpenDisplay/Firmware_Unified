@@ -1,5 +1,6 @@
 """Exercise the fuzz-stage scheduler with stand-ins for CMake and the job binaries."""
 
+import ctypes
 import os
 from pathlib import Path
 import signal
@@ -9,10 +10,12 @@ import tempfile
 import time
 import unittest
 
-RUN_STAGE = """
+RUN_STAGE = r"""
 source "$1"
 wait() {
     if [[ ! -f "$REPO/first-wait" ]]; then
+        printf '%s\n' "$@" > "$REPO/first-wait-args"
+        printf '%s\n' "$-" > "$REPO/first-wait-options"
         jobs -pr > "$REPO/first-wait"
     fi
     builtin wait "$@"
@@ -27,6 +30,7 @@ TARGETS = ("sec2_frames", "pipe_start", "pipe_data", "config_drive",
 DUMMY_JOB = """
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -44,6 +48,9 @@ assert Path.cwd().name == target
 Path("artifact").write_text(target)
 (scratch / "dummy").write_text(target)
 print(f"dummy output for {target}", flush=True)
+if target == os.environ["DUMMY_WITH_CHILD"]:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+    (root / f"{target}-child.pid").write_text(str(child.pid))
 ready = root / f"{target}.pid"
 ready.with_suffix(".tmp").write_text(str(os.getpid()))
 ready.with_suffix(".tmp").replace(ready)
@@ -79,8 +86,9 @@ class FuzzScheduler(unittest.TestCase):
                         PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         self.log = self.root / "stage.log"
 
-    def start(self, jobs, failures=""):
-        env = dict(self.env, OD_CHECK_FUZZ_JOBS=str(jobs), DUMMY_FAILURES=failures)
+    def start(self, jobs, failures="", with_child=""):
+        env = dict(self.env, OD_CHECK_FUZZ_JOBS=str(jobs), DUMMY_FAILURES=failures,
+                   DUMMY_WITH_CHILD=with_child)
         with self.log.open("w") as log:
             process = subprocess.Popen(
                 ["bash", "-u", "-c", RUN_STAGE, "bash", str(SCHEDULER)],
@@ -103,12 +111,28 @@ class FuzzScheduler(unittest.TestCase):
             process.kill()
             process.wait(timeout=5)
 
+    def wait_until(self, condition, message):
+        deadline = time.monotonic() + 5
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(message)
+            time.sleep(0.01)
+
+    @staticmethod
+    def process_state(pid):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        return stat.rsplit(")", 1)[1].split()[0]
+
     def wait_for_jobs(self, process, targets):
         paths = [self.root / f"{t}.pid" for t in targets]
         deadline = time.monotonic() + 5
         while not all(path.exists() for path in paths):
             if process.poll() is not None or time.monotonic() >= deadline:
-                self.fail(f"Expected jobs did not start: {targets}")
+                log_end = self.log.read_text().splitlines()[-6:]
+                self.fail(f"Expected jobs did not start: {targets}; stage log: {log_end}")
             time.sleep(0.01)
         return [int(path.read_text()) for path in paths]
 
@@ -165,6 +189,57 @@ class FuzzScheduler(unittest.TestCase):
         for pid in pids:
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux process state")
+    def test_stopped_job_keeps_its_slot_until_cancellation(self):
+        process = self.start(jobs=2)
+        stopped, peer = self.wait_for_jobs(process, TARGETS[:2])
+        self.wait_until((self.root / "first-wait").exists, "scheduler did not begin waiting")
+        wait_options = (self.root / "first-wait-options").read_text()
+        self.assertNotIn("m", wait_options, "monitor mode remained enabled during wait")
+        wait_args = (self.root / "first-wait-args").read_text().splitlines()
+        self.assertEqual(wait_args, ["-f", str(stopped)], "wait for the stopped job to terminate")
+        os.kill(stopped, signal.SIGSTOP)
+        self.wait_until(lambda: self.process_state(stopped) == "T", "dummy did not stop")
+        self.release([TARGETS[1]])
+        self.wait_until(lambda: self.process_state(peer) is None, "peer did not finish")
+
+        process.terminate()
+        self.assertEqual(process.wait(timeout=5), 143)
+        self.assertIsNone(self.process_state(stopped), "the stopped job escaped cancellation")
+        self.assertEqual(self.active_jobs(), {TARGETS[0]}, "the stopped job lost its slot")
+
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux child subreaping")
+    def test_terminate_kills_worker_descendants(self):
+        # Adopt orphaned dummy descendants so this test can reap them after group cancellation.
+        pr_set_child_subreaper = 36
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        self.assertEqual(prctl(pr_set_child_subreaper, 1, 0, 0, 0), 0)
+        self.addCleanup(prctl, pr_set_child_subreaper, 0, 0, 0, 0)
+
+        target = TARGETS[0]
+        process = self.start(jobs=2, with_child=target)
+        leaders = self.wait_for_jobs(process, TARGETS[:2])
+        child = int((self.root / f"{target}-child.pid").read_text())
+        self.addCleanup(self.reap_dummy_child, process, child)
+        self.assertEqual(os.getpgid(child), leaders[0])
+
+        process.terminate()
+        self.assertEqual(process.wait(timeout=5), 143)
+        for pid in leaders:
+            self.assertIsNone(self.process_state(pid))
+        self.wait_until(lambda: self.process_state(child) in (None, "Z"),
+                        "the worker's child escaped cancellation")
+
+    def reap_dummy_child(self, process, child):
+        self.stop(process)
+        self.wait_until(lambda: self.reap_if_ready(child), "dummy child was not reaped")
+
+    def reap_if_ready(self, child):
+        try:
+            return os.waitpid(child, os.WNOHANG)[0] == child
+        except ChildProcessError:
+            return self.process_state(child) is None
 
     def test_missing_executable_fails_before_any_job_starts(self):
         (self.root / f"build/fuzz/fuzz/od_fuzz_{TARGETS[-1]}").unlink()

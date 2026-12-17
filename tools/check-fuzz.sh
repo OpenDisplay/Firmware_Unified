@@ -42,11 +42,11 @@ fuzz_all() {
     # Give each background job its own process group so cancellation reaches its children.
     # Record the signal and clean up after the launch has saved the PID.
     [[ $- == *m* ]] && monitor=1
-    set -m
     trap 'interrupted=129' HUP
     trap 'interrupted=130' INT
     trap 'interrupted=143' TERM
     while (( next < ${#FUZZ_TARGETS[@]} && !interrupted )); do
+        set -m
         while (( next - first < limit && next < ${#FUZZ_TARGETS[@]} && !interrupted )); do
             t=${FUZZ_TARGETS[next]}
             corpus="$t"
@@ -62,10 +62,13 @@ fuzz_all() {
             pids[next]=$!
             next=$((next + 1))
         done
+        # The process groups persist with monitor mode off. Keep it off while waiting by PID.
+        set +m
         while (( first < next && !interrupted )); do
             t=${FUZZ_TARGETS[first]}
             rc=0
-            wait "${pids[first]}" || rc=$?
+            # A stopped job still owns its slot and must remain available for cancellation.
+            wait -f "${pids[first]}" || rc=$?
             if (( interrupted )); then
                 break
             fi
@@ -85,10 +88,12 @@ fuzz_all() {
             kill -KILL -- "-$pid" 2>/dev/null || true
         done
         for pid in "${pids[@]}"; do
-            wait "$pid" 2>/dev/null || true
+            wait -f "$pid" 2>/dev/null || true
         done
     fi
-    (( monitor )) || set +m
+    if (( monitor )); then
+        set -m
+    fi
     trap - HUP INT TERM
     if (( interrupted )); then
         echo "fuzz jobs interrupted (logs under $run)"
