@@ -1577,6 +1577,13 @@ target_include_directories(od_nordic_crypto_slot_test PRIVATE
 target_link_libraries(od_nordic_crypto_slot_test od_shared od_fake_psa)
 add_test(NAME nordic_crypto_slot COMMAND od_nordic_crypto_slot_test)
 
+add_executable(od_nordic_spake2_test nordic_spake2_test.c
+    ../../targets/nordic-zephyr/src/od_p256_oberon.c ${OD_BEARSSL_DIR}/src/codec/ccopy.c)
+target_include_directories(od_nordic_spake2_test PRIVATE fake_oberon
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_options(od_nordic_spake2_test PRIVATE -Wl,--wrap=br_wipe)
+add_test(NAME nordic_spake2 COMMAND od_nordic_spake2_test)
+
 # crypto_hal_contract: the od_hal_crypto.h buffer rule (never NULL, even for an empty plaintext)
 # against the Nordic and BG22 production PSA HALs and against the session fake.
 add_executable(od_crypto_contract_nordic crypto_hal_contract_test.c

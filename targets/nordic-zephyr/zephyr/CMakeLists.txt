@@ -198,6 +198,10 @@ zephyr_get(OD_CAP_BLE_CLAIM_V2)
 od_ble_claim_profile(app)
 
 if(CONFIG_OD_PLATFORM_NRF52840)
+  list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+  target_sources(app PRIVATE ${SRC_DIR}/od_p256_oberon.c)
+  target_link_libraries(app PRIVATE mbedcrypto_oberon_imported)
+
   # Fit the qualified application and BLE claim service in the signed swap slot.
   target_compile_options(app PRIVATE -flto)
   target_compile_definitions(app PRIVATE
