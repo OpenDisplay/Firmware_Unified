@@ -6,6 +6,7 @@
 #include "od_om66_store.h"
 
 #include "od_hal_log.h"
+#include "od_hal_reset.h"
 #include "od_hal_time.h"
 
 #include <stdbool.h>
@@ -15,6 +16,10 @@
 #define OD_OM66_LOG_PAD     5
 #define OD_OM66_LOG_BAUD    115200u
 #define OD_OM66_LOG_TMO_MS  100u
+/* The SlideTag's panel lines (the stock firmware's epd_gpio_init table). They are left as reset
+ * put them, not pulled: a pull on the panel's power-enable or reset line is a state the stock
+ * firmware never puts the panel in. */
+#define OD_OM66_PANEL_PIN_MASK ((1u << 9) | (1u << 10) | (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19))
 /* Long enough for a full-screen Spectra 6 refresh between two feeds of the main loop. */
 #define OD_OM66_WDT_MS      30000u
 
@@ -28,8 +33,8 @@ void od_om66_hal_boot(void)
 
     drv_pmu_dcdc_enable(true);
     drv_pmu_select_32k(PMU_32K_SEL_RC);
-    /* Unused pins held in a defined state, as the vendor EVB does. */
-    drv_pmu_pin_mode_set(PMU_PIN_ALL_MASK, PMU_PIN_MODE_PU);
+    /* Unused pins held in a defined state, as the vendor EVB does; the panel lines excepted. */
+    drv_pmu_pin_mode_set(PMU_PIN_ALL_MASK & ~OD_OM66_PANEL_PIN_MASK, PMU_PIN_MODE_PU);
     drv_pmu_pin_driven_current_set(PMU_PIN_ALL_MASK, PMU_PIN_DRIVER_CURRENT_NORMAL);
     drv_pin_init(pins, sizeof(pins) / sizeof(pins[0]));
 
@@ -111,6 +116,60 @@ void od_hal_log_flush(void)
 uint32_t od_hal_log_cycle_count(void)
 {
     return 0u;
+}
+
+/* ------------------------------------------------------------------------------ reset --- */
+
+/* The cause of this boot, read once. The claim gesture counts only boots a person caused, so a
+ * software reset (od_hal_reset_reboot sets the PMU's soft-reset flag through drv_pmu_cpu_reset)
+ * is checked first and cleared: the SDK's drv_pmu_reboot_reason() does not look at that flag
+ * and would report the reboot as a power-on. */
+uint32_t od_hal_reset_cause(void)
+{
+    static uint32_t s_cause;
+
+    if (s_cause != 0u) {
+        return s_cause;
+    }
+    if ((OM_PMU->SW_STATUS & PMU_SW_STATUS_REBOOT_FROM_SOFT_RESET_MASK) != 0u) {
+        REGW0(&OM_PMU->SW_STATUS, PMU_SW_STATUS_REBOOT_FROM_SOFT_RESET_MASK);
+        s_cause = OD_HAL_RESET_SOFTWARE;
+        return s_cause;
+    }
+    switch (drv_pmu_reboot_reason()) {
+    case PMU_REBOOT_FROM_POWER_ON:         s_cause = OD_HAL_RESET_POWER_ON;   break;
+    case PMU_REBOOT_FROM_WDT:              s_cause = OD_HAL_RESET_WATCHDOG;   break;
+    case PMU_REBOOT_FROM_IFLASH_LOW_V:     s_cause = OD_HAL_RESET_BROWNOUT;   break;
+    case PMU_REBOOT_FROM_ULTRA_DEEP_SLEEP: s_cause = OD_HAL_RESET_SLEEP_WAKE; break;
+    case PMU_REBOOT_FROM_USER:             s_cause = OD_HAL_RESET_SOFTWARE;   break;
+    default:                               s_cause = OD_HAL_RESET_OTHER;      break;
+    }
+    return s_cause;
+}
+
+/* No RAM is known to survive a reset here untouched by the ROM boot; the claim-mode record then
+ * simply does not continue across a planned reboot (od_hal_reset.h permits this). */
+bool od_hal_retained_read(uint8_t buf[OD_HAL_RETAINED_LEN])
+{
+    (void)buf;
+    return false;
+}
+
+bool od_hal_retained_write(const uint8_t buf[OD_HAL_RETAINED_LEN])
+{
+    (void)buf;
+    return false;
+}
+
+void od_hal_retained_clear(void)
+{
+}
+
+void od_hal_reset_reboot(void)
+{
+    drv_pmu_cpu_reset();
+    for (;;) {
+    }
 }
 
 /* -------------------------------------------------------------------------------- MAC --- */

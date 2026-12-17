@@ -14,4 +14,13 @@ void od_om66_ble_loop(uint32_t now_ms);
 
 bool od_om66_ble_connected(void);
 
+/* Nothing queued, received or in flight on the link. */
+bool od_om66_ble_idle(void);
+
+/* The current 16-byte manufacturer data, for CMD_MSD_READ. */
+void od_om66_ble_copy_msd(uint8_t out[16]);
+
+/* Rebuild the advertising data soon (a config change, a reboot-flag change). */
+void od_om66_ble_refresh_adv(void);
+
 #endif /* OD_OM66_BLE_H */

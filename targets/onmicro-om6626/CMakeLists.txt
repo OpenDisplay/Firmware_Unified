@@ -125,6 +125,12 @@ set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_HAL_NVS}
     ${OD_SHARED_SOURCES_HAL_RADIO}
     ${OD_SHARED_SOURCES_HAL_CRYPTO}
+    ${OD_SHARED_SOURCES_APP_SESSION}
+    ${OD_SHARED_SOURCES_APP_INFLATE}
+    ${OD_SHARED_SOURCES_APP_XFER}
+    ${OD_SHARED_SOURCES_APP_NFC}
+    ${OD_SHARED_SOURCES_APP_IDENT}
+    ${OD_SHARED_SOURCES_APP_EPD}
     ${OD_SHARED_SOURCES_HAL_LOG})
 
 set(OD_OM66_TARGET_SOURCES
@@ -134,9 +140,17 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_store.c
     src/od_om66_ble.c
     src/od_om66_crypto.c
-    src/od_om66_crypto_hw.c)
+    src/od_om66_crypto_hw.c
+    src/od_om66_cmd.c
+    src/od_om66_seams.c
+    src/od_om66_display.c)
 
+# CMD_READ_IDENT's fw_target byte. 0x07 is PROVISIONAL: the OD_IDENT_TARGET_* list is the
+# protocol's (shared/protocol is a byte copy of opendisplay-protocol), and a value for this
+# family is proposed there, not added here.
 set(OD_DEFS ${OD_PROFILE_OM6626}
+    OD_IDENT_TARGET=0x07u
+    OD_CM_HOLD_BUTTONS=0
     OD_FW_MAJOR=${OD_FW_MAJOR} OD_FW_MINOR=${OD_FW_MINOR} OD_FW_PATCH=${OD_FW_PATCH}
     OD_BUILD_ID="${OD_BUILD_ID}")
 od_select_log_profile("info" OD_DEFS)

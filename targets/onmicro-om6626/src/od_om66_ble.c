@@ -7,10 +7,17 @@
 
 #include "od_om66_ble.h"
 #include "od_om66_layout.h"
+#include "od_om66_target.h"
 
 #include "od_adv_app.h"
 #include "od_advert.h"
+#include "od_cmd.h"
+#include "od_config_read.h"
+#include "od_core.h"
+#include "od_dispatch.h"
 #include "od_hal_radio.h"
+#include "od_sec2.h"
+#include "od_span.h"
 #include "od_txq.h"
 
 #include "evt.h"
@@ -20,9 +27,14 @@
 
 #include <string.h>
 
-#define OD_BLE_MTU          247u
-#define OD_MSD_REFRESH_MS   10000u
-#define NO_CONN             0xFFu
+#define OD_BLE_MTU            247u
+#define OD_MSD_REFRESH_MS     10000u
+#define OD_AUTH_ABUSE_LIMIT   3u
+#define OD_EVENT_HOLD_MAX_MS  2000u
+#define OD_CONFIG_READ_MAX_MS 1500u
+#define NO_CONN               0xFFu
+/* OD_RXQ_SLOTS is the profile's depth; od_pipe.h asserts it holds a PIPE window plus END. */
+#define RXQ_SLOTS             OD_RXQ_SLOTS
 
 /* Advertising: 1000 ms idle; 20-30 ms for 3 s after boot, a disconnect or od_adv_app_boost(),
  * as on Telink, Nordic and BG22. Units of 0.625 ms. */
@@ -64,7 +76,18 @@ static struct {
     uint32_t boost_start;
     uint32_t msd_at;
     uint8_t  msd_counter;
+    uint8_t  msd[OD_ADVERT_MSD_LEN];
     uint8_t  mac[6];
+    bool     closed_pending;   /* a link ended; the loop owes it a teardown */
+    uint8_t  abuse;
+    uint8_t  rx_head, rx_count;
+    uint16_t rx_len[RXQ_SLOTS];
+    uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
+    uint32_t rx_dropped;
+    bool     hold_active;
+    uint32_t hold_started;
+    bool     read_active;
+    uint32_t read_started;
 } s = { .conn = NO_CONN };
 
 static uint8_t s_adv[OD_ADVERT_LEGACY_PDU_MAX];
@@ -94,12 +117,14 @@ static void hex6(uint8_t *out, const uint8_t mac[6])
 static void build_adv(void)
 {
     struct od_advert_inputs in;
-    uint8_t msd[OD_ADVERT_MSD_LEN];
+    struct od_advert_device_state st;
     size_t n = 0u;
 
     memset(&in, 0, sizeof in);
     in.loop_counter = s.msd_counter;
-    od_advert_build(&in, msd);
+    od_advert_device_state_now(&st);
+    od_advert_apply_device_state(&in, &st);
+    od_advert_build(&in, s.msd);
     s.msd_counter = od_advert_advance_counter(s.msd_counter);
 
     s_adv[n++] = 2u;
@@ -113,7 +138,7 @@ static void build_adv(void)
     n += OD_ADVERT_NAME_LEN - 2u;
     s_adv[n++] = (uint8_t)(1u + OD_ADVERT_MSD_LEN);
     s_adv[n++] = 0xFFu; /* manufacturer specific data */
-    memcpy(&s_adv[n], msd, OD_ADVERT_MSD_LEN);
+    memcpy(&s_adv[n], s.msd, OD_ADVERT_MSD_LEN);
     n += OD_ADVERT_MSD_LEN;
     s_adv_data.len = (uint16_t)n;
 }
@@ -146,6 +171,17 @@ static void adv_restart(bool fast)
     s.adv_on = ob_gap_adv_start(0, &p, &s_adv_data, &s_scan_data) == OB_ERROR_NO_ERR;
 }
 
+void od_om66_ble_copy_msd(uint8_t out[16])
+{
+    memcpy(out, s.msd, sizeof s.msd);
+}
+
+void od_om66_ble_refresh_adv(void)
+{
+    s.msd_at = 0u;
+    s.boost_req = s.boost_req || s.conn == NO_CONN;
+}
+
 /* od_adv_app.h: something happened that a host should learn about soon. */
 void od_adv_app_boost(void)
 {
@@ -173,13 +209,52 @@ static void adv_cadence(uint32_t now)
     }
 }
 
+/* ---- link teardown ----
+ * What a closed link leaves behind: the rx ring, core and command state. Runs from the loop
+ * after a disconnect, or from the connect event when the disconnect and the next connect arrived
+ * in one evt_schedule() pass -- before the new link's first write is queued, so its frames are
+ * never the ones cleared. The hold watchdog runs it on a live link: the SEC2 session goes with
+ * od_core_reset. */
+static void teardown(void)
+{
+    od_core_reset();
+    od_om66_cmd_reset();
+    s.rx_head = 0u;
+    s.rx_count = 0u;
+    s.abuse = 0u;
+    s.hold_active = false;
+    s.read_active = false;
+}
+
+static void queue_write(const uint8_t *data, uint16_t len)
+{
+    uint8_t slot;
+
+    if (len < 2u || len > OD_BLE_MTU) {
+        return;
+    }
+    if (s.rx_count == RXQ_SLOTS) {
+        s.rx_dropped++;
+        return;
+    }
+    slot = (uint8_t)((s.rx_head + s.rx_count) % RXQ_SLOTS);
+    memcpy(s.rx[slot], data, len);
+    s.rx_len[slot] = len;
+    s.rx_count++;
+}
+
 /* ---- stack events ---- */
 
 static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
 {
     switch (evt_id) {
     case OB_GAP_EVT_CONNECTED:
+        if (s.closed_pending) {
+            s.closed_pending = false;
+            teardown();
+        }
         s.conn = evt->gap.conn_idx;
+        s.abuse = 0u;
         s.adv_on = false;
         s.notify_on = false;
         s.tx_in_flight = false;
@@ -190,6 +265,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
 
     case OB_GAP_EVT_DISCONNECTED:
         s.conn = NO_CONN;
+        s.closed_pending = true;
         s.notify_on = false;
         s.tx_in_flight = false;
         s.boost_req = true;
@@ -209,6 +285,8 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         }
         if (w->att_hdl == (uint16_t)(s.first_handle + 1u + ATT_CCCD) && w->len >= 1u) {
             s.notify_on = (w->data[0] & 0x01u) != 0u;
+        } else if (w->att_hdl == value_handle()) {
+            queue_write(w->data, w->len);
         }
         break;
     }
@@ -269,6 +347,71 @@ void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t wh
     (void)why;
 }
 
+/* ---- od_core_frame_done: od_frame_policy with BLE scoping (od_cmd.h) ---- */
+
+void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
+{
+    od_frame_policy_t policy = od_frame_policy(outcome);
+
+    if (rp == NULL || rp->origin != OD_ORIGIN_BLE || s.conn == NO_CONN || rp->tag != s.epoch) {
+        return;
+    }
+    if (policy.reset_abuse) {
+        s.abuse = 0u;
+    }
+    if (policy.increment_abuse && s.abuse < 0xFFu && ++s.abuse >= OD_AUTH_ABUSE_LIMIT) {
+        (void)ob_gap_disconnect(s.conn, 0x13u);
+    }
+}
+
+/* Dispatch is admitted only while it can reserve reply capacity and no producer owns the
+ * shared buffers. A frame that is not admitted waits in the ring; DEFERRED leaves it there too. */
+static void drain_rx(void)
+{
+    while (s.rx_count != 0u && s.conn != NO_CONN) {
+        od_reply_t rp;
+        od_frame_outcome_t outcome;
+
+        if (od_config_read_active() || od_sec2_tx_active() || od_txq_depth() != 0u) {
+            return;
+        }
+        rp.origin = OD_ORIGIN_BLE;
+        rp.tag = s.epoch;
+        outcome = od_dispatch_frame(&rp, od_span_make(s.rx[s.rx_head], s.rx_len[s.rx_head]));
+        od_core_frame_done(&rp, outcome);
+        if (outcome == OD_FRAME_DEFERRED) {
+            return;
+        }
+        s.rx_head = (uint8_t)((s.rx_head + 1u) % RXQ_SLOTS);
+        s.rx_count--;
+        (void)od_txq_process();
+    }
+}
+
+/* A config read or a reply that stops moving for too long ends the session on this link. */
+static void watch_holds(uint32_t now)
+{
+    if (od_config_read_active()) {
+        if (!s.read_active) {
+            s.read_active = true;
+            s.read_started = now;
+        } else if ((uint32_t)(now - s.read_started) >= OD_CONFIG_READ_MAX_MS) {
+            teardown();
+            return;
+        }
+    } else {
+        s.read_active = false;
+    }
+    if (!od_config_read_active() && od_txq_depth() == 0u) {
+        s.hold_active = false;
+    } else if (!s.hold_active) {
+        s.hold_active = true;
+        s.hold_started = now;
+    } else if ((uint32_t)(now - s.hold_started) >= OD_EVENT_HOLD_MAX_MS) {
+        teardown();
+    }
+}
+
 /* ---- init and loop ---- */
 
 bool od_om66_ble_init(const uint8_t mac[6])
@@ -303,11 +446,29 @@ bool od_om66_ble_init(const uint8_t mac[6])
 
 void od_om66_ble_loop(uint32_t now_ms)
 {
+    if (s.closed_pending) {
+        s.closed_pending = false;
+        teardown();
+    }
     adv_cadence(now_ms);
     (void)od_txq_process();
+    (void)od_config_read_pump();
+    od_sec2_pump();
+    (void)od_txq_process();
+    drain_rx();
+    if (s.conn != NO_CONN) {
+        watch_holds(now_ms);
+    }
+}
+
+bool od_om66_ble_idle(void)
+{
+    return s.rx_count == 0u && !s.closed_pending && !s.tx_in_flight && od_txq_depth() == 0u &&
+           !od_config_read_active() && !od_sec2_tx_active();
 }
 
 bool od_om66_ble_connected(void)
 {
     return s.conn != NO_CONN;
 }
+
