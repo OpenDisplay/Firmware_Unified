@@ -177,6 +177,15 @@ void opendisplay_pipe_reset_transport(void)
 {
 #if OD_EPD_WITH_ASYNC
   if (opendisplay_ble_claim_reserved()) {
+#if OD_CAP_BLE_CLAIM
+    /* A stalled status reply can expire while FINISH awaits durable storage. */
+    if (s_connection != 0xFFu) {
+      od_claim_app_revoke();
+      s_hold_active = false;
+      s_read_active = false;
+      return;
+    }
+#endif
     reset_transport_state();
     return;
   }

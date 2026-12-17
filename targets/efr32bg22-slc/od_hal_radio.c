@@ -12,8 +12,9 @@
 #if OD_CAP_BLE_CLAIM
 bool od_claim_app_released(uint32_t tag)
 {
-  /* The SoC BGAPI notification command copies the value before dispatch.
-   * The loop can reuse its source as soon as the call returns. */
+  /* In Simplicity SDK 2025.12.2 the SoC send_notification wrapper calls
+   * sli_bgapi_start_soc_command_with_data, which copies the value into
+   * the command buffer before invoking the delegate. */
   (void)tag;
   return true;
 }

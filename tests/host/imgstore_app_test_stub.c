@@ -35,7 +35,7 @@ int od_cmd_flash_take_arm(const od_reply_t *owner)
     return OD_FLASH_ARM_NONE;
 }
 
-#if OD_TEST_REAL_SILABS_PIPE
+#if OD_TEST_REAL_SILABS_PIPE && OD_CAP_BLE_CLAIM
 od_reply_t od_test_flash_cleared;
 void od_cmd_flash_clear_arm(const od_reply_t *owner) { od_test_flash_cleared = *owner; }
 #else
