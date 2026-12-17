@@ -95,6 +95,7 @@ static const uint8_t s_frame[] = { 0xA5, 0x27 };
 static unsigned s_payload_reads, s_panel_starts;
 #if OD_CAP_STORE_WRITE
 static bool s_disconnect_at_barrier;
+static bool s_hold_completion;
 #endif
 #else
 static bool s_barrier_blocks;
@@ -135,6 +136,13 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
     (void)origin;
     (void)tag;
 #if OD_TEST_NORDIC
+#if OD_CAP_STORE_WRITE
+    if (s_hold_completion && len == OD_SEC2_D2H_OVERHEAD + 2u &&
+        frame[OD_SEC2_D2H_OVERHEAD] == RESP_ACK &&
+        frame[OD_SEC2_D2H_OVERHEAD + 1u] == RESP_DIRECT_WRITE_REFRESH_SUCCESS) {
+        return OD_RADIO_RETRY;
+    }
+#endif
     if (s_radio_retry) {
         return OD_RADIO_RETRY;
     }
