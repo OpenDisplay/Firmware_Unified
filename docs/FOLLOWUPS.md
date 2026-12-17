@@ -1796,9 +1796,9 @@ pieces that belong elsewhere or wait on hardware.
   SEC2 is reduced strength until an entropy design lands (options and costs in the Telink review
   follow-up, not in the repo).
 - **Hardware-only questions:** whether the ROM falls back to the image at `0x40000` when sector 0
-  has no boot flag, which is what protects a power cut during install; the sw_ecc shared-secret
-  byte order; the raw entropy of the analog noise source; whether a link survives the per-sector
-  erase with interrupts off.
+  has no boot flag, which is what protects a power cut during install; whether a BLE link survives
+  p256-m key generation and agreement; the raw entropy of the analog noise source; whether a link
+  survives the per-sector erase with interrupts off.
 - **Panel temperature read:** every panel-up sends 0x40 and reads two bytes, outside the
   config's drive packets. Gating it needs a config bit for command-driven panels (the 0xB3
   `TEMP_SENSOR` flag exists only for built-in controllers, and Telink does not index 0xB3).

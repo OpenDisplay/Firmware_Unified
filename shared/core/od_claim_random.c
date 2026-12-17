@@ -1,4 +1,5 @@
 #include "od_claim_random.h"
+#include "od_spake2.h"
 #include "od_hal_crypto.h"
 
 /* Bound work even if the source repeatedly returns unusable samples. */
@@ -36,12 +37,6 @@ bool od_claim_random_digits(uint8_t digits[6])
 
 static bool scalar_valid(const uint8_t scalar[32])
 {
-    static const uint8_t order[32] = {
-        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-        0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84,
-        0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51
-    };
     uint32_t borrow = 0;
     uint32_t nonzero = 0;
 
@@ -49,7 +44,7 @@ static bool scalar_valid(const uint8_t scalar[32])
      * every byte regardless of the length of a matching prefix. */
     for (unsigned i = 32; i-- != 0;) {
         nonzero |= scalar[i];
-        borrow = ((uint32_t)scalar[i] - order[i] - borrow) >> 31;
+        borrow = ((uint32_t)scalar[i] - od_p256_order[i] - borrow) >> 31;
     }
     return (borrow & (nonzero != 0)) != 0;
 }

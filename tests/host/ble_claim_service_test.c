@@ -1,6 +1,42 @@
 /* Included by sec2_test.c to exercise the serialized service with delayed I/O. */
+#include "spake2_faults.inc"
+
+static void check_curve_error(uint8_t request_kind)
+{
+    const uint8_t expected[] = {RESP_ACK, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_ERROR, 0x80,
+                                request_kind, OD_BLE_CLAIM_ERROR_CRYPTO};
+    pump_claim(8);
+    CHECK(g_sent_n == 1 && g_sent[0].len == sizeof expected &&
+          !memcmp(g_sent[0].data, expected, sizeof expected));
+    CHECK(!reservation && !puts_count && !od_sec2_session_live(NULL));
+    fail_share = fail_secret = false;
+}
+
 static void test_claim_service(void)
 {
+    CASE("initial share failure reports START");
+    select_device(0);
+    fail_share = true;
+    request(v->start);
+    check_curve_error(OD_BLE_CLAIM_KIND_START);
+
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        /* Only the first two submissions can request a fresh B. */
+        for (unsigned attempt = 0; attempt < (retry ? 2u : 3u); ++attempt) {
+            CASE("curve failure reports the triggering SUBMIT");
+            begin_claim(attempt);
+            for (unsigned i = 0; i < attempt; ++i) {
+                request(vectors[i].wrong);
+                pump_claim(2);
+                expect_value(vectors[i].mismatch);
+            }
+            fail_share = retry;
+            fail_secret = !retry;
+            request(retry ? v->wrong : v->submit);
+            check_curve_error(OD_BLE_CLAIM_KIND_SUBMIT_1 + attempt);
+        }
+    }
+
     CASE("advisory status follows its origin and ignores queued status replies");
     select_device(0);
     const uint8_t status[] = {0, CMD_SEC_STATUS};
