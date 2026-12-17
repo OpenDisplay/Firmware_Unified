@@ -204,6 +204,22 @@ void od_store_display_app_finish() {}
 
 #endif
 
+/* Read through the live legacy binding before another reload or a qualified open. */
+static void live_slot(bool socket, bool empty = false)
+{
+    selected(socket);
+    od_flash_store_wake();
+    const auto *store = od_store_status();
+    assert(store->mounted && store->backend == (socket ? OD_FLASH_BACKEND_SD_CARD : 0));
+    if (empty) {
+        od_store_slot_t slot;
+        assert(od_store_slot(0, &slot) && slot.state == OD_SLOT_FREE);
+    } else {
+        image_slot(0, socket ? 0x72 : 0x51, 48000, false);
+    }
+    od_flash_store_sleep();
+}
+
 static void reload(bool socket, bool present)
 {
     assert(loadGlobalConfig());
@@ -262,7 +278,7 @@ int main(int argc, char **argv)
             od_flash_store_sleep();
         }
         save_config(0, socket);
-        selected(socket);
+        live_slot(socket);
     } else {
         read_bytes("raw", flash, sizeof flash);
         card(false);
@@ -308,7 +324,7 @@ int main(int argc, char **argv)
             preference(false, !upgrade && !changed);
             if (!socket && !changed) {
                 save_config(0, true);
-                selected(true);
+                live_slot(true);
             }
             inspect(1, 0x51, upgrade);
             if (socket || !changed) inspect(2, 0x72, upgrade);
@@ -321,28 +337,25 @@ int main(int argc, char **argv)
                 sd_ops.clear();
                 selected(true);
                 host_rewrite(false);
-                selected(false);
+                live_slot(false);
                 inspect(1, 0x51, false);
                 selected(false);
                 host_rewrite(true);
-                selected(true);
+                live_slot(true);
                 inspect(2, 0x72, false);
             }
             if (upgrade || (!socket && !changed)) {
                 save_config(0, socket);
-                selected(socket);
+                live_slot(socket);
             }
             assert(!programs && !erases && sd_ops.empty());
             if (!upgrade && !changed) {
                 erase_visible();
-                od_flash_store_wake();
-                od_store_slot_t slot;
-                assert(od_store_slot(0, &slot) && slot.state == OD_SLOT_FREE);
-                od_flash_store_sleep();
+                live_slot(socket, true);
                 if (!socket) {
                     // Selecting RAW removes the socket. Restore it to play the preserved peer.
                     save_config(0, true);
-                    selected(true);
+                    live_slot(true);
                 }
                 od_slideshow_reset();
                 od_store_qualified_esp_wake(false, false, 0);
@@ -351,7 +364,7 @@ int main(int argc, char **argv)
                 for (auto b : staged) assert(b == (socket ? 0x51 : 0x72));
                 if (!socket) {
                     save_config(0, false);
-                    selected(false);
+                    live_slot(false, true);
                 }
                 assert(!programs && erases == (socket ? 0u : 70u));
                 if (socket) assert((sd_ops == std::vector<std::string>{"unlink/OD/000.ODF", "unlink/OD/001.ODF"}));

@@ -12,6 +12,9 @@ const struct od_config *od_ident_app_config(void) { return &cfg; }
 #include "opendisplay_config_parser.h"
 #include "od_cmd_flash.h"
 #include "od_flash_record.h"
+#include "od_adv_control.h"
+#include "od_log.h"
+#include "opendisplay_nfc.h"
 #include <stdlib.h>
 
 int fake_irq_depth;
@@ -25,6 +28,8 @@ _Static_assert(!OD_CAP_SLIDESHOW && !OD_STORE_SLIDESHOW, "legacy nRF52840 has no
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, (uint8_t[]){0xd0, 0x0d, 1, 2, 3, 4, 5, 6}, 8); }
 #else
 #include "od_flash_reload.h"
+#include "od_action_nordic.h"
+void od_action_nordic_reload(bool boot) { assert(!boot); }
 
 static bool drew;
 bool opendisplay_display_draw_staged(uint32_t len)
@@ -38,19 +43,26 @@ bool opendisplay_display_draw_staged(uint32_t len)
 }
 #endif
 
-void opendisplay_ble_reload_config_from_nvm(void)
+/* The BLE translation unit owns the config returned by opendisplay_get_global_config(). */
+#define s_od_global_config cfg
+static struct od_adv_control s_adv;
+static bool s_boot_screen_deferred;
+static uint8_t s_reboot_flag;
+static volatile uint8_t s_adv_txp_pending;
+static void request_adv_restart(void) { assert(false); }
+static void od_smp_sync(void) {}
+void opendisplay_nfc_apply_config(const struct od_config *config) { assert(config == &cfg); }
+void opendisplay_ble_update_msd(bool refresh) { assert(refresh); }
+bool od_claim_mode_active(void) { return false; }
+void opendisplay_display_request_boot(void) {}
+#include "reload.inc"
+#undef s_od_global_config
+
+static void drive_pins(unsigned board)
 {
-#if HISTORICAL
-    /* The legacy BLE reload calls these adapters inline. */
-    assert(loadGlobalConfig(&cfg));
-    assert(!od_nor_record_select(cfg.flash_configs, cfg.flash_config_count, NULL));
-    od_rail_park_carrier_pins();
-    od_flash_store_mount();
-#else
-    mode[CS] = mode[SCK] = mode[MISO] = mode[MOSI] = MODE_OUT;
-    od_flash_reload_config(&cfg);
-    assert(od_store_registry_legacy(od_store_inventory_app_registry())->id == 1);
-#endif
+    /* The historical board driver only knows generic EN04. */
+    if (!HISTORICAL || board == 1)
+        mode[CS] = mode[SCK] = mode[MISO] = mode[MOSI] = MODE_OUT;
 }
 
 static void selected(unsigned board, bool expanded)
@@ -58,10 +70,14 @@ static void selected(unsigned board, bool expanded)
     assert(cfg.loaded && cfg.manufacturer_data.board_type == board);
     assert(cfg.flash_config_count == expanded && !flash_powerdowns && carrier_parked());
     assert(od_store_status()->mounted && od_store_status()->slot_count == 42);
+#if !HISTORICAL
+    assert(od_store_registry_legacy(od_store_inventory_app_registry())->id == 1);
+#endif
 }
 
 static void reload(unsigned board, bool expanded)
 {
+    drive_pins(board);
     opendisplay_ble_reload_config_from_nvm();
     selected(board, expanded);
 }
@@ -78,6 +94,7 @@ int main(int argc, char **argv)
         assert(HISTORICAL && sizeof mod_mem == CARRIER_SIZE);
         memset(mod_mem, 0xff, sizeof mod_mem);
         mod_id[2] = 0x16;
+        drive_pins(board);
         save_config(board, false);
         od_flash_store_wake();
         assert(od_store_status()->slot_count == 85);
@@ -90,6 +107,7 @@ int main(int argc, char **argv)
     owner(seed || (HISTORICAL && changed), changed);
     if (seed) {
         memset(mod_mem, 0xff, sizeof mod_mem);
+        drive_pins(board);
         save_config(board, false);
         selected(board, false);
     } else {
@@ -109,6 +127,7 @@ int main(int argc, char **argv)
     bool upgrade = !strcmp(argv[2], "upgrade");
     preference(false, !upgrade && !changed);
     if (upgrade) {
+        drive_pins(board);
         save_config(board, true);
         selected(board, true);
         assert(!mod_mutations && !u5_commands);
@@ -127,10 +146,12 @@ int main(int argc, char **argv)
     inspect(2, 0x72, false);
     if (upgrade) {
         selected(board, true);
+        drive_pins(board);
         host_rewrite(false);
         selected(board, false);
         inspect(1, 0x51, false);
         inspect(2, 0x72, false);
+        drive_pins(board);
         save_config(board, true);
         selected(board, true);
     }
