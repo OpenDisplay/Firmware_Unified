@@ -1,14 +1,24 @@
 # On-glass sightings of drive data that panels/generated/drive_presets.json does not publish:
-# provisional panels.yaml ids (class telink), panels/profiles/ files (the class they ran on) and
+# provisional panels.yaml ids (classes telink and om6626), panels/profiles/ files (the class they ran on) and
 # native controllers. Same record as panels/glass_reports.yaml; a report applies only while the
 # display's drive.<target_class>.framed_hex in the output still hashes to framed_sha256.
 #
 #   panel          drive key ("0xF002"; a profile's 0x20 panel_ic_type)
-#   target_class   default | bg22 | nrf52811 | telink
+#   target_class   default | bg22 | nrf52811 | telink | om6626
 #   framed_sha256  sha256 of bytes.fromhex(drive.<target_class>.framed_hex)
 #   modes          mode names seen drawing correctly
 #   board, firmware, date, reporter, source, note (optional)
 reports:
+  - panel: "0xF003"
+    target_class: om6626
+    framed_sha256: 538c6291477a49796e00c86470260e2e7c7104ce7a8c185631f8acf2a447709e
+    modes: [full]
+    board: Kodak SlideTag (OnMicro OM6626B, PCB T015D004-V3.0), controller ID 0C 84 03 00
+    firmware: om6626-dev 3.0
+    date: 2026-12-17
+    reporter: g4bri3lDev
+    source: branch feat/onmicro-om6626 (the OM6626 target PR)
+    note: Boot screen, then a six-bar test card raw and zlib; black, white, yellow, red, blue, green and orientation right.
   - panel: "0xF002"
     target_class: telink
     framed_sha256: 2d878a2bbf735fa1c5d69a90c227a2e5235188753f298d65ab4528f38388720a

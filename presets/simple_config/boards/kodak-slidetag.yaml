@@ -1,0 +1,23 @@
+index: 46
+name: "Kodak SlideTag (OnMicro OM6626B, provisional)"
+target: "om6626"
+connector_pins: [2101]
+install:
+  type: "om6626_isp"
+system_config:
+  ic_type: 0
+  communication_modes: 0x01
+  device_flags: 0x00
+  pwr_pin: 0xff
+manufacturer_data:
+  manufacturer_id: 0
+  board_type: 0
+  board_revision: 0x00
+display:
+  reset_pin: 17
+  busy_pin: 16
+  dc_pin: 9
+  cs_pin: 10
+  data_pin: 18
+  clk_pin: 19
+  transmission_modes: 19

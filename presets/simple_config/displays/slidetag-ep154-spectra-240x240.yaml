@@ -1,0 +1,13 @@
+index: 57
+name: "1.54\" Spectra 6 (240×240), Kodak SlideTag"
+connector_pins: [2101]
+drive: "0xF003"
+display:
+  pixel_width: 240
+  pixel_height: 240
+  active_width_mm: 27
+  active_height_mm: 27
+  partial_update_support: 0
+  color_scheme: 4
+  full_update_mC: 0
+  rotation: 0
