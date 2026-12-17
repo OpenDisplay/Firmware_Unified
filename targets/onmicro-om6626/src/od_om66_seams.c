@@ -1,6 +1,7 @@
 /* The app seams shared/core calls that are not the panel's: SEC2 facts, claim-mode effects, NFC
  * and inflate. The panel half -- setup screens, the key-state redraw and the reset pin, which
  * need the pin encoding -- is od_om66_display.c. */
+#include "od_om66_mac.h"
 #include "od_om66_store.h"
 #include "od_om66_target.h"
 
