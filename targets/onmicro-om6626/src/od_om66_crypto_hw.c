@@ -100,12 +100,21 @@ static void coords_swap(uint8_t dst[64], const uint8_t src[64])
     reverse(dst + 32, src + 32, 32u);
 }
 
+/* The SDK builds micro-ecc in native word order, so it reads and writes every key, point and
+ * secret through uint32_t pointers and asserts (a silent while(1) in OM_ASSERT) that each one is
+ * 4-byte aligned. The HAL's byte arrays carry no such guarantee, so everything crosses through
+ * these word-aligned copies. */
 bool od_om66_p256_keygen(uint8_t pub[64], uint8_t priv[32])
 {
-    uint8_t raw[64];
+    uint32_t raw32[16], priv32[8];
+    uint8_t *raw = (uint8_t *)raw32;
+    int ok;
 
     om_uecc_set_rng(ecc_rng);
-    if (om_uecc_make_key(raw, priv, om_uecc_secp256r1()) != 1) {
+    ok = om_uecc_make_key(raw, (uint8_t *)priv32, om_uecc_secp256r1());
+    memcpy(priv, priv32, sizeof priv32);
+    memset(priv32, 0, sizeof priv32);
+    if (ok != 1) {
         return false;
     }
     if (s_ecc_order != ORDER_REVERSED && od_sec2_point_valid(raw)) {
@@ -124,7 +133,9 @@ bool od_om66_p256_keygen(uint8_t pub[64], uint8_t priv[32])
 
 bool od_om66_p256_agree(const uint8_t peer[64], const uint8_t priv[32], uint8_t z[32])
 {
-    uint8_t raw[64], secret[32];
+    uint32_t raw32[16], priv32[8], secret32[8];
+    uint8_t *raw = (uint8_t *)raw32, *secret = (uint8_t *)secret32;
+    int ok;
 
     if (s_ecc_order != ORDER_AS_IS && s_ecc_order != ORDER_REVERSED) {
         return false;
@@ -134,7 +145,11 @@ bool od_om66_p256_agree(const uint8_t peer[64], const uint8_t priv[32], uint8_t 
     } else {
         memcpy(raw, peer, 64u);
     }
-    if (om_uecc_shared_secret(raw, priv, secret, om_uecc_secp256r1()) != 1) {
+    memcpy(priv32, priv, sizeof priv32);
+    ok = om_uecc_shared_secret(raw, (const uint8_t *)priv32, secret, om_uecc_secp256r1());
+    memset(priv32, 0, sizeof priv32);
+    if (ok != 1) {
+        memset(secret32, 0, sizeof secret32);
         return false;
     }
     if (s_ecc_order == ORDER_REVERSED) {
@@ -142,6 +157,6 @@ bool od_om66_p256_agree(const uint8_t peer[64], const uint8_t priv[32], uint8_t 
     } else {
         memcpy(z, secret, 32u);
     }
-    memset(secret, 0, sizeof secret);
+    memset(secret32, 0, sizeof secret32);
     return true;
 }
