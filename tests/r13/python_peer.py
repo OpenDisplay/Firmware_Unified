@@ -1,0 +1,302 @@
+"""Run in each pinned host's environment. All keys and frames are synthetic."""
+import asyncio
+import contextlib
+import itertools
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from opendisplay.exceptions import OpenDisplayTimeoutError
+from opendisplay.sec2 import claim, session, wire
+from opendisplay.sec2.errors import Sec2Error
+from opendisplay.sec2.keystore import JsonFileKeyStore, owner_slot
+
+UID = bytes.fromhex("0123456789abcdef")
+MASTER = bytes.fromhex("00112233445566778899aabbccddeeff")
+SLOT = owner_slot(UID)
+OLD = wire.CMD_BLE_CLAIM == 0x59
+LOGIN = (89, 86, 85)
+CLAIM = (104, 101, 97)
+WIDE = (247, 244, 244)
+
+
+class Link:
+    direct_ble = is_connected = True
+    link_identity = 1
+
+    def __init__(self, binary, mode, limits, drop=None):
+        self.limits = limits
+        self.max_frame = limits[0] - 3
+        self.drop = drop
+        self.history = []
+        self.queue = []
+        self.process = subprocess.Popen(
+            [binary, mode, "device", *map(str, limits)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.process.stdin.close()
+        status = self.process.wait(timeout=3)
+        assert status == 0, status
+
+    async def whole_value_limits(self):
+        mtu, write, notify = self.limits
+        return write, notify, mtu
+
+    async def disconnect(self):
+        self.is_connected = False
+
+    def drain_notifications(self):
+        assert not self.queue
+
+    def require_link(self, identity=1):
+        assert identity == self.link_identity and self.is_connected
+
+    def exchange(self, frame):
+        self.process.stdin.write(frame.hex() + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        print(frame.hex(), "->", line.strip(), flush=True)
+        draws, writes, calls, sealed, *values = line.split()
+        self.counts = tuple(map(int, (draws, writes, calls, sealed)))
+        replies = list(map(bytes.fromhex, values))
+        self.history.append((frame, replies))
+        return replies
+
+    async def write_command(self, frame, *, response, **kwargs):
+        assert response
+        replies = self.exchange(frame)
+        if self.drop and any(r[:3] == self.drop for r in replies):
+            # Cut the link after OS2K publication and before the first byte
+            # reaches the host. The draft Receipt spans four notifications.
+            assert len(replies) == (4 if OLD else 1)
+            assert all(r[:3] == self.drop for r in replies)
+            assert self.counts[:2] == (1, 1)
+            self.is_connected = False
+            raise ConnectionError("synthetic link loss")
+        self.queue.extend(replies)
+
+    async def read_response(self, timeout):
+        assert timeout > 0 and self.queue
+        return self.queue.pop(0)
+
+    async def read_sec_status(self):
+        return wire.parse_sec_status(self.exchange(b"\x00\x54")[0])
+
+    def protected(self, auth):
+        sealed = auth.seal(bytes.fromhex("000f"))
+        reply, = self.exchange(sealed)
+        assert auth.open(reply).hex() == "000f00" and self.counts[2:] == (1, 1)
+        self.exchange(sealed)
+        assert self.counts[2] == 1
+
+    def rounds(self, sizes, install=False):
+        assert len(self.history) == len(sizes)
+        for (request, replies), (tx, rx) in zip(self.history, sizes):
+            reply, = replies
+            assert (len(request), len(reply)) == (tx, rx)
+            assert request[3] == reply[3] == 128
+            if tx == 86:
+                assert request[5] == 86 and bool(reply[4] & 16) == install
+
+
+def store():
+    return JsonFileKeyStore(Path("keys.json").absolute())
+
+
+async def enroll(link, attempt):
+    sessions = []
+    flow = claim.ClaimFlow(
+        link, store(), UID, require_link=link.require_link, transaction=contextlib.nullcontext,
+        on_session=lambda auth, *_: sessions.append(auth), selected_at=claim.claim_time() - 3,
+        **({"next_serial": itertools.count(1).__next__} if OLD else {}),
+    )
+    if OLD:
+        await flow.discover()
+    assert await flow.start() is None
+    for i in range(1, min(attempt, 3) + 1):
+        assert await flow.submit("004729" if i == attempt else "004728") == (i == attempt)
+    return sessions[0]
+
+
+async def recover(link):
+    from opendisplay.device.security import SecurityView
+
+    pending, = store().pending_claims(UID)
+    assert not store().confirmed(SLOT)
+    step = store().recovery_step(UID)
+    assert step.key == pending.key and step.transaction == pending.transaction
+    legacy = SimpleNamespace(_conn=link, _channel=link, read_sec_status=link.read_sec_status)
+    view = SecurityView(legacy, key_store=store())
+    snapshots = []
+    replace = os.replace
+
+    def publish(src, dest):
+        replace(src, dest)
+        if Path(dest) == store().path:
+            snapshots.append(json.loads(Path(dest).read_text()))
+
+    with patch("os.replace", publish):
+        await view.prepare_selection(claim.claim_time(), UID, recovery="restart")
+    assert snapshots and store().confirmed(SLOT) == pending.key and not store().pending_claims(UID)
+    for i, doc in enumerate(snapshots):
+        active = doc["devices"].get(SLOT, {}).get("confirmed")
+        assert bool(doc["pending_claims"].get(SLOT)) == (i < len(snapshots) - 1)
+        assert active == (None if i < len(snapshots) - 1 else pending.key.hex())
+    assert link.history.pop(0)[0] == bytes.fromhex("0054")
+    link.rounds([(86, 85), (20, 22)])
+    assert link.counts[:2] == (0, 0)
+    link.protected(link.session)
+
+
+async def main(binary, case):
+    if case == "migrate":
+        historical = json.loads(store().path.read_text())
+        assert historical["devices"] == {}
+        record, = historical["pending_claims"][SLOT]
+        step = store().recovery_step(UID)
+        assert step.key.hex() == record["key"] and step.transaction.hex() == record["transaction"]
+        Path("candidate.json").write_text(json.dumps(record))
+    elif case == "recover":
+        record = json.loads(Path("candidate.json").read_text())
+        candidate, = store().pending_claims(UID)
+        assert candidate.key.hex() == record["key"] and candidate.transaction.hex() == record["transaction"]
+        with Link(binary, "resume", LOGIN) as link:
+            await recover(link)
+    elif case in ("receipt", "finish"):
+        assert OLD == (case == "receipt")
+        drop = bytes.fromhex("005988" if OLD else "005602")
+        with Link(binary, "fresh", WIDE, drop) as link:
+            try:
+                await enroll(link, 1)
+            except claim.OwnershipUnconfirmed:
+                assert not link.is_connected and not store().confirmed(SLOT)
+                pending, = store().pending_claims(UID)
+                assert pending.key in Path("device").read_bytes()
+            else:
+                raise AssertionError("loss did not leave a pending credential")
+    elif case.startswith("claim"):
+        n = int(case[-1])
+        with Link(binary, "fresh", WIDE if n == 2 else CLAIM) as link:
+            try:
+                auth = await enroll(link, n)
+            except Sec2Error as error:
+                assert n == 4 and "No attempts left" in str(error)
+                link.rounds([(16, 97), (101, 72), (101, 72), (101, 7)])
+                assert link.counts == (1, 0, 0, 0)
+            else:
+                link.rounds([(16, 97)] + [(101, 72)] * (n - 1) + [(101, 36), (86, 85), (20, 22)], True)
+                assert link.counts == (1, 1, 0, 0)
+                assert store().confirmed(SLOT) and not store().pending_claims(UID)
+                link.protected(auth)
+    elif case.startswith("staging"):
+        # Selection predates admission by three seconds. Suspending during
+        # durable staging consumes the host budget even on the last retry.
+        attempt = int(case[-1])
+        now = 1000
+        stage = JsonFileKeyStore.stage_claim
+
+        def delayed(self, pending):
+            nonlocal now
+            record = stage(self, pending)
+            now += 177
+            return record
+
+        with Link(binary, "fresh", CLAIM) as link, patch.object(
+            JsonFileKeyStore, "stage_claim", delayed
+        ), patch.object(claim, "claim_time", lambda: now):
+            try:
+                await enroll(link, attempt)
+            except OpenDisplayTimeoutError:
+                assert now == 1177 and link.counts == (1, 0, 0, 0)
+                assert len(link.history) == attempt + 1
+                assert all(frame[1] == 0x5a for frame, _ in link.history)
+            else:
+                raise AssertionError("expired host sent HELLO")
+    elif case == "wire":
+        with Link(binary, "legacy", WIDE) as link:
+            await session.authenticate(link, MASTER, UID)
+            hello = link.history[0][0]
+        for ceiling in (84, 85, 244, 245):
+            with Link(binary, "legacy", WIDE) as link:
+                reply, = link.exchange(hello[:5] + bytes([ceiling]) + hello[6:])
+                if ceiling in (85, 244):
+                    assert len(reply) == 85 and reply[:4] == hello[:4]
+                else:
+                    assert reply.hex() == "ff560101"
+        for malformed in (hello[:-1], hello + b"x", hello[:3] + b"\x00" + hello[4:]):
+            with Link(binary, "legacy", WIDE) as link:
+                assert link.exchange(malformed) == [bytes.fromhex("ff560101")]
+    elif case == "boundaries":
+        for claiming, minimum in [(True, CLAIM), (False, LOGIN)]:
+            for i in range(3):
+                limits = list(minimum)
+                limits[i] -= 1
+                with Link(binary, "fresh" if claiming else "legacy", limits) as link:
+                    try:
+                        if claiming:
+                            await enroll(link, 1)
+                        else:
+                            await session.authenticate(link, MASTER, UID)
+                    except Sec2Error as error:
+                        assert "capacity" in str(error) and not link.history
+                    else:
+                        raise AssertionError("insufficient capacity accepted")
+                    # Independently test the receiving side with host limits unrestrained.
+                    link.limits, link.max_frame = WIDE, 244
+                    try:
+                        if claiming:
+                            link.is_connected = True
+                            await enroll(link, 1)
+                        else:
+                            await session.authenticate(link, MASTER, UID)
+                    except Sec2Error:
+                        assert link.counts == (0, 0, 0, 0)
+                        assert link.history[0][1][0].hex() == ("005a9180090000" if claiming else "ff560111")
+                    else:
+                        raise AssertionError("dispatcher accepted a narrow link")
+    elif case == "split":
+        with Link(binary, "legacy", WIDE) as link:
+            try:
+                await session.authenticate(link, MASTER, UID, frag_max=20)
+            except Sec2Error:
+                assert link.history[0][1] == [bytes.fromhex("ff560101")]
+                assert link.counts == (0, 0, 0, 0)
+            else:
+                raise AssertionError("split-only login accepted")
+    elif case == "incompatible":
+        with Link(binary, "fresh", WIDE) as link:
+            if OLD:
+                start, = wire.claim_frames(claim.Kind.START, 1, 0, wire.CLAIM_PROFILE + bytes(range(8)))
+                assert link.exchange(start) == [bytes.fromhex("ff590211")]
+            else:
+                try:
+                    await enroll(link, 1)
+                except Sec2Error:
+                    assert link.history[0][1] == [bytes.fromhex("ff5a")]
+                else:
+                    raise AssertionError("draft firmware accepted R13 START")
+            assert link.counts == (0, 0, 0, 0)
+            assert len(link.history) == 1
+    else:
+        with Link(binary, "locked" if case == "locked" else "legacy", LOGIN) as link:
+            try:
+                auth = await session.authenticate(link, MASTER, UID, **({"frag_max": 86} if OLD else {}))
+            except Sec2Error:
+                assert case == "locked" and link.counts == (0, 0, 0, 0)
+                assert link.history[0][1][0].hex() == "ff56010e"
+            else:
+                assert case == "saved"
+                link.rounds([(86, 85), (20, 22)])
+                link.protected(auth)
+
+
+asyncio.run(main(*sys.argv[1:]))
