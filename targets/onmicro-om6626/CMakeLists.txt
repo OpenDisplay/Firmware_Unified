@@ -152,12 +152,29 @@ target_include_directories(od_om66 PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/src" ${OD_SHARED_INCLUDE_DIRS} ${SDK_INCLUDES})
 target_compile_options(od_om66 PRIVATE ${OM66_CFLAGS} -Wall)
 
-# ---- link as the SDK's rules_prj.mk does: its linker script INCLUDEs rom_symbol.ld, which
-# binds the drivers and the BLE stack to their ROM addresses ----
+# ---- linker script: the SDK's, with one correction ----
+# The ROM BLE library ships code that must run from SRAM in sections named .ram_code.PM,
+# .ram_code.24G, .ram_code.BLE, .ram_code.BLE.ADV and .ram_code.BLE.CON, but the script collects
+# only *(.ram_code): the rest fell through as orphans into flash, so the radio's own
+# timing-critical code ran from XIP and could not run while the flash was busy writing. The
+# copy collects .ram_code.* too
+# (.ram_non_init already reserves SIZEOF(.ram_code) at the bottom of SRAM). The SDK tree is
+# not edited.
+file(READ "${ROMLIB}/linker_flash.ld" OM66_LD)
+string(REPLACE "*(.ram_code)" "*(.ram_code .ram_code.*)" OM66_LD_FIXED "${OM66_LD}")
+if(OM66_LD_FIXED STREQUAL OM66_LD)
+  message(FATAL_ERROR "${ROMLIB}/linker_flash.ld has no *(.ram_code) line to correct")
+endif()
+set(OM66_LDSCRIPT "${CMAKE_BINARY_DIR}/linker_flash.ld")
+file(WRITE "${OM66_LDSCRIPT}" "${OM66_LD_FIXED}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ROMLIB}/linker_flash.ld")
+
+# ---- link as the SDK's rules_prj.mk does: the script INCLUDEs rom_symbol.ld (found through
+# -L), which binds the drivers and the BLE stack to their ROM addresses ----
 add_executable(opendisplay_om6626.elf
     $<TARGET_OBJECTS:od_om66> $<TARGET_OBJECTS:od_shared> $<TARGET_OBJECTS:om66_sdk>)
 target_link_options(opendisplay_om6626.elf PRIVATE
-    ${OM66_CPU} -nostartfiles -static -Wl,--gc-sections -L${ROMLIB} -T${ROMLIB}/linker_flash.ld
+    ${OM66_CPU} -nostartfiles -static -Wl,--gc-sections -L${ROMLIB} -T${OM66_LDSCRIPT}
     -Wl,-Map=${CMAKE_BINARY_DIR}/opendisplay_om6626.map,--cref -Wl,--print-memory-usage -N
     --specs=nano.specs)
 target_link_libraries(opendisplay_om6626.elf PRIVATE c nosys m "${ROMLIB}/rom_lib_ble_1peripheral.a")
