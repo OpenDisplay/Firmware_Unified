@@ -25,6 +25,22 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n --
           git ls-files -z '*.py' | xargs -0 -r python3 -m py_compile --
 
+  compatibility:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run both storage downgrade tests
+        run: |
+          cmake -S tests/host -B build/compat -DOD_REQUIRE_COMPAT=ON
+          cmake --build build/compat --parallel 4 --target storage_compat
+          set -o pipefail
+          for board in nordic esp; do
+            ctest --test-dir build/compat --no-tests=error --output-on-failure -R "^storage_downgrade_${board}$" | tee build/compat/result.log
+            grep -Eq "storage_downgrade_${board} .+ Passed" build/compat/result.log
+          done
+
   targets:
     name: targets
     uses: ./.github/workflows/build.yml
@@ -32,7 +48,7 @@ jobs:
   gate:
     name: all green
     runs-on: ubuntu-24.04
-    needs: [syntax, targets]
+    needs: [syntax, compatibility, targets]
     if: always()
     steps:
       # One required status check for branch protection, so adding a job above does not mean
