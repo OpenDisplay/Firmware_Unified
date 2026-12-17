@@ -577,20 +577,14 @@ uint64_t od_claim_app_now_ms(void) { return storage_time; }
 uint32_t od_claim_app_link_id(bool verify) { CHECK(verify); return link_instance; }
 bool od_hal_secret_idle(void) { return idle; }
 bool od_claim_app_storage_purge(void) { ++purge_calls; return !purge_fails; }
-#if OD_CAP_BLE_CLAIM_V2
 void od_nfc_reset(void) { }
 void od_xfer_reset(void) { }
-#endif
 
 void od_claim_app_revoke(void)
 {
     ++revocations;
     if (!od_sec2_owner_pending()) od_sec2_disconnect();
-#if OD_CAP_BLE_CLAIM_V2
     od_core_revoke_producers();
-#else
-    od_txq_reset();
-#endif
 }
 
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
@@ -2071,6 +2065,10 @@ static void test_busy_and_stall(void)
 
 int main(int argc, char **argv)
 {
+#ifdef OD_TEST_EXPECT_CLAIM
+    CHECK(OD_CAP_BLE_CLAIM == 1);
+    CHECK(OD_CAP_BLE_CLAIM_V2 == OD_TEST_EXPECT_CLAIM);
+#endif
 #if OD_CAP_BLE_CLAIM_V2
     if (argc == 2) {
         if (!strcmp(argv[1], "dispatch")) test_claim_dispatch();
