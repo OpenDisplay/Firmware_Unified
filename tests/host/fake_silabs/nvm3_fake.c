@@ -1,12 +1,33 @@
 /* Keyed NVM3 stand-in for BG22 config and recovery objects. */
 
 #include "nvm3_default.h"
+#include "nvm3_page.h"
+#include "em_device.h"
 
 #include <string.h>
 
 static nvm3_Handle_t s_handle;
 nvm3_Handle_t *nvm3_defaultHandle = &s_handle;
 static bool s_mountable = true;
+static uint32_t s_pages[3][FLASH_PAGE_SIZE / sizeof(uint32_t)];
+static nvm3_Init_t s_init = { s_pages, sizeof s_pages, 3136u };
+nvm3_Init_t *nvm3_defaultInit = &s_init;
+nvm3_fake_object_t *nvm3_fake_cached_key;
+sl_status_t nvm3_fake_close_status, nvm3_fake_open_status;
+unsigned nvm3_fake_closes;
+uint32_t nvm3_fake_msc, nvm3_fake_second_sample, nvm3_fake_after_write;
+fake_cmu_t fake_cmu;
+
+fake_msc_t *fake_msc_sample(void)
+{
+    static fake_msc_t msc;
+    msc.STATUS = nvm3_fake_msc;
+    if (nvm3_fake_second_sample) {
+        nvm3_fake_msc = nvm3_fake_second_sample;
+        nvm3_fake_second_sample = 0;
+    }
+    return &msc;
+}
 
 sl_status_t nvm3_fake_write_status;
 sl_status_t nvm3_fake_info_status;
@@ -19,7 +40,7 @@ unsigned nvm3_fake_writes;
 unsigned nvm3_fake_deletes;
 
 nvm3_fake_object_t nvm3_fake_config, nvm3_fake_key;
-static nvm3_fake_object_t s_recovery, s_purge;
+static nvm3_fake_object_t s_recovery, s_purge, s_records[3], s_bond;
 static uint32_t s_purge_writes;
 
 #define FAKE_PURGE_KEY 0x0F441Fu
@@ -28,7 +49,13 @@ static uint32_t s_purge_writes;
 static nvm3_fake_object_t *object_at(nvm3_ObjectKey_t key)
 {
     if (key == 0x0F4410u) {
-        return &nvm3_fake_key;
+        return nvm3_fake_cached_key ? nvm3_fake_cached_key : &nvm3_fake_key;
+    }
+    if (key >= 0x0F4411u && key <= 0x0F4413u) {
+        return &s_records[key - 0x0F4411u];
+    }
+    if (key == 0x40000u) {
+        return &s_bond;
     }
     if (key == 0x0F4401u) {
         return &nvm3_fake_config;
@@ -43,6 +70,15 @@ void nvm3_fake_reset(void)
 {
     nvm3_defaultHandle = &s_handle;
     s_mountable = true;
+    memset(s_pages, 0xff, sizeof s_pages);
+    for (unsigned i = 0; i < 3; ++i) s_pages[i][0] = nvm3_PageStateGood;
+    memset(s_records, 0, sizeof s_records);
+    memset(&s_bond, 0, sizeof s_bond);
+    nvm3_fake_cached_key = NULL;
+    nvm3_fake_close_status = nvm3_fake_open_status = SL_STATUS_OK;
+    nvm3_fake_closes = 0;
+    nvm3_fake_msc = nvm3_fake_second_sample = nvm3_fake_after_write = 0;
+    fake_cmu = (fake_cmu_t){ .CLKEN1 = CMU_CLKEN1_MSC };
     s_handle.hasBeenOpened = true;
     s_handle.nvmSize = 24576u;
     s_handle.totalNvmPageCnt = 3u;
@@ -86,7 +122,19 @@ sl_status_t nvm3_initDefault(void)
     if (!s_mountable) {
         return SL_STATUS_FAIL;
     }
+    if (s_handle.hasBeenOpened) return SL_STATUS_OK;
+    if (nvm3_fake_open_status != SL_STATUS_OK) return nvm3_fake_open_status;
+    nvm3_fake_cached_key = NULL;
     s_handle.hasBeenOpened = true;
+    return SL_STATUS_OK;
+}
+
+sl_status_t nvm3_deinitDefault(void)
+{
+    ++nvm3_fake_closes;
+    if (!s_handle.hasBeenOpened) return SL_STATUS_NOT_INITIALIZED;
+    if (nvm3_fake_close_status != SL_STATUS_OK) return nvm3_fake_close_status;
+    s_handle.hasBeenOpened = false;
     return SL_STATUS_OK;
 }
 
@@ -101,6 +149,7 @@ sl_status_t nvm3_writeData(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
         return SL_STATUS_INVALID_PARAMETER;
     }
     ++nvm3_fake_writes;
+    nvm3_fake_msc = nvm3_fake_after_write;
     /* Record the attempt even when the write is scripted to fail: a caller that computed the
      * image before failing is a different defect from one that never built it. */
     memcpy(nvm3_fake_last_write, value, len);

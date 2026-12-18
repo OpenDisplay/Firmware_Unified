@@ -1387,6 +1387,12 @@ add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.
 target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
 
+add_executable(od_silabs_secret_claim_test silabs_secret_test.c fake_silabs/nvm3_fake.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c)
+target_compile_definitions(od_silabs_secret_claim_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_include_directories(od_silabs_secret_claim_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_secret_claim COMMAND od_silabs_secret_claim_test)
+
 add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_core.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
