@@ -241,6 +241,11 @@ sl_status_t nvm3_writeData(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
         nvm3_fake_cursor_stale = true;
         return nvm3_fake_write_status;
     }
+    if (key == 0x0F4401u || key == 0x40000u) {
+        failed = false;
+        sl_status_t sc = h->halHandle->writeWords(&s_pages[0][NVM3_PAGE_HEADER_WSIZE], &key, 1);
+        if (sc != SL_STATUS_OK) return sc;
+    }
     memcpy(object->bytes, value, len);
     object->len = len;
     object->present = true;

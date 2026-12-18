@@ -9,6 +9,7 @@
 #include "sl_status.h"
 #include "em_device.h"
 #if OD_CAP_BLE_CLAIM
+#include "od_bg22_secret.h"
 #include "od_factory_reset.h"
 #include "od_hal_reset.h"
 #include "nvm3_hal_flash.h"
@@ -43,6 +44,7 @@ bool od_hal_secret_idle(void)
 
 #if OD_CAP_BLE_CLAIM
 static bool marker_io, fault, scanning;
+static uint8_t retries;
 static void *erase_page;
 
 /* fifoWriteWrapper can append a delete after a failed repack. A tombstone
@@ -115,6 +117,16 @@ static void guard(void)
   }
 }
 
+/* The default instance also serves config and Bluetooth. Their own
+ * writes must not inherit ownership error handling. */
+static void restore(void)
+{
+  nvm3_defaultInit->halHandle = &nvm3_halFlashHandle;
+  nvm3_defaultHandle->halHandle = &nvm3_halFlashHandle;
+  erase_page = NULL;
+  retries = 0;
+}
+
 /* Called under NVM3's bare-metal exclusion. Keep the shared handle
  * closed until a complete independent scan. initialize can ignore
  * repair failures, so check both the HAL and the controller as well. */
@@ -129,7 +141,7 @@ static bool recover(void)
     sl_status_t sc = nvm3_initDefault();
     scanning = false;
     if (sc == SL_STATUS_OK && !fault && od_hal_secret_idle()) {
-      erase_page = NULL;
+      restore();
       return true;
     }
     if (nvm3_defaultHandle->hasBeenOpened) {
@@ -138,6 +150,31 @@ static bool recover(void)
   }
   fault = true;
   return false;
+}
+
+/* Restore the shared handle without waiting for another owner lookup.
+ * After three passes leave further retries to explicit secret requests. */
+uint32_t od_bg22_secret_poll(uint32_t now_ms)
+{
+  CORE_DECLARE_IRQ_STATE;
+  static uint32_t last;
+  const uint32_t retry_ms = 1000u;
+  if (!fault || retries >= 3u) {
+    return UINT32_MAX;
+  }
+  if (retries && now_ms - last < retry_ms) {
+    return retry_ms - (now_ms - last);
+  }
+  /* Keep the final attempt for a normal wake after a long drain. */
+  if (retries == 2u && !od_hal_secret_idle()) {
+    return UINT32_MAX;
+  }
+  CORE_ENTER_CRITICAL();
+  last = now_ms;
+  ++retries;
+  (void)recover();
+  CORE_EXIT_CRITICAL();
+  return fault && retries < 3u ? retry_ms : UINT32_MAX;
 }
 #endif
 
@@ -149,8 +186,8 @@ static bool ready(bool marker_read)
     return false;
   }
   CORE_ENTER_CRITICAL();
-  guard();
-  bool ok = (fault || !nvm3_defaultHandle->hasBeenOpened) ? recover() : od_hal_secret_idle();
+  bool ok = fault ? recover() : od_hal_secret_idle() &&
+            (nvm3_defaultHandle->hasBeenOpened || nvm3_initDefault() == SL_STATUS_OK);
   CORE_EXIT_CRITICAL();
   return ok;
 #else
@@ -164,6 +201,7 @@ static bool submit(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 #if OD_CAP_BLE_CLAIM
   CORE_DECLARE_IRQ_STATE;
   CORE_ENTER_CRITICAL();
+  guard();
 #endif
   sl_status_t sc = buf ? nvm3_writeData(nvm3_defaultHandle, key_of(id), buf, len)
                        : nvm3_deleteObject(nvm3_defaultHandle, key_of(id));
@@ -175,6 +213,8 @@ static bool submit(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
       marker_io = true;
     }
     (void)recover();
+  } else {
+    restore();
   }
   CORE_EXIT_CRITICAL();
 #endif

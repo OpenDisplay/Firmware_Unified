@@ -15,6 +15,18 @@
 #if OD_CAP_BLE_CLAIM
 static unsigned reboots;
 void od_hal_reset_reboot(void) { ++reboots; }
+
+static void sibling_retry(nvm3_ObjectKey_t key)
+{
+    uint8_t data[8] = { 1 };
+    CHECK(nvm3_defaultHandle->halHandle == &nvm3_halFlashHandle);
+    CHECK(nvm3_defaultInit->halHandle == &nvm3_halFlashHandle);
+    nvm3_fake_fault = HEADER_TIMEOUT;
+    CHECK(nvm3_writeData(nvm3_defaultHandle, key, data, sizeof data) != SL_STATUS_OK);
+    CHECK(nvm3_fake_msc == MSC_STATUS_PENDING);
+    nvm3_fake_msc = 0;
+    CHECK(nvm3_writeData(nvm3_defaultHandle, key, data, sizeof data) == SL_STATUS_OK);
+}
 #endif
 
 int main(void)
@@ -64,6 +76,7 @@ int main(void)
     CHECK(nvm3_fake_writes == 1 && !nvm3_fake_deletes && !fake_cmu.CLKEN1_CLR);
     nvm3_fake_msc = 0;
 
+    sibling_retry(0x0F4401u);
     /* Keep independent siblings live through both outcomes. */
     CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, data, 12));
     CHECK(od_hal_secret_write(OD_HAL_SECRET_STATE, data, 16));
@@ -98,6 +111,7 @@ int main(void)
     CHECK(nvm3_initDefault() != SL_STATUS_OK);
     CHECK(od_hal_secret_read(id, out, sizeof(out)));
     CHECK(!nvm3_fake_cursor_stale);
+    sibling_retry(0x40000u);
     CHECK(nvm3_writeData(nvm3_defaultHandle, 0x0F4421u, data, 8) == SL_STATUS_OK);
     CHECK(!nvm3_fake_cursor_reused);
     nvm3_fake_read_status = SL_STATUS_NOT_FOUND;
@@ -154,17 +168,13 @@ int main(void)
     pages[words] = nvm3_PageStateGood;
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
 
-    /* Interrupt a repack before a delete, for an owner and for a direct
-     * Bluetooth client. A unique tombstone must never reach the copy page. */
+    /* A unique tombstone must never reach an interrupted copy page. */
     nvm3_fake_write_status = SL_STATUS_OK;
     nvm3_fake_fault = COPY_ERROR;
     CHECK(!od_hal_secret_erase(id));
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
     CHECK(!nvm3_fake_lost_deletes && !nvm3_fake_after_fault);
-    nvm3_fake_fault = COPY_ERROR;
-    CHECK(nvm3_deleteObject(nvm3_defaultHandle, 0x40000u) != SL_STATUS_OK);
-    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
-    CHECK(!nvm3_fake_lost_deletes && !nvm3_fake_after_fault);
+    sibling_retry(0x40000u);
     CHECK(nvm3_readData(nvm3_defaultHandle, 0x40000u, out, 8) == SL_STATUS_OK);
 
     /* Recovering an interrupted erase can itself fail. No bad-page
