@@ -67,6 +67,67 @@ bool od_tlsr_aes128(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]
     return true;
 }
 
+#if OD_CAP_BLE_CLAIM_V2
+#include "bearssl_hash.h"
+
+static void wipe(void *p, size_t n)
+{
+    volatile uint8_t *v = p;
+    while (n-- != 0u)
+        *v++ = 0;
+}
+
+/* Diagnostic only. The superloop serializes this with battery measurements.
+ * Both users reinitialize the ADC. Timing, health limits and entropy per
+ * word are unqualified. The SDK's 23 kHz setting gives ~43 us per sample. */
+bool od_tlsr_random(uint8_t *buf, uint16_t len)
+{
+    struct {
+        br_sha256_context hash;
+        uint16_t raw[64];
+        uint8_t digest[32];
+    } w;
+    unsigned done = 0;
+
+    adc_init();
+    adc_set_chn_enable_and_max_state_cnt(ADC_MISC_CHN, 2);
+    adc_set_mode(ADC_RNS_MODE);
+    RNG_Set(SAR_ADC_RNG_MODE, CLOCLK_UPDATA);
+    adc_power_on_sar_adc(1);
+    sleep_us(200);
+
+    while (done < len) {
+        unsigned varied = 0, ones = 0, repeats = 0;
+        unsigned n = len - done;
+        if (n > sizeof w.digest)
+            n = sizeof w.digest;
+        for (unsigned i = 0; i < 64; ++i) {
+            sleep_us(50);
+            w.raw[i] = RNG_Read();
+            varied |= w.raw[i] ^ w.raw[0];
+            ones += w.raw[i] & 1u;
+            /* Catch a stall or alternating pair even partway through a batch. */
+            repeats = i >= 2 && w.raw[i] == w.raw[i - 2] ? repeats + 1 : 0;
+            if (repeats >= 4)
+                goto cleanup;
+        }
+        if (varied != 0xffffu || ones < 16 || ones > 48)
+            goto cleanup;
+        br_sha256_init(&w.hash);
+        br_sha256_update(&w.hash, w.raw, sizeof w.raw);
+        br_sha256_out(&w.hash, w.digest);
+        memcpy(buf + done, w.digest, n);
+        done += n;
+    }
+cleanup:
+    adc_power_on_sar_adc(0);
+    adc_set_mode(ADC_NORMAL_MODE);
+    wipe(&w, sizeof w);
+    if (done != len)
+        wipe(buf, len);
+    return done == len;
+}
+#else
 /* generateRandomNum is the SDK's generator: a multiply-with-carry PRNG XORed with the system
  * timer, seeded once by random_generator_init() at boot from analog noise (main.c). It is not a
  * CSPRNG, and the noise's entropy on this part is not characterised (docs/FOLLOWUPS.md,
@@ -76,3 +137,4 @@ bool od_tlsr_random(uint8_t *buf, uint16_t len)
     generateRandomNum((int)len, buf);
     return true;
 }
+#endif
