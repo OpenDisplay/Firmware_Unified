@@ -311,7 +311,12 @@ uint32_t od_claim_app_link_id(bool verify)
 
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
-    return origin == OD_ORIGIN_BLE && s.connected && tag == s.epoch;
+    return origin == OD_ORIGIN_BLE && tag != 0u && tag == od_claim_app_link_id(true);
+}
+
+static uint16_t value_limit(void)
+{
+    return (s_od_ccc[0] & 1) ? s.mtu - 3u : 0u;
 }
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint8_t *frame,
@@ -325,7 +330,7 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
     if (!od_hal_radio_tag_is_live(origin, tag)) {
         return OD_RADIO_GONE;
     }
-    if (len > od_sec2_app_link(tag).notify) {
+    if (len > value_limit()) {
         return OD_RADIO_ERROR;
     }
     st = blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE, H_OD_VAL, (u8 *)frame, len);
@@ -365,7 +370,7 @@ void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t wh
 
 void od_tlsr_ble_close(uint32_t tag)
 {
-    if (s.connected && tag == s.epoch) {
+    if (od_hal_radio_tag_is_live(OD_ORIGIN_BLE, tag)) {
         bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
     }
 }
@@ -376,7 +381,7 @@ void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
 {
     od_frame_policy_t policy = od_frame_policy(outcome);
 
-    if (rp == NULL || rp->origin != OD_ORIGIN_BLE || !s.connected || rp->tag != s.epoch) {
+    if (rp == NULL || !od_hal_radio_tag_is_live(rp->origin, rp->tag)) {
         return;
     }
     if (policy.reset_abuse) {
@@ -673,9 +678,9 @@ void od_tlsr_ble_power(bool app_idle)
 
 struct od_sec2_link od_sec2_app_link(uint32_t tag)
 {
-    if (!tag || tag != od_claim_app_link_id(true) || !(s_od_ccc[0] & 1))
+    const uint16_t value = value_limit();
+    if (!value || !od_hal_radio_tag_is_live(OD_ORIGIN_BLE, tag))
         return (struct od_sec2_link){0};
-    const uint16_t value = s.mtu - 3u;
     return (struct od_sec2_link){s.mtu, value, value};
 }
 

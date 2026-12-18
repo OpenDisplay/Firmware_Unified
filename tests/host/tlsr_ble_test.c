@@ -139,9 +139,27 @@ int main(void)
     CHECK(next.tag != rp.tag && !od_sec2_app_link(rp.tag).write);
     CHECK(!od_sec2_session_live(&rp) && od_tlsr_ble_idle());
     exchange(104);
+    od_tx_reservation_t pending;
+    CHECK(od_txq_reserve(2, &pending) == OD_TXQ_OK);
+    CHECK(od_txq_commit(&pending, &next, frame, 97) == OD_TXQ_OK);
+    CHECK(od_txq_commit(&pending, &next, frame, 97) == OD_TXQ_OK);
+    od_txq_release(&pending);
+
+    /* The controller can drop the link before the terminate callback runs. */
     state = 0;
     CHECK(!od_claim_app_link_id(true) && !od_sec2_app_link(next.tag).notify);
+    CHECK(!od_hal_radio_tag_is_live(OD_ORIGIN_BLE, next.tag));
+    CHECK(!od_hal_radio_tag_is_live(OD_ORIGIN_BLE, 0));
+    CHECK(od_hal_radio_send(OD_ORIGIN_BLE, next.tag, frame, 97) == OD_RADIO_GONE);
+    CHECK(od_txq_process() == 0 && od_txq_depth() == 0);
+    od_tlsr_ble_close(next.tag);
+    for (unsigned i = 0; i < 3; ++i) od_core_frame_done(&next, OD_FRAME_AUTH_REQUIRED);
+    CHECK(!closes);
     state = BLS_LINK_STATE_CONN;
+    att[CCC].value[0] = 0;
+    CHECK(od_hal_radio_tag_is_live(OD_ORIGIN_BLE, next.tag));
+    CHECK(od_hal_radio_send(OD_ORIGIN_BLE, next.tag, frame, 97) == OD_RADIO_ERROR);
+    att[CCC].value[0] = 1;
     CHECK(od_hal_radio_send(OD_ORIGIN_BLE, rp.tag, frame, 97) == OD_RADIO_GONE);
     const u8 oversized[102] = {0};
     CHECK(od_hal_radio_send(OD_ORIGIN_BLE, next.tag, oversized, 102) == OD_RADIO_ERROR);
