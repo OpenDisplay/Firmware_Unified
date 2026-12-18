@@ -58,7 +58,7 @@ of bytes, written from its first byte, where firmware reads bytes the structs st
 | key | meaning |
 |---|---|
 | `index`, `name` | permanent index (registry), display name |
-| `target` | `esp32`, `nrf52840`, `nrf54`, `bg22`, `telink` or `nrf52811`: picks the drive class and the config cap |
+| `target` | `esp32`, `nrf52840`, `nrf54`, `bg22`, `telink`, `om6626` or `nrf52811`: picks the drive class and the config cap |
 | `connector_pins` | connector ids; a display is offered when the two lists share one |
 | `supports_encryption` | `false` where the firmware refuses secrets (default: true, false on nrf52811) |
 | `defaults` | optional `display` / `power` preset ids the setup tool preselects |
@@ -81,7 +81,7 @@ frame layout fields).
 | `panels/generated/drive_presets.json` panels (aliases followed) | `default`, `bg22` |
 | `panels/generated/drive_presets.json` native_controllers (IT8951, parallel) | `default`, ESP32 only |
 | `panels/generated/drive_presets_nrf52811.json` | `nrf52811` |
-| `panels/panels.yaml` entries with `status: provisional` | `telink` |
+| `panels/panels.yaml` entries with `status: provisional` | `telink`, `om6626` |
 | `{profile: <file>}`: a full config in `panels/profiles/` | `bg22` |
 
 **Power** (`power.yaml`): `<id>: {index, name, power_option: {PowerOption fields}}`.
@@ -191,7 +191,8 @@ Rules a consumer may rely on:
 - the output is current; the registry matches every id and index, and grows only;
 - every compatible board x display x power config is composed and fed to
   `harness/preset_check.c`, built with each class's definitions (`shared/profiles.cmake`,
-  `targets/telink-tlsr/CMakeLists.txt`, Firmware_NRF's cap for nrf52811): the blob parses whole,
+  `targets/telink-tlsr/CMakeLists.txt`, `targets/onmicro-om6626/CMakeLists.txt`, Firmware_NRF's
+  cap for nrf52811): the blob parses whole,
   nothing is dropped at an instance cap, there is one display, its drive data binds and every
   mode selects, and blob + the user's Wi-Fi/key/Find My packets fit the cap;
 - every panel marked on glass (`panels/glass_reports.yaml`, the glass entries of both drive
