@@ -119,7 +119,7 @@ target_compile_options(tlsr_sdk PRIVATE ${TC32_CFLAGS} -fpack-struct -w)
 
 # ---- OpenDisplay: shared tiers + this target ----
 # Recovery for installed owners stays enabled even when enrollment is off.
-set(OD_CAP_BLE_CLAIM_V2 OFF CACHE BOOL "Enable R13 BLE claiming")
+set(OD_CAP_BLE_CLAIM_V2 ON CACHE BOOL "Enable R13 BLE claiming")
 list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
 if(NOT OD_CAP_BLE_CLAIM_V2)
   list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_CRYPTO_SOURCES})

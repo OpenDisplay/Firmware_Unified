@@ -73,10 +73,10 @@ with PB7 alone.
 TC32_DIR=/path/to/tc32 TELINK_SDK_DIR=/path/to/tc_ble_single_sdk targets/telink-tlsr/build.sh
 ```
 
-Pass `-DOD_CAP_BLE_CLAIM_V2=ON` to `build.sh` to enable R13 BLE claiming. Fresh builds
-default to OFF. CMake remembers the choice in each build directory. Pass
-`-DOD_CAP_BLE_CLAIM_V2=OFF` to disable new claims while retaining login and recovery
-for installed owners. The enabled image must fit in 182272 bytes after sealing.
+R13 BLE claiming is on by default. Pass `-DOD_CAP_BLE_CLAIM_V2=OFF` on each
+`build.sh` invocation to disable new claims while retaining login and recovery
+for installed owners. The script resets this option even in reused build directories.
+Direct CMake invocations retain the cached choice. The enabled image must fit in 182272 bytes after sealing.
 Entropy, flash reliability, power management and display timing still need hardware qualification.
 
 Output: `targets/telink-tlsr/build/opendisplay_tlsr.bin`, a sealed image. The build:
