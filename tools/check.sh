@@ -411,6 +411,7 @@ bg22_has_no_buzzer_runner() {
     fi
 }
 check "silabs: BG22 has no buzzer runner" bg22_has_no_buzzer_runner
+check "silabs: BG22 defaults to one BLE connection" grep -Fxq 'set(OD_BG22_MAX_CONNECTIONS_DEFAULT 1)' targets/efr32bg22-slc/cmake_gcc/CMakeLists.txt
 bg22_lto_sections() {
     local flags flag
     flags=$(sed -En '/^target_link_options\(opendisplay-bg22 (PUBLIC|PRIVATE)/,/^[)]/{s/#.*//;p;}' \

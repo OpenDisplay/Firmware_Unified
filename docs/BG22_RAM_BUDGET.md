@@ -100,31 +100,31 @@ not traced. Nothing below 9,728 B has ever been shown to work, so the floor sits
 release figure. The current developer image is 128 B above the floor. Lowering the floor requires
 a high-water mark measured on hardware (section 5).
 
-### 3.1 The connection count (a maintainer decision, prepared as one line)
+### 3.1 The connection count
 
 **The cheapest real margin** is the connection count. The stack reserves every connection's tables
 from the heap at init (LL ≈ 328 B + host ≈ 140 B each), whether or not a link ever uses them, and
 the firmware never serves more than one link at a time.
 
-The count is set in exactly one place: `OD_BG22_MAX_CONNECTIONS_DEFAULT` in
+The default is one connection, set by `OD_BG22_MAX_CONNECTIONS_DEFAULT` in
 `targets/efr32bg22-slc/cmake_gcc/CMakeLists.txt` (it feeds `SL_BT_CONFIG_MAX_CONNECTIONS` through
 `config/sl_bluetooth_connection_config.h`). A one-off measurement build takes
 `OD_BG22_MAX_CONNECTIONS=<1..4>` in the environment of `build-and-flash.sh`; it is not cached.
 
 | `OD_BG22_MAX_CONNECTIONS` | heap section (comparison builds) | stack init reservation for connections (traced sizes) | free heap at the one-link peak (estimate) | status |
 |---:|---:|---:|---:|---|
-| **4** (default, shipped) | 9,632 B | ≈ 1,872 B | ≈ 0.9–1.7 KB | every hardware run so far |
+| 4 | 9,632 B | ≈ 1,872 B | ≈ 0.9–1.7 KB | every hardware run so far |
 | 2 | 9,632 B (identical) | ≈ 936 B | ≈ 1.8–2.6 KB (**+≈ 936 B**) | builds (`v3/head2`); never run |
 
-The build-time heap section is identical (the reservation happens at run time); the two images
+For the 4- and 2-slot builds the heap section is identical (the reservation happens at run time); the two images
 differ in exactly the two configuration bytes the controller and host read at init. The run-time
 effect is an estimate from the traced allocation sizes, **not a measurement**: measure it by
-reading `od_bg22_heap_free_at_boot` (section 5) on both images on one unit. Switching to 2 needs
+reading `od_bg22_heap_free_at_boot` (section 5) on both images on one unit. The one-slot default still needs
 release-checklist rows D11 and D12 on hardware with that image.
 
-**The release image** (`build-and-flash.sh --release`: RTT off, 4 connections): heap 10,880 B
+**The measured four-slot release image** (`build-and-flash.sh --release`: RTT off, 4 connections): heap 10,880 B
 against the 9,600 B floor (+1,280 B), stack 2,752 B, static 19,112 B.
-The current developer image with RTT (the default without `--release`) has heap 9,728 B (+128 B),
+The four-slot developer image with RTT (the default without `--release`) has heap 9,728 B (+128 B),
 stack 2,752 B and static 20,264 B against the 20,416 B static RAM limit. The 2026-11-13 six-unit
 rollout used an RTT image with 9,664 B heap and 20,328 B static RAM.
 
