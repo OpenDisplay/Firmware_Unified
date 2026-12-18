@@ -50,6 +50,8 @@ static enum od_hal_crypto_status compute(uint8_t out[65], const uint8_t y[32],
     }
     status = OD_HAL_CRYPTO_OK;
 cleanup:
+    /* Each p256-m multiplication leaves its recoded scalar s_odd and point
+     * temporaries uncleared on its own stack, beyond this wipe. */
     zeroize(&t, sizeof t);
     return status;
 }
