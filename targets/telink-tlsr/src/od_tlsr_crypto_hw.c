@@ -90,7 +90,7 @@ bool od_tlsr_random(uint8_t *buf, uint16_t len)
     unsigned done = 0;
 
     adc_init();
-    adc_set_chn_enable_and_max_state_cnt(ADC_MISC_CHN, 2);
+    adc_set_chn_enable_and_max_state_cnt(ADC_RNS_CHN, 2);
     adc_set_mode(ADC_RNS_MODE);
     RNG_Set(SAR_ADC_RNG_MODE, CLOCLK_UPDATA);
     adc_power_on_sar_adc(1);

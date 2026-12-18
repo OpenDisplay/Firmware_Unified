@@ -27,7 +27,7 @@ void adc_init(void)
 
 void adc_set_chn_enable_and_max_state_cnt(int channel, int count)
 {
-    CHECK(stage == 1 && channel == ADC_MISC_CHN && count == 2);
+    CHECK(stage == 1 && channel == ADC_RNS_CHN && count == 2);
     stage = 2;
 }
 

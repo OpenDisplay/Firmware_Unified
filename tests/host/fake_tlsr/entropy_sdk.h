@@ -1,6 +1,7 @@
 #define OD_TLSR_SDK_H
 #include <stdint.h>
-enum { ADC_MISC_CHN, ADC_RNS_MODE, ADC_NORMAL_MODE, SAR_ADC_RNG_MODE, CLOCLK_UPDATA };
+enum { ADC_MISC_CHN = 1 << 2, ADC_RNS_CHN = 1 << 3 };
+enum { ADC_RNS_MODE, ADC_NORMAL_MODE, SAR_ADC_RNG_MODE, CLOCLK_UPDATA };
 void adc_init(void);
 void adc_set_chn_enable_and_max_state_cnt(int channel, int count);
 void adc_set_mode(int mode);
