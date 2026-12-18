@@ -34,6 +34,16 @@ static bool plane_begin(const struct DisplayConfig *d, const struct od_boot_bufs
                            bufs->row_len - used);
 }
 
+static unsigned clear_row(const struct od_config *cfg, const struct od_boot_bufs *bufs)
+{
+#if OD_CLAIM_TARGET_ROW
+    (void)bufs;
+    return od_claim_app_row(&cfg->displays[0], OD_BC_CLEAR, 0, 0, 0, NULL);
+#else
+    return od_boot_claim_row(cfg, OD_BC_CLEAR, 0, 0, bufs);
+#endif
+}
+
 static bool inspect(struct od_bc_snapshot *s, struct od_boot_bufs *bufs,
                     const struct od_config **cfg, od_epd_t **epd, uint32_t *drain_ms)
 {
@@ -43,7 +53,7 @@ static bool inspect(struct od_bc_snapshot *s, struct od_boot_bufs *bufs,
     s->configured = *cfg && (*cfg)->display_count;
     if (s->busy || !s->configured) return false;
     const struct DisplayConfig *d = &(*cfg)->displays[0];
-    unsigned pitch = od_boot_claim_row(*cfg, OD_BC_CLEAR, 0, 0, bufs);
+    unsigned pitch = clear_row(*cfg, bufs);
     if (!pitch) return false;
     if (native) return od_color_layout_is_linear(d) && !d->plane_invert;
     od_frame_walk_t walk;
@@ -85,7 +95,7 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
         return NULL;
     }
     const struct DisplayConfig *d = &draw.cfg->displays[0];
-    draw.pitch = od_boot_claim_row(draw.cfg, OD_BC_CLEAR, 0, 0, &draw.bufs);
+    draw.pitch = clear_row(draw.cfg, &draw.bufs);
     if (od_color_display_geometry(d, d->color_scheme, &draw.geometry) != OD_COLOR_OK ||
         !plane_begin(d, &draw.bufs, draw.pitch, 0, &draw.walk)) {
         draw.epd = NULL;
@@ -123,6 +133,11 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
     const struct DisplayConfig *d = &draw.cfg->displays[0];
     uint8_t *row = draw.bufs.row;
     if (od_frame_walk_next(&draw.walk, &y, &x0, &x1)) {
+#if OD_CLAIM_TARGET_ROW
+        if (od_claim_app_row(d, draw.job, draw.code, y, draw.plane, draw.codes) != draw.pitch)
+            return OD_CLAIM_IO_ERROR;
+        if (d->color_scheme == OD_COLOR_SCHEME_GRAY4) row += draw.pitch;
+#else
         if (!od_boot_claim_row(draw.cfg, draw.job, draw.code, y, &draw.bufs))
             return OD_CLAIM_IO_ERROR;
         if (d->color_scheme == OD_COLOR_SCHEME_GRAY4) {
@@ -136,6 +151,7 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
         } else if (draw.plane && draw.geometry.layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES) {
             memset(row, 0, draw.pitch);
         }
+#endif
         if (!od_frame_walk_emit(&draw.walk, row, emit, NULL)) return OD_CLAIM_IO_ERROR;
     } else if (!od_frame_walk_finish(&draw.walk, emit, NULL) ||
                draw.sent != draw.geometry.part_bytes[draw.plane]) {

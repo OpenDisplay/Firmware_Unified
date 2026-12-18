@@ -4,6 +4,7 @@
 #include "em_system.h"
 #include "drive_fixture.h"
 #include "od_check.h"
+#include "od_ble_claim_epd.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_epd_io_silabs.h"
@@ -37,6 +38,8 @@ enum { POWER_PIN = 7u, CONNECTION_TAG = 1u };
 const struct GlobalConfig *opendisplay_get_global_config(void) { return &config; }
 float EMU_TemperatureGet(void) { return 25.0f; }
 void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) { (void)clock; (void)enable; }
+uint64_t od_claim_app_now_ms(void) { return fx_bus_now(); }
+bool od_epd_async_release_cs(void) { return true; }
 uint32_t od_hal_uptime_ms(void) { return fx_bus_now(); }
 void od_epd_io_silabs_delay_ms(uint32_t ms) { fx_clock_ms += ms; }
 
@@ -470,6 +473,125 @@ static void test_lut_encoding_match(void)
     check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
 }
 
+static void test_claim_screen(void)
+{
+    CASE("the BG22 async job presents one native row per poll and clears its workspace");
+    fx_cfg_t c;
+    const uint8_t panel[] = {
+        0, OD_PANEL_FLAG_BUSY_USABLE, 1, 10, 0, 0, 0, 0, 1, 2, 3, 4, 4,
+        1, 0x10, 0, OD_EPD_SEQ_END,
+    };
+    config.displays[0] = fx_display(0, 72, 9, OD_COLOR_SCHEME_MONO);
+    config.displays[0].frame_scan = OD_FRAME_SCAN_MIRROR_X;
+    config.displays[0].plane_invert = OD_PLANE_INVERT_0;
+    clear_faults();
+    fx_cfg_begin(&c, OD_CONFIG_VERSION);
+    fx_cfg_legacy_head(&c, &config.displays[0]);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
+    mode(&c, 0, 0, 1, 0);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    struct od_bc_snapshot snapshot = {0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(snapshot.drawable && !rail);
+    CHECK(od_claim_app_panel_start(1, OD_BC_CODE, 1, fx_clock_ms + 10000));
+    bool ok = false, done = false;
+    uint64_t at;
+    for (unsigned i = 0; i < 100 && !done; ++i) {
+        unsigned bytes = fx_data_bytes;
+        fx_clock_ms += 10;
+        done = od_claim_app_panel_poll(1, OD_BC_CODE, &ok, &at);
+        CHECK(fx_data_bytes - bytes <= 9);
+    }
+    CHECK(done && ok && !rail && fx_data_bytes == 81);
+    CHECK(od_claim_app_panel_drain(1, OD_BC_CODE, false));
+    CHECK(strstr(fx_trace, "D 00 00 21 c7 00 71 c7 00 00\n") != NULL);
+    struct od_boot_bufs bufs;
+    bool busy, native;
+    od_claim_app_screen(&bufs, &busy, &native);
+    CHECK(!busy && !native && bufs.row_len == 256);
+    CHECK(memcmp(bufs.row, (uint8_t[256]){0}, 256) == 0);
+
+    CASE("a cancelled draw retires before restoration reuses the same row");
+    CHECK(od_claim_app_panel_start(2, OD_BC_CODE, 123456, fx_clock_ms + 10000));
+    CHECK(!od_claim_app_panel_drain(1, OD_BC_CODE, true));
+    CHECK(od_claim_app_panel_drain(2, OD_BC_CODE, true));
+    CHECK(!rail && memcmp(bufs.row, (uint8_t[256]){0}, 256) == 0);
+    CHECK(od_claim_app_panel_start(3, OD_BC_RESTORE, 0, fx_clock_ms + 10000));
+    CHECK(od_claim_app_panel_drain(3, OD_BC_RESTORE, true));
+}
+
+static void test_claim_rows(void)
+{
+    CASE("centered BG22 glyphs in panel order");
+    /* Packed white-padded rows for the minimum screen and a 3x code, clockwise from 0. */
+    static const struct {
+        enum od_bc_panel_job job;
+        uint32_t code;
+        uint16_t w, h;
+        uint32_t crc[4];
+    } screens[] = {
+        {OD_BC_CLEAR, 0, 66, 9, {0xbf5acaf6, 0x587a512e, 0xbf5acaf6, 0x587a512e}},
+        {OD_BC_CODE, 0, 66, 9, {0xc2e27025, 0x15d3d4ee, 0x6702dacd, 0xbd474a7b}},
+        {OD_BC_CODE, 1, 66, 9, {0x25c43d3a, 0x9a85879a, 0x193a8c80, 0x546a267b}},
+        {OD_BC_CODE, 123456, 152, 36, {0xbbb5a85b, 0xb09f8f1b, 0xc90c2cda, 0x0478c653}},
+        {OD_BC_CODE, 999999, 66, 9, {0xe99884fc, 0xb5b9e27f, 0x93cf9d02, 0x8d386124}},
+        {OD_BC_RESTORE, 0, 66, 9, {0xefa5bc0c, 0xd572685e, 0x38c5ede3, 0x072d1001}},
+        {OD_BC_RESTORE_RETRY, 123456, 66, 9, {0xefa5bc0c, 0xd572685e, 0x38c5ede3, 0x072d1001}},
+    };
+    struct od_boot_bufs bufs;
+    bool busy, native;
+    od_claim_app_screen(&bufs, &busy, &native);
+    for (unsigned i = 0; i < sizeof screens / sizeof screens[0]; ++i) {
+        for (unsigned rot = 0; rot < 4; ++rot) {
+            const uint16_t w = rot & 1 ? screens[i].h : screens[i].w;
+            const uint16_t h = rot & 1 ? screens[i].w : screens[i].h;
+            struct DisplayConfig d = fx_display(0, w, h, OD_COLOR_SCHEME_MONO);
+            d.rotation = rot;
+            uint8_t frame[5 * 152];
+            unsigned pitch = (w + 7u) / 8;
+            for (unsigned y = 0; y < h; ++y) {
+                CHECK(od_claim_app_row(&d, screens[i].job, screens[i].code, y, 0, NULL) == pitch);
+                memcpy(frame + y * pitch, bufs.row, pitch);
+            }
+            CHECK(od_config_store_crc32(frame, h * pitch) == screens[i].crc[rot]);
+        }
+    }
+
+    CASE("target claim row uses panel whites and separates controller planes");
+    const uint8_t pitch[] = {9, 9, 9, 18, 36, 18, 36, 36};
+    const uint8_t white[] = {255, 255, 255, 0x55, 0x11, 255, 255, 0x11};
+    const uint8_t map[] = {2, 0, 3, 1};
+    for (unsigned scheme = 0; scheme <= OD_COLOR_SCHEME_SEVEN_COLOR; ++scheme) {
+        struct DisplayConfig d = fx_display(0, 72, 9, scheme);
+        CHECK(od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, map) == pitch[scheme]);
+        for (unsigned j = 0; j < pitch[scheme]; ++j) CHECK(bufs.row[j] == white[scheme]);
+        if (scheme == OD_COLOR_SCHEME_BWR || scheme == OD_COLOR_SCHEME_BWY) {
+            CHECK(od_claim_app_row(&d, OD_BC_CODE, 1, 1, 1, map) == 9);
+            CHECK(memcmp(bufs.row, (uint8_t[9]){0}, 9) == 0);
+        } else if (scheme == OD_COLOR_SCHEME_GRAY4) {
+            CHECK(od_claim_app_row(&d, OD_BC_CODE, 1, 1, 0, map) == 18 && bufs.row[20] == 0x1c);
+            CHECK(od_claim_app_row(&d, OD_BC_CODE, 1, 1, 1, map) == 18 && bufs.row[20] == 0xe3);
+        }
+    }
+
+    CASE("claim admission refuses clipped text and oversize workspaces");
+    struct DisplayConfig d = fx_display(0, 65, 9, OD_COLOR_SCHEME_MONO);
+    CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
+    d = fx_display(0, 66, 8, OD_COLOR_SCHEME_MONO);
+    CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
+    d = fx_display(0, 513, 9, OD_COLOR_SCHEME_SEVEN_COLOR);
+    CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
+    d = fx_display(0, 684, 9, OD_COLOR_SCHEME_GRAY4);
+    CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, map));
+    d = fx_display(0, 66, 9, OD_COLOR_SCHEME_GRAY8);
+    CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
+    d.color_scheme = OD_COLOR_SCHEME_MONO;
+    CHECK(!od_claim_app_row(&d, OD_BC_CODE, 1000000, 0, 0, NULL));
+    d.rotation = 4;
+    CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
+}
+
 int main(void)
 {
     fx_cfg_t c;
@@ -551,5 +673,7 @@ int main(void)
     test_end_failures();
     test_lut_preflight();
     test_lut_encoding_match();
+    test_claim_screen();
+    test_claim_rows();
     return OD_CHECK_REPORT("silabs_drive_mode");
 }
