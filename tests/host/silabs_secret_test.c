@@ -1,4 +1,6 @@
 #include "od_hal_secret.h"
+#include "od_factory_reset.h"
+#include "od_sec2.h"
 #include "nvm3_default.h"
 
 #include "em_device.h"
@@ -64,8 +66,10 @@ int main(void)
     CHECK(nvm3_writeData(nvm3_defaultHandle, 0x0F4401u, data, 5) == SL_STATUS_OK);
     CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, data, 8) == SL_STATUS_OK);
 
-    /* Failed write, old cache, new flash. */
+    /* Failed write, old cache, new flash. Until the controller drains,
+     * neither direct bond writes nor clients that reopen may append. */
     nvm3_fake_object_t cached = nvm3_fake_key;
+    nvm3_fake_after_write = MSC_STATUS_PENDING;
 #endif
     nvm3_fake_write_status = SL_STATUS_FAIL;
     data[0]++;
@@ -73,22 +77,23 @@ int main(void)
     memcpy(nvm3_fake_key.bytes, nvm3_fake_last_write, nvm3_fake_last_write_len);
 #if OD_CAP_BLE_CLAIM
     nvm3_fake_cached_key = &cached;
-    nvm3_fake_msc = MSC_STATUS_PENDING;
+    nvm3_fake_write_status = SL_STATUS_OK;
+    CHECK(!nvm3_defaultHandle->hasBeenOpened && !fake_cmu.CLKEN1_CLR);
     CHECK(!od_hal_secret_read(id, out, sizeof(out)));
-    CHECK(nvm3_fake_closes == 0);
-    nvm3_fake_msc = 0;
-    nvm3_fake_close_status = SL_STATUS_FAIL;
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, data, 8) == SL_STATUS_NOT_INITIALIZED);
+    CHECK(nvm3_deleteObject(nvm3_defaultHandle, 0x0F4401u) == SL_STATUS_NOT_INITIALIZED);
+    CHECK(nvm3_initDefault() != SL_STATUS_OK);
+    CHECK(nvm3_fake_cursor_stale && !nvm3_fake_cursor_reused);
+    nvm3_fake_msc = nvm3_fake_after_write = 0;
+    nvm3_fake_open_status = SL_STATUS_FAIL;
     CHECK(od_hal_secret_idle());
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
-    CHECK(nvm3_fake_closes == 1 && nvm3_defaultHandle->hasBeenOpened);
-    nvm3_fake_close_status = SL_STATUS_OK;
-    nvm3_fake_open_status = SL_STATUS_FAIL;
-    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
-    CHECK(!nvm3_defaultHandle->hasBeenOpened);
     CHECK(!od_hal_secret_write(OD_HAL_SECRET_STATE, data, 16));
     nvm3_fake_open_status = SL_STATUS_OK;
     CHECK(nvm3_initDefault() == SL_STATUS_OK);
-    nvm3_fake_cached_key = &cached;
+    CHECK(!nvm3_fake_cursor_stale);
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x0F4421u, data, 8) == SL_STATUS_OK);
+    CHECK(!nvm3_fake_cursor_reused);
     nvm3_fake_read_status = SL_STATUS_NOT_FOUND;
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
     nvm3_fake_read_status = SL_STATUS_OK;
@@ -96,24 +101,30 @@ int main(void)
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_OK);
     CHECK(memcmp(data, out, sizeof(out)) == 0);
 #if OD_CAP_BLE_CLAIM
-    CHECK(nvm3_fake_closes == 3);
+    CHECK(nvm3_fake_closes == 1);
 
-    /* Failed write, attempted value visible only through the cache. */
-    data[0]++;
-    CHECK(!od_hal_secret_write(id, data, sizeof(data)));
-    memcpy(cached.bytes, data, sizeof(data));
-    nvm3_fake_cached_key = &cached;
+    /* Failed write with no publication on an interrupted repack. The
+     * SDK recovers both erase-in-progress and interrupted copy states. */
     uint32_t *pages = nvm3_defaultInit->nvmAdr;
     const size_t words = FLASH_PAGE_SIZE / sizeof(uint32_t);
+    data[0]++;
+    nvm3_fake_write_status = SL_STATUS_FAIL;
+    memcpy(cached.bytes, data, sizeof(data));
+    nvm3_fake_cached_key = &cached;
     pages[words] = nvm3_PageStateGoodEip;
-    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
-    pages[words] = nvm3_PageStateBad;
-    CHECK(!od_hal_secret_erase(id));
-    pages[words] = nvm3_PageStateGood;
+    CHECK(!od_hal_secret_write(id, data, sizeof(data)));
+    CHECK(pages[words] == nvm3_PageStateGood);
+    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
     pages[words - 1] = pages[3 * words - 1] = 0;
-    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
+    nvm3_fake_cached_key = &cached;
+    CHECK(!od_hal_secret_write(id, data, sizeof(data)));
+    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
     CHECK(nvm3_fake_closes == 3 && nvm3_defaultHandle->hasBeenOpened);
-    pages[words - 1] = UINT32_MAX;
+    pages[words] = nvm3_PageStateBad;
+    CHECK(!od_hal_secret_write(id, data, sizeof(data)));
+    CHECK(nvm3_initDefault() != SL_STATUS_OK);
+    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
+    pages[words] = nvm3_PageStateGood;
     CHECK(od_hal_secret_read(OD_HAL_SECRET_MARKER, out, 12) && out[0] == 1);
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
     CHECK(od_hal_secret_read(OD_HAL_SECRET_STATE, out, 16) && out[0] == 1);
@@ -125,15 +136,50 @@ int main(void)
     nvm3_fake_after_write = MSC_STATUS_BUSY;
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_UNCERTAIN);
     nvm3_fake_msc = nvm3_fake_after_write = 0;
-    nvm3_fake_set_opened(false);
+    CHECK(!nvm3_defaultHandle->hasBeenOpened);
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 3);
     nvm3_fake_delete_status = SL_STATUS_FAIL;
+    nvm3_fake_open_status = SL_STATUS_FAIL;
     CHECK(!od_hal_secret_erase(id));
+    CHECK(!nvm3_defaultHandle->hasBeenOpened);
+    nvm3_fake_open_status = SL_STATUS_OK;
     nvm3_fake_cached_key = &cached;
     nvm3_fake_key.present = false;
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_MISSING);
     nvm3_fake_delete_status = SL_STATUS_OK;
     CHECK(od_hal_secret_erase(id));
+
+    /* Boot's marker probe and resume can each fail before a later owner
+     * recheck. An intact key must remain inaccessible in either case. */
+    struct od_fr_marker marker = { .stage = OD_FR_STAGE_SCRUB };
+    struct od_sec2_records records;
+    od_fr_marker_encode(&marker, out);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, out, OD_FR_OS2R_LEN));
+    const struct od_sec2_key_rec owner = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 1, .key = {7} };
+    od_sec2_os2k_encode(&owner, data);
+    CHECK(od_hal_secret_write(id, data, sizeof(data)));
+    nvm3_fake_msc = MSC_STATUS_PENDING;
+    CHECK(!od_fr_pending(NULL));
+    nvm3_fake_msc = 0;
+    CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_IO);
+    CHECK(records.state_status == OD_SECRET_IO);
+    CHECK(!od_sec2_evaluate(&records, NULL, false, &owner).known);
+    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, data, OD_FR_OS2R_LEN));
+    CHECK(!od_hal_secret_erase(id));
+    CHECK(od_fr_pending(NULL));
+    nvm3_fake_read_status = SL_STATUS_FAIL;
+    CHECK(!od_fr_pending(&marker));
+    nvm3_fake_read_status = SL_STATUS_OK;
+    CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_IO);
+    CHECK(od_fr_pending(&marker) && marker.stage == OD_FR_STAGE_SCRUB);
+    CHECK(od_hal_secret_erase(OD_HAL_SECRET_MARKER));
+    CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK);
+    CHECK(od_sec2_evaluate(&records, NULL, false, &owner).durable);
+    nvm3_fake_write_status = SL_STATUS_FAIL;
+    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, out, OD_FR_OS2R_LEN));
+    CHECK(!od_hal_secret_read(id, data, sizeof(data)));
+    CHECK(!od_fr_pending(NULL));
+    CHECK(od_hal_secret_read(id, data, sizeof(data)));
 #else
     nvm3_fake_msc = MSC_STATUS_PENDING;
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);

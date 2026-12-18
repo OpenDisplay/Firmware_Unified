@@ -9,6 +9,7 @@
 #define OD_TEST_FAKE_SILABS_NVM3_DEFAULT_H
 
 #include "sl_status.h"
+#include "nvm3_hal_flash.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,6 +26,7 @@ typedef struct nvm3_Handle {
     size_t totalNvmPageCnt;
     size_t validNvmPageCnt;
     size_t fifoFirstIdx;
+    const nvm3_HalHandle_t *halHandle;
     bool hasBeenOpened;
 } nvm3_Handle_t;
 
@@ -43,7 +45,8 @@ sl_status_t nvm3_getObjectInfo(nvm3_Handle_t *h, nvm3_ObjectKey_t key,
 sl_status_t nvm3_deleteObject(nvm3_Handle_t *h, nvm3_ObjectKey_t key);
 typedef struct {
     void *nvmAdr;
-    size_t nvmSize, maxObjectSize;
+    size_t nvmSize;
+    const nvm3_HalHandle_t *halHandle;
 } nvm3_Init_t;
 extern nvm3_Init_t *nvm3_defaultInit;
 sl_status_t nvm3_initDefault(void);
@@ -86,7 +89,8 @@ typedef struct {
 
 extern nvm3_fake_object_t nvm3_fake_config, nvm3_fake_key;
 extern nvm3_fake_object_t *nvm3_fake_cached_key;
-extern sl_status_t nvm3_fake_close_status, nvm3_fake_open_status;
+extern sl_status_t nvm3_fake_open_status;
+extern bool nvm3_fake_cursor_stale, nvm3_fake_cursor_reused;
 extern unsigned nvm3_fake_closes;
 extern uint32_t nvm3_fake_msc, nvm3_fake_second_sample, nvm3_fake_after_write;
 
