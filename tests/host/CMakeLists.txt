@@ -2058,6 +2058,12 @@ add_executable(od_tlsr_store_test tlsr_store_test.c od_log_test_stub.c)
 target_link_libraries(od_tlsr_store_test od_fake_tlsr_flash)
 add_test(NAME tlsr_store COMMAND od_tlsr_store_test)
 
+add_executable(od_tlsr_store_claim_test tlsr_store_claim_test.c od_log_test_stub.c)
+target_include_directories(od_tlsr_store_claim_test PRIVATE ${OD_TLSR_SRC})
+target_compile_definitions(od_tlsr_store_claim_test PRIVATE OD_CAP_BLE_CLAIM_V2=1)
+target_link_libraries(od_tlsr_store_claim_test od_shared)
+add_test(NAME tlsr_store_claim COMMAND od_tlsr_store_claim_test)
+
 # tlsr_ota: the staged boot flag is set only after the whole image verified.
 add_executable(od_tlsr_ota_test tlsr_ota_test.c od_log_test_stub.c nvs_empty_test_stub.c ${OD_TLSR_SRC}/od_tlsr_ota.c)
 target_link_libraries(od_tlsr_ota_test od_fake_tlsr_flash)

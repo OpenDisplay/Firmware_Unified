@@ -27,6 +27,117 @@ static void wr32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
+#if OD_CAP_BLE_CLAIM_V2
+/* Boolean reset consumers can mistake I/O failure for absence and proceed
+ * with a destructive update. A volatile fallback MAC is also unsafe for
+ * ownership. Keep the store unavailable until reboot in either case. */
+static bool s_blocked;
+
+bool od_hal_secret_idle(void)
+{
+    return !s_blocked && od_tlsr_flash_idle();
+}
+
+static bool payload_valid(uint32_t base, const uint8_t *hdr, uint32_t len)
+{
+    uint8_t buf[CHUNK];
+    uint32_t crc = od_config_store_crc32_update(0u, hdr + 4, 8u);
+    for (uint32_t off = 0; off < len; off += CHUNK) {
+        uint32_t n = len - off < CHUNK ? len - off : CHUNK;
+        if (!od_tlsr_flash_checked(base + OD_TLSR_STORE_HDR + off, buf, n)) return false;
+        crc = od_config_store_crc32_update(crc, buf, n);
+    }
+    return crc == rd32(hdr + 12);
+}
+
+/* Only erased magic proves nonpublication. Historic writers programmed the
+ * entire header together, so even a partial magic must block recovery. */
+static bool scan(struct od_tlsr_store *s)
+{
+    uint8_t hdr[OD_TLSR_STORE_HDR];
+    s->valid = false;
+    s->cur = -1;
+    if (s_blocked) return false;
+    for (int i = 0; i < 2; ++i) {
+        uint32_t base = s->bank[i];
+        if (!od_tlsr_flash_checked(base, hdr, sizeof hdr)) return false;
+        if (rd32(hdr) == UINT32_MAX) continue;
+        uint32_t seq = rd32(hdr + 4), len = rd32(hdr + 8);
+        if (rd32(hdr) != STORE_MAGIC || !seq || seq == UINT32_MAX ||
+            len > s->bank_size - sizeof hdr) return false;
+        if (!payload_valid(base, hdr, len)) return false;
+        if (s->cur >= 0) {
+            if (seq + 1u == s->seq) continue;
+            if (seq != s->seq + 1u) return false;
+        }
+        s->cur = (int8_t)i;
+        s->seq = seq;
+        s->len = len;
+    }
+    s->valid = true;
+    return true;
+}
+
+static bool erase_bank(const struct od_tlsr_store *s, uint32_t base)
+{
+    uint8_t buf[CHUNK];
+
+    for (uint32_t off = 0; off < s->bank_size; off += CHUNK) {
+        if (off % OD_TLSR_SECTOR == 0 && !od_tlsr_flash_erase(base + off)) return false;
+        if (!od_tlsr_flash_checked(base + off, buf, sizeof buf)) return false;
+        for (unsigned i = 0; i < sizeof buf; ++i) {
+            if (buf[i] != 0xff) return false;
+        }
+    }
+    return true;
+}
+
+/* Purge streams the verified live bank through the same publication path. */
+static int publish(struct od_tlsr_store *s, const uint8_t *data, uint32_t len, bool purge)
+{
+    uint8_t hdr[OD_TLSR_STORE_HDR], copy[CHUNK], got[CHUNK];
+
+    if (!od_tlsr_flash_supply_ok() || !scan(s)) return -2;
+    s->valid = false;
+    if (purge) {
+        if (s->cur < 0) return erase_bank(s, s->bank[0]) && erase_bank(s, s->bank[1]) ? 0 : -2;
+        len = s->len;
+    }
+    uint32_t dst = s->bank[s->cur == 0 ? 1 : 0];
+    uint32_t seq = s->cur < 0 ? 1u : s->seq + 1u;
+    if (seq == UINT32_MAX || !erase_bank(s, dst)) return -2;
+    wr32(hdr, UINT32_MAX);
+    wr32(hdr + 4, seq);
+    wr32(hdr + 8, len);
+    uint32_t crc = od_config_store_crc32_update(0u, hdr + 4, 8u);
+    for (uint32_t off = 0; off < len; off += CHUNK) {
+        uint32_t n = len - off < CHUNK ? len - off : CHUNK;
+        uint32_t addr = dst + sizeof hdr + off;
+        const uint8_t *chunk = purge ? copy : data + off;
+        if (purge && !od_tlsr_flash_checked(s->bank[s->cur] + sizeof hdr + off, copy, n)) return -2;
+        crc = od_config_store_crc32_update(crc, chunk, n);
+        if (!od_tlsr_flash_program(addr, chunk, n) || !od_tlsr_flash_checked(addr, got, n) ||
+            memcmp(got, chunk, n) != 0) return -2;
+    }
+    wr32(hdr + 12, crc);
+    if (!od_tlsr_flash_program(dst + 4, hdr + 4, sizeof hdr - 4) ||
+        !od_tlsr_flash_checked(dst, got, sizeof hdr) || memcmp(hdr, got, sizeof hdr) != 0) return -2;
+    wr32(hdr, STORE_MAGIC);
+    return od_tlsr_flash_program(dst, hdr, 4) && scan(s) && s->cur >= 0 &&
+           s->seq == seq && s->len == len ? 0 : -2;
+}
+
+int od_tlsr_store_write(struct od_tlsr_store *s, const void *data, uint32_t len)
+{
+    if (len > s->bank_size - OD_TLSR_STORE_HDR || (len && !data)) return -2;
+    return publish(s, data, len, false);
+}
+
+int od_tlsr_store_purge(struct od_tlsr_store *s)
+{
+    return publish(s, NULL, 0, true);
+}
+#else
 /* CRC over header bytes 4..11 (seq, len) and then the payload as stored in flash. */
 static uint32_t crc_of_bank(uint32_t base, const uint8_t hdr[OD_TLSR_STORE_HDR], uint32_t len)
 {
@@ -87,31 +198,6 @@ static void scan(struct od_tlsr_store *s)
         s->len = len[s->cur];
     }
     s->valid = true;
-}
-
-int od_tlsr_store_len(struct od_tlsr_store *s, uint32_t *len)
-{
-    scan(s);
-    *len = 0u;
-    if (s->cur < 0 || s->len == 0u) {
-        return -1;
-    }
-    *len = s->len;
-    return 0;
-}
-
-int od_tlsr_store_read(struct od_tlsr_store *s, uint32_t off, void *buf, uint32_t len)
-{
-    uint32_t have;
-
-    if (od_tlsr_store_len(s, &have) != 0) {
-        return -1;
-    }
-    if (off > have || len > have - off) {
-        return -3;
-    }
-    od_tlsr_flash_read(s->bank[s->cur] + OD_TLSR_STORE_HDR + off, (uint8_t *)buf, len);
-    return 0;
 }
 
 int od_tlsr_store_write(struct od_tlsr_store *s, const void *data, uint32_t len)
@@ -213,6 +299,41 @@ int od_tlsr_store_purge(struct od_tlsr_store *s)
     return 0;
 }
 
+#endif
+
+int od_tlsr_store_len(struct od_tlsr_store *s, uint32_t *len)
+{
+    *len = 0u;
+#if OD_CAP_BLE_CLAIM_V2
+    if (!scan(s)) return -2;
+#else
+    scan(s);
+#endif
+    if (s->cur < 0 || s->len == 0u) {
+        return -1;
+    }
+    *len = s->len;
+    return 0;
+}
+
+int od_tlsr_store_read(struct od_tlsr_store *s, uint32_t off, void *buf, uint32_t len)
+{
+    uint32_t have;
+    int rc = od_tlsr_store_len(s, &have);
+    if (rc != 0) {
+        return rc;
+    }
+    if (off > have || len > have - off) {
+        return -3;
+    }
+#if OD_CAP_BLE_CLAIM_V2
+    return od_tlsr_flash_checked(s->bank[s->cur] + OD_TLSR_STORE_HDR + off, buf, len) ? 0 : -2;
+#else
+    od_tlsr_flash_read(s->bank[s->cur] + OD_TLSR_STORE_HDR + off, (uint8_t *)buf, len);
+    return 0;
+#endif
+}
+
 /* ---- od_hal_nvs: the config record ---- */
 
 static struct od_tlsr_store s_cfg = {
@@ -229,7 +350,8 @@ int od_hal_nvs_size(uint32_t *len_out)
     if (len_out == NULL) {
         return OD_HAL_NVS_EIO;
     }
-    return od_tlsr_store_len(&s_cfg, len_out) == 0 ? OD_HAL_NVS_OK : OD_HAL_NVS_ENOENT;
+    int rc = od_tlsr_store_len(&s_cfg, len_out);
+    return rc == 0 ? OD_HAL_NVS_OK : rc == -1 ? OD_HAL_NVS_ENOENT : OD_HAL_NVS_EIO;
 }
 
 int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
@@ -240,6 +362,7 @@ int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
         return OD_HAL_NVS_EIO;
     }
     rc = od_tlsr_store_read(&s_cfg, offset, buf, len);
+    if (rc == -2) return OD_HAL_NVS_EIO;
     return rc == 0 ? OD_HAL_NVS_OK : rc == -1 ? OD_HAL_NVS_ENOENT : OD_HAL_NVS_E2BIG;
 }
 
@@ -254,9 +377,9 @@ int od_hal_nvs_write(const void *record, uint32_t len)
 int od_hal_nvs_erase(void)
 {
     uint32_t len;
-
-    if (od_tlsr_store_len(&s_cfg, &len) != 0) {
-        return OD_HAL_NVS_OK;
+    int rc = od_tlsr_store_len(&s_cfg, &len);
+    if (rc != 0) {
+        return rc == -1 ? OD_HAL_NVS_OK : OD_HAL_NVS_EIO;
     }
     return od_tlsr_store_write(&s_cfg, NULL, 0u) == 0 ? OD_HAL_NVS_OK : OD_HAL_NVS_EIO;
 }
@@ -277,6 +400,24 @@ static struct od_tlsr_store s_sec = {
     { OD_TLSR_SEC_BANK_A, OD_TLSR_SEC_BANK_B }, OD_TLSR_SEC_BANK_SIZE, false, -1, 0u, 0u
 };
 
+#if OD_CAP_BLE_CLAIM_V2
+static enum od_secret_status secret_snapshot(uint8_t rec[SECRET_REC_MAC])
+{
+    memset(rec, 0, SECRET_REC_MAC);
+    if (!scan(&s_sec)) return OD_SECRET_IO;
+    if (s_sec.cur < 0) return OD_SECRET_OK;
+    if (s_sec.len != SECRET_REC && s_sec.len != SECRET_REC_MAC) return OD_SECRET_MALFORMED;
+    if (!od_tlsr_flash_checked(s_sec.bank[s_sec.cur] + OD_TLSR_STORE_HDR, rec, s_sec.len))
+        return OD_SECRET_IO;
+    if (s_sec.len == SECRET_REC_MAC && rec[SECRET_REC] != 6u) return OD_SECRET_MALFORMED;
+    return OD_SECRET_OK;
+}
+
+static bool secret_load(uint8_t rec[SECRET_REC_MAC])
+{
+    return secret_snapshot(rec) == OD_SECRET_OK;
+}
+#else
 static bool secret_load(uint8_t rec[SECRET_REC_MAC])
 {
     uint32_t len;
@@ -292,6 +433,8 @@ static bool secret_load(uint8_t rec[SECRET_REC_MAC])
     return od_tlsr_store_read(&s_sec, 0u, rec, len) == 0;
 }
 
+#endif
+
 static bool secret_save(const uint8_t rec[SECRET_REC_MAC])
 {
     const uint32_t len = rec[SECRET_REC] != 0u ? SECRET_REC_MAC : SECRET_REC;
@@ -299,6 +442,7 @@ static bool secret_save(const uint8_t rec[SECRET_REC_MAC])
     return od_tlsr_store_write(&s_sec, rec, len) == 0;
 }
 
+#if !OD_CAP_BLE_CLAIM_V2
 /* A status-less flash read cannot distinguish an erased or torn bank from
  * a failed read hiding a newer publication. Only two intact generations
  * establish which combined record may be read or replaced. */
@@ -338,6 +482,8 @@ static enum od_secret_status secret_snapshot(uint8_t rec[SECRET_REC_MAC])
     s_sec.valid = true;
     return OD_SECRET_OK;
 }
+
+#endif
 
 static void secret_clear(volatile uint8_t *rec)
 {
@@ -391,6 +537,11 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
+#if OD_CAP_BLE_CLAIM_V2
+    enum od_secret_status status = od_hal_secret_lookup(id, buf, len);
+    if (status == OD_SECRET_IO && (unsigned)id < SECRET_IDS) s_blocked = true;
+    return status == OD_SECRET_OK;
+#else
     uint8_t rec[SECRET_REC_MAC];
     const uint8_t *slot;
 
@@ -403,6 +554,7 @@ bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
     }
     memcpy(buf, &slot[1], len);
     return true;
+#endif
 }
 
 static bool secret_store(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
@@ -435,11 +587,21 @@ bool od_hal_secret_erase(enum od_hal_secret_id id)
     return secret_store(id, NULL, 0u);
 }
 
+static bool mac_load(uint8_t rec[SECRET_REC_MAC])
+{
+    bool loaded = secret_load(rec);
+#if OD_CAP_BLE_CLAIM_V2
+    if (!loaded) s_blocked = true;
+#endif
+    return loaded;
+}
+
 bool od_tlsr_store_mac_read(uint8_t mac[6])
 {
     uint8_t rec[SECRET_REC_MAC];
 
-    if (mac == NULL || !secret_load(rec) || rec[SECRET_REC] != 6u) {
+    if (mac == NULL || !mac_load(rec)) return false;
+    if (rec[SECRET_REC] != 6u) {
         return false;
     }
     memcpy(mac, &rec[SECRET_REC + 1u], 6u);
@@ -450,20 +612,37 @@ bool od_tlsr_store_mac_write(const uint8_t mac[6])
 {
     uint8_t rec[SECRET_REC_MAC];
 
-    if (mac == NULL || !secret_load(rec)) {
-        return false;
-    }
+    if (mac == NULL || !mac_load(rec)) return false;
     if (rec[SECRET_REC] == 6u && memcmp(&rec[SECRET_REC + 1u], mac, 6u) == 0) {
         return true;
     }
+#if OD_CAP_BLE_CLAIM_V2
+    /* A failed fallback lookup must never replace a retained identity. */
+    if (rec[SECRET_REC] != 0u) {
+        s_blocked = true;
+        return false;
+    }
+#endif
     rec[SECRET_REC] = 6u;
     memcpy(&rec[SECRET_REC + 1u], mac, 6u);
-    return secret_save(rec);
+    bool saved = secret_save(rec);
+#if OD_CAP_BLE_CLAIM_V2
+    if (!saved) s_blocked = true;
+#endif
+    return saved;
 }
 
 int od_tlsr_store_purge_all(void)
 {
+#if OD_CAP_BLE_CLAIM_V2
+    uint8_t rec[SECRET_REC_MAC];
+    if (!secret_load(rec)) return -2;
+    secret_clear(rec);
+    if (od_tlsr_store_purge(&s_cfg) != 0) return -2;
+    return od_tlsr_store_purge(&s_sec);
+#else
     int a = od_tlsr_store_purge(&s_cfg);
     int b = od_tlsr_store_purge(&s_sec);
     return (a == 0 && b == 0) ? 0 : -2;
+#endif
 }
