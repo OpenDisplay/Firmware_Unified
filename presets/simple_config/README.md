@@ -61,7 +61,7 @@ inactive, or its CS held low with switched power and high with always-on power.
 |---|---|
 | `index`, `name` | permanent index (registry), display name |
 | `target` | `esp32`, `nrf52840`, `nrf54`, `bg22`, `telink` or `nrf52811`: picks the drive class and the config cap |
-| `connector_pins` | connector ids; a display is offered when the two lists share one |
+| `connector_pins` | connector ids. Offers require a shared connector and drive data. BG22 excludes split frames and alternate row order. |
 | `supports_encryption` | `false` where the firmware refuses secrets (default: true, false on nrf52811) |
 | `defaults` | optional `display` / `power` preset ids the setup tool preselects |
 | `panel_candidates` | optional alternate controller drive and probe, keyed by display preset id |
