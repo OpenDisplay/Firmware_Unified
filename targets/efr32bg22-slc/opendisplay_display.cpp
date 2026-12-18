@@ -231,7 +231,7 @@ static void make_gray4_plane_row(uint8_t *plane_row, const uint8_t *row_2bpp,
 }
 
 static void draw_text_row(uint8_t *row, int y, int x0, int y0, const char *s, int scale, int bits_per_pixel,
-                          int max_x)
+                          int w, int h, int rotation)
 {
   int cursor = x0;
   const char *p;
@@ -247,14 +247,22 @@ static void draw_text_row(uint8_t *row, int y, int x0, int y0, const char *s, in
         if (((g[col] >> gy) & 1u) == 0u) {
           continue;
         }
+        px = cursor + col * scale;
         py = y0 + gy * scale;
+        /* Rotate the scaled glyph cell into panel coordinates before clipping to this row. */
+        if (rotation & 1) {
+          int tmp = px;
+          px = py;
+          py = tmp;
+        }
+        if (rotation == 1 || rotation == 2) px = w - px - scale;
+        if (rotation >= 2) py = h - py - scale;
         if (y < py || y >= py + scale) {
           continue;
         }
-        px = cursor + col * scale;
         for (sx = 0; sx < scale; sx++) {
           int rx = px + sx;
-          if (rx >= 0 && (max_x < 0 || rx < max_x)) {
+          if (rx >= 0 && rx < w) {
             set_pixel_row(row, rx, bits_per_pixel);
           }
         }
@@ -360,7 +368,8 @@ static void boot_place(struct boot_layout *L, const char *const *lines, unsigned
 /* qr_first: the reduced setup layout -- the QR at its largest module, text only where it still
  * fits. Otherwise the text scale is tried from 2 down with the QR beside or below it. */
 static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsigned n, unsigned big,
-                        int qr_modules, bool qr_first, bool warning, struct boot_layout *L)
+                        int qr_modules, bool qr_first, bool warning, struct boot_layout *L,
+                        bool claim = false)
 {
   bool show[BOOT_LINES_MAX];
   int min_dim = (int)(w < h ? w : h);
@@ -368,6 +377,14 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
   memset(L, 0, sizeof *L);
   for (unsigned i = 0; i < BOOT_LINES_MAX; i++) {
     show[i] = i < n;
+  }
+  /* A standalone claim line has no surrounding text or QR to reserve space for. */
+  if (claim) {
+    int scale = w / text_width_px(lines[0], 1);
+    if (scale > h / 9) scale = h / 9;
+    if (scale > 32) scale = 32;
+    boot_place(L, lines, n, show, big, scale, scale, 0, w, (h - 7 * scale) / 2);
+    return scale > 0;
   }
   for (int s = (w >= 400u && h >= 300u && !qr_first) ? 2 : 1; s >= 1; s--) {
     int pad = (warning ? 4 : 6) * s;
@@ -459,6 +476,65 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
 
 static uint8_t s_boot_row[256];
 
+struct screen_rows {
+  int bits, pitch, plane_pitch;
+  uint8_t white;
+};
+
+static bool screen_prepare(const DisplayConfig *dc, bool claim, screen_rows *r)
+{
+  const int w = dc->pixel_width;
+  const uint8_t scheme = dc->color_scheme;
+  const bool seven = claim && scheme == OD_COLOR_SCHEME_SEVEN_COLOR;
+  r->bits = seven ? 4 : boot_bits_per_pixel(scheme);
+  r->pitch = (w * r->bits + 7) / 8;
+  r->plane_pitch = (w + 7) / 8;
+  r->white = scheme == OD_COLOR_SCHEME_BWRY ? 0x55u :
+             (scheme == OD_COLOR_SCHEME_BWGBRY || seven) ? 0x11u : 0xFFu;
+  const int used = r->pitch + (scheme == OD_COLOR_SCHEME_GRAY4 ? r->plane_pitch : 0);
+  return r->bits && (size_t)used <= sizeof s_boot_row;
+}
+
+static uint8_t *screen_row(const DisplayConfig *dc, const screen_rows &r, int y, int pass,
+                           const uint8_t *gray4_codes, const struct boot_layout &L,
+                           const char *const *lines, unsigned n, QRCode *qr, int rotation)
+{
+  const int w = dc->pixel_width;
+  if (pass && od_boot_has_blank_second_plane(dc->color_scheme)) {
+    memset(s_boot_row, 0, r.pitch);
+    return s_boot_row;
+  }
+  memset(s_boot_row, r.white, r.pitch);
+  for (unsigned i = 0; i < n; i++) {
+    if (L.show[i]) {
+      draw_text_row(s_boot_row, y, L.x[i], L.y[i], lines[i], L.scale[i], r.bits,
+                    w, dc->pixel_height, rotation);
+    }
+  }
+  if (qr && L.module_px > 0 && y >= L.qr_y && y < L.qr_y + L.qr_px) {
+    int qy_qr = (y - L.qr_y) / L.module_px - 4;
+    for (int mx = 0; mx < qr->size + 8; mx++) {
+      int qx_qr = mx - 4;
+      if (qx_qr < 0 || qy_qr < 0 || qx_qr >= qr->size || qy_qr >= qr->size ||
+          !qrcode_getModule(qr, (uint8_t)qx_qr, (uint8_t)qy_qr)) {
+        continue;
+      }
+      for (int sx = 0; sx < L.module_px; sx++) {
+        int px = L.qr_x + mx * L.module_px + sx;
+        if (px >= 0 && px < w) {
+          set_pixel_row(s_boot_row, px, r.bits);
+        }
+      }
+    }
+  }
+  if (dc->color_scheme == OD_COLOR_SCHEME_GRAY4 && gray4_codes) {
+    uint8_t *plane_row = s_boot_row + r.pitch;
+    make_gray4_plane_row(plane_row, s_boot_row, r.plane_pitch, w, pass, gray4_codes);
+    return plane_row;
+  }
+  return s_boot_row;
+}
+
 static bool render_screen(const struct DisplayConfig *dc, const char *const *lines, unsigned n,
                           unsigned big, const char *url, bool qr_first, bool warning = false)
 {
@@ -466,11 +542,9 @@ static bool render_screen(const struct DisplayConfig *dc, const char *const *lin
 
   struct boot_layout L;
   QRCode qr;
-  uint8_t qr_size = 0u;
   int qr_modules = 0;
   const uint16_t w = dc->pixel_width;
   const uint16_t h = dc->pixel_height;
-  int y;
 
   if (url != nullptr) {
     uint16_t qr_buf_size = qrcode_getBufferSize(6u);
@@ -478,99 +552,21 @@ static bool render_screen(const struct DisplayConfig *dc, const char *const *lin
         qrcode_initText(&qr, qr_buf, 6u, ECC_MEDIUM, url) != 0) {
       return false;
     }
-    qr_size = qr.size;
-    qr_modules = (int)qr_size + 8;
+    qr_modules = (int)qr.size + 8;
   }
   if (!boot_layout(w, h, lines, n, big, qr_modules, qr_first, warning, &L)) return false;
 
-  /* Two image planes, from the colour scheme rather than a vendored panel flag: a
-   * spot-colour panel takes a second plane even when the boot screen leaves it blank. */
-  bool is3clr = od_boot_has_blank_second_plane(dc->color_scheme);
-  bool is_gray4 = dc->color_scheme == OD_COLOR_SCHEME_GRAY4;
-  uint8_t gray4_codes[4] = { 3u, 1u, 2u, 0u };
-  if (is_gray4) {
-    od_cfg_gray4_code_map(dc->instance_number, dc->panel_ic_type, gray4_codes);
-  }
-  int bits_per_pixel = boot_bits_per_pixel(dc->color_scheme);
-  if (bits_per_pixel == 0) {
-    return false;
-  }
-  int pitch = ((int)w * bits_per_pixel + 7) / 8;
-  int plane_pitch = ((int)w + 7) / 8;
-  size_t workspace = (size_t)pitch;
-  uint8_t white_byte = 0xFFu;
-
-  if (is_gray4) {
-    workspace += (size_t)plane_pitch;
-  }
-  if (workspace > sizeof(s_boot_row)) {
-    return false;
-  }
-  if (dc->color_scheme == OD_COLOR_SCHEME_BWRY) {
-    white_byte = 0x55u;
-  } else if (dc->color_scheme == OD_COLOR_SCHEME_BWGBRY) {
-    white_byte = 0x11u;
-  }
-
-  const int render_passes = is_gray4 ? 2 : 1;
-  for (int pass = 0; pass < render_passes; pass++) {
-    /* Pass 0's image marker was already reached by od_epd_shim_begin(). There is no
-     * address window to set: the drive sequence from config says where the frame goes. */
-    if (pass > 0 && !od_epd_shim_next_plane()) {
-      return false;
-    }
-
-    for (y = 0; y < (int)h; y++) {
-      memset(s_boot_row, white_byte, (size_t)pitch);
-
-      for (unsigned i = 0; i < n; i++) {
-        if (L.show[i]) {
-          draw_text_row(s_boot_row, y, L.x[i], L.y[i], lines[i], L.scale[i], bits_per_pixel, (int)w);
-        }
-      }
-
-      if (L.module_px > 0 && y >= L.qr_y && y < L.qr_y + L.qr_px) {
-        int my = (y - L.qr_y) / L.module_px;
-        int qy_qr = my - 4;
-        for (int mx = 0; mx < qr_modules; mx++) {
-          int qx_qr = mx - 4;
-          if (qx_qr < 0 || qy_qr < 0 || qx_qr >= (int)qr_size || qy_qr >= (int)qr_size ||
-              !qrcode_getModule(&qr, (uint8_t)qx_qr, (uint8_t)qy_qr)) {
-            continue;
-          }
-          for (int sx = 0; sx < L.module_px; sx++) {
-            int px = L.qr_x + mx * L.module_px + sx;
-            if (px >= 0 && px < (int)w) {
-              set_pixel_row(s_boot_row, px, bits_per_pixel);
-            }
-          }
-        }
-      }
-
-      if (is_gray4) {
-        uint8_t *plane_row = s_boot_row + pitch;
-        make_gray4_plane_row(plane_row, s_boot_row, plane_pitch, w, pass, gray4_codes);
-        if (!od_epd_shim_write(plane_row, (uint32_t)plane_pitch)) {
-          return false;
-        }
-      } else if (!od_epd_shim_write(s_boot_row, (uint32_t)pitch)) {
-        return false;
-      }
-    }
-  }
-  if (is3clr) {
-    /* The second plane of a 3-colour panel, left blank: these screens are black on white
-     * and have nothing to say in the spot colour. It still has to be SENT -- a panel whose
-     * sequence declares two planes and receives one refreshes from whatever the controller
-     * held. */
-    if (!od_epd_shim_next_plane()) {
-      return false;
-    }
-    for (y = 0; y < (int)h; y++) {
-      memset(s_boot_row, 0x00u, (size_t)pitch);
-      if (!od_epd_shim_write(s_boot_row, (uint32_t)pitch)) {
-        return false;
-      }
+  screen_rows rows;
+  if (!screen_prepare(dc, false, &rows)) return false;
+  const bool gray = dc->color_scheme == OD_COLOR_SCHEME_GRAY4;
+  uint8_t codes[4] = { 3u, 1u, 2u, 0u };
+  if (gray) od_cfg_gray4_code_map(dc->instance_number, dc->panel_ic_type, codes);
+  const int passes = gray || od_boot_has_blank_second_plane(dc->color_scheme) ? 2 : 1;
+  for (int pass = 0; pass < passes; pass++) {
+    if (pass && !od_epd_shim_next_plane()) return false;
+    for (int y = 0; y < h; y++) {
+      uint8_t *row = screen_row(dc, rows, y, pass, codes, L, lines, n, &qr, 0);
+      if (!od_epd_shim_write(row, gray ? rows.plane_pitch : rows.pitch)) return false;
     }
   }
   return true;
@@ -1408,9 +1404,32 @@ void od_claim_app_screen_lock(bool acquire)
     if (acquire) displayed_etag_forget();
 }
 
-extern "C" int od_boot_app_bits_per_pixel(uint8_t scheme)
+unsigned od_claim_app_row(const DisplayConfig *d, enum od_bc_panel_job job,
+                          uint32_t code, uint16_t y, uint8_t plane, const uint8_t codes[4])
 {
-    return scheme == OD_COLOR_SCHEME_SEVEN_COLOR ? 4 : boot_bits_per_pixel(scheme);
+    const int rot = d->rotation;
+    const uint16_t w = rot & 1 ? d->pixel_height : d->pixel_width;
+    const uint16_t h = rot & 1 ? d->pixel_width : d->pixel_height;
+    screen_rows rows;
+    if (rot > 3 || w < 66 || h < 9 || y >= d->pixel_height ||
+        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999 ||
+        !screen_prepare(d, true, &rows)) return 0;
+
+    char digits[] = "000 000";
+    const char *text = "OpenDisplay";
+    if (job == OD_BC_CODE) {
+        for (int i = 6; i >= 0; --i) {
+            if (i == 3) continue;
+            digits[i] = (char)('0' + code % 10);
+            code /= 10;
+        }
+        text = digits;
+    }
+    struct boot_layout layout = {};
+    const unsigned n = job == OD_BC_CLEAR ? 0 : 1;
+    if (n && !boot_layout(w, h, &text, n, 0, 0, false, false, &layout, true)) return 0;
+    screen_row(d, rows, y, plane, codes, layout, &text, n, nullptr, rot);
+    return rows.pitch;
 }
 
 bool od_claim_app_power_up(const DisplayConfig *d)
