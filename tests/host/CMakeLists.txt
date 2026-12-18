@@ -2110,6 +2110,14 @@ add_executable(od_crypto_contract_telink crypto_hal_contract_test.c od_log_test_
 target_link_libraries(od_crypto_contract_telink od_tlsr_crypto_ref)
 add_test(NAME crypto_hal_contract_telink COMMAND od_crypto_contract_telink)
 
+add_executable(od_tlsr_entropy_test tlsr_entropy_test.c ${OD_TLSR_SRC}/od_tlsr_crypto_hw.c
+    ${OD_BEARSSL_HASH_SOURCES})
+target_compile_definitions(od_tlsr_entropy_test PRIVATE OD_CAP_BLE_CLAIM_V2=1)
+target_compile_options(od_tlsr_entropy_test PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/entropy_sdk.h)
+target_include_directories(od_tlsr_entropy_test PRIVATE ${OD_TLSR_SRC} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_libraries(od_tlsr_entropy_test PRIVATE OpenSSL::Crypto)
+add_test(NAME tlsr_entropy COMMAND od_tlsr_entropy_test)
+
 foreach(suite tlsr_spake2 tlsr_spake2_vectors)
     add_executable(od_${suite}_test ${OD_BEARSSL_HASH_SOURCES})
     target_include_directories(od_${suite}_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
