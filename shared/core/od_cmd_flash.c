@@ -23,6 +23,8 @@
 #endif
 
 enum {
+    /* LTO can put the LIST reply on every dispatch path. BG22 mounts at most eight slots. */
+    LIST_MAX_RECORDS = OD_STORE_SLOT_MAX < OD_FLASH_MAX_SLOTS ? OD_STORE_SLOT_MAX : OD_FLASH_MAX_SLOTS,
     LIST_HEADER_SIZE = 3u,
     SLOT_RECORD_SIZE = sizeof(struct FlashSlotRecord),
 };
@@ -277,7 +279,7 @@ od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body)
         return nack(ctx, CMD_FLASH_LIST);
     }
 #endif
-    uint8_t r[LIST_HEADER_SIZE + (OD_FLASH_MAX_SLOTS * SLOT_RECORD_SIZE)];
+    uint8_t r[LIST_HEADER_SIZE + (LIST_MAX_RECORDS * SLOT_RECORD_SIZE)];
     uint8_t n = 0u;
     const unsigned start = body.n != 0u ? body.p[0] : 0u;
 
@@ -286,7 +288,7 @@ od_cmd_result_t od_cmd_app_flash_list(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_IMGSTORE_GROUPS || !OD_STORE_REPORT_BACKEND
     od_flash_store_wake();
 #endif
-    for (unsigned i = start; i < st->slot_count && n < OD_FLASH_MAX_SLOTS; i++) {
+    for (unsigned i = start; i < st->slot_count && n < LIST_MAX_RECORDS; i++) {
         od_store_slot_t s;
         uint8_t *e = &r[LIST_HEADER_SIZE + n * SLOT_RECORD_SIZE];
 

@@ -805,6 +805,13 @@ static void test_list_digests(od_reply_t rp, const od_hal_spi_pins_t *pins)
     EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1,
            index, 0xFC, 0x38, 0xEF, 0xA3, 0x37);
 
+#if !OD_TEST_NORDIC
+    CASE("a full BG22 LIST includes the last slot digest");
+    CHECK(run(od_cmd_app_flash_list, &rp, od_span_make(NULL, 0u)) == OD_CMD_OK);
+    CHECK(s_reply_len == 3u + 8u * 6u && s_reply[2] == 8u &&
+          memcmp(&s_reply[s_reply_len - sizeof digest_bytes], digest_bytes, sizeof digest_bytes) == 0);
+#endif
+
     CASE("LIST reports zero for FREE with programmed digest bytes");
     header[4] = OD_SLOT_FREE;
     EXPECT(od_cmd_app_flash_list, operand, OD_CMD_OK, 0, 0x48, 1,
