@@ -38,3 +38,9 @@ binary_inputs:
     pullups: 0x01
     pulldowns: 0x00
     button_data_byte_index: 0
+buzzer:
+  - instance_number: 0x00
+    drive_pin: 7   # TIMER0 IO4 (the stock firmware's board record 0x7C)
+    enable_pin: 0xff
+    flags: 0x00
+    duty_percent: 0
