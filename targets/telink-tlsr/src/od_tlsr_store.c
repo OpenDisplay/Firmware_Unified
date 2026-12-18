@@ -4,6 +4,9 @@
 #include "od_tlsr_store.h"
 
 #include "od_config_store.h"
+#if OD_CAP_BLE_CLAIM_V2
+#include "od_factory_reset.h"
+#endif
 #include "od_hal_nvs.h"
 #include "od_hal_secret.h"
 #include "od_tlsr_flash.h"
@@ -32,6 +35,12 @@ static void wr32(uint8_t *p, uint32_t v)
  * with a destructive update. A volatile fallback MAC is also unsafe for
  * ownership. Keep the store unavailable until reboot in either case. */
 static bool s_blocked;
+static bool s_reset_blocked;
+
+void od_tlsr_store_block_reset(void)
+{
+    s_reset_blocked = true;
+}
 
 void od_tlsr_store_block(void)
 {
@@ -528,6 +537,10 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
     if (buf == NULL || (unsigned)id >= SECRET_IDS || !len || len > SECRET_CAP) {
         return OD_SECRET_IO;
     }
+#if OD_CAP_BLE_CLAIM_V2
+    /* A previously authorized reset may still advance its durable marker. */
+    if (id == OD_HAL_SECRET_MARKER && s_reset_blocked && !od_fr_pending(NULL)) return OD_SECRET_IO;
+#endif
     status = secret_snapshot(rec);
     if (status == OD_SECRET_OK) {
         uint8_t *slot = &rec[(unsigned)id * (1u + SECRET_CAP)];
@@ -584,7 +597,11 @@ static bool secret_store(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
+#if OD_CAP_BLE_CLAIM_V2
+    return od_hal_secret_put(id, buf, len) == OD_SECRET_OK;
+#else
     return buf != NULL && len != 0u && secret_store(id, buf, len);
+#endif
 }
 
 bool od_hal_secret_erase(enum od_hal_secret_id id)

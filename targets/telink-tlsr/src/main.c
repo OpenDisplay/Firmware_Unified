@@ -32,13 +32,19 @@ static void od_boot(void)
     od_tlsr_ota_reset();
 
     loaded = od_tlsr_config_load();
+#if OD_CAP_BLE_CLAIM_V2
+    /* An uncertain identity must fence SEC2 before it selects a boot state. */
+    od_tlsr_mac(mac);
+#endif
     od_security_boot(od_sec2_app_security(), loaded, false, &rep);
     (void)rep;
     (void)od_cfg_index_build();
     od_tlsr_display_init();
     od_tlsr_display_request_boot();
 
+#if !OD_CAP_BLE_CLAIM_V2
     od_tlsr_mac(mac);
+#endif
     od_tlsr_ble_init(mac);
 }
 

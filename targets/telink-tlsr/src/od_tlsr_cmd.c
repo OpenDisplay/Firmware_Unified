@@ -52,14 +52,14 @@ bool od_tlsr_config_load(void)
     if (rc != OD_CONFIG_STORE_OK) {
 #if OD_CAP_BLE_CLAIM_V2
         /* Only established absence permits a reset without checking NO_RESET_PATTERN. */
-        if (rc != OD_CONFIG_STORE_EMPTY) od_tlsr_store_block();
+        if (rc != OD_CONFIG_STORE_EMPTY) od_tlsr_store_block_reset();
 #endif
         return false;
     }
     s_cfg_loaded = od_config_parse(&s_cfg, od_span_make(s_work.assembler.buffer, len), &report) ==
                    OD_CFG_TLV_OK;
 #if OD_CAP_BLE_CLAIM_V2
-    if (!s_cfg_loaded) od_tlsr_store_block();
+    if (!s_cfg_loaded) od_tlsr_store_block_reset();
 #endif
     od_config_asm_reset(&s_work.assembler);
     return s_cfg_loaded;

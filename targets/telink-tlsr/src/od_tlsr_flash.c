@@ -7,26 +7,24 @@
 #include <string.h>
 
 /* Main-loop writers are synchronous, but the SDK can return on a WIP timeout.
- * Pin a supported B85 JEDEC ID for this boot. Repeated matching bad reads
+ * Match the full B85 MID used to select the unlock handler. Repeated matching bad reads
  * remain outside this diagnostic fault model. */
 bool od_tlsr_flash_idle(void)
 {
-    static uint32_t device;
     uint32_t mid;
 
     if (flash_read_status(FLASH_READ_STATUS_CMD_LOWBYTE) & 1u) return false;
-    /* The SDK adds a variant byte above the three JEDEC bytes. */
-    mid = flash_read_mid() & 0xffffffu;
+    mid = flash_read_mid();
     switch (mid) {
     case MID13325E: case MID134051: case MID136085: case MID1360C8: case MID1360EB:
     case MID14325E: case MID1460C8:
+    case MID0113325E: case MID0114325E: case MID011460C8:
         break;
     default:
         return false;
     }
-    if ((device && mid != device) || mid != (flash_read_mid() & 0xffffffu) ||
+    if (mid != blc_flash_mid || mid != flash_read_mid() ||
         (flash_read_status(FLASH_READ_STATUS_CMD_LOWBYTE) & 1u)) return false;
-    device = mid;
     return true;
 }
 
@@ -69,7 +67,7 @@ bool od_tlsr_flash_writable(uint32_t addr, uint32_t len)
 static bool unlock_once(void)
 {
 #if OD_CAP_BLE_CLAIM_V2
-    if (!od_tlsr_flash_idle()) return false;
+    if (blc_flashProt.init_err || !od_tlsr_flash_idle()) return false;
 #endif
     if (!s_unlocked) {
         flash_unlock();

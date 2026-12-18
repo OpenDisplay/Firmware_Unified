@@ -7,6 +7,7 @@
 #define OD_TLSR_SDK_H
 enum {
     FLASH_READ_STATUS_CMD_LOWBYTE = 5,
+    MID0113325E = 0x0113325e, MID0114325E = 0x0114325e, MID011460C8 = 0x011460c8,
     MID13325E = 0x13325e, MID134051 = 0x134051, MID136085 = 0x136085,
     MID1360C8 = 0x1360c8, MID1360EB = 0x1360eb, MID14325E = 0x14325e, MID1460C8 = 0x1460c8
 };
@@ -16,10 +17,12 @@ static int failures;
 static uint8_t flash[OD_TLSR_MAC_ADDR + 6];
 static unsigned mid = MID136085, busy, reads, mismatch, writes, timeout, drop, torn;
 static int no_data, alternate;
+static unsigned blc_flash_mid, unlocks;
+static struct { unsigned init_err; } blc_flashProt;
 
 static unsigned flash_read_mid(void)
 {
-    if (alternate) mid = mid == MID136085 ? MID1360EB : MID136085;
+    if (alternate) mid ^= 0x01000000;
     return mid;
 }
 
@@ -36,7 +39,7 @@ static void flash_read_data(unsigned addr, unsigned n, uint8_t *buf)
     if (++reads == mismatch) buf[0] ^= 1;
 }
 
-static void flash_unlock(void) {}
+static void flash_unlock(void) { ++unlocks; }
 
 static void flash_erase_sector(unsigned addr)
 {
@@ -65,7 +68,7 @@ bool od_tlsr_flash_supply_ok(void) { return true; }
 static void reset(void)
 {
     memset(flash, 0xff, sizeof flash);
-    s_blocked = false;
+    s_blocked = s_reset_blocked = false;
     busy = reads = mismatch = writes = timeout = drop = torn = 0;
 }
 
@@ -74,6 +77,7 @@ static uint8_t key[28] = {1}, newer[28] = {2}, got[28], mac[6] = {3};
 #define put(k) od_hal_secret_put(OD_HAL_SECRET_KEY, k, sizeof key)
 
 #include "od_config.h"
+#include "od_sec2.h"
 #include "od_tlsr_target.h"
 
 static uint8_t uid[16];
@@ -95,6 +99,7 @@ void od_tlsr_mac_app_save(const uint8_t in[6]) { (void)od_tlsr_store_mac_write(i
 
 static void boot_identity(void)
 {
+    struct od_sec2_records records;
     reset();
     CHECK(od_tlsr_store_mac_write(mac));
     CHECK(od_tlsr_mac_read(got) && memcmp(got, mac, 6) == 0);
@@ -103,6 +108,7 @@ static void boot_identity(void)
         unstable = fault == 0;
         mismatch = unstable ? 0 : reads + 1;
         if (!od_tlsr_mac_read(got)) od_tlsr_store_block();
+        CHECK(!od_sec2_owner_read(&records));
         CHECK(put(key) == OD_SECRET_IO && writes == 0);
         s_blocked = false;
         CHECK(od_tlsr_store_mac_read(got) && memcmp(got, mac, 6) == 0);
@@ -124,33 +130,56 @@ static void boot_config(void)
     memcpy(blob + 5, &sec, sizeof sec);
     CHECK(od_config_store_save(work, sizeof work, blob, sizeof blob) == OD_CONFIG_STORE_OK);
     CHECK(od_tlsr_config_load() && od_tlsr_config()->security.flags == sec.flags);
-    CHECK(put(key) == OD_SECRET_OK);
-    writes = 0;
-    mismatch = reads + 1;
+    struct od_sec2_records records;
+    struct od_sec2_key_rec owner = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 7, .key = {1} };
+    struct od_sec2_state_rec state = { .key_gen = 7, .short_boots = 5 };
+    struct od_fr_marker marker = { .stage = OD_FR_STAGE_SCRUB };
+    uint8_t encoded[OD_FR_OS2R_LEN];
+    od_fr_marker_encode(&marker, encoded);
+    od_sec2_os2k_encode(&owner, records.key);
+    od_sec2_os2s_encode(&state, records.state);
+    CHECK(put(records.key) == OD_SECRET_OK);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_STATE, records.state, sizeof records.state));
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        s_reset_blocked = false;
+        if (attempt) CHECK(od_config_store_save(work, sizeof work, blob, 1) == OD_CONFIG_STORE_OK);
+        else mismatch = reads + 1;
+        writes = 0;
+        CHECK(!od_tlsr_config_load());
+        CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded) && writes == 0);
+        CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK &&
+              records.state_status == OD_SECRET_OK);
+        CHECK(od_sec2_evaluate(&records, NULL, false, &owner).state == OD_SEC2_CLAIMED);
+        CHECK(od_sec2_os2k_decode(records.key, &owner) && owner.gen == 7);
+        CHECK(od_sec2_os2s_decode(records.state, &state) && state.short_boots == 5);
+        if (!attempt) CHECK(od_tlsr_config_load());
+    }
+    s_reset_blocked = false;
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
     CHECK(!od_tlsr_config_load());
-    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, key, 12) && writes == 0);
-    CHECK(!od_hal_secret_erase(OD_HAL_SECRET_KEY) && writes == 0);
-    s_blocked = false;
-    CHECK(od_tlsr_config_load() && lookup() == OD_SECRET_OK);
-    CHECK(od_config_store_save(work, sizeof work, blob, 1) == OD_CONFIG_STORE_OK);
-    CHECK(!od_tlsr_config_load() && !od_hal_secret_idle());
+    marker.stage = OD_FR_STAGE_DRAW;
+    od_fr_marker_encode(&marker, encoded);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
 }
 
 static void evidence(void)
 {
     reset();
-    mid = 0xffffff;
+    blc_flash_mid = mid = 0xffffff;
     CHECK(!od_hal_secret_idle());
+    blc_flash_mid = MID0113325E;
+    mid = MID13325E;
     alternate = 1;
     CHECK(!od_hal_secret_idle());
     alternate = 0;
-    mid = 0x0113325e;
+    CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
+    mid = MID0113325E;
     CHECK(od_hal_secret_idle());
-    mid = MID13325E;
+    blc_flashProt.init_err = 1;
+    CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
+    blc_flashProt.init_err = 0;
+    blc_flash_mid = mid = MID13325E;
     CHECK(od_hal_secret_idle());
-    mid = MID1360EB;
-    CHECK(!od_hal_secret_idle());
-    mid = MID13325E;
     busy = 1;
     CHECK(put(key) == OD_SECRET_IO && !writes);
     busy = 0;
