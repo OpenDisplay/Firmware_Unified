@@ -132,6 +132,7 @@ static void restore(void)
  * repair failures, so check both the HAL and the controller as well. */
 static bool recover(void)
 {
+  guard();
   if (nvm3_defaultHandle->hasBeenOpened) {
     (void)nvm3_deinitDefault();
   }
@@ -186,8 +187,7 @@ static bool ready(bool marker_read)
     return false;
   }
   CORE_ENTER_CRITICAL();
-  bool ok = fault ? recover() : od_hal_secret_idle() &&
-            (nvm3_defaultHandle->hasBeenOpened || nvm3_initDefault() == SL_STATUS_OK);
+  bool ok = (fault || !nvm3_defaultHandle->hasBeenOpened) ? recover() : od_hal_secret_idle();
   CORE_EXIT_CRITICAL();
   return ok;
 #else

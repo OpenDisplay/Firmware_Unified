@@ -195,6 +195,24 @@ int main(void)
         CHECK(pages[words] == nvm3_PageStateGood);
     }
     nvm3_fake_delete_status = SL_STATUS_OK;
+
+    /* A closed handle needs the same repair checks even when no
+     * ownership operation has failed since the last successful scan. */
+    CHECK(nvm3_deinitDefault() == SL_STATUS_OK);
+    pages[words] = nvm3_PageStateGoodEip;
+    nvm3_fake_fault = ERASE_TIMEOUT;
+    struct od_sec2_records reopened;
+    CHECK(od_sec2_owner_read(&reopened) && reopened.key_status == OD_SECRET_IO);
+    CHECK(reopened.state_status == OD_SECRET_IO && !nvm3_defaultHandle->hasBeenOpened);
+    CHECK(!nvm3_fake_after_fault && !od_hal_secret_idle());
+    CHECK(nvm3_initDefault() != SL_STATUS_OK);
+    CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_IO);
+    nvm3_fake_msc = 0;
+    CHECK(od_sec2_owner_read(&reopened) && reopened.key_status == OD_SECRET_OK);
+    CHECK(reopened.key[0] == 2 && reopened.state_status == OD_SECRET_OK);
+    CHECK(pages[words] == nvm3_PageStateGood);
+    sibling_retry(0x40000u);
+
     nvm3_fake_after_write = MSC_STATUS_BUSY;
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_UNCERTAIN);
     nvm3_fake_msc = nvm3_fake_after_write = 0;
