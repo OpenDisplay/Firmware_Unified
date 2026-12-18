@@ -8,6 +8,7 @@
 #include <string.h>
 
 static uint64_t now = UINT32_MAX - 500u;
+static bool writable = true, supply_ok = true;
 static bool reserved, marked, stuck, aux, aux_input;
 static unsigned writes, clocks, rail;
 static struct od_config cfg;
@@ -16,6 +17,8 @@ static uint32_t size;
 
 uint64_t od_claim_app_now_ms(void) { return now; }
 uint32_t od_hal_uptime_ms(void) { return (uint32_t)now; }
+bool od_tlsr_flash_write_ready(void) { return writable; }
+bool od_tlsr_flash_supply_ok(void) { return supply_ok; }
 bool od_tlsr_ble_claim_reserved(void) { return reserved; }
 bool od_tlsr_config_loaded(void) { return true; }
 const struct od_config *od_tlsr_config(void) { return &cfg; }
@@ -108,6 +111,12 @@ int main(void)
     drive(29070);
     CHECK(!inspect().drawable);
     drive(29069);
+    writable = false;
+    CHECK(inspect().busy && !writes);
+    writable = true;
+    supply_ok = false;
+    CHECK(inspect().busy && !rail);
+    supply_ok = true;
     CHECK(inspect().drawable);
     drive(1);
     d->aux_pin_1 = 7;
@@ -203,6 +212,7 @@ int main(void)
     od_tlsr_display_request_boot();
     CHECK(inspect().busy);
     reserved = true;
+    writable = supply_ok = false;
     CHECK(inspect().drawable);
     return OD_CHECK_REPORT("tlsr_claim_panel");
 }

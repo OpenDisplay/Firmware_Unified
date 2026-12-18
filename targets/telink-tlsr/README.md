@@ -8,9 +8,9 @@ it runs on one tag, OD05B911 (docs/HARDWARE_VERIFICATION_CHECKLIST.md has what w
 there). What it does today:
 
 - advertises the OpenDisplay MSD and the 0x2446 service;
-- runs the shared command, config and SEC2 stack, with claim mode: the power-cycle gestures
-  (two quick cycles: claim; five: factory reset), the setup-family screens (SETUP / CODE /
-  RESET) through the boot-screen path, and the 0x27 reset pin;
+- runs the shared command, config and SEC2 stack with factory reset by five quick
+  power cycles or the 0x27 reset pin. With R13 enabled, send BLE claim START directly
+  to an eligible unclaimed tag and enter the code shown on its display;
 - stores config and secrets in flash, safely across power loss;
 - carries an updater that can install another sealed Telink image, including the legacy firmware.
 
@@ -31,7 +31,7 @@ config read, OTA step or raw SPI session is open, and no boot screen is pending;
 it off until the loop drains again. While advertising the sleep is deep retention: the first
 32 KB of SRAM survives and main() runs again on the wake. `tools/retention_link.py` derives the
 link script from the SDK's so that every static lives in that bank (the build fails if it
-outgrows 32 KB; 688 B are left). Connections use plain suspend. Retention starts 60 s after a
+outgrows 32 KB). Connections use plain suspend. Retention starts 60 s after a
 boot and only if there has been no unplanned reset since power was applied, so a fault in the
 wake path leaves the tag in suspend-only operation, still updatable. Advertising runs at
 1000 ms, and at 20-30 ms for 3 s after boot, a disconnect or an `od_adv_app_boost()` caller, as
@@ -50,7 +50,7 @@ with `-DOD_TLSR_BRINGUP=ON` (the fault-test build turns it on): on an unclaimed 
 pins without authentication. The GPIO sub-op sets and reads any pin from PA0..PD7 except PA7, with or without a raw session open; a mode holds until the firmware
 next drives that pin, or until the first deep-retention sleep (disconnected, 60 s after boot).
 
-There is no LED. The setup-family screens and the key-state redraw are not wired to the panel.
+There is no LED. R13 claiming requires a configured panel that can display and clear the code.
 
 ### Pins and rail
 
@@ -72,6 +72,12 @@ with PB7 alone.
 ```bash
 TC32_DIR=/path/to/tc32 TELINK_SDK_DIR=/path/to/tc_ble_single_sdk targets/telink-tlsr/build.sh
 ```
+
+Pass `-DOD_CAP_BLE_CLAIM_V2=ON` to `build.sh` to enable R13 BLE claiming. Fresh builds
+default to OFF. CMake remembers the choice in each build directory. Pass
+`-DOD_CAP_BLE_CLAIM_V2=OFF` to disable new claims while retaining login and recovery
+for installed owners. The enabled image must fit in 182272 bytes after sealing.
+Entropy, flash reliability, power management and display timing still need hardware qualification.
 
 Output: `targets/telink-tlsr/build/opendisplay_tlsr.bin`, a sealed image. The build:
 

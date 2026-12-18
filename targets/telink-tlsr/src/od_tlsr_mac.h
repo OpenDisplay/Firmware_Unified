@@ -56,7 +56,7 @@ static inline bool od_tlsr_mac_read(unsigned char mac[6])
     static const unsigned char blank[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     unsigned char uid[16], again[16];
 
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     bool stable = false;
     if (!od_tlsr_flash_idle()) goto temporary;
     memset(uid, 0, sizeof uid);
@@ -64,7 +64,7 @@ static inline bool od_tlsr_mac_read(unsigned char mac[6])
 #endif
     flash_read_uid(OD_TLSR_FLASH_CMD_READ_UID, uid);
     flash_read_uid(OD_TLSR_FLASH_CMD_READ_UID, again);
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     if (!od_tlsr_flash_idle() || memcmp(uid, again, sizeof uid) != 0) goto temporary;
     if (od_tlsr_uid_valid(uid)) {
 #else
@@ -73,7 +73,7 @@ static inline bool od_tlsr_mac_read(unsigned char mac[6])
         od_tlsr_mac_from_uid(uid, mac);
         return true;
     }
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     if (!od_tlsr_flash_checked(OD_TLSR_MAC_ADDR, mac, 6u)) goto temporary;
 #else
     od_tlsr_flash_read(OD_TLSR_MAC_ADDR, mac, 6u);
@@ -84,7 +84,7 @@ static inline bool od_tlsr_mac_read(unsigned char mac[6])
     if (od_tlsr_mac_app_load(mac)) {
         return true;
     }
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     stable = true;
 temporary:
 #endif
@@ -92,7 +92,7 @@ temporary:
     mac[3] = 0x38u;
     mac[4] = 0xC1u;
     mac[5] = 0xA4u;
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     if (!stable) return false;
 #endif
     od_tlsr_mac_app_save(mac);

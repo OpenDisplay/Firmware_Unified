@@ -24,8 +24,9 @@ bool od_tlsr_flash_program(uint32_t addr, const uint8_t *data, uint32_t len);
 /* Read any address, including the read-only sectors. */
 void od_tlsr_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
 
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
 bool od_tlsr_flash_idle(void);
+bool od_tlsr_flash_write_ready(void);
 bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len);
 #endif
 

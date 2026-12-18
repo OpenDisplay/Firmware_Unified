@@ -4,7 +4,7 @@
 #include "od_tlsr_store.h"
 
 #include "od_config_store.h"
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
 #include "od_factory_reset.h"
 #endif
 #include "od_hal_nvs.h"
@@ -30,7 +30,7 @@ static void wr32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
 /* Boolean reset consumers can mistake I/O failure for absence and proceed
  * with a destructive update. A volatile fallback MAC is also unsafe for
  * ownership. Keep the store unavailable until reboot in either case. */
@@ -318,7 +318,7 @@ int od_tlsr_store_purge(struct od_tlsr_store *s)
 int od_tlsr_store_len(struct od_tlsr_store *s, uint32_t *len)
 {
     *len = 0u;
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     if (!scan(s)) return -2;
 #else
     scan(s);
@@ -340,7 +340,7 @@ int od_tlsr_store_read(struct od_tlsr_store *s, uint32_t off, void *buf, uint32_
     if (off > have || len > have - off) {
         return -3;
     }
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     return od_tlsr_flash_checked(s->bank[s->cur] + OD_TLSR_STORE_HDR + off, buf, len) ? 0 : -2;
 #else
     od_tlsr_flash_read(s->bank[s->cur] + OD_TLSR_STORE_HDR + off, (uint8_t *)buf, len);
@@ -414,7 +414,7 @@ static struct od_tlsr_store s_sec = {
     { OD_TLSR_SEC_BANK_A, OD_TLSR_SEC_BANK_B }, OD_TLSR_SEC_BANK_SIZE, false, -1, 0u, 0u
 };
 
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
 static enum od_secret_status secret_snapshot(uint8_t rec[SECRET_REC_MAC])
 {
     memset(rec, 0, SECRET_REC_MAC);
@@ -456,7 +456,7 @@ static bool secret_save(const uint8_t rec[SECRET_REC_MAC])
     return od_tlsr_store_write(&s_sec, rec, len) == 0;
 }
 
-#if !OD_CAP_BLE_CLAIM_V2
+#if !OD_CAP_BLE_CLAIM
 /* A status-less flash read cannot distinguish an erased or torn bank from
  * a failed read hiding a newer publication. Only two intact generations
  * establish which combined record may be read or replaced. */
@@ -537,7 +537,7 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
     if (buf == NULL || (unsigned)id >= SECRET_IDS || !len || len > SECRET_CAP) {
         return OD_SECRET_IO;
     }
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     /* A previously authorized reset may still advance its durable marker. */
     if (id == OD_HAL_SECRET_MARKER && s_reset_blocked && !od_fr_pending(NULL)) return OD_SECRET_IO;
 #endif
@@ -555,7 +555,7 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     enum od_secret_status status = od_hal_secret_lookup(id, buf, len);
     if (status == OD_SECRET_IO && (unsigned)id < SECRET_IDS) s_blocked = true;
     return status == OD_SECRET_OK;
@@ -597,7 +597,7 @@ static bool secret_store(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 
 bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
 {
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     return od_hal_secret_put(id, buf, len) == OD_SECRET_OK;
 #else
     return buf != NULL && len != 0u && secret_store(id, buf, len);
@@ -612,7 +612,7 @@ bool od_hal_secret_erase(enum od_hal_secret_id id)
 static bool mac_load(uint8_t rec[SECRET_REC_MAC])
 {
     bool loaded = secret_load(rec);
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     if (!loaded) s_blocked = true;
 #endif
     return loaded;
@@ -638,7 +638,7 @@ bool od_tlsr_store_mac_write(const uint8_t mac[6])
     if (rec[SECRET_REC] == 6u && memcmp(&rec[SECRET_REC + 1u], mac, 6u) == 0) {
         return true;
     }
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     /* A failed fallback lookup must never replace a retained identity. */
     if (rec[SECRET_REC] != 0u) {
         s_blocked = true;
@@ -648,7 +648,7 @@ bool od_tlsr_store_mac_write(const uint8_t mac[6])
     rec[SECRET_REC] = 6u;
     memcpy(&rec[SECRET_REC + 1u], mac, 6u);
     bool saved = secret_save(rec);
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     if (!saved) s_blocked = true;
 #endif
     return saved;
@@ -656,7 +656,7 @@ bool od_tlsr_store_mac_write(const uint8_t mac[6])
 
 int od_tlsr_store_purge_all(void)
 {
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     uint8_t rec[SECRET_REC_MAC];
     if (!secret_load(rec)) return -2;
     secret_clear(rec);

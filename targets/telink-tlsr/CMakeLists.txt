@@ -118,7 +118,14 @@ target_include_directories(tlsr_sdk PRIVATE ${SDK_INCLUDES})
 target_compile_options(tlsr_sdk PRIVATE ${TC32_CFLAGS} -fpack-struct -w)
 
 # ---- OpenDisplay: shared tiers + this target ----
+# Recovery for installed owners stays enabled even when enrollment is off.
+set(OD_CAP_BLE_CLAIM_V2 OFF CACHE BOOL "Enable R13 BLE claiming")
+list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+if(NOT OD_CAP_BLE_CLAIM_V2)
+  list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_CRYPTO_SOURCES})
+endif()
 set(OD_TLSR_SHARED_SOURCES
+    ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     ${OD_SHARED_SOURCES_PURE}
     ${OD_SHARED_SOURCES_HAL_NVS}
     ${OD_SHARED_SOURCES_HAL_CRYPTO}
@@ -163,11 +170,22 @@ set(OD_DEFS ${OD_PROFILE_TELINK}
 set(OD_FORCE_INCLUDE -include "${CMAKE_CURRENT_LIST_DIR}/libc/include/od_tlsr_compat.h")
 
 add_library(od_shared OBJECT ${OD_TLSR_SHARED_SOURCES})
+od_ble_claim_profile(od_shared)
+target_include_directories(od_shared PRIVATE "${OD_BEARSSL_DIR}/inc" "${OD_BEARSSL_DIR}/src")
 target_compile_definitions(od_shared PRIVATE ${OD_DEFS})
 target_include_directories(od_shared PRIVATE "${CMAKE_CURRENT_LIST_DIR}/libc/include" ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_shared PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wall -Wno-unused-function)
+if(OD_CAP_BLE_CLAIM_V2)
+  target_sources(od_shared PRIVATE ${OD_CLAIM_PANEL_SOURCES})
+  # Raw SPI plus claiming needs the smaller boot renderer. Suppress the
+  # TC32 switch helpers there and retain -O2 elsewhere (libc/od_rt.c).
+  target_compile_options(od_shared PRIVATE -fno-inline-small-functions)
+  set_source_files_properties(${OD_SHARED_SOURCES_APP_BOOT}
+      PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
+endif()
 
 add_library(od_tlsr OBJECT ${OD_TLSR_TARGET_SOURCES})
+od_ble_claim_profile(od_tlsr)
 target_compile_definitions(od_tlsr PRIVATE ${OD_DEFS} ${SDK_DEFS})
 target_include_directories(od_tlsr PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/p256-m" "${OD_BEARSSL_DIR}/inc"
@@ -243,10 +261,14 @@ if(OD_TLSR_PMTEST)
 endif()
 
 foreach(img ${OD_TLSR_IMAGES})
+  set(seal seal)
+  if(OD_CAP_BLE_CLAIM_V2 AND img STREQUAL "opendisplay_tlsr")
+    set(seal seal-claim)
+  endif()
   add_custom_command(TARGET ${img}.elf POST_BUILD
       COMMAND ${CMAKE_OBJCOPY} -O binary ${img}.elf ${img}.raw
       COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_CURRENT_LIST_DIR}/tools/tlsr_image.py"
-              seal ${img}.raw ${img}.bin
+              ${seal} ${img}.raw ${img}.bin
       COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_CURRENT_LIST_DIR}/tools/check_ram_install.py"
               --objdump "${TC32_DIR}/bin/tc32-elf-objdump" --elf ${img}.elf
               --map ${img}.elf.map

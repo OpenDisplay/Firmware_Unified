@@ -10,6 +10,7 @@
  * 0x27 reset pin. */
 #include "od_tlsr_sdk.h"
 
+#include "od_tlsr_flash.h"
 #include "od_tlsr_pins.h"
 #include "od_tlsr_target.h"
 
@@ -958,9 +959,10 @@ uint32_t od_xfer_app_now_ms(void)
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
     const struct od_config *c = config();
-    /* A queued redraw defers admission but must not block the owner restoring the glass. */
+    /* Admission requires a writable store. Cleanup must still restore the glass. */
     *busy = s_spi_raw_open || s_claim_screen || od_display_active() ||
-            (s_boot_pending && !od_tlsr_ble_claim_reserved());
+            (!od_tlsr_ble_claim_reserved() &&
+             (s_boot_pending || !od_tlsr_flash_write_ready() || !od_tlsr_flash_supply_ok()));
     *native = false;
     bufs->row = NULL;
     if (!c || !c->display_count) return c;

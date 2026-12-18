@@ -3,7 +3,7 @@
 #include "od_tlsr_flash.h"
 #include "od_tlsr_layout.h"
 
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
 #include <string.h>
 
 /* Main-loop writers are synchronous, but the SDK can return on a WIP timeout.
@@ -26,6 +26,11 @@ bool od_tlsr_flash_idle(void)
     if (mid != blc_flash_mid || mid != flash_read_mid() ||
         (flash_read_status(FLASH_READ_STATUS_CMD_LOWBYTE) & 1u)) return false;
     return true;
+}
+
+bool od_tlsr_flash_write_ready(void)
+{
+    return !blc_flashProt.init_err && od_tlsr_flash_idle();
 }
 
 bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len)
@@ -66,12 +71,12 @@ bool od_tlsr_flash_writable(uint32_t addr, uint32_t len)
  * set; an erase under it fails silently. Clear it once, on the first write this boot. */
 static bool unlock_once(void)
 {
-#if OD_CAP_BLE_CLAIM_V2
-    if (blc_flashProt.init_err || !od_tlsr_flash_idle()) return false;
+#if OD_CAP_BLE_CLAIM
+    if (!od_tlsr_flash_write_ready()) return false;
 #endif
     if (!s_unlocked) {
         flash_unlock();
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
         if (!od_tlsr_flash_idle()) return false;
 #endif
         s_unlocked = true;
@@ -86,7 +91,7 @@ bool od_tlsr_flash_erase(uint32_t addr)
     }
     if (!unlock_once()) return false;
     flash_erase_sector(addr);
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     return od_tlsr_flash_idle();
 #else
     return true;
@@ -99,7 +104,7 @@ bool od_tlsr_flash_program(uint32_t addr, const uint8_t *data, uint32_t len)
         return false;
     }
     if (!unlock_once()) return false;
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
     while (len) {
         uint32_t n = OD_TLSR_PAGE - (addr % OD_TLSR_PAGE);
         if (n > len) n = len;
