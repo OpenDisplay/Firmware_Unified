@@ -194,7 +194,7 @@ Project options exposed by the wrapper: `OD_ENABLE_RTT`, `OD_GENERATE_GBL_OTA`,
 R13 BLE claiming defaults to ON. To disable new claims while keeping owner
 login and storage recovery, run
 `cmake --preset project -B build-recovery -DOD_CAP_BLE_CLAIM_V2=OFF -DOD_ENABLE_RTT=OFF`
-in `cmake_gcc/`, then `cmake --build build-recovery --config base --target slc`.
+in `cmake_gcc/`, then `cmake --build build-recovery --config base --target opendisplay-bg22`.
 CMake caches the option. `build-and-flash.sh` forces it ON when configuring.
 Hardware qualification is pending.
 
