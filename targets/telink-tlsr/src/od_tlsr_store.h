@@ -42,7 +42,7 @@ int od_tlsr_store_purge(struct od_tlsr_store *s);
  * carries it only once one has been made, so on every other tag it is unchanged. */
 bool od_tlsr_store_mac_read(uint8_t mac[6]);
 bool od_tlsr_store_mac_write(const uint8_t mac[6]);
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM
 /* An unstable identity blocks ownership. Incomplete config evidence only
  * prevents a new reset from starting without its policy. */
 void od_tlsr_store_block(void);

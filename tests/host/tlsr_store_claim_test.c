@@ -175,12 +175,15 @@ static void evidence(void)
     CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
     mid = MID0113325E;
     CHECK(od_hal_secret_idle());
+    CHECK(od_tlsr_flash_write_ready());
     blc_flashProt.init_err = 1;
+    CHECK(!od_tlsr_flash_write_ready() && od_hal_secret_idle() && !unlocks);
     CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
     blc_flashProt.init_err = 0;
     blc_flash_mid = mid = MID13325E;
     CHECK(od_hal_secret_idle());
     busy = 1;
+    CHECK(!od_tlsr_flash_write_ready());
     CHECK(put(key) == OD_SECRET_IO && !writes);
     busy = 0;
     no_data = 1;
@@ -189,6 +192,11 @@ static void evidence(void)
     CHECK(lookup() == OD_SECRET_MISSING);
     CHECK(put(key) == OD_SECRET_OK);
     CHECK(s_sec.len == 99 && lookup() == OD_SECRET_OK && got[0] == 1);
+    blc_flashProt.init_err = 1;
+    struct od_sec2_records records;
+    CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK &&
+          !memcmp(records.key, key, sizeof key));
+    blc_flashProt.init_err = 0;
     struct od_tlsr_store stale = s_sec;
     CHECK(put(newer) == OD_SECRET_OK);
     s_sec = stale;
