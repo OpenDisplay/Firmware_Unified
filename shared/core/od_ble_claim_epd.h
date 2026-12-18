@@ -25,7 +25,19 @@ bool od_claim_app_power_up(const struct DisplayConfig *display);
 void od_claim_app_power_down(void);
 void od_claim_app_screen_lock(bool acquire);
 
-#if OD_CLAIM_TARGET_ROW
+struct od_claim_epd_guard {
+    uint64_t drain_until;
+    uint32_t drain_ms;
+};
+
+bool od_claim_epd_check(od_epd_t *epd, const struct DisplayConfig *d, uint8_t parts,
+                        unsigned settle_ms, uint32_t *drain_ms);
+bool od_claim_epd_isolated(od_epd_t *e, struct od_claim_epd_guard *guard, bool aborting,
+                           uint64_t deadline, bool *ok, uint64_t *completed);
+
+#if OD_CLAIM_TARGET_PANEL
+/* Poll rail settling before the executor takes over the bus. */
+int od_claim_app_power_poll(void);
 /* Render into the reserved screen workspace. Return the packed pitch or zero.
  * Gray4 appends its converted plane after that pitch. */
 unsigned od_claim_app_row(const struct DisplayConfig *d, enum od_bc_panel_job job,

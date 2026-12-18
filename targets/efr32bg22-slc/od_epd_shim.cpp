@@ -27,6 +27,21 @@ bool od_epd_shim_available(const struct DisplayConfig *d)
     return d != NULL && od_cfg_has_drive_data(d->instance_number, d->color_scheme);
 }
 
+static bool select_panel(uint8_t display_instance, uint8_t mode_index, uint8_t rotation_quarters)
+{
+    if (s_epd.setPanelType(display_instance) != BBEP_SUCCESS) {
+        od_log_warn("od_epd: no drive data for display %u", (unsigned)display_instance);
+        return false;
+    }
+    s_epd.setRotation((int)rotation_quarters * 90);
+    if (s_epd.selectModeIndex(mode_index) != BBEP_SUCCESS) {
+        od_log_warn("od_epd: mode %u not in config (have %u)",
+                    (unsigned)mode_index, (unsigned)s_epd.modeCount());
+        return false;
+    }
+    return true;
+}
+
 bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index,
                        uint8_t rotation_quarters,
                        uint8_t dc, uint8_t rst, uint8_t busy, uint8_t cs,
@@ -34,18 +49,8 @@ bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index,
 {
     set_in_pass(false);
 
-    if (s_epd.setPanelType(display_instance) != BBEP_SUCCESS) {
-        od_log_warn("od_epd: no drive data for display %u", (unsigned)display_instance);
-        return false;
-    }
-    s_epd.setRotation((int)rotation_quarters * 90);
+    if (!select_panel(display_instance, mode_index, rotation_quarters)) return false;
     s_epd.initIO(dc, rst, busy, cs, mosi, sck, 0u);
-
-    if (s_epd.selectModeIndex(mode_index) != BBEP_SUCCESS) {
-        od_log_warn("od_epd: mode %u not in config (have %u)",
-                    (unsigned)mode_index, (unsigned)s_epd.modeCount());
-        return false;
-    }
     if (s_epd.beginPass(0u) != BBEP_SUCCESS) {
         od_log_warn("od_epd: beginPass failed rc=%d", s_epd.lastRc());
         return false;
@@ -60,6 +65,10 @@ bool od_epd_shim_write(const uint8_t *data, uint32_t len)
         return false;
     }
     if (!s_epd.writeData(data, len)) {
+#if OD_EPD_WITH_ASYNC
+        /* The asynchronous owner keeps the config reserved through physical retirement. */
+        if (s_epd.selected()->phase) return false;
+#endif
         set_in_pass(false);
         return false;
     }
@@ -257,14 +266,18 @@ bool od_epd_shim_raw_reset(uint8_t hold_ms)
 od_epd_t *od_claim_app_select(const DisplayConfig *d)
 {
     if (s_in_pass || !od_epd_shim_available(d) ||
-        s_epd.setPanelType(d->instance_number) != BBEP_SUCCESS ||
-        s_epd.selectModeIndex(0) != BBEP_SUCCESS) return nullptr;
-    s_epd.setRotation((int)d->rotation * 90);
+        !select_panel(d->instance_number, 0, d->rotation)) return nullptr;
     return s_epd.selected();
 }
 
-void od_claim_bg22_init(const DisplayConfig *d)
+void od_claim_app_screen_lock(bool acquire)
+{
+    set_in_pass(acquire);
+}
+
+bool od_claim_app_power_up(const DisplayConfig *d)
 {
     s_epd.initIO(d->dc_pin, d->reset_pin, d->busy_pin, d->cs_pin, d->data_pin, d->clk_pin, 0);
+    return true;
 }
 #endif

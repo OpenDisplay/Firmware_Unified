@@ -579,7 +579,7 @@ add_test(NAME silabs_slot_draw COMMAND od_silabs_slot_draw_test)
 
 # BG22 live drive commands, transfer and panel adapter, with a recording rail and bus.
 add_executable(od_silabs_drive_mode_test
-    silabs_drive_mode_test.c od_log_test_stub.c ${OD_CLAIM_PANEL_SOURCES}
+    silabs_drive_mode_test.c od_log_test_stub.c ${OD_CLAIM_EPD_SOURCE}
     session_fake.c aes128.c
     ../../shared/core/od_cfg_index.c ../../shared/core/od_drive_rect.c
     ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c
@@ -594,7 +594,7 @@ add_executable(od_silabs_drive_mode_test
 target_include_directories(od_silabs_drive_mode_test PRIVATE
     fake_silabs ../../targets/efr32bg22-slc ../../third_party)
 target_compile_definitions(od_silabs_drive_mode_test PRIVATE OD_BG22_DIAG=0 OD_EPD_WITH_PIN_CHECK=1
-    OD_EPD_WITH_ASYNC=1)
+    OD_EPD_WITH_ASYNC=1 OD_CAP_BLE_CLAIM=1)
 target_compile_options(od_silabs_drive_mode_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto)
