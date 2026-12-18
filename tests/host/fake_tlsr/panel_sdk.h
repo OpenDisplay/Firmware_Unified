@@ -6,7 +6,7 @@ typedef unsigned GPIO_PullTypeDef;
 enum { AS_GPIO, PM_PIN_UP_DOWN_FLOAT, PM_PIN_PULLUP_10K, PM_PIN_PULLDOWN_100K,
        PM_PIN_PULLUP_1M, GPIO_GROUPB = 256, GPIO_GROUPC = 512 };
 #define gpio_set_func(p, f) ((void)(p))
-#define gpio_set_input_en(p, f) ((void)(p))
+void gpio_set_input_en(unsigned pin, unsigned on);
 void gpio_set_output_en(unsigned pin, unsigned on);
 #define gpio_setup_up_down_resistor(p, f) ((void)(f))
 #define analog_read(r) 0

@@ -8,7 +8,7 @@
 #include <string.h>
 
 static uint64_t now = UINT32_MAX - 500u;
-static bool reserved, marked, stuck, aux;
+static bool reserved, marked, stuck, aux, aux_input;
 static unsigned writes, clocks, rail;
 static struct od_config cfg;
 static uint8_t record[256];
@@ -22,7 +22,15 @@ const struct od_config *od_tlsr_config(void) { return &cfg; }
 void od_claim_mode_tick_count(void) {}
 void od_tlsr_hal_render_mark(bool on) { CHECK(marked != on); marked = on; }
 void sleep_us(uint32_t us) { now += us / 1000; }
-int gpio_read(unsigned pin) { CHECK(pin == od_tlsr_pin_sdk(8)); return !stuck; }
+int gpio_read(unsigned pin)
+{
+    CHECK(pin == od_tlsr_pin_sdk(8) || pin == od_tlsr_pin_sdk(10));
+    return !stuck;
+}
+void gpio_set_input_en(unsigned pin, unsigned on)
+{
+    if (pin == od_tlsr_pin_sdk(10)) aux_input = on;
+}
 void gpio_set_output_en(unsigned pin, unsigned on)
 {
     if (pin == od_tlsr_pin_sdk(10)) aux = on;
@@ -49,7 +57,7 @@ int od_hal_nvs_write(const void *p, uint32_t n)
     return OD_HAL_NVS_OK;
 }
 
-static void drive(unsigned delay)
+static void drive_escape(unsigned delay, uint8_t escape, uint8_t ref, uint8_t arg)
 {
     uint8_t payload[] = {
         0, 0, 1,
@@ -58,12 +66,17 @@ static void drive(unsigned delay)
         0, OD_PKT_DISPLAY_MODE, 55, 0,
         0, 0, 'f','u','l','l',0,0,0,0,0,0,0,0, 0xff, 1, 0, 0, OD_DRIVE_TEMP_ADVISORY,
         255,255,255,255,255,255,255,255, 0,0,0,0,0,0,0,0, 18,0,
-        0, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_AUX_1, 1,
+        0, escape, ref, arg,
         0, OD_EPD_ESC_DELAY, (uint8_t)delay, (uint8_t)(delay >> 8),
         1, 0x24, 0, 3, 1, 0x20, 0, 1, 0, 0,
         0, 0
     };
     CHECK(od_config_store_save(record, sizeof record, payload, sizeof payload) == OD_CONFIG_STORE_OK);
+}
+
+static void drive(unsigned delay)
+{
+    drive_escape(delay, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_AUX_1, 1);
 }
 
 static struct od_bc_snapshot inspect(void)
@@ -117,6 +130,26 @@ int main(void)
     cfg.system_config.pwr_pin = 9;
     CHECK(inspect().drawable && !writes);
 
+    CASE("input escapes on named outputs and auxiliary aliases");
+    const uint8_t refs[] = { OD_SEQ_PINREF_CLK, OD_SEQ_PINREF_CS, OD_SEQ_PINREF_DC,
+                             OD_SEQ_PINREF_RESET, OD_SEQ_PINREF_DATA };
+    const uint8_t pins[] = { d->clk_pin, d->cs_pin, d->dc_pin, d->reset_pin, d->data_pin };
+    for (unsigned i = 0; i < sizeof pins; ++i) {
+        d->aux_pin_1 = pins[i];
+        for (unsigned alias = 0; alias < 2; ++alias) {
+            uint8_t ref = alias ? OD_SEQ_PINREF_AUX_1 : refs[i];
+            drive_escape(1, OD_EPD_ESC_READ_SCRATCH, ref, 1);
+            CHECK(inspect().drawable == (pins[i] == d->data_pin));
+            drive_escape(1, OD_EPD_ESC_SET_PIN, ref, 2);
+            CHECK(!inspect().drawable);
+            drive_escape(1, OD_EPD_ESC_SET_PIN, ref, 1);
+            CHECK(inspect().drawable);
+        }
+    }
+    d->aux_pin_1 = 10;
+    drive(1);
+    CHECK(!writes);
+
     CASE("rail and pin polls across clock wrap");
     reserved = true;
     CHECK(!od_tlsr_display_idle());
@@ -151,6 +184,19 @@ int main(void)
     CHECK(!od_claim_app_panel_drain(3, OD_BC_RESTORE, true) && marked);
     now += 500;
     CHECK(od_claim_app_panel_drain(3, OD_BC_RESTORE, true) && !marked);
+    CASE("fixed rail cancellation retires auxiliary inputs and outputs");
+    stuck = false;
+    for (unsigned read = 0; read < 2; ++read) {
+        drive_escape(1000, read ? OD_EPD_ESC_READ_SCRATCH : OD_EPD_ESC_SET_PIN,
+                     OD_SEQ_PINREF_AUX_1, 1);
+        CHECK(od_claim_app_panel_start(4 + read, OD_BC_CLEAR, 0, now + 60000));
+        now += 100;
+        for (unsigned i = 0; i < 8 && !aux && !aux_input; ++i)
+            CHECK(!od_claim_app_panel_poll(4 + read, OD_BC_CLEAR, &ok, &at));
+        CHECK(read ? aux_input : aux);
+        CHECK(od_claim_app_panel_drain(4 + read, OD_BC_CLEAR, true));
+        CHECK(!aux && !aux_input && !marked);
+    }
     CHECK(!od_tlsr_display_idle());
     reserved = false;
     CHECK(od_tlsr_display_idle());

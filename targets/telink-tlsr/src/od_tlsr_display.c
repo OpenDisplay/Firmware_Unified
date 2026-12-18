@@ -143,6 +143,14 @@ static void epd_spi_write(const uint8_t *d, size_t n)
     }
 }
 
+/* The bus outputs stay driven on a fixed rail. Track only extra pins,
+ * including auxiliary references resolved by the configuration binding. */
+static void track_aux_pin(uint8_t pin)
+{
+    if (s_claim_screen && pin != s_clk && pin != s_mosi && pin != s_cs &&
+        pin != s_dc && pin != s_rst) s_claim_escape_pins |= 1u << pin;
+}
+
 /* Three-wire read: the controller drives the data line while D/C is high and SCK is clocked.
  * One CS frame per byte, sampled after the rising edge, as the legacy firmware v108 reads (0xa4f8). */
 static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
@@ -153,7 +161,7 @@ static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
     if (!pin_valid(pin) || !pin_valid(s_clk) || dst == NULL) {
         return false;
     }
-    if (s_claim_screen) s_claim_escape_pins |= 1u << pin;
+    track_aux_pin(pin);
     gpio_set_output_en(din, 0u);
     gpio_set_input_en(din, 1u);
     pin_set(s_dc, true);
@@ -257,7 +265,7 @@ static bool bus_pin_write(uint8_t pin, uint8_t level)
     if (!pin_valid(pin) || level > 2u) {
         return false;
     }
-    if (s_claim_screen) s_claim_escape_pins |= 1u << pin;
+    track_aux_pin(pin);
     if (level == 2u) {
         pin_in(pin, PM_PIN_UP_DOWN_FLOAT);
     } else {
@@ -269,12 +277,15 @@ static bool bus_pin_write(uint8_t pin, uint8_t level)
 #if OD_EPD_WITH_PIN_CHECK
 static bool bus_pin_supported(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin, uint8_t arg)
 {
-    (void)pins;
-    (void)escape;
-    (void)arg;
     const struct od_config *c = config();
-    return pin_valid(pin) && c && c->display_count && pin != c->system_config.pwr_pin &&
-           pin != c->displays[0].busy_pin;
+    if (!pin_valid(pin) || !c || !c->display_count || pin == c->system_config.pwr_pin ||
+        pin == c->displays[0].busy_pin) return false;
+
+    /* A read restores MOSI only. SET_PIN Hi-Z leaves the line as an input. */
+    if (escape == OD_EPD_ESC_SET_PIN && arg != 2u) return true;
+    if (pin == pins.data_pin) return escape == OD_EPD_ESC_READ_SCRATCH;
+    return pin != pins.clk_pin && pin != pins.cs_pin && pin != pins.dc_pin &&
+           pin != c->displays[0].reset_pin;
 }
 #endif
 
@@ -341,11 +352,11 @@ static void panel_power_down(void)
     if (c == NULL || d == NULL) {
         return;
     }
+    /* Escapes can leave auxiliary outputs driven when a pass is cancelled. */
+    for (unsigned pin = 0; s_claim_escape_pins; ++pin, s_claim_escape_pins >>= 1) {
+        if (s_claim_escape_pins & 1u) pin_park(pin);
+    }
     if (pin_valid(c->system_config.pwr_pin)) {
-        /* Escapes can leave auxiliary outputs driven when a pass is cancelled. */
-        for (unsigned pin = 0; s_claim_escape_pins; ++pin, s_claim_escape_pins >>= 1) {
-            if (s_claim_escape_pins & 1u) pin_park(pin);
-        }
         panel_pins_park(d);
         rail_set(c, false);
     } else {
