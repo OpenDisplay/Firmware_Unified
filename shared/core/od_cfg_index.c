@@ -231,29 +231,44 @@ static bool read_alt_entry(const struct cfg_source *source, const od_cfg_entry_t
 }
 #endif
 
-static bool default_drive_missing(const od_cfg_index_snapshot_t *index, const od_cfg_entry_t *entry,
-                                  enum od_cfg_lut_match lut_match)
+struct drive_key {
+    uint8_t type, instance, sub;
+};
+
+static struct drive_key drive_key(const od_cfg_entry_t *entry, enum od_cfg_lut_match lut_match)
 {
     const uint8_t disallowed_lut_bits = 0x70u |
         (lut_match == OD_CFG_LUT_MATCH_PLAIN_SLOT ? OD_LUT_SLOT_COMPRESSED : 0u);
-    uint8_t sub_mask;
+    struct drive_key key = {entry->type, entry->instance, entry->sub};
 
     switch (entry->type) {
-    case OD_PKT_DISPLAY_PANEL: sub_mask = 0u; break;
-    case OD_PKT_DISPLAY_MODE: sub_mask = 0xFFu; break;
+    case OD_PKT_DISPLAY_PANEL: key.sub = 0u; break;
+    case OD_PKT_DISPLAY_MODE: break;
     case OD_PKT_DISPLAY_LUT:
         if ((entry->sub & disallowed_lut_bits) != 0u) {
-            return false;
+            key.type = 0u;
         }
-        sub_mask = OD_LUT_SLOT_ID_MASK;
+        key.sub &= OD_LUT_SLOT_ID_MASK;
         break;
-    default: return false;
+    default: key.type = 0u; break;
+    }
+    return key;
+}
+
+static bool same_key(struct drive_key a, struct drive_key b)
+{
+    return a.type == b.type && a.instance == b.instance && a.sub == b.sub;
+}
+
+static bool default_drive_missing(const od_cfg_index_snapshot_t *index, const od_cfg_entry_t *entry,
+                                  enum od_cfg_lut_match lut_match)
+{
+    const struct drive_key key = drive_key(entry, lut_match);
+    if (key.type == 0u) {
+        return false;
     }
     for (unsigned i = 0; i < index->count; ++i) {
-        const od_cfg_entry_t *e = &index->entries[i];
-        if (e->type == entry->type && e->instance == entry->instance &&
-            (e->sub & sub_mask) == (entry->sub & sub_mask) &&
-            (e->type != OD_PKT_DISPLAY_LUT || (e->sub & disallowed_lut_bits) == 0u)) {
+        if (same_key(key, drive_key(&index->entries[i], lut_match))) {
             return false;
         }
     }
@@ -726,11 +741,85 @@ bool od_cfg_frame_evidence(const struct DisplayConfig *display, enum od_cfg_lut_
 #if OD_CAP_IMGSTORE
 struct cfg_generation {
     struct cfg_source source;
+#if OD_CAP_PANEL_CANDIDATES
     od_cfg_index_snapshot_t index;
+#else
+    /* Two generations stay live across NVS reads. Without alternates only the
+     * lookup keys and the last indexed offset are needed for coverage. */
+    struct drive_key keys[OD_CFG_INDEX_MAX];
+    uint16_t last;
+#endif
+    bool overflow;
+    bool required_dropped;
     uint16_t displays[OD_CONFIG_MAX_DISPLAYS];
     uint8_t instances[OD_CONFIG_MAX_DISPLAYS];
     od_cfg_entry_t panels[OD_CONFIG_MAX_DISPLAYS];
 };
+
+#if OD_CAP_PANEL_CANDIDATES
+static bool walk_generation(struct cfg_generation *gen, enum od_cfg_lut_match lut_match)
+{
+    od_cfg_index_inspection_t inspection = {0};
+    if (walk_index(&gen->source, &gen->index, 0u, NULL, lut_match, &inspection, gen->displays) !=
+        OD_CFG_WALK_COMPLETE) {
+        return false;
+    }
+    gen->overflow = inspection.overflow;
+    gen->required_dropped = inspection.any_drive_dropped;
+    return true;
+}
+#else
+static bool missing_key(const struct cfg_generation *gen, const od_cfg_entry_t *entry,
+                        enum od_cfg_lut_match lut_match)
+{
+    const struct drive_key key = drive_key(entry, lut_match);
+    if (key.type == 0u) {
+        return false;
+    }
+    for (unsigned i = 0u; i < OD_CFG_INDEX_MAX; ++i) {
+        if (same_key(key, gen->keys[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool walk_generation(struct cfg_generation *gen, enum od_cfg_lut_match lut_match)
+{
+    unsigned count = 0u, displays = 0u;
+
+    if (gen->source.len < OD_CFG_TLV_HEADER_LEN + OD_CFG_TLV_CRC_LEN) {
+        return false;
+    }
+    const uint32_t end = gen->source.len - OD_CFG_TLV_CRC_LEN;
+    for (uint32_t off = OD_CFG_TLV_HEADER_LEN; off < end;) {
+        struct cfg_packet packet;
+        od_cfg_entry_t *entry = &packet.body;
+        if (next_packet(&gen->source, off, &packet) != OD_CFG_WALK_COMPLETE) {
+            return false;
+        }
+        off = (uint32_t)entry->offset + entry->len;
+        if (entry->type == OD_PKT_DISPLAY && entry->len == sizeof(struct DisplayConfig) &&
+            displays < OD_CONFIG_MAX_DISPLAYS) {
+            gen->displays[displays++] = entry->offset;
+        }
+        if (entry->len == 0u || !default_indexed_type(entry->type)) {
+            continue;
+        }
+        if (!read_entry_identity(&gen->source, entry)) {
+            return false;
+        }
+        if (count < OD_CFG_INDEX_MAX) {
+            gen->keys[count++] = drive_key(entry, lut_match);
+            gen->last = entry->offset;
+        } else {
+            gen->overflow = true;
+            gen->required_dropped |= missing_key(gen, entry, lut_match);
+        }
+    }
+    return true;
+}
+#endif
 
 enum cfg_coverage {
     CFG_NOT_DROPPED,
@@ -775,11 +864,17 @@ static bool read_packet_coverage(struct cfg_generation *gen, struct cfg_packet *
             }
         }
     }
+#if OD_CAP_PANEL_CANDIDATES
     if (gen->index.count == OD_CFG_INDEX_MAX &&
         entry->offset > gen->index.entries[OD_CFG_INDEX_MAX - 1u].offset) {
         *coverage = default_drive_missing(&gen->index, entry, lut_match) ?
                     CFG_REQUIRED_DROPPED : CFG_DROPPED;
     }
+#else
+    if (entry->offset > gen->last) {
+        *coverage = missing_key(gen, entry, lut_match) ? CFG_REQUIRED_DROPPED : CFG_DROPPED;
+    }
+#endif
     return true;
 }
 
@@ -822,8 +917,13 @@ static bool generation_frame_evidence(const struct cfg_generation *gen, unsigned
     if (!read_source(&gen->source, gen->displays[i], &display, sizeof display)) {
         return false;
     }
-    const od_cfg_entry_t *legacy = indexed_panel(&gen->index, display.instance_number);
     const od_cfg_entry_t *checked = &gen->panels[i];
+#if OD_CAP_PANEL_CANDIDATES
+    const od_cfg_entry_t *legacy = indexed_panel(&gen->index, display.instance_number);
+#else
+    /* The first panel found during the paired walk serves both views if it fit. */
+    const od_cfg_entry_t *legacy = checked->len != 0u && checked->offset <= gen->last ? checked : NULL;
+#endif
     return frame_evidence(&gen->source, &display, legacy, checked->len != 0u ? checked : NULL, out);
 }
 
@@ -844,25 +944,21 @@ static bool same_frame_identities(const struct cfg_generation *old, const struct
     return true;
 }
 
-static bool admit_overflow(struct cfg_generation *next, enum od_cfg_lut_match lut_match,
-                           bool required_dropped)
+static bool admit_overflow(struct cfg_generation *next, enum od_cfg_lut_match lut_match)
 {
     struct cfg_generation old = {0};
-    od_cfg_index_inspection_t inspection = {0};
 
     const enum od_cfg_walk_status status = open_committed(&old.source);
     if (status == OD_CFG_WALK_ABSENT) {
-        return !required_dropped;
+        return !next->required_dropped;
     }
-    if (status != OD_CFG_WALK_COMPLETE ||
-        walk_index(&old.source, &old.index, 0u, NULL, lut_match, &inspection, old.displays) !=
-            OD_CFG_WALK_COMPLETE) {
+    if (status != OD_CFG_WALK_COMPLETE || !walk_generation(&old, lut_match)) {
         return false;
     }
-    if (!inspection.overflow) {
-        return !required_dropped;
+    if (!old.overflow) {
+        return !next->required_dropped;
     }
-    if (inspection.any_drive_dropped && !required_dropped) {
+    if (old.required_dropped && !next->required_dropped) {
         return true;
     }
     if (!read_instances(&old) || !read_instances(next)) {
@@ -901,19 +997,21 @@ static bool admit_overflow(struct cfg_generation *next, enum od_cfg_lut_match lu
     return same_frame_identities(&old, next);
 }
 
+/* Keep the compact index off the caller's stack during the separate CMAC check. */
+#if !OD_CAP_PANEL_CANDIDATES && (defined(__GNUC__) || defined(__clang__))
+__attribute__((noinline))
+#endif
 bool od_cfg_index_admit(od_span_t payload, enum od_cfg_lut_match lut_match, uint32_t *generation)
 {
     if (generation == NULL || !od_span_valid(payload) || payload.n > OD_CONFIG_MAX_SIZE) {
         return false;
     }
     struct cfg_generation next = {.source = {.payload = payload, .len = (uint32_t)payload.n}};
-    od_cfg_index_inspection_t inspection = {0};
     const uint32_t before = od_config_store_generation();
 
     if ((before & 1u) != 0u ||
-        walk_index(&next.source, &next.index, 0u, NULL, lut_match, &inspection, next.displays) !=
-            OD_CFG_WALK_COMPLETE ||
-        (inspection.overflow && !admit_overflow(&next, lut_match, inspection.any_drive_dropped)) ||
+        !walk_generation(&next, lut_match) ||
+        (next.overflow && !admit_overflow(&next, lut_match)) ||
         before != od_config_store_generation()) {
         return false;
     }
