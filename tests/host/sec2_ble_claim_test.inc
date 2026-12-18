@@ -14,7 +14,7 @@ static void decode(uint8_t *out, size_t n, const char *hex)
 }
 static const struct od_bc_controller *reservation;
 bool od_xfer_active(void) { return false; }
-static unsigned scalar, code_count, rebases, closes;
+static unsigned scalar, code_count, restore_count, rebases, closes;
 static bool reset_pending, borrowed, fixed_key, hold_panel;
 static const struct vector *v;
 
@@ -65,6 +65,7 @@ bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uin
 {
     (void)code;
     if (job == OD_BC_CODE) ++code_count;
+    if (job == OD_BC_RESTORE) ++restore_count;
     return reservation && generation == reservation->generation && storage_time < deadline;
 }
 bool od_claim_app_panel_poll(uint64_t gen, enum od_bc_panel_job job, bool *ok, uint64_t *completed)

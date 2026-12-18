@@ -13,7 +13,7 @@ class SyntaxGate(unittest.TestCase):
     def test_tracked_scripts(self):
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
         jobs = yaml.safe_load(workflow.read_text())["jobs"]
-        self.assertCountEqual(jobs["gate"]["needs"], ["syntax", "targets"])
+        self.assertCountEqual(jobs["gate"]["needs"], ["syntax", "compatibility", "targets"])
         command = jobs["syntax"]["steps"][-1]["run"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
