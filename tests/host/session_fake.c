@@ -368,7 +368,7 @@ enum od_hal_crypto_status od_hal_crypto_ecdh_keygen(uint8_t pub[64])
 
     od_hal_crypto_ecdh_discard();
     if (f != OD_HAL_CRYPTO_OK) { return f; }
-#if OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM_V2 || defined(OD_TEST_REAL_SILABS_PIPE)
     extern bool claim_device_key(uint8_t pub[64], uint8_t private_key[32]);
     uint8_t scalar[32];
     if (claim_device_key(pub, scalar)) {
