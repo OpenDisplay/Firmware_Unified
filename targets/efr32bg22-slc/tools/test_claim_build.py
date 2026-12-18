@@ -21,7 +21,7 @@ class ClaimBuild(unittest.TestCase):
                                 [[ $1 == --build ]] || command cmake "$@" -B "$build"
                             }
                             build=$1
-                            source ../build-and-flash.sh --no-flash --no-artifacts --no-ota-image
+                            source ../build-and-flash.sh --cmake-dir "$PWD" --no-flash --no-artifacts --no-ota-image
                         """, "bash", tmp]
                     else:
                         args = command if value is None else command + [f"-DOD_CAP_BLE_CLAIM_V2={value}"]
