@@ -737,6 +737,54 @@ static void test_checked_index_full(void)
     CHECK(od_hal_nvs_erase() == OD_HAL_NVS_OK);
     CHECK(od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
     CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_PLAIN_SLOT, &generation));
+
+    CASE("overflow mode matching uses both the instance and all eight mode bits");
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, NULL, 0u);
+    for (unsigned i = 1; i < OD_CFG_INDEX_MAX; ++i) {
+        fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, "\x01\x83", 2u);
+    }
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, "\x01\x83", 2u);
+    const uint32_t prefix = c.n;
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, "\x01\x83", 2u);
+    fx_cfg_finish(&c);
+    CHECK(od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+    c.n = prefix;
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, "\x01\x03", 2u);
+    fx_cfg_finish(&c);
+    CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+    c.n = prefix;
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, "\x02\x83", 2u);
+    fx_cfg_finish(&c);
+    CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+
+    CASE("unchanged overflow retains both maps with a missing mode");
+    const struct DisplayConfig display = fx_display(1u, 400u, 300u, OD_COLOR_SCHEME_BWRY);
+    fx_cfg_begin(&c, 1u);
+    fx_cfg_legacy(&c, OD_PKT_DISPLAY, &display, sizeof display);
+    for (unsigned i = 1; i < OD_CFG_INDEX_MAX; ++i) {
+        fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, "\x00", 1u);
+    }
+    const uint32_t type = c.n + 1u;
+    fx_cfg_ext(&c, OD_PKT_ACTION_TABLE, "\x00", 1u);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, &panel, sizeof panel);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, "\x01", 1u);
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+    CHECK(od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+    CASE("unreadable overflow mode blocks admission without publishing a generation");
+    generation = UINT32_MAX;
+    fx_nvs_fail_offset = fx_nvs_len - OD_CFG_TLV_CRC_LEN - 1u;
+    fx_nvs_fail_length = 1u;
+    CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
+    CHECK(generation == UINT32_MAX);
+    fx_nvs_fail_offset = UINT32_MAX;
+
+    CASE("moving the panel into slot 32 changes only the legacy map");
+    c.b[type] = 0xC0u;
+    c.n -= OD_CFG_TLV_CRC_LEN;
+    fx_cfg_finish(&c);
+    CHECK(!od_cfg_index_admit(od_span_make(c.b, c.n), OD_CFG_LUT_MATCH_SLOT_ID, &generation));
 #endif
 }
 
