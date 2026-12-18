@@ -1602,13 +1602,15 @@ int od_epd_sleep(od_epd_t *e)
 }
 
 #if OD_EPD_WITH_ASYNC
-bool od_epd_async_timing(od_epd_t *e, uint32_t *mandatory_ms, uint32_t *drain_ms)
+bool od_epd_async_timing(od_epd_t *e, uint8_t parts, bool split,
+                         uint32_t *mandatory_ms, uint32_t *drain_ms)
 {
     uint32_t total = e->desc->busy_usable ? 0 : OD_EPD_RESET_SETTLE_MS;
     uint32_t longest = 0;
     for (unsigned sleep = 0; sleep < 2; ++sleep) {
         if (sleep && !e->desc->sleep_seq_len) break;
         if ((sleep ? prepare_sleep(e) : od_epd_check_pass(e, 0)) != OD_OK) return false;
+        unsigned markers = 0;
         const uint16_t len = sleep ? e->desc->sleep_seq_len : e->active.seq_len;
         for (uint16_t i = 0; i < len;) {
             step_t st;
@@ -1616,6 +1618,11 @@ bool od_epd_async_timing(od_epd_t *e, uint32_t *mandatory_ms, uint32_t *drain_ms
             i = (uint16_t)(i + st.size);
             if (st.n) continue;
             if (st.esc == OD_EPD_SEQ_END) break;
+            if (parts && (st.esc == OD_EPD_ESC_IMAGE || st.esc == OD_EPD_ESC_IMAGE_SLICE)) {
+                if (sleep || (st.esc == OD_EPD_ESC_IMAGE_SLICE) != split ||
+                    (split && (st.a[0] != markers || st.a[1] != parts))) return false;
+                ++markers;
+            }
             uint32_t wait = 0;
             if (st.esc == OD_EPD_ESC_DELAY)
                 wait = st.a[0] | ((uint32_t)st.a[1] << 8);
@@ -1625,6 +1632,7 @@ bool od_epd_async_timing(od_epd_t *e, uint32_t *mandatory_ms, uint32_t *drain_ms
             total += wait;
             if (wait > longest) longest = wait;
         }
+        if (parts && !sleep && markers != parts) return false;
     }
     *mandatory_ms = total;
     *drain_ms = e->desc->busy_usable ? 0 : longest;

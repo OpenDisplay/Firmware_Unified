@@ -151,7 +151,7 @@ static void bus_reset(uint32_t ms)
     fx_bus_fault = fx_reset_count == fault_reset;
 }
 
-enum { CLAIM_PLANE_BYTES = 9 * 9 };
+enum { CLAIM_PLANE_BYTES = 9 * 9, CLAIM_HALF_BYTES = 5 * 9 };
 static uint8_t claim_image[2 * CLAIM_PLANE_BYTES];
 static bool recording_claim;
 
@@ -164,7 +164,8 @@ static void bus_data(const uint8_t *data, size_t n)
 
 static void bus_cmd(uint8_t cmd)
 {
-    if (recording_claim && cmd == 0x26) CHECK(fx_data_bytes == CLAIM_PLANE_BYTES);
+    if (recording_claim && cmd == 0x26)
+        CHECK(fx_data_bytes == (config.displays[0].frame_split ? CLAIM_HALF_BYTES : CLAIM_PLANE_BYTES));
     fx_bus_cmd(cmd);
     if (cmd == fault_command) {
         fx_bus_fault = true;
@@ -485,7 +486,7 @@ static void test_lut_encoding_match(void)
     check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
 }
 
-static void claim_panel(uint8_t scheme)
+static void claim_panel(uint8_t scheme, bool split, uint16_t fixed_ms)
 {
     fx_cfg_t c;
     uint8_t panel[] = {
@@ -493,15 +494,34 @@ static void claim_panel(uint8_t scheme)
         1, 0x10, 0, OD_EPD_SEQ_END,
     };
     if (scheme == OD_COLOR_SCHEME_GRAY4) panel[1] |= OD_PANEL_FLAG_GRAY4_MAP;
+    if (fixed_ms) {
+        panel[1] = 0;
+        panel[5] = (uint8_t)fixed_ms;
+        panel[6] = (uint8_t)(fixed_ms >> 8);
+    }
     config.displays[0] = fx_display(0, 72, 9, scheme);
-    if (scheme == OD_COLOR_SCHEME_MONO) {
+    if (split) {
+        config.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
+        config.displays[0].frame_scan = OD_FRAME_SCAN_COLUMN_MAJOR;
+        config.displays[0].row_order = OD_ROW_ORDER_FOLD;
+        config.displays[0].part_width = 40;
+        config.displays[0].part_stride = 32;
+    } else if (scheme == OD_COLOR_SCHEME_MONO) {
         config.displays[0].frame_scan = OD_FRAME_SCAN_MIRROR_X;
         config.displays[0].plane_invert = OD_PLANE_INVERT_0;
     }
     fx_cfg_begin(&c, OD_CONFIG_VERSION);
     fx_cfg_legacy_head(&c, &config.displays[0]);
     fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
-    if (scheme == OD_COLOR_SCHEME_MONO) {
+    if (split) {
+        const uint8_t halves[sizeof(struct DisplayModeHead) + 18u] = {
+            [14] = 0xFF, [15] = 1, [19] = 0xFF, [20] = 0xFF, [35] = 18,
+            [37] = 1, 0x24, 0, OD_EPD_ESC_IMAGE_SLICE, 0, 2,
+                   1, 0x26, 0, OD_EPD_ESC_IMAGE_SLICE, 1, 2,
+                   1, 0x20, 0, OD_EPD_ESC_BUSY, 0, OD_EPD_SEQ_END,
+        };
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, halves, sizeof halves);
+    } else if (scheme == OD_COLOR_SCHEME_MONO) {
         mode(&c, 0, 0, 1, 0);
     } else {
         const uint8_t two_planes[sizeof(struct DisplayModeHead) + 14u] = {
@@ -523,9 +543,14 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
     CHECK(snapshot.drawable && !rail);
     recording_claim = true;
     busy_command = 0x20;
+    const uint32_t started = fx_clock_ms;
     CHECK(od_claim_app_panel_start(generation, job, job == OD_BC_CODE ? 1 : 0, fx_clock_ms + 10000));
     bool ok = false, done = false;
     uint64_t at;
+    CHECK(rail && fx_clock_ms == started && !fx_cmd_count && !fx_reset_count);
+    fx_clock_ms += 799;
+    CHECK(!od_claim_app_panel_poll(generation, job, &ok, &at));
+    CHECK(!fx_cmd_count && !fx_reset_count && !strcmp(fx_trace, "UP\n"));
     for (unsigned i = 0; i < 100 && !done && fx_busy_level; ++i) {
         unsigned bytes = fx_data_bytes;
         fx_clock_ms += 10;
@@ -533,8 +558,9 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
         CHECK(fx_data_bytes - bytes <= 9);
     }
     CHECK(!done && rail && !fx_busy_level && strstr(fx_trace, "C 20\n"));
-    const bool two = config.displays[0].color_scheme != OD_COLOR_SCHEME_MONO;
-    CHECK(fx_data_bytes == (two ? 2 : 1) * CLAIM_PLANE_BYTES);
+    const bool split = config.displays[0].frame_split != 0;
+    const bool two = split || config.displays[0].color_scheme != OD_COLOR_SCHEME_MONO;
+    CHECK(fx_data_bytes == (two ? 2 : 1) * (split ? CLAIM_HALF_BYTES : CLAIM_PLANE_BYTES));
     CHECK((strstr(fx_trace, "C 26\n") != NULL) == two);
     if (cancel) {
         CHECK(!od_claim_app_panel_drain(generation - 1, job, true));
@@ -561,7 +587,7 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
 static void test_claim_screen(void)
 {
     CASE("mirrored inverted clear, cancel during code refresh, complete neutral restoration");
-    claim_panel(OD_COLOR_SCHEME_MONO);
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
     claim_draw(1, OD_BC_CLEAR, false);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x9be58bd8);
     claim_draw(2, OD_BC_CODE, true);
@@ -570,16 +596,112 @@ static void test_claim_screen(void)
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0xc836f2e1);
 
     CASE("Gray4 maps black to 10 and white to 01, low plane first");
-    claim_panel(OD_COLOR_SCHEME_GRAY4);
+    claim_panel(OD_COLOR_SCHEME_GRAY4, false, 0);
     claim_draw(4, OD_BC_CODE, false);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x2939a458);
     CHECK(od_config_store_crc32(claim_image + CLAIM_PLANE_BYTES, CLAIM_PLANE_BYTES) == 0x0d86e576);
 
     CASE("the spot plane is blank after the black digits");
-    claim_panel(OD_COLOR_SCHEME_BWR);
+    claim_panel(OD_COLOR_SCHEME_BWR, false, 0);
     claim_draw(5, OD_BC_CODE, false);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x2939a458);
     CHECK(memcmp(claim_image + CLAIM_PLANE_BYTES, (uint8_t[CLAIM_PLANE_BYTES]){0}, CLAIM_PLANE_BYTES) == 0);
+
+    CASE("setup and claim share the folded byte-column walk across overlapping slices");
+    claim_panel(OD_COLOR_SCHEME_MONO, true, 0);
+    claim_draw(6, OD_BC_CODE, false);
+    CHECK(od_config_store_crc32(claim_image, CLAIM_HALF_BYTES) == 0xc4b220f5);
+    CHECK(od_config_store_crc32(claim_image + CLAIM_HALF_BYTES, CLAIM_HALF_BYTES) == 0xce88350a);
+    uint8_t expected[2 * CLAIM_HALF_BYTES];
+    memcpy(expected, claim_image, sizeof expected);
+    memset(claim_image, 0, sizeof claim_image);
+    clear_faults();
+    recording_claim = true;
+    CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
+    recording_claim = false;
+    CHECK(fx_data_bytes == sizeof expected && !memcmp(expected, claim_image, sizeof expected));
+    CHECK(!rail && strstr(fx_trace, "C 20\nC 10\nDOWN\n"));
+}
+
+static void claim_refused(void)
+{
+    struct od_bc_snapshot snapshot = {0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(!snapshot.drawable);
+    CHECK(!od_claim_app_panel_start(7, OD_BC_CLEAR, 0, fx_clock_ms + 10000));
+    CHECK(!rail && !fx_trace_n);
+}
+
+static void test_claim_admission(void)
+{
+    clear_faults();
+    CASE("refuse a second image without a marker");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    struct DisplayConfig *d = &config.displays[0];
+    d->color_scheme = OD_COLOR_SCHEME_BWR;
+    claim_refused();
+
+    CASE("refuse slice markers on ordinary controller planes");
+    claim_panel(OD_COLOR_SCHEME_MONO, true, 0);
+    *d = fx_display(0, 72, 9, OD_COLOR_SCHEME_BWR);
+    claim_refused();
+
+    CASE("the blank second plane also needs inversion scratch");
+    claim_panel(OD_COLOR_SCHEME_BWR, false, 0);
+    d->pixel_width = 1032;
+    d->plane_invert = OD_PLANE_INVERT_1;
+    claim_refused();
+
+    CASE("two rail starts and fixed refresh waits plus drain must fit");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 19500);
+    claim_refused();
+
+    CASE("a settling rail can be cancelled without touching the controller");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    CHECK(od_claim_app_panel_start(8, OD_BC_CLEAR, 0, fx_clock_ms + 10000));
+    struct od_bc_snapshot snapshot = {0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(snapshot.busy && !snapshot.drawable);
+    uint8_t ws[OD_CONFIG_STORE_HEADER_SIZE + 1];
+    CHECK(od_config_store_save(ws, sizeof ws, pixels, 1) == OD_CONFIG_STORE_BUSY);
+    CHECK(od_claim_app_panel_drain(8, OD_BC_CLEAR, true));
+    CHECK(!rail && !strcmp(fx_trace, "UP\nDOWN\n"));
+
+    CASE("deadline expiry during power-up skips bus initialization");
+    clear_faults();
+    CHECK(od_claim_app_panel_start(9, OD_BC_CLEAR, 0, fx_clock_ms + 500));
+    fx_clock_ms += 500;
+    bool ok = true;
+    uint64_t at;
+    CHECK(od_claim_app_panel_poll(9, OD_BC_CLEAR, &ok, &at) && !ok && at == fx_clock_ms);
+    CHECK(od_claim_app_panel_drain(9, OD_BC_CLEAR, false));
+    CHECK(!rail && !strcmp(fx_trace, "UP\nDOWN\n"));
+
+    CASE("a failed row keeps config writes blocked until the busy panel is isolated");
+    clear_faults();
+    CHECK(od_claim_app_panel_start(10, OD_BC_CODE, 1, fx_clock_ms + 10000));
+    fx_clock_ms += 800;
+    for (unsigned i = 0; i < 10 && !fx_data_bytes; ++i) {
+        CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
+    }
+    CHECK(fx_data_bytes == 9);
+    fx_bus_fault = true;
+    fx_busy_level = 0;
+    CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at) && rail);
+    CHECK(od_config_store_save(ws, sizeof ws, pixels, 1) == OD_CONFIG_STORE_BUSY);
+    fx_clock_ms += 500;
+    CHECK(od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at) && !ok);
+    CHECK(od_claim_app_panel_drain(10, OD_BC_CODE, false));
+    CHECK(!rail && fx_reset_count == 2 && fx_data_bytes == 9);
+
+    CASE("a stale descriptor cannot start I/O after the rail settles");
+    clear_faults();
+    CHECK(od_claim_app_panel_start(11, OD_BC_RESTORE, 0, fx_clock_ms + 10000));
+    CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
+    fx_clock_ms += 800;
+    CHECK(od_claim_app_panel_poll(11, OD_BC_RESTORE, &ok, &at) && !ok);
+    CHECK(od_claim_app_panel_drain(11, OD_BC_RESTORE, false));
+    CHECK(!rail && !strcmp(fx_trace, "UP\nDOWN\n"));
 }
 
 static void test_claim_rows(void)
@@ -736,5 +858,6 @@ int main(void)
     test_lut_encoding_match();
     test_claim_screen();
     test_claim_rows();
+    test_claim_admission();
     return OD_CHECK_REPORT("silabs_drive_mode");
 }

@@ -20,6 +20,8 @@
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 #include "od_claim_app.h"
+#include "od_ble_claim_epd.h"
+#include "od_config_store.h"
 #include "od_caps.h"
 #include "od_txq.h"
 #include "od_xfer.h"
@@ -129,13 +131,13 @@ void opendisplay_display_park_pins(void)
 
 static bool s_rail_on;
 
-static void display_power_set(bool on)
+static bool display_power_switch(bool on)
 {
   const struct GlobalConfig *cfg = opendisplay_get_global_config();
   GPIO_Port_TypeDef port;
   uint8_t pin;
   if (cfg == nullptr) {
-    return;
+    return false;
   }
   CMU_ClockEnable(cmuClock_GPIO, true);
   if (!on) {
@@ -144,16 +146,20 @@ static void display_power_set(bool on)
   /* 0xFF is the contract's documented "no rail to switch". Substituting a pin drives whatever
    * that pad is wired to on a board that never asked for a rail. */
   if (cfg->system_config.pwr_pin == GPIO_PIN_UNUSED) {
-    return;
+    return false;
   }
   if (!decode_pin(cfg->system_config.pwr_pin, &port, &pin)) {
-    return;
+    return false;
   }
   GPIO_PinModeSet(port, pin, gpioModePushPull, on ? 1u : 0u);
-  if (on && !s_rail_on) {
-    od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
-  }
+  const bool rising = on && !s_rail_on;
   s_rail_on = on;
+  return rising;
+}
+
+static void display_power_set(bool on)
+{
+  if (display_power_switch(on)) od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
 }
 
 void opendisplay_display_power_off(void)
@@ -481,11 +487,11 @@ struct screen_rows {
   uint8_t white;
 };
 
-static bool screen_prepare(const DisplayConfig *dc, bool claim, screen_rows *r)
+static bool screen_prepare(const DisplayConfig *dc, bool packed_seven, screen_rows *r)
 {
   const int w = dc->pixel_width;
   const uint8_t scheme = dc->color_scheme;
-  const bool seven = claim && scheme == OD_COLOR_SCHEME_SEVEN_COLOR;
+  const bool seven = packed_seven && scheme == OD_COLOR_SCHEME_SEVEN_COLOR;
   r->bits = seven ? 4 : boot_bits_per_pixel(scheme);
   r->pitch = (w * r->bits + 7) / 8;
   r->plane_pitch = (w + 7) / 8;
@@ -535,6 +541,70 @@ static uint8_t *screen_row(const DisplayConfig *dc, const screen_rows &r, int y,
   return s_boot_row;
 }
 
+/* Both blocking and asynchronous screens own the panel and row workspace exclusively.
+ * A split frame keeps walking across the slice marker. Controller planes start a new walk. */
+struct screen_frame {
+  od_frame_walk_t walk;
+  screen_rows rows;
+  uint32_t part_bytes, remaining;
+  uint8_t plane, parts, codes[4];
+};
+
+static screen_frame frame;
+
+static bool screen_plane(const DisplayConfig *d, const od_color_frame_layout_t &layout, uint8_t plane)
+{
+  const bool gray = d->color_scheme == OD_COLOR_SCHEME_GRAY4;
+  const unsigned used = frame.rows.pitch + (gray ? frame.rows.plane_pitch : 0);
+  const uint8_t white = gray || plane ? 0 : frame.rows.white >> (8 - layout.bits_per_pixel);
+  return od_frame_walk_init(&frame.walk, &layout, d->pixel_width, d->pixel_height, white,
+                            (layout.plane_invert >> plane) & 1u, s_boot_row + used,
+                            sizeof s_boot_row - used);
+}
+
+static bool screen_begin(const DisplayConfig *d, bool claim)
+{
+  od_color_frame_layout_t layout;
+  /* Preserve the mono packing of untransformed seven-colour boot screens. */
+  const bool mono = !claim && d->color_scheme == OD_COLOR_SCHEME_SEVEN_COLOR &&
+                    od_color_layout_is_linear(d) && !d->plane_invert;
+  const uint8_t scheme = mono ? (uint8_t)OD_COLOR_SCHEME_MONO : d->color_scheme;
+  if (!screen_prepare(d, !mono, &frame.rows) ||
+      od_color_frame_layout(d, scheme, &layout) != OD_COLOR_OK) return false;
+  const bool gray = scheme == OD_COLOR_SCHEME_GRAY4;
+  const bool planes = gray || od_boot_has_blank_second_plane(scheme);
+  /* Inversion on plane 1 alone may require scratch even when plane 0 is linear. */
+  if (planes && !screen_plane(d, layout, 1)) return false;
+  if (!screen_plane(d, layout, 0)) return false;
+  if (gray) od_cfg_gray4_code_map(d->instance_number, d->panel_ic_type, frame.codes);
+  frame.plane = 0;
+  frame.parts = planes ? 2 : layout.parts;
+  frame.part_bytes = ((layout.part_width * layout.cell_bits + 7u) / 8u) * d->pixel_height;
+  frame.remaining = frame.part_bytes;
+  return true;
+}
+
+static int screen_write(void *, uint16_t, uint8_t part, const uint8_t *data, uint16_t n)
+{
+  if (n > frame.remaining || (frame.walk.L.parts == 2 && part != frame.plane) ||
+      !od_epd_shim_write(data, n)) return -1;
+  frame.remaining -= n;
+  return 0;
+}
+
+static enum od_claim_chunk screen_emit(const DisplayConfig *d, const uint8_t *row)
+{
+  if (!od_frame_walk_emit(&frame.walk, row, screen_write, nullptr)) return OD_CLAIM_IO_ERROR;
+  if (frame.remaining) return OD_CLAIM_MORE;
+  if (++frame.plane == frame.parts) return OD_CLAIM_END_PASS;
+  if (frame.walk.L.parts == 1) {
+    const od_color_frame_layout_t layout = frame.walk.L;
+    if (!screen_plane(d, layout, frame.plane)) return OD_CLAIM_IO_ERROR;
+  }
+  frame.remaining = frame.part_bytes;
+  return OD_CLAIM_NEXT_PLANE;
+}
+
 static bool render_screen(const struct DisplayConfig *dc, const char *const *lines, unsigned n,
                           unsigned big, const char *url, bool qr_first, bool warning = false)
 {
@@ -556,20 +626,20 @@ static bool render_screen(const struct DisplayConfig *dc, const char *const *lin
   }
   if (!boot_layout(w, h, lines, n, big, qr_modules, qr_first, warning, &L)) return false;
 
-  screen_rows rows;
-  if (!screen_prepare(dc, false, &rows)) return false;
-  const bool gray = dc->color_scheme == OD_COLOR_SCHEME_GRAY4;
-  uint8_t codes[4] = { 3u, 1u, 2u, 0u };
-  if (gray) od_cfg_gray4_code_map(dc->instance_number, dc->panel_ic_type, codes);
-  const int passes = gray || od_boot_has_blank_second_plane(dc->color_scheme) ? 2 : 1;
-  for (int pass = 0; pass < passes; pass++) {
-    if (pass && !od_epd_shim_next_plane()) return false;
-    for (int y = 0; y < h; y++) {
-      uint8_t *row = screen_row(dc, rows, y, pass, codes, L, lines, n, &qr, 0);
-      if (!od_epd_shim_write(row, gray ? rows.plane_pitch : rows.pitch)) return false;
+  if (!screen_begin(dc, false)) return false;
+  uint16_t y, x0, x1;
+  while (od_frame_walk_next(&frame.walk, &y, &x0, &x1)) {
+    uint8_t *row = screen_row(dc, frame.rows, y, frame.plane, frame.codes, L, lines, n, &qr, 0);
+    switch (screen_emit(dc, row)) {
+    case OD_CLAIM_MORE: break;
+    case OD_CLAIM_NEXT_PLANE:
+      if (!od_epd_shim_next_plane()) return false;
+      break;
+    case OD_CLAIM_END_PASS: return true;
+    default: return false;
     }
   }
-  return true;
+  return false;
 }
 
 static void fw_version(uint8_t *major, uint8_t *minor, uint8_t *patch)
@@ -1388,20 +1458,24 @@ static void display_slot(uint8_t index)
 }
 
 #if OD_EPD_WITH_ASYNC
-#include "od_ble_claim_epd.h"
+static struct {
+    od_epd_t *epd;
+    const DisplayConfig *display;
+    struct od_claim_epd_guard guard;
+    uint64_t ready_at;
+    uint32_t config_id;
+    enum od_bc_panel_job job;
+    uint32_t code;
+    bool initialized;
+} claim;
 
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
-    *busy = s_spi_raw_open || od_action_app_display_busy() || opendisplay_display_config_busy();
+    *busy = claim.epd || s_spi_raw_open || od_action_app_display_busy() || opendisplay_display_config_busy();
     *native = false;
     bufs->row = s_boot_row;
     bufs->row_len = sizeof s_boot_row;
     return opendisplay_get_global_config();
-}
-
-void od_claim_app_screen_lock(bool acquire)
-{
-    if (acquire) displayed_etag_forget();
 }
 
 unsigned od_claim_app_row(const DisplayConfig *d, enum od_bc_panel_job job,
@@ -1432,16 +1506,77 @@ unsigned od_claim_app_row(const DisplayConfig *d, enum od_bc_panel_job job,
     return rows.pitch;
 }
 
-bool od_claim_app_power_up(const DisplayConfig *d)
+static od_epd_t *claim_inspect(struct od_bc_snapshot *s, uint32_t *drain_ms)
 {
-    extern void od_claim_bg22_init(const DisplayConfig *);
-    display_power_set(true);
-    od_claim_bg22_init(d);
-    return true;
+    struct od_boot_bufs bufs;
+    bool busy, native;
+    const od_config *cfg = od_claim_app_screen(&bufs, &busy, &native);
+    s->busy |= busy;
+    s->configured = cfg && cfg->display_count;
+    if (s->busy || !s->configured) return nullptr;
+    const DisplayConfig *d = &cfg->displays[0];
+    if (!od_claim_app_row(d, OD_BC_CLEAR, 0, 0, 0, nullptr) || !screen_begin(d, true)) return nullptr;
+    od_epd_t *epd = od_claim_app_select(d);
+    unsigned settle = cfg->system_config.pwr_pin == GPIO_PIN_UNUSED ? 0 : OD_PANEL_RAIL_SETTLE_MS;
+    if (!epd || (epd->desc->busy_usable && !od_epd_io_silabs_pin_valid(d->busy_pin)) ||
+        !od_claim_epd_check(epd, d, frame.parts, settle, drain_ms)) return nullptr;
+    return epd;
 }
 
-void od_claim_app_power_down(void)
+void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
 {
+    s->drawable = claim_inspect(s, nullptr) != nullptr;
+    s->config_id = od_config_store_generation();
+}
+
+od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
+{
+    struct od_bc_snapshot s = {};
+    if (claim.epd || job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return nullptr;
+    claim.epd = claim_inspect(&s, &claim.guard.drain_ms);
+    if (!claim.epd) return nullptr;
+    claim.display = display_cfg();
+    claim.config_id = od_config_store_generation();
+    claim.job = job;
+    claim.code = code;
+    displayed_etag_forget();
+    od_claim_app_screen_lock(true);
+    if (display_power_switch(true)) claim.ready_at = od_claim_app_now_ms() + OD_PANEL_RAIL_SETTLE_MS;
+    return claim.epd;
+}
+
+int od_claim_app_power_poll(void)
+{
+    if (claim.config_id != od_config_store_generation()) return OD_EPD_RC_STALE;
+    if (od_claim_app_now_ms() < claim.ready_at) return OD_EPD_RC_WAIT;
+    claim.initialized = od_claim_app_power_up(claim.display);
+    return claim.initialized ? OD_EPD_RC_OK : OD_EPD_RC_IO;
+}
+
+enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
+{
+    uint16_t y, x0, x1;
+    const DisplayConfig *d = claim.display;
+    if (pass || !epd || epd != claim.epd || !od_frame_walk_next(&frame.walk, &y, &x0, &x1) ||
+        !od_claim_app_row(d, claim.job, claim.code, y, frame.plane, frame.codes))
+        return OD_CLAIM_IO_ERROR;
+    return screen_emit(d, s_boot_row + (d->color_scheme == OD_COLOR_SCHEME_GRAY4 ? frame.rows.pitch : 0));
+}
+
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed)
+{
+    if (!claim.epd) return false;
+    if (claim.initialized) {
+        if (!od_claim_epd_isolated(claim.epd, &claim.guard, aborting, deadline, ok, completed))
+            return false;
+    } else {
+        *completed = od_claim_app_now_ms();
+        *ok = false;
+    }
     display_power_set(false);
+    memset(s_boot_row, 0, sizeof s_boot_row);
+    od_claim_app_screen_lock(false);
+    claim = {};
+    return true;
 }
 #endif
