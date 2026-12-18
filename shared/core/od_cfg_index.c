@@ -997,6 +997,10 @@ static bool admit_overflow(struct cfg_generation *next, enum od_cfg_lut_match lu
     return same_frame_identities(&old, next);
 }
 
+/* Keep the compact index off the caller's stack during the separate CMAC check. */
+#if !OD_CAP_PANEL_CANDIDATES && (defined(__GNUC__) || defined(__clang__))
+__attribute__((noinline))
+#endif
 bool od_cfg_index_admit(od_span_t payload, enum od_cfg_lut_match lut_match, uint32_t *generation)
 {
     if (generation == NULL || !od_span_valid(payload) || payload.n > OD_CONFIG_MAX_SIZE) {
