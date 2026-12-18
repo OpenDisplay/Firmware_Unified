@@ -249,7 +249,7 @@ bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DET
         0xA0u, 0x90u, 0x70u, 0x50u, 0x14u, 0x1Du,
     };
 #if OD_CAP_STORE_WRITE
-    if (s_write_held) {
+    if (s_write_held || (s_inventory_open && s_write_peer.proof != 0u && !s_inventory_sd_open)) {
         return write_fixture_detail(index, out);
     }
 #endif
