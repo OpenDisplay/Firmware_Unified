@@ -47,6 +47,12 @@ set(OD_SL_APPLICATION_VERSION "" CACHE STRING "If set, overrides the derived SL_
 # which contains the content of the SLC project
 include(opendisplay-bg22.cmake)
 
+# Keep owner recovery active even when new claims are disabled.
+set(OD_CAP_BLE_CLAIM_V2 OFF CACHE BOOL "Enable experimental R13 BLE claiming")
+od_ble_claim_profile(slc)
+target_sources(slc PRIVATE ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+target_include_directories(slc PRIVATE "${OD_BEARSSL_DIR}/inc" "${OD_BEARSSL_DIR}/src")
+
 # Link-time optimisation (the SDK's toolchain_gcc_lto setting: -flto at compile and link; the
 # Bluetooth host archives ship LTO IR for it). These objects stay out of it:
 # - definitions referenced only from newlib members pulled in after the IR is resolved
