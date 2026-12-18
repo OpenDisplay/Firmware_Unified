@@ -288,17 +288,17 @@ target_include_directories(od_spake2_test PRIVATE
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 add_test(NAME spake2 COMMAND od_spake2_test)
 
-add_library(od_silabs_soft_ref OBJECT ${OD_CLAIM_SOFT_CURVE_SOURCES})
-target_compile_definitions(od_silabs_soft_ref PRIVATE
+add_library(od_spake2_soft_ref OBJECT ${OD_CLAIM_SOFT_CURVE_SOURCES})
+target_compile_definitions(od_spake2_soft_ref PRIVATE
     od_hal_crypto_spake2_share=soft_share od_hal_crypto_spake2_secret=soft_secret)
-target_include_directories(od_silabs_soft_ref PRIVATE
+target_include_directories(od_spake2_soft_ref PRIVATE
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 foreach(suite silabs_spake2 silabs_spake2_vectors)
     add_executable(od_${suite}_test silabs_spake2_test.c
         ../../targets/efr32bg22-slc/od_p256_cryptoacc.c ${OD_BEARSSL_HASH_SOURCES})
     target_include_directories(od_${suite}_test PRIVATE fake_cryptoacc
         ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-    target_link_libraries(od_${suite}_test PRIVATE od_silabs_soft_ref OpenSSL::Crypto)
+    target_link_libraries(od_${suite}_test PRIVATE od_spake2_soft_ref OpenSSL::Crypto)
     target_link_options(od_${suite}_test PRIVATE -Wl,--wrap=br_wipe)
     add_test(NAME ${suite} COMMAND od_${suite}_test)
 endforeach()
@@ -2033,8 +2033,17 @@ endif()
 
 # Telink TLSR825x (targets/telink-tlsr/). The target's plain-C modules -- the two-bank store,
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
-# AES and random primitives; the SDK-facing files are not host-compiled.
+# AES and random primitives. The BLE transport uses a stand-in for the SDK.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
+add_executable(od_tlsr_ble_test tlsr_ble_test.c od_log_test_stub.c nvs_empty_test_stub.c
+    ../../shared/core/od_core.c ${OD_TLSR_SRC}/od_tlsr_ble.c)
+target_include_directories(od_tlsr_ble_test PRIVATE ${OD_TLSR_SRC})
+target_compile_options(od_tlsr_ble_test PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/ble.h)
+target_compile_definitions(od_tlsr_ble_test PRIVATE OD_RXQ_SLOTS=8u OD_PIPE_MAX_W=6u)
+target_link_options(od_tlsr_ble_test PRIVATE -Wl,--wrap=od_dispatch_frame)
+target_link_libraries(od_tlsr_ble_test od_session_fake_dispatch)
+add_test(NAME tlsr_ble COMMAND od_tlsr_ble_test)
+
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
     ../../shared/core/od_config_asm.c
@@ -2089,7 +2098,7 @@ add_test(NAME tlsr_mac COMMAND od_tlsr_mac_test)
 # tlsr_crypto: RFC 4493 vectors, a differential against OpenSSL CCM and ECDH; and the shared
 # buffer contract the other production HALs are held to.
 add_library(od_tlsr_crypto_ref STATIC fake_tlsr/tlsr_crypto_ref.c aes128.c
-    ${OD_TLSR_SRC}/od_tlsr_crypto.c ${OD_TLSR_SRC}/od_tlsr_p256.c ../../third_party/p256-m/p256-m.c)
+    ${OD_TLSR_SRC}/od_tlsr_crypto.c ${OD_TLSR_SRC}/od_tlsr_p256.c ${OD_TLSR_SRC}/od_tlsr_spake2.c)
 target_include_directories(od_tlsr_crypto_ref PRIVATE ../../third_party/p256-m)
 target_include_directories(od_tlsr_crypto_ref PUBLIC ${OD_TLSR_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(od_tlsr_crypto_ref PUBLIC od_shared OpenSSL::Crypto)
@@ -2108,6 +2117,16 @@ target_compile_options(od_tlsr_entropy_test PRIVATE -include ${CMAKE_CURRENT_LIS
 target_include_directories(od_tlsr_entropy_test PRIVATE ${OD_TLSR_SRC} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 target_link_libraries(od_tlsr_entropy_test PRIVATE OpenSSL::Crypto)
 add_test(NAME tlsr_entropy COMMAND od_tlsr_entropy_test)
+
+foreach(suite tlsr_spake2 tlsr_spake2_vectors)
+    add_executable(od_${suite}_test ${OD_BEARSSL_HASH_SOURCES})
+    target_include_directories(od_${suite}_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+    target_link_libraries(od_${suite}_test PRIVATE od_tlsr_crypto_ref)
+    add_test(NAME ${suite} COMMAND od_${suite}_test)
+endforeach()
+target_sources(od_tlsr_spake2_test PRIVATE tlsr_spake2_test.c)
+target_link_libraries(od_tlsr_spake2_test PRIVATE od_spake2_soft_ref)
+target_sources(od_tlsr_spake2_vectors_test PRIVATE spake2_test.c)
 
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
