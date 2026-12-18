@@ -538,7 +538,7 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
   if [[ "$NFC_BOOT_PROBE" -eq 0 ]]; then
     NFC_WRITE_NDEF=0
   fi
-  echo "==> Configure + build (release: $RELEASE, build id: ${OPENDISPLAY_BUILD_ID:-bg22-dev}, RTT enabled: $RTT_ENABLED, TNB132M boot probe: $NFC_BOOT_PROBE, write ndef: $NFC_WRITE_NDEF${NFC_NDEF_TEXT:+ text=\"$NFC_NDEF_TEXT\"})"
+  echo "==> Configure + build (release: $RELEASE, build id: ${OPENDISPLAY_BUILD_ID:-auto}, RTT enabled: $RTT_ENABLED, TNB132M boot probe: $NFC_BOOT_PROBE, write ndef: $NFC_WRITE_NDEF${NFC_NDEF_TEXT:+ text=\"$NFC_NDEF_TEXT\"})"
   echo "    Directory: $CMAKE_DIR"
   # Override cached OFF from earlier builds.
   cfg=(--preset project -DOD_CAP_BLE_CLAIM_V2=ON)
@@ -563,11 +563,7 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
   if [[ -n "$NFC_NDEF_TEXT" ]]; then
     cfg+=(-DOD_TNB132M_NDEF_TEXT="$NFC_NDEF_TEXT")
   fi
-  if [[ -n "${OPENDISPLAY_BUILD_ID:-}" ]]; then
-    cfg+=(-DOPENDISPLAY_BUILD_ID="${OPENDISPLAY_BUILD_ID}")
-  else
-    cfg+=(-DOPENDISPLAY_BUILD_ID=bg22-dev)
-  fi
+  cfg+=(-DOPENDISPLAY_BUILD_ID="${OPENDISPLAY_BUILD_ID:-}")
   [[ -n "${OD_APP_VERSION:-}" ]] && cfg+=(-DOD_APP_VERSION="${OD_APP_VERSION}")
   [[ -n "${OD_FW_VERSION:-}" ]] && cfg+=(-DOD_FW_VERSION="${OD_FW_VERSION}")
   [[ -n "${OD_SL_APPLICATION_VERSION:-}" ]] && cfg+=(-DOD_SL_APPLICATION_VERSION="${OD_SL_APPLICATION_VERSION}")

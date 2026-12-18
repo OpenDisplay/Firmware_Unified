@@ -40,7 +40,16 @@ message(STATUS "OD_BG22_MAX_CONNECTIONS: ${OD_BG22_MAX_CONNECTIONS}")
 
 set(OD_APP_VERSION "0x0300" CACHE STRING "16-bit BLE app version (hex, high byte=major, low=minor); ignored when OD_FW_VERSION is set")
 set(OD_FW_VERSION "" CACHE STRING "App version string major.minor[.patch] (optional leading v); drives BLE 0x43 + boot screen")
-set(OPENDISPLAY_BUILD_ID "bg22-dev" CACHE STRING "Firmware version string (GATT 0x0043 / build id)")
+# Migrate the cached default from older build directories. A fresh -D override
+# has command-line help text, even when its value is literally "bg22-dev".
+get_property(build_id_help CACHE OPENDISPLAY_BUILD_ID PROPERTY HELPSTRING)
+if(OPENDISPLAY_BUILD_ID STREQUAL "bg22-dev" AND build_id_help STREQUAL "Firmware version string (GATT 0x0043 / build id)")
+  message(NOTICE "Migrating cached bg22-dev to automatic Git reporting. The old cache cannot "
+                 "distinguish the default from an explicit ID. To keep bg22-dev, configure "
+                 "again with -DOPENDISPLAY_BUILD_ID=bg22-dev.")
+  unset(OPENDISPLAY_BUILD_ID CACHE)
+endif()
+set(OPENDISPLAY_BUILD_ID "" CACHE STRING "Override the firmware version reply build ID (default: Git commit)")
 set(OD_SL_APPLICATION_VERSION "" CACHE STRING "If set, overrides the derived SL_APPLICATION_VERSION (decimal uint32)")
 
 # Include the definition of the slc_opendisplay-bg22 target,
@@ -79,11 +88,13 @@ target_compile_definitions(slc PUBLIC
 	"OD_BG22_DIAG=${OD_BG22_DIAG}"
 	"OD_BG22_MAX_CONNECTIONS=${OD_BG22_MAX_CONNECTIONS}"
 	"OD_APP_VERSION=${OD_APP_VERSION}"
-	"OPENDISPLAY_BUILD_ID=\"${OPENDISPLAY_BUILD_ID}\""
 )
 
-# The boot screen's build ID, refreshed every build (od_boot_app_build_id()). Separate from
-# OPENDISPLAY_BUILD_ID above, which the 0x0043 reply and the health record carry.
+# Only explicit IDs also identify the health record. Local commits affect the
+# version reply and boot screen without changing the persistent health key.
+if(NOT "${OPENDISPLAY_BUILD_ID}" STREQUAL "")
+  target_compile_definitions(slc PUBLIC "OPENDISPLAY_BUILD_ID=\"${OPENDISPLAY_BUILD_ID}\"")
+endif()
 include("${OD_REPO_ROOT}/shared/git_sha.cmake")
 od_build_id_source(slc)
 

@@ -61,6 +61,7 @@ typedef struct {
 void sl_bt_run(void);
 sl_status_t sl_bt_advertiser_create_set(uint8_t *handle);
 sl_status_t sl_bt_connection_close(uint8_t connection);
+sl_status_t sl_bt_gatt_server_get_mtu(uint8_t connection, uint16_t *mtu);
 sl_status_t sl_bt_gatt_server_send_notification(uint8_t connection, uint16_t characteristic,
                                                  uint16_t value_len, const uint8_t *value);
 sl_status_t sl_bt_resource_get_connection_tx_status(uint8_t connection, uint16_t *flags,
