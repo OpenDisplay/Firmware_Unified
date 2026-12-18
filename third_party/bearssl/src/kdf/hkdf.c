@@ -31,18 +31,15 @@ void
 br_hkdf_init(br_hkdf_context *hc, const br_hash_class *digest_vtable,
 	const void *salt, size_t salt_len)
 {
-	br_hmac_key_context kc;
-	unsigned char tmp[64];
-
 	if (salt == BR_HKDF_NO_SALT) {
-		salt = tmp;
+		salt = hc->buf;
 		salt_len = br_digest_size(digest_vtable);
-		memset(tmp, 0, salt_len);
+		memset(hc->buf, 0, salt_len);
 	}
-	br_hmac_key_init(&kc, digest_vtable, salt, salt_len);
-	br_hmac_init(&hc->u.hmac_ctx, &kc, 0);
-	BR_WIPE(kc);
-	BR_WIPE(tmp);
+	br_hmac_key_init(&hc->u.prk_ctx, digest_vtable, salt, salt_len);
+	br_hmac_init(&hc->u.hmac_ctx, &hc->u.prk_ctx, 0);
+	BR_WIPE(hc->u.prk_ctx);
+	BR_WIPE(hc->buf);
 	hc->dig_len = br_hmac_size(&hc->u.hmac_ctx);
 }
 
@@ -57,12 +54,11 @@ br_hkdf_inject(br_hkdf_context *hc, const void *ikm, size_t ikm_len)
 void
 br_hkdf_flip(br_hkdf_context *hc)
 {
-	unsigned char tmp[64];
-
-	br_hmac_out(&hc->u.hmac_ctx, tmp);
+	br_hmac_out(&hc->u.hmac_ctx, hc->buf);
 	br_hmac_key_init(&hc->u.prk_ctx,
-		br_hmac_get_digest(&hc->u.hmac_ctx), tmp, hc->dig_len);
-	BR_WIPE(tmp);
+		br_hmac_get_digest(&hc->u.hmac_ctx), hc->buf, hc->dig_len);
+	BR_WIPE(hc->buf);
+	BR_WIPE(hc->u.hmac_ctx);
 	hc->ptr = hc->dig_len;
 	hc->chunk_num = 0;
 }
@@ -79,7 +75,7 @@ br_hkdf_produce(br_hkdf_context *hc,
 		size_t clen;
 
 		if (hc->ptr == hc->dig_len) {
-			br_hmac_context hmac_ctx;
+			br_hmac_context *hmac_ctx = &hc->u.hmac_ctx;
 			unsigned char x;
 
 			hc->chunk_num ++;
@@ -87,14 +83,14 @@ br_hkdf_produce(br_hkdf_context *hc,
 				return tlen;
 			}
 			x = hc->chunk_num;
-			br_hmac_init(&hmac_ctx, &hc->u.prk_ctx, 0);
+			br_hmac_init(hmac_ctx, &hc->u.prk_ctx, 0);
 			if (x != 1) {
-				br_hmac_update(&hmac_ctx, hc->buf, hc->dig_len);
+				br_hmac_update(hmac_ctx, hc->buf, hc->dig_len);
 			}
-			br_hmac_update(&hmac_ctx, info, info_len);
-			br_hmac_update(&hmac_ctx, &x, 1);
-			br_hmac_out(&hmac_ctx, hc->buf);
-			BR_WIPE(hmac_ctx);
+			br_hmac_update(hmac_ctx, info, info_len);
+			br_hmac_update(hmac_ctx, &x, 1);
+			br_hmac_out(hmac_ctx, hc->buf);
+			BR_WIPE(*hmac_ctx);
 			hc->ptr = 0;
 		}
 		clen = hc->dig_len - hc->ptr;

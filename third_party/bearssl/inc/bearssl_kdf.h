@@ -94,7 +94,8 @@ extern "C" {
  */
 typedef struct {
 #ifndef BR_DOXYGEN_IGNORE
-	union {
+	/* Expand needs both contexts live in caller-owned scratch. */
+	struct {
 		br_hmac_context hmac_ctx;
 		br_hmac_key_context prk_ctx;
 	} u;

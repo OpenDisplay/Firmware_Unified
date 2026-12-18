@@ -125,6 +125,50 @@ static bool share(const struct vector *v)
            od_claim_crypto_submit(&c, od_span_make(pa, 65));
 }
 
+/* RFC 5869 case 1. Leave part of T(1) buffered across calls, then
+ * consume it and start T(2) with the same HMAC workspace. */
+static void hkdf_resume(void)
+{
+    br_hkdf_context *h = &slot.engine.hkdf;
+    uint8_t salt[13], ikm[22], info[10], out[42];
+    memset(ikm, 0x0b, sizeof ikm);
+    decode(salt, sizeof salt, "000102030405060708090a0b0c");
+    decode(info, sizeof info, "f0f1f2f3f4f5f6f7f8f9");
+    br_hkdf_init(h, &br_sha256_vtable, salt, sizeof salt);
+    CHECK(cleared(&h->u.prk_ctx, sizeof h->u.prk_ctx));
+    br_hkdf_inject(h, ikm, sizeof ikm);
+    br_hkdf_flip(h);
+    CHECK(cleared(&h->u.hmac_ctx, sizeof h->u.hmac_ctx));
+    CHECK(cleared(h->buf, sizeof h->buf));
+    CHECK(__real_br_hkdf_produce(h, info, sizeof info, out, 13) == 13);
+    CHECK(cleared(&h->u.hmac_ctx, sizeof h->u.hmac_ctx));
+    CHECK(__real_br_hkdf_produce(h, info, sizeof info, out + 13, 29) == 29);
+    CHECK(cleared(&h->u.hmac_ctx, sizeof h->u.hmac_ctx));
+    match(out, sizeof out, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c"
+                           "5db02d56ecc4c5bf34007208d5b887185865");
+    for (unsigned i = 2; i < 255; ++i)
+        CHECK(__real_br_hkdf_produce(h, info, sizeof info, out, 32) == 32);
+    /* Only the remaining 22 bytes of T(255) are available. */
+    CHECK(__real_br_hkdf_produce(h, info, sizeof info, out, 23) == 22);
+    CHECK(cleared(&h->u.hmac_ctx, sizeof h->u.hmac_ctx));
+    memset(h, 0, sizeof *h);
+}
+
+/* RFC 4231 case 6 exercises key hashing before the two padded blocks. */
+static void long_key(void)
+{
+    static const char msg[] = "Test Using Larger Than Block-Size Key - Hash Key First";
+    uint8_t key[131], tag[32];
+    memset(key, 0xaa, sizeof key);
+    br_hmac_key_init(&slot.engine.mac.key, &br_sha256_vtable, key, sizeof key);
+    br_hmac_init(&slot.engine.mac.ctx, &slot.engine.mac.key, 0);
+    br_hmac_update(&slot.engine.mac.ctx, msg, sizeof msg - 1);
+    CHECK(br_hmac_out(&slot.engine.mac.ctx, tag) == sizeof tag);
+    match(tag, sizeof tag, "60e431591ee0b67f0d8a26aacbf5b77f"
+                           "8e0bc6213728c5140546040f0ee37f54");
+    memset(&slot.engine, 0, sizeof slot.engine);
+}
+
 static void backend_cleanup(void)
 {
     uint8_t pa[65];
@@ -138,12 +182,12 @@ static void backend_cleanup(void)
          * accumulator with two temporaries per four-bit window. */
         CHECK(wipes[108] == (fail ? 0 : 5 + 2 + 1 + 2 * 64));
         /* The 40-byte password KDF uses two HMAC key setups, one Extract
-         * and two Expand blocks. Count the padded keys and SHA schedules
-         * together (256 bytes), and the PRK, digests and padding (64). */
-        CHECK(wipes[256] == 15 && wipes[64] == 13 && wipes[32] == 6);
+         * and two Expand blocks. Count the SHA schedules (256 bytes),
+         * and padded keys, PRK, digests and padding (64 bytes). */
+        CHECK(wipes[256] == 11 && wipes[64] == 17 && wipes[32] == 6);
         CHECK(wipes[sizeof(br_hash_compat_context)] == 5);
         CHECK(wipes[sizeof(br_hmac_key_context)] >= 1);
-        CHECK(wipes[sizeof(br_hmac_context)] == 2);
+        CHECK(wipes[sizeof(br_hmac_context)] == 3);
         od_claim_crypto_abort(&c);
         clean();
     }
@@ -307,6 +351,8 @@ int main(void)
         CHECK(draws == fail);
         clean();
     }
+    long_key();
+    hkdf_resume();
     backend_cleanup();
     backend_errors();
     successes();

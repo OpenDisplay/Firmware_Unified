@@ -38,17 +38,27 @@ static void
 process_key(const br_hash_class **hc, void *ks,
 	const void *key, size_t key_len, unsigned bb)
 {
-	unsigned char tmp[256];
+	unsigned char tmp[64];
+	const unsigned char *src = key;
 	size_t blen, u;
 
+	/* Feed a padded block in chunks bounded by the SHA-256 block size. */
 	blen = block_size(*hc);
-	memcpy(tmp, key, key_len);
-	for (u = 0; u < key_len; u ++) {
-		tmp[u] ^= (unsigned char)bb;
-	}
-	memset(tmp + key_len, bb, blen - key_len);
 	(*hc)->init(hc);
-	(*hc)->update(hc, tmp, blen);
+	for (u = 0; u < blen; ) {
+		size_t n, i;
+
+		n = blen - u;
+		if (n > sizeof tmp) {
+			n = sizeof tmp;
+		}
+		memset(tmp, bb, n);
+		for (i = 0; i < n && u + i < key_len; i ++) {
+			tmp[i] ^= src[u + i];
+		}
+		(*hc)->update(hc, tmp, n);
+		u += n;
+	}
 	BR_WIPE(tmp);
 	(*hc)->state(hc, ks);
 }

@@ -200,6 +200,11 @@ The matching `src/config.h`, `src/inner.h`
 and complete `inc/` are required because the internal header includes the public umbrella
 header. No TLS implementation or alternative curve backend is included.
 
+Local stack patch. `inc/bearssl_kdf.h` and `src/kdf/hkdf.c` keep both HMAC
+contexts and temporary digests in the caller's HKDF context. Rebuild all
+users together because the context size differs from upstream.
+`src/mac/hmac.c` feeds padded keys in chunks of at most 64 bytes.
+
 Local erasure patch. `src/inner.h` and `src/codec/ccopy.c` provide a volatile
 byte wipe for local objects. `mac/hmac.c`, `kdf/hkdf.c`, `hash/sha2small.c`
 and `ec/ec_p256_m31.c` clear their stack buffers, local contexts and point
