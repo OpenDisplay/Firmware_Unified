@@ -25,6 +25,13 @@ bool od_claim_app_power_up(const struct DisplayConfig *display);
 void od_claim_app_power_down(void);
 void od_claim_app_screen_lock(bool acquire);
 
+#if OD_CLAIM_TARGET_ROW
+/* Render into the reserved screen workspace. Return the packed pitch or zero.
+ * Gray4 appends its converted plane after that pitch. */
+unsigned od_claim_app_row(const struct DisplayConfig *d, enum od_bc_panel_job job,
+                          uint32_t code, uint16_t y, uint8_t plane, const uint8_t codes[4]);
+#endif
+
 /* The target binds the reserved descriptor, bus and renderer, with mode
  * selected. NULL means nothing started. Emit one bounded chunk per call,
  * ending on a bus-safe boundary. The renderer owns the plane layout. */
