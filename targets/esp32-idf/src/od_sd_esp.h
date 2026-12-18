@@ -84,6 +84,7 @@ bool od_sd_esp_mounted_present();
 bool od_sd_esp_transaction_active();
 
 bool od_sd_esp_prepare_panel();
+void od_sd_esp_finish_panel();
 bool od_sd_esp_cut_unprimed_native_panel();
 bool od_sd_esp_owns_idle_pin(uint8_t pin);
 void od_sd_esp_hold_for_sleep();
