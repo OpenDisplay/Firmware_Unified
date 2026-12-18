@@ -855,6 +855,31 @@ static void test_wide_boot(void)
     check(boot_screen_crc("", NULL) == inverted, "the entire 129-byte boot row is inverted");
 }
 
+static void check_version_reply(const char *id, const char *expected)
+{
+    fake_silabs_bgapi_reset();
+    sl_bt_msg_t open = { .header = sl_bt_evt_connection_opened_id };
+    open.data.evt_connection_opened.connection = 7u;
+    opendisplay_pipe_handle_gatt_event(&open);
+    const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = opendisplay_pipe_connection_tag() };
+    od_tx_reservation_t reservation;
+    check(od_txq_reserve(1u, &reservation) == OD_TXQ_OK, "reserve version reply");
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner, &reservation, 2u, false);
+    s_build_id = id;
+    check(od_cmd_app_firmware_version(&ctx, od_span_make(NULL, 0u)) == OD_CMD_OK, "read version");
+    od_txq_release(&reservation);
+    (void)od_txq_process();
+    const struct fake_silabs_sent_frame *f = &fake_silabs_sent[0];
+    const size_t n = strlen(expected);
+    check(fake_silabs_delivered_n == 1u && f->len == 6u + n &&
+          f->data[0] == RESP_ACK && f->data[1] == RESP_FIRMWARE_VERSION &&
+          f->data[2] == 3u && f->data[3] == 0u && f->data[4] == n &&
+          memcmp(f->data + 5, expected, n) == 0 && f->data[5 + n] == 0u,
+          "version reply carries the build ID and patch");
+    opendisplay_pipe_on_connection_closed();
+    s_build_id = "";
+}
+
 static void test_boot_build_id(void)
 {
 #define SHA40 "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
@@ -977,6 +1002,10 @@ int main(void)
     test_slot_payload_read_failure();
     test_erase_images_resets_slideshow();
     test_reset_warning();
+    check_version_reply("", "bg22-dev");
+    check_version_reply("abcdef0", "abcdef0");
+    check_version_reply("0123456789abcdef0123456789abcdef01234567+",
+                        "0123456789abcdef0123456789abcdef01234567");
     test_boot_build_id();
     test_wide_boot();
     test_slot_completion();
