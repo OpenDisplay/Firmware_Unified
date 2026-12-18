@@ -2,6 +2,7 @@
  * od_tlsr_store.c behind od_hal_nvs; parsing, framing and the SEC2 policy are shared/core. */
 #include "od_tlsr_ble.h"
 #include "od_tlsr_ota.h"
+#include "od_tlsr_store.h"
 #include "od_tlsr_target.h"
 
 #include "od_cfg_index.h"
@@ -46,12 +47,20 @@ bool od_tlsr_config_load(void)
 
     od_config_reset(&s_cfg);
     s_cfg_loaded = false;
-    if (od_config_store_init() != OD_CONFIG_STORE_OK ||
-        od_config_store_load(s_work.assembler.buffer, &len) != OD_CONFIG_STORE_OK) {
+    enum od_config_store_result rc = od_config_store_init();
+    if (rc == OD_CONFIG_STORE_OK) rc = od_config_store_load(s_work.assembler.buffer, &len);
+    if (rc != OD_CONFIG_STORE_OK) {
+#if OD_CAP_BLE_CLAIM_V2
+        /* Only established absence permits a reset without checking NO_RESET_PATTERN. */
+        if (rc != OD_CONFIG_STORE_EMPTY) od_tlsr_store_block_reset();
+#endif
         return false;
     }
     s_cfg_loaded = od_config_parse(&s_cfg, od_span_make(s_work.assembler.buffer, len), &report) ==
                    OD_CFG_TLV_OK;
+#if OD_CAP_BLE_CLAIM_V2
+    if (!s_cfg_loaded) od_tlsr_store_block_reset();
+#endif
     od_config_asm_reset(&s_work.assembler);
     return s_cfg_loaded;
 }

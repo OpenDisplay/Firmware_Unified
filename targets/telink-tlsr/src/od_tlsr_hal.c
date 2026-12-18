@@ -151,7 +151,11 @@ static bool s_mac_ready;
 void od_tlsr_mac(uint8_t mac[6])
 {
     if (!s_mac_ready) {
+#if OD_CAP_BLE_CLAIM_V2
+        if (!od_tlsr_mac_read(s_mac)) od_tlsr_store_block();
+#else
         od_tlsr_mac_read(s_mac);
+#endif
         s_mac_ready = true;
     }
     memcpy(mac, s_mac, 6u);
