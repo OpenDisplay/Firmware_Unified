@@ -1,0 +1,239 @@
+#include "od_advert.h"
+#include "od_claim_app.h"
+#include "od_cmd_app.h"
+#include "od_dispatch.h"
+#include "od_sec2.h"
+#include "od_sec2_app.h"
+#include "od_tlsr_ble.h"
+#include "od_tlsr_ota.h"
+#include "od_tlsr_target.h"
+#include "sec2_client.h"
+#include "session_fake.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "failed %s\n", #x); exit(1); } } while (0)
+
+static attribute_t *att;
+static void (*events[8])(u8, u8 *, int);
+static int (*host)(u32, u8 *, int);
+static u8 state, opcode, reply[244], status;
+static u16 reply_len, power;
+static unsigned closes, dispatched, notifications, resets, cancels, ota_resets;
+static bool revoke, keep_pumping;
+static uint32_t now = 1000;
+enum { VALUE = 14, CCC = 15 };
+
+void bls_att_setAttributeTable(u8 *table) { att = (attribute_t *)table; }
+void bls_app_registerEventCallback(int event, void (*cb)(u8, u8 *, int)) { events[event] = cb; }
+void blc_gap_registerHostEventHandler(int (*cb)(u32, u8 *, int)) { host = cb; }
+void blc_gap_setEventMask(u32 mask) { CHECK(mask & GAP_EVT_MASK_ATT_EXCHANGE_MTU); }
+void blc_att_setRxMtuSize(u16 mtu) { CHECK(mtu == 247); }
+u8 blc_ll_getCurrentState(void) { return state; }
+void bls_pm_setSuspendMask(u16 mask) { power = mask; }
+void bls_ll_terminateConnection(u8 reason) { CHECK(reason == HCI_ERR_REMOTE_USER_TERM_CONN); ++closes; }
+
+ble_sts_t blc_gatt_pushHandleValueNotify(u16 conn, u16 handle, u8 *data, u16 len)
+{
+    CHECK(conn == BLS_CONN_HANDLE && handle == VALUE && len <= sizeof reply);
+    if (!status) {
+        memcpy(reply, data, len);
+        reply_len = len;
+        ++notifications;
+    }
+    return status;
+}
+
+bool sec2c_radio_pop(uint8_t *out, uint16_t *len)
+{
+    if (!reply_len) return false;
+    memcpy(out, reply, reply_len);
+    *len = reply_len;
+    reply_len = 0;
+    return true;
+}
+
+static void write_value(const u8 *data, u16 len)
+{
+    rf_packet_att_write_t packet = {.l2capLen = len + 3, .opcode = opcode};
+    CHECK(len <= sizeof packet.tail);
+    memcpy((u8 *)&packet + offsetof(rf_packet_att_write_t, value), data, len);
+    att[VALUE].write(&packet);
+}
+
+od_frame_outcome_t sec2c_deliver(const od_reply_t *rp, od_span_t frame)
+{
+    CHECK(rp->tag == od_claim_app_link_id(true));
+    write_value(frame.p, frame.n);
+    od_tlsr_ble_loop(now);
+    if (frame.n == 86) {
+        CHECK(reply_len == 85);
+        /* Only an actual stall compensates the pending handshake deadline. */
+        uint32_t step = keep_pumping ? 1000 : OD_SEC2_HELLO_TO_FINISH_MS + 1;
+        for (uint32_t elapsed = 0; elapsed <= OD_SEC2_HELLO_TO_FINISH_MS; elapsed += step) {
+            now += step;
+            od_tlsr_ble_loop(now);
+        }
+    }
+    return OD_FRAME_AUTH_CONTROL;
+}
+
+od_frame_outcome_t __real_od_dispatch_frame(const od_reply_t *, od_span_t);
+od_frame_outcome_t __wrap_od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
+{
+    ++dispatched;
+    if (!revoke) return __real_od_dispatch_frame(rp, frame);
+    CHECK(frame.n == 101 && frame.p[100] == 42);
+    od_claim_app_revoke();
+    return OD_FRAME_AUTH_CONTROL;
+}
+
+static void exchange(u16 mtu)
+{
+    gap_gatt_mtuSizeExchangeEvt_t evt = {BLS_CONN_HANDLE, 512, mtu};
+    host(0x100 | GAP_EVT_ATT_EXCHANGE_MTU, (u8 *)&evt, sizeof evt);
+}
+
+static od_reply_t connect_peer(void)
+{
+    state = BLS_LINK_STATE_CONN;
+    events[BLT_EV_FLAG_CONNECT](0, NULL, 0);
+    od_reply_t rp = {OD_ORIGIN_BLE, od_claim_app_link_id(true)};
+    CHECK(rp.tag && !od_sec2_app_link(rp.tag).notify);
+    att[CCC].value[0] = 1;
+    CHECK(od_sec2_app_link(rp.tag).mtu == 23);
+    return rp;
+}
+
+int main(void)
+{
+    fake_reset();
+    sec_init(0);
+    CHECK(od_sec2_boot(&g_sec) == OD_SEC2_CLAIMED);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    od_tlsr_ble_init(UID);
+    od_reply_t rp = connect_peer();
+    const u16 sizes[] = {88, 89, 103, 104, 247};
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        exchange(sizes[i]);
+        struct od_sec2_link link = od_sec2_app_link(rp.tag);
+        CHECK(link.mtu == sizes[i]);
+        CHECK(link.write == sizes[i] - 3 && link.notify == sizes[i] - 3);
+    }
+    gap_gatt_mtuSizeExchangeEvt_t other = {1, 89, 89};
+    host(GAP_EVT_ATT_EXCHANGE_MTU, (u8 *)&other, sizeof other);
+    CHECK(od_sec2_app_link(rp.tag).mtu == 247);
+    exchange(89);
+    opcode = 0x52;
+    struct sec2c client;
+    sec2c_init(&client, MASTER, UID);
+    CHECK(sec2c_auth(&client, &rp) == 0);
+    CHECK(od_sec2_session_live(&rp) && notifications == 2);
+    u8 frame[101] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_SUBMIT_1, 0x80};
+    frame[100] = 42;
+    write_value(frame, sizeof frame);
+    events[BLT_EV_FLAG_TERMINATE](0, NULL, 0);
+    od_reply_t next = connect_peer();
+    CHECK(next.tag != rp.tag && !od_sec2_app_link(rp.tag).write);
+    CHECK(!od_sec2_session_live(&rp) && od_tlsr_ble_idle());
+    exchange(104);
+    state = 0;
+    CHECK(!od_claim_app_link_id(true) && !od_sec2_app_link(next.tag).notify);
+    state = BLS_LINK_STATE_CONN;
+    CHECK(od_hal_radio_send(OD_ORIGIN_BLE, rp.tag, frame, 97) == OD_RADIO_GONE);
+    const u8 oversized[102] = {0};
+    CHECK(od_hal_radio_send(OD_ORIGIN_BLE, next.tag, oversized, 102) == OD_RADIO_ERROR);
+    status = GATT_ERR_DATA_PENDING_DUE_TO_SERVICE_DISCOVERY_BUSY;
+    CHECK(od_hal_radio_send(OD_ORIGIN_BLE, next.tag, frame, 97) == OD_RADIO_RETRY);
+    status = BLE_SUCCESS;
+    CHECK(od_hal_radio_send(OD_ORIGIN_BLE, next.tag, frame, 97) == OD_RADIO_SENT);
+    CHECK(od_claim_app_released(next.tag) && reply_len == 97 && notifications == 3);
+
+    opcode = 0x12;
+    const u8 query[] = {0, CMD_SEC_STATUS};
+    status = LL_ERR_TX_FIFO_NOT_ENOUGH;
+    write_value(query, sizeof query);
+    write_value(frame, sizeof frame);
+    write_value(query, sizeof query);
+    od_tlsr_ble_loop(now);
+    CHECK(dispatched == 3 && od_txq_depth() == 1 && !od_tlsr_ble_idle());
+    CHECK(power == SUSPEND_DISABLE);
+    status = BLE_SUCCESS;
+    revoke = true;
+    od_tlsr_ble_loop(now);
+    CHECK(dispatched == 4 && notifications == 4 && od_tlsr_ble_idle());
+    CHECK(resets == 2 && cancels == 2 && ota_resets == 2 && !closes);
+    revoke = false;
+    keep_pumping = true;
+    CHECK(sec2c_auth(&client, &next) == OD_SEC_ERR_EXPIRED);
+    const u8 start[16] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_START, 0x80, 1};
+    write_value(start, sizeof start);
+    od_tlsr_ble_loop(now);
+    CHECK(reply_len == 7 && reply[4] == OD_BLE_CLAIM_REASON_UNSUPPORTED);
+    const u8 hello[86] = {0, CMD_SEC_AUTH, OD_SEC2_AUTH_HELLO, 0x80};
+    exchange(88);
+    write_value(hello, sizeof hello);
+    od_tlsr_ble_loop(now);
+    CHECK(reply_len == 4 && reply[3] == OD_SEC_ERR_UNSUPPORTED);
+    exchange(89);
+    write_value(hello, sizeof hello - 1);
+    od_tlsr_ble_loop(now);
+    CHECK(reply_len == 4 && reply[3] == OD_SEC_ERR_MALFORMED);
+    att[CCC].value[0] = 0;
+    write_value(hello, sizeof hello);
+    od_tlsr_ble_loop(now);
+    CHECK(closes == 1);
+    return 0;
+}
+
+uint32_t od_hal_uptime_ms(void) { return now; }
+uint32_t od_sec2_app_now_ms(void) { return now; }
+void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, UID, 8); }
+uint8_t od_sec2_app_dflags(void) { return 0; }
+const struct SecurityConfig *od_sec2_app_security(void) { return &g_sec; }
+void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { memset(out, 0, sizeof *out); }
+void od_sec2_app_claim_event(enum od_sec2_claim_event ev, uint32_t arg) { (void)ev; (void)arg; }
+bool od_sec2_app_scrub(void) { return true; }
+void od_sec2_app_rest_sync(void) {}
+void od_advert_device_state_now(struct od_advert_device_state *out) { memset(out, 0, sizeof *out); }
+uint8_t od_tlsr_hal_unplanned(void) { return 0; }
+float od_tlsr_chip_temperature_c(void) { return 20; }
+uint16_t od_tlsr_battery_mv(void) { return 3000; }
+bool od_tlsr_reboot_flag(void) { return false; }
+void od_tlsr_cmd_reset(void) { ++resets; }
+void od_tlsr_ota_service(uint32_t ms) { (void)ms; }
+void od_tlsr_ota_link_closed(void) { ++ota_resets; }
+enum od_tlsr_ota_state od_tlsr_ota_state(void) { return OD_TLSR_OTA_IDLE; }
+uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_REPLY_MAX])
+{
+    (void)p; (void)n; (void)out;
+    return 0;
+}
+void od_nfc_reset(void) {}
+void od_xfer_reset(void) { ++cancels; }
+bool od_cmd_mutates_config(uint16_t cmd) { (void)cmd; return false; }
+#define UNUSED_HOOK(fn) od_cmd_result_t fn(const od_cmd_ctx_t *ctx, od_span_t body) \
+    { (void)ctx; (void)body; abort(); }
+UNUSED_HOOK(od_cmd_app_reboot)
+UNUSED_HOOK(od_cmd_app_firmware_version)
+UNUSED_HOOK(od_cmd_app_read_msd)
+UNUSED_HOOK(od_cmd_app_enter_dfu)
+UNUSED_HOOK(od_cmd_app_power_off)
+UNUSED_HOOK(od_cmd_app_deep_sleep)
+UNUSED_HOOK(od_cmd_app_config_read)
+UNUSED_HOOK(od_cmd_app_config_write)
+UNUSED_HOOK(od_cmd_app_config_chunk)
+UNUSED_HOOK(od_cmd_app_config_clear)
+UNUSED_HOOK(od_xfer_direct_start)
+UNUSED_HOOK(od_xfer_data)
+UNUSED_HOOK(od_xfer_end)
+UNUSED_HOOK(od_xfer_partial_start)
+UNUSED_HOOK(od_pipe_start)
+UNUSED_HOOK(od_pipe_data)
+UNUSED_HOOK(od_pipe_end)
+UNUSED_HOOK(od_cmd_app_led_activate)
+UNUSED_HOOK(od_cmd_app_led_stop)
+UNUSED_HOOK(od_cmd_app_buzzer)
+UNUSED_HOOK(od_nfc_frame)

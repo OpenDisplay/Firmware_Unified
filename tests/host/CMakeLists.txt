@@ -2033,8 +2033,17 @@ endif()
 
 # Telink TLSR825x (targets/telink-tlsr/). The target's plain-C modules -- the two-bank store,
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
-# AES and random primitives; the SDK-facing files are not host-compiled.
+# AES and random primitives. The BLE transport uses a stand-in for the SDK.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
+add_executable(od_tlsr_ble_test tlsr_ble_test.c od_log_test_stub.c nvs_empty_test_stub.c
+    ../../shared/core/od_core.c ${OD_TLSR_SRC}/od_tlsr_ble.c)
+target_include_directories(od_tlsr_ble_test PRIVATE ${OD_TLSR_SRC})
+target_compile_options(od_tlsr_ble_test PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/ble.h)
+target_compile_definitions(od_tlsr_ble_test PRIVATE OD_RXQ_SLOTS=8u OD_PIPE_MAX_W=6u)
+target_link_options(od_tlsr_ble_test PRIVATE -Wl,--wrap=od_dispatch_frame)
+target_link_libraries(od_tlsr_ble_test od_session_fake_dispatch)
+add_test(NAME tlsr_ble COMMAND od_tlsr_ble_test)
+
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
     ../../shared/core/od_config_asm.c

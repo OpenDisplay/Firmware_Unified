@@ -128,6 +128,7 @@ static struct {
     bool     connected;
     bool     closed_pending;  /* a link ended; the loop owes it a teardown */
     uint32_t epoch;           /* od_reply_t tag of the current link; 0 = none */
+    uint16_t mtu;
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
     uint32_t rx_epoch;  /* teardown empties the whole ring before another link can enqueue */
@@ -205,8 +206,6 @@ static int od_write_cb(void *p)
     if (!s.connected || len < 2u || len > OD_BLE_MTU) {
         return 0;
     }
-    const uint8_t *value = &req->value;
-    if (req->opcode != 0x12 && !value[0] && value[1] == CMD_SEC_AUTH) return 0;
     if (s.rx_count == RXQ_SLOTS) {
         s.rx_dropped++;
         return 0;
@@ -261,6 +260,20 @@ static void teardown(bool link_closed)
     s.read_active = false;
 }
 
+/* The peripheral learns the negotiated ATT MTU from the host event. */
+static int on_host_event(u32 h, u8 *p, int n)
+{
+    if ((h & 0xffu) == GAP_EVT_ATT_EXCHANGE_MTU && s.connected && p &&
+        n >= (int)sizeof(gap_gatt_mtuSizeExchangeEvt_t)) {
+        const gap_gatt_mtuSizeExchangeEvt_t *evt = (const gap_gatt_mtuSizeExchangeEvt_t *)p;
+        if (evt->connHandle == BLS_CONN_HANDLE) {
+            uint16_t mtu = evt->effective_MTU;
+            s.mtu = mtu >= 23u && mtu <= OD_BLE_MTU ? mtu : 23u;
+        }
+    }
+    return 0;
+}
+
 static void on_connect(u8 e, u8 *p, int n)
 {
     (void)e; (void)p; (void)n;
@@ -269,6 +282,7 @@ static void on_connect(u8 e, u8 *p, int n)
         teardown(true);
     }
     s.connected = true;
+    s.mtu = 23u;
     if (++s.epoch == 0u) {
         s.epoch = 1u;
     }
@@ -291,7 +305,7 @@ static void on_terminate(u8 e, u8 *p, int n)
 
 uint32_t od_claim_app_link_id(bool verify)
 {
-    (void)verify;
+    if (verify && blc_ll_getCurrentState() != BLS_LINK_STATE_CONN) return 0u;
     return s.connected ? s.epoch : 0u;
 }
 
@@ -311,7 +325,7 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
     if (!od_hal_radio_tag_is_live(origin, tag)) {
         return OD_RADIO_GONE;
     }
-    if ((s_od_ccc[0] & 0x01u) == 0u) {
+    if (len > od_sec2_app_link(tag).notify) {
         return OD_RADIO_ERROR;
     }
     st = blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE, H_OD_VAL, (u8 *)frame, len);
@@ -325,6 +339,23 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
         return OD_RADIO_GONE;
     }
     return OD_RADIO_ERROR;
+}
+
+bool od_claim_app_released(uint32_t tag)
+{
+    (void)tag;
+    /* The SDK copies accepted notifications into its TX FIFO before returning. */
+    return true;
+}
+
+void od_claim_app_revoke(void)
+{
+    /* FINISH can revoke producers inside dispatch. Preserve the installing session. */
+    s.rx_count = 0u;
+    od_core_revoke_producers();
+    od_tlsr_cmd_reset();
+    od_tlsr_ota_link_closed();
+    s.ota_reply_len = 0u;
 }
 
 void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t why)
@@ -462,6 +493,8 @@ void od_tlsr_ble_init(const uint8_t mac[6])
     blc_l2cap_register_handler(blc_l2cap_packet_receive);
     bls_att_setAttributeTable((u8 *)s_att);
     blc_att_setRxMtuSize(OD_BLE_MTU);
+    blc_gap_registerHostEventHandler(on_host_event);
+    blc_gap_setEventMask(GAP_EVT_MASK_ATT_EXCHANGE_MTU);
     blc_smp_setSecurityLevel(No_Security);
 
     bls_ll_setAdvParam(ADV_IDLE_MIN, ADV_IDLE_MAX, ADV_TYPE_CONNECTABLE_UNDIRECTED,
@@ -509,7 +542,7 @@ static void drain_rx(void)
         rp.tag = s.rx_epoch;
         outcome = od_dispatch_frame(&rp, od_span_make(s.rx[s.rx_head], s.rx_len[s.rx_head]));
         od_core_frame_done(&rp, outcome);
-        if (outcome == OD_FRAME_DEFERRED) {
+        if (!s.rx_count || outcome == OD_FRAME_DEFERRED) {
             return;
         }
         s.rx_head = (uint8_t)((s.rx_head + 1u) % RXQ_SLOTS);
@@ -640,9 +673,10 @@ void od_tlsr_ble_power(bool app_idle)
 
 struct od_sec2_link od_sec2_app_link(uint32_t tag)
 {
-    if (!s.connected || tag != s.epoch || !(s_od_ccc[0] & 1))
+    if (!tag || tag != od_claim_app_link_id(true) || !(s_od_ccc[0] & 1))
         return (struct od_sec2_link){0};
-    return (struct od_sec2_link){blc_att_getEffectiveMtuSize(BLS_CONN_HANDLE), 244, 244};
+    const uint16_t value = s.mtu - 3u;
+    return (struct od_sec2_link){s.mtu, value, value};
 }
 
 void od_sec2_app_close(uint32_t tag)
