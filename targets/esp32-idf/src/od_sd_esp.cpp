@@ -88,6 +88,7 @@ enum class CloseMode : uint8_t { Normal, Retry, Discard, Emergency };
 const FlashConfig *s_socket;
 CardMount *s_mount;
 CardBus s_panel_bus;
+bool s_panel_card_powered;
 uint32_t s_release_retry_ms;
 bool s_init_silent;
 uint32_t s_last_poll;
@@ -594,14 +595,15 @@ void park_panel_cs()
     }
 }
 
-bool open_bus(CardBus &bus)
+bool open_bus(CardBus &bus, bool panel_probe = false)
 {
     bus.claimed = true;
     const auto &sd = *s_socket;
     park_panel_cs();
+    if (panel_probe) od_hal_gpio_config_output(sd.cs_pin, true);
     if (switched()) {
         od_hal_gpio_config_output(sd.power_pin, sd.power_active != 0u);
-        od_hal_delay_ms(10u);
+        od_hal_delay_ms(panel_probe ? 300u : 10u);
     }
     od_hal_gpio_config_output(sd.cs_pin, true);
 
@@ -621,7 +623,7 @@ bool open_bus(CardBus &bus)
     return sdspi_host_init() == ESP_OK && sdspi_host_init_device(&device, &bus.device) == ESP_OK;
 }
 
-bool close_bus(CardBus &bus)
+bool close_bus(CardBus &bus, bool keep_power = false)
 {
     if (!bus.claimed) return true;
     if (bus.device >= 0) {
@@ -636,6 +638,11 @@ bool close_bus(CardBus &bus)
         od_hal_gpio_config_output(s_socket->sck_pin, false);
         od_hal_gpio_config_output(s_socket->mosi_pin, false);
         od_hal_gpio_config_input(s_socket->miso_pin, false, false);
+    }
+    if (keep_power) {
+        od_hal_gpio_config_output(s_socket->cs_pin, true);
+        bus = {};
+        return true;
     }
     if (switched()) s_spi_ready = false;
     idle_pins();
@@ -769,6 +776,7 @@ void hold_pin(uint8_t pin, bool high)
 void od_sd_esp_reload()
 {
     if (s_mount != nullptr || s_panel_bus.claimed) return;
+    od_sd_esp_finish_panel();
 #if OD_SD_TRANSACTION_GUARD
     if (!disarm_guard_latch() || !od_sd_esp_lease_latch_release()) {
         s_socket = nullptr;
@@ -1223,24 +1231,42 @@ bool od_sd_esp_transaction_active()
            (s_mount->transaction || od_sd_esp_guarded());
 }
 
+void od_sd_esp_finish_panel()
+{
+    if (!s_panel_card_powered) return;
+    s_panel_card_powered = false;
+    od_hal_gpio_config_output(s_socket->sck_pin, false);
+    od_hal_gpio_config_output(s_socket->mosi_pin, false);
+    idle_pins();
+}
+
 bool od_sd_esp_prepare_panel()
 {
     if (!od_sd_esp_quiesce()) return false;
     if (s_socket == nullptr) return true;
+    od_sd_esp_finish_panel();
     idle_pins();
-    if (!switched() && !(wired(s_socket->card_detect_pin) && s_spi_ready) && present_before_init()) {
+    const auto &sd = *s_socket;
+    // The reTerminal socket shares the panel clock and data. Keep an inserted
+    // card powered in SPI idle with CS high while the panel drives those lines.
+    const bool reterminal = sd.power_pin == 16 && sd.power_active != 0 && sd.cs_pin == 14 &&
+        sd.card_detect_pin == 15 && sd.sck_pin == 7 && sd.mosi_pin == 9 &&
+        sd.miso_pin == 8 && globalConfig.displays[0].cs_pin == 10;
+    const bool prime = reterminal || (!switched() && !(wired(sd.card_detect_pin) && s_spi_ready));
+    if (prime && present_before_init()) {
         s_spi_ready = false;
         epdSessionForceOff();
         od_watchdog_app_service();
         bool silent = false;
-        const bool opened = open_bus(s_panel_bus);
+        const bool opened = open_bus(s_panel_bus, reterminal);
         const bool ready = opened && enter_spi(s_panel_bus.device, silent);
-        if (ready) note_spi_ready();
-        else od_log_warn("SD: could not enter SPI mode before panel session");
-        if (!close_bus(s_panel_bus)) {
+        if (ready && !reterminal) note_spi_ready();
+        if (!ready) od_log_warn("SD: could not enter SPI mode before panel session");
+        if (!close_bus(s_panel_bus, reterminal && ready)) {
             s_release_retry_ms = od_hal_uptime_ms();
             return false;
         }
+        s_panel_card_powered = reterminal && ready;
         // An undetectable empty socket yields no response to CMD0.
         if (!opened || (!ready && !(silent && !wired(s_socket->card_detect_pin)))) return false;
     }

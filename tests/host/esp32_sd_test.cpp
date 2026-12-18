@@ -1205,6 +1205,30 @@ void detect()
 
 void panel()
 {
+    setup();
+    od_sd_esp_reload();
+    const auto &socket = globalConfig.flash_configs[0];
+    observed_power_pin = socket.power_pin;
+    for (unsigned session = 1; session <= 2; ++session) {
+        const unsigned start = fake_esp32_gpio_write_count;
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 2 * session && card_inits == 0 && power_at_clock == 1);
+        const unsigned power = first_gpio_write(start, socket.power_pin, true);
+        CHECK(first_gpio_write(start, socket.cs_pin, true) < power);
+        CHECK(power + 1 < fake_esp32_gpio_write_count && fake_esp32_gpio_writes[power + 1].delay_ms == 300);
+        CHECK(fake_esp32_pin_level(socket.power_pin) == 1 && fake_esp32_pin_level(socket.cs_pin) == 1);
+        if (session == 1) displayRailRelease(true);
+        else epdSessionForceOff();
+        CHECK(fake_esp32_pin_level(socket.power_pin) == 0 && fake_esp32_pin_level(socket.cs_pin) == 0);
+    }
+    silent_socket = true;
+    CHECK(!displayRailAcquire());
+    CHECK(fake_esp32_pin_level(socket.power_pin) == 0 && fake_esp32_pin_level(socket.cs_pin) == 0);
+    fake_esp32_input_level = 1;
+    CHECK(displayRailAcquire());
+    CHECK(cmd0s == 6 && fake_esp32_pin_level(socket.power_pin) == 0);
+    epdSessionForceOff();
+
     for (unsigned i = 0; i < 6; ++i) {
         setup(i == 0 ? sticky_sd : reterminal_sd);
         auto &d = globalConfig.displays[0];

@@ -97,6 +97,7 @@ bool od_sd_esp_prepare_panel()
     }
     return true;
 }
+void od_sd_esp_finish_panel() {}
 bool od_sd_esp_cut_unprimed_native_panel() { return false; }
 void displayXferClear(bool) {}
 bool displayUsesNativeDriver() { return false; }
