@@ -912,12 +912,15 @@ add_executable(od_silabs_secret_sleep_test silabs_app_sleep_test.c
     ../../targets/efr32bg22-slc/od_hal_secret.c
     fake_silabs/nvm3_fake.c
     ../../shared/core/od_action.c
-    ../../shared/core/od_cfg_index.c)
-target_include_directories(od_silabs_secret_sleep_test PRIVATE fake_silabs ../../targets/efr32bg22-slc)
-target_compile_definitions(od_silabs_secret_sleep_test PRIVATE OD_CAP_BLE_CLAIM=1)
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_config_store.c
+    ../../shared/core/od_config_tlv.c)
+target_include_directories(od_silabs_secret_sleep_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_silabs_secret_sleep_test PRIVATE
+    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1)
 target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
-target_link_libraries(od_silabs_secret_sleep_test od_shared_silabs)
 add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
 
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
