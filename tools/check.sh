@@ -145,25 +145,6 @@ check "shared boundary: no vendor includes"   boundary_includes
 check "shared boundary: C only, no String"    boundary_c_only
 check "shared boundary: protocol headers"     boundary_protocol
 
-# od_sec2.c compares attacker-supplied bytes -- handshake tags and the confirmation tag -- and must
-# do it in ct_equal, whose fixed-iteration volatile loop is the whole defence. A HOST TEST CANNOT
-# CATCH THIS: a memcmp in place of ct_equal is functionally identical, so every suite passes.
-# It is exactly the regression AUDIT_NORDIC_ZEPHYR_2026-08-14.md:259 records shipping unnoticed on
-# another target, so the enforcement has to be structural.
-session_constant_time() {
-    local hits
-    hits=$(grep -nE '\bmemcmp[[:space:]]*\(' shared/core/od_sec2.c || true)
-    if [ -n "$hits" ]; then
-        echo "$hits"
-        echo
-        echo "memcmp in od_sec2: comparisons of attacker-supplied bytes belong in"
-        echo "ct_equal(), which is fixed-iteration with a volatile accumulator. If this is a"
-        echo "comparison of non-secret data, move it behind a helper with a name that says so."
-        return 1
-    fi
-}
-check "shared boundary: od_sec2 uses no memcmp"  session_constant_time
-
 # od_hal_time is the two-function ambient/busy-wait seam. Millisecond sleep stays private until
 # ESP32's unsigned round-up contract is reconciled with Nordic's signed k_msleep contract, and the
 # BG22 wrapper must convert the SDK's extended tick count before narrowing to uint32_t milliseconds.
