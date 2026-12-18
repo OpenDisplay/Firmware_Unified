@@ -39,7 +39,6 @@ set(OD_PROFILE_SILABS
     # The BG22 adapter uses absolute plane offsets in multi-pass streams.
     OD_EPD_STORED_CONTROLLER_PLANES=0
     OD_CLAIM_TARGET_PANEL=1
-    OD_FRAME_WALK_CHUNK_BYTES=32
     OD_CAP_SLIDESHOW=1
     OD_STORE_SLOT_MAX=8u
     # CMD_DRIVE_WRITE_START: canonical at protocol 2.3, Silabs-first. Routed only by targets with

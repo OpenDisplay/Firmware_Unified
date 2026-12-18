@@ -38,6 +38,7 @@ enum { POWER_PIN = 7u, CONNECTION_TAG = 1u };
 const struct GlobalConfig *opendisplay_get_global_config(void) { return &config; }
 float EMU_TemperatureGet(void) { return 25.0f; }
 void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) { (void)clock; (void)enable; }
+bool claim_entropy(uint8_t *out, uint16_t len) { (void)out; (void)len; return false; }
 uint64_t od_claim_app_now_ms(void) { return fx_bus_now(); }
 bool od_epd_async_release_cs(void) { return true; }
 uint32_t od_hal_uptime_ms(void) { return fx_bus_now(); }
@@ -151,8 +152,8 @@ static void bus_reset(uint32_t ms)
     fx_bus_fault = fx_reset_count == fault_reset;
 }
 
-enum { CLAIM_PLANE_BYTES = 9 * 9, CLAIM_HALF_BYTES = 5 * 9, WIDE_BYTES = 129 * 9 };
-static uint8_t claim_image[400 * 300 / 4];
+enum { CLAIM_PLANE_BYTES = 9 * 9, WIDE_BYTES = 129 * 9 };
+static uint8_t claim_image[2 * WIDE_BYTES];
 static bool recording_claim;
 
 static void bus_data(const uint8_t *data, size_t n)
@@ -166,7 +167,7 @@ static void bus_cmd(uint8_t cmd)
 {
     if (recording_claim && cmd == 0x26) {
         const struct DisplayConfig *d = &config.displays[0];
-        CHECK(fx_data_bytes == (d->frame_split ? d->part_width : d->pixel_width) / 8u * d->pixel_height);
+        CHECK(fx_data_bytes == d->pixel_width / 8u * d->pixel_height);
     }
     fx_bus_cmd(cmd);
     if (cmd == fault_command) {
@@ -492,7 +493,7 @@ static void test_lut_encoding_match(void)
     check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
 }
 
-static void claim_panel(uint8_t scheme, bool split, uint16_t fixed_ms)
+static void claim_panel(uint8_t scheme, bool slices, uint16_t fixed_ms)
 {
     fx_cfg_t c;
     uint8_t panel[] = {
@@ -506,20 +507,14 @@ static void claim_panel(uint8_t scheme, bool split, uint16_t fixed_ms)
         panel[6] = (uint8_t)(fixed_ms >> 8);
     }
     config.displays[0] = fx_display(0, 72, 9, scheme);
-    if (split) {
-        config.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
-        config.displays[0].frame_scan = OD_FRAME_SCAN_COLUMN_MAJOR;
-        config.displays[0].row_order = OD_ROW_ORDER_FOLD;
-        config.displays[0].part_width = 40;
-        config.displays[0].part_stride = 32;
-    } else if (scheme == OD_COLOR_SCHEME_MONO) {
+    if (scheme == OD_COLOR_SCHEME_MONO) {
         config.displays[0].frame_scan = OD_FRAME_SCAN_MIRROR_X;
         config.displays[0].plane_invert = OD_PLANE_INVERT_0;
     }
     fx_cfg_begin(&c, OD_CONFIG_VERSION);
     fx_cfg_legacy_head(&c, &config.displays[0]);
     fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, panel, sizeof panel);
-    if (split) {
+    if (slices) {
         const uint8_t halves[sizeof(struct DisplayModeHead) + 18u] = {
             [14] = 0xFF, [15] = 1, [19] = 0xFF, [20] = 0xFF, [35] = 18,
             [37] = 1, 0x24, 0, OD_EPD_ESC_IMAGE_SLICE, 0, 2,
@@ -558,12 +553,11 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
     CHECK(!od_claim_app_panel_poll(generation, job, &ok, &at));
     CHECK(!fx_cmd_count && !fx_reset_count && !strcmp(fx_trace, "UP\n"));
     const struct DisplayConfig *d = &config.displays[0];
-    const bool chunked = d->pixel_pack || d->row_order == OD_ROW_ORDER_INTERLEAVE || d->part_width > 2048;
     for (unsigned i = 0; i < 2000 && !done && fx_busy_level; ++i) {
         unsigned bytes = fx_data_bytes;
         ++fx_clock_ms;
         done = od_claim_app_panel_poll(generation, job, &ok, &at);
-        CHECK(fx_data_bytes - bytes <= (chunked ? OD_FRAME_WALK_CHUNK_BYTES : d->pixel_width / 8u));
+        CHECK(fx_data_bytes - bytes <= (d->pixel_width + 7u) / 8u);
     }
     CHECK(!done && rail && !fx_busy_level && strstr(fx_trace, "C 20\n"));
     od_color_geometry_t geometry;
@@ -590,8 +584,6 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
     od_claim_app_screen(&bufs, &busy, &native);
     CHECK(!rail && !busy && !native && bufs.row_len == 256);
     CHECK(memcmp(bufs.row, (uint8_t[256]){0}, 256) == 0);
-    const od_mut_span_t scratch = od_xfer_app_inflate_scratch();
-    CHECK(scratch.n == 256 && !memcmp(scratch.p, (uint8_t[256]){0}, 256));
 }
 
 static void test_claim_screen(void)
@@ -617,20 +609,21 @@ static void test_claim_screen(void)
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x2939a458);
     CHECK(memcmp(claim_image + CLAIM_PLANE_BYTES, (uint8_t[CLAIM_PLANE_BYTES]){0}, CLAIM_PLANE_BYTES) == 0);
 
-    CASE("setup and claim share the folded byte-column walk across overlapping slices");
-    claim_panel(OD_COLOR_SCHEME_MONO, true, 0);
+    CASE("vertical mirroring reverses whole rows on both setup and claim");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    struct DisplayConfig *d = &config.displays[0];
+    d->frame_scan |= OD_FRAME_SCAN_MIRROR_Y;
     claim_draw(6, OD_BC_CODE, false);
-    CHECK(od_config_store_crc32(claim_image, CLAIM_HALF_BYTES) == 0xc4b220f5);
-    CHECK(od_config_store_crc32(claim_image + CLAIM_HALF_BYTES, CLAIM_HALF_BYTES) == 0xce88350a);
-    uint8_t expected[2 * CLAIM_HALF_BYTES];
-    memcpy(expected, claim_image, sizeof expected);
-    memset(claim_image, 0, sizeof claim_image);
+    uint8_t expected[CLAIM_PLANE_BYTES];
+    for (unsigned y = 0; y < 9; ++y)
+        memcpy(expected + 9 * y, claim_image + 9 * (8 - y), 9);
+    CHECK(od_config_store_crc32(expected, sizeof expected) == 0x268a619a);
+    d->frame_scan = OD_FRAME_SCAN_MIRROR_X;
     clear_faults();
     recording_claim = true;
     CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
     recording_claim = false;
     CHECK(fx_data_bytes == sizeof expected && !memcmp(expected, claim_image, sizeof expected));
-    CHECK(!rail && strstr(fx_trace, "C 20\nC 10\nDOWN\n"));
 }
 
 static void test_wide_screen(void)
@@ -649,50 +642,19 @@ static void test_wide_screen(void)
     claim_draw(7, OD_BC_CODE, false);
     CHECK(od_config_store_crc32(claim_image, WIDE_BYTES) == 0x4fe0c0e7);
 
-    CASE("inversion scratch for the wide blank plane is independent of plane zero");
+    CASE("the unused six bits of a mirrored 66-pixel row are inverted from zero");
+    d->pixel_width = 66;
+    d->frame_scan = OD_FRAME_SCAN_MIRROR_X;
+    claim_draw(12, OD_BC_CLEAR, false);
+    CHECK(claim_image[8] == 0x3f);
+
+    CASE("inversion of the wide blank plane is independent of plane zero");
     claim_panel(OD_COLOR_SCHEME_BWR, false, 0);
     d->pixel_width = 1032;
     d->plane_invert = OD_PLANE_INVERT_1;
     claim_draw(8, OD_BC_CODE, false);
     CHECK(od_config_store_crc32(claim_image, WIDE_BYTES) == 0x777a1dba);
     CHECK(od_config_store_crc32(claim_image + WIDE_BYTES, WIDE_BYTES) == 0x4054a0da);
-}
-
-static void expanded_draw(unsigned bytes, uint32_t setup_crc, uint32_t claim_crc)
-{
-    clear_faults();
-    recording_claim = true;
-    CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
-    recording_claim = false;
-    CHECK(fx_data_bytes == bytes && od_config_store_crc32(claim_image, bytes) == setup_crc);
-    memset(claim_image, 0, sizeof claim_image);
-    claim_draw(12, OD_BC_CODE, false);
-    CHECK(fx_data_bytes == bytes && od_config_store_crc32(claim_image, bytes) == claim_crc);
-}
-
-static void test_expanded_rows(void)
-{
-    CASE("interleaved pairs keep the first source row across output chunks");
-    claim_panel(OD_COLOR_SCHEME_BWRY, false, 0);
-    struct DisplayConfig *d = &config.displays[0];
-    d->pixel_width = 400;
-    d->pixel_height = 300;
-    d->row_order = OD_ROW_ORDER_INTERLEAVE;
-    expanded_draw(30000, 0xab115ae9, 0xbc63f604);
-
-    CASE("nibble packing finishes the partial output chunk");
-    d->pixel_width = 600;
-    d->pixel_height = 9;
-    d->row_order = 0;
-    d->pixel_pack = OD_PIXEL_PACK_NIBBLE;
-    expanded_draw(2700, 0xcc6c42b6, 0xcc6c42b6);
-
-    CASE("mirrored padded slices preserve white padding and invert the whole part");
-    claim_panel(OD_COLOR_SCHEME_MONO, true, 0);
-    d->part_width = 2400;
-    d->frame_scan = OD_FRAME_SCAN_MIRROR_X;
-    d->plane_invert = OD_PLANE_INVERT_0;
-    expanded_draw(5400, 0x281d6b4b, 0x281d6b4b);
 }
 
 static void claim_refused(void)
@@ -718,6 +680,23 @@ static void test_claim_admission(void)
     *d = fx_display(0, 72, 9, OD_COLOR_SCHEME_BWR);
     claim_refused();
 
+    CASE("unsupported local layouts fail before powering the panel");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    d->frame_scan = OD_FRAME_SCAN_COLUMN_MAJOR;
+    claim_refused();
+    d->frame_scan = OD_FRAME_SCAN_LSB_FIRST;
+    claim_refused();
+    d->frame_scan = 0;
+    d->row_order = OD_ROW_ORDER_FOLD;
+    claim_refused();
+    d->row_order = 0;
+    d->frame_split = OD_FRAME_SPLIT_HALVES;
+    d->pixel_width = 80;
+    claim_refused();
+    claim_panel(OD_COLOR_SCHEME_BWRY, false, 0);
+    d->pixel_pack = OD_PIXEL_PACK_NIBBLE;
+    claim_refused();
+
     CASE("two rail starts and fixed refresh waits plus drain must fit");
     claim_panel(OD_COLOR_SCHEME_MONO, false, 19500);
     claim_refused();
@@ -728,6 +707,7 @@ static void test_claim_admission(void)
     struct od_bc_snapshot snapshot = {0};
     od_claim_app_panel_snapshot(&snapshot);
     CHECK(snapshot.busy && !snapshot.drawable);
+    CHECK(!od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1) && rail && !fx_cmd_count);
     uint8_t ws[OD_CONFIG_STORE_HEADER_SIZE + 1];
     CHECK(od_config_store_save(ws, sizeof ws, pixels, 1) == OD_CONFIG_STORE_BUSY);
     CHECK(od_claim_app_panel_drain(8, OD_BC_CLEAR, true));
@@ -925,7 +905,6 @@ int main(void)
     test_claim_screen();
     test_claim_rows();
     test_wide_screen();
-    test_expanded_rows();
     test_claim_admission();
     return OD_CHECK_REPORT("silabs_drive_mode");
 }

@@ -90,8 +90,7 @@ od_color_status_t od_color_display_geometry(const struct DisplayConfig *d, uint8
 /* Walks one plane of a frame in wire order for a renderer that draws a row at a time
  * (od_boot_screen). next() names the row and native columns [x0, x1) to draw; emit() takes that
  * row, packed native at bits_per_pixel MSB-first, and writes the wire bytes. Each pixel is
- * drawn once per part that covers it, except that OD_FRAME_WALK_CHUNK_BYTES may request the
- * same source row again for successive spans of an expanded output row. */
+ * drawn once per part that covers it, so no frame buffer is needed for any layout. */
 typedef int (*od_frame_walk_write_fn)(void *ctx, uint16_t y, uint8_t part, const uint8_t *p,
                                       uint16_t n);
 

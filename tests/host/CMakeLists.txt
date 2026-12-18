@@ -594,7 +594,7 @@ add_executable(od_silabs_drive_mode_test
 target_include_directories(od_silabs_drive_mode_test PRIVATE
     fake_silabs ../../targets/efr32bg22-slc ../../third_party)
 target_compile_definitions(od_silabs_drive_mode_test PRIVATE OD_BG22_DIAG=0 OD_EPD_WITH_PIN_CHECK=1
-    OD_EPD_WITH_ASYNC=1)
+    OD_EPD_WITH_ASYNC=1 OD_CAP_BLE_CLAIM=1)
 target_compile_options(od_silabs_drive_mode_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto)

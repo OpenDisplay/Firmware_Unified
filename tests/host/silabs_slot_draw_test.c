@@ -843,6 +843,11 @@ static uint32_t boot_screen_crc(const char *id, uint8_t *frame)
 static void test_wide_boot(void)
 {
     set_panel(OD_COLOR_SCHEME_MONO, 1032, 64);
+    const unsigned begins = s_begin_calls;
+    s_cfg.displays[0].frame_scan = OD_FRAME_SCAN_COLUMN_MAJOR;
+    check(!od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1) && s_begin_calls == begins,
+          "unsupported boot mapping is rejected before controller setup");
+    s_cfg.displays[0].frame_scan = 0;
     (void)boot_screen_crc("", NULL);
     for (unsigned i = 0; i < s_plane_len[0]; ++i) s_plane_bytes[0][i] ^= 0xff;
     const uint32_t inverted = od_config_store_crc32(s_plane_bytes[0], s_plane_len[0]);
