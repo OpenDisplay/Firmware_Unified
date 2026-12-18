@@ -5,6 +5,10 @@
 
 #include <string.h>
 
+#ifndef OD_CLAIM_SETTLE_MS
+#define OD_CLAIM_SETTLE_MS 0u
+#endif
+
 static struct {
     const struct od_config *cfg;
     struct od_boot_bufs bufs;
@@ -34,7 +38,8 @@ static bool plane_begin(const struct DisplayConfig *d, const struct od_boot_bufs
 }
 
 static bool inspect(struct od_bc_snapshot *s, struct od_boot_bufs *bufs,
-                    const struct od_config **cfg, od_epd_t **epd, uint32_t *drain_ms)
+                    const struct od_config **cfg, od_epd_t **epd,
+                    od_color_geometry_t *geometry, uint32_t *drain_ms)
 {
     bool busy = false, native = false;
     *cfg = od_claim_app_screen(bufs, &busy, &native);
@@ -46,10 +51,11 @@ static bool inspect(struct od_bc_snapshot *s, struct od_boot_bufs *bufs,
     if (!pitch) return false;
     if (native) return od_color_layout_is_linear(d) && !d->plane_invert;
     od_frame_walk_t walk;
-    if (!plane_begin(d, bufs, pitch, 0, &walk)) return false;
+    if (od_color_display_geometry(d, d->color_scheme, geometry) != OD_COLOR_OK ||
+        !plane_begin(d, bufs, pitch, 0, &walk)) return false;
     *epd = od_claim_app_select(d);
     if (!*epd) return false;
-    return od_claim_epd_check(*epd, d, 0, 0, drain_ms);
+    return od_claim_epd_check(*epd, d, geometry->part_count, OD_CLAIM_SETTLE_MS, drain_ms);
 }
 
 void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
@@ -57,8 +63,9 @@ void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
     struct od_boot_bufs bufs;
     const struct od_config *cfg;
     od_epd_t *epd;
+    od_color_geometry_t geometry;
     if (draw.epd) s->busy = true;
-    s->drawable = inspect(s, &bufs, &cfg, &epd, NULL);
+    s->drawable = inspect(s, &bufs, &cfg, &epd, &geometry, NULL);
     s->config_id = od_config_store_generation();
 }
 
@@ -66,14 +73,14 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
 {
     struct od_bc_snapshot s = {0};
     if (draw.epd) return NULL;
-    if (!inspect(&s, &draw.bufs, &draw.cfg, &draw.epd, &draw.guard.drain_ms) || !draw.epd) {
+    if (!inspect(&s, &draw.bufs, &draw.cfg, &draw.epd, &draw.geometry,
+                 &draw.guard.drain_ms) || !draw.epd) {
         draw.epd = NULL;
         return NULL;
     }
     const struct DisplayConfig *d = &draw.cfg->displays[0];
     draw.pitch = od_boot_claim_row(draw.cfg, OD_BC_CLEAR, 0, 0, &draw.bufs);
-    if (od_color_display_geometry(d, d->color_scheme, &draw.geometry) != OD_COLOR_OK ||
-        !plane_begin(d, &draw.bufs, draw.pitch, 0, &draw.walk)) {
+    if (!plane_begin(d, &draw.bufs, draw.pitch, 0, &draw.walk)) {
         draw.epd = NULL;
         return NULL;
     }

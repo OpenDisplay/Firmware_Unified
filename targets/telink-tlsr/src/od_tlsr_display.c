@@ -13,6 +13,7 @@
 #include "od_tlsr_pins.h"
 #include "od_tlsr_target.h"
 
+#include "od_ble_claim_epd.h"
 #include "od_boot_app.h"
 #include "od_boot_screen.h"
 #include "od_claim_app.h"
@@ -52,6 +53,8 @@ static uint8_t s_mosi = PIN_UNUSED;
 
 static bool s_boot_applied;
 static bool s_spi_raw_open;
+static bool s_claim_screen;
+static uint32_t s_claim_escape_pins;
 static bool s_boot_pending;
 static bool s_key_redraw;      /* the pending boot screen is the SECURITY_V2 10.7 redraw */
 static uint8_t s_inflate[INFLATE_CHUNK];
@@ -140,6 +143,14 @@ static void epd_spi_write(const uint8_t *d, size_t n)
     }
 }
 
+/* The bus outputs stay driven on a fixed rail. Track only extra pins,
+ * including auxiliary references resolved by the configuration binding. */
+static void track_aux_pin(uint8_t pin)
+{
+    if (s_claim_screen && pin != s_clk && pin != s_mosi && pin != s_cs &&
+        pin != s_dc && pin != s_rst) s_claim_escape_pins |= 1u << pin;
+}
+
 /* Three-wire read: the controller drives the data line while D/C is high and SCK is clocked.
  * One CS frame per byte, sampled after the rising edge, as the legacy firmware v108 reads (0xa4f8). */
 static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
@@ -150,6 +161,7 @@ static bool bus_read_bytes(uint8_t pin, uint8_t *dst, uint8_t n)
     if (!pin_valid(pin) || !pin_valid(s_clk) || dst == NULL) {
         return false;
     }
+    track_aux_pin(pin);
     gpio_set_output_en(din, 0u);
     gpio_set_input_en(din, 1u);
     pin_set(s_dc, true);
@@ -253,6 +265,7 @@ static bool bus_pin_write(uint8_t pin, uint8_t level)
     if (!pin_valid(pin) || level > 2u) {
         return false;
     }
+    track_aux_pin(pin);
     if (level == 2u) {
         pin_in(pin, PM_PIN_UP_DOWN_FLOAT);
     } else {
@@ -260,6 +273,21 @@ static bool bus_pin_write(uint8_t pin, uint8_t level)
     }
     return true;
 }
+
+#if OD_EPD_WITH_PIN_CHECK
+static bool bus_pin_supported(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin, uint8_t arg)
+{
+    const struct od_config *c = config();
+    if (!pin_valid(pin) || !c || !c->display_count || pin == c->system_config.pwr_pin ||
+        pin == c->displays[0].busy_pin) return false;
+
+    /* A read restores MOSI only. SET_PIN Hi-Z leaves the line as an input. */
+    if (escape == OD_EPD_ESC_SET_PIN && arg != 2u) return true;
+    if (pin == pins.data_pin) return escape == OD_EPD_ESC_READ_SCRATCH;
+    return pin != pins.clk_pin && pin != pins.cs_pin && pin != pins.dc_pin &&
+           pin != c->displays[0].reset_pin;
+}
+#endif
 
 /* cs_select stays NULL (OD_CAP_DUAL_CS 0). */
 static const od_epd_cfg_bus_t s_bus = {
@@ -272,6 +300,9 @@ static const od_epd_cfg_bus_t s_bus = {
     .faulted = bus_faulted,
     .pin_write = bus_pin_write,
     .read_bytes = bus_read_bytes,
+#if OD_EPD_WITH_PIN_CHECK
+    .pin_supported = bus_pin_supported,
+#endif
 };
 
 /* ---- rail ---- */
@@ -320,6 +351,10 @@ static void panel_power_down(void)
 
     if (c == NULL || d == NULL) {
         return;
+    }
+    /* Escapes can leave auxiliary outputs driven when a pass is cancelled. */
+    for (unsigned pin = 0; s_claim_escape_pins; ++pin, s_claim_escape_pins >>= 1) {
+        if (s_claim_escape_pins & 1u) pin_park(pin);
     }
     if (pin_valid(c->system_config.pwr_pin)) {
         panel_pins_park(d);
@@ -386,18 +421,8 @@ bool od_tlsr_display_temperature(int8_t *c)
     return true;
 }
 
-static bool panel_power_up(const struct DisplayConfig *d)
+static void panel_pins_enable(const struct DisplayConfig *d, bool idle_high)
 {
-    const struct od_config *c = config();
-    const bool idle_high = od_epd_cfg_busy_idle_level() != 0u;
-
-    if (c == NULL || d == NULL || !panel_pins_ok(d)) {
-        return false;
-    }
-    if (pin_valid(c->system_config.pwr_pin)) {
-        rail_set(c, true);
-        bus_delay_ms(RAIL_SETTLE_MS);
-    }
     s_dc = d->dc_pin;
     s_cs = d->cs_pin;
     s_rst = d->reset_pin;
@@ -410,6 +435,54 @@ static bool panel_power_up(const struct DisplayConfig *d)
     pin_out(s_clk, false);
     pin_out(s_mosi, false);
     pin_in(s_busy, idle_high ? PM_PIN_PULLUP_1M : PM_PIN_PULLDOWN_100K);
+}
+
+/* Budget the switched rail and all three 10 ms edges of the executor reset. */
+OD_STATIC_ASSERT(OD_CLAIM_SETTLE_MS == RAIL_SETTLE_MS + PIN_SETTLE_MS + 30u,
+                 "claim settle budget");
+static bool s_rail_settling;
+static uint32_t s_settle_at;
+
+/* No controller traffic until the pins settle. Cancellation during rail
+ * startup must not touch pins left over from a previous configuration. */
+int od_claim_app_power_poll(void)
+{
+    uint32_t elapsed = od_hal_uptime_ms() - s_settle_at;
+    if (!s_claim_screen) return OD_EPD_RC_STATE;
+    if (s_rail_settling) {
+        if (elapsed < RAIL_SETTLE_MS) return OD_EPD_RC_WAIT;
+        panel_pins_enable(display_cfg(), od_epd_cfg_busy_idle_level() != 0u);
+        s_rail_settling = false;
+        s_settle_at = od_hal_uptime_ms();
+        return OD_EPD_RC_WAIT;
+    }
+    return elapsed < PIN_SETTLE_MS ? OD_EPD_RC_WAIT : OD_EPD_RC_OK;
+}
+
+static bool panel_power_up(const struct DisplayConfig *d)
+{
+    const struct od_config *c = config();
+    const bool idle_high = od_epd_cfg_busy_idle_level() != 0u;
+
+    if (c == NULL || d == NULL || !panel_pins_ok(d)) {
+        return false;
+    }
+    if (s_claim_screen) {
+        s_rail_settling = pin_valid(c->system_config.pwr_pin);
+        if (s_rail_settling) {
+            s_cs = s_rst = s_busy = PIN_UNUSED;
+            rail_set(c, true);
+        } else {
+            panel_pins_enable(d, idle_high);
+        }
+        s_settle_at = od_hal_uptime_ms();
+        return true;
+    }
+    if (pin_valid(c->system_config.pwr_pin)) {
+        rail_set(c, true);
+        bus_delay_ms(RAIL_SETTLE_MS);
+    }
+    panel_pins_enable(d, idle_high);
     bus_delay_ms(PIN_SETTLE_MS);
     panel_read_temperature(idle_high);
     return true;
@@ -464,8 +537,7 @@ bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool c
     return od_display_adopt_drive(frame, passes, compressed, tail);
 }
 
-/* Single-threaded superloop: nothing drives the panel behind the handler's back. */
-bool od_drive_app_panel_busy(void) { return false; }
+bool od_drive_app_panel_busy(void) { return s_claim_screen; }
 
 /* The glass reading from the last panel-up, while it is under an hour old. */
 int8_t od_drive_app_temp_c(void)
@@ -554,8 +626,8 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 {
     const struct od_boot_bufs bufs = { s_boot_row, sizeof s_boot_row, s_boot_qr, sizeof s_boot_qr };
 
-    if (kind == OD_SETUP_SCREEN_NORMAL || display_cfg() == NULL || s_spi_raw_open ||
-        od_display_needs_migration()) {
+    if (od_tlsr_ble_claim_reserved() || kind == OD_SETUP_SCREEN_NORMAL ||
+        display_cfg() == NULL || s_spi_raw_open || od_display_needs_migration()) {
         return false;
     }
     if (od_display_setup_screen(config(), kind, code, &bufs) != OD_DISPLAY_OK) {
@@ -633,6 +705,8 @@ int opendisplay_display_spi_raw_gpio(uint8_t pin, uint8_t mode, uint8_t *level_o
 {
     const GPIO_PinTypeDef g = pin_sdk(pin);
 
+    if (od_tlsr_ble_claim_reserved()) return -OD_ERR_SPI_RAW_BAD_ARGS;
+
 #if OD_TLSR_FAULT_TEST
     if (pin == PIN_FAULT_ARM && level_out != NULL) {
         s_fault_armed = true;
@@ -687,6 +761,7 @@ int opendisplay_display_spi_raw_open(bool run_panel_init)
 {
     const struct DisplayConfig *d = display_cfg();
 
+    if (od_tlsr_ble_claim_reserved()) return -OD_ERR_SPI_RAW_PANEL;
     od_drive_app_abort();
     if (d == NULL || !od_epd_cfg_load(d, &s_bus)) {
         return -OD_ERR_SPI_RAW_NO_CONFIG;
@@ -770,7 +845,8 @@ void od_tlsr_display_retention_wake(void)
 
 bool od_tlsr_display_idle(void)
 {
-    return !s_boot_pending && !s_spi_raw_open && !od_display_active();
+    return !od_tlsr_ble_claim_reserved() && !s_claim_screen && !s_boot_pending &&
+           !s_spi_raw_open && !od_display_active();
 }
 
 void od_tlsr_display_service(void)
@@ -878,19 +954,38 @@ uint32_t od_xfer_app_now_ms(void)
 }
 
 #if OD_EPD_WITH_ASYNC
-#include "od_ble_claim_epd.h"
 
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
-    *busy = s_spi_raw_open || s_boot_pending || od_display_active();
+    const struct od_config *c = config();
+    /* A queued redraw defers admission but must not block the owner restoring the glass. */
+    *busy = s_spi_raw_open || s_claim_screen || od_display_active() ||
+            (s_boot_pending && !od_tlsr_ble_claim_reserved());
     *native = false;
+    bufs->row = NULL;
+    if (!c || !c->display_count) return c;
+
+    /* Keep configured-but-unusable distinct from a missing config. Only
+     * fixed-delay panels may omit BUSY, checked by od_claim_epd_check. */
+    const struct DisplayConfig *d = &c->displays[0];
+    const uint8_t pins[] = {d->data_pin, d->clk_pin, d->cs_pin, d->dc_pin,
+                            d->reset_pin, d->busy_pin, c->system_config.pwr_pin};
+    uint32_t used = 0;
+    for (unsigned i = 0; i < sizeof pins; ++i) {
+        uint8_t p = pins[i];
+        if (i >= 5 && p == PIN_UNUSED) continue;
+        if (!pin_valid(p) || (used & (1u << p))) return c;
+        used |= 1u << p;
+    }
     bufs->row = s_boot_row;
     bufs->row_len = sizeof s_boot_row;
-    return config();
+    return c;
 }
 
 void od_claim_app_screen_lock(bool acquire)
 {
+    s_claim_escape_pins = 0;
+    s_claim_screen = acquire;
     od_tlsr_hal_render_mark(acquire);
 }
 #endif

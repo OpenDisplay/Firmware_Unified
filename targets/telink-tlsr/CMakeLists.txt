@@ -87,6 +87,9 @@ set(OD_PROFILE_TELINK
     OD_CONFIG_WITH_FINDMY=0
     OD_CONFIG_WITH_DATA_EXTENDED=0
     OD_EPD_WITH_ASYNC=1
+    OD_EPD_WITH_PIN_CHECK=OD_CAP_BLE_CLAIM_V2
+    OD_CLAIM_TARGET_PANEL=1
+    OD_CLAIM_SETTLE_MS=930u
     OD_EPD_WITH_WINDOW=0
     OD_EPD_LUT_CACHE=0
     # The scale-2 and -3 boot logos are chosen only under 30 % of a 500+ px logical width;

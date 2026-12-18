@@ -1019,6 +1019,25 @@ static void claim_panel(void)
     CHECK(!od_claim_app_panel_start(5, OD_BC_RESTORE_RETRY, 0, deadline));
     g_busy = false;
 
+    CASE("claim preflight requires exactly the frame markers and none in sleep");
+    static const uint8_t missing[] = {1, 0x24, 1, 0x20, 0, 1, 0, 0};
+    static const uint8_t extra[] = {1, 0x24, 0, 3, 1, 0x13, 0, 3, 1, 0x20, 0, 1, 0, 0};
+    static const uint8_t sleep_image[] = {0, OD_PANEL_FLAG_BUSY_USABLE, 1, 0xe8, 3, 0, 0,
+                                         0, 1, 2, 3, 1, 4, 0, OD_EPD_ESC_IMAGE, 0, 0};
+    const unsigned before = g_panel_up;
+    for (unsigned i = 0; i < 3; ++i) {
+        store_reset();
+        if (i == 2) store_packet(OD_PKT_DISPLAY_PANEL, sleep_image, sizeof sleep_image);
+        else panel_packet(1);
+        mode_packet(0, "full", 0xff, 1, 0, 0, OD_DRIVE_TEMP_ADVISORY,
+                    i == 0 ? missing : i == 1 ? extra : seq,
+                    i == 0 ? sizeof missing : i == 1 ? sizeof extra : sizeof seq);
+        store_commit();
+        od_claim_app_panel_snapshot(&s);
+        CHECK(!s.drawable && s.configured && !s.busy);
+    }
+    CHECK(g_panel_up == before);
+
     CASE("claim fixed-delay BWR uses both planes");
     static const uint8_t two[] = {1, 0x10, 0, 3, 1, 0x13, 0, 3, 1, 0x12, 0, 1, 0, 0};
     uint8_t fixed[] = {0, 0, 1, 0xe8, 3, 40, 0, 0, 1, 2, 3, 1, 0};

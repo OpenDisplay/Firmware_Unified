@@ -7,6 +7,7 @@
 #include "od_advert.h"
 #include "od_claim_app.h"
 #include "od_config.h"
+#include "od_config_read.h"
 #include "od_hal_time.h"
 #include "od_inflate_app.h"
 #include "od_nfc_app.h"
@@ -107,7 +108,7 @@ uint8_t *od_claim_app_workspace(uint32_t *cap)
 
 bool od_claim_app_workspace_busy(void)
 {
-    return od_tlsr_config_assembling();
+    return od_tlsr_config_assembling() || od_config_read_active();
 }
 
 void od_claim_app_config_changed(void)

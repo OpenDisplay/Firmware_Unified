@@ -1,6 +1,10 @@
 #include "od_cfg_index.h"
 #include "od_cfg_policy.h"
 #include "od_check.h"
+#include "od_claim_app.h"
+#include "od_claim_crypto.h"
+#include "od_config_asm.h"
+#include "od_config_read.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_display.h"
@@ -10,7 +14,11 @@
 #include "od_xfer.h"
 #include "opendisplay_protocol.h"
 
+#include <stddef.h>
 #include <string.h>
+
+static bool reading;
+bool od_config_read_active(void) { return reading; }
 
 static bool upload_active, display_active, boot_pending;
 static unsigned saves, clears, reloads;
@@ -90,6 +98,23 @@ int main(void)
     const od_span_t single = od_span_make(last, sizeof last);
     const od_span_t empty = od_span_make(NULL, 0u);
 
+    CASE("claim scratch outlives link teardown and excludes a streaming config read");
+    uint32_t cap;
+    uint8_t *record = od_claim_app_workspace(&cap);
+    struct slot { char byte; struct od_claim_scratch work; };
+    size_t align = offsetof(struct slot, work);
+    size_t offset = offsetof(struct od_config_asm, buffer);
+    offset += (align - (uintptr_t)(record + offset) % align) % align;
+    CHECK(offset + sizeof(struct od_claim_scratch) <= cap);
+    memset(record + offset, 0x5a, sizeof(struct od_claim_scratch));
+    od_tlsr_cmd_reset();
+    for (size_t i = 0; i < sizeof(struct od_claim_scratch); ++i)
+        CHECK(record[offset + i] == 0x5a);
+    reading = true;
+    CHECK(od_claim_app_workspace_busy());
+    reading = false;
+    CHECK(!od_claim_app_workspace_busy());
+
     upload_active = true;
     CASE("active upload refuses single write and clear");
     CHECK(od_cmd_app_config_write(&ctx, single) == OD_CMD_NACK);
@@ -100,6 +125,7 @@ int main(void)
     CASE("active upload accepts staging and refuses the final chunk");
     CHECK(od_cmd_app_config_write(&ctx, first_chunk) == OD_CMD_OK);
     expect_reply(RESP_ACK, 0x41u, 0x00u);
+    CHECK(od_claim_app_workspace_busy());
     CHECK(od_cmd_app_config_chunk(&ctx, middle_chunk) == OD_CMD_OK);
     expect_reply(RESP_ACK, 0x42u, 0x00u);
     CHECK(od_cmd_app_config_chunk(&ctx, single) == OD_CMD_NACK);
