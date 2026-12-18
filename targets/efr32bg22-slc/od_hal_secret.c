@@ -8,8 +8,12 @@
 #include "nvm3_default.h"
 #include "sl_status.h"
 #include "em_device.h"
+#if OD_CAP_BLE_CLAIM
+#include "od_factory_reset.h"
+#include "od_hal_reset.h"
 #include "nvm3_hal_flash.h"
 #include "nvm3_page.h"
+#endif
 #include "sl_core.h"
 
 /* Next to OD_NVM3_CONFIG_KEY 0x0F4401 (od_hal_nvs.c). */
@@ -38,12 +42,41 @@ bool od_hal_secret_idle(void)
 }
 
 #if OD_CAP_BLE_CLAIM
-static bool marker_io;
+static bool marker_io, fault, scanning;
+static void *erase_page;
 
-/* A timeout can leave the FIFO cursor at a submission that lands later.
- * The shared handle must close before returning to Bluetooth or config.
- * Leave the clock alone while a command is pending, and gate every
- * client's nvm3_initDefault() at the SDK flash HAL open callback. */
+/* fifoWriteWrapper can append a delete after a failed repack. A tombstone
+ * there would be lost when initialize discards incomplete copies. Stop
+ * the entire instance on the first flash error, including SDK attempts
+ * to mark a timed-out page bad or continue writing its header. */
+static sl_status_t finish(sl_status_t sc)
+{
+  fault = sc != SL_STATUS_OK || !od_hal_secret_idle();
+  return fault ? SL_STATUS_FAIL : SL_STATUS_OK;
+}
+
+static sl_status_t program(void *addr, const void *src, size_t words)
+{
+  if (fault) {
+    return SL_STATUS_FAIL;
+  }
+  sl_status_t sc = finish(nvm3_halFlashHandle.writeWords(addr, src, words));
+  /* The SDK publishes a new page header by programming word zero last. */
+  if (sc == SL_STATUS_OK && addr == erase_page) {
+    erase_page = NULL;
+  }
+  return sc;
+}
+
+static sl_status_t erase(void *addr)
+{
+  if (fault) {
+    return SL_STATUS_FAIL;
+  }
+  erase_page = addr;
+  return finish(nvm3_halFlashHandle.pageErase(addr));
+}
+
 static void recovery_close(void)
 {
   if (od_hal_secret_idle()) {
@@ -53,50 +86,77 @@ static void recovery_close(void)
 
 static sl_status_t recovery_open(void *base, size_t len)
 {
-  if (!od_hal_secret_idle() || len != 3u * FLASH_PAGE_SIZE) {
+  if (!scanning || !od_hal_secret_idle() || len != 3u * FLASH_PAGE_SIZE) {
     return SL_STATUS_FAIL;
   }
-  /* nvm3_open recovers interrupted repacks on an established instance,
-   * including erase-in-progress pages. Do not let it format unknown
-   * media or infer absence after skipping a bad page. */
+  /* The SDK can recover an interrupted copy or erase. A blank or
+   * partially programmed header is expected only on our erase page. */
   for (size_t off = 0; off < len; off += FLASH_PAGE_SIZE) {
     nvm3_PageHdr_t *page = (nvm3_PageHdr_t *)((uint8_t *)base + off);
-    if (!nvm3_pageStateIsGood(nvm3_pageGetState(page))) {
+    nvm3_PageState_t state = nvm3_pageGetState(page);
+    if (!nvm3_pageStateIsGood(state) && !(page == erase_page && nvm3_pageStateIsInvalid(state))) {
       return SL_STATUS_FAIL;
     }
   }
   return nvm3_halFlashHandle.open(base, len);
 }
 
-static void recover(void)
+static void guard(void)
 {
   static nvm3_HalHandle_t flash;
-  flash = nvm3_halFlashHandle;
-  flash.open = recovery_open;
-  flash.close = recovery_close;
-  nvm3_defaultInit->halHandle = &flash;
-  nvm3_defaultHandle->halHandle = &flash;
-  /* The SDK closes an open handle synchronously. Failure to reopen
-   * leaves it closed, so the next user must retry the same guarded open. */
-  if (nvm3_deinitDefault() == SL_STATUS_OK && od_hal_secret_idle()) {
-    (void)nvm3_initDefault();
+  if (nvm3_defaultInit->halHandle != &flash) {
+    flash = nvm3_halFlashHandle;
+    flash.open = recovery_open;
+    flash.close = recovery_close;
+    flash.writeWords = program;
+    flash.pageErase = erase;
+    nvm3_defaultInit->halHandle = &flash;
+    nvm3_defaultHandle->halHandle = &flash;
   }
+}
+
+/* Called under NVM3's bare-metal exclusion. Keep the shared handle
+ * closed until a complete independent scan. initialize can ignore
+ * repair failures, so check both the HAL and the controller as well. */
+static bool recover(void)
+{
+  if (nvm3_defaultHandle->hasBeenOpened) {
+    (void)nvm3_deinitDefault();
+  }
+  if (od_hal_secret_idle()) {
+    scanning = true;
+    fault = false;
+    sl_status_t sc = nvm3_initDefault();
+    scanning = false;
+    if (sc == SL_STATUS_OK && !fault && od_hal_secret_idle()) {
+      erase_page = NULL;
+      return true;
+    }
+    if (nvm3_defaultHandle->hasBeenOpened) {
+      (void)nvm3_deinitDefault();
+    }
+  }
+  fault = true;
+  return false;
 }
 #endif
 
 static bool ready(bool marker_read)
 {
 #if OD_CAP_BLE_CLAIM
-  /* Boot and reset resume use a boolean marker probe. An inconclusive
-   * probe must block ownership rechecks and all mutations until another
-   * marker probe resolves it or the next boot retries. */
-  if ((marker_io && !marker_read) || !od_hal_secret_idle()) {
+  CORE_DECLARE_IRQ_STATE;
+  if (marker_io && !marker_read) {
     return false;
   }
+  CORE_ENTER_CRITICAL();
+  guard();
+  bool ok = (fault || !nvm3_defaultHandle->hasBeenOpened) ? recover() : od_hal_secret_idle();
+  CORE_EXIT_CRITICAL();
+  return ok;
 #else
   (void)marker_read;
-#endif
   return nvm3_defaultHandle->hasBeenOpened || nvm3_initDefault() == SL_STATUS_OK;
+#endif
 }
 
 static bool submit(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
@@ -109,12 +169,12 @@ static bool submit(enum od_hal_secret_id id, const uint8_t *buf, uint16_t len)
                        : nvm3_deleteObject(nvm3_defaultHandle, key_of(id));
   bool ok = sc == SL_STATUS_OK || (!buf && sc == ECODE_NVM3_ERR_KEY_NOT_FOUND);
 #if OD_CAP_BLE_CLAIM
-  if (!ok || !od_hal_secret_idle()) {
+  if (!ok || fault || !od_hal_secret_idle()) {
     ok = false;
     if (id == OD_HAL_SECRET_MARKER) {
       marker_io = true;
     }
-    recover();
+    (void)recover();
   }
   CORE_EXIT_CRITICAL();
 #endif
@@ -143,6 +203,16 @@ static enum od_secret_status lookup(enum od_hal_secret_id id, uint8_t *buf, uint
 
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
+#if OD_CAP_BLE_CLAIM
+  /* A failed boot or resume probe is not absence. Retry before the
+   * first ownership record, and let normal boot resume a durable reset
+   * before any owner access. Mutations stay fenced throughout. */
+  if (id == OD_HAL_SECRET_KEY && marker_io && od_fr_pending(NULL)) {
+    marker_io = true;
+    od_hal_reset_reboot();
+    return OD_SECRET_IO;
+  }
+#endif
   enum od_secret_status status = lookup(id, buf, len);
 #if OD_CAP_BLE_CLAIM
   if (id == OD_HAL_SECRET_MARKER) {

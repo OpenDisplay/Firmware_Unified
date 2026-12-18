@@ -92,6 +92,9 @@ extern nvm3_fake_object_t *nvm3_fake_cached_key;
 extern sl_status_t nvm3_fake_open_status;
 extern bool nvm3_fake_cursor_stale, nvm3_fake_cursor_reused;
 extern unsigned nvm3_fake_closes;
+enum nvm3_fake_fault { FLASH_OK, COPY_ERROR, ERASE_TIMEOUT, HEADER_TIMEOUT, HEADER_PENDING };
+extern enum nvm3_fake_fault nvm3_fake_fault;
+extern unsigned nvm3_fake_after_fault, nvm3_fake_lost_deletes;
 extern uint32_t nvm3_fake_msc, nvm3_fake_second_sample, nvm3_fake_after_write;
 
 #endif /* OD_TEST_FAKE_SILABS_NVM3_DEFAULT_H */

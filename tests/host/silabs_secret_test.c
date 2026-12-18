@@ -12,6 +12,11 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s\n", #x); abort(); } } while (0)
 
+#if OD_CAP_BLE_CLAIM
+static unsigned reboots;
+void od_hal_reset_reboot(void) { ++reboots; }
+#endif
+
 int main(void)
 {
     uint8_t out[28], data[28] = {1};
@@ -90,7 +95,8 @@ int main(void)
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
     CHECK(!od_hal_secret_write(OD_HAL_SECRET_STATE, data, 16));
     nvm3_fake_open_status = SL_STATUS_OK;
-    CHECK(nvm3_initDefault() == SL_STATUS_OK);
+    CHECK(nvm3_initDefault() != SL_STATUS_OK);
+    CHECK(od_hal_secret_read(id, out, sizeof(out)));
     CHECK(!nvm3_fake_cursor_stale);
     CHECK(nvm3_writeData(nvm3_defaultHandle, 0x0F4421u, data, 8) == SL_STATUS_OK);
     CHECK(!nvm3_fake_cursor_reused);
@@ -124,6 +130,8 @@ int main(void)
     CHECK(!od_hal_secret_write(id, data, sizeof(data)));
     CHECK(nvm3_initDefault() != SL_STATUS_OK);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
+    pages[words] = nvm3_PageStateInvalidErased;
+    CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
     pages[words] = nvm3_PageStateGood;
     CHECK(od_hal_secret_read(OD_HAL_SECRET_MARKER, out, 12) && out[0] == 1);
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
@@ -132,7 +140,51 @@ int main(void)
     CHECK(nvm3_readData(nvm3_defaultHandle, 0x0F4401u, out, 5) == SL_STATUS_OK && out[0] == 1);
     CHECK(nvm3_readData(nvm3_defaultHandle, 0x40000u, out, 8) == SL_STATUS_OK && out[0] == 1);
 
+    /* A clean close also needs a usable reopen path. A completed
+     * sibling erase cannot authorize later repairs of unknown media. */
+    CHECK(nvm3_deinitDefault() == SL_STATUS_OK);
+    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
+    const nvm3_HalHandle_t *hal = nvm3_defaultHandle->halHandle;
+    const uint32_t good = nvm3_PageStateGood;
+    CHECK(hal->pageErase(&pages[words]) == SL_STATUS_OK);
+    CHECK(hal->writeWords(&pages[words], &good, 1) == SL_STATUS_OK);
+    pages[words] = nvm3_PageStateInvalidErased;
+    CHECK(!od_hal_secret_write(id, data, sizeof(data)));
+    CHECK(!nvm3_defaultHandle->hasBeenOpened);
+    pages[words] = nvm3_PageStateGood;
+    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
+
+    /* Interrupt a repack before a delete, for an owner and for a direct
+     * Bluetooth client. A unique tombstone must never reach the copy page. */
     nvm3_fake_write_status = SL_STATUS_OK;
+    nvm3_fake_fault = COPY_ERROR;
+    CHECK(!od_hal_secret_erase(id));
+    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
+    CHECK(!nvm3_fake_lost_deletes && !nvm3_fake_after_fault);
+    nvm3_fake_fault = COPY_ERROR;
+    CHECK(nvm3_deleteObject(nvm3_defaultHandle, 0x40000u) != SL_STATUS_OK);
+    CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
+    CHECK(!nvm3_fake_lost_deletes && !nvm3_fake_after_fault);
+    CHECK(nvm3_readData(nvm3_defaultHandle, 0x40000u, out, 8) == SL_STATUS_OK);
+
+    /* Recovering an interrupted erase can itself fail. No bad-page
+     * write or successful open is safe before the next clean scan. */
+    for (unsigned failure = ERASE_TIMEOUT; failure <= HEADER_PENDING; ++failure) {
+        pages[words] = nvm3_PageStateGoodEip;
+        nvm3_fake_fault = (enum nvm3_fake_fault)failure;
+        nvm3_fake_delete_status = SL_STATUS_FAIL;
+        CHECK(!od_hal_secret_erase(id));
+        CHECK(!od_hal_secret_idle() && !nvm3_defaultHandle->hasBeenOpened);
+        CHECK(!nvm3_fake_after_fault);
+        CHECK(nvm3_initDefault() != SL_STATUS_OK);
+        nvm3_fake_msc = 0;
+        if (failure == ERASE_TIMEOUT) pages[words] = nvm3_PageStateInvalidErased;
+        CHECK(nvm3_initDefault() != SL_STATUS_OK);
+        CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, data, 8) == SL_STATUS_NOT_INITIALIZED);
+        CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);
+        CHECK(pages[words] == nvm3_PageStateGood);
+    }
+    nvm3_fake_delete_status = SL_STATUS_OK;
     nvm3_fake_after_write = MSC_STATUS_BUSY;
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_UNCERTAIN);
     nvm3_fake_msc = nvm3_fake_after_write = 0;
@@ -162,7 +214,7 @@ int main(void)
     CHECK(!od_fr_pending(NULL));
     nvm3_fake_msc = 0;
     CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_IO);
-    CHECK(records.state_status == OD_SECRET_IO);
+    CHECK(reboots == 1 && records.state_status == OD_SECRET_IO);
     CHECK(!od_sec2_evaluate(&records, NULL, false, &owner).known);
     CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, data, OD_FR_OS2R_LEN));
     CHECK(!od_hal_secret_erase(id));
@@ -171,15 +223,21 @@ int main(void)
     CHECK(!od_fr_pending(&marker));
     nvm3_fake_read_status = SL_STATUS_OK;
     CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_IO);
+    CHECK(reboots == 2);
     CHECK(od_fr_pending(&marker) && marker.stage == OD_FR_STAGE_SCRUB);
     CHECK(od_hal_secret_erase(OD_HAL_SECRET_MARKER));
     CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK);
     CHECK(od_sec2_evaluate(&records, NULL, false, &owner).durable);
     nvm3_fake_write_status = SL_STATUS_FAIL;
     CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, out, OD_FR_OS2R_LEN));
-    CHECK(!od_hal_secret_read(id, data, sizeof(data)));
+    CHECK(!od_hal_secret_erase(id));
+    CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK);
+    CHECK(od_sec2_evaluate(&records, NULL, false, &owner).durable && reboots == 2);
+    nvm3_fake_msc = MSC_STATUS_PENDING;
     CHECK(!od_fr_pending(NULL));
-    CHECK(od_hal_secret_read(id, data, sizeof(data)));
+    nvm3_fake_msc = 0;
+    CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK);
+    CHECK(od_sec2_evaluate(&records, NULL, false, &owner).durable && reboots == 2);
 #else
     nvm3_fake_msc = MSC_STATUS_PENDING;
     CHECK(od_hal_secret_read(id, out, sizeof(out)) && out[0] == 2);

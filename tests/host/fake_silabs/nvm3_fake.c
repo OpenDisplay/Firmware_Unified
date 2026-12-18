@@ -28,7 +28,41 @@ static void flash_close(void)
     fake_cmu.CLKEN1_CLR = CMU_CLKEN1_MSC;
 }
 
-const nvm3_HalHandle_t nvm3_halFlashHandle = { flash_open, flash_close };
+enum nvm3_fake_fault nvm3_fake_fault;
+unsigned nvm3_fake_after_fault, nvm3_fake_lost_deletes;
+static bool failed;
+
+static sl_status_t flash_program(void *addr, const void *src, size_t words)
+{
+    if (failed) ++nvm3_fake_after_fault;
+    if (nvm3_fake_fault == COPY_ERROR || nvm3_fake_fault == HEADER_TIMEOUT ||
+        nvm3_fake_fault == HEADER_PENDING) {
+        bool pending = nvm3_fake_fault == HEADER_PENDING;
+        if (nvm3_fake_fault != COPY_ERROR) nvm3_fake_msc = MSC_STATUS_PENDING;
+        failed = true;
+        nvm3_fake_fault = FLASH_OK;
+        return pending ? SL_STATUS_OK : SL_STATUS_FAIL;
+    }
+    memcpy(addr, src, words * sizeof(uint32_t));
+    return SL_STATUS_OK;
+}
+
+static sl_status_t flash_erase(void *addr)
+{
+    if (failed) ++nvm3_fake_after_fault;
+    if (nvm3_fake_fault == ERASE_TIMEOUT) {
+        nvm3_fake_msc = MSC_STATUS_BUSY;
+        failed = true;
+        nvm3_fake_fault = FLASH_OK;
+        return SL_STATUS_FAIL;
+    }
+    memset(addr, 0xff, FLASH_PAGE_SIZE);
+    return SL_STATUS_OK;
+}
+
+const nvm3_HalHandle_t nvm3_halFlashHandle = {
+    flash_open, flash_close, flash_program, flash_erase
+};
 unsigned nvm3_fake_closes;
 uint32_t nvm3_fake_msc, nvm3_fake_second_sample, nvm3_fake_after_write;
 fake_cmu_t fake_cmu;
@@ -94,6 +128,9 @@ void nvm3_fake_reset(void)
     nvm3_fake_cursor_stale = nvm3_fake_cursor_reused = false;
     nvm3_fake_open_status = SL_STATUS_OK;
     nvm3_fake_closes = 0;
+    nvm3_fake_after_fault = nvm3_fake_lost_deletes = 0;
+    nvm3_fake_fault = FLASH_OK;
+    failed = false;
     nvm3_fake_msc = nvm3_fake_second_sample = nvm3_fake_after_write = 0;
     fake_cmu = (fake_cmu_t){ .CLKEN1 = CMU_CLKEN1_MSC };
     s_handle.hasBeenOpened = true;
@@ -143,8 +180,30 @@ sl_status_t nvm3_initDefault(void)
     s_handle.halHandle = s_init.halHandle;
     sl_status_t sc = s_handle.halHandle->open(s_init.nvmAdr, s_init.nvmSize);
     if (sc != SL_STATUS_OK) return sc;
+    failed = false;
+    const nvm3_HalHandle_t *hal = s_handle.halHandle;
     for (unsigned i = 0; i < 3; ++i) {
-        if (s_pages[i][0] == nvm3_PageStateGoodEip) s_pages[i][0] = nvm3_PageStateGood;
+        uint32_t *page = s_pages[i];
+        if (page[0] != nvm3_PageStateGoodEip && !nvm3_pageStateIsInvalid(page[0])) continue;
+        uint32_t good = nvm3_PageStateGood, bad = nvm3_PageStateBad;
+        /* initialize ignores the repair error and may still report success. */
+        sl_status_t repair = hal->pageErase(page);
+        if (repair == SL_STATUS_OK) {
+            /* Header publication is last, even after an earlier error. */
+            repair = hal->writeWords(page + 4, &good, 1);
+            if (hal->writeWords(page, &good, 1) != SL_STATUS_OK) repair = SL_STATUS_FAIL;
+        }
+        if (repair != SL_STATUS_OK) (void)hal->writeWords(page, &bad, 1);
+    }
+    /* Discard the interrupted repack destination, including any unique
+     * delete the SDK appended after a failed copy. */
+    if (s_pages[2][NVM3_PAGE_HEADER_WSIZE] != UINT32_MAX) {
+        nvm3_fake_object_t *obj = object_at(s_pages[2][NVM3_PAGE_HEADER_WSIZE]);
+        if (obj) {
+            obj->present = true;
+            ++nvm3_fake_lost_deletes;
+        }
+        s_pages[2][NVM3_PAGE_HEADER_WSIZE] = UINT32_MAX;
     }
     nvm3_fake_cursor_stale = false;
     nvm3_fake_cached_key = NULL;
@@ -252,6 +311,14 @@ sl_status_t nvm3_deleteObject(nvm3_Handle_t *h, nvm3_ObjectKey_t key)
     }
     if (nvm3_fake_cursor_stale) nvm3_fake_cursor_reused = true;
     ++nvm3_fake_deletes;
+    if (nvm3_fake_fault == COPY_ERROR) {
+        /* fifoWriteWrapper ignores repackUntilGood's error and tries
+         * the tombstone even if the copy left its header unwritten. */
+        uint32_t *header = &s_pages[2][NVM3_PAGE_HEADER_WSIZE];
+        (void)h->halHandle->writeWords(header + 1, &key, 1);
+        if (h->halHandle->writeWords(header, &key, 1) == SL_STATUS_OK) object->present = false;
+        return SL_STATUS_FAIL;
+    }
     if (nvm3_fake_delete_status != SL_STATUS_OK) {
         nvm3_fake_cursor_stale = true;
         return nvm3_fake_delete_status;
