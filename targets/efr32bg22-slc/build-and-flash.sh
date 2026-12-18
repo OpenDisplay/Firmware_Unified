@@ -540,8 +540,8 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
   fi
   echo "==> Configure + build (release: $RELEASE, build id: ${OPENDISPLAY_BUILD_ID:-bg22-dev}, RTT enabled: $RTT_ENABLED, TNB132M boot probe: $NFC_BOOT_PROBE, write ndef: $NFC_WRITE_NDEF${NFC_NDEF_TEXT:+ text=\"$NFC_NDEF_TEXT\"})"
   echo "    Directory: $CMAKE_DIR"
-  # Never inherit experimental claiming from a manual CMake build.
-  cfg=(--preset project -DOD_CAP_BLE_CLAIM_V2=OFF)
+  # Override cached OFF from earlier builds.
+  cfg=(--preset project -DOD_CAP_BLE_CLAIM_V2=ON)
   # Always explicit: OD_ENABLE_RTT is a cache variable, so an earlier --no-rtt (or its absence)
   # would otherwise carry into this build.
   if [[ "$RTT_ENABLED" -eq 0 ]]; then

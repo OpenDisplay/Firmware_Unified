@@ -48,7 +48,6 @@ set(OD_SL_APPLICATION_VERSION "" CACHE STRING "If set, overrides the derived SL_
 include(opendisplay-bg22.cmake)
 
 # Keep owner recovery active even when new claims are disabled.
-set(OD_CAP_BLE_CLAIM_V2 OFF CACHE BOOL "Enable experimental R13 BLE claiming")
 od_ble_claim_profile(slc)
 target_sources(slc PRIVATE ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(slc PRIVATE "${OD_BEARSSL_DIR}/inc" "${OD_BEARSSL_DIR}/src")
