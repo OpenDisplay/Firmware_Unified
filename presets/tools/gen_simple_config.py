@@ -673,6 +673,9 @@ def check_ids(src: dict) -> None:
 
 # ------------------------------------------------------------------------------ compose --
 def compatible(board: dict, display: dict) -> bool:
+    layout = display["display"]
+    if board["target"] == "bg22" and (layout.get("frame_split") or layout.get("row_order")):
+        return False
     return bool(set(board["connector_pins"]) & set(display["connector_pins"]))
 
 

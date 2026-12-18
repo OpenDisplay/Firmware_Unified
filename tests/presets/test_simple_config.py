@@ -139,6 +139,22 @@ class TestGenerated(unittest.TestCase):
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
 
+    def test_bg22_display_offers(self):
+        offers = {b["id"]: b["displays_3x"] for b in Fixture.load().out["boards"]}
+        for bid in ("m3-pro-silabs", "m3-core-silabs"):
+            with self.subTest(board=bid):
+                self.assertNotIn("ep579yr-792x272", offers[bid])
+                self.assertIn("ep29yr-168x384", offers[bid])
+        self.assertIn("ep579yr-792x272", offers["ee04"])
+
+    def test_bg22_display_layout(self):
+        src = Fixture.load().src
+        board = src["boards"]["m3-core-silabs"]
+        panel = src["displays"]["ep579yr-792x272"]
+        for field in ("frame_split", "row_order"):
+            with self.subTest(field=field):
+                self.assertFalse(G.compatible(board, dict(panel, display={field: 1})))
+
     def test_reterminal_e1001_e1002_power_pin(self):
         boards = {board["id"]: board for board in Fixture.load().out["boards"]}
         for board_id in ("reterminal-e1001", "reterminal-e1002"):
