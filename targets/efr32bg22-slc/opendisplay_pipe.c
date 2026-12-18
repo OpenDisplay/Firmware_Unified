@@ -301,8 +301,6 @@ void opendisplay_pipe_handle_gatt_event(sl_bt_msg_t *evt)
     if (e->attribute == s_attr && e->offset == 0u &&
         (e->att_opcode == (uint8_t)sl_bt_gatt_write_request ||
          e->att_opcode == (uint8_t)sl_bt_gatt_write_command)) {
-      if (e->att_opcode == sl_bt_gatt_write_command && e->value.len >= 2 &&
-          !e->value.data[0] && e->value.data[1] == CMD_SEC_AUTH) break;
       dispatch_write(e->value.data, e->value.len);
     }
     break;

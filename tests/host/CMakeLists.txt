@@ -1908,13 +1908,16 @@ if(Python3_FOUND)
         ../../targets/efr32bg22-slc/opendisplay_pipe.c
         ../../targets/efr32bg22-slc/od_hal_radio.c)
     add_executable(od_silabs_fault_test silabs_fault_test.c ${silabs_transport_sources})
-    add_executable(od_silabs_claim_test silabs_claim_test.c ${silabs_transport_sources}
-        session_fake.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c
-        ${OD_BLE_CLAIM_RUNTIME_SOURCES})
-    target_include_directories(od_silabs_claim_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-    target_compile_definitions(od_silabs_claim_test PRIVATE
-        OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_EPD_WITH_ASYNC=1)
-    foreach(target od_silabs_fault_test od_silabs_claim_test)
+    foreach(target od_silabs_claim_test od_silabs_recovery_test)
+        add_executable(${target} silabs_claim_test.c ${silabs_transport_sources}
+            session_fake.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c
+            ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+        target_include_directories(${target} PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+        target_compile_definitions(${target} PRIVATE OD_CAP_BLE_CLAIM=1 OD_EPD_WITH_ASYNC=1)
+    endforeach()
+    target_compile_definitions(od_silabs_claim_test PRIVATE OD_CAP_BLE_CLAIM_V2=1)
+    target_compile_definitions(od_silabs_recovery_test PRIVATE OD_CAP_BLE_CLAIM_V2=0)
+    foreach(target od_silabs_fault_test od_silabs_claim_test od_silabs_recovery_test)
         target_include_directories(${target} PRIVATE
             ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
             ../../targets/efr32bg22-slc)
@@ -1926,6 +1929,14 @@ if(Python3_FOUND)
         target_link_libraries(${target} od_session_fake_silabs)
     endforeach()
     add_test(NAME silabs_claim COMMAND od_silabs_claim_test)
+    add_test(NAME silabs_recovery COMMAND od_silabs_recovery_test)
+    foreach(writes cc cr rc)
+        add_test(NAME silabs_claim_${writes} COMMAND od_silabs_claim_test ${writes})
+        add_test(NAME silabs_recovery_${writes} COMMAND od_silabs_recovery_test ${writes})
+    endforeach()
+    foreach(writes rr cc cr rc)
+        add_test(NAME silabs_lost_finish_${writes} COMMAND od_silabs_claim_test ${writes} lost)
+    endforeach()
     add_test(NAME silabs_fault COMMAND od_silabs_fault_test)
 endif()
 
