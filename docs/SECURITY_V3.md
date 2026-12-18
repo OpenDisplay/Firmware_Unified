@@ -36,7 +36,7 @@ These primitives apply to SEC_AUTH and sealed records. The [claim profile](BLE_C
 | `ECDH(d, Q)` | P-256 (secp256r1) ECC CDH primitive. The output Z is the 32-byte big-endian x-coordinate of d·Q | NIST SP 800-56A Rev 3 § 5.7.1.2 |
 | `Q` on the wire | 64 bytes `X \|\| Y`, each 32 bytes big-endian: the SEC1 uncompressed form without its `04` prefix. Implementations prepend `04` for PSA / WebCrypto import | SEC1 § 2.3.3 |
 | `RAND(n)` | n bytes from the target's CSPRNG/TRNG (`od_hal_crypto_random`, fail-closed) | — |
-| `ct_equal` | constant-time comparison of equal-length byte strings | — |
+| `equal` | comparison of equal-length byte strings | — |
 
 **Point validation (normative, A18.9).** A received `Q` is valid only if all of these hold:
 - `X < p`;
@@ -608,10 +608,10 @@ HELLO reply (client): Z = ECDH(dc, Qd); destroy dc; uid = the STORED uid for thi
                   dflags = the byte just received
                   same Ta, PRK (K_ext from the stored K_dev), tag_c = KDF(PRK, "OD2/auth-c", Ta)
                   send FINISH
-FINISH (device):  ct_equal(tag_c, exp_c) else AUTH_FAILED (counts in the rate limiter; discard)
+FINISH (device):  equal(tag_c, exp_c) else AUTH_FAILED (counts in the rate limiter; discard)
                   session OPEN: install k_h2d, k_d2h in HAL slots; tx_ctr = rx_last = 0
                   reply [tag_d][timeout_s]
-FINISH reply (client): ct_equal(tag_d, KDF(PRK, "OD2/auth-d", Ta)) else "device failed mutual
+FINISH reply (client): equal(tag_d, KDF(PRK, "OD2/auth-d", Ta)) else "device failed mutual
                   authentication" (wrong device or attacker): disconnect, keep every key (§ 8.8)
 ```
 
