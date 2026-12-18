@@ -288,6 +288,23 @@ target_include_directories(od_spake2_test PRIVATE
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 add_test(NAME spake2 COMMAND od_spake2_test)
 
+add_library(od_silabs_soft_ref OBJECT ${OD_CLAIM_SOFT_CURVE_SOURCES})
+target_compile_definitions(od_silabs_soft_ref PRIVATE
+    od_hal_crypto_spake2_share=soft_share od_hal_crypto_spake2_secret=soft_secret)
+target_include_directories(od_silabs_soft_ref PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+foreach(suite silabs_spake2 silabs_spake2_vectors)
+    add_executable(od_${suite}_test silabs_spake2_test.c
+        ../../targets/efr32bg22-slc/od_p256_cryptoacc.c ${OD_BEARSSL_HASH_SOURCES})
+    target_include_directories(od_${suite}_test PRIVATE fake_cryptoacc
+        ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+    target_link_libraries(od_${suite}_test PRIVATE od_silabs_soft_ref OpenSSL::Crypto)
+    target_link_options(od_${suite}_test PRIVATE -Wl,--wrap=br_wipe)
+    add_test(NAME ${suite} COMMAND od_${suite}_test)
+endforeach()
+target_sources(od_silabs_spake2_vectors_test PRIVATE spake2_test.c)
+target_compile_definitions(od_silabs_spake2_vectors_test PRIVATE OD_RFC_VECTORS)
+
 add_executable(od_claim_random_test claim_random_test.c ${OD_CLAIM_RANDOM_SOURCE})
 target_include_directories(od_claim_random_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME claim_random COMMAND od_claim_random_test)
