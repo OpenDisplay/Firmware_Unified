@@ -78,6 +78,9 @@ cmake_path(SET OD_REPO_ROOT NORMALIZE "${CMAKE_CURRENT_LIST_DIR}/../../..")
 # shared source directly below -- take a tier variable so a file added to shared/ reaches this
 # build the same day it reaches the host tests.
 include(${OD_REPO_ROOT}/shared/sources.cmake)
+# Select the native curve when the claim runtime is linked.
+list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+list(APPEND OD_BLE_CLAIM_RUNTIME_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../od_p256_cryptoacc.c")
 
 # SEGGER RTT COMES FROM THE PINNED SDK, NOT FROM A VENDORED COPY.
 #
