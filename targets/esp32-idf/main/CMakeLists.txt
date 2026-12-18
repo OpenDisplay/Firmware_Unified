@@ -54,6 +54,8 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES})
 # Every SPI panel is driven from the config's drive packets (od_display, src/od_display_esp.cpp):
 # uploads, partials, the boot screen, CMD_DRIVE_WRITE_START and CMD_SPI_RAW. No panel library.
+list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+list(APPEND OD_BLE_CLAIM_RUNTIME_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_p256_mbedtls.c)
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_BLE_CLAIM_RUNTIME_SOURCES} ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY} ${OD_SHARED_SOURCES_APP_IDENT}
                            ${OD_SHARED_SOURCES_APP_SPI_RAW})

@@ -1101,6 +1101,7 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
                     RESULT_VARIABLE OD_PRESET_YAML ERROR_QUIET)
+    add_test(NAME check_fuzz_jobs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_check_fuzz_jobs.py)
     if(OD_PRESET_YAML EQUAL 0)
         add_test(NAME ci_syntax COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_ci_syntax.py)
         add_test(NAME sticky_panel_candidates
@@ -1577,6 +1578,13 @@ target_include_directories(od_nordic_crypto_slot_test PRIVATE
 target_link_libraries(od_nordic_crypto_slot_test od_shared od_fake_psa)
 add_test(NAME nordic_crypto_slot COMMAND od_nordic_crypto_slot_test)
 
+add_executable(od_nordic_spake2_test nordic_spake2_test.c
+    ../../targets/nordic-zephyr/src/od_p256_oberon.c ${OD_BEARSSL_DIR}/src/codec/ccopy.c)
+target_include_directories(od_nordic_spake2_test PRIVATE fake_oberon
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_options(od_nordic_spake2_test PRIVATE -Wl,--wrap=br_wipe)
+add_test(NAME nordic_spake2 COMMAND od_nordic_spake2_test)
+
 # crypto_hal_contract: the od_hal_crypto.h buffer rule (never NULL, even for an empty plaintext)
 # against the Nordic and BG22 production PSA HALs and against the session fake.
 add_executable(od_crypto_contract_nordic crypto_hal_contract_test.c
@@ -1591,6 +1599,11 @@ target_include_directories(od_crypto_contract_bg22 PRIVATE ../../targets/efr32bg
 target_compile_definitions(od_crypto_contract_bg22 PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_crypto_contract_bg22 od_shared od_fake_psa)
 add_test(NAME crypto_hal_contract_bg22 COMMAND od_crypto_contract_bg22)
+
+add_executable(od_esp_spake2_test esp_spake2_test.c
+    ../../targets/esp32-idf/hal/od_p256_mbedtls.c)
+target_include_directories(od_esp_spake2_test PRIVATE fake_esp ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp_spake2 COMMAND od_esp_spake2_test)
 
 # esp_crypto_random: the ESP32 RNG arm, which feeds the SEC2 handshake nonces. od_sec2's rule is
 # that a device never sends a nonce from a failed draw, and that rule is unenforceable while the
