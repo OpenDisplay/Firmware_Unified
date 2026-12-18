@@ -103,14 +103,20 @@ static void write_value(const char *hex, uint8_t opcode)
     opendisplay_pipe_handle_gatt_event(&evt);
 }
 
-static void expect_value(const char *hex)
+static void expect_attempt(const char *hex)
 {
     uint8_t expected[101];
     size_t n = strlen(hex) / 2;
     decode(expected, n, hex);
-    CHECK(fake_silabs_delivered_n == 1 && fake_silabs_sent_n);
+    CHECK(fake_silabs_sent_n);
     struct fake_silabs_sent_frame *f = &fake_silabs_sent[fake_silabs_sent_n - 1];
     CHECK(f->len == n && !memcmp(f->data, expected, n));
+}
+
+static void expect_value(const char *hex)
+{
+    CHECK(fake_silabs_delivered_n == 1);
+    expect_attempt(hex);
 }
 
 extern od_reply_t od_test_flash_cleared;
@@ -188,6 +194,17 @@ static void test_auth_boundary(uint8_t opcode)
     expect_value("ff560101");
 }
 
+static void owner_login(uint8_t hello, uint8_t finish)
+{
+    write_value(v->hello, hello);
+    CHECK(fake_silabs_delivered_n == 1 && fake_silabs_sent[0].len == 85);
+    CHECK(fake_silabs_sent[0].data[4] == 3); /* INSTALL clear */
+    write_value(v->ordinary_finish, finish);
+    expect_value(v->ordinary_reply);
+    CHECK(od_sec2_session_live(NULL));
+    opendisplay_pipe_on_connection_closed();
+}
+
 int main(int argc, char **argv)
 {
     const char *writes = argc > 1 ? argv[1] : "rr";
@@ -257,17 +274,31 @@ int main(int argc, char **argv)
     opendisplay_pipe_process();
     CHECK(!od_txq_depth() && !fake_silabs_delivered_n);
     CHECK(od_sec2_owner_pending() && !fake_silabs_close_calls);
+    const bool lost = argc > 2 && !strcmp(argv[2], "lost");
     writing = false;
-    fake_silabs_notify_status = SL_STATUS_OK;
+    fake_silabs_sent_n = 0;
+    if (!lost) fake_silabs_notify_status = SL_STATUS_OK;
     opendisplay_pipe_process();
-    expect_value(v->finish_reply);
-    CHECK(od_sec2_session_live(NULL) && fake_slot_loaded(0) && fake_slot_loaded(1));
-    CHECK(reservation);
+    CHECK(reservation && reservation->challenge.durable && od_sec2_state() == OD_SEC2_CLAIMED);
+    if (lost) {
+        expect_attempt(v->finish_reply);
+        CHECK(!fake_silabs_delivered_n && !od_sec2_session_live(NULL));
+    } else {
+        expect_value(v->finish_reply);
+        CHECK(od_sec2_session_live(NULL) && fake_slot_loaded(0) && fake_slot_loaded(1));
+    }
     opendisplay_pipe_on_connection_closed();
     CHECK(!od_sec2_session_live(NULL));
 
     for (unsigned i = 0; i < 4; ++i) opendisplay_pipe_process();
     CHECK(!reservation);
+    if (lost) {
+        CHECK(!fake_silabs_delivered_n);
+        fake_silabs_notify_status = SL_STATUS_OK;
+        connect_pipe(89, true);
+        owner_login(hello, finish);
+        return 0;
+    }
 #else
     write_value(v->start, hello);
     expect_value("005a9180090000");
@@ -299,12 +330,7 @@ int main(int argc, char **argv)
     expect_value("ff560202");
     CHECK(!od_sec2_session_live(NULL));
 
-    write_value(v->hello, hello);
-    CHECK(fake_silabs_delivered_n == 1 && fake_silabs_sent[0].len == 85);
-    write_value(v->ordinary_finish, finish);
-    expect_value(v->ordinary_reply);
-    CHECK(od_sec2_session_live(NULL));
-    opendisplay_pipe_on_connection_closed();
+    owner_login(hello, finish);
 
     connect_pipe(89, false);
     write_value(v->hello, hello);
