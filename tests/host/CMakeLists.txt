@@ -1593,6 +1593,11 @@ target_compile_definitions(od_crypto_contract_bg22 PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_crypto_contract_bg22 od_shared od_fake_psa)
 add_test(NAME crypto_hal_contract_bg22 COMMAND od_crypto_contract_bg22)
 
+add_executable(od_esp_spake2_test esp_spake2_test.c
+    ../../targets/esp32-idf/hal/od_p256_mbedtls.c)
+target_include_directories(od_esp_spake2_test PRIVATE fake_esp ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp_spake2 COMMAND od_esp_spake2_test)
+
 # esp_crypto_random: the ESP32 RNG arm, which feeds the SEC2 handshake nonces. od_sec2's rule is
 # that a device never sends a nonce from a failed draw, and that rule is unenforceable while the
 # backend cannot report failure.
