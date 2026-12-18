@@ -152,7 +152,7 @@ static void bus_reset(uint32_t ms)
 }
 
 enum { CLAIM_PLANE_BYTES = 9 * 9, CLAIM_HALF_BYTES = 5 * 9, WIDE_BYTES = 129 * 9 };
-static uint8_t claim_image[2 * WIDE_BYTES];
+static uint8_t claim_image[400 * 300 / 4];
 static bool recording_claim;
 
 static void bus_data(const uint8_t *data, size_t n)
@@ -166,7 +166,7 @@ static void bus_cmd(uint8_t cmd)
 {
     if (recording_claim && cmd == 0x26) {
         const struct DisplayConfig *d = &config.displays[0];
-        CHECK(fx_data_bytes == (d->frame_split ? CLAIM_HALF_BYTES : d->pixel_width / 8u * d->pixel_height));
+        CHECK(fx_data_bytes == (d->frame_split ? d->part_width : d->pixel_width) / 8u * d->pixel_height);
     }
     fx_bus_cmd(cmd);
     if (cmd == fault_command) {
@@ -527,7 +527,7 @@ static void claim_panel(uint8_t scheme, bool split, uint16_t fixed_ms)
                    1, 0x20, 0, OD_EPD_ESC_BUSY, 0, OD_EPD_SEQ_END,
         };
         fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, halves, sizeof halves);
-    } else if (scheme == OD_COLOR_SCHEME_MONO) {
+    } else if (scheme == OD_COLOR_SCHEME_MONO || scheme == OD_COLOR_SCHEME_BWRY) {
         mode(&c, 0, 0, 1, 0);
     } else {
         const uint8_t two_planes[sizeof(struct DisplayModeHead) + 14u] = {
@@ -557,18 +557,19 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
     fx_clock_ms += 799;
     CHECK(!od_claim_app_panel_poll(generation, job, &ok, &at));
     CHECK(!fx_cmd_count && !fx_reset_count && !strcmp(fx_trace, "UP\n"));
-    for (unsigned i = 0; i < 100 && !done && fx_busy_level; ++i) {
+    const struct DisplayConfig *d = &config.displays[0];
+    const bool chunked = d->pixel_pack || d->row_order == OD_ROW_ORDER_INTERLEAVE || d->part_width > 2048;
+    for (unsigned i = 0; i < 2000 && !done && fx_busy_level; ++i) {
         unsigned bytes = fx_data_bytes;
-        fx_clock_ms += 10;
+        ++fx_clock_ms;
         done = od_claim_app_panel_poll(generation, job, &ok, &at);
-        CHECK(fx_data_bytes - bytes <= config.displays[0].pixel_width / 8u);
+        CHECK(fx_data_bytes - bytes <= (chunked ? OD_FRAME_WALK_CHUNK_BYTES : d->pixel_width / 8u));
     }
     CHECK(!done && rail && !fx_busy_level && strstr(fx_trace, "C 20\n"));
-    const bool split = config.displays[0].frame_split != 0;
-    const bool two = split || config.displays[0].color_scheme != OD_COLOR_SCHEME_MONO;
-    const unsigned size = split ? CLAIM_HALF_BYTES : config.displays[0].pixel_width / 8u * 9;
-    CHECK(fx_data_bytes == (two ? 2 : 1) * size);
-    CHECK((strstr(fx_trace, "C 26\n") != NULL) == two);
+    od_color_geometry_t geometry;
+    CHECK(od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK);
+    CHECK(fx_data_bytes == geometry.total_bytes);
+    CHECK((strstr(fx_trace, "C 26\n") != NULL) == (geometry.part_count == 2));
     if (cancel) {
         CHECK(!od_claim_app_panel_drain(generation - 1, job, true));
         CHECK(!od_claim_app_panel_drain(generation, job, true) && rail);
@@ -655,6 +656,43 @@ static void test_wide_screen(void)
     claim_draw(8, OD_BC_CODE, false);
     CHECK(od_config_store_crc32(claim_image, WIDE_BYTES) == 0x777a1dba);
     CHECK(od_config_store_crc32(claim_image + WIDE_BYTES, WIDE_BYTES) == 0x4054a0da);
+}
+
+static void expanded_draw(unsigned bytes, uint32_t setup_crc, uint32_t claim_crc)
+{
+    clear_faults();
+    recording_claim = true;
+    CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
+    recording_claim = false;
+    CHECK(fx_data_bytes == bytes && od_config_store_crc32(claim_image, bytes) == setup_crc);
+    memset(claim_image, 0, sizeof claim_image);
+    claim_draw(12, OD_BC_CODE, false);
+    CHECK(fx_data_bytes == bytes && od_config_store_crc32(claim_image, bytes) == claim_crc);
+}
+
+static void test_expanded_rows(void)
+{
+    CASE("interleaved pairs keep the first source row across output chunks");
+    claim_panel(OD_COLOR_SCHEME_BWRY, false, 0);
+    struct DisplayConfig *d = &config.displays[0];
+    d->pixel_width = 400;
+    d->pixel_height = 300;
+    d->row_order = OD_ROW_ORDER_INTERLEAVE;
+    expanded_draw(30000, 0xab115ae9, 0xbc63f604);
+
+    CASE("nibble packing finishes the partial output chunk");
+    d->pixel_width = 600;
+    d->pixel_height = 9;
+    d->row_order = 0;
+    d->pixel_pack = OD_PIXEL_PACK_NIBBLE;
+    expanded_draw(2700, 0xcc6c42b6, 0xcc6c42b6);
+
+    CASE("mirrored padded slices preserve white padding and invert the whole part");
+    claim_panel(OD_COLOR_SCHEME_MONO, true, 0);
+    d->part_width = 2400;
+    d->frame_scan = OD_FRAME_SCAN_MIRROR_X;
+    d->plane_invert = OD_PLANE_INVERT_0;
+    expanded_draw(5400, 0x281d6b4b, 0x281d6b4b);
 }
 
 static void claim_refused(void)
@@ -887,6 +925,7 @@ int main(void)
     test_claim_screen();
     test_claim_rows();
     test_wide_screen();
+    test_expanded_rows();
     test_claim_admission();
     return OD_CHECK_REPORT("silabs_drive_mode");
 }

@@ -355,6 +355,14 @@ bool od_frame_walk_init(od_frame_walk_t *wk, const od_color_frame_layout_t *layo
     row_bytes = scratch_len < h ? (uint32_t)scratch_len : h;
   }
   need = row_bytes + (layout->row_order == OD_ROW_ORDER_INTERLEAVE ? wk->pitch : 0u);
+#if OD_FRAME_WALK_CHUNK_BYTES
+  /* Expanded rows can exceed scratch even when the source fits. Reserve the
+   * held row for interleave and emit one bounded span per call. */
+  if (need > scratch_len && scratch && scratch_len >= wk->pitch) {
+    wk->hold = scratch;
+    return true;
+  }
+#endif
   if (scratch == NULL || row_bytes == 0u || row_bytes > UINT16_MAX || need > scratch_len) {
     return false;
   }
@@ -458,20 +466,42 @@ bool od_frame_walk_emit(od_frame_walk_t *wk, const uint8_t *row, od_frame_walk_w
     memcpy(wk->hold, row, wk->pitch);
     return true;
   }
-  memset(wk->out, 0, wk->out_cap);
-  for (c = 0u; c < wk->L.part_width; c++) {
-    if (wk->L.row_order == OD_ROW_ORDER_INTERLEAVE) {
-      put_cell(wk->out, 2u * c, cell, walk_code(wk, row, c), lsb);
-      put_cell(wk->out, 2u * c + 1u, cell, walk_code(wk, wk->hold, c), lsb);
+  uint8_t *out = wk->out;
+  uint16_t n = wk->out_cap;
+  uint32_t first = 0, count = wk->L.part_width;
+#if OD_FRAME_WALK_CHUNK_BYTES
+  uint8_t chunk[OD_FRAME_WALK_CHUNK_BYTES];
+  if (!out) {
+    const uint32_t bits = wk->L.row_order == OD_ROW_ORDER_INTERLEAVE ? 2u * cell : cell;
+    const uint32_t per_chunk = sizeof chunk * 8u / bits;
+    out = chunk;
+    first = wk->group;
+    count -= first;
+    if (count > per_chunk) {
+      count = per_chunk;
+      wk->group = (uint16_t)(first + count);
+      --wk->k;  /* Resume this row, keeping the paired row intact. */
     } else {
-      put_cell(wk->out, c, cell, walk_code(wk, row, c), lsb);
+      wk->group = 0;
+    }
+    n = (uint16_t)((count * bits + 7u) / 8u);
+  }
+#endif
+  memset(out, 0, n);
+  for (c = 0u; c < count; c++) {
+    if (wk->L.row_order == OD_ROW_ORDER_INTERLEAVE) {
+      put_cell(out, 2u * c, cell, walk_code(wk, row, first + c), lsb);
+      put_cell(out, 2u * c + 1u, cell, walk_code(wk, wk->hold, first + c), lsb);
+    } else {
+      put_cell(out, c, cell, walk_code(wk, row, first + c), lsb);
     }
   }
   /* Pad bits at the end of a row stay 0, as in a linear frame; invert flips them too. */
-  for (i = 0u; i < wk->out_cap; i++) {
-    wk->out[i] ^= wk->invert;
+  for (i = 0u; i < n; i++) {
+    out[i] ^= wk->invert;
   }
-  wk->out_len = wk->out_cap;
+  if (out != wk->out) return write(ctx, wk->y, wk->part, out, n) == 0;
+  wk->out_len = n;
   return walk_flush(wk, write, ctx);
 }
 
