@@ -855,12 +855,21 @@ static void test_wide_boot(void)
     check(boot_screen_crc("", NULL) == inverted, "the entire 129-byte boot row is inverted");
 }
 
-static void check_version_reply(const char *id, const char *expected)
+static void check_version_reply(uint16_t mtu, const char *id, const char *expected)
 {
     fake_silabs_bgapi_reset();
-    sl_bt_msg_t open = { .header = sl_bt_evt_connection_opened_id };
-    open.data.evt_connection_opened.connection = 7u;
-    opendisplay_pipe_handle_gatt_event(&open);
+    fake_silabs_att_mtu = mtu;
+    sl_bt_msg_t evt = { .header = sl_bt_evt_connection_opened_id };
+    opendisplay_pipe_handle_gatt_event(&evt);
+    if (mtu != 23u) {
+        evt.header = sl_bt_evt_gatt_mtu_exchanged_id;
+        evt.data.evt_gatt_mtu_exchanged.mtu = mtu;
+        opendisplay_pipe_handle_gatt_event(&evt);
+    }
+    evt.header = sl_bt_evt_gatt_server_characteristic_status_id;
+    evt.data.evt_gatt_server_characteristic_status = (sl_bt_evt_gatt_server_characteristic_status_t){
+        opendisplay_pipe_characteristic(), sl_bt_gatt_server_client_config, sl_bt_gatt_server_notification};
+    opendisplay_pipe_handle_gatt_event(&evt);
     const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = opendisplay_pipe_connection_tag() };
     od_tx_reservation_t reservation;
     check(od_txq_reserve(1u, &reservation) == OD_TXQ_OK, "reserve version reply");
@@ -885,6 +894,13 @@ static void test_boot_build_id(void)
 #define SHA40 "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
     static uint8_t none[19u * 152u], with_id[19u * 152u];
     unsigned first = 152u, last = 0u;
+
+    check_version_reply(23u, "", "bg22-dev");
+    check_version_reply(23u, "abcdef0", "abcdef0");
+    check_version_reply(23u, SHA40, "a1b2c3d4e5f607");
+    check_version_reply(48u, SHA40, "a1b2c3d4e5f60718293a4b5c6d7e8f901234567");
+    check_version_reply(49u, SHA40, SHA40);
+    check_version_reply(247u, SHA40 "+", SHA40);
 
     set_panel(OD_COLOR_SCHEME_MONO, 152u, 152u);
     const uint32_t plain = boot_screen_crc("", none);
@@ -1002,10 +1018,6 @@ int main(void)
     test_slot_payload_read_failure();
     test_erase_images_resets_slideshow();
     test_reset_warning();
-    check_version_reply("", "bg22-dev");
-    check_version_reply("abcdef0", "abcdef0");
-    check_version_reply("0123456789abcdef0123456789abcdef01234567+",
-                        "0123456789abcdef0123456789abcdef01234567");
     test_boot_build_id();
     test_wide_boot();
     test_slot_completion();

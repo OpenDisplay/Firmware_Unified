@@ -10,6 +10,7 @@
 #include "od_dispatch.h"
 #include "od_ident_app.h"
 #include "od_reply.h"
+#include "od_sec2_app.h"
 #include "od_txq.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_config_parser.h"
@@ -86,6 +87,15 @@ od_cmd_result_t od_cmd_app_firmware_version(const od_cmd_ctx_t *ctx, od_span_t b
 
   (void)body;
   if (n > 40u) n = 40u;
+#ifndef OPENDISPLAY_BUILD_ID
+  if (ctx->rp.origin == OD_ORIGIN_BLE) {
+    /* A notification needs 3 ATT bytes and 6 fixed reply bytes. Use the
+     * default MTU until the link reports a larger negotiated value. */
+    const uint16_t mtu = od_sec2_app_link(ctx->rp.tag).mtu;
+    const size_t available = (mtu > 23u ? mtu : 23u) - 9u;
+    if (n > available) n = available;
+  }
+#endif
   rsp[0] = RESP_ACK;
   rsp[1] = RESP_FIRMWARE_VERSION;
   rsp[2] = (uint8_t)(version >> 8);

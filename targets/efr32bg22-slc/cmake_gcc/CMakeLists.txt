@@ -44,6 +44,9 @@ set(OD_FW_VERSION "" CACHE STRING "App version string major.minor[.patch] (optio
 # has command-line help text, even when its value is literally "bg22-dev".
 get_property(build_id_help CACHE OPENDISPLAY_BUILD_ID PROPERTY HELPSTRING)
 if(OPENDISPLAY_BUILD_ID STREQUAL "bg22-dev" AND build_id_help STREQUAL "Firmware version string (GATT 0x0043 / build id)")
+  message(NOTICE "Migrating cached bg22-dev to automatic Git reporting. The old cache cannot "
+                 "distinguish the default from an explicit ID. To keep bg22-dev, configure "
+                 "again with -DOPENDISPLAY_BUILD_ID=bg22-dev.")
   unset(OPENDISPLAY_BUILD_ID CACHE)
 endif()
 set(OPENDISPLAY_BUILD_ID "" CACHE STRING "Override the firmware version reply build ID (default: Git commit)")
