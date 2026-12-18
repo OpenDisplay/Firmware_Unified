@@ -13,6 +13,12 @@
 #include "sl_power_manager.h"
 #include "sl_sleeptimer.h"
 
+#if OD_CAP_BLE_CLAIM
+#include "em_device.h"
+#include "nvm3_default.h"
+#include "od_hal_secret.h"
+#endif
+
 #include <limits.h>
 
 #define MAX_TIMER_MS 131071999u
@@ -230,9 +236,76 @@ static void test_shallow_sleep_timer(void)
     CHECK(timer.handle != NULL && timer.delay_ms == MAX_TIMER_MS);
 }
 
+#if OD_CAP_BLE_CLAIM
+static void test_secret_reopen(void)
+{
+    CASE("a closed shared instance recovers without another secret request");
+    static const uint8_t actions[] = {
+        10u, OD_TRIG_HOST, 2u, 0u, 1u, 1u,
+        OD_EFF_LED, 0x21u, 8u, 0u,
+    };
+    setup(actions, sizeof actions);
+    nvm3_fake_reset();
+    uint8_t data[28] = { 1 };
+    nvm3_fake_after_write = MSC_STATUS_PENDING;
+    CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, data, sizeof data) == OD_SECRET_UNCERTAIN);
+    CHECK(!nvm3_defaultHandle->hasBeenOpened);
+    app_process_action();
+    CHECK(timer.handle && timer.delay_ms == 1000);
+    nvm3_fake_after_write = nvm3_fake_msc = 0;
+    nvm3_fake_open_status = SL_STATUS_FAIL;
+    expire_timer();
+    app_process_action();
+    CHECK(!nvm3_defaultHandle->hasBeenOpened && timer.delay_ms == 1000);
+    nvm3_fake_open_status = SL_STATUS_OK;
+    now_ms += 100;
+    app_process_action();
+    CHECK(!nvm3_defaultHandle->hasBeenOpened && timer.delay_ms == 900);
+    expire_timer();
+    app_process_action();
+    CHECK(nvm3_defaultHandle->hasBeenOpened && !timer.handle);
+    CHECK(nvm3_defaultHandle->halHandle == &nvm3_halFlashHandle);
+    CHECK(nvm3_defaultInit->halHandle == &nvm3_halFlashHandle);
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x40000u, data, 8) == SL_STATUS_OK);
+
+    CASE("a long drain stops scheduling wakes and recovers at the next normal wake");
+    nvm3_fake_after_write = MSC_STATUS_BUSY;
+    CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, data, sizeof data) == OD_SECRET_UNCERTAIN);
+    app_process_action();
+    expire_timer();
+    app_process_action();
+    expire_timer();
+    app_process_action();
+    CHECK(!timer.handle && app_is_ok_to_sleep());
+    nvm3_fake_after_write = nvm3_fake_msc = 0;
+    app_process_action();
+    CHECK(nvm3_defaultHandle->hasBeenOpened && !timer.handle);
+
+    CASE("persistent open failure stops scheduling retries and allows normal sleep");
+    nvm3_fake_open_status = nvm3_fake_write_status = SL_STATUS_FAIL;
+    CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, data, sizeof data) == OD_SECRET_UNCERTAIN);
+    app_process_action();
+    expire_timer();
+    app_process_action();
+    expire_timer();
+    app_process_action();
+    CHECK(!timer.handle && app_is_ok_to_sleep());
+    nvm3_fake_open_status = SL_STATUS_OK;
+    now_ms += 1000;
+    app_process_action();
+    CHECK(!nvm3_defaultHandle->hasBeenOpened && !timer.handle);
+    nvm3_fake_write_status = SL_STATUS_OK;
+    CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, data, sizeof data) == OD_SECRET_OK);
+    CHECK(nvm3_defaultHandle->hasBeenOpened);
+}
+#endif
+
 int main(void)
 {
     test_action_and_slot();
     test_shallow_sleep_timer();
+#if OD_CAP_BLE_CLAIM
+    test_secret_reopen();
+#endif
     return OD_CHECK_REPORT("silabs_app_sleep");
 }
