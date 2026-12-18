@@ -91,12 +91,12 @@ bool od_claim_app_panel_drain(uint64_t gen, enum od_bc_panel_job job, bool cance
     return gen == reservation->generation;
 }
 
-static void write_value(const char *hex)
+static void write_value(const char *hex, uint8_t opcode)
 {
     sl_bt_msg_t evt = {.header = sl_bt_evt_gatt_server_attribute_value_id};
     sl_bt_evt_gatt_server_attribute_value_t *e = &evt.data.evt_gatt_server_attribute_value;
     e->attribute = opendisplay_pipe_characteristic();
-    e->att_opcode = sl_bt_gatt_write_request;
+    e->att_opcode = opcode;
     e->value.len = strlen(hex) / 2;
     decode(e->value.data, e->value.len, hex);
     fake_silabs_sent_n = fake_silabs_delivered_n = 0;
@@ -144,55 +144,105 @@ static void test_claim_transport(void)
     CHECK(od_test_flash_cleared.origin == rp.origin && od_test_flash_cleared.tag == rp.tag);
 }
 
-int main(void)
+static void connect_pipe(uint16_t mtu, bool subscribe)
 {
+    sl_bt_msg_t evt = {.header = sl_bt_evt_connection_opened_id};
+    opendisplay_pipe_handle_gatt_event(&evt);
+    evt.header = sl_bt_evt_gatt_mtu_exchanged_id;
+    evt.data.evt_gatt_mtu_exchanged.mtu = mtu;
+    opendisplay_pipe_handle_gatt_event(&evt);
+    if (!subscribe) return;
+    evt.header = sl_bt_evt_gatt_server_characteristic_status_id;
+    evt.data.evt_gatt_server_characteristic_status = (sl_bt_evt_gatt_server_characteristic_status_t){
+        1, sl_bt_gatt_server_client_config, sl_bt_gatt_server_notification};
+    opendisplay_pipe_handle_gatt_event(&evt);
+}
+
+static void test_auth_boundary(uint8_t opcode)
+{
+    sl_bt_msg_t evt = {.header = sl_bt_evt_gatt_server_attribute_value_id};
+    sl_bt_evt_gatt_server_attribute_value_t *e = &evt.data.evt_gatt_server_attribute_value;
+    e->attribute = opendisplay_pipe_characteristic();
+    e->value.len = 86;
+    decode(e->value.data, e->value.len, v->hello);
+    fake_silabs_sent_n = fake_silabs_delivered_n = 0;
+    e->att_opcode = 0x16; /* raw Prepare Write */
+    opendisplay_pipe_handle_gatt_event(&evt);
+    e->att_opcode = opcode;
+    e->offset = 1;
+    opendisplay_pipe_handle_gatt_event(&evt);
+    e->offset = 0;
+    ++e->attribute;
+    opendisplay_pipe_handle_gatt_event(&evt);
+    CHECK(!fake_silabs_sent_n && !fake_silabs_close_calls);
+
+    --e->attribute;
+    --e->value.len;
+    opendisplay_pipe_handle_gatt_event(&evt);
+    expect_value("ff560101");
+    write_value(v->hello + 2 * 85, opcode);
+    CHECK(!fake_silabs_sent_n && !od_sec2_session_live(NULL));
+    e->value.len = 86;
+    e->value.data[3] = 0;
+    opendisplay_pipe_handle_gatt_event(&evt);
+    expect_value("ff560101");
+}
+
+int main(int argc, char **argv)
+{
+    const char *writes = argc > 1 ? argv[1] : "rr";
+    CHECK(strlen(writes) == 2);
+    const uint8_t hello = writes[0] == 'c' ? sl_bt_gatt_write_command : sl_bt_gatt_write_request;
+    const uint8_t finish = writes[1] == 'c' ? sl_bt_gatt_write_command : sl_bt_gatt_write_request;
     fake_reset();
     fake_silabs_reset();
     fake_silabs_bgapi_reset();
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
     opendisplay_pipe_set_characteristic(1);
-    sl_bt_msg_t evt = {.header = sl_bt_evt_connection_opened_id};
-    opendisplay_pipe_handle_gatt_event(&evt);
-    evt.header = sl_bt_evt_gatt_mtu_exchanged_id;
-    evt.data.evt_gatt_mtu_exchanged.mtu = 104;
-    opendisplay_pipe_handle_gatt_event(&evt);
-    evt.header = sl_bt_evt_gatt_server_characteristic_status_id;
-    evt.data.evt_gatt_server_characteristic_status = (sl_bt_evt_gatt_server_characteristic_status_t){
-        1, sl_bt_gatt_server_client_config, sl_bt_gatt_server_notification};
-    opendisplay_pipe_handle_gatt_event(&evt);
-
+    connect_pipe(103, true);
+    write_value(v->start, hello);
+    expect_value("005a9180090000");
+    CHECK(!reservation);
+    opendisplay_pipe_on_connection_closed();
+    connect_pipe(104, true);
+    fake_silabs_sent_n = fake_silabs_delivered_n = 0;
     test_claim_transport();
 
+#if OD_CAP_BLE_CLAIM_V2
     /* Retry the refusal even when the panel becomes available. */
     busy = true;
     fake_silabs_notify_status = SL_STATUS_NO_MORE_RESOURCE;
-    write_value(v->start);
+    write_value(v->start, hello);
     CHECK(od_txq_depth() == 1 && !reservation);
     busy = false;
     fake_silabs_notify_status = SL_STATUS_OK;
     opendisplay_pipe_process();
     expect_value("005a9180050000");
 
-    write_value(v->start);
+    write_value(v->start, hello);
     fake_silabs_now_ms += 180000 - v->remaining_ms;
     for (unsigned i = 0; i < 4; ++i) opendisplay_pipe_process();
     expect_value(v->ready);
-    write_value(v->submit);
+    write_value(v->submit, finish);
     opendisplay_pipe_process();
     opendisplay_pipe_process();
     expect_value(v->proof);
     installing = true;
-    write_value(v->hello);
+    fake_silabs_notify_status = SL_STATUS_NO_MORE_RESOURCE;
+    write_value(v->hello, hello);
+    opendisplay_pipe_process();
+    CHECK(fake_silabs_sent_n && !fake_silabs_delivered_n);
+    fake_silabs_notify_status = SL_STATUS_OK;
     opendisplay_pipe_process();
     expect_value(v->hello_reply);
     od_test_flash_cleared = (od_reply_t){0};
-    write_value(v->finish);
+    write_value(v->finish, finish);
     CHECK(od_test_flash_cleared.tag == opendisplay_pipe_connection_tag());
     CHECK(od_sec2_owner_pending() && reservation && reservation->challenge.accepted);
 
     writing = true;
     fake_silabs_notify_status = SL_STATUS_NO_MORE_RESOURCE;
-    write_value("005a1080");
+    write_value("005a1080", hello);
     CHECK(od_txq_depth() == 1 && od_sec2_owner_pending());
     fake_silabs_notify_status = SL_STATUS_OK;
     opendisplay_pipe_process();
@@ -200,7 +250,7 @@ int main(void)
 
     /* A stalled SEC_STATUS must not erase the pending FINISH proof. */
     fake_silabs_notify_status = SL_STATUS_NO_MORE_RESOURCE;
-    write_value("0054");
+    write_value("0054", hello);
     opendisplay_pipe_process();
     CHECK(od_txq_depth() == 1 && !od_sec2_session_live(NULL));
     fake_silabs_now_ms += 2000;
@@ -215,5 +265,49 @@ int main(void)
     CHECK(reservation);
     opendisplay_pipe_on_connection_closed();
     CHECK(!od_sec2_session_live(NULL));
+
+    for (unsigned i = 0; i < 4; ++i) opendisplay_pipe_process();
+    CHECK(!reservation);
+#else
+    write_value(v->start, hello);
+    expect_value("005a9180090000");
+    opendisplay_pipe_on_connection_closed();
+    struct od_sec2_key_rec key = {.origin = OD_SEC2_ORIGIN_CLAIMED, .gen = 1};
+    struct od_sec2_state_rec state = {.key_gen = 1};
+    uint8_t record[OD_SEC2_OS2K_LEN];
+    decode(key.key, sizeof key.key, v->owner);
+    od_sec2_os2k_encode(&key, record);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, record, OD_SEC2_OS2K_LEN));
+    od_sec2_os2s_encode(&state, record);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_STATE, record, OD_SEC2_OS2S_LEN));
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    installing = true;
+#endif
+    /* Recovery uses the ordinary AUTH minimum and must leave INSTALL clear. */
+    connect_pipe(88, true);
+    write_value(v->hello, hello);
+    expect_value("ff560111");
+    opendisplay_pipe_on_connection_closed();
+    connect_pipe(89, true);
+    test_auth_boundary(hello);
+    write_value(v->hello, hello);
+    CHECK(fake_silabs_delivered_n == 1 && fake_silabs_sent[0].len == 85);
+    CHECK(fake_silabs_sent[0].data[4] == 3);
+    opendisplay_pipe_on_connection_closed();
+    connect_pipe(89, true);
+    write_value(v->ordinary_finish, finish);
+    expect_value("ff560202");
+    CHECK(!od_sec2_session_live(NULL));
+
+    write_value(v->hello, hello);
+    CHECK(fake_silabs_delivered_n == 1 && fake_silabs_sent[0].len == 85);
+    write_value(v->ordinary_finish, finish);
+    expect_value(v->ordinary_reply);
+    CHECK(od_sec2_session_live(NULL));
+    opendisplay_pipe_on_connection_closed();
+
+    connect_pipe(89, false);
+    write_value(v->hello, hello);
+    CHECK(fake_silabs_close_calls == 1 && !fake_silabs_sent_n);
     return 0;
 }
