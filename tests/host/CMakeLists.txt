@@ -2033,21 +2033,38 @@ endif()
 
 # Telink TLSR825x (targets/telink-tlsr/). The target's plain-C modules -- the two-bank store,
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
-# AES and random primitives; the SDK-facing files are not host-compiled.
+# AES and random primitives; the panel fixture supplies a GPIO stand-in.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
+    ${OD_TLSR_SRC}/od_tlsr_seams.c
     ../../shared/core/od_config_asm.c
     ../../shared/core/od_config.c
     ../../shared/core/od_config_tlv.c
     ../../shared/core/od_config_log.c)
-target_include_directories(od_tlsr_config_busy_test PRIVATE ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_include_directories(od_tlsr_config_busy_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_tlsr_config_busy_test PRIVATE
     OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
     OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
 target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
+
+add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c
+    ../../shared/core/od_config_tlv.c
+    ../../shared/core/od_boot_screen.c ../../shared/core/od_color.c ../../shared/core/od_config_store.c
+    ${OD_TLSR_SRC}/od_tlsr_display.c ${OD_CLAIM_PANEL_SOURCES}
+    ../../shared/core/od_display.c ../../shared/core/od_epd_cfg.c
+    ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c ../../shared/core/od_cfg_index.c)
+target_include_directories(od_tlsr_claim_panel_test PRIVATE ${OD_SHARED_INCLUDE_DIRS} ${OD_TLSR_SRC})
+target_compile_definitions(od_tlsr_claim_panel_test PRIVATE OD_EPD_WITH_ASYNC=1
+    OD_CAP_BLE_CLAIM_V2=1 OD_EPD_WITH_WINDOW=0 OD_EPD_LUT_CACHE=0
+    OD_EPD_WITH_PIN_CHECK=OD_CAP_BLE_CLAIM_V2
+    OD_CLAIM_TARGET_PANEL=1 OD_CLAIM_SETTLE_MS=930u OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
+target_compile_options(od_tlsr_claim_panel_test PRIVATE -ffunction-sections -fdata-sections
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/panel_sdk.h)
+target_link_options(od_tlsr_claim_panel_test PRIVATE -Wl,--gc-sections)
+add_test(NAME tlsr_claim_panel COMMAND od_tlsr_claim_panel_test)
 
 add_library(od_fake_tlsr_flash STATIC fake_tlsr/fake_tlsr_flash.c)
 target_include_directories(od_fake_tlsr_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr ${OD_TLSR_SRC})

@@ -5,6 +5,10 @@
 
 #include <string.h>
 
+#ifndef OD_CLAIM_SETTLE_MS
+#define OD_CLAIM_SETTLE_MS 0u
+#endif
+
 static struct {
     const struct od_config *cfg;
     struct od_boot_bufs bufs;
@@ -49,7 +53,7 @@ static bool inspect(struct od_bc_snapshot *s, struct od_boot_bufs *bufs,
     if (!plane_begin(d, bufs, pitch, 0, &walk)) return false;
     *epd = od_claim_app_select(d);
     if (!*epd) return false;
-    return od_claim_epd_check(*epd, d, 0, 0, drain_ms);
+    return od_claim_epd_check(*epd, d, 0, OD_CLAIM_SETTLE_MS, drain_ms);
 }
 
 void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
