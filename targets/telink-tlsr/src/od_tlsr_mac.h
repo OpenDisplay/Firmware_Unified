@@ -50,29 +50,53 @@ static inline void od_tlsr_mac_from_uid(const unsigned char uid[16], unsigned ch
     }
 }
 
-static inline void od_tlsr_mac_read(unsigned char mac[6])
+/* False means the address is temporary and cannot identify an owner. */
+static inline bool od_tlsr_mac_read(unsigned char mac[6])
 {
     static const unsigned char blank[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     unsigned char uid[16], again[16];
 
+#if OD_CAP_BLE_CLAIM_V2
+    bool stable = false;
+    if (!od_tlsr_flash_idle()) goto temporary;
+    memset(uid, 0, sizeof uid);
+    memset(again, 0xff, sizeof again);
+#endif
     flash_read_uid(OD_TLSR_FLASH_CMD_READ_UID, uid);
     flash_read_uid(OD_TLSR_FLASH_CMD_READ_UID, again);
+#if OD_CAP_BLE_CLAIM_V2
+    if (!od_tlsr_flash_idle() || memcmp(uid, again, sizeof uid) != 0) goto temporary;
+    if (od_tlsr_uid_valid(uid)) {
+#else
     if (memcmp(uid, again, sizeof uid) == 0 && od_tlsr_uid_valid(uid)) {
+#endif
         od_tlsr_mac_from_uid(uid, mac);
-        return;
+        return true;
     }
+#if OD_CAP_BLE_CLAIM_V2
+    if (!od_tlsr_flash_checked(OD_TLSR_MAC_ADDR, mac, 6u)) goto temporary;
+#else
     od_tlsr_flash_read(OD_TLSR_MAC_ADDR, mac, 6u);
+#endif
     if (memcmp(mac, blank, 6u) != 0) {
-        return;
+        return true;
     }
     if (od_tlsr_mac_app_load(mac)) {
-        return;
+        return true;
     }
+#if OD_CAP_BLE_CLAIM_V2
+    stable = true;
+temporary:
+#endif
     generateRandomNum(3, mac);
     mac[3] = 0x38u;
     mac[4] = 0xC1u;
     mac[5] = 0xA4u;
+#if OD_CAP_BLE_CLAIM_V2
+    if (!stable) return false;
+#endif
     od_tlsr_mac_app_save(mac);
+    return true;
 }
 
 #endif

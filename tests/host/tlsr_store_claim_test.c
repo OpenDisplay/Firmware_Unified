@@ -13,11 +13,11 @@ enum {
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { ++failures; printf("FAIL %d %s\n", __LINE__, #x); } } while (0)
-static uint8_t flash[OD_TLSR_WR1_END];
+static uint8_t flash[OD_TLSR_MAC_ADDR + 6];
 static unsigned mid = MID136085, busy, reads, mismatch, writes, timeout, drop, torn;
 static int no_data, alternate;
 
-static unsigned flash_read_raw_mid(void)
+static unsigned flash_read_mid(void)
 {
     if (alternate) mid = mid == MID136085 ? MID1360EB : MID136085;
     return mid;
@@ -73,6 +73,69 @@ static uint8_t key[28] = {1}, newer[28] = {2}, got[28], mac[6] = {3};
 #define lookup() od_hal_secret_lookup(OD_HAL_SECRET_KEY, got, sizeof got)
 #define put(k) od_hal_secret_put(OD_HAL_SECRET_KEY, k, sizeof key)
 
+#include "od_config.h"
+#include "od_tlsr_target.h"
+
+static uint8_t uid[16];
+static bool unstable;
+
+static void flash_read_uid(unsigned cmd, uint8_t *out)
+{
+    CHECK(cmd == 0x4b);
+    memcpy(out, uid, 16);
+    if (unstable) uid[0] ^= 1;
+}
+
+static void generateRandomNum(int len, uint8_t *out) { memset(out, 42, len); }
+
+#include "od_tlsr_mac.h"
+
+bool od_tlsr_mac_app_load(uint8_t out[6]) { return od_tlsr_store_mac_read(out); }
+void od_tlsr_mac_app_save(const uint8_t in[6]) { (void)od_tlsr_store_mac_write(in); }
+
+static void boot_identity(void)
+{
+    reset();
+    CHECK(od_tlsr_store_mac_write(mac));
+    CHECK(od_tlsr_mac_read(got) && memcmp(got, mac, 6) == 0);
+    writes = 0;
+    for (int fault = 0; fault < 2; ++fault) {
+        unstable = fault == 0;
+        mismatch = unstable ? 0 : reads + 1;
+        if (!od_tlsr_mac_read(got)) od_tlsr_store_block();
+        CHECK(put(key) == OD_SECRET_IO && writes == 0);
+        s_blocked = false;
+        CHECK(od_tlsr_store_mac_read(got) && memcmp(got, mac, 6) == 0);
+    }
+    memset(flash + OD_TLSR_MAC_ADDR, 4, 6);
+    CHECK(od_tlsr_mac_read(got) && got[0] == 4);
+    uid[0] = 5;
+    CHECK(od_tlsr_mac_read(got) && got[0] == 5);
+}
+
+static void boot_config(void)
+{
+    uint8_t blob[3 + 2 + sizeof(struct SecurityConfig) + 2] = {0, 0, 1, 0, 0x27};
+    uint8_t work[OD_CONFIG_STORE_HEADER_SIZE + sizeof blob];
+    struct SecurityConfig sec = { .flags = OD_SECURITY_FLAG_NO_RESET_PATTERN };
+
+    reset();
+    CHECK(!od_tlsr_config_load() && od_hal_secret_idle());
+    memcpy(blob + 5, &sec, sizeof sec);
+    CHECK(od_config_store_save(work, sizeof work, blob, sizeof blob) == OD_CONFIG_STORE_OK);
+    CHECK(od_tlsr_config_load() && od_tlsr_config()->security.flags == sec.flags);
+    CHECK(put(key) == OD_SECRET_OK);
+    writes = 0;
+    mismatch = reads + 1;
+    CHECK(!od_tlsr_config_load());
+    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, key, 12) && writes == 0);
+    CHECK(!od_hal_secret_erase(OD_HAL_SECRET_KEY) && writes == 0);
+    s_blocked = false;
+    CHECK(od_tlsr_config_load() && lookup() == OD_SECRET_OK);
+    CHECK(od_config_store_save(work, sizeof work, blob, 1) == OD_CONFIG_STORE_OK);
+    CHECK(!od_tlsr_config_load() && !od_hal_secret_idle());
+}
+
 static void evidence(void)
 {
     reset();
@@ -81,11 +144,13 @@ static void evidence(void)
     alternate = 1;
     CHECK(!od_hal_secret_idle());
     alternate = 0;
-    mid = MID136085;
+    mid = 0x0113325e;
+    CHECK(od_hal_secret_idle());
+    mid = MID13325E;
     CHECK(od_hal_secret_idle());
     mid = MID1360EB;
     CHECK(!od_hal_secret_idle());
-    mid = MID136085;
+    mid = MID13325E;
     busy = 1;
     CHECK(put(key) == OD_SECRET_IO && !writes);
     busy = 0;
@@ -215,6 +280,8 @@ static void siblings(void)
 int main(void)
 {
     evidence();
+    boot_identity();
+    boot_config();
     historic();
     publication();
     siblings();

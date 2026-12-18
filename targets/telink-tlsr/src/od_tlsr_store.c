@@ -33,6 +33,11 @@ static void wr32(uint8_t *p, uint32_t v)
  * ownership. Keep the store unavailable until reboot in either case. */
 static bool s_blocked;
 
+void od_tlsr_store_block(void)
+{
+    s_blocked = true;
+}
+
 bool od_hal_secret_idle(void)
 {
     return !s_blocked && od_tlsr_flash_idle();

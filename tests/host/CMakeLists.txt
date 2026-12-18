@@ -2058,9 +2058,14 @@ add_executable(od_tlsr_store_test tlsr_store_test.c od_log_test_stub.c)
 target_link_libraries(od_tlsr_store_test od_fake_tlsr_flash)
 add_test(NAME tlsr_store COMMAND od_tlsr_store_test)
 
-add_executable(od_tlsr_store_claim_test tlsr_store_claim_test.c od_log_test_stub.c)
+add_executable(od_tlsr_store_claim_test tlsr_store_claim_test.c od_log_test_stub.c
+    ${OD_TLSR_SRC}/od_tlsr_cmd.c)
+target_compile_options(od_tlsr_store_claim_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_tlsr_store_claim_test PRIVATE -Wl,--gc-sections)
 target_include_directories(od_tlsr_store_claim_test PRIVATE ${OD_TLSR_SRC})
-target_compile_definitions(od_tlsr_store_claim_test PRIVATE OD_CAP_BLE_CLAIM_V2=1)
+target_compile_definitions(od_tlsr_store_claim_test PRIVATE OD_CAP_BLE_CLAIM_V2=1
+    OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
 target_link_libraries(od_tlsr_store_claim_test od_shared)
 add_test(NAME tlsr_store_claim COMMAND od_tlsr_store_claim_test)
 

@@ -15,7 +15,8 @@ bool od_tlsr_flash_idle(void)
     uint32_t mid;
 
     if (flash_read_status(FLASH_READ_STATUS_CMD_LOWBYTE) & 1u) return false;
-    mid = flash_read_raw_mid();
+    /* The SDK adds a variant byte above the three JEDEC bytes. */
+    mid = flash_read_mid() & 0xffffffu;
     switch (mid) {
     case MID13325E: case MID134051: case MID136085: case MID1360C8: case MID1360EB:
     case MID14325E: case MID1460C8:
@@ -23,7 +24,7 @@ bool od_tlsr_flash_idle(void)
     default:
         return false;
     }
-    if ((device && mid != device) || mid != flash_read_raw_mid() ||
+    if ((device && mid != device) || mid != (flash_read_mid() & 0xffffffu) ||
         (flash_read_status(FLASH_READ_STATUS_CMD_LOWBYTE) & 1u)) return false;
     device = mid;
     return true;
