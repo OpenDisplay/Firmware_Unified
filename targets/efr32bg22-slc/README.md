@@ -191,11 +191,11 @@ Project options exposed by the wrapper: `OD_ENABLE_RTT`, `OD_GENERATE_GBL_OTA`,
 `OD_APP_VERSION`, `OD_SL_APPLICATION_VERSION`, `OD_TNB132M_BOOT_PROBE`,
 `OD_TNB132M_WRITE_NDEF`, `OD_TNB132M_NDEF_TEXT`.
 
-Experimental R13 BLE claiming defaults to OFF. Existing owner login and
-storage recovery remain available. For a compile check, run
-`cmake --preset project -B build-claim -DOD_CAP_BLE_CLAIM_V2=ON -DOD_ENABLE_RTT=OFF`
-in `cmake_gcc/`, then `cmake --build build-claim --config base --target slc`.
-CMake caches the option. `build-and-flash.sh` forces it OFF when configuring.
+R13 BLE claiming defaults to ON. To disable new claims while keeping owner
+login and storage recovery, run
+`cmake --preset project -B build-recovery -DOD_CAP_BLE_CLAIM_V2=OFF -DOD_ENABLE_RTT=OFF`
+in `cmake_gcc/`, then `cmake --build build-recovery --config base --target slc`.
+CMake caches the option. `build-and-flash.sh` forces it ON when configuring.
 Hardware qualification is pending.
 
 **Application version (app properties).** `SL_APPLICATION_VERSION` is derived from
