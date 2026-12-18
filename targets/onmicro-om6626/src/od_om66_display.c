@@ -225,6 +225,7 @@ static void bus_delay_ms(uint32_t ms)
 
             od_om66_feed_watchdog();
             evt_schedule();
+            od_om66_buzzer_service();
             od_hal_delay_us(s * 1000u);
             left -= s;
         }
@@ -564,6 +565,11 @@ void od_sec2_app_key_screen_changed(void)
     s_boot_applied = false;
     s_boot_pending = true;
     s_key_redraw = true;
+}
+
+void od_om66_pin_output(uint8_t pin, bool high)
+{
+    pin_out(pin, high);
 }
 
 /* The 0x27 reset pin, in the config pin encoding (od_om66_pins.h). */

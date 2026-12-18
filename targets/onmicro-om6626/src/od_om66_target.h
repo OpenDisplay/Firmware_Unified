@@ -38,7 +38,17 @@ void od_om66_button_poll(void);
 /* The advert's dynamic area with the button bytes; NULL when no button is configured. */
 const uint8_t *od_om66_button_dynamic(void);
 
+/* od_om66_buzzer.c */
+void od_om66_buzzer_init(void);
+/* CMD_BUZZER's body: 0 accepted, else the error byte of the NACK. */
+int od_om66_buzzer_activate(const uint8_t *payload, uint16_t payload_len);
+/* Advance the melody; cheap when idle. From the loop and the panel bus's waits. */
+void od_om66_buzzer_service(void);
+bool od_om66_buzzer_running(void);
+
 /* od_om66_display.c */
+/* Drive a config pin as a push-pull output; a pin the board may not drive is ignored. */
+void od_om66_pin_output(uint8_t pin, bool high);
 void od_om66_display_init(void);
 void od_om66_display_request_boot(void);
 void od_om66_display_service(void);

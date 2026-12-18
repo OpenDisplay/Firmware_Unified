@@ -69,6 +69,7 @@ void od_om66_config_reload(void)
     (void)od_cfg_index_build();
     od_om66_display_init();
     od_om66_button_init();
+    od_om66_buzzer_init();
     od_om66_display_request_boot();
     od_om66_ble_flag_reboot();
 }
@@ -289,6 +290,12 @@ od_cmd_result_t od_cmd_app_led_stop(const od_cmd_ctx_t *ctx, od_span_t body)
 
 od_cmd_result_t od_cmd_app_buzzer(const od_cmd_ctx_t *ctx, od_span_t body)
 {
-    (void)body;
-    return nack(ctx, RESP_BUZZER_ACK, OD_ERR_PARTIAL_UNSUPPORTED);
+    const int rc = od_om66_buzzer_activate(body.p, body.n > 0xFFFFu ? 0xFFFFu : (uint16_t)body.n);
+    uint8_t ok[] = { 0x00u, RESP_BUZZER_ACK, 0x00u, 0x00u };
+
+    if (rc != 0) {
+        return nack(ctx, RESP_BUZZER_ACK, (uint8_t)rc);
+    }
+    (void)reply(ctx, ok, sizeof ok);
+    return OD_CMD_OK;
 }

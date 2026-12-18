@@ -1435,6 +1435,11 @@ add_executable(od_om66_cpft_test om66_cpft_test.c)
 target_include_directories(od_om66_cpft_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_cpft COMMAND od_om66_cpft_test)
 
+# om66_tone: the buzzer's timer arithmetic and the pins that reach a TIMER0 output.
+add_executable(od_om66_tone_test om66_tone_test.c)
+target_include_directories(od_om66_tone_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_tone COMMAND od_om66_tone_test)
+
 # om66_crypto: CCM, CMAC and the ECDH key lifecycle over a reference backend (AES from aes128.c,
 # P-256 from OpenSSL), and the shared buffer contract.
 add_library(od_om66_crypto_ref STATIC fake_om66/om66_crypto_ref.c aes128.c

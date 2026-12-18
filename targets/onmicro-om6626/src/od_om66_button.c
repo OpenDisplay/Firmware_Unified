@@ -181,7 +181,7 @@ uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap)
 
 bool od_claim_app_hold_blank(void)
 {
-    return od_sec2_app_display_busy();
+    return od_sec2_app_display_busy() || od_om66_buzzer_running();
 }
 
 bool od_claim_app_link_open(void)

@@ -33,6 +33,7 @@ int main(void)
     (void)od_cfg_index_build();
     od_om66_display_init();
     od_om66_button_init();
+    od_om66_buzzer_init();
     od_om66_display_request_boot();
 
     od_om66_mac(mac);
@@ -47,6 +48,7 @@ int main(void)
         od_om66_feed_watchdog();
         evt_schedule();
         od_om66_button_poll();
+        od_om66_buzzer_service();
         od_claim_mode_tick();
         od_om66_ble_loop(od_hal_uptime_ms());
         od_om66_display_service();
