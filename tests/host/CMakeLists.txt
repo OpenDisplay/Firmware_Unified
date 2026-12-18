@@ -906,6 +906,23 @@ target_include_directories(od_silabs_app_sleep_test PRIVATE
 target_link_libraries(od_silabs_app_sleep_test od_shared_silabs)
 add_test(NAME silabs_app_sleep COMMAND od_silabs_app_sleep_test)
 
+add_executable(od_silabs_secret_sleep_test silabs_app_sleep_test.c
+    ../../targets/efr32bg22-slc/app.c
+    ../../targets/efr32bg22-slc/app_bm.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c
+    fake_silabs/nvm3_fake.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_config_store.c
+    ../../shared/core/od_config_tlv.c)
+target_include_directories(od_silabs_secret_sleep_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_silabs_secret_sleep_test PRIVATE
+    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1)
+target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
+add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
+
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
 # capability-off build that deliberately supplies no log HAL. Compile the production source
 # directly so each executable gets exactly one profile rather than the aggregate archive's default.
@@ -1386,6 +1403,16 @@ add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.
     ../../targets/efr32bg22-slc/od_hal_secret.c)
 target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
+
+add_executable(od_silabs_secret_claim_test silabs_secret_test.c fake_silabs/nvm3_fake.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c)
+target_sources(od_silabs_secret_claim_test PRIVATE ../../shared/core/od_factory_reset.c
+    ../../shared/core/od_sec2.c ../../shared/core/od_sec2_rec.c ../../shared/core/od_config_store.c)
+target_compile_options(od_silabs_secret_claim_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_secret_claim_test PRIVATE -Wl,--gc-sections)
+target_compile_definitions(od_silabs_secret_claim_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_include_directories(od_silabs_secret_claim_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_secret_claim COMMAND od_silabs_secret_claim_test)
 
 add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_core.c

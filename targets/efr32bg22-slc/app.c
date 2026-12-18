@@ -34,6 +34,7 @@
 #include "app.h"
 #include "opendisplay_display.h"
 #include "od_app_deadline.h"
+#include "od_bg22_secret.h"
 #include "od_hal_time.h"
 #include "opendisplay_ble.h"
 #include "sl_sleeptimer.h"
@@ -65,6 +66,9 @@ void app_process_action(void)
 {
   (void)app_is_process_required();
   opendisplay_ble_process();
+#if OD_CAP_BLE_CLAIM
+  const uint32_t retry = od_bg22_secret_poll(od_hal_uptime_ms());
+#endif
 #if OD_EPD_WITH_ASYNC
   if (opendisplay_ble_claim_reserved()) {
     app_proceed();
@@ -77,10 +81,15 @@ void app_process_action(void)
   opendisplay_display_service();
   (void)od_action_service(od_hal_uptime_ms());
   (void)sl_sleeptimer_stop_timer(&s_work_timer);
-  const uint32_t delay = od_app_sleep_delay(od_hal_uptime_ms(),
+  uint32_t delay = od_app_sleep_delay(od_hal_uptime_ms(),
                                           opendisplay_display_slot_pending() &&
                                               !opendisplay_display_spi_raw_is_open(),
                                           sl_sleeptimer_get_max_ms32_conversion());
+#if OD_CAP_BLE_CLAIM
+  if (retry < delay) {
+    delay = retry;
+  }
+#endif
   if (delay != OD_ACTION_IDLE &&
       (delay == 0u || sl_sleeptimer_start_timer_ms(&s_work_timer, delay, work_timer_expired,
                                                   NULL, 0u, 0u) != SL_STATUS_OK)) {
