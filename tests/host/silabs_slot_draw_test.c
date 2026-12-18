@@ -855,17 +855,15 @@ static void test_wide_boot(void)
     check(boot_screen_crc("", NULL) == inverted, "the entire 129-byte boot row is inverted");
 }
 
-static void check_version_reply(uint16_t mtu, const char *id, const char *expected)
+static void check_version_reply(uint16_t mtu, sl_status_t status, const char *id, const char *expected)
 {
     fake_silabs_bgapi_reset();
     fake_silabs_att_mtu = mtu;
+    fake_silabs_mtu_status = status;
+    /* No MTU event: the server must use the stack's current value. */
     sl_bt_msg_t evt = { .header = sl_bt_evt_connection_opened_id };
+    evt.data.evt_connection_opened.connection = 7u;
     opendisplay_pipe_handle_gatt_event(&evt);
-    if (mtu != 23u) {
-        evt.header = sl_bt_evt_gatt_mtu_exchanged_id;
-        evt.data.evt_gatt_mtu_exchanged.mtu = mtu;
-        opendisplay_pipe_handle_gatt_event(&evt);
-    }
     evt.header = sl_bt_evt_gatt_server_characteristic_status_id;
     evt.data.evt_gatt_server_characteristic_status = (sl_bt_evt_gatt_server_characteristic_status_t){
         opendisplay_pipe_characteristic(), sl_bt_gatt_server_client_config, sl_bt_gatt_server_notification};
@@ -880,7 +878,7 @@ static void check_version_reply(uint16_t mtu, const char *id, const char *expect
     (void)od_txq_process();
     const struct fake_silabs_sent_frame *f = &fake_silabs_sent[0];
     const size_t n = strlen(expected);
-    check(fake_silabs_delivered_n == 1u && f->len == 6u + n &&
+    check(fake_silabs_mtu_connection == 7u && fake_silabs_delivered_n == 1u && f->len == 6u + n &&
           f->data[0] == RESP_ACK && f->data[1] == RESP_FIRMWARE_VERSION &&
           f->data[2] == 3u && f->data[3] == 0u && f->data[4] == n &&
           memcmp(f->data + 5, expected, n) == 0 && f->data[5 + n] == 0u,
@@ -895,12 +893,13 @@ static void test_boot_build_id(void)
     static uint8_t none[19u * 152u], with_id[19u * 152u];
     unsigned first = 152u, last = 0u;
 
-    check_version_reply(23u, "", "bg22-dev");
-    check_version_reply(23u, "abcdef0", "abcdef0");
-    check_version_reply(23u, SHA40, "a1b2c3d4e5f607");
-    check_version_reply(48u, SHA40, "a1b2c3d4e5f60718293a4b5c6d7e8f901234567");
-    check_version_reply(49u, SHA40, SHA40);
-    check_version_reply(247u, SHA40 "+", SHA40);
+    check_version_reply(23u, SL_STATUS_OK, "", "bg22-dev");
+    check_version_reply(23u, SL_STATUS_OK, "abcdef0", "abcdef0");
+    check_version_reply(23u, SL_STATUS_OK, SHA40, "a1b2c3d4e5f607");
+    check_version_reply(48u, SL_STATUS_OK, SHA40, "a1b2c3d4e5f60718293a4b5c6d7e8f901234567");
+    check_version_reply(49u, SL_STATUS_OK, SHA40, SHA40);
+    check_version_reply(247u, SL_STATUS_OK, SHA40 "+", SHA40);
+    check_version_reply(247u, SL_STATUS_FAIL, SHA40, "a1b2c3d4e5f607");
 
     set_panel(OD_COLOR_SCHEME_MONO, 152u, 152u);
     const uint32_t plain = boot_screen_crc("", none);

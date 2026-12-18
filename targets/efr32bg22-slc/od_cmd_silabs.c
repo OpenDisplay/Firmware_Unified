@@ -10,7 +10,7 @@
 #include "od_dispatch.h"
 #include "od_ident_app.h"
 #include "od_reply.h"
-#include "od_sec2_app.h"
+#include "opendisplay_pipe.h"
 #include "od_txq.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_config_parser.h"
@@ -89,10 +89,13 @@ od_cmd_result_t od_cmd_app_firmware_version(const od_cmd_ctx_t *ctx, od_span_t b
   if (n > 40u) n = 40u;
 #ifndef OPENDISPLAY_BUILD_ID
   if (ctx->rp.origin == OD_ORIGIN_BLE) {
-    /* A notification needs 3 ATT bytes and 6 fixed reply bytes. Use the
-     * default MTU until the link reports a larger negotiated value. */
-    const uint16_t mtu = od_sec2_app_link(ctx->rp.tag).mtu;
-    const size_t available = (mtu > 23u ? mtu : 23u) - 9u;
+    /* The server can miss the client MTU event. Reserve 3 ATT bytes and
+     * 6 fixed reply bytes, using the default MTU if the query fails. */
+    uint16_t mtu;
+    if (sl_bt_gatt_server_get_mtu(opendisplay_pipe_connection(), &mtu) != SL_STATUS_OK || mtu < 23u) {
+      mtu = 23u;
+    }
+    const size_t available = mtu - 9u;
     if (n > available) n = available;
   }
 #endif

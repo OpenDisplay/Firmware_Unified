@@ -12,6 +12,8 @@ unsigned fake_silabs_close_calls;
 uint8_t fake_silabs_closed_connection;
 uint32_t fake_silabs_notify_status;
 uint16_t fake_silabs_att_mtu;
+uint32_t fake_silabs_mtu_status;
+uint8_t fake_silabs_mtu_connection;
 struct fake_silabs_sent_frame fake_silabs_sent[FAKE_SILABS_SENT_MAX];
 unsigned fake_silabs_sent_n;
 unsigned fake_silabs_delivered_n;
@@ -29,6 +31,8 @@ void fake_silabs_bgapi_reset(void)
     fake_silabs_closed_connection = 0xffu;
     fake_silabs_notify_status = SL_STATUS_OK;
     fake_silabs_att_mtu = OD_BLE_MAX_FRAME;
+    fake_silabs_mtu_status = SL_STATUS_OK;
+    fake_silabs_mtu_connection = 0xffu;
     memset(fake_silabs_sent, 0, sizeof fake_silabs_sent);
     fake_silabs_sent_n = 0u;
     fake_silabs_delivered_n = 0u;
@@ -55,6 +59,13 @@ sl_status_t sl_bt_connection_close(uint8_t connection)
     ++fake_silabs_close_calls;
     fake_silabs_closed_connection = connection;
     return SL_STATUS_OK;
+}
+
+sl_status_t sl_bt_gatt_server_get_mtu(uint8_t connection, uint16_t *mtu)
+{
+    fake_silabs_mtu_connection = connection;
+    *mtu = fake_silabs_att_mtu;
+    return fake_silabs_mtu_status;
 }
 
 /* Every attempt is recorded, including refused ones. Two properties depend on that: a RETRY must
