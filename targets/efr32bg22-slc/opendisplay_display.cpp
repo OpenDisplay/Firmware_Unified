@@ -555,11 +555,12 @@ static screen_frame frame;
 static bool screen_plane(const DisplayConfig *d, const od_color_frame_layout_t &layout, uint8_t plane)
 {
   const bool gray = d->color_scheme == OD_COLOR_SCHEME_GRAY4;
-  const unsigned used = frame.rows.pitch + (gray ? frame.rows.plane_pitch : 0);
+  /* Screens exclude uploads and slot draws. Keep the whole source row intact
+   * while the walker transforms it into the transfer's idle output chunk. */
   const uint8_t white = gray || plane ? 0 : frame.rows.white >> (8 - layout.bits_per_pixel);
   return od_frame_walk_init(&frame.walk, &layout, d->pixel_width, d->pixel_height, white,
-                            (layout.plane_invert >> plane) & 1u, s_boot_row + used,
-                            sizeof s_boot_row - used);
+                            (layout.plane_invert >> plane) & 1u, s_decompression_chunk,
+                            sizeof s_decompression_chunk);
 }
 
 static bool screen_begin(const DisplayConfig *d, bool claim)
@@ -1014,6 +1015,7 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
 {
   bool ok;
 
+  if (od_xfer_owns_hardware() || s_xfer_app.mode != XFER_APP_IDLE) return false;
   displayed_etag_forget();
 
   /* NO PANEL TABLE, so a device with no drive packets has no boot screen. That is the normal
@@ -1043,6 +1045,7 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
     ok = od_epd_shim_finish() || !od_epd_io_silabs()->faulted();
   }
   od_epd_shim_sleep();
+  memset(s_decompression_chunk, 0, sizeof s_decompression_chunk);
   display_power_set(false);
   return ok;
 }
@@ -1575,6 +1578,7 @@ bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *
     }
     display_power_set(false);
     memset(s_boot_row, 0, sizeof s_boot_row);
+    memset(s_decompression_chunk, 0, sizeof s_decompression_chunk);
     od_claim_app_screen_lock(false);
     claim = {};
     return true;

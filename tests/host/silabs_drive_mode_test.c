@@ -151,8 +151,8 @@ static void bus_reset(uint32_t ms)
     fx_bus_fault = fx_reset_count == fault_reset;
 }
 
-enum { CLAIM_PLANE_BYTES = 9 * 9, CLAIM_HALF_BYTES = 5 * 9 };
-static uint8_t claim_image[2 * CLAIM_PLANE_BYTES];
+enum { CLAIM_PLANE_BYTES = 9 * 9, CLAIM_HALF_BYTES = 5 * 9, WIDE_BYTES = 129 * 9 };
+static uint8_t claim_image[2 * WIDE_BYTES];
 static bool recording_claim;
 
 static void bus_data(const uint8_t *data, size_t n)
@@ -164,8 +164,10 @@ static void bus_data(const uint8_t *data, size_t n)
 
 static void bus_cmd(uint8_t cmd)
 {
-    if (recording_claim && cmd == 0x26)
-        CHECK(fx_data_bytes == (config.displays[0].frame_split ? CLAIM_HALF_BYTES : CLAIM_PLANE_BYTES));
+    if (recording_claim && cmd == 0x26) {
+        const struct DisplayConfig *d = &config.displays[0];
+        CHECK(fx_data_bytes == (d->frame_split ? CLAIM_HALF_BYTES : d->pixel_width / 8u * d->pixel_height));
+    }
     fx_bus_cmd(cmd);
     if (cmd == fault_command) {
         fx_bus_fault = true;
@@ -389,6 +391,10 @@ static void test_end_failures(void)
     CASE("a new unclaimed multipass write runs both passes and commits its END etag");
     clear_faults();
     CHECK(start(compressed_start, sizeof compressed_start) == OD_CMD_OK);
+    CHECK(!od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
+    struct od_bc_snapshot snapshot = {0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(snapshot.busy && !snapshot.drawable && rail);
     CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
     check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
     CHECK(fx_reset_count == 2u && fx_data_bytes == 2u * sizeof pixels);
@@ -555,12 +561,13 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
         unsigned bytes = fx_data_bytes;
         fx_clock_ms += 10;
         done = od_claim_app_panel_poll(generation, job, &ok, &at);
-        CHECK(fx_data_bytes - bytes <= 9);
+        CHECK(fx_data_bytes - bytes <= config.displays[0].pixel_width / 8u);
     }
     CHECK(!done && rail && !fx_busy_level && strstr(fx_trace, "C 20\n"));
     const bool split = config.displays[0].frame_split != 0;
     const bool two = split || config.displays[0].color_scheme != OD_COLOR_SCHEME_MONO;
-    CHECK(fx_data_bytes == (two ? 2 : 1) * (split ? CLAIM_HALF_BYTES : CLAIM_PLANE_BYTES));
+    const unsigned size = split ? CLAIM_HALF_BYTES : config.displays[0].pixel_width / 8u * 9;
+    CHECK(fx_data_bytes == (two ? 2 : 1) * size);
     CHECK((strstr(fx_trace, "C 26\n") != NULL) == two);
     if (cancel) {
         CHECK(!od_claim_app_panel_drain(generation - 1, job, true));
@@ -582,6 +589,8 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
     od_claim_app_screen(&bufs, &busy, &native);
     CHECK(!rail && !busy && !native && bufs.row_len == 256);
     CHECK(memcmp(bufs.row, (uint8_t[256]){0}, 256) == 0);
+    const od_mut_span_t scratch = od_xfer_app_inflate_scratch();
+    CHECK(scratch.n == 256 && !memcmp(scratch.p, (uint8_t[256]){0}, 256));
 }
 
 static void test_claim_screen(void)
@@ -623,6 +632,31 @@ static void test_claim_screen(void)
     CHECK(!rail && strstr(fx_trace, "C 20\nC 10\nDOWN\n"));
 }
 
+static void test_wide_screen(void)
+{
+    CASE("a 129-byte mono row is inverted for both setup and claim");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    struct DisplayConfig *d = &config.displays[0];
+    d->pixel_width = 1032;
+    d->frame_scan = 0;
+    clear_faults();
+    recording_claim = true;
+    CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
+    recording_claim = false;
+    CHECK(fx_data_bytes == WIDE_BYTES && od_config_store_crc32(claim_image, WIDE_BYTES) == 0x4fe0c0e7);
+    memset(claim_image, 0, sizeof claim_image);
+    claim_draw(7, OD_BC_CODE, false);
+    CHECK(od_config_store_crc32(claim_image, WIDE_BYTES) == 0x4fe0c0e7);
+
+    CASE("inversion scratch for the wide blank plane is independent of plane zero");
+    claim_panel(OD_COLOR_SCHEME_BWR, false, 0);
+    d->pixel_width = 1032;
+    d->plane_invert = OD_PLANE_INVERT_1;
+    claim_draw(8, OD_BC_CODE, false);
+    CHECK(od_config_store_crc32(claim_image, WIDE_BYTES) == 0x777a1dba);
+    CHECK(od_config_store_crc32(claim_image + WIDE_BYTES, WIDE_BYTES) == 0x4054a0da);
+}
+
 static void claim_refused(void)
 {
     struct od_bc_snapshot snapshot = {0};
@@ -644,12 +678,6 @@ static void test_claim_admission(void)
     CASE("refuse slice markers on ordinary controller planes");
     claim_panel(OD_COLOR_SCHEME_MONO, true, 0);
     *d = fx_display(0, 72, 9, OD_COLOR_SCHEME_BWR);
-    claim_refused();
-
-    CASE("the blank second plane also needs inversion scratch");
-    claim_panel(OD_COLOR_SCHEME_BWR, false, 0);
-    d->pixel_width = 1032;
-    d->plane_invert = OD_PLANE_INVERT_1;
     claim_refused();
 
     CASE("two rail starts and fixed refresh waits plus drain must fit");
@@ -858,6 +886,7 @@ int main(void)
     test_lut_encoding_match();
     test_claim_screen();
     test_claim_rows();
+    test_wide_screen();
     test_claim_admission();
     return OD_CHECK_REPORT("silabs_drive_mode");
 }

@@ -80,7 +80,7 @@ const struct GlobalConfig *opendisplay_get_global_config(void) { return &s_cfg; 
 /* ---- panel shim fake: bytes per plane, in order ---- */
 
 #define MAX_STREAM 4096u
-static uint8_t s_plane_bytes[2][MAX_STREAM];
+static uint8_t s_plane_bytes[2][129u * 64u];
 static uint32_t s_plane_len[2];
 static unsigned s_plane;            /* 0 = first image marker, 1 = second */
 static unsigned s_next_plane_calls, s_finish_calls, s_begin_calls;
@@ -114,7 +114,7 @@ bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index, uint8_t rot
 }
 bool od_epd_shim_write(const uint8_t *data, uint32_t len)
 {
-    if (s_fail_write || !s_in_pass || s_plane_len[s_plane] + len > MAX_STREAM) {
+    if (s_fail_write || !s_in_pass || s_plane_len[s_plane] + len > sizeof s_plane_bytes[0]) {
         return false;
     }
     memcpy(&s_plane_bytes[s_plane][s_plane_len[s_plane]], data, len);
@@ -831,11 +831,23 @@ static uint32_t boot_screen_crc(const char *id, uint8_t *frame)
     for (unsigned i = 0u; i < 4u && s_begin_calls == begins; ++i) {
         opendisplay_display_service();
     }
-    check(s_begin_calls == begins + 1u && s_plane_len[0] == 19u * 152u, "the boot screen is drawn");
+    const struct DisplayConfig *d = &s_cfg.displays[0];
+    const unsigned bytes = ((d->pixel_width + 7u) / 8u) * d->pixel_height;
+    check(s_begin_calls == begins + 1u && s_plane_len[0] == bytes, "the boot screen is drawn");
     if (frame != NULL) {
         memcpy(frame, s_plane_bytes[0], 19u * 152u);
     }
     return od_config_store_crc32(s_plane_bytes[0], s_plane_len[0]);
+}
+
+static void test_wide_boot(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 1032, 64);
+    (void)boot_screen_crc("", NULL);
+    for (unsigned i = 0; i < s_plane_len[0]; ++i) s_plane_bytes[0][i] ^= 0xff;
+    const uint32_t inverted = od_config_store_crc32(s_plane_bytes[0], s_plane_len[0]);
+    s_cfg.displays[0].plane_invert = OD_PLANE_INVERT_0;
+    check(boot_screen_crc("", NULL) == inverted, "the entire 129-byte boot row is inverted");
 }
 
 static void test_boot_build_id(void)
@@ -961,6 +973,7 @@ int main(void)
     test_erase_images_resets_slideshow();
     test_reset_warning();
     test_boot_build_id();
+    test_wide_boot();
     test_slot_completion();
     test_config_commit_busy();
 
