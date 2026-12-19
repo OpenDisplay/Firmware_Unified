@@ -8,6 +8,7 @@
 #if OD_CAP_STORE_INITIALIZE
 #include "ble_transport.h"
 #include "link_owner.h"
+#include "wifi_service.h"
 #endif
 
 #include "od_cardstore.h"
@@ -1028,8 +1029,11 @@ bool erase_verified(const esp_partition_t *part, uint32_t offset)
 extern "C" bool od_store_initialize_app_live(const od_reply_t *rp)
 {
     const auto owner = linkUnpackWord(rp->tag);
-    return owner.who == OWNER_BLE && linkIsOwnerWord(rp->tag) &&
-           ble.instanceLive(owner.handle, owner.epoch);
+    if (!linkIsOwnerWord(rp->tag)) return false;
+#ifdef OPENDISPLAY_HAS_WIFI
+    if (owner.who == OWNER_LAN) return wifiLanClientConnected();
+#endif
+    return owner.who == OWNER_BLE && ble.instanceLive(owner.handle, owner.epoch);
 }
 
 static uint8_t initialize_guard(const od_store_binding_t *binding, uint64_t proof)

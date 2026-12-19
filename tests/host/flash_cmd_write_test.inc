@@ -495,6 +495,45 @@ static void test_unclaimed_write(od_reply_t rp, uint16_t flags, od_span_t pipe_b
     opendisplay_pipe_process();
 }
 
+static void test_lan_write(uint32_t tag, uint16_t flags, od_span_t pipe_body)
+{
+    uint8_t token[OD_STORE_BINDING_SIZE];
+    const uint16_t lan_flags = flags & (uint16_t)~OD_STORE_FLAG_WRITE_PIPE;
+    for (unsigned claimed = 0u; claimed < 2u; ++claimed) {
+        CASE("LAN, with TLS once claimed, offers and takes Direct uploads but not PIPE");
+        s_claimed = claimed != 0u;
+        const od_reply_t lan = { s_claimed ? OD_ORIGIN_LAN_TLS : OD_ORIGIN_LAN_PLAIN, tag };
+        od_store_inventory_invalidate_bindings();
+        read_write_binding(&lan, 7u, token, lan_flags);
+        write_request_t request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u,
+                                                CMD_PIPE_WRITE_START, pipe_body.p, pipe_body.n);
+        refuse_write(&lan, &request, OD_ERR_STORE_UNSUPPORTED);
+        request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+        accept_write(&lan, &request, NULL, 0u);
+        send_direct_frame(&lan, true);
+        CHECK(s_write_slots[0][1].state == OD_SLOT_VALID &&
+              memcmp(s_write_slots[0][1].bytes, s_frame, sizeof s_frame) == 0);
+        unpublish_slot(1u);
+
+        CASE("a LAN upload publishes nothing once ownership changes before END acceptance");
+        for (unsigned settled = 0u; settled < 2u; ++settled) {
+            read_write_binding(&lan, 7u, token, lan_flags);
+            request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
+                                    NULL, 0u);
+            accept_write(&lan, &request, NULL, 0u);
+            const unsigned commits = s_write_commits;
+            s_claim_at_barrier = settled == 0u;
+            s_claimed = settled != 0u ? claimed == 0u : claimed != 0u;
+            send_direct_unanswered(&lan);
+            s_claim_at_barrier = s_locked = false;
+            s_claimed = claimed != 0u;
+            CHECK(s_write_commits == commits && s_write_slots[0][1].state == OD_SLOT_WRITING);
+            unpublish_slot(1u);
+        }
+    }
+    s_claimed = false;
+}
+
 static void test_store_write(od_reply_t rp)
 {
     const od_span_t empty = od_span_make(NULL, 0u);
@@ -555,7 +594,7 @@ static void test_store_write(od_reply_t rp)
     const uint8_t lan_info[] = { 0u, 0x58u, OD_STORE_INFO, 7u };
     CHECK(send_store(&lan, false, od_span_make(lan_info, sizeof lan_info)) == OD_CMD_OK);
     CHECK(s_reply_len == 34u && s_reply[0] == RESP_ACK &&
-          (uint16_t)(s_reply[7] | s_reply[8] << 8u) == (raw_flags & ~write_flags));
+          (uint16_t)(s_reply[7] | s_reply[8] << 8u) == (raw_flags & ~OD_STORE_FLAG_WRITE_PIPE));
     read_write_binding(&rp, 7u, raw_token, raw_flags);
     read_write_binding(&rp, 0xFEu, peer_token, peer_flags);
 
@@ -1398,6 +1437,7 @@ static void test_store_write(od_reply_t rp)
     test_unclaimed_write(rp, raw_flags, od_span_make(pipe_body, sizeof pipe_body),
                          od_span_make(pipe_ack, sizeof pipe_ack),
                          od_span_make(pipe_frame, sizeof pipe_frame));
+    test_lan_write(rp.tag, raw_flags, od_span_make(pipe_body, sizeof pipe_body));
 
     CASE("no qualified write reached legacy media or durable metadata");
     CHECK(memcmp(s_nor, nor_before, sizeof s_nor) == 0);

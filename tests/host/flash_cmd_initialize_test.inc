@@ -659,18 +659,26 @@ static void test_initialize_capacity(od_reply_t rp)
 
 /* An unclaimed display: any live BLE client holds the authority, until it leaves or a claim
  * begins. The region is blank on entry. */
-static void test_initialize_unclaimed(od_reply_t rp, char *init, od_span_t frame)
+/* Rp needs no SEC2 session: any peer of an unclaimed display, or the owner over LAN TLS. */
+static void test_initialize_direct(od_reply_t rp, char *init, od_span_t frame)
 {
     char new_binding[OD_STORE_BINDING_SIZE];
 
-    CASE("an unclaimed display offers INITIALIZE to a plaintext BLE client and needs the offer");
+    CASE("INFO offers INITIALIZE to a peer that needs no session, and the offer is required");
     s_sealed = false;
+    s_claimed = rp.origin == OD_ORIGIN_LAN_TLS;
+    memset(s_nor, 0xFF, INIT_REGION_BYTES);
+    memcpy(s_init_region, s_nor, sizeof s_init_region);
     od_store_inventory_invalidate_bindings();
     describe_initializable(OD_STORE_STATE_BLANK);
     init[12] = OD_STORE_STATE_BLANK;
     init[13] = 0;
     init_offer(&rp, init);
-    expect_offer_held(&rp, frame);
+    if (rp.origin == OD_ORIGIN_BLE) {
+        expect_offer_held(&rp, frame);
+    } else {
+        od_store_initialize_cancel();    /* the ATT budget that probe needs does not bound LAN */
+    }
     refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
     init_offer(&rp, init);
     init[12] = OD_STORE_STATE_FOREIGN;
@@ -681,7 +689,7 @@ static void test_initialize_unclaimed(od_reply_t rp, char *init, od_span_t frame
     CHECK((init_info(&rp, init) & OD_STORE_FLAG_INITIALIZE) == 0u);
     s_inventory_claim_mode = false;
 
-    CASE("claiming expires the plaintext offer with its binding");
+    CASE("a change of ownership expires the offer with its binding");
     init_offer(&rp, init);
     od_store_inventory_invalidate_bindings();
     refuse_init(&rp, frame, OD_ERR_STORE_STALE);
@@ -700,7 +708,7 @@ static void test_initialize_unclaimed(od_reply_t rp, char *init, od_span_t frame
         CHECK(memcmp(s_nor, s_init_region, sizeof s_init_region) == 0 && !s_init_invalidated);
     }
 
-    CASE("INITIALIZE from a plaintext BLE client formats, adopts and ACKs the new binding");
+    CASE("INITIALIZE without a session formats, adopts and ACKs the new binding");
     init_offer(&rp, init);
     const unsigned formats = s_init_formats;
     expect_init_ack(&rp, frame, new_binding);
@@ -709,6 +717,7 @@ static void test_initialize_unclaimed(od_reply_t rp, char *init, od_span_t frame
     CHECK((flags & OD_STORE_FLAG_ADOPTED) != 0u && (flags & OD_STORE_FLAG_INITIALIZE) == 0u &&
           memcmp(init + 4u, new_binding, sizeof new_binding) == 0);
     s_init_nonce = 0u;
+    s_claimed = false;
 }
 
 static void test_store_initialization(od_reply_t rp)
@@ -735,7 +744,7 @@ static void test_store_initialization(od_reply_t rp)
     CASE("a claimed display's INFO offers INITIALIZE only to the owner, with a read-only evidence binding");
     s_sealed = false;
     s_claimed = true;
-    const od_reply_t lan = { .origin = OD_ORIGIN_LAN_TLS, .tag = rp.tag };
+    const od_reply_t lan = { .origin = OD_ORIGIN_LAN_PLAIN, .tag = rp.tag };
     read_store_binding(&lan, init + 4u);
     CHECK(s_reply[7] == 0u && s_reply[8] == 0u && s_reply[6] == OD_STORE_STATE_FOREIGN);
     s_claimed = false;
@@ -889,9 +898,9 @@ static void test_store_initialization(od_reply_t rp)
     refuse_init(&rp, frame, OD_ERR_STORE_STALE);
     init[13] = 0;
 
-    memset(s_nor, 0xFF, INIT_REGION_BYTES);
-    memcpy(s_init_region, s_nor, sizeof s_init_region);
-    test_initialize_unclaimed(rp, init, frame);
+    test_initialize_direct(rp, init, frame);
+    test_initialize_direct((od_reply_t){ OD_ORIGIN_LAN_PLAIN, rp.tag }, init, frame);
+    test_initialize_direct((od_reply_t){ OD_ORIGIN_LAN_TLS, rp.tag }, init, frame);
     CHECK(s_saves == saves);
 
     memcpy(s_nor, nor_before, sizeof s_nor);

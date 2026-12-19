@@ -500,9 +500,10 @@ static void test_store_reserved(od_reply_t rp)
 
 static void test_store_mutation_authority(od_reply_t rp)
 {
-    CASE("a mutation needs the sealed BLE owner, or any BLE peer while unclaimed, before its body");
+    CASE("a mutation needs the owner, by sealed BLE or LAN TLS, or any peer while unclaimed, before its body");
     static const uint8_t subs[] = { 0x05u, 0x06u, 0x08u, 0x09u, 0x0Au, 0x0Bu, 0x10u };
-    const od_reply_t lan = { .origin = OD_ORIGIN_LAN_TLS, .tag = rp.tag };
+    const od_reply_t plain = { .origin = OD_ORIGIN_LAN_PLAIN, .tag = rp.tag };
+    const od_reply_t tls = { .origin = OD_ORIGIN_LAN_TLS, .tag = rp.tag };
     const unsigned snapshots = s_inventory_snapshots, opens = s_inventory_opens;
     for (size_t i = 0u; i < sizeof subs; ++i) {
         const uint8_t request[] = { 0x00u, 0x58u, subs[i] };
@@ -510,14 +511,30 @@ static void test_store_mutation_authority(od_reply_t rp)
         const od_span_t frame = od_span_make(request, sizeof request);
         const od_span_t forbidden = od_span_make(refusal, sizeof refusal);
 
+        for (unsigned claimed = 0u; claimed < 2u; ++claimed) {
+            s_claimed = claimed != 0u;
+            const od_reply_t *lan = s_claimed ? &tls : &plain;
+            const od_reply_t untagged = { .origin = lan->origin };
+            CHECK(send_store(lan, false, frame) == OD_CMD_NACK && s_reply_calls == 1u);
+            CHECK(s_reply[2] == OD_ERR_STORE_MALFORMED || s_reply[2] == OD_ERR_STORE_UNSUPPORTED);
+            expect_store(s_claimed ? &plain : &tls, false, frame, forbidden);
+            CHECK(send_store(&untagged, false, frame) == OD_CMD_NACK);
+            CHECK(s_reply_calls == 0u || s_reply[2] == OD_ERR_STORE_FORBIDDEN);
+            s_inventory_claim_mode = true;
+            expect_store(lan, false, frame, forbidden);
+            s_inventory_claim_mode = false;
+            s_locked = true;
+            expect_store(&plain, false, frame, forbidden);
+            expect_store(&tls, false, frame, forbidden);
+            s_locked = false;
+        }
+        s_claimed = false;
         CHECK(send_store(&rp, false, frame) == OD_CMD_NACK && s_reply_calls == 1u);
         CHECK(s_reply[2] == OD_ERR_STORE_MALFORMED || s_reply[2] == OD_ERR_STORE_UNSUPPORTED);
-        expect_store(&lan, false, frame, forbidden);
         s_inventory_claim_mode = true;
         expect_store(&rp, false, frame, forbidden);
         s_inventory_claim_mode = false;
         s_claimed = true;
-        expect_store(&lan, false, frame, forbidden);
         /* Without a session a claimed or LOCKED display answers BLE with the bare hard NACK. */
         for (unsigned locked = 0u; locked < 2u; ++locked) {
             s_locked = locked != 0u;
@@ -536,7 +553,7 @@ static void test_store_mutation_authority(od_reply_t rp)
         s_locked = false;
         CHECK(send_store(&rp, true, frame) == OD_CMD_NACK && s_reply_calls == 1u);
         CHECK(s_reply[seal_overhead() + 2u] != OD_ERR_STORE_FORBIDDEN);
-        expect_store(&lan, true, frame, forbidden);
+        expect_store(&tls, true, frame, forbidden);
         s_sealed = false;
 
         /* The requester has gone: nothing runs, and there is no link to answer on. */

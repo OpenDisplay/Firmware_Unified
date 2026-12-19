@@ -99,7 +99,7 @@ bool od_store_write_bound_to(uint8_t store_id);
 uint32_t od_store_write_data(od_span_t data);
 bool od_store_write_commit(void);
 /* True while the link and SEC2 session that admitted the most recent qualified upload are still
- * live, or, for a plaintext upload, the link is live and the display still unclaimed. It gates END
+ * live, or, for an upload without one, od_store_direct_link() still admits the link. It gates END
  * acceptance and, after the binding is released, the completion reply. */
 bool od_store_write_owner_current(void);
 void od_store_write_release(void);

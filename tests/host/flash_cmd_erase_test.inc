@@ -234,14 +234,16 @@ bool od_action_app_display_busy(void) { return opendisplay_display_config_busy()
 #endif
 
 /* Adoption and both erase forms for a plaintext BLE client of an unclaimed display. */
-static void test_unclaimed_erase(od_reply_t rp)
+/* Rp needs no SEC2 session: any peer of an unclaimed display, or the owner over LAN TLS. */
+static void test_direct_erase(od_reply_t rp)
 {
     uint8_t binding[OD_STORE_BINDING_SIZE];
     uint8_t erase[ERASE_REQUEST_SIZE], all[ERASE_ALL_REQUEST_SIZE];
 
-    CASE("an unclaimed display adopts, then erases one slot and all slots, over plaintext BLE");
+    CASE("a peer that needs no session adopts, then erases one slot and all slots");
     erase_fixture_start(2u, 0x5000u);
     s_sealed = false;
+    s_claimed = rp.origin == OD_ORIGIN_LAN_TLS;
     CHECK((erase_info(&rp, binding)[7] & OD_STORE_FLAG_ADOPT) != 0u);
     erase_frame(erase, binding, 1u, OD_SLOT_VALID, ERASE_DIGEST_1, 0u);
     refuse_erase(&rp, false, erase, sizeof erase, OD_ERR_STORE_FORBIDDEN);
@@ -257,11 +259,12 @@ static void test_unclaimed_erase(od_reply_t rp)
     expect_erase(&rp, false, all, sizeof all, 0u);
     CHECK(s_erase_all_calls == all_calls + 1u);
 
-    CASE("the plaintext binding does not outlive a claim");
+    CASE("its binding does not outlive a change of ownership");
     erase_info(&rp, binding);
     erase_all_frame(all, binding);
     od_store_inventory_invalidate_bindings();
     refuse_erase(&rp, false, all, sizeof all, OD_ERR_STORE_STALE);
+    s_claimed = false;
     erase_fixture_end();
 }
 
@@ -276,7 +279,7 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     erase_fixture_start(2u, 0x3000u);
     const unsigned snapshots = s_inventory_snapshots, marks = s_adopt_writes;
 
-    CASE("a claimed display's ERASE and ERASE_ALL need the sealed BLE owner before the body is examined");
+    CASE("a claimed display's ERASE and ERASE_ALL over BLE need the sealed owner before the body is examined");
     erase_frame(erase, (const uint8_t *)"\x11\x22\x33\x44\x55\x66\x77\x88", 1u, OD_SLOT_VALID,
                 ERASE_DIGEST_1, 0u);
     erase_all_frame(all, (const uint8_t *)"\x11\x22\x33\x44\x55\x66\x77\x88");
@@ -590,7 +593,9 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     od_imgstore_unmount();
     memcpy(s_nor, nor_before, sizeof s_nor);
     erase_fixture_end();
-    test_unclaimed_erase(rp);
+    test_direct_erase(rp);
+    test_direct_erase((od_reply_t){ OD_ORIGIN_LAN_PLAIN, rp.tag });
+    test_direct_erase((od_reply_t){ OD_ORIGIN_LAN_TLS, rp.tag });
 }
 #else
 static void test_ordered_erase(od_reply_t rp)

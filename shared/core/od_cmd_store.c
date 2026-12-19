@@ -360,12 +360,13 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
             }
 #endif
 #if OD_CAP_STORE_WRITE
-            /* Only a BLE peer can start one, so a reference issued elsewhere never can. */
-            if (ctx->rp.origin == OD_ORIGIN_BLE && (flags & OD_STORE_FLAG_ADOPTED) != 0u &&
+            if ((flags & OD_STORE_FLAG_ADOPTED) != 0u &&
                 snapshot.state == OD_STORE_STATE_AVAILABLE &&
                 (flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
-                flags |= snapshot.flags & (OD_STORE_FLAG_WRITE_DIRECT |
-                                           (OD_CAP_PIPE ? OD_STORE_FLAG_WRITE_PIPE : 0u));
+                flags |= snapshot.flags & OD_STORE_FLAG_WRITE_DIRECT;
+                if (OD_CAP_PIPE && ctx->rp.origin == OD_ORIGIN_BLE) {
+                    flags |= snapshot.flags & OD_STORE_FLAG_WRITE_PIPE;
+                }
             }
 #endif
         }
@@ -630,18 +631,21 @@ static od_cmd_result_t store_write_start(const od_cmd_ctx_t *ctx, od_span_t fiel
 }
 #endif
 
-bool od_store_unclaimed_link(const od_reply_t *rp)
+bool od_store_direct_link(const od_reply_t *rp)
 {
-    return rp->origin == OD_ORIGIN_BLE && od_sec2_state() == OD_SEC2_UNCLAIMED &&
-           od_hal_radio_tag_is_live(rp->origin, rp->tag);
+    const enum od_sec2_state state = od_sec2_state();
+    /* The radio reports an untagged LAN frame as live, so it cannot show continuity. */
+    return (rp->origin == OD_ORIGIN_LAN_TLS ? state == OD_SEC2_CLAIMED : state == OD_SEC2_UNCLAIMED) &&
+           rp->tag != 0u && od_hal_radio_tag_is_live(rp->origin, rp->tag);
 }
 
-/* 13.2: the sealed BLE owner session of a claimed display, or any BLE peer of an unclaimed one. */
+/* 13.2: the owner of a claimed display, by sealed BLE session or LAN TLS, or any peer of an
+ * unclaimed one. */
 static bool may_mutate(const od_cmd_ctx_t *ctx)
 {
     if (ctx->was_protected ? ctx->rp.origin != OD_ORIGIN_BLE || od_sec2_state() != OD_SEC2_CLAIMED ||
                                  !od_sec2_session_live(&ctx->rp)
-                           : !od_store_unclaimed_link(&ctx->rp)) {
+                           : !od_store_direct_link(&ctx->rp)) {
         return false;
     }
     struct od_sec2_claim_mode claim;
@@ -786,14 +790,14 @@ static od_cmd_result_t store_slideshow_config(const od_cmd_ctx_t *ctx, od_span_t
 }
 
 #if OD_CAP_STORE_ADOPT
-/* Reply only to the requester that sent the request: the same SEC2 session, or the same link to a
- * display still unclaimed. */
+/* Reply only to the requester that sent the request: the same SEC2 session, or the same link with
+ * its authority intact. */
 static bool same_requester(const od_cmd_ctx_t *ctx, const uint8_t request_sid[16])
 {
     uint8_t sid[sizeof s_scope.sid];
     uint32_t now, remaining;
     if (!ctx->was_protected) {
-        return od_store_unclaimed_link(&ctx->rp);
+        return od_store_direct_link(&ctx->rp);
     }
     return od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining) &&
            memcmp(sid, request_sid, sizeof sid) == 0;
@@ -872,7 +876,7 @@ enum {
 _Static_assert(PREFIX_SIZE + INITIALIZE_FIELDS == 14u && INITIALIZE_REPLY == 12u,
                "STORE INITIALIZE wire layout");
 
-/* The session of the INITIALIZE in progress (zeros for plaintext), for the recheck before the
+/* The session of the INITIALIZE in progress (zeros without one), for the recheck before the
  * first write. */
 static const uint8_t *s_initializing_sid;
 

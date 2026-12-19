@@ -53,7 +53,7 @@ _Static_assert(OD_STORE_WRITE_ACK_DATA_MAX == sizeof(struct PipeStartRequest) - 
                "PIPE START ACK data");
 
 /* The upload bound to a store, and the link and SEC2 session that admitted it, for its whole
- * lifetime. Sealed is false for an upload from the plaintext link to an unclaimed display. */
+ * lifetime. Sealed is false for an upload on a link that od_store_direct_link() admits. */
 static struct {
     uint64_t proof;
     od_reply_t owner;
@@ -244,7 +244,7 @@ uint8_t od_store_write_admit(const od_cmd_ctx_t *ctx, const od_store_binding_t *
     uint32_t now_ms;
     uint32_t remaining_ms;
     if (ctx->was_protected ? !od_sec2_session_snapshot(&ctx->rp, sid, &now_ms, &remaining_ms)
-                           : !od_store_unclaimed_link(&ctx->rp)) {
+                           : !od_store_direct_link(&ctx->rp)) {
         return OD_ERR_STORE_FORBIDDEN;
     }
 
@@ -340,8 +340,8 @@ uint32_t od_store_write_data(od_span_t data)
 }
 
 /* Disconnect cleanup can be deferred past the END barrier, so acceptance rechecks the link and
- * the SEC2 session that admitted the upload, or for a plaintext one that the display is still
- * unclaimed; claiming also aborts it. The link generation is read after the session read:
+ * the SEC2 session that admitted the upload, or without one that the link still carries the
+ * authority itself; claiming also aborts it. The link generation is read after the session read:
  * it only advances, so a disconnect before or during that read is seen. The owner outlives the
  * binding so the completion reply can be checked after release. The check is side-effect free:
  * an expired session is torn down later by the pump. */
@@ -349,7 +349,7 @@ bool od_store_write_owner_current(void)
 {
     uint8_t sid[sizeof s_bound.sid];
     if (!s_bound.sealed) {
-        return od_store_unclaimed_link(&s_bound.owner);
+        return od_store_direct_link(&s_bound.owner);
     }
     return od_sec2_session_peek(&s_bound.owner, sid) &&
            memcmp(sid, s_bound.sid, sizeof sid) == 0 &&
