@@ -20,6 +20,7 @@
 #include "od_epd_lut.h"
 #include "od_inflate_app.h"
 #include "od_reply.h"
+#include "od_sec2.h"
 #include "od_config_store.h"
 #include "od_spi_raw_app.h"
 #include "od_xfer.h"
@@ -992,6 +993,7 @@ static void test_runtime_inline_lut(void)
 /* A qualified STORE upload bound elsewhere: drive and SPI raw keep off the panel path. */
 static bool g_store_write_bound;
 bool od_store_write_active(void) { return g_store_write_bound; }
+enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
 /* No transfer is ever bound to a store here, so the transfer plane never routes to it. */
 uint32_t od_store_write_data(od_span_t data) { (void)data; CHECK(false); return 0u; }
 bool od_store_write_commit(void) { CHECK(false); return false; }

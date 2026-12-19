@@ -120,10 +120,29 @@ static bool ct_equal(const uint8_t *a, const uint8_t *b, size_t n)
 }
 
 #if OD_STORE_SLIDESHOW
-bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
+/* The key is part of it because migrating a legacy key always restarts the generation at 1. */
+static uint32_t period(const uint8_t key[16], bool claimed, uint16_t gen)
 {
-    return s.state == OD_SEC2_CLAIMED &&
-           od_slideshow_sources_tag(s.k_dev, s.origin, s.gen, payload, out);
+    const uint8_t context[] = { claimed, (uint8_t)gen, (uint8_t)(gen >> 8) };
+    uint8_t tag[16];
+    uint32_t out;
+    if (od_sec2_kdf(key, "OD2/slide-src", context, sizeof context, tag) != OD_HAL_CRYPTO_OK) {
+        return 0u;
+    }
+    memcpy(&out, tag, sizeof out);
+    return out != 0u ? out : 1u;
+}
+
+static uint32_t unclaimed_period(uint16_t gen)
+{
+    static const uint8_t no_key[16];
+    return period(no_key, false, gen);
+}
+
+uint32_t od_sec2_period(void)
+{
+    return s.state == OD_SEC2_CLAIMED ? period(s.k_dev, true, s.gen)
+                                       : unclaimed_period(s.os2s.key_gen);
 }
 #endif
 
@@ -460,6 +479,14 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
     return evaluate(records, sec, has_secrets, expected, false);
 }
 
+#if OD_CAP_STORE_INVENTORY
+static void invalidate_store_session(void)
+{
+    od_store_inventory_invalidate_bindings();
+    od_txq_drop_store_ble();
+}
+#endif
+
 static void repair_state(void)
 {
     if (s.repair_state) {
@@ -496,9 +523,18 @@ bool od_sec2_owner_refresh(const struct od_sec2_records *records,
     }
 #if OD_STORE_SLIDESHOW
     const bool recovering = s.boot_uncertain;
+    const uint16_t unclaimed_gen = s.os2s.key_gen;
+#endif
+#if OD_CAP_STORE_INVENTORY
+    const bool unclaimed = s.state == OD_SEC2_UNCLAIMED;
 #endif
     struct od_sec2_evidence result = evaluate(records, sec, has_secrets, NULL, true);
+#if OD_CAP_STORE_INVENTORY
+    const bool claimed = unclaimed && s.state != OD_SEC2_UNCLAIMED;
+    if (claimed) invalidate_store_session();
+#endif
 #if OD_STORE_SLIDESHOW
+    if (claimed) od_slideshow_sources_claimed(unclaimed_period(unclaimed_gen));
     if (recovering && result.known && wrapped_release()) od_slideshow_sources_unclaim();
 #endif
     if (result.known) s.repair_marker = result.state == OD_SEC2_CLAIMED;
@@ -526,6 +562,10 @@ bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
     memcpy(key.key, owner, sizeof key.key);
     od_sec2_os2k_encode(&key, out);
     wipe(&key, sizeof key);
+#if OD_CAP_STORE_INVENTORY
+    /* No SEC2 session ends here to do it: what the plaintext link was granted ends now. */
+    invalidate_store_session();
+#endif
     /* Keep the expected owner inaccessible to ordinary SEC2 until readback. */
     s.state = OD_SEC2_LOCKED;
     memcpy(s.k_dev, owner, sizeof s.k_dev);
@@ -542,11 +582,17 @@ struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
     }
     struct od_sec2_key_rec expected = { .gen = (uint16_t)(s.os2s.key_gen + 1u) };
     memcpy(expected.key, s.k_dev, sizeof expected.key);
+#if OD_STORE_SLIDESHOW
+    const uint16_t unclaimed_gen = s.os2s.key_gen;
+#endif
     struct od_sec2_evidence result = evaluate(records, sec, has_secrets, &expected, true);
     wipe(&expected, sizeof expected);
     if (result.known) {
         s.owner_transaction = 0;
         s.repair_marker = result.state == OD_SEC2_CLAIMED;
+#if OD_STORE_SLIDESHOW
+        if (s.state == OD_SEC2_CLAIMED) od_slideshow_sources_claimed(unclaimed_period(unclaimed_gen));
+#endif
     }
     return result;
 }
@@ -712,14 +758,6 @@ bool od_sec2_k_v1(uint8_t out[16])
 }
 
 /* ---------------------------------------------------------------------------- session --- */
-
-#if OD_CAP_STORE_INVENTORY
-static void invalidate_store_session(void)
-{
-    od_store_inventory_invalidate_bindings();
-    od_txq_drop_store_ble();
-}
-#endif
 
 void od_sec2_teardown(void)
 {
@@ -1269,7 +1307,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
             } else if (!ct_equal(tag, body.p + 1, 16u)) {
                 err = OD_SEC_ERR_AUTH_FAILED;
 #if OD_STORE_SLIDESHOW
-            } else if (!od_slideshow_sources_prepare_rotation(s.u.k_new, gen)) {
+            } else if (!od_slideshow_sources_prepare_rotation(period(s.u.k_new, true, gen))) {
                 err = OD_SEC_ERR_STORAGE_ERROR;
 #endif
             } else if ((gen == 0 && !prepare_wrap(false)) ||

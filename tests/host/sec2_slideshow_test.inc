@@ -41,7 +41,8 @@ int od_hal_nvs_slideshow_erase(void)
     return OD_HAL_NVS_OK;
 }
 
-void od_store_inventory_invalidate_bindings(void) {}
+static unsigned g_store_invalidations;
+void od_store_inventory_invalidate_bindings(void) { ++g_store_invalidations; }
 
 od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
 {
@@ -143,6 +144,7 @@ static void test_slideshow_reboot(void)
     setup(true);
     struct od_sec2_key_rec key;
     CHECK(od_sec2_os2k_decode(g_secret[0].data, &key));
+    expect_preference(&ordered);
     const struct od_sec2_key_rec original = key;
     key.key[0] ^= 0x80u;
     od_sec2_os2k_encode(&key, g_secret[0].data);
@@ -154,6 +156,127 @@ static void test_slideshow_reboot(void)
     ++key.gen;
     od_sec2_os2k_encode(&key, g_secret[0].data);
     CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    expect_preference(&legacy);
+    CHECK(od_slideshow_sources_clear());
+}
+
+/* An unclaimed display holding an order set over plaintext BLE. */
+static void setup_unowned_order(void)
+{
+    g_slideshow_erase_fails = false;
+    setup(false);
+    g_app_sec = NULL;
+    CHECK(od_slideshow_sources_clear());
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    CHECK(od_slideshow_sources_set(&ordered) == 0u);
+    expect_preference(&ordered);
+    g_slideshow_resets = g_store_invalidations = 0u;
+}
+
+static void claim_display(void)
+{
+    struct od_sec2_records records;
+    od_slideshow_preference_t current;
+    CHECK(od_sec2_owner_begin(51u, MASTER, records.key));
+    CHECK(g_store_invalidations != 0u);
+    CHECK(od_slideshow_sources_get(&current) == OD_ERR_STORE_IO);
+    CHECK(od_slideshow_sources_set(&ordered) == OD_ERR_STORE_IO);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, records.key, sizeof records.key));
+    CHECK(od_sec2_owner_read(&records));
+    CHECK(od_sec2_owner_settle(51u, &records, NULL, false).durable);
+    CHECK(od_sec2_state() == OD_SEC2_CLAIMED);
+}
+
+static void unclaim_display(void)
+{
+    const uint8_t unclaim[] = { OD_SEC2_KEY_UNCLAIM, 0xA5u, 0x5Au };
+    uint8_t reply[256];
+    uint16_t reply_len;
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+    CHECK(send_sealed(CMD_SEC_KEY, unclaim, sizeof unclaim) == 1u);
+    CHECK(sec2c_open(&C, f0, n0, reply, &reply_len) && reply_len == 3u && reply[0] == RESP_ACK);
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+}
+
+static void test_slideshow_unclaimed(void)
+{
+    const od_slideshow_preference_t legacy = { .mode = OD_SLIDESHOW_MODE_LEGACY };
+    const od_slideshow_preference_t owners = {
+        .mode = OD_SLIDESHOW_MODE_ORDERED, .count = 1u, .ids = { 2u },
+    };
+
+    CASE("an order set while unclaimed survives reboot, and a damaged one reads LEGACY");
+    setup_unowned_order();
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    expect_preference(&ordered);
+    for (uint32_t i = 0u; i < g_slideshow_len; ++i) {
+        g_slideshow_record[i] ^= 1u;
+        expect_preference(&legacy);
+        g_slideshow_record[i] ^= 1u;
+    }
+    expect_preference(&ordered);
+
+    CASE("an abandoned claim leaves the unclaimed order in use");
+    struct od_sec2_records records;
+    CHECK(od_sec2_owner_begin(50u, MASTER, records.key));
+    CHECK(od_sec2_owner_read(&records));
+    CHECK(od_sec2_owner_settle(50u, &records, NULL, false).known);
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && g_slideshow_resets == 0u);
+    expect_preference(&ordered);
+
+    CASE("a claim expires plaintext grants and returns navigation to LEGACY until the owner sets one");
+    claim_display();
+    CHECK(g_slideshow_resets == 1u && g_slideshow_len != 0u);
+    expect_preference(&legacy);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    expect_preference(&legacy);
+
+    CASE("an unclaim whose erase fails does not bring back the order from before the claim");
+    g_slideshow_erase_fails = true;
+    unclaim_display();
+    CHECK(g_slideshow_len != 0u);
+    expect_preference(&legacy);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    expect_preference(&legacy);
+
+    CASE("nor does it leave the owner's order in use");
+    setup_unowned_order();
+    claim_display();
+    CHECK(od_slideshow_sources_set(&owners) == 0u);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
+    expect_preference(&owners);
+    g_slideshow_erase_fails = true;
+    unclaim_display();
+    CHECK(g_slideshow_len != 0u);
+    expect_preference(&legacy);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    expect_preference(&legacy);
+
+    CASE("nor does a rotation that failed at the key write, whose record names two periods");
+    setup_unowned_order();
+    claim_display();
+    CHECK(od_slideshow_sources_set(&owners) == 0u);
+    CHECK(od_slideshow_sources_prepare_rotation(od_sec2_period() ^ 1u));
+    expect_preference(&owners);
+    g_slideshow_erase_fails = true;
+    unclaim_display();
+    CHECK(g_slideshow_len != 0u);
+    expect_preference(&legacy);
+
+    CASE("a new unclaimed order replaces the surviving record");
+    CHECK(od_slideshow_sources_set(&ordered) == 0u);
+    CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    expect_preference(&ordered);
+
+    CASE("a claim found by a storage recheck ends the unclaimed order the same way");
+    setup_unowned_order();
+    struct od_sec2_state_rec state;
+    od_sec2_os2s_get(&state, NULL);
+    put_os2k(OD_SEC2_ORIGIN_CLAIMED, (uint16_t)(state.key_gen + 1u), MASTER);
+    CHECK(od_sec2_owner_read(&records));
+    CHECK(od_sec2_owner_refresh(&records, NULL, false));
+    CHECK(od_sec2_state() == OD_SEC2_CLAIMED);
+    CHECK(g_slideshow_resets == 1u && g_store_invalidations != 0u);
     expect_preference(&legacy);
     CHECK(od_slideshow_sources_clear());
 }

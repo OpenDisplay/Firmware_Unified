@@ -14,15 +14,7 @@ static uint8_t s_slideshow_erased_id;
 static od_slideshow_preference_t s_slideshow_previous, s_slideshow_next;
 #endif
 
-bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
-{
-    memset(out, 0, 16u);
-    CHECK(payload.n != 0u);
-    for (size_t i = 0u; i < payload.n; ++i) {
-        out[i % 16u] ^= payload.p[i];
-    }
-    return true;
-}
+uint32_t od_sec2_period(void) { return od_sec2_state() == OD_SEC2_CLAIMED ? 0x10001u : 1u; }
 
 #if !OD_STORE_ORDERED_NAV
 void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
@@ -153,9 +145,8 @@ static void test_slideshow_sources(od_reply_t rp)
     CHECK(s_slideshow_writes == 0u);
 
     CASE("slideshow CONFIG authenticates before checking shape or registry");
-    STORE_EXCHANGE("\x00\x58\x10", "\xFF\x58\x06\x10");
-    STORE_EXCHANGE(first, "\xFF\x58\x06\x10");
     s_sealed = true;
+    expect_store(&rp, false, STORE_FRAME("\x00\x58\x10"), STORE_FRAME("\xFF\x58\x06\x10"));
     expect_store(&rp, false, STORE_FRAME(first), STORE_FRAME("\xFF\x58\x06\x10"));
     s_inventory_claim_mode = true;
     STORE_EXCHANGE("\x00\x58\x10", "\xFF\x58\x06\x10");
@@ -236,7 +227,7 @@ static void test_slideshow_sources(od_reply_t rp)
     const od_reply_t ble = rp;
     rp = lan;
     s_sealed = false;
-    s_slideshow_claimed = true;
+    s_claimed = true;
     const od_span_t empty = od_span_make(NULL, 0u);
     EXPECT(od_cmd_app_config_clear, empty, OD_CMD_OK, 0, 0x45, 0, 0);
     STORE_EXCHANGE(info, reorder_info);
@@ -339,17 +330,36 @@ static void test_slideshow_sources(od_reply_t rp)
     STORE_EXCHANGE(info, legacy);
     test_unusable_slideshow_records(rp);
     s_sealed = false;
-    s_slideshow_claimed = false;
+    s_claimed = false;
+
+    CASE("an unclaimed display does not use the owner's order, and takes one over plaintext BLE");
+    const char pair[] = "\x00\x58\x10\x01\x02\xFE\x07";
+    const char pair_info[] = "\x00\x58\x0F\x01\x02\xFE\x07\x00";
+    STORE_EXCHANGE(info, legacy);
+    STORE_EXCHANGE(pair, pair);
+    STORE_EXCHANGE(info, pair_info);
+    expect_store(&lan, false, STORE_FRAME(return_to_legacy), STORE_FRAME("\xFF\x58\x06\x10"));
+    STORE_EXCHANGE(info, pair_info);
+
+    CASE("a claimed display does not use the order set while unclaimed");
+    s_claimed = true;
+    expect_store(&lan, false, STORE_FRAME(info), STORE_FRAME(legacy));
+    s_locked = true;
+    expect_store(&lan, false, STORE_FRAME(info), STORE_FRAME(legacy));
+    s_locked = s_claimed = false;
+    STORE_EXCHANGE(info, pair_info);
+    STORE_EXCHANGE(return_to_legacy, return_to_legacy);
+    STORE_EXCHANGE(info, legacy);
 }
 #endif
 #else
 static void test_slideshow_sources(od_reply_t rp)
 {
-    CASE("disabled slideshow preserves request syntax and owner refusal precedence");
+    CASE("disabled slideshow preserves request syntax and authority refusal precedence");
     STORE_EXCHANGE("\x00\x58\x0F\x00", "\xFF\x58\x01\x0F");
     STORE_EXCHANGE("\x00\x58\x0F", "\xFF\x58\x02\x0F");
-    STORE_EXCHANGE("\x00\x58\x10", "\xFF\x58\x06\x10");
     s_sealed = true;
+    expect_store(&rp, false, STORE_FRAME("\x00\x58\x10"), STORE_FRAME("\xFF\x58\x06\x10"));
     STORE_EXCHANGE("\x00\x58\x10\x01\x00", "\xFF\x58\x01\x10");
     STORE_EXCHANGE("\x00\x58\x10\x01\x01\x03", "\xFF\x58\x02\x10");
     s_sealed = false;

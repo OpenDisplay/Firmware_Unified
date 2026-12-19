@@ -85,10 +85,10 @@ int flash_area_read(const struct flash_area *fa, off_t off, void *dst, size_t le
 int flash_area_write(const struct flash_area *fa, off_t off, const void *src, size_t len)
 {
     assert(fa->fa_id == 7 && off >= 0x2000 && off + len <= sizeof records);
-    static const unsigned offsets[] = {0x2000, 0x2008, 0x2030, 0x2ff0, 0x2ffc};
-    static const unsigned lengths[] = {8, 40, 4, 12, 4};
-    assert(erased && writes < 5 && off == offsets[writes] && len == lengths[writes]);
-    if (++writes == 5) record_write("od_records");
+    static const unsigned offsets[] = {0x2000, 0x2008, 0x2ff0, 0x2ffc};
+    static const unsigned lengths[] = {8, 24, 12, 4};
+    assert(erased && writes < 4 && off == offsets[writes] && len == lengths[writes]);
+    if (++writes == 4) record_write("od_records");
     for (size_t i = 0; i < len; ++i) records[off + i] &= ((const uint8_t *)src)[i];
     save_bytes("od_records", records, sizeof records);
     return 0;

@@ -2511,12 +2511,12 @@ target_compile_definitions(od_esp32_store_qualified_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
     OD_SD_TRANSACTION_GUARD=1 OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INITIALIZE=1 OD_IMGSTORE_DECODE=1 OD_STORE_INITIALIZE_GUARD=1
-    OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1)
+    OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OPENDISPLAY_ENABLE_WIFI=1)
 target_link_options(od_esp32_store_qualified_test PRIVATE -Wl,--wrap=od_store_initialize_authorized)
 target_link_libraries(od_esp32_store_qualified_test od_shared)
 foreach(qualified_test IN ITEMS inventory scoped card_files card_swap replace_guards card_mark raw_mark
                                legacy_mark legacy_selection factory_reset publish_waits handoff_identity panel_owns_bus
-                               reformat raw_states raw_initialize raw_scrub raw_wire raw_refusal raw_cuts handoff_removal raw_erase_busy socket_config panel_warm)
+                               reformat raw_states raw_initialize raw_scrub raw_wire raw_wire_unclaimed raw_wire_lan raw_wire_lan_tls raw_refusal raw_cuts handoff_removal raw_erase_busy socket_config panel_warm)
     add_test(NAME esp32_store_qualified_${qualified_test}
              COMMAND od_esp32_store_qualified_test ${qualified_test})
 endforeach()

@@ -29,6 +29,7 @@ enum {
 static enum init_cut s_init_cut;
 static uint8_t s_init_open_error, s_init_recheck_error;
 static bool s_init_recheck_new_session, s_init_recheck_claim_mode, s_init_scrub;
+static bool s_init_recheck_disconnect, s_init_recheck_claim;
 static unsigned s_init_opens, s_init_rechecks, s_init_formats, s_init_finishes;
 static uint64_t s_init_nonce, s_init_live_nonce;
 static bool s_init_invalidated;
@@ -103,6 +104,12 @@ uint8_t od_store_initialize_app_recheck(const od_store_binding_t *binding, uint6
     }
     if (s_init_recheck_claim_mode) {
         s_inventory_claim_mode = true;
+    }
+    if (s_init_recheck_disconnect) {
+        s_live = false;
+    }
+    if (s_init_recheck_claim) {
+        s_locked = true;
     }
     s_adopt_verified = s_init_recheck_error == 0u;
     return s_init_recheck_error;
@@ -259,7 +266,7 @@ static void requalify_after_reboot(void)
 static uint16_t init_info(const od_reply_t *rp, char request[INIT_REQUEST_SIZE])
 {
     read_store_binding(rp, request + 4u);
-    const uint8_t *info = s_reply + OD_SEC2_D2H_OVERHEAD;
+    const uint8_t *info = s_reply + seal_overhead();
     CHECK(info[3] == INIT_ID && info[6] == s_inventory_raw.state);
     return (uint16_t)(info[7] | (info[8] << 8u));
 }
@@ -275,7 +282,7 @@ static void refuse_init(const od_reply_t *rp, od_span_t request, uint8_t error)
     const uint8_t expected[] = { RESP_NACK, 0x58u, error, request.n > 2u ? request.p[2] : 0u };
     const unsigned erases = s_erase_attempts, programs = s_program_attempts;
     const unsigned writes = s_adopt_writes, formats = s_init_formats;
-    expect_store(rp, true, request, od_span_make(expected, sizeof expected));
+    expect_store(rp, s_sealed, request, od_span_make(expected, sizeof expected));
     CHECK(!s_adopt_held && !s_inventory_open && s_erase_attempts == erases &&
           s_program_attempts == programs);
     CHECK(s_adopt_writes == writes && s_init_formats == formats && s_init_nonce == 0u);
@@ -286,7 +293,7 @@ static void refuse_init(const od_reply_t *rp, od_span_t request, uint8_t error)
  * matching offer reaches. The probe consumes the offer. */
 static void expect_offer_held(const od_reply_t *rp, od_span_t request)
 {
-    s_mtu = 12u + 3u + OD_SEC2_D2H_OVERHEAD - 1u;
+    s_mtu = (uint16_t)(12u + 3u + seal_overhead() - 1u);
     refuse_init(rp, request, OD_ERR_STORE_MTU);
     s_mtu = 247u;
 }
@@ -295,9 +302,9 @@ static void expect_offer_held(const od_reply_t *rp, od_span_t request)
 static void expect_init_ack(const od_reply_t *rp, od_span_t request,
                             char new_binding[OD_STORE_BINDING_SIZE])
 {
-    CHECK(send_store(rp, true, request) == OD_CMD_OK);
-    const uint8_t *ack = s_reply + OD_SEC2_D2H_OVERHEAD;
-    CHECK(s_reply_calls == 1u && s_reply_len == OD_SEC2_D2H_OVERHEAD + 12u);
+    CHECK(send_store(rp, s_sealed, request) == OD_CMD_OK);
+    const uint8_t *ack = s_reply + seal_overhead();
+    CHECK(s_reply_calls == 1u && s_reply_len == seal_overhead() + 12u);
     CHECK(ack[0] == RESP_ACK && ack[1] == 0x58u && ack[2] == OD_STORE_INITIALIZE &&
           ack[3] == INIT_ID && memcmp(ack + 4u, request.p + 4u, OD_STORE_BINDING_SIZE) != 0);
     memcpy(new_binding, ack + 4u, OD_STORE_BINDING_SIZE);
@@ -310,9 +317,7 @@ static void test_initialize_offer_lifecycle(od_reply_t rp, char *init, od_span_t
     CASE("owner authorization failure leaves the offer, before shape or media checks");
     init_offer(&rp, init);
     const unsigned snapshots = s_inventory_snapshots, opens = s_init_opens;
-    s_sealed = false;
-    STORE_EXCHANGE("\x00\x58\x06", "\xFF\x58\x06\x06");
-    s_sealed = true;
+    expect_store(&rp, false, STORE_FRAME("\x00\x58\x06"), STORE_FRAME("\xFF\x58\x06\x06"));
     s_inventory_claim_mode = true;
     STORE_EXCHANGE("\x00\x58\x06", "\xFF\x58\x06\x06");
     refuse_init(&rp, frame, OD_ERR_STORE_FORBIDDEN);
@@ -652,6 +657,69 @@ static void test_initialize_capacity(od_reply_t rp)
     expect_store(&rp, true, STORE_FRAME("\x00\x58\x02\x02"), od_span_make(peer, sizeof peer));
 }
 
+/* An unclaimed display: any live BLE client holds the authority, until it leaves or a claim
+ * begins. The region is blank on entry. */
+/* Rp needs no SEC2 session: any peer of an unclaimed display, or the owner over LAN TLS. */
+static void test_initialize_direct(od_reply_t rp, char *init, od_span_t frame)
+{
+    char new_binding[OD_STORE_BINDING_SIZE];
+
+    CASE("INFO offers INITIALIZE to a peer that needs no session, and the offer is required");
+    s_sealed = false;
+    s_claimed = rp.origin == OD_ORIGIN_LAN_TLS;
+    memset(s_nor, 0xFF, INIT_REGION_BYTES);
+    memcpy(s_init_region, s_nor, sizeof s_init_region);
+    od_store_inventory_invalidate_bindings();
+    describe_initializable(OD_STORE_STATE_BLANK);
+    init[12] = OD_STORE_STATE_BLANK;
+    init[13] = 0;
+    init_offer(&rp, init);
+    if (rp.origin == OD_ORIGIN_BLE) {
+        expect_offer_held(&rp, frame);
+    } else {
+        od_store_initialize_cancel();    /* the ATT budget that probe needs does not bound LAN */
+    }
+    refuse_init(&rp, frame, OD_ERR_STORE_CONFIRMATION);
+    init_offer(&rp, init);
+    init[12] = OD_STORE_STATE_FOREIGN;
+    refuse_init(&rp, frame, OD_ERR_STORE_CONFLICT);
+    init[12] = OD_STORE_STATE_BLANK;
+    init_offer(&rp, init);
+    s_inventory_claim_mode = true;
+    CHECK((init_info(&rp, init) & OD_STORE_FLAG_INITIALIZE) == 0u);
+    s_inventory_claim_mode = false;
+
+    CASE("a change of ownership expires the offer with its binding");
+    init_offer(&rp, init);
+    od_store_inventory_invalidate_bindings();
+    refuse_init(&rp, frame, OD_ERR_STORE_STALE);
+
+    CASE("a disconnect or a claim while the medium is re-proven refuses before the first write");
+    for (unsigned claim = 0u; claim < 2u; ++claim) {
+        init_offer(&rp, init);
+        const unsigned formats = s_init_formats, erases = s_erase_attempts;
+        s_init_recheck_disconnect = claim == 0u;
+        s_init_recheck_claim = claim != 0u;
+        CHECK(send_store(&rp, false, frame) == OD_CMD_NACK && s_reply_calls == 0u);
+        s_init_recheck_disconnect = s_init_recheck_claim = false;
+        s_live = true;
+        s_locked = false;
+        CHECK(!s_adopt_held && s_init_formats == formats && s_erase_attempts == erases);
+        CHECK(memcmp(s_nor, s_init_region, sizeof s_init_region) == 0 && !s_init_invalidated);
+    }
+
+    CASE("INITIALIZE without a session formats, adopts and ACKs the new binding");
+    init_offer(&rp, init);
+    const unsigned formats = s_init_formats;
+    expect_init_ack(&rp, frame, new_binding);
+    CHECK(s_init_formats == formats + 1u && s_init_nonce != 0u && init_page_mark() == s_init_nonce);
+    const uint16_t flags = init_info(&rp, init);
+    CHECK((flags & OD_STORE_FLAG_ADOPTED) != 0u && (flags & OD_STORE_FLAG_INITIALIZE) == 0u &&
+          memcmp(init + 4u, new_binding, sizeof new_binding) == 0);
+    s_init_nonce = 0u;
+    s_claimed = false;
+}
+
 static void test_store_initialization(od_reply_t rp)
 {
     char init[INIT_REQUEST_SIZE] = "\x00\x58\x06\x07";
@@ -673,10 +741,13 @@ static void test_store_initialization(od_reply_t rp)
     init[12] = OD_STORE_STATE_FOREIGN;
     const unsigned saves = s_saves;
 
-    CASE("only the owner's INFO offers INITIALIZE, with a read-only evidence binding");
+    CASE("a claimed display's INFO offers INITIALIZE only to the owner, with a read-only evidence binding");
     s_sealed = false;
-    read_store_binding(&rp, init + 4u);
+    s_claimed = true;
+    const od_reply_t lan = { .origin = OD_ORIGIN_LAN_PLAIN, .tag = rp.tag };
+    read_store_binding(&lan, init + 4u);
     CHECK(s_reply[7] == 0u && s_reply[8] == 0u && s_reply[6] == OD_STORE_STATE_FOREIGN);
+    s_claimed = false;
     s_sealed = true;
     CHECK(init_info(&rp, init) == OD_STORE_FLAG_INITIALIZE);
     const uint8_t *info = s_reply + OD_SEC2_D2H_OVERHEAD;
@@ -826,6 +897,10 @@ static void test_store_initialization(od_reply_t rp)
     s_init_nonce = 0u;
     refuse_init(&rp, frame, OD_ERR_STORE_STALE);
     init[13] = 0;
+
+    test_initialize_direct(rp, init, frame);
+    test_initialize_direct((od_reply_t){ OD_ORIGIN_LAN_PLAIN, rp.tag }, init, frame);
+    test_initialize_direct((od_reply_t){ OD_ORIGIN_LAN_TLS, rp.tag }, init, frame);
     CHECK(s_saves == saves);
 
     memcpy(s_nor, nor_before, sizeof s_nor);

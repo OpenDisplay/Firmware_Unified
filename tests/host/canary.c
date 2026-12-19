@@ -36,8 +36,8 @@ OD_STATIC_ASSERT(CONFIG_CHUNK_SIZE_WITH_PREFIX == CONFIG_CHUNK_SIZE + 2u,
                  "first chunk payload must be total(2) + CONFIG_CHUNK_SIZE");
 
 /* The header revision is independent of READ_IDENT and the mDNS pv value. */
-OD_STATIC_ASSERT(OD_PROTOCOL_VERSION_MAJOR == 4u && OD_PROTOCOL_VERSION_MINOR == 0u,
-                 "protocol headers are 4.0");
+OD_STATIC_ASSERT(OD_PROTOCOL_VERSION_MAJOR == 4u && OD_PROTOCOL_VERSION_MINOR == 1u,
+                 "protocol headers are 4.1");
 OD_STATIC_ASSERT(OD_IDENT_PROTO_MINOR_MAX == 10u, "READ_IDENT feature ceiling is 10");
 OD_STATIC_ASSERT(OD_STORE_PROTO_MINOR == 10u, "STORE discovery starts at level 10");
 OD_STATIC_ASSERT(OD_SLIDESHOW_PROTO_MINOR == 10u, "ordered slideshow discovery starts at level 10");

@@ -331,7 +331,8 @@ bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
 {
     return mark == OD_LEGACY_MARK_UNADOPTED ||
            ((mark == OD_LEGACY_MARK_ADOPTED || mark == OD_LEGACY_MARK_UNREADABLE) &&
-            od_sec2_state() == OD_SEC2_CLAIMED && was_protected);
+            (od_sec2_state() == OD_SEC2_UNCLAIMED ||
+             (od_sec2_state() == OD_SEC2_CLAIMED && was_protected)));
 }
 
 /* RESP_AUTH_REQUIRED in the slot-ACK shape: [00][cmd_lo][FE]. */

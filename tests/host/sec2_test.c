@@ -2098,6 +2098,7 @@ int main(int argc, char **argv)
 #if OD_STORE_SLIDESHOW
     test_slideshow_reboot();
     test_slideshow_rotation_with_unusable_record();
+    test_slideshow_unclaimed();
 #endif
     test_ident_and_klan();
     test_ble_claim();

@@ -219,17 +219,13 @@ void od_action_app_invalidate(bool reset_slideshow)
     }
 }
 
-/* SEC2 claimed, with a fixed preference authenticator. */
+/* SEC2 claimed, in a fixed period. */
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
-bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
-{
-    (void)payload;
-    memset(out, 0x5Cu, 16u);
-    return true;
-}
+bool od_sec2_owner_pending(void) { return false; }
+uint32_t od_sec2_period(void) { return 0x10001u; }
 
-/* Linked by od_sec2_kdf.c, which a sanitizer build keeps; the authenticator above stands in for
- * every key derivation here, so it is never called. */
+/* Linked by od_sec2_kdf.c, which a sanitizer build keeps. No key is derived here, so it is never
+ * called. */
 enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t key[16], const uint8_t *msg,
                                              uint32_t len, uint8_t out[16])
 {

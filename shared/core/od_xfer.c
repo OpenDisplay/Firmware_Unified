@@ -3,6 +3,7 @@
 #include "od_log.h"
 #include "od_log_budget.h"
 #include "od_reply.h"
+#include "od_sec2.h"
 #include "opendisplay_protocol.h"
 
 #if OD_CAP_IMGSTORE && OD_CAP_PIPE
@@ -703,7 +704,8 @@ void od_xfer_reply_qualified(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint
     }
     const bool store_reply = ctx->r->store_reply;
     ctx->r->store_reply = true;
-    ctx->r->session_bound = true;
+    /* An upload to an unclaimed display has no session to outlive; its link is checked at send. */
+    ctx->r->session_bound = od_sec2_state() != OD_SEC2_UNCLAIMED;
     (void)od_reply_or_drop(ctx->r, &ctx->rp, frame, len);
     ctx->r->store_reply = store_reply;
     ctx->r->session_bound = false;
