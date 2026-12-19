@@ -3020,12 +3020,7 @@ enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t[16], const uint8_t *,
 {
     std::abort();
 }
-bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
-{
-    std::memset(out, 0x5a, 16);
-    for (size_t i = 0u; i < payload.n; ++i) out[i % 16u] ^= payload.p[i];
-    return true;
-}
+uint32_t od_sec2_period(void) { return 0x10001u; }
 #endif
 
 // The device identity a mark names.

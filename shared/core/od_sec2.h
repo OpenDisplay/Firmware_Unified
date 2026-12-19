@@ -187,9 +187,10 @@ bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots);
 bool od_sec2_key_is(const uint8_t key[16]);
 
 #if OD_STORE_SLIDESHOW
-/* Tag a device-owned preference under the current claim, or, while unclaimed, with the public
- * integrity tag of the current unclaimed period. False while LOCKED. */
-bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16]);
+/* Names the current claim or unclaimed period, from the owner key and the key generation, which
+ * every claim, rotation and unclaim changes. 0 = it could not be computed. Not for use while
+ * LOCKED. */
+uint32_t od_sec2_period(void);
 #endif
 
 /* UNCLAIMED with the LEGACY_SECRETS flag (section 10.5). */

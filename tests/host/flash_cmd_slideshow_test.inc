@@ -14,15 +14,7 @@ static uint8_t s_slideshow_erased_id;
 static od_slideshow_preference_t s_slideshow_previous, s_slideshow_next;
 #endif
 
-bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
-{
-    memset(out, 0, 16u);
-    CHECK(payload.n != 0u);
-    for (size_t i = 0u; i < payload.n; ++i) {
-        out[i % 16u] ^= payload.p[i];
-    }
-    return true;
-}
+uint32_t od_sec2_period(void) { return od_sec2_state() == OD_SEC2_CLAIMED ? 0x10001u : 1u; }
 
 #if !OD_STORE_ORDERED_NAV
 void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,

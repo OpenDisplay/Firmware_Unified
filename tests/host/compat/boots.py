@@ -86,7 +86,7 @@ def round_trip():
         assert before_u5[:256] + before_u5[320:] == after_u5[:256] + after_u5[320:]
         assert upgraded["od_records"][:8192] == b"\xff" * 8192
     else:
-        assert len(upgraded["odstore.od_store.slideshow"]) == 43
+        assert len(upgraded["odstore.od_store.slideshow"]) == 24
         entries = files(upgraded["sd"])
         assert entries[b"/KEEP.TXT"] == (b"0", b"1", bytes([3, 1, 4]))
         assert len(entries.pop(b"/OD/OWNER.ODM")[2]) == 64

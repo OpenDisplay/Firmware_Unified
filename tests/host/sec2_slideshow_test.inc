@@ -144,6 +144,7 @@ static void test_slideshow_reboot(void)
     setup(true);
     struct od_sec2_key_rec key;
     CHECK(od_sec2_os2k_decode(g_secret[0].data, &key));
+    expect_preference(&ordered);
     const struct od_sec2_key_rec original = key;
     key.key[0] ^= 0x80u;
     od_sec2_os2k_encode(&key, g_secret[0].data);
@@ -208,8 +209,7 @@ static void test_slideshow_unclaimed(void)
     setup_unowned_order();
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
     expect_preference(&ordered);
-    /* The last 32 bytes are two copies of the tag, either of which will do. */
-    for (uint32_t i = 0u; i + 32u < g_slideshow_len; ++i) {
+    for (uint32_t i = 0u; i < g_slideshow_len; ++i) {
         g_slideshow_record[i] ^= 1u;
         expect_preference(&legacy);
         g_slideshow_record[i] ^= 1u;
@@ -250,6 +250,17 @@ static void test_slideshow_unclaimed(void)
     CHECK(g_slideshow_len != 0u);
     expect_preference(&legacy);
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
+    expect_preference(&legacy);
+
+    CASE("nor does a rotation that failed at the key write, whose record names two periods");
+    setup_unowned_order();
+    claim_display();
+    CHECK(od_slideshow_sources_set(&owners) == 0u);
+    CHECK(od_slideshow_sources_prepare_rotation(od_sec2_period() ^ 1u));
+    expect_preference(&owners);
+    g_slideshow_erase_fails = true;
+    unclaim_display();
+    CHECK(g_slideshow_len != 0u);
     expect_preference(&legacy);
 
     CASE("a new unclaimed order replaces the surviving record");

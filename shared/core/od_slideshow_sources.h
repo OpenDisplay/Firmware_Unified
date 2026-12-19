@@ -73,16 +73,13 @@ uint8_t od_slideshow_sources_set(const od_slideshow_preference_t *next);
 bool od_slideshow_sources_clear(void);
 
 /* SEC2 calls these before publishing a rotated key and after durably erasing the old
- * claim key. A record prepared for rotation authenticates either side of the key write. */
-bool od_slideshow_sources_prepare_rotation(const uint8_t next_key[16], uint16_t next_gen);
+ * claim key. A record prepared for rotation is valid on either side of the key write.
+ * Periods are od_sec2_period() values. */
+bool od_slideshow_sources_prepare_rotation(uint32_t next_period);
 void od_slideshow_sources_unclaim(void);
-/* SEC2 calls this once an unclaimed display is claimed, with the key generation it had while
- * unclaimed. The owner starts from LEGACY. */
-void od_slideshow_sources_claimed(uint16_t unowned_gen);
-bool od_slideshow_sources_tag(const uint8_t key[16], uint8_t origin, uint16_t gen,
-                              od_span_t payload, uint8_t out[16]);
-/* The integrity tag of a preference set while unclaimed. It proves no author. */
-bool od_slideshow_sources_unowned_tag(uint16_t gen, od_span_t payload, uint8_t out[16]);
+/* SEC2 calls this once an unclaimed display is claimed, with the period that ended. The owner
+ * starts from LEGACY. */
+void od_slideshow_sources_claimed(uint32_t unclaimed_period);
 
 /* The shared runner provides these callbacks with OD_STORE_ORDERED_NAV. A preference-only
  * build supplies its own; the registry and medium access remain adapter hooks in either build.
