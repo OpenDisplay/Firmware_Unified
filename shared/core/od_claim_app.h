@@ -24,8 +24,7 @@ enum od_setup_screen {
     OD_SETUP_SCREEN_CODE   = 2,   /* a claim is pending: "CLAIM CODE", the 6 digits, id */
     OD_SETUP_SCREEN_RESET  = 3,   /* factory reset: "FACTORY RESET", QR /l/?f=1&k=2 */
     OD_SETUP_SCREEN_LOW_BATTERY = 4, /* refreshes stopped: "LOW BATTERY", id; code != 0 = primary cell */
-    OD_SETUP_SCREEN_BLANK  = 5,   /* all white: removes a stale claim code */
-    OD_SETUP_SCREEN_NAME   = 6    /* a BLE claim ended: "OpenDisplay" alone */
+    OD_SETUP_SCREEN_NAME   = 5    /* a BLE claim ended: "OpenDisplay" alone */
 };
 
 /* Draw one screen of the family through the boot-screen path in display mode 0, from the config

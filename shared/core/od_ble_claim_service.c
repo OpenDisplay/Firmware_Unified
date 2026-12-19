@@ -202,24 +202,20 @@ static void cleanup(struct od_bc_service *s)
     od_claim_app_reserve(NULL);
     (void)od_claim_app_update_hold(false);
     c->active = false;
-    s->cleared = false;
 }
 
 static void drawing(struct od_bc_service *s)
 {
     struct od_bc_controller *c = &s->controller;
     if (!s->panel) {
-        draw(s, s->cleared ? OD_BC_CODE : OD_BC_CLEAR);
+        draw(s, OD_BC_CODE);
         return;
     }
     if (!retired(s)) return;
-    enum od_bc_panel_job job = s->panel;
     s->panel = OD_BC_IDLE;
     if (!od_bc_guard(s)) return;
     if (!s->panel_ok || s->completed < c->challenge.admitted || s->completed > od_claim_app_now_ms()) {
         error(s, OD_BLE_CLAIM_KIND_START, OD_BLE_CLAIM_ERROR_DRAW);
-    } else if (job == OD_BC_CLEAR) {
-        s->cleared = true;
     } else {
         struct od_claim_scratch *w = workspace();
         if (w) memset(w, 0, sizeof *w);

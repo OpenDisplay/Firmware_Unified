@@ -174,7 +174,7 @@ Keep one serialized owner of the transaction. No generic event queues, independe
 | Controller phase | Allowed progress | Exit |
 |---|---|---|
 | Idle | Read status or admit START | Drawing |
-| Drawing | Clear, draw, await physical completion, prepare B and send READY | Entry or cleanup |
+| Drawing | Draw the code, await physical completion, prepare B and send READY | Entry or cleanup |
 | Entry | Accept SUBMIT(i), verify and send at most one result while live. Prepare the next B only on retry | Entry on retry, installing on correct proof, otherwise cleanup |
 | Installing | Only one SEC2 HELLO and its FINISH, followed by the serialized write and existing SEC2 reply | Cleanup |
 | Cleanup | Drain panel work and request restoration once where ordinary refresh provides safe recovery. Follow the bounded exception below. Release the link pin and only resources whose users have drained | Idle |
