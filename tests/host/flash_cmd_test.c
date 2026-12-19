@@ -1736,18 +1736,20 @@ int main(int argc, char **argv)
         CHECK(od_store_adopt_app_legacy_mark(false) ==
               (failed ? OD_LEGACY_MARK_UNREADABLE : OD_LEGACY_MARK_ADOPTED));
         s_sealed = false;
-        /* A claimed display outside the owner's session, read over LAN; then an unclaimed one,
-         * where only an unreadable mark refuses. */
-        for (unsigned unclaimed = 0u; unclaimed <= failed; ++unclaimed) {
-            s_claimed = unclaimed == 0u;
-            rp.origin = s_claimed ? OD_ORIGIN_LAN_TLS : OD_ORIGIN_BLE;
-            EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, RESP_AUTH_REQUIRED);
-            EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
-            index = 0xffu;
-            EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
-            index = 3u;
-        }
+        /* A claimed display outside the owner's session, read over LAN. */
+        s_claimed = true;
+        rp.origin = OD_ORIGIN_LAN_TLS;
+        EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, RESP_AUTH_REQUIRED);
+        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
+        index = 0xffu;
+        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
+        index = 3u;
         rp.origin = OD_ORIGIN_BLE;
+        /* An unclaimed display opens the armed slot. */
+        s_claimed = false;
+        EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, 3);
+        CHECK(run(od_xfer_direct_start, &rp, empty) == OD_CMD_OK && od_store_storing());
+        od_xfer_replace_active();
         s_claimed = true;
         for (unsigned pipe = 0u; pipe < 2u; ++pipe) {
             const uint8_t request[] = { PIPE_VERSION, 0u, 1u, 1u, 244u, 0u, 2u, 0u, 0u, 0u };

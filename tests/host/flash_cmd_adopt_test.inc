@@ -179,29 +179,26 @@ static void test_legacy_owner(od_reply_t rp, uint8_t slot)
     const uint8_t all = 0xFFu;
     const uint8_t erased_all[] = { RESP_ACK, 0x49u, 0xFFu };
 
-    CASE("an unclaimed device admits legacy ERASE and PRELOAD on an adopted store in plaintext");
+    CASE("an unclaimed device admits legacy ERASE and PRELOAD in plaintext whatever the mark says");
     s_sealed = false;
-    CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, false) == OD_CMD_OK &&
-          legacy_reply_is(armed, sizeof armed));
-    CHECK(od_cmd_flash_take_arm(&rp) == slot);
-    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
-          legacy_reply_is(erased, sizeof erased));
-    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, od_span_make(&all, 1u), false) == OD_CMD_OK &&
-          legacy_reply_is(erased_all, sizeof erased_all));
-    CHECK(memcmp(s_nor + mark_page, mark_pages, sizeof mark_pages) == 0);
+    const od_legacy_mark_t marks[] = { OD_LEGACY_MARK_UNREADABLE, OD_LEGACY_MARK_ADOPTED };
+    for (unsigned i = 0u; i < sizeof marks / sizeof marks[0]; ++i) {
+        s_legacy_mark = marks[i];
+        CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, false) == OD_CMD_OK &&
+              legacy_reply_is(armed, sizeof armed));
+        CHECK(od_cmd_flash_take_arm(&rp) == slot);
+        CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
+              legacy_reply_is(erased, sizeof erased));
+        CHECK(run_legacy(od_cmd_app_flash_erase, &rp, od_span_make(&all, 1u), false) == OD_CMD_OK &&
+              legacy_reply_is(erased_all, sizeof erased_all));
+        CHECK(memcmp(s_nor + mark_page, mark_pages, sizeof mark_pages) == 0);
+    }
 
-    CASE("an unreadable or unproven mark, and a LOCKED device, still refuse");
-    s_legacy_mark = OD_LEGACY_MARK_UNREADABLE;
-    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
-          legacy_reply_is(refused_erase, sizeof refused_erase));
-    CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, false) == OD_CMD_OK &&
-          legacy_reply_is(refused_preload, sizeof refused_preload));
-    s_legacy_mark = OD_LEGACY_MARK_ADOPTED;
-    CHECK(od_cmd_flash_owner_allows(OD_LEGACY_MARK_ADOPTED, false));
-    CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_UNREADABLE, false));
+    CASE("an unproven mark, and a LOCKED device, still refuse");
     CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_UNPROVEN, false));
     s_locked = true;
     CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_ADOPTED, false));
+    CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_UNREADABLE, false));
     s_locked = false;
 
     CASE("a claimed device refuses them outside the owner's session, and admits them inside it");
