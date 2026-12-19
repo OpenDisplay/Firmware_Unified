@@ -12,7 +12,7 @@ struct od_bc_service {
     uint8_t *body;
     unsigned length;
     enum od_bc_panel_job panel;
-    bool cleared, calculating, terminal, borrowed;
+    bool calculating, terminal, borrowed;
     bool panel_done, panel_ok;
     uint64_t completed;
     uint32_t used_instance, checked_instance;

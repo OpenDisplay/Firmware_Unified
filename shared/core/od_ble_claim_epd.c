@@ -30,7 +30,7 @@ bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uin
                               uint64_t deadline)
 {
     struct od_bc_snapshot s = {0};
-    if (panel.job || !generation || job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY ||
+    if (panel.job || !generation || job < OD_BC_CODE || job > OD_BC_RESTORE_RETRY ||
         code > 999999 || od_claim_app_now_ms() >= deadline) return false;
     od_claim_app_panel_snapshot(&s);
     if (s.busy || !s.drawable) return false;
@@ -56,8 +56,7 @@ bool od_claim_app_panel_poll(uint64_t generation, enum od_bc_panel_job job,
                              bool *ok, uint64_t *completed)
 {
     if (!matches(generation, job) || panel.retired) return false;
-    const enum od_setup_screen kind = job == OD_BC_CLEAR ? OD_SETUP_SCREEN_BLANK :
-                                      job == OD_BC_CODE ? OD_SETUP_SCREEN_CODE :
+    const enum od_setup_screen kind = job == OD_BC_CODE ? OD_SETUP_SCREEN_CODE :
                                                           OD_SETUP_SCREEN_NAME;
     *ok = od_claim_app_now_ms() < panel.deadline && od_claim_app_draw(kind, panel.code);
     *completed = od_claim_app_now_ms();
@@ -203,7 +202,7 @@ bool od_claim_epd_check(od_epd_t *epd, const struct DisplayConfig *d, uint8_t pa
     const od_panel_desc_t *desc = epd->desc;
     const od_epd_mode_t *mode = &epd->active;
     uint32_t waits, drain;
-    /* Two complete passes must fit for clear/code and restore/retry.
+    /* Two complete passes must fit for restore/retry.
      * Reject impossible fixed waits before debit. Target qualification must
      * still cover bus, scheduler, BUSY, and worker latency within the cap. */
     if (!od_epd_async_timing(epd, parts, d->frame_split == OD_FRAME_SPLIT_HALVES, &waits, &drain) ||
