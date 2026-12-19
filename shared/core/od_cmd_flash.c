@@ -327,12 +327,12 @@ static od_cmd_result_t ack_slot(const od_cmd_ctx_t *ctx, uint16_t op, uint8_t sl
 }
 
 #if OD_STORE_LEGACY_OWNER
-bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool was_protected)
+bool od_cmd_flash_owner_allows(od_legacy_mark_t mark, bool from_owner)
 {
     return mark == OD_LEGACY_MARK_UNADOPTED ||
            ((mark == OD_LEGACY_MARK_ADOPTED || mark == OD_LEGACY_MARK_UNREADABLE) &&
             (od_sec2_state() == OD_SEC2_UNCLAIMED ||
-             (od_sec2_state() == OD_SEC2_CLAIMED && was_protected)));
+             (od_sec2_state() == OD_SEC2_CLAIMED && from_owner)));
 }
 
 /* RESP_AUTH_REQUIRED in the slot-ACK shape: [00][cmd_lo][FE]. */
@@ -373,7 +373,7 @@ od_cmd_result_t od_cmd_app_flash_erase(const od_cmd_ctx_t *ctx, od_span_t body)
             status_sleep();
             return nack(ctx, CMD_FLASH_ERASE);
         }
-        if (!od_cmd_flash_owner_allows(mark, ctx->was_protected)) {
+        if (!od_cmd_flash_owner_allows(mark, od_cmd_from_owner(ctx))) {
             status_sleep();
             return owner_refuse(ctx, CMD_FLASH_ERASE);
         }
@@ -439,7 +439,7 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
     if (mark == OD_LEGACY_MARK_UNPROVEN) {
         return nack(ctx, CMD_FLASH_PRELOAD);
     }
-    if (!od_cmd_flash_owner_allows(mark, ctx->was_protected)) {
+    if (!od_cmd_flash_owner_allows(mark, od_cmd_from_owner(ctx))) {
         return owner_refuse(ctx, CMD_FLASH_PRELOAD);
     }
 #endif

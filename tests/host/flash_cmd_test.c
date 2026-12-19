@@ -1738,12 +1738,18 @@ int main(int argc, char **argv)
         s_sealed = false;
         /* A claimed display outside the owner's session, read over LAN. */
         s_claimed = true;
-        rp.origin = OD_ORIGIN_LAN_TLS;
+        rp.origin = OD_ORIGIN_LAN_PLAIN;
         EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, RESP_AUTH_REQUIRED);
         EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
         index = 0xffu;
         EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
         index = 3u;
+        /* Its owner over TLS. */
+        rp.origin = OD_ORIGIN_LAN_TLS;
+        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, 3);
+        EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, 3);
+        CHECK(run(od_xfer_direct_start, &rp, empty) == OD_CMD_OK && od_store_storing());
+        od_xfer_replace_active();
         rp.origin = OD_ORIGIN_BLE;
         /* An unclaimed display opens the armed slot. */
         s_claimed = false;

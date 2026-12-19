@@ -750,7 +750,7 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     od_slideshow_note_slot(1u);
     od_slideshow_note_slot(2u);
     s_claimed = true;
-    rp.origin = OD_ORIGIN_LAN_TLS;
+    rp.origin = OD_ORIGIN_LAN_PLAIN;
     s_legacy_mark = OD_LEGACY_MARK_UNREADABLE;
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, RESP_ACK, 0x49, RESP_AUTH_REQUIRED);
     s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
@@ -766,7 +766,7 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 1u);
     opendisplay_display_service();
     s_claimed = true;
-    rp.origin = OD_ORIGIN_LAN_TLS;
+    rp.origin = OD_ORIGIN_LAN_PLAIN;
     s_legacy_mark = OD_LEGACY_MARK_UNREADABLE;
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, RESP_ACK, 0x49, RESP_AUTH_REQUIRED);
     s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
