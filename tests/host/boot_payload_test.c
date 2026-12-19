@@ -195,7 +195,7 @@ int main(void)
                                      0u, 0u, 0u, 0u, &c));
         CHECK(!c.qr && c.n == 2u && c.big == 0u && strcmp(c.line[0], "LOW BATT") == 0);
         CHECK(strcmp(c.line[1], "OD1A2B3C") == 0);
-        CHECK(!od_setup_content_build((enum od_setup_screen)5, true, 0u, 1u, 3u, 3u, 0u, 0u,
+        CHECK(!od_setup_content_build((enum od_setup_screen)(OD_SETUP_SCREEN_NAME + 1), true, 0u, 1u, 3u, 3u, 0u, 0u,
                                       0u, 0u, 0u, &c));
         CHECK(!od_setup_content_build(OD_SETUP_SCREEN_NORMAL, true, 0u, 1u, 3u, 3u, 0u, 0u,
                                       0u, 0u, 0u, &c));

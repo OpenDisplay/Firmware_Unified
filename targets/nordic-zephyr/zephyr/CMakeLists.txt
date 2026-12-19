@@ -160,6 +160,8 @@ target_compile_definitions(app PRIVATE
   # is no panel library and no panel-id table on this target.
   OD_CAP_DRIVE_WRITE=1
   OD_EPD_WITH_ASYNC=1
+  # Claim screens go through od_claim_app_draw(), blocking for the refresh.
+  OD_CLAIM_ONE_SHOT=1
   OD_EPD_WITH_PIN_CHECK=1
   # Power-down tells a panel failure from a refusal by the BUSY timeout latch.
   OD_EPD_WITH_BUSY_LATCH=1

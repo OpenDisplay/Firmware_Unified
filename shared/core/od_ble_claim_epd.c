@@ -1,12 +1,85 @@
 #include "od_ble_claim_epd.h"
 #include "od_claim_app.h"
 
+#include <string.h>
+
 #if OD_CLAIM_NATIVE_PANEL
 #define od_claim_app_panel_start od_claim_epd_start
 #define od_claim_app_panel_poll od_claim_epd_poll
 #define od_claim_app_panel_drain od_claim_epd_drain
 #endif
 
+#if OD_CLAIM_ONE_SHOT
+#include "od_config_store.h"
+
+/* The whole screen is drawn inside one poll. Cancellation, link loss and the deadline are
+ * noticed only before it starts or after od_claim_app_draw() returns. */
+static struct {
+    enum od_bc_panel_job job;
+    uint64_t generation, deadline;
+    uint32_t code;
+    bool retired;
+} panel;
+
+static bool matches(uint64_t generation, enum od_bc_panel_job job)
+{
+    return panel.job && generation == panel.generation && job == panel.job;
+}
+
+bool od_claim_app_panel_start(uint64_t generation, enum od_bc_panel_job job, uint32_t code,
+                              uint64_t deadline)
+{
+    struct od_bc_snapshot s = {0};
+    if (panel.job || !generation || job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY ||
+        code > 999999 || od_claim_app_now_ms() >= deadline) return false;
+    od_claim_app_panel_snapshot(&s);
+    if (s.busy || !s.drawable) return false;
+    od_config_store_hold_writes(true);
+    panel.generation = generation;
+    panel.job = job;
+    panel.code = code;
+    panel.deadline = deadline;
+    panel.retired = false;
+    return true;
+}
+
+static void wipe(void)
+{
+    struct od_boot_bufs bufs;
+    bool busy, native;
+    (void)od_claim_app_screen(&bufs, &busy, &native);
+    memset(bufs.row, 0, bufs.row_len);
+    panel.code = 0;
+}
+
+bool od_claim_app_panel_poll(uint64_t generation, enum od_bc_panel_job job,
+                             bool *ok, uint64_t *completed)
+{
+    if (!matches(generation, job) || panel.retired) return false;
+    const enum od_setup_screen kind = job == OD_BC_CLEAR ? OD_SETUP_SCREEN_BLANK :
+                                      job == OD_BC_CODE ? OD_SETUP_SCREEN_CODE :
+                                                          OD_SETUP_SCREEN_NAME;
+    *ok = od_claim_app_now_ms() < panel.deadline && od_claim_app_draw(kind, panel.code);
+    *completed = od_claim_app_now_ms();
+    *ok = *ok && *completed < panel.deadline;
+    wipe();
+    panel.retired = true;
+    /* A pass clears the hold when it ends. A draw refused before its pass does not. */
+    od_config_store_hold_writes(false);
+    return true;
+}
+
+bool od_claim_app_panel_drain(uint64_t generation, enum od_bc_panel_job job, bool cancel)
+{
+    if (!matches(generation, job) || (!panel.retired && !cancel)) return false;
+    if (!panel.retired) {
+        wipe();
+        od_config_store_hold_writes(false);
+    }
+    panel.job = OD_BC_IDLE;
+    return true;
+}
+#else
 enum step { BEGIN, IMAGE, TAIL, SLEEP, RETIRE };
 
 static struct {
@@ -122,6 +195,7 @@ bool od_claim_app_panel_drain(uint64_t generation, enum od_bc_panel_job job, boo
     panel.epd = NULL;
     return true;
 }
+#endif
 
 bool od_claim_epd_check(od_epd_t *epd, const struct DisplayConfig *d, uint8_t parts,
                         unsigned settle_ms, uint32_t *drain_ms)
@@ -142,6 +216,7 @@ bool od_claim_epd_check(od_epd_t *epd, const struct DisplayConfig *d, uint8_t pa
            od_epd_check_pass(epd, 0) == OD_EPD_RC_OK;
 }
 
+#if !OD_CLAIM_ONE_SHOT
 bool od_claim_epd_isolated(od_epd_t *e, struct od_claim_epd_guard *guard, bool aborting,
                            uint64_t deadline, bool *ok, uint64_t *completed)
 {
@@ -166,3 +241,4 @@ bool od_claim_epd_isolated(od_epd_t *e, struct od_claim_epd_guard *guard, bool a
     *ok = !aborting && !e->bus_faulted && !(e->io->faulted && e->io->faulted());
     return true;
 }
+#endif

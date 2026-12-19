@@ -358,6 +358,15 @@ bool od_setup_content_build(enum od_setup_screen kind, bool full, uint32_t code,
     }
     memset(out, 0, sizeof *out);
     out->big = OD_SETUP_NO_BIG;
+    if (kind == OD_SETUP_SCREEN_BLANK) {
+        return true;
+    }
+    if (kind == OD_SETUP_SCREEN_NAME) {
+        out->line[0] = "OpenDisplay";
+        out->n = 1u;
+        out->big = 0u;
+        return true;
+    }
     if (kind != OD_SETUP_SCREEN_SETUP && kind != OD_SETUP_SCREEN_CODE &&
         kind != OD_SETUP_SCREEN_RESET && kind != OD_SETUP_SCREEN_LOW_BATTERY) {
         return false;
