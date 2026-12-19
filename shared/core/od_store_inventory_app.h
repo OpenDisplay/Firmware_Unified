@@ -88,6 +88,10 @@ void od_store_inventory_invalidate_bindings(void);
 void od_store_initialize_cancel(void);
 #endif
 
+/* True for a live BLE link while the display is unclaimed: 13.2's authority for plaintext
+ * mutations. Claiming expires the bindings, offer and upload issued under it. */
+bool od_store_unclaimed_link(const od_reply_t *rp);
+
 /* Routed by the common dispatcher after its reservation and generic gates. */
 od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body);
 

@@ -187,7 +187,8 @@ bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots);
 bool od_sec2_key_is(const uint8_t key[16]);
 
 #if OD_STORE_SLIDESHOW
-/* Authenticate a device-owned preference under the current claim. */
+/* Tag a device-owned preference under the current claim, or, while unclaimed, with the public
+ * integrity tag of the current unclaimed period. False while LOCKED. */
 bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16]);
 #endif
 

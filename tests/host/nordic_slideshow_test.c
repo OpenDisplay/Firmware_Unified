@@ -221,6 +221,7 @@ void od_action_app_invalidate(bool reset_slideshow)
 
 /* SEC2 claimed, with a fixed preference authenticator. */
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
+bool od_sec2_owner_pending(void) { return false; }
 bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
 {
     (void)payload;

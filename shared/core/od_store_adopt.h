@@ -60,7 +60,7 @@ uint8_t od_store_adopt_app_mark(const od_store_binding_t *binding,
  * false when release loses the proof. */
 bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce, bool invalidate);
 
-/* Called after sealed-owner and INFO-reference checks. Return a wire error or the fresh
+/* Called after authorization and INFO-reference checks. Return a wire error or the fresh
  * proof. Set uncertain when the medium may have changed without a current binding. */
 uint8_t od_store_adopt(const od_store_binding_t *binding, uint64_t proof, bool token_available,
                        bool reply_fits, uint64_t *new_proof, bool *uncertain);
@@ -114,7 +114,7 @@ uint8_t od_store_initialize_app_snapshot(const od_store_binding_t *binding, uint
 bool od_store_initialize_app_live(const od_reply_t *rp);
 #endif
 
-/* Implemented by the STORE dispatcher: the requesting owner session is still live. */
+/* Implemented by the STORE dispatcher: the requester that was admitted is still authorized. */
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx);
 
 /* Steps 4 to 8 of 13.2's INITIALIZE refusal order, after the dispatcher has consumed the offer

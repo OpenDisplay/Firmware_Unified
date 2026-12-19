@@ -228,9 +228,9 @@ static void read_write_binding(const od_reply_t *rp, uint8_t id, uint8_t token[O
                                uint16_t flags)
 {
     const uint8_t info[] = { 0u, 0x58u, OD_STORE_INFO, id };
-    CHECK(send_store(rp, true, od_span_make(info, sizeof info)) == OD_CMD_OK);
-    CHECK(s_reply_calls == 1u && s_reply_len == 34u + OD_SEC2_D2H_OVERHEAD);
-    const uint8_t *reply = s_reply + OD_SEC2_D2H_OVERHEAD;
+    CHECK(send_store(rp, s_sealed, od_span_make(info, sizeof info)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u && s_reply_len == 34u + seal_overhead());
+    const uint8_t *reply = s_reply + seal_overhead();
     CHECK(reply[3] == id && (uint16_t)(reply[7] | reply[8] << 8u) == flags);
     memcpy(token, reply + 26u, OD_STORE_BINDING_SIZE);
 }
@@ -244,7 +244,7 @@ static void refuse_write(const od_reply_t *rp, const write_request_t *request, u
     const unsigned releases = s_write_releases;
     const bool active = od_xfer_active(), bound = od_store_write_active();
 
-    expect_store(rp, true, request_span(request), od_span_make(expected, sizeof expected));
+    expect_store(rp, s_sealed, request_span(request), od_span_make(expected, sizeof expected));
     CHECK(s_write_media[0] == media[0] && s_write_media[1] == media[1] && s_adopt_writes == nvs);
     CHECK(s_write_opens == opens || (s_write_opens == opens + 1u && s_write_open_error != 0u));
     CHECK(s_write_held == bound && s_write_releases - releases == s_write_acquires - acquires);
@@ -262,17 +262,17 @@ static void accept_write(const od_reply_t *rp, const write_request_t *request,
     if (ack_len != 0u) {
         memcpy(expected + 3u + OD_STORE_REF_SIZE + 3u, ack_data, ack_len);
     }
-    expect_store(rp, true, request_span(request),
+    expect_store(rp, s_sealed, request_span(request),
                  od_span_make(expected, 3u + OD_STORE_REF_SIZE + 3u + ack_len));
     CHECK(s_write_held && s_write_slot == request->bytes[12] && od_xfer_active() &&
           od_store_write_active());
 }
 
-/* The sealed reply's plaintext opcode bytes. */
+/* The reply's opcode bytes, inside the record when sealed. */
 static void expect_plain(const uint8_t *expected, size_t len)
 {
-    CHECK(s_reply_len == OD_SEC2_D2H_OVERHEAD + len &&
-          memcmp(s_reply + OD_SEC2_D2H_OVERHEAD, expected, len) == 0);
+    CHECK(s_reply_len == seal_overhead() + len &&
+          memcmp(s_reply + seal_overhead(), expected, len) == 0);
 }
 
 static void send_direct_payload(const od_reply_t *rp, od_span_t payload, bool expect_commit)
@@ -414,6 +414,87 @@ static uint32_t prepare_raw_group(void)
 }
 #endif
 
+/* Uploads from a plaintext BLE client of an unclaimed display, into raw slot 1. */
+static void test_unclaimed_write(od_reply_t rp, uint16_t flags, od_span_t pipe_body,
+                                 od_span_t pipe_ack, od_span_t pipe_data)
+{
+    uint8_t token[OD_STORE_BINDING_SIZE];
+    const od_span_t empty = od_span_make(NULL, 0u);
+    write_request_t request;
+
+    s_sealed = false;
+    od_store_inventory_invalidate_bindings();
+    unpublish_slot(1u);
+
+    CASE("an unclaimed display refuses a plaintext upload to an unadopted store or a guarded slot");
+    s_inventory_raw.flags &= (uint16_t)~OD_STORE_FLAG_ADOPTED;
+    read_write_binding(&rp, 7u, token, OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL);
+    request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+    refuse_write(&rp, &request, OD_ERR_STORE_FORBIDDEN);
+    s_inventory_raw.flags |= OD_STORE_FLAG_ADOPTED;
+    read_write_binding(&rp, 7u, token, flags);
+    request = write_request(7u, token, 0u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+    refuse_write(&rp, &request, OD_ERR_STORE_CONFLICT);
+
+    CASE("a plaintext Direct upload publishes, and its START, END and completion are all sent");
+    request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+    accept_write(&rp, &request, NULL, 0u);
+    send_direct_frame(&rp, true);
+    CHECK(s_write_slots[0][1].state == OD_SLOT_VALID &&
+          memcmp(s_write_slots[0][1].bytes, s_frame, sizeof s_frame) == 0);
+    unpublish_slot(1u);
+
+    CASE("a plaintext PIPE upload publishes and sends its completion");
+    read_write_binding(&rp, 7u, token, flags);
+    request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_PIPE_WRITE_START,
+                            pipe_body.p, pipe_body.n);
+    accept_write(&rp, &request, pipe_ack.p, pipe_ack.n);
+    s_reply_calls = 0u;
+    CHECK(run(od_pipe_data, &rp, pipe_data) == OD_CMD_OK);
+    CHECK(s_reply_calls == 3u);
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x73u }, 2u);
+    CHECK(s_write_slots[0][1].state == OD_SLOT_VALID && !od_xfer_active() && !s_write_held);
+    unpublish_slot(1u);
+
+    CASE("a claim that begins before END acceptance publishes nothing and sends no completion");
+    read_write_binding(&rp, 7u, token, flags);
+    request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+    accept_write(&rp, &request, NULL, 0u);
+    unsigned commits = s_write_commits;
+    CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    s_claim_at_barrier = true;
+    s_reply_calls = 0u;
+    (void)run(od_xfer_end, &rp, empty);
+    CHECK(s_locked && s_reply_calls == 1u);
+    s_claim_at_barrier = s_locked = false;
+    expect_plain((const uint8_t[]){ RESP_ACK, 0x72u }, 2u);
+    CHECK(s_write_commits == commits && !s_write_committed && !s_write_held && !od_xfer_active());
+    CHECK(s_write_slots[0][1].state == OD_SLOT_WRITING);
+
+    CASE("the bindings a claim expires take the upload with them");
+    read_write_binding(&rp, 7u, token, flags);
+    request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+    accept_write(&rp, &request, NULL, 0u);
+    CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    od_store_inventory_invalidate_bindings();
+    CHECK(!od_xfer_active() && !od_store_write_active() && !s_write_held && !s_write_committed);
+    refuse_write(&rp, &request, OD_ERR_STORE_STALE);
+
+    CASE("a disconnect deferred past the END barrier publishes nothing in plaintext");
+    read_write_binding(&rp, 7u, token, flags);
+    request = write_request(7u, token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START, NULL, 0u);
+    accept_write(&rp, &request, NULL, 0u);
+    CHECK(run(od_xfer_data, &rp, od_span_make(s_frame, sizeof s_frame)) == OD_CMD_OK);
+    commits = s_write_commits;
+    s_disconnect_at_barrier = true;
+    (void)run(od_xfer_end, &rp, empty);
+    s_disconnect_at_barrier = false;
+    CHECK(s_write_commits == commits && !s_write_committed && !s_write_held && !od_xfer_active());
+    CHECK(s_write_slots[0][1].state == OD_SLOT_WRITING);
+    s_live = true;
+    opendisplay_pipe_process();
+}
+
 static void test_store_write(od_reply_t rp)
 {
     const od_span_t empty = od_span_make(NULL, 0u);
@@ -540,9 +621,7 @@ static void test_store_write(od_reply_t rp)
     CHECK(s_write_acquires == acquires && s_inventory_snapshots == snapshots);
 
     CASE("owner authorization precedes shape, and a foreign token is stale");
-    s_sealed = false;
-    STORE_EXCHANGE("\x00\x58\x08", "\xFF\x58\x06\x08");
-    s_sealed = true;
+    expect_store(&rp, false, STORE_FRAME("\x00\x58\x08"), STORE_FRAME("\xFF\x58\x06\x08"));
     request = write_request(7u, peer_token, 1u, OD_STORE_GUARD_EMPTY, 0u, CMD_DIRECT_WRITE_START,
                             NULL, 0u);
     refuse_write(&rp, &request, OD_ERR_STORE_STALE);
@@ -1314,6 +1393,11 @@ static void test_store_write(od_reply_t rp)
     s_erase_opens = erase_opens;   /* test_store_erase counts its own opens from zero */
     s_inventory_raw.flags &= (uint16_t)~OD_STORE_FLAG_ERASE;
 #endif
+
+    pipe_body[1] = 0u;
+    test_unclaimed_write(rp, raw_flags, od_span_make(pipe_body, sizeof pipe_body),
+                         od_span_make(pipe_ack, sizeof pipe_ack),
+                         od_span_make(pipe_frame, sizeof pipe_frame));
 
     CASE("no qualified write reached legacy media or durable metadata");
     CHECK(memcmp(s_nor, nor_before, sizeof s_nor) == 0);

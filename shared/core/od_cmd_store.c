@@ -4,6 +4,7 @@
 
 #if OD_CAP_STORE_INVENTORY
 #include "od_hal_crypto.h"
+#include "od_hal_radio.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -43,7 +44,7 @@ typedef struct {
 #endif
 } issued_binding_t;
 
-/* The dispatcher admits one owner. SEC2 can replace its session on the same BLE link. */
+/* The dispatcher admits one requester. SEC2 can replace its session on the same BLE link. */
 static struct {
     od_reply_t owner;
     bool protected;
@@ -53,7 +54,7 @@ static struct {
 static uint64_t s_token;
 
 #if OD_CAP_STORE_INITIALIZE
-/* The owner scope's single initialization offer: the binding token an INFO ACK offered with
+/* The scope's single initialization offer: the binding token an INFO ACK offered with
  * INITIALIZE set. Zero means none. */
 static uint64_t s_offer;
 
@@ -274,7 +275,7 @@ static bool readable(const od_store_inventory_snapshot_t *snapshot)
 }
 
 #if OD_CAP_STORE_ADOPT
-static bool is_owner(const od_cmd_ctx_t *ctx);
+static bool may_mutate(const od_cmd_ctx_t *ctx);
 #endif
 
 #if OD_CAP_STORE_INITIALIZE
@@ -339,7 +340,7 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
                                        OD_STORE_FLAG_ADOPTED);
 #if OD_CAP_STORE_ADOPT
             if ((flags & OD_STORE_FLAG_ADOPTED) == 0u &&
-                (snapshot.flags & OD_STORE_FLAG_ADOPT) != 0u && is_owner(ctx)) {
+                (snapshot.flags & OD_STORE_FLAG_ADOPT) != 0u && may_mutate(ctx)) {
                 flags |= OD_STORE_FLAG_ADOPT;
             }
 #endif
@@ -359,7 +360,7 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
             }
 #endif
 #if OD_CAP_STORE_WRITE
-            /* Only a sealed BLE owner can start one, so a reference issued elsewhere never can. */
+            /* Only a BLE peer can start one, so a reference issued elsewhere never can. */
             if (ctx->rp.origin == OD_ORIGIN_BLE && (flags & OD_STORE_FLAG_ADOPTED) != 0u &&
                 snapshot.state == OD_STORE_STATE_AVAILABLE &&
                 (flags & (OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_SLOT_DETAIL)) != 0u) {
@@ -373,7 +374,7 @@ static od_cmd_result_t store_info(const od_cmd_ctx_t *ctx, od_span_t fields)
     else if (initializable(binding, &snapshot)) {
         /* A read-only evidence binding, usable for inspection and initialization only. */
         token = issue_binding(registry, binding->id, snapshot.proof);
-        if (token != 0u && is_owner(ctx)) {
+        if (token != 0u && may_mutate(ctx)) {
             flags |= OD_STORE_FLAG_INITIALIZE;
         }
     }
@@ -629,10 +630,18 @@ static od_cmd_result_t store_write_start(const od_cmd_ctx_t *ctx, od_span_t fiel
 }
 #endif
 
-static bool is_owner(const od_cmd_ctx_t *ctx)
+bool od_store_unclaimed_link(const od_reply_t *rp)
 {
-    if (ctx->rp.origin != OD_ORIGIN_BLE || !ctx->was_protected ||
-        od_sec2_state() != OD_SEC2_CLAIMED || !od_sec2_session_live(&ctx->rp)) {
+    return rp->origin == OD_ORIGIN_BLE && od_sec2_state() == OD_SEC2_UNCLAIMED &&
+           od_hal_radio_tag_is_live(rp->origin, rp->tag);
+}
+
+/* 13.2: the sealed BLE owner session of a claimed display, or any BLE peer of an unclaimed one. */
+static bool may_mutate(const od_cmd_ctx_t *ctx)
+{
+    if (ctx->was_protected ? ctx->rp.origin != OD_ORIGIN_BLE || od_sec2_state() != OD_SEC2_CLAIMED ||
+                                 !od_sec2_session_live(&ctx->rp)
+                           : !od_store_unclaimed_link(&ctx->rp)) {
         return false;
     }
     struct od_sec2_claim_mode claim;
@@ -776,6 +785,21 @@ static od_cmd_result_t store_slideshow_config(const od_cmd_ctx_t *ctx, od_span_t
 #endif
 }
 
+#if OD_CAP_STORE_ADOPT
+/* Reply only to the requester that sent the request: the same SEC2 session, or the same link to a
+ * display still unclaimed. */
+static bool same_requester(const od_cmd_ctx_t *ctx, const uint8_t request_sid[16])
+{
+    uint8_t sid[sizeof s_scope.sid];
+    uint32_t now, remaining;
+    if (!ctx->was_protected) {
+        return od_store_unclaimed_link(&ctx->rp);
+    }
+    return od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining) &&
+           memcmp(sid, request_sid, sizeof sid) == 0;
+}
+#endif
+
 static od_cmd_result_t store_adopt(const od_cmd_ctx_t *ctx, od_span_t fields)
 {
     const uint8_t sub = OD_STORE_ADOPT;
@@ -824,10 +848,7 @@ static od_cmd_result_t store_adopt(const od_cmd_ctx_t *ctx, od_span_t fields)
         expire_binding(current);
     }
 
-    uint8_t sid[sizeof s_scope.sid];
-    uint32_t now, remaining;
-    if (!od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining) ||
-        memcmp(sid, request_sid, sizeof sid) != 0) {
+    if (!same_requester(ctx, request_sid)) {
         return OD_CMD_NACK;
     }
     if (error != 0u) {
@@ -851,16 +872,8 @@ enum {
 _Static_assert(PREFIX_SIZE + INITIALIZE_FIELDS == 14u && INITIALIZE_REPLY == 12u,
                "STORE INITIALIZE wire layout");
 
-/* Reply only to the session that sent the request, as for adoption. */
-static bool same_session(const od_cmd_ctx_t *ctx, const uint8_t request_sid[16])
-{
-    uint8_t sid[sizeof s_scope.sid];
-    uint32_t now, remaining;
-    return od_sec2_session_snapshot(&ctx->rp, sid, &now, &remaining) &&
-           memcmp(sid, request_sid, sizeof sid) == 0;
-}
-
-/* The session of the INITIALIZE in progress, for the recheck before the first write. */
+/* The session of the INITIALIZE in progress (zeros for plaintext), for the recheck before the
+ * first write. */
 static const uint8_t *s_initializing_sid;
 
 bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
@@ -868,7 +881,7 @@ bool od_store_initialize_authorized(const od_cmd_ctx_t *ctx)
 #if OD_STORE_INITIALIZE_GUARD
     if (!od_store_initialize_app_live(&ctx->rp)) return false;
 #endif
-    return s_initializing_sid != NULL && is_owner(ctx) && same_session(ctx, s_initializing_sid);
+    return s_initializing_sid != NULL && may_mutate(ctx) && same_requester(ctx, s_initializing_sid);
 }
 
 static od_cmd_result_t store_initialize(const od_cmd_ctx_t *ctx, od_span_t fields)
@@ -940,7 +953,7 @@ static od_cmd_result_t store_initialize(const od_cmd_ctx_t *ctx, od_span_t field
     if (error == 0u || error == OD_ERR_STORE_STALE || uncertain) {
         expire_binding(current);
     }
-    if (!same_session(ctx, request_sid)) {
+    if (!same_requester(ctx, request_sid)) {
         return OD_CMD_NACK;
     }
     if (error != 0u) {
@@ -1037,7 +1050,7 @@ od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
     /* 0x07 is reserved: UNSUPPORTED for any peer, like other unknown subcommands. */
     if ((sub >= OD_STORE_ADOPT && sub <= OD_STORE_ERASE_ALL && sub != STORE_RESERVED_07) ||
         sub == OD_STORE_SLIDESHOW_CONFIG) {
-        if (!is_owner(ctx)) {
+        if (!may_mutate(ctx)) {
             return nack(ctx, sub, OD_ERR_STORE_FORBIDDEN);
         }
     }

@@ -122,6 +122,9 @@ static bool ct_equal(const uint8_t *a, const uint8_t *b, size_t n)
 #if OD_STORE_SLIDESHOW
 bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
 {
+    if (s.state == OD_SEC2_UNCLAIMED) {
+        return od_slideshow_sources_unowned_tag(s.os2s.key_gen, payload, out);
+    }
     return s.state == OD_SEC2_CLAIMED &&
            od_slideshow_sources_tag(s.k_dev, s.origin, s.gen, payload, out);
 }
@@ -460,6 +463,14 @@ struct od_sec2_evidence od_sec2_evaluate(const struct od_sec2_records *records,
     return evaluate(records, sec, has_secrets, expected, false);
 }
 
+#if OD_CAP_STORE_INVENTORY
+static void invalidate_store_session(void)
+{
+    od_store_inventory_invalidate_bindings();
+    od_txq_drop_store_ble();
+}
+#endif
+
 static void repair_state(void)
 {
     if (s.repair_state) {
@@ -496,9 +507,18 @@ bool od_sec2_owner_refresh(const struct od_sec2_records *records,
     }
 #if OD_STORE_SLIDESHOW
     const bool recovering = s.boot_uncertain;
+    const uint16_t unowned_gen = s.os2s.key_gen;
+#endif
+#if OD_CAP_STORE_INVENTORY
+    const bool unclaimed = s.state == OD_SEC2_UNCLAIMED;
 #endif
     struct od_sec2_evidence result = evaluate(records, sec, has_secrets, NULL, true);
+#if OD_CAP_STORE_INVENTORY
+    const bool claimed = unclaimed && s.state != OD_SEC2_UNCLAIMED;
+    if (claimed) invalidate_store_session();
+#endif
 #if OD_STORE_SLIDESHOW
+    if (claimed) od_slideshow_sources_claimed(unowned_gen);
     if (recovering && result.known && wrapped_release()) od_slideshow_sources_unclaim();
 #endif
     if (result.known) s.repair_marker = result.state == OD_SEC2_CLAIMED;
@@ -526,6 +546,10 @@ bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
     memcpy(key.key, owner, sizeof key.key);
     od_sec2_os2k_encode(&key, out);
     wipe(&key, sizeof key);
+#if OD_CAP_STORE_INVENTORY
+    /* No SEC2 session ends here to do it: what the plaintext link was granted ends now. */
+    invalidate_store_session();
+#endif
     /* Keep the expected owner inaccessible to ordinary SEC2 until readback. */
     s.state = OD_SEC2_LOCKED;
     memcpy(s.k_dev, owner, sizeof s.k_dev);
@@ -542,11 +566,17 @@ struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
     }
     struct od_sec2_key_rec expected = { .gen = (uint16_t)(s.os2s.key_gen + 1u) };
     memcpy(expected.key, s.k_dev, sizeof expected.key);
+#if OD_STORE_SLIDESHOW
+    const uint16_t unowned_gen = s.os2s.key_gen;
+#endif
     struct od_sec2_evidence result = evaluate(records, sec, has_secrets, &expected, true);
     wipe(&expected, sizeof expected);
     if (result.known) {
         s.owner_transaction = 0;
         s.repair_marker = result.state == OD_SEC2_CLAIMED;
+#if OD_STORE_SLIDESHOW
+        if (s.state == OD_SEC2_CLAIMED) od_slideshow_sources_claimed(unowned_gen);
+#endif
     }
     return result;
 }
@@ -712,14 +742,6 @@ bool od_sec2_k_v1(uint8_t out[16])
 }
 
 /* ---------------------------------------------------------------------------- session --- */
-
-#if OD_CAP_STORE_INVENTORY
-static void invalidate_store_session(void)
-{
-    od_store_inventory_invalidate_bindings();
-    od_txq_drop_store_ble();
-}
-#endif
 
 void od_sec2_teardown(void)
 {

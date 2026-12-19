@@ -179,9 +179,9 @@ static void refuse_erase(const od_reply_t *rp, bool protected, const uint8_t *re
 
 static const uint8_t *erase_info(const od_reply_t *rp, uint8_t binding[8])
 {
-    CHECK(send_store(rp, true, STORE_FRAME("\x00\x58\x02\x07")) == OD_CMD_OK);
-    CHECK(s_reply_calls == 1u && s_reply_len == 34u + OD_SEC2_D2H_OVERHEAD);
-    const uint8_t *info = s_reply + OD_SEC2_D2H_OVERHEAD;
+    CHECK(send_store(rp, s_sealed, STORE_FRAME("\x00\x58\x02\x07")) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u && s_reply_len == 34u + seal_overhead());
+    const uint8_t *info = s_reply + seal_overhead();
     memcpy(binding, info + 26u, OD_STORE_BINDING_SIZE);
     return info;
 }
@@ -213,9 +213,9 @@ static void erase_adopt(const od_reply_t *rp, uint8_t binding[8])
 {
     uint8_t adopt[12] = { 0u, 0x58u, OD_STORE_ADOPT, 7u };
     memcpy(adopt + 4u, binding, OD_STORE_BINDING_SIZE);
-    CHECK(send_store(rp, true, od_span_make(adopt, sizeof adopt)) == OD_CMD_OK);
+    CHECK(send_store(rp, s_sealed, od_span_make(adopt, sizeof adopt)) == OD_CMD_OK);
     CHECK(s_adopt_nonce != 0u);
-    memcpy(binding, s_reply + OD_SEC2_D2H_OVERHEAD + 4u, OD_STORE_BINDING_SIZE);
+    memcpy(binding, s_reply + seal_overhead() + 4u, OD_STORE_BINDING_SIZE);
     s_erase_nonce = s_adopt_nonce;
     s_inventory_raw.flags |= OD_STORE_FLAG_ERASE | OD_STORE_FLAG_ERASE_ALL;
 }
@@ -233,6 +233,38 @@ static void erase_fixture_end(void)
 bool od_action_app_display_busy(void) { return opendisplay_display_config_busy(); }
 #endif
 
+/* Adoption and both erase forms for a plaintext BLE client of an unclaimed display. */
+static void test_unclaimed_erase(od_reply_t rp)
+{
+    uint8_t binding[OD_STORE_BINDING_SIZE];
+    uint8_t erase[ERASE_REQUEST_SIZE], all[ERASE_ALL_REQUEST_SIZE];
+
+    CASE("an unclaimed display adopts, then erases one slot and all slots, over plaintext BLE");
+    erase_fixture_start(2u, 0x5000u);
+    s_sealed = false;
+    CHECK((erase_info(&rp, binding)[7] & OD_STORE_FLAG_ADOPT) != 0u);
+    erase_frame(erase, binding, 1u, OD_SLOT_VALID, ERASE_DIGEST_1, 0u);
+    refuse_erase(&rp, false, erase, sizeof erase, OD_ERR_STORE_FORBIDDEN);
+    erase_adopt(&rp, binding);
+    erase_frame(erase, binding, 1u, OD_SLOT_VALID, ERASE_DIGEST_1 ^ 1u, 0u);
+    refuse_erase(&rp, false, erase, sizeof erase, OD_ERR_STORE_CONFLICT);
+    erase_frame(erase, binding, 1u, OD_SLOT_VALID, ERASE_DIGEST_1, 0u);
+    const unsigned slot_calls = s_erase_slot_calls, all_calls = s_erase_all_calls;
+    expect_erase(&rp, false, erase, sizeof erase, 0u);
+    CHECK(s_erase_slot_calls == slot_calls + 1u && s_erase_slots[1].state == OD_SLOT_FREE);
+    erase_info(&rp, binding);
+    erase_all_frame(all, binding);
+    expect_erase(&rp, false, all, sizeof all, 0u);
+    CHECK(s_erase_all_calls == all_calls + 1u);
+
+    CASE("the plaintext binding does not outlive a claim");
+    erase_info(&rp, binding);
+    erase_all_frame(all, binding);
+    od_store_inventory_invalidate_bindings();
+    refuse_erase(&rp, false, all, sizeof all, OD_ERR_STORE_STALE);
+    erase_fixture_end();
+}
+
 static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
 {
     uint8_t binding[OD_STORE_BINDING_SIZE];
@@ -244,14 +276,11 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     erase_fixture_start(2u, 0x3000u);
     const unsigned snapshots = s_inventory_snapshots, marks = s_adopt_writes;
 
-    CASE("ERASE and ERASE_ALL require the sealed BLE owner before the body is examined");
+    CASE("a claimed display's ERASE and ERASE_ALL need the sealed BLE owner before the body is examined");
     erase_frame(erase, (const uint8_t *)"\x11\x22\x33\x44\x55\x66\x77\x88", 1u, OD_SLOT_VALID,
                 ERASE_DIGEST_1, 0u);
     erase_all_frame(all, (const uint8_t *)"\x11\x22\x33\x44\x55\x66\x77\x88");
-    s_sealed = false;
     refuse_erase(&rp, false, erase, sizeof erase, OD_ERR_STORE_FORBIDDEN);
-    refuse_erase(&rp, false, all, sizeof all, OD_ERR_STORE_FORBIDDEN);
-    s_sealed = true;
     refuse_erase(&rp, false, all, sizeof all, OD_ERR_STORE_FORBIDDEN);
     s_inventory_claim_mode = true;
     refuse_erase(&rp, true, erase, sizeof erase, OD_ERR_STORE_FORBIDDEN);
@@ -561,6 +590,7 @@ static void test_store_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     od_imgstore_unmount();
     memcpy(s_nor, nor_before, sizeof s_nor);
     erase_fixture_end();
+    test_unclaimed_erase(rp);
 }
 #else
 static void test_ordered_erase(od_reply_t rp)
@@ -714,7 +744,7 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     od_slideshow_reset();
     od_slideshow_note_slot(1u);
     od_slideshow_note_slot(2u);
-    s_legacy_mark = OD_LEGACY_MARK_ADOPTED;
+    s_legacy_mark = OD_LEGACY_MARK_UNREADABLE;
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, RESP_ACK, 0x49, RESP_AUTH_REQUIRED);
     s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
     CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_PREV) && od_slideshow_cursor() == 1u);
@@ -726,7 +756,7 @@ static void test_legacy_slot_erase(od_reply_t rp, const od_hal_spi_pins_t *pins)
     opendisplay_display_service();
     CHECK(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && od_slideshow_cursor() == 1u);
     opendisplay_display_service();
-    s_legacy_mark = OD_LEGACY_MARK_ADOPTED;
+    s_legacy_mark = OD_LEGACY_MARK_UNREADABLE;
     EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, RESP_ACK, 0x49, RESP_AUTH_REQUIRED);
     s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
     od_slideshow_media_changed();

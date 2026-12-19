@@ -335,6 +335,11 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     return OD_HAL_CRYPTO_OK;
 }
 
+static size_t seal_overhead(void)
+{
+    return s_sealed ? OD_SEC2_D2H_OVERHEAD : 0u;
+}
+
 static od_cmd_result_t send_store(const od_reply_t *rp, bool protected, od_span_t request)
 {
     od_tx_reservation_t reservation;
@@ -493,6 +498,55 @@ static void test_store_reserved(od_reply_t rp)
     s_sealed = false;
 }
 
+static void test_store_mutation_authority(od_reply_t rp)
+{
+    CASE("a mutation needs the sealed BLE owner, or any BLE peer while unclaimed, before its body");
+    static const uint8_t subs[] = { 0x05u, 0x06u, 0x08u, 0x09u, 0x0Au, 0x0Bu, 0x10u };
+    const od_reply_t lan = { .origin = OD_ORIGIN_LAN_TLS, .tag = rp.tag };
+    const unsigned snapshots = s_inventory_snapshots, opens = s_inventory_opens;
+    for (size_t i = 0u; i < sizeof subs; ++i) {
+        const uint8_t request[] = { 0x00u, 0x58u, subs[i] };
+        const uint8_t refusal[] = { 0xFFu, 0x58u, OD_ERR_STORE_FORBIDDEN, subs[i] };
+        const od_span_t frame = od_span_make(request, sizeof request);
+        const od_span_t forbidden = od_span_make(refusal, sizeof refusal);
+
+        CHECK(send_store(&rp, false, frame) == OD_CMD_NACK && s_reply_calls == 1u);
+        CHECK(s_reply[2] == OD_ERR_STORE_MALFORMED || s_reply[2] == OD_ERR_STORE_UNSUPPORTED);
+        expect_store(&lan, false, frame, forbidden);
+        s_inventory_claim_mode = true;
+        expect_store(&rp, false, frame, forbidden);
+        s_inventory_claim_mode = false;
+        s_claimed = true;
+        expect_store(&lan, false, frame, forbidden);
+        /* Without a session a claimed or LOCKED display answers BLE with the bare hard NACK. */
+        for (unsigned locked = 0u; locked < 2u; ++locked) {
+            s_locked = locked != 0u;
+            CHECK(send_store(&rp, false, frame) == OD_CMD_NACK && s_reply_calls == 1u);
+            CHECK(s_reply_len == 3u && memcmp(s_reply, "\xFF\x58\x00", 3u) == 0);
+        }
+        s_locked = s_claimed = false;
+
+        /* A plaintext frame beside a live session: the sealed refusal names the reason. */
+        s_sealed = true;
+        for (unsigned locked = 0u; locked < 2u; ++locked) {
+            s_locked = locked != 0u;
+            expect_store(&rp, false, frame, forbidden);
+        }
+        expect_store(&rp, true, frame, forbidden);
+        s_locked = false;
+        CHECK(send_store(&rp, true, frame) == OD_CMD_NACK && s_reply_calls == 1u);
+        CHECK(s_reply[seal_overhead() + 2u] != OD_ERR_STORE_FORBIDDEN);
+        expect_store(&lan, true, frame, forbidden);
+        s_sealed = false;
+
+        /* The requester has gone: nothing runs, and there is no link to answer on. */
+        s_live = false;
+        CHECK(send_store(&rp, false, frame) == OD_CMD_NACK && s_reply_calls == 0u);
+        s_live = true;
+    }
+    CHECK(s_inventory_snapshots == snapshots && s_inventory_opens == opens);
+}
+
 static void test_store_inventory(od_reply_t rp)
 {
     const unsigned erases = s_erase_attempts, programs = s_program_attempts, saves = s_saves;
@@ -522,7 +576,7 @@ static void test_store_inventory(od_reply_t rp)
     s_has_settings = false;
     STORE_EXCHANGE("\x00\x58\x01\x00\x02", "\x00\x58\x01\x00\x00\x08\x02\x02\x07");
     STORE_EXCHANGE("\x00\x58\x0F", "\xFF\x58\x02\x0F");
-    STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x06\x10");
+    STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x02\x10");
     s_sealed = true;
     STORE_EXCHANGE("\x00\x58\x10\x00\x00", "\xFF\x58\x02\x10");
     s_has_settings = true;
@@ -545,7 +599,6 @@ static void test_store_inventory(od_reply_t rp)
     STORE_EXCHANGE("\x00\x58\x01\x00\x21", "\xFF\x58\x01\x01");
     STORE_EXCHANGE("\x00\x58\x02\xFF", "\xFF\x58\x01\x02");
     STORE_EXCHANGE("\x00\x58\x02\x03", "\xFF\x58\x03\x02");
-    STORE_EXCHANGE("\x00\x58\x05", "\xFF\x58\x06\x05");
     STORE_EXCHANGE("\x00\x58\x07", "\xFF\x58\x02\x07");
     s_sealed = true;
 #if !OD_CAP_STORE_ADOPT
@@ -579,6 +632,11 @@ static void test_store_inventory(od_reply_t rp)
         "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     CHECK(s_inventory_opens == 0u);
 
+#if OD_CAP_STORE_ADOPT
+#define RAW_INFO_FLAGS "\x0E\x00" /* unclaimed: any BLE client is offered ADOPT */
+#else
+#define RAW_INFO_FLAGS "\x06\x00"
+#endif
     CASE("canonical read-only raw INFO masks unimplemented adoption and writes");
     s_inventory_raw = (od_store_inventory_snapshot_t){
         .proof = 9u,
@@ -588,7 +646,7 @@ static void test_store_inventory(od_reply_t rp)
         .location = OD_STORE_LOCATION_MODULE, .state = OD_STORE_STATE_READ_ONLY, .slot_count = 240u,
     };
     STORE_EXCHANGE("\x00\x58\x02\x07",
-        "\x00\x58\x02\x07\x01\x02\x05\x06\x00\xF0\xC0\x0F\x00\x00\x00\x10\x00"
+        "\x00\x58\x02\x07\x01\x02\x05" RAW_INFO_FLAGS "\xF0\xC0\x0F\x00\x00\x00\x10\x00"
         "\x00\x00\x00\x0F\x00\x00\x10\x00\x00\x11\x22\x33\x44\x55\x66\x77\x88");
     s_inventory_read_error_index = UINT8_MAX;
     test_store_slot_pages(rp);
@@ -618,6 +676,7 @@ static void test_store_inventory(od_reply_t rp)
         "\x00\x58\x02\x07\x01\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
         "\x00\x00\x00\x0F\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     test_store_reserved(rp);
+    test_store_mutation_authority(rp);
 
     CASE("legacy unmounted INFO survives qualified discovery without NOR or config writes");
     EXPECT(od_cmd_app_flash_info, empty, OD_CMD_OK, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -697,9 +756,9 @@ static void read_display_binding(const od_reply_t *rp, uint8_t id,
                                  uint8_t token[OD_STORE_BINDING_SIZE], bool display)
 {
     const uint8_t info[] = { 0u, 0x58u, 0x02u, id };
-    CHECK(send_store(rp, true, od_span_make(info, sizeof info)) == OD_CMD_OK);
-    CHECK(s_reply_calls == 1u && s_reply_len == 34u + OD_SEC2_D2H_OVERHEAD);
-    const uint8_t *reply = s_reply + OD_SEC2_D2H_OVERHEAD;
+    CHECK(send_store(rp, s_sealed, od_span_make(info, sizeof info)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u && s_reply_len == 34u + seal_overhead());
+    const uint8_t *reply = s_reply + seal_overhead();
     CHECK(reply[3] == id && ((reply[8] & (OD_STORE_FLAG_DISPLAY >> 8u)) != 0u) == display);
     memcpy(token, reply + 26u, OD_STORE_BINDING_SIZE);
 }
@@ -774,12 +833,12 @@ static void test_store_display(od_reply_t rp)
     s_inventory_peer = s_inventory_raw;
     s_inventory_peer.flags |= OD_STORE_FLAG_SLOT_DETAIL | OD_STORE_FLAG_ADOPTED;
 
-    CASE("qualified DISPLAY requires the sealed owner and adoption");
+    CASE("qualified DISPLAY on a claimed display requires the sealed owner and adoption");
     const unsigned snapshots = s_inventory_snapshots;
     const unsigned opens = s_inventory_opens;
-    STORE_EXCHANGE("\x00\x58\x09", "\xFF\x58\x06\x09");
-    CHECK(s_inventory_snapshots == snapshots && s_inventory_opens == opens);
     s_sealed = true;
+    expect_store(&rp, false, STORE_FRAME("\x00\x58\x09"), STORE_FRAME("\xFF\x58\x06\x09"));
+    CHECK(s_inventory_snapshots == snapshots && s_inventory_opens == opens);
     STORE_EXCHANGE("\x00\x58\x09", "\xFF\x58\x01\x09");
     read_display_binding(&rp, raw[3], &raw[4], false);
     expect_display(&rp, raw, OD_ERR_STORE_FORBIDDEN);
@@ -1027,8 +1086,27 @@ static void test_store_display(od_reply_t rp)
     CHECK(s_display_completions == completions_before_hibernate + 1u);
     opendisplay_display_service();
     CHECK(s_display_passes == passes_before_hibernate);
-    s_display_fixture = false;
+
+    CASE("an unclaimed display draws for a plaintext BLE client, adopted stores only");
     s_sealed = false;
+    od_store_inventory_invalidate_bindings();
+    s_inventory_raw.flags &= (uint16_t)~OD_STORE_FLAG_ADOPTED;
+    read_display_binding(&rp, raw[3], &raw[4], false);
+    expect_display(&rp, raw, OD_ERR_STORE_FORBIDDEN);
+    s_inventory_raw.flags |= OD_STORE_FLAG_ADOPTED;
+    ++s_inventory_raw.proof;
+    expect_display(&rp, raw, OD_ERR_STORE_STALE);
+    read_display_binding(&rp, raw[3], &raw[4], true);
+    expect_display(&rp, raw, 0u);
+    CHECK(od_store_display_pending());
+    opendisplay_display_service();
+    CHECK(s_display_passes == passes_before_hibernate + 1u);
+    expect_glass(7u, OD_STORE_DISPLAY_ORDINARY, 0u);
+
+    CASE("claiming expires the plaintext DISPLAY binding");
+    od_store_inventory_invalidate_bindings();
+    expect_display(&rp, raw, OD_ERR_STORE_STALE);
+    s_display_fixture = false;
 }
 #endif
 #endif

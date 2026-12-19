@@ -10,9 +10,17 @@
 #include <string.h>
 
 enum {
-    RECORD_VERSION = 1u,
+    /* Authenticated with the owner's key. Read only while claimed. */
+    RECORD_OWNED = 1u,
+    /* Set on an unclaimed display. The tag uses a public key, so it detects damage and proves no
+     * author. Read only while unclaimed, and only in the unclaimed period that wrote it: the tag
+     * covers the key generation, which every claim and unclaim advances. */
+    RECORD_UNOWNED = 2u,
+    ORIGIN_UNOWNED = 0u,
     TAG_SIZE = 16u,
 };
+_Static_assert(ORIGIN_UNOWNED != OD_SEC2_ORIGIN_CLAIMED && ORIGIN_UNOWNED != OD_SEC2_ORIGIN_LEGACY,
+               "Unowned record origin");
 
 typedef struct {
     uint8_t version;
@@ -47,22 +55,42 @@ bool od_slideshow_sources_tag(const uint8_t key[16], uint8_t origin, uint16_t ge
     return od_sec2_kdf(key, "OD2/slide-src", context, sizeof context, out) == OD_HAL_CRYPTO_OK;
 }
 
+bool od_slideshow_sources_unowned_tag(uint16_t gen, od_span_t payload, uint8_t out[16])
+{
+    static const uint8_t public_key[16];
+    return od_slideshow_sources_tag(public_key, ORIGIN_UNOWNED, gen, payload, out);
+}
+
+/* Read a well-formed record of this version. A zero result with a zero record->version means
+ * there is none. */
+static uint8_t read_record(uint8_t version, record_t *record)
+{
+    const int rc = od_hal_nvs_slideshow_read(record, sizeof *record);
+    if (rc != OD_HAL_NVS_OK && rc != OD_HAL_NVS_ENOENT && rc != OD_HAL_NVS_E2BIG) {
+        return OD_ERR_STORE_IO;
+    }
+    if (rc != OD_HAL_NVS_OK || record->version != version ||
+        !od_slideshow_sources_valid(&record->preference)) {
+        record->version = 0u;
+    }
+    return 0u;
+}
+
 static uint8_t load(record_t *record, od_slideshow_preference_t *out)
 {
     *out = legacy;
-    if (od_sec2_state() != OD_SEC2_CLAIMED) {
+    if (od_sec2_owner_pending()) {
+        /* Whether the unowned order still applies is not known until the claim settles. */
+        return OD_ERR_STORE_IO;
+    }
+    if (od_sec2_state() == OD_SEC2_LOCKED) {
         return 0u;
     }
 
-    const int rc = od_hal_nvs_slideshow_read(record, sizeof *record);
-    if (rc == OD_HAL_NVS_ENOENT || rc == OD_HAL_NVS_E2BIG) {
-        return 0u;
-    }
-    if (rc != OD_HAL_NVS_OK) {
-        return OD_ERR_STORE_IO;
-    }
-    if (record->version != RECORD_VERSION || !od_slideshow_sources_valid(&record->preference)) {
-        return 0u;
+    const uint8_t err = read_record(od_sec2_state() == OD_SEC2_CLAIMED ? RECORD_OWNED
+                                                                        : RECORD_UNOWNED, record);
+    if (err != 0u || record->version == 0u) {
+        return err;
     }
 
     uint8_t tag[TAG_SIZE];
@@ -101,7 +129,7 @@ uint8_t od_slideshow_sources_set(const od_slideshow_preference_t *next)
         return 0u;
     }
 
-    record_t record = { .version = RECORD_VERSION };
+    record_t record = { .version = od_sec2_state() == OD_SEC2_CLAIMED ? RECORD_OWNED : RECORD_UNOWNED };
     record.preference.mode = next->mode;
     record.preference.count = next->count;
     memcpy(record.preference.ids, next->ids, next->count);
@@ -137,6 +165,21 @@ bool od_slideshow_sources_prepare_rotation(const uint8_t next_key[16], uint16_t 
 bool od_slideshow_sources_clear(void)
 {
     return od_hal_nvs_slideshow_erase() == OD_HAL_NVS_OK;
+}
+
+void od_slideshow_sources_claimed(uint16_t unowned_gen)
+{
+    record_t record;
+    uint8_t tag[TAG_SIZE];
+    /* The record stays until the owner sets an order or unclaims: its version keeps it unread while
+     * claimed and its generation keeps it unread afterwards. */
+    if (read_record(RECORD_UNOWNED, &record) != 0u) {
+        od_slideshow_sources_app_changed(NULL, &legacy);
+    } else if (record.version != 0u &&
+               od_slideshow_sources_unowned_tag(unowned_gen, signed_bytes(&record), tag) &&
+               memcmp(tag, record.tags[0], sizeof tag) == 0) {
+        od_slideshow_sources_app_changed(&record.preference, &legacy);
+    }
 }
 
 void od_slideshow_sources_unclaim(void)

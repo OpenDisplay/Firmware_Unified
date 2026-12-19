@@ -873,7 +873,15 @@ od_txq_status_t od_reply(od_tx_reservation_t *, const od_reply_t *, const uint8_
     return OD_TXQ_OK;
 }
 uint16_t od_store_inventory_app_att_mtu(const od_reply_t *) { return 200u; }
-enum od_sec2_state od_sec2_state() { return OD_SEC2_CLAIMED; }
+static enum od_sec2_state sec2_state = OD_SEC2_CLAIMED;
+static bool claim_on_probe;
+enum od_sec2_state od_sec2_state()
+{
+    // A claim begins once the new mark exists, before the first erase.
+    if (claim_on_probe && mark_generated) sec2_state = OD_SEC2_LOCKED;
+    return sec2_state;
+}
+bool od_hal_radio_tag_is_live(od_origin_t, uint32_t tag) { return !disconnected && tag == owner_tag; }
 bool od_sec2_session_live(const od_reply_t *) { return true; }
 bool od_sec2_session_snapshot(const od_reply_t *, uint8_t sid[16], uint32_t *now, uint32_t *remaining)
 {
@@ -916,14 +924,20 @@ static uint8_t initialize(uint64_t proof, bool scrub = false)
 
 static uint8_t request[12] = {OD_STORE_INITIALIZE, raw_id};
 
+static constexpr uint8_t no_reply = 0xFE;
 static uint8_t wire(const uint8_t *body, size_t size)
 {
     od_cmd_ctx_t ctx = {};
     ctx.rp.origin = OD_ORIGIN_BLE;
     ctx.rp.tag = linkPackWord(OWNER_BLE, 7, 1);
-    ctx.was_protected = true;
+    ctx.was_protected = sec2_state == OD_SEC2_CLAIMED;
     std::memset(reply, 0, sizeof reply);
+    reply_len = 0;
     const auto result = od_cmd_store(&ctx, od_span_make(body, size));
+    if (reply_len == 0) {
+        assert(result == OD_CMD_NACK);
+        return no_reply;
+    }
     assert(reply[1] == CMD_STORE);
     if (result == OD_CMD_OK) {
         assert(reply[0] == RESP_ACK && reply[2] == body[0]);
@@ -1003,6 +1017,34 @@ static void test_raw_wire()
     spiffs.readonly = true;
     assert(wire(request, sizeof request) == OD_ERR_STORE_STALE);
     assert(erase_offsets.empty());
+}
+
+// The same adapter for a plaintext BLE client of an unclaimed display.
+static void test_raw_wire_unclaimed()
+{
+    fresh(true);
+    flash[0] = 0u;
+    reload(true);
+    erase_offsets.clear();
+    sec2_state = OD_SEC2_UNCLAIMED;
+    raw_info(OD_STORE_STATE_FOREIGN);
+    assert(reply[7] & OD_STORE_FLAG_INITIALIZE);
+    mark_generated = false;
+    disconnect_on_probe = true;
+    assert(wire(request, sizeof request) == no_reply && disconnected);
+    disconnected = disconnect_on_probe = false;
+    raw_info(OD_STORE_STATE_FOREIGN);
+    mark_generated = false;
+    claim_on_probe = true;
+    assert(wire(request, sizeof request) == no_reply && sec2_state == OD_SEC2_LOCKED);
+    claim_on_probe = false;
+    assert(wire(request, sizeof request) == OD_ERR_STORE_FORBIDDEN);
+    sec2_state = OD_SEC2_UNCLAIMED;
+    assert(erase_offsets.empty());
+    raw_info(OD_STORE_STATE_FOREIGN);
+    assert(wire(request, sizeof request) == 0u && !erase_offsets.empty());
+    assert(snapshot(raw_id).flags & OD_STORE_FLAG_ADOPTED);
+    sec2_state = OD_SEC2_CLAIMED;
 }
 
 // A two-sector stride loses its last slot when the installed RAW partition shrinks.
@@ -1654,6 +1696,7 @@ int main(int argc, char **argv)
     else if (name == "raw_initialize") test_raw_initialize(false);
     else if (name == "raw_scrub") test_raw_initialize(true);
     else if (name == "raw_wire") test_raw_wire();
+    else if (name == "raw_wire_unclaimed") test_raw_wire_unclaimed();
     else if (name == "raw_refusal") test_raw_refusal();
     else if (name == "raw_cuts") test_raw_cuts();
     else if (name == "raw_states") test_raw_states();

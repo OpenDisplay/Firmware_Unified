@@ -78,13 +78,12 @@ static uint8_t s_reply[LIST_BYTES + OD_SEC2_D2H_OVERHEAD];
 static uint16_t s_reply_len;
 static unsigned s_reply_calls;
 static bool s_live = true;
-static bool s_sealed;
+static bool s_sealed;    /* claimed, with the owner's live session */
+static bool s_claimed;   /* claimed, whatever the session */
+static bool s_locked;
 #if OD_CAP_STORE_WRITE
 static bool s_session_expired;   /* the session outlived its lifetime; the pump has not run */
 static unsigned s_seals_to_last;  /* nonzero: that many seals until the last counter value */
-#endif
-#if OD_STORE_SLIDESHOW
-static bool s_slideshow_claimed;
 #endif
 static uint16_t s_mtu = 247u;
 static unsigned s_dropped;
@@ -94,7 +93,7 @@ static bool s_radio_retry;
 static const uint8_t s_frame[] = { 0xA5, 0x27 };
 static unsigned s_payload_reads, s_panel_starts;
 #if OD_CAP_STORE_WRITE
-static bool s_disconnect_at_barrier;
+static bool s_disconnect_at_barrier, s_claim_at_barrier;
 static bool s_hold_completion;
 static uint8_t s_lost_end_ack;
 #endif
@@ -178,14 +177,14 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
     return OD_RADIO_SENT;
 }
 
+bool od_sec2_owner_pending(void) { return false; }
+
 enum od_sec2_state od_sec2_state(void)
 {
-#if OD_STORE_SLIDESHOW
-    if (s_slideshow_claimed) {
-        return OD_SEC2_CLAIMED;
+    if (s_locked) {
+        return OD_SEC2_LOCKED;
     }
-#endif
-    return s_sealed ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED;
+    return s_sealed || s_claimed ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED;
 }
 
 bool od_sec2_session_live(const od_reply_t *owner)
@@ -459,6 +458,9 @@ void od_msleep(int32_t ms)
     if (s_disconnect_at_barrier) {
         s_live = false;
         opendisplay_pipe_on_connection_closed();
+    }
+    if (s_claim_at_barrier) {
+        s_locked = true;
     }
 #endif
 }
@@ -1734,11 +1736,19 @@ int main(int argc, char **argv)
         CHECK(od_store_adopt_app_legacy_mark(false) ==
               (failed ? OD_LEGACY_MARK_UNREADABLE : OD_LEGACY_MARK_ADOPTED));
         s_sealed = false;
-        EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, RESP_AUTH_REQUIRED);
-        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
-        index = 0xffu;
-        EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
-        index = 3u;
+        /* A claimed display outside the owner's session, read over LAN; then an unclaimed one,
+         * where only an unreadable mark refuses. */
+        for (unsigned unclaimed = 0u; unclaimed <= failed; ++unclaimed) {
+            s_claimed = unclaimed == 0u;
+            rp.origin = s_claimed ? OD_ORIGIN_LAN_TLS : OD_ORIGIN_BLE;
+            EXPECT(od_cmd_app_flash_preload, operand, OD_CMD_OK, 0, 0x4a, RESP_AUTH_REQUIRED);
+            EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
+            index = 0xffu;
+            EXPECT(od_cmd_app_flash_erase, operand, OD_CMD_OK, 0, 0x49, RESP_AUTH_REQUIRED);
+            index = 3u;
+        }
+        rp.origin = OD_ORIGIN_BLE;
+        s_claimed = true;
         for (unsigned pipe = 0u; pipe < 2u; ++pipe) {
             const uint8_t request[] = { PIPE_VERSION, 0u, 1u, 1u, 244u, 0u, 2u, 0u, 0u, 0u };
             s_sealed = true;

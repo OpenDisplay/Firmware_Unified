@@ -13,7 +13,7 @@ static uint8_t s_adopt_open_error, s_adopt_recheck_error, s_adopt_mark_error;
 /* A failing mark write that still reached the medium: a cut after the program completed. */
 static bool s_adopt_mark_lands;
 static bool s_adopt_held, s_adopt_verified, s_adopt_invalidated;
-static bool s_adopt_replace_session;
+static bool s_adopt_replace_session, s_adopt_claim;
 static od_legacy_mark_t s_legacy_mark = OD_LEGACY_MARK_UNADOPTED;
 
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, s_adopt_uid, sizeof s_adopt_uid); }
@@ -114,6 +114,9 @@ bool od_store_adopt_app_finish(const od_store_binding_t *binding, uint64_t nonce
         if (nonce != 0u && s_adopt_replace_session) {
             ++s_inventory_session_generation;
         }
+        if (nonce != 0u && s_adopt_claim) {
+            s_locked = true;
+        }
     }
     s_adopt_held = false;
     return true;
@@ -171,32 +174,53 @@ static void test_legacy_owner(od_reply_t rp, uint8_t slot)
     memcpy(mark_pages, s_nor + mark_page, sizeof mark_pages);
     s_legacy_mark = OD_LEGACY_MARK_ADOPTED;
 
-    CASE("an adopted store refuses legacy ERASE and PRELOAD to an unclaimed device with FE");
-    s_sealed = false;
-    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
-          legacy_reply_is(refused_erase, sizeof refused_erase));
-    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, empty, false) == OD_CMD_OK &&
-          legacy_reply_is(refused_erase, sizeof refused_erase));
+    const uint8_t armed[] = { RESP_ACK, 0x4Au, slot };
+    const uint8_t erased[] = { RESP_ACK, 0x49u, slot };
     const uint8_t all = 0xFFu;
+    const uint8_t erased_all[] = { RESP_ACK, 0x49u, 0xFFu };
+
+    CASE("an unclaimed device admits legacy ERASE and PRELOAD on an adopted store in plaintext");
+    s_sealed = false;
+    CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, false) == OD_CMD_OK &&
+          legacy_reply_is(armed, sizeof armed));
+    CHECK(od_cmd_flash_take_arm(&rp) == slot);
+    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
+          legacy_reply_is(erased, sizeof erased));
     CHECK(run_legacy(od_cmd_app_flash_erase, &rp, od_span_make(&all, 1u), false) == OD_CMD_OK &&
+          legacy_reply_is(erased_all, sizeof erased_all));
+    CHECK(memcmp(s_nor + mark_page, mark_pages, sizeof mark_pages) == 0);
+
+    CASE("an unreadable or unproven mark, and a LOCKED device, still refuse");
+    s_legacy_mark = OD_LEGACY_MARK_UNREADABLE;
+    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
           legacy_reply_is(refused_erase, sizeof refused_erase));
     CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, false) == OD_CMD_OK &&
           legacy_reply_is(refused_preload, sizeof refused_preload));
-    CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
+    s_legacy_mark = OD_LEGACY_MARK_ADOPTED;
+    CHECK(od_cmd_flash_owner_allows(OD_LEGACY_MARK_ADOPTED, false));
+    CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_UNREADABLE, false));
+    CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_UNPROVEN, false));
+    s_locked = true;
+    CHECK(!od_cmd_flash_owner_allows(OD_LEGACY_MARK_ADOPTED, false));
+    s_locked = false;
 
     CASE("a claimed device refuses them outside the owner's session, and admits them inside it");
     s_sealed = true;
     CHECK(run_legacy(od_cmd_app_flash_erase, &rp, operand, false) == OD_CMD_OK &&
           legacy_reply_is(refused_erase, sizeof refused_erase));
+    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, empty, false) == OD_CMD_OK &&
+          legacy_reply_is(refused_erase, sizeof refused_erase));
+    CHECK(run_legacy(od_cmd_app_flash_erase, &rp, od_span_make(&all, 1u), false) == OD_CMD_OK &&
+          legacy_reply_is(refused_erase, sizeof refused_erase));
     CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, false) == OD_CMD_OK &&
           legacy_reply_is(refused_preload, sizeof refused_preload));
     CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
-    const uint8_t armed[] = { RESP_ACK, 0x4Au, slot };
     CHECK(run_legacy(od_cmd_app_flash_preload, &rp, operand, true) == OD_CMD_OK &&
           legacy_reply_is(armed, sizeof armed));
 
     CASE("an armed START rechecks the owner before opening the slot");
     s_sealed = false;
+    s_claimed = true;
     const unsigned programs = s_program_attempts, erases = s_erase_attempts;
     CHECK(run_legacy(od_xfer_direct_start, &rp, empty, false) == OD_CMD_NACK);
     CHECK(s_reply_calls == 1u && s_reply[0] == RESP_NACK && s_reply[1] == 0x70u);
@@ -205,8 +229,8 @@ static void test_legacy_owner(od_reply_t rp, uint8_t slot)
     CHECK(od_cmd_flash_take_arm(&rp) == OD_FLASH_ARM_NONE);
 
     CASE("the owner's legacy ERASE_ALL clears slots and leaves the format sector's mark pages");
+    s_claimed = false;
     s_sealed = true;
-    const uint8_t erased_all[] = { RESP_ACK, 0x49u, 0xFFu };
     CHECK(run_legacy(od_cmd_app_flash_erase, &rp, od_span_make(&all, 1u), true) == OD_CMD_OK &&
           legacy_reply_is(erased_all, sizeof erased_all));
     CHECK(memcmp(s_nor + mark_page, mark_pages, sizeof mark_pages) == 0);
@@ -243,9 +267,8 @@ static void test_store_adoption(od_reply_t rp, const od_hal_spi_pins_t *pins)
     describe_adoption(false);
 
     char request[] = "\x00\x58\x05\x07\x00\x00\x00\x00\x00\x00\x00\x00";
-    CASE("ADOPT owner authorization precedes shape validation and media access");
+    CASE("ADOPT authorization precedes shape validation and media access");
     const unsigned snapshots = s_inventory_snapshots, unauth_opens = s_adopt_opens;
-    refuse_adoption(&rp, false, STORE_FRAME("\x00\x58\x05"), OD_ERR_STORE_FORBIDDEN);
     s_sealed = true;
     refuse_adoption(&rp, false, STORE_FRAME("\x00\x58\x05"), OD_ERR_STORE_FORBIDDEN);
     s_inventory_claim_mode = true;
@@ -403,9 +426,11 @@ static void test_sd_adoption(od_reply_t rp)
     describe_adoption(false);
     const char info_request[] = "\x00\x58\x02\x02";
     CHECK(send_store(&rp, false, STORE_FRAME(info_request)) == OD_CMD_OK);
-    CHECK(s_reply[7] == (OD_STORE_FLAG_LEGACY | OD_STORE_FLAG_SLOT_LIST));
+    CHECK(s_reply[7] == (OD_STORE_FLAG_LEGACY | OD_STORE_FLAG_SLOT_LIST | OD_STORE_FLAG_ADOPT));
 
     s_sealed = true;
+    CHECK(send_store(&rp, false, STORE_FRAME(info_request)) == OD_CMD_OK);
+    CHECK(s_reply[OD_SEC2_D2H_OVERHEAD + 7u] == (OD_STORE_FLAG_LEGACY | OD_STORE_FLAG_SLOT_LIST));
     s_inventory_claim_mode = true;
     CHECK(send_store(&rp, true, STORE_FRAME(info_request)) == OD_CMD_OK);
     const uint8_t *info = s_reply + OD_SEC2_D2H_OVERHEAD;
@@ -434,6 +459,32 @@ static void test_sd_adoption(od_reply_t rp)
     CHECK(memcmp(info + 4u, request + 4u, OD_STORE_BINDING_SIZE) != 0);
     CHECK(s_adopt_writes == writes_before + 1u && s_adopt_live.nonce == s_adopt_nonce);
     CHECK(memcmp(image_before, s_inventory_sd_image, sizeof image_before) == 0);
+
+    CASE("an unclaimed display adopts a card for a plaintext BLE client and ACKs the new binding");
+    s_sealed = false;
+    od_store_inventory_invalidate_bindings();
+    adopt_medium(2u, 0x53u);
+    ++s_inventory_sd.proof;
+    describe_adoption(false);
+    CHECK(send_store(&rp, false, STORE_FRAME(info_request)) == OD_CMD_OK);
+    memcpy(request + 4u, s_reply + 26u, OD_STORE_BINDING_SIZE);
+    const unsigned plain_writes = s_adopt_writes;
+    CHECK(send_store(&rp, false, STORE_FRAME(request)) == OD_CMD_OK);
+    CHECK(s_reply_calls == 1u && s_reply_len == sizeof request - 1u &&
+          memcmp(s_reply, request, 4u) == 0 &&
+          memcmp(s_reply + 4u, request + 4u, OD_STORE_BINDING_SIZE) != 0);
+    CHECK(s_adopt_writes == plain_writes + 1u && s_adopt_live.nonce == s_adopt_nonce);
+
+    CASE("a claim that begins during the mark write suppresses the plaintext ACK");
+    od_store_inventory_invalidate_bindings();
+    adopt_medium(2u, 0x54u);
+    ++s_inventory_sd.proof;
+    describe_adoption(false);
+    CHECK(send_store(&rp, false, STORE_FRAME(info_request)) == OD_CMD_OK);
+    memcpy(request + 4u, s_reply + 26u, OD_STORE_BINDING_SIZE);
+    s_adopt_claim = true;
+    CHECK(send_store(&rp, false, STORE_FRAME(request)) == OD_CMD_NACK && s_reply_calls == 0u);
+    s_adopt_claim = s_locked = false;
     s_inventory_sd = (od_store_inventory_snapshot_t){ .location = OD_STORE_LOCATION_REMOVABLE,
                                                      .state = OD_STORE_STATE_ABSENT };
     od_store_inventory_invalidate_bindings();

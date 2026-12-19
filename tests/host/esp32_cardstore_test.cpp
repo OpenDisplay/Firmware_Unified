@@ -3031,6 +3031,7 @@ bool od_sec2_slideshow_authenticator(od_span_t payload, uint8_t out[16])
 // The device identity a mark names.
 void od_sec2_app_uid(uint8_t uid[8]) { std::memset(uid, 0, 8); }
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
+bool od_sec2_owner_pending(void) { return false; }
 #endif
 #if OD_CAP_STORE_DISPLAY
 bool od_sec2_session_live(const od_reply_t *) { return true; }

@@ -52,12 +52,14 @@ _Static_assert(ACK_HEAD_SIZE == 15u, "STORE WRITE_START ACK layout");
 _Static_assert(OD_STORE_WRITE_ACK_DATA_MAX == sizeof(struct PipeStartRequest) - 4u,
                "PIPE START ACK data");
 
-/* The upload bound to a store, and the session that admitted it, for its whole lifetime. */
+/* The upload bound to a store, and the link and SEC2 session that admitted it, for its whole
+ * lifetime. Sealed is false for an upload from the plaintext link to an unclaimed display. */
 static struct {
     uint64_t proof;
     od_reply_t owner;
     uint8_t sid[16];
     uint8_t id;
+    bool sealed;
     bool bound;
 } s_bound;
 
@@ -238,10 +240,11 @@ uint8_t od_store_write_admit(const od_cmd_ctx_t *ctx, const od_store_binding_t *
         return OD_ERR_STORE_UNSUPPORTED;
     }
 
-    uint8_t sid[sizeof s_bound.sid];
+    uint8_t sid[sizeof s_bound.sid] = { 0 };
     uint32_t now_ms;
     uint32_t remaining_ms;
-    if (!od_sec2_session_snapshot(&ctx->rp, sid, &now_ms, &remaining_ms)) {
+    if (ctx->was_protected ? !od_sec2_session_snapshot(&ctx->rp, sid, &now_ms, &remaining_ms)
+                           : !od_store_unclaimed_link(&ctx->rp)) {
         return OD_ERR_STORE_FORBIDDEN;
     }
 
@@ -293,6 +296,7 @@ uint8_t od_store_write_admit(const od_cmd_ctx_t *ctx, const od_store_binding_t *
     s_bound.owner = ctx->rp;
     memcpy(s_bound.sid, sid, sizeof sid);
     s_bound.id = binding->id;
+    s_bound.sealed = ctx->was_protected;
     s_bound.bound = true;
 #if OD_CAP_PIPE
     if (is_pipe(request)) {
@@ -336,13 +340,17 @@ uint32_t od_store_write_data(od_span_t data)
 }
 
 /* Disconnect cleanup can be deferred past the END barrier, so acceptance rechecks the link and
- * the SEC2 session that admitted the upload. The link generation is read after the session read:
+ * the SEC2 session that admitted the upload, or for a plaintext one that the display is still
+ * unclaimed; claiming also aborts it. The link generation is read after the session read:
  * it only advances, so a disconnect before or during that read is seen. The owner outlives the
  * binding so the completion reply can be checked after release. The check is side-effect free:
  * an expired session is torn down later by the pump. */
 bool od_store_write_owner_current(void)
 {
     uint8_t sid[sizeof s_bound.sid];
+    if (!s_bound.sealed) {
+        return od_store_unclaimed_link(&s_bound.owner);
+    }
     return od_sec2_session_peek(&s_bound.owner, sid) &&
            memcmp(sid, s_bound.sid, sizeof sid) == 0 &&
            od_hal_radio_tag_is_live(s_bound.owner.origin, s_bound.owner.tag);
