@@ -107,7 +107,7 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_IMGSTORE_GROUPS
                 od_named_allows_ordinary((uint8_t)slot) &&
 #endif
-                od_xfer_app_begin_store((uint8_t)slot, &state->geometry, ctx->was_protected);
+                od_xfer_app_begin_store((uint8_t)slot, &state->geometry, od_cmd_from_owner(ctx));
         if (!began) {
             od_xfer_app_note_start_error(OD_ERR_STORE_FAILED);
         }

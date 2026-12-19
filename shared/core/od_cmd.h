@@ -75,6 +75,12 @@ typedef struct {
     bool                  was_protected;  /* this request successfully crossed CCM open */
 } od_cmd_ctx_t;
 
+/* A claimed display's owner sent this: a sealed frame, or LAN TLS, whose key derives from K_dev. */
+static inline bool od_cmd_from_owner(const od_cmd_ctx_t *ctx)
+{
+    return ctx->was_protected || ctx->rp.origin == OD_ORIGIN_LAN_TLS;
+}
+
 /* What one outcome MEANS, as data rather than as a switch in each target. The two targets got this
  * wrong in different ways before it was written down, and the failure is quiet: an outcome that
  * wrongly stamps activity lets a discovery poll hold the exclusive link forever, and one that
