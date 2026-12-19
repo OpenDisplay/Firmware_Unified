@@ -114,7 +114,7 @@ struct od_setup_content {
 
 /* full = the >= 400x300 logical layout; otherwise the reduced one. code is 0..999999 (CODE only;
  * larger values are taken mod 10^6). The QR inputs are those of od_setup_url_build. false = kind
- * not SETUP / CODE / RESET / LOW_BATTERY, or the URL did not build. LOW_BATTERY has no QR; its
+ * NORMAL or unknown, or the URL did not build. BLANK has no lines. LOW_BATTERY has no QR; its
  * nonzero code selects the replace-battery text over the charge one. For RESET it adds the
  * incomplete image erase warning. */
 bool od_setup_content_build(enum od_setup_screen kind, bool full, uint32_t code,

@@ -360,6 +360,8 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_EPD_WITH_CANDIDATE_ESC=1
     OD_EPD_WITH_ASYNC=1
     OD_CLAIM_NATIVE_PANEL=1
+    # SPI-panel claim screens go through od_claim_app_draw(), blocking for the refresh.
+    OD_CLAIM_ONE_SHOT=1
     OD_EPD_WITH_PIN_CHECK=1
     OD_CAP_PANEL_CANDIDATES=1
     # A display on the IT8951 takes drive modes too: each names a controller waveform.

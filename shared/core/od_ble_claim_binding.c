@@ -9,6 +9,7 @@
 #define OD_CLAIM_SETTLE_MS 0u
 #endif
 
+#if !OD_CLAIM_ONE_SHOT
 static struct {
     const struct od_config *cfg;
     struct od_boot_bufs bufs;
@@ -22,6 +23,7 @@ static struct {
     uint8_t plane, codes[4];
     struct od_claim_epd_guard guard;
 } draw;
+#endif
 
 static bool plane_begin(const struct DisplayConfig *d, const struct od_boot_bufs *bufs,
                         unsigned pitch, uint8_t plane, od_frame_walk_t *walk)
@@ -64,11 +66,14 @@ void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
     const struct od_config *cfg;
     od_epd_t *epd;
     od_color_geometry_t geometry;
+#if !OD_CLAIM_ONE_SHOT
     if (draw.epd) s->busy = true;
+#endif
     s->drawable = inspect(s, &bufs, &cfg, &epd, &geometry, NULL);
     s->config_id = od_config_store_generation();
 }
 
+#if !OD_CLAIM_ONE_SHOT
 od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
 {
     struct od_bc_snapshot s = {0};
@@ -154,3 +159,4 @@ bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *
     memset(&draw, 0, sizeof draw);
     return true;
 }
+#endif

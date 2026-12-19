@@ -1064,9 +1064,4 @@ const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *bus
     bufs->row_len = sizeof s_boot_row;
     return opendisplay_get_global_config();
 }
-
-void od_claim_app_screen_lock(bool acquire)
-{
-    if (acquire) displayed_etag_forget();
-}
 #endif

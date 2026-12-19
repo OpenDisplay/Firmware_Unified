@@ -124,6 +124,8 @@ static const char *setup_kind_name(enum od_setup_screen kind)
   case OD_SETUP_SCREEN_CODE:  return "CODE";
   case OD_SETUP_SCREEN_RESET: return "RESET";
   case OD_SETUP_SCREEN_LOW_BATTERY: return "LOW_BATTERY";
+  case OD_SETUP_SCREEN_BLANK: return "BLANK";
+  case OD_SETUP_SCREEN_NAME:  return "NAME";
   default:                    return "NORMAL";
   }
 }
@@ -192,16 +194,5 @@ const od_config *od_claim_app_screen(od_boot_bufs *bufs, bool *busy, bool *nativ
             od_display_active() || od_watchdog_app_safe_mode();
     *native = NATIVE();
     return &globalConfig;
-}
-
-void od_claim_app_screen_lock(bool acquire)
-{
-    if (acquire) {
-        od_xfer_app_set_displayed_etag(0u);
-        touchSuspendForEpdRefresh();
-    } else {
-        epdSessionForceOff();
-        touchResumeAfterEpdRefresh();
-    }
 }
 #endif
