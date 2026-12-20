@@ -16,6 +16,20 @@ OD_ALL_BOARDS=(
   "xiao_nrf54lm20a/nrf54lm20a/cpuapp"
   "xiao_ble/nrf52840"
 )
+od_board_tag() {
+  case "${1%%/*}" in
+    xiao_ble) echo xiao_nrf52840 ;;
+    *) echo "${1%%/*}" ;;
+  esac
+}
+
+if [[ "${1:-}" == --list ]]; then
+  for b in "${OD_ALL_BOARDS[@]}"; do
+    printf '%s\t%s\n' "$b" "$(od_board_tag "$b")"
+  done
+  exit 0
+fi
+
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 od_write_manifest_header() {
   local commit dirty=""
@@ -266,10 +280,7 @@ fi
 # says nothing about which part is inside -- and the whole point of a release filename here is
 # that flashing an nRF54 image to an nRF52840 is a soft brick that reads as a bad cable. The
 # board name stays xiao_ble everywhere Zephyr needs it; only the artefact is renamed.
-BOARD_TAG="${BOARD%%/*}"
-case "${BOARD_TAG}" in
-  xiao_ble) BOARD_TAG="xiao_nrf52840" ;;
-esac
+BOARD_TAG="$(od_board_tag "$BOARD")"
 # The opt-in Adafruit-only nRF52840 layout gets its own name: its merged.hex starts at 0x27000
 # and needs the SoftDevice, the default one starts at 0x1000 and needs it erased.
 if [[ "${OD_USES_MCUBOOT}" == 0 ]]; then

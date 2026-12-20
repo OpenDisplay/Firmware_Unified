@@ -5,7 +5,7 @@ name: Build targets
 # that docs/RELEASE_ARTEFACTS.md defines. ci.yml calls it for every push and pull request;
 # release.yml calls it for a tag and publishes the artifacts.
 #
-# One job per toolchain (ESP-IDF, nRF Connect SDK, Simplicity SDK, Telink TC32) because they
+# Separate jobs per toolchain (ESP-IDF, nRF Connect SDK, Simplicity SDK, Telink TC32) because they
 # share nothing, and an image carrying all of them would be enormous and slow to pull. The
 # Telink job builds only: the target is provisional and ships no release asset.
 #
@@ -119,9 +119,27 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  nordic:
-    name: nordic-zephyr
+  nordic-boards:
+    name: nordic-zephyr / list boards
     runs-on: ubuntu-24.04
+    outputs:
+      boards: ${{ steps.list.outputs.boards }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        shell: bash
+        run: |
+          boards="$(python3 tools/release/nordic_join.py --matrix)"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
+
+  nordic-build:
+    name: nordic-zephyr / ${{ matrix.tag }}
+    needs: nordic-boards
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.nordic-boards.outputs.boards) }}
     # Nordic's published toolchain image for the pinned SDK. It carries west and the Zephyr SDK
     # but not the SDK sources, which are fetched below and cached by manifest revision.
     container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.3.1
@@ -159,6 +177,7 @@ jobs:
       # own click as satisfying the dependency and leaves the venv without one; the tool then
       # fails to start once ncs-env.sh has changed the environment.
       - name: Install adafruit-nrfutil
+        if: matrix.tag == 'xiao_nrf52840'
         run: |
           python3 -m venv "$RUNNER_TEMP/nrfutil"
           env -u PYTHONPATH -u PYTHONHOME "$RUNNER_TEMP/nrfutil/bin/pip" install --quiet \
@@ -182,13 +201,37 @@ jobs:
           [ -n "$KEY_ED25519" ] && printf '%s\n' "$KEY_ED25519" > "$d/ed25519.pem"
           echo "OD_MCUBOOT_KEY_DIR=$d" >> "$GITHUB_ENV"
 
-      - name: Build all boards
+      - name: Build ${{ matrix.board }}
+        env:
+          BOARD: ${{ matrix.board }}
         run: |
           git config --global --add safe.directory '*'
-          ( cd targets/nordic-zephyr && ./build.sh --all )
+          ( cd targets/nordic-zephyr && ./build.sh )
 
       - name: nRF52840 USB install packages
+        if: matrix.tag == 'xiao_nrf52840'
         run: tools/release/nrf52840_usb_packages.sh release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nordic-board-${{ matrix.tag }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
+
+  nordic:
+    name: nordic-zephyr
+    needs: [nordic-boards, nordic-build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nordic-board-*
+          path: boards
+
+      - name: Join the per-board results
+        run: python3 tools/release/nordic_join.py boards release
 
       - name: Collect release assets
         run: python3 tools/release/collect.py fragment --target nordic-zephyr release

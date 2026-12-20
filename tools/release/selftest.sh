@@ -228,6 +228,39 @@ if "$PY" "$COLLECT" merge --version 3.0.0 --tag 3.0.0 --commit deadbeef --preset
   fail "merge without drive_presets_nrf52811.json accepted"
 fi
 
+# Parallel Nordic builds deliver separate manifests and only the nRF52840 adds USB notes.
+join="${HERE}/nordic_join.py"
+manifest=MANIFEST-nordic-zephyr.txt
+"$PY" "$join" --matrix | "$PY" -c 'import json, sys
+boards = {b["tag"]: b["board"] for b in json.load(sys.stdin)}
+assert boards["xiao_nrf52840"] == "xiao_ble/nrf52840"'
+for tag in xiao_nrf54l15 xiao_nrf54lm20a xiao_nrf52840; do
+  part="${WORK}/boards/nordic-board-$tag"
+  mkdir -p "$part"
+  blob "$part/opendisplay-$tag-merged.hex" 64
+  mcuboot_img "$part/opendisplay-$tag-ota.bin" 3 0 0
+  blob "$part/opendisplay-$tag-dfu.zip" 64
+  printf 'built %s\nSIGNING: project key\nBOARD BYTES MERGED-IMAGE\n' "$tag" > "$part/$manifest"
+  echo "$tag 64 opendisplay-$tag-merged.hex" >> "$part/$manifest"
+  echo "FACTORY-CONFIG: $tag 0x7b000 0x2000" >> "$part/$manifest"
+done
+cp "${WORK}"/nordic/*-usb-*.zip "$part/"
+echo "USB install notes" >> "$part/$manifest"
+"$PY" "$join" "${WORK}/boards" "${WORK}/joined"
+"$PY" "$COLLECT" fragment --target nordic-zephyr "${WORK}/joined" >/dev/null
+grep -qx 'USB install notes' "${WORK}/joined/$manifest"
+"$PY" - "${WORK}/joined/fragment-nordic-zephyr.json" <<'PYTEST'
+import json, sys
+fragment = json.load(open(sys.argv[1]))
+assert fragment["signing"]["mcuboot"] == "project-key"
+assert len(fragment["boards"]) == 3 and len(fragment["artefacts"]) == 11
+assert all(b["flows"]["usb-install"]["factory_config"]["offset"] == 0x7b000 for b in fragment["boards"])
+PYTEST
+sed -i 's/project key/DEBUG key/' "$part/$manifest"
+if "$PY" "$join" "${WORK}/boards" "${WORK}/mixed" >/dev/null 2>&1; then fail "mixed Nordic signing accepted"; fi
+mv "$part" "${WORK}/missing"
+if "$PY" "$join" "${WORK}/boards" "${WORK}/partial" >/dev/null 2>&1; then fail "missing Nordic board accepted"; fi
+
 mkdir -p "${WORK}/n2"; mk_nordic "${WORK}/n2"; rm "${WORK}/n2/opendisplay-xiao_nrf52840-usb-1-sd-erase.zip"
 if "$PY" "$COLLECT" fragment --target nordic-zephyr "${WORK}/n2" >/dev/null 2>&1; then
   fail "nRF52840 without its USB install packages accepted"
