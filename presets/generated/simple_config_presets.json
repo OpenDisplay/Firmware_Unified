@@ -5563,6 +5563,22 @@
       "flags": 0,
       "duty_percent": 0
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 0,
+      "bus_instance": 255,
+      "flags": 1,
+      "mosi_pin": 1,
+      "sck_pin": 3,
+      "cs_pin": 2,
+      "power_pin": 255,
+      "power_active": 1,
+      "miso_pin": 0,
+      "wp_pin": 255,
+      "hold_pin": 255
+     }
     ]
    },
    "packets": [
@@ -5581,6 +5597,10 @@
     {
      "id": 41,
      "body_hex": "0007ff0000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0000ff01010302ff0100000000ffff0000000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -5588,8 +5608,8 @@
    ],
    "largest_config": {
     "display": "slidetag-ep154-spectra-240x240",
-    "bytes": 597,
-    "with_options": 793
+    "bytes": 631,
+    "with_options": 827
    }
   }
  ],

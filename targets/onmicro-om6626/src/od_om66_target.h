@@ -45,6 +45,14 @@ void od_om66_button_poll(void);
 uint32_t od_om66_button_pin_mask(void);
 bool od_om66_button_any_pressed(void);
 
+/* od_om66_imgstore.c: the image store in the flash the config's flash record names, mounted for
+ * the config's first display (at boot and after every config change), and the action runner. */
+void od_om66_imgstore_mount(void);
+void od_om66_action_reload(bool boot);
+void od_om66_action_service(void);
+/* od_om66_display.c: a config change would swap the panel or the store under running work. */
+bool od_om66_display_config_busy(void);
+
 /* od_om66_sleep.c: idle power. init after the buttons and the BLE stack; service at the end of
  * each superloop pass. */
 void od_om66_sleep_init(void);

@@ -16,7 +16,12 @@ runs on one SlideTag, flashed over the ROM's UART bootloader. What it does today
   3-wire bus, for full uploads (raw or zlib) and PIPE; in a bring-up build, CMD_SPI_RAW;
 - reports the config's buttons, the supply voltage and the chip temperature in the MSD;
 - plays CMD_BUZZER melodies on the config's buzzer, as hardware PWM from TIMER0, so only a pin
-  with a TIMER0 output can carry one: GPIO7, 16-19, 24 or 25.
+  with a TIMER0 output can carry one: GPIO7, 16-19, 24 or 25;
+- keeps full frames in fixed slots of the SPI flash the config's flash record names (the
+  FLASH_* slot commands, as on BG22; 31 slots of 32 KB on the SlideTag's 1 MiB part), and plays
+  them from the 0xB2 action table: the local slideshow on a button press, an awake-minutes timer
+  or boot. LED and buzzer action steps do nothing yet. A stored slot is drawn from the superloop,
+  so commands wait until its refresh ends.
 
 Battery: the ADC's internal VBAT channel, so it reads the supply directly. The ADC reads 0 until
 it has its factory calibration, which the SDK never loads: the target reads it from the CPFT
@@ -44,7 +49,9 @@ and a shorter controller pre-wake time than the stack's 39 (26 hangs at start-up
 ### Pins (SlideTag)
 
 A config pin byte is the GPIO number, 0..25; 0xFF is "not present". GPIO0/1 (SWD), GPIO4 (BOOT)
-and GPIO5/6 (the ISP UART) are refused as config pins.
+and GPIO5/6 (the ISP UART) are refused as config pins, except that the flash record may name
+GPIO0..3. Its MISO is GPIO0, which the protocol otherwise reads as "not wired"; only SD records
+check that.
 
 | Function | GPIO |
 |---|---|
@@ -52,6 +59,7 @@ and GPIO5/6 (the ISP UART) are refused as config pins.
 | Panel RESET / BUSY (high = ready) | 17 / 16 |
 | Button (to ground: inverted, pull-up) | 11 |
 | Buzzer (TIMER0 IO4) | 7 |
+| SPI flash MISO / MOSI / CS / SCK (JEDEC 5E 60 14, 1 MiB) | 0 / 1 / 2 / 3 |
 | Log UART TX, 115200 8N1 (pad `PIO7_TX`) | 5 |
 | ISP UART RX (pad `PIO6_RX`), BOOT | 6, 4 |
 

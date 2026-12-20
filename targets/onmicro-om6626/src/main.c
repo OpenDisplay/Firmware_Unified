@@ -38,7 +38,9 @@ int main(void)
     od_om66_display_init();
     od_om66_button_init();
     od_om66_buzzer_init();
+    od_om66_imgstore_mount();
     od_om66_display_request_boot();
+    od_om66_action_reload(true);
 
     od_om66_mac(mac);
     od_log_info("address %02X:%02X:%02X:%02X:%02X:%02X", mac[5], mac[4], mac[3], mac[2], mac[1],
@@ -59,6 +61,7 @@ int main(void)
 #ifdef OD_OM66_OTA
         if (om_ota_active()) continue;
 #endif
+        od_om66_action_service();
         od_om66_display_service();
         od_om66_sleep_service(od_hal_uptime_ms());
     }

@@ -44,3 +44,16 @@ buzzer:
     enable_pin: 0xff
     flags: 0x00
     duty_percent: 0
+flash_config:
+  - instance_number: 0
+    flash_ic_type: 0
+    bus_instance: 0xff
+    flags: 0x01   # NOR image store: the 1 MiB SPI flash (JEDEC 5E 60 14)
+    mosi_pin: 1
+    sck_pin: 3
+    cs_pin: 2
+    power_pin: 0xff
+    power_active: 1
+    miso_pin: 0
+    wp_pin: 0xff
+    hold_pin: 0xff
