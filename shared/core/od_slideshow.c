@@ -603,6 +603,10 @@ void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
             if (s_depth != 0u && s_cursor == s_history[s_depth - 1u]) {
                 --s_depth;
             }
+        } else {
+            /* Legacy history records transitions away from the cursor; with no legacy cursor
+             * there are none, and retained validation refuses history without one. */
+            s_depth = 0u;
         }
         s_qualified_depth = s_depth;
         if (known && glass.ref.slot == s_cursor) {
