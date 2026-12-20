@@ -146,11 +146,13 @@ bool wired(uint8_t pin)
     return pin != 0u && pin != OD_PIN_UNUSED;
 }
 
-bool gpio_usable(uint8_t pin, bool output)
+bool gpio_usable(uint8_t pin, bool output, const char *role = nullptr)
 {
-    return pin < GPIO_NUM_MAX &&
-           (output ? GPIO_IS_VALID_OUTPUT_GPIO(pin) : GPIO_IS_VALID_GPIO(pin)) &&
-           !esp_gpio_is_reserved(UINT64_C(1) << pin);
+    const bool valid = pin < GPIO_NUM_MAX &&
+                       (output ? GPIO_IS_VALID_OUTPUT_GPIO(pin) : GPIO_IS_VALID_GPIO(pin));
+    if (valid && !esp_gpio_is_reserved(UINT64_C(1) << pin)) return true;
+    if (role) od_log_warn("SD reload: %s GPIO %u %s", role, pin, valid ? "reserved" : "invalid");
+    return false;
 }
 
 bool panel_pin(const DisplayConfig &d, uint8_t pin)
@@ -169,8 +171,17 @@ bool shares_panel(const FlashConfig &sd, const DisplayConfig &d)
 
 bool socket_usable(const FlashConfig &sd)
 {
-    if (globalConfig.display_count == 0u || !shares_panel(sd, globalConfig.displays[0]) ||
-        od_controller_esp()->cls == OD_CTRL_CLASS_PARALLEL) {
+    if (globalConfig.display_count == 0u) {
+        od_log_warn("SD reload: no display");
+        return false;
+    }
+    if (!shares_panel(sd, globalConfig.displays[0])) {
+        od_log_warn("SD reload: SCK/MOSI GPIO %u/%u differ from panel CLK/DATA %u/%u",
+                    sd.sck_pin, sd.mosi_pin, globalConfig.displays[0].clk_pin, globalConfig.displays[0].data_pin);
+        return false;
+    }
+    if (od_controller_esp()->cls == OD_CTRL_CLASS_PARALLEL) {
+        od_log_warn("SD reload: parallel panel");
         return false;
     }
     const uint8_t pins[] = {sd.sck_pin, sd.mosi_pin, sd.miso_pin, sd.cs_pin,
@@ -180,25 +191,33 @@ bool socket_usable(const FlashConfig &sd)
         if (!wired(pin)) continue;
 #ifdef CONFIG_SPIRAM_MODE_OCT
         // Octal PSRAM uses GPIO33–37 even when the flash is quad SPI.
-        if (pin >= 33u && pin <= 37u) return false;
+        if (pin >= 33u && pin <= 37u) {
+            od_log_warn("SD reload: GPIO %u used by octal PSRAM", pin);
+            return false;
+        }
 #endif
         const bool input_only_ok = pin == sd.card_detect_pin && (sd.flags & OD_FLASH_FLAG_CD_EXT_PULL);
-        if (!gpio_usable(pin, !input_only_ok)) return false;
+        if (!gpio_usable(pin, !input_only_ok, "socket")) return false;
         const uint64_t bit = UINT64_C(1) << pin;
-        if ((seen & bit) != 0u) return false;
+        if ((seen & bit) != 0u) {
+            od_log_warn("SD reload: duplicate socket GPIO %u", pin);
+            return false;
+        }
         seen |= bit;
     }
-    const auto socket_uses = [seen](uint8_t pin) {
-        return pin < GPIO_NUM_MAX && (seen & (UINT64_C(1) << pin)) != 0u;
+    const auto conflicts = [seen](uint8_t pin, const char *role) {
+        if (pin >= GPIO_NUM_MAX || (seen & (UINT64_C(1) << pin)) == 0u) return false;
+        od_log_warn("SD reload: GPIO %u conflicts with %s", pin, role);
+        return true;
     };
 
     const auto &sys = globalConfig.system_config;
     const auto &ctrl = *od_controller_esp();
     const uint8_t rails[] = {sys.pwr_pin, sys.pwr_pin_2, sys.pwr_pin_3, ctrl.en_pin, ctrl.ite_en_pin};
     for (uint8_t pin : rails) {
-        if (socket_uses(pin)) return false;
+        if (conflicts(pin, "rail")) return false;
     }
-    if (ctrl.cls == OD_CTRL_CLASS_IT8951 && ctrl.miso_pin != sd.miso_pin && socket_uses(ctrl.miso_pin)) {
+    if (ctrl.cls == OD_CTRL_CLASS_IT8951 && ctrl.miso_pin != sd.miso_pin && conflicts(ctrl.miso_pin, "IT8951 MISO")) {
         return false;
     }
 
@@ -207,31 +226,31 @@ bool socket_usable(const FlashConfig &sd)
         const uint8_t controls[] = {d.cs_pin, d.cs_pin_2, d.reset_pin, d.busy_pin, d.aux_pin_1,
                                     d.aux_pin_2, d.aux_pin_3, d.aux_pin_4, d.aux_pin_5, d.aux_pin_6};
         for (uint8_t pin : controls) {
-            if (socket_uses(pin)) return false;
+            if (conflicts(pin, "panel control")) return false;
         }
         // The reTerminal E1003 uses the SD MISO line as the panel D/C pin.
-        if (d.dc_pin != sd.miso_pin && socket_uses(d.dc_pin)) return false;
+        if (d.dc_pin != sd.miso_pin && conflicts(d.dc_pin, "panel DC")) return false;
         const bool shared_bus = shares_panel(sd, d);
-        if (!shared_bus && (socket_uses(d.clk_pin) || socket_uses(d.data_pin))) {
+        if (!shared_bus && (conflicts(d.clk_pin, "panel bus") || conflicts(d.data_pin, "panel bus"))) {
             return false;
         }
         if (shared_bus &&
-            ((d.cs_pin != OD_PIN_UNUSED && !gpio_usable(d.cs_pin, true)) ||
-             (d.cs_pin_2 != OD_PIN_UNUSED && !gpio_usable(d.cs_pin_2, true)))) {
+            ((d.cs_pin != OD_PIN_UNUSED && !gpio_usable(d.cs_pin, true, "panel CS")) ||
+             (d.cs_pin_2 != OD_PIN_UNUSED && !gpio_usable(d.cs_pin_2, true, "panel CS")))) {
             return false;
         }
     }
 
     for (uint8_t i = 0; i < globalConfig.led_count; ++i) {
         const auto &led = globalConfig.leds[i];
-        if (socket_uses(led.led_1_r) || socket_uses(led.led_2_g) ||
-            socket_uses(led.led_3_b) || socket_uses(led.led_4)) return false;
+        if (conflicts(led.led_1_r, "LED") || conflicts(led.led_2_g, "LED") ||
+            conflicts(led.led_3_b, "LED") || conflicts(led.led_4, "LED")) return false;
     }
     for (uint8_t i = 0; i < globalConfig.binary_input_count; ++i) {
         const auto &input = globalConfig.binary_inputs[i];
         if (input.button_data_byte_index > 10u) continue;
         if (input.input_type == BINARY_INPUT_TYPE_ADC_LADDER) {
-            if (socket_uses(input.input_pin_1)) return false;
+            if (conflicts(input.input_pin_1, "ADC ladder")) return false;
             continue;
         }
         if (input.input_type != OD_INPUT_TYPE_BUTTON) continue;
@@ -239,33 +258,33 @@ bool socket_usable(const FlashConfig &sd)
                                    input.input_pin_5, input.input_pin_6, input.input_pin_7, input.input_pin_8};
         for (uint8_t j = 0; j < sizeof buttons; ++j) {
             if (input.pins_used != 0u && (input.pins_used & (1u << j)) == 0u) continue;
-            if (socket_uses(buttons[j])) return false;
+            if (conflicts(buttons[j], "button")) return false;
         }
     }
     for (uint8_t i = 0; i < globalConfig.passive_buzzer_count; ++i) {
         const auto &buzzer = globalConfig.passive_buzzers[i];
-        if (socket_uses(buzzer.drive_pin) || socket_uses(buzzer.enable_pin)) return false;
+        if (conflicts(buzzer.drive_pin, "buzzer") || conflicts(buzzer.enable_pin, "buzzer")) return false;
     }
     for (uint8_t i = 0; i < globalConfig.touch_controller_count; ++i) {
         const auto &touch = globalConfig.touch_controllers[i];
         // Deep sleep drives reset and power-enable even for disabled controllers.
-        if (socket_uses(touch.rst_pin) || socket_uses(touch.enable_pin) ||
-            (touch.touch_ic_type == OD_TOUCH_IC_GT911 && socket_uses(touch.int_pin))) return false;
+        if (conflicts(touch.rst_pin, "touch") || conflicts(touch.enable_pin, "touch") ||
+            (touch.touch_ic_type == OD_TOUCH_IC_GT911 && conflicts(touch.int_pin, "touch"))) return false;
     }
     for (uint8_t i = 0; i < globalConfig.data_bus_count; ++i) {
         const auto &bus = globalConfig.data_buses[i];
-        if (dataBusUsable(bus) && (socket_uses(bus.pin_1) || socket_uses(bus.pin_2))) return false;
+        if (dataBusUsable(bus) && (conflicts(bus.pin_1, "I2C") || conflicts(bus.pin_2, "I2C"))) return false;
     }
 
     const auto &power = globalConfig.power_option;
-    if (socket_uses(power.battery_sense_pin) || socket_uses(power.battery_sense_enable_pin) ||
-        socket_uses(power.charge_enable_pin) || socket_uses(power.charge_state_pin)) return false;
+    if (conflicts(power.battery_sense_pin, "power") || conflicts(power.battery_sense_enable_pin, "power") ||
+        conflicts(power.charge_enable_pin, "power") || conflicts(power.charge_state_pin, "power")) return false;
 
-    if (socket_uses(kAxp2101EnablePin) || socket_uses(kAxp2101SdaPin) || socket_uses(kAxp2101SclPin)) {
-        // Panel power drives these pins whenever an AXP2101 is configured, even if probing fails.
-        for (uint8_t i = 0; i < globalConfig.sensor_count; ++i) {
-            if (globalConfig.sensors[i].sensor_type == OD_SENSOR_TYPE_AXP2101) return false;
-        }
+    // Panel power drives these pins whenever an AXP2101 is configured, even if probing fails.
+    for (uint8_t i = 0; i < globalConfig.sensor_count; ++i) {
+        if (globalConfig.sensors[i].sensor_type != OD_SENSOR_TYPE_AXP2101) continue;
+        if (conflicts(kAxp2101EnablePin, "AXP2101") || conflicts(kAxp2101SdaPin, "AXP2101") ||
+            conflicts(kAxp2101SclPin, "AXP2101")) return false;
     }
     return true;
 }
@@ -775,10 +794,14 @@ void hold_pin(uint8_t pin, bool high)
 
 void od_sd_esp_reload()
 {
-    if (s_mount != nullptr || s_panel_bus.claimed) return;
+    if (s_mount != nullptr || s_panel_bus.claimed) {
+        od_log_warn("SD reload: %s busy", s_mount != nullptr ? "mount" : "panel bus");
+        return;
+    }
     od_sd_esp_finish_panel();
 #if OD_SD_TRANSACTION_GUARD
     if (!disarm_guard_latch() || !od_sd_esp_lease_latch_release()) {
+        od_log_warn("SD reload: %s latch release failed", s_guard_latch_held ? "guard" : "lease");
         s_socket = nullptr;
         return;
     }
@@ -787,12 +810,26 @@ void od_sd_esp_reload()
     s_spi_ready = false;
     s_sample = s_stable = Detect::Unknown;
     const FlashConfig *selected;
-    if (!globalConfig.loaded ||
-        od_sd_record_select(globalConfig.flash_configs, globalConfig.flash_config_count, &selected) !=
-            OD_SD_RECORD_SELECTED ||
-        !socket_usable(*selected)) {
+    const auto result = od_sd_record_select(globalConfig.flash_configs, globalConfig.flash_config_count,
+                                            &selected);
+    if (result == OD_SD_RECORD_NONE) {
+        for (uint8_t i = 0; i < globalConfig.flash_config_count; ++i) {
+            const auto &sd = globalConfig.flash_configs[i];
+            if (sd.flash_ic_type != OD_FLASH_IC_SD_CARD) continue;
+            od_log_warn("SD reload: no qualifying record, flags %u mode %u SCK/MOSI/MISO/CS %u/%u/%u/%u power %u active %u",
+                        sd.flags, sd.mode, sd.sck_pin, sd.mosi_pin, sd.miso_pin, sd.cs_pin, sd.power_pin, sd.power_active);
+        }
         return;
     }
+    if (!globalConfig.loaded) {
+        od_log_warn("SD reload: config not loaded");
+        return;
+    }
+    if (result == OD_SD_RECORD_CONFLICT) {
+        od_log_warn("SD reload: conflicting SD records");
+        return;
+    }
+    if (!socket_usable(*selected)) return;
     s_socket = selected;
     idle_pins();
     gpio_hold_dis(static_cast<gpio_num_t>(s_socket->cs_pin));

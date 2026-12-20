@@ -1059,6 +1059,43 @@ bool loadConfig(uint8_t *data, uint32_t *len)
     return true;
 }
 
+static void legacy_commit(void)
+{
+    static uint8_t image[FRAME];
+    static uint8_t readback[FRAME];
+    od_store_slot_t slot;
+
+    board();
+    memset(image, 0xAA, sizeof image);
+    const uint32_t addr = od_imgstore_slot_address(od_store_status(), 0u);
+    enum { CORRUPT, READ_ERROR, SHORT, RETRY };
+    CASE("legacy commit: corrupt payload, failed read, short upload, then clean retry");
+    for (unsigned i = CORRUPT; i <= RETRY; ++i) {
+        dirty_erase_at = i == CORRUPT ? addr + OD_NOR_SECTOR_SIZE : 0u;
+        CHECK(od_flash_store_begin(0u, 296u, 152u, 1u, FRAME));
+        CHECK(od_store_write(image, i == SHORT ? FRAME - 1u : FRAME));
+        if (i == CORRUPT) {
+            CHECK(mod_mem[dirty_erase_at] == 0u);
+        }
+        mod_fail_reads = i == READ_ERROR;
+        const unsigned before = writes;
+        CHECK(od_flash_store_finish() == (i == RETRY));
+        CHECK(i == RETRY || writes == before);
+        mod_fail_reads = false;
+        CHECK(!od_store_storing() && !od_flash_store_awake() && mod_dpd && !mod_open);
+        CHECK(module_mount(IDENTITY, FRAME));
+        od_flash_store_wake();
+        CHECK(od_store_slot(0u, &slot));
+        CHECK(slot.state == (i == RETRY ? OD_SLOT_VALID : OD_SLOT_FREE));
+        if (i == RETRY) {
+            CHECK(od_store_read(0u, 0u, readback, FRAME));
+            CHECK(memcmp(readback, image, FRAME) == 0);
+        }
+        od_flash_store_sleep();
+    }
+    CHECK(slot.digest == od_imgstore_crc32(0u, image, FRAME));
+}
+
 static void preset_upgrade(uint8_t board_type)
 {
     od_store_inventory_snapshot_t m, c;
@@ -1119,6 +1156,7 @@ static void preset_upgrade(uint8_t board_type)
 
 int main(void)
 {
+    legacy_commit();
     preset_upgrade(1u);
     preset_upgrade(11u);
     offers();

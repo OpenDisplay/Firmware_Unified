@@ -127,14 +127,14 @@ int gpio_get_level(gpio_num_t pin)
 
 uint64_t esp_gpio_reserve(uint64_t mask)
 {
-    const uint64_t old = reserved & mask;
+    const uint64_t old = reserved;
     reserved |= mask;
     return old;
 }
 
 uint64_t esp_gpio_revoke(uint64_t mask)
 {
-    const uint64_t old = reserved & mask;
+    const uint64_t old = reserved;
     reserved &= ~mask;
     return old;
 }
@@ -260,4 +260,10 @@ int main(int argc, char **argv)
     pins[detect].level = 0;
     assert(!od_sd_guard_latch_current(rearmed));
     assert(od_sd_guard_latch_disarm());
+
+    const uint64_t unrelated = UINT64_C(1) << 19;
+    reserved = unrelated;
+    assert(od_sd_guard_latch_arm(socket, generation));
+    assert(reserved == (unrelated | detect_bit));
+    assert(od_sd_guard_latch_disarm() && reserved == unrelated);
 }

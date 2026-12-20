@@ -65,6 +65,8 @@ uint8_t rail_off_pin;
 bool config_clear_fails;
 unsigned config_clear_calls;
 unsigned config_save_calls;
+uint8_t saved_config[OD_CONFIG_MAX_SIZE];
+uint32_t saved_len;
 uint8_t config_save_error;
 uint64_t reserved_gpio;
 spi_device_handle_t sd_device;
@@ -124,6 +126,7 @@ void expect_shutdown(std::initializer_list<ShutdownStep> steps)
 sdmmc_host_t disk_host;
 bool command_error;
 bool guard_expected, guard_pin_available, latch_armed, latch_arm_fails;
+uint8_t latch_pin;
 bool latch_disarm_fails, latch_disarm_attempted, power_cut_discard;
 bool equal_cid, cid_read_fails, remove_after_cid, swap_after_write;
 bool swap_during_retry, remove_during_retry, dirty_cleanup;
@@ -207,6 +210,7 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
     fake_esp32_input_level = 0;
     config_save_calls = 0u;
+    saved_len = 0u;
     config_save_error = OD_ERR_CONFIG_WRITE_FAILED;
 #if OD_SD_TRANSACTION_GUARD
     CHECK(!latch_armed);
@@ -1005,6 +1009,44 @@ void guard_lease()
     CHECK(od_sd_esp_lease_latch_current() && od_sd_esp_lease_latch_release());
 }
 
+void guard_reload()
+{
+    setup();
+    globalConfig.displays[0].reset_pin = 12;
+    od_sd_esp_reload();
+    reserved_gpio = UINT64_C(1) << 19;
+    CHECK(od_sd_esp_lease_latch_arm());
+    CHECK(od_sd_esp_mount(false) != nullptr);
+    CHECK(od_sd_esp_finish());
+
+    const uint8_t timer[] = {0, 0xB2, 10, 0, 10, OD_TRIG_TIMER, 1, 0, 1, 1,
+                             OD_ACTION_EFF_DISPLAY_SHUFFLE, 0, 0, 0};
+    uint8_t config[5 + sizeof(DisplayConfig) + 2 + sizeof reterminal_sd + sizeof timer + 2] =
+        {0, 0, 1, 0, 0x20};
+    std::memcpy(config + 5, &globalConfig.displays[0], sizeof(DisplayConfig));
+    constexpr size_t flash = 5 + sizeof(DisplayConfig);
+    config[flash + 1] = 0x2B;
+    std::memcpy(config + flash + 2, reterminal_sd, sizeof reterminal_sd);
+    std::memcpy(config + flash + 2 + sizeof reterminal_sd, timer, sizeof timer);
+    const auto crc = od_config_tlv_crc16(od_span_make(config, sizeof config - 2));
+    config[sizeof config - 2] = static_cast<uint8_t>(crc);
+    config[sizeof config - 1] = static_cast<uint8_t>(crc >> 8);
+    CHECK(saveConfig(config, sizeof config) && loadGlobalConfig());
+    CHECK(!latch_armed && reserved_gpio == (UINT64_C(1) << 19));
+    bool absent = true;
+    CHECK(od_sd_esp_mount(false, &absent) != nullptr && !absent && card_inits == 2u);
+    CHECK(od_sd_esp_finish());
+    const auto before_panel = cmd0s;
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s_at_panel_open == before_panel + 2u && fake_esp32_pin_level(16) == 1);
+    epdSessionForceOff();
+
+    reserved_gpio |= UINT64_C(1) << 15;
+    CHECK(loadGlobalConfig());
+    CHECK(od_sd_esp_mount(false, &absent) == nullptr && !absent);
+    CHECK(!od_sd_esp_guard_available());
+}
+
 void guard_lifecycle()
 {
     mount_guarded();
@@ -1697,6 +1739,8 @@ bool od_sd_guard_latch_arm(const FlashConfig &socket, uint32_t &generation)
     if (latch_arm_fails || socket.card_detect_pin == OD_PIN_UNUSED || socket.card_detect_pin == 0u) {
         return false;
     }
+    latch_pin = socket.card_detect_pin;
+    reserved_gpio |= UINT64_C(1) << latch_pin;
     generation = ++latch_generation;
     latch_disarm_attempted = false;
     latch_armed = true;
@@ -1713,6 +1757,7 @@ bool od_sd_guard_latch_disarm()
     if (latch_armed) {
         latch_disarm_attempted = true;
         if (latch_disarm_fails) return false;
+        reserved_gpio &= ~(UINT64_C(1) << latch_pin);
         latch_armed = false;
         ++latch_disarms;
     }
@@ -1984,13 +2029,17 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "guard_mark_errors") == 0) guard_mark_errors();
     else if (std::strcmp(argv[1], "guard_disk_errors") == 0) guard_disk_errors();
     else if (std::strcmp(argv[1], "guard_lifecycle") == 0) guard_lifecycle();
+    else if (std::strcmp(argv[1], "guard_reload") == 0) guard_reload();
     else if (std::strcmp(argv[1], "guard_lease") == 0) guard_lease();
 #endif
     else CHECK(false);
 }
 
-enum od_config_store_result od_cfg_policy_save(void *, uint32_t, const uint8_t *, uint32_t)
+enum od_config_store_result od_cfg_policy_save(void *, uint32_t, const uint8_t *data, uint32_t len)
 {
+    CHECK(len <= sizeof saved_config);
+    std::memcpy(saved_config, data, len);
+    saved_len = len;
     ++config_save_calls;
     return OD_CONFIG_STORE_OK;
 }
@@ -2007,10 +2056,14 @@ enum od_config_store_result od_cfg_policy_clear_store(void)
     return config_clear_fails ? OD_CONFIG_STORE_IO : OD_CONFIG_STORE_OK;
 }
 int od_cfg_index_build(void) { return 0; }
-enum od_config_store_result od_config_store_load(uint8_t *, uint32_t *)
+enum od_config_store_result od_config_store_load(uint8_t *data, uint32_t *len)
 {
     ++config_reads;
-    return OD_CONFIG_STORE_EMPTY;
+    if (!saved_len) return OD_CONFIG_STORE_EMPTY;
+    CHECK(*len >= saved_len);
+    std::memcpy(data, saved_config, saved_len);
+    *len = saved_len;
+    return OD_CONFIG_STORE_OK;
 }
 void od_controller_esp_reload() {}
 void od_action_reload(uint32_t) {}
