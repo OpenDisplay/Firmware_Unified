@@ -15,8 +15,7 @@ FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive config_drive_candida
 
 fuzz_all() {
     local dir="$BUILD_ROOT/fuzz" cpus limit="${OD_CHECK_FUZZ_JOBS-6}"
-    local t corpus run pid rc interrupted=0 monitor=0 next=0 first=0
-    local -a pids=() failures=()
+    local t pid rc=0 interrupted=0
     case "$limit" in
         [1-6]) ;;
         *) echo "OD_CHECK_FUZZ_JOBS must be an integer from 1 through 6"; return 1 ;;
@@ -34,73 +33,20 @@ fuzz_all() {
             return 1
         fi
     done
-    run=$(mktemp -d "$dir/run.XXXXXX") || return 1
-    for t in "${FUZZ_TARGETS[@]}"; do
-        mkdir -p "$run/$t" "$dir/new-corpus/$t" || return 1
-    done
-
-    # Give each background job its own process group so cancellation reaches its children.
-    # Record the signal and clean up after the launch has saved the PID.
-    [[ $- == *m* ]] && monitor=1
+    # Forward cancellation even when only the check.sh process receives the signal.
     trap 'interrupted=129' HUP
     trap 'interrupted=130' INT
     trap 'interrupted=143' TERM
-    while (( next < ${#FUZZ_TARGETS[@]} && !interrupted )); do
-        set -m
-        while (( next - first < limit && next < ${#FUZZ_TARGETS[@]} && !interrupted )); do
-            t=${FUZZ_TARGETS[next]}
-            corpus="$t"
-            if [[ "$t" == config_drive_candidates ]]; then
-                corpus=config_drive
-            fi
-            (
-                cd "$run/$t" || exit 1
-                export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
-                exec "$dir/fuzz/od_fuzz_$t" -max_total_time="$FUZZ_TIME" -runs=2000000 \
-                    -print_final_stats=1 "$dir/new-corpus/$t" "$REPO/tests/fuzz/corpus/$corpus"
-            ) >"$run/$t/output.log" 2>&1 &
-            pids[next]=$!
-            next=$((next + 1))
-        done
-        # The process groups persist with monitor mode off. Keep it off while waiting by PID.
-        set +m
-        while (( first < next && !interrupted )); do
-            t=${FUZZ_TARGETS[first]}
-            rc=0
-            # A stopped job still owns its slot and must remain available for cancellation.
-            wait -f "${pids[first]}" || rc=$?
-            if (( interrupted )); then
-                break
-            fi
-            unset 'pids[first]'
-            echo "--- $t (${FUZZ_TIME}s)"
-            cat "$run/$t/output.log"
-            if (( rc == 0 )); then
-                echo "    new inputs (not committed): $(find "$dir/new-corpus/$t" -type f | wc -l)"
-            else
-                failures+=("$t exited $rc ($run/$t/output.log)")
-            fi
-            first=$((first + 1))
-        done
-    done
-    if (( interrupted )); then
-        for pid in "${pids[@]}"; do
-            kill -KILL -- "-$pid" 2>/dev/null || true
-        done
-        for pid in "${pids[@]}"; do
-            wait -f "$pid" 2>/dev/null || true
-        done
+    python3 "$(dirname "${BASH_SOURCE[0]}")/check_fuzz_jobs.py" "$dir" "$FUZZ_TIME" "$limit" "${FUZZ_TARGETS[@]}" &
+    pid=$!
+    if (( !interrupted )); then
+        wait "$pid" || rc=$?
     fi
-    if (( monitor )); then
-        set -m
-    fi
-    trap - HUP INT TERM
     if (( interrupted )); then
-        echo "fuzz jobs interrupted (logs under $run)"
+        kill -TERM "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
         exit "$interrupted"
     fi
-    if (( ${#failures[@]} )); then
-        printf '%s\n' "${failures[@]}"
-        return 1
-    fi
+    trap - HUP INT TERM
+    return "$rc"
 }
