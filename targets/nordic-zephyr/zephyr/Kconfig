@@ -42,6 +42,14 @@ config OD_CARRIER_NOR
 	  the loaded config names the EN04 (Seeed type 1) or, with
 	  OD_NORDIC_STORE_QUALIFIED, the 7.3-inch Color Kit (Seeed type 11).
 
+config OD_MODULE_NOR_GPIO
+	bool "Use paced GPIO for the XIAO module flash instead of 8 MHz SPIM1"
+	depends on OD_PLATFORM_NRF52840
+
+config OD_CARRIER_NOR_GPIO
+	bool "Use paced GPIO for EN04 U5 data instead of 8 MHz SPIM1"
+	depends on OD_CARRIER_NOR
+
 config OD_NORDIC_STORE_REGISTRY
 	bool "Register the module and EN04 carrier flash as image stores"
 	depends on OD_CARRIER_NOR

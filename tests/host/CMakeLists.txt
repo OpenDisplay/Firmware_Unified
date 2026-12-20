@@ -995,6 +995,15 @@ foreach(OD_EPD_POLICY IN ITEMS NRF52840 NRF54L15 NRF54LM20A)
         COMMAND od_nordic_epd_policy_${OD_EPD_POLICY_LOWER}_test)
 endforeach()
 
+add_executable(od_nordic_flash_spi_test nordic_flash_spi_test.c
+    ../../targets/nordic-zephyr/src/od_board_common.c
+    ../../targets/nordic-zephyr/src/od_hal_spi.c)
+target_include_directories(od_nordic_flash_spi_test PRIVATE
+    fake_nordic_spim fake_zephyr ../../targets/nordic-zephyr/src ../../shared/hal)
+target_compile_definitions(od_nordic_flash_spi_test PRIVATE
+    OD_FLASH_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1 CONFIG_OD_CARRIER_NOR=1)
+add_test(NAME nordic_flash_spi COMMAND od_nordic_flash_spi_test)
+
 # Production SPIM backend over deterministic nrfx/IRQ/semaphore fakes. Build all three compile-time
 # instance selections, plus the strict qualification variant that has no bit-bang references.
 function(add_nordic_epd_spim_test suffix platform_define)
