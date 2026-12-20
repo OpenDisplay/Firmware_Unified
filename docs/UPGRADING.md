@@ -77,6 +77,22 @@ previous image again.
 
 Versions must increase from release to release (no target enforces it today).
 
+## Stored images on BG22 and nRF52840: lost when moving from 3.4.x
+
+Images saved in the external flash store by 3.4.x or older do not survive the update to the
+slideshow firmware on BG22 and nRF52840. The store layout changed (superblock version 2, and a
+check of the full frame identity), and this firmware does not read the old one.
+
+- **BG22, and nRF52840 on the Adafruit-only layout:** the store is reformatted on the first
+  boot after the update. Every saved image is erased.
+- **nRF52840 with MCUboot (the release layout):** the old store stays on the flash but is
+  reported as incompatible and not mounted. It holds no usable images until an owner
+  initializes it, which erases it.
+- **BG22:** the store now holds at most 8 slots (32 before).
+
+Keep the source images and upload them again after the update. ESP32 RAW and SD stores are
+not affected.
+
 ## ESP32 (all boards)
 
 ### From `Firmware` 2.x (Arduino): fresh install
