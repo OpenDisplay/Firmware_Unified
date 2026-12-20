@@ -566,7 +566,7 @@ cleanup:
     if (!ok) {
         if (!current_card()) discard_card(true);
         else if (od_cardstore_storing()) od_cardstore_abort();
-        else close_card();
+        else if (s_access == 0u) close_card();
     }
     return ok;
 }
@@ -624,8 +624,13 @@ bool od_cardstore_finish(uint32_t *digest_out)
 void od_cardstore_abort()
 {
     if (!od_cardstore_storing()) return;
-    if (abort_upload()) close_card();
-    else discard_card(true);
+    // A still-proven card stays mounted for a holder's wake, as in od_cardstore_sleep(): its
+    // qualified write lease then reports the failure instead of a lost medium.
+    if (abort_upload()) {
+        if (s_access == 0u) close_card();
+    } else {
+        discard_card(true);
+    }
 }
 
 bool od_cardstore_upload_lost(uint32_t now)
