@@ -1149,6 +1149,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check_fuzz_jobs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_check_fuzz_jobs.py)
     if(OD_PRESET_YAML EQUAL 0)
         add_test(NAME ci_triggers COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_ci_triggers.py)
+        set_tests_properties(ci_triggers PROPERTIES LABELS compiler_independent)
         add_test(NAME sticky_panel_candidates
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_LIST_DIR}/../presets/test_simple_config.py --sticky-draw
@@ -2006,6 +2007,12 @@ add_test(NAME vectors_schema_fixtures
          COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_LIST_DIR}/vectors_schema_test.py)
 
+# GCC runs the scripts that do not consume a host binary. sticky_panel_candidates and
+# the storage downgrade tests drive compiled fixtures, so every compiler must run them.
+set_tests_properties(check_fuzz_jobs lut_vectors_fresh refresh_modes_fresh vectors_schema
+                     bench_dispatch_gate nfc_read_tool vectors_schema_fixtures
+                     PROPERTIES LABELS compiler_independent)
+
 # Nordic config pin bytes are a wire contract and deliberately differ by
 # platform: nRF52840 uses absolute port*32+pin values, while nRF54 uses the
 # compact packed form. Keep the pure decoder checked without a Zephyr build.
@@ -2059,6 +2066,7 @@ if(Python3_FOUND AND EXISTS ${OD_REPLAY_SCRIPT})
     if(OD_PYOD_IMPORT EQUAL 0)
         add_test(NAME replay_vectors
                  COMMAND ${Python3_EXECUTABLE} ${OD_REPLAY_SCRIPT} ${OD_VECTORS_DIR})
+        set_tests_properties(replay_vectors PROPERTIES LABELS compiler_independent)
         # The runner exits non-zero on failure and prints SKIP lines for vectors it cannot
         # express against the host API; those are not failures. It also exits non-zero on an
         # empty corpus — a runner that is green because it found nothing is the exact
