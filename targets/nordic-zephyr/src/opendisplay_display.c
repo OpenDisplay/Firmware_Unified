@@ -871,7 +871,10 @@ bool od_display_from_slot_arm(uint8_t index)
   const uint32_t generation = od_config_store_generation();
   bool valid;
 
-  if (s_spi_raw_open || d == NULL || xfer_app_busy() || od_display_needs_migration()) {
+  /* Any transfer, a qualified STORE upload included, holds the flash: the wake/sleep below would
+   * power it down under the upload. */
+  if (s_spi_raw_open || d == NULL || od_xfer_active() || xfer_app_busy() ||
+      od_display_needs_migration()) {
     return false;
   }
   od_flash_store_wake();

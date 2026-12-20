@@ -1198,6 +1198,17 @@ int main(int argc, char **argv)
 #endif
 
 #if OD_TEST_NORDIC
+#if OD_CAP_STORE_WRITE
+    CASE("a slot draw during a bound store upload is refused and leaves the flash awake");
+    const od_color_geometry_t no_geometry = { 0 };
+    od_flash_store_wake();
+    od_xfer_adopt_store(&rp, &no_geometry, false, false);
+    CHECK(s_awake && !od_display_from_slot_arm(5u) && s_awake);
+    od_xfer_reset();
+    od_flash_store_sleep();
+    CHECK(!s_awake);
+#endif
+
     CASE("DISPLAY waits for the queued reply before drawing");
     const unsigned reads_before_draw = s_payload_reads;
     const unsigned starts_before_draw = s_panel_starts;
