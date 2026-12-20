@@ -445,7 +445,20 @@ bool od_cardstore_before_unmount()
 
 void od_cardstore_reload(const DisplayConfig *display, uint32_t frame_size, bool)
 {
+#if OD_STORE_ORDERED_NAV
+    uint8_t previous[sizeof s_expected];
+    std::memcpy(previous, s_expected, sizeof previous);
+    const uint32_t previous_size = s_size;
+#endif
     s_size = od_odf_build(display, 0u, od_mut_span_make(s_expected, sizeof s_expected)) ? frame_size : 0u;
+#if OD_STORE_ORDERED_NAV
+    // Socket changes retire their own proof. A cache rescan alone preserves ordered navigation.
+    if (!od_slideshow_legacy_mode() && s_size != 0u && s_size == previous_size &&
+        std::memcmp(previous, s_expected, sizeof previous) == 0 && s_changes == od_sd_esp_card_changes()) {
+        s_cache_valid = false;
+        return;
+    }
+#endif
     // The detect counter starts at boot, and a FAT volume serial cannot prove continuity.
     invalidate();
 }

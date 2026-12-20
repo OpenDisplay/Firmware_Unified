@@ -628,6 +628,9 @@ void od_store_qualified_esp_reload(const FlashConfig *socket)
     const bool selected = socket != nullptr;
     if (selected != s_socket_selected ||
         (selected && std::memcmp(socket, &s_socket, sizeof s_socket) != 0)) {
+#if OD_STORE_ORDERED_NAV
+        od_store_display_invalidate(OD_STORE_ESP_SOCKET_ID, s_locations[kCard].cached.proof);
+#endif
         retire(kCard);
     }
     s_socket_selected = selected;
