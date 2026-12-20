@@ -226,7 +226,7 @@ static void bus_delay_ms(uint32_t ms)
             od_om66_feed_watchdog();
             evt_schedule();
             od_om66_buzzer_service();
-            od_hal_delay_us(s * 1000u);
+            od_om66_sleep_wait_ms(s);
             left -= s;
         }
         ms -= step;

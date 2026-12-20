@@ -6,7 +6,8 @@
  * (32 kHz clock on, RAM kept, woken by the PMU timer or a wake pin) or just gates the CPU clock.
  *
  * Kept deliberately narrow for now:
- *   - only while no central is connected; a connection keeps the loop spinning as before;
+ *   - with a central connected, only when nothing is queued in either direction; the stack then
+ *     wakes the chip for each connection event (OD_OM66_CONN_IDLE);
  *   - never during an OTA, a panel job, claim mode, or with a button held;
  *   - light sleep only after OD_OM66_SLEEP_GRACE_MS of uptime, so a power cycle always gives
  *     a fully awake window in which a bad build can be replaced over BLE. That window also
@@ -22,6 +23,7 @@
 #include "od_om66_target.h"
 
 #include "od_claim_mode.h"
+#include "od_hal_time.h"
 
 #include "evt.h"
 #include "evt_timer.h"
@@ -35,6 +37,11 @@
  * about 0.5 mA idle instead of about 25 uA on the SlideTag. */
 #ifndef OD_OM66_LIGHT_SLEEP
 #define OD_OM66_LIGHT_SLEEP 1
+#endif
+/* With a central connected and nothing queued either way: 0 keeps the loop spinning, 1 gates the
+ * CPU clock until the next interrupt, 2 also allows light sleep between connection events. */
+#ifndef OD_OM66_CONN_IDLE
+#define OD_OM66_CONN_IDLE 2
 #endif
 #ifndef OD_OM66_SLEEP_GRACE_MS
 #define OD_OM66_SLEEP_GRACE_MS 30000u
@@ -69,9 +76,59 @@ void od_om66_sleep_init(void)
     tick_every(OD_OM66_IDLE_TICK_MS);
 }
 
+/* The cycle counter that times od_hal_delay_us lives in the core, which a sleep powers down. */
+static void cyccnt_restore(void)
+{
+    if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u) {
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        DWT->CYCCNT = 0u;
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    }
+}
+
+static evt_timer_t s_wait;
+
+/* A wait inside a panel pass (BUSY polls, settle delays): the panel needs nothing from the CPU
+ * meanwhile, and a refresh is 30 s of them. The pins hold their levels through a light sleep,
+ * the BLE stack wakes itself for its events and the caller runs them after each slice. Short
+ * waits, and any with a tone playing (its PWM timer stops in sleep), stay a timed loop. With a
+ * central connected, or inside the boot grace, only the CPU clock is gated. */
+void od_om66_sleep_wait_ms(uint32_t ms)
+{
+    const uint32_t start = od_hal_uptime_ms();
+
+    if (ms < 5u || od_om66_buzzer_running()) {
+        od_hal_delay_us(ms * 1000u);
+        return;
+    }
+    if (!evt_timer_set(&s_wait, ms, EVT_TIMER_ONE_SHOT, tick, NULL)) {
+        od_hal_delay_us(ms * 1000u);
+        return;
+    }
+    while ((uint32_t)(od_hal_uptime_ms() - start) < ms) {
+        pm_sleep_enable(OD_OM66_LIGHT_SLEEP && !od_om66_ble_connected() &&
+                        start >= OD_OM66_SLEEP_GRACE_MS && !od_claim_mode_active() &&
+                        !od_om66_button_any_pressed());
+        OM_CRITICAL_BEGIN();
+        if (evt_get_all() == 0u) {
+            pm_power_manage();
+        }
+        OM_CRITICAL_END();
+        cyccnt_restore();
+        evt_schedule();
+    }
+    evt_timer_del(&s_wait);
+    pm_sleep_enable(false);
+}
+
 void od_om66_sleep_service(uint32_t now_ms)
 {
-    if (od_om66_ble_connected() || !od_om66_ble_idle() || !od_om66_display_idle()) {
+    const bool connected = od_om66_ble_connected();
+
+    if (!od_om66_ble_idle() || !od_om66_display_idle()) {
+        return;
+    }
+    if (connected && OD_OM66_CONN_IDLE == 0) {
         return;
     }
 #ifdef OD_OM66_OTA
@@ -80,8 +137,9 @@ void od_om66_sleep_service(uint32_t now_ms)
     }
 #endif
     {
-        const bool sleep = OD_OM66_LIGHT_SLEEP && now_ms >= OD_OM66_SLEEP_GRACE_MS && !od_claim_mode_active() &&
-                           !od_om66_button_any_pressed();
+        const bool sleep = OD_OM66_LIGHT_SLEEP && now_ms >= OD_OM66_SLEEP_GRACE_MS &&
+                           !od_claim_mode_active() && !od_om66_button_any_pressed() &&
+                           (!connected || OD_OM66_CONN_IDLE == 2);
 
         pm_sleep_enable(sleep);
         tick_every(sleep ? OD_OM66_SLEEP_TICK_MS : OD_OM66_IDLE_TICK_MS);
@@ -93,11 +151,5 @@ void od_om66_sleep_service(uint32_t now_ms)
     }
     OM_CRITICAL_END();
 
-    /* The cycle counter that times od_hal_delay_us lives in the core, which a sleep powers
-     * down. */
-    if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u) {
-        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-        DWT->CYCCNT = 0u;
-        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-    }
+    cyccnt_restore();
 }

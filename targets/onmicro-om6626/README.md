@@ -32,6 +32,14 @@ Power: between advertising events the loop hands the wait to the SDK's power man
 about 0.5 mA with `-DOD_OM66_LIGHT_SLEEP=OFF`, which only gates the CPU clock. The SDK's 60 s
 calibration repair runs from the power manager; its reference temperature is re-taken after
 `drv_rf_init()` (`src/od_om66_ble.c`), or the first repair detunes the RF PLL.
+The same sleep covers the waits of a panel refresh (BUSY polls and settle delays,
+`od_om66_sleep_wait_ms`): about 3.2 mA through a refresh against 5.8 mA with a timed loop, the
+refresh takes as long. With a central connected and nothing queued the chip sleeps between
+connection events: about 0.12 mA against 2.8 mA (`-DOD_OM66_CONN_IDLE=1` only gates the CPU
+clock, `=0` keeps the loop spinning). Measured and rejected on this board: swapping advertising
+data on the running set (a start with no parameters; connects then fail), powering the
+instruction cache down in sleep (idle current rises, and starting an update resets the chip),
+and a shorter controller pre-wake time than the stack's 39 (26 hangs at start-up).
 
 ### Pins (SlideTag)
 

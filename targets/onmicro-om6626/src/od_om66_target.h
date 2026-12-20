@@ -49,6 +49,8 @@ bool od_om66_button_any_pressed(void);
  * each superloop pass. */
 void od_om66_sleep_init(void);
 void od_om66_sleep_service(uint32_t now_ms);
+/* A wait of `ms` inside a panel pass, slept through where the state allows. */
+void od_om66_sleep_wait_ms(uint32_t ms);
 /* The advert's dynamic area with the button bytes; NULL when no button is configured. */
 const uint8_t *od_om66_button_dynamic(void);
 
