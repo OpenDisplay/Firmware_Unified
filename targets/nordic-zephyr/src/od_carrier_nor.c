@@ -260,6 +260,11 @@ static void recovery_step(void)
 	}
 	/* Completion is still uncertain: the pins go, the rail stays until reboot. */
 	od_log_error("carrier nor: idle never confirmed; fault latched, rail held");
+	od_carrier_nor_bus_fault();
+}
+
+void od_carrier_nor_bus_fault(void)
+{
 	s_identity_valid = false;
 	bus_park();
 	s_state = OD_CARRIER_NOR_FAULTED;

@@ -2303,6 +2303,14 @@ bool od_imgstore_written_crc(uint32_t *crc_out)
 {
     return od_imgstore_ctx_written_crc(&s_store, crc_out);
 }
+
+bool od_imgstore_written_matches(void)
+{
+    uint32_t held;
+
+    return s_store.writer.active && s_store.writer.remaining == 0u &&
+           od_imgstore_written_crc(&held) && held == s_store.writer.crc;
+}
 #endif
 
 OD_IMGSTORE_CTX_API bool od_imgstore_ctx_read(od_imgstore_ctx_t *ctx, uint8_t index, uint32_t offset,

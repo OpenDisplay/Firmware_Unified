@@ -186,6 +186,12 @@ bool od_flash_store_begin(uint8_t slot, uint16_t w, uint16_t h, uint8_t scheme, 
 bool od_flash_store_finish(void)
 {
     uint32_t digest = 0u;
+#if OD_RAW_STORE_CONTEXTS
+    if (!od_imgstore_written_matches()) {
+        od_flash_store_abort();
+        return false;
+    }
+#endif
     const bool ok = od_store_finish(&digest);
 
     od_flash_store_sleep();
