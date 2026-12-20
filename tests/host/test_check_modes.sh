@@ -63,3 +63,17 @@ expect 2 --host-only
 grep -q '1 skipped' "$tmp/log"
 expect 2 --host-suite static
 expect 0 --host-suite gcc
+
+# The split and combined gates both let GCC run the compiler-independent scripts once.
+source <(sed -n '/^host_ctest() {/,/^}/p' "$repo/tools/check.sh")
+BUILD_ROOT="$tmp/build"
+ctest() { echo "$*"; }
+for dir in host-gcc host-clang host-asan-gcc; do
+    mkdir -p "$BUILD_ROOT/$dir"
+    touch "$BUILD_ROOT/$dir/CMakeCache.txt"
+    args=$(host_ctest "$BUILD_ROOT/$dir" --no-tests=error)
+    case "$dir" in
+        host-gcc) [[ "$args" == "--test-dir $BUILD_ROOT/$dir --no-tests=error" ]] ;;
+        *) [[ "$args" == "--test-dir $BUILD_ROOT/$dir -LE ^compiler_independent$ --no-tests=error" ]] ;;
+    esac
+done

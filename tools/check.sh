@@ -1267,6 +1267,9 @@ OD_PY_TOOL_TESTS='^(bench_dispatch_gate|nfc_read_tool)$'
 OD_PY_TOOL_MISSING=""
 host_ctest() {
     local dir="$1"; shift
+    if [[ "$dir" == "$BUILD_ROOT/host-clang" || "$dir" == "$BUILD_ROOT/host-asan-gcc" ]]; then
+        set -- -LE '^compiler_independent$' "$@"
+    fi
     local py
     py="$(sed -n 's/^_\{0,1\}Python3_EXECUTABLE:[A-Z]*=//p' "$dir/CMakeCache.txt" | head -1)"
     if [ -n "$py" ] && ! "$py" -c 'import yaml, cryptography' >/dev/null 2>&1; then
