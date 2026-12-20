@@ -173,6 +173,9 @@ target_compile_definitions(od_om66 PRIVATE ${OD_DEFS} ${SDK_DEFS})
 target_include_directories(od_om66 PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/src" ${OD_SHARED_INCLUDE_DIRS} ${SDK_INCLUDES})
 target_compile_options(od_om66 PRIVATE ${OM66_CFLAGS} -Wall)
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
+include("${OD_SHARED_DIR}/git_sha.cmake")
+od_build_id_source(od_om66)
 
 # ---- linker script: the SDK's, with one correction ----
 # The ROM BLE library ships code that must run from SRAM in sections named .ram_code.PM,

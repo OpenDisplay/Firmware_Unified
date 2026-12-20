@@ -18,6 +18,7 @@
 #include "od_hal_radio.h"
 #include "od_log.h"
 #include "od_sec2.h"
+#include "od_sec2_app.h"
 #include "od_span.h"
 #include "od_txq.h"
 
@@ -71,6 +72,7 @@ static struct {
     bool     notify_on;        /* the host enabled notifications on this link */
     bool     tx_in_flight;     /* one notification at a time, until OB_GATT_EVT_TX_COMPLETE */
     uint16_t tx_id;
+    uint16_t mtu;              /* negotiated ATT MTU of this link */
     bool     adv_on;
     bool     reboot_flag;      /* rebooted or reconfigured since a host last connected */
     bool     boost_req;
@@ -274,6 +276,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         s.adv_on = false;
         s.notify_on = false;
         s.tx_in_flight = false;
+        s.mtu = 23u;
         if (++s.epoch == 0u) {
             s.epoch = 1u;
         }
@@ -286,6 +289,12 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         s.notify_on = false;
         s.tx_in_flight = false;
         s.boost_req = true;
+        break;
+
+    case OB_GATT_EVT_MTU_EXCHANGED:
+        if (evt->gatt.conn_idx == s.conn) {
+            s.mtu = evt->gatt.mtu_exchanged.mtu;
+        }
         break;
 
     case OB_GATT_EVT_TX_COMPLETE:
@@ -389,7 +398,7 @@ static void drain_rx(void)
         od_reply_t rp;
         od_frame_outcome_t outcome;
 
-        if (od_config_read_active() || od_sec2_tx_active() || od_txq_depth() != 0u) {
+        if (od_config_read_active() || od_txq_depth() != 0u) {
             return;
         }
         rp.origin = OD_ORIGIN_BLE;
@@ -481,7 +490,7 @@ void od_om66_ble_loop(uint32_t now_ms)
 bool od_om66_ble_idle(void)
 {
     return s.rx_count == 0u && !s.closed_pending && !s.tx_in_flight && od_txq_depth() == 0u &&
-           !od_config_read_active() && !od_sec2_tx_active();
+           !od_config_read_active();
 }
 
 bool od_om66_ble_connected(void)
@@ -489,3 +498,20 @@ bool od_om66_ble_connected(void)
     return s.conn != NO_CONN;
 }
 
+
+/* ---- od_sec2_app link seam ---- */
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+    if (s.conn == NO_CONN || tag != s.epoch || !s.notify_on) {
+        return (struct od_sec2_link){ 0u, 0u, 0u };
+    }
+    return (struct od_sec2_link){ s.mtu, OD_BLE_MTU - 3u, OD_BLE_MTU - 3u };
+}
+
+void od_sec2_app_close(uint32_t tag)
+{
+    if (s.conn != NO_CONN && tag == s.epoch) {
+        (void)ob_gap_disconnect(s.conn, 0x13u);
+    }
+}

@@ -511,7 +511,7 @@ static bool boot_apply(void)
         return true;
     }
     od_om66_render_mark(true);
-    rc = od_display_boot(config(), od_sec2_app_security(), &bufs);
+    rc = od_display_boot(config(), &bufs);
     od_om66_render_mark(false);
     s_key_redraw = false;
     s_boot_applied = rc == OD_DISPLAY_OK;
