@@ -6,13 +6,22 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/tools"
 cp "$repo/tools/check-fuzz.sh" "$tmp/tools/"
-# Stub the command inside check(), keeping its pass/fail accounting intact.
-sed 's/if "\$@" >/if [ "$name" != "${FAIL_CHECK:-}" ] >/' "$repo/tools/check.sh" > "$tmp/tools/check.sh"
+# Run only the requested fixture, keeping check()'s pass/fail accounting intact.
+run_fixture() {
+    local label="$1"; shift
+    if [[ "$label" == "${REAL_CHECK:-}" ]]; then
+        "$@"
+    else
+        [[ "$label" != "${FAIL_CHECK:-}" ]]
+    fi
+}
+export -f run_fixture
+sed 's/if "\$@" >/if run_fixture "$name" "$@" >/' "$repo/tools/check.sh" > "$tmp/tools/check.sh"
 for tool in gcc clang python3 uv; do
     ln -s /bin/true "$tmp/tools/$tool"
 done
 export PATH="$tmp/tools:$PATH"
-unset TC32_DIR TELINK_SDK_DIR OM6626_SDK_DIR FAIL_CHECK
+unset TC32_DIR TELINK_SDK_DIR OM6626_SDK_DIR FAIL_CHECK REAL_CHECK
 
 expect() {
     local expected=$1 rc=0
@@ -34,6 +43,15 @@ grep -q 'host: telink image checker selftest' "$tmp/log"
 grep -q 'host: om6626 ISP flasher selftest' "$tmp/log"
 grep -q 'host: om6626 image checker selftest' "$tmp/log"
 FAIL_CHECK="host: telink image checker selftest" expect 1 --host-only
+
+# The PIPE rule ignores generated headers but must catch the same symbol in source.
+mkdir -p "$tmp/targets/example/build-debug"
+echo 'struct PipeWriteState;' > "$tmp/targets/example/build-debug/generated.h"
+REAL_CHECK="transfer: no target PIPE machine" expect 0 --host-suite static
+cp "$tmp/targets/example/build-debug/generated.h" "$tmp/targets/example/source.h"
+REAL_CHECK="transfer: no target PIPE machine" expect 1 --host-suite static
+grep -q 'targets/example/source.h:1:struct PipeWriteState' "$tmp/log"
+grep -q 'target-local PIPE state machine returned' "$tmp/log"
 
 # The CI jobs must cover every local host check exactly once.
 for suite in static gcc clang sanitizers; do

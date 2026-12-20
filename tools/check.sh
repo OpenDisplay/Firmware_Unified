@@ -363,21 +363,17 @@ absent_or_fail() {
 
 # PERMANENT. One rule over every target, mirroring the PIPE and NFC absence ratchets: a per-target
 # check cannot see a target that arrives without one.
-xfer_target_parser_absent() {
-    absent_or_fail "target-local direct/partial command policy returned; shared od_xfer owns it" \
-        '\b(handleDirectWrite(Start|Data|End)|handlePartialWriteStart|opendisplay_display_direct_write_(start|data|end|end_prepare|end_refresh))[[:space:]]*\(' \
-        targets
-}
-check "transfer: no target transfer parser" xfer_target_parser_absent
+check "transfer: no target transfer parser" absent_or_fail \
+    "target-local direct/partial command policy returned; shared od_xfer owns it" \
+    '\b(handleDirectWrite(Start|Data|End)|handlePartialWriteStart|opendisplay_display_direct_write_(start|data|end|end_prepare|end_refresh))[[:space:]]*\(' \
+    targets
 
 # The parser, pitch policy, repeat machine and cap are shared/core/od_buzzer.c's. Target adapters
 # may own PWM/tone timers and config lookup, but not a second interpretation of the melody bytes.
-buzzer_target_machine_absent() {
-    absent_or_fail "target-local buzzer melody policy returned; shared od_buzzer owns it" \
-        '\b(buzzer_(index_to_(hz|centihz)|fold_index|run(_step)?)|kBuzzer(CentiHzTable|MaxTotalMs|InterPatternGapMs|DurationUnitMs)|BUZZER_(MAX_TOTAL_MS|INTER_PATTERN_GAP_MS|DURATION_UNIT_MS)|BZ_(PHASE_(STEP|GAP)|PATTERN_ENTER|PATTERN_END|STEP))\b' \
-        targets
-}
-check "buzzer: one melody policy" buzzer_target_machine_absent
+check "buzzer: one melody policy" absent_or_fail \
+    "target-local buzzer melody policy returned; shared od_buzzer owns it" \
+    '\b(buzzer_(index_to_(hz|centihz)|fold_index|run(_step)?)|kBuzzer(CentiHzTable|MaxTotalMs|InterPatternGapMs|DurationUnitMs)|BUZZER_(MAX_TOTAL_MS|INTER_PATTERN_GAP_MS|DURATION_UNIT_MS)|BZ_(PHASE_(STEP|GAP)|PATTERN_ENTER|PATTERN_END|STEP))\b' \
+    targets
 
 # PERMANENT, and a product decision rather than a current-state observation: the EFR32BG22 will
 # never carry a buzzer. It compiles OD_CONFIG_WITH_BUZZER=0, takes no APP_BUZZER tier, and answers
@@ -489,12 +485,10 @@ check "health: image trusted only on GATT evidence (every target)" image_trust_e
 # preceded by a word character -- so \bboost cannot match it. This repo has made that exact
 # mistake before (od_nfc_i2c_start vs \bi2c_start). A prefix anchor on a rule about identifiers
 # that carry prefixes is a rule that reads as coverage and is not.
-adv_boost_one_entry_point() {
-    absent_or_fail "a private advertising-boost entry point returned; od_adv_app_boost() is the seam" \
-        '(boost_?[Aa]dvertis|[Aa]dvertis[a-z]*_?[Bb]oost)[a-zA-Z_]*[[:space:]]*\(' \
-        targets shared
-}
-check "advertising: one boost entry point" adv_boost_one_entry_point
+check "advertising: one boost entry point" absent_or_fail \
+    "a private advertising-boost entry point returned; od_adv_app_boost() is the seam" \
+    '(boost_?[Aa]dvertis|[Aa]dvertis[a-z]*_?[Bb]oost)[a-zA-Z_]*[[:space:]]*\(' \
+    targets shared
 
 # PERMANENT, AND IT CATCHES A TRANSCRIPTION, NOT A REIMPLEMENTATION. Derived from targets/ rather
 # than a fixed file list so a fourth target is in scope from the day it arrives -- which matters,
@@ -537,12 +531,10 @@ check "transfer: no target response literal for a promoted opcode" promoted_resp
 # 64-byte struct. The boot screen did exactly that: encryption_enabled came back as a byte of an
 # address, so a device with encryption off printed "KEY1: hidden" and shipped garbage in the QR.
 # encryption_state.h holds the one correct declaration; every consumer includes it.
-security_config_is_a_reference() {
-    absent_or_fail "securityConfig re-declared as an object; include encryption_state.h instead" \
-        'extern[[:space:]]+struct[[:space:]]+SecurityConfig[[:space:]]+securityConfig\b' \
-        targets
-}
-check "esp32: securityConfig declared only as a reference" security_config_is_a_reference
+check "esp32: securityConfig declared only as a reference" absent_or_fail \
+    "securityConfig re-declared as an object; include encryption_state.h instead" \
+    'extern[[:space:]]+struct[[:space:]]+SecurityConfig[[:space:]]+securityConfig\b' \
+    targets
 
 # PERMANENT. od_core_reset() is the shared half of a teardown; a target hand-rolling the list is
 # what od_core.h exists to prevent.
@@ -599,20 +591,16 @@ transfer_single_pump_owner() {
 }
 check "transfer: single pump owner" transfer_single_pump_owner
 
-pipe_target_machine_absent() {
-    absent_or_fail "target-local PIPE state machine returned" \
-        '\b(PipeWriteState|PipeReorderSlot|pipe_build_ack_payload|pipeBuildAckPayload|send_pipe_(ack|nack)|sendPipe(Ack|Nack)|handlePipeWrite(Start|Data|End)|pipe_refused_on_lan|sessionOrigin)\b' \
-        targets
-}
-check "transfer: no target PIPE machine" pipe_target_machine_absent
+check "transfer: no target PIPE machine" absent_or_fail \
+    "target-local PIPE state machine returned" \
+    '\b(PipeWriteState|PipeReorderSlot|pipe_build_ack_payload|pipeBuildAckPayload|send_pipe_(ack|nack)|sendPipe(Ack|Nack)|handlePipeWrite(Start|Data|End)|pipe_refused_on_lan|sessionOrigin)\b' \
+    targets
 
-transfer_logging_target_strings_absent() {
-    absent_or_fail "retired target-owned transfer diagnostic returned" \
-        'Shared transfer timeout - aborting session|dw init begin|Refresh timed out' \
-        targets/esp32-idf/src/display_service.cpp \
-        targets/nordic-zephyr/src/opendisplay_display.c
-}
-check "transfer: retired target logging strings absent" transfer_logging_target_strings_absent
+check "transfer: retired target logging strings absent" absent_or_fail \
+    "retired target-owned transfer diagnostic returned" \
+    'Shared transfer timeout - aborting session|dw init begin|Refresh timed out' \
+    targets/esp32-idf/src/display_service.cpp \
+    targets/nordic-zephyr/src/opendisplay_display.c
 
 # The 0x0083 machine is shared/core/od_nfc.c's. A target that grows its own assembler, its own
 # record-type table or its own hook is the divergence Phase 4 closed, so the symbols that carried
@@ -620,12 +608,10 @@ check "transfer: retired target logging strings absent" transfer_logging_target_
 #
 # opendisplay_nfc.c's NDEF encoder and the TNB132M I2C work are deliberately OUT OF SCOPE: they are
 # controller adaptation reached through od_nfc_app, and they stay.
-nfc_target_machine_absent() {
-    absent_or_fail "target-local NFC assembler or hook returned" \
-        '\b(od_nfc_write_chunk_t|s_nfc_write_chunk|s_nfc_data|s_nfc_rsp_buf|nfc_rec_type_valid|nfc_type_valid|od_cmd_nfc_reset|od_cmd_app_nfc)\b' \
-        targets
-}
-check "transfer: no target NFC assembler" nfc_target_machine_absent
+check "transfer: no target NFC assembler" absent_or_fail \
+    "target-local NFC assembler or hook returned" \
+    '\b(od_nfc_write_chunk_t|s_nfc_write_chunk|s_nfc_data|s_nfc_rsp_buf|nfc_rec_type_valid|nfc_type_valid|od_cmd_nfc_reset|od_cmd_app_nfc)\b' \
+    targets
 
 core_reset_owns_transfer() {
     local rc=0 body xfer_line txq_line revoke_line disconnect_line
@@ -852,12 +838,10 @@ check "silabs: C13 config ratchets" silabs_c13_config
 # record -- its magic, its 16-byte header, its version field and its CRC-32. A target owns the
 # MEDIUM (shared/hal/od_hal_nvs.h) and nothing above it. All three carried their own copy of this
 # framing before the promotion, and they agreed only by maintenance.
-config_store_target_framing_absent() {
-    absent_or_fail "target-local config record framing returned; shared od_config_store owns it" \
-        '\b(CONFIG_STORAGE_MAGIC|CONFIG_STORAGE_VERSION|calculateConfigCRC|config_header_t|od_config_header_t|opendisplay_config_storage_t|OD_CONFIG_STORE_MAGIC|OD_CONFIG_STORE_VERSION|od_config_store_crc32)\b|0[xX][dD][eE][aA][dD][bB][eE][eE][fF]' \
-        targets
-}
-check "config storage: one record framing" config_store_target_framing_absent
+check "config storage: one record framing" absent_or_fail \
+    "target-local config record framing returned; shared od_config_store owns it" \
+    '\b(CONFIG_STORAGE_MAGIC|CONFIG_STORAGE_VERSION|calculateConfigCRC|config_header_t|od_config_header_t|opendisplay_config_storage_t|OD_CONFIG_STORE_MAGIC|OD_CONFIG_STORE_VERSION|od_config_store_crc32)\b|0[xX][dD][eE][aA][dD][bB][eE][eE][fF]' \
+    targets
 
 # The CRC-32 itself, by polynomial rather than by name: a second copy under a different function
 # name is the same defect. Both spellings, because a table-driven version reverses the constant.
