@@ -556,6 +556,19 @@ static void drain_rx(void)
     }
 }
 
+/* A stalled status reply can expire while a claim's SEC2 installation is pending. Clear the
+ * producers but keep the installing session, as FINISH does (od_claim_app_revoke). */
+static void hold_expired(void)
+{
+    if (s_claim_reservation) {
+        od_claim_app_revoke();
+        s.hold_active = false;
+        s.read_active = false;
+        return;
+    }
+    teardown(false);
+}
+
 static void watch_holds(uint32_t now)
 {
     if (od_config_read_active()) {
@@ -563,7 +576,7 @@ static void watch_holds(uint32_t now)
             s.read_active = true;
             s.read_started = now;
         } else if ((uint32_t)(now - s.read_started) >= OD_CONFIG_READ_MAX_MS) {
-            teardown(false);
+            hold_expired();
             return;
         }
     } else {
@@ -575,7 +588,7 @@ static void watch_holds(uint32_t now)
         s.hold_active = true;
         s.hold_started = now;
     } else if ((uint32_t)(now - s.hold_started) >= OD_EVENT_HOLD_MAX_MS) {
-        teardown(false);
+        hold_expired();
     }
 }
 

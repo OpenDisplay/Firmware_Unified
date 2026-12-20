@@ -1,4 +1,5 @@
 #include "od_advert.h"
+#include "od_ble_claim.h"
 #include "od_claim_app.h"
 #include "od_cmd_app.h"
 #include "od_dispatch.h"
@@ -199,6 +200,31 @@ int main(void)
     write_value(hello, sizeof hello - 1);
     od_tlsr_ble_loop(now);
     CHECK(reply_len == 4 && reply[3] == OD_SEC_ERR_MALFORMED);
+    /* A stalled reply under a claim reservation clears the producers and keeps the session the
+     * claim installs. Without one the hold watchdog tears the session down. */
+    keep_pumping = false;
+    reply_len = 0;
+    sec2c_init(&client, MASTER, UID);
+    CHECK(sec2c_auth(&client, &next) == 0 && od_sec2_session_live(&next));
+    static struct od_bc_controller claim;
+    const unsigned before = resets;
+    od_claim_app_reserve(&claim);
+    status = LL_ERR_TX_FIFO_NOT_ENOUGH;
+    write_value(query, sizeof query);
+    od_tlsr_ble_loop(now);
+    CHECK(od_txq_depth() == 1);
+    now += 2000;
+    od_tlsr_ble_loop(now);
+    CHECK(od_txq_depth() == 0 && resets == before + 1 && od_sec2_session_live(&next));
+    od_claim_app_reserve(NULL);
+    write_value(query, sizeof query);
+    od_tlsr_ble_loop(now);
+    CHECK(od_txq_depth() == 1);
+    now += 2000;
+    od_tlsr_ble_loop(now);
+    CHECK(od_txq_depth() == 0 && resets == before + 2 && !od_sec2_session_live(&next));
+    status = BLE_SUCCESS;
+    CHECK(!closes);
     att[CCC].value[0] = 0;
     write_value(hello, sizeof hello);
     od_tlsr_ble_loop(now);
