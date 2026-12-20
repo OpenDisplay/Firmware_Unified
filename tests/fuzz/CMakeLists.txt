@@ -1,7 +1,10 @@
 # libFuzzer targets for the pre-authentication surface MIGRATION.md Gate 1 names: SEC2 frames,
 # PIPE and the stored config.
 #
-# The local Clang host build includes these targets. GCC has no libFuzzer.
+# Added from tests/host/CMakeLists.txt and only under Clang, because -fsanitize=fuzzer is a Clang
+# feature; gcc has no libFuzzer. The gcc job therefore skips these entirely, and the Clang job
+# BUILDS them on every push even when it does not run them -- which is what keeps them from
+# rotting into code nobody compiles.
 #
 # The SEC2 target links od_session_fake_dispatch and sec2_test.c's harness, the SAME ones the
 # unit suite uses, so a finding reproduces in sec2_test.c, where it has to land to stay fixed.

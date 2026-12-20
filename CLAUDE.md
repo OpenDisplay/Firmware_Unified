@@ -58,9 +58,9 @@ A reviewer reads every line of the diff. Keep it to lines that need reading.
   Say plainly when a build or test was not run.
 - **Wire and config format changes** (`shared/protocol/`, packet layouts, preset JSON schema) are
   the maintainer's decision. Propose them; do not land them inside another change.
-- CI (`.github/workflows/ci.yml`) checks script syntax and builds all firmware targets on every PR.
-  Run the relevant tests locally before opening a PR. Use `tools/check.sh` for the full host gate,
-  including sanitizers, fuzzing and the wire corpus. A skip is not a pass.
+- CI (`.github/workflows/ci.yml`) runs the host gate and all target builds on every PR.
+  `tools/check.sh` is the same gate locally; run the targeted tests for what you touched and let
+  CI do the rest unless asked. A skip is not a pass.
 
 ## Comments
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # check.sh -- every gate this repo has, run locally.
 #
-# CI checks script syntax and builds the firmware targets. Run the host tests, sanitizers,
-# fuzzers and wire corpus locally with this script.
+# CI (.github/workflows/ci.yml) runs this same gate on every push and pull request, via
+# tools/ci_check.sh, with the three target builds split out into build.yml. Run it locally
+# before you push anyway: CI is the backstop, not the first look.
 #
 #   tools/check.sh                 boundary + host suites + sanitizers + fuzz + arduino-free
 #   tools/check.sh --targets       also builds ESP32, Nordic, Silabs and Telink targets. Required
@@ -1239,8 +1240,8 @@ check "esp32: no panel library" esp32_panel_library_absent
 
 # ================================================================================== host suites ==
 # Two host tests (bench_dispatch_gate, nfc_read_tool) import the ESP32 bench CLI, which needs
-# PyYAML and cryptography in the Python CMake picks (tools/requirements-host.txt; on Debian or
-# Ubuntu, python3-yaml + python3-cryptography). Missing modules are an environment gap, not a code
+# PyYAML and cryptography in the Python CMake picks (tools/requirements-host.txt; CI installs
+# python3-yaml + python3-cryptography). Missing modules are an environment gap, not a code
 # failure, so those two are excluded and reported as one SKIP below rather than as failures.
 OD_PY_TOOL_TESTS='^(bench_dispatch_gate|nfc_read_tool)$'
 OD_PY_TOOL_MISSING=""
