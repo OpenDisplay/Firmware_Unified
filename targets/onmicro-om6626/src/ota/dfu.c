@@ -1,6 +1,8 @@
 #include "dfu.h"
 #include "update.h"
 #include "ota12.h"
+
+#include "od_config_store.h"
 enum { SCAN_PREFIX = 0x80, WRITE_OBJECT };
 static uint32_t manifest_crc, manifest_len;
 
@@ -40,14 +42,10 @@ void dfu_expire(void) {
     pending = 0;
 }
 
+// The shared CRC-32 is the one copy of the polynomial (tools/check.sh). Seeded with 0, the value
+// is final at every step, which is how the object CRCs here have always been carried.
 static uint32_t crc32(uint32_t crc, const uint8_t *p, unsigned n) {
-    crc = ~crc;
-    while (n--) {
-        crc ^= *p++;
-        for (unsigned k = 0; k < 8; k++)
-            crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1));
-    }
-    return ~crc;
+    return od_config_store_crc32_update(crc, p, n);
 }
 
 // Header: magic, flags, reserved, descriptor count. One descriptor: type 0 (application),

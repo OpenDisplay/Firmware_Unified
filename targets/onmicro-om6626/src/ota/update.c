@@ -1,6 +1,8 @@
 #include "update.h"
 #include "ota12.h"
 
+#include "od_config_store.h"
+
 static uint8_t scratch[256] __attribute__((aligned(4)));
 static uint8_t table[512] __attribute__((aligned(4)));
 

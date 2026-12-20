@@ -61,13 +61,7 @@ bool ota_resume_tick(uint32_t *offset, uint32_t *running) {
     }
     fetch(HIGH + raw.pos + stage.page, scratch, sizeof scratch);
     sha256_update(&stage.scan, scratch, sizeof scratch);
-    uint32_t c = ~stage.partial_crc;
-    for (unsigned i = 0; i < sizeof scratch; i++) {
-        c ^= scratch[i];
-        for (unsigned k = 0; k < 8; k++)
-            c = (c >> 1) ^ (0xedb88320u & -(c & 1));
-    }
-    stage.partial_crc = ~c;
+    stage.partial_crc = od_config_store_crc32_update(stage.partial_crc, scratch, sizeof scratch);
     stage.page += sizeof scratch;
     if (stage.page < SECTOR)
         return false;
