@@ -47,6 +47,33 @@ removes the config and the key; configure the device again afterwards. To update
 already runs 3.x and keep its config, write the four update parts at their offsets instead
 (§ 4.1 of RELEASE_ARTEFACTS.md) or use BLE OTA.
 
+## From 3.4.x: claim, login and preset changes
+
+- **Claiming needs an updated host.** The old claim commands, 0x0055 claim mode and 0x0059,
+  are withdrawn, and the display answers them with an error. Claiming now uses 0x005A
+  (protocol 4.0, SECTION 15). The website and `py-opendisplay` released so far claim only on
+  0x0055, so they cannot claim a display that runs this firmware. A display that is already
+  claimed keeps its owner key.
+- **Login takes whole values.** Each SEC_AUTH HELLO and FINISH must arrive in one write, on
+  a link with an MTU of at least 89. The display refuses a host that splits them. Update
+  that host, or use a link with a larger MTU. Do not reset or reclaim the display to get
+  around this. Check that you can log in with the saved key before you update a display.
+- **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range
+  of an unclaimed display, or on its network, can replace or erase its stored images.
+  Claim the display to stop that.
+- **reTerminal E1001:** the preset now installs `s3-n32r8-e1001`. It needs 32 MiB of flash,
+  and its partition layout adds an `odstore` partition. The release has no USB update
+  manifest for this board: update it over BLE OTA, or run
+  `targets/esp32-idf/tools/check_usb_layout.py` before you write the parts by hand. An E1001
+  that already runs `s3-n16r8` keeps that build. Update it with the app only, because
+  flashing the new partition table over an existing store can destroy the stored images.
+- **reTerminal Sticky:** the preset now installs `s3-n32r8-extuart`, with the console on
+  the USB UART bridge. A Sticky that runs `s3-n32r8` keeps getting that build in BLE updates
+  until you choose another one.
+- **EE03:** the preset now reports Seeed `board_type` 18, because 8 is the reTerminal E1003.
+  An EE03 configured earlier keeps reporting 8 until its config is written again. The
+  firmware does not act on the value.
+
 ## Image trust: how a bad update undoes itself
 
 Every 3.0 target applies one rule (`shared/core/od_health.h`): **an image is trusted only after a
