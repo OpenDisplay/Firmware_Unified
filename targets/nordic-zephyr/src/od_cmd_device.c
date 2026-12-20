@@ -170,8 +170,9 @@ od_cmd_result_t od_cmd_app_deep_sleep(const od_cmd_ctx_t *ctx, od_span_t body)
   /* Hibernate drops the panel rail, which also supplies the carrier flash, and that rail stays
    * up until the part is confirmed idle. Close an open session or advance recovery; while the
    * part is still unconfirmed the device stays awake. SECTION 4c has no code for this refusal,
-   * and every outcome of this handler is silent, so it is logged only. */
-  if (!od_carrier_nor_close()) {
+   * and every outcome of this handler is silent, so it is logged only. A latched fault holds the
+   * rail only until reboot, and nPM1300 hibernate is a power cycle, so it does not hold sleep. */
+  if (!od_carrier_nor_close() && od_carrier_nor_state() != OD_CARRIER_NOR_FAULTED) {
     od_log_warn("deep sleep: carrier flash not confirmed idle; staying awake");
     return OD_CMD_OK;
   }

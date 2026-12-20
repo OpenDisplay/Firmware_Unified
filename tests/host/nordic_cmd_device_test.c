@@ -111,10 +111,17 @@ void     opendisplay_ble_schedule_deep_sleep(void)   { ++g_deep_sleep_scheduled;
 static bool     g_carrier_idle = true;
 static unsigned g_carrier_closes;
 
+static od_carrier_nor_state_t g_carrier_state = OD_CARRIER_NOR_CLOSED;
+
 bool od_carrier_nor_close(void)
 {
     ++g_carrier_closes;
     return g_carrier_idle;
+}
+
+od_carrier_nor_state_t od_carrier_nor_state(void)
+{
+    return g_carrier_state;
 }
 #endif
 
@@ -185,6 +192,7 @@ static void reset_all(void)
 #ifdef CONFIG_OD_CARRIER_NOR
     g_carrier_idle = true;
     g_carrier_closes = 0u;
+    g_carrier_state = OD_CARRIER_NOR_CLOSED;
 #endif
 }
 
@@ -245,6 +253,7 @@ static void test_deep_sleep_waits_for_carrier_idle(void)
 {
     reset_all();
     g_carrier_idle = false;
+    g_carrier_state = OD_CARRIER_NOR_IN_RECOVERY;
     CHECK(od_cmd_app_deep_sleep(&CTX, empty()) == OD_CMD_OK);
     CHECK(g_carrier_closes == 1u);
     CHECK(g_deep_sleep_scheduled == 0u);
@@ -253,6 +262,18 @@ static void test_deep_sleep_waits_for_carrier_idle(void)
     g_carrier_idle = true;
     CHECK(od_cmd_app_deep_sleep(&CTX, empty()) == OD_CMD_OK);
     CHECK(g_carrier_closes == 2u);
+    CHECK(g_deep_sleep_scheduled == 1u);
+    CHECK(g_sent_n == 0u);
+}
+
+/* A latched fault holds the rail only until reboot, which hibernate is: it does not block sleep. */
+static void test_deep_sleep_goes_ahead_past_a_faulted_carrier(void)
+{
+    reset_all();
+    g_carrier_idle = false;
+    g_carrier_state = OD_CARRIER_NOR_FAULTED;
+    CHECK(od_cmd_app_deep_sleep(&CTX, empty()) == OD_CMD_OK);
+    CHECK(g_carrier_closes == 1u);
     CHECK(g_deep_sleep_scheduled == 1u);
     CHECK(g_sent_n == 0u);
 }
@@ -375,6 +396,7 @@ int main(void)
     test_deep_sleep_is_recognised_and_silent();
 #ifdef CONFIG_OD_CARRIER_NOR
     test_deep_sleep_waits_for_carrier_idle();
+    test_deep_sleep_goes_ahead_past_a_faulted_carrier();
 #endif
     test_firmware_version_shape();
     test_read_msd_shape();
