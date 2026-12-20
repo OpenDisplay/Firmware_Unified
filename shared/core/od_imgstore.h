@@ -316,6 +316,8 @@ bool od_imgstore_ctx_read(od_imgstore_ctx_t *ctx, uint8_t index, uint32_t offset
  * legacy store's. */
 bool od_imgstore_ctx_written_crc(od_imgstore_ctx_t *ctx, uint32_t *crc_out);
 bool od_imgstore_written_crc(uint32_t *crc_out);
+/* The legacy writer has received the entire payload and its readback matches the input. */
+bool od_imgstore_written_matches(void);
 
 #if OD_IMGSTORE_GROUPS
 od_imgstore_group_kind_t od_imgstore_ctx_group_inspect(od_imgstore_ctx_t *ctx, uint8_t index,
