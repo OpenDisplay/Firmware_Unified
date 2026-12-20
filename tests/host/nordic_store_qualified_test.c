@@ -872,6 +872,15 @@ static void u5_close_failures(void)
     }
 }
 
+static void check_slot_erases(uint8_t id, uint32_t addr, uint32_t stride)
+{
+    CHECK(erase_log_n == stride / OD_NOR_SECTOR_SIZE);
+    for (size_t i = 0u; i < erase_log_n; ++i) {
+        CHECK(erase_log[i].part == (id == OD_STORE_NORDIC_MODULE_ID ? 'M' : 'U'));
+        CHECK(erase_log[i].addr == addr + i * OD_NOR_SECTOR_SIZE);
+    }
+}
+
 static void erases(void)
 {
     od_store_slot_t s;
@@ -923,13 +932,41 @@ static void erases(void)
         uint8_t *mem = id == OD_STORE_NORDIC_MODULE_ID ? mod_mem : u5_mem;
         bool *ignore = id == OD_STORE_NORDIC_MODULE_ID ? &mod_ignore_program : &u5_ignore_program;
 
-        mem[od_imgstore_slot_address(&g, 1u) + 1024u] = 0u;
+        const uint32_t addr = od_imgstore_slot_address(&g, 1u);
+        const uint32_t second = addr + OD_NOR_SECTOR_SIZE;
+        mem[second - 1u] = 0u;
         *ignore = true;
         CHECK(erase(id, p, -1) == OD_ERR_STORE_IO);
-        CASE("erase one slot reads the whole slot back");
-        mem[od_imgstore_slot_address(&g, 1u) + g.slot_stride - 1u] = 0u;
+        CASE("single erase checks through the last byte of the header sector");
         CHECK(erase(id, p, 1) == OD_ERR_STORE_IO);
         *ignore = false;
+        fail_read_at = addr;
+        CHECK(erase(id, p, 1) == OD_ERR_STORE_IO);
+        fail_read_at = 0u;
+
+        CASE("a later erase command failure or busy timeout fails the slot");
+        fail_erase_at = second;
+        CHECK(erase(id, p, 1) == OD_ERR_STORE_IO);
+        fail_erase_at = 0u;
+        busy_erase_at = second;
+        CHECK(erase(id, p, 1) == OD_ERR_STORE_IO && stuck_busy);
+        busy_erase_at = 0u;
+        stuck_busy = false;
+
+        CASE("a dirty second sector is outside verification but cannot pass upload CRC");
+        dirty_erase_at = fail_read_at = second;
+        erase_log_n = 0u;
+        CHECK(erase(id, p, 1) == 0u && mem[second] == 0u);
+        check_slot_erases(id, addr, g.slot_stride);
+        fail_read_at = 0u;
+        CHECK(slot_of(id, p, 1u, &s) && s.state == OD_SLOT_FREE);
+        erase_log_n = 0u;
+        CHECK(!upload(id, p, 1u, 1u, CUT_NONE, -1, &crc));
+        check_slot_erases(id, addr, g.slot_stride);
+        CHECK(slot_of(id, p, 1u, &s) && s.state != OD_SLOT_VALID);
+        dirty_erase_at = 0u;
+        CHECK(upload(id, p, 1u, 1u, CUT_NONE, -1, &crc));
+        CHECK(slot_of(id, p, 1u, &s) && s.state == OD_SLOT_VALID && s.digest == crc);
         CHECK(erase(id, p, 1) == 0u && erase(id, p, -1) == 0u);
     }
 }

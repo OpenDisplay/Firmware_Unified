@@ -1716,7 +1716,8 @@ static const od_imgstore_info_t *leased_geometry(void)
 						       : od_imgstore_ctx_status(&s_u5_ctx);
 }
 
-/* The whole slot, then every byte of it read back erased. */
+/* Erase the full stride. The header sector determines visibility, and uploads re-erase
+ * the stride and verify the payload before publishing it. */
 static uint8_t erase_one(uint8_t slot)
 {
 	const bool module = s_lease.id == OD_STORE_NORDIC_MODULE_ID;
@@ -1724,7 +1725,7 @@ static uint8_t erase_one(uint8_t slot)
 	bool ok;
 
 	ok = module ? od_store_erase(slot) : od_imgstore_ctx_erase(&s_u5_ctx, slot);
-	if (!ok || range_state(module, od_imgstore_slot_address(g, slot), g->slot_stride)
+	if (!ok || range_state(module, od_imgstore_slot_address(g, slot), OD_NOR_SECTOR_SIZE)
 			   != RANGE_ERASED) {
 		return lease_current() ? OD_ERR_STORE_IO : OD_ERR_STORE_STALE;
 	}

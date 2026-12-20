@@ -1071,10 +1071,11 @@ static void legacy_commit(void)
     enum { CORRUPT, READ_ERROR, SHORT, RETRY };
     CASE("legacy commit: corrupt payload, failed read, short upload, then clean retry");
     for (unsigned i = CORRUPT; i <= RETRY; ++i) {
+        dirty_erase_at = i == CORRUPT ? addr + OD_NOR_SECTOR_SIZE : 0u;
         CHECK(od_flash_store_begin(0u, 296u, 152u, 1u, FRAME));
         CHECK(od_store_write(image, i == SHORT ? FRAME - 1u : FRAME));
         if (i == CORRUPT) {
-            mod_mem[addr + OD_NOR_SECTOR_SIZE] = 0u;
+            CHECK(mod_mem[dirty_erase_at] == 0u);
         }
         mod_fail_reads = i == READ_ERROR;
         const unsigned before = writes;
