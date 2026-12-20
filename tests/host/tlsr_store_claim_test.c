@@ -254,11 +254,8 @@ static void publication(void)
         CHECK(put(key) == OD_SECRET_UNCERTAIN);
         CHECK(!od_hal_secret_idle() && writes == step);
         busy = 0;
-        if (step == 5) {
-            CHECK(lookup() == OD_SECRET_IO);
-        } else {
-            CHECK(lookup() == OD_SECRET_OK && got[0] == 2);
-        }
+        /* A cut magic program is finished on the next read; earlier cuts keep the old record. */
+        CHECK(lookup() == OD_SECRET_OK && got[0] == (step == 5 ? 1 : 2));
         reset();
         CHECK(put(key) == OD_SECRET_OK);
         writes = 0;

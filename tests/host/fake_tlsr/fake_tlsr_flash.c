@@ -6,7 +6,9 @@
  *
  * Power cuts: fake_flash_cut_after(n) lets n erase/program operations complete and interrupts
  * the next one part-way -- an erase leaves the first half of the sector erased and the rest as it
- * was, a program lands only its first half -- and then longjmps to the test's restart point. */
+ * was, a program lands only its first half -- and then longjmps to the test's restart point.
+ * With fake_flash_erase_cut_fill set, a cut erase instead ORs that byte into the whole sector,
+ * leaving a bank that is neither erased nor its old contents. */
 #include "fake_tlsr_flash.h"
 
 #include "od_tlsr_flash.h"
@@ -15,6 +17,7 @@
 #include <string.h>
 
 uint8_t fake_flash[FAKE_FLASH_SIZE];
+uint8_t fake_flash_erase_cut_fill;
 static long s_budget = -1;
 static jmp_buf *s_cut;
 unsigned long fake_flash_ops;
@@ -26,6 +29,7 @@ void fake_flash_reset(void)
     s_cut = NULL;
     fake_flash_ops = 0u;
     fake_flash_supply_low = false;
+    fake_flash_erase_cut_fill = 0u;
 }
 
 void fake_flash_cut_after(long n, jmp_buf *where)
@@ -75,7 +79,13 @@ bool od_tlsr_flash_erase(uint32_t addr)
         return false;
     }
     if (cut_now()) {
-        memset(&fake_flash[addr], 0xFF, OD_TLSR_SECTOR / 2u);
+        if (fake_flash_erase_cut_fill != 0u) {
+            for (uint32_t i = 0u; i < OD_TLSR_SECTOR; ++i) {
+                fake_flash[addr + i] |= fake_flash_erase_cut_fill;
+            }
+        } else {
+            memset(&fake_flash[addr], 0xFF, OD_TLSR_SECTOR / 2u);
+        }
         longjmp(*s_cut, 1);
     }
     memset(&fake_flash[addr], 0xFF, OD_TLSR_SECTOR);

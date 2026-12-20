@@ -52,41 +52,93 @@ bool od_hal_secret_idle(void)
     return !s_blocked && od_tlsr_flash_idle();
 }
 
-static bool payload_valid(uint32_t base, const uint8_t *hdr, uint32_t len)
+/* 1 when the payload matches the header's CRC, 0 when not, -1 on a failed read. */
+static int payload_valid(uint32_t base, const uint8_t *hdr, uint32_t len)
 {
     uint8_t buf[CHUNK];
     uint32_t crc = od_config_store_crc32_update(0u, hdr + 4, 8u);
     for (uint32_t off = 0; off < len; off += CHUNK) {
         uint32_t n = len - off < CHUNK ? len - off : CHUNK;
-        if (!od_tlsr_flash_checked(base + OD_TLSR_STORE_HDR + off, buf, n)) return false;
+        if (!od_tlsr_flash_checked(base + OD_TLSR_STORE_HDR + off, buf, n)) return -1;
         crc = od_config_store_crc32_update(crc, buf, n);
     }
     return crc == rd32(hdr + 12);
 }
 
-/* Only erased magic proves nonpublication. Historic writers programmed the
- * entire header together, so even a partial magic must block recovery. */
+enum bank { BANK_IO, BANK_ERASED, BANK_TORN, BANK_VALID };
+
+/* intact: seq, len and payload match the CRC, whatever the magic holds. */
+static enum bank bank_read(const struct od_tlsr_store *s, int i, uint8_t *hdr, bool *intact)
+{
+    uint32_t base = s->bank[i], seq, len;
+
+    *intact = false;
+    if (!od_tlsr_flash_checked(base, hdr, OD_TLSR_STORE_HDR)) return BANK_IO;
+    if (rd32(hdr) == UINT32_MAX) return BANK_ERASED;
+    seq = rd32(hdr + 4);
+    len = rd32(hdr + 8);
+    if (len <= s->bank_size - OD_TLSR_STORE_HDR) {
+        int ok = payload_valid(base, hdr, len);
+        if (ok < 0) return BANK_IO;
+        *intact = ok > 0;
+    }
+    return rd32(hdr) == STORE_MAGIC && seq && seq != UINT32_MAX && *intact ? BANK_VALID
+                                                                          : BANK_TORN;
+}
+
+static bool finish_magic(uint32_t base)
+{
+    uint8_t m[4], got[4];
+
+    wr32(m, STORE_MAGIC);
+    return od_tlsr_flash_supply_ok() && od_tlsr_flash_program(base, m, sizeof m) &&
+           od_tlsr_flash_checked(base, got, sizeof got) && rd32(got) == STORE_MAGIC;
+}
+
+/* Only erased magic proves nonpublication; any other bank that is not a valid record is
+ * what a cut erase or a cut magic program left. An erase only ever runs on the bank that is
+ * not newest, so its leftovers are ignored and the next write reuses that bank. A magic
+ * program starts only once the rest of the record verified, so a partial magic over an
+ * intact record of the next seq is finished, and reads the same on every later boot. A full
+ * magic whose seq could still read as the next one (historic writers programmed the whole
+ * header together, or the newest record is damaged) blocks the store. */
 static bool scan(struct od_tlsr_store *s)
 {
-    uint8_t hdr[OD_TLSR_STORE_HDR];
+    uint8_t hdr[2][OD_TLSR_STORE_HDR];
+    bool intact[2];
+    int torn = -1;
+
     s->valid = false;
     s->cur = -1;
     if (s_blocked) return false;
     for (int i = 0; i < 2; ++i) {
-        uint32_t base = s->bank[i];
-        if (!od_tlsr_flash_checked(base, hdr, sizeof hdr)) return false;
-        if (rd32(hdr) == UINT32_MAX) continue;
-        uint32_t seq = rd32(hdr + 4), len = rd32(hdr + 8);
-        if (rd32(hdr) != STORE_MAGIC || !seq || seq == UINT32_MAX ||
-            len > s->bank_size - sizeof hdr) return false;
-        if (!payload_valid(base, hdr, len)) return false;
+        enum bank st = bank_read(s, i, hdr[i], &intact[i]);
+        if (st == BANK_IO) return false;
+        if (st == BANK_TORN) {
+            if (torn >= 0) return false;
+            torn = i;
+        }
+        if (st != BANK_VALID) continue;
+        uint32_t seq = rd32(hdr[i] + 4);
         if (s->cur >= 0) {
             if (seq + 1u == s->seq) continue;
             if (seq != s->seq + 1u) return false;
         }
         s->cur = (int8_t)i;
         s->seq = seq;
-        s->len = len;
+        s->len = rd32(hdr[i] + 8);
+    }
+    if (torn >= 0) {
+        uint32_t next = s->cur >= 0 ? s->seq + 1u : 1u;
+        uint32_t magic = rd32(hdr[torn]), seq = rd32(hdr[torn] + 4);
+        if ((magic & STORE_MAGIC) == STORE_MAGIC && seq == next && intact[torn]) {
+            if (!finish_magic(s->bank[torn])) return false;
+            s->cur = (int8_t)torn;
+            s->seq = next;
+            s->len = rd32(hdr[torn] + 8);
+        } else if (magic == STORE_MAGIC && (seq & next) == next) {
+            return false;
+        }
     }
     s->valid = true;
     return true;

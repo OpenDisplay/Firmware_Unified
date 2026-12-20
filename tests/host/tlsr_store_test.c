@@ -5,13 +5,28 @@
  * The property under test is od_hal_nvs_write's contract: after a power cut at ANY point, what
  * is readable is the complete previous record or the complete new one, never a mix and never an
  * OLDER record than the previous one. Every operation index of a write, an erase and a purge is
- * cut in turn and the store is re-opened from the medium afterwards. */
+ * cut in turn and the store is re-opened from the medium afterwards. Built twice: as is, and with
+ * OD_CAP_BLE_CLAIM, the configuration the Telink firmware ships. */
 #include "../../targets/telink-tlsr/src/od_tlsr_store.c"
 
 #include "fake_tlsr_flash.h"
 
 #include <stdio.h>
 #include <stdlib.h>
+
+#if OD_CAP_BLE_CLAIM
+/* The claim build reads through the checked path; the simulated flash never misreads. */
+bool od_tlsr_flash_idle(void)
+{
+    return true;
+}
+
+bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len)
+{
+    od_tlsr_flash_read(addr, buf, len);
+    return true;
+}
+#endif
 
 static unsigned g_checks, g_failures;
 #define CHECK(c)                                                                \
@@ -28,6 +43,10 @@ static void reboot(void)
 {
     s_cfg.valid = false;
     s_sec.valid = false;
+#if OD_CAP_BLE_CLAIM
+    s_blocked = false;
+    s_reset_blocked = false;
+#endif
 }
 
 static void fill(uint8_t *b, uint32_t n, unsigned seed)
@@ -109,12 +128,13 @@ static int purge_for_test(void)
     return od_tlsr_store_purge_all();
 }
 
-/* Store X then A (so the superseded bank holds X), then cut operation n of `op`. */
+/* Store X then A (so the superseded bank holds X), then cut operation n of `op`. A nonzero
+ * fill makes a cut erase leave the sector neither erased nor intact. */
 enum op { OP_WRITE, OP_ERASE, OP_PURGE };
 
 static jmp_buf g_cut;
 
-static long sweep(enum op op)
+static long sweep(enum op op, uint8_t fill)
 {
     long n, total = -1;
 
@@ -123,6 +143,7 @@ static long sweep(enum op op)
         int got;
 
         fake_flash_reset();
+        fake_flash_erase_cut_fill = fill;
         reboot();
         CHECK(od_hal_nvs_write(X, sizeof X) == OD_HAL_NVS_OK);
         CHECK(od_hal_nvs_write(A, sizeof A) == OD_HAL_NVS_OK);
@@ -167,6 +188,41 @@ static long sweep(enum op op)
     }
     CHECK(total > 0);
     return total;
+}
+
+/* A half-erased superseded bank: the newest record stays readable and the next write reuses
+ * that bank. */
+static void torn_superseded(void)
+{
+    uint32_t i;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        fake_flash_reset();
+        reboot();
+        CHECK(od_hal_nvs_write(X, sizeof X) == OD_HAL_NVS_OK);
+        CHECK(od_hal_nvs_write(A, sizeof A) == OD_HAL_NVS_OK);
+        /* pass 0: header intact, payload partly erased; pass 1: the whole sector partly erased */
+        for (i = pass ? 0u : OD_TLSR_STORE_HDR; i < OD_TLSR_SECTOR; ++i) {
+            fake_flash[OD_TLSR_CFG_BANK_A + i] |= pass ? 0xA5u : 0x5Au;
+        }
+        reboot();
+        CHECK(nvs_holds(A, sizeof A) == 1);
+        CHECK(od_hal_nvs_write(C, sizeof C) == OD_HAL_NVS_OK);
+        reboot();
+        CHECK(nvs_holds(C, sizeof C) == 1 && s_cfg.cur == 0);
+    }
+#if OD_CAP_BLE_CLAIM
+    /* A full magic whose seq could still read as the next record trusts neither bank. */
+    uint32_t len;
+    fake_flash_reset();
+    reboot();
+    CHECK(od_hal_nvs_write(X, sizeof X) == OD_HAL_NVS_OK);
+    CHECK(od_hal_nvs_write(A, sizeof A) == OD_HAL_NVS_OK);
+    memset(&fake_flash[OD_TLSR_CFG_BANK_A + 4u], 0xFF, 4u);
+    reboot();
+    CHECK(od_hal_nvs_size(&len) == OD_HAL_NVS_EIO);
+    CHECK(od_hal_nvs_write(C, sizeof C) == OD_HAL_NVS_EIO);
+#endif
 }
 
 /* After a purge no superseded bytes survive anywhere in the store's banks. */
@@ -312,6 +368,7 @@ static void mac_slot(void)
     CHECK(!od_hal_secret_read(OD_HAL_SECRET_KEY, got, sizeof key));
 }
 
+#if !OD_CAP_BLE_CLAIM
 static void secret_evidence(void)
 {
     uint8_t key[28] = {1}, got[28], state[16] = {2}, marker[12] = {3}, mac[6] = {4};
@@ -362,6 +419,7 @@ static void secret_evidence(void)
     latest[OD_TLSR_STORE_HDR + 1] ^= 1;
     CHECK(od_hal_secret_lookup(id, got, sizeof got) == OD_SECRET_IO);
 }
+#endif
 
 int main(void)
 {
@@ -372,14 +430,20 @@ int main(void)
     fill(B, sizeof B, 11);
     fill(C, sizeof C, 12);
     basics();
-    w = sweep(OP_WRITE);
-    e = sweep(OP_ERASE);
-    p = sweep(OP_PURGE);
+    w = sweep(OP_WRITE, 0u);
+    e = sweep(OP_ERASE, 0u);
+    p = sweep(OP_PURGE, 0u);
+    (void)sweep(OP_WRITE, 0xA5u);
+    (void)sweep(OP_ERASE, 0xA5u);
+    (void)sweep(OP_PURGE, 0xA5u);
+    torn_superseded();
     purge_removes_superseded();
     secrets();
     low_supply();
     mac_slot();
+#if !OD_CAP_BLE_CLAIM
     secret_evidence();
+#endif
     printf("tlsr_store: power cut at each of %ld write, %ld erase, %ld purge operations\n", w + 1,
            e + 1, p + 1);
     printf("tlsr_store: %u checks, %u failures\n", g_checks, g_failures);
