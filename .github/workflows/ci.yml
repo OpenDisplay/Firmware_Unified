@@ -2,9 +2,7 @@ name: CI
 
 # The gate tools/check.sh describes, run on every push and pull request: the host suites,
 # sanitizers, fuzz targets and wire corpus here, and all five firmware targets through
-# build.yml. tools/ci_check.sh keeps the split honest: the host job tolerates exactly the five
-# target-build skips (build.yml covers them) and fails on any other skip, so coverage cannot
-# quietly shrink.
+# build.yml. Any skip reported by --host-only fails the host job.
 
 on:
   push:
@@ -26,12 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # clang is what the sanitizer and fuzz checks need; without it they SKIP, and
-      # tools/ci_check.sh treats an unexpected skip as a failure.
-      #
-      # python3-yaml and python3-cryptography are not optional either: bench_dispatch_gate and
-      # nfc_read_tool import the esp32 CLI tooling, which imports both (tools/requirements-host.txt).
-      # Without them check.sh reports a SKIP, and tools/ci_check.sh refuses an unexpected skip.
+      # Clang builds the fuzz targets. The ESP32 CLI tests import PyYAML and cryptography.
       - name: Install host toolchain
         run: |
           sudo apt-get update
@@ -39,11 +32,11 @@ jobs:
             build-essential clang cmake ninja-build python3 python3-pip python3-venv python3-yaml python3-cryptography
 
       # uv runs the wire corpus against the pinned py-opendisplay (and fetches the Python 3.13
-      # it needs). Without it that check SKIPs, which ci_check.sh rightly refuses.
+      # it needs).
       - uses: astral-sh/setup-uv@v6
 
       - name: check.sh (boundary, host suites, sanitizers, fuzz, wire corpus)
-        run: tools/ci_check.sh --fuzz-time 120
+        run: tools/check.sh --host-only --fuzz-time 120
 
   compatibility:
     runs-on: ubuntu-24.04

@@ -1141,6 +1141,7 @@ add_test(NAME drive_pin_check COMMAND od_drive_pin_check_test)
 add_executable(od_epd_lut_test epd_lut_test.c ../../shared/core/od_epd_lut.c)
 target_include_directories(od_epd_lut_test PRIVATE ../../shared/core ${CMAKE_CURRENT_LIST_DIR})
 add_test(NAME epd_lut COMMAND od_epd_lut_test)
+add_test(NAME check_modes COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/test_check_modes.sh)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"

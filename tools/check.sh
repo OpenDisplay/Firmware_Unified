@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # check.sh -- every gate this repo has, run locally.
 #
-# CI (.github/workflows/ci.yml) runs this same gate on every push and pull request, via
-# tools/ci_check.sh, with the three target builds split out into build.yml. Run it locally
-# before you push anyway: CI is the backstop, not the first look.
+# CI runs --host-only on every push and pull request. build.yml handles firmware builds.
 #
-#   tools/check.sh                 boundary + host suites + sanitizers + fuzz + arduino-free
+#   tools/check.sh                 host checks, reporting unselected firmware builds as skips
+#   tools/check.sh --host-only     host checks only, including target tool selftests
 #   tools/check.sh --targets       also builds ESP32, Nordic, Silabs, Telink and OM6626 targets.
 #                                  Required before merge.
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
@@ -28,6 +27,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 FUZZ_TIME=60
+HOST_ONLY=0
 DO_ESP32=0
 DO_NORDIC=0
 DO_SILABS=0
@@ -37,6 +37,7 @@ DO_LATEST=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --host-only)  HOST_ONLY=1 ;;
         --esp32)      DO_ESP32=1 ;;
         --nordic)     DO_NORDIC=1 ;;
         --silabs)     DO_SILABS=1 ;;
@@ -48,11 +49,16 @@ while [ $# -gt 0 ]; do
         --list)
             grep -oP '^\s*check "\K[^"]+' "$0" | sed 's/^/  /'
             exit 0 ;;
-        -h|--help)    sed -n '2,21p' "$0" | sed 's/^# \?//'; exit 0 ;;
+        -h|--help)    sed -n '2,22p' "$0" | sed 's/^# \?//'; exit 0 ;;
         *)            echo "unknown argument: $1" >&2; exit 64 ;;
     esac
     shift
 done
+
+if (( HOST_ONLY && (DO_ESP32 || DO_NORDIC || DO_SILABS || DO_TELINK || DO_OM6626) )); then
+    echo "--host-only cannot be combined with firmware build options" >&2
+    exit 64
+fi
 
 PASS=0; FAIL=0; SKIP=0
 FAILED_NAMES=(); SKIPPED_NAMES=()
@@ -1675,7 +1681,7 @@ esp32_all_and_baseline() {
 }
 if [ "$DO_ESP32" = 1 ]; then
     check "esp32: all fragments + sdkconfig baseline" esp32_all_and_baseline
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "esp32: all fragments + sdkconfig baseline" "needs --esp32/--targets (builds every board fragment)"
 fi
 
@@ -1689,7 +1695,7 @@ nordic_all() {
 }
 if [ "$DO_NORDIC" = 1 ]; then
     check "nordic: all three boards" nordic_all
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "nordic: all three boards" "needs --nordic/--targets (nRF toolchain, several minutes)"
 fi
 
@@ -1700,7 +1706,7 @@ silabs_bg22() {
 }
 if [ "$DO_SILABS" = 1 ]; then
     check "silabs: BG22 headless build" silabs_bg22
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "silabs: BG22 headless build" "needs --silabs/--targets (Simplicity SDK 2025.12.2)"
 fi
 
@@ -1715,7 +1721,7 @@ if [ "$DO_TELINK" = 1 ] && [ -n "${TC32_DIR:-}" ] && [ -n "${TELINK_SDK_DIR:-}" 
     check "telink: TLSR825x build" telink_tlsr
 elif [ "$DO_TELINK" = 1 ]; then
     skip "telink: TLSR825x build" "TC32_DIR and TELINK_SDK_DIR not set (targets/telink-tlsr/README.md)"
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "telink: TLSR825x build" "needs --telink/--targets"
 fi
 
@@ -1731,7 +1737,7 @@ if [ "$DO_OM6626" = 1 ] && [ -n "${OM6626_SDK_DIR:-}" ]; then
     check "om6626: OM6626 build" om6626
 elif [ "$DO_OM6626" = 1 ]; then
     skip "om6626: OM6626 build" "OM6626_SDK_DIR not set (targets/onmicro-om6626/README.md)"
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "om6626: OM6626 build" "needs --om6626/--targets"
 fi
 
