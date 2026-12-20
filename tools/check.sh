@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # check.sh -- every gate this repo has, run locally.
 #
-# CI runs --host-only on every push and pull request. build.yml handles firmware builds.
+# CI runs the host suites in parallel. build.yml handles firmware builds.
 #
 #   tools/check.sh                 host checks, reporting unselected firmware builds as skips
 #   tools/check.sh --host-only     host checks only, including target tool selftests
+#   tools/check.sh --host-suite NAME  one host-only suite: static, gcc, clang (with fuzz), sanitizers
 #   tools/check.sh --targets       also builds ESP32, Nordic, Silabs, Telink and OM6626 targets.
 #                                  Required before merge.
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
@@ -28,6 +29,7 @@ cd "$REPO"
 
 FUZZ_TIME=60
 HOST_ONLY=0
+HOST_SUITE=all
 DO_ESP32=0
 DO_NORDIC=0
 DO_SILABS=0
@@ -38,6 +40,11 @@ DO_LATEST=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --host-only)  HOST_ONLY=1 ;;
+        --host-suite)
+            case "${2:-}" in
+                static|gcc|clang|sanitizers) HOST_ONLY=1; HOST_SUITE="$2"; shift ;;
+                *) echo "--host-suite needs static, gcc, clang or sanitizers" >&2; exit 64 ;;
+            esac ;;
         --esp32)      DO_ESP32=1 ;;
         --nordic)     DO_NORDIC=1 ;;
         --silabs)     DO_SILABS=1 ;;
@@ -49,14 +56,14 @@ while [ $# -gt 0 ]; do
         --list)
             grep -oP '^\s*check "\K[^"]+' "$0" | sed 's/^/  /'
             exit 0 ;;
-        -h|--help)    sed -n '2,22p' "$0" | sed 's/^# \?//'; exit 0 ;;
+        -h|--help)    sed -n '2,23p' "$0" | sed 's/^# \?//'; exit 0 ;;
         *)            echo "unknown argument: $1" >&2; exit 64 ;;
     esac
     shift
 done
 
 if (( HOST_ONLY && (DO_ESP32 || DO_NORDIC || DO_SILABS || DO_TELINK || DO_OM6626) )); then
-    echo "--host-only cannot be combined with firmware build options" >&2
+    echo "host-only checks cannot be combined with firmware build options" >&2
     exit 64
 fi
 
@@ -84,6 +91,9 @@ check() {
     fi
 }
 
+selected() { [[ "$HOST_SUITE" == all || "$HOST_SUITE" == "$1" ]]; }
+
+if selected static; then
 # ==================================================================================== boundary ==
 # Ported verbatim from .github/workflows/shared-boundary.yml. A GREP ONLY: it sees #include
 # lines and literal tokens, and cannot see an extern-declared vendor symbol, a macro leaked in
@@ -1246,6 +1256,7 @@ esp32_panel_library_absent() {
     return $rc
 }
 check "esp32: no panel library" esp32_panel_library_absent
+fi
 
 # ================================================================================== host suites ==
 # Two host tests (bench_dispatch_gate, nfc_read_tool) import the ESP32 bench CLI, which needs
@@ -1260,13 +1271,12 @@ host_ctest() {
     py="$(sed -n 's/^_\{0,1\}Python3_EXECUTABLE:[A-Z]*=//p' "$dir/CMakeCache.txt" | head -1)"
     if [ -n "$py" ] && ! "$py" -c 'import yaml, cryptography' >/dev/null 2>&1; then
         echo "NOTE: $py lacks PyYAML/cryptography -- excluding $OD_PY_TOOL_TESTS"
-        echo "$py" > "$BUILD_ROOT/py-tool-deps-missing"
+        OD_PY_TOOL_MISSING="$py"
         ctest --test-dir "$dir" -E "$OD_PY_TOOL_TESTS" "$@"
     else
         ctest --test-dir "$dir" "$@"
     fi
 }
-rm -f "$BUILD_ROOT/py-tool-deps-missing"
 
 CLANG_FUZZ_DIR=""
 
@@ -1285,6 +1295,7 @@ host_suite() {
 }
 
 for cc in gcc clang; do
+    selected "$cc" || continue
     if command -v "$cc" >/dev/null 2>&1; then
         check "host suite ($cc)" host_suite "$cc"
     else
@@ -1303,7 +1314,6 @@ log_off_link_proof() {
         return 1
     fi
 }
-check "host: logging capability-off link proof" log_off_link_proof
 
 # The _? in these patterns tolerates Mach-O's leading underscore on every C symbol (nm reports
 # _od_pipe_start, not od_pipe_start) so the ratchet means the same thing on macOS as on Linux.
@@ -1361,7 +1371,6 @@ pipe_off_link_proof() {
         return 1
     fi
 }
-check "host: PIPE capability-off link proof" pipe_off_link_proof
 
 # The NFC capability-off claim is an ABSENCE, and nfc_off_test proves only the behavioural half.
 # This is the structural half: the assembler and both seam references must be gone, while the
@@ -1404,7 +1413,11 @@ nfc_off_link_proof() {
         return 1
     fi
 }
-check "host: NFC capability-off link proof" nfc_off_link_proof
+if selected gcc; then
+    check "host: logging capability-off link proof" log_off_link_proof
+    check "host: PIPE capability-off link proof" pipe_off_link_proof
+    check "host: NFC capability-off link proof" nfc_off_link_proof
+fi
 
 # ASan + UBSan over every host test at once -- including the two PRE-AUTH parsers, od_config_tlv
 # and od_sec2, whose inputs an unauthenticated peer controls. halt_on_error is not decoration:
@@ -1421,22 +1434,26 @@ host_sanitizers() {
            ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1}" \
            host_ctest "$dir" --output-on-failure --no-tests=error
 }
-check "host suite (ASan + UBSan)" host_sanitizers
-if [ -f "$BUILD_ROOT/py-tool-deps-missing" ]; then
+if selected sanitizers; then
+    check "host suite (ASan + UBSan)" host_sanitizers
+fi
+if [ -n "$OD_PY_TOOL_MISSING" ]; then
     skip "host: python tool tests (bench_dispatch_gate, nfc_read_tool)" \
-         "$(cat "$BUILD_ROOT/py-tool-deps-missing") has no PyYAML/cryptography; pip install -r tools/requirements-host.txt"
+         "$OD_PY_TOOL_MISSING has no PyYAML/cryptography; pip install -r tools/requirements-host.txt"
 fi
 
 # ======================================================================================== fuzz ==
-source "$REPO/tools/check-fuzz.sh"
-
-if command -v clang >/dev/null 2>&1; then
-    check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all "$CLANG_FUZZ_DIR"
-else
-    skip "fuzz: pre-auth surface" "clang not installed; libFuzzer is Clang-only"
+if selected clang; then
+    source "$REPO/tools/check-fuzz.sh"
+    if command -v clang >/dev/null 2>&1; then
+        check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all "$CLANG_FUZZ_DIR"
+    else
+        skip "fuzz: pre-auth surface" "clang not installed; libFuzzer is Clang-only"
+    fi
 fi
 
 # ===================================================================================== release ==
+if selected static; then
 # One version string for every target (tools/release/version.sh), and the asset collector that
 # enforces docs/RELEASE_ARTEFACTS.md -- including the refusal to ship a 2.x asset name, which is
 # what stops an old updater from pushing 3.x onto a 2.x device.
@@ -1667,6 +1684,7 @@ arduino_free() {
     return $rc
 }
 check "esp32: arduino-free app code" arduino_free
+fi
 
 # ALL 11 FRAGMENTS, not a sampled subset. The c3/c6/classic parts differ in PSRAM,
 # LAN and panel backends, which is precisely where a shared-core change breaks one target and not
@@ -1713,7 +1731,9 @@ fi
 # ===================================================================================== telink ==
 # Provisional target. The image check and the RAM-resident install check run inside its build.
 # The image checker's own rules (CRC, cap, no boot flag at a multi-boot slot) need no toolchain.
-check "host: telink image checker selftest" python3 -I targets/telink-tlsr/tools/tlsr_image.py selftest
+if selected static; then
+    check "host: telink image checker selftest" python3 -I targets/telink-tlsr/tools/tlsr_image.py selftest
+fi
 telink_tlsr() {
     BUILD_DIR="$BUILD_ROOT/telink" targets/telink-tlsr/build.sh
 }
@@ -1728,8 +1748,10 @@ fi
 # ===================================================================================== om6626 ==
 # Provisional target. The ISP flasher's guards (allow-list, app-slot-only writes) need no
 # hardware: they are checked against a fake port.
-check "host: om6626 ISP flasher selftest" python3 -I targets/onmicro-om6626/tools/om_isp.py selftest
-check "host: om6626 image checker selftest" python3 -I targets/onmicro-om6626/tools/om_image.py selftest
+if selected static; then
+    check "host: om6626 ISP flasher selftest" python3 -I targets/onmicro-om6626/tools/om_isp.py selftest
+    check "host: om6626 image checker selftest" python3 -I targets/onmicro-om6626/tools/om_image.py selftest
+fi
 om6626() {
     BUILD_DIR="$BUILD_ROOT/om6626" targets/onmicro-om6626/build.sh
 }

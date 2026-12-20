@@ -2,7 +2,7 @@ name: CI
 
 # The gate tools/check.sh describes, run on every push and pull request: the host suites,
 # sanitizers, fuzz targets and wire corpus here, and all five firmware targets through
-# build.yml. Any skip reported by --host-only fails the host job.
+# build.yml. Any skip reported by a host suite fails its job.
 
 on:
   push:
@@ -19,7 +19,11 @@ concurrency:
 
 jobs:
   host:
-    name: host gate
+    name: host / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [static, gcc, clang, sanitizers]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -34,9 +38,9 @@ jobs:
       # uv runs the wire corpus against the pinned py-opendisplay (and fetches the Python 3.13
       # it needs).
       - uses: astral-sh/setup-uv@v6
+        if: matrix.suite == 'static'
 
-      - name: check.sh (boundary, host suites, sanitizers, fuzz, wire corpus)
-        run: tools/check.sh --host-only --fuzz-time 120
+      - run: tools/check.sh --host-suite ${{ matrix.suite }} --fuzz-time 120
 
   compatibility:
     runs-on: ubuntu-24.04
