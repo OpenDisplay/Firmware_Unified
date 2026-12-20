@@ -34,6 +34,22 @@ grep -q 'host: telink image checker selftest' "$tmp/log"
 grep -q 'host: om6626 ISP flasher selftest' "$tmp/log"
 grep -q 'host: om6626 image checker selftest' "$tmp/log"
 FAIL_CHECK="host: telink image checker selftest" expect 1 --host-only
+
+# The CI jobs must cover every local host check exactly once.
+for suite in static gcc clang sanitizers; do
+    expect 0 --host-suite "$suite" --fuzz-time 120
+    grep 'PASS' "$tmp/log" > "$tmp/$suite"
+done
+cat "$tmp/static" "$tmp/gcc" "$tmp/clang" "$tmp/sanitizers" | sort | diff <(sort "$tmp/default") -
+grep -q 'wire corpus' "$tmp/static"
+grep -q 'capability-off link proof' "$tmp/gcc"
+grep -q 'fuzz: pre-auth surface (120s' "$tmp/clang"
+grep -q 'ASan + UBSan' "$tmp/sanitizers"
+expect 64 --host-suite
+expect 64 --host-suite unknown
+expect 64 --host-suite gcc --targets
+FAIL_CHECK="host suite (clang)" expect 1 --host-suite clang
+
 expect 2 --targets
 grep -q '2 skipped' "$tmp/log"
 for option in --targets --esp32 --nordic --silabs --telink --om6626; do
@@ -45,3 +61,5 @@ done
 ln -sf /bin/false "$tmp/tools/python3"
 expect 2 --host-only
 grep -q '1 skipped' "$tmp/log"
+expect 2 --host-suite static
+expect 0 --host-suite gcc
