@@ -57,6 +57,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The version docs/TOOLCHAINS.md pins. build.sh sources ESP-IDF itself from $IDF_PATH.
     container: espressif/idf:v5.5.4
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/build/ccache
+      CCACHE_MAXSIZE: 100M
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +74,16 @@ jobs:
           IN_VERSION: ${{ inputs.version }}
         run: echo "OD_FW_VERSION=$(tools/release/version.sh "$IN_VERSION")" >> "$GITHUB_ENV"
 
+      # The IDF image enables ccache. Use the effective board configuration, including
+      # inherited defaults, and only publish objects built on main.
+      - name: Restore ESP32 compiler cache
+        if: inputs.version == ''
+        id: esp32-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ccache
+          key: idf-ccache-${{ matrix.board }}-${{ hashFiles('targets/esp32-idf/.idf_version', format('targets/esp32-idf/sdkconfig.baselines/{0}.sdkconfig', matrix.board)) }}
+
       # -debug boards too, so CI covers them. collect.py drops their images from the artifact:
       # they are bench builds, not release assets.
       - name: Build ${{ matrix.board }} + sdkconfig baseline
@@ -84,6 +97,19 @@ jobs:
           targets/esp32-idf/tools/sdkconfig_baseline.sh "$BOARD"
           # Every board writes the same manifest name; keep them apart until esp32 joins them.
           mv release/MANIFEST-esp32-idf.txt "release/MANIFEST-esp32-idf.$BOARD.part"
+
+      - name: Report ESP32 compiler cache use
+        if: inputs.version == ''
+        run: |
+          ccache -s
+          ccache -z
+
+      - name: Save ESP32 compiler cache
+        if: inputs.version == '' && github.ref == 'refs/heads/main' && steps.esp32-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ccache
+          key: ${{ steps.esp32-ccache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v4
         with:
