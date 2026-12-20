@@ -1262,14 +1262,20 @@ host_ctest() {
 }
 rm -f "$BUILD_ROOT/py-tool-deps-missing"
 
+CLANG_FUZZ_DIR=""
+
 # The real boundary enforcement: shared/ compiled for the host at -std=c99 -Wall -Wextra -Werror
 # under BOTH compilers. A GNU-ism gcc accepts is a failure discovered later on a target instead.
 host_suite() {
     local cc="$1" dir="$BUILD_ROOT/host-$cc"
     command -v "$cc" >/dev/null 2>&1 || return 127
     cmake -S tests/host -B "$dir" -DCMAKE_C_COMPILER="$cc" >/dev/null \
-        && cmake --build "$dir" -j"$(nproc)" \
-        && host_ctest "$dir" --output-on-failure --no-tests=error
+        && cmake --build "$dir" -j"$(nproc)" || return 1
+    # Only reuse a successful build from this invocation, even if CTest later fails.
+    if [ "$cc" = clang ]; then
+        CLANG_FUZZ_DIR="$dir/fuzz"
+    fi
+    host_ctest "$dir" --output-on-failure --no-tests=error
 }
 
 for cc in gcc clang; do
@@ -1419,7 +1425,7 @@ fi
 source "$REPO/tools/check-fuzz.sh"
 
 if command -v clang >/dev/null 2>&1; then
-    check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all
+    check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all "$CLANG_FUZZ_DIR"
 else
     skip "fuzz: pre-auth surface" "clang not installed; libFuzzer is Clang-only"
 fi
