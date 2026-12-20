@@ -1,12 +1,12 @@
 name: CI
 
-# The gate tools/check.sh describes, run on every push and pull request: the host suites,
+# Run the tools/check.sh gate on pull requests and pushes to main: the host suites,
 # sanitizers, fuzz targets and wire corpus here, and all five firmware targets through
 # build.yml. Any skip reported by a host suite fails its job.
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

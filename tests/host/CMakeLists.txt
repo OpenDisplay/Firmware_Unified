@@ -1148,6 +1148,7 @@ if(Python3_Interpreter_FOUND)
                     RESULT_VARIABLE OD_PRESET_YAML ERROR_QUIET)
     add_test(NAME check_fuzz_jobs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_check_fuzz_jobs.py)
     if(OD_PRESET_YAML EQUAL 0)
+        add_test(NAME ci_triggers COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_ci_triggers.py)
         add_test(NAME sticky_panel_candidates
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_LIST_DIR}/../presets/test_simple_config.py --sticky-draw
