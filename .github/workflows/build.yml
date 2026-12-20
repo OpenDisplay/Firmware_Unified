@@ -2,7 +2,7 @@ name: Build targets
 
 # Reusable: builds every firmware target. The three release targets upload their release/
 # directory as an artifact, already normalised by tools/release/collect.py into the asset set
-# that docs/RELEASE_ARTEFACTS.md defines. ci.yml calls it for every push and pull request;
+# that docs/RELEASE_ARTEFACTS.md defines. ci.yml calls it for PRs and pushes to main;
 # release.yml calls it for a tag and publishes the artifacts.
 #
 # Separate jobs per toolchain (ESP-IDF, nRF Connect SDK, Simplicity SDK, Telink TC32) because they
