@@ -1141,7 +1141,8 @@ add_test(NAME drive_pin_check COMMAND od_drive_pin_check_test)
 add_executable(od_epd_lut_test epd_lut_test.c ../../shared/core/od_epd_lut.c)
 target_include_directories(od_epd_lut_test PRIVATE ../../shared/core ${CMAKE_CURRENT_LIST_DIR})
 add_test(NAME epd_lut COMMAND od_epd_lut_test)
-add_test(NAME check_modes COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/test_check_modes.sh)
+add_test(NAME check_modes COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/test_check_modes.sh
+         ${CMAKE_CURRENT_BINARY_DIR})
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
@@ -2011,6 +2012,8 @@ add_test(NAME vectors_schema_fixtures
 # the storage downgrade tests drive compiled fixtures, so every compiler must run them.
 set_tests_properties(check_fuzz_jobs lut_vectors_fresh refresh_modes_fresh vectors_schema
                      bench_dispatch_gate nfc_read_tool vectors_schema_fixtures
+                     build_id_script check_modes ble_claim_invalid_option
+                     ble_claim_empty_sysbuild_option ble_claim_empty_global_sysbuild_option
                      PROPERTIES LABELS compiler_independent)
 
 # Nordic config pin bytes are a wire contract and deliberately differ by
@@ -2374,6 +2377,7 @@ endfunction()
 od_add_esp32_imgstore_test(od_esp32_imgstore_test)
 add_test(NAME esp32_store_profile COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/esp32_store_profile_test.cmake)
 add_test(NAME esp32_sdkconfig COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/esp32_sdkconfig_test.sh)
+set_tests_properties(esp32_store_profile esp32_sdkconfig PROPERTIES LABELS compiler_independent)
 add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
 add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
