@@ -53,10 +53,9 @@ The [single claim deadline](#single-claim-deadline) and [FINISH ordering](#finis
 | Claim including installation | 101 | 97 | 104 |
 | Ordinary SEC2 login or recovery | 86 | 85 | 89 |
 
-Sizes include the four-byte application header. The minimum MTU allows three bytes of overhead for an ordinary write or notification. Before START the host must establish the claim row and enable notifications. Before admitting START the device must establish that row on the subscribed connection. Use the smaller row for ordinary login and recovery. Recheck per connection. A short START cannot demonstrate capacity.
+Sizes include the four-byte application header. The minimum MTU allows three bytes of overhead for an ordinary write or notification. The host enables notifications before START. Before admitting START the device must establish the claim row on the subscribed connection. Use the smaller row for ordinary login and recovery. Recheck per connection.
 
-* Native clients, including Python and Home Assistant, use the active adapter’s effective single-write and notification limits, or a qualified platform guarantee covering both directions. A reported MTU alone is insufficient if the API imposes smaller limits.
-* Browser clients require a qualified browser, OS and adapter guarantee covering this connection, including delivery of each complete application value. If that guarantee and usable limits are unavailable, report unsupported locally. Do not probe the display.
+* Clients, including browsers, Python and Home Assistant, need not know their write and notification limits. Many platforms cannot report them. Send the request and let the device decide. A refusal for capacity says nothing about the key: keep every saved credential, do not advance to another and reconnect before trying again.
 * Firmware uses its existing connection MTU, characteristic limits, subscription and stack guarantees. Check the smaller of each applicable limit. A platform unable to enforce whole-value delivery cannot qualify. Unknown or insufficient capacity prevents admission without draw, debit, fallback or credential change. Use the refusal rule below if START has already arrived.
 
 Counts start at START and exclude connection setup, optional advisory status and transport acknowledgments. Each row contains exactly one request and one reply.
