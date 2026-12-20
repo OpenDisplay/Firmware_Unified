@@ -12,7 +12,7 @@ import unittest
 
 RUN_STAGE = r"""
 source "$1"
-fuzz_all
+fuzz_all "$CLANG_FUZZ_DIR"
 """
 
 SCHEDULER = Path(__file__).resolve().parents[2] / "tools" / "check-fuzz.sh"
@@ -63,10 +63,10 @@ class FuzzScheduler(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(dir=scratch, prefix="check-fuzz-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        bin_dir = self.root / "build/fuzz/fuzz"
+        bin_dir = self.root / "build/host-clang/fuzz"
         bin_dir.mkdir(parents=True)
         for name, script in [
-            ("cmake", "#!/usr/bin/env bash\nexit 0\n"),
+            ("cmake", "#!/usr/bin/env bash\nexit 99\n"),
             ("nproc", '#!/usr/bin/env bash\necho "$DUMMY_CPUS"\n'),
             *[(f"od_fuzz_{t}", f"#!{sys.executable}\n{DUMMY_JOB}") for t in TARGETS],
         ]:
@@ -74,7 +74,7 @@ class FuzzScheduler(unittest.TestCase):
             path.write_text(script)
             path.chmod(0o755)
         self.env = dict(os.environ, REPO=str(self.root), BUILD_ROOT=str(self.root / "build"),
-                        FUZZ_TIME="60", DUMMY_FAILURES="",
+                        FUZZ_TIME="60", DUMMY_FAILURES="", CLANG_FUZZ_DIR=str(bin_dir),
                         PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         self.log = self.root / "stage.log"
 
@@ -246,8 +246,15 @@ class FuzzScheduler(unittest.TestCase):
         except ChildProcessError:
             return self.process_state(child) is None
 
+    def test_failed_host_build_rejects_stale_executables(self):
+        self.env["CLANG_FUZZ_DIR"] = ""
+        process = self.start()
+        self.assertEqual(process.wait(timeout=5), 1)
+        self.assertEqual(self.active_jobs(), set())
+        self.assertIn("Clang host build failed", self.log.read_text())
+
     def test_missing_executable_fails_before_any_job_starts(self):
-        (self.root / f"build/fuzz/fuzz/od_fuzz_{TARGETS[-1]}").unlink()
+        (self.root / f"build/host-clang/fuzz/od_fuzz_{TARGETS[-1]}").unlink()
         process = self.start(jobs=2)
         self.assertEqual(process.wait(timeout=5), 1)
         self.assertEqual(self.active_jobs(), set())

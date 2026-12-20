@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-def main(directory, seconds, limit, targets):
+def main(directory, bin_dir, seconds, limit, targets):
     run = Path(tempfile.mkdtemp(prefix="run.", dir=directory))
     running = {}
     failures = []
@@ -35,7 +35,7 @@ def main(directory, seconds, limit, targets):
                 scratch.mkdir(parents=True, exist_ok=True)
                 with (work / "output.log").open("wb") as log:
                     running[target] = subprocess.Popen(
-                        [directory / "fuzz" / f"od_fuzz_{target}", f"-max_total_time={seconds}",
+                        [bin_dir / f"od_fuzz_{target}", f"-max_total_time={seconds}",
                          "-runs=2000000", "-print_final_stats=1", scratch,
                          Path.cwd() / "tests/fuzz/corpus" / corpus],
                         cwd=work, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
@@ -77,4 +77,4 @@ def main(directory, seconds, limit, targets):
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4:]))
+    sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]), sys.argv[5:]))

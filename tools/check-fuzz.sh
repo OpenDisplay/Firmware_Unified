@@ -14,7 +14,7 @@
 FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive config_drive_candidates cfg_policy)
 
 fuzz_all() {
-    local dir="$BUILD_ROOT/fuzz" cpus limit="${OD_CHECK_FUZZ_JOBS-6}"
+    local bin_dir="$1" dir="$BUILD_ROOT/fuzz" cpus limit="${OD_CHECK_FUZZ_JOBS-6}"
     local t pid rc=0 interrupted=0
     case "$limit" in
         [1-6]) ;;
@@ -24,11 +24,14 @@ fuzz_all() {
     if (( cpus < limit )); then
         limit=$cpus
     fi
-    cmake -S tests/host -B "$dir" -DCMAKE_C_COMPILER=clang >/dev/null \
-        && cmake --build "$dir" -j"$cpus" || return 1
+    if [ -z "$bin_dir" ]; then
+        echo "Clang host build failed -- refusing to run stale fuzz binaries"
+        return 1
+    fi
+    mkdir -p "$dir" || return 1
     # Verify all targets before launching any jobs.
     for t in "${FUZZ_TARGETS[@]}"; do
-        if [ ! -x "$dir/fuzz/od_fuzz_$t" ]; then
+        if [ ! -x "$bin_dir/od_fuzz_$t" ]; then
             echo "od_fuzz_$t was not built -- the pre-auth surface is UNFUZZED"
             return 1
         fi
@@ -37,7 +40,7 @@ fuzz_all() {
     trap 'interrupted=129' HUP
     trap 'interrupted=130' INT
     trap 'interrupted=143' TERM
-    python3 "$(dirname "${BASH_SOURCE[0]}")/check_fuzz_jobs.py" "$dir" "$FUZZ_TIME" "$limit" "${FUZZ_TARGETS[@]}" &
+    python3 "$(dirname "${BASH_SOURCE[0]}")/check_fuzz_jobs.py" "$dir" "$bin_dir" "$FUZZ_TIME" "$limit" "${FUZZ_TARGETS[@]}" &
     pid=$!
     if (( !interrupted )); then
         wait "$pid" || rc=$?
