@@ -560,13 +560,12 @@ static void drain_rx(void)
  * producers but keep the installing session, as FINISH does (od_claim_app_revoke). */
 static void hold_expired(void)
 {
-    if (s_claim_reservation) {
+    if (s_claim_reservation)
         od_claim_app_revoke();
-        s.hold_active = false;
-        s.read_active = false;
-        return;
-    }
-    teardown(false);
+    else
+        teardown(false);
+    s.hold_active = false;
+    s.read_active = false;
 }
 
 static void watch_holds(uint32_t now)
