@@ -73,6 +73,8 @@ void od_om66_config_reload(void)
     od_om66_display_init();
     od_om66_button_init();
     od_om66_buzzer_init();
+    od_om66_imgstore_mount();
+    od_om66_action_reload(false);
     od_om66_display_request_boot();
     od_om66_ble_flag_reboot();
 }
@@ -142,6 +144,9 @@ static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
     uint8_t ok[] = { RESP_ACK, response, 0u, 0u };
     od_txq_status_t qrc;
 
+    if (od_om66_display_config_busy()) {
+        return nack(ctx, response, OD_ERR_CONFIG_WRITE_BUSY);
+    }
     if (!save_config(data, len)) {
         return nack(ctx, response, od_config_store_save_error());
     }
@@ -272,6 +277,9 @@ od_cmd_result_t od_cmd_app_config_clear(const od_cmd_ctx_t *ctx, od_span_t body)
     od_txq_status_t qrc;
 
     (void)body;
+    if (od_om66_display_config_busy()) {
+        return nack(ctx, RESP_CONFIG_CLEAR, OD_ERR_CONFIG_WRITE_BUSY);
+    }
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return nack(ctx, RESP_CONFIG_CLEAR, 0u);
     }

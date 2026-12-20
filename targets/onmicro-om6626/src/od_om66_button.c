@@ -8,6 +8,7 @@
 #include "od_om66_target.h"
 #include "od_om66_ble.h"
 
+#include "od_action.h"
 #include "od_adv_app.h"
 #include "od_advert.h"
 #include "od_claim_app.h"
@@ -130,6 +131,7 @@ void od_om66_button_poll(void)
         b->pressed = pressed;
         if (pressed) {
             b->presses = (uint8_t)((b->presses + 1u) & 0x0Fu);
+            od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << b->id));
         }
         s_dynamic[b->byte_index] = button_byte(b);
         od_om66_ble_refresh_adv();

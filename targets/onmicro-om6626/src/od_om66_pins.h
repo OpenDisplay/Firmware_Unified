@@ -15,4 +15,11 @@ static inline bool od_om66_pin_usable(uint8_t p)
     return p < OD_OM66_PIN_COUNT && p != 0u && p != 1u && p != 4u && p != 5u && p != 6u;
 }
 
+/* The image-store flash bus may borrow the SWD pads (the SlideTag's flash is on GPIO0..3); the
+ * BOOT strap and the ISP UART stay out of reach. */
+static inline bool od_om66_flash_pin_usable(uint8_t p)
+{
+    return p < OD_OM66_PIN_COUNT && p != 4u && p != 5u && p != 6u;
+}
+
 #endif /* OD_OM66_PINS_H */

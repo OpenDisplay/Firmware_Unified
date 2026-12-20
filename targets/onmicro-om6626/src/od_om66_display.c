@@ -14,19 +14,24 @@
 #include "od_om66_pins.h"
 #include "od_om66_target.h"
 
+#include "od_action.h"
 #include "od_boot_app.h"
 #include "od_boot_screen.h"
 #include "od_claim_app.h"
 #include "od_claim_mode.h"
 #include "od_config.h"
+#include "od_config_store.h"
 #include "od_display.h"
 #include "od_display_app.h"
 #include "od_drive_app.h"
 #include "od_epd_cfg.h"
+#include "od_flash_app.h"
 #include "od_hal_time.h"
 #include "od_log.h"
 #include "od_sec2_app.h"
+#include "od_slideshow.h"
 #include "od_spi_raw_app.h"
+#include "od_store.h"
 #include "od_txq.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
@@ -56,6 +61,13 @@ static bool s_boot_applied;
 static bool s_spi_raw_open;
 static bool s_boot_pending;
 static bool s_key_redraw;      /* the pending boot screen is the SECURITY_V2 10.7 redraw */
+/* The current upload goes to an image-store slot; the panel is not touched. */
+static bool s_to_flash;
+/* A stored image queued for the loop by FLASH_DISPLAY or the action runner: -1 = none. The
+ * digest and config generation pin it to the slot contents and the panel it was armed for. */
+static int16_t s_pending_slot = -1;
+static uint32_t s_pending_slot_digest;
+static uint32_t s_pending_slot_config;
 static uint8_t s_inflate[INFLATE_CHUNK];
 /* One native row: 400 px at 4 bpp, or a 2 bpp row plus its plane row. The QR module bitmap as
  * on the other targets. */
@@ -515,6 +527,7 @@ static bool boot_apply(void)
     if (od_display_needs_migration()) {
         return true;
     }
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     od_om66_render_mark(true);
     rc = od_display_boot(config(), &bufs);
     od_om66_render_mark(false);
@@ -552,6 +565,9 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
         od_display_needs_migration()) {
         return false;
     }
+    /* The setup-family screen supersedes an older stored-image draw. */
+    s_pending_slot = -1;
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     if (od_display_setup_screen(config(), kind, code, &bufs) != OD_DISPLAY_OK) {
         return false;
     }
@@ -713,8 +729,18 @@ void opendisplay_display_spi_raw_close(void)
 
 bool od_om66_display_idle(void)
 {
-    return !s_boot_pending && !s_spi_raw_open && !od_display_active();
+    return !s_boot_pending && !s_spi_raw_open && !od_display_active() && !s_to_flash &&
+           s_pending_slot < 0;
 }
+
+/* A config write would swap the panel and the store's layout under these. */
+bool od_om66_display_config_busy(void)
+{
+    return od_xfer_owns_hardware() || od_display_active() || s_to_flash || od_store_storing() ||
+           s_pending_slot >= 0;
+}
+
+static void display_pending_slot(void);
 
 /* On the superloop with the link idle: nothing queued, no transfer holding the panel. */
 void od_om66_display_service(void)
@@ -723,20 +749,58 @@ void od_om66_display_service(void)
         s_boot_deferred = false;
         od_om66_display_request_boot();
     }
-    if (!s_boot_pending || s_spi_raw_open || od_txq_depth() != 0u || od_xfer_active() ||
-        od_display_active()) {
+    if (s_spi_raw_open || od_txq_depth() != 0u || od_xfer_active() || od_display_active() ||
+        s_to_flash) {
         return;
     }
-    (void)boot_apply();
+    if (s_pending_slot >= 0) {
+        display_pending_slot();
+        od_action_slot_done(od_hal_uptime_ms());
+        return;
+    }
+    if (s_boot_pending) {
+        (void)boot_apply();
+    }
 }
 
 /* ---- od_xfer_app ---- */
 
+static void xfer_app_clear(void)
+{
+    if (s_to_flash) {
+        od_store_abort();
+        od_flash_store_sleep();
+        s_to_flash = false;
+    }
+    od_display_abort();
+}
+
+/* An upload owns the panel and the store from here: a queued slot draw would paint an older
+ * image over this one. */
 void od_xfer_app_prepare_start(void)
 {
-    if (od_display_active()) {
-        od_display_abort();
+    s_pending_slot = -1;
+    if (od_display_active() || s_to_flash) {
+        xfer_app_clear();
     }
+}
+
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry, bool from_owner)
+{
+    const struct DisplayConfig *d = display_cfg();
+
+    (void)from_owner;
+    if (d == NULL || geometry == NULL) {
+        return false;
+    }
+    od_flash_store_wake();
+    if (!od_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme, 1u,
+                        geometry->total_bytes)) {
+        od_flash_store_sleep();
+        return false;
+    }
+    s_to_flash = true;
+    return true;
 }
 
 bool od_xfer_app_panel_info(od_xfer_panel_info_t *out)
@@ -781,6 +845,9 @@ uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
         return 0u;
     }
     od_om66_feed_watchdog();
+    if (s_to_flash) {
+        return od_store_write(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+    }
     return od_display_write(stream_offset, data.p, data.n) ? (uint32_t)data.n : 0u;
 }
 
@@ -792,7 +859,7 @@ od_mut_span_t od_xfer_app_inflate_scratch(void)
 void od_xfer_app_abort(od_xfer_abort_reason_t reason)
 {
     (void)reason;
-    od_display_abort();
+    xfer_app_clear();
 }
 
 /* Let the END acknowledgement reach the air before the refresh holds the loop. */
@@ -807,16 +874,117 @@ od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
 void od_xfer_app_barrier_abort(const od_reply_t *owner)
 {
     (void)owner;
-    od_display_abort();
+    xfer_app_clear();
 }
 
 bool od_xfer_app_refresh(uint8_t mode, bool *completed)
 {
+    if (completed != NULL && s_to_flash) {
+        uint32_t digest = 0u;
+
+        s_to_flash = false;
+        *completed = od_store_finish(&digest);
+        od_flash_store_sleep();
+        od_xfer_note_refresh_stored(); /* stored, not shown: the displayed etag stands */
+        return true;
+    }
     if (completed == NULL || !od_display_active()) {
         return false;
     }
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     *completed = od_display_refresh(mode);
     return true;
+}
+
+/* ---- stored images: FLASH_DISPLAY and the action runner queue one, the loop draws it ---- */
+
+bool od_display_from_slot_arm(uint8_t index)
+{
+    const struct DisplayConfig *d = display_cfg();
+    const uint32_t generation = od_config_store_generation();
+    od_store_slot_t slot;
+    bool valid;
+
+    if (s_spi_raw_open || d == NULL || od_xfer_active() || s_to_flash || od_display_active() ||
+        od_display_needs_migration()) {
+        return false;
+    }
+    od_flash_store_wake();
+    valid = od_store_slot(index, &slot) && slot.state == OD_SLOT_VALID;
+    od_flash_store_sleep();
+    /* A stored frame only means something on the panel it was rendered for. */
+    if (!valid || slot.width != d->pixel_width || slot.height != d->pixel_height ||
+        slot.colour_scheme != d->color_scheme) {
+        return false;
+    }
+    if (s_pending_slot >= 0) {
+        od_action_slot_done(od_hal_uptime_ms());
+    }
+    s_pending_slot_digest = slot.digest;
+    s_pending_slot_config = generation;
+    s_pending_slot = (int16_t)index;
+    return true;
+}
+
+/* Streams the slot through the same full-frame path an upload takes, one inflate-buffer chunk at
+ * a time: the loop owns the panel here, so no transfer competes for the buffer. */
+static void display_pending_slot(void)
+{
+    const struct DisplayConfig *d = display_cfg();
+    const uint8_t index = (uint8_t)s_pending_slot;
+    od_color_geometry_t geometry;
+    od_store_slot_t slot;
+    uint32_t off = 0u;
+    bool ok;
+
+    s_pending_slot = -1;
+    if (s_pending_slot_config != od_config_store_generation() || d == NULL ||
+        od_color_display_geometry(d, d->color_scheme, &geometry) != OD_COLOR_OK) {
+        return;
+    }
+    od_flash_store_wake();
+    ok = od_store_slot(index, &slot) && slot.state == OD_SLOT_VALID &&
+         slot.digest == s_pending_slot_digest && slot.payload_len == geometry.total_bytes &&
+         slot.width == d->pixel_width && slot.height == d->pixel_height &&
+         slot.colour_scheme == d->color_scheme;
+    if (ok) {
+        od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+        ok = od_display_begin_full(&geometry) == OD_DISPLAY_OK;
+    }
+    while (ok && off < slot.payload_len) {
+        uint32_t n = slot.payload_len - off;
+
+        if (n > sizeof s_inflate) {
+            n = sizeof s_inflate;
+        }
+        od_om66_feed_watchdog();
+        ok = od_store_read(index, off, s_inflate, n) && od_display_write(off, s_inflate, n);
+        off += n;
+    }
+    od_flash_store_sleep();
+    ok = ok && od_display_refresh(0u);
+    if (ok) {
+        od_slideshow_note_refresh(true, index, slot.digest);
+    } else {
+        if (od_display_active()) {
+            od_display_abort();
+        }
+        od_log_error("flash: display of slot %u failed", (unsigned)index);
+    }
+}
+
+/* od_action_app's display half: the queue above is the only way an action reaches the panel. */
+bool od_action_app_display_busy(void)
+{
+    return s_pending_slot >= 0 || s_boot_pending;
+}
+
+void od_action_app_invalidate(bool reset_slideshow)
+{
+    s_pending_slot = -1;
+    if (reset_slideshow) {
+        od_slideshow_reset();
+    }
 }
 
 uint32_t od_xfer_app_now_ms(void)

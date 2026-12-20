@@ -5,6 +5,7 @@
 #include "od_om66_store.h"
 #include "od_om66_target.h"
 
+#include "od_action.h"
 #include "od_advert.h"
 #include "od_claim_app.h"
 #include "od_config.h"
@@ -68,7 +69,10 @@ bool od_sec2_app_display_busy(void)
 
 void od_claim_app_signal(enum od_claim_signal sig, uint8_t arg)
 {
-    (void)sig;
+    /* Claim mode runs none of the device's own actions; queued action work is dropped. */
+    if (sig == OD_CLAIM_SIG_CM_WAITING) {
+        od_action_set_claim_mode(true, od_hal_uptime_ms());
+    }
     (void)arg;
 }
 
@@ -79,11 +83,6 @@ void od_claim_app_wait_ms(uint32_t ms)
     while ((uint32_t)(od_hal_uptime_ms() - start) < ms) {
         od_om66_feed_watchdog();
     }
-}
-
-bool od_claim_app_erase_images(void)
-{
-    return true; /* no image store */
 }
 
 bool od_claim_app_erase_bonds(void)

@@ -63,8 +63,13 @@ set(OD_PROFILE_OM6626
     OD_CAP_DUAL_CS=0
     OD_CAP_LOG=1
     OD_CAP_NFC=0
-    OD_CAP_IMGSTORE=0
-    OD_CAP_ACTION=0
+    # The image store in the external SPI NOR the config's flash record names, the 0xB2 action
+    # table and the local slideshow, as on BG22: FLASH_* slot commands, no store registry.
+    OD_CAP_IMGSTORE=1
+    OD_CAP_ACTION=1
+    OD_CAP_SLIDESHOW=1
+    OD_STORE_SD_EXCLUDED=1
+    OD_IMGSTORE_GROUPS_EXCLUDED=1
     OD_CAP_DRIVE_WRITE=0
     OD_CAP_SPI_RAW=${OD_OM66_SPI_RAW}
     OD_CAP_SPI_RAW_GPIO=${OD_OM66_SPI_RAW}
@@ -136,6 +141,11 @@ set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_APP_DISPLAY}
     ${OD_SHARED_SOURCES_APP_SPI_RAW}
     ${OD_SHARED_SOURCES_APP_BUZZER}
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR}
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    ${OD_SHARED_SOURCES_APP_ACTION}
     ${OD_SHARED_SOURCES_HAL_LOG})
 
 set(OD_OM66_TARGET_SOURCES
@@ -152,6 +162,8 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_button.c
     src/od_om66_buzzer.c
     src/od_om66_sleep.c
+    src/od_om66_spi.c
+    src/od_om66_imgstore.c
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c")
 
 set(OD_OM66_OTA_PUBLIC_KEY "" CACHE FILEPATH "Uncompressed P-256 publisher point")
