@@ -2441,6 +2441,7 @@ add_test(NAME esp32_sd_guard_mark_errors COMMAND od_esp32_sd_guard_test guard_ma
 add_test(NAME esp32_sd_guard_disk_errors COMMAND od_esp32_sd_guard_test guard_disk_errors)
 add_test(NAME esp32_sd_guard_lifecycle COMMAND od_esp32_sd_guard_test guard_lifecycle)
 add_test(NAME esp32_sd_guard_lease COMMAND od_esp32_sd_guard_test guard_lease)
+add_test(NAME esp32_sd_guard_reload COMMAND od_esp32_sd_guard_test guard_reload)
 
 function(od_add_cardstore_test target)
     set(shared_library od_shared)
@@ -2796,7 +2797,7 @@ target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-
 add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
 
 add_executable(od_esp32_sd_latch_test
-    esp32_sd_latch_test.cpp
+    esp32_sd_latch_test.cpp od_log_test_stub.c
     ../../targets/esp32-idf/hal/od_hal_gpio.c
     ../../targets/esp32-idf/src/od_sd_removal_latch.cpp)
 target_include_directories(od_esp32_sd_latch_test PRIVATE

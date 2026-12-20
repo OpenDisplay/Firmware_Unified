@@ -277,7 +277,8 @@ bool od_hal_gpio_claim_input_irq(uint8_t cfg, bool pull_up, bool pull_down,
     }
 
     const uint64_t pin = UINT64_C(1) << cfg;
-    if (esp_gpio_reserve(pin) != 0u) {
+    /* IDF returns the entire previous reservation mask. Only this pin can conflict. */
+    if ((esp_gpio_reserve(pin) & pin) != 0u) {
         goto cleanup;
     }
     __atomic_store_n(&s_exclusive_pin, cfg, __ATOMIC_RELEASE);

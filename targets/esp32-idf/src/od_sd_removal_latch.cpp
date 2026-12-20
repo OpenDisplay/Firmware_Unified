@@ -3,6 +3,7 @@
 #if OD_SD_TRANSACTION_GUARD
 #include "od_hal_gpio.h"
 #include "od_hal_time.h"
+#include "od_log.h"
 #include "opendisplay_structs.h"
 
 namespace {
@@ -74,6 +75,7 @@ bool od_sd_guard_latch_disarm()
     }
     __atomic_store_n(&s_removed, 1u, __ATOMIC_RELEASE);
     if (!od_hal_gpio_release_input_irq(s_pin)) {
+        od_log_warn("SD: could not release detect IRQ on GPIO %u", s_pin);
         return false;
     }
     s_pin = OD_PIN_UNUSED;
