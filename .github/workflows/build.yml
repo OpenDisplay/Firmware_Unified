@@ -145,6 +145,7 @@ jobs:
     container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.3.1
     env:
       NCS_ROOT: ${{ github.workspace }}/.ncs/v3.3.1
+      CCACHE_DIR: ${{ github.workspace }}/build/ccache
     defaults:
       run:
         shell: bash
@@ -201,6 +202,16 @@ jobs:
           [ -n "$KEY_ED25519" ] && printf '%s\n' "$KEY_ED25519" > "$d/ed25519.pem"
           echo "OD_MCUBOOT_KEY_DIR=$d" >> "$GITHUB_ENV"
 
+      # Zephyr already uses the SDK's ccache. Only main seeds each board's CI cache.
+      # Versioned builds neither restore nor publish cached objects.
+      - name: Restore Nordic compiler cache
+        if: inputs.version == ''
+        id: nordic-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ccache
+          key: ncs-ccache-v3.3.1-${{ matrix.tag }}-${{ hashFiles('targets/nordic-zephyr/zephyr/**/*.conf', 'targets/nordic-zephyr/zephyr/CMakeLists.txt') }}
+
       - name: Build ${{ matrix.board }}
         env:
           BOARD: ${{ matrix.board }}
@@ -211,6 +222,19 @@ jobs:
       - name: nRF52840 USB install packages
         if: matrix.tag == 'xiao_nrf52840'
         run: tools/release/nrf52840_usb_packages.sh release
+
+      - name: Report Nordic compiler cache use
+        if: inputs.version == ''
+        run: |
+          ccache -s
+          ccache -z
+
+      - name: Save Nordic compiler cache
+        if: inputs.version == '' && github.ref == 'refs/heads/main' && steps.nordic-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ccache
+          key: ${{ steps.nordic-ccache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v4
         with:
