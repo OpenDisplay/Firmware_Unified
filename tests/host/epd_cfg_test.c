@@ -329,7 +329,15 @@ static void test_two_displays(void)
     CHECK(load(&g_d1));
     CHECK(od_epd_cfg_mode_count() == 1u);
     CHECK(od_epd_cfg_select(0u, NULL));
-    CHECK(pass0());
+    CHECK(od_epd_cfg_begin_pass(0u));
+    const size_t before = fx_trace_n;
+    od_epd_cfg_mode_t hdr;
+    CHECK(od_epd_cfg_inspect_mode(0u, OD_EPD_CFG_VIEW_DEFAULT, 0u, &hdr));
+    CHECK(hdr.passes == 1u && hdr.color_scheme == 0xFFu);
+    CHECK(!od_epd_cfg_inspect_mode(1u, OD_EPD_CFG_VIEW_ALTERNATE, 0u, &hdr));
+    CHECK(fx_trace_n == before);
+    CHECK(od_epd_cfg_write((uint8_t[]){ 0xA5 }, 1u));
+    CHECK(od_epd_cfg_finish());
     /* The waveform goes out after the 0x20 command as one 40-byte data block. */
     const char *at = strstr(fx_trace, "C 20\nD ");
     CHECK(at != NULL);
@@ -1036,6 +1044,161 @@ static void test_config_write_during_pass(void)
     CHECK(od_config_store_save(ws, sizeof ws, other, sizeof other) == OD_CONFIG_STORE_OK);
 }
 
+static unsigned g_bus_ops;
+static unsigned g_fault_at;
+
+static void record_bus_op(void)
+{
+    if (++g_bus_ops == g_fault_at) {
+        fx_bus_fault = true;
+    }
+}
+
+static void fault_cmd(uint8_t cmd)
+{
+    fx_bus_cmd(cmd);
+    record_bus_op();
+}
+
+static void fault_data(const uint8_t *data, size_t len)
+{
+    fx_bus_data(data, len);
+    record_bus_op();
+}
+
+static void fault_reset(uint32_t ms)
+{
+    fx_bus_reset(ms);
+    record_bus_op();
+}
+
+static void fault_delay(uint32_t ms)
+{
+    fx_bus_delay(ms);
+    record_bus_op();
+}
+
+static int fault_busy(void)
+{
+    record_bus_op();
+    return fx_bus_busy_read();
+}
+
+static bool fault_cs(uint8_t which)
+{
+    (void)which;
+    record_bus_op();
+    return !fx_bus_fault;
+}
+
+static bool write_two_passes(void)
+{
+    static const od_color_geometry_t geometry = {
+        .layout = OD_COLOR_LAYOUT_CONTROLLER_PLANES,
+        .part_bytes = { 4u, 4u },
+        .total_bytes = 8u,
+    };
+    static const uint8_t pixels[16] = { 0u };
+    od_epd_cfg_stream_t stream;
+
+    return od_epd_cfg_begin_pass(0u) &&
+           od_epd_cfg_stream_init(&stream, &geometry, 2u, false, NULL, 0u) &&
+           od_epd_cfg_stream_write(&stream, 0u, pixels, sizeof pixels, NULL);
+}
+
+static void test_bus_fault(void)
+{
+    static const uint8_t tail[] = {
+        0u, OD_EPD_ESC_IMAGE,
+        0u, OD_EPD_ESC_CS_SELECT, 1u,
+        1u, 0x26u,
+        0u, OD_EPD_ESC_IMAGE,
+        1u, 0x32u, 0u, OD_EPD_ESC_LUT,
+        0u, OD_EPD_ESC_DELAY, 10u, 0u,
+        2u, 0x22u, 0xF7u,
+        0u, OD_EPD_ESC_BUSY,
+        0u, OD_EPD_SEQ_END,
+    };
+    static const uint8_t sleep[] = { 2u, 0x07u, 0xA5u, 1u, 0x10u, 0u, OD_EPD_SEQ_END };
+    uint8_t seq[1u + OD_EPD_SEQ_WINDOW + 1u + sizeof tail] = { OD_EPD_SEQ_WINDOW + 1u, 0x24u };
+    od_epd_cfg_bus_t bus = FX_BUS;
+    fx_cfg_t c;
+    static uint8_t ws[OD_CONFIG_STORE_HEADER_SIZE + sizeof c.b];
+
+    bus.cmd = fault_cmd;
+    bus.data = fault_data;
+    bus.reset = fault_reset;
+    bus.delay_ms = fault_delay;
+    bus.busy_read = fault_busy;
+    bus.cs_select = fault_cs;
+    memcpy(seq + sizeof seq - sizeof tail, tail, sizeof tail);
+    begin_cfg(&c, 1u);
+    g_d0.cs_pin_2 = 7u;
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, g_b, panel_body(g_b, 0u, sleep, sizeof sleep));
+    const uint32_t mode_len = mode_body(g_b, 0u, 0u, "full", 2u, 0, 0, 0, 0u, seq, sizeof seq);
+    g_b[20] = 0u;   /* pass 1 uses the same LUT as pass 0 */
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_MODE, g_b, mode_len);
+    fx_cfg_ext(&c, OD_PKT_DISPLAY_LUT, g_b, lut_body(g_b, 0u, 0u, 0x10u, 129u));
+    fx_cfg_finish(&c);
+    fx_cfg_store(&c);
+
+    CASE("reference draw crosses two planes and two passes");
+    fx_busy_level = 1;
+    fx_bus_clear();
+    fx_busy_release_after = 1u;
+    g_bus_ops = 0u;
+    g_fault_at = 0u;
+    CHECK(od_epd_cfg_load(&g_d0, &bus) && od_epd_cfg_select(0u, NULL));
+    CHECK(write_two_passes() && od_epd_cfg_finish());
+    CHECK(fx_reset_count == 2u && count_str(fx_trace, "C 22") == 2u);
+    const unsigned drive_ops = g_bus_ops;
+    od_epd_cfg_sleep();
+    CHECK(count_str(fx_trace, "C 07") == 1u);
+    const unsigned all_ops = g_bus_ops;
+
+    for (unsigned at = 1u; at <= all_ops; at++) {
+        char label[72];
+        snprintf(label, sizeof label, "panel bus stops at operation %u of %u", at, all_ops);
+        CASE(label);
+        fx_bus_clear();
+        fx_busy_release_after = 1u;
+        g_bus_ops = 0u;
+        g_fault_at = at;
+        CHECK(od_epd_cfg_load(&g_d0, &bus) && od_epd_cfg_select(0u, NULL));
+        const bool drew = write_two_passes() && od_epd_cfg_finish();
+        CHECK(drew == (at > drive_ops));
+        if (!drew) {
+            CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_IO);
+            CHECK(od_config_store_save(ws, sizeof ws, c.b, c.n) == OD_CONFIG_STORE_OK);
+        }
+        od_epd_cfg_sleep();
+        CHECK(fx_bus_fault && g_bus_ops == at);
+        fx_bus_fault = false;
+        CHECK(!od_epd_cfg_begin_pass(0u));
+        od_epd_cfg_sleep();
+        CHECK(g_bus_ops == at);
+    }
+
+    CASE("a latched bus fault before final refresh sends no tail or sleep");
+    fx_bus_clear();
+    g_fault_at = 0u;
+    CHECK(od_epd_cfg_load(&g_d0, &bus) && od_epd_cfg_select(0u, NULL));
+    CHECK(write_two_passes());
+    const unsigned before_finish = g_bus_ops;
+    fx_bus_fault = true;
+    CHECK(!od_epd_cfg_finish());
+    CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_IO);
+    od_epd_cfg_sleep();
+    CHECK(g_bus_ops == before_finish && count_str(fx_trace, "C 22") == 1u);
+
+    CASE("a clean session starts again at pass 0");
+    fx_bus_clear();
+    CHECK(od_epd_cfg_load(&g_d0, &bus) && od_epd_cfg_select(0u, NULL));
+    CHECK(write_two_passes() && od_epd_cfg_finish());
+    od_epd_cfg_sleep();
+    CHECK(fx_reset_count == 2u && count_str(fx_trace, "C 22") == 2u);
+}
+
 
 /* ------------------------------------------------------------ refresh-mode additions (F1/F2/F5/F7) -- */
 
@@ -1451,6 +1614,7 @@ int main(void)
     test_sleep_sequence();
     test_busy();
     test_config_write_during_pass();
+    test_bus_fault();
     test_refresh_modes();
     test_inline_lut();
     printf("epd_cfg: %u known bugs\n", fx_xfail_count);

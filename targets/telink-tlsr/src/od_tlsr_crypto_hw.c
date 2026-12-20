@@ -1,25 +1,14 @@
-/* The crypto backend on the chip: the AES-128 engine, the SDK random generator and the SDK's
- * software P-256 (sw_ecc, in the SDK's binary library).
- *
- * BYTE ORDER IS ESTABLISHED, NOT ASSUMED. Neither the AES driver nor sw_ecc documents its byte
- * order, and Telink's link layer uses reversed-order AES elsewhere. So the AES engine is run
- * once against the FIPS-197 C.1 vector in both orders, and a generated P-256 key is accepted in
- * whichever coordinate order lies on the curve. A part on which neither order checks out
- * reports a crypto error rather than producing wrong ciphertext. */
+/* Telink's link layer uses reversed-order AES in some paths. Test the engine against
+ * FIPS-197 C.1 in both byte orders and reject the part if neither matches. */
 #include "od_tlsr_sdk.h"
 
 #include "od_tlsr_crypto_backend.h"
-
-#include "od_sec2.h"
-
-#include "algorithm/ecc/sw_ecc.h"
 
 #include <string.h>
 
 enum order { ORDER_UNKNOWN = 0, ORDER_AS_IS, ORDER_REVERSED, ORDER_BROKEN };
 
 static enum order s_aes_order;
-static enum order s_ecc_order;
 
 static void reverse(uint8_t *dst, const uint8_t *src, unsigned n)
 {
@@ -78,6 +67,67 @@ bool od_tlsr_aes128(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]
     return true;
 }
 
+#if OD_CAP_BLE_CLAIM_V2
+#include "bearssl_hash.h"
+
+static void wipe(void *p, size_t n)
+{
+    volatile uint8_t *v = p;
+    while (n-- != 0u)
+        *v++ = 0;
+}
+
+/* Diagnostic only. The superloop serializes this with battery measurements.
+ * Both users reinitialize the ADC. Timing, health limits and entropy per
+ * word are unqualified. The SDK's 23 kHz setting gives ~43 us per sample. */
+bool od_tlsr_random(uint8_t *buf, uint16_t len)
+{
+    struct {
+        br_sha256_context hash;
+        uint16_t raw[64];
+        uint8_t digest[32];
+    } w;
+    unsigned done = 0;
+
+    adc_init();
+    adc_set_chn_enable_and_max_state_cnt(ADC_RNS_CHN, 2);
+    adc_set_mode(ADC_RNS_MODE);
+    RNG_Set(SAR_ADC_RNG_MODE, CLOCLK_UPDATA);
+    adc_power_on_sar_adc(1);
+    sleep_us(200);
+
+    while (done < len) {
+        unsigned varied = 0, ones = 0, repeats = 0;
+        unsigned n = len - done;
+        if (n > sizeof w.digest)
+            n = sizeof w.digest;
+        for (unsigned i = 0; i < 64; ++i) {
+            sleep_us(50);
+            w.raw[i] = RNG_Read();
+            varied |= w.raw[i] ^ w.raw[0];
+            ones += w.raw[i] & 1u;
+            /* Catch a stall or alternating pair even partway through a batch. */
+            repeats = i >= 2 && w.raw[i] == w.raw[i - 2] ? repeats + 1 : 0;
+            if (repeats >= 4)
+                goto cleanup;
+        }
+        if (varied != 0xffffu || ones < 16 || ones > 48)
+            goto cleanup;
+        br_sha256_init(&w.hash);
+        br_sha256_update(&w.hash, w.raw, sizeof w.raw);
+        br_sha256_out(&w.hash, w.digest);
+        memcpy(buf + done, w.digest, n);
+        done += n;
+    }
+cleanup:
+    adc_power_on_sar_adc(0);
+    adc_set_mode(ADC_NORMAL_MODE);
+    wipe(&w, sizeof w);
+    if (done != len)
+        wipe(buf, len);
+    return done == len;
+}
+#else
 /* generateRandomNum is the SDK's generator: a multiply-with-carry PRNG XORed with the system
  * timer, seeded once by random_generator_init() at boot from analog noise (main.c). It is not a
  * CSPRNG, and the noise's entropy on this part is not characterised (docs/FOLLOWUPS.md,
@@ -87,61 +137,4 @@ bool od_tlsr_random(uint8_t *buf, uint16_t len)
     generateRandomNum((int)len, buf);
     return true;
 }
-
-static int ecc_rng(unsigned char *dest, unsigned size)
-{
-    generateRandomNum((int)size, dest);
-    return 1;
-}
-
-static void coords_swap(uint8_t dst[64], const uint8_t src[64])
-{
-    reverse(dst, src, 32u);
-    reverse(dst + 32, src + 32, 32u);
-}
-
-bool od_tlsr_p256_keygen(uint8_t pub[64], uint8_t priv[32])
-{
-    uint8_t raw[64];
-
-    swECC_set_rng(ecc_rng);
-    if (swECC_make_key(raw, priv, ECC_use_secp256r1) != 1u) {
-        return false;
-    }
-    if (s_ecc_order != ORDER_REVERSED && od_sec2_point_valid(raw)) {
-        s_ecc_order = ORDER_AS_IS;
-        memcpy(pub, raw, 64u);
-        return true;
-    }
-    coords_swap(pub, raw);
-    if (od_sec2_point_valid(pub)) {
-        s_ecc_order = ORDER_REVERSED;
-        return true;
-    }
-    s_ecc_order = ORDER_BROKEN;
-    return false;
-}
-
-bool od_tlsr_p256_agree(const uint8_t peer[64], const uint8_t priv[32], uint8_t z[32])
-{
-    uint8_t raw[64], secret[32];
-
-    if (s_ecc_order != ORDER_AS_IS && s_ecc_order != ORDER_REVERSED) {
-        return false;
-    }
-    if (s_ecc_order == ORDER_REVERSED) {
-        coords_swap(raw, peer);
-    } else {
-        memcpy(raw, peer, 64u);
-    }
-    if (swECC_shared_secret(raw, priv, secret, ECC_use_secp256r1) != 1u) {
-        return false;
-    }
-    if (s_ecc_order == ORDER_REVERSED) {
-        reverse(z, secret, 32u);
-    } else {
-        memcpy(z, secret, 32u);
-    }
-    memset(secret, 0, sizeof secret);
-    return true;
-}
+#endif

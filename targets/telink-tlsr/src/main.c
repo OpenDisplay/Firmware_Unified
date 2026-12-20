@@ -32,13 +32,19 @@ static void od_boot(void)
     od_tlsr_ota_reset();
 
     loaded = od_tlsr_config_load();
+#if OD_CAP_BLE_CLAIM
+    /* An uncertain identity must fence SEC2 before it selects a boot state. */
+    od_tlsr_mac(mac);
+#endif
     od_security_boot(od_sec2_app_security(), loaded, false, &rep);
     (void)rep;
     (void)od_cfg_index_build();
     od_tlsr_display_init();
     od_tlsr_display_request_boot();
 
+#if !OD_CAP_BLE_CLAIM
     od_tlsr_mac(mac);
+#endif
     od_tlsr_ble_init(mac);
 }
 
@@ -75,7 +81,7 @@ _attribute_ram_code_ int main(void)
         blt_sdk_main_loop();
         od_claim_mode_tick();
         od_tlsr_ble_loop(od_hal_uptime_ms());
-        od_tlsr_display_service();
+        if (!od_tlsr_ble_claim_reserved()) od_tlsr_display_service();
         od_tlsr_ble_power(od_tlsr_display_idle());
     }
 }

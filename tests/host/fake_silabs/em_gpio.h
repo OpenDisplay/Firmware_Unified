@@ -23,13 +23,50 @@ typedef enum {
     gpioModeDisabled = 0,
     gpioModePushPull = 1,
     gpioModeInputPull = 2,
-    gpioModeWiredAndFilter = 3
+    gpioModeWiredAndFilter = 3,
+    gpioModeInput
 } GPIO_Mode_TypeDef;
 
 void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out);
 void GPIO_PinOutSet(GPIO_Port_TypeDef port, uint8_t pin);
 void GPIO_PinOutClear(GPIO_Port_TypeDef port, uint8_t pin);
 unsigned GPIO_PinInGet(GPIO_Port_TypeDef port, uint8_t pin);
+
+typedef struct {
+    volatile uint32_t TXROUTE, CLKROUTE, ROUTEEN;
+} fake_silabs_usart_route_t;
+
+extern struct fake_silabs_gpio_regs {
+    fake_silabs_usart_route_t USARTROUTE[2];
+} *GPIO;
+
+#define _GPIO_USART_TXROUTE_PORT_SHIFT 0u
+#define _GPIO_USART_TXROUTE_PIN_SHIFT 16u
+#define _GPIO_USART_CLKROUTE_PORT_SHIFT 0u
+#define _GPIO_USART_CLKROUTE_PIN_SHIFT 16u
+#define GPIO_USART_ROUTEEN_TXPEN (1u << 4)
+#define GPIO_USART_ROUTEEN_CLKPEN (1u << 3)
+
+typedef struct {
+    volatile uint32_t EN, CMD, CTRL, FRAME, CLKDIV, STATUS, TXDATA;
+} fake_silabs_usart_regs_t;
+
+fake_silabs_usart_regs_t *fake_silabs_epd_usart(void);
+#define USART1 (fake_silabs_epd_usart())
+#define USART_EN_EN (1u << 0)
+#define USART_CMD_RXDIS (1u << 1)
+#define USART_CMD_TXEN (1u << 2)
+#define USART_CMD_TXDIS (1u << 3)
+#define USART_CMD_MASTEREN (1u << 4)
+#define USART_CMD_MASTERDIS (1u << 5)
+#define USART_CMD_CLEARTX (1u << 10)
+#define USART_CTRL_SYNC (1u << 0)
+#define USART_CTRL_MSBF (1u << 10)
+#define USART_FRAME_DATABITS_EIGHT 5u
+#define _USART_CLKDIV_DIV_SHIFT 3u
+#define _USART_CLKDIV_DIV_MASK 0x007FFFF8u
+#define USART_STATUS_TXC (1u << 5)
+#define USART_STATUS_TXBL (1u << 6)
 
 /* ---- edge trace, for the BG22 I2C transport suite ----
  *

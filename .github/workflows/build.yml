@@ -73,15 +73,18 @@ jobs:
 
       # -debug boards too, so CI covers them. collect.py drops their images from the artifact:
       # they are bench builds, not release assets.
-      - name: Build ${{ matrix.board }} + sdkconfig baseline
+      - name: Build ${{ matrix.board }}
         shell: bash
         env:
           BOARD: ${{ matrix.board }}
+          IN_VERSION: ${{ inputs.version }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
           ( cd targets/esp32-idf && ./build.sh "$BOARD" )
-          targets/esp32-idf/tools/sdkconfig_baseline.sh "$BOARD"
+          if [ -n "$IN_VERSION" ]; then
+            targets/esp32-idf/tools/sdkconfig_baseline.sh "$BOARD"
+          fi
           # Every board writes the same manifest name; keep them apart until esp32 joins them.
           mv release/MANIFEST-esp32-idf.txt "release/MANIFEST-esp32-idf.$BOARD.part"
 
@@ -307,12 +310,14 @@ jobs:
           mkdir -p "$VENDOR"
           tar -xjf "$tarball" -C "$VENDOR"   # unpacks to $VENDOR/tc32
 
-      - name: Build (main, probe, bring-up, power-test and fault-test images)
+      - name: Build (main, probe, recovery, bring-up, power-test and fault-test images)
         run: |
           export TC32_DIR="$VENDOR/tc32"
           export TELINK_SDK_DIR="$VENDOR/sdk/tc_ble_single_sdk"
           "$TC32_DIR/bin/tc32-elf-gcc" --version | head -1
+          bash targets/telink-tlsr/tools/test_claim_build.sh
           targets/telink-tlsr/build.sh
+          BUILD_DIR="$RUNNER_TEMP/tlsr-recovery" targets/telink-tlsr/build.sh -DOD_CAP_BLE_CLAIM_V2=OFF
           BUILD_DIR="$RUNNER_TEMP/tlsr-bringup" targets/telink-tlsr/build.sh -DOD_TLSR_BRINGUP=ON
           BUILD_DIR="$RUNNER_TEMP/tlsr-pmtest" targets/telink-tlsr/build.sh -DOD_TLSR_PMTEST=ON
           BUILD_DIR="$RUNNER_TEMP/tlsr-fault" targets/telink-tlsr/build.sh -DOD_TLSR_FAULT_TEST=ON

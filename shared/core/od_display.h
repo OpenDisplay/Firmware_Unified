@@ -26,6 +26,7 @@
 #ifndef OD_DISPLAY_H
 #define OD_DISPLAY_H
 
+#include "od_caps.h"
 #include "od_color.h"
 #include "od_span.h"
 #include "od_claim_app.h"   /* enum od_setup_screen */
@@ -39,7 +40,6 @@ extern "C" {
 #endif
 
 struct od_config;
-struct SecurityConfig;
 struct od_boot_bufs;
 
 typedef enum {
@@ -60,6 +60,9 @@ bool od_display_needs_migration(void);
 /* True when a "partial" mode exists for the configured display. Loads the descriptor, so only
  * call it with no session open (od_xfer_app_panel_info runs after prepare_start). */
 bool od_display_partial_available(void);
+#if OD_CAP_PANEL_CANDIDATES
+bool od_display_partial_available_for_drive(void);
+#endif
 
 /* Ordinary full frame, mode 0. `geometry` is the wire layout of DisplayConfig 0x20's scheme. */
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry);
@@ -73,6 +76,10 @@ bool od_display_adopt_drive(const od_color_geometry_t *frame, uint8_t passes, bo
                             od_span_t tail);
 
 bool od_display_write(uint32_t stream_offset, const uint8_t *data, size_t len);
+#if OD_CAP_DRIVE_WRITE
+/* START NACK code after a failed live drive write. */
+uint8_t od_display_drive_write_error(void);
+#endif
 /* Run the refresh, sleep the panel, take the rail down, end the session. refresh_mode is the
  * 0x0072 byte: FAST on a full upload runs the "fast" mode's tail when one is declared. */
 bool od_display_refresh(uint8_t refresh_mode);
@@ -82,7 +89,7 @@ bool od_display_active(void);
 
 /* The boot screen through the same path: mode 0 (temp_policy REJECT degrades to advisory -- an
  * unreadable boot screen beats none), rendered row by row by od_boot_screen_render(). */
-od_display_rc_t od_display_boot(const struct od_config *cfg, const struct SecurityConfig *sec,
+od_display_rc_t od_display_boot(const struct od_config *cfg,
                                 const struct od_boot_bufs *bufs);
 
 /* A setup-family screen (SECURITY_V2 7.8; kind SETUP / CODE / RESET) through the same mode-0 pass,

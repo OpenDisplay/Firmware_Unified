@@ -606,6 +606,21 @@ static void test_control_opcodes(void)
     ver[0] = (uint8_t)((CMD_FIRMWARE_VERSION >> 8) & 0xFFu);
     ver[1] = (uint8_t)(CMD_FIRMWARE_VERSION & 0xFFu);
 
+    CASE("disabled claiming refuses START and retired opcodes, including in a session");
+    for (unsigned live = 0; live <= 1; ++live) {
+        setup(live, live);
+        const uint8_t requests[][16] = {{0, 0x59, 2}, {0, 0x55, 3}, {0, 0x5a, 0x10, 0x80, 1}};
+        const uint8_t replies[][7] = {{0xff, 0x59, 2, 0x11}, {0xff, 0x55, 3, 0x11},
+                                      {0, 0x5a, 0x91, 0x80, 9}};
+        for (unsigned i = 0; i < 3; ++i) {
+            CHECK(od_dispatch_frame(&BLE, od_span_make(requests[i], 16)) == OD_FRAME_AUTH_CONTROL);
+            (void)od_txq_process();
+            CHECK(g_sent[i].len == (i == 2 ? 7 : 4));
+            CHECK(!memcmp(g_sent[i].data, replies[i], i == 2 ? 7 : 4));
+        }
+        CHECK(!g_handler_calls && g_sent_n == 3 && od_sec2_session_live(&BLE) == !!live);
+    }
+
     CASE("AUTHENTICATE on a claimed device refuses with [00][50][05] and reaches no handler");
     setup(true, false);
     CHECK(od_dispatch_frame(&BLE, od_span_make(step1, sizeof step1)) == OD_FRAME_AUTH_CONTROL);

@@ -16,6 +16,9 @@ BUILD="${BUILD_DIR:-${HERE}/build}"
 args=(-DTC32_DIR="${TC32_DIR}" -DTELINK_SDK_DIR="${TELINK_SDK_DIR}")
 [ -n "${OD_FW_VERSION:-}" ] && args+=(-DOD_FW_VERSION="${OD_FW_VERSION}")
 [ -n "${OD_BUILD_ID:-}" ] && args+=(-DOD_BUILD_ID="${OD_BUILD_ID}")
+bash "${HERE}/tools/check_static_assert.sh" "${TC32_DIR}/bin/tc32-elf-gcc"
+# Apply the production default even in reused builds, then honor explicit -D overrides.
+args+=(-UOD_CAP_BLE_CLAIM_V2)
 cmake -S "${HERE}" -B "${BUILD}" -G "Unix Makefiles" "${args[@]}" "$@" >/dev/null
 cmake --build "${BUILD}" -j"$(nproc)"
 python3 -I "${HERE}/tools/tlsr_image.py" check "${BUILD}/opendisplay_tlsr.bin" "${BUILD}/opendisplay_tlsr_probe.bin"

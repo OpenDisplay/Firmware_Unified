@@ -39,12 +39,134 @@
 #define OD_CAP_IMGSTORE 0
 #endif
 
+/* Compile caller-owned raw store contexts without enabling any new backend. */
+#ifndef OD_RAW_STORE_CONTEXTS
+#define OD_RAW_STORE_CONTEXTS 0
+#endif
+
+/* Board-defined store locations. SD sockets require a separate opt-in. */
+#ifndef OD_STORE_REGISTRY
+#define OD_STORE_REGISTRY 0
+#endif
+#ifndef OD_STORE_CONFIG_BINDINGS
+#define OD_STORE_CONFIG_BINDINGS 0
+#endif
+#if OD_STORE_CONFIG_BINDINGS && !OD_STORE_REGISTRY
+#error "Configured storage bindings require a registry"
+#endif
+#ifndef OD_STORE_REGISTRY_SD
+#define OD_STORE_REGISTRY_SD 0
+#endif
+#ifndef OD_STORE_SD_EXCLUDED
+#define OD_STORE_SD_EXCLUDED 0
+#endif
+#if OD_STORE_REGISTRY_SD && (!OD_STORE_REGISTRY || OD_STORE_SD_EXCLUDED)
+#error "SD bindings require a registry on a target with SD support"
+#endif
+
+/* Read-only qualified store inventory on a build with board-approved inspection adapters. */
+#ifndef OD_CAP_STORE_INVENTORY
+#define OD_CAP_STORE_INVENTORY 0
+#endif
+#if OD_CAP_STORE_INVENTORY && !OD_STORE_REGISTRY
+#error "Store inventory requires a store registry"
+#endif
+#ifndef OD_CAP_STORE_DISPLAY
+#define OD_CAP_STORE_DISPLAY 0
+#endif
+#if OD_CAP_STORE_DISPLAY && !OD_CAP_STORE_INVENTORY
+#error "Qualified display requires store inventory"
+#endif
+
+/* Factory reset erases every fixed raw store in the registry (protocol 13.4). Requires an erase
+ * adapter for each approved raw route. */
+#ifndef OD_STORE_FACTORY_RESET
+#define OD_STORE_FACTORY_RESET 0
+#endif
+#if OD_STORE_FACTORY_RESET && !OD_CAP_STORE_INVENTORY
+#error "Store factory reset requires store inventory"
+#endif
+/* Explicit owner adoption requires qualified inventory and durable physical reset.
+ * OD_SEC2 defaults to 1 in od_cfg_policy.h. */
+#ifndef OD_CAP_STORE_ADOPT
+#define OD_CAP_STORE_ADOPT 0
+#endif
+/* Legacy commands must honor marks retained across firmware changes, even without ADOPT. */
+#ifndef OD_STORE_LEGACY_OWNER
+#define OD_STORE_LEGACY_OWNER OD_CAP_STORE_ADOPT
+#endif
+#if OD_CAP_STORE_ADOPT && \
+    (!OD_CAP_STORE_INVENTORY || !OD_STORE_FACTORY_RESET || (defined(OD_SEC2) && !OD_SEC2))
+#error "Store adoption requires qualified inventory, physical reset and SEC2"
+#endif
+/* Targets with live inventory probes and deferred disconnect cleanup. */
+#ifndef OD_STORE_INITIALIZE_GUARD
+#define OD_STORE_INITIALIZE_GUARD 0
+#endif
+/* Owner-confirmed initialization of board-approved raw regions, with adoption's guarantees. */
+#ifndef OD_CAP_STORE_INITIALIZE
+#define OD_CAP_STORE_INITIALIZE 0
+#endif
+#if OD_CAP_STORE_INITIALIZE && !OD_CAP_STORE_ADOPT
+#error "Store initialization requires store adoption"
+#endif
+/* Owner erase of one slot, or of every slot, in one adopted store. */
+#ifndef OD_CAP_STORE_ERASE
+#define OD_CAP_STORE_ERASE 0
+#endif
+#if OD_CAP_STORE_ERASE && !OD_CAP_STORE_ADOPT
+#error "Qualified erase requires store adoption"
+#endif
+/* STORE WRITE_START for ordinary Direct and PIPE uploads into an adopted store. */
+#ifndef OD_CAP_STORE_WRITE
+#define OD_CAP_STORE_WRITE 0
+#endif
+#if OD_CAP_STORE_WRITE && !OD_CAP_STORE_ADOPT
+#error "Qualified uploads require store adoption"
+#endif
+
 /* The 0xB2 action table: CMD_ACTION_INFO / CMD_ACTION_FIRE routed, od_action.c and
  * od_cmd_action.c linked (APP_ACTION). Defaults to the image store's setting, so a target with an
  * image store keeps routing both opcodes; ESP32 sets it without one, and there an entry naming
  * OD_EFF_DISPLAY_SLOT loads as inactive. */
 #ifndef OD_CAP_ACTION
 #define OD_CAP_ACTION OD_CAP_IMGSTORE
+#endif
+
+/* Opt in on targets with an image store and a local action runner. */
+#ifndef OD_CAP_SLIDESHOW
+#define OD_CAP_SLIDESHOW 0
+#endif
+#ifndef OD_CAP_WAKE_ACTION
+#define OD_CAP_WAKE_ACTION 0
+#endif
+#if OD_CAP_SLIDESHOW && (!OD_CAP_ACTION || !OD_CAP_IMGSTORE)
+#error "OD_CAP_SLIDESHOW needs OD_CAP_ACTION and OD_CAP_IMGSTORE"
+#endif
+
+/* Ordered source configuration and status. Wire discovery also requires ordered navigation. */
+#ifndef OD_STORE_SLIDESHOW
+#define OD_STORE_SLIDESHOW 0
+#endif
+#if OD_STORE_SLIDESHOW && !OD_CAP_STORE_INVENTORY
+#error "Ordered source preferences require qualified store inventory"
+#endif
+#ifndef OD_STORE_RUNTIME_SETTINGS
+#define OD_STORE_RUNTIME_SETTINGS 0
+#endif
+#ifndef OD_STORE_ORDERED_NAV
+#define OD_STORE_ORDERED_NAV 0
+#endif
+#if OD_STORE_ORDERED_NAV && (!OD_STORE_SLIDESHOW || !OD_CAP_SLIDESHOW || !OD_CAP_STORE_DISPLAY)
+#error "Ordered navigation requires source preferences, local slideshow and qualified display"
+#endif
+
+/* Backends that can distinguish a stale candidate from a stopped selection. */
+#ifndef OD_CAP_GROUP_SELECTION
+#define OD_CAP_GROUP_SELECTION 0
+#endif
+#if OD_CAP_GROUP_SELECTION && !OD_CAP_SLIDESHOW
+#error "OD_CAP_GROUP_SELECTION needs OD_CAP_SLIDESHOW"
 #endif
 
 /* CMD_DRIVE_WRITE_START (0x0085): full-frame write naming a config-declared drive mode.
@@ -60,6 +182,10 @@
  * od_epd_cfg, BG22 through its own adapter). The spec and the error namespace are already in shared/protocol; this gates the routing. */
 #ifndef OD_CAP_DRIVE_WRITE
 #define OD_CAP_DRIVE_WRITE 0
+#endif
+
+#ifndef OD_CAP_PANEL_CANDIDATES
+#define OD_CAP_PANEL_CANDIDATES 0
 #endif
 
 /* CMD_SPI_RAW (0x0084): debug/bring-up escape hatch that clocks the panel SPI bus directly.

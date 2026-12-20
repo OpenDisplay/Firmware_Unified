@@ -146,7 +146,7 @@ add_custom_target(factory_config_gen DEPENDS ${FACTORY_GEN_STAMP})
 # holds the RAM-only types they also carried), and keeping shared/ ahead of src/ is what stops
 # another copy from quietly taking over if one reappears.
 target_include_directories(app PRIVATE
-  ${OD_SHARED_INCLUDE_DIRS}
+  ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src
   ${SRC_DIR}
   ${THIRD_PARTY_DIR}
   ${PANEL_DIR}
@@ -159,6 +159,12 @@ target_compile_definitions(app PRIVATE
   # Every display path runs on od_epd from the drive packets (shared/core/od_display.h); there
   # is no panel library and no panel-id table on this target.
   OD_CAP_DRIVE_WRITE=1
+  OD_EPD_WITH_ASYNC=1
+  # Claim screens go through od_claim_app_draw(), blocking for the refresh.
+  OD_CLAIM_ONE_SHOT=1
+  OD_EPD_WITH_PIN_CHECK=1
+  # Power-down tells a panel failure from a refusal by the BUSY timeout latch.
+  OD_EPD_WITH_BUSY_LATCH=1
   OD_CAP_SPI_RAW=1
   OD_CAP_READ_IDENT=1
   # The boot render runs on a work queue beside config writes on main: the config-write hold
@@ -190,17 +196,29 @@ if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
 endif()
 target_compile_definitions(app PRIVATE OD_IDENT_BOARD="${OD_IDENT_BOARD}")
 
+zephyr_get(OD_CAP_BLE_CLAIM_V2)
+od_ble_claim_profile(app)
+
 if(CONFIG_OD_PLATFORM_NRF52840)
+  list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+  target_sources(app PRIVATE ${SRC_DIR}/od_p256_oberon.c)
+  target_link_libraries(app PRIVATE mbedcrypto_oberon_imported)
+
+  # Fit the qualified application and BLE claim service in the signed swap slot.
+  target_compile_options(app PRIVATE -flto)
   target_compile_definitions(app PRIVATE
     OD_PLATFORM_NRF52840
     OD_BOARD_XIAO_NRF52840
     # The module's QSPI flash. The nRF54 boards have no flash wired to this path.
-    OD_CAP_IMGSTORE=1
+    OD_CAP_IMGSTORE=1 OD_STORE_LEGACY_OWNER=1
     OD_IMGSTORE_WRITE_ONCE_HEADER=1
     OD_PLATFORM_NAME=\"nRF52840\"
     OPENDISPLAY_BUILD_ID=\"nrf52840\"
     # READ_IDENT byte 3: one value per MCU family.
-    OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840)
+    OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840
+    # Leave out the 16 KB scale-3 boot logo so the image fits the nRF52840 MCUboot swap-move
+    # slot. nRF52840 boards drive panels up to 800x480, where S3 is never selected.
+    OD_BOOT_LOGO_SIZES=2)
 elseif(CONFIG_OD_PLATFORM_NRF54)
   target_compile_definitions(app PRIVATE
     OD_PLATFORM_NRF54
@@ -271,6 +289,8 @@ if(NOT "${_od_git_sha}" STREQUAL "")
   target_compile_definitions(app PRIVATE SHA=\"${_od_git_sha}\")
   message(STATUS "OpenDisplay git SHA: ${_od_git_sha}")
 endif()
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
+od_build_id_source(app)
 if(FACTORY_CONFIG_HEX)
   target_compile_definitions(app PRIVATE FACTORY_HAS_EMBED=1)
 endif()
@@ -306,6 +326,7 @@ target_sources(app PRIVATE
   ${SRC_DIR}/opendisplay_config_parser.c
   ${SRC_DIR}/opendisplay_config_storage.c
   ${SRC_DIR}/opendisplay_display.c
+  ${SRC_DIR}/od_rail.c
   ${SRC_DIR}/od_epd_spi_nrfx.c
   ${SRC_DIR}/od_epd_nordic.c
   ${SRC_DIR}/od_inflate_app.c
@@ -358,11 +379,12 @@ target_sources(app PRIVATE ${OD_SHARED_SOURCES_PURE} ${OD_SHARED_SOURCES_HAL_CRY
                            ${OD_SHARED_SOURCES_APP_BUZZER}
                            ${OD_SHARED_SOURCES_APP_SENSOR}
                            ${OD_SHARED_SOURCES_APP_TOUCH}
-                           ${OD_SHARED_SOURCES_APP_EPD}
+                           ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_BLE_CLAIM_RUNTIME_SOURCES}
                            ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY}
                            ${OD_SHARED_SOURCES_APP_IDENT}
                            ${OD_SHARED_SOURCES_APP_SPI_RAW}
+                           ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
                            ${OD_SHARED_SOURCES_HAL_LOG})
 
 # The per-source INCLUDE_DIRECTORIES property that used to sit here is GONE, and its removal is
@@ -376,9 +398,41 @@ if(CONFIG_OD_PLATFORM_NRF52840)
   target_sources(app PRIVATE
     ${SRC_DIR}/platform/nrf52840/od_board_nrf52840.c
     ${SRC_DIR}/platform/nrf52840/od_pin_codec_nrf52840.c
+    ${SRC_DIR}/od_carrier_pins.c
     ${SRC_DIR}/od_hal_spi.c
     ${SRC_DIR}/od_cmd_flash.c
-    ${OD_SHARED_SOURCES_APP_IMGSTORE})
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR}
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW})
+  if(CONFIG_OD_CARRIER_NOR)
+    if(_od_fw_ver AND NOT CONFIG_OD_NORDIC_STORE_QUALIFIED)
+      message(FATAL_ERROR "od: versioned carrier builds require qualified Nordic stores")
+    endif()
+    target_sources(app PRIVATE ${SRC_DIR}/od_carrier_nor.c)
+  endif()
+  if(CONFIG_OD_NORDIC_STORE_REGISTRY)
+    if((_od_fw_ver OR DEFINED ENV{CI}) AND NOT CONFIG_OD_NORDIC_STORE_QUALIFIED)
+      message(FATAL_ERROR "od: the read-only Nordic store registry is for unversioned test builds only")
+    endif()
+    target_sources(app PRIVATE ${SRC_DIR}/od_store_nordic.c ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_compile_definitions(app PRIVATE
+      OD_STORE_REGISTRY=1 OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1)
+  endif()
+  if(CONFIG_OD_NORDIC_STORE_QUALIFIED)
+    # The slideshow preference lives in od_records, which only the MCUboot map
+    # (pm_static_nrf52840_mcuboot.yml) declares.
+    if(NOT CONFIG_BOOTLOADER_MCUBOOT)
+      message(FATAL_ERROR "od: qualified Nordic stores need the nRF52840 MCUboot layout and its od_records partition; the Adafruit-only layout (OD_NRF52840_MCUBOOT=0) has none")
+    endif()
+    # The action runner and the ordered slideshow across both stores (od_action_app_nordic.c).
+    target_sources(app PRIVATE ${SRC_DIR}/od_ab_record.c ${SRC_DIR}/od_hal_nvs_records.c
+      ${SRC_DIR}/od_action_app_nordic.c ${OD_SHARED_SOURCES_APP_ACTION})
+    target_compile_definitions(app PRIVATE
+      OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+      OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
+      OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1 OD_CAP_SLIDESHOW=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
+      OD_STORE_SLIDESHOW_CAPACITY=2)
+  endif()
 elseif(CONFIG_SOC_NRF54LM20A)
   target_sources(app PRIVATE
     ${SRC_DIR}/platform/nrf54/od_board_nrf54lm20a.c

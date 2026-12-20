@@ -1,5 +1,12 @@
 #include "od_xfer_internal.h"
 
+#if OD_CAP_IMGSTORE
+#include "od_flash_app.h"
+#endif
+#if OD_IMGSTORE_GROUPS
+#include "od_named_store.h"
+#endif
+
 #include "opendisplay_protocol.h"
 
 #include <limits.h>
@@ -32,6 +39,17 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
     uint32_t expected;
     const uint8_t ack[] = { RESP_ACK, RESP_DIRECT_WRITE_START_ACK };
 
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        const uint8_t nack[] = { RESP_NACK, RESP_DIRECT_WRITE_START_ACK, OD_ERR_STORE_FAILED, 0u };
+        od_xfer_reply_error(ctx, nack, sizeof nack);
+        return OD_CMD_NACK;
+    }
+#endif
+#if OD_CAP_IMGSTORE
+    const int slot = ctx != NULL ? od_cmd_flash_take_arm(&ctx->rp) : OD_FLASH_ARM_NONE;
+#endif
+    od_xfer_replace_active();
     /* 1-3 bytes are neither the plain START nor a compressed header. */
     if (ctx == NULL || !od_span_valid(body) || body.n > UINT32_MAX
         || (body.n > 0u && body.n < 4u)) {
@@ -40,7 +58,6 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return OD_CMD_NACK;
     }
 
-    od_xfer_replace_active();
     od_xfer_app_prepare_start();
     memset(&panel, 0, sizeof panel);
     if (od_xfer_app_panel_info(&panel) && panel.needs_migration) {
@@ -83,7 +100,24 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
 
     od_xfer_log_start();
     (void)od_xfer_take_start_error();
+#if OD_CAP_IMGSTORE
+    bool began;
+    if (slot != OD_FLASH_ARM_NONE) {
+        began = slot >= 0 &&
+#if OD_IMGSTORE_GROUPS
+                od_named_allows_ordinary((uint8_t)slot) &&
+#endif
+                od_xfer_app_begin_store((uint8_t)slot, &state->geometry, od_cmd_from_owner(ctx));
+        if (!began) {
+            od_xfer_app_note_start_error(OD_ERR_STORE_FAILED);
+        }
+    } else {
+        began = od_xfer_app_begin_full(&state->geometry);
+    }
+    if (!began) {
+#else
     if (!od_xfer_app_begin_full(&state->geometry)) {
+#endif
         const uint8_t err = od_xfer_take_start_error();
 
         od_xfer_fail_active(OD_XFER_TERM_PANEL_PREPARATION, "START", -1, 0u, 0u,
@@ -124,11 +158,17 @@ od_cmd_result_t od_xfer_direct_start(const od_cmd_ctx_t *ctx, od_span_t body)
  * this, and the transfer plane is otherwise identical for all of them. */
 #if OD_CAP_DRIVE_WRITE
 bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geometry,
-                        uint32_t expected_bytes, bool compressed, od_span_t inline_data)
+                        uint32_t expected_bytes, bool compressed, od_span_t inline_data,
+                        uint8_t *start_error)
 {
     od_xfer_state_t *state = od_xfer_state();
 
-    if (owner == NULL || geometry == NULL || expected_bytes == 0u) {
+    if (start_error != NULL) {
+        *start_error = OD_ERR_DRIVE_BAD_SIZE;
+    }
+    if (owner == NULL || geometry == NULL || expected_bytes == 0u ||
+        (!compressed && inline_data.n > expected_bytes)) {
+        od_xfer_app_abort(OD_XFER_ABORT_START_FAILED);
         return false;
     }
     /* No od_xfer_replace_active()/od_xfer_app_prepare_start() here: the app aborted whatever was
@@ -137,6 +177,7 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
     od_xfer_clear_state();
     state->mode = OD_XFER_DIRECT_FULL;
     state->owner = *owner;
+    state->drive = true;
     state->started_ms = od_xfer_app_now_ms();
     state->expected_bytes = expected_bytes;
     state->compressed = compressed;
@@ -150,6 +191,10 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
             state->received_bytes = (uint32_t)inline_data.n;
             result = od_xfer_stream_push(inline_data, false);
             if (result != OD_XFER_STREAM_OK) {
+                if (start_error != NULL && result == OD_XFER_STREAM_WRITE_FAILED &&
+                    state->drive_write_error != 0u) {
+                    *start_error = state->drive_write_error;
+                }
                 od_xfer_fail_active(od_xfer_stream_cause(result), "START", -1,
                                     state->written_bytes, (uint32_t)inline_data.n,
                                     OD_XFER_ABORT_START_FAILED, false);
@@ -161,6 +206,9 @@ bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geom
          * path DATA takes, so the pass-boundary handling applies to them too. */
         state->received_bytes = (uint32_t)inline_data.n;
         if (od_xfer_app_write(0u, inline_data) != (uint32_t)inline_data.n) {
+            if (start_error != NULL && state->drive_write_error != 0u) {
+                *start_error = state->drive_write_error;
+            }
             od_xfer_fail_active(OD_XFER_TERM_PANEL_WRITE, "START", -1, state->written_bytes,
                                 (uint32_t)inline_data.n, OD_XFER_ABORT_START_FAILED, false);
             return false;
@@ -220,7 +268,7 @@ od_cmd_result_t od_xfer_direct_data_impl(const od_cmd_ctx_t *ctx, od_span_t body
         if (offered > 0u) {
             const od_span_t prefix = od_span_take(body, offered);
             const uint32_t offset = state->written_bytes;
-            const uint32_t consumed = od_xfer_app_write(state->written_bytes, prefix);
+            const uint32_t consumed = od_xfer_sink(state->written_bytes, prefix);
             if (consumed != offered) {
                 od_xfer_fail_active(OD_XFER_TERM_PANEL_WRITE, "DATA", -1, offset, offered,
                                     OD_XFER_ABORT_STREAM_FAILED, false);
@@ -261,6 +309,9 @@ static od_cmd_result_t finish_refresh(const od_cmd_ctx_t *ctx, od_span_t body)
         ? OD_REFRESH_FAST : OD_REFRESH_FULL;
     bool completed = false;
     bool stored = false;
+#if OD_CAP_STORE_WRITE
+    const bool qualified = od_store_write_active();
+#endif
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
     od_xfer_terminal_snapshot_t snapshot;
 #endif
@@ -296,7 +347,7 @@ static od_cmd_result_t finish_refresh(const od_cmd_ctx_t *ctx, od_span_t body)
         /* stored, not drawn (od_xfer_note_refresh_stored): the displayed etag stands */
     } else if (completed) {
         od_xfer_app_set_displayed_etag(has_etag && new_etag != 0u ? new_etag : 0u);
-    } else if (has_etag) {
+    } else if (has_etag || state->drive) {
         od_xfer_app_set_displayed_etag(0u);
     }
 #else
@@ -308,6 +359,11 @@ static od_cmd_result_t finish_refresh(const od_cmd_ctx_t *ctx, od_span_t body)
     od_xfer_terminal_capture(&snapshot);
 #endif
     od_xfer_clear_state();
+#if OD_CAP_STORE_WRITE
+    if (qualified) {
+        od_xfer_reply_qualified(ctx, completed ? success : timeout, (uint16_t)sizeof success);
+    } else
+#endif
     if (od_xfer_reply_app(ctx, completed ? success : timeout,
                           (uint16_t)(completed ? sizeof success : sizeof timeout)) != OD_TXQ_OK) {
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR

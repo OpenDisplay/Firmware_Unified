@@ -10,6 +10,10 @@
 #include "opendisplay_ble.h"
 #include "opendisplay_config_storage.h"
 #include "od_caps.h"
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action.h"
+#include "od_hal_time.h"
+#endif
 
 #include <string.h>
 
@@ -18,11 +22,34 @@
 #include <zephyr/settings/settings.h>
 
 #include "od_hal_nvs.h"
+#include "od_hal_secret.h"
+#if defined(CONFIG_SOC_FLASH_NRF_RRAM)
+#include <hal/nrf_rramc.h>
+#else
+#include <hal/nrf_nvmc.h>
+#endif
+
+/* settings_save_one returns after the synchronous flash call. Also require
+ * completion at the peripheral before trusting a subsequent settings scan. */
+bool od_hal_secret_idle(void)
+{
+#if defined(CONFIG_SOC_FLASH_NRF_RRAM)
+	return nrf_rramc_ready_check(NRF_RRAMC);
+#else
+	return nrf_nvmc_ready_check(NRF_NVMC);
+#endif
+}
 
 /* The panel is the primary signal; LED/buzzer patterns are not implemented on this target yet
  * (od_claim_app.h allows a no-op). */
 void od_claim_app_signal(enum od_claim_signal sig, uint8_t arg)
 {
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+	/* Claim mode runs none of the device's own actions; queued action work is dropped. */
+	if (sig == OD_CLAIM_SIG_CM_WAITING) {
+		od_action_set_claim_mode(true, od_hal_uptime_ms());
+	}
+#endif
 	(void)sig;
 	(void)arg;
 }
@@ -61,18 +88,7 @@ void od_claim_app_wait_ms(uint32_t ms)
 bool od_claim_app_erase_images(void)
 {
 #if OD_CAP_IMGSTORE
-	bool ok;
-
-	if (!od_imgstore_status()->mounted) {
-		od_flash_store_mount();
-	}
-	if (!od_imgstore_status()->mounted) {
-		return true;
-	}
-	od_flash_store_wake();
-	ok = od_imgstore_erase_all();
-	od_flash_store_sleep();
-	return ok;
+	return od_flash_store_erase_part();
 #else
 	return true;
 #endif

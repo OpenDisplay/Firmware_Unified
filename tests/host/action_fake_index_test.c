@@ -24,11 +24,16 @@ static const char *g_case = "(none)";
 static uint8_t g_body[MAX_TABLES][128];
 static od_cfg_entry_t g_ent[MAX_TABLES];
 static unsigned g_ntables;
+static bool g_post_during_lookup;
 
 const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth)
 {
     if (type != OD_PKT_ACTION_TABLE || nth >= g_ntables) {
         return NULL;
+    }
+    if (g_post_during_lookup) {
+        g_post_during_lookup = false;
+        od_action_trigger(OD_TRIG_BUTTON_PRESS, 2u);
     }
     return &g_ent[nth];
 }
@@ -55,9 +60,14 @@ void od_action_app_led(uint8_t colour, uint8_t brightness)
     g_last_colour = colour;
 }
 void od_action_app_led_stop(void) { }
-void od_action_app_display_slot(uint8_t slot) { (void)slot; }
+bool od_action_app_display_slot(uint8_t slot) { (void)slot; return false; }
+bool od_action_app_display_busy(void) { return false; }
+uint32_t od_action_app_lock(void) { return 0u; }
+void od_action_app_unlock(uint32_t key) { (void)key; }
+void od_action_app_invalidate(bool reset_slideshow) { (void)reset_slideshow; }
 void od_action_app_buzzer(uint8_t melody) { (void)melody; }
 bool od_action_app_has_buzzer(void) { return false; }
+bool od_action_app_has_nfc_field(void) { return false; }
 int8_t od_action_app_temperature_c(void) { return g_temp; }
 
 /* --------------------------------------------------------------------- table building --- */
@@ -126,8 +136,8 @@ static void test_temp_hysteresis(void)
     table_reset();
     add_entry(0, OD_TRIG_TEMP_ENTER, window(32, 48), 0xE1u);
     add_entry(0, OD_TRIG_TEMP_EXIT, window(32, 48), 0xE0u);
-    od_action_reload();
     g_now = 1000u;
+    od_action_reload(g_now);
 
     CASE("first sample is a baseline, never an edge");
     feed(fall, 1u, &enter, &exit_);
@@ -146,7 +156,7 @@ static void test_temp_hysteresis(void)
     CASE("ENTER fires at the configured edge, not inside the band");
     table_reset();
     add_entry(0, OD_TRIG_TEMP_ENTER, window(32, 48), 0xE1u);
-    od_action_reload();
+    od_action_reload(g_now);
     enter = exit_ = 0u;
     {
         static const int8_t s[] = { 20, 31, 32 };
@@ -159,7 +169,7 @@ static void test_temp_hysteresis(void)
     CASE("EXIT needs more than 3 C past the edge -- upper edge too");
     table_reset();
     add_entry(0, OD_TRIG_TEMP_EXIT, window(32, 48), 0xE0u);
-    od_action_reload();
+    od_action_reload(g_now);
     enter = exit_ = 0u;
     {
         static const int8_t s[] = { 40, 49, 50, 51, 50, 51, 52 };
@@ -170,7 +180,7 @@ static void test_temp_hysteresis(void)
     CASE("negative windows");
     table_reset();
     add_entry(0, OD_TRIG_TEMP_EXIT, window(-10, 0), 0xE0u);
-    od_action_reload();
+    od_action_reload(g_now);
     enter = exit_ = 0u;
     {
         static const int8_t s[] = { -5, -11, -12, -13, -14 };
@@ -183,7 +193,7 @@ static void test_temp_hysteresis(void)
     table_reset();
     add_entry(0, OD_TRIG_TEMP_ENTER, window(0, 10), 0xE1u);
     g_temp = INT8_MIN;
-    od_action_reload();
+    od_action_reload(g_now);
     CHECK(od_action_stats()->inactive == 1u);
 }
 
@@ -196,8 +206,8 @@ static void test_temp_per_entry(void)
     add_entry(0, OD_TRIG_TEMP_ENTER, window(30, 40), 0xE1u);   /* entered at 30 */
     add_entry(0, OD_TRIG_TEMP_EXIT, window(10, 20), 0xE0u);    /* left above 23 */
     g_temp = 15;
-    od_action_reload();
     g_now = 1000u;
+    od_action_reload(g_now);
     {
         /* 15: inside B, outside A. Rising to 25 leaves B (one EXIT); 30 enters A (one ENTER).
          * A shared edge bit tracked only the first entry's window. */
@@ -213,7 +223,7 @@ static void test_temp_per_entry(void)
     table_reset();
     add_entry(0, OD_TRIG_TEMP_ENTER, window(30, 40), 0xE1u);
     g_body[0][4] = 0u;
-    od_action_reload();
+    od_action_reload(g_now);
     enter = exit_ = 0u;
     {
         static const int8_t s[] = { 20, 35 };
@@ -228,8 +238,8 @@ static void test_button_mask(void)
     table_reset();
     add_entry(0, OD_TRIG_BUTTON_PRESS, 0x0006u, 0xB1u);   /* buttons 1 and 2 */
     g_temp = INT8_MIN;
-    od_action_reload();
     g_now = 1000u;
+    od_action_reload(g_now);
 
     g_led_calls = 0u;
     od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u << 2);
@@ -250,7 +260,7 @@ static void test_button_mask(void)
     CASE("HOST still matches its id exactly, not as a mask");
     table_reset();
     add_entry(0, OD_TRIG_HOST, 0x0003u, 0xC3u);
-    od_action_reload();
+    od_action_reload(g_now);
     g_led_calls = 0u;
     od_action_trigger(OD_TRIG_HOST, 0x0001u);
     (void)od_action_service(g_now += 10u);
@@ -266,7 +276,7 @@ static void test_button_long_inactive(void)
     table_reset();
     add_entry(0, OD_TRIG_BUTTON_LONG, 100u, 0x01u);
     add_entry(0, OD_TRIG_BUTTON_PRESS, 0u, 0x02u);
-    od_action_reload();
+    od_action_reload(g_now);
     CHECK(od_action_stats()->entries == 2u);
     CHECK(od_action_stats()->active == 1u);
     CHECK(od_action_stats()->inactive == 1u);
@@ -277,26 +287,45 @@ static void test_duplicate_tables(void)
     CASE("no table: zero tables");
     table_reset();
     g_ntables = 0u;
-    od_action_reload();
+    od_action_reload(g_now);
     CHECK(od_action_stats()->tables == 0u);
 
     CASE("one table");
     table_reset();
     add_entry(0, OD_TRIG_HOST, 1u, 0x01u);
-    od_action_reload();
+    od_action_reload(g_now);
     CHECK(od_action_stats()->tables == 1u);
 
     CASE("three tables are counted; only the first one runs");
     add_entry(1, OD_TRIG_HOST, 1u, 0x02u);
     add_entry(2, OD_TRIG_HOST, 1u, 0x03u);
     g_ntables = 3u;
-    od_action_reload();
+    od_action_reload(g_now);
     CHECK(od_action_stats()->tables == 3u);
     CHECK(od_action_stats()->entries == 1u);
     g_led_calls = 0u;
     od_action_trigger(OD_TRIG_HOST, 1u);
     (void)od_action_service(g_now += 10u);
     CHECK(g_led_calls == 1u && g_last_colour == 0x01u);
+}
+
+static void test_event_snapshot(void)
+{
+    CASE("a post during lookup stays held and does not change the current match or stats");
+    table_reset();
+    add_entry(0, OD_TRIG_HOST, 1u, 0x31u);
+    add_entry(0, OD_TRIG_BUTTON_PRESS, 2u, 0x42u);
+    od_action_reload(g_now);
+    (void)od_action_service(g_now);
+    g_led_calls = 0u;
+    g_post_during_lookup = true;
+    od_action_trigger(OD_TRIG_HOST, 1u);
+    (void)od_action_service(g_now + 1u);
+    CHECK(g_led_calls == 1u && g_last_colour == 0x31u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_HOST && od_action_busy());
+    (void)od_action_service(g_now + 2u);
+    CHECK(g_led_calls == 2u && g_last_colour == 0x42u);
+    CHECK(od_action_stats()->last_trigger == OD_TRIG_BUTTON_PRESS && !od_action_busy());
 }
 
 int main(void)
@@ -306,6 +335,7 @@ int main(void)
     test_button_mask();
     test_button_long_inactive();
     test_duplicate_tables();
+    test_event_snapshot();
     printf("action: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

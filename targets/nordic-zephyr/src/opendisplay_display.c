@@ -15,15 +15,28 @@
 #include "od_display.h"
 #include "od_claim_app.h"
 #include "od_display_app.h"
+#include "od_store_display.h"
 #include "od_drive_app.h"
+#include "od_epd.h"
 #include "od_epd_cfg.h"
 #include "od_epd_nordic.h"
 #include "od_epd_sizes.h"
 #include "od_epd_spi.h"
+#include "od_flash_app.h"
 #include "od_gpio.h"
 #include "od_hal_time.h"
 #include "od_ident_app.h"
 #include "od_log.h"
+#include "od_rail.h"
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+#endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action.h"
+#include "od_action_app.h"
+#include "od_slideshow.h"
+#include "od_store_nordic.h"
+#endif
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 #include "od_spi_raw_app.h"
@@ -40,7 +53,8 @@
 #include "od_boot_render_gate.h"
 #if OD_CAP_IMGSTORE
 #include "od_cmd_flash.h"
-#include "od_imgstore.h"
+#include "od_config_store.h"
+#include "od_store.h"
 #endif
 
 #include <string.h>
@@ -58,12 +72,27 @@ static uint32_t s_displayed_etag;
 #if OD_CAP_IMGSTORE
 /* -1 = nothing queued. Set by FLASH_DISPLAY, consumed by the loop, dropped by a newer upload. */
 static int16_t s_pending_slot = -1;
+static uint32_t s_pending_slot_digest;
+static uint32_t s_pending_slot_config;
 #endif
-static bool s_epd_rail_conditioned;
 static bool s_spi_raw_open;
 #if OD_CAP_IMGSTORE
 /* The current upload goes to a flash slot; the panel is never touched. */
 static bool s_to_flash;
+#endif
+#if OD_CAP_IMGSTORE
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* A queued slot draw dropped undrawn has still ended, for the action runner's TIMER. */
+static void pending_slot_drop(void)
+{
+  if (s_pending_slot >= 0) {
+    s_pending_slot = -1;
+    od_action_slot_done(od_hal_uptime_ms());
+  }
+}
+#else
+#define pending_slot_drop() (s_pending_slot = -1)
+#endif
 #endif
 
 /* Boot screen buffers: one native row (680 B covers 1360 px at 4 bpp, or a GRAY4 row plus its
@@ -83,10 +112,11 @@ static const struct DisplayConfig *display_cfg(void)
 
 static bool display_bus_acquire(const struct DisplayConfig *d)
 {
-  if (d == NULL || !od_epd_spi_init(d->data_pin, d->clk_pin)) {
+  if (d == NULL || !od_epd_spi_fault_reset() || !od_epd_spi_init(d->data_pin, d->clk_pin)) {
     od_log_error("panel: SPI acquire failed");
     return false;
   }
+  od_epd_busy_timeout_clear();
   return true;
 }
 
@@ -113,11 +143,10 @@ void opendisplay_display_park_pins(void)
  * The rail needs ~900 ms before the panel will talk. Run the init against an unpowered
  * controller and an unpowered BUSY line reads idle, every wait returns at once, the whole frame
  * is clocked into a dead controller, and nothing reports an error until the refresh times out.
- * The two delays are separate and both are needed: 800 ms for the rail itself, then the signal
- * lines are pre-driven to their idle levels and 100 ms lets the panel see them settle before RST
- * is toggled.
+ * The two delays are separate and both are needed: 800 ms for the rail itself (OD_RAIL_SETTLE_MS),
+ * then the signal lines are pre-driven to their idle levels and 100 ms lets the panel see them
+ * settle before RST is toggled.
  */
-#define OD_PANEL_RAIL_SETTLE_MS 800u
 #define OD_PANEL_PIN_SETTLE_MS  100u
 
 static bool display_power_set(bool on)
@@ -148,8 +177,13 @@ static bool display_power_set(bool on)
   if (!on) {
     od_watchdog_app_phase(OD_WDT_PHASE_FORCE_OFF);
     if (has_pwr_pin) {
-      opendisplay_display_park_pins();
-      od_gpio_configure_output(p, false);
+      /* Storage still holding the rail keeps the panel powered: idle-drive its bus as for a
+       * permanently powered rail. The rail parks these pins before it goes down. */
+      if (d != NULL && od_rail_held_by_other(OD_RAIL_DISPLAY)) {
+        od_gpio_configure_output(d->clk_pin, false);
+        od_gpio_configure_output(d->data_pin, false);
+      }
+      od_rail_release(OD_RAIL_DISPLAY, p);
     } else if (d != NULL) {
       /* nrfx release disconnects SCK/MOSI; a permanently powered controller must see a
        * driven-low idle bus instead. */
@@ -168,20 +202,16 @@ static bool display_power_set(bool on)
   if (!has_pwr_pin) {
     od_log_warn("panel: pwr_pin not present; rail is permanently powered");
   } else {
-    od_gpio_configure_output(p, true);
-    /* The deployed nRF52840 board needs the donor firmware's one-time cold rail conditioning:
-     * BS low, on 50 ms, off 50 ms, BS low, on. nRF54 boards return false. */
-    if (!s_epd_rail_conditioned && od_board_epd_requires_cold_cycle()) {
-      od_msleep(50);
-      od_gpio_configure_output(p, false);
-      od_msleep(50);
-      od_board_prepare_epd_rail();
-      od_gpio_configure_output(p, true);
+    /* od_rail runs the one-time cold conditioning and keeps the rail up while storage holds it;
+     * a rail storage already raised needs only what is left of its settle. */
+    if (!od_rail_acquire(OD_RAIL_DISPLAY, p)) {
+      od_log_error("panel: rail pwr_pin=%u refused", (unsigned)p);
+      return false;
     }
-    s_epd_rail_conditioned = true;
-    od_log_debug("panel: rail on (pwr_pin=%u), settling %u ms", (unsigned)p,
-                 (unsigned)OD_PANEL_RAIL_SETTLE_MS);
-    od_msleep(OD_PANEL_RAIL_SETTLE_MS);
+    const uint32_t settle_ms = od_rail_settle_remaining_ms();
+
+    od_log_debug("panel: rail on (pwr_pin=%u), settling %u ms", (unsigned)p, (unsigned)settle_ms);
+    od_epd_nordic_delay_ms(settle_ms);
   }
 
   od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_PINS);
@@ -195,7 +225,7 @@ static bool display_power_set(bool on)
     od_gpio_configure_output(d->clk_pin, false);
     od_gpio_configure_output(d->data_pin, false);
     od_gpio_configure_input(d->busy_pin, false, false);
-    od_msleep(OD_PANEL_PIN_SETTLE_MS);
+    od_epd_nordic_delay_ms(OD_PANEL_PIN_SETTLE_MS);
   }
   return true;
 }
@@ -240,8 +270,32 @@ const od_epd_cfg_bus_t *od_drive_app_bus(void)
  * partial must not diff against it. */
 static void displayed_etag_forget(void)
 {
+#if OD_CAP_STORE_DISPLAY
+  od_store_display_forget_glass();
+#endif
 #if OD_CAP_DISPLAYED_ETAG
   s_displayed_etag = 0u;
+#endif
+}
+
+static void xfer_app_clear_panel(void)
+{
+  /* The boot render owns the panel from its own thread: tearing SPIM down under it is the race
+   * the gate exists for. Nothing of an upload's is on the panel while it is held. */
+  if (od_boot_render_gate_busy()) {
+    return;
+  }
+  od_display_abort();
+  od_epd_spi_deinit();
+}
+
+/* A failed display or transfer ends the carrier flash session open at the time; the loop closes
+ * it. A normal panel power-down, a replaced transfer and panel cleanup only drop the display's
+ * hold on the rail. */
+static void display_failed(void)
+{
+#ifdef CONFIG_OD_CARRIER_NOR
+  od_carrier_nor_request_abort();
 #endif
 }
 
@@ -252,17 +306,8 @@ static void xfer_app_clear(void)
     od_flash_store_abort();
   }
   s_to_flash = false;
-  od_cmd_flash_clear_arm();
-  s_pending_slot = -1;
 #endif
-  /* The boot render owns the panel from its own thread: tearing SPIM down under it is the race
-   * the gate exists for. Nothing of an upload's is on the panel while it is held. */
-  if (od_boot_render_gate_busy()) {
-    return;
-  }
-  od_display_abort();
-  od_epd_spi_deinit();
-  (void)od_epd_spi_fault_reset();
+  xfer_app_clear_panel();
 }
 
 void od_drive_app_abort(void)
@@ -280,6 +325,7 @@ bool od_drive_app_panel_up(const struct DisplayConfig *d)
   }
   if (!display_bus_acquire(d)) {
     display_power_set(false);
+    display_failed();
     return false;
   }
   od_epd_nordic_claim_pins(d);
@@ -287,17 +333,31 @@ bool od_drive_app_panel_up(const struct DisplayConfig *d)
   return true;
 }
 
+/* Every panel operation that powered the panel ends here, whoever drove it (boot and setup
+ * screens, transfers, slot draws, drive writes, SPI_RAW), so this is where a panel failure is
+ * told from a refusal. Both failure latches are cleared at every bus acquire: a bus fault (any
+ * failed transfer or SPIM timeout) and a timed-out BUSY wait (any pass, refresh, sleep or LUT
+ * step). A refusal before power-up never gets here; OD_EPD_RC_IO without a bus fault is a
+ * stored-sequence read or an escape the config named wrongly, not the panel. */
 void od_drive_app_panel_down(void)
 {
+  if (od_epd_spi_faulted() || od_epd_busy_timed_out()) {
+    display_failed();
+  }
   display_power_set(false);
   od_epd_spi_deinit();
-  (void)od_epd_spi_fault_reset();
 }
 
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,
                         od_span_t tail)
 {
-  return od_display_adopt_drive(frame, passes, compressed, tail);
+  const bool adopted = od_display_adopt_drive(frame, passes, compressed, tail);
+#if OD_CAP_IMGSTORE
+  if (adopted) {
+    pending_slot_drop();
+  }
+#endif
+  return adopted;
 }
 
 /* The die sensor, an estimate of the glass for policy purposes. */
@@ -379,12 +439,10 @@ bool opendisplay_display_boot_apply(void)
   for (unsigned attempt = 1; attempt <= 2; attempt++) {
     OD_SEC2_TRACE("draw NORMAL boot screen (attempt %u) at %u ms", attempt,
                   (unsigned)od_hal_uptime_ms());
-    const od_display_rc_t rc = od_display_boot(opendisplay_get_global_config(),
-                                               od_get_parsed_security(), &bufs);
+    const od_display_rc_t rc = od_display_boot(opendisplay_get_global_config(), &bufs);
     OD_SEC2_TRACE("NORMAL boot screen rc=%d at %u ms", (int)rc, (unsigned)od_hal_uptime_ms());
 
     od_epd_spi_deinit();
-    (void)od_epd_spi_fault_reset();
     if (rc == OD_DISPLAY_OK) {
       s_boot_applied = true;
       od_log_info("boot display refresh complete");
@@ -416,6 +474,10 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 	    od_watchdog_app_safe_mode() || od_display_needs_migration()) {
 		return false;
 	}
+#if OD_CAP_IMGSTORE
+	/* The setup-family screen supersedes any older stored-image draw. */
+	pending_slot_drop();
+#endif
 	OD_SEC2_TRACE("od_claim_app_draw(kind=%d) start at %u ms", (int)kind,
 		      (unsigned)od_hal_uptime_ms());
 	displayed_etag_forget();
@@ -423,7 +485,6 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 	OD_SEC2_TRACE("od_claim_app_draw(kind=%d) rc=%d at %u ms", (int)kind, (int)rc,
 		      (unsigned)od_hal_uptime_ms());
 	od_epd_spi_deinit();
-	(void)od_epd_spi_fault_reset();
 	if (rc != OD_DISPLAY_OK) {
 		od_log_warn("setup screen %d: rc=%d", (int)kind, (int)rc);
 		return false;
@@ -473,12 +534,16 @@ int opendisplay_display_spi_raw_open(bool run_panel_init)
     return -OD_ERR_SPI_RAW_NO_CONFIG;
   }
   displayed_etag_forget();
+  if (run_panel_init && !od_epd_cfg_select(0u, NULL)) {
+    od_log_warn("spi_raw: panel init has no mode 0");
+    return -OD_ERR_SPI_RAW_PANEL;
+  }
   if (!od_drive_app_panel_up(d)) {
     return -OD_ERR_SPI_RAW_PANEL;
   }
   /* run_panel_init stops at the image marker, so the caller still owns everything after the
    * registers. Without it nothing is clocked out and virgin register state is observable. */
-  if (run_panel_init && (!od_epd_cfg_select(0u, NULL) || !od_epd_cfg_begin_pass(0u))) {
+  if (run_panel_init && !od_epd_cfg_begin_pass(0u)) {
     od_log_warn("spi_raw: panel init failed rc=%d", od_epd_cfg_last_rc());
     od_drive_app_panel_down();
     return -OD_ERR_SPI_RAW_PANEL;
@@ -490,6 +555,17 @@ int opendisplay_display_spi_raw_open(bool run_panel_init)
   return 0;
 }
 
+/* A raw write the bus failed is reported to the host and ends the session through the normal
+ * close, whose power-down sees the fault. */
+static int spi_raw_write_result(void)
+{
+  if (!od_epd_spi_faulted()) {
+    return 0;
+  }
+  opendisplay_display_spi_raw_close();
+  return -OD_ERR_SPI_RAW_PANEL;
+}
+
 int opendisplay_display_spi_raw_cmd(const uint8_t *data, uint16_t len)
 {
   if (!s_spi_raw_open) {
@@ -499,7 +575,7 @@ int opendisplay_display_spi_raw_cmd(const uint8_t *data, uint16_t len)
     return -OD_ERR_SPI_RAW_BAD_ARGS;
   }
   od_epd_cfg_raw_cmd(data, len);
-  return 0;
+  return spi_raw_write_result();
 }
 
 int opendisplay_display_spi_raw_data(const uint8_t *data, uint16_t len)
@@ -511,7 +587,7 @@ int opendisplay_display_spi_raw_data(const uint8_t *data, uint16_t len)
     return -OD_ERR_SPI_RAW_BAD_ARGS;
   }
   od_epd_cfg_raw_data(data, len);
-  return 0;
+  return spi_raw_write_result();
 }
 
 int opendisplay_display_spi_raw_busy(uint32_t timeout_ms, uint16_t *elapsed_ms_out,
@@ -570,7 +646,10 @@ void od_xfer_app_prepare_start(void)
     opendisplay_display_spi_raw_close();
   }
 #if OD_CAP_IMGSTORE
-  s_pending_slot = -1;
+  pending_slot_drop();
+#endif
+#if OD_CAP_STORE_DISPLAY
+  od_store_display_drop();
 #endif
   if (xfer_app_busy()) {
     xfer_app_clear();
@@ -608,11 +687,57 @@ static bool display_started(od_display_rc_t rc, const char *what)
     }
     od_log_error("display: %s refused rc=%d", what, (int)rc);
     od_epd_spi_deinit();
-    (void)od_epd_spi_fault_reset();
     return false;
   }
   return true;
 }
+
+static bool begin_full_panel(const od_color_geometry_t *geometry)
+{
+  if (od_boot_render_gate_busy()) {
+    od_xfer_app_note_start_error(OD_ERR_PANEL_BUSY);
+    od_log_warn("display: full upload refused, boot render in flight");
+    return false;
+  }
+  return display_started(od_display_begin_full(geometry), "full upload");
+}
+
+bool opendisplay_display_config_busy(void)
+{
+#if OD_CAP_STORE_DISPLAY
+  if (od_store_display_pending()) {
+    return true;
+  }
+#endif
+#if OD_CAP_IMGSTORE
+  if (od_store_storing() || s_pending_slot >= 0) {
+    return true;
+  }
+#endif
+  return od_xfer_owns_hardware() || od_display_active() || od_boot_render_gate_busy() || s_boot_pending;
+}
+
+#if OD_CAP_IMGSTORE
+bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
+{
+#if OD_STORE_LEGACY_OWNER
+    if (!od_cmd_flash_owner_allows(od_store_adopt_app_legacy_mark(false), was_protected)) {
+        return false;
+    }
+#else
+    (void)was_protected;
+#endif
+  const struct DisplayConfig *d = display_cfg();
+
+  if (d == NULL || !od_flash_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
+                                         geometry->total_bytes)) {
+    return false;
+  }
+  s_to_flash = true;
+  return true;
+}
+#endif
 
 bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
 {
@@ -621,27 +746,7 @@ bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
   if (d == NULL || geometry == NULL || geometry->total_bytes == 0u) {
     return false;
   }
-#if OD_CAP_IMGSTORE
-  /* Checked before the rail comes up, so a stored upload costs no refresh. */
-  {
-    uint8_t slot = 0u;
-
-    if (od_cmd_flash_take_arm(&slot)) {
-      if (!od_flash_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
-                                geometry->total_bytes)) {
-        return false;
-      }
-      s_to_flash = true;
-      return true;
-    }
-  }
-#endif
-  if (od_boot_render_gate_busy()) {
-    od_xfer_app_note_start_error(OD_ERR_PANEL_BUSY);
-    od_log_warn("display: full upload refused, boot render in flight");
-    return false;
-  }
-  return display_started(od_display_begin_full(geometry), "full upload");
+  return begin_full_panel(geometry);
 }
 
 #if OD_CAP_PARTIAL
@@ -667,11 +772,16 @@ uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
   }
 #if OD_CAP_IMGSTORE
   if (s_to_flash) {
-    return od_imgstore_write(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+    return od_store_write(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
   }
 #endif
   od_watchdog_app_phase(OD_WDT_PHASE_STREAM);
   accepted = od_display_write(stream_offset, data.p, data.n);
+#if OD_CAP_DRIVE_WRITE
+  if (!accepted || od_epd_spi_faulted()) {
+    od_xfer_note_drive_write_error(accepted ? OD_ERR_DRIVE_RUNTIME : od_display_drive_write_error());
+  }
+#endif
   return accepted && !od_epd_spi_faulted() ? (uint32_t)data.n : 0u;
 }
 
@@ -680,9 +790,13 @@ od_mut_span_t od_xfer_app_inflate_scratch(void)
   return od_mut_span_make(s_decompression_chunk, OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
 }
 
+/* A transfer that fails with the panel powered ends the carrier session too. A start that never
+ * opened the panel was decided at power-down, or was a refusal. */
 void od_xfer_app_abort(od_xfer_abort_reason_t reason)
 {
-  (void)reason;
+  if (reason != OD_XFER_ABORT_REPLACED && od_display_active()) {
+    display_failed();
+  }
   xfer_app_clear();
 }
 
@@ -697,6 +811,9 @@ od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
 void od_xfer_app_barrier_abort(const od_reply_t *owner)
 {
   (void)owner;
+  if (od_display_active()) {
+    display_failed();
+  }
   xfer_app_clear();
 }
 
@@ -716,8 +833,12 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
     return false;
   }
   ok = od_display_refresh(mode);
+#if OD_CAP_DRIVE_WRITE
+  if (od_epd_spi_faulted() || (!ok && od_epd_cfg_last_rc() != OD_EPD_RC_BUSY)) {
+    od_xfer_note_refresh_fault();
+  }
+#endif
   od_epd_spi_deinit();
-  (void)od_epd_spi_fault_reset();
   opendisplay_touch_resume_after_refresh();
   *completed = ok;
   return true;
@@ -746,20 +867,29 @@ uint32_t od_xfer_app_now_ms(void)
 bool od_display_from_slot_arm(uint8_t index)
 {
   const struct DisplayConfig *d = display_cfg();
-  od_imgstore_slot_t slot;
+  od_store_slot_t slot;
+  const uint32_t generation = od_config_store_generation();
   bool valid;
 
-  if (d == NULL || xfer_app_busy() || od_display_needs_migration()) {
+  if (s_spi_raw_open || d == NULL || xfer_app_busy() || od_display_needs_migration()) {
     return false;
   }
   od_flash_store_wake();
-  valid = od_imgstore_slot(index, &slot) && slot.state == OD_SLOT_VALID;
+  valid = od_store_slot(index, &slot) && slot.state == OD_SLOT_VALID;
   od_flash_store_sleep();
   /* A stored frame only means something on the panel it was rendered for. */
   if (!valid || slot.width != d->pixel_width || slot.height != d->pixel_height
-      || slot.colour_scheme != d->color_scheme) {
+      || slot.colour_scheme != d->color_scheme || generation != od_config_store_generation()) {
     return false;
   }
+#if OD_CAP_STORE_DISPLAY
+  od_store_display_drop();
+#endif
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  pending_slot_drop();
+#endif
+  s_pending_slot_digest = slot.digest;
+  s_pending_slot_config = generation;
   s_pending_slot = (int16_t)index;
   return true;
 }
@@ -767,7 +897,7 @@ bool od_display_from_slot_arm(uint8_t index)
 static void display_pending_slot(void)
 {
   const struct DisplayConfig *d = display_cfg();
-  od_imgstore_slot_t slot;
+  od_store_slot_t slot;
   od_color_geometry_t geometry;
   uint8_t index;
   uint32_t off = 0u;
@@ -776,17 +906,18 @@ static void display_pending_slot(void)
 
   index = (uint8_t)s_pending_slot;
   s_pending_slot = -1;
-  if (d == NULL || od_color_display_geometry(d, d->color_scheme,
-                                            &geometry) != OD_COLOR_OK) {
+  if (s_pending_slot_config != od_config_store_generation() ||
+      d == NULL || od_color_display_geometry(d, d->color_scheme, &geometry) != OD_COLOR_OK) {
     return;
   }
   od_flash_store_wake();
-  ok = od_imgstore_slot(index, &slot) && slot.state == OD_SLOT_VALID
-      && slot.payload_len == geometry.total_bytes;
+  ok = od_store_slot(index, &slot) && slot.state == OD_SLOT_VALID
+      && slot.digest == s_pending_slot_digest && slot.payload_len == geometry.total_bytes
+      && slot.width == d->pixel_width && slot.height == d->pixel_height
+      && slot.colour_scheme == d->color_scheme;
   if (ok) {
-    od_cmd_flash_clear_arm();
     displayed_etag_forget();
-    ok = od_xfer_app_begin_full(&geometry);
+    ok = begin_full_panel(&geometry);
   }
   while (ok && off < slot.payload_len) {
     uint32_t n = slot.payload_len - off;
@@ -794,19 +925,93 @@ static void display_pending_slot(void)
     if (n > OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE) {
       n = OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE;
     }
-    ok = od_imgstore_read(index, off, s_decompression_chunk, n)
+    ok = od_store_read(index, off, s_decompression_chunk, n)
         && od_xfer_app_write(off, od_span_make(s_decompression_chunk, n)) == n;
     off += n;
+    od_claim_mode_tick_wait();
   }
   od_flash_store_sleep();
   if (ok) {
     ok = od_xfer_app_refresh(REFRESH_FULL, &completed) && completed;
-  } else if (xfer_app_busy()) {
-    xfer_app_clear();
   }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  if (ok) {
+    od_slideshow_note_refresh(true, index, slot.digest);
+  }
+#endif
   if (!ok) {
+    if (od_display_active()) {
+      xfer_app_clear_panel();
+    }
     od_log_error("flash: display of slot %u failed", (unsigned)index);
   }
+}
+#endif
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+bool opendisplay_display_draw_staged(uint32_t len)
+{
+  const struct DisplayConfig *d = display_cfg();
+  od_color_geometry_t geometry;
+  uint32_t off = 0u;
+  bool completed = false;
+  bool ok;
+
+  ok = d != NULL && od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK
+      && geometry.total_bytes == len;
+  if (ok) {
+    displayed_etag_forget();
+    ok = begin_full_panel(&geometry);
+  }
+  while (ok && off < len) {
+    uint32_t n = len - off;
+
+    if (n > OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE) {
+      n = OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE;
+    }
+    ok = od_store_nordic_staged_read(off, s_decompression_chunk, n)
+        && od_xfer_app_write(off, od_span_make(s_decompression_chunk, n)) == n;
+    off += n;
+    od_claim_mode_tick_wait();
+  }
+  /* The frame streamed is the frame prepare verified, or the panel is not refreshed. */
+  ok = ok && od_store_nordic_staged_verified();
+  if (ok) {
+    ok = od_xfer_app_refresh(REFRESH_FULL, &completed) && completed;
+  }
+  if (!ok && od_display_active()) {
+    xfer_app_clear_panel();
+  }
+  return ok;
+}
+#endif
+
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* The action runner's view: a queued slot or STORE draw, or a boot screen pending or drawing. */
+bool od_action_app_display_busy(void)
+{
+  return s_pending_slot >= 0 || od_store_display_pending() || s_boot_pending ||
+         od_boot_render_gate_busy();
+}
+
+void od_action_app_invalidate(bool reset_slideshow)
+{
+  s_pending_slot = -1;
+  od_store_display_drop();
+  if (reset_slideshow) {
+    od_slideshow_reset();
+  }
+}
+#endif
+
+#if OD_CAP_STORE_DISPLAY
+bool od_store_display_app_legacy_pending(void)
+{
+#if OD_CAP_IMGSTORE
+  return s_pending_slot >= 0;
+#else
+  return false;
+#endif
 }
 #endif
 
@@ -819,6 +1024,15 @@ void opendisplay_display_service(void)
 #if OD_CAP_IMGSTORE
   if (s_pending_slot >= 0) {
     display_pending_slot();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    od_action_slot_done(od_hal_uptime_ms());
+#endif
+    return;
+  }
+#endif
+#if OD_CAP_STORE_DISPLAY
+  /* The loop also dispatches STORE requests and owns media invalidation. */
+  if (od_store_display_service()) {
     return;
   }
 #endif
@@ -828,3 +1042,26 @@ void opendisplay_display_service(void)
     }
   }
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+#include "od_cmd_config.h"
+
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *busy = od_cmd_config_active() || s_boot_pending || s_spi_raw_open || od_watchdog_app_safe_mode();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    *busy |= od_action_busy();
+#endif
+#if OD_CAP_IMGSTORE
+    *busy |= s_pending_slot >= 0;
+#endif
+#if OD_CAP_STORE_DISPLAY
+    *busy |= od_store_display_pending();
+#endif
+    *native = false;
+    bufs->row = s_boot_row;
+    bufs->row_len = sizeof s_boot_row;
+    return opendisplay_get_global_config();
+}
+#endif

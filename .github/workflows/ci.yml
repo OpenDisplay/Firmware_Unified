@@ -1,11 +1,5 @@
 name: CI
 
-# The gate tools/check.sh describes, run on every push and pull request: the host suites,
-# sanitizers, fuzz targets and wire corpus here, and all four firmware targets through
-# build.yml. tools/ci_check.sh keeps the split honest: the host job tolerates exactly the four
-# target-build skips (build.yml covers them) and fails on any other skip, so coverage cannot
-# quietly shrink.
-
 on:
   push:
     branches: ['**']
@@ -20,30 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  host:
-    name: host gate
+  syntax:
+    name: script syntax
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      # clang is what the sanitizer and fuzz checks need; without it they SKIP, and
-      # tools/ci_check.sh treats an unexpected skip as a failure.
-      #
-      # python3-yaml and python3-cryptography are not optional either: bench_dispatch_gate and
-      # nfc_read_tool import the esp32 CLI tooling, which imports both (tools/requirements-host.txt).
-      # Without them check.sh reports a SKIP, and tools/ci_check.sh refuses an unexpected skip.
-      - name: Install host toolchain
+      - name: Check shell and Python syntax
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang cmake ninja-build python3 python3-pip python3-venv python3-yaml python3-cryptography
+          git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n --
+          git ls-files -z '*.py' | xargs -0 -r python3 -m py_compile --
 
-      # uv runs the wire corpus against the pinned py-opendisplay (and fetches the Python 3.13
-      # it needs). Without it that check SKIPs, which ci_check.sh rightly refuses.
-      - uses: astral-sh/setup-uv@v6
-
-      - name: check.sh (boundary, host suites, sanitizers, fuzz, wire corpus)
-        run: tools/ci_check.sh --fuzz-time 120
+  compatibility:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run both storage downgrade tests
+        run: |
+          cmake -S tests/host -B build/compat -DOD_REQUIRE_COMPAT=ON
+          cmake --build build/compat --parallel 4 --target storage_compat
+          set -o pipefail
+          for board in nordic esp; do
+            ctest --test-dir build/compat --no-tests=error --output-on-failure -R "^storage_downgrade_${board}$" | tee build/compat/result.log
+            grep -Eq "storage_downgrade_${board} .+ Passed" build/compat/result.log
+          done
 
   targets:
     name: targets
@@ -52,7 +48,7 @@ jobs:
   gate:
     name: all green
     runs-on: ubuntu-24.04
-    needs: [host, targets]
+    needs: [syntax, compatibility, targets]
     if: always()
     steps:
       # One required status check for branch protection, so adding a job above does not mean

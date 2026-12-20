@@ -1,5 +1,6 @@
 /* od_factory_reset.c -- FACTORY_RESET.md sections 3.2 and 5. See od_factory_reset.h. */
 #include "od_factory_reset.h"
+#include "od_slideshow_sources.h"
 
 #include <string.h>
 
@@ -12,6 +13,7 @@
 #include "od_sec2.h"
 #include "od_sec2_app.h"
 #include "od_sec2_trace.h"
+#include "od_store_reset.h"
 
 /* ------------------------------------------------------------------ the pin check --- */
 
@@ -206,6 +208,14 @@ enum od_hold_verdict od_hold_pin_step(struct od_hold_pin *p, bool asserted, bool
 
 /* --------------------------------------------------------------------- the marker --- */
 
+enum {
+    IMAGE_ERASED = OD_FR_MAX_ERASE_FAILS + 1u,
+    IMAGE_WARNING_ATTEMPTED,
+    IMAGE_PROGRESS_TAG = 0xFFu,
+    MARKER_VERSION_LEGACY = 2u
+};
+OD_STATIC_ASSERT(OD_FR_MAX_ERASE_FAILS <= 3u, "OS2R config erase counter has two bits");
+
 static uint32_t crc32_of(const uint8_t *p, uint32_t n)
 {
     return od_config_store_crc32(p, n);
@@ -219,10 +229,16 @@ void od_fr_marker_encode(const struct od_fr_marker *m, uint8_t out[OD_FR_OS2R_LE
     out[1] = 'S';
     out[2] = '2';
     out[3] = 'R';
-    out[4] = 0x02u;
+    out[4] = MARKER_VERSION_LEGACY;
     out[5] = m->stage;
     out[6] = m->draw_attempts;
     out[7] = m->erase_attempts;
+    if (m->stage == OD_FR_STAGE_ERASE_REST && m->image_progress != 0u) {
+        /* Stage 3 no longer uses the draw count. A legacy reader still tries the config
+         * erase and, on failure, increments the tag to zero before retrying. */
+        out[6] = (uint8_t)((m->image_progress << 2) | (m->erase_attempts & 3u));
+        out[7] = IMAGE_PROGRESS_TAG;
+    }
     c = crc32_of(out, 8u);
     out[8] = (uint8_t)(c & 0xFFu);
     out[9] = (uint8_t)((c >> 8) & 0xFFu);
@@ -235,13 +251,22 @@ bool od_fr_marker_decode(const uint8_t in[OD_FR_OS2R_LEN], struct od_fr_marker *
     const uint32_t c = (uint32_t)in[8] | ((uint32_t)in[9] << 8) | ((uint32_t)in[10] << 16) |
                        ((uint32_t)in[11] << 24);
 
-    if (in[0] != 'O' || in[1] != 'S' || in[2] != '2' || in[3] != 'R' || in[4] != 0x02u ||
+    if (in[0] != 'O' || in[1] != 'S' || in[2] != '2' || in[3] != 'R' || in[4] != MARKER_VERSION_LEGACY ||
         c != crc32_of(in, 8u) || in[5] < OD_FR_STAGE_SCRUB || in[5] > OD_FR_STAGE_KEY_FAILED) {
         return false;
     }
     m->stage = in[5];
     m->draw_attempts = in[6];
     m->erase_attempts = in[7];
+    m->image_progress = 0u;
+    if (m->stage == OD_FR_STAGE_ERASE_REST && in[7] == IMAGE_PROGRESS_TAG) {
+        m->image_progress = in[6] >> 2;
+        if (m->image_progress == 0u || m->image_progress > IMAGE_WARNING_ATTEMPTED) {
+            return false;
+        }
+        m->draw_attempts = 0u;
+        m->erase_attempts = in[6] & 3u;
+    }
     return true;
 }
 
@@ -331,6 +356,14 @@ static enum od_fr_result run(struct od_fr_marker m)
         return OD_FR_LOCKED;
     }
     if (m.stage == OD_FR_STAGE_SCRUB) {
+#if OD_STORE_FACTORY_RESET
+        /* Keep SCRUB resumable and the credentials intact if config cannot be sanitized. */
+        if (!od_cfg_policy_scrub()) {
+            od_log_error("factory reset: config secret scrub failed");
+            od_claim_app_signal(OD_CLAIM_SIG_FR_LOCKED, 0u);
+            return OD_FR_LOCKED;
+        }
+#else
         /* R1b. A scrub that fails drops the whole record instead: no secret may outlive R2. */
         if (!od_cfg_policy_scrub() && od_config_store_clear() != OD_CONFIG_STORE_OK) {
             ++m.erase_attempts;
@@ -340,6 +373,7 @@ static enum od_fr_result run(struct od_fr_marker m)
             (void)marker_put(&m);
             return m.stage == OD_FR_STAGE_KEY_FAILED ? OD_FR_LOCKED : OD_FR_REBOOT;
         }
+#endif
         OD_SEC2_TRACE("factory reset R1b: secrets scrubbed");
         OD_SEC2_TRACE_PAUSE("factory reset R1b");
         /* R2 */
@@ -377,24 +411,66 @@ static enum od_fr_result run(struct od_fr_marker m)
         }
         /* R4 */
         m.stage = OD_FR_STAGE_ERASE_REST;
+        m.erase_attempts = 0u;
         if (!marker_put(&m)) {
             return OD_FR_REBOOT;
         }
     }
-    /* R5a-c: each idempotent. Only the config erase can hold the reset up: the device is already
-     * keyless and secret-free, so after 3 failures it goes on to R6 rather than loop. */
     OD_SEC2_TRACE("factory reset R4: marker stage 3");
-    (void)od_claim_app_erase_images();
-    OD_SEC2_TRACE("factory reset R5a: image store erased");
+#if OD_STORE_FACTORY_RESET
+    /* R5a, protocol 13.4: fixed raw stores only, repeated on every resume while the store
+     * configuration is still present. No attempt is counted and the reset goes on whatever the
+     * outcome. */
+    if (od_store_reset_run() != 0u) {
+        od_log_error("factory reset: image store erase incomplete, continuing");
+    }
+#else
+    if (m.image_progress < OD_FR_MAX_ERASE_FAILS) {
+        ++m.image_progress;
+        if (!marker_put(&m)) {
+            return OD_FR_REBOOT;
+        }
+        if (od_claim_app_erase_images()) {
+            m.image_progress = IMAGE_ERASED;
+            if (!marker_put(&m)) {
+                return OD_FR_REBOOT;
+            }
+        } else if (m.image_progress < OD_FR_MAX_ERASE_FAILS) {
+            return OD_FR_REBOOT;
+        }
+    }
+    if (m.image_progress == OD_FR_MAX_ERASE_FAILS) {
+        od_log_error("factory reset: image erase incomplete, continuing");
+        m.image_progress = IMAGE_WARNING_ATTEMPTED;
+        if (!marker_put(&m)) {
+            return OD_FR_REBOOT;
+        }
+        (void)od_claim_app_draw(OD_SETUP_SCREEN_RESET, 1u);
+    }
+#endif
+    /* Best effort, before ESP32 wipes its NVS partition. */
+    (void)od_hal_secret_erase(OD_HAL_SECRET_BUTTONS);
     (void)od_claim_app_erase_bonds();
     OD_SEC2_TRACE("factory reset R5b: bonds and extras erased");
+#if OD_STORE_SLIDESHOW
+    /* R2 erased the key required to authenticate any surviving preference. */
+    if (!od_slideshow_sources_clear()) {
+        od_log_warn("factory reset: playback preference erase failed, continuing");
+    }
+#endif
     if (od_config_store_clear() != OD_CONFIG_STORE_OK) {
         ++m.erase_attempts;
         if (m.erase_attempts < OD_FR_MAX_ERASE_FAILS) {
             (void)marker_put(&m);
             return OD_FR_REBOOT;
         }
+#if OD_STORE_FACTORY_RESET
+        od_log_error("factory reset: config erase failed");
+        od_claim_app_signal(OD_CLAIM_SIG_FR_LOCKED, 0u);
+        return OD_FR_LOCKED;
+#else
         od_log_error("factory reset: config erase failed, continuing");
+#endif
     }
     OD_SEC2_TRACE("factory reset R5c: config record erased");
     OD_SEC2_TRACE_PAUSE("factory reset R5c");
@@ -417,9 +493,10 @@ static enum od_fr_result run(struct od_fr_marker m)
 
 enum od_fr_result od_fr_start(void)
 {
-    struct od_fr_marker m = { OD_FR_STAGE_SCRUB, 0u, 0u };
+    struct od_fr_marker m = { .stage = OD_FR_STAGE_SCRUB };
 
-    /* R1. A lost write means no reset happened yet: the user repeats the trigger. */
+    if (od_sec2_owner_pending()) return OD_FR_NONE;
+    /* R1 gates erasure on a durable marker. */
     if (!marker_put(&m)) {
         od_log_error("factory reset: marker write failed");
         return OD_FR_NONE;
@@ -433,7 +510,7 @@ enum od_fr_result od_fr_resume(void)
 {
     struct od_fr_marker m;
 
-    if (!od_fr_pending(&m)) {
+    if (od_sec2_owner_pending() || !od_fr_pending(&m)) {
         return OD_FR_NONE;
     }
     return run(m);

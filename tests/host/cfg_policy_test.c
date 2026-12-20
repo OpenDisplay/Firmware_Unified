@@ -17,6 +17,7 @@
 #include "od_sec2_app.h"
 #include "od_sec2_kdf.h"
 #include "od_sec2_wire.h"
+#include "od_store_registry.h"
 #include "session_fake.h"
 
 #include <stddef.h>
@@ -64,12 +65,13 @@ static size_t unhex(const char *h, uint8_t *out, size_t cap)
 
 static uint8_t  g_rec[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t g_rec_len;
-static bool     g_rec_present;
+static bool     g_rec_present, g_read_failed;
 static int      g_nvs_fail;    /* writes left before a failure; < 0 never */
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
 int od_hal_nvs_size(uint32_t *len)
 {
+    if (g_read_failed) return OD_HAL_NVS_EIO;
     if (!g_rec_present) { return OD_HAL_NVS_ENOENT; }
     *len = g_rec_len;
     return OD_HAL_NVS_OK;
@@ -382,6 +384,46 @@ static void test_branches(void)
     uint8_t pk[600], b[700], got[OD_CONFIG_MAX_SIZE];
     uint32_t n, gn;
 
+    CASE("ownership reads the last singleton and all secrets beyond the rewrite cap");
+    reset_all();
+    n = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        n += pkt27(pk + n, 0, NULL, 0, 0xff, i == 4 ? OD_SEC27_AT_REST_SEC2 : 0);
+    }
+    n += pkt26(pk + n, 1);
+    gn = frame_blob(pk, n, b);
+    store_blob(b, gn);
+    const struct SecurityConfig *last = NULL;
+    bool found;
+    CHECK(od_cfg_policy_scan_secrets(false, &found, &last) && found);
+    CHECK(last && last->reserved[0] == OD_SEC27_AT_REST_SEC2);
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1, K1);
+    boot();
+    g_nvs_fail = 0;
+    od_cfg_policy_rest_sync();
+    CHECK(stored(got) == gn && memcmp(got, b, gn) == 0);
+    g_nvs_fail = 1;
+    od_cfg_policy_rest_sync();
+    CHECK(stored(got) == gn && g_nvs_fail == 0);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t *body = got + 5 + 66 * i;
+        CHECK(body[0] && body[21] == OD_SEC27_AT_REST_SEC2);
+        CHECK(memcmp(body + 1, got + 6, 16) == 0);
+    }
+    CHECK(memcmp(got + 3 + 5 * 66, b + 3 + 5 * 66, 162) == 0);
+    g_nvs_fail = -1;
+    CHECK(save(b, gn) == OD_ERR_CONFIG_WRITE_FAILED);
+    CHECK(od_cfg_policy_scrub() && stored(got) == gn);
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t *body = got + 5 + 66 * i;
+        CHECK(!body[0] && !body[21] && memcmp(body + 1, (uint8_t[16]){0}, 16) == 0);
+    }
+    CHECK(got[5 + 5 * 66] == 'N' && !got[5 + 5 * 66 + 32]);
+    pk[n++] = 0;
+    gn = frame_blob(pk, n, b);
+    store_blob(b, gn);
+    CHECK(!od_cfg_policy_scan_secrets(true, &found, &last));
+
     CASE("unclaimed: a planted SEC2 marker is stored as 0 (no remote path to LOCKED)");
     reset_all();
     boot();
@@ -414,6 +456,10 @@ static void test_branches(void)
     reset_all();
     n = frame_blob(pk, pkt27(pk, 1u, K1, 0u, 0xFFu, OD_SEC27_AT_REST_SEC2), b);
     store_blob(b, n);
+    const struct SecurityConfig *recovered = NULL;
+    bool secrets;
+    CHECK(od_cfg_policy_scan_secrets(false, &secrets, &recovered) && !secrets);
+    CHECK(recovered && recovered->reserved[0] == OD_SEC27_AT_REST_SEC2);
     boot();
     CHECK(od_sec2_state() == OD_SEC2_LOCKED);
     n = frame_blob(pk, pkt26(pk, 7u), b);
@@ -666,8 +712,104 @@ static void test_show_key(void)
     CHECK((got[3u + 2u + 19u] & SK) == 0u);
 }
 
+enum { LEGACY_ID = 3u, CARRIER_ID = 14u };
+static const od_store_binding_t legacy = {
+    .id = LEGACY_ID, .kind = OD_STORE_KIND_SPI_NOR, .route = 0u, .chip_select = 25u,
+    .length = 2u * 1024u * 1024u,
+};
+static const od_store_binding_t carrier = {
+    .id = CARRIER_ID, .kind = OD_STORE_KIND_SPI_NOR, .route = 1u, .chip_select = 9u,
+    .length = 4u * 1024u * 1024u,
+};
+static const uint8_t binding_packet[] = {0u, OD_PKT_STORE_BINDINGS, 3u, 0u,
+                                         OD_STORE_BINDINGS_VERSION, 1u, CARRIER_ID};
+
+static bool reload_bindings(od_store_registry_t *registry, od_span_t config)
+{
+    return od_store_registry_reload(registry, &legacy, 1u, LEGACY_ID, &carrier, 1u, config);
+}
+
+bool od_store_app_admit_bindings(od_span_t config)
+{
+    od_store_registry_t candidate = {0};
+    return reload_bindings(&candidate, config);
+}
+
+static void check_stored_binding(uint32_t baseline_len, const uint8_t device_key[16])
+{
+    uint8_t got[OD_CONFIG_MAX_SIZE];
+    const uint32_t len = stored(got);
+    const uint32_t binding_at = (uint32_t)OD_CFG_TLV_HEADER_LEN + baseline_len +
+                                2u + (uint32_t)sizeof(struct SecurityConfig);
+    CHECK(len == binding_at + sizeof binding_packet + OD_CFG_TLV_CRC_LEN);
+    if (len != binding_at + sizeof binding_packet + OD_CFG_TLV_CRC_LEN) {
+        return;
+    }
+    CHECK(memcmp(got + binding_at, binding_packet, sizeof binding_packet) == 0);
+    CHECK(od_config_tlv_crc16(od_span_make(got, len - 2u)) ==
+          (uint16_t)(got[len - 2u] | ((uint16_t)got[len - 1u] << 8)));
+    uint8_t compat_key[16];
+    g_parsed_present = false;
+    CHECK(od_config_tlv_walk(od_span_make(got, len), find27, NULL, NULL, NULL) == OD_CFG_TLV_OK);
+    CHECK(g_parsed_present && g_parsed.encryption_enabled == 1u &&
+          g_parsed.reserved[0] == OD_SEC27_AT_REST_SEC2);
+    CHECK(od_sec2_kdf(device_key, "OD2/v1-compat", g_uid, sizeof g_uid, compat_key) == OD_HAL_CRYPTO_OK);
+    CHECK(memcmp(g_parsed.encryption_key, compat_key, sizeof compat_key) == 0);
+
+    od_store_registry_t registry = {0};
+    CHECK(reload_bindings(&registry, od_span_make(got, len)));
+    CHECK(od_store_registry_legacy(&registry) == od_store_registry_find(&registry, LEGACY_ID));
+    CHECK(od_store_registry_find(&registry, CARRIER_ID) != NULL);
+}
+
+static void test_claimed_binding_rewrites(void)
+{
+    const struct DisplayConfig display = {
+        .pixel_width = 32u, .pixel_height = 32u, .color_scheme = OD_COLOR_SCHEME_MONO,
+    };
+    uint8_t packets[2u + sizeof display + sizeof binding_packet] = {0u, 0x20u};
+    uint8_t blob[sizeof packets + OD_CFG_TLV_HEADER_LEN + OD_CFG_TLV_CRC_LEN];
+    const uint32_t baseline_len = 2u + sizeof display;
+    memcpy(packets + 2u, &display, sizeof display);
+    memcpy(packets + baseline_len, binding_packet, sizeof binding_packet);
+    const uint32_t len = frame_blob(packets, sizeof packets, blob);
+
+    CASE("claim repair inserts security before the binding at the end of stored config");
+    reset_all();
+    CHECK(save(blob, len) == OD_CFG_POLICY_OK);
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+    boot();
+    CHECK(od_sec2_state() == OD_SEC2_CLAIMED);
+    od_cfg_policy_rest_sync();
+    check_stored_binding(baseline_len, K1);
+
+    CASE("a claimed config write inserts security before the binding during admission");
+    CHECK(save(blob, len) == OD_CFG_POLICY_OK);
+    check_stored_binding(baseline_len, K1);
+
+    CASE("security sync after a committed rotation preserves the binding bytes and suffix");
+    uint8_t rotated[sizeof K1];
+    memcpy(rotated, K1, sizeof rotated);
+    rotated[0] ^= 0x80u;
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 2u, rotated);
+    boot();
+    CHECK(od_sec2_state() == OD_SEC2_CLAIMED);
+    od_cfg_policy_rest_sync();
+    check_stored_binding(baseline_len, rotated);
+}
+
 int main(void)
 {
+    CASE("an unreadable or incomplete configuration is not an empty scan");
+    bool secrets;
+    CHECK(od_cfg_policy_scan_secrets(true, &secrets, NULL) && !secrets);
+    g_read_failed = true;
+    CHECK(!od_cfg_policy_scan_secrets(false, &secrets, NULL));
+    g_read_failed = false;
+    g_nvs_fail = -1;
+    store_blob((const uint8_t[]){0}, 1);
+    CHECK(!od_cfg_policy_scan_secrets(true, &secrets, NULL));
+    CHECK(od_hal_nvs_erase() == OD_HAL_NVS_OK);
     test_v1_kdf();
     test_v10_secrets();
     test_v11_at_rest();
@@ -675,6 +817,7 @@ int main(void)
     test_branches();
     test_show_key();
     test_firmware_flags();
+    test_claimed_binding_rewrites();
     printf("cfg_policy: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

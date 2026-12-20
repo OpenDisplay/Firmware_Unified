@@ -61,6 +61,12 @@ od_cmd_result_t od_xfer_partial_start(const od_cmd_ctx_t *ctx, od_span_t body)
     uint32_t expected;
     const uint8_t ack[] = { RESP_ACK, 0x76u };
 
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        od_xfer_reply_partial_error(ctx, 0x76u, OD_ERR_PARTIAL_STREAM);
+        return OD_CMD_NACK;
+    }
+#endif
     if (ctx == NULL || !od_span_valid(body) || body.n > UINT32_MAX) {
         od_xfer_log_start_refused("Partial write", OD_XFER_START_MALFORMED, -1, false);
         return partial_fail(ctx, 0x76u, OD_ERR_PARTIAL_STREAM);
@@ -90,7 +96,7 @@ od_cmd_result_t od_xfer_partial_start(const od_cmd_ctx_t *ctx, od_span_t body)
         return partial_fail(ctx, 0x76u, OD_ERR_PARTIAL_ETAG_MISMATCH);
     }
     memset(&panel, 0, sizeof panel);
-    if (!od_xfer_app_panel_info(&panel)) {
+    if (!od_xfer_app_panel_info_for_partial(&panel)) {
         od_xfer_log_start_refused("Partial write", OD_XFER_START_PANEL_GEOMETRY, -1, true);
         return partial_fail(ctx, 0x76u, OD_ERR_PARTIAL_UNSUPPORTED);
     }

@@ -14,6 +14,7 @@ import zlib
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Literal
 
 PANELS = Path(__file__).resolve().parents[1]
 REPO = PANELS.parent
@@ -213,15 +214,20 @@ def cal_body(mode_index: int, entries: list[tuple[tuple[int, ...], tuple[float, 
 
 
 ESC = {"end": 0x00, "busy": 0x01, "subst": 0x02, "image": 0x03, "lut": 0x04, "delay": 0x05,
-       "pin": 0x06, "slice": 0x07, "cs": 0x08, "lutslice": 0x0B, "window": 0x0C, "fill": 0x0D}
+       "pin": 0x06, "slice": 0x07, "cs": 0x08, "read_scratch": 0x09,
+       "lutslice": 0x0B, "window": 0x0C, "fill": 0x0D, "pixel_xform": 0x0E, "temp_patch": 0x0F}
 PINREF_RESET = 0x10
+PIN_REFS = {*range(6), *range(0x10, 0x16)}
+SCRATCH_LEN = 16
+TEMP_PATCH_MAX = 16
 WIN_LIT = 0x00   # WINDOW pair kind: literal byte (od_epd.h)
 
 
 def encode_steps(steps: list[tuple]) -> bytes:
     """Step tuples -> od_epd sequence bytes (grammar: od_epd.h). END is appended."""
     out = bytearray()
-    for st in steps:
+    pixel_xform = False
+    for i, st in enumerate(steps):
         k = st[0]
         if k == "cmd":
             data = bytes(st[2])
@@ -234,6 +240,11 @@ def encode_steps(steps: list[tuple]) -> bytes:
             out += bytes([0, ESC["delay"], st[1] & 0xFF, st[1] >> 8])
         elif k == "pin":
             out += bytes([0, ESC["pin"], st[1], st[2]])
+        elif k == "read_scratch":
+            _, pin, count = st
+            if pin not in PIN_REFS or not 1 <= count <= SCRATCH_LEN:
+                raise ValueError("READ_SCRATCH needs a pin reference and a byte count from 1 to 16")
+            out += bytes([0, ESC[k], pin, count])
         elif k == "slice":
             out += bytes([0, ESC["slice"], st[1], st[2]])
         elif k == "cs":
@@ -244,6 +255,28 @@ def encode_steps(steps: list[tuple]) -> bytes:
             out += bytes([0, ESC["window"], len(st[1])]) + bytes(b for kv in st[1] for b in kv)
         elif k == "fill":              # ("fill", cmd, value, flags)
             out += bytes([0, ESC["fill"], st[1], st[2], st[3]])
+        elif k == "pixel_xform":
+            _, mapping = st
+            if len(mapping) != 4 or any(not 0 <= v <= 3 for v in mapping):
+                raise ValueError("PIXEL_XFORM needs four 2-bit map entries")
+            if pixel_xform or not 1 <= sum(s[0] == "image" for s in steps[i + 1:]) <= 2:
+                raise ValueError("a sequence may have one PIXEL_XFORM followed by one or two IMAGE steps")
+            if any(s[0] == "slice" or (s[0] == "cs" and s[1] == 1) for s in steps):
+                raise ValueError("PIXEL_XFORM cannot use IMAGE_SLICE or chip-select 1")
+            pixel_xform = True
+            out += bytes([0, ESC[k], *mapping])
+        elif k == "temp_patch":
+            _, cmd, pairs, unknown = st
+            if not 1 <= len(pairs) <= TEMP_PATCH_MAX:
+                raise ValueError("TEMP_PATCH needs 1 to 16 temperature/value pairs")
+            limits = [t for t, _ in pairs]
+            if any(not -128 <= t <= 127 for t in limits) or any(
+                    a >= b for a, b in zip(limits, limits[1:])):
+                raise ValueError("TEMP_PATCH thresholds must be strictly ascending signed bytes")
+            out += bytes([0, ESC[k], cmd, len(pairs)])
+            for t, value in pairs:
+                out += bytes([t & 0xFF, value])
+            out.append(unknown)
         elif k == "subst":             # ("subst", (flag, value) byte pairs), as walk_seq yields it
             out += bytes([0, ESC["subst"], len(st[1]) // 2]) + bytes(st[1])
         else:
@@ -267,6 +300,8 @@ def walk_seq(seq: bytes) -> list[tuple]:
             out.append(("cmd", seq[i + 1], bytes(seq[i + 2:i + 1 + n])))
             i += 1 + n
             continue
+        if i + 2 > len(seq):
+            raise ValueError("escape prefix overruns sequence")
         e = seq[i + 1]
         if e == 0:
             return out
@@ -280,6 +315,10 @@ def walk_seq(seq: bytes) -> list[tuple]:
             out.append(("slice", seq[i + 2], seq[i + 3])); i += 4
         elif e == 8:
             out.append(("cs", seq[i + 2])); i += 3
+        elif e == ESC["read_scratch"]:
+            if i + 4 > len(seq):
+                raise ValueError("READ_SCRATCH overruns sequence")
+            out.append(("read_scratch", seq[i + 2], seq[i + 3])); i += 4
         elif e == 0x0B:
             out.append(("lutslice",) + struct.unpack("<HH", seq[i + 2:i + 6])); i += 6
         elif e == 2:
@@ -291,6 +330,20 @@ def walk_seq(seq: bytes) -> list[tuple]:
             i += 3 + 2 * c
         elif e == 0x0D:
             out.append(("fill", seq[i + 2], seq[i + 3], seq[i + 4])); i += 5
+        elif e == ESC["pixel_xform"]:
+            if i + 6 > len(seq):
+                raise ValueError("PIXEL_XFORM overruns sequence")
+            out.append(("pixel_xform", tuple(seq[i + 2:i + 6]))); i += 6
+        elif e == ESC["temp_patch"]:
+            if i + 4 > len(seq):
+                raise ValueError("TEMP_PATCH header overruns sequence")
+            cmd, count = seq[i + 2:i + 4]
+            end = i + 5 + 2 * count
+            if end > len(seq):
+                raise ValueError("TEMP_PATCH overruns sequence")
+            pairs = tuple(struct.iter_unpack("<bB", seq[i + 4:end - 1]))
+            out.append(("temp_patch", cmd, pairs, seq[end - 1]))
+            i = end
         else:
             raise ValueError(f"unknown escape {e:#x}")
     raise ValueError("sequence has no END")
@@ -469,44 +522,69 @@ def native_mode_packets(ent: dict, instance: int = 0) -> list[tuple[int, int, by
 _WAVE_TOKENS = {f"@w{i}": i for i in range(7)}
 _WAVE_TOKENS["@vcom"] = 0xFF
 _POLICY = {"advisory": 0, "substitute": 1, "reject": 2, "advise": 0, "discourage": 1, "refuse": 2}
+_CANDIDATE_STEP_CONTEXT = {"@set_pin": "probe", "@read_scratch": "probe",
+                           "@pixel_xform": "alternate", "@temp_patch": "alternate"}
 
 
-def encode_yaml_steps(steps: list[str]) -> bytes:
-    """panels.yaml step strings -> sequence bytes; same encoding as py-opendisplay
-    panel_drive.encode_sequence (the encoder the website presets were built with)."""
-    out = bytearray()
+class UnsupportedYamlSyntax(ValueError):
+    """Candidate syntax used outside its supported context."""
+
+
+def encode_yaml_steps(steps: list[str], *, context: Literal["default", "alternate", "probe"] = "default") -> bytes:
+    """Panel YAML step strings -> sequence bytes."""
+    parsed_steps = []
     for raw in steps:
-        s = raw.strip()
-        if s in ("@busy", "@image", "@lut"):
-            out += bytes([0, ESC[s[1:]]])
-        elif s.startswith("@slice"):
-            part, of = (int(t, 10) for t in s.split()[1:3])
-            out += bytes([0, ESC["slice"], part, of])
-        elif s.startswith("@delay"):
-            ms = int(s.split()[1], 10)
-            out += bytes([0, ESC["delay"], ms & 0xFF, ms >> 8])
+        op, *args = raw.split()
+        if op in _CANDIDATE_STEP_CONTEXT and _CANDIDATE_STEP_CONTEXT[op] != context:
+            raise UnsupportedYamlSyntax(f"unknown step {op!r} in {context} sequence")
+        if op in ("@busy", "@image", "@lut") and not args:
+            parsed_steps.append((op[1:],))
+        elif op == "@slice":
+            part, count = map(int, args)
+            parsed_steps.append(("slice", part, count))
+        elif op == "@delay":
+            ms, = map(int, args)
+            parsed_steps.append(("delay", ms))
+        elif op in ("@set_pin", "@read_scratch"):
+            pin, value = args
+            ref, val = int(pin, 16), int(value)
+            if ref not in PIN_REFS or (op == "@set_pin" and not 0 <= val <= 2):
+                raise ValueError(f"invalid pin reference or value in {raw!r}")
+            parsed_steps.append(("pin" if op == "@set_pin" else "read_scratch", ref, val))
+        elif op == "@pixel_xform":
+            parsed_steps.append(("pixel_xform", tuple(map(int, args))))
+        elif op == "@temp_patch":
+            cmd, *bands, unknown = args
+            pairs = []
+            for band in bands:
+                limit, value = band.split(":")
+                pairs.append((int(limit), int(value, 16)))
+            parsed_steps.append(("temp_patch", int(cmd, 16), pairs, int(unknown, 16)))
         else:
-            toks = s.split()
-            parsed = [(1, _WAVE_TOKENS[t]) if t in _WAVE_TOKENS else (0, int(t, 16)) for t in toks]
+            parsed = [(1, _WAVE_TOKENS[t]) if t in _WAVE_TOKENS else (0, int(t, 16))
+                      for t in (op, *args)]
             if any(w for w, _ in parsed):
-                out += bytes([0, ESC["subst"], len(parsed)])
-                for w, v in parsed:
-                    out += bytes([0xFF if w else 0x00, v])
+                parsed_steps.append(("subst", bytes(b for w, v in parsed for b in (0xFF if w else 0, v))))
             else:
-                out += bytes([len(parsed)]) + bytes(v for _, v in parsed)
-    return bytes(out + bytes([0, 0]))
+                parsed_steps.append(("cmd", parsed[0][1], bytes(v for _, v in parsed[1:])))
+    return encode_steps(parsed_steps)
 
 
-def yaml_panel_packets(entry: dict, waves: dict[str, bytes], palette: dict) -> list[tuple[int, int, bytes]]:
+def yaml_panel_packets(entry: dict, waves: dict[str, bytes],
+                       palette: dict | None) -> list[tuple[int, int, bytes]]:
     """One panels.yaml entry -> [(number, pid, body)] in the order the website ships them:
     0xB1, 0xAE per mode, 0xAF per waveform slot, 0xB0 per multi-pass mode and per mode naming a
-    `palette`, in mode order."""
-    seqs = {k: encode_yaml_steps(v) for k, v in (entry.get("init_sequences") or {}).items()}
+    `palette`, in mode order. A None palette omits calibration for an alternate set."""
+    context = "alternate" if palette is None else "default"
+    seqs = {k: encode_yaml_steps(v, context=context) for k, v in (entry.get("init_sequences") or {}).items()}
     slot_of: dict[str, int] = {}
     luts: list[tuple[int, int, bytes]] = []
     modes: list[tuple[int, int, bytes]] = []
     mode_meta = []
-    for mi, m in enumerate(entry.get("modes") or []):
+    for pos, m in enumerate(entry.get("modes") or []):
+        if context == "default" and "index" in m:
+            raise UnsupportedYamlSyntax(f"default mode {pos}: unknown key 'index'")
+        mi = m.get("index", pos)
         slots = []
         for w in (m.get("lut_per_pass") or [None] * m.get("passes", 1))[:8]:
             if not w:
@@ -534,13 +612,15 @@ def yaml_panel_packets(entry: dict, waves: dict[str, bytes], palette: dict) -> l
         mode_meta.append(m)
     busy = entry.get("busy") or {}
     colour = entry.get("colour") or {}
-    sleep = encode_yaml_steps(entry["sleep_sequence"]) if entry.get("sleep_sequence") else b""
+    sleep = encode_yaml_steps(entry["sleep_sequence"], context=context) if entry.get("sleep_sequence") else b""
     pan = panel_body(busy_usable=bool(busy.get("usable", True)), idle=int(busy["idle_level"]),
                      timeout=int(busy.get("timeout_ms", 30000)), fixed=int(busy.get("fixed_delay_ms", 0)),
                      code_map=list(colour.get("code_map") or [0, 1, 2, 3]), mode_count=len(modes),
                      sleep=sleep, lut_supported=bool((entry.get("lut") or {}).get("supported")),
                      gray4_map=list(colour["gray4_map"]) if colour.get("gray4_map") else None)
     out = [(0, PKT_PANEL, pan)] + modes + luts
+    if palette is None:
+        return out
     for (mi, _, _), m in zip(modes, mode_meta):
         ents = mode_palette(entry, m, palette)
         if ents is not None:

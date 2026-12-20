@@ -2,6 +2,7 @@
 #include "od_log.h"
 #include "opendisplay_sensor_common.h"
 #include "od_hal_i2c.h"
+#include "od_store_display.h"
 /* OD_SENSOR_TYPE_NPM1300 (6) is not in the canonical contract yet -- see the header. */
 #include "protocol_pending.h"
 #include "opendisplay_ble.h"
@@ -257,5 +258,11 @@ void opendisplay_sensor_npm1300_enter_hibernate(void)
 	(void)npm1300_reg_write(s, NPM1300_TIME_BASE, NPM1300_TIME_TIMER, timer, sizeof(timer));
 	(void)npm1300_reg_write_u8(s, NPM1300_TIME_BASE, NPM1300_TIME_LOAD, 1u);
 	k_msleep(1);
+#if OD_CAP_STORE_DISPLAY
+	/* The hibernate task can cut power before the display loop runs again. */
+	if (s->bus_id != 0xFFu) {
+		od_store_display_drop();
+	}
+#endif
 	(void)npm1300_reg_write_u8(s, NPM1300_SHIP_BASE, NPM1300_SHIP_HIBERNATE, 1u);
 }

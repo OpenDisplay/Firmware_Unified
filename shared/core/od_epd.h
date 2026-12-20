@@ -46,6 +46,14 @@
 #ifndef OD_EPD_H
 #define OD_EPD_H
 
+#include "od_caps.h"
+#if OD_CAP_PANEL_CANDIDATES || OD_CAP_IMGSTORE
+#include "od_span.h"
+#endif
+#if OD_CAP_IMGSTORE
+#include "od_color.h"
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -152,6 +160,9 @@ extern "C" {
  *   window, so a differential waveform leaves it alone). */
 #define OD_EPD_ESC_WINDOW          0x0Cu
 #define OD_EPD_ESC_FILL            0x0Du
+#define OD_EPD_ESC_PIXEL_XFORM     0x0Eu
+#define OD_EPD_ESC_TEMP_PATCH      0x0Fu
+#define OD_EPD_TEMP_UNKNOWN        ((int8_t)0x7F)
 #define OD_EPD_SEQ_END             0x00u
 #define OD_EPD_WAVE_VCOM           0xFFu
 
@@ -161,6 +172,31 @@ extern "C" {
  * them as OD_EPD_RC_UNSUP, which is the honest wire answer for a target without them. */
 #ifndef OD_EPD_WITH_WINDOW
 #define OD_EPD_WITH_WINDOW 1
+#endif
+
+#ifndef OD_EPD_WITH_CANDIDATE_ESC
+#define OD_EPD_WITH_CANDIDATE_ESC 0
+#endif
+
+#ifndef OD_EPD_WITH_PIN_CHECK
+#define OD_EPD_WITH_PIN_CHECK 0
+#endif
+
+#ifndef OD_EPD_WITH_ASYNC
+#define OD_EPD_WITH_ASYNC 0
+#endif
+
+/* 1: a BUSY wait that times out (pass, refresh, sleep or LUT step) also sets a latch, for a
+ * target that tells a panel failure from a refusal at power-down (od_epd_busy_timed_out()). */
+#ifndef OD_EPD_WITH_BUSY_LATCH
+#define OD_EPD_WITH_BUSY_LATCH 0
+#endif
+
+#if OD_CAP_PANEL_CANDIDATES && !OD_EPD_WITH_CANDIDATE_ESC
+#error "OD_CAP_PANEL_CANDIDATES needs OD_EPD_WITH_CANDIDATE_ESC"
+#endif
+#if OD_CAP_PANEL_CANDIDATES && !OD_EPD_WITH_PIN_CHECK
+#error "OD_CAP_PANEL_CANDIDATES needs OD_EPD_WITH_PIN_CHECK"
 #endif
 
 #define OD_EPD_WIN_KIND_LITERAL    0x00u
@@ -188,10 +224,9 @@ extern "C" {
 #define OD_EPD_RC_LUT        -4
 #define OD_EPD_RC_BUSY       -5
 #define OD_EPD_RC_STATE      -6
-#define OD_EPD_RC_UNSUP      -7   /* sequence refused at validation: unknown or
-                                   * unimplemented escape. NOTHING was sent to
-                                   * the panel. */
-#define OD_EPD_RC_IO         -8   /* a sequence read failed or came back short */
+#define OD_EPD_RC_UNSUP      -7   /* an escape or operation was refused at validation
+                                   * or during execution */
+#define OD_EPD_RC_IO         -8   /* a bus transfer or sequence read failed */
 #define OD_EPD_RC_STALE      -9   /* the stored config changed under the pass
                                    * (io->config_gen moved since it began) */
 #define OD_EPD_RC_LINT      -10   /* refused by the family lint (od_epd_lut.h): a never-send
@@ -251,6 +286,7 @@ typedef struct {
     /* Load one mode's header. Called when a mode is selected, not at init, so
      * only the ACTIVE mode is ever resident. */
     bool     (*mode_read)(uint8_t index, od_epd_mode_t *out);
+    /* False for an absent or rejected slot. An unreadable configured slot reports length 0. */
     bool     (*lut_info)(uint8_t slot, uint16_t *len_out);
     uint16_t (*lut_read)(uint8_t slot, uint16_t off, uint8_t *dst, uint16_t len);
     /* OPTIONAL capabilities. NULL means "this target does not implement the
@@ -277,6 +313,16 @@ typedef struct {
      * read and on every resume after the image marker; a difference fails the pass with
      * OD_EPD_RC_STALE instead of walking on into another config's bytes. */
     uint32_t (*config_gen)(void);
+#if OD_EPD_WITH_CANDIDATE_ESC
+    /* TEMP_PATCH: whole degrees C sampled at pass start, or 0x7F when unknown. */
+    int8_t (*temperature_c)(void);
+#endif
+#if OD_EPD_WITH_PIN_CHECK
+    /* Optional, no I/O: can this escape use the pin reference with this level or read length? */
+    bool     (*pin_supported)(uint8_t escape, uint8_t ref, uint8_t arg);
+#endif
+    /* Optional bus status. Sampled between panel operations. */
+    bool     (*faulted)(void);
 } od_epd_io_t;
 
 typedef struct {
@@ -293,8 +339,13 @@ typedef struct {
     uint8_t                seq_mode;
     uint16_t               seq_len;
     uint16_t               seq_pos;
-    /* Window over the sequence: seq_win[0..seq_win_n) holds bytes [seq_win_off, +n). */
-    uint8_t                seq_win[OD_EPD_SEQ_WINDOW];
+    /* The storage window and a resident probe or inspection are mutually exclusive. */
+    union {
+        uint8_t window[OD_EPD_SEQ_WINDOW];
+#if OD_CAP_PANEL_CANDIDATES || OD_CAP_IMGSTORE
+        od_span_t resident;
+#endif
+    } seq_bytes;
     uint16_t               seq_win_off;
     uint16_t               seq_win_n;
     /* Filled by od_epd_validate(): whether the sequence has a WINDOW step, whether it routes to
@@ -308,10 +359,11 @@ typedef struct {
     /* io->config_gen at pass start (gen_on: the hook exists and a pass sampled it). */
     uint32_t               gen;
     bool                   gen_on;
-    /* The panel has seen I/O in this pass (reset onward); a failed read after that point runs
-     * the sleep sequence, and the caller's next od_epd_sleep() is then absorbed. */
+    /* The panel has seen I/O in this pass (reset onward). A failed read after that point runs
+     * the sleep sequence if the bus is healthy and absorbs the caller's next od_epd_sleep(). */
     bool                   io_started;
     bool                   slept_on_fail;
+    bool                   bus_faulted;  /* latched until a new hardware session */
     bool                   paused;
     /* Which image stream the walk is paused on: IMAGE pauses as part 0 of 1;
      * IMAGE_SLICE pauses with its [part][of] args. The caller sizes the bytes
@@ -334,10 +386,77 @@ typedef struct {
      * controller planes of the window's frame. Reset by od_epd_select_mode(). */
     uint16_t               win_x, win_y, win_w, win_h;
     uint8_t                win_planes;
+#if OD_EPD_WITH_CANDIDATE_ESC
+    uint16_t               seq_temp_patch; /* offset just past the last TEMP_PATCH, or 0 */
+    int8_t                 pass_temp_c;
+    uint8_t                pixel_map[4];
+    bool                   pixel_map_set;
+    bool                   image_transformed;
+#endif
+#if OD_EPD_WITH_ASYNC
+    uint32_t               wait_start, wait_ms;
+    uint8_t                phase;
+    bool                   wait_busy, wait_armed;
+#endif
 } od_epd_t;
+
+#if OD_EPD_WITH_ASYNC
+#define OD_EPD_RC_WAIT       2
+#define OD_EPD_RC_CANCELLED -11
+
+/* Async targets must finish the command and release CS without sleeping.
+ * Return true if CS is already idle, false on a bus error. */
+bool od_epd_async_release_cs(void);
+
+/* Exclusive, serialized session. After init and mode selection, call async_begin for
+ * each pass, write_image_chunk at each image, async_advance(true) for another plane
+ * or async_advance(false) for the tail, then async_sleep after the last pass.
+ * WAIT suspends that operation. While WAIT and !e->wait_armed, poll immediately
+ * with fresh monotonic ms to start the wait AFTER preceding I/O. Once armed,
+ * poll periodically until a new wait, OK or error (unsigned clock wrap).
+ * Keep enforcing the outer deadline including scheduling, reset and synchronous
+ * bus work. No other operations except cancel are allowed during a wait.
+ *
+ * Cancel between calls. Cancellation and execution failures stop the walk without
+ * sending sleep or touching the bus again. The adapter MUST drain outstanding I/O
+ * and establish physical panel safety (e.g. qualified power isolation) before
+ * reinit, retry or release. Neither cancellation nor sequence completion proves
+ * physical completion. Never mix blocking calls into this session. */
+/* Mandatory waits in mode 0 and sleep. BUSY timeouts are failure limits.
+ * With nonzero parts, also require one ordered image marker per screen part. */
+bool od_epd_async_timing(od_epd_t *e, uint8_t parts, bool split,
+                         uint32_t *mandatory_ms, uint32_t *drain_ms);
+int od_epd_async_begin(od_epd_t *e, uint8_t pass);
+int od_epd_async_advance(od_epd_t *e, bool another_plane);
+int od_epd_async_sleep(od_epd_t *e);
+int od_epd_async_poll(od_epd_t *e, uint32_t now_ms);
+int od_epd_async_cancel(od_epd_t *e);
+#endif
 
 int  od_epd_init(od_epd_t *e, const od_panel_desc_t *d, const od_epd_io_t *io);
 int  od_epd_select_mode(od_epd_t *e, uint8_t mode);
+/* The streaming budget for a marker emitted by the sequence walker. */
+uint32_t od_epd_image_budget(uint8_t layout, uint32_t frame_bytes, uint32_t plane_size,
+                             const uint32_t part_bytes[2], uint8_t part, uint8_t of);
+
+#if OD_CAP_IMGSTORE
+typedef struct {
+    const od_color_geometry_t *geometry; /* NULL for a sleep sequence, which has no markers. */
+    uint16_t lut_len[OD_EPD_MAX_PASSES];
+    uint32_t set_pins[3];                /* Bit n permits config pin reference n. */
+    uint32_t read_pins[OD_EPD_SCRATCH_LEN];
+    uint8_t passes;
+} od_epd_stored_limits_t;
+
+/* Run the same decoder and lint as the live path, checking every marker and LUT range. */
+int od_epd_check_stored_sequence(const od_panel_desc_t *desc, const od_epd_io_t *io,
+                                 od_span_t sequence, const od_epd_stored_limits_t *limits);
+#if OD_CAP_PANEL_CANDIDATES
+bool od_epd_check_stored_probe(const od_epd_io_t *io, od_span_t sequence, od_span_t mask,
+                               const od_epd_stored_limits_t *limits);
+#endif
+#endif
+
 /* The structure, capability and family-lint scan begin_pass runs first, alone: no panel I/O,
  * no waveform resolve. Lets a START refuse a mode whose waveform arrives later in the stream. */
 int  od_epd_check_pass(od_epd_t *e, uint8_t pass);
@@ -352,13 +471,27 @@ int  od_epd_check_pass(od_epd_t *e, uint8_t pass);
  * it directly. */
 int  od_epd_validate(od_epd_t *e);
 
+#if OD_CAP_PANEL_CANDIDATES
+/* Check permitted steps, pin support and masked read coverage without panel I/O. */
+bool od_epd_check_probe(od_epd_t *e, od_span_t seq, od_span_t mask);
+/* Execute a probe that passed od_epd_check_probe(), leaving the result in scratch. */
+int  od_epd_run_probe(od_epd_t *e, od_span_t seq);
+#endif
+
 /* Run a pass up to the image marker: reset, registers, waveform upload. The
  * caller then streams the frame with od_epd_write_image_chunk and calls
  * od_epd_finish_pass to run the tail (power-on, refresh, BUSY wait). */
 int  od_epd_begin_pass(od_epd_t *e, uint8_t pass);
-/* Any failure after the panel has seen I/O (reset onwards) ends the pass: the sleep sequence
- * (held in the descriptor, not in storage) runs at once, the next od_epd_sleep() is absorbed,
- * and every resume returns OD_EPD_RC_STATE. A sequence refused before I/O sends nothing. */
+#if OD_CAP_DRIVE_WRITE
+/* Convert a pass-0 bring-up failure to its live drive START error. */
+uint8_t od_epd_drive_begin_error(int rc, bool io_started);
+#endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+/* Include a possible post-image tail in the pass-start temperature check. */
+int  od_epd_begin_pass_with_tail(od_epd_t *e, uint8_t pass, int tail_mode);
+#endif
+/* A failed pass cannot resume. With a healthy bus, a failure after reset runs the descriptor's
+ * sleep sequence and absorbs the next od_epd_sleep(). A latched bus fault suppresses sleep. */
 int  od_epd_write_image_chunk(od_epd_t *e, const uint8_t *buf, size_t n);
 /* Advance to the next image marker, for panels that take two 1bpp planes. */
 int  od_epd_next_plane(od_epd_t *e);
@@ -379,6 +512,11 @@ void od_epd_set_window(od_epd_t *e, uint16_t x, uint16_t y, uint16_t w, uint16_t
 int  od_epd_sleep(od_epd_t *e);
 bool od_epd_wait_idle(od_epd_t *e, uint32_t timeout_ms);
 bool od_epd_is_busy(od_epd_t *e);
+#if OD_EPD_WITH_BUSY_LATCH
+/* Set by any timed-out BUSY wait until cleared; the target clears it when it acquires the bus. */
+bool od_epd_busy_timed_out(void);
+void od_epd_busy_timeout_clear(void);
+#endif
 
 /* Decode a panel descriptor out of the stored config. Returns 0 on success,
  * negative when the config carries no drive data for this display -- there is

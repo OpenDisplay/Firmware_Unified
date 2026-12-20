@@ -10,6 +10,9 @@
 #include "od_watchdog_app.h"
 #include "od_test_bench.h"
 #include "od_epd_nordic.h"
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action_nordic.h"
+#endif
 #include "od_health_app.h"
 #include "od_sec2_trace.h"
 
@@ -40,7 +43,7 @@ static enum idle_wait_result idle_wait_until(int64_t deadline_ms)
 		 * requirement for a feed site. */
 		od_watchdog_app_service();
 		opendisplay_ble_process();
-		if (opendisplay_ble_is_connected()) {
+		if (opendisplay_ble_is_connected() || opendisplay_ble_claim_reserved()) {
 			return IDLE_WAIT_INTERRUPTED;
 		}
 
@@ -52,6 +55,10 @@ static enum idle_wait_result idle_wait_until(int64_t deadline_ms)
 		}
 		remaining_ms = deadline_ms - now_ms;
 		step_ms = (remaining_ms > (int64_t)chunk_ms) ? chunk_ms : (uint32_t)remaining_ms;
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+		/* An action step, timer or temperature poll due sooner wakes the loop for it. */
+		step_ms = od_action_nordic_idle_ms(step_ms);
+#endif
 		/* An MSD refresh is stop -> program -> start, one step per pass. Sleeping a full
 		 * chunk between steps leaves the advertiser off for the whole refresh interval. */
 		if (opendisplay_ble_advertising_settling() && step_ms > settle_step_ms) {
@@ -129,9 +136,9 @@ int main(void)
 			}
 		}
 
-		if (opendisplay_ble_is_connected()) {
+		if (opendisplay_ble_is_connected() || opendisplay_ble_claim_reserved()) {
 			opendisplay_ble_process();
-			k_msleep(10);
+			k_msleep(opendisplay_ble_claim_reserved() ? 1 : 10);
 			continue;
 		}
 
@@ -143,12 +150,7 @@ int main(void)
 			msd_deadline_ms = now_ms + (int64_t)msd_interval_ms;
 		}
 
-		if (od_claim_mode_hold_wanted()) {
-			/* A button that woke the device may still be in its claim hold. */
-			(void)idle_wait_ms(10u);
-		} else if (od_claim_mode_active() || now_ms < (int64_t)OD_CM_T_CLEAR_MS + 1000) {
-			/* Claim mode's deadline and screens, and the boot-history writes at T_ARM and
-			 * T_CLEAR, are driven from this loop: keep the pass rate up while they are due. */
+		if (now_ms < (int64_t)OD_CM_T_CLEAR_MS + 1000) {
 			(void)idle_wait_ms(100u);
 		} else if (!opendisplay_ble_advertising_active()) {
 			/* Advertising not yet confirmed running -- e.g. a RETRY right after a

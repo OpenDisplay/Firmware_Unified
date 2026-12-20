@@ -1,5 +1,7 @@
 #include "od_sec2.h"
 #include "od_claim_app.h"
+#include "od_bg22_teardown.h"
+#include "od_ble_claim.h"
 #include "od_claim_mode.h"
 #include "od_diag.h"
 #include "od_fmt.h"
@@ -9,12 +11,13 @@
 #include "opendisplay_config_parser.h"
 #include "opendisplay_display.h"
 #include "od_cfg_index.h"
+#include "od_flash_record.h"
 #include "od_net_a.h"
 #include "od_net_g.h"
+#include "od_cmd_flash.h"
 #include "od_imgstore.h"
 #include "od_xfer.h"
 #include "od_action.h"
-#include "od_color.h"
 #include "opendisplay_led.h"
 #include "opendisplay_pipe.h"
 #include "opendisplay_constants.h"
@@ -34,6 +37,7 @@
 #include "em_iadc.h"
 #include "em_system.h"
 #include "sl_gpio.h"
+#include "sl_hal_gpio.h"
 #include "sl_sleeptimer.h"
 #include "sl_udelay.h"
 #include <stdio.h>
@@ -401,61 +405,23 @@ static uint8_t s_od_nfc_read_data[128];
 static uint8_t s_od_nfc_read_throwaway[16];
 
 typedef struct {
-  bool active;
   uint8_t pin_cfg;
-  int32_t int_no;
-  int32_t em4_int_no;
+  int8_t int_no;
+  int8_t em4_int_no;
   uint8_t button_id;
   uint8_t byte_index;
-  bool inverted;
   uint8_t press_count;
-  uint8_t current_state;
+  bool active : 1;
+  bool inverted : 1;
+  bool current_state : 1;
 } od_button_state_t;
+_Static_assert(SL_HAL_GPIO_INTERRUPT_MAX <= INT8_MAX && SL_GPIO_INTERRUPT_UNAVAILABLE == -1,
+               "button IRQ storage must fit the SDK's interrupt numbers");
 static od_button_state_t s_buttons[32];
 static uint8_t s_button_count;
 static volatile bool s_button_msd_dirty;
 
 static sl_status_t build_and_apply_adv(uint8_t adv_set, const char *name, bool quick);
-/* Mount the image store. Geometry-hashed so a board re-provisioned onto a different panel
- * reformats rather than serving plane sets that would render as noise. */
-static void od_mount_imgstore(void)
-{
-  const struct DisplayConfig *d0 =
-      (s_od_global_config.display_count > 0u) ? &s_od_global_config.displays[0] : NULL;
-  const struct FlashConfig *fc = NULL;
-  for (uint8_t i = 0; i < s_od_global_config.flash_config_count; i++) {
-    if ((s_od_global_config.flash_configs[i].flags & OD_FLASH_FLAG_ENABLED) != 0u) {
-      fc = &s_od_global_config.flash_configs[i];
-      break;
-    }
-  }
-  if (d0 != NULL && fc != NULL) {
-    od_color_geometry_t g;
-    if (od_color_display_geometry(d0, d0->color_scheme, &g)
-        == OD_COLOR_OK) {
-      /* MISO is reserved[0]: canonical FlashConfig stops at `mode`, and the toolbox writes
-       * miso/wp/hold into the first three reserved bytes. */
-      const od_hal_spi_pins_t pins = {
-        .mosi = fc->mosi_pin, .miso = fc->reserved[0],
-        .sck = fc->sck_pin, .cs = fc->cs_pin,
-      };
-      const uint32_t ghash = ((uint32_t)d0->pixel_width << 16) ^
-                             ((uint32_t)d0->pixel_height << 4) ^
-                             (uint32_t)d0->color_scheme;
-      (void)od_imgstore_mount(&pins, ghash, g.total_bytes);
-    }
-  }
-}
-
-/* FACTORY_RESET.md R5a: every slot. A store that is not configured or does not mount has
- * nothing to erase. */
-bool opendisplay_ble_erase_images(void)
-{
-  if (!od_imgstore_status()->mounted) {
-    od_mount_imgstore();
-  }
-  return !od_imgstore_status()->mounted || od_imgstore_erase_all();
-}
 
 static sl_status_t od_apply_advertising_timing(uint8_t adv_handle, uint32_t now_ms);
 /* The interval last programmed is the boost one (od_apply_advertising_timing). */
@@ -666,7 +632,7 @@ static void od_buttons_init_from_config(void)
                                                  SL_GPIO_INTERRUPT_RISING_FALLING_EDGE,
                                                  od_button_irq_callback,
                                                  st) == SL_STATUS_OK) {
-          st->int_no = int_no;
+          st->int_no = (int8_t)int_no;
           OD_DIAG("[OD][BTN] irq ok idx=%u int_no=%ld\r\n",
                  (unsigned)s_button_count, (long)st->int_no);
         } else {
@@ -729,37 +695,57 @@ bool od_claim_app_hold_blank(void)
   return od_xfer_active() || opendisplay_led_running();
 }
 
-bool od_claim_app_link_open(void)
+static const struct od_bc_controller *s_claim_reservation;
+
+bool opendisplay_ble_claim_reserved(void)
 {
-  return g_connection != 0xFFu;
+    return s_claim_reservation != NULL;
 }
 
-/* The superloop sleeps between events: while a claim hold is being watched, this timer wakes it
- * every 10 ms so od_claim_mode_tick() samples the buttons. Off otherwise. */
-static sl_sleeptimer_timer_handle_t s_hold_timer;
-static bool s_hold_timer_on;
-
-static void hold_timer_cb(sl_sleeptimer_timer_handle_t *handle, void *data)
+bool od_claim_app_teardown_pending(void)
 {
-  (void)handle;
-  (void)data;
-  app_proceed();
+  return s_config_changed || od_bg22_teardown_pending(s_pending_dfu, s_pending_deep_sleep,
+                                  s_connection_timeout_close_requested);
 }
 
-static void hold_timer_service(void)
+bool od_claim_app_update_hold(bool acquire)
 {
-  const bool want = od_claim_mode_hold_wanted();
+  /* DFU is scheduled and executed by this same superloop. */
+  return !acquire || !s_pending_dfu;
+}
 
-  if (want == s_hold_timer_on) {
-    return;
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+  s_claim_reservation = controller;
+}
+
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+  return s_claim_reservation == controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+  if (od_claim_app_link_id(true) == instance) {
+    s_connection_open_ms = (uint32_t)released;
   }
-  if (want) {
-    (void)sl_sleeptimer_start_periodic_timer_ms(&s_hold_timer, 10u, hold_timer_cb, NULL, 0u, 0u);
-  } else {
-    (void)sl_sleeptimer_stop_timer(&s_hold_timer);
-  }
-  s_hold_timer_on = want;
 }
+
+uint32_t od_claim_app_link_id(bool verify)
+{
+  uint8_t security_mode, key_size, bonding;
+
+  if (g_connection == 0xFFu) {
+    return 0u;
+  }
+  /* sl_bt_step has run the stack, but a close event can still be behind other events. */
+  if (verify && sl_bt_connection_get_security_status(g_connection, &security_mode, &key_size,
+                                                      &bonding) != SL_STATUS_OK) {
+    return 0u;
+  }
+  return opendisplay_pipe_connection_tag();
+}
+
 
 static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
 {
@@ -802,7 +788,7 @@ static void od_buttons_arm_em4_wakeup(void)
                                                 od_button_irq_callback,
                                                 st);
     if (sc == SL_STATUS_OK) {
-      st->em4_int_no = em4_int_no;
+      st->em4_int_no = (int8_t)em4_int_no;
       OD_DIAG("[OD][BTN] EM4 wake armed pin=0x%02X em4_int=%ld polarity=%s\r\n",
              (unsigned)st->pin_cfg,
              (long)em4_int_no,
@@ -1695,22 +1681,15 @@ static bool od_nfc_write_record_raw(uint8_t rec_type, const uint8_t *data, uint1
 
 static void od_flash_autoinit_from_config(const struct GlobalConfig *cfg)
 {
-  const struct FlashConfig *flash_cfg = NULL;
-  uint8_t i;
-
   s_od_flash_enabled = false;
   if (cfg == NULL || !cfg->loaded || cfg->flash_config_count == 0u) {
     OD_DIAG("[OD][FLASH] no flash config packet (0x2B); flash deep-sleep config disabled\r\n");
     return;
   }
-  for (i = 0u; i < cfg->flash_config_count; i++) {
-    if ((cfg->flash_configs[i].flags & 0x01u) != 0u) {
-      flash_cfg = &cfg->flash_configs[i];
-      break;
-    }
-  }
+  const struct FlashConfig *flash_cfg = od_nor_record_select(cfg->flash_configs,
+                                                            cfg->flash_config_count, NULL);
   if (flash_cfg == NULL) {
-    OD_DIAG("[OD][FLASH] flash configs present, but none enabled\r\n");
+    OD_DIAG("[OD][FLASH] no selectable NOR flash config\r\n");
     return;
   }
   if (!od_pin_decode(flash_cfg->mosi_pin, &s_od_flash_mosi_port, &s_od_flash_mosi_pin)
@@ -1779,6 +1758,7 @@ const struct GlobalConfig *opendisplay_get_global_config(void)
 
 void opendisplay_ble_reload_config_from_nvm(void)
 {
+  od_imgstore_unmount();
   if (!loadGlobalConfig(&s_od_global_config)) {
     OD_DIAG("[OD] config: reload after save failed\r\n");
   }
@@ -1798,10 +1778,11 @@ void opendisplay_ble_reload_config_from_nvm(void)
   od_net_g_sync(od_config_findmy(&s_od_global_config));
   /* After od_cfg_index_build: the table is read through that index, so reloading
    * in the other order would validate against the previous config's offsets. */
-  od_action_reload();
+  od_action_reload(od_hal_uptime_ms());
 
   od_buttons_init_from_config();
   opendisplay_display_park_pins();
+  od_flash_store_mount(&s_od_global_config);
   opendisplay_led_init();
   /* A live config change is a reboot as far as a host is concerned, as on nordic-zephyr and
    * esp32-idf: the flag tells a scanner that kept the config to read it again. The advertisement
@@ -2168,11 +2149,11 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   od_net_g_invalidate();
   od_net_g_sync(od_config_findmy(&s_od_global_config));
 
-  od_mount_imgstore();
+  od_flash_store_mount(&s_od_global_config);
 
+  od_action_reload(od_hal_uptime_ms());
   /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */
   if (!od_claim_mode_active()) {
-    od_action_reload();
     od_action_trigger(OD_TRIG_BOOT, 0u);
   }
 
@@ -2358,13 +2339,14 @@ void opendisplay_ble_process(void)
   opendisplay_pipe_process();
   opendisplay_led_process();
   health_proven_store();
-  od_claim_mode_tick();
-  hold_timer_service();
   if (s_config_changed) {
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();
   }
-  if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
+  if (!s_claim_reservation && !s_pending_dfu && !s_pending_deep_sleep) {
+    od_claim_mode_tick();
+  }
+  if (!s_claim_reservation && s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;
     opendisplay_display_boot_request();
   }
@@ -2390,6 +2372,8 @@ void opendisplay_ble_process(void)
   }
   if (g_connection != 0xFFu
       && !s_connection_timeout_close_requested
+      && !(s_claim_reservation && od_bc_holds_link(s_claim_reservation,
+          opendisplay_pipe_connection_tag(), od_claim_app_link_id(false), od_claim_app_now_ms()))
       && (now_ms - s_connection_open_ms) >= OD_MAX_CONNECTION_MS) {
     sl_status_t sc = sl_bt_connection_close(g_connection);
     if (sc == SL_STATUS_OK) {
@@ -2409,7 +2393,7 @@ void opendisplay_ble_process(void)
     }
   }
 #endif
-  if (s_pending_dfu || s_pending_deep_sleep) {
+  if (od_bg22_may_teardown(s_pending_dfu, s_pending_deep_sleep, s_claim_reservation)) {
     if (g_connection != 0xFFu) {
       (void)sl_bt_connection_close(g_connection);
       return;

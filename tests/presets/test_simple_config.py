@@ -15,6 +15,7 @@ Needs PyYAML; the harness cases need a C compiler.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -22,20 +23,24 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "presets" / "tools"))
 import gen_simple_config as G  # noqa: E402
 import odcfg  # noqa: E402
+import pdlib as P  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "harness"
 BUILD = Path(os.environ.get("OD_PRESETS_BUILD", str(REPO / "build" / "presets")))
 CC = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
 CORE = REPO / "shared" / "core"
 SOURCES = ["od_config.c", "od_config_tlv.c", "od_config_store.c", "od_cfg_index.c",
-           "od_epd_cfg.c", "od_epd.c", "od_epd_lut.c"]
+           "od_epd_cfg.c", "od_epd.c", "od_epd_lut.c", "od_color.c", "od_flash_record.c"]
 
 
 def cmake_list(path: Path, name: str) -> list[str]:
@@ -66,10 +71,12 @@ def class_defines(cls: str) -> list[str]:
     raise AssertionError(cls)
 
 
-def build_harness(cls: str) -> Path:
+def build_harness(cls: str, *, candidates: bool = False) -> Path:
     BUILD.mkdir(parents=True, exist_ok=True)
-    out = BUILD / f"preset_check-{cls}"
+    out = BUILD / f"preset_check-{cls}{'-candidates' if candidates else ''}"
     defs = [f"-D{d}" for d in class_defines(cls)]
+    if candidates:
+        defs += ["-DOD_CAP_PANEL_CANDIDATES=1", "-DOD_EPD_WITH_CANDIDATE_ESC=1", "-DOD_EPD_WITH_PIN_CHECK=1"]
     subprocess.run([CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *defs,
                     f"-I{CORE}", f"-I{REPO / 'shared' / 'protocol'}", f"-I{REPO / 'shared' / 'hal'}",
                     f"-I{REPO / 'shared' / 'compress'}", f"-I{REPO / 'tests' / 'host'}",
@@ -78,9 +85,9 @@ def build_harness(cls: str) -> Path:
     return out
 
 
-def run_harness(exe: Path, blobs: list[bytes]) -> list[dict]:
+def run_harness(exe: Path, blobs: list[bytes], *args: str) -> list[dict]:
     data = b"".join(struct.pack("<I", len(b)) + b for b in blobs)
-    r = subprocess.run([str(exe)], input=data, capture_output=True, check=True)
+    r = subprocess.run([str(exe), *args], input=data, capture_output=True, check=True)
     rows = []
     for line in r.stdout.decode().splitlines():
         parts = line.split()
@@ -114,7 +121,8 @@ class TestGenerated(unittest.TestCase):
     def test_shape(self):
         out = Fixture.load().out
         self.assertEqual(out["schema"], "opendisplay.simple_config_presets")
-        self.assertEqual(out["schema_version"], 1)
+        self.assertEqual(out["schema_version"], 2)
+        self.assertEqual(out["schema_minor"], 1)
         for sec in ("boards", "displays", "power"):
             idx = [x["index"] for x in out[sec]]
             self.assertEqual(idx, sorted(idx), sec)
@@ -130,6 +138,370 @@ class TestGenerated(unittest.TestCase):
                 for m in v["modes"]:
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
+
+    def test_bg22_display_offers(self):
+        offers = {b["id"]: b["displays_3x"] for b in Fixture.load().out["boards"]}
+        for bid in ("m3-pro-silabs", "m3-core-silabs"):
+            with self.subTest(board=bid):
+                self.assertNotIn("ep579yr-792x272", offers[bid])
+                self.assertIn("ep29yr-168x384", offers[bid])
+        self.assertIn("ep579yr-792x272", offers["ee04"])
+
+    def test_bg22_display_layout(self):
+        src = Fixture.load().src
+        board = src["boards"]["m3-core-silabs"]
+        panel = src["displays"]["ep579yr-792x272"]
+        for field in ("frame_split", "row_order"):
+            with self.subTest(field=field):
+                self.assertFalse(G.compatible(board, dict(panel, display={field: 1})))
+
+    def test_reterminal_e1001_e1002_power_pin(self):
+        boards = {board["id"]: board for board in Fixture.load().out["boards"]}
+        for board_id in ("reterminal-e1001", "reterminal-e1002"):
+            with self.subTest(board=board_id):
+                board = boards[board_id]
+                system_config = next(packet for packet in board["packets"] if packet["id"] == 0x01)
+                self.assertEqual(odcfg.decode(0x01, bytes.fromhex(system_config["body_hex"]))["pwr_pin"],
+                                 0xFF)
+                self.assertEqual(board["fields"]["display"]["dc_pin"], 11)
+
+    def test_nor_flash_config_bodies(self):
+        expected = {
+            "m3-nrf": "00 00 FF 01 0F 0E 0C FF 00 00 00 00 0D FF FF 00",
+            "m3-pro-silabs": "00 00 00 01 21 22 23 FF 01 00 00 00 20 FF FF 00",
+            "m3-core-silabs": "00 00 00 01 21 22 23 FF 01 00 00 00 20 FF FF 00",
+            "nrf54lm20-xiao": "00 00 00 01 22 21 25 FF 01 00 00 00 24 23 20 00",
+        }
+        boards = {board["id"]: board for board in Fixture.load().out["boards"]}
+        for board_id, first_16_bytes in expected.items():
+            with self.subTest(board=board_id):
+                bodies = [bytes.fromhex(packet["body_hex"])
+                          for packet in boards[board_id]["packets"] if packet["id"] == 0x2B]
+                self.assertEqual(bodies, [bytes.fromhex(first_16_bytes) + bytes(16)])
+
+    def test_sd_flash_config_bodies(self):
+        sticky = bytes.fromhex("00 01 00 00 0E 0D 08 0A 01 00 00 00 0C 00 00 0B") + bytes(16)
+        e100x = bytes.fromhex("00 01 00 08 09 07 0E 10 01 00 00 00 08 00 00 0F") + bytes(16)
+        expected = {
+            "reterminal-sticky": sticky,
+            "reterminal-e1001": e100x,
+            "reterminal-e1002": e100x,
+            "reterminal-e1003": e100x[:7] + bytes([39]) + e100x[8:],
+            "reterminal-e1004": e100x,
+        }
+        boards = {board["id"]: board for board in Fixture.load().out["boards"]}
+        for board_id, body in expected.items():
+            with self.subTest(board=board_id):
+                bodies = [bytes.fromhex(packet["body_hex"])
+                          for packet in boards[board_id]["packets"] if packet["id"] == 0x2B]
+                self.assertEqual(bodies, [body])
+
+    def test_sd_flash_config_refuses_nor_enable_bit(self):
+        src = Fixture.load().src
+        nor = src["boards"]["m3-nrf"]["flash_config"][0]
+        sd = dict(src["boards"]["reterminal-e1001"]["flash_config"][0], instance_number=1, flags=0x09)
+        load_yaml = G._load_yaml
+
+        def load_board(path):
+            fields = load_yaml(path)
+            return dict(fields, flash_config=[nor, sd]) if path.name == "m3-nrf.yaml" else fields
+
+        with patch.object(G, "_load_yaml", side_effect=load_board):
+            with self.assertRaisesRegex(G.PresetError, r"boards/m3-nrf\.yaml: flash_config: OD_FLASH_FLAG_ENABLED"):
+                G.build()
+
+
+class TestBoardPins(unittest.TestCase):
+    def sd_flash(self, **fields):
+        return Fixture.load().src["boards"]["reterminal-e1001"]["flash_config"][0] | fields
+
+    def build_with_board(self, board_id="reterminal-e1001", *, battery_option=None, **changes):
+        load_yaml = G._load_yaml
+
+        def load(path):
+            data = load_yaml(path)
+            if path == G.SRC / "boards" / f"{board_id}.yaml":
+                for section, fields in changes.items():
+                    if isinstance(fields, list):
+                        data[section] = fields
+                    else:
+                        data[section].update(fields)
+            elif path == G.SRC / "power.yaml" and battery_option is not None:
+                data["battery-2000"]["power_option"].update(battery_option)
+            return data
+
+        with patch.object(G, "_load_yaml", side_effect=load):
+            return G.build()
+
+    def assert_conflict(self, pin, *paths, board_id="reterminal-e1001", **changes):
+        with self.assertRaises(G.PresetError) as error:
+            self.build_with_board(board_id, **changes)
+        message = str(error.exception)
+        for part in (f"boards/{board_id}.yaml", f"GPIO{pin} ", *paths):
+            self.assertIn(part, message)
+
+    def test_sleep_hold_conflicts(self):
+        for pin, path in ((11, "display.dc_pin"), (6, "led[0].led_2_g"),
+                          (3, "binary_inputs[0].input_pin_1"),
+                          (1, "power_option[battery-2000].battery_sense_pin (from board power_defaults override)")):
+            with self.subTest(pin=pin):
+                self.assert_conflict(pin, "system_config.sleep_hold_pins[1]", path,
+                                     system_config={"sleep_hold_pins": [0, pin]})
+
+        self.assert_conflict(16, "system_config.sleep_hold_pins[0]", "system_config.pwr_pin_2",
+                             system_config={"pwr_pin_2": 16})
+
+    def test_sleep_hold_conflicts_with_peripherals(self):
+        for packet, fields, pin_names in (
+            ("data_bus", {"bus_type": 1}, ("pin_1", "pin_2")),
+            ("touch_controller", {"touch_ic_type": 1}, ("int_pin", "rst_pin", "enable_pin")),
+            ("buzzer", {"drive_pin": 45}, ("drive_pin", "enable_pin")),
+        ):
+            for name in pin_names:
+                with self.subTest(packet=packet, name=name):
+                    self.assert_conflict(17, "system_config.sleep_hold_pins[0]", f"{packet}[0].{name}",
+                                         system_config={"sleep_hold_pins": [17]},
+                                         **{packet: [{**fields, name: 17}]})
+        self.assert_conflict(17, "system_config.sleep_hold_pins[0]", "touch_controller[0].rst_pin",
+                             system_config={"sleep_hold_pins": [17]},
+                             touch_controller=[{"touch_ic_type": 0, "rst_pin": 17}])
+
+    def test_sleep_hold_ignores_unused_peripheral_pins(self):
+        self.build_with_board(system_config={"sleep_hold_pins": [17]},
+                              data_bus=[{"bus_type": 1, "pin_1": 20, "pin_2": 19, "pin_3": 17},
+                                        {"bus_type": 2, "pin_1": 17}],
+                              touch_controller=[{"touch_ic_type": 0, "int_pin": 17}],
+                              buzzer=[{"drive_pin": 0xFF, "enable_pin": 17}])
+
+    def test_panel_pins_conflict_with_active_inputs(self):
+        for pin, role in ((11, "dc_pin"), (12, "reset_pin"), (9, "data_pin")):
+            with self.subTest(role=role):
+                self.assert_conflict(pin, f"display.{role}", "binary_inputs[0].input_pin_1",
+                                     binary_inputs=[{"input_pin_1": pin, "pins_used": 1}])
+                self.build_with_board(binary_inputs=[{"input_pin_1": pin, "pins_used": 2}])
+
+    def test_nrf54_panel_pin_conflicts_across_wire_encodings(self):
+        self.assert_conflict(0x16, "display.data_pin", "binary_inputs[0].input_pin_1",
+                             board_id="nrf54lm20-xiao",
+                             binary_inputs=[{"input_pin_1": 0xA6, "pins_used": 1}])
+
+    def test_nordic_panel_spi_pins_reject_board_reservations(self):
+        for board_id, name, pin in (
+            ("nrf52840-xiao", "data_pin", 13),
+            ("nrf52840-xiao", "clk_pin", 25),
+            ("nrf54l15-xiao", "data_pin", 0x25),
+            ("nrf54l15-xiao", "clk_pin", 0xCA),
+            ("nrf54lm20-xiao", "data_pin", 0x1A),
+            ("nrf54lm20-xiao", "clk_pin", 0xAE),
+        ):
+            with self.subTest(board_id=board_id, name=name, pin=pin):
+                self.assert_conflict(pin, "is reserved for board hardware", f"display.{name}",
+                                     board_id=board_id, display={name: pin})
+
+    def test_panel_power_conflicts(self):
+        # The E1001 uses GPIO11 for D/C.
+        for field in ("pwr_pin", "pwr_pin_2", "pwr_pin_3"):
+            with self.subTest(field=field):
+                self.assert_conflict(11, "display.dc_pin", f"system_config.{field}",
+                                     system_config={field: 11})
+        self.assert_conflict(11, "display.dc_pin",
+                             "power_option[battery-2000].battery_sense_enable_pin (from board power_defaults override)",
+                             power_defaults={"battery_sense_enable_pin": 11})
+
+    def test_power_option_conflict_names_source_file(self):
+        with self.assertRaises(G.PresetError) as error:
+            self.build_with_board(battery_option={"charge_enable_pin": 11})
+        self.assertIn("power_option[battery-2000].charge_enable_pin (from power.yaml)", str(error.exception))
+
+    def test_led_conflicts(self):
+        for pin, path in ((11, "display.dc_pin"), (3, "binary_inputs[0].input_pin_1"),
+                          (1, "power_option[battery-2000].battery_sense_pin (from board power_defaults override)")):
+            with self.subTest(pin=pin):
+                self.assert_conflict(pin, "led[0].led_4", path, led=[{"led_4": pin}])
+        self.assert_conflict(6, "led[0].led_2_g", "system_config.pwr_pin",
+                             system_config={"pwr_pin": 6})
+
+    def test_zero_is_a_gpio_where_the_field_defines_it(self):
+        self.assert_conflict(0, "display.data_pin", "system_config.pwr_pin",
+                             display={"data_pin": 0}, system_config={"pwr_pin": 0})
+        for field in ("battery_sense_pin", "battery_sense_enable_pin"):
+            with self.subTest(field=field):
+                self.assert_conflict(0, "display.data_pin", f"power_option[battery-2000].{field}",
+                                     display={"data_pin": 0}, power_defaults={field: 0})
+
+    def test_zero_is_unused_for_charger_pins(self):
+        self.build_with_board(display={"data_pin": 0},
+                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0})
+
+    def test_zero_button_mask_uses_configured_slots_on_esp32_and_zephyr(self):
+        for board_id, pin in (("reterminal-e1001", 6), ("nrf52840-xiao", 0x1e), ("nrf54l15-xiao", 0x20)):
+            with self.subTest(board_id=board_id):
+                self.assert_conflict(pin, "led[0]", "binary_inputs[0].input_pin_1", board_id=board_id,
+                                     binary_inputs=[{"input_type": 1, "input_pin_1": pin, "pins_used": 0}])
+
+    def test_zero_button_mask_disables_slots_on_bg22(self):
+        button = {"input_type": 1, "input_pin_1": 0x25, "pins_used": 0}
+        self.build_with_board("m3-core-silabs", binary_inputs=[button])
+        self.assert_conflict(0x25, "led[0].led_1_r", "binary_inputs[0].input_pin_1", board_id="m3-core-silabs",
+                             binary_inputs=[{**button, "pins_used": 1}])
+
+    def test_unused_pins(self):
+        self.build_with_board(binary_inputs=[{"input_pin_1": 6, "pins_used": 2}])
+        self.build_with_board(display={"aux_pin_1": 0, "aux_pin_2": 0xFF, "data_pin": 0})
+
+    def test_led_channels_can_name_the_same_gpio(self):
+        self.build_with_board(led=[{"led_1_r": 6, "led_2_g": 6, "led_3_b": 6, "led_4": 0xFF}])
+
+    def test_flash_record_limits(self):
+        sd = self.sd_flash()
+        nor = {"flags": 1, "instance_number": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 17}
+        self.build_with_board(flash_config=[sd, nor])
+        for records, message in (([sd, nor, dict(nor, instance_number=2)], "at most two records"),
+                                 ([sd, dict(sd, instance_number=1)], "at most one SD-type record")):
+            with self.subTest(message=message), self.assertRaisesRegex(
+                    G.PresetError, rf"boards/reterminal-e1001\.yaml: flash_config allows {message}"):
+                self.build_with_board(flash_config=records)
+
+    def test_sd_flash_requires_spi_mode(self):
+        with self.assertRaisesRegex(G.PresetError, r"boards/reterminal-e1001\.yaml: flash_config\[0\]\.mode"):
+            self.build_with_board(flash_config=[self.sd_flash(mode=1)])
+
+    def test_sd_flash_requires_each_spi_pin(self):
+        for field in ("mosi_pin", "sck_pin", "cs_pin", "miso_pin"):
+            for unused in (0, 0xFF):
+                with self.subTest(field=field, unused=unused), self.assertRaisesRegex(
+                        G.PresetError, rf"boards/reterminal-e1001\.yaml: flash_config\[0\]\.{field} .*0x{unused:02X}"):
+                    self.build_with_board(flash_config=[self.sd_flash(**{field: unused})])
+
+    def test_sd_flash_requires_valid_switched_power_polarity(self):
+        with self.assertRaisesRegex(G.PresetError, r"boards/reterminal-e1001\.yaml: flash_config\[0\]"
+                                    r"\.power_active .* GPIO16 \(flash_config\[0\]\.power_pin\)"):
+            self.build_with_board(flash_config=[self.sd_flash(power_active=2)])
+
+    def test_sd_control_pins_conflict_with_panel(self):
+        for field in ("cs_pin", "power_pin", "card_detect_pin"):
+            with self.subTest(field=field):
+                self.assert_conflict(11, f"flash_config[0].{field}", "display.dc_pin",
+                                     flash_config=[self.sd_flash(**{field: 11})])
+
+    def test_sd_bus_pins_conflict_with_non_bus_panel_pins(self):
+        for field, panel_pin in (("mosi_pin", "reset_pin"), ("sck_pin", "busy_pin"),
+                                 ("miso_pin", "cs_pin"), ("miso_pin", "cs_pin_2"),
+                                 ("miso_pin", "aux_pin_1")):
+            with self.subTest(field=field, panel_pin=panel_pin):
+                self.assert_conflict(17, f"flash_config[0].{field}", f"display.{panel_pin}",
+                                     display={"dc_pin": 17, panel_pin: 17},
+                                     flash_config=[self.sd_flash(**{field: 17})])
+
+    def test_sd_pins_conflict_with_other_board_roles(self):
+        for fields in (("mosi_pin", "sck_pin", "miso_pin"), ("cs_pin", "power_pin", "card_detect_pin")):
+            for field, (pin, role, changes) in zip(fields, (
+                (6, "led[0].led_2_g", {}),
+                (3, "binary_inputs[0].input_pin_1", {}),
+                (17, "system_config.pwr_pin_2", {"system_config": {"pwr_pin_2": 17}}),
+            )):
+                with self.subTest(field=field, role=role):
+                    self.assert_conflict(pin, f"flash_config[0].{field}", role,
+                                         flash_config=[self.sd_flash(**{field: pin})], **changes)
+        self.assert_conflict(1, "flash_config[0].mosi_pin", "power_option[battery-2000].battery_sense_pin",
+                             flash_config=[self.sd_flash(mosi_pin=1)])
+        self.assert_conflict(42, "flash_config[0].card_detect_pin",
+                             "power_option[battery-2000].charge_state_pin (from power.yaml)",
+                             flash_config=[self.sd_flash(card_detect_pin=42)],
+                             battery_option={"charge_state_pin": 42})
+
+    def test_sd_pins_conflict_with_each_other(self):
+        self.assert_conflict(14, "flash_config[0].cs_pin", "flash_config[0].card_detect_pin",
+                             flash_config=[self.sd_flash(card_detect_pin=14)])
+
+    def test_sd_sleep_holds_must_match_idle(self):
+        for pin, field, high, flash in (
+            (16, "power_pin", 0x04, self.sd_flash()),
+            (16, "power_pin", 0, self.sd_flash(power_active=0)),
+            (14, "cs_pin", 0x04, self.sd_flash()),
+            (14, "cs_pin", 0, self.sd_flash(power_pin=0)),
+            (15, "card_detect_pin", 0, self.sd_flash()),
+            (8, "miso_pin", 0, self.sd_flash()),
+        ):
+            with self.subTest(field=field, high=high, flash=flash):
+                self.assert_conflict(pin, "system_config.sleep_hold_pins[2]", f"flash_config[0].{field}",
+                                     system_config={"sleep_hold_pins": [0, 0xFF, pin], "sleep_hold_high": high},
+                                     flash_config=[flash])
+
+    def test_sd_sleep_holds_can_match_idle(self):
+        self.build_with_board(system_config={"sleep_hold_pins": [14, 0, 16], "sleep_hold_high": 0x04},
+                              flash_config=[self.sd_flash(power_active=0)])
+        for unused in (0, 0xFF):
+            with self.subTest(unused=unused):
+                self.build_with_board(system_config={"sleep_hold_pins": [0, 14], "sleep_hold_high": 0x02},
+                                      flash_config=[self.sd_flash(power_pin=unused, power_active=2,
+                                                                  card_detect_pin=unused)])
+
+    def test_enabled_nor_cs_conflicts_with_panel(self):
+        nor = {"flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 11}
+        self.assert_conflict(11, "flash_config[0].cs_pin", "display.dc_pin", flash_config=[nor])
+        self.build_with_board(flash_config=[dict(nor, flags=0)])
+
+    def test_enabled_nor_optional_pins_conflict_with_board_roles(self):
+        nor = {"flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 17}
+        for field, pin, role in (("miso_pin", 12, "display.reset_pin"),
+                                 ("wp_pin", 11, "display.dc_pin"),
+                                 ("hold_pin", 3, "binary_inputs[0].input_pin_1"),
+                                 ("miso_pin", 6, "led[0].led_2_g"),
+                                 ("wp_pin", 1, "power_option[battery-2000].battery_sense_pin"),
+                                 ("hold_pin", 17, "flash_config[0].cs_pin")):
+            with self.subTest(field=field, role=role):
+                self.assert_conflict(pin, f"flash_config[0].{field}", role,
+                                     flash_config=[dict(nor, **{field: pin})])
+        self.build_with_board(flash_config=[dict(nor, miso_pin=12, wp_pin=11, hold_pin=3, flags=0)])
+
+    def test_nor_optional_pins_accept_unused_sentinels(self):
+        for unused in (0, 0xFF):
+            with self.subTest(unused=unused):
+                self.build_with_board(system_config={"pwr_pin": 0}, flash_config=[{
+                    "flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 17,
+                    "miso_pin": unused, "wp_pin": unused, "hold_pin": unused,
+                }])
+
+    def test_nor_wp_and_hold_can_share_a_pin(self):
+        board_id = "nrf54lm20-xiao"
+        nor = Fixture.load().src["boards"][board_id]["flash_config"][0]
+        self.build_with_board(board_id, flash_config=[dict(nor, hold_pin=0xC3)])
+
+    def test_unused_nor_wp_does_not_hide_a_conflicting_hold_pin(self):
+        board_id = "nrf54lm20-xiao"
+        nor = Fixture.load().src["boards"][board_id]["flash_config"][0]
+        self.assert_conflict(0, "flash_config[0].hold_pin", "display.dc_pin", board_id=board_id,
+                             display={"dc_pin": 0}, flash_config=[dict(nor, wp_pin=0, hold_pin=0x80)])
+
+    def test_sd_and_enabled_nor_cannot_share_cs(self):
+        sd = self.sd_flash()
+        nor = {"flags": 1, "instance_number": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 14}
+        for records in ([sd, nor], [nor, sd]):
+            with self.subTest(first_type=records[0].get("flash_ic_type", 0)):
+                self.assert_conflict(14, "flash_config[0].cs_pin", "flash_config[1].cs_pin",
+                                     flash_config=records)
+        self.build_with_board(flash_config=[sd, dict(nor, flags=0)])
+
+    def test_enabled_nor_gpio_zero_conflicts_with_board_power(self):
+        nor = {"flags": 1, "mosi_pin": 0, "sck_pin": 7, "cs_pin": 17}
+        self.assert_conflict(0, "flash_config[0].mosi_pin", "system_config.pwr_pin",
+                             system_config={"pwr_pin": 0}, flash_config=[nor])
+
+    def test_unknown_flash_type_is_ignored(self):
+        unknown = {"flash_ic_type": 2, "flags": 1, "mosi_pin": 9, "sck_pin": 7, "cs_pin": 11}
+        self.build_with_board(flash_config=[unknown])
+
+    def test_panel_bus_can_be_shared_with_storage_across_display_options(self):
+        for flash_ic_type, flags in ((0, 1), (1, 0)):
+            with self.subTest(flash_ic_type=flash_ic_type):
+                generated = self.build_with_board("reterminal-e1003", flash_config=[{
+                    "flash_ic_type": flash_ic_type, "flags": flags,
+                    "sck_pin": 7, "mosi_pin": 9, "miso_pin": 8, "cs_pin": 15,
+                }])
+                board = next(b for b in generated["boards"] if b["id"] == "reterminal-e1003")
+                self.assertIn("seeed-ed103-1872x1404", board["displays_3x"])
+                self.assertIn("seeed-ed103-1872x1404-4gray", board["displays_3x"])
 
 
 class TestEncoder(unittest.TestCase):
@@ -252,30 +624,293 @@ class TestProfile(unittest.TestCase):
         self.assertEqual([(i, x) for i, x in got if i >= 0x80], want)
 
 
+class TestCandidates(unittest.TestCase):
+    def setUp(self):
+        self.candidate = {
+            "drive": "alternate-test",
+            "probe": ["@set_pin 10 0", "@delay 5", "@set_pin 10 1", "20", "@read_scratch 14 1"],
+            "expect": "a0",
+            "mask": "f0",
+        }
+        fixture = Fixture.load()
+        self.board = dict(fixture.src["boards"]["nrf54lm20-xiao"],
+                          panel_candidates={"test-display": self.candidate})
+        self.display = dict(fixture.src["displays"]["ep29yr-168x384"],
+                            connector_pins=self.board["connector_pins"],
+                            display={"pixel_width": 8, "pixel_height": 8, "color_scheme": 0})
+        self.power = fixture.src["power"]["usb"]
+        self.default_panel = P.panel_body(
+            busy_usable=True, idle=0, timeout=200, fixed=0, code_map=[0, 1, 2, 3],
+            gray4_map=[3, 2, 1, 0], mode_count=3, sleep=b"", lut_supported=False)
+        seq = P.encode_yaml_steps(["22 00"] * 12 + ["10", "@image"])
+        self.default_modes = [
+            P.compress_mode(P.mode_body(0, "full", seq) + bytes.fromhex("01 01 2c ff 10 ff 08")),
+            P.mode_body(1, "partial", seq),
+            P.mode_body(2, "gray", seq, scheme=5) + bytes.fromhex("02 ff 23 45"),
+        ]
+        self.drive = {"panel_ic_type": 0x1234, "frame_layout": {}, "modes": [], "packets": [
+            {"id": 0xB1, "number": 0, "body_hex": self.default_panel.hex()},
+            *({"id": 0xAE, "number": i, "body_hex": b.hex()}
+              for i, b in enumerate(self.default_modes)),
+            {"id": 0xB0, "number": 0, "body_hex": "00000000"},
+            {"id": 0xB2, "number": 0, "body_hex": "0000"},
+        ]}
+        sources = {"boards": {"test-board": self.board}, "displays": {"test-display": self.display},
+                   "power": {"usb": self.power}}
+        self.stubs = (
+            patch.object(G, "CANDIDATE_DRIVES", Path(__file__).with_name("fixtures")),
+            patch.object(G, "load_sources", return_value=sources),
+            patch.object(G, "DriveSources"),
+        )
+        for stub in self.stubs:
+            self.addCleanup(stub.stop)
+        self.stubs[0].start()
+        self.stubs[1].start()
+        drive_source = self.stubs[2].start().return_value
+        drive_source.views.return_value = ({"default": self.drive, "bg22": self.drive}, {})
+        drive_source.unused_reports.return_value = []
+
+    def config(self):
+        out = G.build()
+        self.assertEqual(out["schema_minor"], G.SCHEMA_MINOR)
+        board = out["boards"][0]
+        self.assertEqual(set(board["panel_candidates"]), {"test-display"})
+        candidates = board["panel_candidates"]["test-display"]
+        pk = G.compose(self.board, self.display, self.power, self.drive, candidates=candidates)
+        self.assertEqual(board["largest_config"]["bytes"], len(odcfg.blob(pk)))
+        return pk
+
+    def test_wire_contract(self):
+        pk = self.config()
+        self.assertEqual([pid for pid, _ in pk if pid >= 0x80],
+                         [0xB1, 0xAE, 0xAE, 0xAE, 0xB0, 0xB2, 0xB4, 0xB5, 0xB5, 0xB5, 0xB5])
+        probe, *wraps = [b for pid, b in pk if pid in (0xB4, 0xB5)]
+        self.assertEqual(probe, bytes.fromhex(
+            "00 14 01  00 06 10 00  00 05 05 00  00 06 10 01  01 20  00 09 14 01  00 00  a0 f0"))
+        self.assertEqual([b[:3] for b in wraps], [bytes([0, pid, 0]) for pid in (0xB1, 0xAE, 0xAE, 0xAF)])
+        panel, full, gray, lut = [b[2:] for b in wraps]
+        self.assertEqual(panel[1] & 4, self.default_panel[1] & 4)
+        self.assertEqual(panel[7:11], self.default_panel[7:11])
+        self.assertEqual(panel[2], 1)
+        self.assertEqual(panel[11], 2)
+        self.assertTrue(self.default_modes[0][36] & 0x80)
+        for body, idx in ((full, 0), (gray, 2)):
+            with self.subTest(mode=idx):
+                self.assertEqual(body[1], idx)
+                self.assertEqual(body[14:16], self.default_modes[idx][14:16])
+                self.assertEqual(P.mode_seq(body)[1], P.mode_seq(self.default_modes[idx])[1])
+        self.assertEqual(full[16:19], bytes.fromhex("00 00 00"))
+        self.assertEqual(gray[16:19], bytes.fromhex("f6 14 01"))
+        self.assertEqual(P.mode_seq(gray)[0], bytes.fromhex(
+            "00 0f 21 02 f6 82 14 83 84  00 0e 03 01 02 00  01 10 00 03 01 11 00 03 00 00"))
+        self.assertEqual(int.from_bytes(lut[2:4], "little"), P.crc16_ccitt(lut[4:]))
+
+    def test_copies_clear_gray_flag_and_empty_tail(self):
+        self.drive["packets"][0]["body_hex"] = (
+            self.default_panel[:1] + b"\x01" + self.default_panel[2:]).hex()
+        self.drive["packets"][1]["body_hex"] = P.mode_body(0, "full", b"\0\0").hex()
+        wrapped = [b[2:] for pid, b in self.config() if pid == 0xB5]
+        self.assertEqual(wrapped[0][1] & 4, 0)
+        self.assertEqual(wrapped[0][7:11], self.default_panel[7:11])
+        self.assertEqual(P.mode_seq(wrapped[1])[1], b"")
+
+    def test_rejects_malformed_probes(self):
+        for fields in (
+            {"probe": ["20"]},
+            {"probe": ["@busy", "@read_scratch 14 1"]},
+            {"probe": ["@read_scratch 14 0"]},
+            {"probe": ["@delay 1"] * 63 + ["@read_scratch 14 1"]},
+            {"mask": "00"},
+            {"expect": "a0 00"},
+            {"expect": "a0 00", "mask": "f0 01"},
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(G.PresetError, "panel_candidates"):
+                self.board["panel_candidates"]["test-display"] = self.candidate | fields
+                G.build()
+
+    def test_rejects_unknown_alternate_drive_keys_without_writing_output(self):
+        good = (G.CANDIDATE_DRIVES / "alternate-test.yaml").read_text()
+        for contents, key in (
+            (good + 'sleep_sequences: ["12 00"]\n', "sleep_sequences"),
+            (good.replace("lut_per_pass:", "lut_per_pas:"), "lut_per_pas"),
+        ):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "alternate-test.yaml"
+                path.write_text(contents)
+                out = Path(tmp) / "presets.json"
+                err = io.StringIO()
+                with (patch.object(G, "CANDIDATE_DRIVES", path.parent), patch.object(G, "OUT", out),
+                      patch.object(sys, "argv", ["gen_simple_config.py"]), redirect_stderr(err)):
+                    self.assertEqual(G.main(), 1)
+                self.assertIn(path.name, err.getvalue())
+                self.assertIn(f"unknown key(s) {key}", err.getvalue())
+                self.assertFalse(out.exists())
+
+    def test_rejects_incompatible_modes_and_controllers(self):
+        for pid, byte, value, message in (
+            (0xAE, 14, 0, "stored scheme and passes"),
+            (0xAE, 15, 2, "stored scheme and passes"),
+            (0xB3, 0, 0, "without 0xB3"),
+        ):
+            with self.subTest(pid=pid, offset=byte):
+                packet = self.drive["packets"][1]
+                body = bytearray.fromhex(packet["body_hex"])
+                body[byte] = value
+                with patch.dict(packet, id=pid, body_hex=body.hex()), self.assertRaisesRegex(
+                        G.PresetError, message):
+                    G.build()
+
+    def test_index_refuses_overflow(self):
+        pk = self.config()
+        used = sum(0xAE <= pid <= 0xB2 or pid == 0xB5 for pid, _ in pk)
+        extra = [(0xB2, b"\0\0")] * (G.CFG_INDEX_MAX - used)
+        # Insert before the candidate tail. Legacy and unknown extended packets take no slots.
+        exact = pk[:-5] + extra + [(0xB6, b"\0")] + pk[-5:]
+        self.assertEqual(G.check_fit(self.board, exact, "test"), len(odcfg.blob(exact)))
+        with self.assertRaisesRegex(G.PresetError, "OD_CFG_INDEX_MAX"):
+            G.check_fit(self.board, exact + extra[:1], "test")
+        with patch.dict(self.drive, packets=self.drive["packets"] + [
+                {"id": 0xB2, "number": 0, "body_hex": "0000"}] * (len(extra) + 1)):
+            with self.assertRaisesRegex(G.PresetError, "OD_CFG_INDEX_MAX"):
+                G.build()
+
+    def test_size_refuses_overflow_with_options(self):
+        for target, cap in (("esp32", 4096), ("bg22", 3120)):
+            with self.subTest(target=target):
+                self.board["target"] = target
+                pk = self.config()
+                padding = cap - G.options_bytes(self.board) - len(odcfg.blob(pk)) - 4
+                exact = pk + [(0xB6, bytes(padding))]
+                self.assertEqual(G.check_fit(self.board, exact, "test"), cap - G.options_bytes(self.board))
+                with self.assertRaisesRegex(G.PresetError, f"config cap \\({cap}\\)"):
+                    G.check_fit(self.board, pk + [(0xB6, bytes(padding + 1))], "test")
+
+    @unittest.skipUnless(CC, "no C compiler")
+    def test_generated_config_through_candidate_index(self):
+        pk = self.config()
+        blob = odcfg.blob(pk)
+        cap = G.TARGETS[self.board["target"]]["config_cap"]
+        oversized = odcfg.blob(pk + [(0xB6, bytes(cap + 1 - len(blob) - 4))])
+        truncated = blob[:-3] + blob[-2:]
+        r, over, short = run_harness(build_harness("default", candidates=True),
+                                     [blob, oversized, truncated], "0xA0")
+        self.assertEqual((r["parse"], r["loaded"], r["unknown"]), (0, 1, 0))
+        self.assertEqual((r["indexed"], r["wrapped"]), (6, 4))
+        self.assertEqual((r["load"], r["modes"], r["selected"]), (1, 3, 3))
+        self.assertEqual((r["alt_load"], r["alt_modes"], r["alt_full"], r["alt_idle"]), (1, 3, 1, 1))
+        self.assertEqual(over["len"], over["cap"] + 1)
+        self.assertEqual(over["parse"], 0)
+        self.assertLessEqual(short["len"], short["cap"])
+        self.assertNotEqual(short["parse"], 0)
+        fields = ("indexed", "wrapped", "alt_load", "alt_modes", "alt_full", "alt_idle")
+        for refused in (over, short):
+            self.assertEqual(tuple(refused[k] for k in fields), (0, 0, 0, 0, 0, -1))
+
+
+def sticky_configs() -> tuple[dict, list[tuple[int, bytes]], list[tuple[int, bytes]]]:
+    out = json.loads(G.OUT.read_text())
+    board = next(b for b in out["boards"] if b["id"] == "reterminal-sticky")
+    display = next(d for d in out["displays"] if d["id"] == board["defaults"]["display"])
+    power = next(p for p in out["power"] if p["id"] == board["defaults"]["power"])
+    args = (board["fields"], display["fields"], power["fields"], display["drive"][board["drive_class"]])
+    indexes = (board["index"], display["index"], power["index"])
+    return (board, G.compose(*args, indexes=indexes),
+            G.compose(*args, indexes=indexes, candidates=board["panel_candidates"][display["id"]]))
+
+
 @unittest.skipUnless(CC, "no C compiler")
 class TestFirmwareParse(unittest.TestCase):
     """Every compatible choice, through the firmware's config and drive binding."""
 
+    def test_en04_u5_declaration(self):
+        out = Fixture.load().out
+        boards = {b["id"]: b for b in out["boards"]}
+        kit = "opendisplay-73-color-kit"
+        defaults = {"display": "ep73-spectra-800x480", "power": "battery-2000"}
+        self.assertEqual(boards[kit]["defaults"], defaults)
+        display = next(d for d in out["displays"] if d["id"] == defaults["display"])
+        power = next(p for p in out["power"] if p["id"] == defaults["power"])
+        exe = build_harness("default")
+        for bid, index, board_type in (("en04", 1, 1), (kit, 22, 11)):
+            with self.subTest(board=bid):
+                b = boards[bid]
+                pk = G.compose(b["fields"], display["fields"], power["fields"], display["drive"][b["drive_class"]],
+                               indexes=(b["index"], display["index"], power["index"]))
+                man = odcfg.decode(0x02, dict(pk)[0x02])
+                self.assertEqual((man["manufacturer_id"], man["board_type"], man["simple_config_driver_index"]),
+                                 (1, board_type, index))
+                self.assertEqual(odcfg.decode(0x01, dict(pk)[0x01])["pwr_pin"], 0x2B)
+                u5 = bytes.fromhex("00 00 FF 00 27 23 21 2B 01 00 00 00 25 FF FF 00") + bytes(16)
+                self.assertEqual([body for pid, body in pk if pid == 0x2B], [u5])
+                self.assertEqual([bytes.fromhex(p["body_hex"]) for p in b["packets"] if p["id"] == 0x2B], [u5])
+                blob = odcfg.blob(pk)
+                self.assertLessEqual(len(blob) + G.options_bytes(b), b["config_cap"])
+                old = odcfg.blob([(pid, body) for pid, body in pk if pid != 0x2B])
+                legacy, current = run_harness(exe, [old, blob])
+                self.assertEqual((legacy["parse"], legacy["flash"], legacy["nor"]), (0, 0, 0))
+                self.assertEqual((current["parse"], current["flash"], current["nor"]), (0, 1, 0))
+
+    def test_sticky_without_candidate_support(self):
+        board, default, shipped = sticky_configs()
+        size = G.check_fit(board, shipped, board["id"])
+        options = [(pid, odcfg.encode(pid, {})) for pid in (0x26, 0x27, 0x2D)]
+        at = next(i for i, (pid, _) in enumerate(default) if pid >= 0x80)
+        default = odcfg.blob(default[:at] + options + default[at:])
+        blob = odcfg.blob(shipped[:at] + options + shipped[at:])
+        self.assertEqual(len(blob), size + G.options_bytes(board))
+        self.assertLessEqual(len(blob), board["config_cap"])
+        legacy, wrapped = run_harness(build_harness("default"), [default, blob])
+        for key in ("parse", "loaded", "unknown", "full", "stored", "modes", "selected"):
+            self.assertEqual(legacy[key], wrapped[key], key)
+        self.assertEqual((wrapped["parse"], wrapped["loaded"], wrapped["modes"], wrapped["selected"]),
+                         (0, 1, 3, 3))
+
+    def check_esp32_pin_ranges(self, board, packets):
+        chip = board["install"]["board"].split("-", 1)[0]
+        limit = {"esp32": 40, "s3": 49, "c3": 22, "c6": 31}[chip]
+        for pid, body in packets:
+            if pid == 0xB3:
+                pins = zip(("miso_pin", "en_pin", "ite_en_pin"), body[8:11])
+            elif pid in odcfg.PACKETS:
+                pins = ((f.name, pin) for f in odcfg.layout(pid).fields
+                        if re.fullmatch(r"(?!reserved)\w*_pin(?:s|_\d+)?|pin_[1-7]|led_[123]_[rgb]|led_4", f.name)
+                        for pin in body[f.offset:f.offset + f.size])
+            else:
+                continue
+            for field, pin in pins:
+                # EE03 carries this unwired auxiliary byte with both latch flags clear.
+                if (board["id"], pid, field, pin) == ("ee03", 0x01, "pwr_pin_3", 0xFE):
+                    self.assertEqual(odcfg.decode(pid, body)["device_flags"], 0)
+                    continue
+                self.assertTrue(pin < limit or pin == 0xFF,
+                                f"{board['install']['board']} {pid:#04x}.{field}: GPIO {pin}")
+
     def test_every_combination(self):
         f = Fixture.load()
         src = f.src
-        by_class: dict[str, list[tuple[str, bytes, dict | None, dict]]] = {}
+        generated_boards = {b["id"]: b for b in f.out["boards"]}
+        by_class: dict[str, list[tuple[str, bytes, dict | None, dict, int]]] = {}
         for bid, b in src["boards"].items():
             cls = G.TARGETS[b["target"]]["class"]
             for did, d in src["displays"].items():
                 if not G.compatible(b, d):
                     continue
                 drive = G.drive_for(b, f.views[did])
+                candidates = generated_boards[bid].get("panel_candidates", {}).get(did, [])
+                wrapped = sum(p["id"] == G.PKT_DISPLAY_ALT for p in candidates)
                 for pid_, p in src["power"].items():
-                    pk = G.compose(b, d, p, drive, indexes=(b["index"], d["index"], p["index"]))
+                    pk = G.compose(b, d, p, drive, indexes=(b["index"], d["index"], p["index"]),
+                                   candidates=candidates)
+                    if b["target"] == "esp32":
+                        self.check_esp32_pin_ranges(generated_boards[bid], pk)
                     by_class.setdefault(cls, []).append((f"{bid} + {did} + {pid_}", odcfg.blob(pk),
-                                                         drive, b))
+                                                         drive, b, wrapped))
         failures = []
         total = 0
         for cls, cases in sorted(by_class.items()):
-            exe = build_harness(cls)
+            exe = build_harness(cls, candidates=any(c[4] for c in cases))
             rows = run_harness(exe, [c[1] for c in cases])
-            for (name, blob, drive, b), r in zip(cases, rows):
+            for (name, blob, drive, b, wrapped), r in zip(cases, rows):
                 total += 1
                 cap = G.TARGETS[b["target"]]["config_cap"]
                 why = []
@@ -287,6 +922,10 @@ class TestFirmwareParse(unittest.TestCase):
                     why.append(f"{r['full']} packet(s) dropped at an instance cap")
                 if r["displays"] != 1:
                     why.append(f"displays={r['displays']}")
+                if r.get("wrapped", 0) != wrapped:
+                    why.append(f"wrapped={r.get('wrapped', 0)}/{wrapped}")
+                if wrapped and (r["alt_load"], r["alt_full"]) != (1, 1):
+                    why.append(f"alt_load={r['alt_load']} alt_full={r['alt_full']}")
                 if len(blob) + G.options_bytes(b) > cap:
                     why.append(f"{len(blob)} B + options {G.options_bytes(b)} B > cap {cap} B")
                 if drive is not None and drive["status"] != "native":
@@ -303,4 +942,10 @@ class TestFirmwareParse(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    if len(sys.argv) == 3 and sys.argv[1] == "--sticky-draw":
+        _, default, shipped = sticky_configs()
+        probe_only = default + [p for p in shipped if p[0] == G.PKT_DISPLAY_CANDIDATE]
+        configs = b"".join(odcfg.blob(packets) for packets in (default, probe_only, shipped))
+        subprocess.run([sys.argv[2], "--sticky"], input=configs, check=True)
+    else:
+        unittest.main(verbosity=2)

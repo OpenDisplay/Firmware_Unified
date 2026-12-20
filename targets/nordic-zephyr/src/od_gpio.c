@@ -2,6 +2,7 @@
 
 #include "od_log.h"
 
+#include <hal/nrf_gpio.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
 
@@ -166,6 +167,18 @@ void od_gpio_park(uint8_t cfg)
 		return;
 	}
 	(void)gpio_pin_configure(gpio_dev(port), pin, GPIO_DISCONNECTED);
+}
+
+void od_gpio_park_hard(uint8_t cfg)
+{
+	uint8_t port;
+	uint8_t pin;
+
+	if (!od_pin_decode(cfg, &port, &pin)) {
+		return;
+	}
+	(void)gpio_pin_configure(gpio_dev(port), pin, GPIO_DISCONNECTED);
+	nrf_gpio_cfg_default(NRF_GPIO_PIN_MAP(port, pin));
 }
 
 /* ------------------------------------------------------------------ pin interrupts ------- */

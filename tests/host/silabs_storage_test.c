@@ -13,9 +13,11 @@
 #include "opendisplay_config_storage.h"
 
 #include "nvm3_default.h"
+#include "od_claim_app.h"
 #include "od_config_asm.h"
 #include "od_config_store.h"
 #include "od_hal_crypto.h"
+#include "od_raw_recovery.h"
 #include "od_sec2.h"
 #include "od_span.h"
 
@@ -223,7 +225,7 @@ static void test_load_rejects_damaged_records(void)
     setup();
     (void)assemble(600u, 0x21u);
     CHECK(saveConfig(s->buffer, 600u));
-    nvm3_fake_object[HDR_LEN + 100u] ^= 0xffu;
+    nvm3_fake_config.bytes[HDR_LEN + 100u] ^= 0xffu;
     simulate_reboot();
     out_len = OD_CONFIG_MAX_SIZE;
     CHECK(!loadConfig(s->buffer, &out_len));
@@ -232,7 +234,7 @@ static void test_load_rejects_damaged_records(void)
     setup();
     (void)assemble(600u, 0x21u);
     CHECK(saveConfig(s->buffer, 600u));
-    nvm3_fake_object[0] ^= 0xffu;
+    nvm3_fake_config.bytes[0] ^= 0xffu;
     simulate_reboot();
     out_len = OD_CONFIG_MAX_SIZE;
     CHECK(!loadConfig(s->buffer, &out_len));
@@ -241,8 +243,8 @@ static void test_load_rejects_damaged_records(void)
     setup();
     (void)assemble(600u, 0x21u);
     CHECK(saveConfig(s->buffer, 600u));
-    nvm3_fake_object[12] = 0xffu;   /* data_len -> 0x000002ff, past the 600-byte body */
-    nvm3_fake_object[13] = 0x02u;
+    nvm3_fake_config.bytes[12] = 0xffu;   /* data_len -> 0x000002ff, past the 600-byte body */
+    nvm3_fake_config.bytes[13] = 0x02u;
     simulate_reboot();
     out_len = OD_CONFIG_MAX_SIZE;
     CHECK(!loadConfig(s->buffer, &out_len));
@@ -276,7 +278,7 @@ static void test_damaged_record_is_overwritten(void)
         setup();
         (void)assemble(600u, 0x21u);
         CHECK(saveConfig(s->buffer, 600u));
-        nvm3_fake_object[pokes[i]] ^= 0xffu;
+        nvm3_fake_config.bytes[pokes[i]] ^= 0xffu;
         simulate_reboot();
         out_len = OD_CONFIG_MAX_SIZE;
         CHECK(!loadConfig(s->buffer, &out_len));
@@ -391,7 +393,7 @@ static void test_clear(void)
     (void)assemble(400u, 0x55u);
     CHECK(saveConfig(s->buffer, 400u));
     CHECK(clearStoredConfig());
-    CHECK(!nvm3_fake_present);
+    CHECK(!nvm3_fake_config.present);
     simulate_reboot();
     out_len = OD_CONFIG_MAX_SIZE;
     CHECK(!loadConfig(s->buffer, &out_len));
@@ -404,7 +406,86 @@ static void test_clear(void)
     CHECK(saveConfig(s->buffer, 400u));
     nvm3_fake_delete_status = SL_STATUS_FAIL;
     CHECK(!clearStoredConfig());
-    CHECK(nvm3_fake_present);
+    CHECK(nvm3_fake_config.present);
+}
+
+static void test_raw_recovery_key(void)
+{
+    uint8_t original[OD_RAW_RECOVERY_KEY_SIZE], pending[sizeof original], readback[sizeof original];
+    uint8_t config[HDR_LEN + 400u];
+    const od_mut_span_t out = od_mut_span_make(readback, sizeof readback);
+    struct od_config_asm *s = opendisplay_config_assembler();
+
+    CASE("the recovery key survives config deletion, a full reset-purge turn and NVM3 reopen");
+    setup();
+    memset(original, 0xA5, sizeof original);
+    memset(pending, 0x5A, sizeof pending);
+    const od_span_t old_key = od_span_make(original, sizeof original);
+    const od_span_t new_key = od_span_make(pending, sizeof pending);
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_CLEAN);
+    CHECK(nvm3_fake_writes == 0u && nvm3_fake_deletes == 0u);
+    CHECK(od_raw_app_key_replace(old_key));
+    CHECK(saveConfig(s->buffer, assemble(400u, 0x55u)));
+    CHECK(clearStoredConfig());
+    const unsigned writes_before_purge = nvm3_fake_writes;
+    CHECK(od_claim_app_storage_purge());
+    /* The fake takes 113 appends per page. The purge should stop after three pages. */
+    CHECK(nvm3_fake_writes - writes_before_purge == 3u * 113u);
+    nvm3_fake_set_opened(false);
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_PRESENT);
+    CHECK(memcmp(original, readback, sizeof original) == 0);
+
+    CASE("low space and failed deletion preserve the prior key");
+    CHECK(saveConfig(s->buffer, assemble(400u, 0x55u)));
+    memcpy(config, nvm3_fake_config.bytes, sizeof config);
+    nvm3_fake_write_status = SL_STATUS_NO_MORE_RESOURCE;
+    CHECK(!od_raw_app_key_replace(new_key));
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_PRESENT);
+    CHECK(memcmp(original, readback, sizeof original) == 0);
+    nvm3_fake_write_status = SL_STATUS_OK;
+    CHECK(od_raw_app_key_replace(new_key));
+    CHECK(nvm3_fake_config.len == sizeof config);
+    CHECK(memcmp(config, nvm3_fake_config.bytes, sizeof config) == 0);
+    nvm3_fake_delete_status = SL_STATUS_FAIL;
+    CHECK(!od_raw_app_key_clear());
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_PRESENT);
+    CHECK(memcmp(pending, readback, sizeof pending) == 0);
+
+    CASE("an inaccessible store, metadata or object read never appears clean");
+    nvm3_fake_set_mounted(false);
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_IO);
+    CHECK(!od_raw_app_key_replace(old_key));
+    CHECK(!od_raw_app_key_clear());
+    nvm3_fake_set_mounted(true);
+    nvm3_fake_info_status = SL_STATUS_FAIL;
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_IO);
+    nvm3_fake_info_status = SL_STATUS_OK;
+    nvm3_fake_read_status = SL_STATUS_NOT_FOUND;
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_IO);
+    nvm3_fake_read_status = SL_STATUS_OK;
+
+    CASE("malformed length and invalid caller spans are refused");
+    CHECK(nvm3_writeData(nvm3_defaultHandle, 0x0F4421u, original, sizeof original - 1u) ==
+          SL_STATUS_OK);
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_MALFORMED);
+    CHECK(od_raw_app_key_read(od_mut_span_make(readback, 1u)) == OD_RAW_KEY_IO);
+    CHECK(!od_raw_app_key_replace(od_span_make(NULL, sizeof original)));
+    CHECK(!od_raw_app_key_replace(od_span_make(original, 1u)));
+
+    CASE("clearing the key is idempotent and preserves the installed config");
+    nvm3_fake_delete_status = SL_STATUS_OK;
+    CHECK(od_raw_app_key_clear());
+    CHECK(od_raw_app_key_clear());
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_CLEAN);
+    CHECK(nvm3_fake_config.present);
+    CHECK(nvm3_fake_config.len == sizeof config);
+    CHECK(memcmp(config, nvm3_fake_config.bytes, sizeof config) == 0);
+
+    CASE("an opened NVM3 instance with a skipped page cannot prove absence");
+    --nvm3_defaultHandle->validNvmPageCnt;
+    CHECK(od_raw_app_key_read(out) == OD_RAW_KEY_IO);
+    CHECK(!od_raw_app_key_replace(old_key));
+    CHECK(!od_raw_app_key_clear());
 }
 
 /* ------------------------------------------------------------------------------ the hazard */
@@ -476,6 +557,7 @@ int main(void)
     test_write_failure_preserves_prior_record();
     test_on_demand_open();
     test_clear();
+    test_raw_recovery_key();
     test_load_into_a_live_assembler_destroys_it();
     printf("silabs_storage: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

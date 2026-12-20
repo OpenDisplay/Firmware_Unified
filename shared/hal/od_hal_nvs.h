@@ -1,4 +1,4 @@
-/* od_hal_nvs -- persistent storage for the one config record, as bytes.
+/* od_hal_nvs -- byte storage for config and the optional playback records.
  *
  * The HAL owns the medium and nothing else. Magic, version, length bounds and CRC-32 are
  * shared/core's (od_config_store); this seam sees an opaque byte range and offsets into it.
@@ -79,6 +79,16 @@ int od_hal_nvs_write(const void *record, uint32_t len);
  * prevent -- a device reporting itself unconfigured while the medium still holds its config,
  * and coming back configured on the next boot. */
 int od_hal_nvs_erase(void);
+
+/* Independent playback preference for OD_STORE_SLIDESHOW. Read requires the exact stored
+ * size. Return E2BIG for a known length mismatch, ENOENT only for durable absence, and EIO
+ * for uncertain or failed reads. Replace atomically: success makes the whole new record
+ * durable, and a returned failure leaves the previous record intact. A power cut may leave
+ * either complete version. Erase is idempotent and success means durable absence.
+ * Ordinary config clear, image operations and settings purge must leave this object intact. */
+int od_hal_nvs_slideshow_read(void *record, uint32_t len);
+int od_hal_nvs_slideshow_write(const void *record, uint32_t len);
+int od_hal_nvs_slideshow_erase(void);
 
 #ifdef __cplusplus
 }

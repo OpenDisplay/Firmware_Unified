@@ -53,9 +53,13 @@ static uint8_t  fx_nvs[FX_NVS_CAP];
 static uint32_t fx_nvs_len;
 static bool     fx_nvs_present;
 static unsigned fx_nvs_reads;
+static uint32_t fx_nvs_fail_offset = UINT32_MAX;
+static uint32_t fx_nvs_fail_length;
 static int      fx_nvs_fail_after = -1;   /* fail the Nth read from now (0 = next), -1 never */
 static bool     fx_nvs_write_fail;        /* next write returns EIO, medium untouched */
 static unsigned fx_nvs_writes;
+static void   (*fx_nvs_after_read)(void);
+static void   (*fx_nvs_before_write)(void);
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
 
@@ -72,7 +76,7 @@ int od_hal_nvs_size(uint32_t *len_out)
 int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
 {
     ++fx_nvs_reads;
-    if (fx_nvs_fail_after == 0) {
+    if (fx_nvs_fail_after == 0 || (offset == fx_nvs_fail_offset && len == fx_nvs_fail_length)) {
         return OD_HAL_NVS_EIO;
     }
     if (fx_nvs_fail_after > 0) {
@@ -85,6 +89,11 @@ int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
         return OD_HAL_NVS_E2BIG;
     }
     memcpy(buf, fx_nvs + offset, len);
+    if (fx_nvs_after_read != NULL) {
+        void (*hook)(void) = fx_nvs_after_read;
+        fx_nvs_after_read = NULL;
+        hook();
+    }
     return OD_HAL_NVS_OK;
 }
 
@@ -97,6 +106,11 @@ int od_hal_nvs_write(const void *record, uint32_t len)
     }
     if (len > FX_NVS_CAP) {
         return OD_HAL_NVS_EIO;
+    }
+    if (fx_nvs_before_write != NULL) {
+        void (*hook)(void) = fx_nvs_before_write;
+        fx_nvs_before_write = NULL;
+        hook();
     }
     memcpy(fx_nvs, record, len);
     fx_nvs_len = len;
@@ -387,6 +401,11 @@ static inline void fx_bus_delay(uint32_t ms)
 static inline uint32_t fx_bus_now(void) { return fx_clock_ms; }
 static inline bool fx_bus_faulted(void) { return fx_bus_fault; }
 
+#if OD_EPD_WITH_CANDIDATE_ESC
+static int8_t fx_temperature_c = OD_EPD_CFG_TEMP_UNKNOWN;
+static inline int8_t fx_bus_temperature(void) { return fx_temperature_c; }
+#endif
+
 static const od_epd_cfg_bus_t FX_BUS = {
     .cmd = fx_bus_cmd,
     .data = fx_bus_data,
@@ -395,6 +414,15 @@ static const od_epd_cfg_bus_t FX_BUS = {
     .delay_ms = fx_bus_delay,
     .now_ms = fx_bus_now,
     .faulted = fx_bus_faulted,
+    .pin_write = NULL,
+    .cs_select = NULL,
+    .read_bytes = NULL,
+#if OD_EPD_WITH_PIN_CHECK
+    .pin_supported = NULL,
+#endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+    .temperature_c = fx_bus_temperature,
+#endif
 };
 
 static inline void fx_bus_clear(void)

@@ -20,6 +20,15 @@ extern "C" {
 
 /* ---- target ---- */
 
+/* Zero means unavailable, including a missing notification subscription.
+ * Limits include the characteristic, stack and single-write API bounds. */
+struct od_sec2_link {
+    uint16_t mtu, write, notify;
+};
+struct od_sec2_link od_sec2_app_link(uint32_t tag);
+void od_sec2_app_close(uint32_t tag);
+
+
 /* Milliseconds since boot (the od_hal_time clock). */
 uint32_t od_sec2_app_now_ms(void);
 

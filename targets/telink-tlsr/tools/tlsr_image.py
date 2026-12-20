@@ -15,6 +15,7 @@ A boot-flag byte must also not appear at a multi-boot slot. The B85 ROM's fallba
 power is cut then, a 0x4B at slot + 8 inside the image could be booted as an image of its own.
 
   tlsr_image.py seal  RAW OUT     write OUT from RAW
+  tlsr_image.py seal-claim RAW OUT     seal with the stricter R13 budget
   tlsr_image.py check IMAGE...    verify each sealed image; exit 1 on any failure
   tlsr_image.py selftest          check the checks against synthetic images
 """
@@ -23,6 +24,7 @@ import sys
 import zlib
 
 MAX_IMAGE = 0x2D000  # src/od_tlsr_layout.h OD_TLSR_IMAGE_MAX
+CLAIM_IMAGE_MAX = 182272
 BOOT_FLAG = 0x4B
 MULTI_BOOT_SLOTS = (0x20000, 0x40000)  # src/od_tlsr_layout.h OD_TLSR_MULTI_BOOT_A/B
 
@@ -39,7 +41,7 @@ def seal(raw: bytes) -> bytes:
     return bytes(body) + struct.pack("<I", crc)
 
 
-def check(img: bytes) -> str:
+def check(img: bytes, claim=False) -> str:
     if len(img) < 0x40:
         return "too short"
     if img[8:12] != b"KNLT":
@@ -49,6 +51,8 @@ def check(img: bytes) -> str:
         return f"size field {size} != file length {len(img)}"
     if len(img) > MAX_IMAGE:
         return f"{len(img)} bytes exceeds the {MAX_IMAGE}-byte image cap"
+    if claim and len(img) > CLAIM_IMAGE_MAX:
+        return f"{len(img)} bytes exceeds the {CLAIM_IMAGE_MAX}-byte claim budget"
     (crc,) = struct.unpack_from("<I", img, len(img) - 4)
     want = zlib.crc32(img[:-4]) ^ 0xFFFFFFFF
     if crc != want:
@@ -71,6 +75,11 @@ def selftest() -> int:
     short = bytearray(b"\x00" * 0x1000)
     short[8:12] = b"KNLT"
     assert check(seal(bytes(short))) == ""
+    raw[0x20008] = 0
+    raw.extend(bytes(CLAIM_IMAGE_MAX - len(raw)))
+    assert check(seal(raw[:-16]), claim=True) == ""
+    assert check(seal(raw)) == ""
+    assert "claim budget" in check(seal(raw), claim=True)
     bad = bytearray(good)
     bad[100] ^= 1
     assert check(bytes(bad)).startswith("CRC")
@@ -79,15 +88,16 @@ def selftest() -> int:
 
 
 def main(argv):
-    if len(argv) == 4 and argv[1] == "seal":
+    if len(argv) == 4 and argv[1] in ("seal", "seal-claim"):
         raw = open(argv[2], "rb").read()
         out = seal(raw)
-        err = check(out)
+        err = check(out, claim=argv[1] == "seal-claim")
         if err:
             print(f"{argv[3]}: {err}", file=sys.stderr)
             return 1
         open(argv[3], "wb").write(out)
-        print(f"{argv[3]}: {len(out)} bytes sealed ({MAX_IMAGE - len(out)} below the cap)")
+        cap = CLAIM_IMAGE_MAX if argv[1] == "seal-claim" else MAX_IMAGE
+        print(f"{argv[3]}: {len(out)} bytes sealed ({cap - len(out)} below the cap)")
         return 0
     if len(argv) == 2 and argv[1] == "selftest":
         return selftest()

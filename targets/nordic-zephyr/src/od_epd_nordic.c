@@ -49,11 +49,11 @@ static void bus_reset(uint32_t hold_ms)
         return;
     }
     od_gpio_write(s_rst, true);
-    od_msleep((int32_t)hold_ms);
+    od_epd_nordic_delay_ms(hold_ms);
     od_gpio_write(s_rst, false);
-    od_msleep((int32_t)hold_ms);
+    od_epd_nordic_delay_ms(hold_ms);
     od_gpio_write(s_rst, true);
-    od_msleep((int32_t)hold_ms);
+    od_epd_nordic_delay_ms(hold_ms);
 }
 
 static int bus_busy_read(void)
@@ -69,24 +69,19 @@ void od_epd_nordic_bind_loop_thread(void)
     s_loop_tid = k_current_get();
 }
 
-/* Every BUSY poll and fixed refresh delay of a pass ends up here. A setup screen is drawn ON the
- * loop thread (od_claim_mode_tick -> od_claim_app_draw) and blocks it for ~20 s, past T_ARM and
- * T_CLEAR: without a count tick in that wait, a claim-mode boot (k = 1) never writes k + 1, so the
- * five-cycle factory reset of an unclaimed device stalls at k = 1 forever (observed on EN04
- * OD114608). Same remedy as ESP32 / Silabs: 100 ms slices, each followed by the writes-only
- * od_claim_mode_tick_count(). od_claim_mode is not thread-safe, so the tick runs only when the
- * caller IS the loop thread; the boot-screen work queue already has its own ticks (opendisplay_ble.c). */
-static void bus_delay_ms(uint32_t ms)
+/* Claim mode belongs to the loop thread. The boot-screen worker can sleep for the
+ * full delay while the loop services the count. */
+void od_epd_nordic_delay_ms(uint32_t ms)
 {
     const bool tick = s_loop_tid != NULL && k_current_get() == s_loop_tid;
 
     while (ms > 0u) {
-        const uint32_t step = ms > 100u ? 100u : ms;
+        const uint32_t step = tick && ms > 10u ? 10u : ms;
 
         od_msleep((int32_t)step);
         ms -= step;
         if (tick) {
-            od_claim_mode_tick_count();
+            od_claim_mode_tick_wait();
         }
     }
 }
@@ -121,7 +116,7 @@ static const od_epd_cfg_bus_t s_bus = {
     .data = bus_data,
     .reset = bus_reset,
     .busy_read = bus_busy_read,
-    .delay_ms = bus_delay_ms,
+    .delay_ms = od_epd_nordic_delay_ms,
     .now_ms = od_hal_uptime_ms,
     .faulted = od_epd_spi_faulted,
     .pin_write = bus_pin_write,
@@ -158,3 +153,11 @@ void od_epd_nordic_claim_pins(const struct DisplayConfig *d)
         od_gpio_configure_input(s_busy, idle_high, !idle_high);
     }
 }
+
+#if OD_EPD_WITH_ASYNC
+bool od_epd_async_release_cs(void)
+{
+    pin_write(s_cs, true);
+    return !od_epd_spi_faulted();
+}
+#endif

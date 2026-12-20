@@ -82,6 +82,7 @@ static uint8_t s_mode_entry_idx[OD_CFG_INDEX_MAX];
 static uint8_t s_mode_entry_count;
 static od_epd_io_t s_io;
 static uint8_t s_desc_diag;   /* see od_epd_desc_diag() */
+static bool s_live_drive_lut_errors;
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -111,16 +112,11 @@ static uint16_t io_seq_read(uint8_t mode, uint16_t off, uint8_t *dst, uint16_t l
     return (uint16_t)od_cfg_read(e, (uint16_t)(MODE_OFF_SEQ + off), dst, len);
 }
 
-/* Load one mode's header on selection. Only the ACTIVE mode is resident. */
-static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
+static bool read_mode(const od_cfg_entry_t *e, od_epd_mode_t *out)
 {
     uint8_t h[MODE_OFF_SEQ];
 
-    if (out == NULL) {
-        return false;
-    }
-    const od_cfg_entry_t *e = mode_entry(index);
-    if (e == NULL || e->len < MODE_OFF_SEQ ||
+    if (out == NULL || e == NULL || e->len < MODE_OFF_SEQ ||
         od_cfg_read(e, 0u, h, sizeof(h)) != sizeof(h)) {
         return false;
     }
@@ -139,11 +135,33 @@ static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
     if (out->passes == 0u || out->passes > OD_EPD_MAX_PASSES ||
         out->seq_len == 0u || (uint32_t)MODE_OFF_SEQ + out->seq_len > e->len) {
         OD_DIAG("[OD] mode %u rejected (passes=%u seq=%u body=%u)\r\n",
-               (unsigned)index, (unsigned)out->passes, (unsigned)out->seq_len,
+               (unsigned)e->sub, (unsigned)out->passes, (unsigned)out->seq_len,
                (unsigned)e->len);
         return false;
     }
     return true;
+}
+
+static bool io_mode_read(uint8_t index, od_epd_mode_t *out)
+{
+    return read_mode(mode_entry(index), out);
+}
+
+bool od_epd_adapter_inspect_mode(uint8_t instance, uint8_t index, od_epd_mode_t *out)
+{
+    if (index == UINT8_MAX ||
+        ((!od_cfg_index_current() || od_cfg_blob_len() == 0u) && od_cfg_index_build() < 0)) {
+        return false;
+    }
+    for (int i = 0; i < od_cfg_index_count(); ++i) {
+        const od_cfg_entry_t *e = od_cfg_index_entry(i);
+
+        if (e != NULL && e->type == OD_PKT_DISPLAY_MODE && e->instance == instance &&
+            e->sub == index) {
+            return read_mode(e, out);
+        }
+    }
+    return false;
 }
 
 /* A waveform slot is matched on `sub` (body[1] = lut_slot), NOT on the
@@ -189,9 +207,13 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
     uint8_t hdr[LUT_OFF_DATA];
     uint8_t buf[64];
 
-    if (e == NULL || e->len <= LUT_OFF_DATA ||
-        od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
+    if (e == NULL) {
         return false;
+    }
+    if (e->len <= LUT_OFF_DATA || od_cfg_read(e, 0u, hdr, sizeof(hdr)) != sizeof(hdr)) {
+        /* The executor rejects a resolved LUT with a short header before panel I/O. */
+        *len_out = 0u;
+        return s_live_drive_lut_errors;
     }
     /* The waveform length IS the body length minus the 4-byte head -- 0xAF
      * carries the waveform at its real size, no stored length to disagree. */
@@ -209,7 +231,8 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         uint16_t chunk = (uint16_t)((len - off) < (uint16_t)sizeof(buf)
                                     ? (uint16_t)(len - off) : (uint16_t)sizeof(buf));
         if (od_cfg_read(e, (uint16_t)(LUT_OFF_DATA + off), buf, chunk) != chunk) {
-            return false;
+            *len_out = 0u;
+            return s_live_drive_lut_errors;
         }
         crc = od_lut_crc16(crc, buf, chunk);
         od_lut_lint_feed(&lint, buf, chunk);
@@ -219,6 +242,10 @@ static bool io_lut_info(uint8_t slot, uint16_t *len_out)
         OD_DIAG("[OD] lut slot %u CRC %04X != %04X -- treating as absent\r\n",
                (unsigned)slot, (unsigned)crc, (unsigned)want_crc);
         return false;
+    }
+    if (s_live_drive_lut_errors && len < 7u) {
+        *len_out = len;
+        return true;
     }
     if (!od_lut_lint_done(&lint)) {
         OD_DIAG("[OD] lut slot %u failed family %u lint -- treating as absent\r\n",
@@ -281,6 +308,13 @@ static bool io_read_bytes(uint8_t pin_ref, uint8_t *dst, uint8_t n)
         return false;
     }
     return od_epd_io_silabs_read(raw, dst, n);
+}
+
+static bool io_pin_supported(uint8_t escape, uint8_t pin_ref, uint8_t arg)
+{
+    (void)arg;
+    return od_epd_io_silabs_pin_valid(resolve_pin_ref(pin_ref)) &&
+           (escape != OD_EPD_ESC_READ_SCRATCH || od_epd_io_silabs_pin_valid(s_named_pins[5]));
 }
 
 static bool io_cs_select(uint8_t which)
@@ -444,9 +478,11 @@ int OdEpdAdapter::setPanelType(uint8_t display_instance)
     /* Declared only where cs_pin_2 is wired, so a split-controller sequence on a
      * single-CS board is refused at validation -- before any panel I/O --
      * instead of failing halfway through a pass. */
-    s_io.cs_select = (s_named_pins[3] != 0xFFu && s_named_pins[3] != s_named_pins[2])
+    s_io.cs_select = (od_epd_io_silabs_pin_valid(s_named_pins[3]) &&
+                      s_named_pins[3] != s_named_pins[2])
                    ? io_cs_select : NULL;
     s_io.read_bytes = io_read_bytes;
+    s_io.pin_supported = io_pin_supported;
     s_io.config_gen = od_config_store_generation;
     if (od_epd_init(&_epd, &_desc, &s_io) != 0) {
         return BBEP_ERROR_BAD_PARAMETER;
@@ -501,13 +537,15 @@ void OdEpdAdapter::setWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uin
     od_epd_set_window(&_epd, x, y, w, h, planes);
 }
 
-int OdEpdAdapter::beginPass(uint8_t pass)
+int OdEpdAdapter::beginPass(uint8_t pass, bool live_drive)
 {
     if (!_ready) {
         _last_rc = OD_EPD_RC_STATE;
         return BBEP_ERROR_BAD_PARAMETER;
     }
+    s_live_drive_lut_errors = live_drive;
     _last_rc = od_epd_begin_pass(&_epd, pass);
+    s_live_drive_lut_errors = false;
     if (_last_rc != 0) {
         OD_DIAG("[OD] beginPass %u failed rc=%d%s\r\n", (unsigned)pass, _last_rc,
                _last_rc == OD_EPD_RC_UNSUP ? " (sequence refused: unsupported escape)"
@@ -517,11 +555,9 @@ int OdEpdAdapter::beginPass(uint8_t pass)
     return BBEP_SUCCESS;
 }
 
-void OdEpdAdapter::writeData(const uint8_t *data, int len)
+bool OdEpdAdapter::writeData(const uint8_t *data, size_t len)
 {
-    if (len > 0) {
-        (void)od_epd_write_image_chunk(&_epd, data, (size_t)len);
-    }
+    return od_epd_write_image_chunk(&_epd, data, len) == OD_EPD_RC_OK;
 }
 
 int OdEpdAdapter::nextPlane(void)
@@ -536,9 +572,9 @@ int OdEpdAdapter::nextPlane(void)
 
 int OdEpdAdapter::finishPass(void)
 {
-    int rc = od_epd_finish_pass(&_epd);
-    if (rc != 0) {
-        OD_DIAG("[OD] finishPass failed rc=%d\r\n", rc);
+    _last_rc = od_epd_finish_pass(&_epd);
+    if (_last_rc != 0) {
+        OD_DIAG("[OD] finishPass failed rc=%d\r\n", _last_rc);
         return BBEP_ERROR_BAD_PARAMETER;
     }
     return BBEP_SUCCESS;

@@ -8,13 +8,20 @@
 #include "opendisplay_constants.h"
 #include "opendisplay_runtime.h"
 #include "od_epd_shim.h"
+#include "od_epd_io_silabs.h"
 #include "od_epd.h"
 #include "od_cmd_flash.h"
-#include "od_imgstore.h"
+#include "od_store.h"
+#include "od_slideshow.h"
 #include "od_boot_payload.h"
+#include "od_boot_app.h"
+#include "od_action.h"
+#include "od_action_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 #include "od_claim_app.h"
+#include "od_ble_claim_epd.h"
+#include "od_config_store.h"
 #include "od_caps.h"
 #include "od_txq.h"
 #include "od_xfer.h"
@@ -27,38 +34,34 @@
 #include "em_system.h"
 #include "qrcode/qrcode.h"
 #include "od_hal_time.h"
-#include "sl_sleeptimer.h"
 #include <stdio.h>
 #include <string.h>
 
 #define OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE 256u
+#define OD_REFRESH_TX_TIMEOUT_MS 2000u
 
 static bool s_boot_applied;
 static uint8_t s_decompression_chunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
 
-enum XferAppMode {
+enum XferAppMode : uint8_t {
   XFER_APP_IDLE = 0,
   XFER_APP_FULL,
+  XFER_APP_STORE,
   /* Same byte stream as FULL, but the panel is already up at a named mode and the stream
    * carries several frames. Kept distinct so the pass advance cannot fire on a 0x0070. */
   XFER_APP_DRIVE,
 };
 
 struct XferAppHardwareState {
-  XferAppMode mode;
   od_color_geometry_t geometry;
-  uint32_t plane_size;
-  uint8_t current_plane;
-  bool panel_up;
   /* Multi-pass drive state, all zero on the ordinary 0x0070 path. `frame_bytes` is 0 for a
    * single-pass transfer, which is what makes the pass-advance check below inert there. */
   uint32_t frame_bytes;
+  XferAppMode mode;
+  uint8_t current_plane;
+  bool panel_up;
   uint8_t drive_passes;
   uint8_t drive_pass;
-  uint8_t drive_mode;
-  /* Set when CMD_FLASH_PRELOAD armed this upload: bytes go to a flash slot and the panel is
-   * never touched, so there is no refresh and no 20-second wait. */
-  bool to_flash;
 };
 
 static XferAppHardwareState s_xfer_app;
@@ -128,13 +131,13 @@ void opendisplay_display_park_pins(void)
 
 static bool s_rail_on;
 
-static void display_power_set(bool on)
+static bool display_power_switch(bool on)
 {
   const struct GlobalConfig *cfg = opendisplay_get_global_config();
   GPIO_Port_TypeDef port;
   uint8_t pin;
   if (cfg == nullptr) {
-    return;
+    return false;
   }
   CMU_ClockEnable(cmuClock_GPIO, true);
   if (!on) {
@@ -143,16 +146,20 @@ static void display_power_set(bool on)
   /* 0xFF is the contract's documented "no rail to switch". Substituting a pin drives whatever
    * that pad is wired to on a board that never asked for a rail. */
   if (cfg->system_config.pwr_pin == GPIO_PIN_UNUSED) {
-    return;
+    return false;
   }
   if (!decode_pin(cfg->system_config.pwr_pin, &port, &pin)) {
-    return;
+    return false;
   }
   GPIO_PinModeSet(port, pin, gpioModePushPull, on ? 1u : 0u);
-  if (on && !s_rail_on) {
-    sl_sleeptimer_delay_millisecond(OD_PANEL_RAIL_SETTLE_MS);
-  }
+  const bool rising = on && !s_rail_on;
   s_rail_on = on;
+  return rising;
+}
+
+static void display_power_set(bool on)
+{
+  if (display_power_switch(on)) od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
 }
 
 void opendisplay_display_power_off(void)
@@ -186,6 +193,8 @@ static const Glyph5x7 s_font5x7[] = {
   { 'M', { 0x7F, 0x02, 0x04, 0x02, 0x7F } }, { 'T', { 0x01, 0x01, 0x7F, 0x01, 0x01 } },
   { 'U', { 0x3F, 0x40, 0x40, 0x40, 0x3F } }, { ',', { 0x00, 0x50, 0x30, 0x00, 0x00 } },
   { '?', { 0x02, 0x01, 0x51, 0x09, 0x06 } },
+  /* the build ID's dirty marker */
+  { '+', { 0x08, 0x08, 0x3E, 0x08, 0x08 } },
 };
 
 static const uint8_t *glyph5x7(char c)
@@ -228,7 +237,7 @@ static void make_gray4_plane_row(uint8_t *plane_row, const uint8_t *row_2bpp,
 }
 
 static void draw_text_row(uint8_t *row, int y, int x0, int y0, const char *s, int scale, int bits_per_pixel,
-                          int max_x)
+                          int w, int h, int rotation, bool mirror_x)
 {
   int cursor = x0;
   const char *p;
@@ -244,14 +253,22 @@ static void draw_text_row(uint8_t *row, int y, int x0, int y0, const char *s, in
         if (((g[col] >> gy) & 1u) == 0u) {
           continue;
         }
+        px = cursor + col * scale;
         py = y0 + gy * scale;
+        /* Rotate the scaled glyph cell into panel coordinates before clipping to this row. */
+        if (rotation & 1) {
+          int tmp = px;
+          px = py;
+          py = tmp;
+        }
+        if ((rotation == 1 || rotation == 2) != mirror_x) px = w - px - scale;
+        if (rotation >= 2) py = h - py - scale;
         if (y < py || y >= py + scale) {
           continue;
         }
-        px = cursor + col * scale;
         for (sx = 0; sx < scale; sx++) {
           int rx = px + sx;
-          if (rx >= 0 && (max_x < 0 || rx < max_x)) {
+          if (rx >= 0 && rx < w) {
             set_pixel_row(row, rx, bits_per_pixel);
           }
         }
@@ -298,7 +315,7 @@ static int boot_line_step(int scale)
 /* One screen: up to 6 text lines (the `big` one at a larger scale) and an optional QR. Shared by
  * the normal boot screen and the setup family (SECURITY_V2 7.8), whose content comes from
  * od_setup_content_build(); only the layout is target-local. */
-#define BOOT_LINES_MAX 6u
+#define BOOT_LINES_MAX OD_SETUP_LINES_MAX
 #define BOOT_NO_BIG    0xFFu
 
 struct boot_layout {
@@ -357,7 +374,8 @@ static void boot_place(struct boot_layout *L, const char *const *lines, unsigned
 /* qr_first: the reduced setup layout -- the QR at its largest module, text only where it still
  * fits. Otherwise the text scale is tried from 2 down with the QR beside or below it. */
 static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsigned n, unsigned big,
-                        int qr_modules, bool qr_first, struct boot_layout *L)
+                        int qr_modules, bool qr_first, bool warning, struct boot_layout *L,
+                        bool claim = false)
 {
   bool show[BOOT_LINES_MAX];
   int min_dim = (int)(w < h ? w : h);
@@ -366,8 +384,16 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
   for (unsigned i = 0; i < BOOT_LINES_MAX; i++) {
     show[i] = i < n;
   }
+  /* A standalone claim line has no surrounding text or QR to reserve space for. */
+  if (claim) {
+    int scale = w / text_width_px(lines[0], 1);
+    if (scale > h / 9) scale = h / 9;
+    if (scale > 32) scale = 32;
+    boot_place(L, lines, n, show, big, scale, scale, 0, w, (h - 7 * scale) / 2);
+    return scale > 0;
+  }
   for (int s = (w >= 400u && h >= 300u && !qr_first) ? 2 : 1; s >= 1; s--) {
-    int pad = 6 * s;
+    int pad = (warning ? 4 : 6) * s;
     int big_s = s;
     int block_h, max_w;
     if (big != BOOT_NO_BIG) {
@@ -419,6 +445,7 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
       }
     }
   }
+  if (warning) return false;
   if (qr_modules != 0) {
     /* Nothing fits beside it: the QR alone. */
     int module_px = min_dim / qr_modules;
@@ -453,18 +480,121 @@ static bool boot_layout(uint16_t w, uint16_t h, const char *const *lines, unsign
   return true;
 }
 
+#if OD_EPD_WITH_ASYNC
+static struct {
+    od_epd_t *epd;
+    const DisplayConfig *display;
+    struct od_claim_epd_guard guard;
+    uint64_t ready_at;
+    uint32_t config_id;
+    enum od_bc_panel_job job;
+    uint32_t code;
+    uint16_t y;
+    uint8_t plane, codes[4];
+    bool initialized;
+} claim;
+#endif
+
+static uint8_t s_boot_row[256];
+
+struct screen_rows {
+  int bits, pitch, plane_pitch;
+  uint8_t white;
+};
+
+static bool screen_prepare(const DisplayConfig *dc, bool claim, screen_rows *r)
+{
+  const int w = dc->pixel_width;
+  const uint8_t scheme = dc->color_scheme;
+  const bool seven = claim && scheme == OD_COLOR_SCHEME_SEVEN_COLOR;
+  r->bits = seven ? 4 : boot_bits_per_pixel(scheme);
+  r->pitch = (w * r->bits + 7) / 8;
+  r->plane_pitch = (w + 7) / 8;
+  r->white = scheme == OD_COLOR_SCHEME_BWRY ? 0x55u :
+             (scheme == OD_COLOR_SCHEME_BWGBRY || seven) ? 0x11u : 0xFFu;
+  const int used = r->pitch + (scheme == OD_COLOR_SCHEME_GRAY4 ? r->plane_pitch : 0);
+  return r->bits && (size_t)used <= sizeof s_boot_row;
+}
+
+static uint8_t *screen_row(const DisplayConfig *dc, const screen_rows &r, int y, int pass,
+                           const uint8_t *gray4_codes, const struct boot_layout &L,
+                           const char *const *lines, unsigned n, QRCode *qr, int rotation)
+{
+  const int w = dc->pixel_width;
+  const bool mirror_x = dc->frame_scan & OD_FRAME_SCAN_MIRROR_X;
+  if (dc->frame_scan & OD_FRAME_SCAN_MIRROR_Y) y = dc->pixel_height - 1 - y;
+  if (pass && od_boot_has_blank_second_plane(dc->color_scheme)) {
+    memset(s_boot_row, 0, r.pitch);
+    return s_boot_row;
+  }
+  memset(s_boot_row, r.white, r.pitch);
+  /* Repacked rows have zero pad bits before any plane inversion. */
+  if (mirror_x || (dc->plane_invert & (1u << pass)))
+    s_boot_row[r.pitch - 1] &= (uint8_t)(0xffu << (8 * r.pitch - w * r.bits));
+  for (unsigned i = 0; i < n; i++) {
+    if (L.show[i]) {
+      draw_text_row(s_boot_row, y, L.x[i], L.y[i], lines[i], L.scale[i], r.bits,
+                    w, dc->pixel_height, rotation, mirror_x);
+    }
+  }
+  if (qr && L.module_px > 0 && y >= L.qr_y && y < L.qr_y + L.qr_px) {
+    int qy_qr = (y - L.qr_y) / L.module_px - 4;
+    for (int mx = 0; mx < qr->size + 8; mx++) {
+      int qx_qr = mx - 4;
+      if (qx_qr < 0 || qy_qr < 0 || qx_qr >= qr->size || qy_qr >= qr->size ||
+          !qrcode_getModule(qr, (uint8_t)qx_qr, (uint8_t)qy_qr)) {
+        continue;
+      }
+      for (int sx = 0; sx < L.module_px; sx++) {
+        int px = L.qr_x + mx * L.module_px + sx;
+        if (px >= 0 && px < w) {
+          set_pixel_row(s_boot_row, mirror_x ? w - 1 - px : px, r.bits);
+        }
+      }
+    }
+  }
+  if (dc->color_scheme == OD_COLOR_SCHEME_GRAY4 && gray4_codes) {
+    uint8_t *plane_row = s_boot_row + r.pitch;
+    make_gray4_plane_row(plane_row, s_boot_row, r.plane_pitch, w, pass, gray4_codes);
+    return plane_row;
+  }
+  return s_boot_row;
+}
+
+/* Local screens stream one complete row at a time. Reject mappings requiring
+ * a different traversal or repacking before taking ownership of the panel. */
+static bool screen_supported(const DisplayConfig *d)
+{
+  od_color_frame_layout_t layout;
+  return od_color_frame_layout(d, d->color_scheme, &layout) == OD_COLOR_OK &&
+         layout.parts == 1 && !layout.pixel_pack && !layout.row_order &&
+         !(layout.scan & ~(OD_FRAME_SCAN_MIRROR_X | OD_FRAME_SCAN_MIRROR_Y));
+}
+
+static int screen_planes(const DisplayConfig *d)
+{
+  return d->color_scheme == OD_COLOR_SCHEME_GRAY4 ||
+         od_boot_has_blank_second_plane(d->color_scheme) ? 2 : 1;
+}
+
+static bool screen_write(const DisplayConfig *d, unsigned plane, uint8_t *row, unsigned pitch)
+{
+  if (d->plane_invert & (1u << plane)) {
+    for (unsigned i = 0; i < pitch; ++i) row[i] ^= 0xff;
+  }
+  return od_epd_shim_write(row, pitch);
+}
+
 static bool render_screen(const struct DisplayConfig *dc, const char *const *lines, unsigned n,
-                          unsigned big, const char *url, bool qr_first)
+                          unsigned big, const char *url, bool qr_first, bool warning = false)
 {
   static uint8_t qr_buf[256];
-  static uint8_t s_boot_row[256];
+
   struct boot_layout L;
   QRCode qr;
-  uint8_t qr_size = 0u;
   int qr_modules = 0;
   const uint16_t w = dc->pixel_width;
   const uint16_t h = dc->pixel_height;
-  int y;
 
   if (url != nullptr) {
     uint16_t qr_buf_size = qrcode_getBufferSize(6u);
@@ -472,101 +602,21 @@ static bool render_screen(const struct DisplayConfig *dc, const char *const *lin
         qrcode_initText(&qr, qr_buf, 6u, ECC_MEDIUM, url) != 0) {
       return false;
     }
-    qr_size = qr.size;
-    qr_modules = (int)qr_size + 8;
+    qr_modules = (int)qr.size + 8;
   }
-  if (!boot_layout(w, h, lines, n, big, qr_modules, qr_first, &L)) {
-    return false;
-  }
+  if (!boot_layout(w, h, lines, n, big, qr_modules, qr_first, warning, &L)) return false;
 
-  /* Two image planes, from the colour scheme rather than a vendored panel flag: a
-   * spot-colour panel takes a second plane even when the boot screen leaves it blank. */
-  bool is3clr = od_boot_has_blank_second_plane(dc->color_scheme);
-  bool is_gray4 = dc->color_scheme == OD_COLOR_SCHEME_GRAY4;
-  uint8_t gray4_codes[4] = { 3u, 1u, 2u, 0u };
-  if (is_gray4) {
-    od_cfg_gray4_code_map(dc->instance_number, dc->panel_ic_type, gray4_codes);
-  }
-  int bits_per_pixel = boot_bits_per_pixel(dc->color_scheme);
-  if (bits_per_pixel == 0) {
-    return false;
-  }
-  int pitch = ((int)w * bits_per_pixel + 7) / 8;
-  int plane_pitch = ((int)w + 7) / 8;
-  size_t workspace = (size_t)pitch;
-  uint8_t white_byte = 0xFFu;
-
-  if (is_gray4) {
-    workspace += (size_t)plane_pitch;
-  }
-  if (workspace > sizeof(s_boot_row)) {
-    return false;
-  }
-  if (dc->color_scheme == OD_COLOR_SCHEME_BWRY) {
-    white_byte = 0x55u;
-  } else if (dc->color_scheme == OD_COLOR_SCHEME_BWGBRY) {
-    white_byte = 0x11u;
-  }
-
-  const int render_passes = is_gray4 ? 2 : 1;
-  for (int pass = 0; pass < render_passes; pass++) {
-    /* Pass 0's image marker was already reached by od_epd_shim_begin(). There is no
-     * address window to set: the drive sequence from config says where the frame goes. */
-    if (pass > 0 && !od_epd_shim_next_plane()) {
-      return false;
-    }
-
-    for (y = 0; y < (int)h; y++) {
-      memset(s_boot_row, white_byte, (size_t)pitch);
-
-      for (unsigned i = 0; i < n; i++) {
-        if (L.show[i]) {
-          draw_text_row(s_boot_row, y, L.x[i], L.y[i], lines[i], L.scale[i], bits_per_pixel, (int)w);
-        }
-      }
-
-      if (L.module_px > 0 && y >= L.qr_y && y < L.qr_y + L.qr_px) {
-        int my = (y - L.qr_y) / L.module_px;
-        int qy_qr = my - 4;
-        for (int mx = 0; mx < qr_modules; mx++) {
-          int qx_qr = mx - 4;
-          if (qx_qr < 0 || qy_qr < 0 || qx_qr >= (int)qr_size || qy_qr >= (int)qr_size ||
-              !qrcode_getModule(&qr, (uint8_t)qx_qr, (uint8_t)qy_qr)) {
-            continue;
-          }
-          for (int sx = 0; sx < L.module_px; sx++) {
-            int px = L.qr_x + mx * L.module_px + sx;
-            if (px >= 0 && px < (int)w) {
-              set_pixel_row(s_boot_row, px, bits_per_pixel);
-            }
-          }
-        }
-      }
-
-      if (is_gray4) {
-        uint8_t *plane_row = s_boot_row + pitch;
-        make_gray4_plane_row(plane_row, s_boot_row, plane_pitch, w, pass, gray4_codes);
-        if (!od_epd_shim_write(plane_row, (uint32_t)plane_pitch)) {
-          return false;
-        }
-      } else if (!od_epd_shim_write(s_boot_row, (uint32_t)pitch)) {
-        return false;
-      }
-    }
-  }
-  if (is3clr) {
-    /* The second plane of a 3-colour panel, left blank: these screens are black on white
-     * and have nothing to say in the spot colour. It still has to be SENT -- a panel whose
-     * sequence declares two planes and receives one refreshes from whatever the controller
-     * held. */
-    if (!od_epd_shim_next_plane()) {
-      return false;
-    }
-    for (y = 0; y < (int)h; y++) {
-      memset(s_boot_row, 0x00u, (size_t)pitch);
-      if (!od_epd_shim_write(s_boot_row, (uint32_t)pitch)) {
-        return false;
-      }
+  screen_rows rows;
+  if (!screen_prepare(dc, false, &rows)) return false;
+  const bool gray = dc->color_scheme == OD_COLOR_SCHEME_GRAY4;
+  uint8_t codes[4] = { 3u, 1u, 2u, 0u };
+  if (gray) od_cfg_gray4_code_map(dc->instance_number, dc->panel_ic_type, codes);
+  const int passes = screen_planes(dc);
+  for (int pass = 0; pass < passes; pass++) {
+    if (pass && !od_epd_shim_next_plane()) return false;
+    for (int y = 0; y < h; y++) {
+      uint8_t *row = screen_row(dc, rows, y, pass, codes, L, lines, n, &qr, 0);
+      if (!screen_write(dc, pass, row, gray ? rows.plane_pitch : rows.pitch)) return false;
     }
   }
   return true;
@@ -618,18 +668,11 @@ static bool render_boot_screen(const struct GlobalConfig *cfg)
   name_line[0] = 'O';
   name_line[1] = 'D';
   *od_fmt_hex(&name_line[2], last3, 6u) = '\0';
-  {
-    /* "FW:S M.m.p": 5 + 3 * 3 + 2 dots + NUL = 17 <= sizeof(fw_line). */
-    char *p = fw_line;
-    fw_version(&major, &minor, &patch);
-    memcpy(p, "FW:S ", 5u);
-    p = od_fmt_u8(p + 5, major);
-    *p++ = '.';
-    p = od_fmt_u8(p, minor);
-    *p++ = '.';
-    p = od_fmt_u8(p, patch);
-    *p = '\0';
-  }
+  /* "FW:S M.m.p" plus the short build ID: at most OD_BOOT_FW_LINE_REDUCED_MAX characters. The
+   * font draws the ID's a-f as A-F. */
+  fw_version(&major, &minor, &patch);
+  od_boot_format_fw_line(false, 'S', major, minor, patch, od_boot_app_build_id(), fw_line,
+                         sizeof fw_line);
   {
     const char *lines[5] = { "OPENDISPLAY.ORG", name_line, fw_line, k1, k2 };
     const bool ok = render_screen(dc, lines, 5u, BOOT_NO_BIG, url, false);
@@ -658,6 +701,9 @@ extern "C" int opendisplay_display_spi_raw_open(bool run_panel_init)
   const struct DisplayConfig *d = display_cfg();
 
   displayed_etag_forget();
+#if OD_CAP_SLIDESHOW
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
 
   if (d == nullptr) {
     return -OD_ERR_SPI_RAW_NO_CONFIG;
@@ -760,10 +806,9 @@ extern "C" void opendisplay_display_abort(void)
   if (s_spi_raw_open) {
     opendisplay_display_spi_raw_close();
   }
-  if (s_xfer_app.to_flash) {
-    od_imgstore_abort();
+  if (s_xfer_app.mode == XFER_APP_STORE) {
+    od_store_abort();
   }
-  od_cmd_flash_clear_arm();
   if (s_xfer_app.panel_up) {
     od_epd_shim_sleep();
   }
@@ -780,11 +825,11 @@ static bool xfer_app_write_full(uint32_t stream_offset, od_span_t data)
     return false;
   }
 
-  if (s_xfer_app.to_flash) {
+  if (s_xfer_app.mode == XFER_APP_STORE) {
     /* Sequential by construction: od_imgstore streams and keeps no buffer, so it cannot
      * honour an out-of-order chunk. The transfer layer delivers in order; refusing a gap is
      * better than programming one image's bytes at another's offset. */
-    return od_imgstore_write(data.p, (uint32_t)data.n);
+    return od_store_write(data.p, (uint32_t)data.n);
   }
 
   while (off < data.n) {
@@ -792,14 +837,14 @@ static bool xfer_app_write_full(uint32_t stream_offset, od_span_t data)
     uint32_t chunk = (uint32_t)data.n - off;
 
     if (s_xfer_app.geometry.layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES) {
-      const uint8_t plane = logical < s_xfer_app.plane_size ? 0u : 1u;
-      const uint32_t plane_end = plane == 0u ? s_xfer_app.plane_size
+      const uint8_t plane = logical < s_xfer_app.geometry.part_bytes[0] ? 0u : 1u;
+      const uint32_t plane_end = plane == 0u ? s_xfer_app.geometry.part_bytes[0]
                                              : s_xfer_app.geometry.total_bytes;
       if (s_xfer_app.current_plane != plane) {
         /* The drive sequence decides where the second plane goes, so this is "advance to the
          * next image marker" rather than "address plane 1". A sequence declaring only one
          * refuses, instead of silently writing both planes into the same place. */
-        if ((logical != 0u && logical != s_xfer_app.plane_size)
+        if ((logical != 0u && logical != s_xfer_app.geometry.part_bytes[0])
             || !od_epd_shim_next_plane()) {
           return false;
         }
@@ -831,6 +876,7 @@ static bool xfer_app_write_full(uint32_t stream_offset, od_span_t data)
         && s_xfer_app.drive_pass + 1u < s_xfer_app.drive_passes
         && stream_offset + off >= (uint32_t)(s_xfer_app.drive_pass + 1u)
                                   * s_xfer_app.frame_bytes) {
+      od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
       if (!od_epd_shim_finish()) {
         OD_DIAG("[OD] drive pass %u refresh failed\r\n", (unsigned)s_xfer_app.drive_pass);
         return false;
@@ -865,6 +911,8 @@ bool opendisplay_display_drive_adopt(const od_color_geometry_t *geometry, uint8_
 {
   uint64_t total;
 
+  (void)mode;
+
   if (geometry == nullptr || geometry->total_bytes == 0u || passes == 0u) {
     return false;
   }
@@ -896,10 +944,7 @@ bool opendisplay_display_drive_adopt(const od_color_geometry_t *geometry, uint8_
   s_xfer_app.frame_bytes = geometry->total_bytes;
   s_xfer_app.drive_passes = passes;
   s_xfer_app.drive_pass = 0u;
-  s_xfer_app.drive_mode = mode;
   s_xfer_app.panel_up = true;
-  s_xfer_app.plane_size = geometry->layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES
-                        ? geometry->part_bytes[0] : 0u;
   return true;
 }
 
@@ -939,16 +984,20 @@ static bool render_setup_screen(const struct GlobalConfig *cfg, enum od_setup_sc
                               cfg->manufacturer_data.simple_config_power_index, &c)) {
     return false;
   }
-  return render_screen(dc, c.line, c.n, c.big == OD_SETUP_NO_BIG ? BOOT_NO_BIG : c.big,
-                       c.qr ? c.url : nullptr, !full);
+  const bool warning = kind == OD_SETUP_SCREEN_RESET && code != 0u;
+  return render_screen(dc, c.line, c.n, c.big, c.qr ? c.url : nullptr, !full && !warning, warning);
 }
 
-/* One mode-0 pass: NORMAL is the boot screen, anything else a setup-family screen. Blocks for
- * the refresh. false = nothing was refreshed (no drive packets, mode 0 unavailable, no fit). */
+/* One mode-0 pass for the boot or setup screen. Report failure if the pass could not start,
+ * rendering failed, or the refresh tail latched a bus fault. */
 static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, uint32_t code)
 {
   bool ok;
 
+#if OD_EPD_WITH_ASYNC && OD_CAP_BLE_CLAIM
+  if (claim.epd) return false;
+#endif
+  if (od_xfer_owns_hardware() || s_xfer_app.mode != XFER_APP_IDLE || !screen_supported(d)) return false;
   displayed_etag_forget();
 
   /* NO PANEL TABLE, so a device with no drive packets has no boot screen. That is the normal
@@ -971,17 +1020,15 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
   ok = kind == OD_SETUP_SCREEN_NORMAL ? render_boot_screen(opendisplay_get_global_config())
                                       : render_setup_screen(opendisplay_get_global_config(), kind, code);
   if (!ok) {
-    OD_DIAG("[OD] boot screen did not fit; skipping refresh\r\n");
-    od_epd_shim_sleep();
-    display_power_set(false);
-    return false;
+    OD_DIAG("[OD] boot screen render failed; skipping refresh\r\n");
+  } else {
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+    /* BUSY can time out after the refresh command has reached the panel. */
+    ok = od_epd_shim_finish() || !od_epd_io_silabs()->faulted();
   }
-  /* finishPass runs the sequence tail: power-on, refresh, BUSY wait. The wait is inside it,
-   * so boot cannot proceed while the panel is still refreshing. */
-  (void)od_epd_shim_finish();
   od_epd_shim_sleep();
   display_power_set(false);
-  return true;
+  return ok;
 }
 
 extern "C" void opendisplay_display_boot_apply(void)
@@ -1088,10 +1135,49 @@ static void xfer_app_adopt_full(const od_color_geometry_t *geometry)
 {
   s_xfer_app.mode = XFER_APP_FULL;
   s_xfer_app.geometry = *geometry;
-  s_xfer_app.plane_size = geometry->layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES
-      ? geometry->part_bytes[0] : 0u;
   s_xfer_app.current_plane = geometry->initial_plane == OD_COLOR_PLANE_0 ? 0u : 1u;
   s_xfer_app.panel_up = true;
+}
+
+extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected)
+{
+    (void)was_protected;
+  const struct DisplayConfig *d = display_cfg();
+
+  if (d == nullptr || !od_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
+                                      1u, geometry->total_bytes)) {
+    return false;
+  }
+  s_xfer_app.mode = XFER_APP_STORE;
+  s_xfer_app.geometry = *geometry;
+  return true;
+}
+
+extern "C" bool od_action_app_display_busy(void)
+{
+  // Refresh and action service run synchronously on the same loop.
+  return s_pending_slot >= 0 || s_boot_defer.pending;
+}
+
+bool opendisplay_display_slot_pending(void)
+{
+  return s_pending_slot >= 0;
+}
+
+extern "C" void od_action_app_invalidate(bool reset_slideshow)
+{
+  s_pending_slot = -1;
+  if (reset_slideshow) {
+    od_slideshow_reset();
+  }
+}
+
+extern "C" bool opendisplay_display_config_busy(void)
+{
+  // Deferred boot draws run only after the link closes and read the config then.
+  return od_xfer_owns_hardware() || od_store_storing() || s_xfer_app.mode != XFER_APP_IDLE ||
+         s_pending_slot >= 0;
 }
 
 extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
@@ -1113,20 +1199,6 @@ extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
 
   memset(&s_xfer_app, 0, sizeof(s_xfer_app));
 
-  /* PRELOAD: store instead of display. Checked before the panel is powered, so an upload
-   * bound for flash never spins the rail up or costs a refresh. */
-  uint8_t slot = 0u;
-  if (od_cmd_flash_take_arm(&slot)) {
-    if (!od_imgstore_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
-                           1u, geometry->total_bytes)) {
-      return false;
-    }
-    s_xfer_app.mode = XFER_APP_FULL;
-    s_xfer_app.geometry = *geometry;
-    s_xfer_app.to_flash = true;
-    return true;
-  }
-
   display_power_set(true);
   /* Mode 0 by convention is the plain full refresh. */
   if (!od_epd_shim_begin(d->instance_number, 0u, d->rotation,
@@ -1147,7 +1219,7 @@ extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
  * pass at each frame boundary inside xfer_app_write_full. */
 static bool xfer_app_streaming(void)
 {
-  return s_xfer_app.mode == XFER_APP_FULL || s_xfer_app.mode == XFER_APP_DRIVE;
+  return s_xfer_app.mode != XFER_APP_IDLE;
 }
 
 extern "C" uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
@@ -1156,7 +1228,15 @@ extern "C" uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
       || !xfer_app_streaming()) {
     return 0u;
   }
-  return xfer_app_write_full(stream_offset, data) ? (uint32_t)data.n : 0u;
+  if (xfer_app_write_full(stream_offset, data)) {
+    return (uint32_t)data.n;
+  }
+#if OD_CAP_DRIVE_WRITE
+  if (s_xfer_app.mode == XFER_APP_DRIVE) {
+    od_xfer_note_drive_write_error(OD_ERR_DRIVE_RUNTIME);
+  }
+#endif
+  return 0u;
 }
 
 extern "C" od_mut_span_t od_xfer_app_inflate_scratch(void)
@@ -1172,7 +1252,7 @@ extern "C" void od_xfer_app_abort(od_xfer_abort_reason_t reason)
 
 extern "C" od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
 {
-  const uint32_t deadline = od_xfer_app_now_ms() + 2000u;
+  const uint32_t deadline = od_xfer_app_now_ms() + OD_REFRESH_TX_TIMEOUT_MS;
   return owner != nullptr
       && opendisplay_pipe_flush_before_refresh(owner->tag, deadline)
       ? OD_XFER_BARRIER_PROCEED : OD_XFER_BARRIER_ABORT;
@@ -1188,14 +1268,12 @@ extern "C" void od_xfer_app_barrier_abort(const od_reply_t *owner)
 
 extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
 {
-  bool ok;
-
   if (completed == nullptr || !xfer_app_streaming()) {
     return false;
   }
-  if (s_xfer_app.to_flash) {
+  if (s_xfer_app.mode == XFER_APP_STORE) {
     uint32_t digest = 0u;
-    const bool stored = od_imgstore_finish(&digest);
+    const bool stored = od_store_finish(&digest);
     memset(&s_xfer_app, 0, sizeof(s_xfer_app));
     *completed = stored;
     return true;
@@ -1208,11 +1286,15 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
    * sequence tail -- power-on, refresh opcode, BUSY wait -- so there is no separate refresh
    * call and no wait loop here. */
   (void)mode;
-  ok = od_epd_shim_finish();
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+  const int rc = od_epd_shim_finish_rc();
+  if (s_xfer_app.mode == XFER_APP_DRIVE && rc != OD_EPD_RC_OK && rc != OD_EPD_RC_BUSY) {
+    return false;  // Transfer abort owns panel cleanup on an execution fault.
+  }
   od_epd_shim_sleep();
   display_power_set(false);
   memset(&s_xfer_app, 0, sizeof(s_xfer_app));
-  *completed = ok;
+  *completed = rc == OD_EPD_RC_OK;
   return true;
 }
 
@@ -1248,12 +1330,12 @@ extern "C" void od_xfer_app_set_displayed_etag(uint32_t etag)
 extern "C" bool od_display_from_slot_arm(uint8_t index)
 {
   const struct DisplayConfig *d = display_cfg();
-  od_imgstore_slot_t slot;
+  od_store_slot_t slot;
 
-  if (d == nullptr || s_xfer_app.mode != XFER_APP_IDLE) {
+  if (d == nullptr || s_xfer_app.mode != XFER_APP_IDLE || s_spi_raw_open) {
     return false;
   }
-  if (!od_imgstore_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
+  if (!od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
     return false;
   }
   /* A stored plane set is only meaningful for the panel it was rendered for. Refusing a
@@ -1264,12 +1346,16 @@ extern "C" bool od_display_from_slot_arm(uint8_t index)
     return false;
   }
   displayed_etag_forget();
+  if (s_pending_slot >= 0) {
+    od_action_slot_done(od_hal_uptime_ms());
+  }
   s_pending_slot = (int16_t)index;
   return true;
 }
 
-/* Runs from the application loop, not the command handler: the reply has to be queued before
- * the panel takes its 10-20 s, or a successful display reports as a host timeout. */
+static void display_slot(uint8_t index);
+
+/* Let the transport drain replies before the refresh can block the application loop. */
 extern "C" void opendisplay_display_service(void)
 {
   switch (od_panel_defer_poll(&s_boot_defer, opendisplay_pipe_connection() != 0xFFu,
@@ -1287,16 +1373,29 @@ extern "C" void opendisplay_display_service(void)
   case OD_PANEL_DEFER_WAIT:
     break;
   }
-  if (s_pending_slot < 0) {
+  if (s_pending_slot < 0 || s_spi_raw_open) {
+    return;
+  }
+  if (opendisplay_pipe_connection() != 0xFFu) {
+    (void)opendisplay_pipe_flush_before_refresh(opendisplay_pipe_connection_tag(),
+                                               od_hal_uptime_ms() + OD_REFRESH_TX_TIMEOUT_MS);
+  }
+  if (s_pending_slot < 0 || s_spi_raw_open) {
     return;
   }
   const uint8_t index = (uint8_t)s_pending_slot;
   s_pending_slot = -1;
 
+  display_slot(index);
+  od_action_slot_done(od_hal_uptime_ms());
+}
+
+static void display_slot(uint8_t index)
+{
   const struct DisplayConfig *d = display_cfg();
-  od_imgstore_slot_t slot;
+  od_store_slot_t slot;
   od_color_geometry_t geometry;
-  if (d == nullptr || !od_imgstore_slot(index, &slot) || slot.state != OD_SLOT_VALID
+  if (d == nullptr || !od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID
       || s_xfer_app.mode != XFER_APP_IDLE) {
     return;
   }
@@ -1316,6 +1415,7 @@ extern "C" void opendisplay_display_service(void)
     display_power_set(false);
     return;
   }
+  od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
   xfer_app_adopt_full(&geometry);
   /* Streamed in the same 256-byte steps the transport uses, through the same plane split. The
    * decompression scratch is reused as the read buffer: this path owns the panel, so no
@@ -1328,14 +1428,137 @@ extern "C" void opendisplay_display_service(void)
     if (n > OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE) {
       n = OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE;
     }
-    ok = od_imgstore_read(index, off, s_decompression_chunk, n)
+    ok = od_store_read(index, off, s_decompression_chunk, n)
       && xfer_app_write_full(off, od_span_make(s_decompression_chunk, n));
     off += n;
+    od_claim_mode_tick_wait();
   }
-  if (ok) {
-    (void)od_epd_shim_finish();
+  if (ok && od_epd_shim_finish()) {
+    od_slideshow_note_refresh(true, index, slot.digest);
   }
   od_epd_shim_sleep();
   display_power_set(false);
   memset(&s_xfer_app, 0, sizeof(s_xfer_app));
 }
+
+#if OD_EPD_WITH_ASYNC
+const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *busy = claim.epd || s_spi_raw_open || od_action_app_display_busy() || opendisplay_display_config_busy();
+    *native = false;
+    bufs->row = s_boot_row;
+    bufs->row_len = sizeof s_boot_row;
+    return opendisplay_get_global_config();
+}
+
+unsigned od_claim_app_row(const DisplayConfig *d, enum od_bc_panel_job job,
+                          uint32_t code, uint16_t y, uint8_t plane, const uint8_t codes[4])
+{
+    const int rot = d->rotation;
+    const uint16_t w = rot & 1 ? d->pixel_height : d->pixel_width;
+    const uint16_t h = rot & 1 ? d->pixel_width : d->pixel_height;
+    screen_rows rows;
+    if (rot > 3 || w < 66 || h < 9 || y >= d->pixel_height ||
+        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999 ||
+        !screen_prepare(d, true, &rows)) return 0;
+
+    char digits[] = "000 000";
+    const char *text = "OpenDisplay";
+    if (job == OD_BC_CODE) {
+        for (int i = 6; i >= 0; --i) {
+            if (i == 3) continue;
+            digits[i] = (char)('0' + code % 10);
+            code /= 10;
+        }
+        text = digits;
+    }
+    struct boot_layout layout = {};
+    const unsigned n = job == OD_BC_CLEAR ? 0 : 1;
+    if (n && !boot_layout(w, h, &text, n, 0, 0, false, false, &layout, true)) return 0;
+    screen_row(d, rows, y, plane, codes, layout, &text, n, nullptr, rot);
+    return rows.pitch;
+}
+
+static od_epd_t *claim_inspect(struct od_bc_snapshot *s, uint32_t *drain_ms)
+{
+    struct od_boot_bufs bufs;
+    bool busy, native;
+    const od_config *cfg = od_claim_app_screen(&bufs, &busy, &native);
+    s->busy |= busy;
+    s->configured = cfg && cfg->display_count;
+    if (s->busy || !s->configured) return nullptr;
+    const DisplayConfig *d = &cfg->displays[0];
+    if (!screen_supported(d) || !od_claim_app_row(d, OD_BC_CLEAR, 0, 0, 0, nullptr)) return nullptr;
+    od_epd_t *epd = od_claim_app_select(d);
+    unsigned settle = cfg->system_config.pwr_pin == GPIO_PIN_UNUSED ? 0 : OD_PANEL_RAIL_SETTLE_MS;
+    if (!epd || (epd->desc->busy_usable && !od_epd_io_silabs_pin_valid(d->busy_pin)) ||
+        !od_claim_epd_check(epd, d, screen_planes(d), settle, drain_ms)) return nullptr;
+    return epd;
+}
+
+void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
+{
+    s->drawable = claim_inspect(s, nullptr) != nullptr;
+    s->config_id = od_config_store_generation();
+}
+
+od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
+{
+    struct od_bc_snapshot s = {};
+    if (claim.epd || job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return nullptr;
+    claim.epd = claim_inspect(&s, &claim.guard.drain_ms);
+    if (!claim.epd) return nullptr;
+    claim.display = display_cfg();
+    if (claim.display->color_scheme == OD_COLOR_SCHEME_GRAY4)
+        od_cfg_gray4_code_map(claim.display->instance_number, claim.display->panel_ic_type, claim.codes);
+    claim.config_id = od_config_store_generation();
+    claim.job = job;
+    claim.code = code;
+    displayed_etag_forget();
+    od_claim_app_screen_lock(true);
+    if (display_power_switch(true)) claim.ready_at = od_claim_app_now_ms() + OD_PANEL_RAIL_SETTLE_MS;
+    return claim.epd;
+}
+
+int od_claim_app_power_poll(void)
+{
+    if (claim.config_id != od_config_store_generation()) return OD_EPD_RC_STALE;
+    if (od_claim_app_now_ms() < claim.ready_at) return OD_EPD_RC_WAIT;
+    claim.initialized = od_claim_app_power_up(claim.display);
+    return claim.initialized ? OD_EPD_RC_OK : OD_EPD_RC_IO;
+}
+
+enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
+{
+    if (pass || !epd || epd != claim.epd) return OD_CLAIM_IO_ERROR;
+    const DisplayConfig *d = claim.display;
+    unsigned pitch = od_claim_app_row(d, claim.job, claim.code, claim.y, claim.plane, claim.codes);
+    if (!pitch) return OD_CLAIM_IO_ERROR;
+    uint8_t *row = s_boot_row;
+    if (d->color_scheme == OD_COLOR_SCHEME_GRAY4) {
+        row += pitch;
+        pitch = (d->pixel_width + 7u) / 8u;
+    }
+    if (!screen_write(d, claim.plane, row, pitch)) return OD_CLAIM_IO_ERROR;
+    if (++claim.y < d->pixel_height) return OD_CLAIM_MORE;
+    claim.y = 0;
+    return ++claim.plane < screen_planes(d) ? OD_CLAIM_NEXT_PLANE : OD_CLAIM_END_PASS;
+}
+
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed)
+{
+    if (!claim.epd) return false;
+    if (claim.initialized) {
+        if (!od_claim_epd_isolated(claim.epd, &claim.guard, aborting, deadline, ok, completed))
+            return false;
+    } else {
+        *completed = od_claim_app_now_ms();
+        *ok = false;
+    }
+    display_power_set(false);
+    memset(s_boot_row, 0, sizeof s_boot_row);
+    od_claim_app_screen_lock(false);
+    claim = {};
+    return true;
+}
+#endif

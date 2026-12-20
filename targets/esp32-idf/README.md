@@ -316,6 +316,63 @@ rather than building:
   the sdkconfig console choice (`CONFIG_ESP_CONSOLE_USB_CDC`), which is why they appear in
   `sdkconfig.defaults.esp32s3` and not in the board fragment's define list.
 
+### E1001 storage qualification and USB updates
+
+The E1001 H3 bench build uses the N32R8 external-UART profile, 8 MiB PSRAM,
+FastEPD and internal RAW / SD coexistence. It requires at least 32 MiB of
+measured physical flash. Run `python -m esptool --port PORT flash_id` before a
+first install and check the detected capacity.
+
+```sh
+./build.sh s3-n32r8-extuart-debug
+```
+
+This bench build reports `s3-n32r8-e1001` via `READ_IDENT`. The
+`s3-n32r8-extuart` release remains the Sticky image.
+
+The default table for this bench build has 2.5 MiB OTA slots at `0x10000`
+and `0x290000`, RAW at `0x510000` and a separate 64 KiB `odstore` partition.
+The firmware uses the installed table and the actual inactive OTA slot
+capacity. Existing devices without `odstore` can still use RAW and
+application OTA. They cannot save an ordered slideshow preference or cursor.
+
+Use BLE SMP OTA to update the application on the current partition table.
+The generic browser USB update manifest assumes an unchanged layout. For a
+USB update that would replace the layout, run the read-only preflight after
+activating the pinned ESP-IDF environment. Pass the target build's table and
+application from that same build.
+
+```sh
+python tools/check_usb_layout.py --port PORT \
+  --table build/e1001-h3/partition_table/partition-table.bin \
+  --app build/e1001-h3/opendisplay.bin
+```
+
+Proceed with a configuration-preserving split USB flash only after a pass,
+with the same device, build and download session. A refusal means you must
+keep the installed table. For example, an existing 71-slot RAW store cannot
+fit the 70-slot coexistence partition even when its final slot is empty.
+Firmware reports the conflict without formatting the store. Merged images
+are for fresh installation and overwrite the configuration.
+
+If the smaller table is already installed, the coexistence build keeps
+`odstore` closed while the retained RAW layout overlaps it. To discard the
+old images and create an empty 70-slot store, connect as the authenticated
+BLE owner. The current firmware advertises 2.10, so py-opendisplay hosts
+requiring 2.14 for store discovery cannot offer this recovery yet.
+
+With a host and firmware supporting discovery and the 11-byte INITIALIZE
+request, run `await device.stores.discover()` and inspect the RAW store with
+`info = await device.stores.info(raw_id)`. Check for INCOMPATIBLE and
+INITIALIZE, then use `prepared = await device.stores.prepare_initialize(info.ref)`.
+Show the device and store details to the owner before calling
+`await device.stores.confirm_initialize(prepared, confirmed=True)`.
+This destroys access to **all RAW images**. Pass `scrub=True` to
+`prepare_initialize` to erase and verify the entire current RAW partition
+instead of only the layout and slot headers. Neither mode touches SD or
+the region beyond the current RAW partition.
+
+
 ## Phase A (complete) — sources imported unchanged
 
 | | |
@@ -383,7 +440,19 @@ targets — see the ESP32 section of ../../docs/MIGRATION.md.
 
 ## Boards
 
-**Fourteen board fragments build** under ESP-IDF. The former `s3-e1004` variant is retired
+For a **new reTerminal E1001** installation, verify 32 MiB of physical flash before
+using `./build.sh s3-n32r8-e1001`. Its two 2.5 MiB OTA slots leave room for RAW images
+and a separate 64 KiB `odstore` partition. Upgrade existing devices with the application
+only. Flashing the new partition table over an existing store can destroy images.
+
+All ESP32 builds expose internal RAW storage alongside a configured SD card by default.
+Legacy commands still select the configured card even when it is absent. Combined playback
+requires a separate `odstore` partition. Without one, navigation stays on the legacy store.
+Use `-DOD_ESP32_STORE_COEXISTENCE=OFF` for a legacy-only build. The optional
+`-DOD_ESP32_STORE_LAYOUT=ON` selects a smaller RAW region with `odstore` for a fresh
+16 MiB installation. Use separate build directories for different layouts.
+
+There are fifteen board fragments under ESP-IDF. The former `s3-e1004` variant is retired
 (2026-08-05); current fragments include the two `s3-n32r8-extuart` release/debug profiles.
 
 | Board | Chip | Flash / PSRAM | FastEPD | Image | Slot free | Notes |
@@ -395,6 +464,7 @@ targets — see the ESP32 section of ../../docs/MIGRATION.md.
 | `s3-n8` | ESP32-S3 | 8 MB, no PSRAM | no | 746,368 | 78% | Heltec Wireless Paper class; no WiFi |
 | `s3-n16r8-extuart` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,284,256 | 80% | console on CH343P UART (GPIO43/44) |
 | `s3-n16r8-extuart-debug` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,296,224 | 80% | `OD_LOG_LEVEL=DEBUG`; +12 KB. Debug build, not a shipping one |
+| `s3-n32r8-e1001` | ESP32-S3 | 32 MB + 8 MB OPI | yes | — | — | reTerminal E1001, external UART |
 | `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,269,248 | 81% | reTerminal Sticky; panel via bb_epaper |
 | `c3-n4` | ESP32-C3 | 4 MB, no PSRAM | no | 1,327,536 | 32% | |
 | `c3-n16` | ESP32-C3 | 16 MB, no PSRAM | no | 1,327,536 | 80% | DIO flash to free GPIO12/13 |
@@ -525,8 +595,8 @@ on the S3, tick rate, optimisation level, watchdog panic); the remainder are rec
 [docs/TOOLCHAINS.md](../../docs/TOOLCHAINS.md) as reviewed divergences.
 
 A setting you did not write does not appear in any file you can review, which is why this gates
-the whole config rather than a curated subset. CI checks one board per chip; the other six are
-gated only locally.
+the whole config rather than a curated subset. Branch CI does not run it; it runs
+locally with `tools/check.sh --targets` and in versioned release builds.
 
 **`sdkconfig.defaults` edits need a config regeneration.** IDF applies the defaults *only* when
 creating `build/<board>/sdkconfig`; once that file exists it is authoritative and edits to the

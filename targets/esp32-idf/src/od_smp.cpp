@@ -5,6 +5,7 @@
  * the other one, which is the shape mcumgr clients expect whichever partition is executing.
  */
 #include "od_claim_mode.h"
+#include "od_claim_app.h"
 #include "od_smp.h"
 #include "od_smp_hold.h"
 #include "od_health_app.h"
@@ -16,7 +17,7 @@
 #include "esp_app_format.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
-#include "esp_partition.h"
+#include "od_partition_esp.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -49,6 +50,7 @@ static uint8_t *s_rx;
 static uint8_t s_tx[512];
 static size_t s_rx_len;
 static volatile bool s_busy;
+static bool s_claim_hold, s_receiving;
 static bool s_unlocked;
 static uint16_t s_conn;
 static TaskHandle_t s_task;
@@ -269,7 +271,8 @@ static void reply_rc(const uint8_t *hdr, uint8_t op, uint8_t rc)
 
 static const esp_partition_t *other_slot(void)
 {
-    return esp_ota_get_next_update_partition(NULL);
+    const auto *running = esp_ota_get_running_partition();
+    return od_partition_esp_ota(running, esp_ota_get_next_update_partition(running));
 }
 
 static bool slot_hash(const esp_partition_t *part, uint8_t out[32])
@@ -373,6 +376,8 @@ static void handle_upload(const uint8_t *hdr, const req_t *r)
             return;
         }
         if (!r->has_len || r->len == 0u || r->len > part->size) {
+            od_log_warn("smp: requested image %u bytes, inactive OTA slot holds %lu",
+                        (unsigned)r->len, (unsigned long)part->size);
             reply_rc(hdr, SMP_OP_WRITE, RC_INVAL);
             return;
         }
@@ -437,7 +442,10 @@ static void handle_state_write(const uint8_t *hdr, const req_t *r)
     } else if (r->confirm && (!r->has_hash ||
                (r->hash_n == 32u && slot_hash(esp_ota_get_running_partition(), hash) &&
                 memcmp(hash, r->hash, 32u) == 0))) {
-        od_smp_confirm_running();
+        if (!od_smp_confirm_running()) {
+            reply_rc(hdr, SMP_OP_WRITE, RC_BADSTATE);
+            return;
+        }
     } else {
         reply_rc(hdr, SMP_OP_WRITE, RC_INVAL);
         return;
@@ -535,7 +543,16 @@ static void smp_task(void *arg)
     }
 }
 
-void od_smp_rx(uint16_t conn_handle, const uint8_t *data, size_t len)
+extern "C" bool od_claim_app_update_hold(bool acquire)
+{
+    portENTER_CRITICAL(&s_hold_mux);
+    const bool available = !acquire || (!s_receiving && !s_busy && !s_rx_len && !s_ota_active);
+    if (available) s_claim_hold = acquire;
+    portEXIT_CRITICAL(&s_hold_mux);
+    return available;
+}
+
+static void receive(uint16_t conn_handle, const uint8_t *data, size_t len)
 {
     size_t want;
 
@@ -583,6 +600,18 @@ void od_smp_rx(uint16_t conn_handle, const uint8_t *data, size_t len)
     }
 }
 
+void od_smp_rx(uint16_t conn_handle, const uint8_t *data, size_t len)
+{
+    portENTER_CRITICAL(&s_hold_mux);
+    s_receiving = !s_claim_hold;
+    portEXIT_CRITICAL(&s_hold_mux);
+    if (!s_receiving) return;
+    receive(conn_handle, data, len);
+    portENTER_CRITICAL(&s_hold_mux);
+    s_receiving = false;
+    portEXIT_CRITICAL(&s_hold_mux);
+}
+
 /* Keeps the upload; a frame in flight finishes on the SMP task, which then clears s_rx_len.
  * The timer is armed even with no upload active, because a frame in flight may start one. */
 void od_smp_link_lost(void)
@@ -617,8 +646,10 @@ void od_smp_unlock(void)
     s_unlocked = true;
 }
 
-void od_smp_confirm_running(void)
+bool od_smp_confirm_running(void)
 {
+    if (!od_partition_esp_otadata_writable() ||
+        esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) return false;
     od_health_app_confirmed_externally();
-    (void)esp_ota_mark_app_valid_cancel_rollback();
+    return true;
 }

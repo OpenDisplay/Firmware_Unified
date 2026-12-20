@@ -73,6 +73,11 @@ enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspa
  * the stored 0x27 at rest. LOCKED: refused (IO), never erasing the claim evidence. */
 enum od_config_store_result od_cfg_policy_clear_store(void);
 
+/* Return whether the scan completed, including an empty store. Only boot
+ * and an interrupted boot's recheck may replace the legacy digest set.
+ * A stored 0x27 overrides *security until the next workspace use. */
+bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct SecurityConfig **security);
+
 /* The stored blob carries a WiFi password or FindMy key material (rows 5-7 of 10.1). Loads the
  * record into the workspace. false also when there is no record or it does not walk. */
 bool od_cfg_policy_stored_has_secrets(void);

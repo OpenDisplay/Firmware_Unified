@@ -7,7 +7,7 @@
  * P25Q16H corrupts a range programmed twice) and can cut power at any byte of any program or
  * erase, after which every transfer fails until "reboot".
  *
- * Built twice: default headers, and OD_IMGSTORE_WRITE_ONCE_HEADER=1 (the Nordic XIAO build).
+ * Both ordinary and named tests use the default header layout and the write-once Nordic layout.
  */
 #include "od_check.h"
 #include "drive_fixture.h"   /* KNOWN_BUG */
@@ -36,6 +36,8 @@ static uint32_t s_size = 64u * 1024u;     /* array actually present (24-bit alia
 static uint8_t  s_id[3] = { 0xEF, 0x40, 0x10 };
 static bool     s_wel, s_pd, s_open, s_dead;
 static unsigned s_ops;                    /* programs + erases started */
+static unsigned s_non_read_commands;
+static uint32_t s_read_error_addr = UINT32_MAX;
 static long     s_cut_op = -1;            /* op index that loses power, -1 = never */
 static uint32_t s_cut_byte;               /* bytes of that op that land */
 static unsigned s_wrapped;                /* page programs that wrapped inside a page */
@@ -46,6 +48,30 @@ static size_t   s_log_n;
 static uint8_t  s_frame[4u + 4096u];
 static uint32_t s_frame_n;
 static bool     s_in_frame;
+
+#if OD_IMGSTORE_GROUPS
+#include "od_raw_recovery.h"
+
+enum { SIM_PROGRAM = 0x02, SIM_ERASE = 0x20 };
+static struct {
+    uint8_t op;
+    uint32_t address;
+    uint32_t length;
+} s_mutations[128];
+static uint32_t s_erase_defect_addr;
+static uint32_t s_fault_on_program, s_corrupt_address, s_delayed_read_error;
+static uint32_t s_read_start, s_read_end, s_read_bytes;
+static void sim_reset_group_adapter(void);
+
+static void sim_record_mutation(uint8_t op, uint32_t address, uint32_t length)
+{
+    if (s_ops < sizeof s_mutations / sizeof s_mutations[0]) {
+        s_mutations[s_ops].op = op;
+        s_mutations[s_ops].address = address;
+        s_mutations[s_ops].length = length;
+    }
+}
+#endif
 
 static void sim_log(uint8_t op)
 {
@@ -75,6 +101,17 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
         return;
     }
     const uint8_t op = tx[0];
+    switch (op) {
+    case 0x03:  /* Read data. */
+    case 0x05:  /* Read status. */
+    case 0x9F:  /* Read JEDEC ID. */
+    case 0xB9:  /* Power down. */
+    case 0xAB:  /* Wake. */
+        break;
+    default:
+        ++s_non_read_commands;
+        break;
+    }
     if (s_pd && op != 0xABu) {
         if (rx) memset(rx, 0xFF, rx_n);
         return;
@@ -89,6 +126,13 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
     case 0x03: {
         const uint32_t a = a24(&tx[1]);
         for (uint32_t i = 0; i < rx_n; i++) rx[i] = s_mem[(a + i) % s_size];
+#if OD_IMGSTORE_GROUPS
+        if (a < s_read_end && s_read_start < a + rx_n) {
+            const uint32_t end = a + rx_n < s_read_end ? a + rx_n : s_read_end;
+            const uint32_t start = a > s_read_start ? a : s_read_start;
+            s_read_bytes += end - start;
+        }
+#endif
         break;
     }
     case 0x02: {
@@ -96,6 +140,9 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
         s_wel = false;
         const uint32_t a = a24(&tx[1]) % s_size;
         const uint32_t len = n - 4u;
+#if OD_IMGSTORE_GROUPS
+        sim_record_mutation(SIM_PROGRAM, a, len);
+#endif
         uint32_t land;
         (void)sim_cut_check(len, &land);
         if (len > 256u || (a % 256u) + len > 256u) s_wrapped++;
@@ -105,6 +152,12 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
             /* A 0xFF byte leaves its cells alone: only count bytes that program something. */
             if (tx[4u + i] != 0xFFu && s_prog[at] < 255u) s_prog[at]++;
         }
+#if OD_IMGSTORE_GROUPS
+        if (a == s_fault_on_program) {
+            if (s_corrupt_address != UINT32_MAX) s_mem[s_corrupt_address] ^= 1u;
+            s_read_error_addr = s_delayed_read_error;
+        }
+#endif
         break;
     }
     case 0x20: {
@@ -113,10 +166,16 @@ static void sim_exec(const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t rx_n)
         const uint32_t raw = a24(&tx[1]) % s_size;
         if (raw % 4096u) s_unaligned_erase++;
         const uint32_t a = raw & ~4095u;
+#if OD_IMGSTORE_GROUPS
+        sim_record_mutation(SIM_ERASE, raw, 4096u);
+#endif
         uint32_t land;
         (void)sim_cut_check(4096u, &land);
         memset(&s_mem[a], 0xFF, land);
         memset(&s_prog[a], 0, land);
+#if OD_IMGSTORE_GROUPS
+        if (a == s_erase_defect_addr) s_mem[a + 4095u] = 0u;
+#endif
         break;
     }
     default: break;
@@ -129,6 +188,12 @@ void od_hal_spi_close(void) { s_open = false; }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
     if (s_dead || !s_open) return OD_HAL_SPI_EIO;
+    if (tx_len == 4u && tx[0] == 0x03u) {
+        const uint32_t address = a24(tx + 1u);
+        if (s_read_error_addr >= address && s_read_error_addr - address < rx_len) {
+            return OD_HAL_SPI_EIO;
+        }
+    }
     sim_exec(tx, tx_len, rx, rx_len);
     return OD_HAL_SPI_OK;
 }
@@ -163,8 +228,16 @@ static void sim_power_on(uint32_t size, uint8_t cap_code)
     memset(s_prog, 0, size);
     s_wel = s_pd = s_dead = false;
     s_ops = 0u;
+    s_non_read_commands = 0u;
+    s_read_error_addr = UINT32_MAX;
     s_cut_op = -1;
     s_wrapped = s_unaligned_erase = 0u;
+#if OD_IMGSTORE_GROUPS
+    s_erase_defect_addr = s_fault_on_program = UINT32_MAX;
+    s_corrupt_address = s_delayed_read_error = UINT32_MAX;
+    s_read_start = s_read_end = s_read_bytes = 0u;
+    sim_reset_group_adapter();
+#endif
 }
 
 static const od_hal_spi_pins_t PINS = { 1, 2, 3, 4 };
@@ -271,6 +344,85 @@ static void test_nor(void)
 }
 
 /* ----------------------------------------------------------------------------- imgstore -- */
+
+static void check_inspection(uint32_t identity, uint32_t payload_max,
+                             od_imgstore_inspection_t expected)
+{
+    static uint8_t before[64u * 1024u];
+    CHECK(s_size == sizeof before);
+    memcpy(before, s_mem, sizeof before);
+    const unsigned commands = s_non_read_commands;
+    CHECK(od_imgstore_inspect(&PINS, identity, payload_max) == expected);
+    CHECK(!s_open && !od_imgstore_status()->mounted && !od_imgstore_storing());
+    CHECK(!od_imgstore_begin(0u, 1u, 1u, 0u, 1u, 1u));
+    CHECK(!od_imgstore_erase(0u) && !od_imgstore_erase_all());
+    CHECK(s_non_read_commands == commands && memcmp(before, s_mem, sizeof before) == 0);
+}
+
+static void test_inspection(void)
+{
+    CASE("an erased prefix can coexist with unknown data elsewhere");
+    sim_power_on(64u * 1024u, 0x10u);
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_ERASED_PREFIX);
+    s_mem[4096u] = 0x00u;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_ERASED_PREFIX);
+    CHECK(s_pd);
+
+    CASE("foreign and corrupt superblocks are inspected without mutation");
+    memcpy(s_mem, "OTHR", 4u);
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_FOREIGN);
+    memcpy(s_mem, "IDIS", 4u);
+    s_mem[4] = 2u;
+    s_mem[5] = 0u;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_CORRUPT);
+
+    CASE("unreadable media and unsafe requested geometry never fall through to format");
+    s_read_error_addr = 0u;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_UNREADABLE);
+    s_read_error_addr = UINT32_MAX;
+    s_id[0] = 0xffu;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_UNREADABLE);
+    s_id[0] = 0xefu;
+    check_inspection(GEOM, 0u, OD_IMGSTORE_INSPECT_UNUSABLE_GEOMETRY);
+    check_inspection(GEOM, UINT32_MAX, OD_IMGSTORE_INSPECT_UNUSABLE_GEOMETRY);
+
+    CASE("legacy mount reformats corrupt and unsupported superblocks");
+    unsigned operations = s_ops;
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(s_ops > operations && s_mem[4] == 2u && s_mem[5] == 7u);
+    od_imgstore_unmount();
+    s_mem[4] = 3u;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_UNSUPPORTED_VERSION);
+    operations = s_ops;
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(s_ops > operations && s_mem[4] == 2u && s_mem[5] == 7u);
+
+    CASE("inspection refuses an active mount without touching the NOR route");
+    CHECK(put_image(3u, 11u, PAYLOAD_MAX, 77u, NULL));
+    const unsigned commands = s_non_read_commands;
+    s_log_n = 0u;
+    s_log[0] = '\0';
+    CHECK(od_imgstore_inspect(&PINS, GEOM ^ 1u, 9000u) == OD_IMGSTORE_INSPECT_BUSY);
+    CHECK(s_open && s_log_n == 0u && s_non_read_commands == commands);
+    CHECK(image_is(3u, 11u, PAYLOAD_MAX));
+    od_imgstore_unmount();
+
+    CASE("inspect identity, stride and slot count mismatches independently on populated media");
+    check_inspection(GEOM ^ 1u, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_MISMATCH);
+    check_inspection(GEOM, 9000u, OD_IMGSTORE_INSPECT_MISMATCH);
+    s_mem[5] = 6u;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_MISMATCH);
+    s_mem[5] = 7u;
+    check_inspection(GEOM, PAYLOAD_MAX, OD_IMGSTORE_INSPECT_COMPATIBLE);
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(s_non_read_commands == commands && image_is(3u, 11u, PAYLOAD_MAX));
+    od_imgstore_unmount();
+
+    CASE("legacy mount still initializes a mismatched layout");
+    CHECK(od_imgstore_mount(&PINS, GEOM, 9000u));
+    CHECK(s_non_read_commands > commands && od_imgstore_status()->slot_stride == 12288u);
+    od_imgstore_unmount();
+}
 
 static void test_store_basics(void)
 {
@@ -389,6 +541,50 @@ static void test_store_basics(void)
     CASE("unmounted: everything refuses");
     CHECK(!od_imgstore_slot(0u, &s) && !od_imgstore_erase(0u));
     CHECK(!od_imgstore_begin(0u, 1u, 1u, 0u, 1u, 1u));
+}
+
+static void test_slot_digests(void)
+{
+    const uint8_t frame[] = { 0xA5u, 0x27u };
+    const uint32_t crc = 0x37A3EF38u;
+    uint8_t *const header = &s_mem[OD_NOR_SECTOR_SIZE];
+    od_imgstore_slot_t slot;
+
+    CASE("VALID reports the committed digest");
+    sim_power_on(64u * 1024u, 0x10u);
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    CHECK(od_imgstore_begin(0u, 8u, 2u, 0u, 1u, sizeof frame));
+    CHECK(od_imgstore_write(frame, sizeof frame));
+    CHECK(od_imgstore_finish(NULL));
+    CHECK(od_imgstore_slot(0u, &slot) && slot.state == OD_SLOT_VALID && slot.digest == crc);
+
+    CASE("FREE with digest bytes already programmed");
+    /* A torn header can land magic and digest bits while leaving the state erased. */
+    header[4] = OD_SLOT_FREE;
+    CHECK(od_imgstore_slot(0u, &slot) && slot.state == OD_SLOT_FREE && slot.digest == 0u);
+
+#if OD_IMGSTORE_WRITE_ONCE_HEADER
+    CASE("write-once commit with only one VALID state bit cleared");
+    header[4] = OD_SLOT_WRITING;
+#else
+    CASE("power cut after programming the digest and before programming VALID");
+    CHECK(od_imgstore_begin(0u, 8u, 2u, 0u, 1u, sizeof frame));
+    CHECK(od_imgstore_write(frame, sizeof frame));
+    s_cut_op = (long)s_ops + 1;
+    s_cut_byte = 0u;
+    CHECK(!od_imgstore_finish(NULL) && s_dead);
+    od_imgstore_unmount();
+    s_dead = false;
+    s_cut_op = -1;
+    CHECK(od_imgstore_mount(&PINS, GEOM, PAYLOAD_MAX));
+    const uint8_t digest_bytes[] = { 0x38u, 0xEFu, 0xA3u, 0x37u };
+    CHECK(memcmp(&header[16], digest_bytes, sizeof digest_bytes) == 0);
+#endif
+    CHECK(od_imgstore_slot(0u, &slot) && slot.state == OD_SLOT_WRITING &&
+          slot.digest == UINT32_MAX);
+    uint8_t byte;
+    CHECK(!od_imgstore_read(0u, 0u, &byte, sizeof byte));
+    od_imgstore_unmount();
 }
 
 /* Power cut at every byte of every flash op while overwriting slot 0 (image A) with C; slot 1
@@ -533,13 +729,42 @@ static void test_4byte_alias(void)
     od_imgstore_unmount();
 }
 
+#if OD_IMGSTORE_GROUPS
+#include "imgstore_groups_test.inc"
+#endif
+
+#if OD_HOST_GUARDED_UPLOAD
+#include "guarded_upload_test.inc"
+#endif
+
 int main(void)
 {
     test_nor();
+    test_inspection();
     test_store_basics();
+    test_slot_digests();
     test_power_cut();
     test_reformat_power_cut();
     test_4byte_alias();
+#if OD_IMGSTORE_GROUPS
+    test_groups_layout();
+    test_groups_admission();
+    test_groups_extent_limits();
+    test_groups_write_faults();
+    test_groups_malformed();
+    test_groups_replay();
+#if OD_SLOT_HINT_PERSIST
+    test_group_failure_hints();
+    test_group_selection_status();
+    test_group_evicted_repair();
+    test_group_invalidation_scope();
+#endif
+    test_groups_erase();
+    test_groups_power_cut();
+#endif
+#if OD_HOST_GUARDED_UPLOAD
+    test_guarded_upload();
+#endif
     printf("imgstore_nor (write-once header %d): %u known bugs\n", OD_IMGSTORE_WRITE_ONCE_HEADER,
            fx_xfail_count);
     return OD_CHECK_REPORT_NONEMPTY("imgstore_nor", 100);

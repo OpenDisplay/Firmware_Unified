@@ -82,7 +82,7 @@ void buzzerService(void)
     buzzer_pump();
 }
 
-void buzzerStopForSleep(void)
+void buzzerStopPlayback(void)
 {
     od_buzzer_stop();
     s_buzzer_running = false;

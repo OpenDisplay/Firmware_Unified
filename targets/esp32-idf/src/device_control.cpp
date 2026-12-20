@@ -4,8 +4,10 @@
 #include "structs.h"
 #include "touch_input.h"
 #include "power_latch.h"
+#include "od_sd_esp.h"
 #include "buzzer_control.h"
 #include "od_log.h"
+#include "wake_action.h"
 #include "wake_button.h"
 #include <string.h>
 
@@ -13,6 +15,7 @@ void enterDeepSleep(bool force = false, uint32_t overrideSleepSeconds = 0);
 
 #include <esp_system.h>
 #include "driver/gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_adc.h"
 #include "od_hal_gpio.h"
 #include "od_action.h"
@@ -24,6 +27,7 @@ void enterDeepSleep(bool force = false, uint32_t overrideSleepSeconds = 0);
 #include "wifi_service.h"      // OPENDISPLAY_HAS_WIFI + opendisplay_lan_teardown()
 
 #include "ble_transport.h"
+#include "link_owner.h"
 
 extern uint8_t rebootFlag;
 extern struct od_config globalConfig;
@@ -75,17 +79,14 @@ static void pollConfiguredPowerOffButtons() {
             s_pwrOffStartMs[i] = od_hal_uptime_ms();
             continue;
         }
-        if (!s_pwrOffDone[i] && od_hal_uptime_ms() - s_pwrOffStartMs[i] >= btn->power_off_hold_ms) {
+        if (!s_pwrOffDone[i] && od_hal_uptime_ms() - s_pwrOffStartMs[i] >= btn->power_off_hold_ms &&
+            !powerLatchClaimReserved() && od_sd_esp_quiesce()) {
             s_pwrOffDone[i] = true;
             passiveBuzzerPowerOffAlert();
             powerLatchTriggerOff();
         }
     }
 }
-
-// BinaryInputs.input_type wire values (see structs.h for the full contract).
-// 2 is reserved for switches (host-side feature); the ADC ladder uses 3.
-#define BINARY_INPUT_TYPE_ADC_LADDER 3
 
 // --- ADC resistor-ladder buttons (e.g. XTEINK X4) -------------------------
 // Several buttons share one ADC pin via a resistor ladder, distinguished by
@@ -147,7 +148,7 @@ static int classifyAdcLadder(int adc, const AdcLadder* l) {
 }
 
 static void registerAdcLadder(const struct BinaryInputs* input) {
-    if (adcLadderCount >= MAX_ADC_LADDERS) return;
+    if (adcLadderCount >= MAX_ADC_LADDERS || !od_esp_gpio_in_range(input->input_pin_1)) return;
     uint8_t n = input->reserved[0];                        // num_buttons
     if (n == 0 || n > MAX_LADDER_BUTTONS) {
         od_log_warn("ADC ladder: count %u out of range 1..%u on pin %u, skipping",
@@ -232,7 +233,10 @@ static void pollAdcButtons() {
         uint8_t data = (uint8_t)((l->last_button_id & 0x07) |
                                  ((l->press_count & 0x0F) << 3) |
                                  ((state & 0x01) << 7));
-        if (l->byte_index < 11) dynamicreturndata[l->byte_index] = data;
+        if (l->byte_index < 11) {
+            dynamicreturndata[l->byte_index] = data;
+            WakeActions::noteInput();
+        }
         if (state != 0u) od_adv_app_boost();   // before the publish, which picks the interval
         updatemsdata();
         if (state != 0u) buttonPressFeedback(l->last_button_id);
@@ -382,14 +386,6 @@ od_cmd_result_t handleLedActivate(const od_cmd_ctx_t *ctx, uint8_t* data, uint16
     return OD_CMD_OK;
 }
 
-void ledStopForSleep(void) {
-    // Sleep API, not teardown -- see buzzerStopForSleep(). The observable result is the same as
-    // the client having sent LED_STOP.
-    (void)od_led_stop(0, false);
-    s_led_running = false;
-    activeLedInstance = 0xFF;
-}
-
 od_cmd_result_t handleLedStop(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len) {
     const bool instance_given = (len >= 1);
     const uint8_t instance = instance_given ? data[0] : 0u;
@@ -503,15 +499,12 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     dynamicreturndata[btn->byte_index] = (uint8_t)((btn->button_id & 0x07u) |
                                                    ((btn->press_count & 0x0Fu) << 3) |
                                                    ((btn->current_state & 0x01u) << 7));
+    WakeActions::noteInput();
     od_adv_app_boost();
     updatemsdata();
 }
 
-void buttonWakeDeliverSyntheticClick(void) {
-    const int idx = wakeButtonFindIndex();
-    if (idx < 0) {
-        return;
-    }
+void buttonWakeDeliverSyntheticClick(int idx) {
     ButtonState* btn = &buttonStates[idx];
     btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
@@ -634,7 +627,7 @@ void initButtons() {
                 continue;
             }
             uint8_t pin = *instancePins[pinIdx];
-            if (pin == 0xFF) continue;
+            if (!od_esp_gpio_in_range(pin)) continue;
             if (touch_input_gpio_is_touch_int(pin)) {
                 od_log_debug("Button: skip pin %u (reserved for GT911 INT)", pin);
                 continue;
@@ -732,8 +725,10 @@ extern "C" bool od_claim_app_hold_blank(void) {
     return od_sec2_app_display_busy() || s_led_running || buzzerActive();
 }
 
-extern "C" bool od_claim_app_link_open(void) {
-    return ble.isConnected();
+extern "C" uint32_t od_claim_app_link_id(bool verify) {
+    (void)verify;
+    const auto owner = linkOwnerId();
+    return owner.who == OWNER_BLE && ble.instanceLive(owner.handle, owner.epoch) ? owner.epoch : 0u;
 }
 
 void enterDFUMode() {
@@ -793,6 +788,12 @@ od_cmd_result_t handleDeepSleepCommand(const od_cmd_ctx_t *ctx, const uint8_t* p
         od_log_warn("0x%04X extended form rejected: first %u s, cycle %u s, persist %u",
                     CMD_DEEP_SLEEP, (unsigned)req.first_s, (unsigned)req.cycle_s, (unsigned)req.persist);
         return deepSleepNack(ctx, parseErr);
+    }
+    if (claimBlocksDeepSleep()) {
+        // Match the SEC2 restoration refusal before accepting a cycle or a one-shot sleep.
+        const uint8_t busy[] = {RESP_NACK, RESP_DEEP_SLEEP, OD_SEC_ERR_BUSY};
+        (void)od_cmd_reply_refusal(ctx, busy, sizeof busy);
+        return OD_CMD_NACK;
     }
     if (!req.extended) {
         /* No reply on success, deliberately: the device enters deep sleep and the link drops.

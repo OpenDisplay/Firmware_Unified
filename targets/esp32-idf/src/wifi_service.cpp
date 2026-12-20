@@ -8,6 +8,7 @@
 #include "od_cmd.h"
 #include "encryption.h"   // getChipIdHex(), getAuthDeviceIdBytes(), OD_CHIP_ID_HEX_LEN
 #include "od_sec2.h"
+#include "od_protocol_impl.h"
 #include "structs.h"
 #include "od_log.h"
 #include "ble_transport.h"
@@ -798,6 +799,9 @@ static void restartLanService(void) {
     snprintf(idhex, sizeof(idhex), "%02x%02x%02x%02x", did[0], did[1], did[2], did[3]);
     const char* mac = advertisedBleMacLower();
     const char* tls = (od_sec2_state() == OD_SEC2_CLAIMED) ? "1" : "0";
+    char pv[8];
+    snprintf(pv, sizeof(pv), "%u.%u", (unsigned)OD_IMPLEMENTED_PROTOCOL_MAJOR,
+             (unsigned)OD_IMPLEMENTED_PROTOCOL_MINOR);
 
     // Value pointers need only outlive the call -- the component copies both key and
     // value into its own record storage.
@@ -807,7 +811,7 @@ static void restartLanService(void) {
         { "fw",  fw     },   // RECOMMENDED
         { "cm",  cm     },   // RECOMMENDED
         { "id",  idhex  },   // OPTIONAL
-        { "pv",  OD_PROTOCOL_VERSION_STR },  // OPTIONAL
+        { "pv",  pv     },   // OPTIONAL, the revision READ_IDENT reports
     };
     err = mdns_service_add(NULL, OD_MDNS_SERVICE, OD_MDNS_PROTO, port,
                            txt, sizeof(txt) / sizeof(txt[0]));
@@ -1375,7 +1379,18 @@ void initWiFi(bool waitForConnection) {
     }
 }
 
+// Invalidate the one LAN parser and its privileges locally. Socket teardown
+// may wait on a peer, so keep it out of the ownership transition.
+static bool s_revoked;
+void wifiLanRevoke(void) {
+    wifiServerConnected = false;
+    tcpReceiveBufferPos = 0;
+    s_lanEpoch = 0;
+    s_revoked = true;
+}
+
 void wifiLanDropOwnedSocket(void) {
+    s_revoked = false;
     // The LAN arm of abortToKnownState()'s step 10. It exists as its own seam
     // because tlsCloseSession() is file-static, so session_guard.cpp cannot reach
     // the pieces directly.
@@ -1475,6 +1490,10 @@ static int lanReadIntoBuffer(void) {
 }
 
 void wifiLanReapClosedSession(void) {
+    if (s_revoked) {
+        wifiLanDropOwnedSocket();
+        return;
+    }
     // Notice a peer-closed socket EARLY in the pass, so the deferred cleanup that
     // this raises releases the token before handleWiFiServer()'s accept runs later
     // in the same pass. See the call site in loop() for why "early" is the whole
@@ -1584,6 +1603,7 @@ static bool lanFrameBuffered(void) {
 }
 
 void handleWiFiServer() {
+    if (s_revoked) return;
     // Execute a queued roam (RSSI dropped below OD_LAN_ROAM_RSSI_THRESHOLD) before any
     // other work; it self-gates on idle, so this is a no-op mid-transfer.
     serviceLanRoam();

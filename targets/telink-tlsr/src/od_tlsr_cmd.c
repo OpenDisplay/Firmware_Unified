@@ -2,6 +2,7 @@
  * od_tlsr_store.c behind od_hal_nvs; parsing, framing and the SEC2 policy are shared/core. */
 #include "od_tlsr_ble.h"
 #include "od_tlsr_ota.h"
+#include "od_tlsr_store.h"
 #include "od_tlsr_target.h"
 
 #include "od_cfg_index.h"
@@ -12,12 +13,14 @@
 #include "od_config_asm.h"
 #include "od_config_read.h"
 #include "od_config_store.h"
+#include "od_display.h"
 #include "od_hal_reset.h"
 #include "od_ident_app.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_span.h"
 #include "od_txq.h"
+#include "od_xfer.h"
 #include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
@@ -44,12 +47,20 @@ bool od_tlsr_config_load(void)
 
     od_config_reset(&s_cfg);
     s_cfg_loaded = false;
-    if (od_config_store_init() != OD_CONFIG_STORE_OK ||
-        od_config_store_load(s_work.assembler.buffer, &len) != OD_CONFIG_STORE_OK) {
+    enum od_config_store_result rc = od_config_store_init();
+    if (rc == OD_CONFIG_STORE_OK) rc = od_config_store_load(s_work.assembler.buffer, &len);
+    if (rc != OD_CONFIG_STORE_OK) {
+#if OD_CAP_BLE_CLAIM
+        /* Only established absence permits a reset without checking NO_RESET_PATTERN. */
+        if (rc != OD_CONFIG_STORE_EMPTY) od_tlsr_store_block_reset();
+#endif
         return false;
     }
     s_cfg_loaded = od_config_parse(&s_cfg, od_span_make(s_work.assembler.buffer, len), &report) ==
                    OD_CFG_TLV_OK;
+#if OD_CAP_BLE_CLAIM
+    if (!s_cfg_loaded) od_tlsr_store_block_reset();
+#endif
     od_config_asm_reset(&s_work.assembler);
     return s_cfg_loaded;
 }
@@ -119,6 +130,12 @@ static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t resp, uint8_t err)
     return OD_CMD_NACK;
 }
 
+static bool config_busy(void)
+{
+    /* A pending boot screen reads the config when it draws. */
+    return od_xfer_owns_hardware() || od_display_active();
+}
+
 static bool save_config(const uint8_t *data, uint32_t len)
 {
     enum od_config_store_result rc;
@@ -138,6 +155,9 @@ static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
     uint8_t ok[] = { RESP_ACK, response, 0u, 0u };
     od_txq_status_t qrc;
 
+    if (config_busy()) {
+        return nack(ctx, response, OD_ERR_CONFIG_WRITE_BUSY);
+    }
     if (!save_config(data, len)) {
         return nack(ctx, response, od_config_store_save_error());
     }
@@ -278,6 +298,9 @@ od_cmd_result_t od_cmd_app_config_clear(const od_cmd_ctx_t *ctx, od_span_t body)
     od_txq_status_t qrc;
 
     (void)body;
+    if (config_busy()) {
+        return nack(ctx, RESP_CONFIG_CLEAR, OD_ERR_CONFIG_WRITE_BUSY);
+    }
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return nack(ctx, RESP_CONFIG_CLEAR, 0u);
     }

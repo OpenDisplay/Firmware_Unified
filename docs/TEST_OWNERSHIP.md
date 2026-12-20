@@ -16,8 +16,8 @@ mechanism behind MIGRATION.md § "Verification bar per subsystem" Gate 1.
 
 **Option A. `Firmware_Unified` owns every test artifact — the C unit tests, the fuzz harnesses,
 *and* the shared wire-vector corpus — in `tests/` at the repo root. The corpus is never copied
-anywhere. `py-opendisplay` participates by being *pulled in* as a pinned PyPI dependency of a CI
-job that runs here, not by hosting anything.**
+anywhere. `py-opendisplay` participates by being *pulled in* as a pinned PyPI dependency of the
+local `tools/check.sh` replay here, not by hosting anything.**
 
 The corpus has exactly one copy, in this repo. The second implementation of the wire protocol is
 brought to it (`pip install py-opendisplay==7.14.0`), rather than the corpus being pushed out to
@@ -29,7 +29,7 @@ this project does not own** and **zero new copies to drift**.
 |---|---|---|---|
 | Wire-vector corpus (`tests/vectors/*.json`) | `Firmware_Unified` | both runners below | firmware |
 | C unit tests for `shared/core` | `Firmware_Unified/tests/host/` | CTest | firmware |
-| libFuzzer harnesses (config TLV, frame dispatch) | `Firmware_Unified/tests/fuzz/` | clang + CI | firmware |
+| libFuzzer harnesses (config TLV, frame dispatch) | `Firmware_Unified/tests/fuzz/` | clang + `tools/check.sh` | firmware |
 | Corpus replay against the Python host | `Firmware_Unified/tests/host/replay_vectors.py` | pytest-free script, pinned `py-opendisplay` from PyPI | firmware |
 | Capability-permutation builds, `.bss` ceilings, `_Static_assert`s | `Firmware_Unified/tests/` | CTest + CI matrix | firmware |
 | `py-opendisplay`'s own 811 unit tests | `py-opendisplay` — **untouched** | its existing `test.yml` | @g4bri3lDev |
@@ -228,7 +228,7 @@ Host compile flags: `-std=c99 -Wall -Wextra -Werror`, under **both gcc and clang
 
 | | Tool | Where | Cost |
 |---|---|---|---|
-| C parsers (config TLV, dispatch) | clang libFuzzer + ASan + UBSan | `Firmware_Unified` CI | 60 s/harness/PR + nightly 15 min |
+| C parsers (config TLV, dispatch) | clang libFuzzer + ASan + UBSan | `Firmware_Unified`, local `tools/check.sh` | 60 s/harness per run (`--fuzz-time`) |
 | Python parser | `hypothesis` — already a declared dep, currently unused | `py-opendisplay`, if its maintainer wants it | not ours |
 | — | atheris | **nowhere** | — |
 
@@ -247,8 +247,8 @@ was closed 2026-07-25 — GPL-3.0, README § License). Revisit after the first t
 
 The arrangement puts every failure in the repo of the person who caused it:
 
-- A `shared/core` change that breaks a vector → red in `Firmware_Unified`, on the firmware
-  author's PR, next to the diff that caused it.
+- A `shared/core` change that breaks a vector → red in `Firmware_Unified`'s `tools/check.sh`,
+  run locally by the firmware author before the PR, next to the diff that caused it.
 - A `py-opendisplay` change that breaks the contract → *not* caught on their PR, because the
   runner pins a version. Caught by a **scheduled nightly job here** that runs the corpus against
   the latest PyPI release and opens an issue in this repo. Detection is ≤24 h late and lands on
@@ -352,7 +352,7 @@ running it.
 
 Costs:
 
-- One CI workflow with a Python step in a firmware repo, and a `py-opendisplay` version pin to
+- A Python step in this firmware repo's local `tools/check.sh`, and a `py-opendisplay` version pin to
   bump periodically. Small, and it is the price of the dual-stack check existing at all.
 - Transcribing vectors out of `py-opendisplay`'s inline byte literals is manual, one subsystem
   at a time. Budget it as part of each `shared/core` promotion, not as one bulk task.

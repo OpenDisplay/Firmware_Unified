@@ -6,11 +6,15 @@
 // (the shim was a demolition schedule, not a portability layer), and it
 // names no vendor header at all. That matters beyond the ratchet: this file is a shared/core
 // candidate, and shared/ may call od_hal_* but not esp_* or freertos/*.
+#include "od_flash_app.h"
 #include "od_spi_raw_app.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 
 #include "session_guard.h"
+#if OD_CAP_STORE_INVENTORY
+#include "od_store_inventory_app.h"
+#endif
 
 #include "od_config_read.h"
 #include "od_txq.h"
@@ -83,29 +87,20 @@ bool bleDropAndWait(uint16_t handle, uint16_t epoch) {
 }
 
 
-void abortToKnownState(const char* reason, bool dropLink, LinkId ownerId) {
-    // 1. Log first, one line, so a teardown is always attributable even if a later
-    //    step wedges.
-    od_log_info("[abort] %s (dropLink=%d owner=%u/h%u/e%u)", reason ? reason : "?",
-                dropLink ? 1 : 0, (unsigned)ownerId.who, (unsigned)ownerId.handle,
-                (unsigned)ownerId.epoch);
-
-    // 2. Optional client NACK -- deliberately NOT implemented, and the plan's step
-    //    list should be read with this note. It is specified as "skip when
-    //    dropLink", and every caller either drops the link or is called because the
-    //    link is ALREADY gone (disconnect cleanup) or about to be (deep sleep). So
-    //    no caller is in a position to deliver one, and adding a NACK nobody can
-    //    receive would only add a failure mode. Revisit only if a future caller
-    //    aborts a session while intending to keep the link up.
-    //
-    //    Note the asymmetry with Phase 4's auth-abuse drop, which must DELIVER its
-    //    final FE -- it runs its own bounded TX barrier BEFORE calling this, rather
-    //    than asking the abort to hold the link open. Two contradictory jobs in one
-    //    routine is what that split avoids.
-
+static void resetLocalSession(LinkId ownerId, bool revoke) {
     // 3. Config chunked upload -- previously had no reset function at all, only
     //    open-coded inline assignments, so no teardown or watchdog touched it.
     resetChunkedWriteState();
+    const uint32_t tag = linkIdWord(ownerId);
+    if (ownerId.who == OWNER_BLE) {
+        const od_reply_t reply = {OD_ORIGIN_BLE, tag};
+        od_cmd_flash_clear_arm(&reply);
+    } else if (ownerId.who == OWNER_LAN) {
+        const od_reply_t plain = {OD_ORIGIN_LAN_PLAIN, tag};
+        const od_reply_t tls = {OD_ORIGIN_LAN_TLS, tag};
+        od_cmd_flash_clear_arm(&plain);
+        od_cmd_flash_clear_arm(&tls);
+    }
 
     // 4. Touch: assert the suspend counter reaches 0 even when teardown bypasses the ordinary
     //    completion path, so a partial-path teardown cannot leave touch suspended forever.
@@ -139,10 +134,55 @@ void abortToKnownState(const char* reason, bool dropLink, LinkId ownerId) {
     //    RX is NOT in it, deliberately: od_core_reset() cannot own a ring whose producer differs
     //    per target, and this target's connection policy has stricter ordering around its own --
     //    hence step 6 above, where the drop count is also worth reporting.
-    od_core_reset();
+    if (revoke) {
+        // FINISH retains private session keys and proof until durable handoff.
+        od_core_revoke_producers();
+#if OD_CAP_STORE_INVENTORY
+        od_store_inventory_invalidate_bindings();
+#endif
+    } else {
+        od_core_reset();
+    }
     // A raw SPI session is not a transfer, so od_core_reset() does not end it. The protocol
     // says a disconnect force-closes it.
     opendisplay_display_spi_raw_close();
+
+}
+
+#if OD_CAP_BLE_CLAIM
+extern "C" void od_claim_app_revoke(void) {
+    const LinkId owner = linkOwnerId();
+    resetLocalSession(owner, true);
+#ifdef OPENDISPLAY_HAS_WIFI
+    if (owner.who == OWNER_LAN) {
+        wifiLanRevoke();
+        linkRelease(owner);
+    }
+#endif
+}
+#endif
+
+void abortToKnownState(const char* reason, bool dropLink, LinkId ownerId) {
+    // 1. Log first, one line, so a teardown is always attributable even if a later
+    //    step wedges.
+    od_log_info("[abort] %s (dropLink=%d owner=%u/h%u/e%u)", reason ? reason : "?",
+                dropLink ? 1 : 0, (unsigned)ownerId.who, (unsigned)ownerId.handle,
+                (unsigned)ownerId.epoch);
+
+    // 2. Optional client NACK -- deliberately NOT implemented, and the plan's step
+    //    list should be read with this note. It is specified as "skip when
+    //    dropLink", and every caller either drops the link or is called because the
+    //    link is ALREADY gone (disconnect cleanup) or about to be (deep sleep). So
+    //    no caller is in a position to deliver one, and adding a NACK nobody can
+    //    receive would only add a failure mode. Revisit only if a future caller
+    //    aborts a session while intending to keep the link up.
+    //
+    //    Note the asymmetry with Phase 4's auth-abuse drop, which must DELIVER its
+    //    final FE -- it runs its own bounded TX barrier BEFORE calling this, rather
+    //    than asking the abort to hold the link open. Two contradictory jobs in one
+    //    routine is what that split avoids.
+
+    resetLocalSession(ownerId, false);
 
     // 8. The drop, dispatched on the OWNER'S TRANSPORT. This routine is not
     //     BLE-only: the transfer watchdog that calls it is origin-agnostic, so

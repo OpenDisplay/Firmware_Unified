@@ -187,3 +187,35 @@ SDKs. It keeps its own licence:
 A release ships `LICENSE` and `tools/release/NOTICE.md`, the short notice for what the images
 contain; keep the two in step when a vendored tree is added or dropped. Notices for the SDK components are in the SDK sources
 at the pinned versions (docs/TOOLCHAINS.md).
+
+## BearSSL
+
+Thomas Pornin, [BearSSL 0.6](https://www.bearssl.org/bearssl-0.6.tar.gz),
+[MIT licence](bearssl/LICENSE.txt). Archive SHA-256
+`6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`.
+
+The isolated claim tests use the P-256 m31, SHA-256, HMAC, HKDF and required
+codec sources. Trailing whitespace was stripped.
+The matching `src/config.h`, `src/inner.h`
+and complete `inc/` are required because the internal header includes the public umbrella
+header. No TLS implementation or alternative curve backend is included.
+
+Local stack patch. `inc/bearssl_kdf.h` and `src/kdf/hkdf.c` keep both HMAC
+contexts and temporary digests in the caller's HKDF context. Rebuild all
+users together because the context size differs from upstream.
+`src/mac/hmac.c` feeds padded keys in chunks of at most 64 bytes.
+
+Local erasure patch. `src/inner.h` and `src/codec/ccopy.c` provide a volatile
+byte wipe for local objects. `mac/hmac.c`, `kdf/hkdf.c`, `hash/sha2small.c`
+and `ec/ec_p256_m31.c` clear their stack buffers, local contexts and point
+temporaries after use. The caller still clears its own contexts and outputs.
+This does not guarantee erasure of registers or compiler-generated spills.
+
+---
+
+## p256-m
+
+Telink SEC2 key agreement uses [p256-m](https://github.com/mpg/p256-m) at
+`01dc850f1dacecfcf2ee462600f2a414857b35ac` under **Apache-2.0** from the upstream
+Apache-2.0 OR GPL-2.0-or-later dual licence. Kept only the unmodified `p256-m.c`,
+`p256-m.h` and `apache-2.0.txt`.

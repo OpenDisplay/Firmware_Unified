@@ -1,12 +1,16 @@
+#include "od_action.h"
 #include "od_claim_mode.h"
 #include "display_service.h"
 #include "od_cmd_reply.h"
 
+#include <algorithm>
 #include <stdio.h>
 #include <string.h>
 #include "od_hal_i2c.h"
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
+#include "od_data_bus_esp.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_hal_adc.h"
@@ -26,16 +30,30 @@
 #include "link_owner.h"
 #include "session_guard.h"
 #include "od_sec2.h"
+#include "od_sec2_trace.h"
 #include "touch_input.h"
 #include "od_zlib_pump.h"
+#include "od_flash_app.h"
+#include "od_spi_raw_app.h"
+#include "od_store.h"
+#include "od_store_display.h"
+#include "od_store_esp.h"
+#include "od_store_write.h"
+#include "od_store_qualified_esp.h"
+#include "od_store_inventory_app.h"
+#include "od_slideshow.h"
+#include "esp_heap_caps.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "od_display.h"
 #include "od_drive_app.h"
 #include "od_controller_esp.h"
 #include "od_display_esp.h"
+#include "od_epd.h"
+#include "od_epd_cfg.h"
 #include "od_epd_esp.h"
 #include "display_native.h"
+#include "wake_action.h"
 
 #include "wifi_service.h"
 
@@ -90,6 +108,19 @@ void flashLed(uint8_t color, uint8_t brightness);
 static const uint32_t TRANSFER_WATCHDOG_MS = 900000UL;   // 15 min (upload + refresh window)
 
 void checkTransferTimeouts(void) {
+    const uint32_t now = od_hal_uptime_ms();
+    if (od_store_esp_upload_lost(now)) {
+        od_log_warn("SD card removed during upload");
+#if OD_CAP_STORE_WRITE
+        // A bound qualified upload is ended, never replaced: its release must not clean up.
+        if (od_store_write_active()) {
+            od_store_write_invalidate(OD_STORE_ID_NONE, 0u);
+            return;
+        }
+#endif
+        od_xfer_replace_active();
+        return;
+    }
     // No "&& startTime > 0" sentinel on either watchdog: each START sets the active
     // flag and its od_hal_uptime_ms() stamp in straight-line setup with no return between, so
     // the flag already implies a valid stamp. Zero is a legitimate stamp -- treating
@@ -128,7 +159,7 @@ void checkTransferTimeouts(void) {
         (lanOwnsTransfer && owner.who == OWNER_LAN) ||
         (!lanOwnsTransfer && owner.who == OWNER_BLE);
 
-    if (od_xfer_report_timeout(od_hal_uptime_ms(), TRANSFER_WATCHDOG_MS)) {
+    if (od_xfer_report_timeout(now, TRANSFER_WATCHDOG_MS)) {
         abortToKnownState("shared transfer watchdog", dropOwnersLink, owner);
         return;
     }
@@ -239,12 +270,6 @@ static bool wireBeginForOpenDisplay(int sda, int scl, uint32_t hz) {
     return false;
 }
 
-// Usable as an I2C bus, asked of a RECORD rather than a position: whether a bus can be driven is
-// a property of its pins, and which bus a device meant is od_config_data_bus()'s question.
-static bool dataBusUsable(const struct DataBus& bus) {
-    return bus.bus_type == 0x01 && bus.pin_1 != 0xFF && bus.pin_2 != 0xFF;
-}
-
 // The first usable I2C record, or nullptr. For consumers that want "whichever bus exists" rather
 // than a particular one -- the panel's own bring-up, which no config field names.
 static const struct DataBus* firstUsableI2cBus(void) {
@@ -347,7 +372,7 @@ void initDataBuses(){
         struct DataBus* bus = &globalConfig.data_buses[i];
         if(bus->bus_type == 0x01){ // I2C bus
             od_log_info("Initializing I2C bus %u (instance %u)", i, bus->instance_number);
-            if(bus->pin_1 == 0xFF || bus->pin_2 == 0xFF){
+            if (!dataBusUsable(*bus)) {
                 od_log_error("Invalid I2C pins for bus %u (SCL=%u, SDA=%u)", i, bus->pin_1, bus->pin_2);
                 continue;
             }
@@ -506,9 +531,9 @@ void initSensors(){
 static uint8_t s_axp2101_bus_id = 0xFF;
 
 void initAXP2101(uint8_t busId){
-    od_hal_gpio_config_output(21, false);
-    od_hal_delay_ms(100);
-    od_hal_gpio_write(21, true);
+    od_hal_gpio_config_output(kAxp2101EnablePin, false);
+    od_epd_esp_delay_ms(100u);
+    od_hal_gpio_write(kAxp2101EnablePin, true);
     od_log_info("=== Initializing AXP2101 PMIC ===");
     // Resolved the same way initOrRestoreWireForBus() resolves it, or these prechecks can pass
     // on one record while the call below selects another (DIVERGENCE_MATRIX 14).
@@ -887,7 +912,10 @@ void initDisplay(){
             od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
             return;
         }
-        displayRailAcquire();
+        if (!displayRailAcquire()) {
+            od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
+            return;
+        }
         od_log_info("Display: built-in driver, %d bpp", bitsPerPixel);
         native_epaper_begin();
         if (native_init_failed()) {
@@ -922,6 +950,15 @@ void initDisplay(){
     od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
 }
 
+void displayServiceDeferredStartup(bool &pending)
+{
+    if (pending && !od_claim_mode_defer_boot_screen() && !od_store_storing()) {
+        OD_SEC2_TRACE("deferred NORMAL boot screen now due");
+        pending = false;
+        initDisplay();
+    }
+}
+
 /* Bits per pixel the boot renderer draws for the built-in drivers' framebuffers. */
 int displayBootBitsPerPixel(uint8_t colorScheme) {
     if (colorScheme == OD_COLOR_SCHEME_GRAY8) return 0;
@@ -947,9 +984,9 @@ static float readBatteryVoltageUncached() {
     if (pmicV >= 0.0f) {
         return pmicV;
     }
-    if (globalConfig.power_option.battery_sense_pin == 0xFF) return -1.0;
     uint8_t sensePin = globalConfig.power_option.battery_sense_pin;
     uint8_t enablePin = globalConfig.power_option.battery_sense_enable_pin;
+    if (!od_esp_gpio_in_range(sensePin)) return -1.0;
     uint16_t scalingFactor = globalConfig.power_option.voltage_scaling_factor;
     if (scalingFactor == 0) return -1.0;
     // voltage_scaling_factor >= kRatioFactorMin is the divider ratio x1000 (a 2:1 divider is
@@ -1120,6 +1157,18 @@ struct NativeXferState {
 };
 
 static NativeXferState nativeXfer = {};
+static int pendingSlot = -1;
+
+static bool displayHardwareBusy(void) {
+    return od_xfer_owns_hardware() || od_store_storing() || od_display_active() ||
+           nativeXfer.mode != NATIVE_XFER_IDLE || opendisplay_display_spi_raw_is_open() ||
+           epdRefreshInProgress;
+}
+
+bool displayConfigBusy(void) {
+    // A deferred boot draw reads the config when it runs.
+    return displayHardwareBusy() || displaySlotPending();
+}
 
 /* A GRAY16-flagged controller takes a FastEPD 4-bpp framebuffer whatever the scheme says. */
 static od_color_status_t nativeGeometry(const struct DisplayConfig& d, od_color_geometry_t* geometry) {
@@ -1142,7 +1191,30 @@ static od_color_status_t nativeGeometry(const struct DisplayConfig& d, od_color_
     return od_color_display_geometry(&d, d.color_scheme, geometry);
 }
 
+static bool fullGeometry(od_color_geometry_t *geometry) {
+    if (!globalConfig.loaded || globalConfig.display_count == 0u) return false;
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    if (d.color_scheme == OD_COLOR_SCHEME_GRAY8) return false;
+    const auto status = displayUsesNativeDriver() ? nativeGeometry(d, geometry)
+                                                 : od_color_display_geometry(&d, d.color_scheme, geometry);
+    return status == OD_COLOR_OK;
+}
+
+void displayReloadStore(bool retained) {
+    od_color_geometry_t geometry;
+    const uint32_t size = fullGeometry(&geometry) ? geometry.total_bytes : 0u;
+    od_store_esp_reload(globalConfig, size, retained);
+}
+
 void displayXferClear(bool forceOff) {
+#if OD_CAP_STORE_WRITE
+    // A bound qualified upload holds no panel state; its lease releases the medium.
+    if (od_store_write_active()) return;
+#endif
+    if (od_store_storing()) {
+        od_store_abort();
+        return;
+    }
     bool nativeActive = false;
     nativeActive = nativeXfer.mode != NATIVE_XFER_IDLE;
     memset(&nativeXfer, 0, sizeof(nativeXfer));
@@ -1159,11 +1231,15 @@ void displayXferClear(bool forceOff) {
 
 extern "C" void od_xfer_app_prepare_start(void) {
     bool busy = od_display_active();
-    busy = busy || nativeXfer.mode != NATIVE_XFER_IDLE;
+    busy = busy || nativeXfer.mode != NATIVE_XFER_IDLE || od_store_storing();
     if (busy) displayXferClear(false);
 }
 
+#if OD_CAP_PANEL_CANDIDATES
+static bool panel_info(od_xfer_panel_info_t *out, bool for_partial) {
+#else
 extern "C" bool od_xfer_app_panel_info(od_xfer_panel_info_t *out) {
+#endif
     if (out == nullptr || globalConfig.display_count == 0) return false;
     const struct DisplayConfig& d = globalConfig.displays[0];
     memset(out, 0, sizeof(*out));
@@ -1180,11 +1256,26 @@ extern "C" bool od_xfer_app_panel_info(od_xfer_panel_info_t *out) {
     const bool geometryOk = od_color_display_geometry(&d, d.color_scheme, &out->geometry) == OD_COLOR_OK;
     if (!geometryOk && !out->needs_migration) return false;
     /* Partial needs a "partial" mode to drive it, whatever 0x20 claims. */
-    out->partial_enabled = !out->needs_migration && od_display_partial_available();
+    out->partial_enabled = !out->needs_migration &&
+#if OD_CAP_PANEL_CANDIDATES
+        (for_partial ? od_display_partial_available_for_drive() : od_display_partial_available());
+#else
+        od_display_partial_available();
+#endif
     /* The drive stream walks a split frame by the sequence's IMAGE_SLICE markers, one CS each. */
     out->split_halves_ok = true;
     return true;
 }
+
+#if OD_CAP_PANEL_CANDIDATES
+extern "C" bool od_xfer_app_panel_info(od_xfer_panel_info_t *out) {
+    return panel_info(out, false);
+}
+
+extern "C" bool od_xfer_app_panel_info_for_partial(od_xfer_panel_info_t *out) {
+    return panel_info(out, true);
+}
+#endif
 
 static bool displayStarted(od_display_rc_t rc, const char *what) {
     if (rc != OD_DISPLAY_OK) {
@@ -1211,14 +1302,35 @@ static bool nativeStarted(const char *what) {
     return false;
 }
 
+extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t *geometry,
+                             bool was_protected) {
+    if (!globalConfig.loaded || globalConfig.display_count == 0u ||
+        opendisplay_display_spi_raw_is_open() || epdRefreshInProgress) {
+        return false;
+    }
+    // The SD driver powers down the panel before taking the shared bus.
+    const struct DisplayConfig &d = globalConfig.displays[0];
+#if OD_STORE_LEGACY_OWNER
+    return od_store_esp_begin_legacy(slot, d.pixel_width, d.pixel_height, d.color_scheme,
+                                     geometry->total_bytes, was_protected);
+#else
+    (void)was_protected;
+    return od_store_begin(slot, d.pixel_width, d.pixel_height, d.color_scheme, 1u,
+                          geometry->total_bytes);
+#endif
+}
+
 extern "C" bool od_xfer_app_begin_full(const od_color_geometry_t *geometry) {
     if (geometry == nullptr || geometry->total_bytes == 0u) return false;
     touchSuspendForUpload();
     if (displayUsesNativeDriver()) {
+        if (!displayRailAcquire()) {
+            touchResumeAfterUpload();
+            return false;
+        }
         nativeXfer.mode = NATIVE_XFER_FULL;
         nativeXfer.total_bytes = geometry->total_bytes;
         native_prepare_hardware();
-        displayRailAcquire();
         native_direct_write_reset();
         return nativeStarted("full upload");
     }
@@ -1230,13 +1342,16 @@ extern "C" bool od_xfer_app_begin_partial(uint16_t x, uint16_t y, uint16_t width
     if (planeBytes == 0u) return false;
     touchSuspendForUpload();
     if (displayUsesNativeDriver()) {
+        if (!displayRailAcquire()) {
+            touchResumeAfterUpload();
+            return false;
+        }
         nativeXfer.mode = NATIVE_XFER_PARTIAL;
         nativeXfer.total_bytes = planeBytes * 2u;
         nativeXfer.x = x;
         nativeXfer.y = y;
         nativeXfer.width = width;
         nativeXfer.height = height;
-        displayRailAcquire();
         if (!native_partial_prepare(x, y, width, height)) {
             od_log_error("display: partial refused, built-in driver not ready");
             memset(&nativeXfer, 0, sizeof(nativeXfer));
@@ -1268,11 +1383,14 @@ extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint
                                           const od_drive_rect_t *rect) {
     if (frame == nullptr || frame->total_bytes == 0u) return false;
     touchSuspendForUpload();
+    if (!displayRailAcquire()) {
+        touchResumeAfterUpload();
+        return false;
+    }
     nativeXfer.mode = NATIVE_XFER_DRIVE;
     nativeXfer.total_bytes = frame->total_bytes;
     nativeXfer.waveform = waveform;
     nativeXfer.clear = clear;
-    displayRailAcquire();
     nativeXfer.x = nativeXfer.y = nativeXfer.width = nativeXfer.height = 0u;
     if (rect != nullptr) {
         nativeXfer.x = rect->x;
@@ -1292,18 +1410,32 @@ extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint
 
 extern "C" uint32_t od_xfer_app_write(uint32_t streamOffset, od_span_t data) {
     if (!od_span_valid(data) || data.n == 0u || data.n > UINT32_MAX) return 0u;
+    if (od_store_storing()) {
+        return od_store_write(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+    }
     if (nativeXfer.mode != NATIVE_XFER_IDLE) {
         if (streamOffset > nativeXfer.total_bytes ||
             data.n > nativeXfer.total_bytes - streamOffset) {
             return 0u;
         }
         if (nativeXfer.mode == NATIVE_XFER_FULL || nativeXfer.mode == NATIVE_XFER_DRIVE) {
-            return native_direct_write_chunk(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
+            const bool accepted = native_direct_write_chunk(data.p, (uint32_t)data.n);
+#if OD_CAP_DRIVE_WRITE
+            if (!accepted && nativeXfer.mode == NATIVE_XFER_DRIVE) {
+                od_xfer_note_drive_write_error(OD_ERR_DRIVE_RUNTIME);
+            }
+#endif
+            return accepted ? (uint32_t)data.n : 0u;
         }
         return native_partial_write_chunk(data.p, (uint32_t)data.n) ? (uint32_t)data.n : 0u;
     }
     od_watchdog_app_phase(OD_WDT_PHASE_STREAM);
     const bool accepted = od_display_write(streamOffset, data.p, data.n);
+#if OD_CAP_DRIVE_WRITE
+    if (!accepted || od_epd_esp_faulted()) {
+        od_xfer_note_drive_write_error(accepted ? OD_ERR_DRIVE_RUNTIME : od_display_drive_write_error());
+    }
+#endif
     return accepted && !od_epd_esp_faulted() ? (uint32_t)data.n : 0u;
 }
 
@@ -1333,6 +1465,9 @@ extern "C" void od_xfer_app_barrier_abort(const od_reply_t *owner) {
 }
 
 static bool nativeRefresh(uint8_t mode) {
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     bool ok;
     epdRefreshInProgress = true;
     if (nativeXfer.mode == NATIVE_XFER_PARTIAL) {
@@ -1348,8 +1483,13 @@ static bool nativeRefresh(uint8_t mode) {
             od_log_info("EPD refresh: drive, clear %u, waveform %u", (unsigned)nativeXfer.clear,
                         (unsigned)nativeXfer.waveform);
         }
-        ok = native_drive_refresh(nativeXfer.clear, nativeXfer.waveform) &&
-             native_wait_refresh(60);
+        const bool refresh_started = native_drive_refresh(nativeXfer.clear, nativeXfer.waveform);
+        ok = refresh_started && native_wait_refresh(60);
+#if OD_CAP_DRIVE_WRITE
+        if (!refresh_started || (!ok && native_init_failed())) {
+            od_xfer_note_refresh_fault();
+        }
+#endif
     } else {
         od_log_info("EPD refresh: %s (mode=%u)", mode == 1u ? "FAST" : "FULL",
                     (unsigned)mode);
@@ -1373,6 +1513,11 @@ static bool nativeRefresh(uint8_t mode) {
 
 extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     if (completed == nullptr) return false;
+    if (od_store_storing()) {
+        *completed = od_store_finish(nullptr);
+        od_xfer_note_refresh_stored();
+        return true;
+    }
     if (nativeXfer.mode != NATIVE_XFER_IDLE) {
         *completed = nativeRefresh(mode);
         requestAdvertisingRestart();
@@ -1382,6 +1527,11 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     od_log_info("EPD refresh: mode=%u", (unsigned)mode);
     epdRefreshInProgress = true;
     const bool ok = od_display_refresh(mode);
+#if OD_CAP_DRIVE_WRITE
+    if (od_epd_esp_faulted() || (!ok && od_epd_cfg_last_rc() != OD_EPD_RC_BUSY)) {
+        od_xfer_note_refresh_fault();
+    }
+#endif
     endRefresh();
     if (!ok) {
         epdSessionForceOff();
@@ -1390,6 +1540,233 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     requestAdvertisingRestart();
     *completed = ok;
     return true;
+}
+
+static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_store_slot_t *slot) {
+    if (!od_store_status()->mounted || !fullGeometry(geometry) ||
+        !od_store_slot(index, slot) || slot->state != OD_SLOT_VALID) {
+        return false;
+    }
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    return slot->width == d.pixel_width && slot->height == d.pixel_height &&
+           slot->colour_scheme == d.color_scheme && slot->payload_len == geometry->total_bytes &&
+           od_store_esp_frame_fits(slot->payload_len);
+}
+
+extern "C" bool od_display_from_slot_arm(uint8_t index) {
+    od_color_geometry_t geometry;
+    od_store_slot_t slot;
+    if (displayHardwareBusy() || od_watchdog_app_safe_mode() ||
+        (!displayUsesNativeDriver() && od_display_needs_migration())) {
+        return false;
+    }
+#if OD_CAP_WAKE_ACTION
+    if (!WakeActions::allowSlot()) return false;
+#endif
+    od_flash_store_wake();
+    const bool compatible = compatibleSlot(index, &geometry, &slot);
+    od_flash_store_sleep();
+    if (!compatible) return false;
+#if OD_CAP_WAKE_ACTION
+    if (!WakeActions::allowSlot()) return false;
+#endif
+    if (pendingSlot >= 0) {
+        od_action_slot_done(od_hal_uptime_ms());
+    }
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_drop();
+#endif
+    pendingSlot = index;
+    return true;
+}
+
+#if OD_CAP_STORE_DISPLAY
+extern "C" bool od_store_display_app_legacy_pending(void) {
+    return pendingSlot >= 0;
+}
+
+#if OD_ESP32_STORE_COEXISTENCE
+static uint8_t *storeFrame;
+static uint32_t storeFrameSize;
+
+extern "C" bool od_store_display_app_busy(void) {
+    return displayHardwareBusy() || od_xfer_active() || od_store_qualified_esp_busy();
+}
+
+// The panel and replay policy for one qualified image, from the open store's slot metadata.
+extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
+    od_color_geometry_t geometry;
+    od_store_slot_t slot;
+    if (od_watchdog_app_safe_mode() || (!displayUsesNativeDriver() && od_display_needs_migration()) ||
+        !fullGeometry(&geometry)) {
+        return OD_ERR_STORE_UNAVAILABLE;
+    }
+#if OD_CAP_WAKE_ACTION
+    if (!WakeActions::allowSlot()) return OD_ERR_STORE_UNAVAILABLE;
+#endif
+    if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
+    const struct DisplayConfig &d = globalConfig.displays[0];
+    if (slot.state != OD_SLOT_VALID || slot.digest != image->digest || slot.width != d.pixel_width ||
+        slot.height != d.pixel_height || slot.colour_scheme != d.color_scheme ||
+        slot.payload_len != geometry.total_bytes) {
+        return OD_ERR_STORE_CONFLICT;
+    }
+    return od_store_esp_frame_fits(slot.payload_len) ? 0u : OD_ERR_STORE_UNAVAILABLE;
+}
+
+// Stage the whole verified frame, so drawing needs neither the store nor its bus.
+extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *image) {
+    od_color_geometry_t geometry;
+    if (storeFrame != nullptr || !fullGeometry(&geometry)) return false;
+#if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
+    if (WakeActions::cancelOnAdmission()) return false;
+#endif
+    storeFrame = od_store_esp_alloc_frame(geometry.total_bytes);
+    storeFrameSize = geometry.total_bytes;
+    if (storeFrame == nullptr ||
+        !od_store_qualified_esp_stage(image->ref.slot, storeFrame, storeFrameSize, image->digest)) {
+        return false;
+    }
+#if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
+    // The BLE callback can claim ownership while the store is read.
+    if (WakeActions::cancelOnAdmission()) return false;
+#endif
+    return true;
+}
+
+extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *, uint8_t pass) {
+    od_color_geometry_t geometry;
+    if (pass != 0u || storeFrame == nullptr || !fullGeometry(&geometry) ||
+        geometry.total_bytes != storeFrameSize || !od_xfer_app_begin_full(&geometry)) {
+        displayXferClear(true);
+        return false;
+    }
+    for (uint32_t off = 0u; off < storeFrameSize;) {
+        const uint32_t n = std::min(storeFrameSize - off, (uint32_t)OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
+        if (od_xfer_app_write(off, od_span_make(storeFrame + off, n)) != n) {
+            displayXferClear(true);
+            return false;
+        }
+        off += n;
+        od_claim_mode_tick_wait();
+    }
+#if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
+    // Commit to the refresh against the latest admission after staging.
+    if (WakeActions::cancelOnAdmission()) {
+        displayXferClear(true);
+        return false;
+    }
+#endif
+    // The last moment the image can be held back: its store must still be held continuously.
+    if (!od_store_qualified_esp_draw_current()) {
+        displayXferClear(true);
+        return false;
+    }
+    bool completed = false;
+    const bool ok = od_xfer_app_refresh(0u, &completed) && completed;
+    if (!ok) displayXferClear(true);
+    return ok;
+}
+
+extern "C" void od_store_display_app_finish(void) {
+    heap_caps_free(storeFrame);
+    storeFrame = nullptr;
+    storeFrameSize = 0u;
+}
+#endif
+#endif
+
+bool displaySlotPending(void) {
+#if OD_CAP_STORE_DISPLAY
+    if (od_store_display_pending()) return true;
+#endif
+    return pendingSlot >= 0;
+}
+
+void displayDropPendingSlot(void) {
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_drop();
+#endif
+    pendingSlot = -1;
+}
+
+void displayServicePendingSlot(void) {
+    if (!displaySlotPending() || od_txq_depth() != 0u || displayHardwareBusy()) {
+        return;
+    }
+#if OD_CAP_STORE_DISPLAY
+    if (od_store_display_service() || pendingSlot < 0) return;
+#endif
+#if OD_CAP_WAKE_ACTION
+    if (WakeActions::cancelOnAdmission()) return;
+#endif
+    const uint8_t index = (uint8_t)pendingSlot;
+    pendingSlot = -1;
+    od_color_geometry_t geometry;
+    od_store_slot_t slot;
+    uint8_t *frame = nullptr;
+    uint32_t size = 0u;
+    bool loaded = false;
+    bool ok = false;
+    bool completed = false;
+    bool canceled = false;
+    od_flash_store_wake();
+    if (compatibleSlot(index, &geometry, &slot)) {
+        size = slot.payload_len;
+        frame = od_store_esp_alloc_frame(size);
+        loaded = frame != nullptr && od_store_read(index, 0u, frame, size);
+    }
+    od_flash_store_sleep();
+    if (!loaded) goto cleanup;
+#if OD_CAP_WAKE_ACTION
+    // The BLE callback can claim ownership while the image store is reading.
+    canceled = WakeActions::cancelOnAdmission();
+    if (canceled) goto cleanup;
+#endif
+
+    od_xfer_app_set_displayed_etag(0u);
+#if OD_CAP_SLIDESHOW
+    // Staging can disturb the panel even when the requested slot matches the last draw.
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
+    if (!od_xfer_app_begin_full(&geometry)) {
+        displayXferClear(true);
+        goto cleanup;
+    }
+    for (uint32_t off = 0u; off < size;) {
+        const uint32_t n = std::min(size - off, (uint32_t)OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
+        if (od_xfer_app_write(off, od_span_make(frame + off, n)) != n) {
+            displayXferClear(true);
+            goto cleanup;
+        }
+        off += n;
+        od_claim_mode_tick_wait();
+    }
+#if OD_CAP_WAKE_ACTION
+    // Commit to the refresh against the latest admission after staging.
+    canceled = WakeActions::cancelOnAdmission();
+    if (canceled) {
+        // The staged pixels may have replaced the base for partial updates.
+        displayXferClear(true);
+        goto cleanup;
+    }
+#endif
+    ok = od_xfer_app_refresh(0u, &completed) && completed;
+#if OD_CAP_SLIDESHOW
+    if (ok) {
+        od_slideshow_note_refresh(true, index, slot.digest);
+    }
+#endif
+    if (!ok) {
+        displayXferClear(true);
+    }
+
+cleanup:
+    heap_caps_free(frame);
+    od_action_slot_done(od_hal_uptime_ms());
+    if (!ok && !canceled) {
+        od_log_error("flash: display of slot %u failed", (unsigned)index);
+    }
 }
 
 extern "C" uint32_t od_xfer_app_displayed_etag(void) {

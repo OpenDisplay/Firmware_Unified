@@ -3,6 +3,9 @@
 #include "od_txq.h"
 
 #include "od_log.h"
+#if OD_CAP_STORE_WRITE
+#include "od_sec2.h"
+#endif
 
 #include <string.h>
 
@@ -11,6 +14,12 @@ struct od_txq_entry {
     uint32_t    tag;
     uint16_t    len;
     uint8_t     data[OD_TX_FRAME_MAX];
+#if OD_CAP_STORE_INVENTORY
+    bool        store_reply;
+#endif
+#if OD_CAP_STORE_WRITE
+    bool        session_bound;
+#endif
 };
 
 /* A ring with one slot deliberately left unused, so head == tail means empty and there is no
@@ -67,6 +76,12 @@ od_txq_status_t od_txq_reserve(uint8_t count, od_tx_reservation_t *r)
     s_reserved = (uint8_t)(s_reserved + count);
     r->remaining = count;
     r->gen = s_gen;
+#if OD_CAP_STORE_INVENTORY
+    r->store_reply = false;
+#endif
+#if OD_CAP_STORE_WRITE
+    r->session_bound = false;
+#endif
     return OD_TXQ_OK;
 }
 
@@ -131,6 +146,12 @@ od_txq_status_t od_txq_commit(od_tx_reservation_t *r, const od_reply_t *rp,
     e->origin = rp->origin;
     e->tag = rp->tag;
     e->len = len;
+#if OD_CAP_STORE_INVENTORY
+    e->store_reply = r->store_reply && rp->origin == OD_ORIGIN_BLE;
+#endif
+#if OD_CAP_STORE_WRITE
+    e->session_bound = r->session_bound && rp->origin == OD_ORIGIN_BLE;
+#endif
     memcpy(e->data, frame, len);
     s_tail = ring_next(s_tail);
 
@@ -189,6 +210,22 @@ static void drop_tag(od_origin_t origin, uint32_t tag)
     s_tail = write;
 }
 
+#if OD_CAP_STORE_INVENTORY
+void od_txq_drop_store_ble(void)
+{
+    uint16_t write = s_head;
+    for (uint16_t read = s_head; read != s_tail; read = ring_next(read)) {
+        if (!s_ring[read].store_reply) {
+            if (write != read) {
+                s_ring[write] = s_ring[read];
+            }
+            write = ring_next(write);
+        }
+    }
+    s_tail = write;
+}
+#endif
+
 uint16_t od_txq_process(void)
 {
     uint16_t retired = 0u;
@@ -202,6 +239,17 @@ uint16_t od_txq_process(void)
             drop_tag(e->origin, e->tag);
             continue;                 /* head now names a different entry, or the queue is empty */
         }
+#if OD_CAP_STORE_WRITE
+        if (e->session_bound) {
+            /* Held past its session's end (expiry not yet torn down): dropped, never sent. */
+            const od_reply_t rp = { e->origin, e->tag };
+            uint8_t sid[16];
+            if (!od_sec2_session_peek(&rp, sid)) {
+                s_head = ring_next(s_head);
+                continue;
+            }
+        }
+#endif
         rc = od_hal_radio_send(e->origin, e->tag, e->data, e->len);
         if (rc == OD_RADIO_RETRY) {
             break;                    /* keep the entry; ordering forbids skipping past it */
@@ -245,6 +293,15 @@ od_txq_status_t od_txq_flush(uint32_t now_ms, uint32_t deadline_ms)
      * face value to give up and start the refresh, and the END ack it was waiting for would land
      * after the panel had already begun -- the exact thing the barrier exists to prevent. */
     return (s_head == s_tail) ? OD_TXQ_OK : OD_TXQ_BUSY;
+}
+
+/* Dispatch admits AUTH only on an empty queue. Its one complete reply
+ * therefore stays at the head until the transport releases it. */
+bool od_txq_auth_pending(void)
+{
+    const struct od_txq_entry *e = &s_ring[s_head];
+    return s_head != s_tail && e->len >= 4 && e->origin == OD_ORIGIN_BLE &&
+           (e->data[0] == RESP_ACK || e->data[0] == RESP_NACK) && e->data[1] == CMD_SEC_AUTH;
 }
 
 uint16_t od_txq_depth(void)

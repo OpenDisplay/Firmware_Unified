@@ -15,6 +15,7 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_TIMEOUT 0x107
 
 /* Every 16-bit word the fake SPI device clocks back. */
 extern uint16_t fake_esp32_rx_word;
@@ -22,6 +23,21 @@ extern uint16_t fake_esp32_rx_word;
 extern int fake_esp32_input_level;
 /* Last level written per pin (-1 never written). */
 int fake_esp32_pin_level(int pin);
+bool fake_esp32_pin_held(int pin);
+/* Output level when gpio_hold_dis() was called, or -1 if never released as an output. */
+int fake_esp32_output_level_at_release(int pin);
+bool fake_esp32_hold_released(int pin);
+/* Reset GPIO direction and output latches while preserving held pads. */
+void fake_esp32_wake(void);
+extern unsigned fake_esp32_gpio_calls;
+extern unsigned fake_esp32_gpio_reads;
+extern int fake_esp32_pull_at_read;
+
+/* Level writes in order since the last reset. The SD test logs delays with pin -1. */
+#define FAKE_ESP32_GPIO_WRITES_MAX 256u
+struct fake_esp32_gpio_write { int pin; bool high; uint32_t delay_ms; };
+extern struct fake_esp32_gpio_write fake_esp32_gpio_writes[FAKE_ESP32_GPIO_WRITES_MAX];
+extern unsigned fake_esp32_gpio_write_count;
 
 /* SPI log since the last reset / log_clear: bulk (pixel) bytes, the first of them, and every
  * 16-bit command/data word. */
@@ -50,6 +66,7 @@ void fake_it8951_enable(int cs_pin, int en_pin, uint16_t w, uint16_t h, uint32_t
 void fake_it8951_disable(void);
 uint8_t *fake_it8951_mem(uint32_t addr);   /* NULL out of range */
 uint8_t fake_it8951_glass(uint16_t x, uint16_t y);
+extern unsigned fake_it8951_busy_reads;
 extern unsigned fake_it8951_ghosts;        /* refreshes that drew against a stale record */
 extern unsigned fake_it8951_refreshes;
 extern unsigned fake_it8951_oob;           /* memory accesses outside the model */
@@ -58,6 +75,7 @@ extern unsigned fake_it8951_oob;           /* memory accesses outside the model 
 size_t fake_esp32_live_blocks(void);
 bool fake_esp32_guards_intact(void);
 void fake_esp32_reset(void);
+extern void (*fake_esp32_delay_hook)(void);
 
 #ifdef __cplusplus
 }

@@ -10,6 +10,10 @@
 #include "od_sec2_app.h"
 #include "opendisplay_buzzer.h"
 #include "opendisplay_led.h"
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+#include "od_action.h"
+#include "od_claim_mode.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -149,11 +153,6 @@ bool od_claim_app_hold_blank(void)
   return od_sec2_app_display_busy() || opendisplay_led_running() || opendisplay_buzzer_running();
 }
 
-bool od_claim_app_link_open(void)
-{
-  return opendisplay_ble_is_connected();
-}
-
 /* Detection is by level comparison on each call, so a press and release that both complete
  * between two calls is not reported. The caller sets that window: opendisplay_ble_process() runs
  * every 10 ms while connected, but only every 500 ms to 1 s while idle-advertising, depending on
@@ -187,6 +186,13 @@ void opendisplay_button_process(void)
     opendisplay_ble_set_dynamic_byte(btn->byte_index, button_data);
     opendisplay_ble_update_msd(true);
     od_adv_app_boost();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    /* The press edge the advertisement reports, not the release. Not in claim mode, which runs
+     * none of the device's own content and reads the buttons itself (SECURITY_V2 7.11). */
+    if (pressed && !od_claim_mode_active()) {
+      od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << btn->button_id));
+    }
+#endif
     od_log_info("button id=%u state=%u count=%u", (unsigned)btn->button_id,
            (unsigned)btn->current_state, (unsigned)btn->press_count);
   }

@@ -22,6 +22,7 @@
 #ifndef OD_TXQ_H
 #define OD_TXQ_H
 
+#include "od_caps.h"
 #include "od_hal_radio.h"
 #include "opendisplay_protocol.h"
 
@@ -62,7 +63,16 @@ typedef enum {
  * survives od_txq_reset() -- a link teardown, od_core_reset() -- can still commit into the fresh
  * ring, and each such commit decrements a reserved count that reset already zeroed, wrapping it to
  * 255 and refusing every reserve afterwards until the next reset. Do not construct one by hand. */
-typedef struct { uint8_t remaining; uint8_t gen; } od_tx_reservation_t;
+typedef struct {
+    uint8_t remaining;
+    uint8_t gen;
+#if OD_CAP_STORE_INVENTORY
+    bool store_reply;
+#endif
+#if OD_CAP_STORE_WRITE
+    bool session_bound;     /* sent only while the SEC2 session that sealed it is live */
+#endif
+} od_tx_reservation_t;
 
 /* Where a reply is going. Carried separately from the frame because the frame is bytes and this is
  * addressing -- the same bytes may be legal for one link and refused for another. */
@@ -84,6 +94,11 @@ static inline bool od_reply_same(const od_reply_t *a, const od_reply_t *b)
 /* Drop every entry and zero the reserved count. For od_core_reset() and for test setup. Does NOT
  * touch the session: teardown goes through the target's session owner, never a memset here. */
 void od_txq_reset(void);
+
+#if OD_CAP_STORE_INVENTORY
+/* SEC2 session transitions discard queued application STORE replies. */
+void od_txq_drop_store_ble(void);
+#endif
 
 /* Claim `count` units. FULL when free capacity minus everything already reserved cannot cover it,
  * which is the only moment a frame may be refused without side effects. */
@@ -138,6 +153,7 @@ od_txq_status_t od_txq_flush(uint32_t now_ms, uint32_t deadline_ms);
 void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t why);
 
 /* Observability, for tests and for a target's diagnostics. */
+bool od_txq_auth_pending(void);
 uint16_t od_txq_depth(void);      /* entries currently queued */
 uint8_t  od_txq_reserved(void);   /* units claimed by live tokens and not yet spent */
 

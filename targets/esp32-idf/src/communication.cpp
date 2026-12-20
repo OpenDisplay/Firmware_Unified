@@ -10,6 +10,8 @@
 #include "buzzer_control.h"
 #include "display_service.h"
 #include "od_log.h"
+#include "od_sd_esp.h"
+#include "od_sleep_hold.h"
 
 #include "od_hal_time.h"
 #include "esp_app_desc.h"
@@ -34,6 +36,7 @@
 #include "od_sec2.h"
 #include "od_span.h"
 #include "od_xfer.h"
+#include "od_flash_app.h"
 #include "encryption_state.h"
 
 #include "link_owner.h"
@@ -179,20 +182,34 @@ void serviceBleAuthAbuseDisconnect(void) {
     abortToKnownState("auth abuse", true, owner);
 }
 
+void sleepHoldReload(const SystemConfig &previous, uint8_t previous_sd_entries);
+
 static void reloadConfigAfterSave(void) {
     // A config write is newer than any host-set RTC cycle: its stored interval applies again.
     deepSleepClearRtcCycle();
-    if (!loadGlobalConfig()) {
+    // Power down a warm panel before reload replaces its pin assignments and controller.
+    if (epdSessionIsWarm()) {
+        epdSessionForceOff();
+    }
+    SystemConfig previous = {};
+    uint8_t previous_sd_entries = 0;
+    if (globalConfig.loaded) {
+        const auto &system = globalConfig.system_config;
+        memcpy(previous.sleep_hold_pins, system.sleep_hold_pins, sizeof previous.sleep_hold_pins);
+        previous.sleep_hold_high = system.sleep_hold_high;
+        for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; ++i) {
+            if (od_sd_esp_owns_idle_pin(previous.sleep_hold_pins[i])) previous_sd_entries |= 1u << i;
+        }
+    }
+    const bool loaded = loadGlobalConfig();
+    displayReloadStore();
+    if (!loaded) {
         od_log_warn("Config was saved but reload from storage failed (see errors above). "
                     "Reboot may be required.");
         return;
     }
+    sleepHoldReload(previous, previous_sd_entries);
     od_log_info("Config reloaded from storage after save");
-    // A warm panel was brought up under the old config, whose pins and drive packets may no
-    // longer describe it: power it down now rather than at the stale deadline.
-    if (epdSessionIsWarm()) {
-        epdSessionForceOff();
-    }
     // A boot screen skipped for want of drive packets is shown once a config brings them.
     // Not in claim mode: it owns the panel until the reboot that ends it (SECURITY_V2 7.3).
     if (!od_claim_mode_active()) {
@@ -435,6 +452,30 @@ static ConfigWriteGate configWriteGate(const od_cmd_ctx_t *ctx) {
     return CONFIG_WRITE_ALLOWED;
 }
 
+// BLE, LAN and display service run on the loop task. The BUSY check and NVS
+// commit therefore run without another START, store operation or draw intervening.
+static bool commitConfig(uint8_t *data, uint16_t len, uint8_t *error) {
+    if (displayConfigBusy()) {
+        *error = OD_ERR_CONFIG_WRITE_BUSY;
+        return false;
+    }
+    if (!saveConfig(data, len)) {
+        *error = od_config_store_save_error();
+        return false;
+    }
+    return true;
+}
+
+static od_cmd_result_t finishConfigWrite(const od_cmd_ctx_t *ctx, const uint8_t *ack, uint16_t len) {
+    od_cmd_flash_invalidate_arms();
+    // Seal with the current session and drain the reply before the store can erase sectors.
+    const od_txq_status_t rc = od_cmd_reply(ctx, ack, len);
+    od_cmd_flush_before_refresh();
+    reloadConfigAfterSave();
+    notifyConfigChangedOverBle();
+    return (rc == OD_TXQ_OK) ? OD_CMD_OK : OD_CMD_NACK;
+}
+
 od_cmd_result_t handleWriteConfig(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len) {
     if (len == 0) return OD_CMD_NACK;
     const ConfigWriteGate gate = configWriteGate(ctx);
@@ -457,22 +498,12 @@ od_cmd_result_t handleWriteConfig(const od_cmd_ctx_t *ctx, uint8_t* data, uint16
      * covered by host vectors rather than by whichever malformed frame someone thought of. */
     switch (od_config_asm_start(&g_configAsm, od_span_make(data, len))) {
     case OD_CONFIG_ASM_SINGLE: {
-        const bool ok = saveConfig(data, len);
+        const bool ok = commitConfig(data, len, &responseErr[2]);
         /* SPLIT, not a ternary: the ACK is an application reply and the NACK is a hard NACK, so
          * the two branches take different paths. A ternary chose one path for both. */
         if (ok) {
-        /* THE ACK IS SEALED AND QUEUED BEFORE THE RELOAD, and the order is load-bearing.
-         * reloadConfigAfterSave() clears the session -- the new config may carry a new key -- so a
-         * reply attempted after it finds no live session, and od_reply substitutes a plaintext hard
-         * NACK: the host is told a write FAILED that has already been persisted, and cannot tell
-         * that from a real failure. od_reply seals at commit, so queueing first makes the bytes
-         * final while the session that sent the write is still the one answering it. */
-            const od_txq_status_t rc = od_cmd_reply(ctx, responseOk, sizeof(responseOk));
-            reloadConfigAfterSave();
-            notifyConfigChangedOverBle();
-            return (rc == OD_TXQ_OK) ? OD_CMD_OK : OD_CMD_NACK;
+            return finishConfigWrite(ctx, responseOk, sizeof(responseOk));
         }
-        responseErr[2] = od_config_store_save_error();
         (void)od_cmd_reply_refusal(ctx, responseErr, sizeof(responseErr));
         return OD_CMD_NACK;
     }
@@ -483,21 +514,11 @@ od_cmd_result_t handleWriteConfig(const od_cmd_ctx_t *ctx, uint8_t* data, uint16
         /* Not reachable today -- a chunked start never completes on its own frame -- but
          * handled rather than assumed, so a future single-frame-with-prefix shape cannot fall
          * through to the NACK below and look like a malformed write. */
-        const bool ok = saveConfig(g_configAsm.buffer, (uint16_t)g_configAsm.total_size);
+        const bool ok = commitConfig(g_configAsm.buffer, (uint16_t)g_configAsm.total_size, &responseErr[2]);
         od_config_asm_reset(&g_configAsm);
         if (ok) {
-        /* THE ACK IS SEALED AND QUEUED BEFORE THE RELOAD, and the order is load-bearing.
-         * reloadConfigAfterSave() clears the session -- the new config may carry a new key -- so a
-         * reply attempted after it finds no live session, and od_reply substitutes a plaintext hard
-         * NACK: the host is told a write FAILED that has already been persisted, and cannot tell
-         * that from a real failure. od_reply seals at commit, so queueing first makes the bytes
-         * final while the session that sent the write is still the one answering it. */
-            const od_txq_status_t rc = od_cmd_reply(ctx, responseOk, sizeof(responseOk));
-            reloadConfigAfterSave();
-            notifyConfigChangedOverBle();
-            return (rc == OD_TXQ_OK) ? OD_CMD_OK : OD_CMD_NACK;
+            return finishConfigWrite(ctx, responseOk, sizeof(responseOk));
         }
-        responseErr[2] = od_config_store_save_error();
         (void)od_cmd_reply_refusal(ctx, responseErr, sizeof(responseErr));
         return OD_CMD_NACK;
     }
@@ -516,11 +537,19 @@ od_cmd_result_t handleClearConfig(const od_cmd_ctx_t *ctx) {
     uint8_t responseOk[] = {RESP_ACK, RESP_CONFIG_CLEAR, 0x00, 0x00};
     uint8_t responseErr[] = {RESP_NACK, RESP_CONFIG_CLEAR, 0x00, 0x00};
 
+    if (displayConfigBusy()) {
+        responseErr[2] = OD_ERR_CONFIG_WRITE_BUSY;
+        (void)od_cmd_reply_refusal(ctx, responseErr, sizeof(responseErr));
+        return OD_CMD_NACK;
+    }
     if (!clearStoredConfig()) {
         (void)od_cmd_reply_refusal(ctx, responseErr, sizeof(responseErr));
         return OD_CMD_NACK;
     }
 
+    deepSleepClearRtcCycle();
+    od_cmd_flash_invalidate_arms();
+    displayReloadStore();
     od_log_info("Stored config cleared");
     (void)od_cmd_reply(ctx, responseOk, sizeof(responseOk));
     return OD_CMD_OK;
@@ -553,21 +582,11 @@ od_cmd_result_t handleWriteConfigChunk(const od_cmd_ctx_t *ctx, uint8_t* data, u
     }
     case OD_CONFIG_ASM_COMPLETE: {
         /* Committed on an EXACT byte count, never a chunk count -- the F3 fix. */
-        const bool saved = saveConfig(g_configAsm.buffer, (uint16_t)g_configAsm.total_size);
+        const bool saved = commitConfig(g_configAsm.buffer, (uint16_t)g_configAsm.total_size, &err_resp[2]);
         od_config_asm_reset(&g_configAsm);
         if (saved) {
-        /* THE ACK IS SEALED AND QUEUED BEFORE THE RELOAD, and the order is load-bearing.
-         * reloadConfigAfterSave() clears the session -- the new config may carry a new key -- so a
-         * reply attempted after it finds no live session, and od_reply substitutes a plaintext hard
-         * NACK: the host is told a write FAILED that has already been persisted, and cannot tell
-         * that from a real failure. od_reply seals at commit, so queueing first makes the bytes
-         * final while the session that sent the write is still the one answering it. */
-            const od_txq_status_t rc = od_cmd_reply(ctx, ok_resp, sizeof(ok_resp));
-            reloadConfigAfterSave();
-            notifyConfigChangedOverBle();
-            return (rc == OD_TXQ_OK) ? OD_CMD_OK : OD_CMD_NACK;
+            return finishConfigWrite(ctx, ok_resp, sizeof(ok_resp));
         }
-        err_resp[2] = od_config_store_save_error();
         (void)od_cmd_reply_refusal(ctx, err_resp, sizeof(err_resp));
         return OD_CMD_NACK;
     }

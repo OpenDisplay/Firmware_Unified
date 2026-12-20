@@ -57,6 +57,11 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (body.p == NULL || body.n < DRIVE_START_HDR) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, 0x00u);
     }
+#if OD_IMGSTORE_GROUPS
+    if ((body.p[2] & DRIVE_WRITE_FLAG_STORE_ONLY) != 0u) {
+        return nack(ctx, OD_ERR_DRIVE_STORE_REFUSED, body.p[0]);
+    }
+#endif
     /* Reserved bytes are REJECTED, not ignored: accepting junk now means a future host cannot
      * tell whether this device understood a field it set. */
     /* INLINE_LUT needs the waveform cache this part has no RAM for. */
@@ -66,8 +71,8 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (body.p[3] != 0u || body.p[4] != 0u || (body.p[2] & OD_DRIVE_FLAG_RESERVED_NO_RECT) != 0u) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
     }
-    /* ETAG (2.5): checked before any panel I/O; old_etag is not stream data. */
     od_span_t payload = od_span_drop(body, DRIVE_START_HDR);
+    /* ETAG (2.5): checked before any panel I/O; old_etag is not stream data. */
     {
         const uint8_t err = od_drive_etag_check_claim(body.p[2], &payload, &claimed);
 
@@ -108,8 +113,9 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
         if (compressed) {
             tail = od_span_drop(tail, 4u);
         }
-        if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail)) {
-            return nack(ctx, OD_ERR_DRIVE_BAD_SIZE, body.p[0]);
+        uint8_t err;
+        if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail, &err)) {
+            return nack(ctx, err, body.p[0]);
         }
     }
 

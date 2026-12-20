@@ -2,6 +2,7 @@
 
 #include "od_dispatch.h"
 
+#include "od_ble_claim_runtime.h"
 #include "od_cmd_app.h"
 #include "od_dispatch_ops.h"
 #include "od_cfg_policy.h"
@@ -14,6 +15,7 @@
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_store_inventory_app.h"
 #include "od_xfer.h"
 
 #include <string.h>
@@ -143,6 +145,7 @@ static uint16_t origin_ceiling(od_origin_t origin)
 static bool od_dispatch_plaintext_set(uint16_t cmd)
 {
     return cmd == CMD_AUTHENTICATE || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_CLAIM ||
+           cmd == CMD_BLE_CLAIM || cmd == CMD_BLE_CLAIM_V2 ||
            cmd == CMD_SEC_AUTH || cmd == CMD_FIRMWARE_VERSION || cmd == CMD_READ_MSD ||
            cmd == CMD_READ_IDENT;
 }
@@ -246,6 +249,13 @@ static od_frame_outcome_t outcome_of(uint16_t cmd, od_cmd_result_t rc)
     return OD_FRAME_HANDLER_NACK;
 }
 
+od_mut_span_t od_dispatch_claim_buffer(void)
+{
+    if (od_config_read_active() || od_sec2_app_display_busy())
+        return od_mut_span_make(NULL, 0);
+    return od_sec2_claim_buffer();
+}
+
 od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
 {
     od_tx_reservation_t r;
@@ -268,7 +278,8 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     ceiling = origin_ceiling(rp->origin);
 
     /* ---- structural ---- */
-    if (frame.n > ceiling) {
+    if (frame.n > ceiling && cmd != CMD_SEC_CLAIM && cmd != CMD_BLE_CLAIM &&
+        cmd != CMD_BLE_CLAIM_V2 && cmd != CMD_SEC_AUTH) {
         /* Refused by the DISPATCHER, deliberately, rather than dropped by the transport: the band
          * between this and the 253-byte value admission tells a host its frame was too big. */
         log_oversize_frame(cmd, (unsigned)frame.n, ceiling);
@@ -283,6 +294,42 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
         return OD_FRAME_STALE_TAG;
     }
 
+    if (od_txq_auth_pending() || (cmd == CMD_SEC_AUTH && od_txq_depth()))
+        return OD_FRAME_DEFERRED;
+
+    if (cmd == CMD_SEC_CLAIM || cmd == CMD_BLE_CLAIM) {
+        /* The withdrawn command never enters reassembly, even on a
+         * continuation, missing subcommand or an occupied SEC2 buffer. */
+        const uint8_t reply[] = {RESP_NACK, (uint8_t)cmd, body.n ? body.p[0] : 0,
+            rp->origin == OD_ORIGIN_BLE ? OD_SEC_ERR_UNSUPPORTED : OD_SEC_ERR_WRONG_TRANSPORT};
+        if (od_txq_reserve(1, &r) != OD_TXQ_OK) return OD_FRAME_DEFERRED;
+        (void)od_reply_plain(&r, rp, reply, sizeof reply);
+        od_txq_release(&r);
+        return OD_FRAME_AUTH_CONTROL;
+    }
+#if OD_CAP_BLE_CLAIM
+    if (cmd != CMD_SEC_AUTH && od_bc_runtime_route(rp, frame, &outcome)) return outcome;
+#endif
+    if (cmd == CMD_BLE_CLAIM_V2) {
+        if (rp->origin == OD_ORIGIN_BLE && od_sec2_app_link(rp->tag).notify < 7) {
+            od_sec2_app_close(rp->tag);
+            return OD_FRAME_AUTH_CONTROL;
+        }
+        const uint8_t sub = body.n ? body.p[0] : 0;
+        const bool start = rp->origin == OD_ORIGIN_BLE && sub == OD_BLE_CLAIM_KIND_START;
+        const bool submit = sub >= OD_BLE_CLAIM_KIND_SUBMIT_1 && sub <= OD_BLE_CLAIM_KIND_SUBMIT_3;
+        const uint8_t error = rp->origin != OD_ORIGIN_BLE ? OD_BLE_CLAIM_ERROR_TRANSPORT :
+            submit && body.n == 99 && body.p[1] == 0x80 ? OD_BLE_CLAIM_ERROR_STATE :
+            OD_BLE_CLAIM_ERROR_MALFORMED;
+        const uint8_t reply[] = {RESP_ACK, CMD_BLE_CLAIM_V2,
+            start ? OD_BLE_CLAIM_KIND_REFUSED : OD_BLE_CLAIM_KIND_ERROR, 0x80,
+            start ? OD_BLE_CLAIM_REASON_UNSUPPORTED : sub, start ? 0 : error, 0};
+        if (od_txq_reserve(1, &r) != OD_TXQ_OK) return OD_FRAME_DEFERRED;
+        (void)od_reply_plain(&r, rp, reply, start ? 7 : 6);
+        od_txq_release(&r);
+        return OD_FRAME_AUTH_CONTROL;
+    }
+
     /* ---- producer conflict, BEFORE reserve and BEFORE decrypt ----
      * A live CONFIG_READ owns the config scratch, and a write reloads through the same buffer;
      * letting one land between two chunks splices two configs into one CRC-valid read-back.
@@ -295,12 +342,6 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     }
     if (!od_config_read_active()) {
         clear_config_deferred();
-    }
-
-    /* A fragmented SEC reply is still leaving through od_sec2_pump(): the next CLAIM/AUTH frame
-     * would overwrite the buffer it is sent from. */
-    if ((cmd == CMD_SEC_CLAIM || cmd == CMD_SEC_AUTH) && od_sec2_tx_active()) {
-        return OD_FRAME_DEFERRED;
     }
 
     /* ---- budget and reserve ---- */
@@ -319,8 +360,13 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     /* ---- the plaintext set (SECURITY_V2 section 6 rule 1) ----
      * Answered in plaintext in every state, inside a session too, and never parsed as a record.
      * Everything below has a slot. */
-    if (cmd == CMD_AUTHENTICATE || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_CLAIM ||
-        cmd == CMD_SEC_AUTH) {
+#if OD_CAP_BLE_CLAIM
+    if (cmd == CMD_SEC_AUTH && od_bc_runtime_route(rp, frame, &outcome)) {
+        od_txq_release(&r);
+        return outcome;
+    }
+#endif
+    if (cmd == CMD_AUTHENTICATE || cmd == CMD_SEC_STATUS || cmd == CMD_SEC_AUTH) {
         outcome = od_sec2_command(&r, rp, cmd, body);
         od_txq_release(&r);
         return outcome;
@@ -366,6 +412,15 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
         was_protected = g.sealed;
     }
 
+#if OD_CAP_BLE_CLAIM_V2
+    if (od_bc_restoring()) {
+        const uint8_t busy[] = {RESP_NACK, (uint8_t)cmd, OD_SEC_ERR_BUSY};
+        (void)od_reply_refusal(&r, rp, busy, sizeof busy);
+        od_txq_release(&r);
+        return OD_FRAME_HANDLER_NACK;
+    }
+#endif
+
     /* ---- config lock (ManufacturerData CONFIG_READ_ONLY) ----
      * After the gate, so a device that needs a session says so first. Refused before the handler
      * so a chunked write stops at its first frame. */
@@ -379,6 +434,9 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
     }
 
     /* ---- handler ---- */
+#if OD_CAP_STORE_INVENTORY
+    r.store_reply = cmd == CMD_STORE;
+#endif
     {
         const od_cmd_ctx_t ctx = { *rp, &r, (uint16_t)frame.n, was_protected };
         const od_cmd_result_t rc = dispatch_plain(&ctx, cmd, body);

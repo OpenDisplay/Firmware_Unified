@@ -1,4 +1,8 @@
 #include "od_claim_mode.h"
+#include "od_claim_app.h"
+#include "od_ble_claim.h"
+#include "od_ble_security.h"
+#include "od_epd_esp.h"
 #include "od_sec2_trace.h"
 #include "config_parser.h"
 #include "od_smp.h"
@@ -10,8 +14,15 @@
 #include "communication.h"
 #include "device_control.h"
 #include "display_service.h"
+#include "od_store_display.h"
 #include "power_latch.h"
 #include "wake_button.h"
+#include "wake_action.h"
+#include "od_slideshow_esp.h"
+#include "od_sd_esp.h"
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+#include "od_store_qualified_esp.h"
+#endif
 #include "rtc_pcf8563.h"
 #include "touch_input.h"
 #include "encryption.h"
@@ -36,10 +47,10 @@
 #include "od_hal_i2c.h"
 #include "od_hal_i2c_esp.h"
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "driver/gpio.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
-#include "od_sleep_hold.h"
 #include "low_battery.h"
 
 #include "esp_heap_caps.h"
@@ -160,6 +171,7 @@ static void logHeapUsage(const char *when)
 
 // od_claim_mode_defer_boot_screen() held the boot refresh back; loop() draws it.
 static bool s_bootScreenDeferred = false;
+static WakeActions s_wakeActions;
 void od_esp_reset_note_rtc_wake(void);   // od_claim_app_esp.cpp
 
 void setup() {
@@ -204,21 +216,17 @@ void setup() {
     } else {
         od_log_info("Git SHA: (not set)");
     }
-    // Set only by the ESP32 wake-cause check below; NRF has no deep-sleep wake path.
-    bool is_deep_sleep_wake = false;
-    bool woke_by_button = false;
     esp_reset_reason_t reset_reason = esp_reset_reason();
     const char* resetReasonStr = resetReasonName(reset_reason);
     od_log_info("Reset reason: %s (%d)", resetReasonStr, (int)reset_reason);
     OD_SEC2_TRACE("esp_reset_reason()=%d (%s) esp_sleep_get_wakeup_cause()=%d",
                   (int)reset_reason, resetReasonStr, (int)esp_sleep_get_wakeup_cause());
     esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
-    is_deep_sleep_wake = (wakeup_reason != ESP_SLEEP_WAKEUP_UNDEFINED);
-    if (is_deep_sleep_wake) {
+    const WakeCause nativeCause = nativeWakeCause(wakeup_reason);
+    if (nativeCause != WakeCause::Reset) {
         woke_from_deep_sleep = true;
         deep_sleep_count++;
         od_log_info("=== WOKE FROM DEEP SLEEP ===");
-        woke_by_button = detectButtonWake(wakeup_reason);  // logs the named cause + pin(s)
         od_log_info("Deep sleep count: %u", (unsigned)deep_sleep_count);
     } else {
         woke_from_deep_sleep = false;
@@ -236,7 +244,12 @@ void setup() {
     od_watchdog_app_boot();
     od_watchdog_app_arm();
     od_log_info("Starting setup...");
-    if (is_deep_sleep_wake) { od_log_info("[wake] >> full_config_init"); od_log_flush(); }
+    if (woke_from_deep_sleep) { od_log_info("[wake] >> full_config_init"); od_log_flush(); }
+#if OD_CAP_SLIDESHOW
+    const bool slideshowRetained = slideshowRetainedAtBoot(reset_reason);
+#else
+    constexpr bool slideshowRetained = false;
+#endif
     full_config_init();
 #ifdef OPENDISPLAY_HAS_WIFI
     // Reserve mbedTLS's two ~16.7 KB record buffers HERE and nowhere else: config is
@@ -258,9 +271,11 @@ void setup() {
     // is configured: it also clears the flag that holds INT (and the rail) on.
     // RTC memory died with the rail, so displayed_etag is 0 (the host sends a
     // full image) and rebootFlag stays clear -- this is not a reboot.
-    const bool rtc_power_off_wake = rtcConsumeWake();
-    if (rtc_power_off_wake && !is_deep_sleep_wake) {
-        is_deep_sleep_wake = true;
+    const bool rtcAlarm = rtcConsumeWake();
+    const WakeCause cause = selectWakeCause(nativeCause, rtcAlarm);
+    const bool is_deep_sleep_wake = cause != WakeCause::Reset;
+    const bool woke_by_button = cause == WakeCause::Button;
+    if (cause == WakeCause::LatchTimer) {
         woke_from_deep_sleep = true;
         deep_sleep_count++;
         rebootFlag = 0;
@@ -268,9 +283,15 @@ void setup() {
     }
     if (is_deep_sleep_wake) { od_log_info("[wake] << full_config_init >> initio"); od_log_flush(); }
     initio();
-    if (rtc_power_off_wake) od_esp_reset_note_rtc_wake();
+#if OD_CAP_SLIDESHOW
+    slideshowRestoreCursorIfLost(slideshowRetained);
+#endif
+    if (cause == WakeCause::LatchTimer) od_esp_reset_note_rtc_wake();
     securityBoot();
     lowBatteryBoot(reset_reason, is_deep_sleep_wake);
+#if OD_SD_SELF_CHECK
+    od_sd_esp_self_check();
+#endif
     if (!is_deep_sleep_wake) {
         // Arm here rather than at declaration: this branch is the boot screen
         // redraw, and every real reset (power-on, panic, WDT, SW) clears the
@@ -321,11 +342,19 @@ void setup() {
     updatemsdata();
     if (is_deep_sleep_wake) { od_log_info("[wake] >> initButtons"); od_log_flush(); }
     initButtons();
-    if (woke_by_button) {
-        buttonWakeDeliverSyntheticClick();
-    }
+    deliverWakeButton(cause);
     if (is_deep_sleep_wake) { od_log_info("[wake] >> initTouchInput"); od_log_flush(); }
     initTouchInput();
+    displayReloadStore(slideshowRetained);
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    {
+        // As the legacy cursor: RTC memory across deep sleep, NVS where the rail was cut.
+        const bool retained = reset_reason == ESP_RST_DEEPSLEEP;
+        od_store_qualified_esp_wake(retained,
+                                    !retained && od_action_stats()->tables != 0u && powerLatchConfigured(),
+                                    od_hal_uptime_ms());
+    }
+#endif
     if (is_deep_sleep_wake) {
         // Arm the awake window LAST so buttons/GT911 bring-up doesn't shrink the
         // host's connection window. Without this, loop() falls into the idle
@@ -348,10 +377,7 @@ void setup() {
         minWakeWindowActive = true;
         minWakeWindowStartMs = od_hal_uptime_ms();
     }
-    // BOOT fires on a power-on or reset, not on a deep-sleep wake: every timer wake re-runs
-    // setup(), and a BOOT entry repeated on each one would cost battery for a "once" trigger.
-    // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
-    if (!is_deep_sleep_wake && !od_claim_mode_active()) od_action_trigger(OD_TRIG_BOOT, 0u);
+    s_wakeActions.start(cause);
     // Both sleep paths measure quiet time from here, not from power-on.
     lastActivityMs = od_hal_uptime_ms();
     od_log_info("=== Setup completed successfully ===");
@@ -458,20 +484,25 @@ static void pollActivity() {
 
     if (!activityPrimed) {
         activityPrimed = true;
-    } else if (commandHead != prevCommandHead ||
-               responseHead != prevResponseHead ||
-               connCount != prevConnCount ||
-               lanSession != prevLanSession ||
-               // Button presses and touch events land here before advertising.
-               memcmp(prevDynamic, dynamicreturndata, sizeof(prevDynamic)) != 0 ||
-               // Set by onDisconnect and cleared further down this loop, so it is
-               // the only trace of a connect+drop that lands entirely between two
-               // passes — connCount reads 0 on both sides of such a blip.
-               s_advertisingRestartPending ||
-               // A live link or unfinished work is activity in itself, not just its edges.
-               connCount > 0 || lanSession ||
-               od_rxq_pending() || od_txq_depth() > 0u) {
-        lastActivityMs = od_hal_uptime_ms();
+        (void)s_wakeActions.notePolledActivity(false, false, false);
+    } else {
+        const bool linkActivity = commandHead != prevCommandHead ||
+                                  responseHead != prevResponseHead ||
+                                  connCount != prevConnCount || lanSession != prevLanSession ||
+                                  // Catch link events raised during the WAKE refresh.
+                                  (s_wakeActions.posted() && ble.eventPending()) ||
+                                  // A live link or unfinished work is activity in itself, not just its edges.
+                                  connCount > 0 || lanSession ||
+                                  od_rxq_pending() || od_txq_depth() > 0u;
+        // Button presses and touch events land here before advertising.
+        const bool dynamicChanged = memcmp(prevDynamic, dynamicreturndata, sizeof(prevDynamic)) != 0;
+        // A disconnect sets the restart flag, and the advertising restart handler clears it
+        // later in the pass. It is the only trace here of a connect and drop between polls,
+        // when connCount reads 0 both times. A WAKE draw's refresh also sets it, which
+        // re-stamps the idle clock without counting as interaction.
+        if (s_wakeActions.notePolledActivity(linkActivity, dynamicChanged, s_advertisingRestartPending)) {
+            lastActivityMs = od_hal_uptime_ms();
+        }
     }
 
     prevCommandHead = commandHead;
@@ -491,7 +522,7 @@ static void pollActivity() {
 // Deferred while a refresh is mid-flight; the flag stays set until a later pass
 // clears it. Also raised by the LAN transport, so it is not a BLE-only path.
 static void serviceBleDisconnectCleanup() {
-    if (!s_disconnectCleanupPending || epdRefreshInProgress) return;
+    if (!s_disconnectCleanupPending || epdRefreshInProgress || powerLatchClaimReserved()) return;
     const uint32_t forOwner = s_cleanupForOwner;
     s_disconnectCleanupPending = false;
     s_cleanupForOwner = 0;
@@ -632,6 +663,7 @@ static void serviceBleEvents() {
     uint16_t disconnectReason = 0;
     uint32_t disconnectedWord = 0;
     if (ble.takeDisconnectedEvent(&disconnectReason, &disconnectedWord)) {
+        s_wakeActions.noteActivity(true);
         // 0x%03X so a wrapped NimBLE HCI reason (0x213) and a host-layer one (0x007)
         // are visibly distinct. Printed as decimal %u from a truncated byte, they
         // used to collide on screen as well as in storage.
@@ -779,6 +811,62 @@ static void serviceContenderRefusal() {
 #define OD_BLE_IDLE_TIMEOUT_MS 120000UL
 #endif
 
+static const struct od_bc_controller *s_claim_reservation;
+static const struct od_bc_controller *s_claim_history;
+
+bool od_ble_claim_tx_live(uint32_t tag)
+{
+    const auto *c = s_claim_reservation;
+    return !c || c->challenge.phase == OD_BC_CLEANUP ||
+        (!od_claim_app_teardown_pending() &&
+         od_bc_holds_link(c, tag, linkUnpackWord(tag).epoch, od_claim_app_now_ms()));
+}
+
+// Deep sleep resets esp_timer and loses the admission budget.
+bool claimBlocksDeepSleep()
+{
+    if (s_claim_reservation) return true;
+    if (!s_claim_history) return false;
+    const auto &b = s_claim_history->budget;
+    const uint64_t now = od_claim_app_now_ms();
+    return s_claim_history->writer || s_claim_history->unresolved ||
+           now < b.cooldown_until || (b.count && now - b.history[b.count - 1].started < OD_BC_WINDOW_MS);
+}
+
+extern "C" bool od_claim_app_teardown_pending(void)
+{
+    return s_disconnectCleanupPending || linkOwnerId().who == OWNER_TERMINAL;
+}
+
+extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+    s_claim_reservation = controller;
+    if (controller) {
+        s_claim_history = controller;
+        // Only an admitted START reserves the panel. Both playback deadlines
+        // belong to this loop, so stopping the runners also retires their ticks.
+        ledActionStop();
+        buzzerStopPlayback();
+    }
+}
+
+extern "C" bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+    return s_claim_reservation == controller;
+}
+
+bool powerLatchClaimReserved()
+{
+    return s_claim_reservation != nullptr;
+}
+
+extern "C" void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+    const LinkId owner = linkOwnerId();
+    if (owner.who == OWNER_BLE && owner.epoch == instance && od_claim_app_link_id(true) == instance)
+        linkRebaseOwner(owner, (uint32_t)released);
+}
+
 // Reclaim a slot held by a client that has gone silent (7c). This is the ONLY way
 // a held slot is ever released short of the client leaving, because admission
 // never evicts -- refusal and reclaim are deliberately independent mechanisms, so
@@ -806,6 +894,8 @@ static void serviceIdleTimeout() {
     if (owner.who == OWNER_LAN) limitMs = (uint32_t)OD_LAN_READ_TIMEOUT_S * 1000UL;
 #endif
 
+    // The claim pump owns expiry and teardown until the panel and writer drain.
+    if (owner.who == OWNER_BLE && s_claim_reservation) return;
     const uint32_t idleMs = linkMsSinceOwnerCommand();
     if (idleMs <= limitMs) return;   // 7c row 2
 
@@ -867,7 +957,9 @@ static void serviceBleRx() {
         if (!od_frame_policy(outcome).consume_rx) {
             break;
         }
-        od_rxq_consume();
+        // Installation revokes the old queue inside dispatch. A callback
+        // may already have published a new head while NVS was committing.
+        if (od_rxq_peek() == item) od_rxq_consume();
         drained++;
         (void)od_txq_process();
     }
@@ -876,58 +968,63 @@ static void serviceBleRx() {
     }
 }
 
+static uint32_t wakeIdleTimeout() {
+    const uint32_t configured = globalConfig.power_option.sleep_timeout_ms;
+    return configured ? configured : DEFAULT_IDLE_HOLD_MS;
+}
+
+enum class SleepRefusal { Busy, Policy };
+static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds);
+
 // Platform policy hook 1: work this target does before the shared body, with the
 // option to claim the whole pass. Only ESP32 has any -- the deep-sleep wake
-// window is a real capability difference, so the plan says hook it rather than
-// merge it. Returns true when the pass is finished and loop() must return.
-static bool platformLoopPrologue() {
-    pollActivity();
-    // THIS IS THE MAIN (FIRST) LOOP FOR A DEEP SLEEP ENABLED ESP32
+// window is a real capability difference. Returns true when the pass is finished
+// and loop() must return.
+static bool platformLoopPrologue(bool activityPolled) {
+    static bool sleepDeferredToNormalLoop = false;
+    // WAKE can post and finish its refresh after the first poll of this pass.
+    if (!activityPolled || s_wakeActions.posted()) pollActivity();
     if (woke_from_deep_sleep && advertising_timeout_active) {
-        // An ADMITTED client, not merely a physical link. ble.isConnected() is the
-        // stack's aggregate peer count, so a contender -- including a client that
-        // reconnected into a still-held slot and lost its claim -- would trip this
-        // branch, run fullSetupAfterConnection(), close the wake window and return
-        // before the refusal scan ever gets to reap it. Application-visible setup
-        // work and a changed sleep decision, both driven by a connection that is
-        // never going to be serviced.
-        const LinkId prologueOwner = linkOwnerId();
-        if (prologueOwner.who == OWNER_BLE &&
-            ble.instanceLive(prologueOwner.handle, prologueOwner.epoch)) {
+        const LinkId owner = s_wakeActions.finishOnConnection(advertising_timeout_active);
+        if (owner.who == OWNER_BLE) {
+            ble.logFirstWakeReply(linkIdWord(owner));
             od_log_info("BLE connection established - switching to full mode");
-            advertising_timeout_active = false;
             fullSetupAfterConnection();
             woke_from_deep_sleep = false;
             return true;
         }
+        if (sleepDeferredToNormalLoop) return false;
         // A connect+drop entirely inside one poll gap leaves the radio dark for the
         // rest of the window; the flags are otherwise only serviced past this return.
         serviceBleDisconnectCleanup();   // tear down before re-advertising
         serviceContenderRefusal();       // reap a contender rather than idling behind it
         serviceBleAdvertisingRestart();
-        uint32_t advertising_timeout_ms = globalConfig.power_option.sleep_timeout_ms;
-        if (advertising_timeout_ms == 0) {
-            advertising_timeout_ms = DEFAULT_IDLE_HOLD_MS;
-        }
+        const uint32_t advertising_timeout_ms = wakeIdleTimeout();
         // Measured from the last activity, not from window start: a client that
         // connects and drops re-arms the full window instead of inheriting it.
         uint32_t idle_duration = od_hal_uptime_ms() - lastActivityMs;
         // On a button wake the min-wake hold keeps this window open past the
         // quiet timeout; idleDelay(50) below services buttons/touch throughout.
-        if (idle_duration >= advertising_timeout_ms && !minWakeHoldActive() && !od_smp_upload_held()) {
+        const bool minHold = (s_wakeActions.posted() || idle_duration >= advertising_timeout_ms) &&
+                             minWakeHoldActive();
+        if (s_wakeActions.windowReadyForSleep(idle_duration, advertising_timeout_ms, minHold) &&
+            !od_smp_upload_held() && !claimBlocksDeepSleep()) {
             uint32_t advertisingElapsedMs = od_hal_uptime_ms() - advertising_start_time;
-            od_log_info("BLE advertising timeout (idle %u ms of %u ms window) - no connection, returning to deep sleep",
+            od_log_info("BLE advertising timeout (idle %u ms of %u ms window) - requesting deep sleep",
                         (unsigned)idle_duration, (unsigned)advertisingElapsedMs);
-            advertising_timeout_active = false;
-            enterDeepSleep();
-            return true;
+            if (tryDeepSleep(false, 0u) == SleepRefusal::Policy) {
+                // Resume normal loop service while sleep is blocked. Keep the admission
+                // check above active so a late BLE owner can still trigger full setup.
+                sleepDeferredToNormalLoop = true;
+                return false;
+            }
         }
         // idleDelay() services buttons + touch (and LED flash) while it waits, so a
         // wake-time touch is polled during this window even though the branch returns
         // on every pass until a client connects. It lands in dynamicreturndata, reaches
         // a mid-window client, and pollActivity picks it up next pass to hold the window
         // open — none of which happens if we just od_hal_delay_ms() here without servicing input.
-        idleDelay(50); // idleDelay() polls touch and buttons while waiting
+        idleDelay(s_wakeActions.windowPollDelay(idle_duration, advertising_timeout_ms));
         return true;
     }
     return false;
@@ -935,8 +1032,7 @@ static bool platformLoopPrologue() {
 
 // Platform policy hook 2: what this target does when nothing is in flight.
 // ESP32 owns the deep-sleep decision; nRF just idles at its configured cadence.
-// Never reached while work is outstanding -- loop() handles that case itself.
-static void platformIdle() {
+static void platformIdle(bool waitingForSlide) {
     if (globalConfig.power_option.deep_sleep_time_seconds > 0 && globalConfig.power_option.power_mode == 1) {
         uint32_t idleHoldMs = globalConfig.power_option.sleep_timeout_ms;
         if (idleHoldMs == 0) {
@@ -945,7 +1041,8 @@ static void platformIdle() {
         uint32_t idleMs = od_hal_uptime_ms() - lastActivityMs;
         // The min-wake hold covers first boot and connect-then-drop during a
         // button-wake window (woke_from_deep_sleep cleared on connect above).
-        if (idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held()) {
+        if (waitingForSlide || idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held() ||
+            claimBlocksDeepSleep()) {
             idleDelay(5);
         } else {
             od_log_info("Idle %u ms (hold %u ms) - entering deep sleep", (unsigned)idleMs, (unsigned)idleHoldMs);
@@ -975,24 +1072,39 @@ void loop() {
 #if OD_SEC2_TRACE_BUILD
     sec2TestFaultHooks();
 #endif
-    od_claim_mode_tick();
-    serviceSecurityPolicyReload();
-    if (s_bootScreenDeferred && !od_claim_mode_defer_boot_screen()) {
-        OD_SEC2_TRACE("deferred NORMAL boot screen now due");
-        s_bootScreenDeferred = false;
-        initDisplay();
+    if (!s_claim_reservation) {
+        od_claim_mode_tick();
+        serviceSecurityPolicyReload();
+        displayServiceDeferredStartup(s_bootScreenDeferred);
     }
     serviceBleEvents();
+    const bool hadPendingWake = !s_claim_reservation && s_wakeActions.pending();
+    if (hadPendingWake) {
+        pollActivity();
+        // Sample before WAKE can queue a refresh on the expiry pass.
+        lowBatteryTick(epdRefreshInProgress);
+        s_wakeActions.postIfExpired(od_hal_uptime_ms() - lastActivityMs, wakeIdleTimeout(),
+                                    minWakeHoldActive());
+    }
     od_health_app_tick();
     processLedFlash();
+    WakeActions::cancelOnAdmission();
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
-    if (!od_claim_mode_active()) {
-        (void)od_action_service(od_hal_uptime_ms());   // at most one step; every step yields
+    if (!s_claim_reservation && !od_claim_mode_active()) {
+        WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields
     }
-    epdSessionTick();   // od_hal_uptime_ms()-poll: power the panel down screen_timeout_seconds after last release
-    displayServiceDeferredBoot();   // boot screen owed by a config write that brought drive packets
+    if (!s_claim_reservation) {
+        // SD release and inventory mounts share the claim panel's rail.
+        od_sd_esp_poll(od_hal_uptime_ms());
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+        od_store_qualified_esp_poll(od_hal_uptime_ms());
+#endif
+        epdSessionTick();
+        displayServicePendingSlot();
+        displayServiceDeferredBoot();
+    }
     buzzerService();
-    lowBatteryTick(epdRefreshInProgress);
+    if (!s_claim_reservation && !hadPendingWake) lowBatteryTick(epdRefreshInProgress);
 
     // Reconcile advertising before any branch can claim the pass: this is the only path to
     // ble_gap_adv_start(), so a policy branch that returns early must not be able to skip it.
@@ -1000,7 +1112,7 @@ void loop() {
     // advertisement is never withdrawn for one.
     (void)od_ble_service_advertising(!epdRefreshInProgress);
 
-    if (platformLoopPrologue()) return;
+    if (platformLoopPrologue(hadPendingWake)) return;
 
     // WITHIN-PASS ORDER IS NORMATIVE (CONNECTION_POLICY R7d), not incidental:
     //
@@ -1120,8 +1232,10 @@ void loop() {
     // would burn power for work that will never happen. That state is healed in
     // checkTransferTimeouts() instead. See
     // docs/PLAN_WORK_GATE_TRANSFER_TERMS_2026-07-29.md.
-    const bool workInFlight = od_rxq_pending() || od_txq_depth() > 0u ||
+    const bool waitingForSlide = od_action_waiting_for_slide(od_hal_uptime_ms());
+    const bool workInFlight = s_claim_reservation || od_rxq_pending() || od_txq_depth() > 0u ||
                               od_config_read_active() ||
+                              (od_action_busy() && !waitingForSlide) ||
                               ble.isConnected() ||
                               ble.eventPending() ||
                               s_advertisingRestartPending ||
@@ -1130,11 +1244,13 @@ void loop() {
     if (workInFlight) {
         od_hal_delay_ms(1);
     } else {
-        platformIdle();
+        platformIdle(waitingForSlide);
     }
     ble.tick();          // no-op on ESP32
-    processButtonEvents();
-    processTouchInput();
+    if (!s_claim_reservation) {
+        processButtonEvents();
+        processTouchInput();
+    }
     buzzerService();
 }
 
@@ -1151,7 +1267,8 @@ void idleDelay(uint32_t delayMs) {
         processButtonEvents();
         processTouchInput();
         processLedFlash();
-        (void)od_action_service(od_hal_uptime_ms());
+        WakeActions::cancelOnAdmission();
+        WakeActions::serviceActions(od_hal_uptime_ms());
         epdSessionTick();   // expire the keep-alive window while a long idleDelay blocks
         buzzerService();
         // Keep responses moving: loop() is the queue's only drainer, so a long
@@ -1204,42 +1321,43 @@ void deepSleepSetRtcCycle(uint32_t seconds) { deep_sleep_rtc_cycle_s = seconds; 
 void deepSleepClearRtcCycle(void) { deep_sleep_rtc_cycle_s = 0; }
 
 void enterDeepSleep(bool force, uint32_t overrideSleepSeconds) {
+    (void)tryDeepSleep(force, overrideSleepSeconds);
+}
+
+static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     if (globalConfig.power_option.power_mode != 1) {
         od_log_debug("Skipping deep sleep - not battery powered (power_mode: %u)", globalConfig.power_option.power_mode);
-        return;
+        return SleepRefusal::Policy;
     }
-    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !lowBatterySleepPending()) {
+    const bool lowBattery = lowBatterySleepPending();
+    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !lowBattery) {
         od_log_debug("Skipping deep sleep - deep_sleep_time_seconds is 0");
-        return;
+        return SleepRefusal::Policy;
     }
-    // Callers sample their idle state before getting here; a central can connect in
-    // that gap. Re-check so we never tear down the stack on a live link.
-    if (!force && ble.isConnected()) {
-        od_log_debug("Skipping deep sleep - BLE client connected");
-        lastActivityMs = od_hal_uptime_ms();
-        return;
-    }
-    // Defense in depth for the min-wake hold (first boot / button wake). MUST
-    // stay ahead of the advertising stop below: everything past that point
-    // commits to esp_deep_sleep_start(), so a late abort would leave the device
-    // awake with the radio dark. force (host 0x0053) bypasses the hold.
-    if (!force && minWakeHoldActive()) {
-        od_log_debug("Skipping deep sleep - minimum wake window active");
-        return;
-    }
-    // Claim mode stays awake; otherwise an armed power-cycle count ends here (SECURITY_V2 7.2).
-    if (!od_claim_mode_before_sleep()) {
-        od_log_debug("Skipping deep sleep - claim mode");
-        return;
+    if (claimBlocksDeepSleep() || !s_wakeActions.canSleep(force, lowBattery, !force && minWakeHoldActive())) {
+        od_log_debug("Skipping deep sleep - wake hold, claim mode, link or action work active");
+        return od_claim_mode_active() ? SleepRefusal::Policy : SleepRefusal::Busy;
     }
     // A wake boot would roll back an image still PENDING_VERIFY: stay awake while it can still be
     // proven (od_health_app.h). Re-arming the idle clock spaces the retries one idle window apart.
     if (!od_health_app_before_sleep()) {
         od_log_info("Skipping deep sleep - updated image not yet confirmed");
         lastActivityMs = od_hal_uptime_ms();
-        return;
+        return SleepRefusal::Policy;
     }
-    // Panel power-down MUST sit below every early-return above (including the
+    // Keep the live upload intact until its owner finishes or aborts it.
+    bool sdReleased = !od_sd_esp_transaction_active() && od_sd_esp_quiesce();
+    if (sdReleased && lowBattery && !displayConfigBusy()) {
+        // Panel preparation can touch an unswitched SD socket. Check release again
+        // while sleep can still be refused without closing link admission.
+        lowBatteryDrawBeforeSleep();
+        sdReleased = od_sd_esp_quiesce();
+    }
+    if (!sdReleased) {
+        od_log_warn("Skipping deep sleep - SD shutdown not confirmed");
+        lastActivityMs = od_hal_uptime_ms();
+        return SleepRefusal::Policy;
+    }
     // ORDER IS NORMATIVE (CONNECTION_POLICY 7e row 3): gate admission, THEN abort,
     // THEN take the stack down.
     //
@@ -1259,9 +1377,13 @@ void enterDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // can begin with a transfer in flight. dropLink=false because ble.end() takes
     // the stack down immediately: there is no link left to drop politely, and no
     // loop pass will service the resulting event.
-    const LinkId displaced = linkMarkTerminal();
+    LinkId displaced = {};
+    if (!s_wakeActions.commitSleep(force, displaced)) return SleepRefusal::Busy;
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_drop();
+#endif
+    advertising_timeout_active = false;
     abortToKnownState("deep sleep", false, displaced);
-    lowBatteryDrawBeforeSleep();
     // Panel power-down MUST sit below every early-return above (including the
     // min-wake hold): on mains (power_mode != 1) enterDeepSleep bails before here,
     // so a WARM panel stays warm and the keep-alive tick in idleDelay(2000) expires
@@ -1285,8 +1407,8 @@ void enterDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // Silencing here rather than waiting means sleep is never delayed by an effect.
     //
     // Deep sleep ONLY: power-latch off deliberately plays a chirp on the way down.
-    buzzerStopForSleep();
-    ledStopForSleep();
+    buzzerStopPlayback();
+    ledActionStop();
     woke_from_deep_sleep = true; // Will be true on next boot
     ble.stopAdvertising();
     od_hal_delay_ms(200);
@@ -1317,7 +1439,19 @@ void enterDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     // back on, so the latch is released instead of held. On an I2C failure the
     // rail stays held and this is a plain timer deep sleep. The ESP32 timer
     // above stays armed either way: it is what wakes a USB-powered board.
-    const bool rtcPowerOff = rtcArmWake(sleepSeconds);
+    bool rtcPowerOff = rtcArmWake(sleepSeconds);
+#if OD_CAP_SLIDESHOW
+    if (rtcPowerOff && od_action_stats()->tables != 0u && !slideshowSaveCursor()) {
+        (void)rtcConsumeWake();
+        rtcPowerOff = false;
+    }
+#endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    if (!od_store_qualified_esp_sleep(rtcPowerOff && od_action_stats()->tables != 0u) && rtcPowerOff) {
+        (void)rtcConsumeWake();
+        rtcPowerOff = false;
+    }
+#endif
     od_log_info("Entering deep sleep for %u seconds%s%s", (unsigned)sleepSeconds,
                 overrideSleepSeconds ? " (host override, one cycle)"
                                      : (deep_sleep_rtc_cycle_s ? " (host cycle, RTC)" : " (config)"),
@@ -1374,6 +1508,7 @@ static void configureDisplayPinsLowPower() {
 static portMUX_TYPE s_railUpMux = portMUX_INITIALIZER_UNLOCKED;
 
 static void IRAM_ATTR railUpBrownoutMasked(uint8_t pin) {
+    if (!od_esp_gpio_in_range(pin)) return;
     static const int64_t kClearUs = 2000;
     static const int64_t kMaxUs = 20000;
     portENTER_CRITICAL(&s_railUpMux);
@@ -1436,8 +1571,8 @@ void pwrmgm(bool onoff){
             powerDownAXP2101();
             od_hal_i2c_esp_deinit();
             invalidateOpenDisplayWire();
-            od_hal_gpio_config_output(47, true);
-            od_hal_gpio_config_output(48, true);
+            od_hal_gpio_config_output(kAxp2101SdaPin, true);
+            od_hal_gpio_config_output(kAxp2101SclPin, true);
         }
     }
     const bool native_driver = displayUsesNativeDriver();
@@ -1446,7 +1581,7 @@ void pwrmgm(bool onoff){
     if (onoff) {
         if (globalConfig.system_config.pwr_pin != 0xFF) {
             od_hal_gpio_write(globalConfig.system_config.pwr_pin, !pwr_active_low);
-            od_hal_delay_ms(800);
+            od_epd_esp_delay_ms(800u);
         } else {
             od_log_warn("Power pin not set");
         }
@@ -1472,7 +1607,7 @@ void pwrmgm(bool onoff){
             if (disp.busy_pin != 0xFF) {
                 od_hal_gpio_config_input(disp.busy_pin, false, false);
             }
-            od_hal_delay_ms(100);
+            od_epd_esp_delay_ms(100u);
         } else {
             if (disp.reset_pin != 0xFF) {
 #if defined(CONFIG_IDF_TARGET_ESP32) && CONFIG_ESP_BROWNOUT_USE_INTR
@@ -1484,7 +1619,7 @@ void pwrmgm(bool onoff){
 #endif
                 od_hal_gpio_config_output(disp.reset_pin, true);
             }
-            od_hal_delay_ms(200);
+            od_epd_esp_delay_ms(200u);
         }
         initOrRestoreWireForOpenDisplay();
     } else {
@@ -1539,49 +1674,6 @@ void nm420HoldForSleep() {
         gpio_hold_en((gpio_num_t)pin);
     }
     gpio_deep_sleep_hold_en();
-#endif
-}
-
-// SystemConfig sleep_hold_pins: enable lines no other packet owns (SD card, microphone, panel
-// rails), which float once the chip sleeps unless the pad is latched. Boot releases the latch
-// first, because a held pad ignores writes, then drives the off level while awake too; the
-// driver that owns a listed pin (the IT8951 rail enables) still switches it later.
-static bool sleepHoldPinUsable(uint8_t pin) {
-    return GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin);
-}
-
-void sleepHoldBoot() {
-    if (!globalConfig.loaded) return;
-    for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; i++) {
-        uint8_t pin;
-        bool high;
-        if (!od_sleep_hold_entry(&globalConfig.system_config, i, &pin, &high)) continue;
-        if (!sleepHoldPinUsable(pin)) {
-            od_log_warn("sleep_hold_pins[%u]: GPIO%u is not an output pin", i, pin);
-            continue;
-        }
-        gpio_hold_dis((gpio_num_t)pin);
-        od_hal_gpio_config_output(pin, high);
-    }
-}
-
-void sleepHoldForSleep() {
-    if (!globalConfig.loaded) return;
-    bool any = false;
-    for (uint8_t i = 0; i < OD_SLEEP_HOLD_MAX; i++) {
-        uint8_t pin;
-        bool high;
-        if (!od_sleep_hold_entry(&globalConfig.system_config, i, &pin, &high)) continue;
-        if (!sleepHoldPinUsable(pin)) continue;
-        gpio_hold_dis((gpio_num_t)pin);
-        od_hal_gpio_config_output(pin, high);
-        gpio_hold_en((gpio_num_t)pin);
-        any = true;
-    }
-#if !defined(CONFIG_IDF_TARGET_ESP32C6)
-    if (any) gpio_deep_sleep_hold_en();
-#else
-    (void)any;
 #endif
 }
 

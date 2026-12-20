@@ -20,7 +20,7 @@ bool od_smp_upload_held(void);
 /* With encryption on, SMP is refused until an authenticated CMD_ENTER_DFU unlocks it. */
 void od_smp_unlock(void);
 /* Keep the running image. An image that dies before this call rolls back at the next boot. */
-void od_smp_confirm_running(void);
+bool od_smp_confirm_running(void);
 
 /* Implemented by src/communication.cpp, which owns the config. */
 bool od_smp_encryption_on(void);

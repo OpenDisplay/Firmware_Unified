@@ -30,11 +30,21 @@ od_cmd_result_t od_xfer_partial_start(const od_cmd_ctx_t *ctx, od_span_t body);
  *
  * `inline_data` is the stream tail already present in the START frame, past any
  * uncompressed-size field. DATA (0x0071) and END (0x0072) then continue the transfer unchanged.
- * Returns false having already failed the transfer and powered down. */
+ * Returns false having already failed the transfer and powered down, and writes the START NACK
+ * error to start_error if supplied. */
 #if OD_CAP_DRIVE_WRITE
 bool od_xfer_adopt_full(const od_reply_t *owner, const od_color_geometry_t *geometry,
-                        uint32_t expected_bytes, bool compressed, od_span_t inline_data);
+                        uint32_t expected_bytes, bool compressed, od_span_t inline_data,
+                        uint8_t *start_error);
 #endif
+
+#if OD_CAP_STORE_WRITE
+/* Register a full-frame Direct or PIPE transfer whose qualified destination is already open
+ * and bound (od_store_write.h). Sends no reply; DATA and END continue unchanged. */
+void od_xfer_adopt_store(const od_reply_t *owner, const od_color_geometry_t *geometry, bool pipe,
+                         bool compressed);
+#endif
+
 
 /* End the active transfer, if any, as replaced (aborting its hardware through the app).
  * For a START handler that is about to take the panel itself, as 0x0085 does before

@@ -24,6 +24,10 @@
 extern "C" {
 #endif
 
+/* Revoke staged work and queued replies while preserving the pending SEC2
+ * installation handshake. A link teardown must use od_core_reset(). */
+void od_core_revoke_producers(void);
+
 /* Drop any partial NFC assembly, reset transfer state, cancel the config-read producer, drop
  * queued responses, and clear the app session.
  *

@@ -40,8 +40,8 @@ if(OD_HAS_WUNUSED_BUT_SET_GLOBAL)
     add_compile_options(-Wno-unused-but-set-global)
 endif()
 
-# Both gcc and clang are supported and CI runs both; neither is required locally. Select
-# with -DCMAKE_C_COMPILER=clang. Anything else builds too, it is just not what CI gates on.
+# Both gcc and clang are supported and tools/check.sh runs both. Select with
+# -DCMAKE_C_COMPILER=clang. Anything else builds too, it is just not what check.sh gates on.
 message(STATUS "od: C compiler is ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 
 # -----------------------------------------------------------------------------------
@@ -54,7 +54,8 @@ if(OD_SHARED_SOURCES)
     target_include_directories(od_shared PUBLIC ${OD_SHARED_INCLUDE_DIRS})
     # BG22 changes the ABI of cap-sensitive shared structs and the PIPE reservation table. Compile
     # a real second variant; executable-local definitions cannot retroactively change od_shared.
-    add_library(od_shared_silabs STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
+    add_library(od_shared_silabs STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c
+        ../../shared/core/od_cfg_index.c)
     target_include_directories(od_shared_silabs PUBLIC ${OD_SHARED_INCLUDE_DIRS})
     # The profile comes from shared/profiles.cmake, the same list the firmware compiles with;
     # OD_BOOT_LOGO_SIZES is host-only, because BG22 declines APP_BOOT and never builds the logo.
@@ -80,7 +81,8 @@ if(OD_SHARED_SOURCES)
         ${CMAKE_CURRENT_LIST_DIR}/../../shared/core/od_xfer_direct.c
         ${CMAKE_CURRENT_LIST_DIR}/../../shared/core/od_xfer_partial.c)
     target_include_directories(od_xfer_log_debug PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-    target_compile_definitions(od_xfer_log_debug PRIVATE OD_LOG_LEVEL=OD_LOG_DEBUG)
+    target_compile_definitions(od_xfer_log_debug PUBLIC OD_CAP_PANEL_CANDIDATES=1
+                                                 PRIVATE OD_LOG_LEVEL=OD_LOG_DEBUG)
 
     # PIPE owns its negotiation record and INFO summary counters. Compile that translation unit
     # at DEBUG separately; od_xfer_state_t is log-level invariant, so it safely consumes the
@@ -122,7 +124,8 @@ if(OD_SHARED_SOURCES)
     list(FILTER OD_SHARED_DISPATCH_FIXTURE_SOURCES EXCLUDE REGEX "/core/od_core\\.c$")
     add_library(od_shared_dispatch_fixture STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
     target_include_directories(od_shared_dispatch_fixture PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-    add_library(od_shared_dispatch_fixture_silabs STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
+    add_library(od_shared_dispatch_fixture_silabs STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES}
+        ../../shared/core/od_cfg_index.c)
     target_include_directories(od_shared_dispatch_fixture_silabs PUBLIC ${OD_SHARED_INCLUDE_DIRS})
     target_compile_definitions(od_shared_dispatch_fixture_silabs PUBLIC
         ${OD_PROFILE_SILABS}
@@ -155,6 +158,48 @@ add_test(NAME canary COMMAND od_canary)
 add_executable(od_span_test span_test.c)
 target_link_libraries(od_span_test od_shared)
 add_test(NAME span COMMAND od_span_test)
+
+# shuffle: od_shuffle.h, the bitmask shuffle over image indices. Header-only like od_span, so it
+# is compiled here or nowhere. Checked across hundreds of random streams, because "every image
+# once per round" can hold for one seed and fail for the next.
+add_executable(od_shuffle_test shuffle_test.c)
+target_link_libraries(od_shuffle_test od_shared)
+add_test(NAME shuffle COMMAND od_shuffle_test)
+
+set(slideshow_history_8 OD_SLIDESHOW_HISTORY=8)
+set(slideshow_history_2 OD_SLIDESHOW_HISTORY=2)
+set(slideshow_slots_8 OD_SLIDESHOW_HISTORY=8 OD_STORE_SLOT_MAX=8u)
+set(slideshow_groups OD_CAP_GROUP_SELECTION=1 OD_SLIDESHOW_STORAGE=)
+foreach(profile IN ITEMS history_8 history_2 slots_8 groups)
+    set(slideshow_test od_slideshow_${profile}_test)
+    add_executable(${slideshow_test} slideshow_test.c ../../shared/core/od_slideshow.c)
+    target_include_directories(${slideshow_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${slideshow_test} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 ${slideshow_${profile}})
+    add_test(NAME slideshow_${profile} COMMAND ${slideshow_test})
+endforeach()
+
+foreach(profile IN ITEMS ordered ordered_groups)
+    set(slideshow_test od_slideshow_${profile}_test)
+    add_executable(${slideshow_test} slideshow_ordered_test.c od_log_test_stub.c
+        ../../shared/core/od_action.c
+        ../../shared/core/od_cmd_flash.c
+        ../../shared/core/od_slideshow.c
+        ../../shared/core/od_store_display.c
+        ../../shared/core/od_store_registry.c)
+    target_include_directories(${slideshow_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${slideshow_test} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
+        OD_CAP_STORE_INVENTORY=1 OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
+        OD_SLIDESHOW_HISTORY=8 OD_SLIDESHOW_STORAGE=)
+    if(profile STREQUAL "ordered_groups")
+        target_compile_definitions(${slideshow_test} PRIVATE
+            OD_CAP_GROUP_SELECTION=1 OD_STORE_REPORT_BACKEND=1)
+    endif()
+    target_compile_options(${slideshow_test} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${slideshow_test} PRIVATE -Wl,--gc-sections)
+    add_test(NAME slideshow_${profile} COMMAND ${slideshow_test})
+endforeach()
 
 # health: od_health's verdicts (docs/BG22_RAM_BUDGET.md section 4). The shipped default (escape
 # pattern off) links od_shared; the opt-in pattern is compiled into a second executable directly.
@@ -201,6 +246,20 @@ add_executable(od_boot_screen_test boot_screen_test.c
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
 target_link_libraries(od_boot_screen_test od_shared)
 add_test(NAME boot_screen COMMAND od_boot_screen_test)
+# The same suite against a renderer without the scale-3 logo, as nRF52840 builds it. This object's
+# definitions are linked first, so od_shared's od_boot_screen.o is never pulled in.
+add_executable(od_boot_screen_logo2_test boot_screen_test.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../shared/core/od_boot_screen.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
+target_compile_definitions(od_boot_screen_logo2_test PRIVATE OD_BOOT_LOGO_SIZES=2 BOOT_TEST_EXPECT_LOGO_SIZES=2)
+target_link_libraries(od_boot_screen_logo2_test od_shared)
+add_test(NAME boot_screen_logo2 COMMAND od_boot_screen_logo2_test)
+
+# shared/build_id.cmake, the boot screen's build ID, against throwaway git repositories.
+add_test(NAME build_id_script COMMAND ${CMAKE_COMMAND}
+    -DSCRIPT=${CMAKE_CURRENT_LIST_DIR}/../../shared/build_id.cmake
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/build_id_script_test
+    -P ${CMAKE_CURRENT_LIST_DIR}/build_id_script_test.cmake)
 
 # zlib_inflate: the portable streaming inflater. C14.2 characterized its former heap and static
 # storage modes with the same suite; the results were identical, so C14.4 retired heap selection
@@ -223,6 +282,41 @@ add_executable(od_qrcode_test qrcode_test.c
 target_include_directories(od_qrcode_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode)
 add_test(NAME qrcode COMMAND od_qrcode_test)
+
+add_executable(od_spake2_test spake2_test.c ${OD_CLAIM_SOFT_CURVE_SOURCES} ${OD_BEARSSL_HASH_SOURCES})
+target_include_directories(od_spake2_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+add_test(NAME spake2 COMMAND od_spake2_test)
+
+add_library(od_spake2_soft_ref OBJECT ${OD_CLAIM_SOFT_CURVE_SOURCES})
+target_compile_definitions(od_spake2_soft_ref PRIVATE
+    od_hal_crypto_spake2_share=soft_share od_hal_crypto_spake2_secret=soft_secret)
+target_include_directories(od_spake2_soft_ref PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+foreach(suite silabs_spake2 silabs_spake2_vectors)
+    add_executable(od_${suite}_test silabs_spake2_test.c
+        ../../targets/efr32bg22-slc/od_p256_cryptoacc.c ${OD_BEARSSL_HASH_SOURCES})
+    target_include_directories(od_${suite}_test PRIVATE fake_cryptoacc
+        ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+    target_link_libraries(od_${suite}_test PRIVATE od_spake2_soft_ref OpenSSL::Crypto)
+    target_link_options(od_${suite}_test PRIVATE -Wl,--wrap=br_wipe)
+    add_test(NAME ${suite} COMMAND od_${suite}_test)
+endforeach()
+target_sources(od_silabs_spake2_vectors_test PRIVATE spake2_test.c)
+target_compile_definitions(od_silabs_spake2_vectors_test PRIVATE OD_RFC_VECTORS)
+
+add_executable(od_claim_random_test claim_random_test.c ${OD_CLAIM_RANDOM_SOURCE})
+target_include_directories(od_claim_random_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME claim_random COMMAND od_claim_random_test)
+
+set(spake2_wrap -Wl,--wrap=od_hal_crypto_spake2_share -Wl,--wrap=od_hal_crypto_spake2_secret)
+add_executable(od_claim_crypto_test claim_crypto_test.c ${OD_CLAIM_CRYPTO_SOURCES}
+    ../../shared/core/od_sec2_p256.c)
+target_include_directories(od_claim_crypto_test PRIVATE
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_options(od_claim_crypto_test PRIVATE ${spake2_wrap}
+    -Wl,--wrap=br_hkdf_produce -Wl,--wrap=br_sha224_update -Wl,--wrap=br_wipe)
+add_test(NAME claim_crypto COMMAND od_claim_crypto_test)
 
 # The BG22 printf family, checked against the host C library. The unit is compiled with its
 # entry points renamed so the host libc stays the reference it is compared with.
@@ -250,7 +344,7 @@ add_executable(od_xfer_info_test xfer_test.c)
 target_link_libraries(od_xfer_info_test od_shared)
 add_test(NAME xfer_info COMMAND od_xfer_info_test)
 
-add_executable(od_xfer_silabs_test xfer_silabs_test.c)
+add_executable(od_xfer_silabs_test xfer_silabs_test.c imgstore_app_test_stub.c)
 target_link_libraries(od_xfer_silabs_test od_shared_silabs)
 add_test(NAME xfer_silabs COMMAND od_xfer_silabs_test)
 
@@ -269,7 +363,8 @@ add_executable(od_xfer_reply_session_test xfer_reply_session_test.c od_log_test_
 target_link_libraries(od_xfer_reply_session_test od_session_fake)
 add_test(NAME xfer_reply_session COMMAND od_xfer_reply_session_test)
 
-add_executable(od_pipe_test pipe_test.c)
+add_executable(od_pipe_test pipe_test.c ../../shared/core/od_xfer.c)
+target_compile_definitions(od_pipe_test PRIVATE OD_CAP_PANEL_CANDIDATES=1)
 target_link_libraries(od_pipe_test od_shared)
 add_test(NAME pipe COMMAND od_pipe_test)
 
@@ -283,6 +378,7 @@ target_link_libraries(od_pipe_w16_test od_shared_pipe_w16)
 add_test(NAME pipe_w16 COMMAND od_pipe_w16_test)
 
 add_executable(od_pipe_off_test
+    imgstore_app_test_stub.c
     pipe_off_test.c od_xfer_app_test_stub.c)
 target_link_libraries(od_pipe_off_test od_shared_silabs)
 add_test(NAME pipe_off COMMAND od_pipe_off_test)
@@ -328,6 +424,12 @@ add_test(NAME config_store COMMAND od_config_store_test)
 add_executable(od_config_store_cap_test config_store_test.c)
 target_link_libraries(od_config_store_cap_test od_shared_silabs)
 add_test(NAME config_store_cap COMMAND od_config_store_cap_test)
+
+add_executable(od_odf_test odf_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ../../shared/core/od_cfg_index.c)
+target_link_libraries(od_odf_test od_shared)
+add_test(NAME odf COMMAND od_odf_test)
 
 # i2c_contract: shared/hal/od_hal_i2c.h as an EXECUTABLE contract. The assertions are about
 # framing and bus selection -- where STOPs fall, and which pins an operation reaches -- because
@@ -430,6 +532,8 @@ add_executable(od_silabs_storage_test
     silabs_storage_test.c
     fake_silabs/nvm3_fake.c
     ../../targets/efr32bg22-slc/od_hal_nvs.c
+    ../../targets/efr32bg22-slc/od_nvm3_purge.c
+    ../../targets/efr32bg22-slc/od_raw_recovery_key.c
     ../../targets/efr32bg22-slc/opendisplay_config_storage.c)
 # The TARGET's own config/ is on the path, not a stub copy of it: the storage guard compares
 # OD_CONFIG_MAX_SIZE against NVM3_DEFAULT_MAX_OBJECT_SIZE, and a hand-mirrored copy of the
@@ -455,27 +559,331 @@ target_compile_definitions(od_silabs_purge_test PRIVATE OD_BG22_DIAG=2)
 add_test(NAME silabs_purge COMMAND od_silabs_purge_test)
 
 # silabs_slot_draw: the production BG22 display file's draw from a stored image slot (0x004B)
-# over a recording panel shim and a one-slot image store. Proves a two-plane frame (BWR, BWY,
+# over fake BGAPI, a recording panel shim and an image store. Proves a two-plane frame (BWR, BWY,
 # GRAY4) reaches the panel as two planes, split where a 0x0070 upload splits it, and that a
 # single-plane frame streams unchanged.
 add_executable(od_silabs_slot_draw_test
     silabs_slot_draw_test.c
     silabs_slot_draw_stubs.c
+    ../../targets/efr32bg22-slc/app.c
+    ../../targets/efr32bg22-slc/app_bm.c
+    ../../shared/core/od_slideshow.c
+    ../../targets/efr32bg22-slc/od_cmd_silabs.c
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    ../../targets/efr32bg22-slc/od_cmd_flash.c
     nvs_empty_test_stub.c
+    od_nfc_app_test_stub.c
     session_fake.c
     aes128.c
     fake_silabs/em_gpio.c
+    fake_silabs/fake_silabs_bgapi.c
     ../../targets/efr32bg22-slc/od_link_policy.c
     ../../targets/efr32bg22-slc/od_inflate_app.c
     ../../third_party/qrcode/qrcode.c
+    ../../targets/efr32bg22-slc/opendisplay_pipe.c
     ../../targets/efr32bg22-slc/opendisplay_display.cpp)
 target_include_directories(od_silabs_slot_draw_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
     ../../targets/efr32bg22-slc
     ../../third_party)
-target_compile_definitions(od_silabs_slot_draw_test PRIVATE OD_BG22_DIAG=0)
+target_compile_definitions(od_silabs_slot_draw_test PRIVATE
+    OD_BG22_DIAG=0 OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS)
+target_compile_options(od_silabs_slot_draw_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_slot_draw_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_slot_draw_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_slot_draw COMMAND od_silabs_slot_draw_test)
+
+# BG22 live drive commands, transfer and panel adapter, with a recording rail and bus.
+add_executable(od_silabs_drive_mode_test
+    silabs_drive_mode_test.c od_log_test_stub.c ${OD_CLAIM_EPD_SOURCE}
+    session_fake.c aes128.c
+    ../../shared/core/od_cfg_index.c ../../shared/core/od_drive_rect.c
+    ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c
+    ../../targets/efr32bg22-slc/od_cmd_drive.c
+    ../../targets/efr32bg22-slc/od_display_drive.cpp
+    ../../targets/efr32bg22-slc/opendisplay_display.cpp
+    ../../targets/efr32bg22-slc/od_inflate_app.c
+    ../../targets/efr32bg22-slc/od_link_policy.c
+    ../../targets/efr32bg22-slc/od_epd_adapter.cpp
+    ../../targets/efr32bg22-slc/od_epd_shim.cpp
+    ../../third_party/qrcode/qrcode.c)
+target_include_directories(od_silabs_drive_mode_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc ../../third_party)
+target_compile_definitions(od_silabs_drive_mode_test PRIVATE OD_BG22_DIAG=0 OD_EPD_WITH_PIN_CHECK=1
+    OD_EPD_WITH_ASYNC=1 OD_CAP_BLE_CLAIM=1)
+target_compile_options(od_silabs_drive_mode_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)
+target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto)
+add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
+
+# Exercise the grouped START branch alongside the shipped BG22 handler.
+add_library(od_silabs_grouped_start OBJECT ../../targets/efr32bg22-slc/od_cmd_drive.c)
+target_include_directories(od_silabs_grouped_start PRIVATE fake_silabs ../../targets/efr32bg22-slc)
+target_compile_definitions(od_silabs_grouped_start PRIVATE OD_IMGSTORE_GROUPS=1
+    od_cmd_app_drive_write_start=grouped_drive_write_start)
+target_link_libraries(od_silabs_grouped_start PRIVATE od_shared_silabs)
+target_sources(od_silabs_drive_mode_test PRIVATE $<TARGET_OBJECTS:od_silabs_grouped_start>)
+
+# Slot-command replies with each NOR profile, using the production raw backend and target hooks.
+foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recovery nordic_adopt_ordered
+                       nordic_erase nordic_actions nordic_groups)
+    set(flash_test od_flash_cmd_${target}_test)
+    add_executable(${flash_test}
+        flash_cmd_test.c
+        ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+        ${OD_SHARED_SOURCES_APP_XFER}
+        ../../shared/core/od_cmd.c
+        ../../shared/core/od_reply.c
+        ../../shared/core/od_txq.c
+        ../../shared/core/od_config_asm.c
+        ../../shared/core/od_color.c
+        ../../shared/core/od_config_store.c
+        ../../shared/core/od_imgstore.c
+        ../../shared/core/od_store_mark.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_config_tlv.c
+        nvs_empty_test_stub.c)
+    target_include_directories(${flash_test} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    if(target STREQUAL "silabs")
+        target_sources(${flash_test} PRIVATE
+            ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+            ../../shared/core/od_slideshow.c
+            ../../targets/efr32bg22-slc/od_cmd_flash.c
+            ../../targets/efr32bg22-slc/od_cmd_silabs.c
+            ../../targets/efr32bg22-slc/opendisplay_pipe.c
+            fake_silabs/fake_silabs_bgapi.c)
+        target_include_directories(${flash_test} PRIVATE
+            ../../targets/efr32bg22-slc fake_silabs)
+        target_compile_definitions(${flash_test} PRIVATE ${OD_PROFILE_SILABS} OD_TEST_NORDIC=0
+            OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS)
+    else()
+        target_sources(${flash_test} PRIVATE
+            ../../targets/nordic-zephyr/src/od_cmd_flash.c
+            ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+            ../../targets/nordic-zephyr/src/od_cmd_config.c
+            ../../targets/nordic-zephyr/src/opendisplay_display.c
+            ../../targets/nordic-zephyr/src/od_rail.c
+            ../../targets/nordic-zephyr/src/opendisplay_pipe.c
+            ../../shared/core/od_core.c
+            ../../targets/nordic-zephyr/src/od_inflate_app.c
+            ${OD_SHARED_SOURCES_APP_RXQ}
+            ${OD_SHARED_SOURCES_APP_INFLATE}
+            ../../shared/core/od_zlib_inflate.c)
+        target_include_directories(${flash_test} PRIVATE
+            ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
+        target_compile_definitions(${flash_test} PRIVATE
+            OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
+            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+        if(target STREQUAL "nordic_owner")
+            target_compile_definitions(${flash_test} PRIVATE OD_STORE_LEGACY_OWNER=1)
+        else()
+            target_compile_definitions(${flash_test} PRIVATE
+                OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+        endif()
+        if(target STREQUAL "nordic" OR target STREQUAL "nordic_adopt_ordered" OR
+           target STREQUAL "nordic_erase" OR target STREQUAL "nordic_actions")
+            target_sources(${flash_test} PRIVATE
+                ../../shared/core/od_slideshow.c
+                ../../shared/core/od_slideshow_sources.c
+                ../../targets/nordic-zephyr/src/opendisplay_sensor_npm1300.c)
+            target_compile_definitions(${flash_test} PRIVATE
+                OD_CAP_STORE_DISPLAY=1 OD_CAP_SLIDESHOW=1
+                OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
+        endif()
+        if(target STREQUAL "nordic_groups")
+            target_compile_definitions(${flash_test} PRIVATE OD_IMGSTORE_GROUPS=1)
+        endif()
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_groups" OR
+           target STREQUAL "nordic_adopt_ordered" OR target STREQUAL "nordic_erase")
+            target_compile_definitions(${flash_test} PRIVATE
+                OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_ERASE=1 OD_STORE_FACTORY_RESET=1)
+        endif()
+        if(target STREQUAL "nordic_recovery" OR target STREQUAL "nordic_groups")
+            target_sources(${flash_test} PRIVATE ../../shared/core/od_cmd_spi_raw.c)
+            target_compile_definitions(${flash_test} PRIVATE OD_CAP_STORE_INITIALIZE=1
+                OD_CAP_STORE_WRITE=1)
+        endif()
+        if(target STREQUAL "nordic_adopt_ordered")
+            target_compile_definitions(${flash_test} PRIVATE OD_STORE_ORDERED_NAV=1 OD_STORE_RUNTIME_SETTINGS=1)
+        endif()
+        # The qualified test build's wiring of the action runner into the display queue and the
+        # config-write remount; the store adapter and the runner are faked.
+        if(target STREQUAL "nordic_actions")
+            target_sources(${flash_test} PRIVATE ${OD_BLE_CLAIM_SOURCE}
+                ${OD_SHARED_SOURCES_APP_LED} ${OD_SHARED_SOURCES_APP_BUZZER}
+                ../../targets/nordic-zephyr/src/opendisplay_led.c
+                ../../targets/nordic-zephyr/src/opendisplay_buzzer.c)
+            target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_NORDIC_STORE_REGISTRY=1
+                CONFIG_OD_NORDIC_STORE_QUALIFIED=1 OD_EPD_WITH_ASYNC=1)
+        endif()
+    endif()
+    target_compile_options(${flash_test} PRIVATE -ffunction-sections -fdata-sections)
+    # flash_cmd_nordic links the real opendisplay_display.c and needs --gc-sections to drop unused code.
+    target_link_options(${flash_test} PRIVATE -Wl,--gc-sections)
+    add_test(NAME flash_cmd_${target} COMMAND ${flash_test})
+    if(target STREQUAL "nordic_recovery")
+        # The process-wide binding counter cannot issue new tokens after this case.
+        add_test(NAME flash_cmd_initialize_capacity COMMAND ${flash_test} --initialize-capacity)
+    endif()
+endforeach()
+
+add_executable(od_nor_record_test nor_record_test.c ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+target_include_directories(od_nor_record_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nor_record COMMAND od_nor_record_test)
+add_executable(od_imgstore_recovery_test imgstore_recovery_test.c
+    ${OD_SHARED_SOURCES_APP_RAW_RECOVERY}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ../../shared/core/od_cfg_index.c
+    od_log_test_stub.c)
+target_link_libraries(od_imgstore_recovery_test od_shared)
+add_test(NAME imgstore_recovery COMMAND od_imgstore_recovery_test)
+
+add_executable(od_flash_nor_device_test flash_nor_device_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR})
+target_include_directories(od_flash_nor_device_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME flash_nor_device COMMAND od_flash_nor_device_test)
+
+# nordic_rail: the panel rail shared by the display and the EN04 carrier flash, and the flash's
+# session control, over a pin-level fake of the rail and the part.
+add_executable(od_nordic_rail_test nordic_rail_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c)
+target_include_directories(od_nordic_rail_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_nordic_rail_test PRIVATE OD_CARRIER_PINS=1)
+add_test(NAME nordic_rail COMMAND od_nordic_rail_test)
+
+# nordic_ab_record: the store evidence and slideshow preference objects on the nRF52840 od_records
+# partition, over a NOR fake of the partition that cuts power inside any program or erase.
+add_executable(od_nordic_ab_record_test nordic_ab_record_test.c od_log_test_stub.c nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_ab_record.c
+    ../../targets/nordic-zephyr/src/od_hal_nvs_records.c)
+target_include_directories(od_nordic_ab_record_test PRIVATE fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_ab_record_test od_shared)
+add_test(NAME nordic_ab_record COMMAND od_nordic_ab_record_test)
+
+# nordic_store_registry: the module flash and the EN04 carrier flash as registry stores in the
+# Nordic test build, over the real legacy store and carrier session, with both parts faked.
+add_executable(od_nordic_store_registry_test nordic_store_registry_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_store_registry_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_store_registry_test od_shared)
+target_compile_definitions(od_nordic_store_registry_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1)
+add_test(NAME nordic_store_registry COMMAND od_nordic_store_registry_test)
+
+# nordic_store_qualified: the same two parts with the qualified test build's adoption by mark,
+# uploads, erase, display and physical reset.
+add_executable(od_nordic_store_qualified_test nordic_store_qualified_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../shared/core/od_store_adopt.c
+    ../../shared/core/od_store_mark.c
+    ../../shared/core/od_store_reset.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_store_qualified_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_store_qualified_test od_shared)
+target_compile_definitions(od_nordic_store_qualified_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+    OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
+    OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1)
+add_test(NAME nordic_store_qualified COMMAND od_nordic_store_qualified_test)
+
+# nordic_initialize: owner-confirmed initialization of either part in the qualified test build,
+# driven through the shared single INITIALIZE (od_store_adopt.c), with cuts.
+add_executable(od_nordic_initialize_test nordic_initialize_test.c od_log_test_stub.c
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    nvs_empty_test_stub.c
+    ../../shared/core/od_cfg_index.c
+    ../../targets/nordic-zephyr/src/opendisplay_config_parser.c
+    ../../targets/nordic-zephyr/src/od_cmd_flash.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../shared/core/od_store_adopt.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_mark.c
+    ../../shared/core/od_store_reset.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_initialize_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_initialize_test od_shared)
+target_compile_definitions(od_nordic_initialize_test PRIVATE OD_CARRIER_PINS=1
+    CONFIG_OD_CARRIER_NOR=1 CONFIG_OD_NORDIC_STORE_REGISTRY=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+    OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
+    OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1)
+add_test(NAME nordic_initialize COMMAND od_nordic_initialize_test)
+
+# nordic_slideshow: the qualified build's action runner and ordered slideshow across both stores,
+# with the loop's calls from od_action_app_nordic.c, over the same faked parts and the real
+# slideshow preference object.
+add_executable(od_nordic_slideshow_test nordic_slideshow_test.c od_log_test_stub.c
+    nvs_empty_test_stub.c
+    ../../targets/nordic-zephyr/src/od_rail.c
+    ../../targets/nordic-zephyr/src/od_carrier_nor.c
+    ../../targets/nordic-zephyr/src/od_carrier_pins.c
+    ../../targets/nordic-zephyr/src/od_store_nordic.c
+    ../../targets/nordic-zephyr/src/od_ab_record.c
+    ../../targets/nordic-zephyr/src/od_hal_nvs_records.c
+    ../../targets/nordic-zephyr/src/od_action_app_nordic.c
+    ../../shared/core/od_store_adopt.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_slideshow.c
+    ../../shared/core/od_slideshow_sources.c
+    ../../shared/core/od_store_display.c
+    ../../shared/core/od_store_mark.c
+    ../../shared/core/od_store_reset.c
+    ../../shared/core/od_store_registry.c
+    ../../shared/core/od_store_raw.c
+    ../../shared/core/od_imgstore.c
+    ../../shared/core/od_flash_nor.c)
+target_include_directories(od_nordic_slideshow_test PRIVATE fake_zephyr fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_nordic_slideshow_test od_shared)
+target_compile_definitions(od_nordic_slideshow_test PRIVATE OD_CARRIER_PINS=1
+    OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
+    OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
+    OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
+    OD_CAP_STORE_INITIALIZE=1 OD_RAW_STORE_CONTEXTS=1 OD_CAP_SPI_RAW=1 OD_CAP_SLIDESHOW=1 OD_STORE_SLIDESHOW=1
+    OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2)
+target_compile_options(od_nordic_slideshow_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_nordic_slideshow_test PRIVATE -Wl,--gc-sections)
+add_test(NAME nordic_slideshow COMMAND od_nordic_slideshow_test)
+
+foreach(suite IN ITEMS store_registry store_qualified initialize slideshow)
+    target_sources(od_nordic_${suite}_test PRIVATE
+        ../../targets/nordic-zephyr/src/platform/nrf52840/od_board_nrf52840.c)
+    target_compile_definitions(od_nordic_${suite}_test PRIVATE CONFIG_OD_PLATFORM_NRF52840=1)
+endforeach()
 
 # time_silabs: compile the production BG22 adapter over fake sleeptimer/udelay primitives. The
 # load-bearing case crosses the underlying 32-bit tick rollover and proves conversion happens in
@@ -487,6 +895,33 @@ target_include_directories(od_time_silabs_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_silabs)
 target_link_libraries(od_time_silabs_test od_shared_silabs)
 add_test(NAME time_silabs COMMAND od_time_silabs_test)
+
+add_executable(od_silabs_app_sleep_test silabs_app_sleep_test.c
+    ../../targets/efr32bg22-slc/app.c
+    ../../targets/efr32bg22-slc/app_bm.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_cfg_index.c)
+target_include_directories(od_silabs_app_sleep_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc)
+target_link_libraries(od_silabs_app_sleep_test od_shared_silabs)
+add_test(NAME silabs_app_sleep COMMAND od_silabs_app_sleep_test)
+
+add_executable(od_silabs_secret_sleep_test silabs_app_sleep_test.c
+    ../../targets/efr32bg22-slc/app.c
+    ../../targets/efr32bg22-slc/app_bm.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c
+    fake_silabs/nvm3_fake.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_config_store.c
+    ../../shared/core/od_config_tlv.c)
+target_include_directories(od_silabs_secret_sleep_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_silabs_secret_sleep_test PRIVATE
+    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1)
+target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
+add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
 
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
 # capability-off build that deliberately supplies no log HAL. Compile the production source
@@ -553,7 +988,7 @@ foreach(OD_EPD_POLICY IN ITEMS NRF52840 NRF54L15 NRF54LM20A)
         nordic_epd_policy_test.c ${OD_EPD_POLICY_SOURCE})
     target_include_directories(od_nordic_epd_policy_${OD_EPD_POLICY_LOWER}_test PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr
-        ../../targets/nordic-zephyr/src)
+        ../../targets/nordic-zephyr/src ../../shared/protocol)
     target_compile_definitions(od_nordic_epd_policy_${OD_EPD_POLICY_LOWER}_test PRIVATE
         ${OD_EPD_POLICY_DEFINE} OD_TEST_POLICY_${OD_EPD_POLICY}=1)
     add_test(NAME nordic_epd_policy_${OD_EPD_POLICY_LOWER}
@@ -584,6 +1019,36 @@ add_nordic_epd_spim_test(nrf54lm20a CONFIG_SOC_NRF54LM20A=1)
 add_nordic_epd_spim_test(nrf52840_strict CONFIG_OD_PLATFORM_NRF52840=1
     OD_EPD_SPI_REQUIRE_SPIM=1)
 
+# Stored slot and drive faults over the Nordic panel adapter, shared executor and fake SPIM bus.
+# The carrier variant also checks every failed display asks the loop to end a carrier flash session.
+function(add_nordic_panel_fault_test target test_name)
+    add_executable(${target}
+        nordic_panel_fault_test.c od_log_test_stub.c
+        fake_nordic_spim/nrfx_fake.c
+        ../../targets/nordic-zephyr/src/opendisplay_display.c
+        ../../targets/nordic-zephyr/src/od_rail.c
+        ../../targets/nordic-zephyr/src/od_carrier_pins.c
+        ../../targets/nordic-zephyr/src/od_epd_nordic.c
+        ../../targets/nordic-zephyr/src/od_epd_spi_nrfx.c
+        ../../shared/core/od_display.c
+        ../../shared/core/od_epd_cfg.c
+        ${OD_SHARED_SOURCES_APP_EPD})
+    target_include_directories(${target} PRIVATE
+        fake_nordic_spim fake_zephyr
+        ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_DRIVE_WRITE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
+        OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${target} PRIVATE od_shared)
+    add_test(NAME ${test_name} COMMAND ${target})
+    target_compile_definitions(${target} PRIVATE ${ARGN})
+endfunction()
+add_nordic_panel_fault_test(od_nordic_panel_fault_test nordic_panel_fault)
+add_nordic_panel_fault_test(od_nordic_panel_fault_carrier_test nordic_panel_fault_carrier
+    CONFIG_OD_CARRIER_NOR=1)
+
 # config_tlv: the config-blob walk and its CRC. The walk is the PRE-AUTH attack surface -- this
 # blob is parsed at boot from storage a client can write -- so the cases that matter are the
 # hostile ones, and the CRC is checked DIFFERENTIALLY against an independent transcription of
@@ -600,12 +1065,67 @@ add_executable(od_sleep_hold_test sleep_hold_test.c)
 target_link_libraries(od_sleep_hold_test od_shared)
 add_test(NAME sleep_hold COMMAND od_sleep_hold_test)
 
+# BG22 panel fault injection through the production USART driver, adapter, and C shim.
+add_executable(od_silabs_epd_fault_test
+    silabs_epd_fault_test.c
+    ../../targets/efr32bg22-slc/od_epd_io_silabs.c
+    ../../targets/efr32bg22-slc/od_epd_adapter.cpp
+    ../../targets/efr32bg22-slc/od_epd_shim.cpp
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_epd.c
+    ../../shared/core/od_epd_lut.c)
+target_include_directories(od_silabs_epd_fault_test PRIVATE
+    fake_silabs ../../targets/efr32bg22-slc)
+target_compile_definitions(od_silabs_epd_fault_test PRIVATE OD_EPD_WITH_PIN_CHECK=1)
+target_link_libraries(od_silabs_epd_fault_test od_shared_silabs)
+add_test(NAME silabs_epd_fault COMMAND od_silabs_epd_fault_test)
+set_tests_properties(silabs_epd_fault PROPERTIES TIMEOUT 10)
+
 # epd_seq: the shared od_epd sequence executor over a recording io table -- the escapes no panel
 # on the bench exercises (CS_SELECT, READ/WRITE_SCRATCH) and the refuse-before-any-I/O rule.
 # od_epd.c is compiled in directly: it is the APP_EPD tier, which od_shared does not take.
-add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c)
+add_executable(od_epd_seq_test epd_seq_test.c ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c
+    ../../shared/core/od_ble_claim_epd.c)
+target_compile_definitions(od_epd_seq_test PRIVATE OD_EPD_WITH_CANDIDATE_ESC=1
+    OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_BUSY_LATCH=1)
 target_link_libraries(od_epd_seq_test od_shared)
 add_test(NAME epd_seq COMMAND od_epd_seq_test)
+
+foreach(candidates 0 1)
+    add_executable(od_panel_candidates_${candidates}_test panel_candidates_test.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_epd_cfg.c
+        ../../shared/core/od_epd.c
+        ../../shared/core/od_epd_lut.c
+        od_log_test_stub.c)
+    target_compile_definitions(od_panel_candidates_${candidates}_test PRIVATE
+        OD_CAP_PANEL_CANDIDATES=${candidates}
+        OD_EPD_WITH_CANDIDATE_ESC=${candidates} OD_EPD_WITH_PIN_CHECK=${candidates})
+    if(candidates)
+        target_compile_definitions(od_panel_candidates_1_test PRIVATE
+            OD_CAP_IMGSTORE=1 OD_CFG_INDEX_CONTROLLER=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1
+            OD_IDENT_NATIVE_PANELS=1 OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+        target_sources(od_panel_candidates_1_test PRIVATE
+            ../../shared/core/od_cmd_drive.c ../../shared/core/od_cmd_ident.c
+            ../../shared/core/od_display.c ../../shared/core/od_drive_rect.c)
+    endif()
+    target_link_libraries(od_panel_candidates_${candidates}_test od_shared)
+    add_test(NAME panel_candidates_${candidates} COMMAND od_panel_candidates_${candidates}_test)
+endforeach()
+add_test(NAME panel_candidate_escape_draw COMMAND od_panel_candidates_1_test --escape-draw)
+
+add_executable(od_drive_pin_check_test drive_cmd_test.c od_log_test_stub.c imgstore_app_test_stub.c
+    ../../shared/core/od_cmd_drive.c
+    ../../shared/core/od_drive_rect.c
+    ../../shared/core/od_cmd_spi_raw.c
+    ../../shared/core/od_cfg_index.c
+    ../../shared/core/od_epd_cfg.c
+    ../../shared/core/od_epd.c
+    ../../shared/core/od_epd_lut.c)
+target_compile_definitions(od_drive_pin_check_test PRIVATE
+    OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1 OD_CAP_PANEL_CANDIDATES=0)
+target_link_libraries(od_drive_pin_check_test od_shared_silabs)
+add_test(NAME drive_pin_check COMMAND od_drive_pin_check_test)
 
 # epd_lut: the 0xAF compressed-slot inflater, the per-family table lint and the waveform cache,
 # against every table in panels/waves (lut_vectors.inc, from gen_lut_vectors.py).
@@ -614,6 +1134,18 @@ target_include_directories(od_epd_lut_test PRIVATE ../../shared/core ${CMAKE_CUR
 add_test(NAME epd_lut COMMAND od_epd_lut_test)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
+                    RESULT_VARIABLE OD_PRESET_YAML ERROR_QUIET)
+    add_test(NAME check_fuzz_jobs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_check_fuzz_jobs.py)
+    if(OD_PRESET_YAML EQUAL 0)
+        add_test(NAME ci_syntax COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test_ci_syntax.py)
+        add_test(NAME sticky_panel_candidates
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_LIST_DIR}/../presets/test_simple_config.py --sticky-draw
+                         $<TARGET_FILE:od_panel_candidates_1_test>)
+    else()
+        message(WARNING "od: PyYAML is not importable by ${Python3_EXECUTABLE} — sticky_panel_candidates NOT registered.")
+    endif()
     add_test(NAME lut_vectors_fresh
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/gen_lut_vectors.py --check)
     add_test(NAME refresh_modes_fresh
@@ -624,7 +1156,7 @@ endif()
 # display: the shared config-driven display path (od_display -> od_epd_cfg -> od_epd) from a
 # stored config record to the bytes on a recorded panel bus, for every colour class, the real
 # panel data in display_presets.inc, the boot screen and a config without drive packets.
-add_executable(od_display_test display_test.c boot_key_stub.c
+add_executable(od_display_test display_test.c boot_key_stub.c ${OD_CLAIM_PANEL_SOURCES}
     ../../shared/core/od_display.c
     ../../shared/core/od_epd_cfg.c
     ../../shared/core/od_epd.c
@@ -632,6 +1164,7 @@ add_executable(od_display_test display_test.c boot_key_stub.c
     ../../shared/core/od_cfg_index.c
     od_log_test_stub.c
     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c)
+target_compile_definitions(od_display_test PRIVATE OD_EPD_WITH_ASYNC=1 OD_EPD_WITH_CANDIDATE_ESC=1)
 target_link_libraries(od_display_test od_shared)
 add_test(NAME display COMMAND od_display_test)
 
@@ -823,6 +1356,15 @@ add_executable(od_dispatch_route_test dispatch_route_test.c od_log_test_stub.c)
 target_link_libraries(od_dispatch_route_test od_session_fake_dispatch)
 add_test(NAME dispatch_route COMMAND od_dispatch_route_test)
 
+add_executable(od_dispatch_route_store_test dispatch_route_test.c od_log_test_stub.c
+    session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c
+    ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
+target_compile_definitions(od_dispatch_route_store_test PRIVATE
+    OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
+target_include_directories(od_dispatch_route_store_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_dispatch_route_store_test OpenSSL::Crypto)
+add_test(NAME dispatch_route_store COMMAND od_dispatch_route_store_test)
+
 # core_reset: the shared half of a teardown -- transfer, producer, egress and session, in that
 # order.
 #
@@ -835,8 +1377,8 @@ add_executable(od_core_reset_test core_reset_test.c od_xfer_app_test_stub.c od_l
 target_link_libraries(od_core_reset_test od_session_fake)
 add_test(NAME core_reset COMMAND od_core_reset_test)
 
-# sec2: the SEC2 claim, auth, record layer, fragments, gate and SEC_KEY, driven end to end
-# through od_dispatch_frame() at MTU 23 by tests/host/sec2_client.c -- which is NOT an
+# sec2: the SEC2 claim, auth, record layer, whole values, gate and SEC_KEY, driven end to end
+# through od_dispatch_frame() by tests/host/sec2_client.c -- which is NOT an
 # independent implementation (its header says why). The primitives underneath are independent
 # where it is possible: host AES (FIPS-197 checked below), RFC 4493 CMAC, generic RFC 3610 CCM
 # and OpenSSL's P-256.
@@ -849,9 +1391,77 @@ add_library(od_session_fake STATIC session_fake.c sec2_client.c sec2_client_disp
 target_link_libraries(od_session_fake PUBLIC od_shared OpenSSL::Crypto)
 target_include_directories(od_session_fake PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
-add_executable(od_sec2_test sec2_test.c od_log_test_stub.c)
+add_executable(od_esp32_secret_test esp32_secret_test.c ../../targets/esp32-idf/hal/od_hal_secret.c)
+target_include_directories(od_esp32_secret_test PRIVATE fake_esp32 ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp32_secret COMMAND od_esp32_secret_test)
+
+add_executable(od_nordic_secret_test nordic_secret_test.c ../../targets/nordic-zephyr/src/od_hal_secret.c)
+target_include_directories(od_nordic_secret_test PRIVATE fake_nordic_records ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nordic_secret COMMAND od_nordic_secret_test)
+
+add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c)
+target_include_directories(od_silabs_secret_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_secret COMMAND od_silabs_secret_test)
+
+add_executable(od_silabs_secret_claim_test silabs_secret_test.c fake_silabs/nvm3_fake.c
+    ../../targets/efr32bg22-slc/od_hal_secret.c)
+target_sources(od_silabs_secret_claim_test PRIVATE ../../shared/core/od_factory_reset.c
+    ../../shared/core/od_sec2.c ../../shared/core/od_sec2_rec.c ../../shared/core/od_config_store.c)
+target_compile_options(od_silabs_secret_claim_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_silabs_secret_claim_test PRIVATE -Wl,--gc-sections)
+target_compile_definitions(od_silabs_secret_claim_test PRIVATE OD_CAP_BLE_CLAIM=1)
+target_include_directories(od_silabs_secret_claim_test PRIVATE fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_secret_claim COMMAND od_silabs_secret_claim_test)
+
+add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_core.c
+    ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+od_ble_claim_profile(od_sec2_test)
+target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1)
+target_link_options(od_sec2_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
+
+# Explicit opt-out retains SEC2 login and storage recovery.
+add_executable(od_sec2_recovery_test sec2_test.c session_fake.c od_log_test_stub.c
+    ../../shared/core/od_core.c
+    ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+target_include_directories(od_sec2_recovery_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+set(OD_CAP_BLE_CLAIM_V2 OFF)
+od_ble_claim_profile(od_sec2_recovery_test)
+unset(OD_CAP_BLE_CLAIM_V2)
+target_compile_definitions(od_sec2_recovery_test PRIVATE OD_TEST_EXPECT_CLAIM=0)
+target_link_libraries(od_sec2_recovery_test od_session_fake_dispatch)
+add_test(NAME sec2_recovery COMMAND od_sec2_recovery_test)
+
+add_test(NAME ble_claim_invalid_option COMMAND ${CMAKE_COMMAND} -DOD_CAP_BLE_CLAIM_V2=OF
+    -P ${CMAKE_CURRENT_LIST_DIR}/ble_claim_invalid_option.cmake)
+set_tests_properties(ble_claim_invalid_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "Invalid OD_CAP_BLE_CLAIM_V2 value 'OF'")
+add_test(NAME ble_claim_empty_sysbuild_option COMMAND ${CMAKE_COMMAND} -Dzephyr_OD_CAP_BLE_CLAIM_V2=
+    -P ${CMAKE_CURRENT_LIST_DIR}/../../targets/nordic-zephyr/zephyr/sysbuild.cmake)
+add_test(NAME ble_claim_empty_global_sysbuild_option COMMAND ${CMAKE_COMMAND} -DOD_CAP_BLE_CLAIM_V2=
+    -P ${CMAKE_CURRENT_LIST_DIR}/../../targets/nordic-zephyr/zephyr/sysbuild.cmake)
+set_tests_properties(ble_claim_empty_sysbuild_option ble_claim_empty_global_sysbuild_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "Invalid OD_CAP_BLE_CLAIM_V2 value ''")
+
+# STORE inventory extends the transmit reservation, so its producers and consumers
+# must all use the same profile in both SEC2 and claim/reset fixtures.
+add_library(od_shared_slideshow_fixture STATIC ${OD_SHARED_DISPATCH_FIXTURE_SOURCES})
+target_include_directories(od_shared_slideshow_fixture PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_slideshow_fixture PUBLIC
+    OD_STORE_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
+add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
+    ../../shared/core/od_core.c
+    ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
+    session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
+target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
+target_link_options(od_sec2_slideshow_test PRIVATE ${spake2_wrap})
+target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
+add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
 
 # cfg_policy: the SEC2 config policy over real od_sec2 + od_config_store, checked against
 # py-opendisplay's independent vectors (tests/host/fixtures/sec2_vectors.json -- not tests/vectors/, which holds only wire-corpus
@@ -866,6 +1476,9 @@ add_custom_command(
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/gen_sec2_vectors.py ${CMAKE_CURRENT_LIST_DIR}/fixtures/sec2_vectors.json
     VERBATIM)
 add_executable(od_cfg_policy_test cfg_policy_test.c od_log_test_stub.c ${OD_SEC2_VEC_INC})
+target_sources(od_cfg_policy_test PRIVATE ../../shared/core/od_cfg_policy.c
+    ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+target_compile_definitions(od_cfg_policy_test PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
 target_include_directories(od_cfg_policy_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(od_cfg_policy_test od_session_fake)
 add_test(NAME cfg_policy COMMAND od_cfg_policy_test)
@@ -877,6 +1490,36 @@ target_compile_definitions(od_cfg_policy_core_test PRIVATE OD_SEC2=0)
 target_link_libraries(od_cfg_policy_core_test od_shared)
 add_test(NAME cfg_policy_core COMMAND od_cfg_policy_core_test)
 
+# Config commits through the Nordic handlers with the real image-store admission and PRELOAD.
+foreach(profile IN ITEMS admission bindings_admission)
+    set(target od_cfg_policy_${profile}_test)
+    add_executable(${target} cfg_policy_admission_test.c od_log_test_stub.c
+        ../../shared/core/od_cfg_policy.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_cmd_flash.c
+        ../../shared/core/od_config.c
+        ../../shared/core/od_config_log.c
+        ../../shared/core/od_config_store.c
+        ../../shared/core/od_config_tlv.c
+        ../../targets/nordic-zephyr/src/od_cmd_config.c)
+    target_include_directories(${target} PRIVATE
+        ${OD_SHARED_INCLUDE_DIRS} ../../targets/nordic-zephyr/src fake_zephyr)
+    target_compile_definitions(${target} PRIVATE OD_CAP_IMGSTORE=1 OD_SEC2=0)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    add_test(NAME cfg_policy_${profile} COMMAND ${target})
+endforeach()
+target_sources(od_cfg_policy_bindings_admission_test PRIVATE
+    ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+target_compile_definitions(od_cfg_policy_bindings_admission_test PRIVATE
+    OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
+
+add_executable(od_ble_claim_test ble_claim_test.c ${OD_BLE_CLAIM_SOURCE})
+target_include_directories(od_ble_claim_test PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME ble_claim COMMAND od_ble_claim_test)
+add_test(NAME ble_claim_dispatch COMMAND od_sec2_test dispatch)
+add_test(NAME ble_claim_service COMMAND od_sec2_test service)
+
 # claim_mode: od_security_boot, the boot history (gesture + five-cycle factory reset), the claim
 # session and the factory reset with a power cut at every storage mutation, over the real od_sec2,
 # od_cfg_policy and od_config_store. Its own secret store, medium and inert crypto.
@@ -886,6 +1529,33 @@ add_executable(od_claim_mode_test claim_mode_test.c od_log_test_stub.c
 target_compile_definitions(od_claim_mode_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
 target_link_libraries(od_claim_mode_test od_shared)
 add_test(NAME claim_mode COMMAND od_claim_mode_test)
+add_executable(od_claim_mode_slideshow_test claim_mode_test.c od_log_test_stub.c
+    ../../shared/core/od_advert_state.c)
+target_compile_definitions(od_claim_mode_slideshow_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+target_link_libraries(od_claim_mode_slideshow_test od_shared_slideshow_fixture)
+add_test(NAME claim_mode_slideshow COMMAND od_claim_mode_slideshow_test)
+
+foreach(profile IN ITEMS reset reset_slideshow)
+    set(target od_claim_store_${profile}_test)
+    add_executable(${target} claim_mode_test.c od_log_test_stub.c
+        ../../shared/core/od_claim_mode.c
+        ../../shared/core/od_sec2.c
+        ../../shared/core/od_advert_state.c
+        ../../shared/core/od_factory_reset.c
+        ../../shared/core/od_store_reset.c
+        ../../shared/core/od_store_registry.c
+        ../../shared/core/od_txq.c)
+    target_compile_definitions(${target} PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
+        OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1
+        OD_STORE_REGISTRY_SD=1)
+    target_link_options(${target} PRIVATE -Wl,--wrap=od_sec2_session_snapshot)
+    target_link_libraries(${target} od_shared)
+    if(profile STREQUAL "reset_slideshow")
+        target_sources(${target} PRIVATE ../../shared/core/od_slideshow_sources.c)
+        target_compile_definitions(${target} PRIVATE OD_STORE_SLIDESHOW=1 OD_STORE_SLIDESHOW_CAPACITY=3)
+    endif()
+    add_test(NAME claim_store_${profile} COMMAND ${target})
+endforeach()
 
 # The same suite with the counter ceiling at 5, so exhaustion is reachable: od_sec2.c is compiled
 # into the executable with the override, ahead of the archive copy.
@@ -953,6 +1623,13 @@ target_include_directories(od_nordic_crypto_slot_test PRIVATE
 target_link_libraries(od_nordic_crypto_slot_test od_shared od_fake_psa)
 add_test(NAME nordic_crypto_slot COMMAND od_nordic_crypto_slot_test)
 
+add_executable(od_nordic_spake2_test nordic_spake2_test.c
+    ../../targets/nordic-zephyr/src/od_p256_oberon.c ${OD_BEARSSL_DIR}/src/codec/ccopy.c)
+target_include_directories(od_nordic_spake2_test PRIVATE fake_oberon
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_options(od_nordic_spake2_test PRIVATE -Wl,--wrap=br_wipe)
+add_test(NAME nordic_spake2 COMMAND od_nordic_spake2_test)
+
 # crypto_hal_contract: the od_hal_crypto.h buffer rule (never NULL, even for an empty plaintext)
 # against the Nordic and BG22 production PSA HALs and against the session fake.
 add_executable(od_crypto_contract_nordic crypto_hal_contract_test.c
@@ -967,6 +1644,11 @@ target_include_directories(od_crypto_contract_bg22 PRIVATE ../../targets/efr32bg
 target_compile_definitions(od_crypto_contract_bg22 PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_crypto_contract_bg22 od_shared od_fake_psa)
 add_test(NAME crypto_hal_contract_bg22 COMMAND od_crypto_contract_bg22)
+
+add_executable(od_esp_spake2_test esp_spake2_test.c
+    ../../targets/esp32-idf/hal/od_p256_mbedtls.c)
+target_include_directories(od_esp_spake2_test PRIVATE fake_esp ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME esp_spake2 COMMAND od_esp_spake2_test)
 
 # esp_crypto_random: the ESP32 RNG arm, which feeds the SEC2 handshake nonces. od_sec2's rule is
 # that a device never sends a nonce from a failed draw, and that rule is unenforceable while the
@@ -984,10 +1666,12 @@ add_test(NAME esp_crypto_random COMMAND od_esp_crypto_random_test)
 # a different byte selection is a different device to every host. Expectations are hand-written.
 add_executable(od_nordic_sec2_app_test
     nordic_sec2_app_test.c
+    ../../targets/nordic-zephyr/src/od_hal_radio.c
     ../../targets/nordic-zephyr/src/od_sec2_app.c
     ../../targets/nordic-zephyr/src/od_boot_render_gate.c
     ../../shared/core/od_advert_state.c)
-target_compile_definitions(od_nordic_sec2_app_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54)
+target_compile_definitions(od_nordic_sec2_app_test PRIVATE OD_IDENT_TARGET=OD_IDENT_TARGET_NRF54
+    OD_TEST_NORDIC_RADIO=1 OD_CAP_BLE_CLAIM_V2=1)
 target_include_directories(od_nordic_sec2_app_test PRIVATE
     ../../targets/nordic-zephyr/src
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
@@ -1019,6 +1703,17 @@ target_include_directories(od_nordic_cmd_device_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
 target_link_libraries(od_nordic_cmd_device_test od_shared)
 add_test(NAME nordic_cmd_device COMMAND od_nordic_cmd_device_test)
+
+# The same handlers with the carrier flash built in: deep sleep waits for that part's idle.
+add_executable(od_nordic_cmd_device_carrier_test
+    nordic_cmd_device_test.c
+    ../../targets/nordic-zephyr/src/od_cmd_device.c)
+target_include_directories(od_nordic_cmd_device_carrier_test PRIVATE
+    ../../targets/nordic-zephyr/src
+    ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
+target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1)
+target_link_libraries(od_nordic_cmd_device_carrier_test od_shared)
+add_test(NAME nordic_cmd_device_carrier COMMAND od_nordic_cmd_device_carrier_test)
 
 # --------------------------------------------------------------------------------------------
 # dispatch_corpus: tests/vectors/dispatch.json replayed through the production od_dispatch_frame().
@@ -1196,8 +1891,7 @@ if(Python3_FOUND)
     # Target-specific failure policy: production BGAPI transport + production command hooks over
     # scripted vendor drivers. This is separate from the corpus because ordering, time and driver
     # failures are state assertions rather than wire fixtures.
-    add_executable(od_silabs_fault_test
-        silabs_fault_test.c
+    set(silabs_transport_sources
         imgstore_app_test_stub.c
         drive_display_test_stub.c
         spi_raw_display_test_stub.c
@@ -1213,15 +1907,36 @@ if(Python3_FOUND)
         ../../targets/efr32bg22-slc/od_inflate_app.c
         ../../targets/efr32bg22-slc/opendisplay_pipe.c
         ../../targets/efr32bg22-slc/od_hal_radio.c)
-    target_include_directories(od_silabs_fault_test PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
-        ../../targets/efr32bg22-slc)
-    target_compile_definitions(od_silabs_fault_test PRIVATE
-        OD_TEST_REAL_SILABS_PIPE=1
-        OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS
-        OD_IDENT_BOARD="bg22"
-        OPENDISPLAY_BUILD_ID="1a2b3c4d")
-    target_link_libraries(od_silabs_fault_test od_session_fake_silabs)
+    add_executable(od_silabs_fault_test silabs_fault_test.c ${silabs_transport_sources})
+    foreach(target od_silabs_claim_test od_silabs_recovery_test)
+        add_executable(${target} silabs_claim_test.c ${silabs_transport_sources}
+            session_fake.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c
+            ${OD_BLE_CLAIM_RUNTIME_SOURCES})
+        target_include_directories(${target} PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+        target_compile_definitions(${target} PRIVATE OD_CAP_BLE_CLAIM=1 OD_EPD_WITH_ASYNC=1)
+    endforeach()
+    target_compile_definitions(od_silabs_claim_test PRIVATE OD_CAP_BLE_CLAIM_V2=1)
+    target_compile_definitions(od_silabs_recovery_test PRIVATE OD_CAP_BLE_CLAIM_V2=0)
+    foreach(target od_silabs_fault_test od_silabs_claim_test od_silabs_recovery_test)
+        target_include_directories(${target} PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}/fake_silabs
+            ../../targets/efr32bg22-slc)
+        target_compile_definitions(${target} PRIVATE
+            OD_TEST_REAL_SILABS_PIPE=1
+            OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS
+            OD_IDENT_BOARD="bg22"
+            OPENDISPLAY_BUILD_ID="1a2b3c4d")
+        target_link_libraries(${target} od_session_fake_silabs)
+    endforeach()
+    add_test(NAME silabs_claim COMMAND od_silabs_claim_test)
+    add_test(NAME silabs_recovery COMMAND od_silabs_recovery_test)
+    foreach(writes cc cr rc)
+        add_test(NAME silabs_claim_${writes} COMMAND od_silabs_claim_test ${writes})
+        add_test(NAME silabs_recovery_${writes} COMMAND od_silabs_recovery_test ${writes})
+    endforeach()
+    foreach(writes rr cc cr rc)
+        add_test(NAME silabs_lost_finish_${writes} COMMAND od_silabs_claim_test ${writes} lost)
+    endforeach()
     add_test(NAME silabs_fault COMMAND od_silabs_fault_test)
 endif()
 
@@ -1314,8 +2029,8 @@ add_test(NAME nordic_pin_codec COMMAND od_nordic_pin_codec_test)
 # this repo exists to eliminate.
 #
 # Optional by design: it needs Python plus a pinned py-opendisplay from PyPI, which is a
-# heavier dependency than a C build should mandate. CI always runs it; a developer with
-# neither still gets the compile gate. Absence is reported, never silently skipped —
+# heavier dependency than a C build should mandate. CI does not run it; tools/check.sh runs it
+# through uv, and a developer with neither still gets the compile gate. Absence is reported, never silently skipped —
 # a test that vanishes quietly is how coverage rots.
 find_package(Python3 COMPONENTS Interpreter)
 
@@ -1343,8 +2058,8 @@ if(Python3_FOUND AND EXISTS ${OD_REPLAY_SCRIPT})
         message(WARNING
             "od: py-opendisplay is not importable by ${Python3_EXECUTABLE} "
             "(v${Python3_VERSION}; py-opendisplay 7.14.0 needs >=3.13) — replay_vectors "
-            "NOT registered. The corpus is UNCHECKED in this build. CI always runs it; "
-            "to run it here: uv run --python 3.13 --with py-opendisplay==7.14.0 "
+            "NOT registered. The corpus is UNCHECKED in this build, and CI does not "
+            "replay it. Run tools/check.sh, or run it here with: uv run --python 3.13 --with py-opendisplay==7.14.0 "
             "python tests/host/replay_vectors.py tests/vectors")
     endif()
 elseif(NOT Python3_FOUND)
@@ -1356,8 +2071,48 @@ endif()
 
 # Telink TLSR825x (targets/telink-tlsr/). The target's plain-C modules -- the two-bank store,
 # the updater state machine, the software CCM/CMAC -- over host stand-ins for the flash and the
-# AES/P-256 primitives; the SDK-facing files are not host-compiled.
+# AES and random primitives. The BLE transport uses a stand-in for the SDK.
 set(OD_TLSR_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/src)
+add_executable(od_tlsr_ble_test tlsr_ble_test.c od_log_test_stub.c nvs_empty_test_stub.c
+    ../../shared/core/od_core.c ${OD_TLSR_SRC}/od_tlsr_ble.c)
+target_include_directories(od_tlsr_ble_test PRIVATE ${OD_TLSR_SRC})
+target_compile_options(od_tlsr_ble_test PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/ble.h)
+target_compile_definitions(od_tlsr_ble_test PRIVATE OD_RXQ_SLOTS=8u OD_PIPE_MAX_W=6u)
+target_link_options(od_tlsr_ble_test PRIVATE -Wl,--wrap=od_dispatch_frame)
+target_link_libraries(od_tlsr_ble_test od_session_fake_dispatch)
+add_test(NAME tlsr_ble COMMAND od_tlsr_ble_test)
+
+add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
+    ${OD_TLSR_SRC}/od_tlsr_cmd.c
+    ${OD_TLSR_SRC}/od_tlsr_seams.c
+    ../../shared/core/od_config_asm.c
+    ../../shared/core/od_config.c
+    ../../shared/core/od_config_tlv.c
+    ../../shared/core/od_config_log.c)
+target_include_directories(od_tlsr_config_busy_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_tlsr_config_busy_test PRIVATE
+    OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
+add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
+
+add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c
+    ../../shared/core/od_config_tlv.c
+    ../../shared/core/od_boot_screen.c ../../shared/core/od_color.c ../../shared/core/od_config_store.c
+    ${OD_TLSR_SRC}/od_tlsr_display.c ${OD_CLAIM_PANEL_SOURCES}
+    ../../shared/core/od_display.c ../../shared/core/od_epd_cfg.c
+    ../../shared/core/od_epd.c ../../shared/core/od_epd_lut.c ../../shared/core/od_cfg_index.c)
+target_include_directories(od_tlsr_claim_panel_test PRIVATE ${OD_SHARED_INCLUDE_DIRS} ${OD_TLSR_SRC})
+target_compile_definitions(od_tlsr_claim_panel_test PRIVATE OD_EPD_WITH_ASYNC=1
+    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_EPD_WITH_WINDOW=0 OD_EPD_LUT_CACHE=0
+    OD_EPD_WITH_PIN_CHECK=OD_CAP_BLE_CLAIM_V2
+    OD_CLAIM_TARGET_PANEL=1 OD_CLAIM_SETTLE_MS=930u OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
+target_compile_options(od_tlsr_claim_panel_test PRIVATE -ffunction-sections -fdata-sections
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/panel_sdk.h)
+target_link_options(od_tlsr_claim_panel_test PRIVATE -Wl,--gc-sections)
+add_test(NAME tlsr_claim_panel COMMAND od_tlsr_claim_panel_test)
+
 add_library(od_fake_tlsr_flash STATIC fake_tlsr/fake_tlsr_flash.c)
 target_include_directories(od_fake_tlsr_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr ${OD_TLSR_SRC})
 target_link_libraries(od_fake_tlsr_flash PUBLIC od_shared)
@@ -1366,6 +2121,22 @@ target_link_libraries(od_fake_tlsr_flash PUBLIC od_shared)
 add_executable(od_tlsr_store_test tlsr_store_test.c od_log_test_stub.c)
 target_link_libraries(od_tlsr_store_test od_fake_tlsr_flash)
 add_test(NAME tlsr_store COMMAND od_tlsr_store_test)
+
+foreach(suite tlsr_store_claim tlsr_store_recovery)
+    add_executable(od_${suite}_test tlsr_store_claim_test.c od_log_test_stub.c
+        ${OD_TLSR_SRC}/od_tlsr_cmd.c ../../shared/core/od_factory_reset.c
+        ../../shared/core/od_sec2.c ../../shared/core/od_sec2_rec.c
+        ../../shared/core/od_config_store.c ../../shared/core/od_config_asm.c
+        ../../shared/core/od_config.c ../../shared/core/od_config_tlv.c
+        ../../shared/core/od_config_log.c)
+    target_compile_options(od_${suite}_test PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(od_${suite}_test PRIVATE -Wl,--gc-sections)
+    target_include_directories(od_${suite}_test PRIVATE ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(od_${suite}_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=$<STREQUAL:${suite},tlsr_store_claim>
+        OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
+        OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+    add_test(NAME ${suite} COMMAND od_${suite}_test)
+endforeach()
 
 # tlsr_ota: the staged boot flag is set only after the whole image verified.
 add_executable(od_tlsr_ota_test tlsr_ota_test.c od_log_test_stub.c nvs_empty_test_stub.c ${OD_TLSR_SRC}/od_tlsr_ota.c)
@@ -1398,22 +2169,41 @@ add_test(NAME tlsr_mac COMMAND od_tlsr_mac_test)
 # tlsr_crypto: RFC 4493 vectors, a differential against OpenSSL CCM and ECDH; and the shared
 # buffer contract the other production HALs are held to.
 add_library(od_tlsr_crypto_ref STATIC fake_tlsr/tlsr_crypto_ref.c aes128.c
-    ${OD_TLSR_SRC}/od_tlsr_crypto.c)
+    ${OD_TLSR_SRC}/od_tlsr_crypto.c ${OD_TLSR_SRC}/od_tlsr_p256.c ${OD_TLSR_SRC}/od_tlsr_spake2.c)
+target_include_directories(od_tlsr_crypto_ref PRIVATE ../../third_party/p256-m)
 target_include_directories(od_tlsr_crypto_ref PUBLIC ${OD_TLSR_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(od_tlsr_crypto_ref PUBLIC od_shared OpenSSL::Crypto)
 add_executable(od_tlsr_crypto_test tlsr_crypto_test.c od_log_test_stub.c nvs_empty_test_stub.c)
 target_link_libraries(od_tlsr_crypto_test od_tlsr_crypto_ref)
+target_link_options(od_tlsr_crypto_test PRIVATE -Wl,--wrap=od_tlsr_p256_agree -Wl,--wrap=od_tlsr_p256_keygen)
 add_test(NAME tlsr_crypto COMMAND od_tlsr_crypto_test)
 add_executable(od_crypto_contract_telink crypto_hal_contract_test.c od_log_test_stub.c nvs_empty_test_stub.c)
 target_link_libraries(od_crypto_contract_telink od_tlsr_crypto_ref)
 add_test(NAME crypto_hal_contract_telink COMMAND od_crypto_contract_telink)
 
+add_executable(od_tlsr_entropy_test tlsr_entropy_test.c ${OD_TLSR_SRC}/od_tlsr_crypto_hw.c
+    ${OD_BEARSSL_HASH_SOURCES})
+target_compile_definitions(od_tlsr_entropy_test PRIVATE OD_CAP_BLE_CLAIM_V2=1)
+target_compile_options(od_tlsr_entropy_test PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/entropy_sdk.h)
+target_include_directories(od_tlsr_entropy_test PRIVATE ${OD_TLSR_SRC} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+target_link_libraries(od_tlsr_entropy_test PRIVATE OpenSSL::Crypto)
+add_test(NAME tlsr_entropy COMMAND od_tlsr_entropy_test)
+
+foreach(suite tlsr_spake2 tlsr_spake2_vectors)
+    add_executable(od_${suite}_test ${OD_BEARSSL_HASH_SOURCES})
+    target_include_directories(od_${suite}_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+    target_link_libraries(od_${suite}_test PRIVATE od_tlsr_crypto_ref)
+    add_test(NAME ${suite} COMMAND od_${suite}_test)
+endforeach()
+target_sources(od_tlsr_spake2_test PRIVATE tlsr_spake2_test.c)
+target_link_libraries(od_tlsr_spake2_test PRIVATE od_spake2_soft_ref)
+target_sources(od_tlsr_spake2_vectors_test PRIVATE spake2_test.c)
+
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------
 # Fuzz targets (tests/fuzz/), Clang only -- -fsanitize=fuzzer is a Clang feature and gcc has no
-# libFuzzer. Added here rather than as a separate project so the SAME configure step CI already
-# runs builds them, and so they link od_session_fake instead of a second, divergent fake.
+# libFuzzer. The local Clang build links the same od_session_fake as the unit tests.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND EXISTS ${CMAKE_CURRENT_LIST_DIR}/../fuzz/CMakeLists.txt)
     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../fuzz fuzz)
     message(STATUS "od: Clang detected — tests/fuzz targets registered")
@@ -1422,6 +2212,502 @@ else()
                    "UNFUZZED in this build")
 endif()
 
+# Telink still defines its profile in the target build.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../targets/telink-tlsr/CMakeLists.txt"
+    telink_sd_exclusion REGEX "^[ ]+OD_STORE_SD_EXCLUDED=1$")
+if(NOT telink_sd_exclusion OR NOT "OD_STORE_SD_EXCLUDED=1" IN_LIST OD_PROFILE_SILABS)
+    message(FATAL_ERROR "BG22 and Telink must exclude SD sockets")
+endif()
+set(sd_probe "${CMAKE_CURRENT_BINARY_DIR}/registry_sd_probe.c")
+file(WRITE "${sd_probe}" "#include \"od_caps.h\"\nint main(void) { return 0; }\n")
+try_compile(sd_allowed "${CMAKE_CURRENT_BINARY_DIR}/registry_sd_excluded" "${sd_probe}"
+    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${OD_SHARED_INCLUDE_DIRS}"
+    COMPILE_DEFINITIONS -DOD_STORE_SD_EXCLUDED=1 -DOD_STORE_REGISTRY=1 -DOD_STORE_REGISTRY_SD=1
+    OUTPUT_VARIABLE sd_output)
+if(sd_allowed OR NOT sd_output MATCHES "SD bindings require a registry on a target with SD support")
+    message(FATAL_ERROR "SD opt-in was not rejected by the profile guard: ${sd_output}")
+endif()
+
+foreach(profile IN ITEMS raw sd silabs)
+    set(target od_store_registry_${profile}_test)
+    add_executable(${target} store_registry_test.c ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_include_directories(${target} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1)
+    add_test(NAME store_registry_${profile} COMMAND ${target})
+endforeach()
+target_compile_definitions(od_store_registry_sd_test PRIVATE OD_STORE_REGISTRY_SD=1)
+target_compile_definitions(od_store_registry_silabs_test PRIVATE ${OD_PROFILE_SILABS})
+
+foreach(profile IN ITEMS raw sd silabs)
+    set(target od_store_bindings_${profile}_test)
+    add_executable(${target} store_bindings_test.c
+        ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        ../../shared/core/od_config_tlv.c)
+    target_include_directories(${target} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
+    add_test(NAME store_bindings_${profile} COMMAND ${target})
+endforeach()
+target_compile_definitions(od_store_bindings_sd_test PRIVATE OD_STORE_REGISTRY_SD=1)
+target_compile_definitions(od_store_bindings_silabs_test PRIVATE ${OD_PROFILE_SILABS})
+
+add_executable(od_store_mark_test store_mark_test.c od_log_test_stub.c nvs_empty_test_stub.c
+    ../../shared/core/od_store_mark.c)
+target_link_libraries(od_store_mark_test od_shared)
+target_compile_definitions(od_store_mark_test PRIVATE OD_STORE_REGISTRY=1 OD_CAP_STORE_INVENTORY=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1)
+add_test(NAME store_mark COMMAND od_store_mark_test)
+
+add_executable(od_esp32_smp_test
+    ../../targets/esp32-idf/tools/test_flash_nor_esp.cpp
+    ../../targets/esp32-idf/hal/od_flash_nor_esp_probe.cpp
+    ../../targets/esp32-idf/src/od_partition_esp.cpp
+    ../../targets/esp32-idf/src/od_smp.cpp
+    ../../targets/esp32-idf/src/od_health_app.cpp
+    ../../shared/core/od_health.c)
+target_include_directories(od_esp32_smp_test PRIVATE
+    ../../targets/esp32-idf/tools/fake_flash_nor_esp ../../targets/esp32-idf/src
+    ../../shared/hal ../../shared/core ../../shared/protocol)
+target_compile_features(od_esp32_smp_test PRIVATE cxx_std_20)
+add_test(NAME esp32_smp COMMAND od_esp32_smp_test)
+
+# Run the production ESP32 adapter and raw slot store against a RAM-backed partition.
+function(od_add_esp32_imgstore_test target)
+    add_executable(${target} esp32_imgstore_test.cpp fake_esp32/fake_fatfs.cpp
+        ../../targets/esp32-idf/src/od_cardstore.cpp
+        ../../shared/core/od_slideshow.c
+        ../../targets/esp32-idf/src/od_action_app_esp.cpp
+        fake_esp32/partition_raw.cpp
+        ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+        ../../targets/esp32-idf/src/od_store_esp.cpp
+        ${OD_SHARED_SOURCES_APP_IMGSTORE}
+        ${OD_SHARED_SOURCES_APP_FLASH}
+        ${OD_SHARED_SOURCES_APP_ODF}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        ../../shared/core/od_cfg_index.c
+        nvs_empty_test_stub.c
+        od_log_test_stub.c)
+    target_include_directories(${target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+        OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1)
+    target_link_libraries(${target} od_shared)
+endfunction()
+
+od_add_esp32_imgstore_test(od_esp32_imgstore_test)
+add_test(NAME esp32_store_profile COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/esp32_store_profile_test.cmake)
+add_test(NAME esp32_sdkconfig COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/esp32_sdkconfig_test.sh)
+add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
+
+add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/communication.cpp
+    ../../targets/esp32-idf/src/display_service.cpp
+    ../../targets/esp32-idf/src/od_cmd_reply.cpp
+    ../../targets/esp32-idf/src/od_sd_esp.cpp
+    ../../targets/esp32-idf/src/sleep_hold.cpp
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    ../../shared/core/od_config_asm.c
+    ../../shared/core/od_config.c
+    ../../shared/core/od_color.c
+    ../../shared/core/od_txq.c
+    od_log_test_stub.c)
+target_include_directories(od_esp32_config_busy_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_config_busy_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_CAP_PANEL_CANDIDATES=1
+    OD_EPD_WITH_CANDIDATE_ESC=1 OD_EPD_WITH_PIN_CHECK=1
+    OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1)
+target_compile_options(od_esp32_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_config_busy_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
+add_test(NAME esp32_sleep_hold_reload COMMAND od_esp32_config_busy_test sleep_hold)
+add_test(NAME esp32_bus_battery_pin_range COMMAND od_esp32_config_busy_test pins)
+
+add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/od_epd_esp.cpp
+    ../../shared/core/od_log.c)
+target_include_directories(od_esp32_panel_read_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_panel_read_test PRIVATE
+    OD_CAP_PANEL_CANDIDATES=1 OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1)
+add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
+add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
+add_test(NAME esp32_panel_fault COMMAND od_esp32_panel_read_test fault)
+
+function(od_esp32_panel_test target candidates)
+    add_executable(${target} esp32_panel_candidates_test.cpp
+        ../../targets/esp32-idf/src/od_display_esp.cpp
+        ../../shared/core/od_color.c
+        ../../shared/core/od_display.c
+        ../../shared/core/od_drive_rect.c
+        ../../shared/core/od_config_store.c
+        ../../shared/core/od_config_tlv.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_epd_cfg.c
+        ../../shared/core/od_epd.c
+        ../../shared/core/od_epd_lut.c
+        od_log_test_stub.c)
+    target_include_directories(${target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_PANEL_CANDIDATES=${candidates} OD_EPD_WITH_PIN_CHECK=1 OD_EPD_WITH_CANDIDATE_ESC=1
+        OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32)
+    if(candidates)
+        target_sources(${target} PRIVATE ../../shared/core/od_action.c ../../shared/core/od_slideshow.c)
+        target_compile_definitions(${target} PRIVATE OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_CAP_SPI_RAW=1)
+    endif()
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+endfunction()
+foreach(candidates 0 1)
+    set(target od_esp32_panel_candidates_${candidates}_test)
+    od_esp32_panel_test(${target} ${candidates})
+    add_test(NAME esp32_panel_candidates_${candidates} COMMAND ${target})
+endforeach()
+od_esp32_panel_test(od_esp32_raw_fault_test 1)
+target_sources(od_esp32_raw_fault_test PRIVATE
+    fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/hal/od_hal_gpio.c
+    ../../targets/esp32-idf/src/od_epd_esp.cpp)
+target_compile_definitions(od_esp32_raw_fault_test PRIVATE OD_TEST_REAL_PANEL=1)
+add_test(NAME esp32_raw_fault COMMAND od_esp32_raw_fault_test raw-fault)
+add_test(NAME esp32_panel_fault_power COMMAND od_esp32_panel_candidates_1_test fault-power)
+add_test(NAME esp32_raw_busy_during_upload COMMAND od_esp32_panel_candidates_1_test upload-busy)
+add_test(NAME esp32_raw_close_for_unswitched_sd COMMAND od_esp32_panel_candidates_1_test upload-sd)
+add_test(NAME esp32_raw_slideshow_identity COMMAND od_esp32_panel_candidates_1_test raw-identity)
+add_test(NAME esp32_raw_slideshow_busy COMMAND od_esp32_panel_candidates_1_test raw-slideshow-busy)
+add_test(NAME esp32_raw_slideshow_open_failure COMMAND od_esp32_panel_candidates_1_test raw-open-failure)
+add_test(NAME esp32_raw_action_timer COMMAND od_esp32_panel_candidates_1_test raw-action-timer)
+
+foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32_sd_guard_test
+                               od_esp32_sd_coexistence_test)
+    add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
+        ../../targets/esp32-idf/src/config_parser.cpp
+        ../../targets/esp32-idf/src/od_display_esp.cpp
+        ../../targets/esp32-idf/src/od_sd_esp.cpp
+        ../../shared/core/od_config.c
+        ../../shared/core/od_config_log.c
+        ../../shared/core/od_config_tlv.c
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        od_log_test_stub.c)
+    target_include_directories(${sd_test_target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${sd_test_target} PRIVATE
+        OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
+    target_compile_options(${sd_test_target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=spi_bus_free)
+endforeach()
+target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
+target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE OD_ESP32_STORE_COEXISTENCE=1)
+add_test(NAME esp32_sd_detect_coexistence COMMAND od_esp32_sd_coexistence_test detect)
+add_test(NAME esp32_sd_records COMMAND od_esp32_sd_test records)
+add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)
+add_test(NAME esp32_sd_mount COMMAND od_esp32_sd_test mount)
+add_test(NAME esp32_sd_detect COMMAND od_esp32_sd_test detect)
+add_test(NAME esp32_sd_panel COMMAND od_esp32_sd_test panel)
+add_test(NAME esp32_sd_shutdown COMMAND od_esp32_sd_test shutdown)
+add_test(NAME esp32_sd_sleep COMMAND od_esp32_sd_test sleep)
+add_test(NAME esp32_sd_bounds COMMAND od_esp32_sd_test bounds)
+add_test(NAME esp32_sd_loss COMMAND od_esp32_sd_test loss)
+add_test(NAME esp32_sd_read_retry COMMAND od_esp32_sd_test read_retry)
+add_test(NAME esp32_sd_policy_reload COMMAND od_esp32_sd_test policy_reload)
+add_test(NAME esp32_config_clear_warm_panel COMMAND od_esp32_sd_test config_clear)
+add_test(NAME esp32_sd_guard_replacement COMMAND od_esp32_sd_guard_test guard_replacement)
+add_test(NAME esp32_sd_guard_edge COMMAND od_esp32_sd_guard_test guard_edge)
+add_test(NAME esp32_sd_guard_mark_errors COMMAND od_esp32_sd_guard_test guard_mark_errors)
+add_test(NAME esp32_sd_guard_disk_errors COMMAND od_esp32_sd_guard_test guard_disk_errors)
+add_test(NAME esp32_sd_guard_lifecycle COMMAND od_esp32_sd_guard_test guard_lifecycle)
+add_test(NAME esp32_sd_guard_lease COMMAND od_esp32_sd_guard_test guard_lease)
+
+function(od_add_cardstore_test target)
+    set(shared_library od_shared)
+    if(ARGC GREATER 1)
+        set(shared_library ${ARGV1})
+    endif()
+    add_executable(${target} esp32_cardstore_test.cpp fake_esp32/fake_fatfs.cpp
+        ../../targets/esp32-idf/src/od_inflate_app.cpp
+        ../../targets/esp32-idf/src/od_cardstore.cpp
+        ../../targets/esp32-idf/src/od_store_esp.cpp
+        fake_esp32/partition_raw.cpp
+        ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+        ../../targets/esp32-idf/src/display_service.cpp
+        ../../targets/esp32-idf/src/communication.cpp
+        ../../targets/esp32-idf/src/od_cmd_reply.cpp
+        ../../targets/esp32-idf/src/session_guard.cpp
+        ../../targets/esp32-idf/src/link_owner.cpp
+        ../../targets/esp32-idf/src/wake_action.cpp
+        ${OD_SHARED_SOURCES_APP_FLASH}
+        ${OD_SHARED_SOURCES_APP_IMGSTORE}
+        ${OD_SHARED_SOURCES_APP_ODF}
+        ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+        ${OD_SHARED_SOURCES_APP_XFER}
+        ../../shared/core/od_slideshow.c
+        ../../shared/core/od_cfg_index.c
+        ../../shared/core/od_txq.c
+        nvs_empty_test_stub.c)
+    target_include_directories(${target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+    target_compile_definitions(${target} PRIVATE
+        OD_CAP_DRIVE_WRITE=1 OD_DRIVE_NATIVE=1
+        OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+        OD_XFER_DIRECT_AUTO_END=0 OD_XFER_SPLIT_HALVES=1 OPENDISPLAY_HAS_WIFI=1 OPENDISPLAY_FASTEPD=1
+        OPENDISPLAY_USE_TINFL=0)
+    target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${target} PRIVATE ${shared_library})
+endfunction()
+
+od_add_esp32_imgstore_test(od_esp32_imgstore_registry_test)
+od_add_cardstore_test(od_esp32_cardstore_registry_test)
+foreach(target IN ITEMS od_esp32_imgstore_registry_test od_esp32_cardstore_registry_test)
+    target_sources(${target} PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+endforeach()
+add_test(NAME esp32_imgstore_registry COMMAND od_esp32_imgstore_registry_test)
+foreach(card_test IN ITEMS list cache deferred_boot reset nor_upload_warm conflict_reload
+                           legacy_erase_scope)
+    add_test(NAME esp32_cardstore_registry_${card_test} COMMAND od_esp32_cardstore_registry_test ${card_test})
+endforeach()
+
+od_add_esp32_imgstore_test(od_esp32_imgstore_coexistence_test)
+od_add_cardstore_test(od_esp32_cardstore_coexistence_test)
+foreach(target IN ITEMS od_esp32_imgstore_coexistence_test od_esp32_cardstore_coexistence_test)
+    target_sources(${target} PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY})
+    target_compile_definitions(${target} PRIVATE
+        OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
+endforeach()
+target_link_options(od_esp32_imgstore_coexistence_test PRIVATE -Wl,--wrap=od_imgstore_mount_existing)
+target_compile_definitions(od_esp32_cardstore_coexistence_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+add_test(NAME esp32_imgstore_coexistence COMMAND od_esp32_imgstore_coexistence_test coexistence)
+add_test(NAME esp32_cardstore_coexistence COMMAND od_esp32_cardstore_coexistence_test coexistence)
+
+add_executable(od_esp32_store_qualified_test esp32_store_qualified_test.cpp fake_esp32/fake_fatfs.cpp
+    ../../shared/core/od_cmd_flash.c
+    ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
+    ../../targets/esp32-idf/src/od_cardstore.cpp
+    ../../targets/esp32-idf/src/od_store_esp.cpp
+    ../../targets/esp32-idf/src/od_partition_esp.cpp
+    ../../targets/esp32-idf/hal/od_flash_nor_esp_probe.cpp
+    ../../shared/core/od_cmd_store.c
+    ../../targets/esp32-idf/src/od_flash_nor_esp.cpp
+    ../../targets/esp32-idf/src/od_action_app_esp.cpp
+    ../../shared/core/od_slideshow.c
+    ../../shared/core/od_store_reset.c
+    ../../shared/core/od_store_adopt.c
+    ../../shared/core/od_store_erase.c
+    ../../shared/core/od_store_registry.c
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_APP_ODF}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    ../../shared/core/od_cfg_index.c
+    nvs_empty_test_stub.c
+    od_log_test_stub.c)
+target_include_directories(od_esp32_store_qualified_test PRIVATE
+    ../../targets/esp32-idf/tools/fake_flash_nor_esp fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal)
+target_compile_definitions(od_esp32_store_qualified_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1
+    OD_SD_TRANSACTION_GUARD=1 OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_INITIALIZE=1 OD_IMGSTORE_DECODE=1 OD_STORE_INITIALIZE_GUARD=1
+    OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1 OPENDISPLAY_ENABLE_WIFI=1)
+target_link_options(od_esp32_store_qualified_test PRIVATE -Wl,--wrap=od_store_initialize_authorized)
+target_link_libraries(od_esp32_store_qualified_test od_shared)
+foreach(qualified_test IN ITEMS inventory scoped card_files card_swap replace_guards card_mark raw_mark
+                               legacy_mark legacy_selection factory_reset publish_waits handoff_identity panel_owns_bus
+                               reformat raw_states raw_initialize raw_scrub raw_wire raw_wire_unclaimed raw_wire_lan raw_wire_lan_tls raw_refusal raw_cuts handoff_removal raw_erase_busy socket_config panel_warm)
+    add_test(NAME esp32_store_qualified_${qualified_test}
+             COMMAND od_esp32_store_qualified_test ${qualified_test})
+endforeach()
+
+# The display worker and transfer guards with qualified stores. The store capabilities change
+# shared struct layouts, so the shared archive is compiled with them too.
+add_library(od_shared_esp_qualified STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
+target_include_directories(od_shared_esp_qualified PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_esp_qualified PUBLIC
+    OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
+    OD_CAP_STORE_DISPLAY=1)
+od_add_cardstore_test(od_esp32_cardstore_qualified_test od_shared_esp_qualified)
+target_sources(od_esp32_cardstore_qualified_test PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+    ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
+    ../../shared/core/od_store_reset.c)
+target_compile_definitions(od_esp32_cardstore_qualified_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
+target_link_options(od_esp32_cardstore_qualified_test PRIVATE -Wl,--wrap=od_store_write_active
+    -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
+foreach(card_test IN ITEMS qualified_display qualified_display_swap qualified_draw_removal qualified_draw_latch qualified_upload_lost
+                           qualified_xfer_clear qualified_legacy_owner)
+    add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_qualified_test ${card_test})
+endforeach()
+
+add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c od_log_test_stub.c
+    ../../targets/esp32-idf/hal/od_hal_nvs.c
+    ../../targets/esp32-idf/hal/od_hal_nvs_store.c)
+target_include_directories(od_esp32_nvs_store_test PRIVATE fake_esp32 ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_nvs_store_test PRIVATE
+    OD_CAP_IMGSTORE=1 OD_CAP_ACTION=1 OD_CAP_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_REGISTRY=1 OD_STORE_SLIDESHOW=1
+    OD_STORE_ORDERED_NAV=1)
+add_test(NAME esp32_nvs_store COMMAND od_esp32_nvs_store_test)
+
+# Ordered navigation across the partition and the card, as the coexistence build plays it.
+add_library(od_shared_esp_ordered STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
+target_include_directories(od_shared_esp_ordered PUBLIC ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_shared_esp_ordered PUBLIC
+    OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
+    OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
+    OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_STORE_REPORT_BACKEND=1)
+od_add_cardstore_test(od_esp32_cardstore_ordered_test od_shared_esp_ordered)
+target_sources(od_esp32_cardstore_ordered_test PRIVATE ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+    ../../targets/esp32-idf/src/od_store_qualified_esp.cpp
+    ../../shared/core/od_store_reset.c)
+target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
+target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
+    -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_wake_cancel
+                           ordered_redraw_failure ordered_sleep ordered_persist ordered_legacy
+                           qualified_display qualified_display_swap qualified_draw_removal
+                           qualified_draw_latch qualified_upload_lost qualified_xfer_clear
+                           list upload upload_magic erase_magic display wake_admission cache remount
+                           sleep_identity reset deferred_boot conflict_reload guard_transfer_loss
+                           guard_erase_loss guard_abort guard_magic_loss)
+    add_test(NAME esp32_cardstore_${card_test}_ordered COMMAND od_esp32_cardstore_ordered_test ${card_test})
+endforeach()
+
+od_add_cardstore_test(od_esp32_cardstore_owner_test)
+target_sources(od_esp32_cardstore_owner_test PRIVATE ../../targets/esp32-idf/src/od_store_qualified_esp.cpp)
+target_compile_definitions(od_esp32_cardstore_owner_test PRIVATE OD_STORE_LEGACY_OWNER=1 OD_SD_TRANSACTION_GUARD=1)
+foreach(medium IN ITEMS raw sd)
+    add_test(NAME esp32_production_owner_${medium} COMMAND od_esp32_cardstore_owner_test ${medium})
+endforeach()
+
+od_add_cardstore_test(od_esp32_cardstore_test)
+target_compile_definitions(od_esp32_cardstore_test PRIVATE OD_CAP_BLE_CLAIM=1)
+add_test(NAME esp32_claim_revoke COMMAND od_esp32_cardstore_test claim_revoke)
+od_add_cardstore_test(od_esp32_cardstore_guard_test)
+target_compile_definitions(od_esp32_cardstore_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+foreach(card_test IN ITEMS guard_transfer_loss guard_erase_loss guard_abort guard_magic_loss)
+    add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_guard_test ${card_test})
+endforeach()
+
+foreach(card_test IN ITEMS list upload upload_magic erase_magic display cache remount shutdown_failure
+                           sleep_identity sleep_identity_dropped
+                           reset interrupted deferred_boot read_only display_heap slideshow_heap
+                           cache_payload_error cache_listed_slot cache_many_read_errors)
+    add_test(NAME esp32_cardstore_${card_test} COMMAND od_esp32_cardstore_test ${card_test})
+endforeach()
+
+add_test(NAME esp32_drive_end_runtime COMMAND od_esp32_cardstore_test drive_end_runtime)
+add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
+add_test(NAME esp32_nor_slot_revalidate COMMAND od_esp32_cardstore_test nor_slot_revalidate)
+add_test(NAME esp32_nor_slot_panel_failure COMMAND od_esp32_cardstore_test nor_slot_panel_failure)
+add_test(NAME esp32_nor_slot_native_panel_failure COMMAND od_esp32_cardstore_test nor_slot_native_panel_failure)
+add_test(NAME esp32_nor_upload_warm COMMAND od_esp32_cardstore_test nor_upload_warm)
+add_test(NAME esp32_slot_wake_admission COMMAND od_esp32_cardstore_test wake_admission)
+
+add_executable(od_esp32_sleep_hold_test esp32_sleep_hold_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/sleep_hold.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_sleep_hold_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_sleep_hold_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_sleep_hold_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
+
+add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
+    ../../targets/esp32-idf/src/main.cpp ../../targets/esp32-idf/src/device_control.cpp
+    ../../targets/esp32-idf/src/buzzer_control.cpp ../../targets/esp32-idf/src/boot_screen.cpp
+    ../../shared/core/od_ble_claim_service.c ${OD_BLE_CLAIM_SOURCE}
+    ../../shared/core/od_led.c ../../shared/core/od_buzzer.c od_log_test_stub.c)
+target_include_directories(od_esp32_claim_indicators_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
+    ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc)
+target_compile_definitions(od_esp32_claim_indicators_test PRIVATE DISABLE_USB_SERIAL
+    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_CAP_ACTION=1 OD_EPD_WITH_ASYNC=1 OD_DISPLAY_SHARED_BOOT_SINK=0)
+target_compile_options(od_esp32_claim_indicators_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_claim_indicators_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_claim_indicators COMMAND od_esp32_claim_indicators_test)
+
+add_executable(od_esp32_claim_sleep_test esp32_claim_sleep_test.cpp
+    ../../targets/esp32-idf/src/device_control.cpp
+    ../../shared/core/od_deep_sleep.c ../../shared/core/od_config_tlv.c od_log_test_stub.c)
+target_include_directories(od_esp32_claim_sleep_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_claim_sleep_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_claim_sleep_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_claim_sleep COMMAND od_esp32_claim_sleep_test)
+
+add_executable(od_esp32_pin_range_test esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/hal/od_hal_adc.c
+    ../../targets/esp32-idf/hal/od_hal_gpio.c
+    ../../targets/esp32-idf/src/buzzer_hw.cpp
+    ../../targets/esp32-idf/src/device_control.cpp
+    ../../targets/esp32-idf/src/od_touch_app.cpp
+    ../../targets/esp32-idf/src/power_latch.cpp
+    ../../targets/esp32-idf/src/wake_button.cpp)
+target_include_directories(od_esp32_pin_range_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_pin_range_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_pin_range_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
+
+# ESP32 wake policy with the action runner, slideshow and the ESP32 adapters.
+add_executable(od_esp32_wake_action_test esp32_wake_action_test.cpp
+    fake_esp32/retained_slideshow.c
+    ../../shared/core/od_action.c
+    ../../shared/core/od_batt_low.c
+    ../../shared/core/od_cmd_flash.c
+    ../../shared/core/od_led.c
+    ../../targets/esp32-idf/src/device_control.cpp
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../targets/esp32-idf/src/low_battery.cpp
+    ../../targets/esp32-idf/src/od_action_app_esp.cpp
+    ../../targets/esp32-idf/src/od_touch_app.cpp
+    ../../targets/esp32-idf/src/rtc_pcf8563.cpp
+    ../../targets/esp32-idf/src/wake_action.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_wake_action_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_wake_action_test PRIVATE
+    OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1
+    OD_SLIDESHOW_STORAGE= OD_ESP32_LOW_BATTERY=1)
+target_compile_options(od_esp32_wake_action_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_wake_action_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_wake_action COMMAND od_esp32_wake_action_test)
+add_test(NAME esp32_wake_sleep_wins COMMAND od_esp32_wake_action_test sleep)
+add_test(NAME esp32_wake_admission_wins COMMAND od_esp32_wake_action_test admission)
+add_test(NAME esp32_wake_late_admission COMMAND od_esp32_wake_action_test late_admission)
+
+# Run production setup() and loop() with a deterministic clock and device fakes.
+add_executable(od_esp32_main_loop_test esp32_main_loop_test.cpp
+    ../../shared/core/od_action.c
+    ../../shared/core/od_batt_low.c
+    ../../shared/core/od_cmd.c
+    ../../shared/core/od_rxq.c
+    ../../shared/core/od_txq.c
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../targets/esp32-idf/src/low_battery.cpp
+    ../../targets/esp32-idf/src/main.cpp
+    ../../targets/esp32-idf/src/wake_action.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_main_loop_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal
+    ../../targets/esp32-idf/ble ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_main_loop_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
+    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1)
+set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
+    -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
+target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
+foreach(loop_test IN ITEMS refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+    add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
+endforeach()
+
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
 # allocation, and a failed init must switch the panel supplies off. fake_esp32's IT8951 model
@@ -1429,18 +2715,34 @@ endif()
 # partial's old plane, lost with the supply.
 add_executable(od_esp32_it8951_test esp32_it8951_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_it8951.cpp
+    ../../targets/esp32-idf/src/display_native.cpp
+    ../../targets/esp32-idf/src/od_controller_esp.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_it8951_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_esp32
     ../../targets/esp32-idf/src
-    ../../shared/core)
+    ../../targets/esp32-idf/hal
+    ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_esp32_it8951_test PRIVATE
+    -ffunction-sections -fdata-sections
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+target_link_options(od_esp32_it8951_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_it8951 COMMAND od_esp32_it8951_test)
+
+add_executable(od_esp32_ble_security_test esp32_ble_security_test.cpp
+    ../../targets/esp32-idf/src/ble_security.cpp
+    ../../targets/esp32-idf/hal/od_hal_radio.cpp
+    ../../targets/esp32-idf/src/od_rxq_app.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_ble_security_test PRIVATE
+    ../../targets/esp32-idf/ble ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_esp32_ble_security_test PRIVATE Threads::Threads)
+add_test(NAME esp32_ble_security COMMAND od_esp32_ble_security_test)
 
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     fake_fastepd/fake_fastepd.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_fastepd.cpp
+    ../../targets/esp32-idf/src/display_native.cpp
+    ../../targets/esp32-idf/src/native_setup.cpp
     ../../targets/esp32-idf/src/display_it8951.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_fastepd_test PRIVATE
@@ -1448,6 +2750,7 @@ target_include_directories(od_esp32_fastepd_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_esp32
     ../../third_party/FastEPD/src
     ../../targets/esp32-idf/src
+    ../../targets/esp32-idf/hal
     ../../shared/core
     ../../shared/hal
     ../../shared/protocol)
@@ -1470,3 +2773,35 @@ add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
     ../../targets/nordic-zephyr/src/od_smp_lock.c)
 target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
 add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
+
+add_executable(od_esp32_sd_latch_test
+    esp32_sd_latch_test.cpp
+    ../../targets/esp32-idf/hal/od_hal_gpio.c
+    ../../targets/esp32-idf/src/od_sd_removal_latch.cpp)
+target_include_directories(od_esp32_sd_latch_test PRIVATE
+    fake_esp32_sd_latch fake_esp32
+    ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_latch_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+target_link_libraries(od_esp32_sd_latch_test PRIVATE Threads::Threads)
+add_test(NAME esp32_sd_latch COMMAND od_esp32_sd_latch_test)
+add_test(NAME esp32_sd_latch_foreign_service COMMAND od_esp32_sd_latch_test foreign-service)
+
+add_executable(od_esp32_sd_power_cut_test
+    esp32_sd_power_cut_test.cpp od_log_test_stub.c
+    ../../targets/esp32-idf/src/power_latch.cpp)
+target_include_directories(od_esp32_sd_power_cut_test PRIVATE fake_esp32
+    ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_power_cut_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
+add_test(NAME esp32_sd_power_cut COMMAND od_esp32_sd_power_cut_test)
+add_executable(od_esp32_sd_power_cut_ordered_test
+    esp32_sd_power_cut_test.cpp od_log_test_stub.c
+    ../../targets/esp32-idf/src/power_latch.cpp)
+target_include_directories(od_esp32_sd_power_cut_ordered_test PRIVATE fake_esp32
+    ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_sd_power_cut_ordered_test PRIVATE OD_SD_TRANSACTION_GUARD=1
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
+    OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1
+    OD_CAP_SLIDESHOW=1)
+add_test(NAME esp32_sd_power_cut_ordered COMMAND od_esp32_sd_power_cut_ordered_test)
+
+include(compat/tests.cmake)

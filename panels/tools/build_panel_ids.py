@@ -4,7 +4,6 @@
     legacy panel_ic_type -> bb_epaper enum : Firmware origin/main src/display_service.cpp mapEpd()
     legacy colour scheme / geometry         : website presets (opendisplay.org_2 origin/main)
     BG22 2.x id set                          : Firmware_Silabs origin/main opendisplay_epd_map.c
-    Nordic unified map                       : Firmware_Unified targets/nordic-zephyr/src/opendisplay_epd_map.c
 
 Only needed when an id is added upstream; the committed JSON is what the generator reads.
 """
@@ -59,11 +58,6 @@ def main() -> int:
 
     sil = show("Firmware_Silabs", "origin/main", "opendisplay_epd_map.c")
     sil_ids = {int(x, 16) for x in re.findall(r"case\s+(0x[0-9A-Fa-f]{4})\s*:", sil)}
-    try:
-        nrd = (pdlib.REPO / "targets/nordic-zephyr/src/opendisplay_epd_map.c").read_text()
-        nordic = {int(a, 16): b for a, b in re.findall(r"case\s+(0x[0-9A-Fa-f]{4})\s*:\s*return\s+(\w+)", nrd)}
-    except FileNotFoundError:
-        nordic = {}
 
     out = {}
     for num in sorted(fw):
@@ -83,7 +77,6 @@ def main() -> int:
             "preset_pixel_height": int(str(cfg["pixel_height"]), 0) if cfg else None,
             "preset_partial_update_support": int(str(cfg["partial_update_support"]), 0) if cfg else None,
             "in_bg22_2x_map": num in sil_ids,
-            "unified_nordic_map": nordic.get(num),
         }
         out[f"0x{num:04X}"] = entry
     doc = {

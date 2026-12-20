@@ -12,8 +12,19 @@
 // an nRF board that DOES get a latch now works without reviving a deleted arm.
 
 #include "power_latch.h"
+#include "od_action.h"
+#include "od_slideshow.h"
+#include "od_slideshow_esp.h"
+#include "od_sd_esp.h"
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+#include "od_store_qualified_esp.h"
+#endif
+#if OD_SD_TRANSACTION_GUARD
+#include "od_watchdog_app.h"
+#endif
 
 #include "od_hal_gpio.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "od_log.h"
@@ -30,6 +41,7 @@
 #endif
 
 extern struct od_config globalConfig;
+void sleepHoldForSleep();
 
 namespace {
 
@@ -60,6 +72,20 @@ inline void padHold(uint8_t pin) {
 // hold-for-sleep path deliberately does not -- kept distinct rather than merged,
 // so the ESP32 call sequences stay byte-for-byte what they were).
 inline void padIsolateAndHold(uint8_t pin) {
+#if OD_SD_TRANSACTION_GUARD
+    if (!od_sd_esp_guard_quiesce()) {
+        /* The rail has been cut. If USB keeps the CPU alive, park with the
+         * latch held low until the detect IRQ can safely be handed back. */
+        padHold(pin);
+        od_log_warn("Power off: waiting for SD detect IRQ to drain");
+        do {
+            od_watchdog_app_service();
+            od_hal_delay_ms(50u);
+        } while (!od_sd_esp_guard_quiesce());
+        esp_sleep_config_gpio_isolate();
+        return;
+    }
+#endif
     esp_sleep_config_gpio_isolate();
     padHold(pin);
 }
@@ -79,12 +105,13 @@ inline void padIsolateAndHold(uint8_t pin) {
     (void)wakePin;
     (void)haveWakePin;
 #endif
+    sleepHoldForSleep();
     esp_deep_sleep_start();
 }
 
 // --- configuration -----------------------------------------------------------
 
-bool validPin(uint8_t pin) { return pin != 0 && pin != 0xFF; }
+bool validPin(uint8_t pin) { return pin != 0 && od_esp_gpio_in_range(pin); }
 
 bool dffLatchEnabled() {
     return (globalConfig.system_config.device_flags & DEVICE_FLAG_PWR_LATCH_DFF) &&
@@ -121,6 +148,16 @@ void dffLatchEngage() {
 }
 
 void dffLatchRelease() {
+#if OD_SD_TRANSACTION_GUARD
+    od_sd_esp_discard_for_power_cut();
+#endif
+#if OD_CAP_SLIDESHOW
+    if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
+#endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    // As deep sleep: the next boot, cold or a button wake, restores this navigation.
+    (void)od_store_qualified_esp_sleep(od_action_stats()->tables != 0u);
+#endif
     const uint8_t dPin = globalConfig.system_config.pwr_pin_2;
     const uint8_t cpPin = globalConfig.system_config.pwr_pin_3;
     padHoldDisable(dPin);
@@ -136,6 +173,9 @@ void dffLatchRelease() {
 // --- MOSFET latch -------------------------------------------------------------
 
 [[noreturn]] void powerOff() {
+#if OD_SD_TRANSACTION_GUARD
+    od_sd_esp_discard_for_power_cut();
+#endif
     const uint8_t latch = latchPin();
     if (hasButton()) {
         od_hal_gpio_config_input((uint8_t)buttonPin(), true, false);
@@ -143,6 +183,13 @@ void dffLatchRelease() {
             od_hal_delay_ms(20);
         }
     }
+#if OD_CAP_SLIDESHOW
+    if (od_action_stats()->tables != 0u) (void)slideshowSaveCursor();
+#endif
+#if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
+    // As deep sleep: the next boot, cold or a button wake, restores this navigation.
+    (void)od_store_qualified_esp_sleep(od_action_stats()->tables != 0u);
+#endif
     padHoldDisable(latch);
     od_hal_gpio_config_output(latch, false);
     padIsolateAndHold(latch);
@@ -183,7 +230,8 @@ void powerButtonPoll() {
         pressStartMs = od_hal_uptime_ms();
         return;
     }
-    if (od_hal_uptime_ms() - pressStartMs >= POWER_OFF_HOLD_MS) {
+    if (od_hal_uptime_ms() - pressStartMs >= POWER_OFF_HOLD_MS &&
+        !powerLatchClaimReserved() && od_sd_esp_quiesce()) {
         powerOff();
     }
 }
@@ -223,6 +271,10 @@ void powerLatchReleaseForRtcSleep() {
 
 bool powerLatchMosfetConfigured(void) {
     return latchEnabled();
+}
+
+bool powerLatchConfigured(void) {
+    return latchEnabled() || dffLatchEnabled();
 }
 
 void powerLatchTriggerOff() {

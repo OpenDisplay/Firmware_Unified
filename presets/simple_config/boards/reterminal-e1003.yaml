@@ -21,8 +21,8 @@ system_config:
   pwr_pin: 0xff
   pwr_pin_2: 0
   pwr_pin_3: 0
-  # Held LOW through deep sleep: SD_EN, PDM_EN (microphone), EPD_Drive_EN, ITE_VCC_EN (IT8951).
-  sleep_hold_pins: [39, 38, 11, 21]
+  # Held LOW through deep sleep: SD_EN, PDM_EN (microphone), EPD_Drive_EN, ITE_VCC_EN (IT8951), SD_CS.
+  sleep_hold_pins: [39, 38, 11, 21, 14]
   sleep_hold_high: 0x00
 manufacturer_data:
   manufacturer_id: 1
@@ -47,7 +47,7 @@ led:
     led_1_r: 0xff
     led_2_g: 0x10
     led_3_b: 0xff
-    led_4: 0x00
+    led_4: 0xff
     led_flags: 0x02
 binary_inputs:
   - instance_number: 0x00
@@ -103,3 +103,15 @@ buzzer:
     enable_pin: 0xff
     flags: 0x01
     duty_percent: 0x32
+flash_config:
+  - instance_number: 0
+    flash_ic_type: 1  # OD_FLASH_IC_SD_CARD
+    flags: 0x08  # OD_FLASH_FLAG_CD_EXT_PULL
+    mosi_pin: 9
+    sck_pin: 7
+    cs_pin: 14
+    power_pin: 39
+    power_active: 1
+    mode: 0
+    miso_pin: 8
+    card_detect_pin: 15

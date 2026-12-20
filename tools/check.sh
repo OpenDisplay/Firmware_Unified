@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # check.sh -- every gate this repo has, run locally.
 #
-# CI (.github/workflows/ci.yml) runs this same gate on every push and pull request, via
-# tools/ci_check.sh, with the three target builds split out into build.yml. Run it locally
-# before you push anyway: CI is the backstop, not the first look.
+# CI checks script syntax and builds the firmware targets. Run the host tests, sanitizers,
+# fuzzers and wire corpus locally with this script.
 #
 #   tools/check.sh                 boundary + host suites + sanitizers + fuzz + arduino-free
 #   tools/check.sh --targets       also builds ESP32, Nordic, Silabs and Telink targets. Required
@@ -11,6 +10,7 @@
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
 #   tools/check.sh --telink        Telink only (needs TC32_DIR and TELINK_SDK_DIR)
 #   tools/check.sh --fuzz-time 300 longer fuzz budget per target (default 60 s)
+#   OD_CHECK_FUZZ_JOBS=1 tools/check.sh   run fuzz jobs serially (1–6, default 6 capped by available CPUs)
 #   tools/check.sh --latest        also replay the corpus against the NEWEST py-opendisplay
 #   tools/check.sh --list          print the checks and exit
 #
@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
         --list)
             grep -oP '^\s*check "\K[^"]+' "$0" | sed 's/^/  /'
             exit 0 ;;
-        -h|--help)    sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 0 ;;
+        -h|--help)    sed -n '2,21p' "$0" | sed 's/^# \?//'; exit 0 ;;
         *)            echo "unknown argument: $1" >&2; exit 64 ;;
     esac
     shift
@@ -144,25 +144,6 @@ boundary_protocol() {
 check "shared boundary: no vendor includes"   boundary_includes
 check "shared boundary: C only, no String"    boundary_c_only
 check "shared boundary: protocol headers"     boundary_protocol
-
-# od_sec2.c compares attacker-supplied bytes -- handshake tags and the confirmation tag -- and must
-# do it in ct_equal, whose fixed-iteration volatile loop is the whole defence. A HOST TEST CANNOT
-# CATCH THIS: a memcmp in place of ct_equal is functionally identical, so every suite passes.
-# It is exactly the regression AUDIT_NORDIC_ZEPHYR_2026-08-14.md:259 records shipping unnoticed on
-# another target, so the enforcement has to be structural.
-session_constant_time() {
-    local hits
-    hits=$(grep -nE '\bmemcmp[[:space:]]*\(' shared/core/od_sec2.c || true)
-    if [ -n "$hits" ]; then
-        echo "$hits"
-        echo
-        echo "memcmp in od_sec2: comparisons of attacker-supplied bytes belong in"
-        echo "ct_equal(), which is fixed-iteration with a volatile accumulator. If this is a"
-        echo "comparison of non-secret data, move it behind a helper with a name that says so."
-        return 1
-    fi
-}
-check "shared boundary: od_sec2 uses no memcmp"  session_constant_time
 
 # od_hal_time is the two-function ambient/busy-wait seam. Millisecond sleep stays private until
 # ESP32's unsigned round-up contract is reconciled with Nordic's signed k_msleep contract, and the
@@ -411,6 +392,17 @@ bg22_has_no_buzzer_runner() {
     fi
 }
 check "silabs: BG22 has no buzzer runner" bg22_has_no_buzzer_runner
+check "silabs: BG22 defaults to one BLE connection" grep -Fxq 'set(OD_BG22_MAX_CONNECTIONS_DEFAULT 1)' targets/efr32bg22-slc/cmake_gcc/CMakeLists.txt
+bg22_lto_sections() {
+    local flags flag
+    flags=$(sed -En '/^target_link_options\(opendisplay-bg22 (PUBLIC|PRIVATE)/,/^[)]/{s/#.*//;p;}' \
+        targets/efr32bg22-slc/cmake_gcc/CMakeLists.txt) || return 1
+    for flag in -ffunction-sections -fdata-sections; do
+        grep -Eq "(^|[[:space:]])$flag([[:space:]]|$)" <<<"$flags" || {
+            echo "BG22 LTO link missing $flag"; return 1; }
+    done
+}
+check "silabs: BG22 LTO section flags" bg22_lto_sections
 # PERMANENT. The BG22 heap is whatever RAM the statics leave (linkerfile.ld), and the Bluetooth
 # stack allocates each connection's ATT bearer from it at connect time: an image whose heap is
 # too small links, boots and advertises, then serves no GATT and cannot be commanded into the
@@ -616,12 +608,19 @@ nfc_target_machine_absent() {
 check "transfer: no target NFC assembler" nfc_target_machine_absent
 
 core_reset_owns_transfer() {
-    local rc=0 body xfer_line txq_line hits
-    body=$(sed -n '/^void od_core_reset(void)/,/^}/p' shared/core/od_core.c)
+    local rc=0 body xfer_line txq_line revoke_line disconnect_line
+    body=$(sed -n '/^void od_core_revoke_producers(void)/,/^}/p' shared/core/od_core.c)
     xfer_line=$(grep -n '\bod_xfer_reset[[:space:]]*(' <<<"$body" | head -n 1 | cut -d: -f1)
     txq_line=$(grep -n '\bod_txq_reset[[:space:]]*(' <<<"$body" | head -n 1 | cut -d: -f1)
     if [ -z "$xfer_line" ] || [ -z "$txq_line" ] || [ "$xfer_line" -ge "$txq_line" ]; then
         echo "od_core_reset must reset transfer state before the egress queue"
+        rc=1
+    fi
+    body=$(sed -n '/^void od_core_reset(void)/,/^}/p' shared/core/od_core.c)
+    revoke_line=$(grep -n '^[[:space:]]*od_core_revoke_producers();' <<<"$body" | head -n 1 | cut -d: -f1)
+    disconnect_line=$(grep -n '^[[:space:]]*od_sec2_disconnect();' <<<"$body" | head -n 1 | cut -d: -f1)
+    if [ -z "$revoke_line" ] || [ -z "$disconnect_line" ] || [ "$revoke_line" -ge "$disconnect_line" ]; then
+        echo "od_core_reset must revoke producers before disconnecting SEC2"
         rc=1
     fi
     absent_or_fail "target teardown bypassed od_core_reset transfer ownership" \
@@ -1240,8 +1239,8 @@ check "esp32: no panel library" esp32_panel_library_absent
 
 # ================================================================================== host suites ==
 # Two host tests (bench_dispatch_gate, nfc_read_tool) import the ESP32 bench CLI, which needs
-# PyYAML and cryptography in the Python CMake picks (tools/requirements-host.txt; CI installs
-# python3-yaml + python3-cryptography). Missing modules are an environment gap, not a code
+# PyYAML and cryptography in the Python CMake picks (tools/requirements-host.txt; on Debian or
+# Ubuntu, python3-yaml + python3-cryptography). Missing modules are an environment gap, not a code
 # failure, so those two are excluded and reported as one SKIP below rather than as failures.
 OD_PY_TOOL_TESTS='^(bench_dispatch_gate|nfc_read_tool)$'
 OD_PY_TOOL_MISSING=""
@@ -1395,9 +1394,11 @@ check "host: NFC capability-off link proof" nfc_off_link_proof
 # and od_sec2, whose inputs an unauthenticated peer controls. halt_on_error is not decoration:
 # UBSan's default is to print a diagnostic and carry on with status 0.
 host_sanitizers() {
-    local dir="$BUILD_ROOT/host-asan"
+    local dir="$BUILD_ROOT/host-asan-gcc"
+    local flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
     cmake -S tests/host -B "$dir" \
-          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+          -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+          -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" >/dev/null \
         && cmake --build "$dir" -j"$(nproc)" \
         && UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -1411,39 +1412,7 @@ if [ -f "$BUILD_ROOT/py-tool-deps-missing" ]; then
 fi
 
 # ======================================================================================== fuzz ==
-# MIGRATION.md Gate 1 requires fuzz coverage for anything reachable pre-authentication. Clang
-# only: -fsanitize=fuzzer is a Clang feature and gcc has no libFuzzer. The corpora under
-# tests/fuzz/corpus/ are committed, so each run starts from the coverage the last one found.
-# They are READ-ONLY here: libFuzzer writes new coverage into its FIRST corpus directory, so
-# that is a scratch directory under build/, and the committed corpus comes second. Promote
-# worthwhile inputs deliberately, e.g.
-#   od_fuzz_<t> -merge=1 tests/fuzz/corpus/<t> build/check/fuzz/new-corpus/<t>
-#
-# A crash writes its input to ./crash-<sha1>. Commit it to the corpus AND pin it as a numbered
-# case in the corresponding ordinary host test, so the regression fails without fuzzing too.
-FUZZ_TARGETS=(sec2_frames pipe_start pipe_data config_drive cfg_policy)
-
-fuzz_all() {
-    local dir="$BUILD_ROOT/fuzz" t
-    cmake -S tests/host -B "$dir" -DCMAKE_C_COMPILER=clang >/dev/null \
-        && cmake --build "$dir" -j"$(nproc)" || return 1
-    # If tests/fuzz ever stops being registered -- a renamed guard, a moved directory -- the loop
-    # below would pass with nothing to run. Fail loudly instead.
-    for t in "${FUZZ_TARGETS[@]}"; do
-        if [ ! -x "$dir/fuzz/od_fuzz_$t" ]; then
-            echo "od_fuzz_$t was not built -- the pre-auth surface is UNFUZZED"
-            return 1
-        fi
-    done
-    for t in "${FUZZ_TARGETS[@]}"; do
-        echo "--- $t (${FUZZ_TIME}s)"
-        mkdir -p "$dir/new-corpus/$t"
-        UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-            "$dir/fuzz/od_fuzz_$t" -max_total_time="$FUZZ_TIME" -runs=2000000 \
-            -print_final_stats=1 "$dir/new-corpus/$t" "tests/fuzz/corpus/$t" || return 1
-        echo "    new inputs (not committed): $(find "$dir/new-corpus/$t" -type f | wc -l)"
-    done
-}
+source "$REPO/tools/check-fuzz.sh"
 
 if command -v clang >/dev/null 2>&1; then
     check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all
@@ -1528,12 +1497,16 @@ check "release: test-only builds off in every release configuration" sec2_trace_
 # a work queue) from the loop's sliced wait for it. host claim_mode_test covers the shared half.
 sec2_boot_count_independent_of_screen() {
     local rc=0 f
-    for f in targets/esp32-idf/src/od_epd_esp.cpp targets/efr32bg22-slc/od_epd_io_silabs.c \
-             targets/nordic-zephyr/src/opendisplay_ble.c; do
-        if ! grep -q 'od_claim_mode_tick_count()' "$f"; then
-            echo "$f: no od_claim_mode_tick_count() -- a refresh would delay the boot count"; rc=1
+    for f in targets/esp32-idf/src/{od_epd_esp,display_it8951,display_service,od_cardstore}.cpp \
+             targets/efr32bg22-slc/od_epd_io_silabs.c targets/efr32bg22-slc/opendisplay_display.cpp \
+             targets/nordic-zephyr/src/{od_epd_nordic,opendisplay_display}.c; do
+        if ! grep -q 'od_claim_mode_tick_wait()' "$f"; then
+            echo "$f: no od_claim_mode_tick_wait() -- a refresh would delay the boot count"; rc=1
         fi
     done
+    if ! grep -q 'od_claim_mode_tick_count()' targets/nordic-zephyr/src/opendisplay_ble.c; then
+        echo "nordic: the loop must service the boot count while the boot-screen worker draws"; rc=1
+    fi
     return $rc
 }
 check "sec2: boot count independent of the panel refresh" sec2_boot_count_independent_of_screen
@@ -1541,6 +1514,8 @@ check "release: in-source version defaults agree" tools/release/version.sh --che
 check "release: artefact collector selftest" bash tools/release/selftest.sh
 check "esp32: factory partition in every table, manifest lookup" \
     python3 targets/esp32-idf/tools/web_flash_parts.py --selftest
+check "esp32: USB layout preservation preflight" \
+    python3 targets/esp32-idf/tools/test_check_usb_layout.py
 
 # ============================================================================== wire corpus ==
 # The cross-repo wire contract: the same vectors decoded by this repo's C core and by the

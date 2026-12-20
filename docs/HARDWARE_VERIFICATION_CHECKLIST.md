@@ -22,6 +22,68 @@ right SHA to reach for; it just isn't a gate this checklist enforces.
 
 ---
 
+## BLE claim release gates
+
+**All connected checks are pending.** Use an integrated candidate with the new claim flow.
+Never flash the stripped measurement images or the sizing probe. Compile results and
+simulations cannot clear these rows. Use [Revision 13](BLE_CLAIM_SEC2_SPEC.md#required-changes-and-qualification)
+and [Security V3](SECURITY_V3.md) for the full acceptance criteria.
+
+Record each board, panel and pin mapping, host and adapter, firmware and host revisions,
+build profile, provisioning path and elapsed time. Attach redacted BLE and device logs,
+measured maxima and a human glass report. Never record live codes or key material.
+
+### Connected target checks
+
+- [ ] **BG22** (`m3-pro-silabs`). Leave at least 2,048 bytes below 253,952 flash bytes.
+  Static RAM plus gaps, peak occupied heap and peak stack including interrupts must total
+  at most 30 KiB and fit each region. Verify a successful claim near expiry can
+  issue a protected command on the same verified session.
+- [ ] **Telink** (`tlsr-tag-35-bwy`). Leave at least 2,048 bytes below 184,320 flash bytes.
+  Qualify entropy at startup, reset and wake, including failure handling. Measure P-256
+  time and stack with radio interrupts. Verify the 32 KiB retention limit, linker gap
+  over 600 bytes, retained rate limits, clock and recovery state, and no retention sleep
+  while the controller owns resources.
+- [ ] **ESP32**. Cover classic ESP32, S3, C3 and C6 separately where supported. Include
+  `esp32-epd-driver`. Check workspace alignment, sleep exclusion and a late submission
+  across the normal BLE idle timeout.
+- [ ] **Nordic**. Cover nRF52840, nRF54L15 and nRF54LM20A separately where supported.
+  Include `nrf52840-xiao-driver`. Check signed image fit, elapsed time across sleep and
+  completion of ownership writes on each storage backend.
+
+### Run on each applicable combination
+
+- [ ] **Host readiness.** Exercise the Python API, standalone and setup CLI, browser and
+  Home Assistant. Verify local BLE through retries. Reject proxy or unknown routes and
+  unavailable storage before Start. Plaintext host keys are allowed in durable,
+  access-controlled storage. Check hidden CLI entry, one browser chooser and
+  persistent origin storage, and authenticated local TLS in Home Assistant. Verify
+  separate MAC entries and UID bindings for same-name displays.
+- [ ] **First success.** Run ten consecutive successes per applicable starting condition
+  after BLE configuration, on factory-ready first boot and from idle.
+  Include custom mappings and slow panels. Select, enter six digits, click Claim (Enter
+  on CLI). Fail on any extra action, reboot, failed trial or exceeded budget. Verify a
+  protected command on the same session. Use authenticated release and keep limits enabled.
+- [ ] **Exchange and corrections.** Verify four complete writes and four notifications
+  on first success with no application fragmentation. Try one and two typos, including
+  late submissions. Require one START, one link, one render, unchanged digits and fresh
+  shares for corrections. Three mismatches end entry. Never restart automatically.
+- [ ] **Timing and cleanup.** Check the single 180,000 ms budget from selection on the
+  host and admission on firmware. Include sleep. Neither READY nor corrections renew it.
+  Test expiry at equality. Measure RAM peaks, BLE and watchdog service gaps, cancellation,
+  drain and safe redraw. Verify no provisional material survives cleanup.
+- [ ] **Recovery.** Interrupt before and after FINISH acceptance. Before acceptance verify
+  no ownership write. After acceptance let the authorized write settle, suppress late
+  replies and block access during uncertainty. From FINISH invocation preserve the host
+  credential even on API error. Restart the host and recover by ordinary SEC2 with
+  INSTALL clear. Never repeat installation FINISH. Reject stale callbacks and UID changes.
+- [ ] **Admission and upgrades.** Exercise rolling limits, cooldown, disconnect, restart
+  and competing transports. Verify the [recovery table](BLE_CLAIM_SEC2_SPEC.md#recovery-decision-table), LOCKED, existing owners,
+  authenticated release and factory reset. Check old and new host/firmware pairings.
+  Incompatible claims must not render or debit a Start. No fallback or unsolicited Start.
+
+---
+
 ## SOLUM Newton Lite R23-01 BWY (BG22, 2026-11-28)
 
 Tested the [board profile](../panels/profiles/solum-r23-01-bwy-unified.json) on one

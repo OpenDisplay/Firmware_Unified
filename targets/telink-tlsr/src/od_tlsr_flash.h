@@ -24,6 +24,12 @@ bool od_tlsr_flash_program(uint32_t addr, const uint8_t *data, uint32_t len);
 /* Read any address, including the read-only sectors. */
 void od_tlsr_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
 
+#if OD_CAP_BLE_CLAIM
+bool od_tlsr_flash_idle(void);
+bool od_tlsr_flash_write_ready(void);
+bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len);
+#endif
+
 /* Target hook: false while the measured supply is below OD_TLSR_FLASH_MIN_MV. The SDK's flash
  * driver warns that an erase or program below a safe voltage can corrupt the image and data, so
  * the updater and the record store refuse to start one then. True when the config names no

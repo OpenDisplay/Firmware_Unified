@@ -4,10 +4,6 @@
 #include "display_native.h"
 #include "display_service.h"
 #include "encryption.h"
-/* securityConfig is a reference to globalConfig.security, not an object of its own. Declaring it
- * here as `extern struct SecurityConfig` would compile and link, and `&securityConfig` would then
- * be the address of the reference's own pointer word rather than of the config. */
-#include "encryption_state.h"
 #include "od_boot_app.h"
 #include "od_boot_screen.h"
 #include "od_xfer_app.h"
@@ -116,7 +112,7 @@ const struct od_boot_bufs *bootScreenBufs(void)
 
 bool writeBootScreenWithQr()
 {
-  return od_boot_screen_render(&globalConfig, &securityConfig, &s_bufs);
+  return od_boot_screen_render(&globalConfig, true, &s_bufs);
 }
 
 /* SECURITY_V2 7.8 / FACTORY_RESET.md 4 (od_claim_app.h): a setup-family screen through the same
@@ -128,6 +124,7 @@ static const char *setup_kind_name(enum od_setup_screen kind)
   case OD_SETUP_SCREEN_CODE:  return "CODE";
   case OD_SETUP_SCREEN_RESET: return "RESET";
   case OD_SETUP_SCREEN_LOW_BATTERY: return "LOW_BATTERY";
+  case OD_SETUP_SCREEN_NAME:  return "NAME";
   default:                    return "NORMAL";
   }
 }
@@ -155,8 +152,7 @@ static bool claim_app_draw(enum od_setup_screen kind, uint32_t code)
   }
   od_watchdog_app_phase(OD_WDT_PHASE_BOOT_REFRESH);
   if (NATIVE()) {
-    if (displayBootBitsPerPixel(globalConfig.displays[0].color_scheme) != 0) {
-      displayRailAcquire();
+    if (displayBootBitsPerPixel(globalConfig.displays[0].color_scheme) != 0 && displayRailAcquire()) {
       native_epaper_begin();
       if (native_init_failed()) {
         native_mark_hw_deinitialized();
@@ -180,3 +176,22 @@ static bool claim_app_draw(enum od_setup_screen kind, uint32_t code)
   od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
   return ok;
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+#include "od_config_asm.h"
+#include "od_action.h"
+#include "od_sd_esp.h"
+#include "od_spi_raw_app.h"
+
+const od_config *od_claim_app_screen(od_boot_bufs *bufs, bool *busy, bool *native)
+{
+    *bufs = s_bufs;
+    extern struct od_config_asm g_configAsm;
+    *busy = g_configAsm.active || od_action_busy() || od_sd_esp_transaction_active() ||
+            opendisplay_display_spi_raw_is_open() ||
+            od_display_active() || od_watchdog_app_safe_mode();
+    *native = NATIVE();
+    return &globalConfig;
+}
+#endif

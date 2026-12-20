@@ -9,6 +9,7 @@
  * display_service.cpp.
  */
 #include "od_display_esp.h"
+#include "od_action_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 
@@ -17,7 +18,6 @@
 #include "boot_screen.h"
 #include "display_native.h"
 #include "display_service.h"
-#include "encryption_state.h"
 #include "od_boot_screen.h"
 #include "od_display.h"
 #include "od_display_app.h"
@@ -29,7 +29,9 @@
 #include "od_hal_time.h"
 #include "od_ident_app.h"
 #include "od_log.h"
+#include "od_sd_esp.h"
 #include "od_sensor_sht40.h"
+#include "od_slideshow.h"
 #include "od_spi_raw_app.h"
 #include "od_txq.h"
 #include "od_watchdog_app.h"
@@ -103,6 +105,7 @@ static void rail_on(void)
 
 static void rail_off(void)
 {
+    od_sd_esp_finish_panel();
     if (pwrmgmState == PWR_OFF) {
         return;
     }
@@ -115,6 +118,7 @@ static void rail_off(void)
  * now. Never calls back into od_display, which is mid end_session when it gets here. */
 static void rail_release(uint32_t min_ms)
 {
+    od_sd_esp_finish_panel();
     uint32_t window = keep_alive_window_ms();
 
     if (window < min_ms) {
@@ -134,11 +138,16 @@ static void rail_release(uint32_t min_ms)
     od_log_info("[EPD session] release: rail warm, off in %u ms", (unsigned)window);
 }
 
-void displayRailAcquire(void)
+bool displayRailAcquire(void)
 {
+    if (!od_sd_esp_prepare_panel()) {
+        od_log_warn("panel: SD bus handoff failed");
+        return false;
+    }
     od_watchdog_app_phase(pwrmgmState == PWR_OFF ? OD_WDT_PHASE_ACQUIRE_COLD
                                                  : OD_WDT_PHASE_ACQUIRE_WARM);
     rail_on();
+    return true;
 }
 
 void displayRailRelease(bool success)
@@ -164,7 +173,9 @@ void epdSessionForceOff(void)
         od_display_abort();
     }
     if (displayUsesNativeDriver() && pwrmgmState != PWR_OFF) {
-        native_direct_sleep();
+        if (!od_sd_esp_cut_unprimed_native_panel()) {
+            native_direct_sleep();
+        }
         /* The rail is about to drop: the next push must fully re-init the controller. */
         native_mark_hw_deinitialized();
     }
@@ -186,19 +197,6 @@ void epdSessionTick(void)
 bool epdSessionIsWarm(void)
 {
     return pwrmgmState == PWR_WARM;
-}
-
-/* reTerminal Sticky: the MicroSD slot shares SPI2 with the panel (SCK 13 / MOSI 14 / CS 15).
- * Park the card -- SD_CS GPIO8 high, SD_EN GPIO10 low -- before any panel SPI, or an inserted
- * card can drive the bus. S3 only: on a classic ESP32 GPIO8/10 are SPI flash lines. */
-static void park_shared_sd_card(const struct DisplayConfig *d)
-{
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-    if (d->clk_pin == 13u && d->data_pin == 14u && d->cs_pin == 15u) {
-        od_hal_gpio_config_output(8, true);
-        od_hal_gpio_config_output(10, false);
-    }
-#endif
 }
 
 /* --- od_display_app / od_drive_app / od_ident_app seams ------------------------------------- */
@@ -239,14 +237,21 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
     if (d == nullptr || displayUsesNativeDriver()) {
         return false;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    /* A probe must not reclock a bus the raw SPI host owns. */
+    if (od_epd_cfg_probing() && s_spi_raw_open) {
+        return false;
+    }
+#endif
     /* Never bring the rail up in watchdog safe mode: the one refusal point for the boot screen
      * and every pushed image alike. */
     if (od_watchdog_app_safe_mode()) {
         od_log_warn("panel: power-up refused - watchdog safe mode");
         return false;
     }
-    park_shared_sd_card(d);
-    displayRailAcquire();
+    if (!displayRailAcquire()) {
+        return false;
+    }
     od_watchdog_app_phase(OD_WDT_PHASE_PWRMGM_BUS);
     if (!od_epd_esp_open(d)) {
         rail_off();
@@ -256,12 +261,15 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
     return true;
 }
 
-/* od_display has already sent the sleep sequence. The rail stays warm for the keep-alive window;
- * a failed refresh is forced off by the caller, which knows the result. */
+/* Keep the rail warm only if the bus stayed healthy through shutdown. */
 extern "C" void od_drive_app_panel_down(void)
 {
     od_epd_esp_close();
-    rail_release(0u);
+    if (od_epd_esp_faulted()) {
+        rail_off();
+    } else {
+        rail_release(0u);
+    }
 }
 
 extern "C" void od_drive_app_abort(void)
@@ -319,7 +327,7 @@ static bool boot_panel_responds(const struct DisplayConfig *d)
 
     if (d->busy_pin == OD_PIN_UNUSED || d->reset_pin == OD_PIN_UNUSED ||
         (d->cs_pin_2 != OD_PIN_UNUSED && d->cs_pin_2 != d->cs_pin) ||
-        !od_epd_cfg_load(d, bus) || !od_epd_cfg_busy_usable()) {
+        !od_epd_cfg_load_for_drive(d, bus) || !od_epd_cfg_busy_usable()) {
         return true;
     }
     if (!od_drive_app_panel_up(d)) {
@@ -335,6 +343,9 @@ static bool boot_panel_responds(const struct DisplayConfig *d)
             return true;
         }
     } while (od_hal_uptime_ms() - start < kBootProbeTimeoutMs);
+#if OD_CAP_PANEL_CANDIDATES
+    od_epd_cfg_forget_probe();
+#endif
     /* Raw rail cut: a sleep sequence would wait on the BUSY that just failed. */
     od_epd_esp_close();
     rail_off();
@@ -376,7 +387,7 @@ bool displayBootConfigDriven(void)
     }
     touchSuspendForEpdRefresh();
     od_xfer_app_set_displayed_etag(0u);   /* the boot screen is no host frame */
-    rc = od_display_boot(&globalConfig, &securityConfig, bootScreenBufs());
+    rc = od_display_boot(&globalConfig, bootScreenBufs());
     epdSessionForceOff();   /* boot ends with the rail off, never warm */
     touchResumeAfterEpdRefresh();
     if (rc == OD_DISPLAY_OK) {
@@ -410,6 +421,11 @@ extern "C" void od_sec2_app_key_screen_changed(void)
     }
 }
 
+extern "C" bool od_action_app_display_busy(void)
+{
+    return s_boot_pending || epdRefreshInProgress || displaySlotPending();
+}
+
 void displayServiceDeferredBoot(void)
 {
     if (!s_boot_pending || od_txq_depth() != 0u || od_xfer_active() || od_display_active() ||
@@ -438,14 +454,17 @@ extern "C" int opendisplay_display_spi_raw_open(bool run_panel_init)
 
     od_drive_app_abort();
     od_xfer_app_set_displayed_etag(0u);   /* raw SPI may draw anything */
-    if (d == nullptr || displayUsesNativeDriver() || !od_epd_cfg_load(d, od_epd_esp_bus())) {
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
+    if (d == nullptr || displayUsesNativeDriver() || !od_epd_cfg_load_for_drive(d, od_epd_esp_bus())) {
         return -OD_ERR_SPI_RAW_NO_CONFIG;
     }
     if (!od_drive_app_panel_up(d)) {
         return -OD_ERR_SPI_RAW_PANEL;
     }
     /* run_panel_init stops at the image marker, so the caller owns everything after the
-     * registers. Without it nothing is clocked out and virgin register state is observable. */
+     * registers. A raw open without init clocks out only a panel probe, when one is needed. */
     if (run_panel_init && (!od_epd_cfg_select(0u, nullptr) || !od_epd_cfg_begin_pass(0u))) {
         od_log_warn("spi_raw: panel init failed rc=%d", od_epd_cfg_last_rc());
         od_epd_esp_close();
@@ -467,7 +486,9 @@ extern "C" int opendisplay_display_spi_raw_cmd(const uint8_t *data, uint16_t len
     if (data == nullptr || len == 0u) {
         return -OD_ERR_SPI_RAW_BAD_ARGS;
     }
+    od_epd_esp_raw_request(true);
     od_epd_cfg_raw_cmd(data, len);
+    od_epd_esp_raw_request(false);
     return 0;
 }
 
@@ -479,7 +500,9 @@ extern "C" int opendisplay_display_spi_raw_data(const uint8_t *data, uint16_t le
     if (data == nullptr || len == 0u) {
         return -OD_ERR_SPI_RAW_BAD_ARGS;
     }
+    od_epd_esp_raw_request(true);
     od_epd_cfg_raw_data(data, len);
+    od_epd_esp_raw_request(false);
     return 0;
 }
 
@@ -489,6 +512,11 @@ extern "C" int opendisplay_display_spi_raw_busy(uint32_t timeout_ms, uint16_t *e
     if (!s_spi_raw_open) {
         return -OD_ERR_SPI_RAW_NOT_OPEN;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    if (!od_epd_cfg_drive_view()) {
+        (void)od_epd_cfg_load_for_drive(display_cfg(), od_epd_esp_bus());
+    }
+#endif
     if (timeout_ms > 90000u) {
         timeout_ms = 90000u;
     }
@@ -513,6 +541,11 @@ extern "C" void opendisplay_display_spi_raw_close(void)
     if (!s_spi_raw_open) {
         return;
     }
+#if OD_CAP_PANEL_CANDIDATES
+    if (!od_epd_cfg_drive_view()) {
+        (void)od_epd_cfg_load_for_drive(display_cfg(), od_epd_esp_bus());
+    }
+#endif
     s_spi_raw_open = false;
     od_epd_cfg_sleep();
     od_epd_esp_close();

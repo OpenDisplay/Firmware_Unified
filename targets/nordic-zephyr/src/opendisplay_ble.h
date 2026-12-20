@@ -12,6 +12,7 @@ struct od_config;
 
 void opendisplay_ble_init(void);
 void opendisplay_ble_process(void);
+bool opendisplay_ble_claim_reserved(void);
 void opendisplay_ble_advertising_tick(void);
 bool opendisplay_ble_is_connected(void);
 bool opendisplay_ble_advertising_active(void);
@@ -39,9 +40,15 @@ void opendisplay_ble_copy_msd_bytes(uint8_t out[16]);
 void opendisplay_ble_update_msd(bool refresh_advertising);
 void opendisplay_ble_set_dynamic_byte(uint8_t index, uint8_t value);
 float opendisplay_ble_get_chip_temperature(void);
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+/* Samples the die now (after bt_enable()) and returns it; -999 when the sensor gives nothing. */
+float opendisplay_ble_read_chip_temperature(void);
+#endif
 
-bool opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len);
-bool opendisplay_ble_pipe_notify_enabled(void);
+const struct od_bc_controller *opendisplay_ble_reservation(void);
+uint16_t opendisplay_ble_pipe_mtu(uint32_t tag);
+/* Called with scheduler locked after checking the live subscribed connection. */
+int opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len);
 
 /* Low 24 bits of the advertised identity -- the "xxxxxx" in OD<xxxxxx>. Boards differ in
  * which FICR word this comes from, so every consumer must call this rather than re-derive it.

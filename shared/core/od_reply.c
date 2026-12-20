@@ -81,8 +81,16 @@ void od_reply_plain_scope(bool on)
     s_plain_scope = on;
 }
 
+#if OD_CAP_STORE_WRITE
+/* A response that cannot be sealed: the hard NACK, or nothing for od_reply_or_drop(). */
+#define UNSEALED(r_, rp_, cmd_, why_) (nack ? queue_hard_nack(r_, rp_, cmd_, why_) : (why_))
+static od_txq_status_t reply(od_tx_reservation_t *r, const od_reply_t *rp,
+                             const uint8_t *frame, uint16_t len, bool nack)
+#else
+#define UNSEALED(r_, rp_, cmd_, why_) queue_hard_nack(r_, rp_, cmd_, why_)
 od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
                          const uint8_t *frame, uint16_t len)
+#endif
 {
     uint8_t sealed[OD_SEC2_SEALED_MAX];
     uint16_t sealed_len = 0u;
@@ -106,24 +114,47 @@ od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
     }
     if (!od_sec2_session_live(rp)) {
         /* Meant to be protected and there is no session: never in the clear. */
-        return queue_hard_nack(r, rp, frame[1], OD_TXQ_SEAL_FAILED);
+        return UNSEALED(r, rp, frame[1], OD_TXQ_SEAL_FAILED);
     }
 
     rc = od_sec2_seal(od_span_make(frame, len), sealed, sizeof sealed, &sealed_len);
     switch (rc) {
     case OD_SEC2_SEAL_OK:
+#if OD_CAP_STORE_WRITE
+        /* Sealing with the last counter value ends the session; this record has no live
+         * session left to reach. */
+        if (!nack && !od_sec2_session_live(rp)) {
+            return OD_TXQ_SEAL_FAILED;
+        }
+#endif
         return queue_response(r, rp, sealed, sealed_len);
     case OD_SEC2_SEAL_TOO_LONG:
     case OD_SEC2_SEAL_NO_ROOM:
-        return queue_hard_nack(r, rp, frame[1], OD_TXQ_TOO_LARGE);
+        return UNSEALED(r, rp, frame[1], OD_TXQ_TOO_LARGE);
     case OD_SEC2_SEAL_NO_SESSION:
     case OD_SEC2_SEAL_CRYPTO_ERROR:   /* the counter value is spent; never resealed */
     case OD_SEC2_SEAL_EXHAUSTED:      /* the session is gone; the client re-runs HELLO */
-        return queue_hard_nack(r, rp, frame[1], OD_TXQ_SEAL_FAILED);
+        return UNSEALED(r, rp, frame[1], OD_TXQ_SEAL_FAILED);
     }
     /* No default above: -Wswitch fails the build on a new od_sec2_seal result. Unreachable. */
-    return queue_hard_nack(r, rp, frame[1], OD_TXQ_SEAL_FAILED);
+    return UNSEALED(r, rp, frame[1], OD_TXQ_SEAL_FAILED);
 }
+
+#undef UNSEALED
+
+#if OD_CAP_STORE_WRITE
+od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
+                         const uint8_t *frame, uint16_t len)
+{
+    return reply(r, rp, frame, len, true);
+}
+
+od_txq_status_t od_reply_or_drop(od_tx_reservation_t *r, const od_reply_t *rp,
+                                 const uint8_t *frame, uint16_t len)
+{
+    return reply(r, rp, frame, len, false);
+}
+#endif
 
 od_txq_status_t od_reply_refusal(od_tx_reservation_t *r, const od_reply_t *rp,
                                  const uint8_t *frame, uint16_t len)

@@ -1,4 +1,5 @@
 #include "od_tlsr_sdk.h"
+#include "od_claim_app.h"
 
 #include "od_tlsr_ble.h"
 
@@ -14,6 +15,7 @@
 #include "od_hal_radio.h"
 #include "od_hal_time.h"
 #include "od_sec2.h"
+#include "od_sec2_app.h"
 #include "od_span.h"
 #include "od_txq.h"
 
@@ -126,8 +128,10 @@ static struct {
     bool     connected;
     bool     closed_pending;  /* a link ended; the loop owes it a teardown */
     uint32_t epoch;           /* od_reply_t tag of the current link; 0 = none */
+    uint16_t mtu;
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
+    uint32_t rx_epoch;  /* teardown empties the whole ring before another link can enqueue */
     uint16_t rx_len[RXQ_SLOTS];
     uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
     uint32_t rx_dropped;
@@ -206,6 +210,7 @@ static int od_write_cb(void *p)
         s.rx_dropped++;
         return 0;
     }
+    if (!s.rx_count) s.rx_epoch = s.epoch;
     slot = (uint8_t)((s.rx_head + s.rx_count) % RXQ_SLOTS);
     memcpy(s.rx[slot], &req->value, len);
     s.rx_len[slot] = len;
@@ -214,8 +219,11 @@ static int od_write_cb(void *p)
     return 0;
 }
 
+static const struct od_bc_controller *s_claim_reservation;
+
 static int ota_write_cb(void *p)
 {
+    if (s_claim_reservation) return 0;
     rf_packet_att_write_t *req = (rf_packet_att_write_t *)p;
     uint16_t len = (uint16_t)(req->l2capLen - 3u);
     uint8_t n;
@@ -252,6 +260,20 @@ static void teardown(bool link_closed)
     s.read_active = false;
 }
 
+/* The peripheral learns the negotiated ATT MTU from the host event. */
+static int on_host_event(u32 h, u8 *p, int n)
+{
+    if ((h & 0xffu) == GAP_EVT_ATT_EXCHANGE_MTU && s.connected && p &&
+        n >= (int)sizeof(gap_gatt_mtuSizeExchangeEvt_t)) {
+        const gap_gatt_mtuSizeExchangeEvt_t *evt = (const gap_gatt_mtuSizeExchangeEvt_t *)p;
+        if (evt->connHandle == BLS_CONN_HANDLE) {
+            uint16_t mtu = evt->effective_MTU;
+            s.mtu = mtu >= 23u && mtu <= OD_BLE_MTU ? mtu : 23u;
+        }
+    }
+    return 0;
+}
+
 static void on_connect(u8 e, u8 *p, int n)
 {
     (void)e; (void)p; (void)n;
@@ -260,6 +282,7 @@ static void on_connect(u8 e, u8 *p, int n)
         teardown(true);
     }
     s.connected = true;
+    s.mtu = 23u;
     if (++s.epoch == 0u) {
         s.epoch = 1u;
     }
@@ -280,9 +303,20 @@ static void on_terminate(u8 e, u8 *p, int n)
 
 /* ---- od_hal_radio ---- */
 
+uint32_t od_claim_app_link_id(bool verify)
+{
+    if (verify && blc_ll_getCurrentState() != BLS_LINK_STATE_CONN) return 0u;
+    return s.connected ? s.epoch : 0u;
+}
+
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
-    return origin == OD_ORIGIN_BLE && s.connected && tag == s.epoch;
+    return origin == OD_ORIGIN_BLE && tag != 0u && tag == od_claim_app_link_id(true);
+}
+
+static uint16_t value_limit(void)
+{
+    return (s_od_ccc[0] & 1) ? s.mtu - 3u : 0u;
 }
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint8_t *frame,
@@ -296,7 +330,7 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
     if (!od_hal_radio_tag_is_live(origin, tag)) {
         return OD_RADIO_GONE;
     }
-    if ((s_od_ccc[0] & 0x01u) == 0u) {
+    if (len > value_limit()) {
         return OD_RADIO_ERROR;
     }
     st = blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE, H_OD_VAL, (u8 *)frame, len);
@@ -312,6 +346,23 @@ od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag, const uint
     return OD_RADIO_ERROR;
 }
 
+bool od_claim_app_released(uint32_t tag)
+{
+    (void)tag;
+    /* The SDK copies accepted notifications into its TX FIFO before returning. */
+    return true;
+}
+
+void od_claim_app_revoke(void)
+{
+    /* FINISH can revoke producers inside dispatch. Preserve the installing session. */
+    s.rx_count = 0u;
+    od_core_revoke_producers();
+    od_tlsr_cmd_reset();
+    od_tlsr_ota_link_closed();
+    s.ota_reply_len = 0u;
+}
+
 void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t why)
 {
     (void)rp; (void)len; (void)why;
@@ -319,7 +370,7 @@ void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t wh
 
 void od_tlsr_ble_close(uint32_t tag)
 {
-    if (s.connected && tag == s.epoch) {
+    if (od_hal_radio_tag_is_live(OD_ORIGIN_BLE, tag)) {
         bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
     }
 }
@@ -330,7 +381,7 @@ void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
 {
     od_frame_policy_t policy = od_frame_policy(outcome);
 
-    if (rp == NULL || rp->origin != OD_ORIGIN_BLE || !s.connected || rp->tag != s.epoch) {
+    if (rp == NULL || !od_hal_radio_tag_is_live(rp->origin, rp->tag)) {
         return;
     }
     if (policy.reset_abuse) {
@@ -447,6 +498,8 @@ void od_tlsr_ble_init(const uint8_t mac[6])
     blc_l2cap_register_handler(blc_l2cap_packet_receive);
     bls_att_setAttributeTable((u8 *)s_att);
     blc_att_setRxMtuSize(OD_BLE_MTU);
+    blc_gap_registerHostEventHandler(on_host_event);
+    blc_gap_setEventMask(GAP_EVT_MASK_ATT_EXCHANGE_MTU);
     blc_smp_setSecurityLevel(No_Security);
 
     bls_ll_setAdvParam(ADV_IDLE_MIN, ADV_IDLE_MAX, ADV_TYPE_CONNECTABLE_UNDIRECTED,
@@ -487,14 +540,14 @@ static void drain_rx(void)
         od_reply_t rp;
         od_frame_outcome_t outcome;
 
-        if (od_config_read_active() || od_sec2_tx_active() || od_txq_depth() != 0u) {
+        if (od_config_read_active() || od_txq_depth() != 0u) {
             return;
         }
         rp.origin = OD_ORIGIN_BLE;
-        rp.tag = s.epoch;
+        rp.tag = s.rx_epoch;
         outcome = od_dispatch_frame(&rp, od_span_make(s.rx[s.rx_head], s.rx_len[s.rx_head]));
         od_core_frame_done(&rp, outcome);
-        if (outcome == OD_FRAME_DEFERRED) {
+        if (!s.rx_count || outcome == OD_FRAME_DEFERRED) {
             return;
         }
         s.rx_head = (uint8_t)((s.rx_head + 1u) % RXQ_SLOTS);
@@ -579,12 +632,59 @@ bool od_tlsr_ble_idle(void)
     const enum od_tlsr_ota_state ota = od_tlsr_ota_state();
 
     return s.rx_count == 0u && !s.closed_pending && s.ota_reply_len == 0u &&
-           od_txq_depth() == 0u && !od_config_read_active() && !od_sec2_tx_active() &&
+           od_txq_depth() == 0u && !od_config_read_active() &&
            ota != OD_TLSR_OTA_ERASING && ota != OD_TLSR_OTA_VERIFYING &&
            ota != OD_TLSR_OTA_INSTALLING;
 }
 
+bool od_tlsr_ble_claim_reserved(void)
+{
+    return s_claim_reservation != NULL;
+}
+
+bool od_claim_app_update_hold(bool acquire)
+{
+    /* ATT callbacks and admission run serially on the same superloop. */
+    return !acquire || od_tlsr_ota_state() == OD_TLSR_OTA_IDLE ||
+           od_tlsr_ota_state() == OD_TLSR_OTA_FAILED;
+}
+
+bool od_claim_app_teardown_pending(void)
+{
+    return s.closed_pending || s.ota_reply_len != 0u || !od_claim_app_update_hold(true);
+}
+
+void od_claim_app_reserve(const struct od_bc_controller *controller)
+{
+    s_claim_reservation = controller;
+}
+
+bool od_claim_app_reserved(const struct od_bc_controller *controller)
+{
+    return s_claim_reservation == controller;
+}
+
+void od_claim_app_rebase(uint32_t instance, uint64_t released)
+{
+    /* No local connection timeout. */
+    (void)instance;
+    (void)released;
+}
+
 void od_tlsr_ble_power(bool app_idle)
 {
-    pm_set(app_idle && od_tlsr_ble_idle());
+    pm_set(!s_claim_reservation && app_idle && od_tlsr_ble_idle());
+}
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+    const uint16_t value = value_limit();
+    if (!value || !od_hal_radio_tag_is_live(OD_ORIGIN_BLE, tag))
+        return (struct od_sec2_link){0};
+    return (struct od_sec2_link){s.mtu, value, value};
+}
+
+void od_sec2_app_close(uint32_t tag)
+{
+    od_tlsr_ble_close(tag);
 }

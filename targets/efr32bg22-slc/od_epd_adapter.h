@@ -34,6 +34,8 @@
 #define REFRESH_FULL 0
 #define REFRESH_FAST 1
 
+bool od_epd_adapter_inspect_mode(uint8_t instance, uint8_t index, od_epd_mode_t *out);
+
 class OdEpdAdapter {
  public:
     /* Was: map panel_ic_type to a bb_epaper panel enum, then look up compiled
@@ -58,10 +60,10 @@ class OdEpdAdapter {
      * wake + sendPanelInitFull + setAddrWindow + startWrite, which were four
      * calls because the library split the init across them; here the sequence
      * says where the frame goes. */
-    int  beginPass(uint8_t pass);
+    int  beginPass(uint8_t pass, bool live_drive = false);
     /* Narrow WINDOW/FILL to a rectangle until the next selectModeIndex. */
     void setWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t planes);
-    void writeData(const uint8_t *data, int len);
+    bool writeData(const uint8_t *data, size_t len);
     /* Two-plane panels only (3-colour). Advances to the sequence's next image
      * marker; fails if the sequence declares no second plane. */
     int  nextPlane(void);
@@ -80,16 +82,17 @@ class OdEpdAdapter {
     uint16_t width(void) const  { return _desc.width; }
     uint16_t height(void) const { return _desc.height; }
     uint8_t  colourScheme(void) const { return _desc.colour_scheme; }
+    od_epd_t *selected() { return &_epd; }
     bool     ready(void) const  { return _ready; }
 
-    /* The ACTIVE mode's header (temperature window, passes, scheme) -- what
-     * the device-side temp_policy enforcement reads. Valid after a successful
-     * selectModeIndex. */
-    const od_epd_mode_t &activeMode(void) const { return _epd.active; }
-    /* Raw od_epd rc of the last beginPass, so the 0x0085 handler can turn
-     * OD_EPD_RC_UNSUP into OD_ERR_DRIVE_SEQ_UNSUPPORTED instead of the
-     * generic NACK. */
+    /* Executor result of the latest beginPass or finishPass. */
     int lastRc(void) const { return _last_rc; }
+#if OD_CAP_DRIVE_WRITE
+    uint8_t driveBeginError(void) const
+    {
+        return od_epd_drive_begin_error(_last_rc, _ready && _epd.io_started);
+    }
+#endif
 
  private:
     od_epd_t        _epd{};

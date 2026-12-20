@@ -111,6 +111,7 @@ static void authenticate(void)
 {
     const od_reply_t rp = { OD_ORIGIN_BLE, opendisplay_pipe_connection_tag() };
 
+    exchange_mtu(7u, 89u);
     (void)od_sec2_boot(&g_sec);
     sec2c_init(&C, MASTER, UID);
     fake_silabs_sent_n = 0u;
@@ -746,7 +747,7 @@ static void test_read_ident(void)
     f = fake_silabs_sent[0].data;
     CHECK(fake_silabs_sent[0].len == 16u);
     CHECK(f[0] == RESP_ACK && f[1] == RESP_READ_IDENT);
-    CHECK(f[2] == (uint8_t)OD_PROTOCOL_VERSION_MINOR && f[3] == OD_IDENT_TARGET_SILABS);
+    CHECK(f[2] == 10u && f[3] == OD_IDENT_TARGET_SILABS);
     CHECK(f[4] == 0u);
     /* config-driven firmware; no display, so nothing to migrate; SEC_V2 (unclaimed, normal mode) */
     CHECK(f[5] == (0x01u | OD_IDENT_FLAG_SEC_V2));
@@ -894,6 +895,12 @@ static void test_reconnect_after_config_write(void)
         const od_reply_t rp8 = { OD_ORIGIN_BLE, opendisplay_pipe_connection_tag() };
         g_pop = fake_silabs_sent_n;
         sec2c_init(&C, MASTER, UID);
+        CHECK(sec2c_auth(&C, &rp8) == OD_SEC_ERR_UNSUPPORTED);
+        exchange_mtu(7u, 247u);
+        CHECK(sec2c_auth(&C, &rp8) == OD_SEC_ERR_UNSUPPORTED);
+        exchange_mtu(8u, 88u);
+        CHECK(sec2c_auth(&C, &rp8) == OD_SEC_ERR_UNSUPPORTED);
+        exchange_mtu(8u, 89u);
         CHECK(sec2c_auth(&C, &rp8) == 0);
         CHECK(od_sec2_session_live(&rp8));
     }

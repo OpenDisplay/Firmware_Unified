@@ -51,6 +51,13 @@ extern "C" {
 od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
                          const uint8_t *frame, uint16_t len);
 
+#if OD_CAP_STORE_WRITE
+/* od_reply() for a response that must reach only the session it was meant for: where od_reply()
+ * would queue the hard NACK, nothing is queued and no unit is spent. Same results otherwise. */
+od_txq_status_t od_reply_or_drop(od_tx_reservation_t *r, const od_reply_t *rp,
+                                 const uint8_t *frame, uint16_t len);
+#endif
+
 /* Queue a control or error response verbatim. Never seals, never consults the session. Same unit
  * accounting and the same OD_TXQ_* results, minus the sealing ones. */
 od_txq_status_t od_reply_plain(od_tx_reservation_t *r, const od_reply_t *rp,

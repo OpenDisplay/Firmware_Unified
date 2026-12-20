@@ -3,6 +3,7 @@
 
 #include "od_boot_screen.h"
 #include "od_display_app.h"
+#include "od_store_display.h"
 #include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_cfg.h"
@@ -72,7 +73,7 @@ static od_display_rc_t load(const struct DisplayConfig *d)
     if (d == NULL) {
         return OD_DISPLAY_NO_DISPLAY;
     }
-    if (!od_epd_cfg_load(d, od_drive_app_bus())) {
+    if (!od_epd_cfg_load_for_drive(d, od_drive_app_bus())) {
         if (!od_epd_cfg_has_drive_data(d)) {
             od_log_warn("display: config has no drive packets (0xAE-0xB1); needs migration");
             return OD_DISPLAY_NEEDS_MIGRATION;
@@ -119,7 +120,16 @@ static od_display_rc_t open_pass(const struct DisplayConfig *d, const od_color_g
     if (!od_drive_app_panel_up(d)) {
         return OD_DISPLAY_PANEL;
     }
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_forget_glass();
+#endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+    const bool started = kind == SESSION_FULL ? od_epd_cfg_begin_pass_with_fast_tail()
+                                             : od_epd_cfg_begin_pass(0u);
+    if (!started) {
+#else
     if (!od_epd_cfg_begin_pass(0u)) {
+#endif
         const int rc = od_epd_cfg_last_rc();
         const bool unsup = rc == OD_EPD_RC_UNSUP || rc == OD_EPD_RC_LINT;
 
@@ -168,12 +178,20 @@ bool od_display_partial_available(void)
 {
     const struct DisplayConfig *d = od_drive_app_display();
 
-    if (s_session != SESSION_IDLE || d == NULL || !od_color_layout_is_linear(d) ||
-        !od_epd_cfg_load(d, od_drive_app_bus())) {
-        return false;
-    }
-    return od_epd_cfg_find_usable_mode("partial", od_drive_app_temp_c()) >= 0;
+    return s_session == SESSION_IDLE && d != NULL && od_color_layout_is_linear(d) &&
+           od_epd_cfg_has_usable_default_mode(d->instance_number, "partial", od_drive_app_temp_c());
 }
+
+#if OD_CAP_PANEL_CANDIDATES
+bool od_display_partial_available_for_drive(void)
+{
+    const struct DisplayConfig *d = od_drive_app_display();
+
+    return s_session == SESSION_IDLE && d != NULL && od_color_layout_is_linear(d) &&
+           od_epd_cfg_load_for_drive(d, od_drive_app_bus()) &&
+           od_epd_cfg_find_usable_mode("partial", od_drive_app_temp_c()) >= 0;
+}
+#endif
 
 od_display_rc_t od_display_begin_partial(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                          uint32_t plane_bytes)
@@ -240,11 +258,18 @@ bool od_display_adopt_drive(const od_color_geometry_t *frame, uint8_t passes, bo
 
 bool od_display_write(uint32_t stream_offset, const uint8_t *data, size_t len)
 {
-    if (s_session == SESSION_IDLE || data == NULL) {
+    if (s_session == SESSION_IDLE) {
         return false;
     }
     return od_epd_cfg_stream_write(&s_stream, stream_offset, data, len, stream_phase);
 }
+
+#if OD_CAP_DRIVE_WRITE
+uint8_t od_display_drive_write_error(void)
+{
+    return s_session == SESSION_DRIVE ? s_stream.write_error : 0u;
+}
+#endif
 
 bool od_display_refresh(uint8_t refresh_mode)
 {
@@ -278,7 +303,7 @@ bool od_display_refresh(uint8_t refresh_mode)
 
 /* --- boot screen ---------------------------------------------------------------------------- */
 
-static od_display_rc_t boot_pass(const struct od_config *cfg, const struct SecurityConfig *sec,
+static od_display_rc_t boot_pass(const struct od_config *cfg,
                                  enum od_setup_screen kind, uint32_t code,
                                  const struct od_boot_bufs *bufs)
 {
@@ -307,8 +332,17 @@ static od_display_rc_t boot_pass(const struct od_config *cfg, const struct Secur
         return rc;
     }
     s_boot_offset = 0u;
-    ok = kind == OD_SETUP_SCREEN_NORMAL ? od_boot_screen_render(cfg, sec, bufs)
-                                        : od_boot_screen_render_setup(cfg, kind, code, bufs);
+    if (kind == OD_SETUP_SCREEN_NORMAL) {
+#if OD_CAP_PANEL_CANDIDATES
+        const bool partial_available = g.partial_supported && od_epd_cfg_drive_resolved() &&
+                                       od_epd_cfg_find_mode("partial") >= 0;
+#else
+        const bool partial_available = true;
+#endif
+        ok = od_boot_screen_render(cfg, partial_available, bufs);
+    } else {
+        ok = od_boot_screen_render_setup(cfg, kind, code, bufs);
+    }
     /* A short frame would refresh whatever the controller RAM held in the rest. */
     if (!ok || s_boot_offset != g.total_bytes) {
         od_log_error("display: boot render %s (%u of %u B)", ok ? "short" : "failed",
@@ -322,10 +356,10 @@ static od_display_rc_t boot_pass(const struct od_config *cfg, const struct Secur
     return ok ? OD_DISPLAY_OK : OD_DISPLAY_PANEL;
 }
 
-od_display_rc_t od_display_boot(const struct od_config *cfg, const struct SecurityConfig *sec,
+od_display_rc_t od_display_boot(const struct od_config *cfg,
                                 const struct od_boot_bufs *bufs)
 {
-    return boot_pass(cfg, sec, OD_SETUP_SCREEN_NORMAL, 0u, bufs);
+    return boot_pass(cfg, OD_SETUP_SCREEN_NORMAL, 0u, bufs);
 }
 
 od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_setup_screen kind,
@@ -334,7 +368,7 @@ od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_set
     if (kind == OD_SETUP_SCREEN_NORMAL) {
         return OD_DISPLAY_BAD_MODE;
     }
-    return boot_pass(cfg, NULL, kind, code, bufs);
+    return boot_pass(cfg, kind, code, bufs);
 }
 
 /* The renderer's panel half of od_boot_app.h. The target still supplies the identity half
@@ -420,3 +454,28 @@ bool BOOT_SINK(direct_2bpp)(void)
 {
     return false;
 }
+
+#if OD_EPD_WITH_ASYNC
+#include "od_ble_claim_epd.h"
+
+od_epd_t *od_claim_app_select(const struct DisplayConfig *d)
+{
+    od_epd_cfg_mode_t hdr;
+    uint8_t mode = 0;
+    if (od_display_active() || od_drive_app_panel_busy() ||
+        load_and_select(d, &mode, false, &hdr) != OD_DISPLAY_OK || !plain_mode(d, &hdr))
+        return NULL;
+    return od_epd_cfg_selected();
+}
+
+bool od_claim_app_power_up(const struct DisplayConfig *d)
+{
+    return od_drive_app_panel_up(d);
+}
+
+void od_claim_app_power_down(void)
+{
+    od_drive_app_panel_down();
+    phase(OD_DISPLAY_PHASE_IDLE);
+}
+#endif

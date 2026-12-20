@@ -161,6 +161,58 @@ static uint16_t bootTextWidth(const char* s, uint8_t scale) {
     return (!s || scale == 0) ? 0 : (uint16_t)(strlen(s) * 6U * scale);
 }
 
+static const uint8_t kSchemeWhiteValue[] = {
+    0xFF,  // 0: OD_COLOR_SCHEME_MONO — 1bpp, bit 1 = white
+    0xFF,  // 1: OD_COLOR_SCHEME_BWR — 1bpp bitplane, all-ones = white plane
+    0xFF,  // 2: OD_COLOR_SCHEME_BWY — 1bpp bitplane
+    0x55,  // 3: OD_COLOR_SCHEME_BWRY — 2bpp, code 01b per pixel = white
+    0x11,  // 4: OD_COLOR_SCHEME_BWGBRY — 4bpp Spectra6, nibble 1 = white
+    0xFF,  // 5: OD_COLOR_SCHEME_GRAY4 — 2bpp gray, code 11b per pixel = white
+    0xFF,  // 6: OD_COLOR_SCHEME_GRAY16 — 4bpp Seeed 16-gray, nibble 15 = white
+    0xFF,  // 7: OD_COLOR_SCHEME_SEVEN_COLOR — currently rendered as a mono stub
+};
+
+unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job,
+                           uint32_t code, uint16_t y, const struct od_boot_bufs *bufs)
+{
+    if (!cfg || !cfg->display_count || !bufs || !bufs->row) return 0;
+    const uint16_t w = cfg->displays[0].pixel_width, h = cfg->displays[0].pixel_height;
+    const uint8_t scheme = cfg->displays[0].color_scheme, rot = cfg->displays[0].rotation;
+    if (scheme >= sizeof kSchemeWhiteValue) return 0;
+    unsigned bits = od_boot_app_bits_per_pixel(scheme);
+    if (bits != 1 && bits != 2 && bits != 4) return 0;
+    const unsigned pitch = (w * bits + 7) / 8;
+    const uint16_t width = rot & 1 ? h : w, height = rot & 1 ? w : h;
+    if (pitch > bufs->row_len || y >= h || rot > 3 || width < 66 || height < 9 ||
+        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return 0;
+    uint8_t white = scheme == OD_COLOR_SCHEME_SEVEN_COLOR && bits == 4 ? 0x11 : kSchemeWhiteValue[scheme];
+    memset(bufs->row, white, pitch);
+    if (job == OD_BC_CLEAR) return pitch;
+    char digits[] = "000 000";
+    const char *text = "OpenDisplay";
+    if (job == OD_BC_CODE) {
+        for (int i = 6; i >= 0; --i) {
+            if (i == 3) continue;
+            digits[i] = (char)('0' + code % 10);
+            code /= 10;
+        }
+        text = digits;
+    }
+    unsigned scale = width / bootTextWidth(text, 1);
+    if (scale > height / 9u) scale = height / 9u;
+    if (scale > 32) scale = 32;
+    const uint16_t left = (width - bootTextWidth(text, scale)) / 2;
+    const uint16_t top = (height - 7 * scale) / 2;
+    for (uint16_t x = 0; x < w; ++x) {
+        uint16_t lx = rot & 1 ? y : x, ly = rot & 1 ? x : y;
+        if (rot >= 2) lx = width - 1 - lx;
+        if (rot == 1 || rot == 2) ly = height - 1 - ly;
+        if (bootTextPixelBlack(lx, ly, left, top, text, scale, width, -1))
+            setBootPixelBlack(bufs->row, x, pitch, bits, scheme);
+    }
+    return pitch;
+}
+
 static int bootLineStep(int scale) {
     return scale * 10;
 }
@@ -408,17 +460,6 @@ static void makeGray4PlaneRow(uint8_t *planeRow, const uint8_t* row2bpp,
     }
 }
 
-static const uint8_t kSchemeWhiteValue[] = {
-    0xFF,  // 0: OD_COLOR_SCHEME_MONO — 1bpp, bit 1 = white
-    0xFF,  // 1: OD_COLOR_SCHEME_BWR — 1bpp bitplane, all-ones = white plane
-    0xFF,  // 2: OD_COLOR_SCHEME_BWY — 1bpp bitplane
-    0x55,  // 3: OD_COLOR_SCHEME_BWRY — 2bpp, code 01b per pixel = white
-    0x11,  // 4: OD_COLOR_SCHEME_BWGBRY — 4bpp Spectra6, nibble 1 = white
-    0xFF,  // 5: OD_COLOR_SCHEME_GRAY4 — 2bpp gray, code 11b per pixel = white
-    0xFF,  // 6: OD_COLOR_SCHEME_GRAY16 — 4bpp Seeed 16-gray, nibble 15 = white
-    0xFF,  // 7: OD_COLOR_SCHEME_SEVEN_COLOR — currently rendered as a mono stub
-};
-
 // Spectra 6 footer swatches: palette order black/white/yellow/red/blue/green →
 // firmware nibbles 0,1,2,3,5,6 (4 unused). Same as py-opendisplay BWGBRY_MAP.
 static const uint8_t kBwgbrySwatchCodes[] = {0, 1, 2, 3, 5, 6};
@@ -472,9 +513,8 @@ static bool bootConstPlane(uint8_t *row, int pitch, uint8_t fill, const od_color
 }
 
 bool od_boot_screen_render(const struct od_config *cfg,
-                           const struct SecurityConfig *security,
+                           bool partial_available,
                            const struct od_boot_bufs *bufs) {
-    (void)security;   /* the key comes from od_boot_screen_key(), never the 0x27 at rest */
     if (cfg == NULL || cfg->display_count == 0u || bufs == NULL ||
         bufs->row == NULL || bufs->qr == NULL) {
       return false;
@@ -643,14 +683,12 @@ bool od_boot_screen_render(const struct od_config *cfg,
     char fwLine[32];
     uint8_t fwMajor = 0, fwMinor = 0, fwPatch = 0;
     od_boot_app_firmware_version(&fwMajor, &fwMinor, &fwPatch);
+    od_boot_format_fw_line(useZoneLayout, 'O', fwMajor, fwMinor, fwPatch, od_boot_app_build_id(),
+                           fwLine, sizeof(fwLine));
     if (useZoneLayout) {
         snprintf(nameLine, sizeof(nameLine), "ID:   OD%s", last6);
-        snprintf(fwLine, sizeof(fwLine), "FW:   OD ver %u.%u.%u",
-                 (unsigned)fwMajor, (unsigned)fwMinor, (unsigned)fwPatch);
     } else {
         snprintf(nameLine, sizeof(nameLine), "OD%s", last6);
-        snprintf(fwLine, sizeof(fwLine), "FW:O %u.%u.%u",
-                 (unsigned)fwMajor, (unsigned)fwMinor, (unsigned)fwPatch);
     }
 
     char vStr[8] = "";
@@ -734,7 +772,7 @@ bool od_boot_screen_render(const struct od_config *cfg,
         if (useHighResLayout) {
             formatBootColorSchemeText(colorScheme, footerSchemeStr, sizeof(footerSchemeStr));
             footerSegs[numFooterSegs++] = footerSchemeStr;
-            if (cfg->displays[0].partial_update_support) {
+            if (partial_available && cfg->displays[0].partial_update_support) {
                 footerSegs[numFooterSegs++] = "+Partial Refresh";
             }
             snprintf(footerResStr, sizeof(footerResStr), "%ux%u",
@@ -1004,7 +1042,7 @@ static void setupBlock(const struct od_setup_content *c, const bool *show, int s
 }
 
 static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h, bool full,
-                        uint16_t qrModules, struct setup_layout *L)
+                        uint16_t qrModules, bool warning, struct setup_layout *L)
 {
     const int hi = full ? bootMiddleScaleHi(w, h, w >= 600 && h >= 400) : 1;
     bool show[OD_SETUP_LINES_MAX];
@@ -1013,7 +1051,7 @@ static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h
     memset(L, 0, sizeof *L);
     for (unsigned i = 0; i < OD_SETUP_LINES_MAX; i++) show[i] = i < c->n;
 
-    if (!full && c->qr) {
+    if (!full && c->qr && !warning) {
         /* Reduced layout: the QR at the largest module the panel allows, the text beside or
          * above it only where it still fits -- the QR wins. */
         const int minDim = (int)(w < h ? w : h);
@@ -1061,7 +1099,7 @@ static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h
 
     for (int attempt = 0; attempt < 2; attempt++) {
         for (s = hi; s >= 1; s--) {
-            const int pad = 6 * s;
+            const int pad = (warning ? 4 : 6) * s;
             int bigS = s;
             int blockH;
             uint16_t maxW;
@@ -1119,6 +1157,7 @@ static bool setupLayout(const struct od_setup_content *c, uint16_t w, uint16_t h
                 return true;
             }
         }
+        if (warning) return false;
         /* Nothing fits: the QR wins on SETUP / RESET, the code on CODE. */
         for (unsigned i = 0; i < c->n; i++) {
             show[i] = (c->big != OD_SETUP_NO_BIG && i == c->big);
@@ -1193,9 +1232,8 @@ bool od_boot_screen_render_setup(const struct od_config *cfg, enum od_setup_scre
         qrSize = qr.size;
         qrModules = (uint16_t)(qrSize + 2 * quiet);
     }
-    if (!setupLayout(&content, w_log, h_log, full, qrModules, &L)) {
-        return false;
-    }
+    const bool warning = kind == OD_SETUP_SCREEN_RESET && code != 0u;
+    if (!setupLayout(&content, w_log, h_log, full, qrModules, warning, &L)) return false;
 
     uint8_t *row = bufs->row;
     const bool gray4Split = (colorScheme == OD_COLOR_SCHEME_GRAY4) && !direct2bpp;

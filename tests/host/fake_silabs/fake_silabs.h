@@ -42,7 +42,7 @@ extern uint16_t fake_silabs_nfc_write_len;
 #define FAKE_SILABS_NFC_WRITE_MAX 512u
 extern uint8_t  fake_silabs_nfc_write_data[FAKE_SILABS_NFC_WRITE_MAX];
 
-/* BGAPI and clock script used only by the production transport fault suite. */
+/* BGAPI and clock script for the BG22 transport tests. */
 #define FAKE_SILABS_SENT_MAX 32u
 #define FAKE_SILABS_RESOURCE_MAX 16u
 /* Every notification attempt, including NO_MORE_RESOURCE. Recording refused attempts is what lets
@@ -68,6 +68,8 @@ extern uint32_t fake_silabs_notify_status;
 /* The connection's real ATT MTU, enforced by the fake exactly as the stack does. The application
  * keeps no copy of this -- proving it does not is the point of several cases. */
 extern uint16_t fake_silabs_att_mtu;
+extern uint32_t fake_silabs_mtu_status;
+extern uint8_t fake_silabs_mtu_connection;
 extern struct fake_silabs_sent_frame fake_silabs_sent[FAKE_SILABS_SENT_MAX];
 extern unsigned fake_silabs_sent_n;
 /* Attempts that the stack ACCEPTED. sent_n counts offers, this counts deliveries; a test that

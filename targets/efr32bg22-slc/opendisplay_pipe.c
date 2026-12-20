@@ -1,11 +1,14 @@
 /* BG22 transport binding for shared dispatch/session/egress. */
 
+#include "od_sec2_app.h"
 #include "opendisplay_pipe.h"
 #include "od_diag.h"
 
+#include "od_claim_app.h"
 #include "od_cmd.h"
 #include "od_config_read.h"
 #include "od_core.h"
+#include "od_flash_app.h"
 #include "od_dispatch.h"
 #include "od_sec2.h"
 #include "od_span.h"
@@ -35,6 +38,8 @@ static uint16_t s_attr;
 static uint8_t s_connection = 0xFFu;
 static uint32_t s_connection_epoch;
 static bool s_notify;
+static uint16_t s_mtu;
+
 static bool s_tx_report_ok = true;
 static bool s_tx_report_warned;
 static uint32_t s_hold_started_ms;
@@ -44,6 +49,18 @@ static bool s_read_active;
 static uint8_t s_auth_abuse;
 
 void od_cmd_silabs_reset(void);
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+  if (!s_notify || s_connection == 0xFFu || tag != s_connection_epoch)
+    return (struct od_sec2_link){0};
+  return (struct od_sec2_link){s_mtu, 244, 244};
+}
+
+void od_sec2_app_close(uint32_t tag)
+{
+  opendisplay_pipe_close_tag(tag);
+}
 
 static uint32_t now_ms(void)
 {
@@ -123,6 +140,22 @@ bool opendisplay_pipe_flush_before_refresh(uint32_t tag, uint32_t deadline_ms)
   return wait_tx_idle(tag, deadline_ms);
 }
 
+#if OD_CAP_BLE_CLAIM
+void od_claim_app_revoke(void)
+{
+  /* FINISH still owns the pending SEC2 handshake during installation. */
+  od_core_revoke_producers();
+  od_cmd_silabs_reset();
+#if OD_CAP_IMGSTORE
+  const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = s_connection_epoch };
+  od_cmd_flash_clear_arm(&owner);
+#endif
+#if OD_CAP_SPI_RAW
+  opendisplay_display_spi_raw_close();
+#endif
+}
+#endif
+
 static void reset_transport_state(void)
 {
   od_core_reset();
@@ -142,6 +175,21 @@ void opendisplay_pipe_abort_xfer_barrier(uint32_t tag)
 
 void opendisplay_pipe_reset_transport(void)
 {
+#if OD_EPD_WITH_ASYNC
+  if (opendisplay_ble_claim_reserved()) {
+#if OD_CAP_BLE_CLAIM
+    /* A stalled status reply can expire while FINISH awaits durable storage. */
+    if (s_connection != 0xFFu) {
+      od_claim_app_revoke();
+      s_hold_active = false;
+      s_read_active = false;
+      return;
+    }
+#endif
+    reset_transport_state();
+    return;
+  }
+#endif
   if (!od_xfer_frames_may_arrive()) {
     /* A transport reset is also the target's fail-safe panel power-off path. */
     opendisplay_display_abort();
@@ -158,6 +206,11 @@ void opendisplay_pipe_set_characteristic(uint16_t pipe_value_handle)
 
 void opendisplay_pipe_on_connection_closed(void)
 {
+#if OD_CAP_IMGSTORE
+  const od_reply_t owner = { .origin = OD_ORIGIN_BLE, .tag = s_connection_epoch };
+
+  od_cmd_flash_clear_arm(&owner);
+#endif
   s_notify = false;
   s_connection = 0xFFu;
   opendisplay_pipe_reset_transport();
@@ -169,7 +222,7 @@ bool sl_bt_can_process_event(uint32_t len)
 {
   bool held;
   (void)len;
-  held = od_config_read_active() || od_sec2_tx_active() || od_txq_depth() != 0u;
+  held = od_config_read_active() || od_txq_depth() != 0u;
   if (held && !s_hold_active) {
     s_hold_started_ms = now_ms();
     s_hold_active = true;
@@ -226,15 +279,15 @@ void opendisplay_pipe_handle_gatt_event(sl_bt_msg_t *evt)
   switch (SL_BT_MSG_ID(evt->header)) {
   case sl_bt_evt_connection_opened_id:
     s_connection = evt->data.evt_connection_opened.connection;
+    s_mtu = 23;
     s_connection_epoch++;
     if (s_connection_epoch == 0u) s_connection_epoch = 1u;
     s_notify = false;
     s_auth_abuse = 0u;
     break;
   case sl_bt_evt_gatt_mtu_exchanged_id:
-    /* Diagnostic only. The stack enforces the bound on every send; recording the negotiated value
-     * is what lets a field log distinguish "peer negotiated small" from "device refused". */
     if (evt->data.evt_gatt_mtu_exchanged.connection == s_connection) {
+      s_mtu = evt->data.evt_gatt_mtu_exchanged.mtu;
       OD_DIAG("[OD] ATT MTU negotiated=%u (value max=%u)\r\n",
              (unsigned)evt->data.evt_gatt_mtu_exchanged.mtu,
              (unsigned)(evt->data.evt_gatt_mtu_exchanged.mtu - 3u));

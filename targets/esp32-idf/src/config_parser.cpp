@@ -1,14 +1,20 @@
 #include "config_parser.h"
 #include "od_action.h"
+#include "od_hal_time.h"
 #include "od_controller_esp.h"
+#include "od_sd_esp.h"
+#include "display_service.h"
 #include "factory_config.h"
 #include "structs.h"
 #include "od_log.h"
 #include "encryption_state.h"
+#include "od_cfg_index.h"
 #include "od_cfg_policy.h"
 #include "od_claim_mode.h"
 #include "od_sec2.h"
 #include "power_latch.h"
+#include "od_slideshow.h"
+#include "od_slideshow_esp.h"
 #include "opendisplay_structs.h"
 #include "wifi_service.h"  // OPENDISPLAY_HAS_WIFI + lanActivePort()/lanTlsEnabled()
 
@@ -87,6 +93,11 @@ uint8_t* getConfigScratch(void) {
 static uint8_t s_workspace[OD_CONFIG_STORE_MAX_RECORD];
 
 bool saveConfig(uint8_t* configData, uint32_t len){
+    const bool sdActive = od_sd_esp_transaction_active();
+    if (sdActive || !od_sd_esp_quiesce()) {
+        od_config_store_set_save_error(sdActive ? OD_ERR_CONFIG_WRITE_BUSY : OD_ERR_CONFIG_WRITE_FAILED);
+        return false;
+    }
     /* Header at offset 0, payload after it, written to the medium as one span. The
      * factory-provisioning caller passes a flash pointer, which is copied in here. Every store
      * meets the SEC2 rules (secrets need a key, the 0x27 key field), the factory embed
@@ -101,13 +112,27 @@ uint8_t* getConfigWorkspace(uint32_t* cap) {
 }
 
 bool clearStoredConfig(void) {
+    if (!od_sd_esp_quiesce()) return false;
     /* SECURITY_V2 10.6: a claimed device keeps 0x27 at rest; the policy decides. */
     if (od_cfg_policy_clear_store() != OD_CONFIG_STORE_OK) {
         return false;
     }
+    // Shutdown needs the current panel pin assignments and controller.
+    if (epdSessionIsWarm()) {
+        epdSessionForceOff();
+    }
+#if OD_CAP_SLIDESHOW
+    const bool latch = powerLatchConfigured();
+#endif
     /* One memset, not two: securityConfig is a member of globalConfig now, so zeroing the
      * config zeroes the key as well. */
     od_config_reset(&globalConfig);
+    od_sd_esp_reload();
+    (void)od_cfg_index_build();
+    od_action_reload(od_hal_uptime_ms());
+#if OD_CAP_SLIDESHOW
+    if (latch) (void)slideshowSaveCursor();
+#endif
     wifiConfigured = false;
     wifiSsid[0] = '\0';
     wifiPassword[0] = '\0';
@@ -265,7 +290,11 @@ static void logWifiRuntimeState() {
  * what is left here is this target's own: the LED re-detect, the WiFi apply, and target-specific
  * configuration/runtime detail. Shared parsing reports its own outcomes directly.
  */
-bool loadGlobalConfig(){
+static bool applyStoredConfig(bool reset_slideshow) {
+    const auto reloadActions = reset_slideshow ? od_action_reload : od_action_reload_retained;
+#if OD_CAP_SLIDESHOW
+    const bool hadLatch = powerLatchConfigured();
+#endif
     wifiConfigured = false;
     wifiSsid[0] = '\0';
     wifiPassword[0] = '\0';
@@ -276,7 +305,11 @@ bool loadGlobalConfig(){
     if (!loadConfig(configData, &configLen)) {
         od_config_reset(&globalConfig);
         od_controller_esp_reload();
-        od_action_reload();
+        od_sd_esp_reload();
+        reloadActions(od_hal_uptime_ms());
+#if OD_CAP_SLIDESHOW
+        if (reset_slideshow && hadLatch) (void)slideshowSaveCursor();
+#endif
         return false;
     }
 
@@ -285,8 +318,12 @@ bool loadGlobalConfig(){
      * so `loaded` is what consumers must read, not the counts. */
     const enum od_config_tlv_result walk =
         od_config_parse(&globalConfig, od_span_make(configData, configLen), nullptr);
-    od_controller_esp_reload();   // rebuilds od_cfg_index, which od_action reads the table through
-    od_action_reload();
+    od_controller_esp_reload();
+    od_sd_esp_reload();
+    reloadActions(od_hal_uptime_ms());
+#if OD_CAP_SLIDESHOW
+    if (reset_slideshow && (hadLatch || powerLatchConfigured())) (void)slideshowSaveCursor();
+#endif
     if (walk != OD_CFG_TLV_OK) return false;
 
     if (globalConfig.led_count > 0) {
@@ -297,6 +334,10 @@ bool loadGlobalConfig(){
         applyWifiConfig(globalConfig.wifi_config);
     }
     return true;
+}
+
+bool loadGlobalConfig(bool reset_slideshow) {
+    return od_sd_esp_quiesce() && applyStoredConfig(reset_slideshow);
 }
 
 static bool s_configLoaded;
@@ -322,9 +363,10 @@ void securityBoot(void) {
 }
 
 void serviceSecurityPolicyReload(void) {
-    if (s_configChanged) {
+    // A secrets scrub leaves the socket config in use until its open file is closed.
+    if (s_configChanged && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
         s_configChanged = false;
-        s_configLoaded = loadGlobalConfig();
+        s_configLoaded = applyStoredConfig(true);
     }
 }
 
@@ -341,7 +383,7 @@ void full_config_init() {
     return;
 #endif
 
-    bool configLoaded = loadGlobalConfig();
+    bool configLoaded = loadGlobalConfig(false);
     if (!configLoaded && tryProvisionFactoryEmbed()) {
         configLoaded = loadGlobalConfig();
         s_factoryProvisioned = configLoaded;

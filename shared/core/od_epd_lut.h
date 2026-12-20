@@ -7,7 +7,7 @@
  *     so a compressed slot degrades to "absent" there.
  *   - the device-side table lint per lut_family (0xB1 tail): the cheap checks that keep a bad
  *     table off the glass (S6 hang patterns, JD-BWRY row repeats past a block's end, table size). The full
- *     charge gate runs on the host and in presets CI; this is the backstop.
+ *     charge gate runs on the host in tools/check.sh; this is the backstop.
  *   - a small RAM cache holding inflated slots and inline tables, because a deflate stream
  *     cannot be read at random offsets and a pass reads its waveform in slices.
  *
@@ -99,6 +99,10 @@ typedef uint16_t (*od_lut_reader_t)(void *ctx, uint16_t off, uint8_t *dst, uint1
  * a malformed stream, a distance past the start of the output, or output over `cap`. */
 bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out, uint16_t cap,
                     uint16_t *out_len);
+
+/* Check the same bounds and return the decoded length without retaining the output bytes. */
+bool od_lut_validate_deflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint16_t cap,
+                             uint16_t *out_len);
 
 /* --- cache --------------------------------------------------------------------------------- */
 

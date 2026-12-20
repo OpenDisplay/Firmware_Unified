@@ -13,6 +13,7 @@ ENTER_DFU. It needs a wired debugger.
    and fails below the floor (section 3); raising `static_ram_max_bytes` in
    `targets/efr32bg22-slc/ram_budget.json` is an explicit, reviewed step
    (`tools/bg22_ram_budget.py --update-baseline`), never a side effect.
+   The static RAM ratchet may also be set by hand up to 32,768 B minus the stack and heap floor.
 2. **Test and trace builds must not grow RAM.** Put their state in RAM the release already
    reserves, or shrink something else by the same amount. A trace build that fails the gate is not
    flashed and not OTA'd.
@@ -96,35 +97,36 @@ the real maximum): ≈ 8.0–8.8 KB.**
 
 **Floor: 9,600 B** = the upper estimate of the one-connection peak (8.8 KB) + 0.8 KB for what is
 not traced. Nothing below 9,728 B has ever been shown to work, so the floor sits just under the
-release figure and leaves this branch 64 B. It comes down only when a high-water mark measured on
-hardware (section 5) justifies it.
+release figure. The current developer image is 128 B above the floor. Lowering the floor requires
+a high-water mark measured on hardware (section 5).
 
-### 3.1 The connection count (a maintainer decision, prepared as one line)
+### 3.1 The connection count
 
 **The cheapest real margin** is the connection count. The stack reserves every connection's tables
 from the heap at init (LL ≈ 328 B + host ≈ 140 B each), whether or not a link ever uses them, and
 the firmware never serves more than one link at a time.
 
-The count is set in exactly one place: `OD_BG22_MAX_CONNECTIONS_DEFAULT` in
+The default is one connection, set by `OD_BG22_MAX_CONNECTIONS_DEFAULT` in
 `targets/efr32bg22-slc/cmake_gcc/CMakeLists.txt` (it feeds `SL_BT_CONFIG_MAX_CONNECTIONS` through
 `config/sl_bluetooth_connection_config.h`). A one-off measurement build takes
 `OD_BG22_MAX_CONNECTIONS=<1..4>` in the environment of `build-and-flash.sh`; it is not cached.
 
-| `OD_BG22_MAX_CONNECTIONS` | heap section (build) | stack init reservation for connections (traced sizes) | free heap at the one-link peak (estimate) | status |
+| `OD_BG22_MAX_CONNECTIONS` | heap section (comparison builds) | stack init reservation for connections (traced sizes) | free heap at the one-link peak (estimate) | status |
 |---:|---:|---:|---:|---|
-| **4** (default, shipped) | 9,664 B | ≈ 1,872 B | ≈ 0.9–1.7 KB | every hardware run so far |
-| 2 | 9,664 B (identical) | ≈ 936 B | ≈ 1.8–2.6 KB (**+≈ 936 B**) | builds (`v3/head2`); never run |
+| 4 | 9,632 B | ≈ 1,872 B | ≈ 0.9–1.7 KB | every hardware run so far |
+| 2 | 9,632 B (identical) | ≈ 936 B | ≈ 1.8–2.6 KB (**+≈ 936 B**) | builds (`v3/head2`); never run |
 
-The build-time heap section is identical (the reservation happens at run time); the two images
+For the 4- and 2-slot builds the heap section is identical (the reservation happens at run time); the two images
 differ in exactly the two configuration bytes the controller and host read at init. The run-time
 effect is an estimate from the traced allocation sizes, **not a measurement**: measure it by
-reading `od_bg22_heap_free_at_boot` (section 5) on both images on one unit. Switching to 2 needs
+reading `od_bg22_heap_free_at_boot` (section 5) on both images on one unit. The one-slot default still needs
 release-checklist rows D11 and D12 on hardware with that image.
 
-**The release image** (`build-and-flash.sh --release`: RTT off, 4 connections): heap 10,816 B
-against the 9,600 B floor (+1,216 B), stack 2,752 B, static 19,176 B. A developer image with RTT
-(the default without `--release`) has heap 9,664 B (+64 B) and static 20,328 B; that is the image
-the 2026-11-13 six-unit rollout ran, and `static_ram_max_bytes` still admits it.
+**The measured four-slot release image** (`build-and-flash.sh --release`: RTT off, 4 connections): heap 10,880 B
+against the 9,600 B floor (+1,280 B), stack 2,752 B, static 19,112 B.
+The four-slot developer image with RTT (the default without `--release`) has heap 9,728 B (+128 B),
+stack 2,752 B and static 20,264 B against the 20,416 B static RAM limit. The 2026-11-13 six-unit
+rollout used an RTT image with 9,664 B heap and 20,328 B static RAM.
 
 ## 4. The runtime health gate
 
@@ -150,7 +152,7 @@ At each link close:
 
 The two "enter the AppLoader" verdicts are acted on only while the running image is unproven:
 it has not served a GATT write since it was installed (a marker in NVM3, keyed to the image's
-version and build strings; SECURITY_V2.md § 6.1). An image that has served once is never sent
+version and build strings; SECURITY_V3.md § 6.1). An image that has served once is never sent
 there by this gate, because a peer can produce the dead links.
 
 "Enter the AppLoader" is the existing ENTER_DFU path: the bootloader's BOOTLOAD reset reason

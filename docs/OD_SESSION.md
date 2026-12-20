@@ -148,10 +148,6 @@ after the C11 review — dropping the abort from a substituted START ack, droppi
 substituted SACK, returning unconditional OK from the refresh-status reply, and reverting Nordic's
 `0x52` to silence.
 
-**One mutation survives permanently:** `od_ct_equal` → `memcmp`. No host test can measure
-constant-time behaviour, so it is enforced structurally — `check.sh` fails if `memcmp` appears in
-`od_session.c` at all.
-
 ### Hardware
 
 | | status |

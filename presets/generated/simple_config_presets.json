@@ -1,13 +1,13 @@
 {
  "schema": "opendisplay.simple_config_presets",
- "schema_version": 1,
- "schema_minor": 0,
+ "schema_version": 2,
+ "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
   "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
   "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62",
-  "structs_h_sha256": "3d859939d6fc7aea0230190c334a3fa6a1a41daa0bbbf5b06610518dd536e8e1"
+  "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
   "esp32": {
@@ -135,6 +135,22 @@
       "pulldowns": 0,
       "button_data_byte_index": 0
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 0,
+      "bus_instance": 255,
+      "flags": 0,
+      "mosi_pin": 39,
+      "sck_pin": 35,
+      "cs_pin": 33,
+      "power_pin": 43,
+      "power_active": 1,
+      "miso_pin": 37,
+      "wp_pin": 255,
+      "hold_pin": 255
+     }
     ]
    },
    "packets": [
@@ -153,6 +169,10 @@
     {
      "id": 37,
      "body_hex": "000101031c04ffffffffff07070000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0000ff002723212b0100000025ffff0000000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -183,8 +203,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2844,
-    "with_options": 3040
+    "bytes": 2878,
+    "with_options": 3074
    }
   },
   {
@@ -584,7 +604,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n16r8",
+    "board": "s3-n32r8-e1001",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -593,7 +613,12 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 11
+     "pwr_pin": 255,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -620,9 +645,10 @@
      {
       "instance_number": 0,
       "led_type": 0,
-      "led_1_r": 38,
+      "led_1_r": 255,
       "led_2_g": 6,
-      "led_3_b": 16,
+      "led_3_b": 255,
+      "led_4": 255,
       "led_flags": 2
      }
     ],
@@ -671,12 +697,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010b0000000000000000000000000000000000"
+     "body_hex": "02000101ff100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -684,7 +725,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00002606100002000000000000000000000000000000"
+     "body_hex": "0000ff06ffff02000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -701,6 +742,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -730,8 +775,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2942,
-    "with_options": 3300
+    "bytes": 2976,
+    "with_options": 3334
    }
   },
   {
@@ -761,7 +806,12 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 11
+     "pwr_pin": 255,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -788,9 +838,10 @@
      {
       "instance_number": 0,
       "led_type": 0,
-      "led_1_r": 38,
+      "led_1_r": 255,
       "led_2_g": 6,
-      "led_3_b": 16,
+      "led_3_b": 255,
+      "led_4": 255,
       "led_flags": 2
      }
     ],
@@ -839,12 +890,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010b0000000000000000000000000000000000"
+     "body_hex": "02000101ff100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -852,7 +918,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00002606100002000000000000000000000000000000"
+     "body_hex": "0000ff06ffff02000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -869,6 +935,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -899,8 +969,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2942,
-    "with_options": 3300
+    "bytes": 2976,
+    "with_options": 3334
    }
   },
   {
@@ -936,7 +1006,8 @@
       39,
       38,
       11,
-      21
+      21,
+      14
      ],
      "sleep_hold_high": 0
     },
@@ -967,7 +1038,7 @@
       "led_1_r": 255,
       "led_2_g": 16,
       "led_3_b": 255,
-      "led_4": 0,
+      "led_4": 255,
       "led_flags": 2
      }
     ],
@@ -1039,12 +1110,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 39,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "02000100ff27260b1500000000000000000000000000"
+     "body_hex": "02000100ff27260b150e000000000000000000000000"
     },
     {
      "id": 2,
@@ -1052,7 +1138,7 @@
     },
     {
      "id": 33,
-     "body_hex": "0000ff10ff0002000000000000000000000000000000"
+     "body_hex": "0000ff10ffff02000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -1073,6 +1159,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e27010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -1081,8 +1171,8 @@
    ],
    "largest_config": {
     "display": "seeed-ed103-1872x1404-4gray",
-    "bytes": 1925,
-    "with_options": 2283
+    "bytes": 1959,
+    "with_options": 2317
    }
   },
   {
@@ -1117,7 +1207,7 @@
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
-     "board_type": 8,
+     "board_type": 18,
      "board_revision": 1
     },
     "display": {
@@ -1169,7 +1259,7 @@
     },
     {
      "id": 2,
-     "body_hex": "01000801000000000000000000000000000000000000"
+     "body_hex": "01001201000000000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -1776,11 +1866,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       13,
-       255,
-       255
-      ]
+      "miso_pin": 13,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2049,11 +2137,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       32,
-       255,
-       255
-      ]
+      "miso_pin": 32,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2107,7 +2193,6 @@
     "ep426-800x480",
     "ep42r-400x300",
     "ep42yr-400x300",
-    "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480"
@@ -2225,11 +2310,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       32,
-       255,
-       255
-      ]
+      "miso_pin": 32,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2279,7 +2362,6 @@
     "ep426-800x480",
     "ep42r-400x300",
     "ep42yr-400x300",
-    "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480"
@@ -2524,7 +2606,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n32r8",
+    "board": "s3-n32r8-extuart",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -2535,7 +2617,13 @@
      "device_flags": 17,
      "pwr_pin": 47,
      "pwr_pin_2": 45,
-     "pwr_pin_3": 46
+     "pwr_pin_3": 46,
+     "sleep_hold_pins": [
+      10,
+      8,
+      38
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -2654,12 +2742,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 0,
+      "mosi_pin": 14,
+      "sck_pin": 13,
+      "cs_pin": 8,
+      "power_pin": 10,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 12,
+      "card_detect_pin": 11
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001112f0000000000000000000000000000002d2e"
+     "body_hex": "020001112f0a08260000000000000000000000002d2e"
     },
     {
      "id": 2,
@@ -2692,6 +2795,10 @@
     {
      "id": 41,
      "body_hex": "0030ff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "000100000e0d080a010000000c00000b00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -2719,10 +2826,29 @@
     "ep75-800x480",
     "ep75-bwry-800x480"
    ],
+   "panel_candidates": {
+    "ep397-800x480": [
+     {
+      "id": 180,
+      "number": 0,
+      "body_hex": "00180100061000000514000006100100053200017000091401000007ff"
+     },
+     {
+      "id": 181,
+      "number": 0,
+      "body_hex": "00b1000101b88800000001020301120202000005140000010207a50005c8000000"
+     },
+     {
+      "id": 181,
+      "number": 0,
+      "body_hex": "00ae000066756c6c00000000000000000001000000ffffffffffffffff000000000000000075000300270e000105060f8b93c102e7c102300802507709627676765a9d8a76620561032001e002e01005650000000002e901000102e012000fe6040ae814eb1eee7ff1ee01a500051400000100050a00000e000300000110000301040005140000010212000005140000010202000005140000010000"
+     }
+    ]
+   },
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 3016,
-    "with_options": 3374
+    "bytes": 3050,
+    "with_options": 3408
    }
   },
   {
@@ -2933,6 +3059,22 @@
       "pulldowns": 0,
       "button_data_byte_index": 0
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 0,
+      "bus_instance": 255,
+      "flags": 0,
+      "mosi_pin": 39,
+      "sck_pin": 35,
+      "cs_pin": 33,
+      "power_pin": 43,
+      "power_active": 1,
+      "miso_pin": 37,
+      "wp_pin": 255,
+      "hold_pin": 255
+     }
     ]
    },
    "packets": [
@@ -2951,6 +3093,10 @@
     {
      "id": 37,
      "body_hex": "000101031c04ffffffffff07070000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0000ff002723212b0100000025ffff0000000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -2981,8 +3127,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2844,
-    "with_options": 3040
+    "bytes": 2878,
+    "with_options": 3074
    }
   },
   {
@@ -3102,11 +3248,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       36,
-       35,
-       32
-      ]
+      "miso_pin": 36,
+      "wp_pin": 35,
+      "hold_pin": 32
      }
     ]
    },
@@ -3199,7 +3343,12 @@
      "device_flags": 1,
      "pwr_pin": 12,
      "pwr_pin_2": 0,
-     "pwr_pin_3": 0
+     "pwr_pin_3": 0,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -3279,12 +3428,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010c0000000000000000000000000000000000"
+     "body_hex": "020001010c100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -3305,6 +3469,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -3313,8 +3481,8 @@
    ],
    "largest_config": {
     "display": "ep133a-spectra-1200x1600",
-    "bytes": 899,
-    "with_options": 1257
+    "bytes": 933,
+    "with_options": 1291
    }
   },
   {
@@ -11136,5 +11304,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1081
+ "combinations": 1079
 }

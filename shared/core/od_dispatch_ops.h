@@ -29,6 +29,12 @@
 #define OD_DISPATCH_IMGSTORE_ROWS(X)
 #endif
 
+#if OD_CAP_STORE_INVENTORY
+#define OD_DISPATCH_STORE_ROW(X) X(CMD_STORE, od_cmd_store, 1u)
+#else
+#define OD_DISPATCH_STORE_ROW(X)
+#endif
+
 #if OD_CAP_ACTION
 #define OD_DISPATCH_ACTION_ROWS(X)                                                   \
     X(CMD_ACTION_INFO,      od_cmd_app_action_info,     1u)                       \
@@ -81,6 +87,7 @@
     OD_DISPATCH_SPI_RAW_ROWS(X)                                                      \
     OD_DISPATCH_DRIVE_ROWS(X)                                                        \
     OD_DISPATCH_IMGSTORE_ROWS(X)                                                     \
+    OD_DISPATCH_STORE_ROW(X)                                                        \
     OD_DISPATCH_ACTION_ROWS(X)
 
 #endif /* OD_DISPATCH_OPS_H */

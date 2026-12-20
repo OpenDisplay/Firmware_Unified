@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "od_board.h"
@@ -39,6 +40,16 @@ void od_gpio_park(uint8_t cfg)
 
 int main(void)
 {
+	assert(od_board_carrier_nor(1u, 11u) == NULL);
+#if defined(OD_TEST_POLICY_NRF52840)
+	/* A config naming the EN04 (Seeed, board_type 1) declares its carrier flash. */
+	const struct od_board_carrier_nor *nor = od_board_carrier_nor(1u, 1u);
+	assert(nor != NULL && nor->rail == 0x2Bu && nor->cs == 0x21u && nor->sck == 0x23u
+	       && nor->miso == 0x25u && nor->mosi == 0x27u);
+	assert(od_board_carrier_nor(1u, 7u) == NULL && od_board_carrier_nor(2u, 1u) == NULL);
+#else
+	assert(od_board_carrier_nor(1u, 1u) == NULL);
+#endif
 #if defined(OD_TEST_POLICY_NRF52840)
 	assert(od_board_spim_pin_ok(1u, 13u, 1u, 15u));
 	assert(od_board_spim_pin_ok(0u, 29u, 0u, 28u));

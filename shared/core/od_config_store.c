@@ -6,6 +6,7 @@
 
 #include "od_hal_nvs.h"
 #include "od_log.h"
+#include "od_slot_hint.h"
 
 /* The header is written and read byte-wise rather than as a struct. The bytes are the same on
  * every target this repo builds -- all little-endian -- but the record is a persistence format
@@ -66,12 +67,34 @@ uint32_t od_config_store_crc32(const uint8_t *data, uint32_t len)
 
 static uint32_t s_generation;
 static bool     s_writes_held;
+static bool     s_claim_held;
 static bool     s_last_save_busy;
 static uint8_t  s_last_save_err = OD_ERR_CONFIG_WRITE_FAILED;
 
 uint32_t od_config_store_generation(void)
 {
+#if OD_CONFIG_STORE_LOCKING
+    return __atomic_load_n(&s_generation, __ATOMIC_ACQUIRE);
+#else
     return s_generation;
+#endif
+}
+
+/* The writer holds the config lock. Readers can sample during the medium write. */
+static void advance_generation(void)
+{
+#if OD_CONFIG_STORE_LOCKING
+    (void)__atomic_add_fetch(&s_generation, 1u, __ATOMIC_ACQ_REL);
+#else
+    ++s_generation;
+#endif
+}
+
+void od_config_store_claim_hold(bool held)
+{
+    od_config_store_app_lock();
+    s_claim_held = held;
+    od_config_store_app_unlock();
 }
 
 void od_config_store_hold_writes(bool held)
@@ -117,8 +140,9 @@ enum od_config_store_result od_config_store_init(void)
     return rc;
 }
 
-enum od_config_store_result od_config_store_save(void *workspace, uint32_t workspace_cap,
-                                                 const uint8_t *payload, uint32_t len)
+static enum od_config_store_result save_config(void *workspace, uint32_t workspace_cap,
+                                               const uint8_t *payload, uint32_t len,
+                                               const uint32_t *generation, bool rest_sync)
 {
     uint8_t *ws = (uint8_t *)workspace;
     uint8_t *slot;
@@ -145,12 +169,23 @@ enum od_config_store_result od_config_store_save(void *workspace, uint32_t works
     /* From the hold check to the end of the write under one lock, so a pass cannot take the
      * hold between the check and the medium write. */
     od_config_store_app_lock();
-    if (s_writes_held) {
+    if (generation != NULL && ((*generation & 1u) != 0u || *generation != od_config_store_generation())) {
+        od_config_store_set_save_error(OD_ERR_CONFIG_WRITE_FAILED);
+        od_config_store_app_unlock();
+        return OD_CONFIG_STORE_IO;
+    }
+    if (s_writes_held || (s_claim_held && !rest_sync)) {
         od_config_store_app_unlock();
         od_log_warn("Config save refused: a display pass is reading the stored config");
         s_last_save_busy = true;
         return OD_CONFIG_STORE_BUSY;
     }
+#if OD_CAP_SLOT_HINTS
+    if (!od_slot_hint_clear()) {
+        od_config_store_app_unlock();
+        return OD_CONFIG_STORE_IO;
+    }
+#endif
 
     /* Before the header is written: on a target whose workspace overlays the config assembler,
      * the four words this is about to overwrite are that assembler's live state, and the
@@ -172,9 +207,9 @@ enum od_config_store_result od_config_store_save(void *workspace, uint32_t works
     {
         enum od_config_store_result rc;
 
-        ++s_generation;
+        advance_generation();
         rc = from_hal(od_hal_nvs_write(ws, total));
-        ++s_generation;
+        advance_generation();
         od_config_store_app_unlock();
 
         if (rc == OD_CONFIG_STORE_OK) {
@@ -186,6 +221,25 @@ enum od_config_store_result od_config_store_save(void *workspace, uint32_t works
         }
         return rc;
     }
+}
+
+enum od_config_store_result od_config_store_save(void *workspace, uint32_t workspace_cap,
+                                                 const uint8_t *payload, uint32_t len)
+{
+    return save_config(workspace, workspace_cap, payload, len, NULL, false);
+}
+
+enum od_config_store_result od_config_store_save_rest(void *workspace, uint32_t workspace_cap,
+                                                      const uint8_t *payload, uint32_t len)
+{
+    return save_config(workspace, workspace_cap, payload, len, NULL, true);
+}
+
+enum od_config_store_result od_config_store_save_current(void *workspace, uint32_t workspace_cap,
+                                                         const uint8_t *payload, uint32_t len,
+                                                         uint32_t generation)
+{
+    return save_config(workspace, workspace_cap, payload, len, &generation, false);
 }
 
 enum od_config_store_result od_config_store_load(uint8_t *payload, uint32_t *len)
@@ -277,13 +331,23 @@ enum od_config_store_result od_config_store_clear(void)
 {
     enum od_config_store_result rc;
 
-    ++s_generation;
+#if OD_CAP_SLOT_HINTS
+    const bool hints_ok = od_slot_hint_clear();
+    od_slot_hint_bind(NULL, od_config_store_generation());
+#endif
+    advance_generation();
     rc = from_hal(od_hal_nvs_erase());
-    ++s_generation;
+    advance_generation();
     if (rc == OD_CONFIG_STORE_OK) {
         od_log_info("Stored config cleared");
     } else {
         od_log_error("Config storage erase failed");
     }
+#if OD_CAP_SLOT_HINTS
+    if (!hints_ok) {
+        od_log_warn("Image failure hint invalidation failed during config clear");
+        return OD_CONFIG_STORE_IO;
+    }
+#endif
     return rc;
 }

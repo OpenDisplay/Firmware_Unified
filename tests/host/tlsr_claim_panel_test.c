@@ -1,0 +1,218 @@
+#include "od_ble_claim_epd.h"
+#include "od_check.h"
+#include "od_config_store.h"
+#include "od_hal_nvs.h"
+#include "od_spi_raw_app.h"
+#include "od_tlsr_pins.h"
+#include "od_tlsr_target.h"
+#include <string.h>
+
+static uint64_t now = UINT32_MAX - 500u;
+static bool writable = true, supply_ok = true;
+static bool reserved, marked, stuck, aux, aux_input;
+static unsigned writes, clocks, rail;
+static struct od_config cfg;
+static uint8_t record[256];
+static uint32_t size;
+
+uint64_t od_claim_app_now_ms(void) { return now; }
+uint32_t od_hal_uptime_ms(void) { return (uint32_t)now; }
+bool od_tlsr_flash_write_ready(void) { return writable; }
+bool od_tlsr_flash_supply_ok(void) { return supply_ok; }
+bool od_tlsr_ble_claim_reserved(void) { return reserved; }
+bool od_tlsr_config_loaded(void) { return true; }
+const struct od_config *od_tlsr_config(void) { return &cfg; }
+void od_claim_mode_tick_count(void) {}
+void od_tlsr_hal_render_mark(bool on) { CHECK(marked != on); marked = on; }
+void sleep_us(uint32_t us) { now += us / 1000; }
+int gpio_read(unsigned pin)
+{
+    CHECK(pin == od_tlsr_pin_sdk(8) || pin == od_tlsr_pin_sdk(10));
+    return !stuck;
+}
+void gpio_set_input_en(unsigned pin, unsigned on)
+{
+    if (pin == od_tlsr_pin_sdk(10)) aux_input = on;
+}
+void gpio_set_output_en(unsigned pin, unsigned on)
+{
+    if (pin == od_tlsr_pin_sdk(10)) aux = on;
+}
+void gpio_write(unsigned pin, unsigned high)
+{
+    ++writes;
+    if (pin == od_tlsr_pin_sdk(2) && high) ++clocks;
+    if (pin == od_tlsr_pin_sdk(9)) rail = high;
+}
+
+int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
+int od_hal_nvs_size(uint32_t *out) { *out = size; return OD_HAL_NVS_OK; }
+int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t n)
+{
+    if (offset > size || n > size - offset) return OD_HAL_NVS_EIO;
+    memcpy(buf, record + offset, n);
+    return OD_HAL_NVS_OK;
+}
+int od_hal_nvs_write(const void *p, uint32_t n)
+{
+    if (p != record || n > sizeof record) return OD_HAL_NVS_EIO;
+    size = n;
+    return OD_HAL_NVS_OK;
+}
+
+static void drive_escape(unsigned delay, uint8_t escape, uint8_t ref, uint8_t arg)
+{
+    uint8_t payload[] = {
+        0, 0, 1,
+        0, OD_PKT_DISPLAY_PANEL, 13, 0,
+        0, OD_PANEL_FLAG_BUSY_USABLE, 1, 0xe8, 3, 0, 0, 0, 1, 2, 3, 1, 0,
+        0, OD_PKT_DISPLAY_MODE, 55, 0,
+        0, 0, 'f','u','l','l',0,0,0,0,0,0,0,0, 0xff, 1, 0, 0, OD_DRIVE_TEMP_ADVISORY,
+        255,255,255,255,255,255,255,255, 0,0,0,0,0,0,0,0, 18,0,
+        0, escape, ref, arg,
+        0, OD_EPD_ESC_DELAY, (uint8_t)delay, (uint8_t)(delay >> 8),
+        1, 0x24, 0, 3, 1, 0x20, 0, 1, 0, 0,
+        0, 0
+    };
+    CHECK(od_config_store_save(record, sizeof record, payload, sizeof payload) == OD_CONFIG_STORE_OK);
+}
+
+static void drive(unsigned delay)
+{
+    drive_escape(delay, OD_EPD_ESC_SET_PIN, OD_SEQ_PINREF_AUX_1, 1);
+}
+
+static struct od_bc_snapshot inspect(void)
+{
+    struct od_bc_snapshot s = {0};
+    od_claim_app_panel_snapshot(&s);
+    return s;
+}
+
+int main(void)
+{
+    struct DisplayConfig *d = &cfg.displays[0];
+    cfg.loaded = true;
+    cfg.display_count = 1;
+    cfg.system_config.pwr_pin = 9;
+    d->pixel_width = 128;
+    d->pixel_height = 48;
+    d->color_scheme = OD_COLOR_SCHEME_MONO;
+    d->data_pin = 1;
+    d->clk_pin = 2;
+    d->cs_pin = 3;
+    d->cs_pin_2 = 255;
+    d->dc_pin = 4;
+    d->reset_pin = 5;
+    d->busy_pin = 8;
+    d->aux_pin_1 = 10;
+
+    CASE("preflight before power or debit");
+    drive(29070);
+    CHECK(!inspect().drawable);
+    drive(29069);
+    writable = false;
+    CHECK(inspect().busy && !writes);
+    writable = true;
+    supply_ok = false;
+    CHECK(inspect().busy && !rail);
+    supply_ok = true;
+    CHECK(inspect().drawable);
+    drive(1);
+    d->aux_pin_1 = 7;
+    CHECK(!inspect().drawable);
+    d->aux_pin_1 = 9;
+    CHECK(!inspect().drawable);
+    d->aux_pin_1 = 8;
+    CHECK(!inspect().drawable);
+    d->aux_pin_1 = 10;
+    d->busy_pin = 7;
+    CHECK(!inspect().drawable && inspect().configured);
+    d->busy_pin = 255;
+    CHECK(!inspect().drawable);
+    d->busy_pin = 8;
+    d->reset_pin = 32;
+    CHECK(!inspect().drawable);
+    d->reset_pin = 5;
+    cfg.system_config.pwr_pin = 3;
+    CHECK(!inspect().drawable);
+    cfg.system_config.pwr_pin = 9;
+    CHECK(inspect().drawable && !writes);
+
+    CASE("input escapes on named outputs and auxiliary aliases");
+    const uint8_t refs[] = { OD_SEQ_PINREF_CLK, OD_SEQ_PINREF_CS, OD_SEQ_PINREF_DC,
+                             OD_SEQ_PINREF_RESET, OD_SEQ_PINREF_DATA };
+    const uint8_t pins[] = { d->clk_pin, d->cs_pin, d->dc_pin, d->reset_pin, d->data_pin };
+    for (unsigned i = 0; i < sizeof pins; ++i) {
+        d->aux_pin_1 = pins[i];
+        for (unsigned alias = 0; alias < 2; ++alias) {
+            uint8_t ref = alias ? OD_SEQ_PINREF_AUX_1 : refs[i];
+            drive_escape(1, OD_EPD_ESC_READ_SCRATCH, ref, 1);
+            CHECK(inspect().drawable == (pins[i] == d->data_pin));
+            drive_escape(1, OD_EPD_ESC_SET_PIN, ref, 2);
+            CHECK(!inspect().drawable);
+            drive_escape(1, OD_EPD_ESC_SET_PIN, ref, 1);
+            CHECK(inspect().drawable);
+        }
+    }
+    d->aux_pin_1 = 10;
+    drive(1);
+    CHECK(!writes);
+
+    CASE("rail and pin polls across clock wrap");
+    reserved = true;
+    CHECK(!od_tlsr_display_idle());
+    CHECK(od_claim_app_panel_start(1, OD_BC_CODE, 123456, now + 60000));
+    CHECK(marked && rail && writes == 1);
+    CHECK(!od_tlsr_display_idle() && inspect().busy);
+    CHECK(opendisplay_display_spi_raw_open(false) < 0);
+    uint8_t level;
+    CHECK(opendisplay_display_spi_raw_gpio(2, OD_SPI_RAW_GPIO_OUT_HIGH, &level) < 0);
+    bool ok = false, done = false;
+    uint64_t at;
+    now += 799;
+    CHECK(!od_claim_app_panel_poll(1, OD_BC_CODE, &ok, &at) && writes == 1);
+    ++now;
+    CHECK(!od_claim_app_panel_poll(1, OD_BC_CODE, &ok, &at) && writes == 6);
+    now += 99;
+    CHECK(!od_claim_app_panel_poll(1, OD_BC_CODE, &ok, &at) && writes == 6);
+    for (unsigned i = 0; i < 200 && !done; ++i) {
+        ++now;
+        done = od_claim_app_panel_poll(1, OD_BC_CODE, &ok, &at);
+    }
+    CHECK(!aux);
+    CHECK(done && ok && clocks >= 128 * 48 && !rail && !marked);
+    CHECK(od_claim_app_panel_drain(1, OD_BC_CODE, false));
+
+    CASE("cancel before pins settle and drain a stuck BUSY");
+    CHECK(od_claim_app_panel_start(2, OD_BC_CLEAR, 0, now + 60000));
+    stuck = true;
+    CHECK(od_claim_app_panel_drain(2, OD_BC_CLEAR, true) && !rail && !marked);
+    cfg.system_config.pwr_pin = 255;
+    CHECK(od_claim_app_panel_start(3, OD_BC_RESTORE, 0, now + 60000));
+    CHECK(!od_claim_app_panel_drain(3, OD_BC_RESTORE, true) && marked);
+    now += 500;
+    CHECK(od_claim_app_panel_drain(3, OD_BC_RESTORE, true) && !marked);
+    CASE("fixed rail cancellation retires auxiliary inputs and outputs");
+    stuck = false;
+    for (unsigned read = 0; read < 2; ++read) {
+        drive_escape(1000, read ? OD_EPD_ESC_READ_SCRATCH : OD_EPD_ESC_SET_PIN,
+                     OD_SEQ_PINREF_AUX_1, 1);
+        CHECK(od_claim_app_panel_start(4 + read, OD_BC_CLEAR, 0, now + 60000));
+        now += 100;
+        for (unsigned i = 0; i < 8 && !aux && !aux_input; ++i)
+            CHECK(!od_claim_app_panel_poll(4 + read, OD_BC_CLEAR, &ok, &at));
+        CHECK(read ? aux_input : aux);
+        CHECK(od_claim_app_panel_drain(4 + read, OD_BC_CLEAR, true));
+        CHECK(!aux && !aux_input && !marked);
+    }
+    CHECK(!od_tlsr_display_idle());
+    reserved = false;
+    CHECK(od_tlsr_display_idle());
+    od_tlsr_display_request_boot();
+    CHECK(inspect().busy);
+    reserved = true;
+    writable = supply_ok = false;
+    CHECK(inspect().drawable);
+    return OD_CHECK_REPORT("tlsr_claim_panel");
+}

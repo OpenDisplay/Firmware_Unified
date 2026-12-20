@@ -21,6 +21,10 @@
 #include "od_pipe.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
+#include "od_store_inventory_app.h"
+#if OD_CAP_STORE_INVENTORY
+#include "sec2_client.h"
+#endif
 #include "od_xfer.h"
 #include "session_fake.h"
 
@@ -45,14 +49,51 @@ static const char *g_case = "(none)";
 /* ------------------------------------------------------------------------------ fake radio --- */
 
 static unsigned g_sent_n;
+static uint8_t g_sent_prefix[3];
+static uint16_t g_sent_len;
+#if OD_CAP_STORE_INVENTORY
+static struct {
+    uint8_t data[OD_BLE_MAX_FRAME];
+    uint16_t len;
+} g_radio[64];
+static unsigned g_radio_pop, g_binding_invalidations;
+#endif
 
 od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
                                     const uint8_t *frame, uint16_t len)
 {
-    (void)origin; (void)tag; (void)frame; (void)len;
+    (void)origin; (void)tag;
+#if OD_CAP_STORE_INVENTORY
+    CHECK(g_sent_n < sizeof g_radio / sizeof g_radio[0] && len <= sizeof g_radio[0].data);
+    if (g_sent_n < sizeof g_radio / sizeof g_radio[0] && len <= sizeof g_radio[0].data) {
+        memcpy(g_radio[g_sent_n].data, frame, len);
+        g_radio[g_sent_n].len = len;
+    }
+#endif
     ++g_sent_n;
+    g_sent_len = len;
+    const size_t prefix = len < sizeof g_sent_prefix ? len : sizeof g_sent_prefix;
+    memcpy(g_sent_prefix, frame, prefix);
     return OD_RADIO_SENT;
 }
+
+#if OD_CAP_STORE_INVENTORY
+bool sec2c_radio_pop(uint8_t *buf, uint16_t *len)
+{
+    if (g_radio_pop >= g_sent_n || g_radio_pop >= sizeof g_radio / sizeof g_radio[0]) {
+        return false;
+    }
+    *len = g_radio[g_radio_pop].len;
+    memcpy(buf, g_radio[g_radio_pop].data, *len);
+    ++g_radio_pop;
+    return true;
+}
+
+void od_store_inventory_invalidate_bindings(void)
+{
+    ++g_binding_invalidations;
+}
+#endif
 
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {
@@ -86,7 +127,7 @@ enum hook_id {
     HOOK_REBOOT, HOOK_FIRMWARE_VERSION, HOOK_READ_MSD, HOOK_ENTER_DFU, HOOK_POWER_OFF,
     HOOK_DEEP_SLEEP, HOOK_CONFIG_READ, HOOK_CONFIG_WRITE, HOOK_CONFIG_CHUNK, HOOK_CONFIG_CLEAR,
     HOOK_DIRECT_START, HOOK_DIRECT_DATA, HOOK_DIRECT_END, HOOK_PARTIAL_START,
-    HOOK_PIPE_START, HOOK_PIPE_DATA, HOOK_PIPE_END,
+    HOOK_PIPE_START, HOOK_PIPE_DATA, HOOK_PIPE_END, HOOK_STORE,
     HOOK_LED_ACTIVATE, HOOK_LED_STOP, HOOK_BUZZER, HOOK_NFC
 };
 
@@ -136,6 +177,15 @@ HOOK(od_cmd_app_led_activate,     HOOK_LED_ACTIVATE)
 HOOK(od_cmd_app_led_stop,         HOOK_LED_STOP)
 HOOK(od_cmd_app_buzzer,           HOOK_BUZZER)
 HOOK(od_nfc_frame,                HOOK_NFC)
+#if OD_CAP_STORE_INVENTORY
+od_cmd_result_t od_cmd_store(const od_cmd_ctx_t *ctx, od_span_t body)
+{
+    const uint8_t ack[] = { 0x00u, 0x58u, 0x01u };
+
+    CHECK(od_reply(ctx->r, &ctx->rp, ack, sizeof ack) == OD_TXQ_OK);
+    return record(HOOK_STORE, ctx, body);
+}
+#endif
 
 /* --------------------------------------------------------------------------------- helpers --- */
 
@@ -149,6 +199,10 @@ static void setup(void)
     od_config_read_cancel();
     od_txq_reset();
     g_sent_n = 0u;
+#if OD_CAP_STORE_INVENTORY
+    g_radio_pop = 0u;
+    g_binding_invalidations = 0u;
+#endif
     g_ran = HOOK_NONE;
     g_hook_calls = 0u;
     g_body_len = 0u;
@@ -262,6 +316,87 @@ static void test_unknown_opcode_reaches_nothing(void)
     CHECK(g_hook_calls == 0u);
 }
 
+static void test_store_opcode_dispatch(void)
+{
+    const uint8_t request[] = { 0x00u, 0x58u, 0x01u, 0x00u, 0x02u };
+#if OD_CAP_STORE_INVENTORY
+    od_tx_reservation_t full;
+
+    CASE("store inventory is gated by the ordinary SEC2 dispatcher");
+    setup();
+    sec_init(0);
+    (void)od_sec2_boot(&g_sec);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(request, sizeof request)) == OD_FRAME_AUTH_REQUIRED);
+    CHECK(g_hook_calls == 0u);
+    (void)od_txq_process();
+    const uint8_t auth_required[] = { 0x00u, 0x58u, 0xFEu };
+    CHECK(g_sent_n == 1u && g_sent_len == sizeof auth_required &&
+          memcmp(g_sent_prefix, auth_required, sizeof auth_required) == 0);
+
+    CASE("inventory waits for a response unit before entering its handler");
+    setup();
+    CHECK(od_txq_reserve(OD_TXQ_SLOTS - 1u, &full) == OD_TXQ_OK);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(request, sizeof request)) == OD_FRAME_DEFERRED);
+    CHECK(g_hook_calls == 0u);
+    od_txq_release(&full);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(request, sizeof request)) == OD_FRAME_ACCEPTED);
+    CHECK(g_hook_calls == 1u && g_ran == HOOK_STORE && g_body_len == sizeof request - 2u);
+
+    CASE("a stale STORE BLE reply can be removed without dropping other replies");
+    const od_reply_t lan = { OD_ORIGIN_LAN_TLS, 9u };
+    const uint8_t ordinary[] = { 0x00u, 0x77u };
+    CHECK(od_txq_reserve(1u, &full) == OD_TXQ_OK);
+    CHECK(od_reply(&full, &BLE, ordinary, sizeof ordinary) == OD_TXQ_OK);
+    od_txq_release(&full);
+    CHECK(od_dispatch_frame(&lan, od_span_make(request, sizeof request)) == OD_FRAME_ACCEPTED);
+    CHECK(od_txq_depth() == 3u);
+    od_txq_drop_store_ble();
+    CHECK(od_txq_depth() == 2u && od_txq_reserved() == 0u);
+    (void)od_txq_process();
+    CHECK(g_sent_n == 2u && g_sent_len == 3u && g_sent_prefix[1] == 0x58u);
+#else
+    const uint8_t refusal[] = { 0xFFu, 0x58u };
+
+    CASE("a build without store inventory answers the canonical old-peer NACK");
+    setup();
+    CHECK(od_dispatch_frame(&BLE, od_span_make(request, sizeof request)) == OD_FRAME_UNKNOWN_OPCODE);
+    CHECK(g_hook_calls == 0u);
+    (void)od_txq_process();
+    CHECK(g_sent_n == 1u && g_sent_len == sizeof refusal &&
+          memcmp(g_sent_prefix, refusal, sizeof refusal) == 0);
+#endif
+}
+
+#if OD_CAP_STORE_INVENTORY
+static void test_store_session_transitions(void)
+{
+    struct sec2c client;
+    const uint8_t request[] = { 0x01u, 0x00u, 0x02u };
+    uint8_t sealed[OD_BLE_MAX_FRAME];
+
+    CASE("SEC2 open and teardown invalidate bindings and retire queued STORE replies");
+    setup();
+    sec_init(0);
+    (void)od_sec2_boot(&g_sec);
+    sec2c_init(&client, MASTER, UID);
+    const unsigned before_open = g_binding_invalidations;
+    CHECK(sec2c_auth(&client, &BLE) == 0);
+    CHECK(g_binding_invalidations > before_open);
+    const uint16_t len = sec2c_seal(&client, CMD_STORE, request, sizeof request, sealed);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(sealed, len)) == OD_FRAME_ACCEPTED);
+    CHECK(od_txq_depth() == 1u);
+    const unsigned before_teardown = g_binding_invalidations;
+    od_sec2_teardown();
+    CHECK(g_binding_invalidations > before_teardown && od_txq_depth() == 0u);
+
+    CASE("plain disconnect also invalidates bindings");
+    setup();
+    const unsigned before_disconnect = g_binding_invalidations;
+    od_sec2_disconnect();
+    CHECK(g_binding_invalidations > before_disconnect);
+}
+#endif
+
 static void test_hook_verdicts_map_to_outcomes(void)
 {
     CASE("a hook's verdict is carried, not re-derived");
@@ -340,6 +475,10 @@ int main(void)
     test_enter_dfu_needs_a_claim();
     test_authenticate_never_reaches_a_hook();
     test_unknown_opcode_reaches_nothing();
+    test_store_opcode_dispatch();
+#if OD_CAP_STORE_INVENTORY
+    test_store_session_transitions();
+#endif
     test_hook_verdicts_map_to_outcomes();
     test_body_excludes_the_opcode();
 

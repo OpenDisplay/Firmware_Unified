@@ -73,12 +73,31 @@ if(DEFINED OD_PARTITION_CSV)
     endif()
 endif()
 
+# The application discovers the installed layout. Never shrink RAW to enable SD.
+include(${CMAKE_CURRENT_LIST_DIR}/store_profile.cmake)
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 if(NOT DEFINED PROJECT_VER)
     set(PROJECT_VER "3.0.0")
 endif()
 project(opendisplay)
+
+if(OD_PARTITION_CSV STREQUAL "partitions/default_32MB_stores.csv" AND
+   (NOT CONFIG_ESPTOOLPY_FLASHSIZE STREQUAL "32MB" OR NOT CONFIG_BOOTLOADER_FLASH_32BIT_ADDR))
+    message(FATAL_ERROR "od: E1001 needs 32 MB flash with 32-bit addressing")
+endif()
+
+# A saved sdkconfig outranks the defaults. Refuse stale builds across layout changes.
+get_filename_component(_od_effective_csv "${CONFIG_PARTITION_TABLE_FILENAME}" REALPATH
+                       BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+get_filename_component(_od_expected_csv "${OD_PARTITION_CSV}" REALPATH
+                       BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR NOT _od_effective_csv STREQUAL _od_expected_csv)
+    message(FATAL_ERROR
+        "od: ${OD_BOARD} needs ${OD_PARTITION_CSV}, but ${SDKCONFIG} selects "
+        "${CONFIG_PARTITION_TABLE_FILENAME}. Use a separate build directory.")
+endif()
 
 # ---------------------------------------------------------------------------------------
 # The merged single-file image, built automatically with everything else.

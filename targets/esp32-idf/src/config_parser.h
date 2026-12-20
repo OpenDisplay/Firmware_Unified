@@ -34,7 +34,7 @@ bool saveConfig(uint8_t* configData, uint32_t len);
 bool clearStoredConfig(void);
 bool loadConfig(uint8_t* configData, uint32_t* len);
 bool hasValidStoredConfig(void);
-bool loadGlobalConfig();
+bool loadGlobalConfig(bool reset_slideshow = true);
 void full_config_init();
 /* The SEC2 security boot (od_security_boot), once per boot after full_config_init(). */
 void securityBoot(void);

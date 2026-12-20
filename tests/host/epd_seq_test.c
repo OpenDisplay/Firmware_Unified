@@ -7,6 +7,9 @@
  * between two reads. Only the hardware beneath od_epd is faked. */
 
 #include "od_epd.h"
+#include "od_ble_claim_epd.h"
+#include "od_claim_app.h"
+#include "od_epd_lut.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -42,11 +45,25 @@ static uint8_t  g_seq[2048];
 static uint16_t g_seq_len;
 static uint8_t  g_read_src[16];
 static bool     g_cs2_wired;
+static bool     g_cs_held;
+static bool     g_release_failed;
+
+bool od_epd_async_release_cs(void)
+{
+    if (g_release_failed) {
+        return false;
+    }
+    g_cs_held = false;
+    return true;
+}
 
 static void rec(int kind, uint8_t a, const uint8_t *d, size_t n)
 {
     if (g_nops >= sizeof g_ops / sizeof g_ops[0]) {
         return;
+    }
+    if (kind == OP_CMD || kind == OP_DATA) {
+        g_cs_held = true;
     }
     struct op *o = &g_ops[g_nops++];
     memset(o, 0, sizeof *o);
@@ -166,6 +183,8 @@ static void setup(const uint8_t *seq, uint16_t len, uint8_t passes, bool cs_hook
     memcpy(g_seq, seq, len);
     g_seq_len = len;
     g_cs2_wired = true;
+    g_cs_held = false;
+    g_release_failed = false;
     g_busy_stuck = false;
     for (unsigned k = 0; k < sizeof g_read_src; ++k) {
         g_read_src[k] = (uint8_t)(0xA0u + k);
@@ -209,6 +228,213 @@ static unsigned count_kind(int kind)
 }
 
 /* ------------------------------------------------------------------ cases --- */
+
+static int8_t g_temp;
+static unsigned g_temp_reads;
+static unsigned g_ops_at_temp_read;
+
+static int8_t io_temperature(void)
+{
+    g_ops_at_temp_read = g_nops;
+    g_temp_reads++;
+    return g_temp;
+}
+
+static void check_refusal(int rc)
+{
+    CHECK(od_epd_check_pass(&g_epd, 0u) == rc);
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == rc);
+    CHECK(g_nops == 0u && g_ndelays == 0u);
+}
+
+static unsigned g_fault_after_op;
+
+static bool io_faulted(void)
+{
+    return g_fault_after_op != 0u && g_nops == g_fault_after_op;
+}
+
+static void test_pixel_xform(void)
+{
+    static const uint8_t seq[] = { 0, 0x0E, 0, 3, 0, 0, 1, 0x10, 0, 3, 0, 0 };
+    static const uint8_t frame[] = { 0xA5, 0xF0, 0x80 };
+    static const uint8_t want[][3][2] = {
+        { {0xCC, 0x33}, {0xFF, 0x00}, {0xC0, 0x00} },
+        { {0x33, 0xCC}, {0x00, 0xFF}, {0x3F, 0xFF} },
+    };
+
+    CASE("one image is expanded MSB first through the map across writes");
+    for (unsigned inverted = 0u; inverted < 2u; inverted++) {
+        setup(seq, sizeof seq, 1u, false, false);
+        g_seq[2] = inverted ? 3u : 0u;
+        g_seq[3] = inverted ? 0u : 3u;
+        od_epd_set_window(&g_epd, 0u, 0u, 8u, 8u, 1u);
+        CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+        CHECK(od_epd_write_image_chunk(&g_epd, frame, 1u) == OD_EPD_RC_OK);
+        CHECK(od_epd_write_image_chunk(&g_epd, NULL, 0u) == OD_EPD_RC_OK);
+        CHECK(od_epd_write_image_chunk(&g_epd, frame + 1u, 2u) == OD_EPD_RC_OK);
+        CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK);
+        CHECK(g_nops == 4u && g_ops[1].kind == OP_CMD && g_ops[1].a == 0x10);
+        CHECK(g_ops[2].kind == OP_DATA && g_ops[2].n == 2u);
+        CHECK(memcmp(g_ops[2].d, want[inverted][0], 2u) == 0);
+        CHECK(g_ops[3].kind == OP_DATA && g_ops[3].n == 4u);
+        CHECK(memcmp(g_ops[3].d, want[inverted][1], 2u) == 0);
+        CHECK(memcmp(g_ops[3].d + 2u, want[inverted][2], 2u) == 0);
+    }
+
+    CASE("a subsequent sequence starts with no pixel map");
+    memmove(g_seq, g_seq + 6u, sizeof seq - 6u);
+    g_seq_len -= 6u;
+    g_mode.seq_len = g_seq_len;
+    g_nops = 0u;
+    CHECK(od_epd_select_mode(&g_epd, 0u) == OD_EPD_RC_OK);
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+    CHECK(od_epd_write_image_chunk(&g_epd, frame, sizeof frame) == OD_EPD_RC_OK);
+    CHECK(g_nops == 3u && g_ops[2].n == sizeof frame);
+    CHECK(memcmp(g_ops[2].d, frame, sizeof frame) == 0);
+    CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK);
+
+    CASE("a pixel map after the last IMAGE goes unused");
+    const uint8_t unused[] = { 1, 0x10, 0, 3, 0, 0x0E, 0, 3, 0, 0, 1, 0x12 };
+    setup(unused, sizeof unused, 1u, false, false);
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+    CHECK(od_epd_write_image_chunk(&g_epd, frame, sizeof frame) == OD_EPD_RC_OK);
+    CHECK(g_ops[2].n == sizeof frame && memcmp(g_ops[2].d, frame, sizeof frame) == 0);
+    CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK);
+    CHECK(g_nops == 4u && g_ops[3].kind == OP_CMD && g_ops[3].a == 0x12);
+
+    CASE("a pixel map in the sleep sequence goes unused");
+    const uint8_t sleep[] = { 0, 0x0E, 0, 3, 0, 0, 1, 0x07 };
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
+    CHECK(g_nops == 5u && g_ops[4].kind == OP_CMD && g_ops[4].a == 0x07);
+
+    CASE("a fault in the first transformed data chunk suppresses the second and sleep");
+    const uint8_t large_frame[33] = { 0u };
+    setup(seq, sizeof seq, 1u, false, false);
+    g_io.faulted = io_faulted;
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+    g_fault_after_op = g_nops + 1u;
+    CHECK(od_epd_write_image_chunk(&g_epd, large_frame, sizeof large_frame) == OD_EPD_RC_IO);
+    CHECK(g_nops == g_fault_after_op && g_ops[g_nops - 1u].n == 64u);
+    CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_STATE);
+    CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_IO);
+    g_fault_after_op = 0u;
+
+    CASE("invalid map is refused even in an unused slot after a command");
+    const uint8_t map_bad[] = { 1, 0x10, 0, 0x0E, 0, 3, 0, 4, 0, 3, 0, 0 };
+    setup(map_bad, sizeof map_bad, 1u, false, false);
+    check_refusal(OD_EPD_RC_UNSUP);
+
+    const uint8_t markers[] = { 1, 0x10, 0, 0x0E, 0, 3, 0, 0, 0, 3, 0, 3, 0, 3 };
+    CASE("two or three image markers after the escape are refused before any I/O");
+    setup(markers, sizeof markers - 2u, 1u, false, false);
+    check_refusal(OD_EPD_RC_UNSUP);
+    setup(markers, sizeof markers, 1u, false, false);
+    check_refusal(OD_EPD_RC_UNSUP);
+
+    CASE("a window smaller than the panel is refused even with WINDOW");
+    const uint8_t window[] = { 0, 0x0C, 1, 0, 0x44, 0, 0x0E, 0, 3, 0, 0, 0, 3 };
+    setup(window, sizeof window, 1u, false, false);
+    od_epd_set_window(&g_epd, 0u, 1u, 8u, 7u, 1u);
+    check_refusal(OD_EPD_RC_UNSUP);
+}
+
+static void test_temp_patch(void)
+{
+    static const uint8_t patch[] = { 0, 0x0F, 0xE6, 4, 10, 0xE8, 20, 0xEB,
+                                    30, 0xEE, 127, 0xF1, 0xEE };
+    static const struct { int8_t temp; uint8_t value; } bands[] = {
+        { -5, 0xE8 }, { 10, 0xE8 }, { 11, 0xEB }, { 30, 0xEE }, { 31, 0xF1 }, { 127, 0xEE },
+    };
+    const uint16_t prefix = OD_EPD_SEQ_WINDOW - 3u;
+    uint8_t seq[OD_EPD_SEQ_WINDOW + 2u * sizeof patch + 2u] = { 0 };
+    seq[0] = (uint8_t)(prefix - 1u);
+    seq[1] = 0x10;
+    memcpy(seq + prefix, patch, sizeof patch);
+    seq[prefix + sizeof patch + 1u] = 0x03;
+    memcpy(seq + prefix + sizeof patch + 2u, patch, sizeof patch);
+    const uint16_t seq_len = prefix + 2u * sizeof patch + 2u;
+
+    CASE("TEMP_PATCH crosses the read window and shares the pass reading across IMAGE");
+    for (size_t i = 0u; i < sizeof bands / sizeof bands[0]; i++) {
+        setup(seq, seq_len, 1u, false, false);
+        g_io.temperature_c = io_temperature;
+        g_temp = bands[i].temp;
+        g_temp_reads = 0u;
+        CHECK(od_epd_check_pass(&g_epd, 0u) == OD_EPD_RC_OK && g_temp_reads == 0u);
+        CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK && g_temp_reads == 1u);
+        CHECK(g_ops_at_temp_read == 0u);
+        g_temp = g_temp == 127 ? 11 : 127;
+        CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK && g_temp_reads == 1u);
+        CHECK(g_nops == 7u);
+        CHECK(g_ops[3].kind == OP_CMD && g_ops[3].a == 0xE6);
+        CHECK(g_ops[4].kind == OP_DATA && g_ops[4].n == 1u && g_ops[4].d[0] == bands[i].value);
+        CHECK(g_ops[5].kind == OP_CMD && g_ops[5].a == 0xE6);
+        CHECK(g_ops[6].kind == OP_DATA && g_ops[6].n == 1u && g_ops[6].d[0] == bands[i].value);
+    }
+
+    const uint8_t fallback[] = { 1, 0x10, 0, 3, 0, 0x0F, 0xE6, 2, 0xF6, 0xE8, 30, 0xEE, 0xEB };
+    CASE("signed thresholds and the last band above every maximum");
+    setup(fallback, sizeof fallback, 2u, false, false);
+    g_io.temperature_c = io_temperature;
+    g_temp_reads = 0u;
+    for (uint8_t pass = 0u; pass < 2u; pass++) {
+        g_nops = 0u;
+        g_temp = pass == 0u ? -10 : 45;
+        CHECK(od_epd_begin_pass(&g_epd, pass) == OD_EPD_RC_OK);
+        CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK);
+        CHECK(g_nops == 4u && g_ops[3].kind == OP_DATA && g_ops[3].n == 1u);
+        CHECK(g_ops[3].d[0] == (pass == 0u ? 0xE8 : 0xEE));
+        CHECK(g_temp_reads == (unsigned)pass + 1u);
+    }
+
+    CASE("TEMP_PATCH without a temperature hook is refused");
+    setup(fallback, sizeof fallback, 1u, false, false);
+    check_refusal(OD_EPD_RC_UNSUP);
+
+    CASE("a complete TEMP_PATCH with zero pairs is malformed");
+    const uint8_t zero_pairs[] = { 1, 0x10, 0, 0x0F, 0xE6, 0, 0xEE, 0, 3 };
+    setup(zero_pairs, sizeof zero_pairs, 1u, false, false);
+    g_io.temperature_c = io_temperature;
+    check_refusal(OD_EPD_RC_SEQ);
+
+    CASE("a complete TEMP_PATCH with 17 ascending pairs is malformed");
+    const uint8_t seventeen_pairs[] = {
+        1, 0x10, 0, 3,
+        0, 0x0F, 0xE6, 17,
+        0, 0xE8, 1, 0xE8, 2, 0xE8, 3, 0xE8, 4, 0xE8, 5, 0xE8,
+        6, 0xE8, 7, 0xE8, 8, 0xE8, 9, 0xE8, 10, 0xE8, 11, 0xE8,
+        12, 0xE8, 13, 0xE8, 14, 0xE8, 15, 0xE8, 16, 0xE8, 0xEE,
+    };
+    setup(seventeen_pairs, sizeof seventeen_pairs, 1u, false, false);
+    g_io.temperature_c = io_temperature;
+    check_refusal(OD_EPD_RC_SEQ);
+
+    CASE("malformed TEMP_PATCH in the tail prevents even the first command");
+    const uint8_t bad[] = { 0xF6, 0x80 };
+    for (size_t i = 0u; i < sizeof bad; i++) {
+        setup(fallback, sizeof fallback, 1u, false, false);
+        g_io.temperature_c = io_temperature;
+        g_seq[10] = bad[i];
+        check_refusal(OD_EPD_RC_SEQ);
+    }
+    setup(fallback, sizeof fallback - 1u, 1u, false, false);
+    g_io.temperature_c = io_temperature;
+    check_refusal(OD_EPD_RC_SEQ);
+
+    CASE("TEMP_PATCH obeys the bound LUT family's never-send list");
+    setup(fallback, sizeof fallback, 1u, false, false);
+    g_io.temperature_c = io_temperature;
+    g_seq[6] = 0x90;
+    g_desc.lut_family = OD_LUT_FAMILY_JD_BWRY;
+    check_refusal(OD_EPD_RC_LINT);
+    g_desc.lut_family = OD_LUT_FAMILY_NONE;
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+    CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK);
+    CHECK(g_ops[2].kind == OP_CMD && g_ops[2].a == 0x90);
+}
 
 static void test_refused_escapes_execute_nothing(void)
 {
@@ -368,10 +594,18 @@ static void test_cs_select_is_sticky_and_resets_per_pass(void)
     CHECK(od_epd_begin_pass(&g_epd, 1u) == OD_EPD_RC_OK);
     CHECK(g_nops >= 1u && g_ops[0].kind == OP_CS && g_ops[0].a == 0u);
 
-    CASE("CS_SELECT 1 on a board whose cs_pin_2 the hook rejects stops the pass");
+    CASE("an unwired CS stops the pass and allows sleep and later draws");
+    static const uint8_t sleep[] = { 1u, 0x07u };
     setup(seq, sizeof seq, 1u, true, true);
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
     g_cs2_wired = false;
     CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_UNSUP);
+    CHECK(g_nops != 0u && g_ops[g_nops - 1u].kind == OP_CMD && g_ops[g_nops - 1u].a == 0x07u);
+    const unsigned ops_after_failure = g_nops;
+    CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK && g_nops == ops_after_failure);
+    g_cs2_wired = true;
+    CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
 }
 
 static void test_lut_slice_after_image(void)
@@ -687,8 +921,259 @@ static void test_window_refuses_second_controller(void)
 }
 #endif
 
+static uint64_t now;
+static bool safe, cancelled;
+static unsigned emitted;
+
+uint64_t od_claim_app_now_ms(void) { return now; }
+
+od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
+{
+    CHECK(job == OD_BC_CODE && code == 1234);
+    static const uint8_t seq[] = {1, 0x12, 0, 3, 1, 0x14, 0, 5, 200, 0, 0, 0};
+    setup(seq, sizeof seq, 1, false, false);
+    emitted = 0;
+    safe = cancelled = false;
+    return &g_epd;
+}
+
+enum od_claim_chunk od_claim_epd_emit(od_epd_t *e, uint8_t pass)
+{
+    uint8_t row = 0xff;
+    CHECK(!pass && od_epd_write_image_chunk(e, &row, 1) == OD_EPD_RC_OK);
+    return ++emitted == 8 ? OD_CLAIM_END_PASS : OD_CLAIM_MORE;
+}
+
+bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *completed)
+{
+    CHECK(deadline != 0);
+    cancelled = aborting;
+    *ok = true;
+    *completed = now - 1;
+    return safe;
+}
+
+static void test_claim_panel(void)
+{
+    CASE("claim panel keeps lease through delayed physical retirement");
+    now = UINT32_MAX - 30;
+    bool ok = false;
+    uint64_t at = 0;
+    CHECK(od_claim_app_panel_start(4, OD_BC_CODE, 1234, now + 1000));
+    for (unsigned i = 0; i < 9; ++i)
+        CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(emitted == 8 && !g_cs_held);
+    now += 199;
+    safe = true;
+    CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    now++;
+    safe = false;
+    for (unsigned i = 0; i < 5; ++i)
+        CHECK(!od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_drain(4, OD_BC_CODE, false));
+    safe = true;
+    CHECK(!od_claim_app_panel_poll(3, OD_BC_CODE, &ok, &at));
+    CHECK(od_claim_app_panel_poll(4, OD_BC_CODE, &ok, &at));
+    CHECK(ok && at == now - 1 && !cancelled);
+    CHECK(od_claim_app_panel_drain(4, OD_BC_CODE, false));
+    CHECK(od_claim_app_panel_start(5, OD_BC_CODE, 1234, now + 1000));
+    g_busy_stuck = true;
+    CHECK(!od_claim_app_panel_poll(5, OD_BC_CODE, &ok, &at));
+    CHECK(!od_claim_app_panel_drain(4, OD_BC_CODE, true) && !cancelled);
+    CHECK(!od_claim_app_panel_drain(5, OD_BC_CLEAR, true) && !cancelled);
+    CHECK(!od_claim_app_panel_drain(5, OD_BC_CODE, true) && cancelled);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_STATE);
+    CHECK(!od_claim_app_panel_start(5, OD_BC_RESTORE, 0, now + 1000));
+    safe = true;
+    CHECK(od_claim_app_panel_drain(5, OD_BC_CODE, true));
+    CHECK(!od_claim_app_panel_start(6, OD_BC_CODE, 1234, now + 100));
+    CHECK(od_claim_app_panel_start(6, OD_BC_CODE, 1234, now + 101));
+    now++;
+    safe = true;
+    CHECK(od_claim_app_panel_poll(6, OD_BC_CODE, &ok, &at));
+    CHECK(!ok && cancelled && !emitted);
+    CHECK(od_claim_app_panel_drain(6, OD_BC_CODE, false));
+}
+
+static void test_async_pass(void)
+{
+    static const uint8_t seq[] = {
+        1, 0x11, 0, 5, 255, 255, 1, 0x12, 0, 3,
+        0, 5, 1, 0, 1, 0x13, 0, 3, 1, 0x14, 0, 1, 1, 0x15, 0, 0
+    };
+    static const uint8_t sleep[] = { 0, 5, 200, 0, 1, 0x16, 0, 0 };
+
+    CASE("async fixed waits, wrap, two planes, tail and sleep");
+    setup(seq, sizeof seq, 1, false, false);
+    g_desc.busy_usable = false;
+    g_desc.busy_fixed_delay_ms = 35000;
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, UINT32_MAX - 99) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 99) == OD_EPD_RC_WAIT && g_nops == 1);
+    CHECK(od_epd_async_poll(&g_epd, 100) == OD_EPD_RC_WAIT && g_nops == 2);
+    CHECK(g_ops[1].a == 0x11 && !g_cs_held);
+    CHECK(od_epd_async_poll(&g_epd, 110) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 65644) == OD_EPD_RC_WAIT && g_nops == 2);
+    CHECK(od_epd_async_poll(&g_epd, 65645) == OD_EPD_RC_OK && g_ops[2].a == 0x12);
+    CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, true) == OD_EPD_RC_WAIT);
+    CHECK(!g_cs_held);
+    CHECK(od_epd_async_poll(&g_epd, 66000) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 66001) == OD_EPD_RC_OK && g_ops[4].a == 0x13);
+    CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT && g_ops[6].a == 0x14);
+    CHECK(!g_cs_held);
+    CHECK(od_epd_async_poll(&g_epd, 67000) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 101999) == OD_EPD_RC_WAIT && g_nops == 7);
+    CHECK(od_epd_async_poll(&g_epd, 102000) == OD_EPD_RC_OK && g_ops[7].a == 0x15);
+    CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_WAIT);
+    CHECK(!g_cs_held);
+    CHECK(od_epd_async_poll(&g_epd, 102001) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 102200) == OD_EPD_RC_WAIT && g_nops == 8);
+    CHECK(od_epd_async_poll(&g_epd, 102201) == OD_EPD_RC_OK && g_ops[8].a == 0x16);
+    CHECK(od_epd_async_poll(&g_epd, 102202) == OD_EPD_RC_STATE);
+    CHECK(g_nops == 9 && g_ndelays == 0);
+}
+
+static void test_async_stop(void)
+{
+    static const uint8_t seq[] = { 0, 3, 1, 0x20, 0, 1, 1, 0x21, 0, 0 };
+    static const uint8_t sleep[] = { 0, 5, 255, 255, 1, 0x22, 0, 0 };
+
+    CASE("CS release failure at reset or before BUSY stops the session");
+    for (unsigned stage = 0; stage < 2; ++stage) {
+        setup(seq, sizeof seq, 1, false, false);
+        if (stage) {
+            CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+            CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+        }
+        g_release_failed = true;
+        CHECK((stage ? od_epd_async_advance(&g_epd, false) :
+                       od_epd_async_begin(&g_epd, 0)) == OD_EPD_RC_IO);
+        CHECK(g_epd.bus_faulted);
+        CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_STATE);
+    }
+
+    CASE("abort during reset, image, BUSY or sleep requires a fresh hardware session");
+    for (unsigned stage = 0; stage < 4; ++stage) {
+        setup(seq, sizeof seq, 1, false, false);
+        memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+        g_desc.sleep_seq_len = sizeof sleep;
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+        if (stage >= 1) {
+            CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+        }
+        if (stage >= 2) {
+            CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+            CHECK(!g_cs_held);
+            g_busy_stuck = true;
+            CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_WAIT);
+        }
+        if (stage == 3) {
+            g_busy_stuck = false;
+            CHECK(od_epd_async_poll(&g_epd, 101) == OD_EPD_RC_OK);
+            CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_WAIT);
+        }
+        unsigned before = g_nops;
+        CHECK(od_epd_async_cancel(&g_epd) == OD_EPD_RC_CANCELLED);
+        CHECK(od_epd_async_cancel(&g_epd) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_poll(&g_epd, 80000) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_STATE);
+        CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_STATE);
+        CHECK(od_epd_begin_pass(&g_epd, 0) == OD_EPD_RC_STATE);
+        CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_STATE);
+        CHECK(g_nops == before && g_ndelays == 0);
+    }
+
+    CASE("BUSY deadline, late idle, changed config and fault cannot resume or auto-sleep");
+    const int errors[] = { OD_EPD_RC_BUSY, OD_EPD_RC_BUSY, OD_EPD_RC_STALE, OD_EPD_RC_IO };
+    for (unsigned i = 0; i < 4; ++i) {
+        setup(seq, sizeof seq, 1, false, false);
+        memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+        g_desc.sleep_seq_len = sizeof sleep;
+        g_io.config_gen = io_config_gen;
+        od_epd_busy_timeout_clear();
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+        CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+        CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+        g_busy_stuck = true;
+        CHECK(od_epd_async_poll(&g_epd, 50) == OD_EPD_RC_WAIT);
+        CHECK(od_epd_async_poll(&g_epd, 149) == OD_EPD_RC_WAIT);
+        g_busy_stuck = i == 0;
+        if (i == 2) ++g_gen;
+        if (i == 3) {
+            g_fault_after_op = g_nops;
+            g_io.faulted = io_faulted;
+        }
+        CHECK(od_epd_async_poll(&g_epd, i == 1 ? 151 : 150) == errors[i]);
+        CHECK(od_epd_busy_timed_out() == (i < 2));
+        CHECK(od_epd_async_poll(&g_epd, 152) == OD_EPD_RC_STATE);
+        CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_STATE);
+        CHECK(g_nops == 2 && g_ndelays == 0);
+    }
+
+    g_fault_after_op = 0;
+    CASE("a fault during a fixed delay stops the pass before the deadline");
+    static const uint8_t delayed[] = { 0, 3, 1, 0x20, 0, 5, 100, 0, 1, 0x21, 0, 0 };
+    setup(delayed, sizeof delayed, 1, false, false);
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    g_io.faulted = io_faulted;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 50) == OD_EPD_RC_WAIT);
+    g_fault_after_op = g_nops;
+    CHECK(od_epd_async_poll(&g_epd, 149) == OD_EPD_RC_IO);
+    g_fault_after_op = 0;
+    CHECK(od_epd_async_poll(&g_epd, 150) == OD_EPD_RC_STATE);
+    CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_STATE);
+    CHECK(g_nops == 2 && g_ndelays == 0);
+
+    CASE("generation pinned between passes");
+    setup(seq, sizeof seq, 2, false, false);
+    g_io.config_gen = io_config_gen;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 1) == OD_EPD_RC_OK);
+    ++g_gen;
+    CHECK(od_epd_async_begin(&g_epd, 1) == OD_EPD_RC_STALE);
+    CHECK(g_nops == 3 && g_ndelays == 0);
+
+    CASE("image I/O fault locks out the tail and sleep");
+    setup(seq, sizeof seq, 1, false, false);
+    memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+    g_desc.sleep_seq_len = sizeof sleep;
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 0) == OD_EPD_RC_OK);
+    g_io.faulted = io_faulted;
+    g_fault_after_op = g_nops + 1;
+    CHECK(od_epd_write_image_chunk(&g_epd, seq, 1) == OD_EPD_RC_IO);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_STATE);
+    CHECK(g_nops == 2 && g_ndelays == 0);
+    g_fault_after_op = 0;
+
+    CASE("retry after hardware reinitialization");
+    setup(seq, sizeof seq, 1, false, false);
+    CHECK(od_epd_async_begin(&g_epd, 0) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 200) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_advance(&g_epd, false) == OD_EPD_RC_WAIT);
+    CHECK(od_epd_async_poll(&g_epd, 201) == OD_EPD_RC_OK);
+    CHECK(od_epd_async_sleep(&g_epd) == OD_EPD_RC_OK);
+    CHECK(g_nops == 3 && g_ndelays == 0);
+}
+
 int main(void)
 {
+    test_claim_panel();
+    test_async_pass();
+    test_async_stop();
+    test_pixel_xform();
+    test_temp_patch();
     test_refused_escapes_execute_nothing();
     test_malformed_args_are_seq_errors();
     test_post_reset_wait();

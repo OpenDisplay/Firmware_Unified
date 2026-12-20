@@ -71,10 +71,17 @@ static inline uint32_t linkIdWord(LinkId id) { return linkPackWord(id.who, id.ha
 // allocates on the stack callback task and LAN on the loop task.
 uint16_t linkNextEpoch(void);
 
-// One CAS. Succeeds only against the all-zero (unowned) word, so it is safe to
-// call from a stack callback and it is where admission actually happens. Failure
-// means "someone else owns the slot" -- the caller is a contender.
+// The owner CAS and successful-admission generation advance share a short
+// critical section with linkAdmissionSnapshot(). Failure is a contender.
 bool linkClaim(LinkId id);
+
+struct LinkAdmissionSnapshot {
+    uint8_t owner;
+    uint32_t generation;
+};
+
+// Snapshot with respect to admission, including owners that already released.
+LinkAdmissionSnapshot linkAdmissionSnapshot(void);
 
 // CAS holder -> unowned. Loop task only, and only after R3a's link-down wait.
 // Matches the FULL identity, so a stale-epoch release is inert, and it can never
@@ -86,6 +93,8 @@ void linkRelease(LinkId id);
 // linkOwnerId() reads terminal, NOT the departing owner, so the abort must not
 // re-derive it. Deep-sleep path only.
 LinkId linkMarkTerminal(void);
+// Sleep commits only if no transport won admission first.
+bool linkMarkTerminalIfUnowned(void);
 
 // One atomic load; callable from ANY task, which is the point.
 LinkId linkOwnerId(void);
@@ -121,6 +130,7 @@ uint32_t linkMsSinceOwnerCommand(void);   // 0 when unowned
 // activity: LAN calls it at TLS handshake COMPLETION, because handshake traffic is
 // not a command and the window must not run from TCP accept.
 void     linkStampOwnerCommand(void);
+void     linkRebaseOwner(LinkId owner, uint32_t released);
 void     linkStampRefreshEnd(void);       // endRefresh(), both bracket sites
 
 #endif  // LINK_OWNER_H

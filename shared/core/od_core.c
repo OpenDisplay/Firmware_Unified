@@ -19,11 +19,16 @@
 #include "od_txq.h"
 #include "od_xfer.h"
 
-void od_core_reset(void)
+void od_core_revoke_producers(void)
 {
     od_nfc_reset();
     od_xfer_reset();
     od_config_read_cancel();
     od_txq_reset();
+}
+
+void od_core_reset(void)
+{
+    od_core_revoke_producers();
     od_sec2_disconnect();
 }

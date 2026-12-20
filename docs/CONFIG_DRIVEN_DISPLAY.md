@@ -1,7 +1,8 @@
 # Config-driven display path
 
-Every panel command a device sends comes from the config's drive packets: 0xAE display_mode,
-0xAF display_lut, 0xB1 display_panel (0xB0 calibration is host-only). Firmware holds no panel
+Every panel command on this path comes from the config's drive packets or the optional controller
+probe. The drive packets are 0xAE display_mode, 0xAF display_lut and 0xB1 display_panel
+(0xB0 calibration is host-only). Firmware holds no panel
 table and no framebuffer. This file is the contract between that firmware path, the panel
 database that generates the packets (`panels/` in the panel-data stream), and hosts.
 
@@ -24,6 +25,15 @@ layers. BG22 keeps its own adapter over od_epd for flash. ESP32 additionally kee
 the panels a built-in controller driver drives (IT8951, parallel); see "Built-in controller
 drivers" below.
 
+## Controller probing on ESP32
+
+For an SPI display with a 0xB4 probe and usable 0xB5 alternate drive packets, ESP32 probes on
+the first use of the drive data and selects the alternate set on a match. A config without a
+probe uses its ordinary drive packets. Hosts read the ordinary drive packets for metadata
+and preserve the candidate records when round-tripping the config. See the
+[0xB4–0xB5 packet rules](../shared/protocol/opendisplay_structs.h) when writing or replacing a set.
+The first raw SPI OPEN can run the probe even with the panel-init flag clear.
+
 ## Mode conventions (decided 2026-11-11)
 
 **Identity.** A mode is identified by its 0xAE `mode_index` (body byte 1), never by packet order:
@@ -45,8 +55,8 @@ through CMD_DRIVE_WRITE_START.
   screen use it.
 - **"fast"**: when the 0x0072 refresh byte is FAST (1) on a full upload, mode 0's head and image
   run, then the *tail* of "fast" (the steps after its last image marker).
-- **"partial"** drives 0x0076 / PIPE partial updates. Its existence is what makes
-  `od_xfer_app_panel_info().partial_enabled` true; the 0x20 flag alone does not.
+- **"partial"** drives 0x0076 / PIPE partial updates. A partial START needs a usable mode by
+  that name in the drive set selected for the display. The 0x20 flag alone is insufficient.
 
 **Fallback to mode 0.** A named mode that is absent, or whose temperature window excludes the
 current reading under `REJECT` or `SUBSTITUTE` (`ADVISORY` runs anyway), is not used:
@@ -169,14 +179,19 @@ panel sees it once. A failure before the first panel I/O touches nothing, as any
 
 | escape | Nordic | ESP32 | BG22 | notes |
 |---|---|---|---|---|
-| SET_PIN | yes | yes | yes | Nordic and ESP32 drive the pin as a GPIO output, level 2 releases to input |
+| SET_PIN | yes | yes | yes | Nordic and ESP32 use GPIO for level 0/1 (output) and level 2 (input). On ESP32, `SET_PIN DATA 2` succeeds and leaves DATA under SPI control. `READ_SCRATCH` releases DATA during the read. On ESP32, levels 0 and 1 on DATA or on a GPIO without output capability, any `SET_PIN` on CLK, and references to unwired pins cause validation to refuse the whole sequence. |
 | CS_SELECT | yes | yes | yes | offered only when `cs_pin_2` is wired and distinct |
-| READ_SCRATCH | **no** | **no** | yes | the Nordic and ESP32 panel buses are write-only (no MISO) |
+| READ_SCRATCH | **no** | yes | yes | ESP32 reads on the display's data pin only, with no pull. The Nordic bus is write-only |
 | WRITE_SCRATCH, LUT, LUT_SLICE, IMAGE_SLICE, SUBST, DELAY, BUSY | yes | yes | yes | LUT steps work after the image marker too |
 | WINDOW, FILL | yes | yes | no | final |
+| PIXEL_XFORM, TEMP_PATCH | no | yes | no | PIXEL_XFORM expands one whole-panel IMAGE from 1 bpp to 2 bpp through the sequence map (two markers are refused). TEMP_PATCH uses the board temperature at the start of the pass and `value_unknown` when there is no reading |
 
-An unsupported escape anywhere in a sequence refuses the whole sequence before the panel is
-touched (wire: OD_ERR_DRIVE_SEQ_UNSUPPORTED under 0x0085).
+An escape the target does not implement causes it to refuse the whole sequence before sending
+any of its steps (wire: OD_ERR_DRIVE_SEQ_UNSUPPORTED under 0x0085).
+
+On ESP32, a read of any other pin is refused at validation. The command and read use separate CS
+windows. The read holds CS low across all reply bytes with D/C high, samples MSB first on
+rising clock edges, and logs the bytes.
 
 ## A config without drive packets ("needs migration")
 
@@ -209,7 +224,7 @@ Shared handler `shared/core/od_cmd_ident.c` on every target that sets `OD_CAP_RE
 |---|---|---|
 | 0 | 1 | `0x00` ACK |
 | 1 | 1 | `0x46` |
-| 2 | 1 | `proto_minor` (OD_PROTOCOL_VERSION_MINOR) |
+| 2 | 1 | `proto_minor`, implemented protocol minor (`OD_IMPLEMENTED_PROTOCOL_MINOR`) |
 | 3 | 1 | `fw_target`, one per MCU family: `0x01` ESP32, `0x02` nRF54, `0x03` EFR32BG22, `0x04` nRF52811 (legacy, reserved), `0x05` nRF52840 |
 | 4 | 1 | `count` (0..4) |
 | 5 | 7 x count | per display: `panel_ic_type` LE16, `pixel_width` LE16, `pixel_height` LE16, `color_scheme` |
@@ -257,8 +272,8 @@ From the panel database's `blocked_on` ids, against this firmware:
 | SET_PIN_RESET | done on Nordic and BG22 (SET_PIN with OD_SEQ_PINREF_RESET) |
 | WINDOW | escape 0x0C (+ FILL 0x0D); the generator does not emit it yet |
 | CS_BOTH | not added, deliberately: the panel database expands every both-CS transfer into a cs0 copy then a cs1 copy (its D6), so no flow needs it. Making CS_SELECT take 2 would be a value BG22 accepts at validation and then fails at runtime |
-| PIXEL_XFORM | missing: firmware-side repacking (SSD2683 1->2 bpp, 4BPP_DATA, Spectra nibble clamp); hosts must send controller format |
-| READBACK | missing: controller detection by register read-back (SSD2677 sticky variant); needs a conditional/branch primitive, and READ_SCRATCH, which Nordic cannot do |
+| PIXEL_XFORM | ESP32 expands one 1 bpp plane to 2 bpp on the device with PIXEL_XFORM. `4BPP_DATA` and the Spectra nibble clamp still need host-side conversion. |
+| READBACK | ESP32 detects alternate controllers using READ_SCRATCH in a 0xB4 probe and binds the matching 0xB5 drive set |
 | IT8951, PARALLEL | out of scope for the sequence language; ESP32 selects a built-in driver by 0xB3 (below) |
 | sleep > 20 B | not seen in the database; the longest is 19 B (0x0002 discharge + bleed DELAY) |
 
@@ -266,8 +281,9 @@ From the panel database's `blocked_on` ids, against this firmware:
 
 `targets/esp32-idf/src/od_display_esp.cpp` implements the od_drive_app / od_display_app /
 od_ident_app seams, CMD_SPI_RAW and the boot policy; `display_service.cpp` the od_xfer_app glue;
-`od_epd_esp.cpp` the panel bus (SPI2, 8 MHz, mode 0, write-only; D/C, CS, CS2, RST, BUSY as
-GPIO). No panel library is linked for SPI panels (`tools/check.sh`: "esp32: no panel library").
+`od_epd_esp.cpp` the panel bus (SPI2, mode 0, 8 MHz writes and 1 MHz 3-wire reads on the data
+pin, with D/C, CS, CS2, RST and BUSY as GPIO). No panel library is linked for SPI panels
+(`tools/check.sh`: "esp32: no panel library").
 
 Build switches (`targets/esp32-idf/main/CMakeLists.txt`), all default 0 elsewhere:
 
@@ -285,7 +301,7 @@ Behaviour that is target logic rather than drive data:
 |---|---|---|
 | Rail, AXP2101 bring-up, 800 ms settle; keep-alive window (`screen_timeout_seconds`, max 30 s, 0 on AXP2101) | `pwrmgm()`, `rail_on/rail_release` | board power, not panel |
 | Boot presence probe: reset, BUSY must reach idle within 2 s, else no boot screen and a raw rail cut | `boot_panel_responds()` | skipped for split panels, no BUSY/RST, or a 0xB1 that says BUSY is not usable |
-| reTerminal Sticky SD-card park (SCK 13 / MOSI 14 / CS 15: GPIO8 high, GPIO10 low) before any panel SPI | `park_shared_sd_card()` | a board quirk |
+| Shared SPI SD sockets described by `FlashConfig` are powered down or deselected before panel traffic | `od_sd_esp_prepare_panel()` | shared bus and socket power |
 | Boot screen deferred after a config write that brings drive packets | `displayServiceDeferredBoot()` from `loop()` | as Nordic |
 | Watchdog fed at every od_display phase change | `od_display_app_phase()` | multi-pass refreshes run inside one write |
 
@@ -295,7 +311,6 @@ re-creates it, by design):
 - 0x0027 (4.26in SSD1677): the register partial LUT and 0x22=0xDC trigger. The preset has only a
   "full" mode, so partial uploads are not offered on it.
 - EP397 / EP426 partial RAM windows (Y-decrement, X-mirror): need WINDOW from the generator.
-- SSD2677 vs SSD1677 on the Sticky (register 0x70): needs READBACK.
 
 ## Built-in controller drivers (0xB3 display_controller)
 

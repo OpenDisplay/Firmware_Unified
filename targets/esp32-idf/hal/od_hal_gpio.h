@@ -102,6 +102,15 @@ int  od_hal_gpio_config_irq_arg(uint8_t cfg, od_hal_gpio_edge_t edge,
 /* Detaches and disables. Safe on a pin that was never attached. */
 void od_hal_gpio_clear_irq(uint8_t cfg);
 
+#if defined(OD_SD_TRANSACTION_GUARD) && OD_SD_TRANSACTION_GUARD
+/* Exclusive input IRQ for a guarded SD socket. No pad access on an ownership
+ * conflict. The release drains the shared ISR before relinquishing ownership. */
+bool od_hal_gpio_input_irq_available(uint8_t cfg, bool needs_pull);
+bool od_hal_gpio_claim_input_irq(uint8_t cfg, bool pull_up, bool pull_down,
+                                 od_hal_gpio_edge_t edge, od_hal_gpio_irq_arg_fn handler, void *arg);
+bool od_hal_gpio_release_input_irq(uint8_t cfg);
+#endif
+
 /* Mask/unmask WITHOUT detaching the handler. Distinct from clear_irq() because the caller that
  * needs it -- device_control.cpp's button re-baselining -- disables every button interrupt,
  * settles, re-reads the pin states, and re-enables. Detaching and re-attaching instead would

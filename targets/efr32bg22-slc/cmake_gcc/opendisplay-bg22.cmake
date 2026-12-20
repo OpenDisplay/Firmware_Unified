@@ -78,6 +78,9 @@ cmake_path(SET OD_REPO_ROOT NORMALIZE "${CMAKE_CURRENT_LIST_DIR}/../../..")
 # shared source directly below -- take a tier variable so a file added to shared/ reaches this
 # build the same day it reaches the host tests.
 include(${OD_REPO_ROOT}/shared/sources.cmake)
+# Select the native curve when the claim runtime is linked.
+list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+list(APPEND OD_BLE_CLAIM_RUNTIME_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../od_p256_cryptoacc.c")
 
 # SEGGER RTT COMES FROM THE PINNED SDK, NOT FROM A VENDORED COPY.
 #
@@ -285,6 +288,7 @@ add_library(slc OBJECT
     "../od_sec2_app.c"
     "../od_claim_app_silabs.c"
     "../od_nvm3_purge.c"
+    "../od_raw_recovery_key.c"
     "../od_hal_secret.c"
     "../od_cmd_silabs.c"
     "../od_link_policy.c"
@@ -314,8 +318,12 @@ add_library(slc OBJECT
     ${OD_SHARED_SOURCES_APP_NFC}
     ${OD_SHARED_SOURCES_APP_LED}
     ${OD_SHARED_SOURCES_APP_EPD}
+    ${OD_CLAIM_EPD_SOURCE}
     ${OD_SHARED_SOURCES_APP_NET_A}
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR}
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
     ${OD_SHARED_SOURCES_APP_ACTION}
     ${OD_SHARED_SOURCES_APP_SPI_RAW}
     ${OD_SHARED_SOURCES_APP_IDENT}
@@ -422,6 +430,8 @@ target_compile_definitions(slc PUBLIC
     "NVM3_MAX_OBJECT_SIZE=2112"
     "SLI_PSA_CONFIG_AUTOGEN_OVERRIDE_FILE=\"od_psa_config_autogen.h\""
     ${OD_PROFILE_SILABS}
+    "OD_EPD_WITH_ASYNC=1"
+    "OD_EPD_WITH_PIN_CHECK=1"
     "OD_IDENT_TARGET=OD_IDENT_TARGET_SILABS"
     # READ_IDENT release board: the release manifest's boards[].board.
     "OD_IDENT_BOARD=\"bg22\""
