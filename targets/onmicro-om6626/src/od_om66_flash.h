@@ -1,8 +1,8 @@
 /* Guarded access to the internal flash.
  *
- * Every erase and program is checked against the writable range in od_om66_layout.h and
+ * Every store erase and program is checked against the writable range in od_om66_layout.h and
  * refused outside it. od_om66_flash.c is the only caller of the SDK's flash write primitives, so
- * the guard is the whole of the "never touch the factory regions or the running image" rule. The
+ * OTA uses a separate range guard for the high slot and boot tables. The
  * interface is plain C so the store can be host-tested against a simulated flash
  * (tests/host/om66_store_test.c); the guard itself is inline here so that test runs the real one. */
 #ifndef OD_OM66_FLASH_H
@@ -35,5 +35,10 @@ void od_om66_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
  * sagging coin cell can corrupt the data, so the store refuses to start one then. */
 #define OD_OM66_FLASH_MIN_MV 2100u
 bool od_om66_flash_supply_ok(void);
+
+/* The updater's own floor, checked before each staging or boot-record write. The reading is
+ * about 0.2 V below the cell on the one board measured (2770 mV at 3.00 V), so 2400 mV is
+ * roughly a 2.6 V cell. */
+#define OD_OM66_OTA_MIN_MV 2400u
 
 #endif /* OD_OM66_FLASH_H */

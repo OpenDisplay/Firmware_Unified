@@ -324,8 +324,13 @@ static void panel_power_down(void)
         panel_pins_park(d);
         rail_set(c, false);
     } else {
+        /* No switched rail: the controller stays powered in deep sleep, and every line left
+         * high feeds it. D/C high alone cost about 630 uA on the bench. The idle state the
+         * stock firmware leaves: clock, data and D/C low, BUSY pulled down, CS and RESET high. */
         pin_out(d->clk_pin, false);
         pin_out(d->data_pin, false);
+        pin_out(d->dc_pin, false);
+        pin_in(d->busy_pin, PMU_PIN_MODE_PD);
     }
 }
 

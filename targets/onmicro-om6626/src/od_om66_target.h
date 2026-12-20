@@ -27,14 +27,28 @@ void od_om66_render_mark(bool rendering);
 bool od_om66_render_died(void);
 
 /* Supply voltage in mV from the internal VBAT channel (the SlideTag has no divider), cached for
- * a minute; 0 when the ADC gave no reading. */
+ * a minute (250 ms on OTA builds); 0 when the ADC gave no reading. */
 uint16_t od_om66_battery_mv(void);
+uint16_t od_om66_battery_mv_slow(void);
+
+/* Idle states of the board pins this firmware does not use, and the external flash put to
+ * sleep. Once at boot, after od_om66_hal_boot. */
+void od_om66_board_idle(void);
+
 /* Die temperature in degrees C from the ADC's temperature channel, cached for a minute. */
 float od_om66_chip_temperature_c(void);
 
 /* od_om66_button.c */
 void od_om66_button_init(void);
 void od_om66_button_poll(void);
+/* The config's button pins as a GPIO mask, and whether any of them is down. */
+uint32_t od_om66_button_pin_mask(void);
+bool od_om66_button_any_pressed(void);
+
+/* od_om66_sleep.c: idle power. init after the buttons and the BLE stack; service at the end of
+ * each superloop pass. */
+void od_om66_sleep_init(void);
+void od_om66_sleep_service(uint32_t now_ms);
 /* The advert's dynamic area with the button bytes; NULL when no button is configured. */
 const uint8_t *od_om66_button_dynamic(void);
 

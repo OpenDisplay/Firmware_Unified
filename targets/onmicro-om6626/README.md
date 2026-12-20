@@ -27,10 +27,11 @@ the one SlideTag measured (1.8 °C in a 23 °C room; it does follow a change). T
 `OD_OM66_TEMP_OFFSET_C` (+21 °C). That is a fit on one tag at one temperature: whether other
 chips share the offset is not known.
 
-Power: **TODO, the tag does not sleep yet.** It runs the loop continuously, so a battery lasts
-days to weeks rather than months. The SDK's power manager (`pm_power_manage`) is the way in; it
-needs a veto while the panel, a transfer or claim mode is active, a wake pin for the button, and
-the log UART and cycle counter restored after a deep sleep.
+Power: between advertising events the loop hands the wait to the SDK's power manager
+(`src/od_om66_sleep.c`), which light-sleeps the chip: about 25 uA idle on the SlideTag, against
+about 0.5 mA with `-DOD_OM66_LIGHT_SLEEP=OFF`, which only gates the CPU clock. The SDK's 60 s
+calibration repair runs from the power manager; its reference temperature is re-taken after
+`drv_rf_init()` (`src/od_om66_ble.c`), or the first repair detunes the RF PLL.
 
 ### Pins (SlideTag)
 
@@ -49,6 +50,18 @@ and GPIO5/6 (the ISP UART) are refused as config pins.
 The panel's lines are left unpulled at boot; every other pin is pulled up.
 
 ## Build
+
+SlideTag FE59 updates are enabled by default outside raw SPI bring-up. Community builds
+accept unsigned firmware. On unclaimed tags anyone nearby can install code. Claimed tags
+require sealed ENTER_DFU on the same live SEC2 link. No button is required. There is no
+automatic rollback. This port needs hardware validation.
+
+Use `-DOD_OM66_OTA_REVISION=1` (default) and increase it for each release. Package the
+community image with `python3 tools/om_ota.py pack build/opendisplay_om6626.bin update.zip`.
+For a signed-only receiver configure a separate build with
+`-DOD_OM66_OTA_PUBLIC_KEY=/absolute/path/publisher.bin` (65-byte uncompressed P-256 point).
+Package with `python3 tools/om_ota.py sign private.pem build/opendisplay_om6626.bin update.zip`.
+Keep the private key offline. Disable OTA with `-DOD_OM66_OTA=OFF`.
 
 ```bash
 OM6626_SDK_DIR=/path/to/freeink/sdk ARM_GCC_DIR=/path/to/arm-gcc targets/onmicro-om6626/build.sh
@@ -116,9 +129,7 @@ The SDK-facing files are covered only by the target build and the bench.
 
 ## Not done
 
-- Sleep (above).
-- Install from the stock firmware over its OTA, and a self-updater: today a tag is flashed over
-  the UART bootloader.
+- Initial install from stock over BLE. For now use UART for the first installation.
 - Other OM6626 boards; the SlideTag's accelerometer (I2C on GPIO21/22).
 - Entering claim mode with the button hold is wired but not yet exercised on a tag.
 
