@@ -44,7 +44,8 @@
     "paperlesspaper-openpaper-7": 42,
     "paperlesspaper-openpaper-l": 43,
     "heltec-wireless-paper": 44,
-    "esp32c6-pico-epaper-42": 45
+    "esp32c6-pico-epaper-42": 45,
+    "kodak-slidetag": 46
   },
   "displays": {
     "ep154-200x200": 1,
@@ -102,7 +103,8 @@
     "tlsr-ep35y-184x384": 53,
     "ep293-128x296": 54,
     "ep579yr-792x272": 55,
-    "solum-r23-01-bwy-168x384": 56
+    "solum-r23-01-bwy-168x384": 56,
+    "slidetag-ep154-spectra-240x240": 57
   },
   "power": {
     "usb": 1,

@@ -953,6 +953,53 @@ panels:
         - "@delay 20"           # BUSY is not low yet the moment DRF ends; the legacy firmware waits 1 ms first
         - "@busy"
 
+  # The Kodak SlideTag's 1.54" Spectra 6 panel (FPC HINK-TD154A13-A1), 240 x 240, as the
+  # SlideTag's stock firmware (EH_QD_XT_T015D004_6_V5.0.0_R30) drives it. The controller answers
+  # command 70 with ID 0C 84 03 00 (read on the tag); for that ID the stock init is the five
+  # commands below and nothing else: the panel's settings come from its OTP, so there is no PSR,
+  # power or resolution setup. The frame is one 4 bpp plane after DTM (first pixel in the high
+  # nibble; Spectra 6 codes, 0 black, 1 white). PON, DRF and POF each wait for BUSY, with the
+  # stock 10 ms pauses around DRF, then deep sleep. Other controller IDs take only E9 01 in the
+  # stock firmware; this entry is for the 0C 84 variant.
+  - id: 0xF003
+    status: provisional
+    name: EP154_SPECTRA6_240x240
+    controller: "ID 0C 84 03 00"
+    geometry: { width: 240, height: 240 }
+    colour:
+      scheme: SPECTRA6        # OD_COLOR_SCHEME 4
+      plane_format: 4bpp      # first pixel in the high nibble
+    busy:
+      usable: true
+      idle_level: 1
+      timeout_ms: 50000       # the stock firmware's BUSY cap
+    lut:
+      supported: false
+    sleep_sequence:
+      - "02 00"               # POF
+      - "@busy"
+      - "07 A5"               # deep sleep
+    modes:
+      - name: full
+        init: full
+        passes: 1
+    init_sequences:
+      full:
+        - "FF A5"
+        - "AE 10"
+        - "31 1C"
+        - "FF E3"
+        - "E9 01"
+        - "@busy"
+        - "10"                  # DTM
+        - "@image"
+        - "04"                  # PON
+        - "@busy"
+        - "@delay 10"
+        - "12 00"               # DRF
+        - "@delay 10"
+        - "@busy"
+
 native_controllers:
 
   # Native modes (0xAE, no sequence, lut_slot[0] = waveform of the ED103TC2's waveform file).
