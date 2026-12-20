@@ -2210,6 +2210,51 @@ target_sources(od_tlsr_spake2_test PRIVATE tlsr_spake2_test.c)
 target_link_libraries(od_tlsr_spake2_test PRIVATE od_spake2_soft_ref)
 target_sources(od_tlsr_spake2_vectors_test PRIVATE spake2_test.c)
 
+# ---- targets/onmicro-om6626: its plain-C modules, over a simulated flash ----
+set(OD_OM66_SRC ${CMAKE_CURRENT_LIST_DIR}/../../targets/onmicro-om6626/src)
+add_library(od_fake_om66_flash STATIC fake_om66/fake_om66_flash.c)
+target_include_directories(od_fake_om66_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC})
+target_link_libraries(od_fake_om66_flash PUBLIC od_shared)
+
+# om66_store: power cut at every erase/program of a write, an erase and a purge; the write guard
+# keeps the factory regions and the app slot out of reach.
+add_executable(od_om66_store_test om66_store_test.c od_log_test_stub.c)
+target_link_libraries(od_om66_store_test od_fake_om66_flash)
+add_test(NAME om66_store COMMAND od_om66_store_test)
+
+# om66_pins: SWD, BOOT and the ISP UART are never config pins.
+add_executable(od_om66_pins_test om66_pins_test.c)
+target_include_directories(od_om66_pins_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_pins COMMAND od_om66_pins_test)
+
+# om66_mac: the factory address from the stock CONF records.
+add_executable(od_om66_mac_test om66_mac_test.c)
+target_include_directories(od_om66_mac_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_mac COMMAND od_om66_mac_test)
+
+# om66_cpft: the ADC calibration read from the factory CPFT sector.
+add_executable(od_om66_cpft_test om66_cpft_test.c)
+target_include_directories(od_om66_cpft_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_cpft COMMAND od_om66_cpft_test)
+
+# om66_tone: the buzzer's timer arithmetic and the pins that reach a TIMER0 output.
+add_executable(od_om66_tone_test om66_tone_test.c)
+target_include_directories(od_om66_tone_test PRIVATE ${OD_OM66_SRC})
+add_test(NAME om66_tone COMMAND od_om66_tone_test)
+
+# om66_crypto: CCM, CMAC and the ECDH key lifecycle over a reference backend (AES from aes128.c,
+# P-256 from OpenSSL), and the shared buffer contract.
+add_library(od_om66_crypto_ref STATIC fake_om66/om66_crypto_ref.c aes128.c
+    ${OD_OM66_SRC}/od_om66_crypto.c)
+target_include_directories(od_om66_crypto_ref PUBLIC ${OD_OM66_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(od_om66_crypto_ref PUBLIC od_shared OpenSSL::Crypto)
+add_executable(od_om66_crypto_test om66_crypto_test.c od_log_test_stub.c nvs_empty_test_stub.c)
+target_link_libraries(od_om66_crypto_test od_om66_crypto_ref)
+add_test(NAME om66_crypto COMMAND od_om66_crypto_test)
+add_executable(od_crypto_contract_om66 crypto_hal_contract_test.c od_log_test_stub.c nvs_empty_test_stub.c)
+target_link_libraries(od_crypto_contract_om66 od_om66_crypto_ref)
+add_test(NAME crypto_hal_contract_om66 COMMAND od_crypto_contract_om66)
+
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------

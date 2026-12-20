@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
+  "drive_presets_json_sha256": "0f666be34137bc70c8e46fd7ee3d7eeeba2bbee118c2c5114092364b47bbb10b",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62",
+  "panels_yaml_sha256": "af5cfa3e189b1093e70182aabc0d2f3ee4e79979aba5081b1f104b5ad3249877",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
@@ -34,6 +34,11 @@
    "class": "telink",
    "config_cap": 4096,
    "firmware": "Firmware_Unified telink-tlsr"
+  },
+  "om6626": {
+   "class": "om6626",
+   "config_cap": 4096,
+   "firmware": "Firmware_Unified onmicro-om6626"
   },
   "nrf52811": {
    "class": "nrf52811",
@@ -5493,6 +5498,99 @@
     "bytes": 2788,
     "with_options": 3146
    }
+  },
+  {
+   "id": "kodak-slidetag",
+   "index": 46,
+   "name": "Kodak SlideTag (OnMicro OM6626B, provisional)",
+   "target": "om6626",
+   "drive_class": "om6626",
+   "config_cap": 4096,
+   "connector_pins": [
+    2101
+   ],
+   "supports_encryption": true,
+   "defaults": {},
+   "install": {
+    "type": "om6626_isp"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 0,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 0,
+     "board_type": 0,
+     "board_revision": 0
+    },
+    "display": {
+     "reset_pin": 17,
+     "busy_pin": 16,
+     "dc_pin": 9,
+     "cs_pin": 10,
+     "data_pin": 18,
+     "clk_pin": 19,
+     "transmission_modes": 19
+    },
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 11,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 0
+     }
+    ],
+    "buzzer": [
+     {
+      "instance_number": 0,
+      "drive_pin": 7,
+      "enable_pin": 255,
+      "flags": 0,
+      "duty_percent": 0
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "00000100ff0000000000000000000000000000000000"
+    },
+    {
+     "id": 2,
+     "body_hex": "00000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001010bffffffffffffff01010100000000000000000000000000000000"
+    },
+    {
+     "id": 41,
+     "body_hex": "0007ff0000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "slidetag-ep154-spectra-240x240"
+   ],
+   "largest_config": {
+    "display": "slidetag-ep154-spectra-240x240",
+    "bytes": 597,
+    "with_options": 793
+   }
   }
  ],
  "displays": [
@@ -10634,6 +10732,45 @@
     }
    },
    "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF001",
+     "panel_ic_type": 61441,
+     "name": "EP20YR_200x152",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000"
+      },
+      {
+       "id": 176,
+       "number": 176,
+       "body_hex": "0000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6e00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000b0b02a000000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01",
+     "drive_bytes": 185
+    },
     "telink": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF001",
@@ -10698,6 +10835,40 @@
     }
    },
    "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF002",
+     "panel_ic_type": 61442,
+     "name": "EP35Y_184x384",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea000000010203010701020207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000001f0001040005900103008f0f025097011000030113000301120005140000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b1140000010160ea000000010203010701020207a5000000ae4400000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000001f0001040005900103008f0f025097011000030113000301120005140000010000",
+     "drive_bytes": 96
+    },
     "telink": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF002",
@@ -11027,6 +11198,107 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "slidetag-ep154-spectra-240x240",
+   "index": 57,
+   "name": "1.54\" Spectra 6 (240×240), Kodak SlideTag",
+   "connector_pins": [
+    2101
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xF003",
+   "fields": {
+    "display": {
+     "pixel_width": 240,
+     "pixel_height": 240,
+     "active_width_mm": 27,
+     "active_height_mm": 27,
+     "partial_update_support": 0,
+     "color_scheme": 4,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF003",
+     "panel_ic_type": 61443,
+     "name": "EP154_SPECTRA6_240x240",
+     "status": "provisional",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010150c3000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000"
+      }
+     ],
+     "glass_reports": [
+      {
+       "board": "Kodak SlideTag (OnMicro OM6626B, PCB T015D004-V3.0), controller ID 0C 84 03 00",
+       "firmware": "om6626-dev 3.0",
+       "date": "2026-12-17",
+       "reporter": "g4bri3lDev",
+       "source": "branch feat/onmicro-om6626 (the OM6626 target PR)"
+      }
+     ],
+     "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
+     "drive_bytes": 108
+    },
+    "telink": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF003",
+     "panel_ic_type": 61443,
+     "name": "EP154_SPECTRA6_240x240",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010150c3000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
+     "drive_bytes": 108
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11304,5 +11576,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1079
+ "combinations": 1080
 }

@@ -1,0 +1,308 @@
+/* Board bring-up, the log UART, time and the hardware watchdog. */
+#include "od_om66_sdk.h"
+#include "od_om66_target.h"
+#include "od_om66_cpft.h"
+#include "od_om66_flash.h"
+#include "od_om66_mac.h"
+#include "od_om66_store.h"
+
+#include "od_hal_log.h"
+#include "od_hal_reset.h"
+#include "od_hal_time.h"
+
+#include <stdbool.h>
+#include <string.h>
+
+/* The log UART is the ROM ISP's: GPIO5 TX (the board's "PIO7_TX" pad), GPIO6 RX. */
+#define OD_OM66_LOG_PAD     5
+#define OD_OM66_LOG_BAUD    115200u
+#define OD_OM66_LOG_TMO_MS  100u
+/* The SlideTag's panel lines (the stock firmware's epd_gpio_init table). They are left as reset
+ * put them, not pulled: a pull on the panel's power-enable or reset line is a state the stock
+ * firmware never puts the panel in. */
+#define OD_OM66_PANEL_PIN_MASK ((1u << 9) | (1u << 10) | (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19))
+/* Long enough for a full-screen Spectra 6 refresh between two feeds of the main loop. */
+#define OD_OM66_WDT_MS      30000u
+
+static bool s_log_open;
+
+/* PMU USER_RETENTION, which survives every reset but a power-down: bit 0 is set while a boot
+ * screen renders, so a boot after a render that reset the chip can tell. */
+#define RETN_RENDERING 0x0001u
+static bool s_render_died;
+
+_Static_assert(sizeof(drv_adc_calib_t) == 6u, "CPFT eFuse-style block");
+_Static_assert(sizeof(drv_adc_flash_calib_t) == sizeof(((struct od_om66_adc_cal *)0)->flash), "CPFT table");
+_Static_assert(sizeof(drv_adc_flash_calib_ex_t) == sizeof(((struct od_om66_adc_cal *)0)->vbat), "CPFT VBAT");
+_Static_assert(sizeof(drv_adc_flash_calib_ex_2_t) == sizeof(((struct od_om66_adc_cal *)0)->ex2), "CPFT ex2");
+_Static_assert(sizeof(drv_adc_flash_calib_ex_3_t) == sizeof(((struct od_om66_adc_cal *)0)->ex3), "CPFT ex3");
+
+/* The ADC's factory gain and offset (od_om66_cpft.h). Without them it reads 0 on every channel,
+ * so battery and chip temperature stay 0 when the sector is missing. */
+static void adc_load_calibration(void)
+{
+    uint8_t raw[OD_OM66_CPFT_READ];
+    static struct od_om66_adc_cal cal;
+    drv_adc_cpft_calib_t p;
+
+    od_om66_flash_read(OD_OM66_CPFT_ADDR, raw, sizeof raw);
+    if (!od_om66_cpft_adc_cal(raw, sizeof raw, &cal)) {
+        return;
+    }
+    memset(&p, 0, sizeof p);
+    p.efuse = (const drv_adc_calib_t *)(const void *)cal.efuse;
+    p.flash = cal.has_flash ? (const drv_adc_flash_calib_t *)(const void *)cal.flash : NULL;
+    p.flash_ex = cal.has_vbat ? (const drv_adc_flash_calib_ex_t *)(const void *)cal.vbat : NULL;
+    p.flash_ex_2 = cal.has_ex2 ? (const drv_adc_flash_calib_ex_2_t *)(const void *)cal.ex2 : NULL;
+    p.flash_ex_3 = cal.has_ex3 ? (const drv_adc_flash_calib_ex_3_t *)(const void *)cal.ex3 : NULL;
+    (void)drv_adc_control(ADC_CONTROL_SET_PARAM, &p);
+}
+
+void od_om66_hal_boot(void)
+{
+    static const pin_config_t pins[] = {
+        {OD_OM66_LOG_PAD, {PINMUX_PAD5_UART1_TX_CFG}, PMU_PIN_MODE_PP, PMU_PIN_DRIVER_CURRENT_NORMAL},
+    };
+
+    s_render_died = (drv_pmu_retention_reg_get() & RETN_RENDERING) != 0u;
+    drv_pmu_retention_reg_set((uint16_t)(drv_pmu_retention_reg_get() & ~RETN_RENDERING));
+
+    drv_pmu_dcdc_enable(true);
+    drv_pmu_select_32k(PMU_32K_SEL_RC);
+    /* Unused pins held in a defined state, as the vendor EVB does; the panel lines excepted. */
+    drv_pmu_pin_mode_set(PMU_PIN_ALL_MASK & ~OD_OM66_PANEL_PIN_MASK, PMU_PIN_MODE_PU);
+    drv_pmu_pin_driven_current_set(PMU_PIN_ALL_MASK, PMU_PIN_DRIVER_CURRENT_NORMAL);
+    drv_pin_init(pins, sizeof(pins) / sizeof(pins[0]));
+    /* The panel and button pins are driven through the GPIO block's registers directly
+     * (od_om66_display.c), so its clock is enabled here, as drv_gpio_init would. */
+    (void)drv_gpio_control(OM_GPIO0, GPIO_CONTROL_CLK_ENABLE, NULL);
+
+    /* The cycle counter times od_hal_delay_us. */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CYCCNT = 0u;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+    adc_load_calibration();
+    drv_wdt_init(OD_OM66_WDT_MS);
+}
+
+void od_om66_feed_watchdog(void)
+{
+    drv_wdt_keep_alive();
+}
+
+/* ------------------------------------------------------------------------------- time --- */
+
+/* The PMU timer runs at 32768 Hz and wraps after about 36 h; the 64-bit sum below survives the
+ * wrap as long as it is read more often than that, which the main loop guarantees. */
+uint32_t od_hal_uptime_ms(void)
+{
+    static uint32_t last;
+    static uint64_t ticks;
+    uint32_t now;
+
+    OM_CRITICAL_BEGIN();
+    now = drv_pmu_timer_cnt_get();
+    ticks += (uint32_t)(now - last);
+    last = now;
+    OM_CRITICAL_END();
+    return (uint32_t)((ticks * 125u) >> 12);
+}
+
+void od_hal_delay_us(uint32_t us)
+{
+    const uint32_t start = DWT->CYCCNT;
+    const uint32_t cycles = us * (SystemCoreClock / 1000000u);
+
+    while ((uint32_t)(DWT->CYCCNT - start) < cycles) {
+    }
+}
+
+/* -------------------------------------------------------------------------------- log --- */
+
+void od_hal_log_open(void)
+{
+    usart_config_t cfg = {
+        .baudrate     = OD_OM66_LOG_BAUD,
+        .flow_control = USART_FLOW_CONTROL_NONE,
+        .data_bit     = USART_DATA_BIT_8,
+        .stop_bit     = USART_STOP_BIT_1,
+        .parity       = USART_PARITY_NONE,
+    };
+
+    if (!s_log_open) {
+        s_log_open = drv_usart_init(OM_USART1, &cfg) == OM_ERROR_OK;
+    }
+}
+
+bool od_hal_log_is_open(void)
+{
+    return s_log_open;
+}
+
+void od_hal_log_write(char *record, size_t len)
+{
+    if (s_log_open && len != 0u) {
+        (void)drv_usart_write(OM_USART1, (const uint8_t *)record, (uint16_t)len, OD_OM66_LOG_TMO_MS);
+    }
+}
+
+/* drv_usart_write returns once the last byte is in the shift register. */
+void od_hal_log_flush(void)
+{
+}
+
+/* No persistent cycle counter on this target yet: every boot logs as cycle 0. */
+uint32_t od_hal_log_cycle_count(void)
+{
+    return 0u;
+}
+
+void od_om66_render_mark(bool rendering)
+{
+    const uint16_t v = drv_pmu_retention_reg_get();
+
+    drv_pmu_retention_reg_set(rendering ? (uint16_t)(v | RETN_RENDERING)
+                                        : (uint16_t)(v & ~RETN_RENDERING));
+}
+
+bool od_om66_render_died(void)
+{
+    return s_render_died;
+}
+
+/* ------------------------------------------------------------------- battery, chip temp --- */
+
+#define ADC_TTL_MS 60000u
+/* The vendor conversion (drv_adc's temperature channel at gain 1/3, with the factory CPFT
+ * calibration) reads about 21 C low on the SlideTag: 1.8 C in a 23 C room, and it tracks a
+ * change correctly. A single-tag fit at one temperature, not a vendor figure: whether the offset
+ * holds for other OM6626 chips is unknown. */
+#define OD_OM66_TEMP_OFFSET_C 21.0f
+
+/* One conversion of `channel` through the SDK's calibrated read (VBAT in mV, temperature in
+ * tenths of a degree), with the settings the SDK's own calibration uses. */
+static bool adc_read(uint16_t channel, int16_t *out)
+{
+    const drv_adc_config_t cfg = {
+        .channel = channel,
+        .mode = ADC_MODE_SINGLE,
+        .gain = ADC_GAIN_1_3,
+        .sum_num = ADC_SUM_NUM_2,
+        .sampling_cycles = ADC_SAMPLING_CYCLES_128,
+    };
+
+    return drv_adc_init(&cfg) == OM_ERROR_OK && drv_adc_read(channel, out, 1u) == OM_ERROR_OK;
+}
+
+uint16_t od_om66_battery_mv(void)
+{
+    static uint16_t mv;
+    static uint32_t at;
+    static bool valid;
+    const uint32_t now = od_hal_uptime_ms();
+    int16_t v;
+
+    if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
+        mv = (adc_read(ADC_CH_VBAT, &v) && v > 0) ? (uint16_t)v : 0u;
+        at = now;
+        valid = true;
+    }
+    return mv;
+}
+
+float od_om66_chip_temperature_c(void)
+{
+    static float c;
+    static uint32_t at;
+    static bool valid;
+    const uint32_t now = od_hal_uptime_ms();
+    int16_t v;
+
+    if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
+        c = adc_read(ADC_CH_TEMPERATURE, &v) ? (float)v / 10.0f + OD_OM66_TEMP_OFFSET_C : 0.0f;
+        at = now;
+        valid = true;
+    }
+    return c;
+}
+
+/* ------------------------------------------------------------------------------ reset --- */
+
+/* The cause of this boot, read once. The claim gesture counts only boots a person caused, so a
+ * software reset (od_hal_reset_reboot sets the PMU's soft-reset flag through drv_pmu_cpu_reset)
+ * is checked first and cleared: the SDK's drv_pmu_reboot_reason() does not look at that flag
+ * and would report the reboot as a power-on. */
+uint32_t od_hal_reset_cause(void)
+{
+    static uint32_t s_cause;
+
+    if (s_cause != 0u) {
+        return s_cause;
+    }
+    if ((OM_PMU->SW_STATUS & PMU_SW_STATUS_REBOOT_FROM_SOFT_RESET_MASK) != 0u) {
+        REGW0(&OM_PMU->SW_STATUS, PMU_SW_STATUS_REBOOT_FROM_SOFT_RESET_MASK);
+        s_cause = OD_HAL_RESET_SOFTWARE;
+        return s_cause;
+    }
+    switch (drv_pmu_reboot_reason()) {
+    case PMU_REBOOT_FROM_POWER_ON:         s_cause = OD_HAL_RESET_POWER_ON;   break;
+    case PMU_REBOOT_FROM_WDT:              s_cause = OD_HAL_RESET_WATCHDOG;   break;
+    case PMU_REBOOT_FROM_IFLASH_LOW_V:     s_cause = OD_HAL_RESET_BROWNOUT;   break;
+    case PMU_REBOOT_FROM_ULTRA_DEEP_SLEEP: s_cause = OD_HAL_RESET_SLEEP_WAKE; break;
+    case PMU_REBOOT_FROM_USER:             s_cause = OD_HAL_RESET_SOFTWARE;   break;
+    default:                               s_cause = OD_HAL_RESET_OTHER;      break;
+    }
+    return s_cause;
+}
+
+/* No RAM is known to survive a reset here untouched by the ROM boot; the claim-mode record then
+ * simply does not continue across a planned reboot (od_hal_reset.h permits this). */
+bool od_hal_retained_read(uint8_t buf[OD_HAL_RETAINED_LEN])
+{
+    (void)buf;
+    return false;
+}
+
+bool od_hal_retained_write(const uint8_t buf[OD_HAL_RETAINED_LEN])
+{
+    (void)buf;
+    return false;
+}
+
+void od_hal_retained_clear(void)
+{
+}
+
+void od_hal_reset_reboot(void)
+{
+    drv_pmu_cpu_reset();
+    for (;;) {
+    }
+}
+
+/* -------------------------------------------------------------------------------- MAC --- */
+
+/* Worked out once per boot and kept: the BLE address, the SEC2 UID and the boot screen must
+ * agree even when a fallback address could not be saved. */
+void od_om66_mac(uint8_t mac[6])
+{
+    static uint8_t s_mac[6];
+    static bool s_have;
+    static uint8_t conf[OD_OM66_SECTOR];
+    uint32_t r;
+
+    if (!s_have) {
+        od_om66_flash_read(OD_OM66_CONF_ADDR, conf, sizeof conf);
+        if (!od_om66_mac_from_conf(conf, sizeof conf, s_mac) && !od_om66_store_mac_read(s_mac)) {
+            r = drv_rng_get();
+            memcpy(s_mac, &r, 4u);
+            r = drv_rng_get();
+            s_mac[4] = (uint8_t)r;
+            s_mac[5] = (uint8_t)((r >> 8) | 0xC0u); /* random static: the two top bits set */
+            (void)od_om66_store_mac_write(s_mac);
+        }
+        s_have = true;
+    }
+    memcpy(mac, s_mac, sizeof s_mac);
+}
