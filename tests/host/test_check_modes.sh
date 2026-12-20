@@ -4,6 +4,15 @@ set -eu
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# CTest supplies the configured tree. Check the real selection before stubbing tools.
+if [[ $# -gt 0 ]]; then
+    ctest --test-dir "$1" -N -L '^compiler_independent$' > "$tmp/scripts"
+    for test in build_id_script check_modes ble_claim_invalid_option ble_claim_empty_sysbuild_option \
+                ble_claim_empty_global_sysbuild_option esp32_store_profile esp32_sdkconfig; do
+        grep -q ": $test$" "$tmp/scripts" || { echo "$test must run once"; exit 1; }
+    done
+fi
+
 mkdir "$tmp/tools"
 cp "$repo/tools/check-fuzz.sh" "$tmp/tools/"
 # Run only the requested fixture, keeping check()'s pass/fail accounting intact.
