@@ -57,6 +57,25 @@ for option in --targets --esp32 --nordic --silabs --telink --om6626; do
     expect 64 "$option" --host-only
 done
 
+# Fail early enough that the final 40 lines contain only passing tests and the summary.
+mkdir "$tmp/ctest"
+{
+    echo 'add_test(omitted /bin/false)'
+    echo 'set_tests_properties(omitted PROPERTIES SKIP_RETURN_CODE 1)'
+    echo 'add_test(early "bash" "-c" "echo early-assertion; seq 1 500; exit 1")'
+    for i in {1..30}; do echo "add_test(pass_$i /bin/true)"; done
+} > "$tmp/ctest/CTestTestfile.cmake"
+(
+    REPO="$tmp"
+    source <(sed -n '/^PASS=0;/,/^selected()/p' "$repo/tools/check.sh")
+    check "host suite (gcc)" ctest --test-dir "$tmp/ctest" --output-on-failure
+    [[ "$FAIL" == 1 ]]
+) > "$tmp/failure"
+if grep -q 'Test .*: omitted' "$tmp/failure"; then exit 1; fi
+grep -qx 'early-assertion' "$tmp/failure"
+grep -q 'The following tests FAILED:' "$tmp/failure"
+[[ $(wc -l < "$tmp/failure") -lt 140 ]]
+
 # Missing PyYAML must still count as a host skip.
 ln -sf /bin/false "$tmp/tools/python3"
 expect 2 --host-only

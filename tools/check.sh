@@ -87,6 +87,19 @@ check() {
     else
         bad "$name"
         echo "--- output ($log) ---"
+        # CTest prints a failure's details before the next test. Keep early failures
+        # visible alongside the summary, with a shared budget for noisy test output.
+        if [[ "$name" == "host suite ("* ]]; then
+            awk -v end="$(wc -l < "$log")" '
+                NR > end - 40 { exit }
+                /^[[:space:]]*Start +[0-9]+:/ { failed = 0 }
+                /^[[:space:]]*[0-9]+\/[0-9]+ Test +#[0-9]+:/ { failed = /\*\*\*/ && !/\*\*\*Skipped/ }
+                failed {
+                    if (++shown > 80) { print "... CTest failure output truncated"; exit }
+                    print substr($0, 1, 1024)
+                }
+            ' "$log"
+        fi
         tail -40 "$log"
     fi
 }
