@@ -126,7 +126,7 @@ For BLE claim and SEC_AUTH, accept one complete value from the public BLE driver
 | Claim including installation | 101 | 97 | 104 |
 | Ordinary SEC_AUTH including recovery | 86 | 85 | 89 |
 
-These include the application header. Verify the actual platform capacity and subscription before admission. Use [R13 framing and buffer rules](BLE_CLAIM_SEC2_SPEC.md#complete-successful-path). These minima say nothing about the size of other application commands.
+These include the application header. The display verifies its connection limits and the subscription before admission and refuses a link below them. A host enables notifications first and need not know its limits. Use [R13 framing and buffer rules](BLE_CLAIM_SEC2_SPEC.md#complete-successful-path). These minima say nothing about the size of other application commands.
 
 ### 3.4 Refusals
 
