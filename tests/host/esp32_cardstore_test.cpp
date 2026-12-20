@@ -2597,14 +2597,30 @@ void ordered_mixed()
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
 
+    // An action-only save preserves the reported image and the next position.
+    const auto proof = cached(socket_binding()).proof;
+    displayReloadStore();
+    od_slideshow_status_t status = {};
+    assert(od_slideshow_sources_app_snapshot(&status) == 0u);
+    assert(status.glass.proof == proof && status.glass.ref.store_id == socket_id && status.glass.ref.slot == 3u);
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    assert(on_glass(socket_id, 3u));
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+
     // A config reload that changes the socket retires the card; the next poll qualifies it again.
     od_store_qualified_esp_reload(nullptr);
     displayReloadStore();
+    assert(!glass_known());
     assert(cached(socket_binding()).proof == 0u);
     now_ms += 1000u;
     od_store_qualified_esp_poll(now_ms);
     assert(cached(socket_binding()).proof != 0u);
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    globalConfig.displays[0].pixel_width *= 2u;
+    displayReloadStore();
+    assert(!glass_known());
 }
 
 // One SHUFFLE round shows each image of both stores once, and the next round never starts with
