@@ -139,6 +139,26 @@ void od_om66_button_poll(void)
     }
 }
 
+uint32_t od_om66_button_pin_mask(void)
+{
+    uint32_t mask = 0u;
+
+    for (uint8_t i = 0; i < s_count; i++) {
+        mask |= 1u << s_btn[i].pin;
+    }
+    return mask;
+}
+
+bool od_om66_button_any_pressed(void)
+{
+    for (uint8_t i = 0; i < s_count; i++) {
+        if (s_btn[i].pressed) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const uint8_t *od_om66_button_dynamic(void)
 {
     return s_count != 0u ? s_dynamic : NULL;

@@ -6,6 +6,10 @@
 #include "od_om66_sdk.h"
 
 #include "od_om66_ble.h"
+#ifdef OD_OM66_OTA
+#include "ota/service.h"
+#include "od_hal_time.h"
+#endif
 #include "od_om66_layout.h"
 #include "od_om66_target.h"
 
@@ -27,6 +31,7 @@
 #include "ob_config.h"
 #include "omble.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #define OD_BLE_MTU            247u
@@ -126,7 +131,7 @@ static void build_adv(void)
 
     memset(&in, 0, sizeof in);
     in.dynamic = od_om66_button_dynamic();
-    in.battery_10mv = od_advert_battery_10mv_from_mv(od_om66_battery_mv());
+    in.battery_10mv = od_advert_battery_10mv_from_mv(od_om66_battery_mv_slow());
     in.chip_temperature_c = od_om66_chip_temperature_c();
     in.loop_counter = s.msd_counter;
     in.reboot_flag = s.reboot_flag;
@@ -233,6 +238,9 @@ static void adv_cadence(uint32_t now)
  * od_core_reset. */
 static void teardown(void)
 {
+#ifdef OD_OM66_OTA
+    om_ota_reset();
+#endif
     od_core_reset();
     od_om66_cmd_reset();
     s.rx_head = 0u;
@@ -284,6 +292,9 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
 
     case OB_GAP_EVT_DISCONNECTED:
         od_log_info("BLE disconnected, reason 0x%02x", (unsigned)evt->gap.disconnected.reason);
+#ifdef OD_OM66_OTA
+        om_ota_reset();
+#endif
         s.conn = NO_CONN;
         s.closed_pending = true;
         s.notify_on = false;
@@ -309,9 +320,15 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         if (evt->gatt.conn_idx != s.conn) {
             break;
         }
+#ifdef OD_OM66_OTA
+        if (om_ota_write(w->att_hdl, w->data, w->len)) break;
+#endif
         if (w->att_hdl == (uint16_t)(s.first_handle + 1u + ATT_CCCD) && w->len >= 1u) {
             s.notify_on = (w->data[0] & 0x01u) != 0u;
         } else if (w->att_hdl == value_handle()) {
+#ifdef OD_OM66_OTA
+            if (om_ota_active()) break;
+#endif
             queue_write(w->data, w->len);
         }
         break;
@@ -403,6 +420,10 @@ static void drain_rx(void)
         }
         rp.origin = OD_ORIGIN_BLE;
         rp.tag = s.epoch;
+#ifdef OD_OM66_OTA
+        /* A new command (including a replacement HELLO) cancels any unused unlock. */
+        if (om_ota_armed()) om_ota_reset();
+#endif
         outcome = od_dispatch_frame(&rp, od_span_make(s.rx[s.rx_head], s.rx_len[s.rx_head]));
         od_core_frame_done(&rp, outcome);
         if (outcome == OD_FRAME_DEFERRED) {
@@ -440,6 +461,25 @@ static void watch_holds(uint32_t now)
 
 /* ---- init and loop ---- */
 
+/* The SDK's calibration repair (drv_calib_repair.c) re-reads the chip temperature every 60 s
+ * from its sleep checker and compares it with a reference taken inside drv_rf_init(). On the
+ * SlideTag that reference reads about 21 C above every later conversion, so the first repair
+ * sees a 20 C drop: it recalibrates the top clock and moves the RF PLL to its cold setting, and
+ * connections fail from then on while advertising carries on. The reference is taken again here
+ * with the read the repair itself uses, and the RF calibration that records the PLL's start
+ * temperature is run again on it. */
+static void rf_rebase_temperature(void)
+{
+    const int16_t was = drv_calib_repair_env.rf_repair_temperature;
+    const int16_t t = (int16_t)(intptr_t)drv_adc_control(ADC_CONTROL_READ_TEMPERATURE, NULL);
+
+    drv_calib_repair_env.temperature = t;
+    drv_calib_repair_env.rc_repair_temperature = t;
+    drv_calib_repair_env.rf_repair_temperature = t;
+    drv_calib_rf();
+    od_log_info("rf: calibration reference %d C (drv_rf_init read %d C)", (int)t, (int)was);
+}
+
 bool od_om66_ble_init(const uint8_t mac[6])
 {
     struct ob_stack_param param = {
@@ -453,6 +493,7 @@ bool od_om66_ble_init(const uint8_t mac[6])
 
     memcpy(s.mac, mac, sizeof s.mac);
     drv_rf_init();
+    rf_rebase_temperature();
     evt_init();
     evt_timer_init();
     /* The ROM stack's own settings store writes flash directly, past od_om66_flash's guard,
@@ -463,6 +504,9 @@ bool od_om66_ble_init(const uint8_t mac[6])
     if (omble_init(&param) != OB_ERROR_NO_ERR ||
         ob_gap_addr_set(OB_ADV_ADDR_TYPE_PUBLIC, s.mac) != OB_ERROR_NO_ERR ||
         ob_gatts_add_service(&s_service, &s.first_handle) != OB_ERROR_NO_ERR ||
+#ifdef OD_OM66_OTA
+        !om_ota_init() ||
+#endif
         ob_event_callback_reg(ble_event) != OB_ERROR_NO_ERR) {
         return false;
     }
@@ -485,6 +529,9 @@ void od_om66_ble_loop(uint32_t now_ms)
     if (s.conn != NO_CONN) {
         watch_holds(now_ms);
     }
+#ifdef OD_OM66_OTA
+    om_ota_loop(s.conn, s.epoch, od_hal_uptime_ms());
+#endif
 }
 
 bool od_om66_ble_idle(void)
