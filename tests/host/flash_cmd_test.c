@@ -266,6 +266,9 @@ static void test_claim_writes(void)
     const uint8_t auth[86] = {0, CMD_SEC_AUTH, OD_SEC2_AUTH_HELLO, 0x80, 2, 86};
     uint32_t tag = od_pipe_conn_gen();
 
+    CASE("the first connection after boot carries a live, non-zero tag");
+    CHECK(tag != 0u);
+
     CASE("each driver value reaches the queue intact on the current generation");
     CHECK(!opendisplay_pipe_on_write(auth, sizeof auth, tag + 1));
     CHECK(opendisplay_pipe_on_write(claim, sizeof claim, tag));
