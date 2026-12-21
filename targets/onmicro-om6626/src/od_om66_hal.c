@@ -86,6 +86,71 @@ void od_om66_hal_boot(void)
     drv_wdt_init(OD_OM66_WDT_MS);
 }
 
+/* ---- board idle states (SlideTag T015D004): what the firmware does not use must not draw ---- */
+
+static void idle_out(uint8_t pin, bool high)
+{
+    const pin_config_t cfg[] = {
+        { pin, { PINMUX_GPIO_MODE_CFG }, PMU_PIN_MODE_PP, PMU_PIN_DRIVER_CURRENT_NORMAL },
+    };
+
+    drv_pin_init(cfg, 1u);
+    (&OM_GPIO0->MASK_0_7[0] + (uint32_t)(pin >> 3) * 0x100u)[1u << (pin & 7u)] = high ? ~0u : 0u;
+    OM_GPIO0->OUTENSET = 1u << pin;
+}
+
+static void idle_in(uint8_t pin, pmu_pin_mode_t pull)
+{
+    const pin_config_t cfg[] = {
+        { pin, { PINMUX_GPIO_MODE_CFG }, pull, PMU_PIN_DRIVER_CURRENT_NORMAL },
+    };
+
+    OM_GPIO0->OUTENCLR = 1u << pin;
+    drv_pin_init(cfg, 1u);
+}
+
+/* The external 1 MiB SPI flash (CS 2, SCK 3, MOSI 1, MISO 0) is not used by this firmware. It
+ * powers up in standby; B9 puts it into deep power-down, as the stock firmware does. The bus
+ * is then parked: CS high, clock and data low, the released MISO held by a pull-down. */
+static void ext_flash_power_down(void)
+{
+    uint8_t cmd = 0xB9u;
+
+    idle_out(2u, true);
+    idle_out(3u, false);
+    idle_out(1u, false);
+    idle_in(0u, PMU_PIN_MODE_PD);
+    od_hal_delay_us(200u);
+    idle_out(2u, false);
+    for (unsigned i = 0u; i < 8u; ++i, cmd = (uint8_t)(cmd << 1)) {
+        idle_out(1u, (cmd & 0x80u) != 0u);
+        od_hal_delay_us(2u);
+        idle_out(3u, true);
+        od_hal_delay_us(2u);
+        idle_out(3u, false);
+    }
+    idle_out(2u, true);
+    idle_out(1u, false);
+}
+
+/* After od_om66_hal_boot. Buzzer driver off, LEDs off (active low), the four pads of unknown
+ * wiring as plain pulled-up GPIO inputs (their reset pinmux is not GPIO, and that alone cost
+ * about 190 uA on the bench), external flash asleep. */
+void od_om66_board_idle(void)
+{
+    static const uint8_t unknown[] = { 8u, 14u, 15u, 20u };
+
+    idle_out(7u, false);
+    idle_out(12u, true);
+    idle_out(24u, true);
+    idle_out(25u, true);
+    for (unsigned i = 0u; i < sizeof unknown; ++i) {
+        idle_in(unknown[i], PMU_PIN_MODE_PU);
+    }
+    ext_flash_power_down();
+}
+
+
 void od_om66_feed_watchdog(void)
 {
     drv_wdt_keep_alive();
@@ -192,10 +257,24 @@ static bool adc_read(uint16_t channel, int16_t *out)
         .sampling_cycles = ADC_SAMPLING_CYCLES_128,
     };
 
-    return drv_adc_init(&cfg) == OM_ERROR_OK && drv_adc_read(channel, out, 1u) == OM_ERROR_OK;
+    bool ok;
+
+    ok = drv_adc_init(&cfg) == OM_ERROR_OK;
+    ok = ok && drv_adc_read(channel, out, 1u) == OM_ERROR_OK;
+    /* Back into reset with its analog clock off, as the SDK's own temperature read leaves it.
+     * Left enabled, the converter is found "in use" by the SDK's 60 s calibration read, which
+     * then saves and restores its registers around a sleep; the next conversion here never
+     * finished (a hang until the watchdog, seen 60 s after the last battery read). */
+    (void)drv_adc_control(ADC_CONTROL_DISABLE_CLOCK, NULL);
+    return ok;
 }
 
-uint16_t od_om66_battery_mv(void)
+#ifdef OD_OM66_OTA
+#define VBAT_TTL_MS 250u
+#else
+#define VBAT_TTL_MS ADC_TTL_MS
+#endif
+static uint16_t battery_mv_within(uint32_t ttl_ms)
 {
     static uint16_t mv;
     static uint32_t at;
@@ -203,12 +282,25 @@ uint16_t od_om66_battery_mv(void)
     const uint32_t now = od_hal_uptime_ms();
     int16_t v;
 
-    if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
+    if (!valid || (uint32_t)(now - at) >= ttl_ms) {
         mv = (adc_read(ADC_CH_VBAT, &v) && v > 0) ? (uint16_t)v : 0u;
         at = now;
         valid = true;
     }
     return mv;
+}
+
+uint16_t od_om66_battery_mv(void)
+{
+    return battery_mv_within(VBAT_TTL_MS);
+}
+
+/* For the advertisement, rebuilt every 10 s: a conversion keeps the chip awake for about 12 ms,
+ * so the advertised value is at most ADC_TTL_MS old, like the temperature. The flash and OTA
+ * supply guards keep using od_om66_battery_mv(). */
+uint16_t od_om66_battery_mv_slow(void)
+{
+    return battery_mv_within(ADC_TTL_MS);
 }
 
 float od_om66_chip_temperature_c(void)

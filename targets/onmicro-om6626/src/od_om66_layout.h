@@ -2,13 +2,13 @@
  * CPU reads at 0x00400000 + offset).
  *
  *   0x00000 +---------------------+
- *           | OPT, MBR, MBR copy, |  the ROM's and the factory's: never written
+ *           | OPT, MBR, MBR copy, |  OTA may publish the MBR pair only
  *           | CPFT calibration    |
  *   0x04000 +---------------------+
- *           | app slot            |  OD_OM66_APP_MAX; written only by the ISP flasher
+ *           | app slot            |  OD_OM66_APP_MAX; installed by UART or ROM copy
  *   0x55000 +---------------------+
- *           | (free: staging for  |
- *           |  a later update)    |
+ *           | (OTA staging starts |
+ *           |  at 0x7A000)        |
  *   0xEE000 +---------------------+
  *           | ROM stack NVDS      |  3 x 4 KB, the BLE stack's own settings store; the ROM
  *           |                     |  writes it directly, so it never points at stock's
