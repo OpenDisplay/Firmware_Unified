@@ -16,6 +16,7 @@
 #include "od_claim_mode.h"
 #include "od_config_tlv.h"
 #include "od_hal_crypto.h"
+#include "od_log.h"
 #include "od_sec2.h"
 #include "od_slideshow.h"
 #include "od_slideshow_sources.h"
@@ -28,6 +29,20 @@
 #include "od_xfer_app.h"
 
 int fake_irq_depth;
+
+/* flash_cmd_nordic exercises the pipe half of the callback. */
+#define ARG_UNUSED(arg) ((void)(arg))
+static struct bt_conn *s_conn;
+static uint32_t s_link_closes;
+static volatile uint8_t s_adv_txp_pending;
+static void bt_conn_unref(struct bt_conn *conn) { (void)conn; }
+static void od_health_app_link_closed(void) {}
+static void opendisplay_cs_on_disconnected(struct bt_conn *conn) { (void)conn; }
+static unsigned pipe_closes;
+static void opendisplay_pipe_on_connection_closed(void) { ++pipe_closes; }
+static void od_adv_app_boost(void) {}
+static void opendisplay_idle_wake(void) {}
+#include "nordic_disconnect.inc"
 
 /* ---- the od_records partition: the slideshow preference ---------------------------------- */
 
@@ -156,6 +171,7 @@ static uint8_t drawn[FRAME];
 static unsigned draws;
 static unsigned refreshes;
 static bool draw_fails;
+static bool disconnect_on_read;
 static bool xfer_busy;
 static bool raw_open;
 static bool claim_active;
@@ -258,6 +274,13 @@ bool opendisplay_display_draw_staged(uint32_t len)
         const uint32_t n = len - off < 1024u ? len - off : 1024u;
         if (!od_store_nordic_staged_read(off, drawn + off, n)) {
             return false;
+        }
+        if (disconnect_on_read) {
+            disconnect_on_read = false;
+            od_store_display_identity_t glass;
+            CHECK(!od_store_display_glass(&glass) && od_carrier_nor_lend());
+            disconnected(NULL, 19u);
+            CHECK(od_carrier_nor_lend());
         }
     }
     if (!od_store_nordic_staged_verified() || draw_fails) {
@@ -847,6 +870,17 @@ static void ble_interaction(void)
     od_slideshow_preference_t p = { .mode = OD_SLIDESHOW_MODE_ORDERED, .count = 2u,
                                     .ids = { OD_STORE_NORDIC_CARRIER_ID,
                                              OD_STORE_NORDIC_MODULE_ID } };
+
+    CASE("a BLE disconnect between U5 reads preserves the draw and its glass identity");
+    setup();
+    order(OD_STORE_NORDIC_CARRIER_ID, 0u, 1u);
+    disconnect_on_read = true;
+    CHECK(fire(1u) == U0);
+    CHECK(pipe_closes == 1u);
+    od_store_display_identity_t glass;
+    CHECK(od_store_display_glass(&glass) && glass.ref.store_id == OD_STORE_NORDIC_CARRIER_ID &&
+          glass.ref.slot == 0u && glass.digest == od_imgstore_crc32(0u, drawn, FRAME));
+    CHECK(od_carrier_nor_state() == OD_CARRIER_NOR_CLOSED && isolated());
 
     CASE("a FIRE held while a draw is queued runs after it");
     setup();
