@@ -294,7 +294,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
         return OD_FRAME_STALE_TAG;
     }
 
-    if (od_txq_auth_pending() || (cmd == CMD_SEC_AUTH && od_txq_depth()))
+    if (!od_sec2_dispatch_ready(rp, cmd) || od_txq_auth_pending() || (cmd == CMD_SEC_AUTH && od_txq_depth()))
         return OD_FRAME_DEFERRED;
 
     if (cmd == CMD_SEC_CLAIM || cmd == CMD_BLE_CLAIM) {

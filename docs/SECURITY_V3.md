@@ -117,14 +117,15 @@ The authentication transcript prefix is `OD2/auth` (8 bytes). Keep all existing 
 | SEC_KEY 0x0057 | Sealed rotation and release, § 11 |
 | BLE claim | Distinct opcode and subcommands assigned under R13. No automatic fallback. |
 
-### 3.3 One complete value per message
+### 3.3 BLE handshake framing
 
-For BLE claim and SEC_AUTH, accept one complete value from the public BLE driver regardless of ATT write type. The frame is `[00][cmd_lo][sub][80][body]` in hexadecimal. Require the fixed fourth byte and exact body length. The driver handles transport fragmentation. Never dispatch raw Prepare chunks or reassemble separate application writes. Each successful exchange returns a single application notification. A transport acknowledgment alone cannot establish success.
+Whole mode uses `[00][cmd_lo][sub][80][body]` in hexadecimal. Ordinary login and recovery negotiate the frame size in HELLO. Claim and installation require whole values. Only complete messages advance the handshake.
 
 | Exchange | Maximum write bytes | Maximum notify bytes | Minimum ATT MTU |
 |---|---:|---:|---:|
-| Claim including installation | 101 | 97 | 104 |
-| Ordinary SEC_AUTH including recovery | 86 | 85 | 89 |
+| Compact login or recovery | 20 | 20 | 23 |
+| Whole claim including installation | 101 | 97 | 104 |
+| Whole SEC_AUTH including recovery | 86 | 85 | 89 |
 
 These include the application header. The display verifies its connection limits and the subscription before admission and refuses a link below them. A host enables notifications first and need not know its limits. Use [R13 framing and buffer rules](BLE_CLAIM_SEC2_SPEC.md#complete-successful-path). These minima say nothing about the size of other application commands.
 
@@ -562,7 +563,7 @@ Use one [180-second deadline](BLE_CLAIM_SEC2_SPEC.md#single-claim-deadline) on e
 
 ### 8.7 Admission and rate limits
 
-Apply the [R13 admission and cooldown policy](BLE_CLAIM_SEC2_SPEC.md#limits-outside-the-claim-timer) independently of the ordinary SEC_AUTH ring. Count ordinary well-formed HELLOs including BUSY and failed authentication proofs. Refuse when ten counted events remain in the rolling 60,000 ms window. RATE_LIMITED precedes BUSY and does not count. Only the single admitted installation handshake bypasses ordinary HELLO admission. Never clear ordinary history for a claim.
+Apply the [R13 admission and cooldown policy](BLE_CLAIM_SEC2_SPEC.md#limits-outside-the-claim-timer) independently of the ordinary SEC_AUTH ring. Count ordinary well-formed HELLOs including BUSY and failed authentication proofs. When the display is busy, reject ordinary HELLO on the first write without waiting for LAST. Refuse when ten counted events remain in the rolling 60,000 ms window. RATE_LIMITED precedes BUSY and does not count. Only the single admitted installation handshake bypasses ordinary HELLO admission. Never clear ordinary history for a claim.
 
 ### 8.8 Client key retention
 
@@ -588,7 +589,7 @@ nonces alone. The reasons:
 | 0x02 FINISH | H->D | `[tag_c:16]` | 16 |
 | 0x02 FINISH reply | D->H | `[tag_d:16][timeout_s:2 LE]` | 18 |
 
-Updated hosts send 86 for legacy_ceiling. Accept 85 through 244 inclusive and discard the value after validation.
+HELLO carries the frame limit (20 through 244). For ordinary login, host writes may split at any byte. Device notifications fill every non-final fragment. Accept legacy whole HELLO values with ceilings of 85 through 244.
 
 ### 9.3 Computations
 
@@ -617,7 +618,7 @@ FINISH reply (client): equal(tag_d, KDF(PRK, "OD2/auth-d", Ta)) else "device fai
 
 For installation only, substitute the provisional owner candidate for the stored credential, require the authenticated INSTALL bit and use the pinned READY UID. Apply [R13 FINISH ordering](BLE_CLAIM_SEC2_SPEC.md#finish-ordering-and-crash-safety) in place of immediate session opening. Only the authorized provisional handshake can run on an eligible unclaimed display. Consume client authorization once. After acceptance retire pending HELLO expiry, preserve the private session material and let the accepted writer settle even on expiry or disconnect. Activate and release the server proof only on timely exact durable authorization. A partial or ambiguous reply never authorizes retransmission.
 
-For every HELLO the client validates Qd before ECDH. Ordinary login requires INSTALL clear. Use the saved credential and stored UID. The two directional proofs authenticate the same transcript. Disconnect on proof failure and retain candidate keys. The four-byte frame prefix and legacy receive ceiling are specified in [R13 framing](BLE_CLAIM_SEC2_SPEC.md#remove-the-fragmentation-machinery).
+For every HELLO the client validates Qd before ECDH. Ordinary login requires INSTALL clear. Use the saved credential and stored UID. The two directional proofs authenticate the same transcript. Disconnect on proof failure and retain candidate keys. The four-byte frame prefix and legacy receive ceiling are specified in [R13 framing](BLE_CLAIM_SEC2_SPEC.md#handshake-framing).
 
 The device proves second. An attacker who connects and sends HELLO learns only Qd and Nd, which
 do not depend on K_dev.

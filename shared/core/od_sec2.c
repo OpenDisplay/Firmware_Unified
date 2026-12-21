@@ -21,6 +21,7 @@
 #include "od_nonce_window.h"
 #include "od_reply.h"
 #include "od_sec2_app.h"
+#include "od_sec2_frag.h"
 #include "od_sec2_kdf.h"
 #include "od_sec2_trace.h"
 #include "od_store_inventory_app.h"
@@ -86,6 +87,11 @@ static struct {
         } a;
     } u;
 
+    /* One outstanding handshake, sharing the existing fixed body array. */
+    struct od_sec2_rx rx;
+    uint32_t rx_tag;
+    uint8_t tx_offset, tx_sub;
+    uint8_t frag_max;
     uint8_t    len;
     uint8_t    buf[OD_SEC2_BODY_MAX];
 
@@ -884,6 +890,8 @@ void od_sec2_disconnect(void)
 #endif
     od_sec2_teardown();
     clear_pending(true);
+    s.rx.next = s.tx_sub = s.tx_offset = 0;
+    s.frag_max = 0;
     s.len = 0u;
 }
 
@@ -898,6 +906,7 @@ static void stall_check(uint32_t now)
             s.p_ms += gap;
         }
     }
+    od_sec2_rx_tick(&s.rx, now, OD_SEC2_STALL_MS);
     s.tick_ms = now;
 }
 
@@ -992,9 +1001,46 @@ enum od_sec2_seal od_sec2_seal(od_span_t frame, uint8_t *out, size_t out_cap, ui
     return OD_SEC2_SEAL_OK;
 }
 
+static bool whole_auth(struct od_sec2_link link)
+{
+    return link.mtu >= OD_SEC2_AUTH_MTU_MIN && link.write >= OD_SEC2_AUTH_WRITE_MIN &&
+           link.notify >= OD_SEC2_AUTH_NOTIFY_MIN;
+}
+
+bool od_sec2_dispatch_ready(const od_reply_t *rp, uint16_t cmd)
+{
+    if (s.tx_sub) return false;
+    if (s.rx.next && rp->origin == OD_ORIGIN_BLE && rp->tag == s.rx_tag && cmd != CMD_SEC_AUTH)
+        s.rx.next = 0;
+    return true;
+}
+
+static void emit_auth(od_tx_reservation_t *r)
+{
+    uint8_t frame[OD_SEC2_AUTH_NOTIFY_MIN];
+    uint8_t n = od_sec2_fragment(frame, CMD_SEC_AUTH, s.tx_sub, s.buf, s.len, s.tx_offset, s.frag_max);
+    if (od_reply_plain(r, &s.p_rp, frame, n) != OD_TXQ_OK ||
+        (frame[3] & OD_SEC2_WHOLE_VALUE)) {
+        s.tx_sub = 0;
+    } else {
+        s.tx_offset += n - 4;
+    }
+}
+
 void od_sec2_pump(void)
 {
-    stall_check(od_sec2_app_now_ms());
+    uint32_t now = od_sec2_app_now_ms();
+    stall_check(now);
+    if (s.tx_sub && !od_txq_depth()) {
+        od_tx_reservation_t r;
+        if (!od_sec2_fragment_link(od_sec2_app_link(s.p_rp.tag), s.frag_max)) {
+            s.tx_sub = 0;
+            od_sec2_app_close(s.p_rp.tag);
+        } else if (od_txq_reserve(1, &r) == OD_TXQ_OK) {
+            emit_auth(&r);
+            od_txq_release(&r);
+        }
+    }
 #if OD_CAP_BLE_CLAIM
     od_bc_runtime_pump();
 #endif
@@ -1007,7 +1053,7 @@ uint16_t od_sec2_owner_generation(void)
 
 od_mut_span_t od_sec2_claim_buffer(void)
 {
-    if (s.live || s.pstep != P_NONE) return od_mut_span_make(NULL, 0);
+    if (s.live || s.rx.next || s.tx_sub || s.pstep != P_NONE) return od_mut_span_make(NULL, 0);
     return od_mut_span_make(s.buf, sizeof s.buf);
 }
 
@@ -1037,7 +1083,6 @@ static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
     if (!candidate) {
         if (!rate_allows(now)) return OD_SEC_ERR_RATE_LIMITED;
         rate_count(now);
-        if (od_sec2_app_display_busy()) return OD_SEC_ERR_BUSY;
     }
     od_sec2_teardown();                   /* a HELLO replaces the live session */
     clear_pending(true);
@@ -1219,24 +1264,54 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
     const bool install = od_bc_candidate() != NULL;
     const bool hello = sub == OD_SEC2_AUTH_HELLO;
     const struct od_sec2_link link = od_sec2_app_link(rp->tag);
+    const bool continuing = s.rx.next != 0;
+    const bool split = continuing || (body.n >= 2 && body.p[1] != OD_SEC2_WHOLE_VALUE);
+    /* A one-byte first HELLO chunk delays the ceiling until the next write. */
+    uint8_t ceiling = s.frag_max;
+    if (hello) {
+        if (!continuing)
+            ceiling = body.n >= 4 ? body.p[3] : 0;
+        else if (s.rx.used >= 2)
+            ceiling = s.buf[1];
+        else if (body.n >= 3)
+            ceiling = body.p[2];
+    }
+    const bool missing = hello && !continuing && body.n == 3 && body.p[1] == 0;
+    const bool narrow = hello ? split && ceiling < OD_SEC2_AUTH_WRITE_MIN :
+                        s.pstep == P_AUTH_HELLOED && s.frag_max < OD_SEC2_AUTH_WRITE_MIN;
     if (rp->origin != OD_ORIGIN_BLE) {
         err = OD_SEC_ERR_WRONG_TRANSPORT;
-    } else if (link.mtu < OD_SEC2_AUTH_MTU_MIN || link.write < OD_SEC2_AUTH_WRITE_MIN ||
-               link.notify < OD_SEC2_AUTH_NOTIFY_MIN) {
+    } else if ((!hello && sub != OD_SEC2_AUTH_FINISH) || body.n < 2 ||
+               (continuing && (s.rx_tag != rp->tag || s.rx.sub != sub)) ||
+               (hello && split && !missing &&
+                (ceiling < OD_SEC2_FRAG_MAX_MIN || ceiling > OD_SEC2_FRAG_MAX_MAX))) {
+        err = OD_SEC_ERR_MALFORMED;
+        s.rx.next = 0;
+        clear_pending(true);
+    } else if (narrow ? !od_sec2_fragment_link(link, missing ? OD_SEC2_FRAG_MAX_MIN : ceiling)
+                      : !whole_auth(link)) {
+        s.rx.next = 0;
         clear_pending(true);
         if (link.notify < 4) {
             od_sec2_app_close(rp->tag);
             return OD_FRAME_AUTH_CONTROL;
         }
         err = OD_SEC_ERR_UNSUPPORTED;
-    } else if ((!hello && sub != OD_SEC2_AUTH_FINISH) ||
-               body.n != (hello ? 84u : 18u) || body.p[1] != 0x80 ||
-               (hello && (body.p[2] != OD_SEC2_VERSION || body.p[3] < OD_SEC2_AUTH_CEILING_MIN ||
-                          body.p[3] > OD_SEC2_AUTH_CEILING_MAX))) {
+    } else if ((install && split) || (hello && !split && (body.n != 84 ||
+               ceiling < OD_SEC2_AUTH_CEILING_MIN || ceiling > OD_SEC2_AUTH_CEILING_MAX))) {
         err = OD_SEC_ERR_MALFORMED;
+        s.rx.next = 0;
         clear_pending(true);
     } else if (!install && s.state != OD_SEC2_CLAIMED) {
         err = s.state == OD_SEC2_LOCKED ? OD_SEC_ERR_LOCKED : OD_SEC_ERR_NOT_CLAIMED;
+    } else if (!install && hello && !continuing && !(body.p[1] & 0x7f) &&
+               od_sec2_app_display_busy()) {
+        /* Refuse the first write without disturbing another pending exchange. */
+        err = OD_SEC_ERR_RATE_LIMITED;
+        if (rate_allows(now)) {
+            rate_count(now);
+            err = OD_SEC_ERR_BUSY;
+        }
     } else if (install && od_sec2_install_expired()) {
         err = OD_SEC_ERR_EXPIRED;
         clear_pending(true);
@@ -1245,8 +1320,20 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
     } else if (!hello && (s.pstep != P_AUTH_HELLOED || !od_reply_same(rp, &s.p_rp))) {
         err = OD_SEC_ERR_BAD_STATE;
     } else {
-        memcpy(s.buf, body.p + 2, body.n - 2);
-        err = hello ? auth_hello(rp, now) : auth_finish(rp, now);
+        const unsigned size = hello ? 82 : 16;
+        const unsigned limit = missing ? OD_SEC2_FRAG_MAX_MIN :
+                               (hello && !split ? OD_SEC2_AUTH_WRITE_MIN : ceiling);
+        if (!continuing) s.rx_tag = rp->tag;
+        if (!od_sec2_append(&s.rx, sub, od_span_drop(body, 1), s.buf, size, size, limit, now) ||
+            (hello && s.buf[0] != OD_SEC2_VERSION)) {
+            s.rx.next = 0;
+            clear_pending(true);
+            err = OD_SEC_ERR_MALFORMED;
+        } else {
+            if (s.rx.next) return OD_FRAME_AUTH_CONTROL;
+            err = hello ? auth_hello(rp, now) : auth_finish(rp, now);
+            if (hello && !err) s.frag_max = ceiling;
+        }
     }
 #if OD_CAP_BLE_CLAIM_V2
     if (install) {
@@ -1257,6 +1344,12 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
     if (err) {
         reply_error(r, rp, cmd_lo, sub, err);
         return OD_FRAME_AUTH_CONTROL;
+    }
+    if (s.len + 4u > s.frag_max) {
+        s.tx_sub = sub;
+        s.tx_offset = 0;
+        emit_auth(r);
+        return s.live ? OD_FRAME_AUTH_ESTABLISHED : OD_FRAME_AUTH_CONTROL;
     }
     uint8_t f[85] = {RESP_ACK, CMD_SEC_AUTH, sub, 0x80};
     memcpy(f + 4, s.buf, s.len);

@@ -1534,7 +1534,55 @@ static void test_whole_auth(void)
 {
     uint8_t z[16] = {0};
     const uint8_t mal[] = {0xff, CMD_SEC_AUTH, 1, OD_SEC_ERR_MALFORMED};
-    CASE("split and truncated HELLO values cannot accumulate");
+    CASE("compact HELLO rejects gaps, stale fragments and insufficient capacity");
+    setup(true);
+    {
+        const uint8_t first[20] = {0, CMD_SEC_AUTH, 1, 0, 2, 20};
+        const uint8_t unsupported[] = {0xff, CMD_SEC_AUTH, 1, OD_SEC_ERR_UNSUPPORTED};
+        limits = (struct od_sec2_link){23, 20, 19};
+        CHECK(send(&BLE, first, sizeof first) == 1 && plain_is(unsupported, sizeof unsupported));
+        limits = (struct od_sec2_link){23, 20, 20};
+        CHECK(send(&BLE, first, sizeof first) == 0);
+        frag(1, 2, z, sizeof z);
+        CHECK(plain_is(mal, sizeof mal));
+        CHECK(send(&BLE, first, sizeof first) == 0);
+        od_sec2_disconnect();
+        frag(1, 1, z, sizeof z);
+        CHECK(plain_is(mal, sizeof mal) && !od_sec2_session_live(NULL));
+    }
+    limits = (struct od_sec2_link){247, 244, 244};
+    CASE("arbitrary HELLO boundaries still enforce the index, length, ceiling and idle gap");
+    setup(true);
+    {
+        const uint8_t version = 2, ceiling = 20;
+        uint8_t too_long[17] = {0};
+        frag(1, 0, &version, 1);
+        CHECK(!g_sent_n);
+        frag(1, 1, &ceiling, 1);
+        CHECK(!g_sent_n);
+        frag(1, 2, too_long, sizeof too_long);
+        CHECK(plain_is(mal, sizeof mal));
+        frag(1, 0, &version, 1);
+        frag(1, 1, z, 0);
+        CHECK(plain_is(mal, sizeof mal));
+        frag(1, 0, &version, 1);
+        frag(1, 0x81, &ceiling, 1);
+        CHECK(plain_is(mal, sizeof mal));
+        frag(1, 0, &version, 1);
+        live_advance(5000);
+        frag(1, 1, &ceiling, 1);
+        CHECK(!g_sent_n);
+        live_advance(4999);
+        g_now_ms += 6000;  /* blocked refresh */
+        od_sec2_pump();
+        live_advance(1);
+        frag(1, 2, z, 1);
+        CHECK(!g_sent_n);
+        live_advance(5001);
+        frag(1, 3, z, 1);
+        CHECK(plain_is(mal, sizeof mal));
+    }
+    CASE("invalid HELLO headers cannot accumulate");
     setup(true);
     for (unsigned i = 0; i < 256; ++i) {
         frag(OD_SEC2_AUTH_HELLO, i, z, sizeof z);
@@ -1992,6 +2040,15 @@ static void test_busy_and_stall(void)
 {
     uint8_t qc[64], tag[16];
     void *k;
+
+    CASE("BUSY on the first byte of HELLO, no partial request retained");
+    setup(true);
+    const uint8_t version = 2, busy[] = {RESP_NACK, CMD_SEC_AUTH, OD_SEC2_AUTH_HELLO, OD_SEC_ERR_BUSY};
+    g_busy = true;
+    frag(1, 0, &version, 1);
+    CHECK(plain_is(busy, sizeof busy) && !g_ecdh_live);
+    g_busy = false;
+    CHECK(sec2c_auth(&C, &BLE) == 0);
 
     CASE("HELLO during a display pass: BUSY, nothing pending");
     setup(true);

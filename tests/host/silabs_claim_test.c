@@ -191,6 +191,10 @@ static void test_auth_boundary(uint8_t opcode)
     e->value.len = 86;
     e->value.data[3] = 0;
     opendisplay_pipe_handle_gatt_event(&evt);
+    /* The complete body without LAST still waits for a final write.
+     * A skipped index must invalidate the partial request. */
+    CHECK(!fake_silabs_sent_n && !od_sec2_session_live(NULL));
+    write_value("00560182", opcode);
     expect_value("ff560101");
 }
 

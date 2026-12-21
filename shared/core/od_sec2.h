@@ -3,7 +3,7 @@
  * The normative text is docs/SECURITY_V3.md. This module implements sections 2-6,
  * 8, 9 and 11 for one BLE application connection:
  *   - the key records OS2K / OS2S and the claim evidence part of the boot decision (10.1);
- *   - SEC_STATUS 0x0054, SEC_AUTH 0x0056 (plaintext, whole values);
+ *   - SEC_STATUS 0x0054, SEC_AUTH 0x0056 (plaintext, compact or whole);
  *   - SEC_KEY 0x0057 (sealed only);
  *   - the record layer: per-direction CCM keys and counters (9.4, 9.5);
  *   - the handshake rate limiter (8.7).
@@ -246,6 +246,9 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
 
 /* 0x0057, reached only through the gate with a verified record. */
 od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body);
+
+/* Block interleaving with queued authentication fragments. */
+bool od_sec2_dispatch_ready(const od_reply_t *rp, uint16_t cmd);
 
 /* Service claim work and the ordinary pending-handshake clock. */
 void od_sec2_pump(void);

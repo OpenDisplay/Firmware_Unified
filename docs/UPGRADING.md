@@ -54,10 +54,10 @@ already runs 3.x and keep its config, write the four update parts at their offse
   (protocol 4.0, SECTION 15). The website and `py-opendisplay` released so far claim only on
   0x0055, so they cannot claim a display that runs this firmware. A display that is already
   claimed keeps its owner key.
-- **Login takes whole values.** Each SEC_AUTH HELLO and FINISH must arrive in one write, on
-  a link with an MTU of at least 89. The display refuses a host that splits them. Update
-  that host, or use a link with a larger MTU. Do not reset or reclaim the display to get
-  around this. Check that you can log in with the saved key before you update a display.
+- **Small Bluetooth links.** With protocol 4.2 on both peers, login works at MTU 23.
+  Whole login requires MTU 89. Claim and installation require MTU 104.
+  Keep the saved key and verify login before upgrading. Sealed commands still
+  require enough space for a complete record.
 - **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range
   of an unclaimed display, or on its network, can replace or erase its stored images.
   Claim the display to stop that.
