@@ -284,10 +284,8 @@ bool od_om66_render_died(void)
 
 #define ADC_TTL_MS 60000u
 /* The vendor conversion (drv_adc's temperature channel at gain 1/3, with the factory CPFT
- * calibration) reads about 21 C low on the SlideTag: 1.8 C in a 23 C room, and it tracks a
- * change correctly. A single-tag fit at one temperature, not a vendor figure: whether the offset
- * holds for other OM6626 chips is unknown. */
-#define OD_OM66_TEMP_OFFSET_C 21.0f
+ * calibration) needs no offset once the factory PMU trims are loaded (trim_load_calibration):
+ * the 21 C it read low before came from the untrimmed reference voltage. */
 
 /* One conversion of `channel` through the SDK's calibrated read (VBAT in mV, temperature in
  * tenths of a degree), with the settings the SDK's own calibration uses. */
@@ -356,7 +354,7 @@ float od_om66_chip_temperature_c(void)
     int16_t v;
 
     if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
-        c = adc_read(ADC_CH_TEMPERATURE, &v) ? (float)v / 10.0f + OD_OM66_TEMP_OFFSET_C : 0.0f;
+        c = adc_read(ADC_CH_TEMPERATURE, &v) ? (float)v / 10.0f : 0.0f;
         at = now;
         valid = true;
     }
