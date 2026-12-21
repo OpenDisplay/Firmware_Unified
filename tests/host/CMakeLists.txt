@@ -2254,7 +2254,7 @@ add_executable(od_om66_mac_test om66_mac_test.c)
 target_include_directories(od_om66_mac_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_mac COMMAND od_om66_mac_test)
 
-# om66_cpft: the ADC calibration read from the factory CPFT sector.
+# om66_cpft: the ADC calibration and PMU/radio trims read from the factory CPFT sector.
 add_executable(od_om66_cpft_test om66_cpft_test.c)
 target_include_directories(od_om66_cpft_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_cpft COMMAND od_om66_cpft_test)

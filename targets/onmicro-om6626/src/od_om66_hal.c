@@ -58,6 +58,49 @@ static void adc_load_calibration(void)
     (void)drv_adc_control(ADC_CONTROL_SET_PARAM, &p);
 }
 
+/* The PMU and radio factory trims (od_om66_cpft.h), as stock R30's drv_cpft_init() applies
+ * them. Without them the chip runs on the SDK's generic defaults (VCO bias 15 where this chip's
+ * test wrote 0, analog LDO 4 where it wrote 2, KDCO self-calibrated). Must run before
+ * drv_rf_init(), which reads vco_cur and the KDCO tables; the LDO trims go straight into their
+ * registers. The RC32M tune is left to the SDK's own calibration. */
+static void trim_load_calibration(void)
+{
+    uint8_t raw[OD_OM66_CPFT_READ];
+    struct od_om66_trim tr;
+    int v;
+
+    od_om66_flash_read(OD_OM66_CPFT_ADDR, raw, sizeof raw);
+    if (!od_om66_cpft_trim(raw, sizeof raw, &tr)) {
+        return;
+    }
+    drv_calib_repair_env.trim_vref = tr.trim_vref;
+    drv_calib_repair_env.dig_ldo = tr.dig_ldo;
+    drv_calib_repair_env.pa_ldo = tr.pa_ldo;
+    drv_calib_repair_env.dcdc_vout = tr.dcdc_vout;
+    drv_calib_repair_env.pfd_ldo = tr.pfd_ldo;
+    drv_calib_repair_env.vco_ldo = tr.vco_ldo;
+    drv_calib_repair_env.buff_ldo = tr.buff_ldo;
+    if (tr.ana_ldo >= 0) {
+        drv_calib_repair_env.ana_ldo = tr.ana_ldo;
+    }
+    drv_calib_repair_env.vco_cur = tr.vco_cur;
+    if (tr.kdco_lut_1m >= 0) {
+        drv_calib_repair_env.kdco_lut_1m = tr.kdco_lut_1m;
+        drv_calib_repair_env.kdco_lut_2m = tr.kdco_lut_2m;
+        drv_calib_repair_env.con_bias_idac_pll = tr.con_bias_idac_pll;
+    }
+
+    REGSW(&OM_PMU->TRIM_SET, MASK_STEP(PMU_TRIM_SET_PMU_TRIM_VREF, tr.trim_vref), true, 10);
+    REGW(&OM_PMU->ANA_REG, MASK_1REG(PMU_ANA_REG_PA_LDO_TRIM, tr.pa_ldo));
+    REGW(&OM_PMU->ANA_PD_1, MASK_1REG(PMU_ANA_PD_1_DCDC_VOUT, tr.dcdc_vout));
+    REGW(&OM_DAIF->PLL_CTRL0, MASK_3REG(DAIF_CTRL_LDO_PFD, tr.pfd_ldo, DAIF_CTRL_LDO_BUF, tr.buff_ldo,
+                                        DAIF_CTRL_LDO_VCO, tr.vco_ldo));
+    v = tr.dig_ldo - 1;
+    v = v < 0 ? 0 : v > 15 ? 15 : v;
+    REGSW(&OM_PMU->ANA_REG, MASK_STEP(PMU_ANA_REG_PMU_DIG_LDO_TRIM, v), true, 10);
+    REGW(&OM_PMU->ANA_PD, MASK_1REG(PMU_ANA_PD_PMU_LDO_ANA1P2_TRIM, drv_calib_repair_env.ana_ldo));
+}
+
 void od_om66_hal_boot(void)
 {
     static const pin_config_t pins[] = {
@@ -83,6 +126,7 @@ void od_om66_hal_boot(void)
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
     adc_load_calibration();
+    trim_load_calibration();
     drv_wdt_init(OD_OM66_WDT_MS);
 }
 
