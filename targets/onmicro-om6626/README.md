@@ -33,10 +33,9 @@ runs it, but it recurses on a failed licence check, so the target unpacks them i
 `drv_rf_init()`. Without them the radio runs on the SDK's generic defaults: on the SlideTag
 links dropped on supervision timeouts and OTA rarely got past the handshake.
 
-Temperature: the ADC's temperature channel with the vendor's conversion reads about 21 °C low on
-the one SlideTag measured (1.8 °C in a 23 °C room; it does follow a change). The firmware adds
-`OD_OM66_TEMP_OFFSET_C` (+21 °C). That is a fit on one tag at one temperature: whether other
-chips share the offset is not known.
+Temperature: the ADC's temperature channel with the vendor's conversion, no offset. Before the
+factory trims were loaded it read about 21 °C low, which came from the untrimmed reference
+voltage.
 
 Power: between advertising events the loop hands the wait to the SDK's power manager
 (`src/od_om66_sleep.c`), which light-sleeps the chip: about 25 uA idle on the SlideTag, against
