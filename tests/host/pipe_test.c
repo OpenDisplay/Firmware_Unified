@@ -599,6 +599,36 @@ static void test_cadence_sack_reorder_and_wrap(void)
           && g_replies[g_reply_n - 1u].bytes[2] == 0x04u && g_abort == 1u);
 }
 
+static void test_gap_across_sequence_wrap(void)
+{
+    const od_reply_t owner = { OD_ORIGIN_BLE, 7u };
+    od_cmd_ctx_t start = od_test_cmd_ctx(owner, &g_reservation, 12u, false);
+    uint8_t sb[22];
+    unsigned gap;
+
+    CASE("a full window behind a gap survives the sequence wrap from 255 to 0");
+    for (gap = 257u - OD_PIPE_MAX_W; gap < 256u; ++gap) {
+        uint8_t i;
+
+        setup();
+        CHECK(od_pipe_start(&start, start_body(sb, 0u, OD_PIPE_MAX_W, OD_PIPE_MAX_W, 244u, 32u))
+              == OD_CMD_OK);
+        for (i = 0u; i < gap; ++i) {
+            (void)send_data(&owner, i, NULL, 0u);
+        }
+        for (i = 1u; i < OD_PIPE_MAX_W; ++i) {
+            (void)send_data(&owner, (uint8_t)(gap + i), &i, 1u);
+        }
+        i = 0u;
+        CHECK(g_written == 0u && send_data(&owner, (uint8_t)gap, &i, 1u) == OD_CMD_OK);
+        CHECK(g_written == OD_PIPE_MAX_W);
+        while (i < g_written && g_written_data[i] == i) {
+            ++i;
+        }
+        CHECK(i == OD_PIPE_MAX_W);
+    }
+}
+
 static void test_consume_and_reply_failures(void)
 {
     const od_reply_t owner = { OD_ORIGIN_BLE, 7u };
@@ -912,6 +942,7 @@ int main(void)
     test_silent_refusals();
     test_reorder_owner_and_origin();
     test_cadence_sack_reorder_and_wrap();
+    test_gap_across_sequence_wrap();
     test_consume_and_reply_failures();
     test_compressed_full();
     test_start_failures_and_partial();
