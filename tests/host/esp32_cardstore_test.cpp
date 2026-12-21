@@ -2458,6 +2458,28 @@ void qualified_upload_lost()
     idle();
 }
 
+// A card upload that cannot open because the card is full fails as I/O on the card still proven:
+// the lease stays current and the card stays mounted until the lease ends.
+void qualified_open_failure()
+{
+    qualified_setup();
+    size_t used = 0u;
+    for (const auto &entry : card.files) used += entry.second.data.size();
+    card.writable = used + OD_ODF_HEADER_SIZE + sizeof frame - 1u;
+    od_store_write_lease_t lease = {};
+    assert(od_store_write_app_acquire(socket_binding(), socket_snapshot().proof, &lease) == 0u);
+    assert(od_store_write_app_open(4u, sizeof frame) == OD_ERR_STORE_IO);
+    assert(od_store_write_app_current() && owns_bus());
+    od_store_write_app_release(true, false);
+    assert(!card.files.count("/OD/004.ODF"));
+    idle();
+
+    card.writable = std::numeric_limits<size_t>::max();
+    start_qualified_upload();
+    end_qualified_upload();
+    idle();
+}
+
 // Clearing the panel transfer leaves a bound qualified upload to its lease.
 void qualified_xfer_clear()
 {
@@ -3154,6 +3176,7 @@ int main(int argc, char **argv)
     else if (test == "qualified_draw_removal") qualified_draw_removal();
     else if (test == "qualified_draw_latch") qualified_draw_latch();
     else if (test == "qualified_upload_lost") qualified_upload_lost();
+    else if (test == "qualified_open_failure") qualified_open_failure();
     else if (test == "qualified_xfer_clear") qualified_xfer_clear();
 #if OD_STORE_ORDERED_NAV
     else if (test == "ordered_mixed") ordered_mixed();
