@@ -63,8 +63,13 @@ set(OD_PROFILE_OM6626
     OD_CAP_DUAL_CS=0
     OD_CAP_LOG=1
     OD_CAP_NFC=0
-    OD_CAP_IMGSTORE=0
-    OD_CAP_ACTION=0
+    # The image store in the external SPI NOR the config's flash record names, the 0xB2 action
+    # table and the local slideshow, as on BG22: FLASH_* slot commands, no store registry.
+    OD_CAP_IMGSTORE=1
+    OD_CAP_ACTION=1
+    OD_CAP_SLIDESHOW=1
+    OD_STORE_SD_EXCLUDED=1
+    OD_IMGSTORE_GROUPS_EXCLUDED=1
     OD_CAP_DRIVE_WRITE=0
     OD_CAP_SPI_RAW=${OD_OM66_SPI_RAW}
     OD_CAP_SPI_RAW_GPIO=${OD_OM66_SPI_RAW}
@@ -136,6 +141,11 @@ set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_APP_DISPLAY}
     ${OD_SHARED_SOURCES_APP_SPI_RAW}
     ${OD_SHARED_SOURCES_APP_BUZZER}
+    ${OD_SHARED_SOURCES_APP_IMGSTORE}
+    ${OD_SHARED_SOURCES_HAL_SPI_NOR}
+    ${OD_SHARED_SOURCES_APP_FLASH_RAW}
+    ${OD_SHARED_SOURCES_APP_FLASH_RECORD}
+    ${OD_SHARED_SOURCES_APP_ACTION}
     ${OD_SHARED_SOURCES_HAL_LOG})
 
 set(OD_OM66_TARGET_SOURCES
@@ -151,22 +161,66 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_display.c
     src/od_om66_button.c
     src/od_om66_buzzer.c
+    src/od_om66_sleep.c
+    src/od_om66_spi.c
+    src/od_om66_imgstore.c
     "${CMAKE_CURRENT_LIST_DIR}/../../third_party/qrcode/qrcode.c")
+
+set(OD_OM66_OTA_PUBLIC_KEY "" CACHE FILEPATH "Uncompressed P-256 publisher point")
+set(OD_OM66_OTA_REVISION "1" CACHE STRING "Monotonic release counter")
+option(OD_OM66_OTA "Enable in-application FE59 updates" ON)
+option(OD_OM66_LIGHT_SLEEP "Light sleep between advertising events" ON)
+set(OTA_ENABLED OFF)
+if(OD_OM66_OTA AND NOT OD_OM66_BRINGUP)
+    set(OTA_ENABLED ON)
+endif()
+if(NOT "${OD_OM66_OTA_PUBLIC_KEY}" STREQUAL "")
+    if(NOT OTA_ENABLED OR NOT EXISTS "${OD_OM66_OTA_PUBLIC_KEY}")
+        message(FATAL_ERROR "Publisher key requires an existing file and enabled OTA")
+    endif()
+    set(OTA_SIGNED ON)
+    set(OTA_IDENTITY "${OD_OM66_OTA_PUBLIC_KEY}")
+else()
+    set(OTA_SIGNED OFF)
+    set(OTA_IDENTITY "-")
+endif()
 
 # CMD_READ_IDENT's fw_target byte. 0x07 is PROVISIONAL: the OD_IDENT_TARGET_* list is the
 # protocol's (shared/protocol is a byte copy of opendisplay-protocol), and a value for this
 # family is proposed there, not added here.
+if(OTA_ENABLED)
+    set(OTA_BUILD_SUFFIX "-ota${OD_OM66_OTA_REVISION}")
+    if(NOT OTA_SIGNED)
+        set(OTA_BUILD_SUFFIX "-open${OTA_BUILD_SUFFIX}")
+    endif()
+endif()
 set(OD_DEFS ${OD_PROFILE_OM6626}
     OD_IDENT_TARGET=0x07u
     OD_CM_HOLD_BUTTONS=1
     OD_FW_MAJOR=${OD_FW_MAJOR} OD_FW_MINOR=${OD_FW_MINOR} OD_FW_PATCH=${OD_FW_PATCH}
-    OD_BUILD_ID="${OD_BUILD_ID}")
+    OD_BUILD_ID="${OD_BUILD_ID}${OTA_BUILD_SUFFIX}")
 od_select_log_profile("info" OD_DEFS)
 
 add_library(od_shared OBJECT ${OD_OM66_SHARED_SOURCES})
 target_compile_definitions(od_shared PRIVATE ${OD_DEFS})
 target_include_directories(od_shared PRIVATE ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_shared PRIVATE ${OM66_CFLAGS} -Wall -Wno-unused-function)
+
+if(OTA_ENABLED)
+    if(NOT OD_OM66_OTA_REVISION MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR "OTA requires a positive revision")
+    endif()
+
+    set(OTA_TOOL "${CMAKE_CURRENT_LIST_DIR}/tools/om_ota.py")
+    set(OTA_HEADER "${CMAKE_CURRENT_BINARY_DIR}/od_ota_identity.h")
+    add_custom_command(OUTPUT "${OTA_HEADER}"
+        COMMAND ${Python3_EXECUTABLE} -I "${OTA_TOOL}" header "${OTA_IDENTITY}"
+            ${OD_OM66_OTA_REVISION} "${OTA_HEADER}"
+        DEPENDS "${OTA_TOOL}" "${OD_OM66_OTA_PUBLIC_KEY}" "${CMAKE_CURRENT_BINARY_DIR}/CMakeCache.txt"
+        VERBATIM)
+    list(APPEND OD_OM66_TARGET_SOURCES "${OTA_HEADER}" src/ota/platform.c src/ota/service.c
+         src/ota/update.c src/ota/dfu.c)
+endif()
 
 add_library(od_om66 OBJECT ${OD_OM66_TARGET_SOURCES})
 target_compile_definitions(od_om66 PRIVATE ${OD_DEFS} ${SDK_DEFS})
@@ -176,6 +230,20 @@ target_compile_options(od_om66 PRIVATE ${OM66_CFLAGS} -Wall)
 # The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
 include("${OD_SHARED_DIR}/git_sha.cmake")
 od_build_id_source(od_om66)
+if(DEFINED OD_OM66_CONN_IDLE)
+    target_compile_definitions(od_om66 PRIVATE OD_OM66_CONN_IDLE=${OD_OM66_CONN_IDLE})
+endif()
+if(NOT OD_OM66_LIGHT_SLEEP)
+    target_compile_definitions(od_om66 PRIVATE OD_OM66_LIGHT_SLEEP=0)
+endif()
+if(OTA_ENABLED)
+    target_compile_definitions(od_om66 PRIVATE OD_OM66_OTA=1)
+    if(OTA_SIGNED)
+        target_compile_definitions(od_om66 PRIVATE OD_OM66_OTA_SIGNED=1)
+    endif()
+    target_compile_options(od_om66 PRIVATE -mno-unaligned-access)
+    target_include_directories(od_om66 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 
 # ---- linker script: the SDK's, with one correction ----
 # The ROM BLE library ships code that must run from SRAM in sections named .ram_code.PM,
@@ -191,6 +259,9 @@ if(OM66_LD_FIXED STREQUAL OM66_LD)
   message(FATAL_ERROR "${ROMLIB}/linker_flash.ld has no *(.ram_code) line to correct")
 endif()
 set(OM66_LDSCRIPT "${CMAKE_BINARY_DIR}/linker_flash.ld")
+if(OTA_ENABLED)
+    string(REPLACE "__STACK_SIZE = 0x800;" "__STACK_SIZE = 0x2000;" OM66_LD_FIXED "${OM66_LD_FIXED}")
+endif()
 file(WRITE "${OM66_LDSCRIPT}" "${OM66_LD_FIXED}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ROMLIB}/linker_flash.ld")
 
@@ -206,6 +277,14 @@ target_link_libraries(opendisplay_om6626.elf PRIVATE c nosys m "${ROMLIB}/rom_li
 
 add_custom_command(TARGET opendisplay_om6626.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary opendisplay_om6626.elf opendisplay_om6626.bin
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" VERBATIM)
+if(OTA_ENABLED)
+    add_custom_command(TARGET opendisplay_om6626.elf POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} -I "${OTA_TOOL}" stamp "${OTA_IDENTITY}"
+            ${OD_OM66_OTA_REVISION} opendisplay_om6626.bin
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" VERBATIM)
+endif()
+add_custom_command(TARGET opendisplay_om6626.elf POST_BUILD
     COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_CURRENT_LIST_DIR}/tools/om_image.py"
             check opendisplay_om6626.bin
     COMMAND ${CMAKE_SIZE} opendisplay_om6626.elf

@@ -28,6 +28,13 @@ int main(void)
         CHECK(od_om66_pin_usable(slidetag[i]));
     }
     CHECK(od_om66_pin_usable(2u) && od_om66_pin_usable(3u) && od_om66_pin_usable(25u));
+    /* The image-store flash bus: the SlideTag's flash on GPIO0..3 shares the SWD pads. */
+    for (i = 0u; i < 4u; ++i) {
+        CHECK(od_om66_flash_pin_usable((uint8_t)i));
+    }
+    CHECK(!od_om66_flash_pin_usable(4u) && !od_om66_flash_pin_usable(5u) &&
+          !od_om66_flash_pin_usable(6u) && !od_om66_flash_pin_usable(26u) &&
+          !od_om66_flash_pin_usable(0xFFu));
     printf("om66_pins: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

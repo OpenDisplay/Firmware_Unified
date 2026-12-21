@@ -16,7 +16,12 @@ runs on one SlideTag, flashed over the ROM's UART bootloader. What it does today
   3-wire bus, for full uploads (raw or zlib) and PIPE; in a bring-up build, CMD_SPI_RAW;
 - reports the config's buttons, the supply voltage and the chip temperature in the MSD;
 - plays CMD_BUZZER melodies on the config's buzzer, as hardware PWM from TIMER0, so only a pin
-  with a TIMER0 output can carry one: GPIO7, 16-19, 24 or 25.
+  with a TIMER0 output can carry one: GPIO7, 16-19, 24 or 25;
+- keeps full frames in fixed slots of the SPI flash the config's flash record names (the
+  FLASH_* slot commands, as on BG22; 31 slots of 32 KB on the SlideTag's 1 MiB part), and plays
+  them from the 0xB2 action table: the local slideshow on a button press, an awake-minutes timer
+  or boot. LED and buzzer action steps do nothing yet. A stored slot is drawn from the superloop,
+  so commands wait until its refresh ends.
 
 Battery: the ADC's internal VBAT channel, so it reads the supply directly. The ADC reads 0 until
 it has its factory calibration, which the SDK never loads: the target reads it from the CPFT
@@ -27,15 +32,26 @@ the one SlideTag measured (1.8 °C in a 23 °C room; it does follow a change). T
 `OD_OM66_TEMP_OFFSET_C` (+21 °C). That is a fit on one tag at one temperature: whether other
 chips share the offset is not known.
 
-Power: **TODO, the tag does not sleep yet.** It runs the loop continuously, so a battery lasts
-days to weeks rather than months. The SDK's power manager (`pm_power_manage`) is the way in; it
-needs a veto while the panel, a transfer or claim mode is active, a wake pin for the button, and
-the log UART and cycle counter restored after a deep sleep.
+Power: between advertising events the loop hands the wait to the SDK's power manager
+(`src/od_om66_sleep.c`), which light-sleeps the chip: about 25 uA idle on the SlideTag, against
+about 0.5 mA with `-DOD_OM66_LIGHT_SLEEP=OFF`, which only gates the CPU clock. The SDK's 60 s
+calibration repair runs from the power manager; its reference temperature is re-taken after
+`drv_rf_init()` (`src/od_om66_ble.c`), or the first repair detunes the RF PLL.
+The same sleep covers the waits of a panel refresh (BUSY polls and settle delays,
+`od_om66_sleep_wait_ms`): about 3.2 mA through a refresh against 5.8 mA with a timed loop, the
+refresh takes as long. With a central connected and nothing queued the chip sleeps between
+connection events: about 0.12 mA against 2.8 mA (`-DOD_OM66_CONN_IDLE=1` only gates the CPU
+clock, `=0` keeps the loop spinning). Measured and rejected on this board: swapping advertising
+data on the running set (a start with no parameters; connects then fail), powering the
+instruction cache down in sleep (idle current rises, and starting an update resets the chip),
+and a shorter controller pre-wake time than the stack's 39 (26 hangs at start-up).
 
 ### Pins (SlideTag)
 
 A config pin byte is the GPIO number, 0..25; 0xFF is "not present". GPIO0/1 (SWD), GPIO4 (BOOT)
-and GPIO5/6 (the ISP UART) are refused as config pins.
+and GPIO5/6 (the ISP UART) are refused as config pins, except that the flash record may name
+GPIO0..3. Its MISO is GPIO0, which the protocol otherwise reads as "not wired"; only SD records
+check that.
 
 | Function | GPIO |
 |---|---|
@@ -43,12 +59,25 @@ and GPIO5/6 (the ISP UART) are refused as config pins.
 | Panel RESET / BUSY (high = ready) | 17 / 16 |
 | Button (to ground: inverted, pull-up) | 11 |
 | Buzzer (TIMER0 IO4) | 7 |
+| SPI flash MISO / MOSI / CS / SCK (JEDEC 5E 60 14, 1 MiB) | 0 / 1 / 2 / 3 |
 | Log UART TX, 115200 8N1 (pad `PIO7_TX`) | 5 |
 | ISP UART RX (pad `PIO6_RX`), BOOT | 6, 4 |
 
 The panel's lines are left unpulled at boot; every other pin is pulled up.
 
 ## Build
+
+SlideTag FE59 updates are enabled by default outside raw SPI bring-up. Community builds
+accept unsigned firmware. On unclaimed tags anyone nearby can install code. Claimed tags
+require sealed ENTER_DFU on the same live SEC2 link. No button is required. There is no
+automatic rollback. This port needs hardware validation.
+
+Use `-DOD_OM66_OTA_REVISION=1` (default) and increase it for each release. Package the
+community image with `python3 tools/om_ota.py pack build/opendisplay_om6626.bin update.zip`.
+For a signed-only receiver configure a separate build with
+`-DOD_OM66_OTA_PUBLIC_KEY=/absolute/path/publisher.bin` (65-byte uncompressed P-256 point).
+Package with `python3 tools/om_ota.py sign private.pem build/opendisplay_om6626.bin update.zip`.
+Keep the private key offline. Disable OTA with `-DOD_OM66_OTA=OFF`.
 
 ```bash
 OM6626_SDK_DIR=/path/to/freeink/sdk ARM_GCC_DIR=/path/to/arm-gcc targets/onmicro-om6626/build.sh
@@ -116,9 +145,7 @@ The SDK-facing files are covered only by the target build and the bench.
 
 ## Not done
 
-- Sleep (above).
-- Install from the stock firmware over its OTA, and a self-updater: today a tag is flashed over
-  the UART bootloader.
+- Initial install from stock over BLE. For now use UART for the first installation.
 - Other OM6626 boards; the SlideTag's accelerometer (I2C on GPIO21/22).
 - Entering claim mode with the button hold is wired but not yet exercised on a tag.
 
