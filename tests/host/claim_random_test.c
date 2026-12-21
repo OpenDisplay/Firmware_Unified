@@ -52,7 +52,7 @@ static void digits_domain(void)
 
 static void submissions(void)
 {
-    static const uint8_t order[32] =
+    static const uint8_t order[] =
         "\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff"
         "\xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51";
     uint8_t scalar[32];
