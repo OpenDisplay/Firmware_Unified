@@ -747,9 +747,6 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	od_health_app_link_closed();
 	opendisplay_cs_on_disconnected(conn);
 	opendisplay_pipe_on_connection_closed();
-#ifdef CONFIG_OD_CARRIER_NOR
-	od_carrier_nor_request_abort();
-#endif
 	if (s_conn != NULL) {
 		bt_conn_unref(s_conn);
 		s_conn = NULL;
