@@ -200,7 +200,8 @@ for a in m["artefacts"]:
         b = (d / a["file"]).read_bytes(); a["size"] = len(b); a["sha256"] = hashlib.sha256(b).hexdigest()
 (d / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
 PY
-if "$PY" "$COLLECT" check "${OUT}" >/dev/null 2>&1; then fail "SEC2 test-trace image accepted"; fi
+if reason=$("$PY" "$COLLECT" check "${OUT}" 2>&1); then fail "SEC2 test-trace image accepted"; fi
+[[ "$reason" == *"SEC2 TEST-TRACE"* ]] || fail "unexpected trace rejection: $reason"
 cp "${WORK}/app.keep" "${OUT}/opendisplay-c3-n4-app.bin"
 
 printf 'x' >> "${OUT}/opendisplay-c3-n4-app.bin"

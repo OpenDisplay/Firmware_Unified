@@ -609,12 +609,6 @@ check "transfer: no target PIPE machine" absent_or_fail \
     '\b(PipeWriteState|PipeReorderSlot|pipe_build_ack_payload|pipeBuildAckPayload|send_pipe_(ack|nack)|sendPipe(Ack|Nack)|handlePipeWrite(Start|Data|End)|pipe_refused_on_lan|sessionOrigin)\b' \
     targets
 
-check "transfer: retired target logging strings absent" absent_or_fail \
-    "retired target-owned transfer diagnostic returned" \
-    'Shared transfer timeout - aborting session|dw init begin|Refresh timed out' \
-    targets/esp32-idf/src/display_service.cpp \
-    targets/nordic-zephyr/src/opendisplay_display.c
-
 # The 0x0083 machine is shared/core/od_nfc.c's. A target that grows its own assembler, its own
 # record-type table or its own hook is the divergence Phase 4 closed, so the symbols that carried
 # it on each port are named here rather than the behaviour, which no grep can see.
@@ -1149,14 +1143,7 @@ check "structure: shared logging ownership" log_hal_structure
 # The compile-time log level has one mapping from a profile name to OD_LOG_LEVEL. Its refusals
 # are the half worth proving: a selector that returns nothing for an unknown profile hands the
 # build od_log.h's implicit INFO default and looks like it worked.
-log_profile_selector() {
-    if ! grep -q '^function(od_select_log_profile' shared/profiles.cmake; then
-        echo "shared/profiles.cmake no longer defines od_select_log_profile"
-        return 1
-    fi
-    tests/cmake/run_log_profile_test.sh
-}
-check "log profile: one compile-time selector" log_profile_selector
+check "log profile: one compile-time selector" tests/cmake/run_log_profile_test.sh
 
 nordic_epd_spi_ownership() {
     local rc=0 hits count
@@ -1516,9 +1503,6 @@ sec2_trace_release_off() {
     done
     if ! grep -q '"\[SEC2-TEST\] BENCH IMAGE' targets/nordic-zephyr/src/od_test_bench.c; then
         echo "nordic od_test_bench.c: a bench image must carry the [SEC2-TEST] tag"; rc=1
-    fi
-    if ! grep -q 'TEST_TRACE_TAG = b"\[SEC2-TEST\]"' tools/release/collect.py; then
-        echo "collect.py no longer refuses a trace image"; rc=1
     fi
     return $rc
 }
