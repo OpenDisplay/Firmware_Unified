@@ -14,6 +14,7 @@
 #endif
 #if !OD_CAP_BLE_CLAIM_V2
 #define od_bc_candidate() NULL
+#define od_bc_frag_max() 0
 #endif
 #include "od_slideshow_sources.h"
 
@@ -1277,6 +1278,7 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
             ceiling = body.p[2];
     }
     const bool missing = hello && !continuing && body.n == 3 && body.p[1] == 0;
+    const uint8_t claim_limit = install ? od_bc_frag_max() : 0;
     const bool narrow = hello ? split && ceiling < OD_SEC2_AUTH_WRITE_MIN :
                         s.pstep == P_AUTH_HELLOED && s.frag_max < OD_SEC2_AUTH_WRITE_MIN;
     if (rp->origin != OD_ORIGIN_BLE) {
@@ -1297,8 +1299,9 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
             return OD_FRAME_AUTH_CONTROL;
         }
         err = OD_SEC_ERR_UNSUPPORTED;
-    } else if ((install && split) || (hello && !split && (body.n != 84 ||
-               ceiling < OD_SEC2_AUTH_CEILING_MIN || ceiling > OD_SEC2_AUTH_CEILING_MAX))) {
+    } else if (hello && ((!split && (body.n != 84 || ceiling < OD_SEC2_AUTH_CEILING_MIN ||
+                                    ceiling > OD_SEC2_AUTH_CEILING_MAX)) ||
+                        (claim_limit && !missing && ceiling != claim_limit))) {
         err = OD_SEC_ERR_MALFORMED;
         s.rx.next = 0;
         clear_pending(true);

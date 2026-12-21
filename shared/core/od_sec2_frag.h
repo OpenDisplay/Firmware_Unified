@@ -14,6 +14,13 @@ static inline bool od_sec2_fragment_link(struct od_sec2_link link, unsigned limi
            link.mtu >= limit + 3 && link.write >= limit && link.notify >= limit;
 }
 
+static inline bool od_sec2_claim_link(struct od_sec2_link link, uint8_t frag_max)
+{
+    if (frag_max) return od_sec2_fragment_link(link, frag_max);
+    return link.mtu >= OD_BLE_CLAIM_MTU_MIN && link.write >= OD_BLE_CLAIM_WRITE_MIN &&
+           link.notify >= OD_BLE_CLAIM_NOTIFY_MIN;
+}
+
 /* The request index counts writes, independently of bytes received.
  * next == 0 means idle, including immediately after LAST. */
 struct od_sec2_rx {

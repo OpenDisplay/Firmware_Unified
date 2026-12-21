@@ -35,6 +35,11 @@ void od_bc_status(const od_reply_t *rp, uint8_t f[19])
     f[18] = (uint8_t)d.reason;
 }
 
+uint8_t od_bc_frag_max(void)
+{
+    return service.controller.challenge.frag_max;
+}
+
 bool od_bc_restoring(void)
 {
     return service.controller.active && service.controller.challenge.handed;

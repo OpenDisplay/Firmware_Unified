@@ -40,25 +40,26 @@ The [single claim deadline](#single-claim-deadline) and [FINISH ordering](#finis
 | Live interaction | Existing START admission timestamp | Separate phase deadline, attempt origin and deadline extension logic |
 | Host countdown | Explicit selection timestamp | Per-click timers, transit margins and correction deadlines |
 | Restoration | One claim restoration request where ordinary refresh safely handles failure | Claim-specific redraw retry on those targets |
-| Claim and SEC_AUTH framing | One complete BLE driver value per message | No application fragmentation or small-MTU fallback |
+| Claim and SEC_AUTH framing | Whole values or negotiated fragments | Sealed records retain their own limits |
 
 **Final design.** Use four request/reply exchanges, a single 128-byte logical body buffer and one implementation of ordinary SEC2 authentication. Keep the familiar 65-byte claim points and full confirmations. The display sends its public share B with the code-ready response. The host can now submit its share A and confirmation together. A correction repeats just that submission with fresh shares. No second claim protocol ships alongside this one.
 
 ## Complete successful path
 
-**One complete BLE payload per message.** For both claiming and SEC_AUTH login, accept each complete value from the public BLE driver regardless of ATT write type. The driver handles any transport fragmentation. Keep raw Prepare chunks and partial offsets out of dispatch. Never combine separate application writes. Each successful exchange returns one application notification. A transport acknowledgment alone cannot establish success. The table gives required minima for these exchanges. An MTU over 200 is typical here, not a second admission threshold. MTU 23 is unsupported. These rules do not establish capacity for unrelated commands.
+The host subscribes and selects the frame size in START and HELLO. SEC_STATUS is unchanged. Keep raw Prepare chunks out of dispatch. A transport acknowledgment alone cannot establish success.
 
 | Operation | Largest framed write (bytes) | Largest framed notification (bytes) | Minimum ATT MTU (bytes) |
 |---|---:|---:|---:|
-| Claim including installation | 101 | 97 | 104 |
-| Ordinary SEC2 login or recovery | 86 | 85 | 89 |
+| Compact claim, installation, login or recovery | 20 | 20 | 23 |
+| Whole claim including installation | 101 | 97 | 104 |
+| Whole SEC2 login or recovery | 86 | 85 | 89 |
 
-Sizes include the four-byte application header. The minimum MTU allows three bytes of overhead for an ordinary write or notification. The host enables notifications before START. Before admitting START the device must establish the claim row on the subscribed connection. Use the smaller row for ordinary login and recovery. Recheck per connection.
+Sizes include the four-byte application header. The minimum MTU allows three bytes of overhead for an ordinary write or notification. The host enables notifications before START. Check the row for the selected framing on each connection.
 
 * Clients, including browsers, Python and Home Assistant, need not know their write and notification limits. Many platforms cannot report them. Send the request and let the device decide. A refusal for capacity says nothing about the key: keep every saved credential, do not advance to another and reconnect before trying again.
-* Firmware uses its existing connection MTU, characteristic limits, subscription and stack guarantees. Check the smaller of each applicable limit. A platform unable to enforce whole-value delivery cannot qualify. Unknown or insufficient capacity prevents admission without draw, debit, fallback or credential change. Use the refusal rule below if START has already arrived.
+* Firmware uses its existing connection MTU, characteristic limits, subscription and stack guarantees. Check the smaller of each applicable limit. A platform unable to enforce delivery of complete ATT values cannot qualify. Unknown or insufficient capacity prevents admission without draw, debit, fallback or credential change. Use the refusal rule below if START has already arrived.
 
-Counts start at START and exclude connection setup, optional advisory status and transport acknowledgments. Each row contains exactly one request and one reply.
+The following counts apply to whole mode and exclude connection setup, status and transport acknowledgments. At MTU 23 the same four rounds take 1 + 6, 7 + 2, 6 + 6 and 1 + 2 ATT values respectively.
 
 | Round | Host → firmware (body bytes) | Firmware → host (body bytes) | Application values |
 |---|---|---|---:|
@@ -76,16 +77,15 @@ After the full server reply verifies while the host claim is live, the host dura
 | Third succeeds | 6 | 12 |
 | Three wrong entries | 4 | 8 |
 
-## Remove the fragmentation machinery
+## Handshake framing
 
-Use the existing complete-value layout [00][command][subcommand][80 hex][body]. Byte four is a constant. Test it by equality, with no index, LAST-bit decoding or sequence state. Retain the HELLO byte at offset 1 of its body for compatibility. Updated hosts put 86 there as a fixed compatibility value for every login including installation. The unit is a complete SEC_AUTH value including its four-byte header. Accept the legacy range 85 through 244, bounded by the largest reply and the existing SEC2 maximum. The device never sends more than 85 bytes for SEC_AUTH. Check once and discard. No negotiation, per-link size storage or splitting. Preserve existing four-byte SEC_AUTH errors and 19-byte SEC_STATUS. The new claim opcode has no size field.
+Whole messages use `[00][command][subcommand][80 hex][body]`. Whole HELLO accepts ceilings 85 through 244. The display checks capacity before admission. Existing owners keep their keys.
 
-**Firmware.** shared/core/od_sec2.c validates each complete value exactly and queues one reply. It has no reassembly or fragment emission. Validate origin, link, permitted operation, constant header and exact length before copying any body. Keep the existing authorization, admission and rate checks. A split, truncated, extra or out-of-order value cannot advance authentication. Reject malformed current input, retire the affected pending exchange and retain no partial data. Ignore stale links. Preserve installation uncertainty rules after FINISH acceptance.
+Protocol 4.2 uses the negotiated ATT MTU minus three, capped at 244 bytes. Use 20 when unknown. Append this limit to the 12-byte H in START only below 101. Keep the limit through installation. HELLO carries the limit at body offset 1, which may arrive in the second fragment. The framing selector and ceiling are excluded from cryptographic inputs.
 
-* There is no fragment receive state, gap expiry or transmit continuation. Normal buffer exclusion holds until transport release. Preserve sealed record counters and replay history.
-* Keep claim service and ordinary stall checks for still-pending SEC2 work in od_sec2_pump or their existing main-loop equivalents on all four target families. Reserve one reply slot when ready to emit. Never hold a slot through panel or storage work. Firmware may retry an unsent reply only after definite rejection and borrow release while live. Resample the remaining claim milliseconds only when rebuilding unsent READY. An accepted enqueue never repeats.
-* Hosts send one write and validate one response per exchange, with no SEC_AUTH splitter or v1 claim fragmentation. Keep ordinary login timeout and error policies unchanged. On the host during installation each existing SEC2 wait is capped by the remaining claim budget. If either applicable limit expires, use the interruption rules below. Never restart an authentication wait to extend a claim.
-* Existing hosts already sending complete values with a sufficient receive ceiling can continue ordinary login. Clients that split HELLO or FINISH, advertise a smaller ceiling or lack sufficient capacity need an updated host or transport. Verify upgrade access with a saved owner key before rollout. Never require reclaim or a key reset to update framing. The canonical protocol (SECTION 15) states the restriction.
+* Each fragment carries up to the selected limit minus four body bytes. Host writes may split at any byte, including in START and FINISH. Non-final writes must carry data. LAST may be empty if the body is already complete. Drop partial input after more than five seconds between writes, excluding loop stalls longer than two seconds. Ignore unrelated notifications. Allow five seconds per SEC_AUTH read and per claim continuation without extending the claim deadline. Only device replies must fill every non-final fragment and carry data in the last. The fourth header byte carries a zero-based index with bit 7 set only on the last chunk. Use acknowledged writes and notifications. Four-byte SEC_AUTH errors stay whole.
+* Check the owning link, subcommand, index, LAST bit and exact length before accepting each fragment. Discard partial input on error, expiry or disconnect. Only complete messages advance authentication or spend an attempt. Keep the same timeout across all fragments.
+* Reserve one reply slot at a time. Wait for transport release before reusing borrowed memory. Freeze READY time at the first accepted fragment. Advance the claim phase only after the final fragment is accepted. Never repeat an accepted fragment. Preserve installation uncertainty rules after FINISH invocation.
 * The 128-byte body is for claim and authentication. SEC_KEY rotation and release already use separate sealed commands. Leave sealed application records, image and config transfers, their chunk sizes and driver queues alone. Those operations have independent payload limits.
 
 ## SUBMIT handling
@@ -104,7 +104,7 @@ Use the first successful SEC2 authentication to install the owner and open the f
 
 The display is authoritative about ownership. Both peers derive the same 128-bit owner key through SPAKE2. The host needs a recoverable copy before it can authorize installation. No owner key is transmitted. There is no persistent claim-in-progress flag, reboot continuation, alternate authentication fallback or replacement of an existing owner through claim.
 
-This breaks BLE claim v1 and removes split SEC_AUTH support. Preserve SEC2 version 2 cryptography, existing keys and storage formats, ECDH, authenticated encryption, replay counters, key rotation, authenticated release, locked behavior and physical factory reset. Keep withdrawn 0x0055 disabled.
+BLE claim v1 remains retired. Protocol 4.2 supports compact SEC_AUTH down to a 20-byte ceiling. Preserve SEC2 version 2 cryptography, existing keys and storage formats, ECDH, authenticated encryption, replay counters, key rotation, authenticated release, locked behavior and physical factory reset. Keep withdrawn 0x0055 disabled.
 
 ## User contract
 
@@ -131,13 +131,13 @@ The canonical header (SECTION 15) assigns the numbers. Claim uses its own opcode
 Send START directly once on explicit selection if link checks pass and existing information does not rule out support. Evaluate UNSUPPORTED first on START only, before shared eligibility. A device recognizing the claim family but unable to support the START profile or link returns REFUSED with reason UNSUPPORTED and zero wait using the existing three-byte writer, if notification is possible. Otherwise close the link. Refuse before reservation, debit or drawing. A correlated unknown-command or unsupported-profile error ends Preparing immediately. After START invocation, disconnect ends this selection. If an older peer stays silent, expire at selection + 180 s and disconnect. Report no response without inferring ownership or incompatibility from silence. Never retry START automatically, probe, downgrade or reset on these errors. Old hosts must never mistake these messages for claim v1. Keep SEC_STATUS (0x0054) and SEC_AUTH (0x0056) opcodes and lengths. A new host must not silently downgrade.
 
 * SEC_STATUS remains a 19-byte plaintext snapshot. Preserve the three ownership values UNCLAIMED, CLAIMED and LOCKED, UID, session and legacy flags. Flags bit 7 signals this profile, bytes 5–6 carry little-endian wait seconds and byte 18 eligibility. Decode those bytes only with the new capability. A status read alone never grants access, spends a Start or authorizes deleting a credential.
-* Reuse the four-byte header. Require constant 0x80, exact length and one value for every claim and authentication message. Check link identity and transaction generation before accessing the one 128-byte body buffer. Silently discard callbacks for stale connections or generations. An ordinal in a newly received request on the current connection is input to validate, even if it refers to a retired attempt. Reject interleaving before buffer use. Apply the SUBMIT rules below. No application retransmission. Use existing SEC2 framing and TX with fixed single-value input checks on this path.
+* Reuse the four-byte header. Validate the selected framing and exact aggregate length. Check link identity and transaction generation before accessing the one 128-byte body buffer. Silently discard callbacks for stale connections or generations. An ordinal in a newly received request on the current connection is input to validate, even if it refers to a retired attempt. Reject interleaving before buffer use. Apply the SUBMIT rules below. No application retransmission.
 * Before invoking START, connection retries for the selected display consume the same host budget. Once the START write is invoked, never reconnect or issue another START within this selection, even on an API error. Permit one admitted challenge per BLE connection instance. For a new selection, reconnect automatically to the already permitted device without another user decision. Retire queued work before reusing a handle. Bind callbacks to an internal generation. This replaces on-wire transaction serials and two independent submission counters. One attempt number 1–3 is encoded in SUBMIT, PROOF and MISMATCH subcommands. The firmware only admits the exact next number.
 * Treat all claim traffic and status as public and unauthenticated until the proofs verify. Never use a plaintext response to conclude that a write succeeded or failed after FINISH invocation.
 
 | Logical operation | Request body | Response body |
 |---|---|---|
-| START | 12 fresh random host bytes H, first four not all zero | READY = UID (8) + D (16 fresh random bytes) + remaining firmware claim ms (4 LE) + B₁ (65), total 93. REFUSED = reason (1) + wait seconds (2 LE) |
+| START | 12 fresh random host bytes H, first four not all zero, plus the ceiling below 101 | READY = UID (8) + D (16 fresh random bytes) + remaining firmware claim ms (4 LE) + B₁ (65), total 93. REFUSED = reason (1) + wait seconds (2 LE) |
 | SUBMIT(i) | Uncompressed SEC1 P-256 Aᵢ (65) + confirmation Aᵢ (32), total 97 | PROOF(i) = confirmation Bᵢ (32). While live, on wrong confirmation return MISMATCH(i) as below |
 | Existing SEC_AUTH HELLO | Version, legacy receive ceiling, public key and nonce (82 B) | Device flags, public key and nonce (81 B) |
 | Existing SEC_AUTH FINISH | Client proof (16 B) | Device proof and session timeout (18 B) |
@@ -340,11 +340,11 @@ Acceptance checks before release follow.
 14. Confirm only a correlated ordinary FINISH AUTH_FAILED advances automatically. Exercise a generic disconnect, rate limit and invalid device tag. Confirm manual recovery never skips two candidates or deletes a credential.
 15. Disconnect while reconciliation is active. Delay backend completion and restoration past three minutes. Require one ownership decision, no stale proof, no claim alarm and no unsafe release.
 
-16. Count application traffic for fresh selection and zero, one and two errors. Verify no mandatory status read, no HELLO on mismatch and one READY value. Test missing values, claim write 100/101 and notify 96/97, auth write 85/86 and notify 84/85, MTU 88/89 and 103/104, negotiated MTU over 200, UID disagreement, incompatible firmware, a known pending credential and an already claimed device. A refusal costs no Start. A UID mismatch discovered after admission uses that Start, wipes the challenge and never overwrites a host key.
+16. Count application traffic for fresh selection and zero, one and two errors. Check fresh selection without a status probe, no HELLO on mismatch and one complete READY message. Test missing values, claim write 100/101 and notify 96/97, auth write 85/86 and notify 84/85, MTU 88/89 and 103/104, negotiated MTU over 200, UID disagreement, incompatible firmware, a known pending credential and an already claimed device. A refusal costs no Start. A UID mismatch discovered after admission uses that Start, wipes the challenge and never overwrites a host key.
 
 17. Trace workspace acquisition through initial and retry B, idle entry, sleep, cancellation, expiry and teardown. Check immediate next messages, stack borrows, stale callbacks, value size boundaries, identical frozen READY bytes and independent A and B on every correction. Expire during retry B preparation. Confirm no late response.
 
-18. Exercise ordinary login, installation and recovery with whole messages from Write Requests, Write Commands and any driver-supported assembled writes. Check that raw Prepare chunks never reach dispatch. Test wrong constants, split application inputs, oversize and truncated values. Check HELLO ceilings 84, 85, 86, 244 and 245. Confirm no continuation state or fragment timeout. Verify ordinary login on an upgraded claimed device and old single-value host. Exercise TX congestion, delayed release, busy READY resampling and immediate SUBMIT.
+18. Exercise ordinary login, installation and recovery with whole messages from Write Requests, Write Commands and any driver-supported assembled writes. Check that raw Prepare chunks never reach dispatch. Test wrong constants, split application inputs, oversize and truncated values. Check HELLO ceilings 84, 85, 86, 244 and 245. At MTU 23 test ceiling 20, lost, duplicate and reordered fragments, timeout and disconnect during assembly. Verify ordinary login on an upgraded claimed device and old single-value host. Exercise TX congestion, delayed release, busy READY resampling and immediate SUBMIT.
 19. Exercise slow staging on all three ordinals without renewing the deadline. Test exact OS2K with OS2S read error versus later repair failure. Test admissions at 0, 200 and 590 seconds with failures at 60, 260 and 620. Expect no three-admission cooldown at 620. Test recovery with a frozen pass older than a lost installation reply. Repeat with the third failure at 595 instead. Confirm rate limiting at 601 and 1,194.999 and cooldown expiry at 1,195, subject to other eligibility checks.
 
 20. For each ordinal verify one preparation per fresh B, unchanged B and ordinal on rejected enqueue, one advance per accepted correction and no fourth B. Check the body sizes in this report and B offsets 28 and 3. Verify that a sampled value never changes the host countdown.

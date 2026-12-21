@@ -42,6 +42,7 @@ struct od_bc_challenge {
     enum od_bc_phase phase;
     unsigned attempts;
     bool accepted, durable, handed;
+    uint8_t frag_max;
 };
 struct od_bc_controller {
     struct od_bc_challenge challenge;

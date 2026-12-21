@@ -5,12 +5,17 @@
 #include "od_ble_claim_panel.h"
 #include "od_claim_crypto.h"
 #include "od_dispatch.h"
+#include "od_sec2_frag.h"
 
 struct od_bc_service {
     struct od_bc_controller controller;
     struct od_claim_crypto crypto;
     uint8_t *body;
     unsigned length;
+    struct od_sec2_rx rx;
+    struct od_bc_link start_link;
+    uint8_t start_body[OD_BLE_CLAIM_START_FRAG_LEN];
+    uint8_t tx_offset;
     enum od_bc_panel_job panel;
     bool calculating, terminal, borrowed;
     bool panel_done, panel_ok;

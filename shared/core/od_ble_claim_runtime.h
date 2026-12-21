@@ -12,6 +12,7 @@ void od_bc_runtime_pump(void);
 uint32_t od_bc_runtime_wait_ms(void);
 void od_bc_status(const od_reply_t *rp, uint8_t status[19]);
 bool od_bc_restoring(void);
+uint8_t od_bc_frag_max(void);
 const uint8_t *od_bc_candidate(void);
 bool od_bc_uid_matches(const uint8_t uid[8]);
 bool od_bc_accept(void);

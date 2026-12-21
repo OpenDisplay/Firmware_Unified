@@ -8,6 +8,7 @@
 #include "od_reply.h"
 #include "od_sec2_app.h"
 #include "od_sec2.h"
+#include "od_sec2_frag.h"
 #include "opendisplay_protocol.h"
 
 #include <stddef.h>
@@ -49,12 +50,6 @@ static struct od_claim_scratch *workspace(void)
     return (struct od_claim_scratch *)(void *)(p + skip);
 }
 
-static bool capable(struct od_sec2_link link)
-{
-    return link.mtu >= OD_BLE_CLAIM_MTU_MIN &&
-           link.write >= OD_BLE_CLAIM_WRITE_MIN && link.notify >= OD_BLE_CLAIM_NOTIFY_MIN;
-}
-
 struct od_bc_decision od_bc_admission(struct od_bc_service *s, struct od_bc_snapshot snapshot,
                                      uint32_t instance, bool start)
 {
@@ -78,6 +73,7 @@ static void od_bc_end(struct od_bc_service *s, bool close)
     if (!c->active || q->phase == OD_BC_CLEANUP) return;
     q->phase = OD_BC_CLEANUP;
     s->length = 0;
+    s->rx.next = s->tx_offset = 0;
     s->calculating = false;
     od_claim_crypto_abort(&s->crypto);
     if (!q->accepted) od_bc_resolve(&c->budget, false, od_claim_app_now_ms());
@@ -90,7 +86,8 @@ bool od_bc_guard(struct od_bc_service *s)
     struct od_bc_controller *c = &s->controller;
     if (!c->active || c->challenge.phase == OD_BC_CLEANUP) return false;
     if (!live(c->owner) || !od_claim_app_reserved(c) || od_claim_app_teardown_pending() ||
-        od_config_store_generation() != c->config_id || !capable(od_sec2_app_link(c->owner.handle)) ||
+        od_config_store_generation() != c->config_id ||
+        !od_sec2_claim_link(od_sec2_app_link(c->owner.handle), c->challenge.frag_max) ||
         od_claim_app_now_ms() - c->challenge.admitted >= OD_BLE_CLAIM_DEADLINE_MS) {
         od_bc_end(s, true);
         return false;
@@ -124,8 +121,8 @@ static void transmit(struct od_bc_service *s)
     uint8_t *p = s->body;
     const uint8_t sub = p[2];
     if (!od_bc_guard(s)) return;
-    uint32_t sample = 0;
-    if (sub == OD_BLE_CLAIM_KIND_READY) {
+    uint32_t sample = s->crypto.remaining_ms;
+    if (sub == OD_BLE_CLAIM_KIND_READY && !s->tx_offset) {
         uint64_t age = od_claim_app_now_ms() - q->admitted;
         if (age >= OD_BLE_CLAIM_DEADLINE_MS) {
             od_bc_end(s, true);
@@ -134,9 +131,22 @@ static void transmit(struct od_bc_service *s)
         sample = OD_BLE_CLAIM_DEADLINE_MS - (uint32_t)age;
         little(p + 28, sample, 4);
     }
-    od_radio_result_t result = od_hal_radio_send(OD_ORIGIN_BLE, c->owner.handle, p, s->length);
+    /* After release, reuse the last four consumed bytes for the next
+     * header. The unsent payload stays in place during retries. */
+    uint8_t *frame = p + s->tx_offset;
+    unsigned len = s->length;
+    const bool split = q->frag_max && len > q->frag_max;
+    if (split)
+        len = od_sec2_fragment(frame, p[1], sub, p + 4, len - 4, s->tx_offset, q->frag_max);
+    od_radio_result_t result = od_hal_radio_send(OD_ORIGIN_BLE, c->owner.handle, frame, len);
     s->borrowed = !od_claim_app_released(c->owner.handle);
     if (result == OD_RADIO_RETRY) return;
+    if (result == OD_RADIO_SENT && split && !(frame[3] & OD_SEC2_WHOLE_VALUE)) {
+        if (sub == OD_BLE_CLAIM_KIND_READY) s->crypto.remaining_ms = sample;
+        s->tx_offset += len - 4;
+        return;
+    }
+    s->tx_offset = 0;
     s->length = 0;
     if (result != OD_RADIO_SENT) {
         od_bc_end(s, true);
@@ -268,6 +278,7 @@ void od_bc_pump(struct od_bc_service *s)
 {
     struct od_bc_controller *c = &s->controller;
     struct od_bc_challenge *q = &c->challenge;
+    if (s->rx.next) od_sec2_rx_tick(&s->rx, (uint32_t)od_claim_app_now_ms(), OD_SEC2_STALL_MS);
     od_bc_guard(s);
     od_bc_storage_pump(c);
     if (!c->active) return;
@@ -320,7 +331,7 @@ static bool refuse_start(const od_reply_t *rp, const uint8_t *frame, uint16_t le
 }
 
 static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
-                  const od_reply_t *rp, struct od_bc_link source, const uint8_t *h)
+                  const od_reply_t *rp, struct od_bc_link source, const uint8_t *h, uint8_t frag_max)
 {
     struct od_bc_controller *c = &s->controller;
     struct od_bc_decision d = od_bc_admission(s, snapshot, source.instance, true);
@@ -335,6 +346,7 @@ static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
             d = od_bc_start(c, snapshot, source, od_claim_app_now_ms());
         }
         if (!d.reason) {
+            c->challenge.frag_max = frag_max;
             s->used_instance = source.instance;
             s->body = body.p;
             od_config_store_claim_hold(true);
@@ -366,11 +378,22 @@ bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
         *outcome = OD_FRAME_STALE_TAG;
         return true;
     }
+    const uint32_t now = (uint32_t)od_claim_app_now_ms();
+    od_sec2_rx_tick(&s->rx, now, OD_SEC2_STALL_MS);
+    if (!c->active && s->rx.next && ble &&
+        (source.handle != s->start_link.handle || source.instance != s->start_link.instance ||
+         cmd != CMD_BLE_CLAIM_V2 || f.n < 3 || f.p[2] != OD_BLE_CLAIM_KIND_START))
+        s->rx.next = 0;
     bool owner = c->active && ble && c->owner.handle == source.handle &&
                  c->owner.instance == source.instance;
     if (c->active && q->phase != OD_BC_CLEANUP && !od_bc_guard(s) && owner) return true;
     if (s->borrowed && od_claim_app_released(c->owner.handle)) s->borrowed = false;
     if (owner && (s->borrowed || s->length || s->calculating)) {
+        od_bc_end(s, true);
+        return true;
+    }
+    if (owner && s->rx.next && (cmd != CMD_BLE_CLAIM_V2 || f.n < 3 ||
+        f.p[2] != OD_BLE_CLAIM_KIND_SUBMIT_1 + q->attempts)) {
         od_bc_end(s, true);
         return true;
     }
@@ -389,25 +412,57 @@ bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
     const uint8_t sub = f.n > 2 ? f.p[2] : 0;
     const bool begin = sub == OD_BLE_CLAIM_KIND_START;
     const bool submit = sub >= OD_BLE_CLAIM_KIND_SUBMIT_1 && sub <= OD_BLE_CLAIM_KIND_SUBMIT_3;
-    if (!ble || (begin && !capable(od_sec2_app_link(source.handle)))) return false;
+    if (!ble || (!begin && !owner)) return false;
     *outcome = OD_FRAME_AUTH_CONTROL;
-    if (!begin && !owner) return false;
-    if (begin && f.n == 16 && f.p[3] == 0x80 && (f.p[4] | f.p[5] | f.p[6] | f.p[7])) {
-        if (!start(s, snapshot, rp, source, f.p + 4)) *outcome = OD_FRAME_DEFERRED;
-        return true;
+    if (begin) {
+        /* START precedes reservation. Buffer only its nonce and optional
+         * ceiling, and keep the previous index if dispatch must retry. */
+        struct od_sec2_rx rx = s->rx;
+        if (c->active) rx.next = 0;
+        if (!rx.next) s->start_link = source;
+        const bool valid_start = (!c->active || (f.n >= 4 && f.p[3] == OD_SEC2_WHOLE_VALUE)) &&
+            od_sec2_append(&rx, sub, od_span_drop(f, 3), s->start_body, OD_BLE_CLAIM_START_LEN,
+                           OD_BLE_CLAIM_START_FRAG_LEN, OD_SEC2_FRAG_MAX_MIN, now);
+        if (valid_start && rx.next) {
+            s->rx = rx;
+            return true;
+        }
+        const uint8_t *h = s->start_body;
+        const bool extended = valid_start && rx.used == OD_BLE_CLAIM_START_FRAG_LEN;
+        const uint8_t frag_max = extended ? h[OD_BLE_CLAIM_START_LEN] : 0;
+        if (!od_sec2_claim_link(od_sec2_app_link(source.handle), frag_max)) {
+            if (!c->active) s->rx.next = 0;
+            return false;
+        }
+        if (valid_start && (!extended || (frag_max && frag_max < OD_BLE_CLAIM_WRITE_MIN)) &&
+            (h[0] | h[1] | h[2] | h[3])) {
+            const bool active = c->active;
+            if (!start(s, snapshot, rp, source, h, frag_max)) *outcome = OD_FRAME_DEFERRED;
+            else if (!active) s->rx.next = 0;
+            return true;
+        }
     }
-    bool valid = submit && f.n == 101 && f.p[3] == 0x80;
+    bool valid = false;
+    if (owner && q->phase == OD_BC_ENTRY && submit &&
+        sub == OD_BLE_CLAIM_KIND_SUBMIT_1 + q->attempts) {
+        const unsigned limit = q->frag_max ? q->frag_max : OD_BLE_CLAIM_WRITE_MIN;
+        valid = od_sec2_append(&s->rx, sub, od_span_drop(f, 3), s->body,
+                               OD_BLE_CLAIM_SUBMIT_LEN, OD_BLE_CLAIM_SUBMIT_LEN, limit, now);
+        if (valid && s->rx.next) return true;
+    } else if (submit && f.n == 101 && f.p[3] == OD_SEC2_WHOLE_VALUE) {
+        valid = true;  /* complete but out of phase */
+    }
     if (!owner || q->accepted || q->phase == OD_BC_CLEANUP) {
         if (!begin) return false;
         uint8_t malformed[] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_ERROR, 0x80,
                                sub, OD_BLE_CLAIM_ERROR_MALFORMED};
         if (!refuse_start(rp, malformed, sizeof malformed))
             *outcome = OD_FRAME_DEFERRED;
+        else if (!c->active) s->rx.next = 0;
     } else if (!valid || q->phase != OD_BC_ENTRY || sub != OD_BLE_CLAIM_KIND_SUBMIT_1 + q->attempts) {
         error(s, sub, valid ? OD_BLE_CLAIM_ERROR_STATE : OD_BLE_CLAIM_ERROR_MALFORMED);
     } else {
         ++q->attempts;
-        memcpy(s->body, f.p + 4, 97);
         s->calculating = od_claim_crypto_submit(&s->crypto, od_span_make(s->body, 65));
         if (!s->calculating) error(s, sub, OD_BLE_CLAIM_ERROR_BAD_POINT);
     }

@@ -119,11 +119,11 @@ The authentication transcript prefix is `OD2/auth` (8 bytes). Keep all existing 
 
 ### 3.3 BLE handshake framing
 
-Whole mode uses `[00][cmd_lo][sub][80][body]` in hexadecimal. Ordinary login and recovery negotiate the frame size in HELLO. Claim and installation require whole values. Only complete messages advance the handshake.
+Whole mode uses `[00][cmd_lo][sub][80][body]` in hexadecimal. Protocol 4.2 also negotiates fragment sizes in START and HELLO. See [handshake framing](BLE_CLAIM_SEC2_SPEC.md#handshake-framing) for the selector and fragment checks. Only complete messages advance the handshake.
 
 | Exchange | Maximum write bytes | Maximum notify bytes | Minimum ATT MTU |
 |---|---:|---:|---:|
-| Compact login or recovery | 20 | 20 | 23 |
+| Compact claim, installation, login or recovery | 20 | 20 | 23 |
 | Whole claim including installation | 101 | 97 | 104 |
 | Whole SEC_AUTH including recovery | 86 | 85 | 89 |
 
@@ -589,7 +589,7 @@ nonces alone. The reasons:
 | 0x02 FINISH | H->D | `[tag_c:16]` | 16 |
 | 0x02 FINISH reply | D->H | `[tag_d:16][timeout_s:2 LE]` | 18 |
 
-HELLO carries the frame limit (20 through 244). For ordinary login, host writes may split at any byte. Device notifications fill every non-final fragment. Accept legacy whole HELLO values with ceilings of 85 through 244.
+HELLO carries the frame limit (20 through 244). Host writes may split at any byte. Device notifications fill every non-final fragment. Accept legacy whole HELLO values with ceilings of 85 through 244.
 
 ### 9.3 Computations
 

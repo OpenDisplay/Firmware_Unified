@@ -54,8 +54,8 @@ already runs 3.x and keep its config, write the four update parts at their offse
   (protocol 4.0, SECTION 15). The website and `py-opendisplay` released so far claim only on
   0x0055, so they cannot claim a display that runs this firmware. A display that is already
   claimed keeps its owner key.
-- **Small Bluetooth links.** With protocol 4.2 on both peers, login works at MTU 23.
-  Whole login requires MTU 89. Claim and installation require MTU 104.
+- **Small Bluetooth links.** With protocol 4.2 on both peers, claim and login work at
+  MTU 23. Older clients need MTU 89 for whole login and 104 for whole claim.
   Keep the saved key and verify login before upgrading. Sealed commands still
   require enough space for a complete record.
 - **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range

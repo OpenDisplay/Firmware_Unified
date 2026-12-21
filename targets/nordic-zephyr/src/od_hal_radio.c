@@ -28,6 +28,7 @@
 #include "od_ble_claim.h"
 #include "od_claim_app.h"
 #include "od_sec2_app.h"
+#include "od_sec2_frag.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -55,8 +56,7 @@ static od_radio_result_t notify(const struct offer *tx)
   const struct od_sec2_link link = od_sec2_app_link(tx->tag);
   if (c && c->challenge.phase != OD_BC_CLEANUP &&
       (!od_bc_holds_link(c, tx->tag, od_claim_app_link_id(true), od_claim_app_now_ms()) ||
-       od_claim_app_teardown_pending() || link.notify < OD_BLE_CLAIM_NOTIFY_MIN ||
-       link.write < OD_BLE_CLAIM_WRITE_MIN || link.mtu < OD_BLE_CLAIM_MTU_MIN))
+       od_claim_app_teardown_pending() || !od_sec2_claim_link(link, c->challenge.frag_max)))
     return OD_RADIO_ERROR;
   if (!link.notify) return OD_RADIO_RETRY;
   if (tx->len > link.mtu - 3) return OD_RADIO_ERROR;
