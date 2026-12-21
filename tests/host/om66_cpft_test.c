@@ -1,4 +1,4 @@
-/* om66_cpft_test.c -- the ADC calibration from the OM6626's factory CPFT sector
+/* om66_cpft_test.c -- the ADC calibration and the PMU/radio trims from the OM6626's factory CPFT sector
  * (targets/onmicro-om6626/src/od_om66_cpft.h). The sector starts "CPFT", CRC16-CCITT (seed
  * 0x5555) at +4 over [len at +6 .. +6+len), flags at +8; the ADC blocks sit at fixed offsets. */
 #include "od_om66_cpft.h"
@@ -115,6 +115,53 @@ int main(void)
     CHECK(!od_om66_cpft_adc_cal(s, OD_OM66_CPFT_READ, &cal));
     make(0x3Fu, 0x07u);
     CHECK(!od_om66_cpft_adc_cal(s, 0x20u, &cal)); /* a read too short for the header's length */
+
+    /* The PMU and radio trims: the PMU word at +0xC and the RF word at +0x20 (LE32), packed as
+     * the vendor's drv_cpft_init() unpacks them. */
+    {
+        struct od_om66_trim tr;
+        /* vref 9, pfd 2, pa 5, dig 6, dcdc 9, vco_ldo 6, buff 4 */
+        const uint32_t pmu = 9u | (2u << 4) | (5u << 6) | (6u << 10) | (9u << 14) | (6u << 19) |
+                             (4u << 22) | 0xFE000000u;
+        /* ana 2, kdco 1M 15, kdco 2M 21, PLL bias 43, vco_cur 0 */
+        const uint32_t rf = 2u | (15u << 3) | (21u << 9) | (43u << 15) | (0u << 21) | 0xFE000000u;
+
+        make(0x3Fu, 0x07u);
+        for (unsigned i = 0; i < 4u; i++) {
+            s[0x0C + i] = (uint8_t)(pmu >> (8u * i));
+            s[0x20 + i] = (uint8_t)(rf >> (8u * i));
+        }
+        s[0x14] = 0x58u;
+        reseal();
+        CHECK(od_om66_cpft_trim(s, OD_OM66_CPFT_READ, &tr));
+        CHECK(tr.trim_vref == 9 && tr.pfd_ldo == 2 && tr.pa_ldo == 5 && tr.dig_ldo == 6);
+        CHECK(tr.dcdc_vout == 9 && tr.vco_ldo == 6 && tr.buff_ldo == 4);
+        CHECK(tr.rc32m == 0x58);
+        CHECK(tr.ana_ldo == 2 && tr.vco_cur == 0);
+        CHECK(tr.kdco_lut_1m == 15 && tr.kdco_lut_2m == 21 && tr.con_bias_idac_pll == 43);
+
+        /* vco_cur sits in [24:21] */
+        s[0x22] = (uint8_t)((s[0x22] & 0x1Fu) | (0x0Bu << 5));
+        s[0x23] = (uint8_t)((s[0x23] & 0xFEu) | 0x01u);
+        reseal();
+        CHECK(od_om66_cpft_trim(s, OD_OM66_CPFT_READ, &tr) && tr.vco_cur == 0x0B);
+
+        /* flags bit 0 clear: no ana_ldo; bit 1 clear: no KDCO/PLL bias; +0x15 bit 0 clear: no
+         * RC32M tune. The rest still come through. */
+        s[8] = 0x3Cu;
+        s[0x15] = 0x06u;
+        reseal();
+        CHECK(od_om66_cpft_trim(s, OD_OM66_CPFT_READ, &tr));
+        CHECK(tr.ana_ldo == -1 && tr.rc32m == -1);
+        CHECK(tr.kdco_lut_1m == -1 && tr.kdco_lut_2m == -1 && tr.con_bias_idac_pll == -1);
+        CHECK(tr.trim_vref == 9 && tr.dcdc_vout == 9);
+
+        /* an invalid sector gives no trims */
+        s[0x30] ^= 0x01u;
+        CHECK(!od_om66_cpft_trim(s, OD_OM66_CPFT_READ, &tr));
+        memset(s, 0xFF, sizeof s);
+        CHECK(!od_om66_cpft_trim(s, OD_OM66_CPFT_READ, &tr));
+    }
 
     printf("om66_cpft: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

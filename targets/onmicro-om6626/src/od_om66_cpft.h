@@ -100,4 +100,53 @@ static inline bool od_om66_cpft_adc_cal(const uint8_t *s, size_t n, struct od_om
     return true;
 }
 
+/* The PMU and radio trims the vendor's drv_cpft_init() (stock R30 runs it) takes from the
+ * sector, with its offsets and bit fields:
+ *   +8    flags: bit 0 ana_ldo valid, bit 1 KDCO tables and PLL bias valid
+ *   +0xC  PMU word: trim_vref [3:0], pfd_ldo [5:4], pa_ldo [9:6], dig_ldo [13:10],
+ *         dcdc_vout [18:14], vco_ldo [21:19], buff_ldo [24:22]
+ *   +0x14 RC32M tune, used when +0x15 bit 0
+ *   +0x20 RF word: ana_ldo [2:0], kdco_1m [8:3], kdco_2m [14:9], PLL bias [20:15], vco_cur [24:21]
+ * -1 marks a field the sector does not set (the SDK then calibrates or keeps its default). */
+struct od_om66_trim {
+    int8_t trim_vref, pfd_ldo, pa_ldo, dig_ldo, dcdc_vout, vco_ldo, buff_ldo;
+    int16_t rc32m;
+    int8_t ana_ldo, vco_cur, kdco_lut_1m, kdco_lut_2m, con_bias_idac_pll;
+};
+
+static inline uint32_t od_om66_cpft_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline bool od_om66_cpft_trim(const uint8_t *s, size_t n, struct od_om66_trim *out)
+{
+    struct od_om66_adc_cal unused;
+    uint32_t p, w;
+
+    if (!od_om66_cpft_adc_cal(s, n, &unused)) {
+        return false;
+    }
+    p = od_om66_cpft_le32(&s[0x0C]);
+    w = od_om66_cpft_le32(&s[0x20]);
+    out->trim_vref = (int8_t)(p & 0x0Fu);
+    out->pfd_ldo = (int8_t)((p >> 4) & 0x03u);
+    out->pa_ldo = (int8_t)((p >> 6) & 0x0Fu);
+    out->dig_ldo = (int8_t)((p >> 10) & 0x0Fu);
+    out->dcdc_vout = (int8_t)((p >> 14) & 0x1Fu);
+    out->vco_ldo = (int8_t)((p >> 19) & 0x07u);
+    out->buff_ldo = (int8_t)((p >> 22) & 0x07u);
+    out->rc32m = (s[0x15] & 0x01u) != 0u ? (int16_t)s[0x14] : -1;
+    out->ana_ldo = (s[8] & 0x01u) != 0u ? (int8_t)(w & 0x07u) : -1;
+    out->vco_cur = (int8_t)((w >> 21) & 0x0Fu);
+    if ((s[8] & 0x02u) != 0u) {
+        out->kdco_lut_1m = (int8_t)((w >> 3) & 0x3Fu);
+        out->kdco_lut_2m = (int8_t)((w >> 9) & 0x3Fu);
+        out->con_bias_idac_pll = (int8_t)((w >> 15) & 0x3Fu);
+    } else {
+        out->kdco_lut_1m = out->kdco_lut_2m = out->con_bias_idac_pll = -1;
+    }
+    return true;
+}
+
 #endif

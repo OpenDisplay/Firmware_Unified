@@ -27,6 +27,12 @@ Battery: the ADC's internal VBAT channel, so it reads the supply directly. The A
 it has its factory calibration, which the SDK never loads: the target reads it from the CPFT
 sector itself (`src/od_om66_cpft.h`).
 
+Radio: the same sector holds the chip's PMU and radio trims (LDOs, reference voltage, VCO bias,
+PLL tuning tables). The vendor's `drv_cpft_init()` loads them and the stock SlideTag firmware
+runs it, but it recurses on a failed licence check, so the target unpacks them itself before
+`drv_rf_init()`. Without them the radio runs on the SDK's generic defaults: on the SlideTag
+links dropped on supervision timeouts and OTA rarely got past the handshake.
+
 Temperature: the ADC's temperature channel with the vendor's conversion reads about 21 °C low on
 the one SlideTag measured (1.8 °C in a 23 °C room; it does follow a change). The firmware adds
 `OD_OM66_TEMP_OFFSET_C` (+21 °C). That is a fit on one tag at one temperature: whether other
@@ -137,7 +143,7 @@ restore path yet.
 - `tests/host/om66_pins_test.c`: the pins a config may not use.
 - `tests/host/om66_mac_test.c`: the factory address from the CONF records.
 - `tests/host/om66_crypto_test.c`: CCM, CMAC and ECDH over a reference backend.
-- `tests/host/om66_cpft_test.c`: the ADC calibration from the CPFT sector.
+- `tests/host/om66_cpft_test.c`: the ADC calibration and the PMU/radio trims from the CPFT sector.
 - `crypto_hal_contract_om66`: the HAL buffer contract.
 - `tools/om_isp.py selftest`, `tools/om_image.py selftest`: framing, guards and image checks.
 
