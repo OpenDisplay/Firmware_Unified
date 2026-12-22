@@ -27,6 +27,11 @@
 #include "opendisplay_structs.h"
 
 #if OD_TEST_NORDIC
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+static unsigned carrier_aborts;
+void od_carrier_nor_request_abort(void) { ++carrier_aborts; }
+#endif
 #include "od_board.h"
 #include "od_ble_claim_epd.h"
 #include "opendisplay_buzzer.h"
@@ -1242,6 +1247,18 @@ int main(int argc, char **argv)
     CHECK(s_payload_reads == reads_before_draw + 1u && s_panel_starts == starts_before_draw + 1u &&
           s_refreshes == refreshes_before_draw + 1u && !s_panel_active && !s_awake);
     CHECK(od_txq_depth() == 0u && od_txq_process() == 0u && s_reply_calls == 1u);
+
+#ifdef CONFIG_OD_CARRIER_NOR
+    CASE("only the loop requests the carrier abort on disconnect");
+    const unsigned before_close = carrier_aborts;
+    s_live = false;
+    opendisplay_pipe_on_connection_closed();
+    CHECK(carrier_aborts == before_close);
+    opendisplay_pipe_process();
+    CHECK(carrier_aborts == before_close + 1u);
+    s_live = true;
+    rp.tag = od_pipe_conn_gen();
+#endif
 
     CASE("XIAO draws an acknowledged ordinary slot after disconnect");
     const unsigned refreshes_before_disconnect = s_refreshes;

@@ -675,6 +675,9 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
             OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+        if(target STREQUAL "nordic")
+            target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_CARRIER_NOR=1)
+        endif()
         if(target STREQUAL "nordic_owner")
             target_compile_definitions(${flash_test} PRIVATE OD_STORE_LEGACY_OWNER=1)
         else()
@@ -845,6 +848,16 @@ add_test(NAME nordic_initialize COMMAND od_nordic_initialize_test)
 # nordic_slideshow: the qualified build's action runner and ordered slideshow across both stores,
 # with the loop's calls from od_action_app_nordic.c, over the same faked parts and the real
 # slideshow preference object.
+# Compile the BT callback without pulling the Zephyr Bluetooth stack into the host build.
+set(nordic_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/src/opendisplay_ble.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_ble})
+file(READ ${nordic_ble} nordic_ble_source)
+string(REGEX MATCH "static void disconnected[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+    nordic_disconnect "${nordic_ble_source}")
+if(NOT nordic_disconnect)
+    message(FATAL_ERROR "nordic_slideshow could not extract disconnected() from ${nordic_ble}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_disconnect.inc CONTENT "${nordic_disconnect}\n")
 add_executable(od_nordic_slideshow_test nordic_slideshow_test.c od_log_test_stub.c
     nvs_empty_test_stub.c
     ../../targets/nordic-zephyr/src/od_rail.c
@@ -866,9 +879,9 @@ add_executable(od_nordic_slideshow_test nordic_slideshow_test.c od_log_test_stub
     ../../shared/core/od_imgstore.c
     ../../shared/core/od_flash_nor.c)
 target_include_directories(od_nordic_slideshow_test PRIVATE fake_zephyr fake_nordic_records
-    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+    ${CMAKE_CURRENT_BINARY_DIR} ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_link_libraries(od_nordic_slideshow_test od_shared)
-target_compile_definitions(od_nordic_slideshow_test PRIVATE OD_CARRIER_PINS=1
+target_compile_definitions(od_nordic_slideshow_test PRIVATE OD_CARRIER_PINS=1 CONFIG_OD_CARRIER_NOR=1
     OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_STORE_REGISTRY=1
     OD_CAP_STORE_INVENTORY=1 OD_IMGSTORE_DECODE=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1
