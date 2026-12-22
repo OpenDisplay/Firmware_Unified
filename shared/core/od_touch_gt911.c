@@ -619,8 +619,12 @@ static bool touch_light_resume(uint8_t idx, const struct TouchController *t,
         return false;
     }
     rt->fail_streak = 0u;
-    rt->latched = 0u;
-    gt911_clear_status(rt);
+    /* While a finger is advertised as down, the report the part holds may be its release, and the
+     * part does not repeat that one. The next poll reads it instead. */
+    if (rt->last_count == 0u) {
+        rt->latched = 0u;
+        gt911_clear_status(rt);
+    }
     if (t->int_pin != 0xFFu) {
         gt911_int_wake(t, rt);
         touch_attach_int(idx, t, rt);
@@ -873,8 +877,8 @@ uint32_t od_touch_gt911_service(const struct od_config *cfg, uint32_t now_ms, ui
 
     if (cfg == NULL || s_suspend > 0u) {
         /* Edges raised while the panel had the bus are stale by the time it gives it back, and the
-         * resume re-acknowledges the part anyway. Discard them, or a caller that gates on a
-         * non-empty mask busy-polls for the whole refresh. */
+         * resume or the poll after it re-acknowledges the part anyway. Discard them, or a caller
+         * that gates on a non-empty mask busy-polls for the whole refresh. */
         od_touch_app_irq_consume(irq_mask);
         return OD_TOUCH_IDLE_MS;
     }
