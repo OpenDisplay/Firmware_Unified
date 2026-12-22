@@ -314,6 +314,8 @@ void setup() {
             initDisplay();
             od_log_info("Display initialized");
         }
+    } else {
+        displaySkipBootOnWake();
     }
     // Full BLE after display: ESP32 queues commands for loop() until setup returns.
     if (is_deep_sleep_wake) { od_log_info("[wake] >> ble_begin"); od_log_flush(); }
