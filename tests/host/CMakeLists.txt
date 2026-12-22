@@ -2249,6 +2249,20 @@ add_executable(od_om66_pins_test om66_pins_test.c)
 target_include_directories(od_om66_pins_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_pins COMMAND od_om66_pins_test)
 
+# om66_wake_pins: the buttons' wake pins follow a config change, over stand-ins for the SDK.
+add_executable(od_om66_wake_pins_test om66_wake_pins_test.c od_log_test_stub.c
+    ${OD_OM66_SRC}/od_om66_cmd.c
+    ${OD_OM66_SRC}/od_om66_button.c
+    ${OD_OM66_SRC}/od_om66_sleep.c)
+target_include_directories(od_om66_wake_pins_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_om66_wake_pins_test PRIVATE
+    OD_IDENT_TARGET=0x07u
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+target_compile_options(od_om66_wake_pins_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_om66_wake_pins_test PRIVATE -Wl,--gc-sections)
+add_test(NAME om66_wake_pins COMMAND od_om66_wake_pins_test)
+
 # om66_mac: the factory address from the stock CONF records.
 add_executable(od_om66_mac_test om66_mac_test.c)
 target_include_directories(od_om66_mac_test PRIVATE ${OD_OM66_SRC})

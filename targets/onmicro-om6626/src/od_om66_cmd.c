@@ -72,6 +72,7 @@ void od_om66_config_reload(void)
     (void)od_cfg_index_build();
     od_om66_display_init();
     od_om66_button_init();
+    od_om66_sleep_wake_pins();
     od_om66_buzzer_init();
     od_om66_imgstore_mount();
     od_om66_action_reload(false);

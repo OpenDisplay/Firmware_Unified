@@ -65,14 +65,20 @@ static void tick_every(uint32_t ms)
     }
 }
 
-void od_om66_sleep_init(void)
+void od_om66_sleep_wake_pins(void)
 {
     const uint32_t wake = od_om66_button_pin_mask();
 
-    pm_sleep_enable(false);
+    drv_pmu_wakeup_pin_set(~wake, PMU_PIN_WAKEUP_DISABLE);
     if (wake != 0u) {
         drv_pmu_wakeup_pin_set(wake, PMU_PIN_WAKEUP_RISING_FAILING_EDGE);
     }
+}
+
+void od_om66_sleep_init(void)
+{
+    pm_sleep_enable(false);
+    od_om66_sleep_wake_pins();
     tick_every(OD_OM66_IDLE_TICK_MS);
 }
 
