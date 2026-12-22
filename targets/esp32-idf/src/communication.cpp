@@ -552,6 +552,10 @@ od_cmd_result_t handleClearConfig(const od_cmd_ctx_t *ctx) {
     displayReloadStore();
     od_log_info("Stored config cleared");
     (void)od_cmd_reply(ctx, responseOk, sizeof(responseOk));
+#ifdef OPENDISPLAY_HAS_WIFI
+    od_cmd_flush_before_refresh();
+    initWiFi(false);   // no network left: stops the station and the LAN server
+#endif
     return OD_CMD_OK;
 }
 

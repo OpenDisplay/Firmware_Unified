@@ -2698,6 +2698,20 @@ target_compile_options(od_esp32_sleep_hold_test PRIVATE -ffunction-sections -fda
 target_link_options(od_esp32_sleep_hold_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
 
+# esp32_wifi: wifi_service.cpp is included by the test, which declares the ESP-IDF, lwIP and mbedTLS
+# names it uses. Their headers are empty here.
+set(OD_ESP32_WIFI_FAKE ${CMAKE_CURRENT_BINARY_DIR}/fake_esp32_wifi)
+foreach(header IN ITEMS mdns esp_wifi esp_netif esp_event lwip/sockets mbedtls/ssl mbedtls/ctr_drbg
+        mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform)
+    file(WRITE ${OD_ESP32_WIFI_FAKE}/${header}.h "")
+endforeach()
+add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c)
+target_include_directories(od_esp32_wifi_test PRIVATE ${OD_ESP32_WIFI_FAKE}
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
+    ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_HAS_WIFI=1)
+add_test(NAME esp32_wifi COMMAND od_esp32_wifi_test)
+
 add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
     ../../targets/esp32-idf/src/main.cpp ../../targets/esp32-idf/src/device_control.cpp
     ../../targets/esp32-idf/src/buzzer_control.cpp ../../targets/esp32-idf/src/boot_screen.cpp
