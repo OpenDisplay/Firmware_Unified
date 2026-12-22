@@ -52,6 +52,7 @@ extern ButtonState buttonStates[MAX_BUTTONS];
 static bool s_pwrOffReleased[MAX_BUTTONS];
 static bool s_pwrOffPressing[MAX_BUTTONS];
 static bool s_pwrOffDone[MAX_BUTTONS];
+static uint8_t s_pwrOffPress[MAX_BUTTONS];
 static uint32_t s_pwrOffStartMs[MAX_BUTTONS];
 
 static void pollConfiguredPowerOffButtons() {
@@ -74,8 +75,10 @@ static void pollConfiguredPowerOffButtons() {
         if (!s_pwrOffReleased[i]) {
             continue;
         }
-        if (!s_pwrOffPressing[i]) {
+        // A draw blocks this poll, so a release can go unseen. The interrupt still counts presses.
+        if (!s_pwrOffPressing[i] || s_pwrOffPress[i] != btn->press_count) {
             s_pwrOffPressing[i] = true;
+            s_pwrOffPress[i] = btn->press_count;
             s_pwrOffStartMs[i] = od_hal_uptime_ms();
             continue;
         }
