@@ -27,6 +27,7 @@
 #include <initializer_list>
 
 void initButtons();
+void handleButtonISR(uint8_t buttonIndex);
 
 struct od_config globalConfig;
 ButtonState buttonStates[MAX_BUTTONS];
@@ -215,6 +216,13 @@ static void test_latch(uint8_t pin, bool usable)
     assert(wake_mask == (usable ? UINT64_C(1) << pin : 0u));
 }
 
+static void power_off_button_edge(int level)
+{
+    fake_esp32_input_level = level;
+    handleButtonISR(0);
+    buttonEventPending = false;  // reporting the press is not under test
+}
+
 static void test_configured_power_off()
 {
     constexpr uint8_t latch_pin = 2u;
@@ -252,6 +260,22 @@ static void test_configured_power_off()
     assert(fake_esp32_pin_held(latch_pin));
     processButtonEvents();
     assert(quiesce_attempts == 2u && shutdown_alerts == 1u);
+
+    // Two taps, the second one at the end of a draw that blocked the loop since the first.
+    power_off_button_edge(1);
+    processButtonEvents();
+    power_off_button_edge(0);
+    processButtonEvents();
+    now += 5000u;
+    power_off_button_edge(1);
+    power_off_button_edge(0);
+    processButtonEvents();
+    assert(quiesce_attempts == 2u);
+
+    // Held on through the next draw.
+    now += 5000u;
+    processButtonEvents();
+    assert(quiesce_attempts == 3u);
 }
 
 static void test_touch(uint8_t pin, bool usable)
