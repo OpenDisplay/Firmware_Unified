@@ -142,11 +142,12 @@ restore path yet.
 - `tests/host/om66_pins_test.c`: the pins a config may not use.
 - `tests/host/om66_mac_test.c`: the factory address from the CONF records.
 - `tests/host/om66_crypto_test.c`: CCM, CMAC and ECDH over a reference backend.
+- `tests/host/om66_end_ack_test.c`: an upload's END is acknowledged before the refresh.
 - `tests/host/om66_cpft_test.c`: the ADC calibration and the PMU/radio trims from the CPFT sector.
 - `crypto_hal_contract_om66`: the HAL buffer contract.
 - `tools/om_isp.py selftest`, `tools/om_image.py selftest`: framing, guards and image checks.
 
-The SDK-facing files are covered only by the target build and the bench.
+The other SDK-facing files are covered only by the target build and the bench.
 
 ## Not done
 

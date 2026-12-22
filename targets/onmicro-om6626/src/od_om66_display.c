@@ -48,6 +48,9 @@
 #define RAIL_SETTLE_MS 800u
 #define PIN_SETTLE_MS  100u
 
+/* Half the host's 500 ms tail-flush read, as on ESP32 and Nordic. */
+#define REFRESH_BARRIER_MS 250u
+
 #define INFLATE_CHUNK 256u
 
 static uint8_t s_dc = PIN_UNUSED;
@@ -862,11 +865,17 @@ void od_xfer_app_abort(od_xfer_abort_reason_t reason)
     xfer_app_clear();
 }
 
-/* Let the END acknowledgement reach the air before the refresh holds the loop. */
+/* Let the END acknowledgement reach the air before the refresh holds the loop. PIPE queues a data
+ * ack in front of it, and the link takes one frame at a time: the next one goes after
+ * bus_delay_ms() has run the stack's events. */
 od_xfer_barrier_t od_xfer_app_before_refresh(const od_reply_t *owner)
 {
+    const uint32_t deadline = od_hal_uptime_ms() + REFRESH_BARRIER_MS;
+
     (void)owner;
-    (void)od_txq_process();
+    while (od_txq_flush(od_hal_uptime_ms(), deadline) == OD_TXQ_BUSY) {
+        bus_delay_ms(5u);
+    }
     bus_delay_ms(20u);
     return OD_XFER_BARRIER_PROCEED;
 }
