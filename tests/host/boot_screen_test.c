@@ -56,7 +56,7 @@ void od_cfg_gray4_code_map(uint8_t instance, uint16_t panel_ic, uint8_t out[4])
 }
 
 /* The primary plane of a 1-segment frame, kept so a test can look at the picture itself. */
-#define CAP_MAX (800u * 480u / 8u)
+#define CAP_MAX (1872u * 1404u / 8u)
 static uint8_t g_cap[CAP_MAX];
 /* od_boot_screen_key() is the renderer's only key input (SECURITY_V2 10.7); this suite answers
  * it, so the security state is the test's choice and od_sec2 stays unlinked. */
@@ -105,6 +105,21 @@ static void reset_fake(void)
 static bool cap_black(unsigned x, unsigned y)
 {
   return ((g_cap[(size_t)y * g_cap_pitch + x / 8u] >> (7u - (x % 8u))) & 1u) == 0u;
+}
+
+/* Font dots in the 1872x1404 footer's text line, rows top..end-1 of the picture as rotated. */
+static unsigned cap_text_dots(bool portrait, unsigned top, unsigned end)
+{
+  unsigned n = 0, first = end, last = top;
+  for (unsigned y = top; y < end; y++)
+    for (unsigned x = 0; x < (portrait ? 1404u : 1872u); x++)
+      if (portrait ? cap_black(1871u - y, x) : cap_black(x, y)) {
+        n++;
+        if (first == end) first = y;
+        last = y;
+      }
+  const unsigned scale = (last + 1u - first) / 7u;
+  return n / (scale * scale);
 }
 
 static unsigned cap_black_count(void)
@@ -570,6 +585,26 @@ int main(void)
 #else
   PIN(0x13B21042u);
 #endif
+
+  /* With partial refresh the footer has its longest line. Landscape and portrait show the same
+   * characters (1872x1404 and 1404x1872), so a line that is cut off has fewer font dots. The rows
+   * are the ones between the footer's rule and its swatches. */
+  {
+    unsigned dots[2];
+
+    for (uint8_t rot = 0; rot < 2u; rot++) {
+      reset_fake();
+      make_case(&cfg, 1872, 1404, OD_COLOR_SCHEME_MONO);
+      cfg.displays[0].rotation = rot;
+      cfg.displays[0].partial_update_support = 1u;
+      assert(render(&cfg, row, sizeof(row), qr, sizeof(qr)));
+      dots[rot] = rot == 0u ? cap_text_dots(false, 1196u, 1255u) : cap_text_dots(true, 1650u, 1709u);
+    }
+    if (dots[0] != dots[1]) {
+      fprintf(stderr, "footer text: %u font dots in portrait, want %u\n", dots[1], dots[0]);
+      assert(0);
+    }
+  }
 
   /* BWGBRY + frame_split HALVES at 1600x1200, the real dual-controller geometry (the E1004's
    * 13.3" Spectra6 glass), which also renders the footer scheme text 400x300 does not. The

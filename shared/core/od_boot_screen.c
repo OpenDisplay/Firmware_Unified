@@ -293,18 +293,21 @@ static int bootMiddlePad(int scale, uint16_t w_log, uint16_t h_log, bool useZone
 }
 
 
-static void bootFooterLayoutSegs(const char* const* segs, int numSegs, int scale,
-                                 int bandLeft, int bandRight, int* xOut) {
-    if (numSegs <= 0) return;
-    int totalW = 0;
-    for (int i = 0; i < numSegs; i++) totalW += (int)bootTextWidth(segs[i], (uint8_t)scale);
+// Returns the scale to draw at: `scale`, or the largest one that fits the line into the band with a
+// space around each segment.
+static int bootFooterLayoutSegs(const char* const* segs, int numSegs, int scale,
+                                int bandLeft, int bandRight, int* xOut) {
+    int textW = 0;   // at scale 1
+    for (int i = 0; i < numSegs; i++) textW += (int)bootTextWidth(segs[i], 1);
     const int bandW = bandRight - bandLeft;
-    const int gap = (bandW > totalW) ? (bandW - totalW) / (numSegs + 1) : 0;
+    if (textW * scale > bandW) scale = bandW / (textW + 6 * (numSegs + 1));
+    const int gap = (bandW - textW * scale) / (numSegs + 1);
     int x = bandLeft + gap;
     for (int i = 0; i < numSegs; i++) {
         xOut[i] = x;
         x += (int)bootTextWidth(segs[i], (uint8_t)scale) + gap;
     }
+    return scale;
 }
 
 static bool bootFooterTextPixelBlack(uint16_t lx, uint16_t ly, uint16_t footerInfoY,
@@ -534,7 +537,7 @@ bool od_boot_screen_render(const struct od_config *cfg,
     const int headerH  = useZoneLayout ? (int)h_log * (isLandscape ? 20 : 15) / 100 : 0;
     const int footerH  = useZoneLayout ? (int)h_log * (isLandscape ? 15 : 12) / 100 : 0;
     const int targetFooterInfoH = useZoneLayout ? (int)h_log * (isLandscape ? 4 : 3) / 100 : 0;
-    const int footerInfoScale = (targetFooterInfoH - 4) / 7;
+    int footerInfoScale = (targetFooterInfoH - 4) / 7;
     const int footerInfoH = footerInfoScale * 7 + 4;
     const int footerY0 = (int)h_log - footerH;
     const int middleH  = footerY0 - headerH;
@@ -786,8 +789,8 @@ bool od_boot_screen_render(const struct od_config *cfg,
     const int footerBandLeft = pad;
     const int footerBandRight = (int)w_log - pad;
     if (numFooterSegs > 0) {
-        bootFooterLayoutSegs(footerSegs, numFooterSegs, footerInfoScale,
-                             footerBandLeft, footerBandRight, footerSegX);
+        footerInfoScale = bootFooterLayoutSegs(footerSegs, numFooterSegs, footerInfoScale,
+                                               footerBandLeft, footerBandRight, footerSegX);
     }
     swatchY0 = footerY0 + footerPadTop + (numFooterSegs > 0 ? footerInfoH : 0);
     swatchH = swatchY1 - swatchY0;
