@@ -134,6 +134,10 @@ bool od_claim_app_erase_images(void)
 
 /* ---- the action runner ---- */
 
+/* BOOT can draw a slot, so like the boot screen it waits until this start can no longer be a step of
+ * the power-cycle pattern, and does not follow a render that reset the chip. */
+static bool s_boot_trigger;
+
 /* The table is read through od_cfg_index, built for the config in use before the reload
  * validates the table against it. Claim mode runs none of the device's own content. */
 void od_om66_action_reload(bool boot)
@@ -142,13 +146,15 @@ void od_om66_action_reload(bool boot)
         (void)od_cfg_index_build();
     }
     od_action_reload(od_hal_uptime_ms());
-    if (boot && !od_claim_mode_active()) {
-        od_action_trigger(OD_TRIG_BOOT, 0u);
-    }
+    s_boot_trigger = boot && !od_claim_mode_active() && !od_om66_render_died();
 }
 
 void od_om66_action_service(void)
 {
+    if (s_boot_trigger && !od_claim_mode_defer_boot_screen()) {
+        s_boot_trigger = false;
+        od_action_trigger(OD_TRIG_BOOT, 0u);
+    }
     if (od_cfg_index_current()) {
         (void)od_action_service(od_hal_uptime_ms());
     }

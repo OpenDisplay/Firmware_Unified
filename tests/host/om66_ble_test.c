@@ -1,5 +1,6 @@
 /* om66_ble_test.c -- replies on a live link when a command holds the loop for a whole panel
- * refresh (targets/onmicro-om6626/src/od_om66_ble.c). */
+ * refresh, the link's timeouts, and the advertising after it closed
+ * (targets/onmicro-om6626/src/od_om66_ble.c). */
 #include "od_om66_ble.h"
 #include "od_om66_target.h"
 
@@ -8,6 +9,7 @@
 #include "od_config_read.h"
 #include "od_core.h"
 #include "od_dispatch.h"
+#include "od_hal_time.h"
 #include "od_sec2.h"
 #include "od_txq.h"
 
@@ -25,7 +27,29 @@ static uint32_t now = 1000u;
 static uint16_t tx_id;
 static bool tx_busy;
 static uint8_t sent[8];
-static unsigned sent_count, session_resets;
+static unsigned sent_count, session_resets, adv_starts, disconnects;
+static uint16_t adv_kind;
+static bool read_active;
+
+uint32_t od_hal_uptime_ms(void) { return now; }
+
+uint32_t ob_gap_adv_start(uint8_t idx, ob_adv_param_t *param, ob_data_t *adv, ob_data_t *scan)
+{
+    (void)idx;
+    (void)adv;
+    (void)scan;
+    ++adv_starts;
+    adv_kind = param->adv_properties;
+    return OB_ERROR_NO_ERR;
+}
+
+uint32_t ob_gap_disconnect(uint8_t conn, uint8_t reason)
+{
+    (void)conn;
+    (void)reason;
+    ++disconnects;
+    return OB_ERROR_NO_ERR;
+}
 
 uint32_t ob_event_callback_reg(omble_event_cb_t callback)
 {
@@ -131,10 +155,47 @@ int main(void)
     CHECK(session_resets == 0u);
     od_om66_ble_loop(now += 2000u);
     CHECK(session_resets == 1u);
+
+    CASE("a config read that keeps moving is not cut off");
+    session_resets = 0u;
+    tx_busy = false;
+    sent_count = 0u;
+    read_active = true;
+    for (int i = 0; i < 6; ++i) {
+        od_om66_ble_loop(now += 1000u);
+        evt.gatt.tx_complete.id = tx_id;
+        stack_event(OB_GATT_EVT_TX_COMPLETE, &evt);
+    }
+    CHECK(session_resets == 0u);
+    od_om66_ble_loop(now += 1000u);
+    od_om66_ble_loop(now += 1500u);
+    CHECK(session_resets == 1u);
+    read_active = false;
+
+    CASE("a silent host is disconnected after two minutes, not counting a refresh");
+    od_om66_ble_refresh_done();
+    od_om66_ble_loop(now += 119999u);
+    CHECK(disconnects == 0u);
+    od_om66_ble_refresh_done();
+    od_om66_ble_loop(now += 119999u);
+    CHECK(disconnects == 0u);
+    od_om66_ble_loop(now += 1u);
+    CHECK(disconnects == 1u);
+
+    CASE("a link that closes during a refresh leaves the tag visible");
+    adv_starts = 0u;
+    od_om66_ble_refresh_tick();
+    CHECK(adv_starts == 0u);
+    stack_event(OB_GAP_EVT_DISCONNECTED, &evt);
+    od_om66_ble_refresh_tick();
+    od_om66_ble_refresh_tick();
+    CHECK(adv_starts == 1u && adv_kind == OB_ADV_PROP_LEGACY_SCAN_IND);
+    od_om66_ble_loop(now);
+    CHECK(adv_starts == 2u && adv_kind == OB_ADV_PROP_LEGACY_IND);
     return OD_CHECK_REPORT("om66_ble");
 }
 
-bool od_config_read_active(void) { return false; }
+bool od_config_read_active(void) { return read_active; }
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) {}
 void od_om66_cmd_reset(void) {}

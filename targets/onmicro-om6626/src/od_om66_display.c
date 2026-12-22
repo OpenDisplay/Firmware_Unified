@@ -10,6 +10,7 @@
  * key-state redraw and the 0x27 reset pin. */
 #include "od_om66_sdk.h"
 
+#include "od_om66_ble.h"
 #include "od_om66_mac.h"
 #include "od_om66_pins.h"
 #include "od_om66_target.h"
@@ -226,8 +227,9 @@ static void bus_data(const uint8_t *d, size_t n)
 }
 
 /* Every BUSY poll and fixed delay of a pass lands here, on the superloop: the watchdog is fed,
- * claim mode's power-cycle count ticks in 100 ms slices, and the BLE stack's events are run, so a
- * connection survives a refresh of 15 s or more. The events only set link state and queue
+ * claim mode's power-cycle count ticks in 100 ms slices, the buttons are read, so a tap during a
+ * refresh is not lost, and the BLE stack's events are run, so a connection survives a refresh of
+ * 15 s or more. The events only set link state and queue
  * received writes (od_om66_ble.c); the frames wait in the ring until the refresh returns. */
 static void bus_delay_ms(uint32_t ms)
 {
@@ -240,6 +242,8 @@ static void bus_delay_ms(uint32_t ms)
 
             od_om66_feed_watchdog();
             evt_schedule();
+            od_om66_ble_refresh_tick();
+            od_om66_button_poll();
             od_om66_buzzer_service();
             od_om66_sleep_wait_ms(s);
             left -= s;
@@ -262,8 +266,13 @@ static void bus_reset(uint32_t hold_ms)
     bus_delay_ms(hold_ms);
 }
 
+/* After one timed-out wait the panel counts as idle until it is powered up again: the sleep
+ * sequence then runs to its deep-sleep command, and the pass does not wait twice. */
 static int bus_busy_read(void)
 {
+    if (od_epd_busy_timed_out()) {
+        return od_epd_cfg_busy_idle_level() != 0u ? 1 : 0;
+    }
     return pin_valid(s_busy) ? (pin_get(s_busy) ? 1 : 0) : -1;
 }
 
@@ -363,6 +372,7 @@ static bool panel_power_up(const struct DisplayConfig *d)
         rail_set(c, true);
         bus_delay_ms(RAIL_SETTLE_MS);
     }
+    od_epd_busy_timeout_clear();
     s_dc = d->dc_pin;
     s_cs = d->cs_pin;
     s_rst = d->reset_pin;
@@ -458,6 +468,7 @@ bool od_drive_app_panel_up(const struct DisplayConfig *d)
 void od_drive_app_panel_down(void)
 {
     panel_power_down();
+    od_om66_ble_refresh_done();
 }
 
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,
@@ -501,6 +512,18 @@ float od_boot_app_chip_temp_c(void)
     return od_om66_chip_temperature_c();
 }
 
+/* A boot that draws nothing. The last reset may have cut a refresh short, which leaves the
+ * controller awake (about 630 uA on the bench) until it is reset, initialised and put to sleep. */
+static void panel_sleep_only(const struct DisplayConfig *d)
+{
+    od_color_geometry_t g;
+
+    if (od_color_display_geometry(d, d->color_scheme, &g) == OD_COLOR_OK &&
+        od_display_begin_full(&g) == OD_DISPLAY_OK) {
+        od_display_abort();
+    }
+}
+
 static bool boot_apply(void)
 {
     const struct DisplayConfig *d = display_cfg();
@@ -516,14 +539,17 @@ static bool boot_apply(void)
     }
     if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
         s_boot_applied = true;
+        panel_sleep_only(d);
         return true;
     }
-    /* Once a boot-screen render has ended in a reset, none at boot until the next power-on: a
+    /* Once a render has ended in a reset, no boot screen at boot until the next power-on: a
      * render that resets the chip would otherwise do so on every boot, refreshing the panel each
      * time, before a command could reach the tag. The key-state redraw still runs: a host asked
      * for it, and if it resets the next boot skips the screen as before. */
     if (od_om66_render_died() && !s_key_redraw) {
         s_boot_applied = true;
+        od_om66_render_mark(true); /* for the boots after this one, until a picture is drawn */
+        panel_sleep_only(d);
         return true;
     }
     /* Not latched: the first config write that brings drive packets shows the boot screen. */
@@ -556,6 +582,15 @@ void od_om66_display_request_boot(void)
     s_boot_pending = true;
 }
 
+/* The action runner's timer waits for a slot it queued, drawn or not. */
+static void pending_slot_drop(void)
+{
+    if (s_pending_slot >= 0) {
+        s_pending_slot = -1;
+        od_action_slot_done(od_hal_uptime_ms());
+    }
+}
+
 /* SECURITY_V2 7.8 / FACTORY_RESET.md 4 (od_claim_app.h): a setup-family screen through the
  * mode-0 pass, from od_claim_mode_tick() on the superloop. Blocks for the refresh. A drawn
  * screen latches the boot screen, so a config write in claim mode does not paint the normal
@@ -569,7 +604,7 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
         return false;
     }
     /* The setup-family screen supersedes an older stored-image draw. */
-    s_pending_slot = -1;
+    pending_slot_drop();
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     if (od_display_setup_screen(config(), kind, code, &bufs) != OD_DISPLAY_OK) {
         return false;
@@ -790,7 +825,7 @@ static void xfer_app_clear(void)
  * image over this one. */
 void od_xfer_app_prepare_start(void)
 {
-    s_pending_slot = -1;
+    pending_slot_drop();
     if (od_display_active() || s_to_flash) {
         xfer_app_clear();
     }
@@ -911,6 +946,7 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     *completed = od_display_refresh(mode);
     if (*completed) {
+        od_om66_render_mark(false);
         boot_screen_replaced();
     }
     return true;
@@ -969,6 +1005,7 @@ static void display_pending_slot(void)
          slot.colour_scheme == d->color_scheme;
     if (ok) {
         od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+        od_om66_render_mark(true);
         ok = od_display_begin_full(&geometry) == OD_DISPLAY_OK;
     }
     while (ok && off < slot.payload_len) {
@@ -983,6 +1020,7 @@ static void display_pending_slot(void)
     }
     od_flash_store_sleep();
     ok = ok && od_display_refresh(0u);
+    od_om66_render_mark(false);
     if (ok) {
         od_slideshow_note_refresh(true, index, slot.digest);
         boot_screen_replaced();

@@ -36,9 +36,17 @@ bool om_ota_armed(void) { return link.armed; }
 bool om_ota_active(void) { return link.active || reboot_at; }
 
 void om_ota_reset(void) {
+    // The host enables notifications once per link, and a reset can come in the middle of one.
+    const bool notify = link.notify;
     dfu_expire();
     memset(&link, 0, sizeof link);
+    link.notify = notify;
     /* Published metadata must reboot even if the central leaves immediately. */
+}
+
+void om_ota_closed(void) {
+    om_ota_reset();
+    link.notify = false;
 }
 
 static bool available(void) {
@@ -80,7 +88,7 @@ bool om_ota_write(uint16_t h, const uint8_t *p, unsigned n) {
         if (n == 2 && p[0] == 1 && !p[1])
             link.notify = true;
         else
-            om_ota_reset();
+            om_ota_closed();
     } else if (link.notify && !dfu_pending() && !link.nr && !link.ns && n) {
         if (h == handle + 2 && n <= sizeof link.req) {
             memcpy(link.req, p, n);

@@ -22,7 +22,8 @@ static struct { volatile uint32_t MASK_0_7[0x400], DATA, OUTENSET, OUTENCLR; } g
 static const uint8_t frame[2] = { 0xA5u, 0x27u };
 static struct od_config cfg;
 static bool held_back, transfer, panel_up;
-static unsigned boot_screens, pictures;
+static bool died, marked;
+static unsigned boot_screens, pictures, slept, slots_done;
 
 static void power_on(void)
 {
@@ -88,6 +89,33 @@ int main(void)
     upload(true);
     od_om66_display_service();
     CHECK(boot_screens == 1u);
+
+    CASE("after a render that reset the chip: no boot screen, the panel put to sleep");
+    died = true;
+    power_on();
+    held_back = false;
+    slept = 0u;
+    od_om66_display_service();
+    CHECK(boot_screens == 0u && slept == 1u && !panel_up && marked);
+    CHECK(od_display_from_slot_arm(0u));
+    od_om66_display_service();
+    CHECK(pictures == 1u && !marked);
+    died = false;
+
+    CASE("a boot screen that is switched off still puts the panel to sleep");
+    cfg.displays[0].transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
+    power_on();
+    held_back = false;
+    od_om66_display_service();
+    CHECK(boot_screens == 0u && slept == 2u && !panel_up);
+    cfg.displays[0].transmission_modes = 0u;
+
+    CASE("an upload that displaces a queued slot tells the action runner");
+    CHECK(od_display_from_slot_arm(0u));
+    slots_done = 0u;
+    od_xfer_app_prepare_start();
+    od_xfer_app_prepare_start();
+    CHECK(slots_done == 1u);
     return OD_CHECK_REPORT("om66_boot_screen");
 }
 
@@ -98,10 +126,16 @@ uint16_t od_txq_depth(void) { return 0u; }
 uint32_t od_hal_uptime_ms(void) { return 0u; }
 bool od_om66_config_loaded(void) { return true; }
 const struct od_config *od_om66_config(void) { return &cfg; }
-bool od_om66_render_died(void) { return false; }
-void od_om66_render_mark(bool rendering) { (void)rendering; }
+bool od_om66_render_died(void) { return died; }
+void od_om66_render_mark(bool rendering) { marked = rendering; }
+void od_om66_ble_refresh_tick(void) { abort(); }
+void od_om66_ble_refresh_done(void) { abort(); }
+void od_om66_button_poll(void) { abort(); }
+bool od_epd_busy_timed_out(void) { return false; }
+uint8_t od_epd_cfg_busy_idle_level(void) { return 1u; }
+void od_epd_busy_timeout_clear(void) { abort(); }
 void od_om66_feed_watchdog(void) {}
-void od_action_slot_done(uint32_t now_ms) { (void)now_ms; }
+void od_action_slot_done(uint32_t now_ms) { (void)now_ms; ++slots_done; }
 void od_slideshow_note_refresh(bool from_slot, uint8_t slot, uint32_t digest)
 {
     (void)from_slot;
@@ -130,7 +164,11 @@ bool od_display_refresh(uint8_t refresh_mode)
     ++pictures;
     return true;
 }
-void od_display_abort(void) { panel_up = false; }
+void od_display_abort(void)
+{
+    slept += panel_up;
+    panel_up = false;
+}
 od_display_rc_t od_display_boot(const struct od_config *c, const struct od_boot_bufs *bufs)
 {
     CHECK(c == &cfg && bufs != NULL && !panel_up);

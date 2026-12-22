@@ -9,8 +9,8 @@ runs on one SlideTag, flashed over the ROM's UART bootloader. What it does today
 
 - advertises as `OD` + the last three bytes of the factory address, with the OpenDisplay MSD
   and the 0x2446 service;
-- runs the shared command, config and SEC2 stack, with claim mode (the power-cycle gestures, the
-  setup screens with the claim code; the button hold is wired but untried);
+- runs the shared command, config and SEC2 stack, with the power-cycle factory reset. A tag cannot
+  be claimed with this build; one claimed earlier keeps its key;
 - stores config and secrets in flash, safely across power loss;
 - drives the panel from the config's drive packets (shared `od_display`) over a bit-banged
   3-wire bus, for full uploads (raw or zlib) and PIPE; in a bring-up build, CMD_SPI_RAW;
@@ -125,15 +125,17 @@ also knows an erase-all, which wipes the tag's factory data; the tool never send
 
 | Offset | Size | Contents | Written by |
 |---|---|---|---|
-| 0x00000 | 16 KB | OPT, MBR and its copy, CPFT calibration | never |
-| 0x04000 | 324 KB | app slot | `om_isp.py` only |
+| 0x00000 | 16 KB | OPT, MBR and its copy, CPFT calibration | an update rewrites the MBR and its copy (0x1000, 0x2000) |
+| 0x04000 | 324 KB | app slot | `om_isp.py`, the ROM when it installs an update |
+| 0x7A000 | 324 KB | staged update | firmware |
 | 0xEE000 | 12 KB | the ROM stack's NVDS | the ROM stack |
 | 0xF1000 | 2 x 8 KB | config banks | firmware |
 | 0xF5000 | 2 x 4 KB | secrets banks | firmware |
 | 0xF9000 | 28 KB | the stock firmware's per-device data (board config, NVDS, CONF with the factory MAC) | never |
 
-The firmware writes only the config and secrets banks (`od_om66_flash_writable()`); a flash
-write runs from SRAM with interrupts masked and gives up after 1 s. 0xF9000 and up are left alone
+Outside an update the firmware writes only the config and secrets banks
+(`od_om66_flash_writable()`); a flash write runs from SRAM, is suspended for interrupts and gives
+up after 3 s. 0xF9000 and up are left alone
 so that the stock firmware's per-device data survives, but `om_isp.py` cannot put the stock
 firmware back: its app (0x6C804 bytes) is larger than the slot the tool writes. There is no
 restore path yet.
@@ -149,7 +151,9 @@ restore path yet.
 - `tests/host/om66_crypto_test.c`: CCM, CMAC and ECDH over a reference backend.
 - `tests/host/om66_end_ack_test.c`: an upload's END is acknowledged before the refresh.
 - `tests/host/om66_cpft_test.c`: the ADC calibration and the PMU/radio trims from the CPFT sector.
-- `tests/host/om66_ble_test.c`: replies while a command holds the loop for a refresh.
+- `tests/host/om66_ble_test.c`: replies while a command holds the loop for a refresh, the link's
+  timeouts, and the advertising after it closed.
+- `tests/host/om66_ota_tables_test.c`: an update after an interrupted one.
 - `crypto_hal_contract_om66`: the HAL buffer contract.
 - `tools/om_isp.py selftest`, `tools/om_image.py selftest`: framing, guards and image checks.
 
@@ -159,7 +163,7 @@ The other SDK-facing files are covered only by the target build and the bench.
 
 - Initial install from stock over BLE. For now use UART for the first installation.
 - Other OM6626 boards; the SlideTag's accelerometer (I2C on GPIO21/22).
-- Entering claim mode with the button hold is wired but not yet exercised on a tag.
+- Claiming.
 
 ## Provisional numbers
 

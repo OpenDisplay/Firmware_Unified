@@ -8,8 +8,8 @@
 #include "od_om66_ble.h"
 #ifdef OD_OM66_OTA
 #include "ota/service.h"
-#include "od_hal_time.h"
 #endif
+#include "od_hal_time.h"
 #include "od_om66_layout.h"
 #include "od_om66_target.h"
 
@@ -39,6 +39,7 @@
 #define OD_AUTH_ABUSE_LIMIT   3u
 #define OD_EVENT_HOLD_MAX_MS  2000u
 #define OD_CONFIG_READ_MAX_MS 1500u
+#define OD_BLE_IDLE_TIMEOUT_MS 120000u /* docs/CONNECTION_POLICY.md R4 */
 #define NO_CONN               0xFFu
 /* OD_RXQ_SLOTS is the profile's depth; od_pipe.h asserts it holds a PIPE window plus END. */
 #define RXQ_SLOTS             OD_RXQ_SLOTS
@@ -97,6 +98,7 @@ static struct {
     uint32_t hold_started;
     bool     read_active;
     uint32_t read_started;
+    uint32_t active_at;        /* the link's last accepted command, or the end of a refresh */
 } s = { .conn = NO_CONN, .reboot_flag = true };
 
 static uint8_t s_adv[OD_ADVERT_LEGACY_PDU_MAX];
@@ -158,7 +160,7 @@ static void build_adv(void)
 
 /* The stack has no call that swaps advertising data or the interval in place, so a change is a
  * stop and a start. */
-static void adv_restart(bool fast)
+static void adv_restart(bool fast, uint16_t properties)
 {
     ob_adv_param_t p;
 
@@ -179,7 +181,7 @@ static void adv_restart(bool fast)
     p.prim_ch_map = OB_ADV_CH_ALL;
     p.prim_intv_min = fast ? ADV_BOOST_MIN : ADV_IDLE_MIN;
     p.prim_intv_max = fast ? ADV_BOOST_MAX : ADV_IDLE_MAX;
-    p.adv_properties = OB_ADV_PROP_LEGACY_IND;
+    p.adv_properties = properties;
     p.local_addr = s.mac;
     s.adv_on = ob_gap_adv_start(0, &p, &s_adv_data, &s_scan_data) == OB_ERROR_NO_ERR;
 }
@@ -219,15 +221,30 @@ static void adv_cadence(uint32_t now)
         s.boosting = true;
         s.boost_start = now;
         s.msd_at = now;
-        adv_restart(true);
+        adv_restart(true, OB_ADV_PROP_LEGACY_IND);
     } else if (s.boosting && (uint32_t)(now - s.boost_start) >= ADV_BOOST_MS) {
         s.boosting = false;
         s.msd_at = now;
-        adv_restart(false);
+        adv_restart(false, OB_ADV_PROP_LEGACY_IND);
     } else if (!s.adv_on || (uint32_t)(now - s.msd_at) >= OD_MSD_REFRESH_MS) {
         s.msd_at = now;
-        adv_restart(s.boosting);
+        adv_restart(s.boosting, OB_ADV_PROP_LEGACY_IND);
     }
+}
+
+/* A link that closed during a refresh stopped the advertising, and the loop is not back to start
+ * it again. Not connectable yet: the frame being dispatched and what the old link left behind are
+ * still in place, and no command would be answered. */
+void od_om66_ble_refresh_tick(void)
+{
+    if (s.closed_pending && s.conn == NO_CONN && !s.adv_on) {
+        adv_restart(false, OB_ADV_PROP_LEGACY_SCAN_IND);
+    }
+}
+
+void od_om66_ble_refresh_done(void)
+{
+    s.active_at = od_hal_uptime_ms();
 }
 
 /* ---- link teardown ----
@@ -285,6 +302,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
         s.notify_on = false;
         s.tx_in_flight = false;
         s.mtu = 23u;
+        s.active_at = od_hal_uptime_ms();
         if (++s.epoch == 0u) {
             s.epoch = 1u;
         }
@@ -293,7 +311,7 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
     case OB_GAP_EVT_DISCONNECTED:
         od_log_info("BLE disconnected, reason 0x%02x", (unsigned)evt->gap.disconnected.reason);
 #ifdef OD_OM66_OTA
-        om_ota_reset();
+        om_ota_closed();
 #endif
         s.conn = NO_CONN;
         s.closed_pending = true;
@@ -311,6 +329,9 @@ static void ble_event(uint16_t evt_id, const omble_evt_t *evt)
     case OB_GATT_EVT_TX_COMPLETE:
         if (evt->gatt.conn_idx == s.conn && evt->gatt.tx_complete.id == s.tx_id) {
             s.tx_in_flight = false;
+            /* A slow link that still moves is not stuck: watch_holds() starts over. */
+            s.hold_active = false;
+            s.read_active = false;
         }
         break;
 
@@ -401,6 +422,7 @@ void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
     }
     if (policy.reset_abuse) {
         s.abuse = 0u;
+        s.active_at = od_hal_uptime_ms();
     }
     if (policy.increment_abuse && s.abuse < 0xFFu && ++s.abuse >= OD_AUTH_ABUSE_LIMIT) {
         (void)ob_gap_disconnect(s.conn, 0x13u);
@@ -456,6 +478,22 @@ static void watch_holds(uint32_t now)
         s.hold_started = now;
     } else if ((uint32_t)(now - s.hold_started) >= OD_EVENT_HOLD_MAX_MS) {
         teardown();
+    }
+}
+
+/* A central that stays connected and silent keeps every other host out. An update on the OTA
+ * service has its own timeout. */
+static void watch_idle(uint32_t now)
+{
+#ifdef OD_OM66_OTA
+    if (om_ota_active()) {
+        s.active_at = now;
+        return;
+    }
+#endif
+    if (s.rx_count == 0u && (uint32_t)(now - s.active_at) >= OD_BLE_IDLE_TIMEOUT_MS) {
+        s.active_at = now;
+        (void)ob_gap_disconnect(s.conn, 0x13u);
     }
 }
 
@@ -528,6 +566,7 @@ void od_om66_ble_loop(uint32_t now_ms)
     /* Before drain_rx: a frame can hold it for a whole refresh, and now_ms is from before that. */
     if (s.conn != NO_CONN) {
         watch_holds(now_ms);
+        watch_idle(now_ms);
     }
     drain_rx();
 #ifdef OD_OM66_OTA

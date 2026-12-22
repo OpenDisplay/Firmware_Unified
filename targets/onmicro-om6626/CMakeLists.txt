@@ -81,6 +81,7 @@ set(OD_PROFILE_OM6626
     OD_CONFIG_WITH_FINDMY=0
     OD_CONFIG_WITH_DATA_EXTENDED=0
     OD_EPD_WITH_WINDOW=0
+    OD_EPD_WITH_BUSY_LATCH=1
     OD_EPD_LUT_CACHE=0)
 
 # ---- SDK: the sources FreeInk's firmware/gcc/Makefile compiles, minus its application ----
