@@ -181,7 +181,7 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     pwrmgmState = kOff;
     now_ms = 0;
     rail_offs = panel_sessions = native_sleeps = 0;
-    xfer_active = display_active = epdRefreshInProgress = false;
+    epdRefreshInProgress = xfer_active = display_active = false;
     reserved_gpio = 0;
     sd_device = nullptr;
     filesystem = nullptr;
