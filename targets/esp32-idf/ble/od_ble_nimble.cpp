@@ -229,7 +229,7 @@ bool od_ble_service_advertising(bool start_allowed);
 
 /* Advertising interval policy, as the Firmware 2.x fleet runs it: idle at 160-1000 ms, and for
  * 3 s after a button event at 20-30 ms so a ~230 ms press reaches a passive scanner. The boost
- * ends early on connect and on an advertising restart, so a later restart never inherits it.
+ * ends early on connect, so the restart after a disconnect never inherits it.
  * On USB power idle is 100-150 ms: it costs no battery, and a host connecting every minute finds
  * the display in one scan. Units are 0.625 ms. Loop-task only, like s_adv. */
 #define OD_ADV_IDLE_ITVL_MIN  0x0100u   /* 160 ms */
@@ -1067,7 +1067,6 @@ void od_ble_restart_advertising(void)
      * does the work on the loop task. That is what makes a request landing before host sync
      * simply wait rather than fail, and it is why this no longer needs to be told whether the
      * stack is up. */
-    s_adv_boost_until_ms = 0;
     od_adv_request_start(&s_adv);
 }
 
