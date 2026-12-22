@@ -1020,8 +1020,10 @@ bool od_store_display_app_legacy_pending(void)
 
 void opendisplay_display_service(void)
 {
+  /* A draw blocks the loop. One that starts while new advertising data is being installed keeps
+   * the device off the air until the panel is done. */
   if (od_txq_depth() != 0u || od_xfer_active() || xfer_app_busy() || s_spi_raw_open ||
-      od_boot_render_gate_busy()) {
+      od_boot_render_gate_busy() || opendisplay_ble_advertising_settling()) {
     return;
   }
 #if OD_CAP_IMGSTORE
