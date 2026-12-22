@@ -88,6 +88,10 @@ static bool s_mirrored = true;
 static uint16_t s_vcom_mv = VCOM_MV;   /* 0 = keep the controller's stored VCOM */
 
 static spi_device_handle_t s_dev;
+/* Register answers only. At SPI_RUN_HZ a register sometimes reads as the one accessed before it,
+ * and UP1SR written back with such a value draws the frame under streaks. Memory bursts read
+ * right at SPI_RUN_HZ. */
+static spi_device_handle_t s_read_dev;
 static bool s_bus_up;
 static bool s_pins_refused;
 static bool s_failed;
@@ -109,10 +113,10 @@ static bool setup_aborted()
            (s_setup_fault || s_timed_out || native_setup_stopped());
 }
 
-static void transmit(spi_transaction_t *t)
+static void transmit(spi_transaction_t *t, spi_device_handle_t dev = s_dev)
 {
     if (setup_aborted()) return;
-    if (spi_device_polling_transmit(s_dev, t) != ESP_OK && s_setup_worker) {
+    if (spi_device_polling_transmit(dev, t) != ESP_OK && s_setup_worker) {
         s_setup_fault = true;
     }
 }
@@ -191,7 +195,7 @@ static void wait_hrdy(void)
     }
 }
 
-static uint16_t xfer16(uint16_t v)
+static uint16_t xfer16(uint16_t v, spi_device_handle_t dev = s_dev)
 {
     spi_transaction_t t = {};
 
@@ -200,7 +204,7 @@ static uint16_t xfer16(uint16_t v)
     t.rxlength = 16;
     t.tx_data[0] = (uint8_t)(v >> 8);
     t.tx_data[1] = (uint8_t)v;
-    transmit(&t);
+    transmit(&t, dev);
     return (uint16_t)((t.rx_data[0] << 8) | t.rx_data[1]);
 }
 
@@ -231,10 +235,10 @@ static uint16_t read_data(void)
 
     cs(0);
     wait_hrdy();
-    (void)xfer16(PRE_READ);
-    (void)xfer16(0u);
+    (void)xfer16(PRE_READ, s_read_dev);
+    (void)xfer16(0u, s_read_dev);
     wait_hrdy();
-    v = xfer16(0u);
+    v = xfer16(0u, s_read_dev);
     cs(1);
     return v;
 }
@@ -297,19 +301,19 @@ static void wait_lut(void)
     }
 }
 
-static bool set_clock(int hz)
+static bool set_clock(spi_device_handle_t *handle, int hz)
 {
     spi_device_interface_config_t dev = {};
 
-    if (s_dev != NULL) {
-        (void)spi_bus_remove_device(s_dev);
-        s_dev = NULL;
+    if (*handle != NULL) {
+        (void)spi_bus_remove_device(*handle);
+        *handle = NULL;
     }
     dev.clock_speed_hz = hz;
     dev.mode = 0;
     dev.spics_io_num = -1;
     dev.queue_size = 1;
-    return spi_bus_add_device(SPI2_HOST, &dev, &s_dev) == ESP_OK;
+    return spi_bus_add_device(SPI2_HOST, &dev, handle) == ESP_OK;
 }
 
 static bool bus_up(void)
@@ -370,7 +374,7 @@ static bool init_controller(void)
     pin_out(s_ite_en, 0);
     gpio_reset_pin((gpio_num_t)s_busy);
     gpio_set_direction((gpio_num_t)s_busy, GPIO_MODE_INPUT);
-    if (!bus_up() || !set_clock(SPI_PROBE_HZ)) {
+    if (!bus_up() || !set_clock(&s_dev, SPI_PROBE_HZ) || !set_clock(&s_read_dev, SPI_PROBE_HZ)) {
         return false;
     }
     panel_delay_ms(100);
@@ -400,7 +404,7 @@ static bool init_controller(void)
         write_data(s_vcom_mv);
     }
     write_reg(REG_I80CPCR, 0x0001u);
-    return set_clock(SPI_RUN_HZ);
+    return set_clock(&s_dev, SPI_RUN_HZ);
 }
 
 static uint16_t gray_pitch(void) { return (uint16_t)((s_w + 1u) / 2u); }
@@ -1139,6 +1143,10 @@ extern "C" void od_it8951_release_bus(void)
     if (s_dev != NULL) {
         (void)spi_bus_remove_device(s_dev);
         s_dev = NULL;
+    }
+    if (s_read_dev != NULL) {
+        (void)spi_bus_remove_device(s_read_dev);
+        s_read_dev = NULL;
     }
     if (s_bus_up) {
         (void)spi_bus_free(SPI2_HOST);

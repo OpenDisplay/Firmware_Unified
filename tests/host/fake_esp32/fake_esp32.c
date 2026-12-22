@@ -147,6 +147,8 @@ int fake_esp32_last_dpy_mode(void)
 
 #define IT_MEM_SIZE (1u << 20)
 #define IT_PIX_MAX  (1u << 16)
+#define IT_UP1SR_HI 0x0020u           /* UP1SR's upper half as the E1003 starts */
+#define IT_ANSWER_HZ_MAX 16000000
 
 
 static int s_it_cs = -1, s_it_en = -1;
@@ -156,7 +158,7 @@ static uint8_t s_it_mem[IT_MEM_SIZE];
 static uint8_t s_it_glass[IT_PIX_MAX];
 static uint32_t s_it_seed = 1u;
 unsigned fake_it8951_busy_reads;
-unsigned fake_it8951_ghosts, fake_it8951_refreshes, fake_it8951_oob;
+unsigned fake_it8951_ghosts, fake_it8951_refreshes, fake_it8951_oob, fake_it8951_garbled;
 
 static unsigned s_it_word;            /* words since CS went low */
 static uint16_t s_it_pre;
@@ -166,6 +168,8 @@ static unsigned s_it_nargs, s_it_want;
 static uint16_t s_it_rdq[24];
 static unsigned s_it_rdn, s_it_rdi;
 static uint16_t s_it_regs[0x2000];
+static uint16_t s_it_last_reg, s_it_stale;   /* the latest register value moved, the one before */
+static int s_it_hz;                   /* clock of the word being moved */
 static bool s_it_loading;
 static uint16_t s_it_lfmt, s_it_lx, s_it_ly, s_it_lw, s_it_lh;
 static uint32_t s_it_lpos;            /* pixels loaded */
@@ -191,10 +195,11 @@ void fake_it8951_enable(int cs_pin, int en_pin, uint16_t w, uint16_t h, uint32_t
     s_it_img = img_buf;
     s_it_gap = gap;
     memset(s_it_regs, 0, sizeof s_it_regs);
+    s_it_regs[(0x1138u + 2u) / 2u] = IT_UP1SR_HI;
     memset(s_it_glass, 0xFF, sizeof s_it_glass);
     s_it_loading = s_it_bst_wr = s_it_bst_rd = false;
     s_it_want = s_it_nargs = s_it_rdn = s_it_rdi = 0u;
-    fake_it8951_ghosts = fake_it8951_refreshes = fake_it8951_oob = 0u;
+    fake_it8951_ghosts = fake_it8951_refreshes = fake_it8951_oob = fake_it8951_garbled = 0u;
     it_noise();
 }
 
@@ -256,6 +261,9 @@ static void it_display(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
     bool ghost = false;
 
     fake_it8951_refreshes++;
+    if ((s_it_regs[(0x1138u + 2u) / 2u] & ~(1u << 2)) != IT_UP1SR_HI) {
+        fake_it8951_garbled++;
+    }
     for (uint32_t r = y; r < (uint32_t)y + h && r < s_it_h; r++) {
         for (uint32_t c = x; c < (uint32_t)x + w && c < s_it_w; c++) {
             const uint32_t i = r * s_it_w + c;
@@ -287,11 +295,14 @@ static void it_command_done(void)
             --fake_it8951_busy_reads;
             s_it_rdq[0] = 1;
         }
+        s_it_stale = s_it_last_reg;
+        s_it_last_reg = s_it_rdq[0];
         s_it_rdn = 1u;
         s_it_rdi = 0u;
         break;
     case 0x0011u:                                       /* REG_WR */
         s_it_regs[(a[0] / 2u) % 0x2000u] = a[1];
+        s_it_last_reg = a[1];
         break;
     case 0x0021u:                                       /* LD_IMG_AREA */
         s_it_lfmt = (uint16_t)((a[0] >> 4) & 3u);
@@ -369,6 +380,9 @@ static uint16_t it_word(uint16_t w)
             }
         }
     } else if (s_it_pre == 0x1000u && i >= 2u) {
+        if (s_it_cmd == 0x0010u && s_it_hz > IT_ANSWER_HZ_MAX) {
+            return s_it_stale;
+        }
         return s_it_rdi < s_it_rdn ? s_it_rdq[s_it_rdi++] : 0u;
     }
     return 0u;
@@ -605,6 +619,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t d, spi_transaction_t *
         fake_esp32_spi_observe(t);
     }
     if (s_it_on) {
+        s_it_hz = d->cfg.clock_speed_hz;
         if ((t->flags & SPI_TRANS_USE_TXDATA) != 0u) {
             const uint16_t r = it_word((uint16_t)((t->tx_data[0] << 8) | t->tx_data[1]));
 
