@@ -182,6 +182,7 @@ void evt_schedule(void) { abort(); }
 void od_claim_mode_tick_count(void) { abort(); }
 void od_hal_delay_us(uint32_t us) { (void)us; abort(); }
 void od_om66_buzzer_service(void) { abort(); }
+void od_om66_led_service(void) { abort(); }
 void od_om66_sleep_wait_ms(uint32_t ms) { (void)ms; abort(); }
 
 void od_flash_store_wake(void) {}

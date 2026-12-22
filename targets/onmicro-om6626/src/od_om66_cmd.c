@@ -74,6 +74,7 @@ void od_om66_config_reload(void)
     od_om66_button_init();
     od_om66_sleep_wake_pins();
     od_om66_buzzer_init();
+    od_om66_led_init();
     od_om66_imgstore_mount();
     od_om66_action_reload(false);
     od_om66_display_request_boot();
@@ -295,17 +296,29 @@ bool od_cmd_mutates_config(uint16_t cmd)
     return cmd == CMD_CONFIG_WRITE || cmd == CMD_CONFIG_CHUNK || cmd == CMD_CONFIG_CLEAR;
 }
 
-/* LED and buzzer patterns arrive with the board pin map; refused until then. */
 od_cmd_result_t od_cmd_app_led_activate(const od_cmd_ctx_t *ctx, od_span_t body)
 {
-    (void)body;
-    return nack(ctx, RESP_LED_ACTIVATE_ACK, 2u);
+    uint8_t ok[] = { 0x00u, RESP_LED_ACTIVATE_ACK, 0x00u, 0x00u };
+
+    if (body.n < 1u) {
+        return nack(ctx, RESP_LED_ACTIVATE_ACK, 1u);
+    }
+    if (od_om66_led_activate(body.p[0], body.p + 1u, (uint16_t)(body.n - 1u)) != 0) {
+        return nack(ctx, RESP_LED_ACTIVATE_ACK, 2u);
+    }
+    (void)reply(ctx, ok, sizeof ok);
+    return OD_CMD_OK;
 }
 
 od_cmd_result_t od_cmd_app_led_stop(const od_cmd_ctx_t *ctx, od_span_t body)
 {
-    (void)body;
-    return nack(ctx, RESP_LED_STOP_ACK, 2u);
+    uint8_t ok[] = { 0x00u, RESP_LED_STOP_ACK, 0x00u, 0x00u };
+
+    if (od_om66_led_stop(body.n != 0u ? body.p[0] : 0u, body.n != 0u) != 0) {
+        return nack(ctx, RESP_LED_STOP_ACK, 2u);
+    }
+    (void)reply(ctx, ok, sizeof ok);
+    return OD_CMD_OK;
 }
 
 od_cmd_result_t od_cmd_app_buzzer(const od_cmd_ctx_t *ctx, od_span_t body)

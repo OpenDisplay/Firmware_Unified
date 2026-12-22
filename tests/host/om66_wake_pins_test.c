@@ -84,6 +84,7 @@ bool od_claim_app_pin_input(uint8_t pin, bool pull_up, bool pull_down)
 }
 void od_om66_display_init(void) {}
 void od_om66_buzzer_init(void) {}
+void od_om66_led_init(void) {}
 void od_om66_imgstore_mount(void) {}
 void od_om66_action_reload(bool boot) { (void)boot; }
 void od_om66_display_request_boot(void) {}
