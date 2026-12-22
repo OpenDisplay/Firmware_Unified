@@ -2806,6 +2806,14 @@ target_compile_options(od_esp32_pin_range_test PRIVATE -ffunction-sections -fdat
 target_link_options(od_esp32_pin_range_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
 
+add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
+    ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_button_events_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_button_events_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_esp32_button_events_test PRIVATE -Wl,--gc-sections)
+add_test(NAME esp32_button_events COMMAND od_esp32_button_events_test)
+
 # ESP32 wake policy with the action runner, slideshow and the ESP32 adapters.
 add_executable(od_esp32_wake_action_test esp32_wake_action_test.cpp
     fake_esp32/retained_slideshow.c
@@ -2856,7 +2864,7 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 

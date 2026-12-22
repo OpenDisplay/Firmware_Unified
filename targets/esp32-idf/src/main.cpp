@@ -1009,7 +1009,9 @@ static bool platformLoopPrologue(bool activityPolled) {
         // quiet timeout; idleDelay(50) below services buttons/touch throughout.
         const bool minHold = (s_wakeActions.posted() || idle_duration >= advertising_timeout_ms) &&
                              minWakeHoldActive();
-        if (s_wakeActions.windowReadyForSleep(idle_duration, advertising_timeout_ms, minHold) &&
+        // A press made during this pass's refresh comes first: idleDelay() below serves it.
+        if (!buttonEventPending &&
+            s_wakeActions.windowReadyForSleep(idle_duration, advertising_timeout_ms, minHold) &&
             !od_smp_upload_held() && !claimBlocksDeepSleep()) {
             uint32_t advertisingElapsedMs = od_hal_uptime_ms() - advertising_start_time;
             od_log_info("BLE advertising timeout (idle %u ms of %u ms window) - requesting deep sleep",

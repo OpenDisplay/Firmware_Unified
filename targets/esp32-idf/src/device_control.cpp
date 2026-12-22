@@ -531,8 +531,17 @@ void processButtonEvents() {
         lastChangedButtonIndex = 0xFF;
         od_hal_gpio_irq_unlock();
         od_log_debug("Button event pending: %u", changedButtonIndex);
-        if (changedButtonIndex < MAX_BUTTONS && buttonStates[changedButtonIndex].initialized) {
-            ButtonState* btn = &buttonStates[changedButtonIndex];
+        // The button that changed last is served last: it keeps a shared MSD byte, and the action
+        // runner holds only the newest event.
+        for (uint8_t n = 1; n <= buttonStateCount; n++) {
+            ButtonState* btn = &buttonStates[(changedButtonIndex + n) % buttonStateCount];
+            od_hal_gpio_irq_lock();
+            const bool changed = btn->changed;
+            const bool newPress = btn->press_waiting;
+            btn->changed = false;
+            btn->press_waiting = false;
+            od_hal_gpio_irq_unlock();
+            if (!changed) continue;
             bool pinState = (od_hal_gpio_read(btn->pin) != 0);
             bool logicalPressed = btn->inverted ? !pinState : pinState;
             od_log_debug("Pin state: %d, Logical pressed: %d, inverted: %d", pinState, logicalPressed, btn->inverted);
@@ -541,7 +550,7 @@ void processButtonEvents() {
             od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, btn->current_state);
             // Publish before feedback: the LED/buzzer delays would postpone the advertisement.
             publishButtonMsd(btn, logicalState);
-            if (logicalState != 0u) {
+            if (newPress) {
                 buttonPressFeedback(btn->button_id);
             }
         }
@@ -571,6 +580,9 @@ void flashLed(uint8_t color, uint8_t brightness) {
     od_led_flash_once(&pins, color, brightness);
 }
 
+// A press that is over sooner, before the loop has seen it, is contact bounce or a glitch.
+#define BUTTON_MIN_PRESS_MS 20u
+
 void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
     if (buttonIndex >= MAX_BUTTONS || !buttonStates[buttonIndex].initialized) return;
     ButtonState* btn = &buttonStates[buttonIndex];
@@ -579,8 +591,19 @@ void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
     uint8_t newState = pressed ? 1 : 0;
     if (newState != btn->current_state) {
         btn->current_state = newState;
+        btn->changed = true;
         lastChangedButtonIndex = buttonIndex;
-        if (pressed) btn->press_count = (btn->press_count + 1) & 0x0F;
+        if (pressed) {
+            btn->press_count = (btn->press_count + 1) & 0x0F;
+            // A waiting press keeps its start time, or bounce at its release would take it back.
+            // A press made during a claim belongs to the claim.
+            if (!btn->press_waiting && !powerLatchClaimReserved()) {
+                btn->press_waiting = true;
+                btn->pressed_ms = od_hal_uptime_ms();
+            }
+        } else if (od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
+            btn->press_waiting = false;
+        }
         buttonEventPending = true;
     }
 }
@@ -678,6 +701,8 @@ void initButtons() {
             bool initialPressed = btn->inverted ? !pinState : pinState;
             btn->current_state = initialPressed ? 1 : 0;
             btn->press_count = 0;
+            btn->changed = false;
+            btn->press_waiting = false;
         }
         for (uint8_t i = 0; i < buttonStateCount; i++) {
             if (buttonStates[i].initialized) {
