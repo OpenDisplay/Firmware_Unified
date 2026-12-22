@@ -187,7 +187,11 @@ static bool ota_writable(uint32_t a, unsigned n)
     if (!n || n > SECTOR ||
         !((a >= 0x1000 && a <= 0x3000-n) || (a >= HIGH && a <= HIGH+LIMIT-n)))
         return false;
-    return od_om66_battery_mv() >= OD_OM66_OTA_MIN_MV && mapping_ok() && geometry();
+    /* As od_om66_flash_supply_ok(): 0 is a supply that could not be measured, which must not
+     * lock a tag out of updates. */
+    const uint16_t mv = od_om66_battery_mv();
+
+    return (mv == 0u || mv >= OD_OM66_OTA_MIN_MV) && mapping_ok() && geometry();
 }
 
 bool erase_sector(uint32_t a)
