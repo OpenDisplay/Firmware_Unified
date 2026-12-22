@@ -409,10 +409,15 @@ uint32_t od_hal_reset_cause(void)
         s_cause = OD_HAL_RESET_SOFTWARE;
         return s_cause;
     }
+    /* The flash low-voltage flag is set at most power-ons, often with the watchdog flag, and
+     * drv_pmu_reboot_reason() would name the watchdog. */
+    if ((OM_PMU->SW_STATUS & PMU_SW_STATUS_REBOOT_FROM_IFLASH_LOW_V_MASK) != 0u) {
+        s_cause = OD_HAL_RESET_POWER_ON_OR_BROWNOUT;
+        return s_cause;
+    }
     switch (drv_pmu_reboot_reason()) {
     case PMU_REBOOT_FROM_POWER_ON:         s_cause = OD_HAL_RESET_POWER_ON;   break;
     case PMU_REBOOT_FROM_WDT:              s_cause = OD_HAL_RESET_WATCHDOG;   break;
-    case PMU_REBOOT_FROM_IFLASH_LOW_V:     s_cause = OD_HAL_RESET_BROWNOUT;   break;
     case PMU_REBOOT_FROM_ULTRA_DEEP_SLEEP: s_cause = OD_HAL_RESET_SLEEP_WAKE; break;
     case PMU_REBOOT_FROM_USER:             s_cause = OD_HAL_RESET_SOFTWARE;   break;
     default:                               s_cause = OD_HAL_RESET_OTHER;      break;
