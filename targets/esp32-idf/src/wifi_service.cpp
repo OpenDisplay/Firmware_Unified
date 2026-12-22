@@ -1019,8 +1019,9 @@ static int odWifiBegin(const char* ssid, const char* pass,
 
 static int odWifiStatus(void) {
     if (!s_wifiStackUp) return OD_WIFI_IDLE;
-    wifi_ap_record_t ap;
-    return (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? OD_WIFI_CONNECTED : OD_WIFI_DISCONNECTED;
+    // Up exactly while associated. loop() asks on every pass, and esp_wifi_sta_get_ap_info() makes
+    // the driver log a warning each time there is no AP.
+    return esp_netif_is_netif_up(s_staNetif) ? OD_WIFI_CONNECTED : OD_WIFI_DISCONNECTED;
 }
 
 static int32_t odWifiRssi(void) {
