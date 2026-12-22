@@ -525,10 +525,11 @@ void od_om66_ble_loop(uint32_t now_ms)
     (void)od_config_read_pump();
     od_sec2_pump();
     (void)od_txq_process();
-    drain_rx();
+    /* Before drain_rx: a frame can hold it for a whole refresh, and now_ms is from before that. */
     if (s.conn != NO_CONN) {
         watch_holds(now_ms);
     }
+    drain_rx();
 #ifdef OD_OM66_OTA
     om_ota_loop(s.conn, s.epoch, od_hal_uptime_ms());
 #endif
