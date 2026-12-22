@@ -10,8 +10,9 @@
  * - that a failed init switches the board supply (EN) and controller supply (ITE_EN) off;
  * - on the IT8951 model (fake_it8951_*): that the first full refresh finds the record of the
  *   glass, that the load-state stream and the old plane of a partial write it so a waveform
- *   that draws against it does not ghost after a power cut, and that the driver reports the
- *   record lost whenever the controller loses its supply. */
+ *   that draws against it does not ghost after a power cut, that the driver reports the record
+ *   lost whenever the controller loses its supply, and that no register answer is clocked so
+ *   fast that a frame writes a wrong value back to UP1SR. */
 #include "display_it8951.h"
 #include "display_native.h"
 #include "native_setup.h"
@@ -733,6 +734,27 @@ static void test_whole_after_rect_cold(void)
     }
 }
 
+/* Every frame changes bit 2 of UP1SR and must keep the rest. Read too fast, the register answers
+ * with the image address written just before it. */
+static void test_up1sr_kept(void)
+{
+    const uint16_t px = 16u, py = 2u, pw = 24u, ph = 5u;
+    size_t n = 0u;
+
+    model(true, 8u);
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    pic_random(true);
+    CHECK(draw(false, OD_IT8951_WAVE_GC16));
+    pack_rect(px, py, pw, ph, g_data, &n);
+    pack_rect(px, py, pw, ph, g_data, &n);
+    CHECK(od_it8951_partial_begin(px, py, pw, ph));
+    CHECK(od_it8951_stream_write(g_data, (uint32_t)n));
+    CHECK(od_it8951_partial_refresh());
+    CHECK(fake_it8951_refreshes == 3u && fake_it8951_garbled == 0u);
+    power_cycle();
+}
+
 int main(void)
 {
     test_configured_pin_range();
@@ -751,6 +773,7 @@ int main(void)
     test_refresh_then();
     test_whole_after_rect_cold();
     test_state_validity();
+    test_up1sr_kept();
     printf("esp32_it8951: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

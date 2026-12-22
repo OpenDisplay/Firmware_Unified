@@ -60,7 +60,9 @@ int fake_esp32_last_dpy_mode(void);
  * of the glass, w * h bytes at img_buf - w * h - gap. A separate model of the glass counts a
  * ghost for every refresh with a waveform other than INIT/GC16 whose rectangle's record differs
  * from what the glass shows. EN going low fills the memory with noise. Memory bursts carry each
- * 16-bit word high byte first, so a byte at an even address travels second. */
+ * 16-bit word high byte first, so a byte at an even address travels second. A register answer
+ * clocked above 16 MHz is the value of the register accessed before (the E1003 does this now and
+ * then at 20 MHz, the model always). */
 void fake_it8951_enable(int cs_pin, int en_pin, uint16_t w, uint16_t h, uint32_t img_buf,
                         uint32_t gap);
 void fake_it8951_disable(void);
@@ -70,6 +72,7 @@ extern unsigned fake_it8951_busy_reads;
 extern unsigned fake_it8951_ghosts;        /* refreshes that drew against a stale record */
 extern unsigned fake_it8951_refreshes;
 extern unsigned fake_it8951_oob;           /* memory accesses outside the model */
+extern unsigned fake_it8951_garbled;       /* refreshes with a UP1SR bit other than 2 changed */
 
 /* Allocations: each block carries guard bytes after its requested size. */
 size_t fake_esp32_live_blocks(void);
