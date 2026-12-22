@@ -144,6 +144,7 @@ restore path yet.
 - `tests/host/om66_pins_test.c`: the pins a config may not use.
 - `tests/host/om66_wake_pins_test.c`: the buttons' wake pins after a config change.
 - `tests/host/om66_mac_test.c`: the factory address from the CONF records.
+- `tests/host/om66_sleep_test.c`: when the idle loop may sleep.
 - `tests/host/om66_crypto_test.c`: CCM, CMAC and ECDH over a reference backend.
 - `tests/host/om66_end_ack_test.c`: an upload's END is acknowledged before the refresh.
 - `tests/host/om66_cpft_test.c`: the ADC calibration and the PMU/radio trims from the CPFT sector.
