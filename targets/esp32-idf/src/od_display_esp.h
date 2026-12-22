@@ -31,5 +31,7 @@ bool displayBootConfigDriven(void);
  * shown yet. */
 void displayRequestBootAfterConfigWrite(void);
 void displayServiceDeferredBoot(void);
+/* A deep-sleep wake keeps the picture on the panel and draws no boot screen. */
+void displaySkipBootOnWake(void);
 
 #endif /* OD_DISPLAY_ESP_H */

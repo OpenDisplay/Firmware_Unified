@@ -2515,6 +2515,7 @@ add_test(NAME esp32_raw_slideshow_identity COMMAND od_esp32_panel_candidates_1_t
 add_test(NAME esp32_raw_slideshow_busy COMMAND od_esp32_panel_candidates_1_test raw-slideshow-busy)
 add_test(NAME esp32_raw_slideshow_open_failure COMMAND od_esp32_panel_candidates_1_test raw-open-failure)
 add_test(NAME esp32_raw_action_timer COMMAND od_esp32_panel_candidates_1_test raw-action-timer)
+add_test(NAME esp32_wake_config_write COMMAND od_esp32_panel_candidates_1_test wake-config-write)
 
 foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32_sd_guard_test
                                od_esp32_sd_coexistence_test)

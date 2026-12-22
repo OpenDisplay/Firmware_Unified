@@ -85,6 +85,7 @@ bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
 unsigned sessionAborts;
+bool bootScreenSkipped;
 
 struct DeepSleep {};
 
@@ -101,6 +102,7 @@ void startTimerWake()
 {
     setup();
     CHECK(woke_from_deep_sleep && advertising_timeout_active);
+    CHECK(bootScreenSkipped);
     CHECK(batterySamples == 1u);
     loop();
     CHECK(refreshes == 0u && batterySamples == 2u);
@@ -477,6 +479,7 @@ void initio() {}
 void securityBoot() {}
 void serviceSecurityPolicyReload() {}
 void initDisplay() { std::abort(); }
+void displaySkipBootOnWake() { bootScreenSkipped = true; }
 void displayReloadStore(bool) {}
 void displayServiceDeferredStartup(bool &) {}
 void displayServiceDeferredBoot() {}
