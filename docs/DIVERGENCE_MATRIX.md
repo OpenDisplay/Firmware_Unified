@@ -252,8 +252,8 @@ invariants must be recorded before promotion because no other repo can cross-che
 
 - **Reorder queue**: `PIPE_REORDER_SLOTS` 33 (17 with `PIPE_SMALL_DRAM_WINDOW`), slot =
   4 + 248 data bytes ⇒ **~8.3 KB .bss** (~4.3 KB small) (`src/structs.h:32-53, 99-104`,
-  `display_service.cpp:573-577`). `seq % SLOTS` is collision-free because a live window
-  spans ≤ W < SLOTS.
+  `display_service.cpp:573-577`). `seq % SLOTS` collides inside a window that crosses
+  255 -> 0; `shared/core` indexes by the absolute frame number.
 - **Negotiation**: min-rule on window/ack-cadence/frame (`display_service.cpp:2725-2731`),
   response `{00,80,ver,W,N,frame:2LE,resp_flags}` (`:2785-2787`).
 - **SACK**: 7-byte `{00,81,highest_seen,mask:4 LE}`; mask bit *i* = chunk
