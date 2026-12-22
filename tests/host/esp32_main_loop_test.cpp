@@ -84,6 +84,7 @@ bool sdReleaseFailed;
 bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
+unsigned advertisingSteps;  // stack calls a new payload still needs
 unsigned sessionAborts;
 
 struct DeepSleep {};
@@ -191,6 +192,15 @@ void testLowBatterySdFault()
 
 unsigned sdPolls, inventoryPolls, claimFrames;
 
+void testAdvertiseBeforeDraw()
+{
+    startTimerWake();
+    expireWindow();
+    advertisingSteps = 3u;  // stop, program, start
+    loop();
+    CHECK(refreshes == 1u);
+}
+
 void testClaimDeadline()
 {
     startTimerWake();
@@ -297,6 +307,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
+    else if (std::strcmp(argv[1], "advertise_before_draw") == 0) testAdvertiseBeforeDraw();
     else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
@@ -356,6 +367,7 @@ void displayServicePendingSlot()
 
     CHECK(batterySamples == 3u);  // The expiry sample precedes either slot refresh.
     CHECK(pendingSlot == static_cast<int>(refreshes + 1u));
+    CHECK(advertisingSteps == 0u);  // What was published before the draw is on the air.
     pendingSlot = -1;
     epdRefreshInProgress = true;
     if (admission == Admission::DuringRefresh && refreshes == 0u) admitClient();
@@ -514,7 +526,13 @@ void ledActionStop() {}
 void buzzerService() {}
 void buzzerStopPlayback() {}
 bool od_smp_upload_held() { return false; }
-bool od_ble_service_advertising(bool allowed) { CHECK(allowed); return true; }
+bool od_ble_service_advertising(bool allowed)
+{
+    CHECK(allowed);
+    if (advertisingSteps == 0u) return false;
+    --advertisingSteps;
+    return true;
+}
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }
 od_txq_status_t od_config_read_pump() { return OD_TXQ_OK; }
