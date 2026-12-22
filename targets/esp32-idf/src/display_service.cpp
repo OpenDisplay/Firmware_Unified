@@ -950,9 +950,20 @@ void initDisplay(){
     od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
 }
 
+// A completed refresh takes the place of a boot screen that is still due.
+static bool pictureShown;
+
+bool displayPictureShown(void)
+{
+    return pictureShown;
+}
+
 void displayServiceDeferredStartup(bool &pending)
 {
-    if (pending && !od_claim_mode_defer_boot_screen() && !od_store_storing()) {
+    if (pictureShown) {
+        pending = false;
+    }
+    if (pending && !od_claim_mode_defer_boot_screen() && !displayConfigBusy()) {
         OD_SEC2_TRACE("deferred NORMAL boot screen now due");
         pending = false;
         initDisplay();
@@ -1520,6 +1531,7 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     }
     if (nativeXfer.mode != NATIVE_XFER_IDLE) {
         *completed = nativeRefresh(mode);
+        pictureShown |= *completed;
         requestAdvertisingRestart();
         return true;
     }
@@ -1539,6 +1551,7 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     touchResumeAfterUpload();
     requestAdvertisingRestart();
     *completed = ok;
+    pictureShown |= ok;
     return true;
 }
 

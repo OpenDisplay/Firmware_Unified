@@ -141,6 +141,7 @@ restore path yet.
 ## Tests
 
 - `tests/host/om66_store_test.c`: power cut at every flash operation of the store.
+- `tests/host/om66_boot_screen_test.c`: a drawn picture replaces a boot screen that is still due.
 - `tests/host/om66_pins_test.c`: the pins a config may not use.
 - `tests/host/om66_wake_pins_test.c`: the buttons' wake pins after a config change.
 - `tests/host/om66_mac_test.c`: the factory address from the CONF records.

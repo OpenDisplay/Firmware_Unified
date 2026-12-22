@@ -65,6 +65,7 @@
 static bool s_boot_applied;
 /* Set by a config write while the boot screen has never been shown; serviced on the loop. */
 static bool s_boot_pending;
+static bool s_key_redraw;      /* the pending boot screen is the SECURITY_V2 10.7 redraw */
 static uint8_t s_decompression_chunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
 #if OD_CAP_DISPLAYED_ETAG
 static uint32_t s_displayed_etag;
@@ -410,6 +411,7 @@ bool opendisplay_display_boot_apply(void)
                                      s_boot_qr, sizeof(s_boot_qr) };
 
   s_boot_pending = false;
+  s_key_redraw = false;
   if (s_boot_applied) {
     return true;
   }
@@ -509,6 +511,7 @@ void od_sec2_app_key_screen_changed(void)
   }
   s_boot_applied = false;
   s_boot_pending = true;
+  s_key_redraw = true;
 }
 
 /* --- CMD_SPI_RAW ------------------------------------------------------------------------------
@@ -841,6 +844,10 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   od_epd_spi_deinit();
   opendisplay_touch_resume_after_refresh();
   *completed = ok;
+  /* The picture takes the place of a boot screen that is still due, but not of that redraw. */
+  if (ok && !s_key_redraw) {
+    s_boot_applied = true;
+  }
   return true;
 }
 

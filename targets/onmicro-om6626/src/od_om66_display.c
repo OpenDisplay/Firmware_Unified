@@ -591,6 +591,14 @@ void od_sec2_app_key_screen_changed(void)
     s_key_redraw = true;
 }
 
+/* A drawn picture takes the place of a boot screen that is still due, but not of that redraw. */
+static void boot_screen_replaced(void)
+{
+    if (!s_key_redraw) {
+        s_boot_applied = true;
+    }
+}
+
 void od_om66_pin_output(uint8_t pin, bool high)
 {
     pin_out(pin, high);
@@ -902,6 +910,9 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
     }
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     *completed = od_display_refresh(mode);
+    if (*completed) {
+        boot_screen_replaced();
+    }
     return true;
 }
 
@@ -974,6 +985,7 @@ static void display_pending_slot(void)
     ok = ok && od_display_refresh(0u);
     if (ok) {
         od_slideshow_note_refresh(true, index, slot.digest);
+        boot_screen_replaced();
     } else {
         if (od_display_active()) {
             od_display_abort();

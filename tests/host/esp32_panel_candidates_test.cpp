@@ -428,6 +428,19 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     return OD_HAL_CRYPTO_OK;
 }
 
+static bool picture_shown;
+bool displayPictureShown() { return picture_shown; }
+
+static void check_boot_after_config_write()
+{
+    picture_shown = true;
+    displayRequestBootAfterConfigWrite();
+    CHECK(!od_action_app_display_busy());
+    picture_shown = false;
+    displayRequestBootAfterConfigWrite();
+    CHECK(od_action_app_display_busy());
+}
+
 static void check_raw_slideshow(bool expect_busy)
 {
     store_config(false);
@@ -523,6 +536,10 @@ int main(int argc, char **argv)
         return 0;
     }
 #if OD_CAP_SLIDESHOW
+    if (argc == 2 && strcmp(argv[1], "boot-request") == 0) {
+        check_boot_after_config_write();
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "raw-identity") == 0) {
         check_raw_slideshow(false);
         return 0;
