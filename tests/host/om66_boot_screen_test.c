@@ -132,6 +132,7 @@ void od_om66_ble_refresh_tick(void) { abort(); }
 void od_om66_ble_refresh_done(void) { abort(); }
 void od_om66_button_poll(void) { abort(); }
 bool od_epd_busy_timed_out(void) { return false; }
+uint8_t od_epd_cfg_busy_idle_level(void) { return 1u; }
 void od_epd_busy_timeout_clear(void) { abort(); }
 void od_om66_feed_watchdog(void) {}
 void od_action_slot_done(uint32_t now_ms) { (void)now_ms; ++slots_done; }

@@ -131,6 +131,7 @@ uint32_t ob_gap_adv_start(uint8_t i, ob_adv_param_t *p, ob_data_t *a, ob_data_t 
 uint32_t ob_gap_disconnect(uint8_t conn, uint8_t reason) { (void)conn; (void)reason; return OB_ERROR_NO_ERR; }
 void od_om66_button_poll(void) {}
 bool od_epd_busy_timed_out(void) { return false; }
+uint8_t od_epd_cfg_busy_idle_level(void) { return 1u; }
 void od_epd_busy_timeout_clear(void) {}
 void drv_pin_init(const pin_config_t *config, uint32_t count) { (void)config; (void)count; }
 void od_hal_delay_us(uint32_t us) { (void)us; }
