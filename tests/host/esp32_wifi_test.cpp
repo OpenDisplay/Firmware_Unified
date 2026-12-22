@@ -1,7 +1,8 @@
 /* The WiFi station and LAN listener of targets/esp32-idf/src/wifi_service.cpp across live config
  * writes, over a model of the ESP-IDF station. The model keeps the three rules that matter here: a
- * joining station refuses a configuration, a connected or joining one refuses a second connect, and
- * esp_wifi_disconnect() runs the disconnect handler before it returns. */
+ * joining station refuses a configuration and a second connect, a connected one ignores a second
+ * connect and still returns ESP_OK, and esp_wifi_disconnect() runs the disconnect handler before it
+ * returns. */
 #include "od_check.h"
 
 #include "od_cmd.h"
@@ -87,8 +88,8 @@ static esp_err_t esp_wifi_stop() { station = STOPPED; return ESP_OK; }
 static esp_err_t esp_wifi_connect()
 {
     if (station == STOPPED) return ESP_ERR_WIFI_NOT_STARTED;
-    if (station != IDLE) return ESP_ERR_WIFI_CONN;
-    station = JOINING;
+    if (station == JOINING) return ESP_ERR_WIFI_CONN;
+    if (station == IDLE) station = JOINING;   // when joined, it only logs a warning
     return ESP_OK;
 }
 static void drop()
