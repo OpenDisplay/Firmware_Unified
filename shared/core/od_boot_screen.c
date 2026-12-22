@@ -293,8 +293,8 @@ static int bootMiddlePad(int scale, uint16_t w_log, uint16_t h_log, bool useZone
 }
 
 
-// Returns the scale to draw at: `scale`, or the largest one that fits the line into the band with a
-// space around each segment.
+// Returns the scale to draw at: `scale`, or if the line is wider than the band, the largest one that
+// fits it with a space around each segment.
 static int bootFooterLayoutSegs(const char* const* segs, int numSegs, int scale,
                                 int bandLeft, int bandRight, int* xOut) {
     int textW = 0;   // at scale 1
@@ -302,10 +302,11 @@ static int bootFooterLayoutSegs(const char* const* segs, int numSegs, int scale,
     const int bandW = bandRight - bandLeft;
     if (textW * scale > bandW) scale = bandW / (textW + 6 * (numSegs + 1));
     const int gap = (bandW - textW * scale) / (numSegs + 1);
-    int x = bandLeft + gap;
+    int x = bandLeft;
     for (int i = 0; i < numSegs; i++) {
+        x += gap;
         xOut[i] = x;
-        x += (int)bootTextWidth(segs[i], (uint8_t)scale) + gap;
+        x += (int)bootTextWidth(segs[i], (uint8_t)scale);
     }
     return scale;
 }
@@ -788,10 +789,8 @@ bool od_boot_screen_render(const struct od_config *cfg,
 
     const int footerBandLeft = pad;
     const int footerBandRight = (int)w_log - pad;
-    if (numFooterSegs > 0) {
-        footerInfoScale = bootFooterLayoutSegs(footerSegs, numFooterSegs, footerInfoScale,
-                                               footerBandLeft, footerBandRight, footerSegX);
-    }
+    footerInfoScale = bootFooterLayoutSegs(footerSegs, numFooterSegs, footerInfoScale,
+                                           footerBandLeft, footerBandRight, footerSegX);
     swatchY0 = footerY0 + footerPadTop + (numFooterSegs > 0 ? footerInfoH : 0);
     swatchH = swatchY1 - swatchY0;
     if (numSwatches > 0 && swatchH > 2) {
