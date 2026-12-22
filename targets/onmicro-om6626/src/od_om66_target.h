@@ -56,6 +56,8 @@ bool od_om66_display_config_busy(void);
 /* od_om66_sleep.c: idle power. init after the buttons and the BLE stack; service at the end of
  * each superloop pass. */
 void od_om66_sleep_init(void);
+/* Makes the config's buttons the pins that wake the chip; call again when they change. */
+void od_om66_sleep_wake_pins(void);
 void od_om66_sleep_service(uint32_t now_ms);
 /* A wait of `ms` inside a panel pass, slept through where the state allows. */
 void od_om66_sleep_wait_ms(uint32_t ms);
