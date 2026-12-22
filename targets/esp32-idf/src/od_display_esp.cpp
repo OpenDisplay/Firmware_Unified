@@ -405,7 +405,7 @@ bool displayBootConfigDriven(void)
 
 void displayRequestBootAfterConfigWrite(void)
 {
-    if (!s_boot_applied && !displayUsesNativeDriver()) {
+    if (!s_boot_applied && !displayPictureShown() && !displayUsesNativeDriver()) {
         s_boot_pending = true;
     }
 }

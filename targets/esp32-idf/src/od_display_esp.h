@@ -27,7 +27,8 @@ void displayXferClear(bool forceOff);
 
 /* The boot screen from drive packets. Skipped, and not latched, while the config has none. */
 bool displayBootConfigDriven(void);
-/* After a config write: show the boot screen from the loop if it has not been shown yet. */
+/* After a config write: show the boot screen from the loop if neither it nor a picture has been
+ * shown yet. */
 void displayRequestBootAfterConfigWrite(void);
 void displayServiceDeferredBoot(void);
 

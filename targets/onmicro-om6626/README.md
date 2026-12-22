@@ -139,6 +139,7 @@ restore path yet.
 ## Tests
 
 - `tests/host/om66_store_test.c`: power cut at every flash operation of the store.
+- `tests/host/om66_boot_screen_test.c`: a drawn picture replaces a boot screen that is still due.
 - `tests/host/om66_pins_test.c`: the pins a config may not use.
 - `tests/host/om66_mac_test.c`: the factory address from the CONF records.
 - `tests/host/om66_crypto_test.c`: CCM, CMAC and ECDH over a reference backend.
@@ -146,7 +147,7 @@ restore path yet.
 - `crypto_hal_contract_om66`: the HAL buffer contract.
 - `tools/om_isp.py selftest`, `tools/om_image.py selftest`: framing, guards and image checks.
 
-The SDK-facing files are covered only by the target build and the bench.
+The other SDK-facing files are covered only by the target build and the bench.
 
 ## Not done
 

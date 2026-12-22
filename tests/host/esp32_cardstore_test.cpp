@@ -1330,6 +1330,9 @@ void nor_slot_panel_failure(bool native)
         expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
         displayServicePendingSlot();
         assert(draws == 1u && od_slideshow_panel_slot() == 3u);
+        bool boot_pending = true;
+        displayServiceDeferredStartup(boot_pending);
+        assert(!boot_pending && boot_draws == 0u);
 
         expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
         const auto accepted = replies;
@@ -2007,7 +2010,17 @@ void deferred_boot()
     assert(direct.start() == OD_CMD_OK && od_xfer_active() && !od_store_storing());
     bool pending = true;
     displayServiceDeferredStartup(pending);
+    assert(pending && boot_draws == 0);
+    od_xfer_reset();
+    displayServiceDeferredStartup(pending);
     assert(!pending && boot_draws == 1);
+
+    setup();
+    pending = true;
+    assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+    direct.end(0x73);
+    displayServiceDeferredStartup(pending);
+    assert(!pending && draws == 1 && boot_draws == 0);
 }
 
 void erase_read_only()

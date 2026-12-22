@@ -412,6 +412,50 @@ static void test_slot_payload_read_failure(void)
     od_action_app_invalidate(true);
 }
 
+/* The boot screen waits for the link to close. A picture drawn until then takes its place, but
+ * not the place of the redraw that shows a changed key. */
+static void test_picture_replaces_boot_screen(void)
+{
+    static const struct { bool upload, key; } cases[] = {
+        { false, false }, { true, true }, { true, false }, { false, true },
+    };
+    const struct DisplayConfig *d = &s_cfg.displays[0];
+    sl_bt_msg_t open = { .header = sl_bt_evt_connection_opened_id };
+    od_color_geometry_t g;
+
+    set_panel(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    check(od_color_display_geometry(d, d->color_scheme, &g) == OD_COLOR_OK, "panel geometry");
+    open.data.evt_connection_opened.connection = 7u;
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        bool shown = false;
+
+        opendisplay_pipe_handle_gatt_event(&open);
+        if (cases[i].key) {
+            od_sec2_app_key_screen_changed();
+        } else {
+            opendisplay_display_boot_request();
+        }
+        if (cases[i].upload) {
+            check(od_xfer_app_begin_full(&g) &&
+                  od_xfer_app_write(0u, od_span_make(s_stored, g.total_bytes)) == g.total_bytes &&
+                  od_xfer_app_refresh(0u, &shown) && shown, "an upload is shown");
+        } else {
+            draw_slot0();
+        }
+        opendisplay_pipe_on_connection_closed();
+
+        const unsigned begins = s_begin_calls;
+        s_fault_on_finish = true;       /* the boot screen stays due for the next case */
+        opendisplay_display_service();
+        opendisplay_display_service();
+        s_fault_on_finish = false;
+        check(s_begin_calls == begins + (cases[i].key ? 1u : 0u),
+              cases[i].key ? "a changed key is shown over a new picture"
+                           : "the boot screen does not cover a new picture");
+    }
+}
+
 static void test_two_plane_slot_draw(uint8_t scheme, const char *name)
 {
     /* 200 x 40 at 1 bpp: 1000 B per plane, so plane 1 starts inside a 256-byte read. */
@@ -1004,6 +1048,7 @@ static void test_config_commit_busy(void)
 
 int main(void)
 {
+    test_picture_replaces_boot_screen();
     test_two_plane_slot_draw(OD_COLOR_SCHEME_BWR, "BWR is two 1000-byte planes");
     test_two_plane_slot_draw(OD_COLOR_SCHEME_BWY, "BWY is two 1000-byte planes");
     test_two_plane_slot_draw(OD_COLOR_SCHEME_GRAY4, "GRAY4 is two 1000-byte planes");

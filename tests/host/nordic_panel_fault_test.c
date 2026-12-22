@@ -294,6 +294,7 @@ static void panel_failures_request_abort(void)
     CHECK(od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK);
 
     CASE("a boot screen whose panel stays BUSY requests a carrier abort");
+    od_sec2_app_key_screen_changed();   /* due again, after the pictures above */
     s_panel_busy = true;
     CARRIER_ABORT_RESET();
     od_test_nrfx_reset();
@@ -361,6 +362,7 @@ static void panel_failures_request_abort(void)
     s_inject = NO_FAULT;
 
     CASE("a boot screen whose panel bus cannot be acquired requests a carrier abort");
+    od_sec2_app_key_screen_changed();
     s_inject = BUS_ACQUIRE;
     CARRIER_ABORT_RESET();
     od_test_nrfx_reset();
@@ -399,6 +401,7 @@ static void panel_failures_request_abort(void)
     CHECK_CARRIER_ABORT_IF(false);
 
     CASE("a pass begun after adoption that times out at refresh requests a carrier abort");
+    od_sec2_app_key_screen_changed();
     s_panel_busy = true;
     CHECK(!opendisplay_display_boot_apply() && od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
     s_panel_busy = false;
@@ -478,9 +481,39 @@ static void drive_fault_reports(void)
     CHECK_CARRIER_ABORT();
 }
 
+static void draw_picture(void)
+{
+    bool completed;
+
+    CHECK(od_xfer_app_write(0u, od_span_make(s_frame, sizeof s_frame)) == sizeof s_frame);
+    CHECK(od_xfer_app_refresh(0u, &completed) && completed);
+    od_test_nrfx_reset();
+}
+
+static void picture_replaces_boot_screen(void)
+{
+    CASE("a boot screen that falls due during an upload does not cover the new picture");
+    begin_drive();
+    opendisplay_display_request_boot();
+    opendisplay_display_service();
+    draw_picture();
+    opendisplay_display_service();
+    CHECK(od_test_nrfx.init_calls == 0u && !s_powered);
+
+    CASE("a changed key is still shown over a new picture");
+    begin_drive();
+    od_sec2_app_key_screen_changed();
+    draw_picture();
+    s_panel_busy = true;
+    opendisplay_display_service();
+    s_panel_busy = false;
+    CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
+}
+
 int main(void)
 {
     install_config();
+    picture_replaces_boot_screen();
 
     CASE("SPIM timeout during image data suppresses refresh and sleep");
     draw_slot(IMAGE_TIMEOUT);
@@ -515,6 +548,7 @@ int main(void)
     panel_failures_request_abort();
 
     CASE("a boot screen whose panel fails twice requests a carrier abort");
+    od_sec2_app_key_screen_changed();
     s_inject = GPIO_WRITE;
     CARRIER_ABORT_RESET();
     CHECK(!opendisplay_display_boot_apply());

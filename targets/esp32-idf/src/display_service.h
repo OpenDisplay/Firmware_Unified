@@ -52,6 +52,8 @@ void readAXP2101Data();
 void powerDownAXP2101();
 void initDisplay();
 void displayServiceDeferredStartup(bool &pending);
+// True once a picture other than the boot screen has been refreshed since boot.
+bool displayPictureShown(void);
 void displayReloadStore(bool retained = false);
 bool displayConfigBusy(void);
 void displayServicePendingSlot(void);
