@@ -9,6 +9,7 @@
 #include "od_om66_sdk.h"
 
 #include "od_om66_crypto_backend.h"
+#include "od_om66_target.h"
 
 #include "od_sec2.h"
 
@@ -79,7 +80,7 @@ bool od_om66_aes128(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]
 bool od_om66_random(uint8_t *buf, uint16_t len)
 {
     while (len != 0u) {
-        uint32_t r = drv_rng_get();
+        uint32_t r = od_om66_rng();
         uint16_t n = len < 4u ? len : 4u;
 
         memcpy(buf, &r, n);

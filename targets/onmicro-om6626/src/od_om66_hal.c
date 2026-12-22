@@ -26,8 +26,9 @@
 
 static bool s_log_open;
 
-/* PMU USER_RETENTION, which survives every reset but a power-down: bit 0 is set while a boot
- * screen renders, so a boot after a render that reset the chip can tell. */
+/* PMU USER_RETENTION: bit 0 is set while a boot screen or a stored slot renders, so a boot after a
+ * render that reset the chip can tell. It is not known to survive a watchdog reset, which counts
+ * as such a render. */
 #define RETN_RENDERING 0x0001u
 static bool s_render_died;
 
@@ -68,7 +69,7 @@ static void adc_load_calibration(void)
     drv_adc_cpft_calib_t p;
 
     od_om66_flash_read(OD_OM66_CPFT_ADDR, raw, sizeof raw);
-    if (!od_om66_cpft_adc_cal(raw, sizeof raw, &cal)) {
+    if (!od_om66_cpft_adc_cal(raw, sizeof raw, &cal) || (!cal.has_flash && cal.efuse[0] == 0u)) {
         cal = s_adc_fallback;
     }
     memset(&p, 0, sizeof p);
@@ -132,7 +133,8 @@ void od_om66_hal_boot(void)
         {OD_OM66_LOG_PAD, {PINMUX_PAD5_UART1_TX_CFG}, PMU_PIN_MODE_PP, PMU_PIN_DRIVER_CURRENT_NORMAL},
     };
 
-    s_render_died = (drv_pmu_retention_reg_get() & RETN_RENDERING) != 0u;
+    s_render_died = (drv_pmu_retention_reg_get() & RETN_RENDERING) != 0u ||
+                    od_hal_reset_cause() == OD_HAL_RESET_WATCHDOG;
     drv_pmu_retention_reg_set((uint16_t)(drv_pmu_retention_reg_get() & ~RETN_RENDERING));
 
     drv_pmu_dcdc_enable(true);
@@ -370,16 +372,19 @@ uint16_t od_om66_battery_mv_slow(void)
     return battery_mv_within(ADC_TTL_MS);
 }
 
+/* The last good reading; absolute zero, which no caller takes for a temperature, before one. */
 float od_om66_chip_temperature_c(void)
 {
-    static float c;
+    static float c = -273.0f;
     static uint32_t at;
     static bool valid;
     const uint32_t now = od_hal_uptime_ms();
     int16_t v;
 
     if (!valid || (uint32_t)(now - at) >= ADC_TTL_MS) {
-        c = adc_read(ADC_CH_TEMPERATURE, &v) ? (float)v / 10.0f : 0.0f;
+        if (adc_read(ADC_CH_TEMPERATURE, &v)) {
+            c = (float)v / 10.0f;
+        }
         at = now;
         valid = true;
     }
@@ -442,6 +447,16 @@ void od_hal_reset_reboot(void)
 
 /* -------------------------------------------------------------------------------- MAC --- */
 
+/* drv_rng_get() runs the 32 kHz clock from the crystal and switches it back to RC, but leaves the
+ * SDK's record of it at the crystal, and the 60 s RC calibration then never runs again. */
+uint32_t od_om66_rng(void)
+{
+    const uint32_t r = drv_rng_get();
+
+    drv_pmu_env.clock_32k = PMU_32K_SEL_RC;
+    return r;
+}
+
 /* Worked out once per boot and kept: the BLE address, the SEC2 UID and the boot screen must
  * agree even when a fallback address could not be saved. */
 void od_om66_mac(uint8_t mac[6])
@@ -454,9 +469,9 @@ void od_om66_mac(uint8_t mac[6])
     if (!s_have) {
         od_om66_flash_read(OD_OM66_CONF_ADDR, conf, sizeof conf);
         if (!od_om66_mac_from_conf(conf, sizeof conf, s_mac) && !od_om66_store_mac_read(s_mac)) {
-            r = drv_rng_get();
+            r = od_om66_rng();
             memcpy(s_mac, &r, 4u);
-            r = drv_rng_get();
+            r = od_om66_rng();
             s_mac[4] = (uint8_t)r;
             s_mac[5] = (uint8_t)((r >> 8) | 0xC0u); /* random static: the two top bits set */
             (void)od_om66_store_mac_write(s_mac);

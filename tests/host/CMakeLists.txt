@@ -2281,13 +2281,14 @@ add_executable(od_om66_mac_test om66_mac_test.c)
 target_include_directories(od_om66_mac_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_mac COMMAND od_om66_mac_test)
 
-# om66_boot_screen: a picture takes the place of a boot screen that is still due.
+# om66_boot_screen: when a boot draws its screen, and what it does instead.
 add_executable(od_om66_boot_screen_test om66_boot_screen_test.c od_log_test_stub.c
     ../../shared/core/od_color.c)
 target_include_directories(od_om66_boot_screen_test PRIVATE
     fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_om66_boot_screen_test PRIVATE
-    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0
+    OD_EPD_WITH_BUSY_LATCH=1)
 target_compile_options(od_om66_boot_screen_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_om66_boot_screen_test PRIVATE -Wl,--gc-sections)
 add_test(NAME om66_boot_screen COMMAND od_om66_boot_screen_test)
@@ -2304,11 +2305,18 @@ add_executable(od_om66_end_ack_test om66_end_ack_test.c od_log_test_stub.c
 target_include_directories(od_om66_end_ack_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_om66_end_ack_test PRIVATE OD_RXQ_SLOTS=8u
-    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0
+    OD_EPD_WITH_BUSY_LATCH=1)
 target_compile_options(od_om66_end_ack_test PRIVATE -ffunction-sections -fdata-sections
     -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/panel_sdk.h)
 target_link_options(od_om66_end_ack_test PRIVATE -Wl,--gc-sections)
 add_test(NAME om66_end_ack COMMAND od_om66_end_ack_test)
+
+# om66_ota_tables: the next update is taken whatever an interrupted one left in the boot tables.
+add_executable(od_om66_ota_tables_test om66_ota_tables_test.c)
+target_include_directories(od_om66_ota_tables_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME om66_ota_tables COMMAND od_om66_ota_tables_test)
 
 # om66_tone: the buzzer's timer arithmetic and the pins that reach a TIMER0 output.
 add_executable(od_om66_tone_test om66_tone_test.c)

@@ -14,7 +14,7 @@ enum {
     OB_GATT_EVT_TX_COMPLETE, OB_GATTS_EVT_WRITE_REQ, OB_HANDLE_VALUE_NTF, OB_UUID_16BIT,
     OB_ATT_PROP_READ, OB_ATT_PROP_WRITE, OB_ATT_PROP_WRITE_CMD, OB_ATT_PROP_NTF,
     OB_ADV_ADDR_TYPE_PUBLIC, OB_ADV_PHY_1M, OB_ADV_FILTER_NONE, OB_ADV_CH_ALL,
-    OB_ADV_PROP_LEGACY_IND, ADC_CONTROL_READ_TEMPERATURE
+    OB_ADV_PROP_LEGACY_IND, OB_ADV_PROP_LEGACY_SCAN_IND, ADC_CONTROL_READ_TEMPERATURE
 };
 
 typedef struct { const uint8_t *uuid; uint8_t uuid_len, prop, read, write; } ob_gatt_item_t;
@@ -64,10 +64,9 @@ uint32_t ob_gatts_send_hvx(uint8_t conn, const ob_gatts_hvx_t *hvx);
 #define ob_gatts_add_service(service, handle) ((void)(service), *(handle) = 1u, OB_ERROR_NO_ERR)
 #define omble_init(param) ((void)(param), OB_ERROR_NO_ERR)
 #define ob_gap_addr_set(type, addr) OB_ERROR_NO_ERR
-#define ob_gap_adv_start(idx, param, adv, scan) \
-    ((void)(param), (void)(adv), (void)(scan), OB_ERROR_NO_ERR)
+uint32_t ob_gap_adv_start(uint8_t idx, ob_adv_param_t *param, ob_data_t *adv, ob_data_t *scan);
 #define ob_gap_adv_stop(idx) OB_ERROR_NO_ERR
-#define ob_gap_disconnect(conn, reason) OB_ERROR_NO_ERR
+uint32_t ob_gap_disconnect(uint8_t conn, uint8_t reason);
 
 struct drv_calib_repair { int16_t temperature, rc_repair_temperature, rf_repair_temperature; };
 extern struct drv_calib_repair drv_calib_repair_env;

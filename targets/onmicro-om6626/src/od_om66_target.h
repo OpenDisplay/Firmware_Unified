@@ -21,8 +21,10 @@ bool od_om66_config_assembling(void);
 /* Power, pins and the log UART (USART1 TX on GPIO5, 115200 8N1), then the hardware watchdog. */
 void od_om66_hal_boot(void);
 void od_om66_feed_watchdog(void);
-/* Marks a boot-screen render in progress, in a register that survives a reset but not a
- * power-down; od_om66_render_died() is true on a boot that followed a reset during one. */
+uint32_t od_om66_rng(void);
+/* Marks a render that a boot can start (the boot screen, a stored slot), in a register that
+ * survives a reset but not a power-down; od_om66_render_died() is true on a boot that followed a
+ * reset during one, or a watchdog reset. */
 void od_om66_render_mark(bool rendering);
 bool od_om66_render_died(void);
 

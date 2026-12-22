@@ -73,7 +73,8 @@ static void read_mbr(uint32_t addr) {
         fetch(addr + i, table + i, CHUNK);
 }
 static bool unchanged(void) {
-    if (!geometry() || !mapping_ok() || !signature(boot.mbr) || signature(boot.mbr ^ 0x3000u))
+    if (!geometry() || !mapping_ok() || !signature(boot.mbr) ||
+        (boot.mbr == 0x2000 && signature(0x1000)))
         return false;
     read_mbr(boot.mbr);
     return !memcmp(saved, table, sizeof table);
@@ -89,7 +90,9 @@ bool validate_start(void) {
     if (!mapping_ok())
         return refuse(MAPPING);
     bool primary = signature(0x1000), backup = signature(0x2000);
-    if (primary == backup || signature(0x80000) || signature(0x81000))
+    // A reset between the two writes of publish(), or of the ROM's install, leaves both signed.
+    // The ROM takes sector 1 then, and so does this.
+    if (!primary && !backup)
         return refuse(MBR);
     boot.mbr = primary ? 0x1000 : 0x2000;
     read_mbr(boot.mbr);
@@ -189,7 +192,11 @@ static bool publish(const struct report *boot, uint32_t size, uint16_t crc) {
     p[7] = crc >> 8;
     put(p + 8, boot->target >> 12);
     put(p + 12, size);
-    return write_table(0x1000) && retire(0x2000);
+    if (!write_table(0x1000))
+        return false;
+    // Committed: the ROM installs from sector 1 whether or not the backup is retired.
+    (void)retire(0x2000);
+    return true;
 }
 static struct {
     struct report boot;
