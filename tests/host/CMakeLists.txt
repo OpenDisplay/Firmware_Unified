@@ -2259,6 +2259,19 @@ add_executable(od_om66_cpft_test om66_cpft_test.c)
 target_include_directories(od_om66_cpft_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_cpft COMMAND od_om66_cpft_test)
 
+# om66_end_ack: an upload's END is acknowledged before the refresh, over stand-ins for the SDK.
+add_executable(od_om66_end_ack_test om66_end_ack_test.c od_log_test_stub.c
+    ../../shared/core/od_txq.c ../../shared/core/od_cmd.c ../../shared/core/od_advert.c
+    ${OD_OM66_SRC}/od_om66_display.c ${OD_OM66_SRC}/od_om66_ble.c)
+target_include_directories(od_om66_end_ack_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_om66_end_ack_test PRIVATE OD_RXQ_SLOTS=8u
+    OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1 OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
+target_compile_options(od_om66_end_ack_test PRIVATE -ffunction-sections -fdata-sections
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/panel_sdk.h)
+target_link_options(od_om66_end_ack_test PRIVATE -Wl,--gc-sections)
+add_test(NAME om66_end_ack COMMAND od_om66_end_ack_test)
+
 # om66_tone: the buzzer's timer arithmetic and the pins that reach a TIMER0 output.
 add_executable(od_om66_tone_test om66_tone_test.c)
 target_include_directories(od_om66_tone_test PRIVATE ${OD_OM66_SRC})
