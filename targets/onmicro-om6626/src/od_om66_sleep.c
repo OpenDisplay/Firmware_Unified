@@ -8,7 +8,7 @@
  * Kept deliberately narrow for now:
  *   - with a central connected, only when nothing is queued in either direction; the stack then
  *     wakes the chip for each connection event (OD_OM66_CONN_IDLE);
- *   - never during an OTA, a panel job, claim mode, or with a button held;
+ *   - never during an OTA, a panel job, a melody, claim mode, or with a button held;
  *   - light sleep only after OD_OM66_SLEEP_GRACE_MS of uptime, so a power cycle always gives
  *     a fully awake window in which a bad build can be replaced over BLE. That window also
  *     covers the power-cycle gesture count (od_claim_mode, T_CLEAR = 10 s).
@@ -125,7 +125,7 @@ void od_om66_sleep_service(uint32_t now_ms)
 {
     const bool connected = od_om66_ble_connected();
 
-    if (!od_om66_ble_idle() || !od_om66_display_idle()) {
+    if (!od_om66_ble_idle() || !od_om66_display_idle() || od_om66_buzzer_running()) {
         return;
     }
     if (connected && OD_OM66_CONN_IDLE == 0) {
