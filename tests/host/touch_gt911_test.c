@@ -917,6 +917,38 @@ static void test_suspend_resume(void)
     CHECK(trace_has("out:20"));                     /* the reset pin WAS driven */
 }
 
+/* The part keeps one report until it is acknowledged, so a finger lifted while the panel had the
+ * bus is still there to be read afterwards: as the held report, or as the one behind it. */
+static void test_release_while_suspended(void)
+{
+    static const uint8_t released[5] = { 0x26u, 0x23u, 0x01u, 0xABu, 0x00u };
+    uint8_t held;
+
+    for (held = 0; held < 2u; held++) {
+        CASE(held == 0u ? "a finger lifted while suspended is released where it left"
+                        : "and also when the part still holds the contact before the release");
+        setup(0u, 0u, 0x5Du, 0xFFu);
+        part_reset(0x5Du);
+        (void)od_touch_gt911_init(&g_cfg, 1000u);
+        part_set_contact(1u, 2u, 0x0123u, 0x00ABu);
+        (void)od_touch_gt911_service(&g_cfg, 2000u, 0u);
+        CHECK(g_msd[0] == 0x21u);
+        od_touch_gt911_suspend();
+        g_publishes = 0;
+        part_set_contact(held, 2u, 0x0123u, 0x00ABu);
+        (void)od_touch_gt911_resume(&g_cfg, 5000u);
+        (void)od_touch_gt911_service(&g_cfg, 5300u, 0u);
+        if (held != 0u) {
+            CHECK(g_msd[0] == 0x21u);
+            CHECK(g_part.regs[0x814Eu - GT911_REG_BASE] == 0u);    /* acknowledged: the next one */
+            part_set_contact(0u, 2u, 0u, 0u);
+            (void)od_touch_gt911_service(&g_cfg, 5400u, 0u);
+        }
+        CHECK(memcmp(g_msd, released, sizeof released) == 0);
+        CHECK(g_publishes == 1u);
+    }
+}
+
 /* ------------------------------------------------------------------ int-pin query */
 
 /* Both of these pin fixes made in review, and both were initially untested -- the mutants that
@@ -1474,6 +1506,7 @@ int main(void)
     test_failure_backoff_and_disable();
     test_bus_admission();
     test_suspend_resume();
+    test_release_while_suspended();
     test_no_change_and_retry_latency();
     test_retained_runtime_reinit();
     test_reestablish_and_int_rearm();
