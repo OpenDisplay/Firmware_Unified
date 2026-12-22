@@ -323,6 +323,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { ++pumps; }
 void od_claim_mode_tick_wait(void) { }
+bool opendisplay_ble_advertising_settling(void) { return false; }
 void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 #else
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
