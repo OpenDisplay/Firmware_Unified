@@ -2277,6 +2277,17 @@ add_executable(od_crypto_contract_om66 crypto_hal_contract_test.c od_log_test_st
 target_link_libraries(od_crypto_contract_om66 od_om66_crypto_ref)
 add_test(NAME crypto_hal_contract_om66 COMMAND od_crypto_contract_om66)
 
+# om66_ble: replies on a live link when a command holds the loop for a refresh, over a stand-in for
+# the ROM BLE stack.
+add_executable(od_om66_ble_test om66_ble_test.c od_log_test_stub.c ${OD_OM66_SRC}/od_om66_ble.c)
+target_include_directories(od_om66_ble_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC})
+target_compile_options(od_om66_ble_test PRIVATE
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/omble.h)
+target_compile_definitions(od_om66_ble_test PRIVATE OD_RXQ_SLOTS=8u)
+target_link_libraries(od_om66_ble_test od_shared)
+add_test(NAME om66_ble COMMAND od_om66_ble_test)
+
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
 # --------------------------------------------------------------------------------------------
