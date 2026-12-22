@@ -991,7 +991,7 @@ static int odWifiBegin(const char* ssid, const char* pass,
     odWifiEnsureStack();
 
     wifi_config_t wc = {};
-    strncpy((char*)wc.sta.ssid, ssid, sizeof(wc.sta.ssid) - 1);
+    memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));   // 32 characters end unterminated
     if (pass) {
         strncpy((char*)wc.sta.password, pass, sizeof(wc.sta.password) - 1);
     }
