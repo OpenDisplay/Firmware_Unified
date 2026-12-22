@@ -31,7 +31,9 @@ Radio: the same sector holds the chip's PMU and radio trims (LDOs, reference vol
 PLL tuning tables). The vendor's `drv_cpft_init()` loads them and the stock SlideTag firmware
 runs it, but it recurses on a failed licence check, so the target unpacks them itself before
 `drv_rf_init()`. Without them the radio runs on the SDK's generic defaults: on the SlideTag
-links dropped on supervision timeouts and OTA rarely got past the handshake.
+links dropped on supervision timeouts and OTA rarely got past the handshake. A tag whose sector
+cannot be read (bad header, CRC or length) takes the ADC calibration and trims of one known
+SlideTag instead and tunes its KDCO itself (`src/od_om66_hal.c`), so it stays reachable for updates.
 
 Temperature: the ADC's temperature channel with the vendor's conversion, no offset. Before the
 factory trims were loaded it read about 21 °C low, which came from the untrimmed reference

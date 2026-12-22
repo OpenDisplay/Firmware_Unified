@@ -37,8 +37,30 @@ _Static_assert(sizeof(drv_adc_flash_calib_ex_t) == sizeof(((struct od_om66_adc_c
 _Static_assert(sizeof(drv_adc_flash_calib_ex_2_t) == sizeof(((struct od_om66_adc_cal *)0)->ex2), "CPFT ex2");
 _Static_assert(sizeof(drv_adc_flash_calib_ex_3_t) == sizeof(((struct od_om66_adc_cal *)0)->ex3), "CPFT ex3");
 
-/* The ADC's factory gain and offset (od_om66_cpft.h). Without them it reads 0 on every channel,
- * so battery and chip temperature stay 0 when the sector is missing. */
+/* The CPFT values of one SlideTag, for a tag whose own sector cannot be read. With none the
+ * temperature channel reads about -273 C, the SDK's 60 s repair retunes the RF for that cold, and
+ * the tag is not seen advertising, so it could not take an update. The KDCO values are not
+ * borrowed: 6 steps off also takes the tag off the air, so they stay -1 and drv_calib_rf()
+ * measures them on the chip. */
+static const struct od_om66_adc_cal s_adc_fallback = {
+    .efuse = {0x0000u, 0x0000u, 0x0000u},
+    .has_flash = true,
+    .flash = {0x84, 0x1f, 0x42, 0xff, 0x79, 0xd1, 0x3c, 0x21, 0xa7, 0xfe, 0x01, 0xfc, 0xc5, 0x1e,
+              0x45, 0xfe, 0x5b, 0xfe},
+    .has_vbat = true,
+    .vbat = {0xe2, 0x84},
+    .has_ex2 = true,
+    .ex2 = {0x48, 0x12, 0xf3, 0x36},
+    .has_ex3 = true,
+    .ex3 = {0x61, 0x12, 0x92, 0x36, 0x56, 0x00, 0x49, 0x00},
+};
+static const struct od_om66_trim s_trim_fallback = {
+    .trim_vref = 9, .pfd_ldo = 2, .pa_ldo = 5, .dig_ldo = 6, .dcdc_vout = 9, .vco_ldo = 6,
+    .buff_ldo = 4, .rc32m = -1, .ana_ldo = 2, .vco_cur = 0, .kdco_lut_1m = -1, .kdco_lut_2m = -1,
+    .con_bias_idac_pll = 43,
+};
+
+/* The ADC's factory gain and offset (od_om66_cpft.h), or s_adc_fallback. */
 static void adc_load_calibration(void)
 {
     uint8_t raw[OD_OM66_CPFT_READ];
@@ -47,7 +69,7 @@ static void adc_load_calibration(void)
 
     od_om66_flash_read(OD_OM66_CPFT_ADDR, raw, sizeof raw);
     if (!od_om66_cpft_adc_cal(raw, sizeof raw, &cal)) {
-        return;
+        cal = s_adc_fallback;
     }
     memset(&p, 0, sizeof p);
     p.efuse = (const drv_adc_calib_t *)(const void *)cal.efuse;
@@ -59,8 +81,7 @@ static void adc_load_calibration(void)
 }
 
 /* The PMU and radio factory trims (od_om66_cpft.h), as stock R30's drv_cpft_init() applies
- * them. Without them the chip runs on the SDK's generic defaults (VCO bias 15 where this chip's
- * test wrote 0, analog LDO 4 where it wrote 2, KDCO self-calibrated). Must run before
+ * them, or s_trim_fallback when the sector cannot be read. Must run before
  * drv_rf_init(), which reads vco_cur and the KDCO tables; the LDO trims go straight into their
  * registers. The RC32M tune is left to the SDK's own calibration. */
 static void trim_load_calibration(void)
@@ -71,7 +92,7 @@ static void trim_load_calibration(void)
 
     od_om66_flash_read(OD_OM66_CPFT_ADDR, raw, sizeof raw);
     if (!od_om66_cpft_trim(raw, sizeof raw, &tr)) {
-        return;
+        tr = s_trim_fallback;
     }
     drv_calib_repair_env.trim_vref = tr.trim_vref;
     drv_calib_repair_env.dig_ldo = tr.dig_ldo;
@@ -88,6 +109,10 @@ static void trim_load_calibration(void)
         drv_calib_repair_env.kdco_lut_1m = tr.kdco_lut_1m;
         drv_calib_repair_env.kdco_lut_2m = tr.kdco_lut_2m;
         drv_calib_repair_env.con_bias_idac_pll = tr.con_bias_idac_pll;
+    } else {
+        /* drv_calib_rf() measures the KDCO but then writes the PLL bias from this field, and
+         * its unset -1 would become 0. */
+        drv_calib_repair_env.con_bias_idac_pll = s_trim_fallback.con_bias_idac_pll;
     }
 
     REGSW(&OM_PMU->TRIM_SET, MASK_STEP(PMU_TRIM_SET_PMU_TRIM_VREF, tr.trim_vref), true, 10);
