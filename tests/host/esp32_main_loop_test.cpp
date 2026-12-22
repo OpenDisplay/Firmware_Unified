@@ -47,6 +47,7 @@ void loop();
 void enterDeepSleep(bool force, uint32_t overrideSleepSeconds);
 extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
+extern volatile bool buttonEventPending;
 extern struct od_config globalConfig;
 
 namespace {
@@ -76,6 +77,8 @@ bool lowVoltage;
 unsigned batterySamples;
 int pendingSlot = -1;
 unsigned refreshes;
+unsigned pressInRefresh;
+unsigned pressesServed;
 unsigned lowBatteryScreens;
 unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
@@ -134,6 +137,17 @@ void testWakeRefresh()
     CHECK(refreshes == 1u && advertising_timeout_active);
     expectSleep(regularSleepSeconds);
     CHECK(refreshes == 2u && pendingSlot == -1 && lowBatteryScreens == 0u);
+}
+
+void testPressInLastRefresh()
+{
+    startTimerWake();
+    expireWindow();
+    loop();
+    pressInRefresh = 2u;
+    loop();
+    CHECK(refreshes == 2u && pressesServed == 1u && wakeTimerUs == 0u);
+    expectSleep(regularSleepSeconds);
 }
 
 void testLowBatteryAtExpiry()
@@ -295,6 +309,7 @@ int main(int argc, char **argv)
     if (argc != 2) return 1;
     CASE(argv[1]);
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
+    else if (std::strcmp(argv[1], "press_in_refresh") == 0) testPressInLastRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
     else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
@@ -364,6 +379,7 @@ void displayServicePendingSlot()
     linkStampRefreshEnd();
     requestAdvertisingRestart();
     ++refreshes;
+    if (refreshes == pressInRefresh) buttonEventPending = true;
     od_action_slot_done(now);
 }
 
@@ -505,7 +521,11 @@ bool od_sd_esp_quiesce()
 }
 void updatemsdata() {}
 void initButtons() {}
-void processButtonEvents() {}
+void processButtonEvents()
+{
+    if (buttonEventPending) ++pressesServed;
+    buttonEventPending = false;
+}
 void initTouchInput() {}
 void processTouchInput() {}
 void touchPrepareForDeepSleep() {}
