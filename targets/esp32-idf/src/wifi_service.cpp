@@ -1011,9 +1011,15 @@ static int odWifiBegin(const char* ssid, const char* pass,
                 (unsigned)strlen(ssid), (pass && *pass) ? "(set)" : "(empty)",
                 wc.sta.bssid_set ? ", BSSID-pinned" : ", all-channel scan");
 
-    esp_wifi_set_config(WIFI_IF_STA, &wc);
-    esp_wifi_start();
-    esp_wifi_connect();
+    // Callers stop a running station first: it answers a disconnect by connecting again
+    // (odWifiEventHandler), and the driver refuses a configuration while it connects.
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wc);
+    if (err == ESP_OK) err = esp_wifi_start();
+    if (err == ESP_OK) err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        od_log_error("WiFi: could not start the join (%s)", esp_err_to_name(err));
+        return OD_WIFI_CONNECT_FAIL;
+    }
     return OD_WIFI_IDLE;
 }
 
@@ -1059,10 +1065,17 @@ static void odWifiIpStr(char* out, size_t n) {
     }
 }
 
-static void odWifiDisconnect(bool radioOff) {
+static void odWifiStop(void) {
     if (!s_wifiStackUp) return;
     esp_wifi_disconnect();
-    if (radioOff) esp_wifi_stop();
+    esp_wifi_stop();
+}
+
+static bool odWifiHasNetwork(const char* ssid, const char* pass) {
+    wifi_config_t wc;
+    return esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK &&
+           strncmp((const char*)wc.sta.ssid, ssid, sizeof(wc.sta.ssid)) == 0 &&
+           strncmp((const char*)wc.sta.password, pass, sizeof(wc.sta.password)) == 0;
 }
 
 // 0.25 dBm units, so 60 == 15 dBm -- the value Arduino's WIFI_POWER_15dBm encodes. Only valid
@@ -1263,7 +1276,7 @@ void serviceLanRoam(void) {
     if (rescanReconnectPending && !wifiConnected) {
         rescanReconnectPending = false;
         od_log_info("WiFi: cached AP unreachable -- falling back to a full scan");
-        odWifiDisconnect(false);
+        odWifiStop();
         lanBeginConnect();   // cache was invalidated on the disconnect -> scan path
         return;
     }
@@ -1286,8 +1299,24 @@ void serviceLanRoam(void) {
     // Clearing wifiConnected lets handleWiFiServer()'s existing re-association path
     // restart the LAN server once the new link is up.
     wifiConnected = false;
-    odWifiDisconnect(false);
+    odWifiStop();
     lanBeginConnect();   // cache now invalid -> full scan, strongest AP wins
+}
+
+// A config write turned WiFi off or moved it to another network.
+static void stopWiFi(void) {
+    if (!wifiInitialized) return;
+    wifiInitialized = false;
+    wifiConnected = false;
+    roamPending = false;
+    usingCachedAp = false;
+    rescanReconnectPending = false;
+    lanCacheInvalidate("network left");
+    if (wifiServerConnected) {
+        disconnectWiFiServer();
+        od_hal_delay_ms(100);   // the write may have come over this link: let its reply leave
+    }
+    opendisplay_lan_teardown();
 }
 
 void initWiFi(bool waitForConnection) {
@@ -1303,19 +1332,19 @@ void initWiFi(bool waitForConnection) {
     // power-save mode and by deep sleep, not by refusing to associate.
     if (!(globalConfig.system_config.communication_modes & COMM_MODE_WIFI)) {
         od_log_info("WiFi not enabled in communication_modes, skipping");
-        wifiInitialized = false;
+        stopWiFi();
         return;
     }
     if (!wifiConfigured) {
         od_log_info("WiFi: system_config has WiFi mode on, but wifi_config TLV (0x26) is not in saved "
                     "configuration (or failed to parse). Enable Wi-Fi in config, set SSID, and write full "
                     "config to the device.");
-        wifiInitialized = false;
+        stopWiFi();
         return;
     }
     if (wifiSsid[0] == '\0' || strlen(wifiSsid) == 0) {
         od_log_info("WiFi: wifi_config packet present but SSID field is empty.");
-        wifiInitialized = false;
+        stopWiFi();
         return;
     }
     // Do not log the SSID or password (credentials); log only presence/length.
@@ -1326,7 +1355,13 @@ void initWiFi(bool waitForConnection) {
     wifiSsid[32] = '\0';
     wifiPassword[32] = '\0';
     od_log_info("Encryption type: 0x%X", (unsigned)wifiEncryptionType);
+    if (wifiInitialized && !odWifiHasNetwork(wifiSsid, wifiPassword)) stopWiFi();
     wifiConnected = false;
+    if (wifiInitialized) {
+        // Keep the link, and a LAN session on it. handleWiFiServer() restarts the listener.
+        od_log_info("WiFi: network unchanged");
+        return;
+    }
     wifiInitialized = true;
     // Cached BSSID when RTC memory still holds one (the deep-sleep-wake fast path:
     // single channel, no scan), otherwise an all-channel scan for the strongest AP.
@@ -1773,6 +1808,8 @@ void handleWiFiServer() {
             };
             const od_frame_outcome_t outcome =
                 od_dispatch_app_frame(&rp, tcpReceiveBuffer + 2, flen);
+            // The command closed this session (stopWiFi()), and with it the buffer.
+            if (!wifiServerConnected) return;
             // DEFERRED means the dispatcher did not consume this frame and it must be re-offered
             // byte-identical. Leave it at the head of the socket buffer and stop draining: the
             // reason it was deferred -- no response capacity, or a live config read -- clears from
@@ -1805,8 +1842,8 @@ void restartWiFiLanAfterReconnect() {
     startLanServer();
 }
 
-// F5 -- reboot teardown: drop the LAN client + TLS context, stop the TCP server,
-// and disconnect WiFi so esp_restart() does not leave the radio/socket half-up.
+// F5 -- teardown before a reboot, and in stopWiFi(): drop the LAN client + TLS context, stop the
+// TCP server, and disconnect WiFi so esp_restart() does not leave the radio/socket half-up.
 // Extends PR #114's BLE-only teardown (device_control.cpp) to the WiFi surface.
 void opendisplay_lan_teardown(void) {
     tlsCloseSession();
@@ -1827,8 +1864,8 @@ void opendisplay_lan_teardown(void) {
         mbedtls_entropy_free(&tlsEntropy);
         tlsInited = false;
     }
-    odWifiDisconnect(true);
-    od_log_info("LAN/WiFi torn down before restart");
+    odWifiStop();
+    od_log_info("LAN/WiFi torn down");
 }
 
 #endif  // OPENDISPLAY_HAS_WIFI

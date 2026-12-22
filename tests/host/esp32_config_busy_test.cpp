@@ -53,6 +53,7 @@ static bool queued_boot;
 static bool raw;
 static bool reply_fails;
 static bool clear_fails;
+static bool wifi_left;
 static bool write_flushed;
 static bool reload_fails;
 static const struct od_config *reload_config;
@@ -219,7 +220,7 @@ void displayRailReleaseHold(void) { assert(false); }
 void displayRequestBootAfterConfigWrite(void) { queued_boot = true; }
 void notifyConfigChangedOverBle(void) {}
 void deepSleepClearRtcCycle(void) { ++rtc_cycle_clears; }
-void initWiFi(bool) {}
+void initWiFi(bool) { wifi_left = response[0] == RESP_ACK && response[1] == RESP_CONFIG_CLEAR; }
 bool lanTlsSessionEstablished(void) { return false; }
 bool od_claim_mode_active(void) { return false; }
 bool esp_gpio_is_reserved(uint64_t) { return false; }
@@ -523,7 +524,7 @@ int main(int argc, char **argv)
     assert(std::memcmp(response, clear_failure, sizeof clear_failure) == 0);
     assert(rtc_cycle_clears == 3);
     clear_fails = false;
-    assert(run(handleClearConfig) == OD_CMD_OK);
+    assert(run(handleClearConfig) == OD_CMD_OK && wifi_left);
     assert(rtc_cycle_clears == 4);
     assert(saved == 3 && cleared == 1 && invalidated == 4 && remounted == 4);
 
