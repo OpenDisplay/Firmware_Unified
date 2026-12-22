@@ -121,6 +121,11 @@ int main(void)
     return OD_CHECK_REPORT("om66_end_ack");
 }
 
+/* Unused here, but the sanitizer build keeps the panel's bus table and so links its functions. */
+fake_gpio_t fake_gpio;
+void drv_pin_init(const pin_config_t *config, uint32_t count) { (void)config; (void)count; }
+void od_hal_delay_us(uint32_t us) { (void)us; }
+
 uint32_t od_hal_uptime_ms(void) { return now; }
 void od_om66_sleep_wait_ms(uint32_t ms) { now += ms; }
 void od_om66_feed_watchdog(void) {}
