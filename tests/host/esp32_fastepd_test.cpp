@@ -22,8 +22,10 @@
 #include "od_sensor_sht40.h"
 #include "structs.h"
 
+#include <FastEPD.h>
 #include <stdio.h>
 #include <string.h>
+#include "fastepd_backup.inc"
 
 struct od_config globalConfig;
 static struct od_controller_desc g_desc;
@@ -175,6 +177,30 @@ static void test_unknown_parallel_panel(void)
         CHECK(!upload(120u * 540u));
         CHECK(fake_fastepd_updates == before);
         CHECK(fake_esp32_guards_intact());
+    }
+}
+
+/* The library keeps the previous picture in the second half of the frame buffer. Copying the
+ * picture there must end with the buffer: what follows belongs to another allocation. */
+static void test_backup_stays_in_buffer(void)
+{
+    enum { FRAME = 960 * 540 / 2 };
+    static const uint8_t kModes[] = { BB_MODE_1BPP, BB_MODE_2BPP };
+    static uint8_t mem[2 * FRAME];
+
+    for (uint8_t mode : kModes) {
+        FASTEPDSTATE st = {};
+        st.mode = mode;
+        st.native_width = 960;
+        st.native_height = 540;
+        st.pCurrent = mem;
+        st.pPrevious = &mem[FRAME / 2];
+        memset(mem, 0xA5, sizeof mem);
+        memset(mem, 0, FRAME);
+        memset(mem, 0x5A, FRAME / 2);
+        bbepBackupPlane(&st);
+        CHECK(!memcmp(st.pPrevious, mem, 960 * 540 / (mode == BB_MODE_1BPP ? 8 : 4)));
+        CHECK(mem[FRAME] == 0xA5 && !memcmp(&mem[FRAME], &mem[FRAME + 1], FRAME - 1));
     }
 }
 
@@ -526,6 +552,7 @@ int main(void)
     test_native_size_works();
     test_panel_changes_with_buffer();
     test_unknown_parallel_panel();
+    test_backup_stays_in_buffer();
     test_rejected_rows();
     test_claim_jobs();
     test_setup();
