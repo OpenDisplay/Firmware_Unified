@@ -1,6 +1,7 @@
 #include "od_action.h"
 #include "od_claim_mode.h"
 #include "display_service.h"
+#include "device_control.h"
 #include "od_cmd_reply.h"
 
 #include <algorithm>
@@ -414,10 +415,7 @@ void initio(){
                 if (led->led_3_b != 0xFF) {
                     od_hal_gpio_config_output(led->led_3_b, invertBlue);
                 }
-                // 0 is what the presets of the XIAO boards have for "none". There it is the pin of the
-                // BOOT button, and driving it low costs 0.33 mA through the pull-up.
-                const bool hasLed4 = led->led_4 != 0 || led->led_type == OD_LED_TYPE_FOUR_SEPARATE;
-                if (led->led_4 != 0xFF && hasLed4) {
+                if (fourthLedPin(led) != 0xFF) {
                     od_hal_gpio_config_output(led->led_4, invertLed4);
                 }
         }

@@ -2,6 +2,7 @@
 #define DEVICE_CONTROL_H
 
 #include "od_cmd.h"
+#include "opendisplay_structs.h"
 
 #include <stdint.h>   // was <Arduino.h>, which this header used for uint8_t alone
 
@@ -23,6 +24,12 @@ void ledActionStop(void);
  *  is already up), with feedback. Call once after initButtons() on a button wake. */
 void buttonWakeDeliverSyntheticClick(int idx);
 void flashLed(uint8_t color, uint8_t brightness);
+/** The pin of the fourth LED, or 0xFF for none. 0 is what the presets of the XIAO boards have for
+ *  "none". There it is the pin of the BOOT button, and driving it low costs 0.33 mA through the
+ *  pull-up. Only four separate LEDs can use GPIO0. */
+static inline uint8_t fourthLedPin(const struct LedConfig *led) {
+    return led->led_4 == 0 && led->led_type != OD_LED_TYPE_FOUR_SEPARATE ? 0xFF : led->led_4;
+}
 void processLedFlash();
 void initButtons();
 od_cmd_result_t handleLedActivate(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len);
