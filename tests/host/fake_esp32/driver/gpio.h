@@ -24,7 +24,8 @@ typedef enum { GPIO_MODE_INPUT = 1, GPIO_MODE_OUTPUT = 2 } gpio_mode_t;
 enum { GPIO_PULLUP_DISABLE, GPIO_PULLUP_ENABLE };
 enum { GPIO_PULLDOWN_DISABLE, GPIO_PULLDOWN_ENABLE };
 typedef enum {
-    GPIO_INTR_DISABLE, GPIO_INTR_POSEDGE, GPIO_INTR_NEGEDGE, GPIO_INTR_ANYEDGE
+    GPIO_INTR_DISABLE, GPIO_INTR_POSEDGE, GPIO_INTR_NEGEDGE, GPIO_INTR_ANYEDGE,
+    GPIO_INTR_LOW_LEVEL, GPIO_INTR_HIGH_LEVEL
 } gpio_int_type_t;
 typedef struct {
     uint64_t pin_bit_mask;
@@ -41,6 +42,9 @@ esp_err_t gpio_isr_handler_remove(gpio_num_t pin);
 esp_err_t gpio_isr_handler_add(gpio_num_t pin, gpio_isr_t handler, void *arg);
 esp_err_t gpio_intr_enable(gpio_num_t pin);
 esp_err_t gpio_intr_disable(gpio_num_t pin);
+esp_err_t gpio_wakeup_enable(gpio_num_t pin, gpio_int_type_t type);
+esp_err_t gpio_wakeup_disable(gpio_num_t pin);
+esp_err_t gpio_sleep_sel_dis(gpio_num_t pin);
 gpio_mode_t fake_esp32_pin_mode(int pin);
 typedef enum {
     GPIO_PULLUP_ONLY, GPIO_PULLDOWN_ONLY, GPIO_PULLUP_PULLDOWN, GPIO_FLOATING

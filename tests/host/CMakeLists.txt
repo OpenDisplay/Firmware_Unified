@@ -2831,6 +2831,8 @@ add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
 target_include_directories(od_esp32_button_events_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_button_events_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+    CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
 target_compile_options(od_esp32_button_events_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_button_events_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_button_events COMMAND od_esp32_button_events_test)

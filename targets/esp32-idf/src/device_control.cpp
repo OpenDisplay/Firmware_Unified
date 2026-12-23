@@ -642,13 +642,16 @@ void buttonsArmWake(bool arm) {
             gpio_wakeup_enable(pin, gpio_get_level(pin) != 0 ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
             continue;
         }
+        gpio_intr_disable(pin);
         gpio_wakeup_disable(pin);
         gpio_sleep_sel_dis(pin);   // gpio_wakeup_disable() hands the pin back to be cut off in light sleep
         gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE);
-        gpio_intr_enable(pin);
     }
     if (arm) return;
-    s_buttonsWake = false;
+    s_buttonsWake = false;   // before the first edge comes in: buttonISR() would switch its pin off
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        if (buttonStates[i].initialized) gpio_intr_enable((gpio_num_t)buttonStates[i].pin);
+    }
     // An edge while the interrupts were being switched over.
     od_hal_gpio_irq_lock();
     for (uint8_t i = 0; i < buttonStateCount; i++) handleButtonISR(i);

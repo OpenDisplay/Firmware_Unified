@@ -3,6 +3,8 @@
 
 #include "buzzer_control.h"
 #include "device_control.h"
+#include "driver/gpio.h"
+#include "light_sleep.h"
 #include "od_action.h"
 #include "od_adv_app.h"
 #include "od_claim_mode.h"
@@ -32,6 +34,8 @@ static uint32_t now;
 static bool down[8];
 static od_hal_gpio_irq_arg_fn isr[8];
 static void *isrArg[8];
+static bool irqOff[8];
+static uint8_t pressedAtEnable;   // the pin that goes down as soon as its interrupt is on again
 static bool claimReserved;
 static std::vector<uint16_t> actions;
 
@@ -65,6 +69,14 @@ bool od_sd_esp_quiesce() { return true; }
 void passiveBuzzerPowerOffAlert() {}
 void passiveBuzzerButtonPressAlert() {}
 
+int gpio_get_level(gpio_num_t pin) { return down[pin] ? 0 : 1; }
+esp_err_t gpio_set_intr_type(gpio_num_t, gpio_int_type_t) { return ESP_OK; }
+esp_err_t gpio_wakeup_enable(gpio_num_t, gpio_int_type_t) { return ESP_OK; }
+esp_err_t gpio_wakeup_disable(gpio_num_t) { return ESP_OK; }
+esp_err_t gpio_sleep_sel_dis(gpio_num_t) { return ESP_OK; }
+esp_err_t gpio_intr_disable(gpio_num_t pin) { irqOff[pin] = true; return ESP_OK; }
+void lightSleepWakeFromIsr() {}
+
 void WakeActions::noteInput() {}
 void od_adv_app_boost() {}
 void updatemsdata() {}
@@ -81,8 +93,22 @@ void od_action_trigger(uint8_t trigger, uint16_t arg)
     actions.push_back(arg);
 }
 
-static void press(uint8_t pin) { down[pin] = true; isr[pin](isrArg[pin]); }
-static void release(uint8_t pin) { down[pin] = false; isr[pin](isrArg[pin]); }
+static void level(uint8_t pin, bool isDown)
+{
+    down[pin] = isDown;
+    if (!irqOff[pin]) isr[pin](isrArg[pin]);
+}
+static void press(uint8_t pin) { level(pin, true); }
+static void release(uint8_t pin) { level(pin, false); }
+esp_err_t gpio_intr_enable(gpio_num_t pin)
+{
+    irqOff[pin] = false;
+    if (pressedAtEnable == pin) {
+        pressedAtEnable = 0u;
+        press((uint8_t)pin);
+    }
+    return ESP_OK;
+}
 static void tap(uint8_t pin, uint32_t ms)
 {
     press(pin);
@@ -186,8 +212,30 @@ static void test_claim_discards_the_press()
     assert(actions.empty());
 }
 
+// A pin ends light sleep by its level, and its interrupt goes off with that. Afterwards it reports edges.
+static void test_buttons_after_light_sleep()
+{
+    boot();
+    for (uint8_t atEnable : {0u, 4u, 5u}) {
+        buttonsArmWake(true);
+        if (atEnable == 0u) press(A);
+        pressedAtEnable = atEnable;
+        buttonsArmWake(false);
+        const uint8_t pin = atEnable == 0u ? A : atEnable;
+        now += 80u;
+        release(pin);
+        processButtonEvents();
+        assert(actions.size() == 1u && !(dynamicreturndata[pin - A] & 0x80u));
+        tap(pin, 80u);
+        processButtonEvents();
+        assert(actions.size() == 2u);
+        actions.clear();
+    }
+}
+
 int main()
 {
+    test_buttons_after_light_sleep();
     test_one_press_acts_once();
     test_claim_discards_the_press();
     test_tap_between_two_passes();
