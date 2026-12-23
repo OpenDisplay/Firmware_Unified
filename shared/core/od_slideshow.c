@@ -816,8 +816,10 @@ static bool ordered_prev(const od_slideshow_preference_t *preference,
             continue;
         }
         od_store_display_request_t request;
+        uint8_t unreadable = 0u;
         const uint8_t result = od_store_display_find(binding, &snapshot, entry.ref.slot,
-                                                      entry.ref.slot + 1u, &entry, NULL, &request);
+                                                      entry.ref.slot + 1u, &entry, NULL,
+                                                      &unreadable, &request);
         if (result == OD_ERR_STORE_CONFLICT) {
             continue;
         }
@@ -886,8 +888,10 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
         const uint8_t span = source->snapshot.slot_count - first;
         const uint8_t length = remaining < span ? (uint8_t)remaining : span;
         if (length != 0u) {
+            uint8_t unreadable = 0u;
             const uint8_t result = od_store_display_find(source->binding, &source->snapshot,
-                                                         first, first + length, NULL, glass, out);
+                                                         first, first + length, NULL, glass,
+                                                         &unreadable, out);
             if (result == 0u) {
                 return true;
             }
@@ -966,6 +970,7 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
     ordered_source_t sources[OD_STORE_SLIDESHOW_CAPACITY];
     uint8_t position[OD_STORE_SLIDESHOW_CAPACITY];
     uint16_t offset[OD_STORE_SLIDESHOW_CAPACITY];
+    uint8_t unreadable[OD_STORE_SLIDESHOW_CAPACITY] = { 0 };
     uint8_t playable[OD_STORE_SLIDESHOW_CAPACITY * SEGMENT] = { 0 };
     uint8_t shown[sizeof playable] = { 0 };
     if (preference->count > OD_STORE_SLIDESHOW_CAPACITY) {
@@ -996,9 +1001,10 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         bytes += OD_SHUFFLE_BYTES(source->snapshot.slot_count);
     }
 
-    /* Each draw either queues, stops or removes one candidate, so the loop examines at most
-     * the sum of the participating slot counts (up to 1920, hence 16 bits). */
-    for (uint16_t candidates = count_bits(playable, NULL, bytes); candidates != 0u; --candidates) {
+    /* Each draw either queues, stops or removes at least one candidate, so the loop examines at
+     * most the sum of the participating slot counts (up to 1920, hence 16 bits). */
+    uint16_t candidates;
+    while ((candidates = count_bits(playable, NULL, bytes)) != 0u) {
         const uint16_t remaining = count_bits(playable, shown, bytes);
         const bool rollover = remaining == 0u;
         uint16_t rank;
@@ -1013,9 +1019,14 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         const uint8_t slot = (uint8_t)(pick - offset[j] * 8u);
         od_store_display_request_t request;
         const uint8_t result = od_store_display_find(sources[j].binding, &sources[j].snapshot,
-                                                     slot, slot + 1u, NULL, glass, &request);
-        if (result == OD_ERR_STORE_CONFLICT || store_failed(result)) {
+                                                     slot, slot + 1u, NULL, glass,
+                                                     &unreadable[j], &request);
+        if (result == OD_ERR_STORE_CONFLICT) {
             playable[pick >> 3] &= (uint8_t)~(1u << (pick & 7u));
+            continue;
+        }
+        if (store_failed(result)) {
+            memset(playable + offset[j], 0, OD_SHUFFLE_BYTES(sources[j].snapshot.slot_count));
             continue;
         }
         if (result != 0u) {

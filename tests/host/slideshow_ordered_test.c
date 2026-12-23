@@ -49,6 +49,7 @@ typedef struct {
     unsigned opens;
     uint8_t check_error;
     uint8_t open_error;
+    unsigned good_opens;  /* Nonzero: after this many, open_error comes, or without it no read works. */
 } medium_t;
 
 static od_store_registry_t s_registry;
@@ -56,7 +57,7 @@ static od_slideshow_preference_t s_preference;
 static medium_t s_media[sizeof s_bindings / sizeof s_bindings[0]];
 static medium_t *s_open;
 static const medium_t *s_prepared;
-static unsigned s_draws, s_probes, s_reads;
+static unsigned s_draws, s_probes, s_reads, s_failed_reads;
 static bool s_fail_draw, s_legacy_awake, s_display_busy;
 static uint8_t s_preference_error;
 static uint32_t s_now;
@@ -100,7 +101,7 @@ uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t 
     CHECK(s_open == NULL && !s_legacy_awake);
     medium_t *m = medium(binding->id);
     ++m->opens;
-    if (m->open_error != 0u) {
+    if (m->open_error != 0u && m->opens > m->good_opens) {
         return m->open_error;
     }
     if (proof == 0u || proof != m->snapshot.proof) {
@@ -129,13 +130,17 @@ static const image_t *visit(uint8_t index)
     ++s_reads;
     image_t *image = &s_open->images[index];
     image->bad = image->bad_at != 0u && ++image->reads == image->bad_at;
+    if (image->unreadable || (s_open->good_opens != 0u && s_open->opens > s_open->good_opens)) {
+        ++s_failed_reads;
+        return NULL;
+    }
     return image;
 }
 
 bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
 {
     const image_t *image = visit(index);
-    if (image->unreadable) {
+    if (image == NULL) {
         return false;
     }
     *out = (od_store_slot_t){.state = image->bad ? OD_SLOT_BAD :
@@ -154,7 +159,7 @@ static void write32(uint8_t *out, uint32_t v)
 bool od_store_inventory_app_detail(uint8_t index, uint8_t out[OD_STORE_INDEX_DETAIL_SIZE])
 {
     const image_t *image = visit(index);
-    if (image->unreadable) {
+    if (image == NULL) {
         return false;
     }
     memset(out, 0, OD_STORE_INDEX_DETAIL_SIZE);
@@ -1422,6 +1427,28 @@ static void test_unreadable(void)
         CHECK(!od_slideshow_step(NEXT) && !od_slideshow_step(SHUFFLE) && !od_slideshow_step(PREV));
         CHECK(!od_store_display_pending() && s_open == NULL && s_reads < 40u);
         expect_ref(status().cursor, CARRIER, 2u);
+    }
+
+    CASE("a source that fails between the scan and the pick is given up too, and the peer plays");
+    static const uint8_t failures[] = {0u, OD_ERR_STORE_IO, OD_ERR_STORE_STALE};
+    for (size_t i = 0u; i < sizeof failures; ++i) {
+        start(ordered);
+        medium(MODULE)->snapshot.slot_count = 240u;
+        for (unsigned slot = 0u; slot < 240u; ++slot) {
+            put(MODULE, (uint8_t)slot, slot);
+        }
+        put(CARRIER, 0u, 1u);
+        medium(MODULE)->open_error = failures[i];
+        medium(MODULE)->good_opens = 1u;
+        s_failed_reads = 0u;
+        const unsigned picks = failures[i] == 0u ? 4u : 1u;
+        for (unsigned pick = 0u; pick < picks; ++pick) {
+            script_rank(0u, (uint16_t)(241u - pick));
+        }
+        const od_store_ref_t ref = shuffle();
+        CHECK(ref.store_id == CARRIER && ref.slot == 0u);
+        CHECK(medium(MODULE)->opens == 1u + picks && s_randoms == picks + 1u);
+        CHECK(s_failed_reads == (failures[i] == 0u ? picks : 0u));
     }
 }
 

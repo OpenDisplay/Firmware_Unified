@@ -303,7 +303,7 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
                               uint8_t first, uint8_t end,
                               const od_store_display_identity_t *expected,
                               const od_store_display_identity_t *excluded,
-                              od_store_display_request_t *out)
+                              uint8_t *unreadable, od_store_display_request_t *out)
 {
     od_store_display_request_t request = {
         .image = { .ref = { binding->id, first }, .proof = snapshot->proof },
@@ -320,7 +320,6 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
     }
 
     error = OD_ERR_STORE_CONFLICT;
-    uint8_t unreadable = 0u;
     for (uint8_t slot = first; slot < end; ++slot) {
         request.image.ref.slot = slot;
         uint8_t eligibility;
@@ -345,7 +344,7 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
         if (error == 0u) {
             error = od_store_display_app_check(&request.image);
         }
-        if (!passed_over(error, &unreadable)) {
+        if (!passed_over(error, unreadable)) {
             break;
         }
         error = OD_ERR_STORE_CONFLICT;
