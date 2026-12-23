@@ -2790,6 +2790,27 @@ void ordered_card_error()
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
 }
 
+// A quick swap that no poll of the detect pin saw: the step that reaches the socket finds another
+// card, and the next poll asks that one.
+void ordered_swap()
+{
+    ordered_setup();
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+
+    Volume other = card;
+    other.cid = 0xb;
+    inserted = &other;
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && cached(socket_binding()).proof == 0u);
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    assert(cached(socket_binding()).proof != 0u);
+    inserted = &card;
+    idle();
+}
+
 // A connection admitted before a WAKE refresh reads its image, while it does, or after the panel
 // was written cancels the refresh. The step is done and the cursor stays where the queue put it.
 void ordered_wake_cancel()
@@ -3250,6 +3271,7 @@ int main(int argc, char **argv)
     else if (test == "ordered_shuffle") ordered_shuffle();
     else if (test == "ordered_removal") ordered_removal();
     else if (test == "ordered_card_error") ordered_card_error();
+    else if (test == "ordered_swap") ordered_swap();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
     else if (test == "ordered_redraw_failure") ordered_redraw_failure();
     else if (test == "ordered_sleep") ordered_sleep();

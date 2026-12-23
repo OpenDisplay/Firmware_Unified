@@ -535,6 +535,9 @@ uint8_t hold(const od_store_binding_t *binding, uint64_t proof, Hold kind, od_sd
             (void)od_cardstore_medium_close();
             release_lease();
             retire(location);
+#if OD_STORE_ORDERED_NAV
+            s_refresh_pending = true;   // the detect pin is sampled too rarely to see a quick swap
+#endif
             return OD_ERR_STORE_STALE;
         }
         s_card_open = true;
