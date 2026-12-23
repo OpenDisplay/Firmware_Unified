@@ -679,6 +679,9 @@ bool od_xfer_app_panel_info(od_xfer_panel_info_t *out)
   out->height = d->pixel_height;
   /* Partial needs a "partial" mode to drive it, whatever 0x20 claims. */
   out->partial_enabled = !out->needs_migration && od_display_partial_available();
+  /* The drive stream walks a split frame by the sequence's IMAGE_SLICE markers. Not yet with a second
+   * chip select: od_epd_nordic.c releases it after every call, which left such a panel blank. */
+  out->split_halves_ok = d->cs_pin_2 == 0xFFu || d->cs_pin_2 == d->cs_pin;
   return true;
 }
 

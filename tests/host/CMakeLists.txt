@@ -625,6 +625,12 @@ target_compile_definitions(od_silabs_grouped_start PRIVATE OD_IMGSTORE_GROUPS=1
 target_link_libraries(od_silabs_grouped_start PRIVATE od_shared_silabs)
 target_sources(od_silabs_drive_mode_test PRIVATE $<TARGET_OBJECTS:od_silabs_grouped_start>)
 
+# The Nordic build's own switch: without it the target refuses a split frame.
+set(nordic_build ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/zephyr/CMakeLists.txt)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_build})
+file(STRINGS ${nordic_build} nordic_split_halves REGEX "^ +OD_XFER_SPLIT_HALVES=1$")
+string(STRIP "${nordic_split_halves}" nordic_split_halves)
+
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
 foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recovery nordic_adopt_ordered
                        nordic_erase nordic_actions nordic_groups)
@@ -674,7 +680,8 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
             ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
-            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1
+            ${nordic_split_halves})
         if(target STREQUAL "nordic")
             target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_CARRIER_NOR=1)
         endif()
@@ -1087,7 +1094,7 @@ function(add_nordic_panel_fault_test target test_name)
         ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
     target_compile_definitions(${target} PRIVATE
         OD_CAP_IMGSTORE=1 OD_CAP_DRIVE_WRITE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
-        OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+        OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1 ${nordic_split_halves})
     target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${target} PRIVATE -Wl,--gc-sections)
     target_link_libraries(${target} PRIVATE od_shared)
