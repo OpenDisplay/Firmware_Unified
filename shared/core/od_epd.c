@@ -933,7 +933,7 @@ static int run_sequence(od_epd_t *e)
                 e->seq_pos = (uint16_t)(i + st.size);
                 return 1;        /* caller streams frame_bytes / img_of bytes, then resumes */
             case OD_EPD_ESC_BUSY:
-                if ((rc = wait_idle(e, e->reset_timed_out ? 0u : e->desc->busy_timeout_ms)) != OD_OK) {
+                if (!e->reset_timed_out && (rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
                     return rc;
                 }
                 break;

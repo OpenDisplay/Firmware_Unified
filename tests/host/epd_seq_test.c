@@ -851,7 +851,7 @@ static void test_failed_begin_sleeps_once(void)
     CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
     CHECK(count_cmd(0x07u) == 1u);
 
-    CASE("BUSY stuck after reset: 10 s at most, and the sleep sequence does not wait again");
+    CASE("BUSY stuck after reset: 10 s at most, and the whole sleep sequence without a wait");
     {
         static const uint8_t seq[] = { 1u, 0x10u, 0u, 0x03u, 1u, 0x12u, 0u, 0x01u, 0u, 0u };
         static const uint8_t sleep[] = { 1u, 0x02u, 0u, 0x01u, 2u, 0x07u, 0xA5u, 0u, 0u };
@@ -867,7 +867,7 @@ static void test_failed_begin_sleeps_once(void)
             g_delay_ms = 0u;
             CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_BUSY);
             CHECK(g_delay_ms == rows[i].waited);
-            CHECK(count_cmd(0x02u) == 1u && count_cmd(0x07u) == 0u);
+            CHECK(count_cmd(0x02u) == 1u && count_cmd(0x07u) == 1u);
             CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
             CHECK(g_delay_ms == rows[i].waited);
         }
