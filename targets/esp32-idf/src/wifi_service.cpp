@@ -22,6 +22,7 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_event.h>       // raw handler for WIFI_EVENT_STA_BSS_RSSI_LOW (no Arduino event id)
+#include <esp_rtc_time.h>
 #include <esp_heap_caps.h>
 #include <string.h>
 
@@ -880,7 +881,7 @@ static void startLanServer(void) {
 static bool wifiDiagEventsRegistered = false;
 
 // ------------------------------------------------------------------ roaming ---
-// Move to a stronger AP on the same SSID when the current link degrades. Two halves
+// Move to a stronger AP on the same SSID when the current link degrades. Three parts
 // that only work together:
 //
 //  (a) BEST-AP SELECTION. Arduino's default is scan_method = WIFI_FAST_SCAN, which
@@ -895,22 +896,35 @@ static bool wifiDiagEventsRegistered = false;
 //
 //  (b) THE TRIGGER. esp_wifi_set_rssi_threshold() posts WIFI_EVENT_STA_BSS_RSSI_LOW
 //      once the averaged RSSI drops below the threshold. It is ONE-SHOT (see the API
-//      note in esp_wifi.h) so it must be re-armed after every event and after every
+//      note in esp_wifi.h) so it must be re-armed after every look and after every
 //      re-association. Arduino does not surface this event in arduino_event_id_t, so
 //      it needs a raw esp_event handler on WIFI_EVENT.
+//
+//  (c) THE LOOK. A weak link works too, and often there is nothing better in reach. So
+//      the device scans while it stays connected and leaves only for an AP that is
+//      ROAM_GAIN_DB stronger. While the signal stays weak it looks every ROAM_LOOK_S,
+//      and before that only if the signal has dropped by another ROAM_GAIN_DB.
 //
 // Without (a), (b) is a footgun: a reconnect under FAST_SCAN can land on the SAME
 // weak AP, giving a pointless disconnect/reconnect loop. Do not enable one alone.
 //
-// The roam itself is DEFERRED to an idle moment (serviceLanRoam) because
+// Look and roam are DEFERRED to an idle moment (serviceLanRoam) because
 // re-association drops the TCP session and a full-channel scan steals the shared
 // radio from BLE under coex -- doing that mid-transfer would abort it.
 #ifndef OD_LAN_ROAM_RSSI_THRESHOLD
 #define OD_LAN_ROAM_RSSI_THRESHOLD (-75)   /* dBm; valid range -100..10 */
 #endif
 
-static bool roamPending = false;            // set by the RSSI-low event, cleared on roam
+static constexpr int      ROAM_GAIN_DB = 8;
+static constexpr uint32_t ROAM_LOOK_S  = 3600u;
+
+static bool roamPending = false;            // set by the RSSI-low event, cleared by the look
+static bool roamFound = false;              // the look found a stronger AP
+static int  roamLimitDbm = 0;               // the threshold as armed
 static bool roamEventRegistered = false;
+// The last look: when, on the clock that runs on in deep sleep (0 = none), and the signal then.
+RTC_DATA_ATTR static uint32_t s_roamLookS;
+RTC_DATA_ATTR static int8_t   s_roamLookDbm;
 
 // Event handlers run on tiny stacks (see EVENT-CONTEXT RULE below), so they only set
 // these and stash plain scalars; serviceWifiEventFollowUp() does the logging and the
@@ -919,6 +933,7 @@ static volatile bool assocNoticePending = false;
 static volatile bool disconnectNoticePending = false;
 static volatile bool gotIpPending = false;
 static volatile bool rssiLowNoticePending = false;
+static volatile bool roamScanDone = false;
 static volatile bool cacheFailPending = false;
 static volatile int  s_lastAssocChannel = 0;
 static volatile int  s_lastDisconnectReason = 0;
@@ -938,7 +953,7 @@ static volatile uint32_t s_lastGotIp = 0;
 //
 // Self-healing: any failure or degradation invalidates the cache and falls back to a
 // full scan -- see lanCacheInvalidate() callers. In particular a cached connect that
-// lands on a now-weak AP trips the RSSI threshold, which invalidates and rescans, so a
+// lands on a now-weak AP trips the RSSI threshold, which looks for a stronger one, so a
 // stale "best" choice cannot persist across days.
 RTC_DATA_ATTR static uint8_t s_cachedBssid[6];
 RTC_DATA_ATTR static uint8_t s_cachedChannel;   // 1..14; 0 = unset
@@ -1162,13 +1177,61 @@ static void ensureRoamEventRegistered(void) {
            esp_err_to_name(rc));
 }
 
-// One-shot: re-arm after every event and after every association.
+static uint32_t rtcSeconds(void) {
+    return (uint32_t)(esp_rtc_get_time_us() / 1000000u);
+}
+
+static bool lanRoamLookDue(void) {
+    return s_roamLookS == 0u || rtcSeconds() - s_roamLookS >= ROAM_LOOK_S;
+}
+
+// One-shot: re-arm after every look and after every association. The driver reports a signal
+// that is below the threshold already, so between two looks the threshold is a lower one.
 static void lanArmRssiThreshold(void) {
     ensureRoamEventRegistered();   // no point arming a threshold nothing listens for
-    esp_err_t rc = esp_wifi_set_rssi_threshold(OD_LAN_ROAM_RSSI_THRESHOLD);
+    roamLimitDbm = OD_LAN_ROAM_RSSI_THRESHOLD;
+    if (!lanRoamLookDue() && s_roamLookDbm - ROAM_GAIN_DB < roamLimitDbm) {
+        roamLimitDbm = s_roamLookDbm - ROAM_GAIN_DB;
+        if (roamLimitDbm < -100) roamLimitDbm = -100;
+    }
+    esp_err_t rc = esp_wifi_set_rssi_threshold(roamLimitDbm);
     if (rc != ESP_OK) {
         od_log_info("WiFi: RSSI threshold arm failed (%d)", (int)rc);
     }
+}
+
+// The scan returns to the channel of the link between two others, so the link stays up.
+static void lanLookForStrongerAp(void) {
+    s_roamLookS = rtcSeconds();
+    s_roamLookDbm = (int8_t)s_lastRssiLowDbm;   // the driver's average, always below the threshold
+    wifi_scan_config_t scan = {};
+    scan.ssid = (uint8_t*)wifiSsid;
+    scan.show_hidden = true;
+    scan.home_chan_dwell_time = 30;
+    scan.coex_background_scan = true;
+    esp_err_t rc = esp_wifi_scan_start(&scan, false);
+    od_log_info("WiFi: RSSI %d dBm -- looking for a stronger AP (%s)", (int)s_roamLookDbm,
+                esp_err_to_name(rc));
+    if (rc != ESP_OK) lanArmRssiThreshold();
+}
+
+// Fetches all records, which also frees them.
+static bool lanStrongerApFound(void) {
+    wifi_ap_record_t own = {}, ap;
+    const bool linked = esp_wifi_sta_get_ap_info(&own) == ESP_OK;
+    int best = -128;
+    while (esp_wifi_scan_get_ap_record(&ap) == ESP_OK) {
+        if (strcmp((const char*)ap.ssid, wifiSsid) == 0 && memcmp(ap.bssid, own.bssid, 6) != 0 &&
+            ap.rssi > best) {
+            best = ap.rssi;
+        }
+    }
+    // A single reading can be low by chance.
+    const int mine = own.rssi > s_roamLookDbm ? own.rssi : s_roamLookDbm;
+    const bool found = linked && best >= mine + ROAM_GAIN_DB;
+    od_log_info("WiFi: this AP %d dBm, best other %d dBm (-128 = none)%s", mine, best,
+                found ? "" : " -- staying");
+    return found;
 }
 
 // EVENT-CONTEXT RULE (learned the hard way -- this handler previously panicked the
@@ -1202,6 +1265,10 @@ static void odWifiEventHandler(void* arg, esp_event_base_t base, int32_t id, voi
         const wifi_event_sta_connected_t* e = (const wifi_event_sta_connected_t*)data;
         s_lastAssocChannel = e ? (int)e->channel : 0;
         assocNoticePending = true;
+        return;
+    }
+    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        roamScanDone = true;   // only lanLookForStrongerAp() scans; a join posts no such event
         return;
     }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -1267,9 +1334,8 @@ static void serviceWifiEventFollowUp(void) {
     }
     if (rssiLowNoticePending) {
         rssiLowNoticePending = false;
-        od_log_info("WiFi: RSSI %d dBm below %d dBm -- roam queued (deferred to idle)",
-               (int)s_lastRssiLowDbm, (int)OD_LAN_ROAM_RSSI_THRESHOLD);
-        lanArmRssiThreshold();   // one-shot: re-arm so a deferred roam still re-triggers
+        od_log_info("WiFi: RSSI %d dBm below %d dBm -- will look for a stronger AP when idle",
+               (int)s_lastRssiLowDbm, roamLimitDbm);
     }
     if (gotIpPending) {
         gotIpPending = false;
@@ -1283,6 +1349,7 @@ static void serviceWifiEventFollowUp(void) {
                    (int)odWifiRssi(), (int)odWifiChannel(), bssidStr);
         }
         lanCacheStoreCurrentAp();   // remember this AP for the next deep-sleep wake
+        roamPending = roamFound = false;   // meant for the last link
         lanArmRssiThreshold();      // also (re)registers the RSSI-low handler
     }
 }
@@ -1299,7 +1366,13 @@ void serviceLanRoam(void) {
         lanBeginConnect();   // cache was invalidated on the disconnect -> scan path
         return;
     }
-    if (!roamPending || !wifiConnected) return;
+    if (roamScanDone) {
+        roamScanDone = false;
+        roamFound = lanStrongerApFound();
+        if (!roamFound) lanArmRssiThreshold();
+    }
+    if (roamLimitDbm < OD_LAN_ROAM_RSSI_THRESHOLD && lanRoamLookDue()) lanArmRssiThreshold();
+    if (!(roamPending || roamFound) || !wifiConnected) return;
     // A LAN client implies a possible in-flight transfer; BLE transfers would also be
     // disrupted by a full-channel scan under coex. Wait for genuine idle. transferActive()
     // covers DIRECT/PIPE/PARTIAL -- the previous direct+pipe test let a BLE-origin partial
@@ -1309,6 +1382,11 @@ void serviceLanRoam(void) {
     if (transferActive()) return;
 
     roamPending = false;
+    if (!roamFound) {
+        lanLookForStrongerAp();
+        return;
+    }
+    roamFound = false;
     od_log_info("WiFi: roaming -- re-associating to the strongest AP for this SSID");
     // MUST drop the cache first: the whole point of a roam is to leave this AP, and
     // lanBeginConnect() would otherwise pin us straight back to the one we are escaping.
@@ -1327,7 +1405,8 @@ static void stopWiFi(void) {
     if (!wifiInitialized) return;
     wifiInitialized = false;
     wifiConnected = false;
-    roamPending = false;
+    roamPending = roamFound = false;
+    s_roamLookS = 0u;
     usingCachedAp = false;
     rescanReconnectPending = false;
     lanCacheInvalidate("network left");
@@ -1658,8 +1737,8 @@ static bool lanFrameBuffered(void) {
 
 void handleWiFiServer() {
     if (s_revoked) return;
-    // Execute a queued roam (RSSI dropped below OD_LAN_ROAM_RSSI_THRESHOLD) before any
-    // other work; it self-gates on idle, so this is a no-op mid-transfer.
+    // Look for a stronger AP, or move to it, before any other work; it self-gates on idle,
+    // so this is a no-op mid-transfer.
     serviceLanRoam();
 
     if (wifiInitialized && odWifiStatus() == OD_WIFI_CONNECTED && !wifiConnected) {

@@ -1,8 +1,9 @@
 /* The WiFi station and LAN listener of targets/esp32-idf/src/wifi_service.cpp across live config
- * writes and new display keys, over a model of the ESP-IDF station. The model keeps the three rules
- * that matter here: a joining station refuses a configuration and a second connect, a connected one
- * ignores a second connect and still returns ESP_OK, and esp_wifi_disconnect() runs the disconnect
- * handler before it returns. */
+ * writes, new display keys and weak signals, over a model of the ESP-IDF station. The model keeps
+ * the rules that matter here: a joining station refuses a configuration, a scan and a second
+ * connect, a connected one ignores a second connect and still returns ESP_OK, esp_wifi_disconnect()
+ * runs the disconnect handler before it returns, and an armed RSSI threshold reports once, also a
+ * signal that was below it already. */
 #include "od_check.h"
 
 #include "od_cmd.h"
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <initializer_list>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
@@ -33,7 +35,7 @@
 typedef const char *esp_event_base_t;
 typedef void (*esp_event_handler_t)(void *, esp_event_base_t, int32_t, void *);
 enum { ESP_EVENT_ANY_ID = -1 };
-enum { WIFI_EVENT_STA_CONNECTED = 4, WIFI_EVENT_STA_DISCONNECTED, WIFI_EVENT_STA_BSS_RSSI_LOW = 16 };
+enum { WIFI_EVENT_SCAN_DONE = 1, WIFI_EVENT_STA_CONNECTED = 4, WIFI_EVENT_STA_DISCONNECTED, WIFI_EVENT_STA_BSS_RSSI_LOW = 16 };
 enum { IP_EVENT_STA_GOT_IP };
 enum { WIFI_STORAGE_RAM, WIFI_MODE_STA, WIFI_IF_STA };
 enum { WIFI_FAST_SCAN, WIFI_ALL_CHANNEL_SCAN };
@@ -46,7 +48,8 @@ struct wifi_init_config_t {};
 struct wifi_event_sta_connected_t { uint8_t channel; };
 struct wifi_event_sta_disconnected_t { uint8_t reason; };
 struct wifi_event_bss_rssi_low_t { int32_t rssi; };
-struct wifi_ap_record_t { uint8_t bssid[6]; uint8_t primary; int8_t rssi; };
+struct wifi_ap_record_t { uint8_t bssid[6]; uint8_t ssid[33]; uint8_t primary; int8_t rssi; };
+struct wifi_scan_config_t { uint8_t *ssid; bool show_hidden, coex_background_scan; uint8_t home_chan_dwell_time; };
 struct wifi_config_t {
     struct {
         uint8_t ssid[32], password[64];
@@ -75,7 +78,31 @@ static esp_err_t esp_wifi_init(const wifi_init_config_t *) { return ESP_OK; }
 static esp_err_t esp_wifi_set_storage(int) { return ESP_OK; }
 static esp_err_t esp_wifi_set_mode(int) { return ESP_OK; }
 static esp_err_t esp_wifi_set_max_tx_power(int8_t) { return ESP_OK; }
-static esp_err_t esp_wifi_set_rssi_threshold(int32_t) { return ESP_OK; }
+
+/* What the radio hears. The station is on the first access point until a join finds another. */
+static wifi_ap_record_t air[3];
+static size_t air_n, own_ap, heard;
+static int limit_dbm;        // 0 = not armed
+static bool scanning;
+static unsigned looks;
+static uint64_t rtc_us;
+[[maybe_unused]] static uint64_t esp_rtc_get_time_us() { return rtc_us; }
+static esp_err_t esp_wifi_set_rssi_threshold(int32_t dbm) { limit_dbm = dbm; return ESP_OK; }
+[[maybe_unused]] static esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *scan, bool block)
+{
+    if (station != JOINED) return ESP_ERR_WIFI_STATE;
+    CHECK(!block && strcmp((const char *)scan->ssid, (const char *)network.sta.ssid) == 0);
+    CHECK(scan->home_chan_dwell_time >= 30u);
+    scanning = true;
+    ++looks;
+    return ESP_OK;
+}
+[[maybe_unused]] static esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *ap)
+{
+    if (heard == air_n) return ESP_FAIL;
+    *ap = air[heard++];
+    return ESP_OK;
+}
 static esp_err_t esp_wifi_get_config(int, wifi_config_t *out) { *out = network; return ESP_OK; }
 static esp_err_t esp_wifi_set_config(int, const wifi_config_t *in)
 {
@@ -101,7 +128,7 @@ static void drop()
 static esp_err_t esp_wifi_disconnect() { if (station > IDLE) drop(); return ESP_OK; }
 static esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap)
 {
-    *ap = { { 2, 0, 0, 0, 0, 1 }, 6, -50 };
+    *ap = air[own_ap];
     return station == JOINED ? ESP_OK : ESP_FAIL;
 }
 
@@ -259,8 +286,42 @@ static void lan_config_write(const char *ssid)
     handleWiFiServer();
 }
 
+/* The access points in reach, for one that the display is on the first. */
+static void hears(int first, int second = 0, const char *ssid = "one", int third = 0)
+{
+    air_n = own_ap = 0u;
+    heard = 0u;
+    for (const int dbm : { first, second, third }) {
+        if (dbm == 0) continue;
+        air[air_n] = { { 2, 0, 0, 0, 0, (uint8_t)(1u + air_n) }, {}, 6, (int8_t)dbm };
+        snprintf((char *)air[air_n].ssid, sizeof air[air_n].ssid, "%s", air_n == 1u ? ssid : "one");
+        ++air_n;
+    }
+}
+
 static bool runs(const char *ssid) { return strcmp((const char *)network.sta.ssid, ssid) == 0; }
 static void passes(void) { for (int i = 0; i < 3; ++i) handleWiFiServer(); }
+
+/* This long with nobody connected. The driver reports a low signal within half a minute, and a scan
+ * takes less. */
+static void hours(double h)
+{
+    for (unsigned i = 0; i < (unsigned)(h * 120.0 + 0.5) && station == JOINED; ++i) {
+        rtc_us += 30000000u;
+        if (limit_dbm != 0 && air[own_ap].rssi < limit_dbm) {
+            wifi_event_bss_rssi_low_t e = { air[own_ap].rssi };
+            limit_dbm = 0;
+            on_rssi(nullptr, WIFI_EVENT, WIFI_EVENT_STA_BSS_RSSI_LOW, &e);
+        }
+        handleWiFiServer();
+        if (scanning) {
+            scanning = false;
+            heard = 0u;
+            on_wifi(nullptr, WIFI_EVENT, WIFI_EVENT_SCAN_DONE, nullptr);
+        }
+        handleWiFiServer();
+    }
+}
 
 /* The access point answers, and a LAN client connects. */
 static void join(void)
@@ -305,9 +366,19 @@ static void wake(void)
     CHECK(station == JOINING && network.sta.bssid_set);
 }
 
+/* On the first of these access points, with nobody connected. */
+static void on_weak_link(void)
+{
+    start("one");
+    join();
+    disconnectWiFiServer();
+    looks = 0u;
+}
+
 int main(void)
 {
     odLanReserveRxBuffer();
+    hears(-50);
     globalConfig.system_config.communication_modes = COMM_MODE_WIFI;
 
     CASE("a new network replaces the one the station is trying to join");
@@ -367,14 +438,93 @@ int main(void)
     CHECK(station == JOINING && !network.sta.bssid_set);
 
     CASE("a roam leaves the cached access point");
+    hears(-78, -60);
     start("one");
     join();
     wake();
     join();
     disconnectWiFiServer();
-    on_rssi(nullptr, WIFI_EVENT, WIFI_EVENT_STA_BSS_RSSI_LOW, nullptr);
-    passes();
+    hours(0.1);
     CHECK(station == JOINING && !network.sta.bssid_set);
+
+    CASE("a weak signal without a better access point keeps the link, and is looked at once an hour");
+    for (const int other : { 0, -71 }) {
+        hears(-78, other);
+        on_weak_link();
+        hours(0.9);
+        CHECK(station == JOINED && listening && looks == 1u);
+        hours(23.0);
+        CHECK(station == JOINED && listening && looks == 24u);
+    }
+
+    CASE("a good signal starts no look");
+    hears(-74, -40);
+    on_weak_link();
+    hours(24.0);
+    CHECK(station == JOINED && looks == 0u);
+
+    CASE("a network of another name is no better access point");
+    hears(-78, -40, "two");
+    on_weak_link();
+    hours(2.0);
+    CHECK(station == JOINED);
+
+    CASE("the display moves to an access point that is 8 dB stronger");
+    hears(-78, -90, "one", -70);
+    on_weak_link();
+    hours(0.1);
+    CHECK(station == JOINING && !network.sta.bssid_set && looks == 1u);
+
+    CASE("back on the weak one, because the strong one refused, it stays for an hour");
+    join();
+    disconnectWiFiServer();
+    hours(0.9);
+    CHECK(station == JOINED && looks == 1u);
+    hours(0.2);
+    CHECK(station == JOINING && looks == 2u);
+
+    CASE("a signal that has got much weaker is looked at before the hour is over");
+    hears(-78);
+    on_weak_link();
+    hours(0.1);
+    CHECK(looks == 1u);
+    hears(-84, -60);
+    hours(0.2);
+    CHECK(station == JOINED && looks == 1u);
+    hears(-88, -60);
+    hours(0.1);
+    CHECK(station == JOINING && looks == 2u);
+
+    CASE("the hour goes on in deep sleep");
+    hears(-78);
+    on_weak_link();
+    hours(0.1);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        rtc_us += 600000000u;
+        wake();
+        join();
+        disconnectWiFiServer();
+        hours(0.02);
+    }
+    CHECK(station == JOINED && looks == 1u);
+    rtc_us += 1200000000u;
+    wake();
+    join();
+    disconnectWiFiServer();
+    hours(0.02);
+    CHECK(station == JOINED && looks == 2u);
+
+    CASE("a connected client is not disturbed by a look");
+    hears(-78, -60);
+    start("one");
+    join();
+    looks = 0u;
+    hours(2.0);
+    CHECK(station == JOINED && client && looks == 0u);
+    disconnectWiFiServer();
+    hours(0.1);
+    CHECK(station == JOINING && looks == 1u);
+    hears(-50);
 
     CASE("a new display key replaces the old one on the network at once");
     display_key = 1u;
