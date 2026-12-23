@@ -2931,6 +2931,18 @@ target_compile_definitions(od_esp32_usb_power_test PRIVATE
     CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
 add_test(NAME esp32_usb_power COMMAND od_esp32_usb_power_test)
 
+# Behind a USB-UART chip, and with the console on the chip's own USB port.
+foreach(port IN ITEMS uart usb_console)
+    add_executable(od_esp32_light_sleep_${port}_test esp32_light_sleep_test.cpp
+        ../../targets/esp32-idf/src/light_sleep.cpp)
+    target_include_directories(od_esp32_light_sleep_${port}_test PRIVATE fake_esp fake_esp32
+        ../../targets/esp32-idf/ble ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(od_esp32_light_sleep_${port}_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+        CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240)
+    add_test(NAME esp32_light_sleep_${port} COMMAND od_esp32_light_sleep_${port}_test)
+endforeach()
+target_compile_definitions(od_esp32_light_sleep_usb_console_test PRIVATE CONFIG_ESP_CONSOLE_USB_CDC=1)
+
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
 target_include_directories(od_esp32_button_events_test PRIVATE

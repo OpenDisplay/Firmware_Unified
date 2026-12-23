@@ -85,10 +85,10 @@ extern "C" {
 int __real_btdm_osi_funcs_register(void *funcs);
 int __wrap_btdm_osi_funcs_register(void *funcs)
 {
-    uint32_t *f = static_cast<uint32_t *>(funcs);
+    uintptr_t *f = static_cast<uintptr_t *>(funcs);
     if (f[0] == BT_OSI_MAGIC && f[1] == BT_OSI_VERSION) {
         s_btSleepCheck = reinterpret_cast<bt_sleep_check_t>(f[BT_OSI_SLEEP_CHECK]);
-        f[BT_OSI_SLEEP_CHECK] = reinterpret_cast<uint32_t>(&btSleepCheck);
+        f[BT_OSI_SLEEP_CHECK] = reinterpret_cast<uintptr_t>(&btSleepCheck);
     }
     return __real_btdm_osi_funcs_register(funcs);
 }
