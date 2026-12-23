@@ -386,6 +386,8 @@ typedef struct {
      * controller planes of the window's frame. Reset by od_epd_select_mode(). */
     uint16_t               win_x, win_y, win_w, win_h;
     uint8_t                win_planes;
+    /* BUSY did not come to rest after this pass's reset: its sleep sequence does not wait again. */
+    bool                   reset_timed_out;
 #if OD_EPD_WITH_CANDIDATE_ESC
     uint16_t               seq_temp_patch; /* offset just past the last TEMP_PATCH, or 0 */
     int8_t                 pass_temp_c;

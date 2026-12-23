@@ -38,6 +38,9 @@ OD_STATIC_ASSERT(5u + 2u * OD_SEQ_TEMP_PATCH_MAX <= OD_EPD_SEQ_WINDOW,
 
 /* Post-reset settle for a panel whose BUSY line is unusable (begin_pass). */
 #define OD_EPD_RESET_SETTLE_MS 200u
+/* Longest wait for BUSY after a reset, where a panel only gets ready: the descriptor's limit is
+ * sized for a refresh. */
+#define OD_EPD_RESET_BUSY_MS 10000u
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -930,7 +933,7 @@ static int run_sequence(od_epd_t *e)
                 e->seq_pos = (uint16_t)(i + st.size);
                 return 1;        /* caller streams frame_bytes / img_of bytes, then resumes */
             case OD_EPD_ESC_BUSY:
-                if ((rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
+                if ((rc = wait_idle(e, e->reset_timed_out ? 0u : e->desc->busy_timeout_ms)) != OD_OK) {
                     return rc;
                 }
                 break;
@@ -1405,8 +1408,13 @@ int od_epd_begin_pass(od_epd_t *e, uint8_t pass)
      * pass before the first command. 200 ms is bb_epaper's BBEP_SKIP_BUSY_WAIT wake delay. */
     if (!e->desc->busy_usable) {
         e->io->delay_ms(OD_EPD_RESET_SETTLE_MS);
-    } else if ((rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
-        return pass_failed(e, rc);
+    } else {
+        rc = wait_idle(e, e->desc->busy_timeout_ms < OD_EPD_RESET_BUSY_MS ?
+                              e->desc->busy_timeout_ms : OD_EPD_RESET_BUSY_MS);
+        e->reset_timed_out = rc != OD_OK;
+        if (rc != OD_OK) {
+            return pass_failed(e, rc);
+        }
     }
 
     rc = run_sequence(e);

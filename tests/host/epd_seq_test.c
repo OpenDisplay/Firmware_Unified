@@ -80,8 +80,10 @@ static void io_data(const uint8_t *d, size_t n)  { rec(OP_DATA, 0u, d, n); }
 static void io_reset(uint32_t ms)                { (void)ms; rec(OP_RESET, 0u, NULL, 0u); }
 static uint32_t g_delays[16];
 static unsigned g_ndelays;
+static uint32_t g_delay_ms;                      /* all of them together */
 static void io_delay(uint32_t ms)
 {
+    g_delay_ms += ms;
     if (g_ndelays < sizeof g_delays / sizeof g_delays[0]) {
         g_delays[g_ndelays] = ms;
     }
@@ -848,6 +850,36 @@ static void test_failed_begin_sleeps_once(void)
     CHECK(count_cmd(0x10u) == 0u && count_cmd(0x07u) == 1u);
     CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
     CHECK(count_cmd(0x07u) == 1u);
+
+    CASE("BUSY stuck after reset: 10 s at most, and the sleep sequence does not wait again");
+    {
+        static const uint8_t seq[] = { 1u, 0x10u, 0u, 0x03u, 1u, 0x12u, 0u, 0x01u, 0u, 0u };
+        static const uint8_t sleep[] = { 1u, 0x02u, 0u, 0x01u, 2u, 0x07u, 0xA5u, 0u, 0u };
+        static const struct { uint32_t limit, waited; } rows[] = {
+            { 3000u, 3000u }, { 10005u, 10000u }, { 60000u, 10000u } };
+
+        for (unsigned i = 0u; i < sizeof rows / sizeof rows[0]; ++i) {
+            setup(seq, sizeof seq, 1u, false, false);
+            memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+            g_desc.sleep_seq_len = sizeof sleep;
+            g_desc.busy_timeout_ms = rows[i].limit;
+            g_busy_stuck = true;
+            g_delay_ms = 0u;
+            CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_BUSY);
+            CHECK(g_delay_ms == rows[i].waited);
+            CHECK(count_cmd(0x02u) == 1u && count_cmd(0x07u) == 0u);
+            CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
+            CHECK(g_delay_ms == rows[i].waited);
+        }
+
+        /* The panel answers again: a refresh and the sleep sequence after it have the whole limit. */
+        g_busy_stuck = false;
+        CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+        g_busy_stuck = true;
+        g_delay_ms = 0u;
+        CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_BUSY);
+        CHECK(g_delay_ms == 2u * 60000u);
+    }
 
     CASE("no image marker: the whole walk ran, so it is slept");
     setup(no_marker, sizeof no_marker, 1u, false, false);
