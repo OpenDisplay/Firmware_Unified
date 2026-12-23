@@ -1594,8 +1594,12 @@ fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
     check "presets: simple-config presets vs od_config" \
         env OD_PRESETS_BUILD="$BUILD_ROOT/presets" python3 tests/presets/test_simple_config.py
+    check "presets: SOLUM EL029F3WRA hardware profile" \
+        env OD_PRESETS_BUILD="$BUILD_ROOT/presets" OD_PANELS_BUILD="$BUILD_ROOT/panels" \
+            python3 tests/presets/test_solum_el029f3wra.py
 else
     skip "presets: simple-config presets vs od_config" "python3 with PyYAML not installed"
+    skip "presets: SOLUM EL029F3WRA hardware profile" "python3 with PyYAML not installed"
 fi
 
 # ======================================================================================= esp32 ==
