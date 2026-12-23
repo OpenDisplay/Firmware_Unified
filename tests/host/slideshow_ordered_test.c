@@ -907,6 +907,37 @@ static void test_mode_projection(void)
     set_preference(ordered);
     step(PREV, MODULE, 0u);
 
+    CASE("a LEGACY projection with the cursor on another store keeps the history");
+    start(ordered);
+    put(MODULE, 0u, 9u);
+    put(MODULE, 1u, 9u);
+    put(CARRIER, 0u, 9u);
+    step(NEXT, MODULE, 0u);
+    step(NEXT, MODULE, 1u);
+    step(NEXT, CARRIER, 0u);
+    set_preference((od_slideshow_preference_t){.mode = OD_SLIDESHOW_MODE_LEGACY});
+    CHECK(od_slideshow_cursor() == OD_SLIDESHOW_NONE);
+    CHECK(od_slideshow_validate_retained());
+    CHECK(od_slideshow_step(PREV) && s_legacy_queued && s_legacy_slot == 1u);
+    s_legacy_queued = false;
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 1u);
+
+    CASE("the first picture after the projection can be the last one of the history");
+    start(ordered);
+    put(MODULE, 0u, 9u);
+    put(CARRIER, 0u, 9u);
+    step(NEXT, MODULE, 0u);
+    step(NEXT, CARRIER, 0u);
+    put(MODULE, 1u, 9u);
+    set_preference((od_slideshow_preference_t){.mode = OD_SLIDESHOW_MODE_LEGACY});
+    CHECK(od_slideshow_step(NEXT) && s_legacy_queued && s_legacy_slot == 0u);
+    s_legacy_queued = false;
+    CHECK(od_slideshow_step(NEXT) && s_legacy_queued && s_legacy_slot == 1u);
+    s_legacy_queued = false;
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 1u);
+    CHECK(od_slideshow_step(PREV) && s_legacy_queued && s_legacy_slot == 0u);
+    s_legacy_queued = false;
+
     CASE("in ordered mode an erased legacy slot keeps the rest of the qualified history");
     start(ordered);
     put(MODULE, 0u, 9u);
