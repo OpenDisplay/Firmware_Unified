@@ -414,7 +414,9 @@ void initio(){
                 if (led->led_3_b != 0xFF) {
                     od_hal_gpio_config_output(led->led_3_b, invertBlue);
                 }
-                if (led->led_4 != 0xFF) {
+                // 0 is what the presets of the XIAO boards have for "none". There it is the pin of the
+                // BOOT button, and driving it low costs 0.33 mA through the pull-up.
+                if (led->led_4 != 0xFF && led->led_4 != 0) {
                     od_hal_gpio_config_output(led->led_4, invertLed4);
                 }
         }
