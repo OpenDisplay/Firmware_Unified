@@ -149,24 +149,29 @@ static int lwip_recv(int, void *out, size_t n, int flags)
 enum { MBEDTLS_ERR_NET_CONN_RESET = -80, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY = -4, MBEDTLS_ERR_SSL_WANT_READ, MBEDTLS_ERR_SSL_WANT_WRITE };
 enum { MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE = -0x7080, MBEDTLS_ERR_SSL_INVALID_MAC = -0x7180 };
 enum { MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT };
-struct mbedtls_ssl_config { uint8_t psk; };
+struct mbedtls_ssl_config { uint8_t psk[16]; size_t psk_n; };
 struct mbedtls_ssl_context { const mbedtls_ssl_config *conf; };
 struct mbedtls_ctr_drbg_context {};
 struct mbedtls_entropy_context {};
 template <class... A> static int tls(A...) { return 0; }
 static uint8_t display_key, client_key;   // one digit stands for a key, 0 for none
+/* The digit is a key's last byte and the rest is 0, so two keys look the same until their end. */
+static void key_bytes(uint8_t *out, uint8_t key) { memset(out, 0, 16u); out[15] = key; }
 static void mbedtls_ssl_config_init(mbedtls_ssl_config *c) { *c = {}; }
 static void mbedtls_ssl_config_free(mbedtls_ssl_config *c) { *c = {}; }
-static int mbedtls_ssl_conf_psk(mbedtls_ssl_config *c, const unsigned char *psk, size_t, const unsigned char *, size_t)
+static int mbedtls_ssl_conf_psk(mbedtls_ssl_config *c, const unsigned char *psk, size_t n, const unsigned char *, size_t)
 {
-    if (c->psk != 0u) return MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
-    c->psk = psk[0];
+    if (c->psk_n != 0u) return MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+    c->psk_n = n;
+    memcpy(c->psk, psk, n);
     return 0;
 }
 static int mbedtls_ssl_setup(mbedtls_ssl_context *s, const mbedtls_ssl_config *c) { s->conf = c; return 0; }
 static int mbedtls_ssl_handshake(mbedtls_ssl_context *s)
 {
-    return s->conf->psk == client_key ? 0 : MBEDTLS_ERR_SSL_INVALID_MAC;
+    uint8_t key[16];
+    key_bytes(key, client_key);
+    return s->conf->psk_n == 16u && memcmp(s->conf->psk, key, 16u) == 0 ? 0 : MBEDTLS_ERR_SSL_INVALID_MAC;
 }
 static int mbedtls_ssl_read(mbedtls_ssl_context *, unsigned char *, size_t) { return MBEDTLS_ERR_SSL_WANT_READ; }
 static int mbedtls_ctr_drbg_random(void *, unsigned char *, size_t) { return 0; }
@@ -210,7 +215,7 @@ size_t heap_caps_get_largest_free_block(uint32_t) { return 0u; }
 const char *esp_err_to_name(esp_err_t) { return ""; }
 bool od_claim_mode_active(void) { return false; }
 enum od_sec2_state od_sec2_state(void) { return display_key != 0u ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED; }
-bool od_sec2_k_lan(uint8_t *out) { memset(out, display_key, 16u); return display_key != 0u; }
+bool od_sec2_k_lan(uint8_t *out) { key_bytes(out, display_key); return display_key != 0u; }
 void od_hal_delay_ms(uint32_t) {}
 uint32_t od_hal_uptime_ms(void) { return 0u; }
 bool transferActive(void) { return false; }
