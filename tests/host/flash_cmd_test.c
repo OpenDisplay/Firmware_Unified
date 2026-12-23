@@ -334,6 +334,7 @@ void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
 void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
 void opendisplay_ble_health_served(void) { }
+void opendisplay_ble_stamp_activity(void) { }
 
 static void open_silabs_link(void)
 {
