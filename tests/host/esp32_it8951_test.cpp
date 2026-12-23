@@ -22,12 +22,18 @@
 #include "od_cfg_index.h"
 #include "od_config.h"
 #include "od_controller_esp.h"
+#include "od_hal_gpio.h"
 
 #include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 
 bool native_setup_stopped() { return false; }
+
+void od_hal_gpio_config_output(uint8_t pin, bool high)
+{
+    if (pin < GPIO_NUM_MAX) gpio_set_level((gpio_num_t)pin, high);
+}
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -96,20 +102,21 @@ static void test_configured_pin_range()
     }
 }
 
-/* 0xB3 is the same on every board that can carry the panel. The supply pins that the board names in
- * 0x01 go before it, unless a power latch uses these two fields. */
+/* 0xB3 is the same on every board that can carry the panel. A board that names its own supply pins in
+ * 0x01 keeps them on, because they supply more than the panel, and the pins of 0xB3 are left alone.
+ * With a power latch the two fields are something else. */
 static void test_board_supply_pins(void)
 {
     auto &sys = globalConfig.system_config;
     const struct {
         uint8_t flags, pwr_pin_2, pwr_pin_3;
-        int en, ite_en;
+        bool own;
     } boards[] = {
-        {0, 43, 0xFE, 43, -1},                              /* Seeed EE03 */
-        {0, 0, 0, EN, ITE_EN},                              /* reTerminal E1003 */
-        {0, 0xFF, 0xFF, EN, ITE_EN},
-        {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, EN, ITE_EN},    /* M5Paper */
-        {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, EN, ITE_EN},
+        {0, 43, 0xFE, true},                             /* Seeed EE03 */
+        {0, 0, 0, false},                                /* reTerminal E1003 */
+        {0, 0xFF, 0xFF, false},
+        {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, false},      /* M5Paper */
+        {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, false},
     };
     for (const auto &board : boards) {
         sys.device_flags = board.flags;
@@ -123,8 +130,9 @@ static void test_board_supply_pins(void)
             on ? native_epaper_begin() : od_it8951_sleep();
             CHECK(!native_init_failed());
             for (int pin : {2, 3, static_cast<int>(EN), static_cast<int>(ITE_EN), 43}) {
-                const bool supply = pin == board.en || pin == board.ite_en;
-                CHECK(fake_esp32_pin_level(pin) == (supply ? on : untouched));
+                const bool switched = !board.own && (pin == EN || pin == ITE_EN);
+                const bool kept = board.own && pin == board.pwr_pin_2;
+                CHECK(fake_esp32_pin_level(pin) == (switched ? on : kept ? 1 : untouched));
             }
         }
         od_it8951_release_bus();

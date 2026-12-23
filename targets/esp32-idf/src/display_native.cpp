@@ -6,6 +6,7 @@
 #include "od_controller_esp.h"
 #include "od_drive_app.h"
 #include "od_esp_gpio_range.h"
+#include "od_hal_gpio.h"
 #include "od_log.h"
 #include "od_sensor_sht40.h"
 #include "od_slideshow.h"
@@ -34,13 +35,20 @@ static int pin_or_previous(uint8_t pin, int8_t &previous) {
     return pin;
 }
 
-/* The supply pin that the board names in 0x01, else the one of 0xB3, which is the same for every
- * board with this panel. A power latch uses the two fields of 0x01 for itself. */
-static int supply_pin(uint8_t board_pin, uint8_t controller_pin) {
-    const bool latch = (globalConfig.system_config.device_flags &
-                        (OD_DEVICE_FLAG_PWR_LATCH | OD_DEVICE_FLAG_PWR_LATCH_DFF)) != 0u;
-    if (!latch && board_pin != 0u && board_pin != OD_PIN_UNUSED) return board_pin;
-    return controller_pin == OD_CTRL_PIN_NONE ? -1 : controller_pin;
+/* A board can name its own supply pins in 0x01. They may supply more than the panel, on the Seeed
+ * EE03 its sensor too, so they stay on until deep sleep. The pins of 0xB3, which is the same for every
+ * board with this panel, are something else there. A power latch uses the two fields for itself. */
+static bool board_supply_on(void) {
+    const auto &sys = globalConfig.system_config;
+    if ((sys.device_flags & (OD_DEVICE_FLAG_PWR_LATCH | OD_DEVICE_FLAG_PWR_LATCH_DFF)) != 0u) return false;
+    const uint8_t pins[] = {sys.pwr_pin_2, sys.pwr_pin_3};
+    bool named = false;
+    for (const uint8_t pin : pins) {
+        if (pin == 0u || pin == OD_PIN_UNUSED) continue;
+        od_hal_gpio_config_output(pin, true);   /* ignores a number that is no pin */
+        named = true;
+    }
+    return named;
 }
 
 /* 4 bpp when 0xB3 says GRAY16 or the scheme is GRAY16; 1 bpp otherwise. */
@@ -53,12 +61,13 @@ static bool it8951_gray16(const struct DisplayConfig &d) {
 static void it8951_load(void) {
     const struct DisplayConfig &d = globalConfig.displays[0];
     const struct od_controller_desc *c = od_controller_esp();
-    const auto &sys = globalConfig.system_config;
+    const bool own = board_supply_on();
     od_it8951_set_layout((c->flags & OD_CTRL_FLAG_MIRRORED) != 0u, c->vcom_mv);
     od_it8951_set_panel(pin_or_previous(d.data_pin, s_mosi), pin_or_previous(c->miso_pin, s_miso),
                         pin_or_previous(d.clk_pin, s_sclk), pin_or_previous(d.cs_pin, s_cs),
                         pin_or_previous(d.busy_pin, s_busy), pin_or_previous(d.reset_pin, s_rst),
-                        supply_pin(sys.pwr_pin_2, c->en_pin), supply_pin(sys.pwr_pin_3, c->ite_en_pin),
+                        own || c->en_pin == OD_CTRL_PIN_NONE ? -1 : c->en_pin,
+                        own || c->ite_en_pin == OD_CTRL_PIN_NONE ? -1 : c->ite_en_pin,
                         d.pixel_width, d.pixel_height, it8951_gray16(d));
 }
 

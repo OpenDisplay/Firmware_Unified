@@ -339,10 +339,11 @@ driver and parameterises it**, which is what a board-id switch did before:
 | 10 | ite_en_pin | IT8951 controller enable, 0xFF none |
 | 11 | reserved | 0; a longer body is accepted, the tail reserved |
 
-SCLK, MOSI, CS, BUSY (HRDY) and RST stay in 0x20. A board that switches these supplies with other
-pins names them in 0x01: `pwr_pin_2` goes before `en_pin` and `pwr_pin_3` before `ite_en_pin`,
-unless it is 0 or 0xFF or the board has a power latch (the Seeed EE03: 43 and 0xFE, no controller
-enable). ESP32 reads it through
+SCLK, MOSI, CS, BUSY (HRDY) and RST stay in 0x20. If a board without a power latch names supply pins
+in 0x01 (`pwr_pin_2` or `pwr_pin_3` is neither 0 nor 0xFF), the driver leaves `en_pin` and
+`ite_en_pin` alone. The firmware drives the pins of the board high and keeps them so until deep
+sleep, because they may supply more than the panel: on the Seeed EE03, pin 43 also supplies the
+temperature sensor. ESP32 reads 0xB3 through
 `targets/esp32-idf/src/od_controller_esp.cpp`; a FastEPD build drives class 1 and 2, every other
 build treats them as undrivable (NEEDS_MIGRATION).
 
