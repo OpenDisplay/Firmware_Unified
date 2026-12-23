@@ -20,6 +20,7 @@
 #include "fake_fastepd.h"
 #include "od_controller_esp.h"
 #include "od_sensor_sht40.h"
+#include "od_slideshow.h"
 #include "structs.h"
 
 #include <FastEPD.h>
@@ -34,6 +35,9 @@ const struct od_controller_desc *od_controller_esp(void) { return &g_desc; }
 bool od_sensor_sht40_read_temp_c(const struct od_config *, int *) { return false; }
 void initOrRestoreWireForOpenDisplay(void) {}
 bool fastepd_driver_used(void) { return true; }
+/* The slideshow believes that its picture is on the panel. */
+static bool slot_on_panel;
+void od_slideshow_note_refresh(bool from_slot, uint8_t, uint32_t) { slot_on_panel = from_slot; }
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -312,11 +316,12 @@ static void test_claim_jobs()
     bool ok;
     uint64_t at;
     CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, 1));
-    rail_fail = true;
+    rail_fail = slot_on_panel = true;
     CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
-    CHECK(!rail && !suspended);
+    CHECK(!rail && !suspended && slot_on_panel);
     rail_fail = false;
     CHECK(od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
+    CHECK(!slot_on_panel);
     CHECK(!od_claim_app_panel_drain(9, OD_BC_CODE, true));
     CHECK(!od_claim_app_panel_start(9, OD_BC_RESTORE, 0, until));
     worker(nullptr);
