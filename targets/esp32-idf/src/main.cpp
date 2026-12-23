@@ -339,9 +339,8 @@ void setup() {
     }
     if (is_deep_sleep_wake) { od_log_info("[wake] << ble_begin"); od_log_flush(); }
     #ifdef OPENDISPLAY_HAS_WIFI
-    // A wake stays short and leaves WiFi to fullSetupAfterConnection(), unless no deep sleep follows it.
-    if (!is_deep_sleep_wake || globalConfig.power_option.deep_sleep_time_seconds == 0) {
-        initWiFi(false);
+    if (!is_deep_sleep_wake) {
+        initWiFi(false);  // wake: WiFi stays deferred to fullSetupAfterConnection()
     }
     #endif
     updatemsdata();
@@ -1371,7 +1370,9 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         return SleepRefusal::Policy;
     }
     const bool lowBattery = lowBatterySleepPending();
-    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && overrideSleepSeconds == 0 && !lowBattery) {
+    // Without a cycle in the config only the device itself may sleep: on a low battery, or to get
+    // Bluetooth back.
+    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !lowBattery && !lightSleepBluetoothHung()) {
         od_log_debug("Skipping deep sleep - deep_sleep_time_seconds is 0");
         return SleepRefusal::Policy;
     }

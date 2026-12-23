@@ -2980,7 +2980,7 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault one_off_sleep)
+foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault sleep_switched_off)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 add_test(NAME esp32_main_loop_advertise_before_draw COMMAND od_esp32_main_loop_test advertise_before_draw)
@@ -2991,9 +2991,9 @@ foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTION
     get_target_property(value od_esp32_main_loop_test ${property})
     set_property(TARGET od_esp32_light_sleep_loop_test PROPERTY ${property} ${value})
 endforeach()
-target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE OPENDISPLAY_HAS_WIFI=1 CONFIG_IDF_TARGET_ESP32S3=1
+target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
     CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
-foreach(loop_test IN ITEMS light_sleep wifi_after_one_off_sleep wifi_in_sleep_cycle refresh host_at_expiry)
+foreach(loop_test IN ITEMS light_sleep sleep_switched_off refresh host_at_expiry)
     add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
 endforeach()
 

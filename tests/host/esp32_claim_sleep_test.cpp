@@ -11,7 +11,6 @@ struct od_config globalConfig;
 static bool held = true;
 static unsigned sleeps, acks, refusals;
 static uint32_t cycle = 180;
-static uint8_t refusal = OD_SEC_ERR_BUSY;
 
 bool claimBlocksDeepSleep() { return held; }
 void enterDeepSleep(bool force, uint32_t seconds)
@@ -36,7 +35,7 @@ od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *, const uint8_t *p, uint16_t n)
 }
 od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *, const uint8_t *p, uint16_t n)
 {
-    assert(n >= 3 && p[0] == RESP_NACK && p[1] == RESP_DEEP_SLEEP && p[2] == refusal);
+    assert(n == 3 && p[0] == RESP_NACK && p[1] == RESP_DEEP_SLEEP && p[2] == OD_SEC_ERR_BUSY);
     ++refusals;
     return OD_TXQ_OK;
 }
@@ -59,12 +58,4 @@ int main()
     req[3] = 0;
     assert(handleDeepSleepCommand(nullptr, req, sizeof req) == OD_CMD_OK);
     assert(acks == 1 && sleeps == 2 && cycle == 120);
-
-    // Without a cycle in the config only the short form with a length is left: one sleep.
-    globalConfig.power_option.deep_sleep_time_seconds = 0;
-    refusal = OD_ERR_DEEP_SLEEP_DISABLED;
-    assert(handleDeepSleepCommand(nullptr, req, 2) == OD_CMD_OK && sleeps == 3);
-    assert(handleDeepSleepCommand(nullptr, nullptr, 0) == OD_CMD_NACK);
-    assert(handleDeepSleepCommand(nullptr, req, sizeof req) == OD_CMD_NACK);
-    assert(refusals == 6 && acks == 1 && sleeps == 3);
 }
