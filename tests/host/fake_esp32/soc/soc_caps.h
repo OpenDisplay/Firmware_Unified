@@ -1,3 +1,6 @@
 #pragma once
 
+/* As on the C3. A test of the S3 defines SOC_PM_SUPPORT_EXT0_WAKEUP and SOC_PM_SUPPORT_EXT1_WAKEUP. */
+#if !SOC_PM_SUPPORT_EXT1_WAKEUP
 #define SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP 1
+#endif

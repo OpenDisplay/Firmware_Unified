@@ -1,11 +1,15 @@
 /* Fault injection around the production BG22 command and transport sources. */
 
 #include "fake_silabs.h"
+#include "od_ble_claim.h"
+#include "od_claim_app.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_config.h"
 #include "od_config_read.h"
+#include "od_diag.h"
 #include "od_drive_rect.h"
+#include "od_hal_time.h"
 #include "od_nfc.h"
 #include "od_reply.h"
 #include "od_sec2.h"
@@ -15,6 +19,7 @@
 #include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "od_link_policy.h"
+#include "opendisplay_ble.h"
 #include "opendisplay_display.h"
 #include "opendisplay_pipe.h"
 #include "sec2_client.h"
@@ -924,6 +929,87 @@ static void test_reconnect_after_config_write(void)
     CHECK(g_panel_passes == 1u);          /* one request, one pass */
 }
 
+/* The connection limit of opendisplay_ble.c over what it uses of the rest of that file. */
+static uint8_t g_connection;
+static uint32_t s_connection_open_ms;
+static bool s_connection_timeout_close_requested;
+static const struct od_bc_controller *s_claim_reservation;
+
+uint32_t od_claim_app_link_id(bool verify)
+{ (void)verify; return opendisplay_pipe_connection_tag(); }
+uint64_t od_claim_app_now_ms(void) { return fake_silabs_now_ms; }
+
+#include "silabs_connection_limit.inc"
+
+/* setup(), with what opendisplay_ble_on_event() records when a link opens. */
+static void open_limited_link(void)
+{
+    setup();
+    g_connection = opendisplay_pipe_connection();
+    s_connection_open_ms = fake_silabs_now_ms;
+    s_connection_timeout_close_requested = false;
+}
+
+/* One pass of the loop after a pause, with the host's next frame if it sends one. */
+static void pass_after(uint32_t ms, const uint8_t *frame, uint8_t len)
+{
+    fake_silabs_now_ms += ms;
+    if (len != 0u) gatt_write(frame, len);
+    opendisplay_pipe_process();
+    connection_limit(fake_silabs_now_ms);
+}
+
+static void test_connection_limit(void)
+{
+    const uint8_t start[] = { 0x00u, 0x70u };
+    const uint8_t data[2u + 128u] = { 0x00u, 0x71u };
+    const uint8_t end[] = { 0x00u, 0x72u };
+    const uint8_t not_accepted[][2] = {
+        { 0x00u, 0x43u }, { 0x00u, 0x44u }, { 0x00u, 0x46u },   /* version, MSD, identity */
+        { 0x00u, 0xF0u },                                       /* no such command */
+    };
+
+    CASE("an upload that runs when the link is five minutes old is finished");
+    open_limited_link();
+    pass_after(OD_MAX_CONNECTION_MS - 10000u, start, sizeof start);
+    for (unsigned sent = 0u; sent < 4096u; sent += 128u) pass_after(1000u, data, sizeof data);
+    CHECK(fake_silabs_close_calls == 0u);
+    pass_after(1000u, end, sizeof end);
+    CHECK(fake_silabs_close_calls == 0u);
+    CHECK(fake_silabs_refreshes == 1u);
+
+    CASE("a host that falls silent loses the link five minutes later, also inside an upload");
+    open_limited_link();
+    pass_after(1000u, start, sizeof start);
+    pass_after(1000u, data, sizeof data);
+    CHECK(od_xfer_active());
+    pass_after(OD_MAX_CONNECTION_MS - 1u, NULL, 0u);
+    CHECK(fake_silabs_close_calls == 0u);
+    pass_after(1u, NULL, 0u);
+    CHECK(fake_silabs_close_calls == 1u);
+    CHECK(fake_silabs_closed_connection == g_connection);
+
+    CASE("a command that is refused starts the five minutes again as well");
+    open_limited_link();
+    pass_after(OD_MAX_CONNECTION_MS - 1u, end, sizeof end);     /* there is no upload to end */
+    CHECK(fake_silabs_sent[0].data[0] == RESP_NACK);
+    pass_after(OD_MAX_CONNECTION_MS - 1u, NULL, 0u);
+    CHECK(fake_silabs_close_calls == 0u);
+    pass_after(1u, NULL, 0u);
+    CHECK(fake_silabs_close_calls == 1u);
+
+    CASE("a host whose frames are only polls or unknown commands loses it as well");
+    for (unsigned i = 0u; i < sizeof not_accepted / sizeof not_accepted[0]; ++i) {
+        open_limited_link();
+        for (uint32_t ms = 2000u; ms < OD_MAX_CONNECTION_MS; ms += 2000u) {
+            pass_after(2000u, not_accepted[i], sizeof not_accepted[i]);
+        }
+        CHECK(fake_silabs_close_calls == 0u);
+        pass_after(2000u, not_accepted[i], sizeof not_accepted[i]);
+        CHECK(fake_silabs_close_calls == 1u);
+    }
+}
+
 static void test_link_policy_units(void)
 {
     CASE("link policy: only BWR/BWY boot screens send a blank second plane");
@@ -1032,6 +1118,7 @@ int main(void)
     test_transport_pressure_policy();
     test_degraded_boot_contracts();
     test_reconnect_after_config_write();
+    test_connection_limit();
     test_link_policy_units();
     printf("silabs_fault: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

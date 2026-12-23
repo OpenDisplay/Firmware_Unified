@@ -167,6 +167,8 @@ target_compile_definitions(app PRIVATE
   OD_EPD_WITH_BUSY_LATCH=1
   OD_CAP_SPI_RAW=1
   OD_CAP_READ_IDENT=1
+  # Dual-controller panels: the drive stream walks a split frame by IMAGE_SLICE.
+  OD_XFER_SPLIT_HALVES=1
   # The boot render runs on a work queue beside config writes on main: the config-write hold
   # and a save's check-then-write share a k_mutex (opendisplay_config_storage.c).
   OD_CONFIG_STORE_LOCKING=1

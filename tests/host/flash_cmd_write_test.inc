@@ -961,6 +961,20 @@ static void test_store_write(od_reply_t rp)
     CHECK(memcmp(s_write_slots[0][1].bytes, s_frame, sizeof s_frame) == 0);
     s_cfg.displays[0].transmission_modes = 0u;
 
+    CASE("a split frame lands like any other, and is refused for a panel with a second chip select");
+    const struct DisplayConfig whole = s_cfg.displays[0];
+    s_cfg.displays[0].pixel_width = 16u;        /* two halves of 8x1: as many bytes as s_frame */
+    s_cfg.displays[0].pixel_height = 1u;
+    s_cfg.displays[0].frame_split = OD_FRAME_SPLIT_HALVES;
+    s_cfg.displays[0].cs_pin_2 = 0xFFu;
+    request = write_request(7u, raw_token, 1u, OD_STORE_GUARD_EXACT, WRITE_FRAME_DIGEST,
+                            CMD_DIRECT_WRITE_START, NULL, 0u);
+    accept_write(&rp, &request, NULL, 0u);
+    send_direct_frame(&rp, true);
+    s_cfg.displays[0].cs_pin_2 = (uint8_t)(s_cfg.displays[0].cs_pin + 1u);
+    refuse_write(&rp, &request, OD_ERR_STORE_UNAVAILABLE);
+    s_cfg.displays[0] = whole;
+
     CASE("PIPE into the peer store uses the ordinary projection and its own medium only");
     const unsigned raw_media = s_write_media[0];
     /* The canonical write_pipe vector's negotiated START ACK body. */

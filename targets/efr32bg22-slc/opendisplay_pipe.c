@@ -245,6 +245,9 @@ void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
     OD_DIAG("[OD] invariant: shared dispatch deferred an admitted BGAPI frame\r\n");
     return;
   }
+  if (policy.stamp_activity) {
+    opendisplay_ble_stamp_activity();
+  }
   if (policy.reset_abuse) {
     s_auth_abuse = 0u;
   }

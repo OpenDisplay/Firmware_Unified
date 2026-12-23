@@ -1,8 +1,8 @@
 /* The WiFi station and LAN listener of targets/esp32-idf/src/wifi_service.cpp across live config
- * writes, over a model of the ESP-IDF station. The model keeps the three rules that matter here: a
- * joining station refuses a configuration and a second connect, a connected one ignores a second
- * connect and still returns ESP_OK, and esp_wifi_disconnect() runs the disconnect handler before it
- * returns. */
+ * writes and new display keys, over a model of the ESP-IDF station. The model keeps the three rules
+ * that matter here: a joining station refuses a configuration and a second connect, a connected one
+ * ignores a second connect and still returns ESP_OK, and esp_wifi_disconnect() runs the disconnect
+ * handler before it returns. */
 #include "od_check.h"
 
 #include "od_cmd.h"
@@ -144,36 +144,58 @@ static int lwip_recv(int, void *out, size_t n, int flags)
     return (int)n;
 }
 
-// --------------------------------------------------- TLS: the display here is never claimed ---
+// ------------------------------ TLS: a configuration takes one PSK, the first, until it is freed ---
 #define MBEDTLS_TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256 1
 enum { MBEDTLS_ERR_NET_CONN_RESET = -80, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY = -4, MBEDTLS_ERR_SSL_WANT_READ, MBEDTLS_ERR_SSL_WANT_WRITE };
+enum { MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE = -0x7080, MBEDTLS_ERR_SSL_INVALID_MAC = -0x7180, MBEDTLS_ERR_SSL_ALLOC_FAILED = -0x7F00 };
 enum { MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT };
-struct mbedtls_ssl_context {};
-struct mbedtls_ssl_config {};
+struct mbedtls_ssl_config { uint8_t psk[16]; size_t psk_n; };
+struct mbedtls_ssl_context { const mbedtls_ssl_config *conf; };
 struct mbedtls_ctr_drbg_context {};
-struct mbedtls_entropy_context {};
+struct mbedtls_entropy_context { bool memory; };   // held from the first seed until it is freed
 template <class... A> static int tls(A...) { return 0; }
+static enum { NOTHING, SEED, DEFAULTS, PSK } fails;
+static int fail(int step) { return fails == step ? MBEDTLS_ERR_SSL_ALLOC_FAILED : 0; }
+static uint8_t display_key, client_key;   // one digit stands for a key, 0 for none
+/* The digit is a key's last byte and the rest is 0, so two keys look the same until their end. */
+static void key_bytes(uint8_t *out, uint8_t key) { memset(out, 0, 16u); out[15] = key; }
+static void mbedtls_ssl_config_init(mbedtls_ssl_config *c) { *c = {}; }
+static void mbedtls_ssl_config_free(mbedtls_ssl_config *c) { *c = {}; }
+static int mbedtls_ssl_conf_psk(mbedtls_ssl_config *c, const unsigned char *psk, size_t n, const unsigned char *, size_t)
+{
+    if (c->psk_n != 0u) return MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+    if (fails == PSK) return fail(PSK);
+    c->psk_n = n;
+    memcpy(c->psk, psk, n);
+    return 0;
+}
+static int mbedtls_ssl_setup(mbedtls_ssl_context *s, const mbedtls_ssl_config *c) { s->conf = c; return 0; }
+static int mbedtls_ssl_handshake(mbedtls_ssl_context *s)
+{
+    uint8_t key[16];
+    key_bytes(key, client_key);
+    return s->conf->psk_n == 16u && memcmp(s->conf->psk, key, 16u) == 0 ? 0 : MBEDTLS_ERR_SSL_INVALID_MAC;
+}
+static int mbedtls_ssl_read(mbedtls_ssl_context *, unsigned char *, size_t) { return MBEDTLS_ERR_SSL_WANT_READ; }
 static int mbedtls_ctr_drbg_random(void *, unsigned char *, size_t) { return 0; }
 static int mbedtls_entropy_func(void *, unsigned char *, size_t) { return 0; }
+static void mbedtls_entropy_init(mbedtls_entropy_context *e) { *e = {}; }
+static void mbedtls_entropy_free(mbedtls_entropy_context *e) { *e = {}; }
+template <class F> static int mbedtls_ctr_drbg_seed(mbedtls_ctr_drbg_context *, F, mbedtls_entropy_context *e, const unsigned char *, size_t)
+{
+    e->memory = true;
+    return fail(SEED);
+}
+static int mbedtls_ssl_config_defaults(mbedtls_ssl_config *, int, int, int) { return fail(DEFAULTS); }
 #define mbedtls_ctr_drbg_free tls
 #define mbedtls_ctr_drbg_init tls
-#define mbedtls_ctr_drbg_seed tls
-#define mbedtls_entropy_free tls
-#define mbedtls_entropy_init tls
 #define mbedtls_platform_set_calloc_free tls
 #define mbedtls_ssl_close_notify tls
 #define mbedtls_ssl_conf_ciphersuites tls
-#define mbedtls_ssl_conf_psk tls
 #define mbedtls_ssl_conf_rng tls
-#define mbedtls_ssl_config_defaults tls
-#define mbedtls_ssl_config_free tls
-#define mbedtls_ssl_config_init tls
 #define mbedtls_ssl_free tls
-#define mbedtls_ssl_handshake tls
 #define mbedtls_ssl_init tls
-#define mbedtls_ssl_read tls
 #define mbedtls_ssl_set_bio tls
-#define mbedtls_ssl_setup tls
 #define mbedtls_ssl_write tls
 
 static void *heap_caps_calloc(size_t n, size_t size, uint32_t) { return calloc(n, size); }
@@ -199,8 +221,8 @@ size_t heap_caps_get_free_size(uint32_t) { return 0u; }
 size_t heap_caps_get_largest_free_block(uint32_t) { return 0u; }
 const char *esp_err_to_name(esp_err_t) { return ""; }
 bool od_claim_mode_active(void) { return false; }
-enum od_sec2_state od_sec2_state(void) { return OD_SEC2_UNCLAIMED; }
-bool od_sec2_k_lan(uint8_t *) { return false; }
+enum od_sec2_state od_sec2_state(void) { return display_key != 0u ? OD_SEC2_CLAIMED : OD_SEC2_UNCLAIMED; }
+bool od_sec2_k_lan(uint8_t *out) { key_bytes(out, display_key); return display_key != 0u; }
 void od_hal_delay_ms(uint32_t) {}
 uint32_t od_hal_uptime_ms(void) { return 0u; }
 bool transferActive(void) { return false; }
@@ -249,6 +271,16 @@ static void join(void)
     client_waits = true;
     passes();
     CHECK(listening && mdns_up && client && owner.who == OWNER_LAN);
+}
+
+/* A client with this key connects, after the last one has left. */
+static bool lets_in(uint8_t key)
+{
+    disconnectWiFiServer();
+    client_key = key;
+    client_waits = true;
+    passes();
+    return lanTlsSessionEstablished();
 }
 
 static void start(const char *ssid)
@@ -343,6 +375,32 @@ int main(void)
     on_rssi(nullptr, WIFI_EVENT, WIFI_EVENT_STA_BSS_RSSI_LOW, nullptr);
     passes();
     CHECK(station == JOINING && !network.sta.bssid_set);
+
+    CASE("a new display key replaces the old one on the network at once");
+    display_key = 1u;
+    start("one");
+    station = JOINED;
+    passes();
+    CHECK(lets_in(1u) && !lets_in(2u));
+    display_key = 2u;                         // replaced over Bluetooth
+    CHECK(!lets_in(1u));
+    CHECK(lets_in(2u));
+
+    CASE("a display without a key takes none, and the next owner's is the only one");
+    display_key = 0u;
+    CHECK(!lets_in(1u) && !lets_in(2u));
+    display_key = 3u;
+    CHECK(!lets_in(1u) && !lets_in(2u));
+    CHECK(lets_in(3u));
+
+    CASE("a TLS setup that fails gives its memory back, and the next one works");
+    for (int step = SEED; step <= PSK; ++step) {
+        display_key = (uint8_t)(3 + step);
+        fails = (decltype(fails))step;
+        CHECK(!lets_in(display_key) && !tlsEntropy.memory);
+        fails = NOTHING;
+        CHECK(lets_in(display_key));
+    }
 
     return OD_CHECK_REPORT("esp32_wifi");
 }

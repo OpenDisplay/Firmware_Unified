@@ -220,11 +220,18 @@ static struct od_adv_control s_adv;
 static uint32_t s_adv_wanted_since_ms = 0;   /* 0 = not currently stalled */
 static uint32_t s_adv_stall_logged_ms = 0;
 
-/* The one fact the stack must hand across: advertising is no longer running.
+/* After an error od_adv_control makes no further call. Start over at once, and then once per
+ * interval while the error stays. Loop-task only. */
+#define OD_ADV_RETRY_MS 1000u
+static uint32_t s_adv_retried_ms = 0;        /* 0 = advertising has worked since the last error */
+
+/* The two facts the stack must hand across: advertising is no longer running, and NimBLE restarted
+ * itself, which clears the radio. NimBLE can be back before the loop looks at ble_hs_synced().
  *
  * Consume-once rather than a level, because "it ended" is an edge and the controller reacts by
  * reconciling. Coalescing is safe: two ends before one drain state the same thing. */
 static volatile uint8_t s_adv_ended_pending = 0;
+static volatile uint8_t s_adv_reset_pending = 0;
 
 bool od_ble_service_advertising(bool start_allowed);
 
@@ -275,7 +282,7 @@ static void od_adv_reapply_interval(void)
     }
 }
 
-/* HOST TASK. The only advertising-related thing a callback may now do. */
+/* HOST TASK. Noting this or the reset is all that a callback may do about advertising. */
 static void od_ble_note_adv_ended(void)
 {
     __atomic_store_n(&s_adv_ended_pending, (uint8_t)1, __ATOMIC_RELEASE);
@@ -468,9 +475,14 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
              * ASK THE STACK INSTEAD OF INFERRING. ble_gap_conn_find() is authoritative: if a
              * descriptor exists, the link is real and must be adopted exactly as a status-0
              * connect would be. Only when it does not exist is this genuinely a failed attempt
-             * with nothing to own, which is the case the advertise-resume was written for. */
+             * with nothing to own, which is the case the advertise-resume was written for.
+             *
+             * BLE_HS_EAGAIN IS THE EXCEPTION. ble_gap_conn_broken() sends it for a link that ended
+             * before NimBLE had reported it. The descriptor still exists during this callback, is
+             * deleted right after it, and no DISCONNECT follows: an adopted link would stay counted
+             * for good, and advertising starts only at a count of 0. */
             struct ble_gap_conn_desc desc;
-            const bool link_exists =
+            const bool link_exists = event->connect.status != BLE_HS_EAGAIN &&
                 (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0);
             ESP_LOGW(TAG, "[instr] GAP CONNECT status=%d link_exists=%d",
                      event->connect.status, (int)link_exists);
@@ -817,6 +829,7 @@ static void od_on_sync(void)
 static void od_on_reset(int reason)
 {
     ESP_LOGW(TAG, "NimBLE host reset, reason %d", reason);
+    __atomic_store_n(&s_adv_reset_pending, (uint8_t)1, __ATOMIC_RELEASE);
     lightSleepBtResets(true);
 }
 
@@ -1109,6 +1122,11 @@ void od_ble_restart_advertising(void)
 void od_ble_stop_advertising(void)
 {
     od_adv_request_stop(&s_adv);
+    /* After a failed connection attempt NimBLE advertises again without telling, so ask for a stop
+     * even if advertising seems to be off. */
+    if (s_adv.stack_ready) {
+        s_adv.active = true;
+    }
     /* Drive the stop to completion here rather than leaving it to the next loop pass. The
      * deep-sleep and reboot paths call this and then proceed immediately, so a deferred stop
      * would be a stop that had not happened yet. Bounded: RETRY (a busy controller) must not
@@ -1137,8 +1155,15 @@ bool od_ble_service_advertising(bool start_allowed)
         return false;
     }
 
-    /* Facts. Each is a LEVEL read from an authoritative source, except the ended edge. */
-    if (od_ble_identity_valid()) {
+    /* Facts. Each is a LEVEL read from an authoritative source, except the reset and ended edges.
+     * ble_hs_synced() is read after the reset edge, so it cannot answer for the time before. */
+    if (__atomic_exchange_n(&s_adv_reset_pending, (uint8_t)0, __ATOMIC_ACQUIRE) ||
+        !ble_hs_synced()) {
+        /* While NimBLE restarts itself, calls fail and can block for 2 s, and the radio loses its
+         * data. */
+        od_adv_stack_reset(&s_adv);
+    }
+    if (ble_hs_synced() && od_ble_identity_valid()) {
         od_adv_stack_ready(&s_adv);
     }
     od_adv_set_connection_count(&s_adv, od_ble_connected_count());
@@ -1158,7 +1183,9 @@ bool od_ble_service_advertising(bool start_allowed)
         od_adv_reapply_interval();
     }
 
-    const enum od_adv_process_result r = od_adv_process(&s_adv, start_allowed);
+    /* After an error only the new start below makes calls, unless the display is told to stop. */
+    const enum od_adv_process_result r = (s_adv.faulted && s_adv.desired)
+        ? OD_ADV_FAULTED : od_adv_process(&s_adv, start_allowed);
 
     /* Advertising wanted but not running, once every 5 s. The fields are the ones
      * od_adv_process() branches on, so the line names the gate that is stuck. */
@@ -1181,6 +1208,20 @@ bool od_ble_service_advertising(bool start_allowed)
         s_adv_stall_logged_ms = 0u;
     }
 
+    if (s_adv.active && !s_adv.faulted) {
+        s_adv_retried_ms = 0u;
+    }
+    /* Start over after an error. It can leave NimBLE taking advertising for off while the radio has
+     * it on, and NimBLE ignores a client that connects then, so switch it off first. */
+    if (s_adv.faulted && s_adv.desired && start_allowed && ble_hs_synced() &&
+        (s_adv_retried_ms == 0u || (od_hal_uptime_ms() - s_adv_retried_ms) >= OD_ADV_RETRY_MS)) {
+        s_adv_retried_ms = od_hal_uptime_ms();
+        ESP_LOGW(TAG, "advertising failed, starting over");
+        if (od_hal_adv_stop() != OD_HAL_ADV_ERROR) {
+            od_adv_stack_reset(&s_adv);
+            return true;
+        }
+    }
     return r == OD_ADV_ACTED;
 }
 

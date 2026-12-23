@@ -263,8 +263,9 @@ static void check_panel_pin_range()
         &DisplayConfig::cs_pin_2, &DisplayConfig::dc_pin, &DisplayConfig::reset_pin,
         &DisplayConfig::busy_pin,
     };
+    constexpr int flash_clk = 30;
     for (auto field : fields) {
-        for (int pin : {GPIO_NUM_MAX, 63, 64, 254, GPIO_NUM_MAX - 1, 255}) {
+        for (int pin : {GPIO_NUM_MAX, 63, 64, 254, GPIO_NUM_MAX - 1, flash_clk, 255}) {
             DisplayConfig d = {};
             d.clk_pin = CLK;
             d.data_pin = DATA;
@@ -276,7 +277,8 @@ static void check_panel_pin_range()
             d.*field = static_cast<uint8_t>(pin);
             fake_esp32_reset();
             const bool spi_pin = field == &DisplayConfig::clk_pin || field == &DisplayConfig::data_pin;
-            const bool allowed = !spi_pin || pin < GPIO_NUM_MAX || pin == OD_PIN_UNUSED;
+            const bool allowed = !spi_pin || (pin < GPIO_NUM_MAX && pin != flash_clk) ||
+                                 pin == OD_PIN_UNUSED;
             CHECK(od_epd_esp_open(&d) == allowed);
             CHECK(od_epd_esp_is_open() == allowed);
             if (allowed) {

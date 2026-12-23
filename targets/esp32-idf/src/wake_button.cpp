@@ -51,6 +51,10 @@ void retainWakePull(const WakeCandidate& c) {
         rtc_gpio_pulldown_en(gpio);
         rtc_gpio_pullup_dis(gpio);
     } else {
+        // Some of these registers start with a pull-down (GPIO2 on the ESP32-S3). It would draw current
+        // through the button's external pull-up for as long as the device sleeps.
+        rtc_gpio_pullup_dis(gpio);
+        rtc_gpio_pulldown_dis(gpio);
         od_log_warn("Wake: pin %u has no internal pull - floating wake pin may cause spurious wakes", c.pin);
     }
 }

@@ -1157,9 +1157,13 @@ void policy_reload()
     CHECK(config_save_error == OD_ERR_CONFIG_WRITE_FAILED);
     CHECK(globalConfig.loaded && wifiConfigured && !od_sd_esp_transaction_active());
 
+    // The settings can be gone: a warm panel goes off while its pins are known.
     fail_bus_release = false;
+    const auto old_pin = globalConfig.system_config.pwr_pin;
+    pwrmgmState = kWarm;
     serviceSecurityPolicyReload();
     CHECK(config_reads == 1u && !globalConfig.loaded);
+    CHECK(rail_offs == 1u && pwrmgmState == kOff && rail_off_pin == old_pin);
     serviceSecurityPolicyReload();
     CHECK(config_reads == 1u);
 }

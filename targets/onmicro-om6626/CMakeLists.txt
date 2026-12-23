@@ -141,6 +141,7 @@ set(OD_OM66_SHARED_SOURCES
     ${OD_SHARED_SOURCES_APP_BOOT}
     ${OD_SHARED_SOURCES_APP_DISPLAY}
     ${OD_SHARED_SOURCES_APP_SPI_RAW}
+    ${OD_SHARED_SOURCES_APP_LED}
     ${OD_SHARED_SOURCES_APP_BUZZER}
     ${OD_SHARED_SOURCES_APP_IMGSTORE}
     ${OD_SHARED_SOURCES_HAL_SPI_NOR}
@@ -162,6 +163,7 @@ set(OD_OM66_TARGET_SOURCES
     src/od_om66_display.c
     src/od_om66_button.c
     src/od_om66_buzzer.c
+    src/od_om66_led.c
     src/od_om66_sleep.c
     src/od_om66_spi.c
     src/od_om66_imgstore.c

@@ -1,0 +1,111 @@
+{
+ "panel": "0x0042",
+ "code_bits": 3,
+ "measured": false,
+ "white": "D50 media-relative to W (the stock full refresh's own white = L* 100)",
+ "method": "i1Pro S/N 324492, reflective, M0, Seeed EE02 with GDEB0709E01 7.09in Spectra 6 1200x1600; solid ink patches on both controllers, three reads per ink on each half (six per ink, averaged); stock full refresh, panel sensor 22 C, read 13 min after the refresh; halves within 0.60 dE76 for every ink",
+ "codes": "the BWGBRY frame code py-opendisplay sends (0 black, 1 white, 2 yellow, 3 red, 5 blue, 6 green); config scheme 4 + frame_split HALVES",
+ "note": "the 13.3in (spectra6_0x0042_ODD89585.json) has the same panel id and other inks; hosts tell them apart by active_width_mm / active_height_mm in the 0x20 packet",
+ "source": "i1pro/20261117_panels (2026-11-17), sets '709 main' and '709 slave'",
+ "absolute_lab_d50": {
+  "black": [
+   12.1,
+   9.47,
+   -6.7
+  ],
+  "white": [
+   62.9,
+   -3.59,
+   -5.75
+  ],
+  "yellow": [
+   61.1,
+   -2.65,
+   63.09
+  ],
+  "red": [
+   27.55,
+   44.7,
+   31.89
+  ],
+  "blue": [
+   33.24,
+   -2.23,
+   -38.68
+  ],
+  "green": [
+   37.2,
+   -23.57,
+   18.71
+  ]
+ },
+ "entries": [
+  {
+   "codes": [
+    0
+   ],
+   "name": "black",
+   "lab": [
+    25.31,
+    15.97,
+    -6.55
+   ]
+  },
+  {
+   "codes": [
+    1
+   ],
+   "name": "white",
+   "lab": [
+    100.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "codes": [
+    2
+   ],
+   "name": "yellow",
+   "lab": [
+    97.36,
+    1.27,
+    96.93
+   ]
+  },
+  {
+   "codes": [
+    3
+   ],
+   "name": "red",
+   "lab": [
+    48.03,
+    69.36,
+    49.46
+   ]
+  },
+  {
+   "codes": [
+    5
+   ],
+   "name": "blue",
+   "lab": [
+    56.4,
+    0.02,
+    -49.5
+   ]
+  },
+  {
+   "codes": [
+    6
+   ],
+   "name": "green",
+   "lab": [
+    62.23,
+    -31.42,
+    31.86
+   ]
+  }
+ ],
+ "contrast": 22.14
+}

@@ -51,9 +51,9 @@ already runs 3.x and keep its config, write the four update parts at their offse
 
 - **Claiming needs an updated host.** The old claim commands, 0x0055 claim mode and 0x0059,
   are withdrawn, and the display answers them with an error. Claiming now uses 0x005A
-  (protocol 4.0, SECTION 15). The website and `py-opendisplay` released so far claim only on
-  0x0055, so they cannot claim a display that runs this firmware. A display that is already
-  claimed keeps its owner key.
+  (protocol 4.0, SECTION 15). The website has done so since version 1.31.0. `py-opendisplay`
+  up to 8.16 claims only on 0x0055, so it cannot claim a display that runs this firmware. A
+  display that is already claimed keeps its owner key.
 - **Login takes whole values.** Each SEC_AUTH HELLO and FINISH must arrive in one write, on
   a link with an MTU of at least 89. The display refuses a host that splits them. Update
   that host, or use a link with a larger MTU. Do not reset or reclaim the display to get
@@ -85,9 +85,13 @@ link has carried GATT traffic; a link that cannot serve is a failure.**
 | ESP32 (OTA rollback) | the same; on a battery config, also at the end of a 15 min deep-sleep hold if no dead link was seen | the same: marked invalid and rebooted, the bootloader boots the previous slot; also at the end of the sleep hold if a dead link was seen | UNTESTED (host-tested, builds) |
 | BG22 (no rollback slot) | the first GATT write it serves (stored as a marker for that image) | while not yet confirmed: the stack reports a heap failure on a link with no ATT, or three ≥ 8 s dead links: the device enters the AppLoader (advertises as `OTA`) and takes a `.gbl`. A confirmed image never does | UNTESTED (host-tested, builds) |
 
-**A BLE OTA needs a claimed device.** An unclaimed 3.x device refuses ENTER_DFU with
+**From 3.5.0 on, a BLE OTA needs a claimed device.** An unclaimed one refuses ENTER_DFU with
 `[FF][51][FC]` and keeps every update transport shut (SECURITY_V3.md § 6.1): claim it, then
-update it, or flash it by wire.
+update it, or flash it by wire. Home Assistant and `py-opendisplay` unlock a claimed device
+with its key. An unclaimed device on 3.0 to 3.4.x takes the update as it is, except in claim
+mode: update it first, then claim it. On ESP32 and nRF, `py-opendisplay` 8.16.0 and older, also in
+Home Assistant, reports an error after the update of an unclaimed device to 3.5.0 although it
+worked. Read the firmware version before you try again.
 
 So **after an OTA, connect once and send any command** (reading the identity is enough): that
 confirms the image. On ESP32 and nRF, a reset before that (power cut, battery swap) boots the
@@ -155,6 +159,8 @@ VERIFIED 2026-11 on `s3-n16r8-extuart`, plaintext only.
   - VERIFIED with encryption off on `s3-n16r8-extuart`.
   - UNTESTED: with encryption on (unlock via `ENTER_DFU`), on C3/C6/classic chips, and from
     non-BlueZ hosts.
+  - If the device runs 3.5.0 or later, claim it first, then update it with Home Assistant or
+    `py-opendisplay`.
 - **USB, keeping config:** `opendisplay-<board>-manifest.json` writes the bootloader,
   partition table, ota-data and app at their own offsets and never 0x9000-0xDFFF. UNTESTED
   on hardware. The offsets are checked at build time.
@@ -206,7 +212,8 @@ UNTESTED:
 
 - **BLE:** SMP upload of `opendisplay-xiao_nrf52840-ota.bin` (mcumgr / nRF Connect Device
   Manager, or `-dfu.zip`). VERIFIED 2026-11-06 on OD114608, both the update and the rollback
-  of a bad image.
+  of a bad image. If the device runs 3.5.0 or later, claim it first, then update it with Home
+  Assistant or `py-opendisplay`.
 - **USB:** step 3 alone (`usb-2-install.zip`). UNTESTED. Whether the config survives is
   **unknown**: the bootloader preserves 40 kB below itself (0xEA000-0xF4000), but settings
   start at 0xE9000. Plan for it to be lost.
@@ -231,7 +238,8 @@ says `project-key`), a 1.1.x unit will refuse the image. It then needs an SWD fl
 
 ### From 3.x
 
-SMP, as above. UNTESTED on this branch.
+SMP, as above. UNTESTED on this branch. If the device runs 3.5.0 or later, claim it first, then
+update it with Home Assistant or `py-opendisplay`.
 
 ## EFR32BG22
 
@@ -254,7 +262,8 @@ UNTESTED end to end from a real 2.3.0 image. What is VERIFIED is narrower:
 
 ### From 3.x
 
-`.gbl` OTA. VERIFIED twice on ODBEEBA6, with the config kept.
+`.gbl` OTA. VERIFIED twice on ODBEEBA6, with the config kept. If the device runs 3.5.0 or later,
+claim it first, then update it with Home Assistant or `py-opendisplay`.
 
 ### Virgin part
 

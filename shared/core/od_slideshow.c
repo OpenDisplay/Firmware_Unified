@@ -108,7 +108,7 @@ static bool retained_valid(void)
         return false;
     }
     if (s_cursor == OD_SLIDESHOW_NONE) {
-        if (s_depth != 0u || s_panel_known != 0u || s_cursor_anchor_only != 0u) return false;
+        if (s_panel_known != 0u || s_cursor_anchor_only != 0u) return false;
         for (size_t i = 0u; i < sizeof s_shown; ++i) {
             if (s_shown[i] != 0u) return false;
         }
@@ -160,7 +160,7 @@ static void note_legacy_slot(uint8_t slot)
         s_cursor_anchor_only = 0u;
         return;
     }
-    if (s_cursor_anchor_only) {
+    if (s_cursor_anchor_only || s_cursor == OD_SLIDESHOW_NONE) {
         /* Stepping back onto the last surviving visit collapses the transition. */
         if (s_depth != 0u && s_history[s_depth - 1u] == slot) {
             --s_depth;
@@ -169,7 +169,7 @@ static void note_legacy_slot(uint8_t slot)
 #endif
         }
         s_cursor_anchor_only = 0u;
-    } else if (s_cursor != OD_SLIDESHOW_NONE) {
+    } else {
         if (s_depth == sizeof s_history) {
             memmove(s_history, s_history + 1u, sizeof s_history - 1u);
             --s_depth;
@@ -710,7 +710,10 @@ static od_store_display_identity_t restore_image(const od_slideshow_retained_ref
 
 bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record)
 {
-    if (!od_slideshow_know_mode() || od_slideshow_sources_app_busy()) {
+    /* A waiting event does not refuse the restore: the button press that ended deep sleep is
+     * posted before it and runs after it, from the restored position. */
+    if (!od_slideshow_know_mode() || od_xfer_active() || od_store_storing() ||
+        od_action_app_display_busy() || od_store_display_busy()) {
         return false;
     }
     const uint8_t mode = s_ordered ? OD_SLIDESHOW_MODE_ORDERED : OD_SLIDESHOW_MODE_LEGACY;

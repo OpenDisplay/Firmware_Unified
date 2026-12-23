@@ -907,6 +907,37 @@ static void test_mode_projection(void)
     set_preference(ordered);
     step(PREV, MODULE, 0u);
 
+    CASE("a LEGACY projection with the cursor on another store keeps the history");
+    start(ordered);
+    put(MODULE, 0u, 9u);
+    put(MODULE, 1u, 9u);
+    put(CARRIER, 0u, 9u);
+    step(NEXT, MODULE, 0u);
+    step(NEXT, MODULE, 1u);
+    step(NEXT, CARRIER, 0u);
+    set_preference((od_slideshow_preference_t){.mode = OD_SLIDESHOW_MODE_LEGACY});
+    CHECK(od_slideshow_cursor() == OD_SLIDESHOW_NONE);
+    CHECK(od_slideshow_validate_retained());
+    CHECK(od_slideshow_step(PREV) && s_legacy_queued && s_legacy_slot == 1u);
+    s_legacy_queued = false;
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 1u);
+
+    CASE("the first picture after the projection can be the last one of the history");
+    start(ordered);
+    put(MODULE, 0u, 9u);
+    put(CARRIER, 0u, 9u);
+    step(NEXT, MODULE, 0u);
+    step(NEXT, CARRIER, 0u);
+    put(MODULE, 1u, 9u);
+    set_preference((od_slideshow_preference_t){.mode = OD_SLIDESHOW_MODE_LEGACY});
+    CHECK(od_slideshow_step(NEXT) && s_legacy_queued && s_legacy_slot == 0u);
+    s_legacy_queued = false;
+    CHECK(od_slideshow_step(NEXT) && s_legacy_queued && s_legacy_slot == 1u);
+    s_legacy_queued = false;
+    CHECK(od_slideshow_validate_retained() && od_slideshow_cursor() == 1u);
+    CHECK(od_slideshow_step(PREV) && s_legacy_queued && s_legacy_slot == 0u);
+    s_legacy_queued = false;
+
     CASE("in ordered mode an erased legacy slot keeps the rest of the qualified history");
     start(ordered);
     put(MODULE, 0u, 9u);
@@ -1403,6 +1434,38 @@ static void test_shuffle_actions(void)
     CHECK(!od_store_display_pending());
 }
 
+static void test_press_before_restore(void)
+{
+    CASE("the button press that ended deep sleep waits for the restore, then steps on from there");
+    start(ordered);
+    for (uint8_t slot = 0u; slot < 4u; ++slot) {
+        put(MODULE, slot, slot);
+    }
+    shuffle_rank(0u, 4u, MODULE, 0u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, MODULE, 2u);
+    od_slideshow_retained_t record = {0};
+    CHECK(od_slideshow_save_qualified(&record));
+
+    /* Slot 3 is the next image and also the last one of the shuffle round. */
+    static const struct { uint8_t effect, slot; } presses[] = {{NEXT, 3u}, {PREV, 1u}, {SHUFFLE, 3u}};
+    for (size_t i = 0u; i < sizeof presses / sizeof presses[0]; ++i) {
+        const uint8_t action[] = {sizeof s_actions, OD_TRIG_BUTTON_PRESS, 1u, 0u, 1u, 1u,
+                                  presses[i].effect, 0u, 0u, 0u};
+        memcpy(s_actions, action, sizeof action);
+        s_has_action = true;
+        od_action_reload(++s_now);
+        od_slideshow_reset();
+        ++medium(MODULE)->snapshot.proof;
+        od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u);
+        CHECK(od_slideshow_restore_qualified(&record));
+        expect_ref(status().glass, MODULE, 2u);
+        (void)od_action_service(++s_now);
+        CHECK(od_store_display_service());
+        expect_ref(status().glass, MODULE, presses[i].slot);
+    }
+}
+
 static void test_shuffle_evidence(void)
 {
     CASE("a rejected draw is replaced by a fresh one, and running out refuses the step");
@@ -1678,6 +1741,7 @@ int main(void)
     test_shuffle_skips();
     test_shuffle_changes();
     test_shuffle_actions();
+    test_press_before_restore();
     test_shuffle_evidence();
     test_shuffle_marks();
     test_shuffle_tentative_marks();

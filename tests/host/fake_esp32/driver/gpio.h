@@ -49,6 +49,7 @@ gpio_mode_t fake_esp32_pin_mode(int pin);
 typedef enum {
     GPIO_PULLUP_ONLY, GPIO_PULLDOWN_ONLY, GPIO_PULLUP_PULLDOWN, GPIO_FLOATING
 } gpio_pull_mode_t;
+gpio_pull_mode_t fake_esp32_pin_pull(int pin);
 extern int fake_esp32_floating_pin;
 esp_err_t gpio_reset_pin(gpio_num_t pin);
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode);

@@ -351,6 +351,26 @@ class TestBoardPins(unittest.TestCase):
         self.build_with_board(binary_inputs=[{"input_pin_1": 6, "pins_used": 2}])
         self.build_with_board(display={"aux_pin_1": 0, "aux_pin_2": 0xFF, "data_pin": 0})
 
+    def test_led_polarity_agrees(self):
+        """The same LED pins on the same chip mean the same kind of module, wired one way."""
+        boards = {}
+        for bid, b in Fixture.load().src["boards"].items():
+            chip = b["install"].get("board", b["target"]).split("-")[0]
+            for led in b.get("led", []):
+                pins = tuple(led[f] for f in ("led_1_r", "led_2_g", "led_3_b"))
+                boards.setdefault((chip, pins), {})[bid] = led["led_flags"] & 0x07  # the invert bits
+        for (chip, pins), flags in boards.items():
+            with self.subTest(chip=chip, pins=pins):
+                self.assertEqual(len(set(flags.values())), 1, flags)
+
+    def test_xiao_leds(self):
+        """They light when their pin is low, and there is no fourth one: pin 0 instead of 0xFF would be
+        the BOOT button of the ESP32-S3."""
+        boards = Fixture.load().src["boards"]
+        for bid in ("esp32s3-xiao", "esp32s3-xiao-driver", "nrf52840-xiao", "nrf52840-xiao-driver"):
+            with self.subTest(board_id=bid):
+                self.assertEqual({(led["led_flags"] & 7, led["led_4"]) for led in boards[bid]["led"]}, {(7, 0xFF)})
+
     def test_led_channels_can_name_the_same_gpio(self):
         self.build_with_board(led=[{"led_1_r": 6, "led_2_g": 6, "led_3_b": 6, "led_4": 0xFF}])
 

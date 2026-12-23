@@ -233,6 +233,13 @@ add_executable(od_net_a_test net_a_test.c
 target_link_libraries(od_net_a_test od_shared)
 add_test(NAME net_a COMMAND od_net_a_test)
 
+# silabs_adv2: the same policy over the production BG22 advertising sets.
+add_executable(od_silabs_adv2_test silabs_adv2_test.c od_log_test_stub.c
+    ../../shared/core/od_net_a.c
+    ../../shared/core/od_net_g.c)
+target_include_directories(od_silabs_adv2_test PRIVATE ${OD_SHARED_INCLUDE_DIRS} fake_silabs)
+add_test(NAME silabs_adv2 COMMAND od_silabs_adv2_test)
+
 # od_action over a fake od_cfg_index and fake effects, so od_shared (which carries the real
 # index) is not linked.
 # (v3/bg22's action_test.c; renamed on merge with v3/host-tests, whose action_test.c drives
@@ -625,6 +632,12 @@ target_compile_definitions(od_silabs_grouped_start PRIVATE OD_IMGSTORE_GROUPS=1
 target_link_libraries(od_silabs_grouped_start PRIVATE od_shared_silabs)
 target_sources(od_silabs_drive_mode_test PRIVATE $<TARGET_OBJECTS:od_silabs_grouped_start>)
 
+# The Nordic build's own switch: without it the target refuses a split frame.
+set(nordic_build ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/zephyr/CMakeLists.txt)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_build})
+file(STRINGS ${nordic_build} nordic_split_halves REGEX "^ +OD_XFER_SPLIT_HALVES=1$")
+string(STRIP "${nordic_split_halves}" nordic_split_halves)
+
 # Slot-command replies with each NOR profile, using the production raw backend and target hooks.
 foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recovery nordic_adopt_ordered
                        nordic_erase nordic_actions nordic_groups)
@@ -674,7 +687,8 @@ foreach(target IN ITEMS silabs nordic nordic_no_report nordic_owner nordic_recov
             ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel fake_zephyr)
         target_compile_definitions(${flash_test} PRIVATE
             OD_CAP_IMGSTORE=1 OD_IMGSTORE_WRITE_ONCE_HEADER=1 OD_TEST_NORDIC=1
-            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+            OD_CAP_SPI_RAW=1 OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1
+            ${nordic_split_halves})
         if(target STREQUAL "nordic")
             target_compile_definitions(${flash_test} PRIVATE CONFIG_OD_CARRIER_NOR=1)
         endif()
@@ -936,6 +950,33 @@ target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -
 target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
 add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
 
+# silabs_adv_restart: the BG22 advertising restarts and link events over a radio with one
+# connection slot. Compile the functions without pulling the Bluetooth stack into the host build.
+set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+file(READ ${silabs_ble} silabs_ble_source)
+string(REGEX MATCH "#define OD_ADV_INTERVAL_IDLE_SLOTS.*#define OD_ADV_BOOST_MS[^\n]*\n"
+    silabs_adv_restart "${silabs_ble_source}")
+foreach(function IN ITEMS od_advertising_api_ok od_advertising_restart_ok od_publish_button_msd
+                          od_apply_advertising_timing od_adv_app_boost od_advertising_interval_tick
+                          opendisplay_ble_restart_advertising opendisplay_ble_on_event
+                          opendisplay_ble_set_connectable)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        silabs_body "${silabs_ble_source}")
+    if(NOT silabs_body)
+        message(FATAL_ERROR "silabs_adv_restart could not extract ${function}() from ${silabs_ble}")
+    endif()
+    string(APPEND silabs_adv_restart "${silabs_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_adv_restart.inc
+    CONTENT "${silabs_adv_restart}")
+add_executable(od_silabs_adv_restart_test silabs_adv_restart_test.c)
+target_include_directories(od_silabs_adv_restart_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} fake_silabs ../../targets/efr32bg22-slc)
+target_compile_definitions(od_silabs_adv_restart_test PRIVATE OD_BG22_DIAG=0)
+target_link_libraries(od_silabs_adv_restart_test od_shared_silabs)
+add_test(NAME silabs_adv_restart COMMAND od_silabs_adv_restart_test)
+
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
 # capability-off build that deliberately supplies no log HAL. Compile the production source
 # directly so each executable gets exactly one profile rather than the aggregate archive's default.
@@ -1060,7 +1101,7 @@ function(add_nordic_panel_fault_test target test_name)
         ../../targets/nordic-zephyr/src ../../targets/nordic-zephyr/panel)
     target_compile_definitions(${target} PRIVATE
         OD_CAP_IMGSTORE=1 OD_CAP_DRIVE_WRITE=1 OD_EPD_SPI_HOST_TEST=1 CONFIG_OD_PLATFORM_NRF52840=1
-        OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1)
+        OD_IDENT_TARGET=OD_IDENT_TARGET_NRF52840 OD_EPD_WITH_BUSY_LATCH=1 ${nordic_split_halves})
     target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${target} PRIVATE -Wl,--gc-sections)
     target_link_libraries(${target} PRIVATE od_shared)
@@ -1932,7 +1973,25 @@ if(Python3_FOUND)
         ../../targets/efr32bg22-slc/od_inflate_app.c
         ../../targets/efr32bg22-slc/opendisplay_pipe.c
         ../../targets/efr32bg22-slc/od_hal_radio.c)
+    # The connection limit is part of the event layer, which needs the vendor stack. Take it alone.
+    set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+    file(READ ${silabs_ble} silabs_ble_source)
+    string(REGEX MATCH "#define OD_MAX_CONNECTION_MS[^\n]*\n" limit_ms "${silabs_ble_source}")
+    string(REGEX MATCH "\nvoid opendisplay_ble_stamp_activity[(]void[)]\n[{]\n(  [^\n]*\n)*[}]\n"
+        limit_restart "${silabs_ble_source}")
+    string(REGEX MATCH "\n  if [(]g_connection != 0xFFu\n(    [^\n]*\n)*  [}]\n"
+        limit_check "${silabs_ble_source}")
+    if(NOT limit_ms OR NOT limit_restart OR NOT limit_check)
+        message(FATAL_ERROR "silabs_fault could not extract the connection limit from ${silabs_ble}")
+    endif()
+    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_connection_limit.inc CONTENT
+"${limit_ms}${limit_restart}
+static void connection_limit(uint32_t now_ms)
+{${limit_check}}
+")
     add_executable(od_silabs_fault_test silabs_fault_test.c ${silabs_transport_sources})
+    target_include_directories(od_silabs_fault_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
     foreach(target od_silabs_claim_test od_silabs_recovery_test)
         add_executable(${target} silabs_claim_test.c ${silabs_transport_sources}
             session_fake.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c
@@ -2264,8 +2323,10 @@ add_test(NAME om66_pins COMMAND od_om66_pins_test)
 
 # om66_wake_pins: the buttons' wake pins follow a config change, over stand-ins for the SDK.
 add_executable(od_om66_wake_pins_test om66_wake_pins_test.c od_log_test_stub.c
+    ../../shared/core/od_led.c
     ${OD_OM66_SRC}/od_om66_cmd.c
     ${OD_OM66_SRC}/od_om66_button.c
+    ${OD_OM66_SRC}/od_om66_led.c
     ${OD_OM66_SRC}/od_om66_sleep.c)
 target_include_directories(od_om66_wake_pins_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})
@@ -2322,6 +2383,12 @@ add_test(NAME om66_ota_tables COMMAND od_om66_ota_tables_test)
 add_executable(od_om66_tone_test om66_tone_test.c)
 target_include_directories(od_om66_tone_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_tone COMMAND od_om66_tone_test)
+
+# om66_led: the LED adapter over the shared pattern runner.
+add_executable(od_om66_led_test om66_led_test.c ${OD_OM66_SRC}/od_om66_led.c)
+target_include_directories(od_om66_led_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC})
+target_link_libraries(od_om66_led_test od_shared)
+add_test(NAME om66_led COMMAND od_om66_led_test)
 
 # om66_sleep: when the idle loop may sleep, over stand-ins for the SDK's power manager.
 add_executable(od_om66_sleep_test om66_sleep_test.c ${OD_OM66_SRC}/od_om66_sleep.c)
@@ -2458,6 +2525,7 @@ add_test(NAME esp32_imgstore COMMAND od_esp32_imgstore_test)
 
 add_executable(od_esp32_config_busy_test esp32_config_busy_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/communication.cpp
+    ../../targets/esp32-idf/src/device_control.cpp
     ../../targets/esp32-idf/src/display_service.cpp
     ../../targets/esp32-idf/src/od_cmd_reply.cpp
     ../../targets/esp32-idf/src/od_sd_esp.cpp
@@ -2727,8 +2795,9 @@ target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
 target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
-foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_wake_cancel
-                           ordered_redraw_failure ordered_sleep ordered_persist ordered_legacy
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error
+                           ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
+                           ordered_legacy
                            qualified_display qualified_display_swap qualified_draw_removal
                            qualified_draw_latch qualified_upload_lost qualified_xfer_clear
                            list upload upload_magic erase_magic display wake_admission cache remount
@@ -2813,19 +2882,43 @@ target_compile_options(od_esp32_claim_sleep_test PRIVATE -ffunction-sections -fd
 target_link_options(od_esp32_claim_sleep_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_claim_sleep COMMAND od_esp32_claim_sleep_test)
 
-add_executable(od_esp32_pin_range_test esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
-    ../../targets/esp32-idf/hal/od_hal_adc.c
-    ../../targets/esp32-idf/hal/od_hal_gpio.c
-    ../../targets/esp32-idf/src/buzzer_hw.cpp
-    ../../targets/esp32-idf/src/device_control.cpp
-    ../../targets/esp32-idf/src/od_touch_app.cpp
-    ../../targets/esp32-idf/src/power_latch.cpp
-    ../../targets/esp32-idf/src/wake_button.cpp)
-target_include_directories(od_esp32_pin_range_test PRIVATE
-    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
-target_compile_options(od_esp32_pin_range_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_esp32_pin_range_test PRIVATE -Wl,--gc-sections)
+foreach(pin_test_target IN ITEMS od_esp32_pin_range_test od_esp32_pin_range_octal_test
+                                 od_esp32_pin_range_c3_test)
+    add_executable(${pin_test_target} esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
+        ../../targets/esp32-idf/hal/od_hal_adc.c
+        ../../targets/esp32-idf/hal/od_hal_gpio.c
+        ../../targets/esp32-idf/src/buzzer_hw.cpp
+        ../../targets/esp32-idf/src/device_control.cpp
+        ../../targets/esp32-idf/src/od_touch_app.cpp
+        ../../targets/esp32-idf/src/power_latch.cpp
+        ../../targets/esp32-idf/src/wake_button.cpp)
+    target_include_directories(${pin_test_target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_options(${pin_test_target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${pin_test_target} PRIVATE -Wl,--gc-sections)
+endforeach()
+target_compile_definitions(od_esp32_pin_range_octal_test PRIVATE
+    CONFIG_SPIRAM=1 CONFIG_SPIRAM_MODE_OCT=1)
+target_compile_definitions(od_esp32_pin_range_c3_test PRIVATE CONFIG_IDF_TARGET_ESP32C3=1)
 add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
+add_test(NAME esp32_pin_range_octal COMMAND od_esp32_pin_range_octal_test)
+add_test(NAME esp32_pin_range_c3 COMMAND od_esp32_pin_range_c3_test)
+
+add_executable(od_esp32_wake_pulls_test esp32_wake_pulls_test.cpp
+    ../../targets/esp32-idf/src/wake_button.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_wake_pulls_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_wake_pulls_test PRIVATE
+    SOC_PM_SUPPORT_EXT0_WAKEUP=1 SOC_PM_SUPPORT_EXT1_WAKEUP=1)
+add_test(NAME esp32_wake_pulls COMMAND od_esp32_wake_pulls_test)
+
+add_executable(od_esp32_touch_power_test esp32_touch_power_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/od_touch_app.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_touch_power_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_esp32_touch_power_test od_shared)
+add_test(NAME esp32_touch_power COMMAND od_esp32_touch_power_test)
 
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
@@ -2934,6 +3027,16 @@ target_include_directories(od_esp32_ble_security_test PRIVATE
 target_link_libraries(od_esp32_ble_security_test PRIVATE Threads::Threads)
 add_test(NAME esp32_ble_security COMMAND od_esp32_ble_security_test)
 
+# bbepBackupPlane() is tested as it stands in the library, whose other functions are faked.
+set(fastepd_library ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/FastEPD/src/FastEPD.inl)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${fastepd_library})
+file(READ ${fastepd_library} fastepd_library_source)
+string(REGEX MATCH "void bbepBackupPlane[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+    fastepd_backup "${fastepd_library_source}")
+if(NOT fastepd_backup)
+    message(FATAL_ERROR "esp32_fastepd could not extract bbepBackupPlane() from ${fastepd_library}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fastepd_backup.inc CONTENT "${fastepd_backup}\n")
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     fake_fastepd/fake_fastepd.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_fastepd.cpp
@@ -2942,6 +3045,7 @@ add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     ../../targets/esp32-idf/src/display_it8951.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_fastepd_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/fake_fastepd
     ${CMAKE_CURRENT_LIST_DIR}/fake_esp32
     ../../third_party/FastEPD/src
@@ -2950,10 +3054,23 @@ target_include_directories(od_esp32_fastepd_test PRIVATE
     ../../shared/core
     ../../shared/hal
     ../../shared/protocol)
-target_compile_definitions(od_esp32_fastepd_test PRIVATE OPENDISPLAY_FASTEPD=1)
+target_compile_definitions(od_esp32_fastepd_test PRIVATE OPENDISPLAY_FASTEPD=1
+    OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1)
 target_compile_options(od_esp32_fastepd_test PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 add_test(NAME esp32_fastepd COMMAND od_esp32_fastepd_test)
+
+# Advertising after an error of the radio, on the target's NimBLE file and transport.
+add_executable(od_esp32_adv_retry_test esp32_adv_retry_test.cpp
+    ../../targets/esp32-idf/ble/od_ble_nimble.cpp
+    ../../targets/esp32-idf/src/ble_transport_esp32.cpp
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../shared/core/od_adv_control.c od_log_test_stub.c)
+target_include_directories(od_esp32_adv_retry_test PRIVATE
+    fake_nimble fake_esp fake_esp32 ../../targets/esp32-idf/ble ../../targets/esp32-idf/src
+    ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_adv_retry_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
+add_test(NAME esp32_adv_retry COMMAND od_esp32_adv_retry_test)
 
 # The fast advertising window after a press, on the target's NimBLE file and transport.
 add_executable(od_esp32_adv_boost_test esp32_adv_boost_test.cpp
@@ -2966,6 +3083,18 @@ target_include_directories(od_esp32_adv_boost_test PRIVATE
     ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_esp32_adv_boost_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
 add_test(NAME esp32_adv_boost COMMAND od_esp32_adv_boost_test)
+
+# Which of NimBLE's connect events are a connection, on the same files.
+add_executable(od_esp32_ble_connect_test esp32_ble_connect_test.cpp
+    ../../targets/esp32-idf/ble/od_ble_nimble.cpp
+    ../../targets/esp32-idf/src/ble_transport_esp32.cpp
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../shared/core/od_adv_control.c od_log_test_stub.c)
+target_include_directories(od_esp32_ble_connect_test PRIVATE
+    fake_nimble fake_esp fake_esp32 ../../targets/esp32-idf/ble ../../targets/esp32-idf/src
+    ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_ble_connect_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
+add_test(NAME esp32_ble_connect COMMAND od_esp32_ble_connect_test)
 
 # nordic_adv_watch: H2 -- a Nordic advertiser that stays down (latched od_adv_control fault, or
 # wanted and not running with nobody connected) resets after a bound; transients never do.

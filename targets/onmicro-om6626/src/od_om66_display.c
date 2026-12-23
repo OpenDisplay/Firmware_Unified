@@ -245,6 +245,7 @@ static void bus_delay_ms(uint32_t ms)
             od_om66_ble_refresh_tick();
             od_om66_button_poll();
             od_om66_buzzer_service();
+            od_om66_led_service();
             od_om66_sleep_wait_ms(s);
             left -= s;
         }
@@ -637,6 +638,11 @@ static void boot_screen_replaced(void)
 void od_om66_pin_output(uint8_t pin, bool high)
 {
     pin_out(pin, high);
+}
+
+void od_om66_pin_level(uint8_t pin, bool high)
+{
+    pin_set(pin, high);
 }
 
 /* The 0x27 reset pin, in the config pin encoding (od_om66_pins.h). */

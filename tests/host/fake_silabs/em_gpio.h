@@ -87,6 +87,9 @@ enum gpio_edge {
 extern enum gpio_edge gpio_trace[GPIO_TRACE_MAX];
 extern unsigned       gpio_trace_len;
 
+/* fake_udelay_total_us at the moment of each edge. */
+extern unsigned long  gpio_trace_us[GPIO_TRACE_MAX];
+
 /* Which pins count as SCL and SDA for the trace. */
 void fake_gpio_reset(GPIO_Port_TypeDef scl_port, uint8_t scl_pin,
                      GPIO_Port_TypeDef sda_port, uint8_t sda_pin);

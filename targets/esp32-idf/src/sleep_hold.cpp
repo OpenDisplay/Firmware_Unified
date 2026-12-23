@@ -1,4 +1,5 @@
 #include "od_config.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_gpio.h"
 #include "od_log.h"
 #include "od_sd_esp.h"
@@ -14,7 +15,7 @@ extern struct od_config globalConfig;
 // held level to the driven one. Boot drives the hold level while awake too, and the driver that
 // owns a listed pin (for example, the IT8951 rail enables) still switches it later.
 static bool sleepHoldPinUsable(uint8_t pin) {
-    return pin < GPIO_NUM_MAX && GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin);
+    return od_esp_gpio_in_range(pin) && GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin);
 }
 
 void sleepHoldBoot() {

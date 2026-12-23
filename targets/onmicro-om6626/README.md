@@ -17,10 +17,11 @@ runs on one SlideTag, flashed over the ROM's UART bootloader. What it does today
 - reports the config's buttons, the supply voltage and the chip temperature in the MSD;
 - plays CMD_BUZZER melodies on the config's buzzer, as hardware PWM from TIMER0, so only a pin
   with a TIMER0 output can carry one: GPIO7, 16-19, 24 or 25;
+- blinks CMD_LED_ACTIVATE patterns on the config's LEDs, asleep between the steps;
 - keeps full frames in fixed slots of the SPI flash the config's flash record names (the
   FLASH_* slot commands, as on BG22; 31 slots of 32 KB on the SlideTag's 1 MiB part), and plays
   them from the 0xB2 action table: the local slideshow on a button press, an awake-minutes timer
-  or boot. LED and buzzer action steps do nothing yet. A stored slot is drawn from the superloop,
+  or boot. Buzzer action steps do nothing yet. A stored slot is drawn from the superloop,
   so commands wait until its refresh ends.
 
 Battery: the ADC's internal VBAT channel, so it reads the supply directly. The ADC reads 0 until
@@ -66,6 +67,7 @@ check that.
 | Panel RESET / BUSY (high = ready) | 17 / 16 |
 | Button (to ground: inverted, pull-up) | 11 |
 | Buzzer (TIMER0 IO4) | 7 |
+| LED red / green / blue (active low) | 12 / 25 / 24 |
 | SPI flash MISO / MOSI / CS / SCK (JEDEC 5E 60 14, 1 MiB) | 0 / 1 / 2 / 3 |
 | Log UART TX, 115200 8N1 (pad `PIO7_TX`) | 5 |
 | ISP UART RX (pad `PIO6_RX`), BOOT | 6, 4 |
@@ -145,6 +147,7 @@ restore path yet.
 - `tests/host/om66_store_test.c`: power cut at every flash operation of the store.
 - `tests/host/om66_boot_screen_test.c`: a drawn picture replaces a boot screen that is still due.
 - `tests/host/om66_pins_test.c`: the pins a config may not use.
+- `tests/host/om66_led_test.c`: the LED patterns, and that they end with the LEDs off.
 - `tests/host/om66_wake_pins_test.c`: the buttons' wake pins after a config change.
 - `tests/host/om66_mac_test.c`: the factory address from the CONF records.
 - `tests/host/om66_sleep_test.c`: when the idle loop may sleep.
