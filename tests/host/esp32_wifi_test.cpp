@@ -543,18 +543,21 @@ int main(void)
     CHECK(station == JOINING && looks == 1u);
 
     CASE("a signal that recovered while a client was connected is looked at when it gets weak again");
-    hears(-78);
-    start("one");
-    join();
-    looks = 0u;
-    hours(1.0);
-    hears(-60);
-    disconnectWiFiServer();
-    hours(0.1);
-    CHECK(station == JOINED && looks == 1u);
-    hears(-80, -60);
-    hours(0.1);
-    CHECK(station == JOINING && looks == 2u);
+    static const int recovers[][3] = { { -78, -60, -80 }, { -90, -78, -88 } };   // reported, after it, later
+    for (const auto &dbm : recovers) {
+        hears(dbm[0]);
+        start("one");
+        join();
+        looks = 0u;
+        hours(1.0);
+        hears(dbm[1]);
+        disconnectWiFiServer();
+        hours(0.1);
+        CHECK(station == JOINED && looks == 1u);
+        hears(dbm[2], -60);
+        hours(0.1);
+        CHECK(station == JOINING && looks == 2u);
+    }
 
     CASE("after a client that connected during a look, the display looks again before it moves");
     for (const auto when : { EARLY, LATE }) {
