@@ -347,6 +347,8 @@ void od_drive_app_panel_down(void)
   }
   display_power_set(false);
   od_epd_spi_deinit();
+  /* The host could not be served meanwhile: a redraw is not idleness. */
+  opendisplay_ble_stamp_activity();
 }
 
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,

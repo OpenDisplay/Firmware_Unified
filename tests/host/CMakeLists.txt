@@ -3097,6 +3097,30 @@ add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
 target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
 add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
 
+# nordic_idle_link: a silent host loses the link after two minutes. Compile what opendisplay_ble.c
+# does with the link without pulling the Bluetooth stack into the host build.
+string(REGEX MATCH "#define OD_BLE_IDLE_TIMEOUT_MS[^\n]*\n" nordic_idle_link "${nordic_ble_source}")
+foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close smp_guard
+                          connected disconnected idle_link_service opendisplay_ble_process
+                          od_claim_app_rebase)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        nordic_body "${nordic_ble_source}")
+    if(NOT nordic_body)
+        message(FATAL_ERROR "nordic_idle_link could not extract ${function}() from ${nordic_ble}")
+    endif()
+    string(APPEND nordic_idle_link "${nordic_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_idle_link.inc CONTENT "${nordic_idle_link}")
+add_executable(od_nordic_idle_link_test nordic_idle_link_test.c od_log_test_stub.c
+    ../../shared/core/od_cmd.c
+    ../../shared/core/od_rxq.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c
+    ../../targets/nordic-zephyr/src/opendisplay_pipe.c)
+target_include_directories(od_nordic_idle_link_test PRIVATE fake_zephyr ${CMAKE_CURRENT_BINARY_DIR}
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_nordic_idle_link_test PRIVATE -Wno-unused-parameter)
+add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
+
 add_executable(od_esp32_sd_latch_test
     esp32_sd_latch_test.cpp od_log_test_stub.c
     ../../targets/esp32-idf/hal/od_hal_gpio.c

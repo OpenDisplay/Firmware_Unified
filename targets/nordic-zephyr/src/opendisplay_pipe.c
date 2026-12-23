@@ -82,13 +82,13 @@ static bool rx_tag_is_live(uint32_t tag, void *context)
 
 /* IMPLEMENTED FOR shared/core/od_cmd.h. Applies od_frame_policy() with this target's scoping.
  *
- * Nordic has NO exclusive-link idle clock and NO auth-abuse drop -- those are ESP32's
- * CONNECTION_POLICY mechanisms -- and a SEC2 session's lifetime is absolute, so nothing is
- * stamped here. */
+ * Nordic has NO auth-abuse drop -- that is ESP32's CONNECTION_POLICY mechanism -- and a SEC2
+ * session's lifetime is absolute, so only the link's idle clock is stamped here. */
 void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
 {
-  (void)rp;
-  (void)outcome;
+  if (od_frame_policy(outcome).stamp_activity && rp->tag == od_pipe_conn_gen()) {
+    opendisplay_ble_stamp_activity();
+  }
 }
 
 /* The main-thread pump. The ORDER is the design, and each step is here because leaving it out is

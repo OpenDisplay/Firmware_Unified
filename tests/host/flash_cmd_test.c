@@ -324,6 +324,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
     return OD_FRAME_UNKNOWN_OPCODE;
 }
 
+void opendisplay_ble_stamp_activity(void) { }
 #if OD_TEST_NORDIC
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { ++pumps; }
@@ -334,7 +335,6 @@ void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
 void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
 void opendisplay_ble_health_served(void) { }
-void opendisplay_ble_stamp_activity(void) { }
 
 static void open_silabs_link(void)
 {
