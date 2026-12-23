@@ -55,9 +55,9 @@ void WakeActions::noteInput()
 
 bool WakeActions::notePolledActivity(bool linkActivity, bool dynamicChanged, bool advertisingRestartPending)
 {
-    // All dynamic data changes stamp the idle clock. Only input publishers and
-    // link activity can restore the idle wait after WAKE posts.
-    const bool stampIdleClock = linkActivity || dynamicChanged || advertisingRestartPending;
+    // A new sensor reading changes the dynamic data too, but is no use of the device. Only input
+    // publishers and link activity can restore the idle wait after WAKE posts.
+    const bool stampIdleClock = linkActivity || (dynamicChanged && s_inputPending) || advertisingRestartPending;
     if (stampIdleClock) noteActivity(linkActivity || s_inputPending);
     s_inputPending = false;
     return stampIdleClock;

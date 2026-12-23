@@ -413,3 +413,10 @@ endif()
 # is phase C work, and it should be tightened: leaving it permanently is how the imported half
 # of the tree stays permanently unowned.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-unused-function)
+
+# Hooks into ESP-IDF, explained in src/light_sleep.cpp. Same condition as OD_LIGHT_SLEEP there.
+if(CONFIG_PM_ENABLE AND CONFIG_FREERTOS_USE_TICKLESS_IDLE AND CONFIG_IDF_TARGET_ESP32S3)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=esp_timer_create,--wrap=esp_timer_start_once,--wrap=rtc_clk_cal"
+        "-Wl,--wrap=btdm_osi_funcs_register")
+endif()

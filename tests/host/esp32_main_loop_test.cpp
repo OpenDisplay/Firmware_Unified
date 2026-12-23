@@ -9,6 +9,7 @@
 #include "esp_heap_caps.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "light_sleep.h"
 #include "link_owner.h"
 #include "od_action.h"
 #include "od_action_app.h"
@@ -37,6 +38,8 @@
 #include "rtc_pcf8563.h"
 #include "session_guard.h"
 #include "touch_input.h"
+#include "usb_power.h"
+#include "wake_action.h"
 #include "wake_button.h"
 
 #include <cstdlib>
@@ -49,6 +52,7 @@ extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
 extern volatile bool buttonEventPending;
 extern struct od_config globalConfig;
+extern uint8_t dynamicreturndata[11];
 
 namespace {
 
@@ -88,8 +92,10 @@ bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
 unsigned advertisingSteps;  // stack calls a new payload still needs
+bool advertising = true;
 unsigned sessionAborts;
 bool bootScreenSkipped;
+od_ble_adv_pace_t pace;
 
 struct DeepSleep {};
 
@@ -314,6 +320,70 @@ void testHostAdmission(Admission timing, unsigned expectedRefreshes)
     CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
 }
 
+// Deep sleep switched off in the config: no request brings it, not even one with a length of its own.
+void testSleepSwitchedOff()
+{
+    setup();
+    globalConfig.power_option.deep_sleep_time_seconds = 0u;
+    enterDeepSleep(true, 0u);
+    enterDeepSleep(true, 90u);
+    CHECK(wakeTimerUs == 0u);
+}
+
+#if OD_LIGHT_SLEEP
+bool usbPower, bluetoothHung;
+uint32_t waited;
+unsigned sleepEnds;
+
+// On battery, no deep sleep in the config, nobody connected.
+void testLightSleep()
+{
+    setup();
+    globalConfig.power_option.deep_sleep_time_seconds = 0u;
+    woke_from_deep_sleep = advertising_timeout_active = false;
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL && waited == 20000u);
+    advertising = false;      // the radio refused the start
+    loop();
+    CHECK(waited == 1000u);
+    advertising = true;
+
+    now += wakeWindowMs;
+    loop();
+    CHECK(pace == OD_BLE_ADV_SLOW);
+
+    loop();                   // the WAKE refresh of that pass counts as activity
+    now += wakeWindowMs;
+    ++dynamicreturndata[7];   // a sensor
+    loop();
+    loop();
+    CHECK(pace == OD_BLE_ADV_SLOW);
+    ++dynamicreturndata[0];   // a button
+    WakeActions::noteInput();
+    loop();
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL);
+
+    usbPower = true;
+    waited = 0u;
+    loop();
+    CHECK(pace == OD_BLE_ADV_USB && waited == 0u);
+    usbPower = false;
+
+    sleepEnds = 0u;
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client) && sleepEnds != 0u && waited == 0u);
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL);
+    linkRelease(client);
+    client = {};
+
+    bluetoothHung = true;
+    expectSleep(1u);
+}
+#endif
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -330,6 +400,10 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
+    else if (std::strcmp(argv[1], "sleep_switched_off") == 0) testSleepSwitchedOff();
+#if OD_LIGHT_SLEEP
+    else if (std::strcmp(argv[1], "light_sleep") == 0) testLightSleep();
+#endif
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
 }
@@ -459,6 +533,7 @@ esp_err_t esp_sleep_enable_timer_wakeup(uint64_t delay)
 }
 void esp_deep_sleep_start() { throw DeepSleep{}; }
 void esp_restart() { std::abort(); }
+void reboot() { std::abort(); }
 size_t heap_caps_get_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_minimum_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_total_size(uint32_t) { return 0; }
@@ -476,6 +551,25 @@ void abortToKnownState(const char *, bool dropLink, LinkId owner)
     }
     ++sessionAborts;
 }
+
+#if OD_LIGHT_SLEEP
+bool lightSleepPossible() { return true; }
+bool lightSleepWait(uint32_t maxMs)
+{
+    if (usbPower) return false;
+    waited = maxMs;
+    now += maxMs;
+    return true;
+}
+void lightSleepEnd() { ++sleepEnds; }
+bool lightSleepBluetoothHung() { return bluetoothHung; }
+void usbPowerPoll() {}
+bool usbPowerPresent() { return usbPower; }
+esp_err_t gpio_hold_dis(gpio_num_t) { std::abort(); }
+esp_err_t gpio_hold_en(gpio_num_t) { std::abort(); }
+void gpio_deep_sleep_hold_en() { std::abort(); }
+void od_hal_gpio_config_output(uint8_t, bool) { std::abort(); }
+#endif
 
 // Services outside the wake path are inert for this fixture.
 void od_log_flush() {}
@@ -556,6 +650,8 @@ bool od_ble_service_advertising(bool allowed)
     --advertisingSteps;
     return true;
 }
+bool od_ble_advertising_active() { return advertising; }
+void od_ble_set_adv_pace(od_ble_adv_pace_t value) { pace = value; }
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }
 od_txq_status_t od_config_read_pump() { return OD_TXQ_OK; }

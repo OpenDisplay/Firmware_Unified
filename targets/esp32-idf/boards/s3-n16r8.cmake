@@ -2,7 +2,7 @@
 # Source of the mapping: ../../docs/TOOLCHAINS.md § "PlatformIO knob -> sdkconfig".
 set(OD_IDF_TARGET esp32s3)
 set(OD_PARTITION_CSV partitions/default_16MB.csv)
-set(OD_SDKCONFIG_FRAGMENTS sdkconfig.defaults.esp32s3 boards/s3-n16r8.sdkconfig)
+set(OD_SDKCONFIG_FRAGMENTS sdkconfig.defaults.esp32s3 boards/s3-n16r8.sdkconfig boards/_lightsleep.sdkconfig)
 
 # ARDUINO_USB_* have no IDF equivalent as defines -- USB-CDC-on-boot is a sdkconfig choice
 # (CONFIG_ESP_CONSOLE_USB_CDC), so it lives in the fragment, not here. Carrying the Arduino

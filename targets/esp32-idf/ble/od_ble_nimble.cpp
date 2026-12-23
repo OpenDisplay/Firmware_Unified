@@ -10,6 +10,7 @@
 
 #include "od_health_app.h"
 #include "../src/od_smp.h"
+#include "../src/light_sleep.h"
 #include "od_ble.h"
 
 #include <string.h>
@@ -246,12 +247,31 @@ bool od_ble_service_advertising(bool start_allowed);
 #define OD_ADV_BOOST_ITVL_MIN 0x0020u   /* 20 ms */
 #define OD_ADV_BOOST_ITVL_MAX 0x0030u   /* 30 ms */
 #define OD_ADV_BOOST_MS       3000u
+#define OD_ADV_SLOW_ITVL      0x0C80u   /* 2000 ms: see od_ble_set_adv_pace() */
 static uint32_t s_adv_boost_until_ms = 0;   /* 0 = no boost */
-static bool     s_adv_started_fast = false; /* interval of the advertising set now on air */
+static uint16_t s_adv_started_min = 0;      /* interval of the advertising set last started */
+static od_ble_adv_pace_t s_adv_pace = OD_BLE_ADV_NORMAL;
 
 static bool od_adv_boost_active(uint32_t now)
 {
     return s_adv_boost_until_ms != 0u && (int32_t)(s_adv_boost_until_ms - now) > 0;
+}
+
+static void od_adv_interval(uint16_t *min, uint16_t *max)
+{
+    if (od_adv_boost_active(od_hal_uptime_ms())) {
+        *min = OD_ADV_BOOST_ITVL_MIN;
+        *max = OD_ADV_BOOST_ITVL_MAX;
+    } else if (s_adv_pace == OD_BLE_ADV_USB ||
+               globalConfig.power_option.power_mode == OD_POWER_MODE_USB) {
+        *min = OD_ADV_USB_ITVL_MIN;
+        *max = OD_ADV_USB_ITVL_MAX;
+    } else if (s_adv_pace == OD_BLE_ADV_SLOW) {
+        *min = *max = OD_ADV_SLOW_ITVL;
+    } else {
+        *min = OD_ADV_IDLE_ITVL_MIN;
+        *max = OD_ADV_IDLE_ITVL_MAX;
+    }
 }
 
 /* Re-run stop/program/start with the current payload so a new interval takes effect. */
@@ -266,6 +286,7 @@ static void od_adv_reapply_interval(void)
 static void od_ble_note_adv_ended(void)
 {
     __atomic_store_n(&s_adv_ended_pending, (uint8_t)1, __ATOMIC_RELEASE);
+    lightSleepWake();
 }
 
 /* ------------------------------------------------------------------ GATT access */
@@ -428,6 +449,7 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
              * controller's view truthful; without it, it would still self-correct on the next
              * pass (its stop returns ALREADY, which is success) but would issue a pointless
              * stack call to get there. */
+            lightSleepLinkChanged(true);
             od_ble_note_adv_ended();
             if (s_conn_count < 0xFF) {
                 __atomic_fetch_add(&s_conn_count, (uint8_t)1, __ATOMIC_RELEASE);
@@ -465,6 +487,7 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
             ESP_LOGW(TAG, "[instr] GAP CONNECT status=%d link_exists=%d",
                      event->connect.status, (int)link_exists);
             if (link_exists) {
+                lightSleepLinkChanged(true);
                 od_ble_note_adv_ended();   /* the link consumed it -- see the status-0 case */
                 if (s_conn_count < 0xFF) {
                     __atomic_fetch_add(&s_conn_count, (uint8_t)1, __ATOMIC_RELEASE);
@@ -483,6 +506,7 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_DISCONNECT: {
+        lightSleepLinkChanged(false);
         od_smp_link_lost();
         /* OD-INSTRUMENTATION: pairs with the CONNECT line above so handles can be matched.
          * A DISCONNECT for a handle that never produced a CONNECT line is the signature of
@@ -729,10 +753,7 @@ static int od_ble_start_now(void)
     memset(&adv, 0, sizeof adv);
     adv.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    const bool fast = od_adv_boost_active(od_hal_uptime_ms());
-    const bool usb = globalConfig.power_option.power_mode == OD_POWER_MODE_USB;
-    adv.itvl_min = fast ? OD_ADV_BOOST_ITVL_MIN : usb ? OD_ADV_USB_ITVL_MIN : OD_ADV_IDLE_ITVL_MIN;
-    adv.itvl_max = fast ? OD_ADV_BOOST_ITVL_MAX : usb ? OD_ADV_USB_ITVL_MAX : OD_ADV_IDLE_ITVL_MAX;
+    od_adv_interval(&adv.itvl_min, &adv.itvl_max);
 
     struct od_ble_identity id;
     if (!od_ble_read_identity(&id)) {
@@ -743,7 +764,7 @@ static int od_ble_start_now(void)
     }
     int rc = ble_gap_adv_start(id.addr_type, NULL, BLE_HS_FOREVER, &adv, od_gap_event, NULL);
     if (rc == 0) {
-        s_adv_started_fast = fast;
+        s_adv_started_min = adv.itvl_min;
     }
     /* OD-INSTRUMENTATION: stamp EVERY start, with a sequence number, so the log shows whether
      * od_gap_event was the live callback before the connection in question formed -- the
@@ -770,15 +791,26 @@ extern "C" void od_adv_app_boost(void)
 {
     uint32_t until = od_hal_uptime_ms() + OD_ADV_BOOST_MS;
     s_adv_boost_until_ms = (until != 0u) ? until : 1u;
-    if (!s_adv_started_fast) {
+    if (s_adv_started_min != OD_ADV_BOOST_ITVL_MIN) {
         od_adv_reapply_interval();
     }
+}
+
+void od_ble_set_adv_pace(od_ble_adv_pace_t pace)
+{
+    s_adv_pace = pace;
+}
+
+bool od_ble_advertising_fast(void)
+{
+    return s_adv_started_min == OD_ADV_BOOST_ITVL_MIN && s_adv.active;
 }
 
 /* ------------------------------------------------------------------ host lifecycle */
 
 static void od_on_sync(void)
 {
+    lightSleepBtResets(false);
     ble_hs_util_ensure_addr(0);
     uint8_t own_addr_type = 0;
     if (ble_hs_id_infer_auto(0, &own_addr_type) != 0) {
@@ -798,6 +830,7 @@ static void od_on_reset(int reason)
 {
     ESP_LOGW(TAG, "NimBLE host reset, reason %d", reason);
     __atomic_store_n(&s_adv_reset_pending, (uint8_t)1, __ATOMIC_RELEASE);
+    lightSleepBtResets(true);
 }
 
 static void od_host_task(void *param)
@@ -819,7 +852,10 @@ bool od_ble_init(const char *device_name)
         s_name[sizeof(s_name) - 1] = '\0';
     }
 
-    if (nimble_port_init() != ESP_OK) {
+    lightSleepBtStarting();
+    const esp_err_t up = nimble_port_init();
+    lightSleepBtStarted();
+    if (up != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init failed");
         return false;
     }
@@ -1141,9 +1177,10 @@ bool od_ble_service_advertising(bool start_allowed)
     } else if (s_adv_boost_until_ms != 0u && !od_adv_boost_active(od_hal_uptime_ms())) {
         s_adv_boost_until_ms = 0;
     }
-    if (s_adv_started_fast && s_adv_boost_until_ms == 0u) {
+    uint16_t itvl_min, itvl_max;
+    od_adv_interval(&itvl_min, &itvl_max);
+    if (s_adv_started_min != itvl_min) {
         od_adv_reapply_interval();
-        if (!s_adv.active) s_adv_started_fast = false;
     }
 
     /* After an error only the new start below makes calls, unless the display is told to stop. */
@@ -1235,6 +1272,7 @@ bool od_ble_deinit(void)
      * This replaces a bare ble_gap_adv_stop(). The difference is not the stack call, it is
      * that INTENT is withdrawn first: a stop without that could be undone by the controller's
      * next reconciliation, which is exactly the "stop does not mean stop" defect F4 names. */
+    lightSleepBtStopping();
     od_ble_stop_advertising();
     /* nimble_port_stop() unblocks nimble_port_run() in the host task; nimble_port_deinit()
      * then tears the host down AND disables/releases the controller, which is the half that
