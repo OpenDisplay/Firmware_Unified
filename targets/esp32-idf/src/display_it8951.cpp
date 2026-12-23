@@ -903,7 +903,7 @@ extern "C" void od_it8951_set_panel(int mosi, int miso, int sclk, int cs_pin,
         od_it8951_sleep();
         od_it8951_mark_hw_deinitialized();
         s_failed = true;
-        od_log_warn("it8951: out-of-range GPIO in panel wiring");
+        od_log_warn("it8951: unusable GPIO in panel wiring");
         return;
     }
     s_mosi = mosi;
