@@ -340,7 +340,7 @@ driver and parameterises it**, which is what a board-id switch did before:
 | 11 | reserved | 0; a longer body is accepted, the tail reserved |
 
 SCLK, MOSI, CS, BUSY (HRDY) and RST stay in 0x20. If a board without a power latch names supply pins
-in 0x01 (`pwr_pin_2` or `pwr_pin_3` is neither 0 nor 0xFF), the driver leaves `en_pin` and
+in 0x01 (`pwr_pin_2` or `pwr_pin_3` is a pin of the chip and not 0), the driver leaves `en_pin` and
 `ite_en_pin` alone. The firmware drives the pins of the board high and keeps them so until deep
 sleep, because they may supply more than the panel: on the Seeed EE03, pin 43 also supplies the
 temperature sensor. ESP32 reads 0xB3 through

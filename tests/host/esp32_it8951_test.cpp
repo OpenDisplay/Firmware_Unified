@@ -115,6 +115,7 @@ static void test_board_supply_pins(void)
         {0, 43, 0xFE, true},                             /* Seeed EE03 */
         {0, 0, 0, false},                                /* reTerminal E1003 */
         {0, 0xFF, 0xFF, false},
+        {0, 0, 0xFE, false},                             /* no usable pin */
         {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, false},      /* M5Paper */
         {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, false},
     };
