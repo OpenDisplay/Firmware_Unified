@@ -98,11 +98,6 @@ static bool pinsTaken(void)
     return false;
 }
 
-bool usbPowerKnown(void)
-{
-    return !pinsTaken();
-}
-
 void usbPowerPoll(void)
 {
     if (!lightSleepPossible() || pinsTaken()) {

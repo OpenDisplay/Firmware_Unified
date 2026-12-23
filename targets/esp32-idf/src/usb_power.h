@@ -9,7 +9,11 @@
 
 // Loop task only.
 void usbPowerPoll(void);
+#if CONFIG_ESP_CONSOLE_USB_CDC
+static inline bool usbPowerKnown(void) { return false; }   // not for sure: some chargers leave the data lines open
+#else
 bool usbPowerKnown(void);         // whether this board can tell
+#endif
 bool usbPowerPresent(void);
 void usbPowerArmWake(bool arm);   // let a plug end light sleep
 
