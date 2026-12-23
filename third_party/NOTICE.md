@@ -87,6 +87,12 @@ font/`Print`/`PROGMEM` surface (`pgm_read_*`, `memcpy_P`, `ledcAttach`, `TwoWire
 that a vendored library's Arduino dependency does not end with the application port. `compat/`
 was deleted on 2026-08-16; what FastEPD needs lives in `targets/esp32-idf/vendor/fastepd/`.
 
+### `bbepBackupPlane()` copies half the buffer — OD-PATCH applied
+
+Upstream copies `native_width/2` bytes per line to `pPrevious`, which is the second half of a buffer
+of that size, and writes past its end in 1-bpp and 2-bpp mode. Here it copies `native_width/4`. Drop
+the patch when upstream has the same size.
+
 ---
 
 ## Group5

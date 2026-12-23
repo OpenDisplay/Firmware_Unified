@@ -2920,6 +2920,16 @@ target_include_directories(od_esp32_ble_security_test PRIVATE
 target_link_libraries(od_esp32_ble_security_test PRIVATE Threads::Threads)
 add_test(NAME esp32_ble_security COMMAND od_esp32_ble_security_test)
 
+# bbepBackupPlane() is tested as it stands in the library, whose other functions are faked.
+set(fastepd_library ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/FastEPD/src/FastEPD.inl)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${fastepd_library})
+file(READ ${fastepd_library} fastepd_library_source)
+string(REGEX MATCH "void bbepBackupPlane[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+    fastepd_backup "${fastepd_library_source}")
+if(NOT fastepd_backup)
+    message(FATAL_ERROR "esp32_fastepd could not extract bbepBackupPlane() from ${fastepd_library}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fastepd_backup.inc CONTENT "${fastepd_backup}\n")
 add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     fake_fastepd/fake_fastepd.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/display_fastepd.cpp
@@ -2928,6 +2938,7 @@ add_executable(od_esp32_fastepd_test esp32_fastepd_test.cpp
     ../../targets/esp32-idf/src/display_it8951.cpp
     od_log_test_stub.c)
 target_include_directories(od_esp32_fastepd_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/fake_fastepd
     ${CMAKE_CURRENT_LIST_DIR}/fake_esp32
     ../../third_party/FastEPD/src
