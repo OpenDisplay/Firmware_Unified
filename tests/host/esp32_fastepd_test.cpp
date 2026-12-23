@@ -453,7 +453,7 @@ static void test_setup()
     worker(nullptr);
     fake_esp32_spi_observe = nullptr;
     CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && rows == 2);
-    CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 1);
+    CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 0);
     CHECK(fake_esp32_pin_level(12) == 0 && fake_esp32_pin_level(5) == 0);
     fake_esp32_spi_observe = observe_display_command;
     fake_esp32_delay_hook = release_stuck;
@@ -464,7 +464,7 @@ static void test_setup()
         worker(nullptr);
         CHECK(native_setup_poll() == NATIVE_SETUP_FAILED && waits < 5000);
         CHECK(display_words == (reject_prefix ? 1u : 10u));
-        CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 1);
+        CHECK(fake_it8951_refreshes == 0 && fake_esp32_pin_level(10) == 0);
         CHECK(fake_esp32_pin_level(12) == 0 && fake_esp32_pin_level(5) == 0);
         fake_esp32_input_level = 1;
         fake_esp32_spi_rx_result = ESP_OK;

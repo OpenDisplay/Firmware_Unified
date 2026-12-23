@@ -352,6 +352,7 @@ static void pin_out(int8_t pin, int level)
         return;
     }
     gpio_reset_pin((gpio_num_t)pin);
+    gpio_set_pull_mode((gpio_num_t)pin, GPIO_FLOATING);   /* the reset switches a pull-up on */
     gpio_set_direction((gpio_num_t)pin, GPIO_MODE_OUTPUT);
     gpio_set_level((gpio_num_t)pin, level);
 }
@@ -426,13 +427,19 @@ static bool ensure_row(void)
            grow(&s_cal, &s_cal_cap, gray_pitch());
 }
 
-/* After a failed init nothing else switches the supplies off: power_down() needs a ready
- * controller, and the callers only mark the hardware uninitialised. */
+/* A controller without its supply draws current through the lines that are still high: 23 mA on the
+ * reTerminal E1003. After a failed init nothing else switches the supplies off: power_down() needs a
+ * ready controller, and the callers only mark the hardware uninitialised. */
 static void supplies_off(void)
 {
+    const bool switched = s_en >= 0 || s_ite_en >= 0;
+
     pin_level(s_en, 0);
     pin_level(s_ite_en, 0);
-    pin_level(s_cs, 1);
+    pin_level(s_cs, switched ? 0 : 1);
+    if (switched) {
+        pin_level(s_rst, 0);
+    }
 }
 
 static bool hw_ready(void)
@@ -979,8 +986,7 @@ static void power_down(void)
     stream_close();
     set_running(false);
     write_cmd(CMD_SLEEP);
-    pin_level(s_en, 0);
-    pin_level(s_ite_en, 0);
+    supplies_off();
     s_hw_ready = false;
     s_state_valid = false;
 }
