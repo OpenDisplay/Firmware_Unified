@@ -597,6 +597,7 @@ class TestDisplaySize(unittest.TestCase):
                 continue
             with self.subTest(display=did):
                 size = d["display"].get("active_width_mm", 0), d["display"].get("active_height_mm", 0)
+                self.assertGreater(min(size), 0, f"{d['name']}: {size} mm")
                 want = self.INCHES.get(did)
                 if want is None:
                     named = re.search(r'([\d.]+)[^"\d]*"', d["name"])
