@@ -437,6 +437,7 @@ static unsigned s_refreshes, s_raw_sleeps, s_claim_refreshes;
 static uint32_t s_now_ms;
 
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
+#endif
 int od_hal_spi_open(const od_hal_spi_pins_t *pins) { (void)pins; return OD_HAL_SPI_OK; }
 void od_hal_spi_close(void) { }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
@@ -460,6 +461,7 @@ int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx
     return OD_HAL_SPI_OK;
 }
 void od_hal_delay_us(uint32_t us) { (void)us; }
+#if OD_TEST_NORDIC
 void od_msleep(int32_t ms)
 {
     (void)ms;
@@ -857,7 +859,7 @@ static void test_list_digests(od_reply_t rp, const od_hal_spi_pins_t *pins)
 }
 
 #if !OD_TEST_NORDIC
-static void test_nor_config_selection(void)
+static void test_nor_config_selection(od_reply_t rp)
 {
     s_cfg = (struct od_config){
         .loaded = true,
@@ -870,9 +872,33 @@ static void test_nor_config_selection(void)
         },
     };
 
-    CASE("BG22 raw store mount and whole-part erase use the lowest NOR instance");
+    CASE("BG22 raw store mount uses the lowest NOR instance");
     od_flash_store_mount(&s_cfg);
     CHECK(od_store_status()->mounted && s_nor_cs == 0x21u);
+
+    CASE("BG22 NOR sleeps after the mount and is awake between the hooks");
+    od_store_slot_t slot;
+    CHECK(!s_awake && !od_store_slot(0u, &slot));
+    od_flash_store_wake();
+    CHECK(s_awake && od_store_slot(0u, &slot) && slot.state == OD_SLOT_FREE);
+    od_flash_store_sleep();
+    CHECK(!s_awake);
+
+    CASE("BG22 LIST and ERASE refused during a stored upload leave the NOR awake for it");
+    const uint8_t frame[] = { 0xA5u, 0x27u }, erase_all = 0xFFu;
+    od_flash_store_wake();
+    CHECK(od_store_begin(0u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    EXPECT(od_cmd_app_flash_list, od_span_make(NULL, 0u), OD_CMD_NACK, 0xFF, 0x48);
+    EXPECT(od_cmd_app_flash_erase, od_span_make(&erase_all, 1u), OD_CMD_NACK, 0xFF, 0x49);
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    od_flash_store_sleep();
+
+    CASE("BG22 NOR without a mounted store is not woken");
+    od_imgstore_unmount();
+    od_flash_store_wake();
+    CHECK(!s_awake);
+
+    CASE("BG22 whole-part erase uses the lowest NOR instance");
     s_nor_cs = 0u;
     CHECK(opendisplay_ble_erase_images());
     CHECK(s_nor_cs == 0x21u);
@@ -1792,7 +1818,7 @@ int main(int argc, char **argv)
     test_action_wiring(rp);
 #endif
 #if !OD_TEST_NORDIC
-    test_nor_config_selection();
+    test_nor_config_selection(rp);
 #endif
 #if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
     CASE("production module honors the qualified mark across mounts");

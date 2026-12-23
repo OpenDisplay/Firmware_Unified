@@ -176,6 +176,30 @@ void od_epd_shim_raw_busy(uint32_t timeout_ms, uint16_t *elapsed_ms_out, bool *s
 }
 bool od_epd_shim_raw_reset(uint8_t hold_ms) { (void)hold_ms; return false; }
 
+/* ---- NOR power state ---- */
+
+static bool s_nor_open, s_nor_awake;
+static unsigned s_nor_missed;       /* store accesses that found the chip asleep or the bus closed */
+
+int od_hal_spi_open(const od_hal_spi_pins_t *pins)
+{
+    check(pins->cs == s_cfg.flash_configs[0].cs_pin, "the hooks open the configured NOR");
+    s_nor_open = true;
+    return OD_HAL_SPI_OK;
+}
+void od_hal_spi_close(void) { s_nor_open = false; }
+int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
+{
+    (void)rx;
+    check(s_nor_open && tx_len == 1u && rx_len == 0u && (*tx == 0xABu || *tx == 0xB9u),
+          "the hooks send only release and power-down");
+    s_nor_awake = *tx == 0xABu;
+    return OD_HAL_SPI_OK;
+}
+void od_hal_delay_us(uint32_t us) { (void)us; }
+
+static void nor_access(void) { s_nor_missed += !s_nor_open || !s_nor_awake; }
+
 /* ---- image store fake ---- */
 
 static uint8_t s_stored[MAX_STREAM];
@@ -190,6 +214,7 @@ static unsigned s_erase_part_calls;
 
 uint8_t od_imgstore_playable(od_mut_span_t mask)
 {
+    nor_access();
     ++s_store_lookups;
     mask.p[0] = s_slot.state == OD_SLOT_VALID ? (uint8_t)(1u << s_slot_index) : 0u;
     return 6u;
@@ -197,6 +222,7 @@ uint8_t od_imgstore_playable(od_mut_span_t mask)
 
 bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 {
+    nor_access();
     ++s_store_lookups;
     if (index != s_slot_index && !(s_slot1_valid && index == 1u)) {
         return false;
@@ -206,6 +232,7 @@ bool od_imgstore_slot(uint8_t index, od_imgstore_slot_t *out)
 }
 bool od_imgstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
 {
+    nor_access();
     if ((index != s_slot_index && !(s_slot1_valid && index == 1u)) ||
         offset > s_slot.payload_len || len > s_slot.payload_len - offset) {
         return false;
@@ -229,9 +256,21 @@ const od_imgstore_info_t *od_imgstore_status(void)
     return &info;
 }
 
+/* As the raw store: a mounted chip is awake on an open bus. */
+bool od_imgstore_mount(const od_hal_spi_pins_t *pins, uint32_t identity_crc,
+                       uint32_t slot_payload_max)
+{
+    (void)identity_crc;
+    (void)slot_payload_max;
+    s_nor_awake = true;
+    return od_hal_spi_open(pins) == OD_HAL_SPI_OK;
+}
+void od_imgstore_unmount(void) { check(false, "the mount succeeds"); }
+
 bool od_imgstore_storing(void) { return s_upload_active; }
 bool od_imgstore_erase(uint8_t index)
 {
+    nor_access();
     if (index != s_slot_index) {
         return false;
     }
@@ -255,6 +294,7 @@ bool od_imgstore_erase_part(const od_hal_spi_pins_t *pins)
 bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
                        uint8_t passes, uint32_t payload_len)
 {
+    nor_access();
     s_upload_len = 0u;
     s_upload_index = index;
     s_upload_active = (index == 1u || index == s_slot_index) && w == s_slot.width && h == s_slot.height
@@ -265,6 +305,7 @@ bool od_imgstore_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
 
 bool od_imgstore_write(const uint8_t *data, uint32_t len)
 {
+    nor_access();
     if (!s_upload_active || len > sizeof s_upload - s_upload_len) {
         return false;
     }
@@ -276,6 +317,7 @@ bool od_imgstore_write(const uint8_t *data, uint32_t len)
 bool od_imgstore_finish(uint32_t *digest_out)
 {
     (void)digest_out;
+    nor_access();
     const bool complete = s_upload_active && s_upload_len == s_slot.payload_len;
     s_upload_active = false;
     if (complete && s_upload_index == s_slot_index) {
@@ -287,7 +329,11 @@ bool od_imgstore_finish(uint32_t *digest_out)
     return complete;
 }
 
-void od_imgstore_abort(void) { s_upload_active = false; }
+void od_imgstore_abort(void)
+{
+    nor_access();
+    s_upload_active = false;
+}
 
 /* ---- the scenario ---- */
 
@@ -528,6 +574,78 @@ static void test_slot_draw_preserves_preload(void)
     check(od_xfer_app_refresh(0u, &complete) && complete, "upload commits slot 1");
     check(s_begin_calls == 1u && s_finish_calls == 1u &&
           memcmp(s_upload, s_stored, s_slot.payload_len) == 0, "upload bypasses the panel");
+}
+
+static bool nor_asleep(void) { return !s_nor_awake && !s_nor_open; }
+
+/* The NOR draws standby current while it is awake, so it sleeps between any two uses. */
+static void test_nor_sleeps_between_uses(void)
+{
+    const uint8_t effects[] = {
+        OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_PREV, OD_ACTION_EFF_DISPLAY_SHUFFLE
+    };
+    od_color_geometry_t g;
+    od_tx_reservation_t reservation;
+    const od_reply_t owner = { .origin = OD_ORIGIN_LAN_PLAIN };
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(owner, &reservation, 0u, false);
+    const uint8_t slot = 0u;
+    bool stored = false;
+
+    set_panel(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    s_cfg.flash_config_count = 1u;
+    s_cfg.flash_configs[0] = (struct FlashConfig){
+        .flash_ic_type = OD_FLASH_IC_AUTO, .flags = OD_FLASH_FLAG_ENABLED, .cs_pin = 7u,
+    };
+    (void)store_frame(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    check(od_color_display_geometry(&s_cfg.displays[0], OD_COLOR_SCHEME_MONO, &g) == OD_COLOR_OK,
+          "panel geometry");
+    s_nor_missed = 0u;
+
+    od_flash_store_mount(&s_cfg);
+    check(nor_asleep(), "the NOR sleeps after the mount");
+
+    check(od_display_from_slot_arm(0u) && nor_asleep(), "the NOR sleeps while a draw is queued");
+    opendisplay_display_service();
+    check(s_finish_calls == 1u && nor_asleep(), "the NOR sleeps after a slot draw");
+    s_fail_payload = true;
+    draw_slot0();
+    s_fail_payload = false;
+    check(s_finish_calls == 1u && nor_asleep(), "the NOR sleeps after a failed slot draw");
+
+    check(!od_xfer_app_begin_store(3u, &g, false) && nor_asleep(),
+          "the NOR sleeps after a refused upload");
+    check(od_xfer_app_begin_store(1u, &g, false) && !nor_asleep(), "an upload keeps the NOR awake");
+    check(od_xfer_app_write(0u, od_span_make(s_stored, g.total_bytes)) == g.total_bytes &&
+          od_xfer_app_refresh(0u, &stored) && stored && nor_asleep(),
+          "the NOR sleeps after a stored upload");
+    check(od_xfer_app_begin_store(1u, &g, false), "open another upload");
+    od_xfer_app_abort(OD_XFER_ABORT_RESET);
+    check(!od_store_storing() && nor_asleep(), "the NOR sleeps after an aborted upload");
+    check(od_display_from_slot_arm(0u) && od_xfer_app_begin_store(1u, &g, false),
+          "an upload starts while a draw is queued");
+    opendisplay_display_service();
+    check(!nor_asleep() && s_finish_calls == 1u, "the dropped draw leaves the NOR to the upload");
+    od_xfer_app_abort(OD_XFER_ABORT_RESET);
+
+    od_slideshow_reset();
+    s_slot1_valid = true;
+    od_slideshow_note_slot(1u);
+    for (unsigned i = 0u; i < sizeof effects; ++i) {
+        check(od_slideshow_step(effects[i]) && nor_asleep(), "the NOR sleeps after a slideshow step");
+        opendisplay_display_service();
+        check(nor_asleep(), "the NOR sleeps after a slideshow draw");
+    }
+    s_slot1_valid = false;
+
+    check(od_txq_reserve(2u, &reservation) == OD_TXQ_OK, "reserve LIST and ERASE replies");
+    check(od_cmd_app_flash_list(&ctx, od_span_make(NULL, 0u)) == OD_CMD_OK && nor_asleep(),
+          "the NOR sleeps after LIST");
+    check(od_cmd_app_flash_erase(&ctx, od_span_make(&slot, 1u)) == OD_CMD_OK && nor_asleep(),
+          "the NOR sleeps after ERASE");
+    (void)od_txq_process();
+
+    check(s_nor_missed == 0u, "every store access finds the NOR awake");
+    od_action_app_invalidate(true);
 }
 
 static void send_slot_command(uint8_t opcode, uint8_t slot)
@@ -1055,6 +1173,7 @@ int main(void)
     test_single_plane_slot_draw_unchanged();
     test_slot_draw_leaves_display_idle();
     test_slot_draw_preserves_preload();
+    test_nor_sleeps_between_uses();
     test_slot_draw_waits_for_display_reply();
     test_action_draw_requests_wake();
     test_slideshow_refresh();
