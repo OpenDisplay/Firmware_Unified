@@ -471,17 +471,32 @@ void odLanReserveRxBuffer(void) {
     }
 }
 
-// Build the shared server config once (RNG + PSK + one ECDHE-PSK ciphersuite).
+static void tlsFreeConfig(void) {
+    if (!tlsInited) return;
+    mbedtls_ssl_config_free(&tlsConf);
+    mbedtls_ctr_drbg_free(&tlsDrbg);
+    mbedtls_entropy_free(&tlsEntropy);
+    tlsInited = false;
+}
+
+// Build the shared server config (RNG + PSK + one ECDHE-PSK ciphersuite), once per display key.
+// Derived for every client, because the key can be replaced over BLE while the listener stays up:
+// from then on the old one must not open a session, and the new one must.
 static bool tlsEnsureConfig(void) {
     // Late fallback: encryption can be turned on by a runtime config write, long after
     // the boot-time reservation window has passed. Try anyway -- it may fail on a churned
     // heap, but the log then says so instead of leaving it silently unreserved.
     od_tls_reserve_records();
-    if (tlsInited) return true;
-    if (!od_sec2_k_lan(tlsPsk)) {
+    uint8_t psk[sizeof(tlsPsk)];
+    if (!od_sec2_k_lan(psk)) {
         od_log_error("TLS PSK derivation failed (device not claimed)");
         return false;
     }
+    if (tlsInited && memcmp(psk, tlsPsk, sizeof(psk)) == 0) return true;
+    // mbedTLS refuses a second PSK on the same config. No session uses it here: the last one was
+    // closed before this client was let in.
+    tlsFreeConfig();
+    memcpy(tlsPsk, psk, sizeof(psk));
     mbedtls_ssl_config_init(&tlsConf);
     mbedtls_ctr_drbg_init(&tlsDrbg);
     mbedtls_entropy_init(&tlsEntropy);
@@ -1859,12 +1874,7 @@ void opendisplay_lan_teardown(void) {
     // goodbye packet is sent and clients keep a cached record pointing at a device
     // that is rebooting -- they retry the port through the whole restart.
     odMdnsStop();
-    if (tlsInited) {
-        mbedtls_ssl_config_free(&tlsConf);
-        mbedtls_ctr_drbg_free(&tlsDrbg);
-        mbedtls_entropy_free(&tlsEntropy);
-        tlsInited = false;
-    }
+    tlsFreeConfig();
     odWifiStop();
     od_log_info("LAN/WiFi torn down");
 }
