@@ -563,7 +563,8 @@ static void update_msd_payload(void)
 
 	/* Mirror the reference updatemsdata() ordering: refresh the sensor
 	 * dynamic slots, then the battery source (BQ27220-preferred, else SAADC),
-	 * before packing the frame. All three are TTL-cached (30 s). */
+	 * before packing the frame. All three are TTL-cached (30 s). The nPM1300 is read in
+	 * opendisplay_ble_process(): this function also runs in the NFC interrupt. */
 	od_sensor_sht40_poll(opendisplay_get_global_config(), k_uptime_get_32());
 	od_sensor_bq27220_poll(opendisplay_get_global_config(), k_uptime_get_32());
 	battery_voltage_10mv = opendisplay_battery_get_10mv();
