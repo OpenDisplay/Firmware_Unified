@@ -73,6 +73,7 @@ Admission admission = Admission::None;
 LinkId client = {};
 bool connectEvent;
 uint32_t now = setupMs;
+uint8_t powerMode = OD_POWER_MODE_BATTERY;
 bool lowVoltage;
 unsigned batterySamples;
 int pendingSlot = -1;
@@ -140,6 +141,40 @@ void testWakeRefresh()
     CHECK(refreshes == 1u && advertising_timeout_active);
     expectSleep(regularSleepSeconds);
     CHECK(refreshes == 2u && pendingSlot == -1 && lowBatteryScreens == 0u);
+}
+
+// A display with a solar cell sleeps like one on battery, after a wake and after a client.
+void testSolarSleep(bool afterClient)
+{
+    powerMode = OD_POWER_MODE_SOLAR;
+    setup();
+    loop();
+    if (afterClient) {
+        admitClient();
+        loop();
+        linkRelease(client);
+        client = {};
+        loop();
+        now += wakeWindowMs;
+    } else {
+        expireWindow();
+        loop();
+    }
+    expectSleep(regularSleepSeconds);
+}
+
+void testUsbStaysAwake()
+{
+    powerMode = OD_POWER_MODE_USB;
+    setup();
+    loop();
+    expireWindow();
+    for (unsigned i = 0u; i < 5u; ++i) {
+        loop();
+        now += wakeWindowMs;
+    }
+    enterDeepSleep(true, 0u);
+    CHECK(wakeTimerUs == 0u && advertisingStops == 0u);
 }
 
 void testPressInLastRefresh()
@@ -321,6 +356,9 @@ int main(int argc, char **argv)
     if (argc != 2) return 1;
     CASE(argv[1]);
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
+    else if (std::strcmp(argv[1], "solar") == 0) testSolarSleep(false);
+    else if (std::strcmp(argv[1], "solar_after_client") == 0) testSolarSleep(true);
+    else if (std::strcmp(argv[1], "usb") == 0) testUsbStaysAwake();
     else if (std::strcmp(argv[1], "press_in_refresh") == 0) testPressInLastRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
@@ -382,7 +420,8 @@ void displayServicePendingSlot()
 {
     if (pendingSlot < 0) return;
 
-    CHECK(batterySamples == 3u);  // The expiry sample precedes either slot refresh.
+    // The expiry sample precedes either slot refresh.
+    CHECK(batterySamples == (powerMode == OD_POWER_MODE_BATTERY ? 3u : 0u));
     CHECK(pendingSlot == static_cast<int>(refreshes + 1u));
     CHECK(advertisingSteps == 0u);  // What was published before the draw is on the air.
     pendingSlot = -1;
@@ -426,7 +465,7 @@ uint32_t od_cfg_read(const od_cfg_entry_t *entry, uint16_t offset, uint8_t *out,
 }
 void full_config_init()
 {
-    globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
+    globalConfig.power_option.power_mode = powerMode;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
     globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
     globalConfig.power_option.sleep_timeout_ms = wakeWindowMs;

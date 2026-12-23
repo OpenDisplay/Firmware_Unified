@@ -35,7 +35,8 @@ od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *, const uint8_t *p, uint16_t n)
 }
 od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *, const uint8_t *p, uint16_t n)
 {
-    assert(n == 3 && p[0] == RESP_NACK && p[1] == RESP_DEEP_SLEEP && p[2] == OD_SEC_ERR_BUSY);
+    assert(n >= 3 && p[0] == RESP_NACK && p[1] == RESP_DEEP_SLEEP);
+    assert(p[2] == (held ? OD_SEC_ERR_BUSY : OD_ERR_DEEP_SLEEP_NOT_BATTERY));
     ++refusals;
     return OD_TXQ_OK;
 }
@@ -58,4 +59,11 @@ int main()
     req[3] = 0;
     assert(handleDeepSleepCommand(nullptr, req, sizeof req) == OD_CMD_OK);
     assert(acks == 1 && sleeps == 2 && cycle == 120);
+
+    globalConfig.power_option.power_mode = OD_POWER_MODE_SOLAR;
+    assert(handleDeepSleepCommand(nullptr, req, 2) == OD_CMD_OK);
+    assert(sleeps == 3 && refusals == 4);
+    globalConfig.power_option.power_mode = OD_POWER_MODE_USB;
+    assert(handleDeepSleepCommand(nullptr, req, 2) == OD_CMD_NACK);
+    assert(sleeps == 3 && refusals == 5);
 }

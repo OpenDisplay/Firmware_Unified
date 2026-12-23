@@ -804,7 +804,7 @@ od_cmd_result_t handleDeepSleepCommand(const od_cmd_ctx_t *ctx, const uint8_t* p
     if (payloadLen == 1) {
         od_log_warn("Malformed 0x%04X payload length 1 -- ignoring", CMD_DEEP_SLEEP);
     }
-    if (globalConfig.power_option.power_mode != 1) {
+    if (!deepSleepPowerMode(globalConfig.power_option.power_mode)) {
         od_log_warn("Device not battery powered - 0x%04X rejected", CMD_DEEP_SLEEP);
         return deepSleepNack(ctx, OD_ERR_DEEP_SLEEP_NOT_BATTERY);
     }
@@ -910,7 +910,7 @@ od_cmd_result_t handlePowerOffCommand(const od_cmd_ctx_t *ctx, const uint8_t* pa
     //      FIRST, then propagate the header and implement here.
     //   2. enterDeepSleep(true, 0) currently means "use the configured duration", NOT
     //      "no timer" — a genuinely timer-less deep-sleep entry path must be added.
-    //   3. Mains-powered targets (power_option.power_mode != 1) must STILL NACK — never
+    //   3. Mains-powered targets (deepSleepPowerMode() false) must STILL NACK — never
     //      sleep a device that cannot self-repower.
     // Until that lands: capability-gated NACK. Scope: OD_ERR_POWER_OFF_* only — do NOT
     // conflate with 0x53 deep sleep (a device that refuses 0x52 may still accept 0x53).
