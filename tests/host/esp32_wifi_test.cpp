@@ -84,10 +84,16 @@ static wifi_ap_record_t air[3];
 static size_t air_n, own_ap, heard;
 static int limit_dbm;        // 0 = not armed
 static bool scanning;
+static bool visitor;         // a client connects while the next scan runs
 static unsigned looks;
 static uint64_t rtc_us;
 [[maybe_unused]] static uint64_t esp_rtc_get_time_us() { return rtc_us; }
-static esp_err_t esp_wifi_set_rssi_threshold(int32_t dbm) { limit_dbm = dbm; return ESP_OK; }
+static esp_err_t esp_wifi_set_rssi_threshold(int32_t dbm)
+{
+    CHECK(dbm >= -100 && dbm <= 10);
+    limit_dbm = dbm;
+    return ESP_OK;
+}
 [[maybe_unused]] static esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *scan, bool block)
 {
     if (station != JOINED) return ESP_ERR_WIFI_STATE;
@@ -315,6 +321,12 @@ static void hours(double h)
         }
         handleWiFiServer();
         if (scanning) {
+            if (visitor) {
+                visitor = false;
+                client_waits = true;
+                handleWiFiServer();
+                CHECK(client);
+            }
             scanning = false;
             heard = 0u;
             on_wifi(nullptr, WIFI_EVENT, WIFI_EVENT_SCAN_DONE, nullptr);
@@ -488,12 +500,20 @@ int main(void)
     on_weak_link();
     hours(0.1);
     CHECK(looks == 1u);
-    hears(-84, -60);
+    hears(-85, -60);
     hours(0.2);
     CHECK(station == JOINED && looks == 1u);
-    hears(-88, -60);
+    hears(-86, -60);
     hours(0.1);
     CHECK(station == JOINING && looks == 2u);
+
+    CASE("a signal below the lowest threshold is looked at once an hour too");
+    hears(-101);
+    on_weak_link();
+    hours(0.9);
+    CHECK(station == JOINED && looks == 1u);
+    hours(23.0);
+    CHECK(station == JOINED && looks == 24u);
 
     CASE("the hour goes on in deep sleep");
     hears(-78);
@@ -524,6 +544,19 @@ int main(void)
     disconnectWiFiServer();
     hours(0.1);
     CHECK(station == JOINING && looks == 1u);
+
+    CASE("after a client that connected during a look, the display looks again before it moves");
+    for (const int later : { -60, -78 }) {
+        hears(-78, -60);
+        on_weak_link();
+        visitor = true;
+        hours(5.0);
+        CHECK(station == JOINED && client && looks == 1u);
+        hears(later, -60);
+        disconnectWiFiServer();
+        hours(0.1);
+        CHECK(looks == 2u && station == (later == -60 ? JOINED : JOINING));
+    }
     hears(-50);
 
     CASE("a new display key replaces the old one on the network at once");
