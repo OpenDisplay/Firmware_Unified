@@ -339,7 +339,10 @@ driver and parameterises it**, which is what a board-id switch did before:
 | 10 | ite_en_pin | IT8951 controller enable, 0xFF none |
 | 11 | reserved | 0; a longer body is accepted, the tail reserved |
 
-SCLK, MOSI, CS, BUSY (HRDY) and RST stay in 0x20. ESP32 reads it through
+SCLK, MOSI, CS, BUSY (HRDY) and RST stay in 0x20. A board that switches these supplies with other
+pins names them in 0x01: `pwr_pin_2` goes before `en_pin` and `pwr_pin_3` before `ite_en_pin`,
+unless it is 0 or 0xFF or the board has a power latch (the Seeed EE03: 43 and 0xFE, no controller
+enable). ESP32 reads it through
 `targets/esp32-idf/src/od_controller_esp.cpp`; a FastEPD build drives class 1 and 2, every other
 build treats them as undrivable (NEEDS_MIGRATION).
 

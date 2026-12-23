@@ -96,6 +96,42 @@ static void test_configured_pin_range()
     }
 }
 
+/* 0xB3 is the same on every board that can carry the panel. The supply pins that the board names in
+ * 0x01 go before it, unless a power latch uses these two fields. */
+static void test_board_supply_pins(void)
+{
+    auto &sys = globalConfig.system_config;
+    const struct {
+        uint8_t flags, pwr_pin_2, pwr_pin_3;
+        int en, ite_en;
+    } boards[] = {
+        {0, 43, 0xFE, 43, -1},                              /* Seeed EE03 */
+        {0, 0, 0, EN, ITE_EN},                              /* reTerminal E1003 */
+        {0, 0xFF, 0xFF, EN, ITE_EN},
+        {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, EN, ITE_EN},    /* M5Paper */
+        {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, EN, ITE_EN},
+    };
+    for (const auto &board : boards) {
+        sys.device_flags = board.flags;
+        sys.pwr_pin_2 = board.pwr_pin_2;
+        sys.pwr_pin_3 = board.pwr_pin_3;
+        fake_esp32_reset();
+        const int untouched = fake_esp32_pin_level(EN);
+        fake_esp32_rx_word = 0x0400u;
+        od_controller_esp_reload();
+        for (int on : {1, 0}) {
+            on ? native_epaper_begin() : od_it8951_sleep();
+            CHECK(!native_init_failed());
+            for (int pin : {2, 3, static_cast<int>(EN), static_cast<int>(ITE_EN), 43}) {
+                const bool supply = pin == board.en || pin == board.ite_en;
+                CHECK(fake_esp32_pin_level(pin) == (supply ? on : untouched));
+            }
+        }
+        od_it8951_release_bus();
+    }
+    sys.device_flags = sys.pwr_pin_2 = sys.pwr_pin_3 = 0u;
+}
+
 static void panel(uint16_t w, uint16_t h, bool gray16, bool mirrored = true)
 {
     od_it8951_set_layout(mirrored, 0u);
@@ -778,6 +814,7 @@ static void test_up1sr_kept(void)
 int main(void)
 {
     test_configured_pin_range();
+    test_board_supply_pins();
     test_depth_per_stream();
     test_short_and_overrun();
     test_mono_row_order();

@@ -34,6 +34,15 @@ static int pin_or_previous(uint8_t pin, int8_t &previous) {
     return pin;
 }
 
+/* The supply pin that the board names in 0x01, else the one of 0xB3, which is the same for every
+ * board with this panel. A power latch uses the two fields of 0x01 for itself. */
+static int supply_pin(uint8_t board_pin, uint8_t controller_pin) {
+    const bool latch = (globalConfig.system_config.device_flags &
+                        (OD_DEVICE_FLAG_PWR_LATCH | OD_DEVICE_FLAG_PWR_LATCH_DFF)) != 0u;
+    if (!latch && board_pin != 0u && board_pin != OD_PIN_UNUSED) return board_pin;
+    return controller_pin == OD_CTRL_PIN_NONE ? -1 : controller_pin;
+}
+
 /* 4 bpp when 0xB3 says GRAY16 or the scheme is GRAY16; 1 bpp otherwise. */
 static bool it8951_gray16(const struct DisplayConfig &d) {
     return (od_controller_esp()->flags & OD_CTRL_FLAG_GRAY16) != 0u ||
@@ -44,12 +53,12 @@ static bool it8951_gray16(const struct DisplayConfig &d) {
 static void it8951_load(void) {
     const struct DisplayConfig &d = globalConfig.displays[0];
     const struct od_controller_desc *c = od_controller_esp();
+    const auto &sys = globalConfig.system_config;
     od_it8951_set_layout((c->flags & OD_CTRL_FLAG_MIRRORED) != 0u, c->vcom_mv);
     od_it8951_set_panel(pin_or_previous(d.data_pin, s_mosi), pin_or_previous(c->miso_pin, s_miso),
                         pin_or_previous(d.clk_pin, s_sclk), pin_or_previous(d.cs_pin, s_cs),
                         pin_or_previous(d.busy_pin, s_busy), pin_or_previous(d.reset_pin, s_rst),
-                        c->en_pin == OD_CTRL_PIN_NONE ? -1 : c->en_pin,
-                        c->ite_en_pin == OD_CTRL_PIN_NONE ? -1 : c->ite_en_pin,
+                        supply_pin(sys.pwr_pin_2, c->en_pin), supply_pin(sys.pwr_pin_3, c->ite_en_pin),
                         d.pixel_width, d.pixel_height, it8951_gray16(d));
 }
 
