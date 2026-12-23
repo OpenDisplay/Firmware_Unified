@@ -385,9 +385,9 @@ static bool migrate(const uint8_t key[16])
     s.os2s.flags |= OD_SEC2_OS2S_MIGRATED;
     if (write_os2s() && (!higher || floor_confirmed(1u, 0u)) && writer_idle())
         (void)write_os2k(OD_SEC2_ORIGIN_LEGACY, 1u, key);
-    if (!od_sec2_owner_read(&records) || !completed(records.key_status) ||
-        !completed(records.state_status)) goto cleanup;
+    if (!od_sec2_owner_read(&records)) goto cleanup;
     s.os2s_valid = read_state(&records, &s.os2s);
+    if (!completed(records.key_status) || !completed(records.state_status)) goto cleanup;
     retained_wrap_owner();
     if (records.key_status == OD_SECRET_OK && od_sec2_os2k_decode(records.key, &stored)) {
         if (stored.origin != OD_SEC2_ORIGIN_LEGACY || stored.gen != 1u ||
@@ -449,6 +449,7 @@ static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
             result.state = s.state = OD_SEC2_LOCKED;
             result.known = false;
             s.boot_uncertain = !s.owner_transaction;
+            s.history_known = s.os2s_valid;
         }
         break;
     case FIRST_LEGACY_SECRETS:

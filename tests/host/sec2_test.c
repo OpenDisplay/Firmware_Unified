@@ -1236,6 +1236,36 @@ static void test_undecided_power_cycles(void)
         CHECK(!g_secret_writes);
         state_io = false;
     }
+
+    CASE("five power cycles erase a display that cannot read its key, unless its settings forbid it");
+    for (unsigned forbidden = 0; forbidden < 2; ++forbidden) {
+        setup(true);
+        if (forbidden) g_sec.flags |= OD_SECURITY_FLAG_NO_RESET_PATTERN;
+        legacy_config(false, 1);
+        key_readback = OD_SECRET_IO;
+        for (unsigned cycle = 0; cycle < 5; ++cycle) {
+            CHECK(g_secret[0].present);
+            g_now_ms = 0;
+            od_security_boot(&g_sec, true, false, &report);
+            CHECK(cycle == 4 || (report.state == OD_SEC2_LOCKED && od_sec2_boot_uncertain()));
+            g_now_ms = OD_CM_T_ARM_MS;
+            od_claim_mode_tick();
+        }
+        CHECK(g_secret[0].present == forbidden);
+        key_readback = OD_SECRET_OK;
+    }
+
+    CASE("a key from firmware 2.x that cannot be read back: this start counts too");
+    setup(false);
+    legacy_config(false, 1);
+    key_readback = OD_SECRET_IO;
+    g_now_ms = 0;
+    od_security_boot(&g_sec, true, false, &report);
+    CHECK(od_sec2_boot_uncertain() && g_secret[0].present);
+    g_now_ms = OD_CM_T_ARM_MS;
+    od_claim_mode_tick();
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.short_boots == 1);
+    key_readback = OD_SECRET_OK;
     od_claim_mode_test_reset();
     reset_cause = OD_HAL_RESET_OTHER;
     config_length = 0;
