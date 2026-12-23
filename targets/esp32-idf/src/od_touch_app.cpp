@@ -214,6 +214,7 @@ static void touch_set_off(bool off)
     od_log_info("Touch: %s", off ? "off on battery" : "on");
     if (off) {
         od_touch_gt911_release(&globalConfig);
+        lightSleepWake();   // one more pass of the loop, which puts the release on the air
         od_touch_gt911_suspend();
         touch_all_off(false);
     } else {

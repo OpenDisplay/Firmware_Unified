@@ -23,6 +23,7 @@ uint8_t dynamicreturndata[11];
 static uint32_t now;
 static bool canSleep, usbPower, silent, finger;
 static uint8_t published;   // the first byte of the touch in the adverts
+static uint8_t onAir;       // the same when the loop was told not to sleep yet
 static int level[GPIO_NUM_MAX];
 static bool asleep;         // by command, while INT stays low
 static unsigned traffic;    // I2C transactions that reached the chip
@@ -73,6 +74,7 @@ void od_hal_gpio_irq_lock(void) {}
 void od_hal_gpio_irq_unlock(void) {}
 
 bool lightSleepPossible(void) { return canSleep; }
+void lightSleepWake(void) { onAir = published; }
 bool usbPowerPresent(void) { return usbPower; }
 bool initOrRestoreWireForBus(uint8_t bus) { return bus == 0u; }
 void invalidateOpenDisplayWire(void) {}
@@ -147,7 +149,7 @@ static void testOnBattery()
     assert(on() && (published & 0x0Fu) == 1u);
     usbPower = false;
     processTouchInput();
-    assert(off() && (published & 0x0Fu) == 6u);
+    assert(off() && (onAir & 0x0Fu) == 6u);
     finger = false;
     usbPower = true;
     processTouchInput();
