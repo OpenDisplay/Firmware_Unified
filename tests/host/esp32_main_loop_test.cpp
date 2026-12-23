@@ -358,6 +358,10 @@ void testLightSleep()
     loop();
     CHECK(waited == 1000u);
     advertising = true;
+    globalConfig.touch_controller_count = 1u;
+    loop();
+    CHECK(waited == 5000u);
+    globalConfig.touch_controller_count = 0u;
 
     now += wakeWindowMs;
     loop();
