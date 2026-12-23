@@ -93,10 +93,18 @@ inline int nimble_port_stop() { return 0; }
 inline void nimble_port_run() {}
 inline void nimble_port_deinit() {}
 inline void nimble_port_freertos_deinit() {}
+inline bool fake_nimble_synced = true;
+inline int ble_hs_synced() { return fake_nimble_synced; }
 inline void ble_svc_gap_init() {}
 inline void ble_svc_gatt_init() {}
 inline int ble_svc_gap_device_name_set(const char *) { return 0; }
-inline int ble_gap_adv_set_fields(const struct ble_hs_adv_fields *) { return 0; }
+inline int fake_nimble_fields_rc;
+inline bool fake_nimble_fields_set;   /* the radio holds the advertised data */
+inline int ble_gap_adv_set_fields(const struct ble_hs_adv_fields *)
+{
+    fake_nimble_fields_set = fake_nimble_fields_rc == 0;
+    return fake_nimble_fields_rc;
+}
 inline int ble_gap_adv_rsp_set_fields(const struct ble_hs_adv_fields *) { return 0; }
 inline int ble_gap_conn_find(uint16_t, struct ble_gap_conn_desc *)
 {
