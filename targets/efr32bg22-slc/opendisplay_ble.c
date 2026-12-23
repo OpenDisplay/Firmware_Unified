@@ -2364,6 +2364,10 @@ void opendisplay_ble_process(void)
   if ((now_ms - s_last_msd_refresh_ms) >= OD_MSD_UPDATE_INTERVAL_MS) {
     s_last_msd_refresh_ms = now_ms;
     if (s_adv_handle != 0xFFu) {
+      /* Repeats what the stack refused at the last config change, or a removed tracker would stay
+       * on air. */
+      od_net_a_sync(od_config_findmy(&s_od_global_config));
+      od_net_g_sync(od_config_findmy(&s_od_global_config));
       if (!od_advertising_api_ok(build_and_apply_adv(s_adv_handle, s_dev_name, false),
                                  "periodic advertising data update")) {
         return;
