@@ -538,6 +538,14 @@ static void test_branches(void)
     CHECK(od_cfg_policy_scrub());
     CHECK(!g_rec_present);
 
+    CASE("scrub: a damaged record is dropped whole");
+    reset_all();
+    n = frame_blob(pk, pkt26(pk, 0x55u), b);
+    store_blob(b, n);
+    g_rec[OD_CONFIG_STORE_HEADER_SIZE] ^= 1u;
+    CHECK(od_cfg_policy_scrub());
+    CHECK(!g_rec_present);
+
     CASE("scrub: a medium failure reports false");
     reset_all();
     n = frame_blob(pk, pkt26(pk, 0x55u), b);

@@ -177,6 +177,38 @@ static void test_store_reset_failures(void)
     }
 }
 
+static void test_store_reset_damaged_settings(void)
+{
+    CASE("five power cycles reset a claimed display whose settings record is damaged");
+    for (unsigned damage = 0; damage < 3u; ++damage) {
+        setup_store_reset();
+        g_check_stores = false;     /* the record goes before the stores */
+        if (damage == 0u) {
+            g_st.rec[OD_CONFIG_STORE_HEADER_SIZE + 40u] ^= 1u;
+        } else if (damage == 1u) {
+            g_st.rec_len = OD_CONFIG_STORE_HEADER_SIZE - 1u;
+        } else {
+            g_st.rec[13] = 0x20u;   /* its length field says 8 kB */
+        }
+        for (unsigned i = 0; i < 5u; ++i) cycle(3000u);
+        CHECK(g_reboots == 1u);
+        check_reset_complete();
+        g_check_stores = true;
+        require_stores_erased();
+        boot(OD_HAL_RESET_SOFTWARE);
+        CHECK(g_rep.state == OD_SEC2_UNCLAIMED);
+    }
+
+    CASE("a settings write that fails once keeps the record and the key for the next boot");
+    setup_store_reset();
+    g_config_write_failures = 1u;
+    CHECK(od_fr_start() == OD_FR_LOCKED && od_fr_pending(NULL));
+    CHECK(g_st.rec_present && g_st.sec[OD_HAL_SECRET_KEY].present && erase_log_n == 0u);
+    CHECK(od_fr_resume() == OD_FR_REBOOT);
+    check_reset_complete();
+    require_stores_erased();
+}
+
 static void test_store_reset_cuts(void)
 {
     CASE("a cut anywhere resumes until every fixed store is erased and the reset finishes");
@@ -276,6 +308,7 @@ static void run_store_reset_tests(void)
 {
     test_store_reset_fixed_only();
     test_store_reset_failures();
+    test_store_reset_damaged_settings();
     test_store_reset_cuts();
     test_owner_publication_cuts();
     printf("claim_store_reset: %u checks, %u failures\n", g_checks, g_failures);

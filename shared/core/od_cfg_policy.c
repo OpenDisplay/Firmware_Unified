@@ -624,8 +624,13 @@ bool od_cfg_policy_scrub(void)
     uint32_t len;
     struct scan sc;
     bool crc_was_ok;
+    const enum od_config_store_result loaded = read_ws(&ws, &cap, &blob, &len);
 
-    if (!load_ws(&ws, &cap, &blob, &len)) {
+    if (loaded == OD_CONFIG_STORE_CORRUPT || loaded == OD_CONFIG_STORE_TOO_BIG) {
+        /* No retry will ever read it, so like an unwalkable one below the record goes whole. */
+        return od_config_store_clear() == OD_CONFIG_STORE_OK && od_claim_app_scrub_extras();
+    }
+    if (loaded != OD_CONFIG_STORE_OK) {
         uint8_t probe;
         uint32_t probe_len = 0u;
 
