@@ -584,19 +584,24 @@ class TestIds(unittest.TestCase):
 
 
 class TestDisplaySize(unittest.TestCase):
-    # SoluM sells a tag as 1.6" whose active area is 27.0 x 27.0 mm.
-    OTHER_NAME = {"ssd1619-016-bwr": 1.5}
+    # Displays whose name does not give the inches of the active area. SoluM sells a tag as 1.6"
+    # whose area is 27.0 x 27.0 mm.
+    INCHES = {"ssd1619-016-bwr": 1.5, "inkplate-10-1200x825": 9.7, "inkplate-5v2-1280x720": 5.2}
+    # Has to equal the profile that was tested on glass, which has no size.
+    NO_SIZE = {"solum-r23-01-bwy-168x384"}
 
     def test_active_area_matches_the_name(self):
         """Hosts show the diagonal of the active area in inches, with one decimal."""
         for did, d in Fixture.load().src["displays"].items():
-            size = d["display"].get("active_width_mm", 0), d["display"].get("active_height_mm", 0)
-            if not any(size):
+            if did in self.NO_SIZE:
                 continue
             with self.subTest(display=did):
-                named = re.search(r'([\d.]+)[^"\d]*"', d["name"])
-                self.assertIsNotNone(named, d["name"])
-                want = self.OTHER_NAME.get(did, float(named.group(1)))
+                size = d["display"].get("active_width_mm", 0), d["display"].get("active_height_mm", 0)
+                want = self.INCHES.get(did)
+                if want is None:
+                    named = re.search(r'([\d.]+)[^"\d]*"', d["name"])
+                    self.assertIsNotNone(named, d["name"])
+                    want = float(named.group(1))
                 self.assertEqual(f"{math.hypot(*size) / 25.4:.1f}", f"{want:.1f}", f"{d['name']}: {size} mm")
 
 
