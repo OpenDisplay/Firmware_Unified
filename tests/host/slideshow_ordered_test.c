@@ -1434,6 +1434,38 @@ static void test_shuffle_actions(void)
     CHECK(!od_store_display_pending());
 }
 
+static void test_press_before_restore(void)
+{
+    CASE("the button press that ended deep sleep waits for the restore, then steps on from there");
+    start(ordered);
+    for (uint8_t slot = 0u; slot < 4u; ++slot) {
+        put(MODULE, slot, slot);
+    }
+    shuffle_rank(0u, 4u, MODULE, 0u);
+    shuffle_rank(0u, 3u, MODULE, 1u);
+    shuffle_rank(0u, 2u, MODULE, 2u);
+    od_slideshow_retained_t record = {0};
+    CHECK(od_slideshow_save_qualified(&record));
+
+    /* Slot 3 is the next image and also the last one of the shuffle round. */
+    static const struct { uint8_t effect, slot; } presses[] = {{NEXT, 3u}, {PREV, 1u}, {SHUFFLE, 3u}};
+    for (size_t i = 0u; i < sizeof presses / sizeof presses[0]; ++i) {
+        const uint8_t action[] = {sizeof s_actions, OD_TRIG_BUTTON_PRESS, 1u, 0u, 1u, 1u,
+                                  presses[i].effect, 0u, 0u, 0u};
+        memcpy(s_actions, action, sizeof action);
+        s_has_action = true;
+        od_action_reload(++s_now);
+        od_slideshow_reset();
+        ++medium(MODULE)->snapshot.proof;
+        od_action_trigger(OD_TRIG_BUTTON_PRESS, 1u);
+        CHECK(od_slideshow_restore_qualified(&record));
+        expect_ref(status().glass, MODULE, 2u);
+        (void)od_action_service(++s_now);
+        CHECK(od_store_display_service());
+        expect_ref(status().glass, MODULE, presses[i].slot);
+    }
+}
+
 static void test_shuffle_evidence(void)
 {
     CASE("a rejected draw is replaced by a fresh one, and running out refuses the step");
@@ -1709,6 +1741,7 @@ int main(void)
     test_shuffle_skips();
     test_shuffle_changes();
     test_shuffle_actions();
+    test_press_before_restore();
     test_shuffle_evidence();
     test_shuffle_marks();
     test_shuffle_tentative_marks();
