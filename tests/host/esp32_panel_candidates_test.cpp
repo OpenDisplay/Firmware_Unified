@@ -428,6 +428,19 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     return OD_HAL_CRYPTO_OK;
 }
 
+static bool picture_shown;
+bool displayPictureShown() { return picture_shown; }
+
+static void check_boot_after_config_write()
+{
+    picture_shown = true;
+    displayRequestBootAfterConfigWrite();
+    CHECK(!od_action_app_display_busy());
+    picture_shown = false;
+    displayRequestBootAfterConfigWrite();
+    CHECK(od_action_app_display_busy());
+}
+
 static void check_raw_slideshow(bool expect_busy)
 {
     store_config(false);
@@ -497,6 +510,29 @@ static void check_raw_action_timer()
     (void)od_action_service(2u * period);
     CHECK(queued_slot == 1u && od_slideshow_cursor() == 1u);
 }
+
+static void check_config_write_after_wake()
+{
+    store_config(false);
+    CHECK(od_cfg_index_build() >= 0);
+    displaySkipBootOnWake();
+    displayRequestBootAfterConfigWrite();
+    CHECK(!od_action_app_display_busy());
+
+    // A wake with a config that cannot draw: the write that brings drive packets shows the screen.
+    fx_cfg_t cfg;
+    uint8_t record[OD_CONFIG_STORE_HEADER_SIZE + OD_CONFIG_MAX_SIZE];
+    fx_cfg_begin(&cfg, OD_CONFIG_VERSION);
+    fx_cfg_legacy_head(&cfg, &globalConfig.displays[0]);
+    fx_cfg_finish(&cfg);
+    CHECK(od_config_store_save(record, sizeof(record), cfg.b, cfg.n) == OD_CONFIG_STORE_OK);
+    CHECK(od_cfg_index_build() >= 0);
+    displaySkipBootOnWake();
+    store_config(false);
+    CHECK(od_cfg_index_build() >= 0);
+    displayRequestBootAfterConfigWrite();
+    CHECK(od_action_app_display_busy());
+}
 #endif
 
 int main(int argc, char **argv)
@@ -523,6 +559,10 @@ int main(int argc, char **argv)
         return 0;
     }
 #if OD_CAP_SLIDESHOW
+    if (argc == 2 && strcmp(argv[1], "boot-request") == 0) {
+        check_boot_after_config_write();
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "raw-identity") == 0) {
         check_raw_slideshow(false);
         return 0;
@@ -537,6 +577,10 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "raw-action-timer") == 0) {
         check_raw_action_timer();
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "wake-config-write") == 0) {
+        check_config_write_after_wake();
         return 0;
     }
 #endif

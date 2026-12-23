@@ -1330,6 +1330,9 @@ void nor_slot_panel_failure(bool native)
         expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
         displayServicePendingSlot();
         assert(draws == 1u && od_slideshow_panel_slot() == 3u);
+        bool boot_pending = true;
+        displayServiceDeferredStartup(boot_pending);
+        assert(!boot_pending && boot_draws == 0u);
 
         expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
         const auto accepted = replies;
@@ -2007,7 +2010,17 @@ void deferred_boot()
     assert(direct.start() == OD_CMD_OK && od_xfer_active() && !od_store_storing());
     bool pending = true;
     displayServiceDeferredStartup(pending);
+    assert(pending && boot_draws == 0);
+    od_xfer_reset();
+    displayServiceDeferredStartup(pending);
     assert(!pending && boot_draws == 1);
+
+    setup();
+    pending = true;
+    assert(direct.start() == OD_CMD_OK && direct.data() == OD_CMD_OK);
+    direct.end(0x73);
+    displayServiceDeferredStartup(pending);
+    assert(!pending && draws == 1 && boot_draws == 0);
 }
 
 void erase_read_only()
@@ -2458,6 +2471,28 @@ void qualified_upload_lost()
     idle();
 }
 
+// A card upload that cannot open because the card is full fails as I/O on the card still proven:
+// the lease stays current and the card stays mounted until the lease ends.
+void qualified_open_failure()
+{
+    qualified_setup();
+    size_t used = 0u;
+    for (const auto &entry : card.files) used += entry.second.data.size();
+    card.writable = used + OD_ODF_HEADER_SIZE + sizeof frame - 1u;
+    od_store_write_lease_t lease = {};
+    assert(od_store_write_app_acquire(socket_binding(), socket_snapshot().proof, &lease) == 0u);
+    assert(od_store_write_app_open(4u, sizeof frame) == OD_ERR_STORE_IO);
+    assert(od_store_write_app_current() && owns_bus());
+    od_store_write_app_release(true, false);
+    assert(!card.files.count("/OD/004.ODF"));
+    idle();
+
+    card.writable = std::numeric_limits<size_t>::max();
+    start_qualified_upload();
+    end_qualified_upload();
+    idle();
+}
+
 // Clearing the panel transfer leaves a bound qualified upload to its lease.
 void qualified_xfer_clear()
 {
@@ -2597,14 +2632,30 @@ void ordered_mixed()
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
 
+    // An action-only save preserves the reported image and the next position.
+    const auto proof = cached(socket_binding()).proof;
+    displayReloadStore();
+    od_slideshow_status_t status = {};
+    assert(od_slideshow_sources_app_snapshot(&status) == 0u);
+    assert(status.glass.proof == proof && status.glass.ref.store_id == socket_id && status.glass.ref.slot == 3u);
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    assert(on_glass(socket_id, 3u));
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+
     // A config reload that changes the socket retires the card; the next poll qualifies it again.
     od_store_qualified_esp_reload(nullptr);
     displayReloadStore();
+    assert(!glass_known());
     assert(cached(socket_binding()).proof == 0u);
     now_ms += 1000u;
     od_store_qualified_esp_poll(now_ms);
     assert(cached(socket_binding()).proof != 0u);
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    globalConfig.displays[0].pixel_width *= 2u;
+    displayReloadStore();
+    assert(!glass_known());
 }
 
 // One SHUFFLE round shows each image of both stores once, and the next round never starts with
@@ -2683,6 +2734,60 @@ void ordered_removal()
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
     inserted = &card;
     idle();
+}
+
+// One failed access drops the proof of a card that never left the socket. The poll asks such a card
+// again, once a minute while it keeps failing; an empty socket is left to the detect pin.
+void ordered_card_error()
+{
+    const auto poll = [](uint32_t ms) {
+        now_ms += ms;
+        od_store_qualified_esp_poll(now_ms);
+        idle();
+    };
+    ordered_setup();
+    poll(60000u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+
+    card.usable = false;
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && cached(socket_binding()).proof == 0u);
+    poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_UNKNOWN);
+    card.usable = true;
+    unsigned before = mounts;
+    poll(59999u);
+    assert(mounts == before && cached(socket_binding()).proof == 0u);
+    poll(1u);
+    assert(mounts == before + 1u && cached(socket_binding()).proof != 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    inserted = nullptr;
+    ++changes;
+    poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_ABSENT);
+    before = mounts;
+    poll(60000u);
+    assert(mounts == before);
+
+    // The check of a card just put in reads everything but the mark that adopts it. The next one is
+    // due while the panel is powered and waits for it.
+    inserted = &card;
+    ++insertions;
+    card.files.at(OD_STORE_MARK_FILE).fail_read = true;
+    poll(0u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_READ_ONLY);
+    card.files.at(OD_STORE_MARK_FILE).fail_read = false;
+    panel_warm = true;
+    poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_READ_ONLY);
+    panel_warm = false;
+    poll(1000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_AVAILABLE);
+    before = mounts;
+    poll(60000u);
+    assert(mounts == before);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
 }
 
 // A connection admitted before a WAKE refresh reads its image, while it does, or after the panel
@@ -3138,11 +3243,13 @@ int main(int argc, char **argv)
     else if (test == "qualified_draw_removal") qualified_draw_removal();
     else if (test == "qualified_draw_latch") qualified_draw_latch();
     else if (test == "qualified_upload_lost") qualified_upload_lost();
+    else if (test == "qualified_open_failure") qualified_open_failure();
     else if (test == "qualified_xfer_clear") qualified_xfer_clear();
 #if OD_STORE_ORDERED_NAV
     else if (test == "ordered_mixed") ordered_mixed();
     else if (test == "ordered_shuffle") ordered_shuffle();
     else if (test == "ordered_removal") ordered_removal();
+    else if (test == "ordered_card_error") ordered_card_error();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
     else if (test == "ordered_redraw_failure") ordered_redraw_failure();
     else if (test == "ordered_sleep") ordered_sleep();

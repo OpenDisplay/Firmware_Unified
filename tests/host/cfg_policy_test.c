@@ -134,7 +134,8 @@ uint32_t od_sec2_app_now_ms(void) { return 1000u; }
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, g_uid, 8u); }
 uint8_t od_sec2_app_dflags(void) { return 0u; }
 const struct SecurityConfig *od_sec2_app_security(void) { return g_parsed_present ? &g_parsed : NULL; }
-bool od_sec2_app_display_busy(void) { return false; }
+static bool g_display_busy;
+bool od_sec2_app_display_busy(void) { return g_display_busy; }
 static unsigned g_key_screen;
 void od_sec2_app_key_screen_changed(void) { ++g_key_screen; }
 
@@ -531,12 +532,38 @@ static void test_branches(void)
     CASE("scrub: an unwalkable record is dropped whole");
     reset_all();
     n = pkt26(pk, 0x55u);
+    n += pkt27(pk + n, 0u, NULL, 0u, 0xFFu, 0u);
     pk[n++] = 0u;
     pk[n++] = 0x3Fu;              /* abandons the walk: what follows could hold anything */
     n = frame_blob(pk, n, b);
     store_blob(b, n);
+    boot();
+    CHECK(g_parsed_present);
     CHECK(od_cfg_policy_scrub());
-    CHECK(!g_rec_present);
+    CHECK(!g_rec_present && !g_parsed_present);
+
+    CASE("scrub: a record damaged after it was loaded is dropped whole, not during a display pass");
+    reset_all();
+    n = pkt26(pk, 0x55u);
+    n += pkt27(pk + n, 0u, NULL, 0u, 0xFFu, 0u);
+    n = frame_blob(pk, n, b);
+    store_blob(b, n);
+    boot();
+    g_rec[OD_CONFIG_STORE_HEADER_SIZE] ^= 1u;
+    g_display_busy = true;
+    CHECK(!od_cfg_policy_scrub());
+    CHECK(g_rec_present && g_parsed_present);
+    g_display_busy = false;
+    CHECK(od_cfg_policy_scrub());
+    CHECK(!g_rec_present && !g_parsed_present);
+
+    CASE("scrub: nothing to do without a record, but one that cannot be read reports false");
+    CHECK(od_cfg_policy_scrub());
+    store_blob(b, n);
+    g_read_failed = true;
+    CHECK(!od_cfg_policy_scrub());
+    g_read_failed = false;
+    CHECK(g_rec_present);
 
     CASE("scrub: a medium failure reports false");
     reset_all();

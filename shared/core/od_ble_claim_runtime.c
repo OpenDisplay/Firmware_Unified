@@ -90,6 +90,16 @@ void od_bc_runtime_pump(void)
     if (!c->active && !c->writer && !c->unresolved && !c->recheck && !od_claim_app_teardown_pending())
         od_sec2_owner_repair();
 }
+
+uint32_t od_bc_runtime_wait_ms(void)
+{
+    const struct od_bc_controller *c = &service.controller;
+    const struct od_bc_challenge *q = &c->challenge;
+    if (!c->active || q->phase != OD_BC_ENTRY || q->accepted || c->writer || service.calculating ||
+        service.length || service.borrowed || service.panel != OD_BC_IDLE) return 0;
+    uint64_t age = od_claim_app_now_ms() - q->admitted;
+    return age < OD_BLE_CLAIM_DEADLINE_MS ? OD_BLE_CLAIM_DEADLINE_MS - (uint32_t)age : 0;
+}
 #else
 /* Storage evidence can be rechecked even when claim admission is disabled. */
 static struct od_bc_controller recovery;
@@ -113,5 +123,10 @@ void od_bc_runtime_pump(void)
 {
     if (recovery.recheck) od_bc_storage_pump(&recovery);
     if (!od_sec2_boot_uncertain() && !od_claim_app_teardown_pending()) od_sec2_owner_repair();
+}
+
+uint32_t od_bc_runtime_wait_ms(void)
+{
+    return 0;
 }
 #endif

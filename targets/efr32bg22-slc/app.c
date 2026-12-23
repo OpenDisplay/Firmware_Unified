@@ -34,6 +34,7 @@
 #include "app.h"
 #include "opendisplay_display.h"
 #include "od_app_deadline.h"
+#include "od_ble_claim_runtime.h"
 #include "od_bg22_secret.h"
 #include "od_hal_time.h"
 #include "opendisplay_ble.h"
@@ -71,6 +72,20 @@ void app_process_action(void)
 #endif
 #if OD_EPD_WITH_ASYNC
   if (opendisplay_ble_claim_reserved()) {
+#if OD_CAP_BLE_CLAIM
+    /* Waiting up to 180 s for the peer's SUBMIT needs no CPU: its frames wake the loop, and the
+     * timer brings it back for the deadline. Any peer can start a claim, so spinning here would
+     * keep an unclaimed coin cell device in EM0 on demand. */
+    uint32_t wait = od_bc_runtime_wait_ms();
+    if (retry < wait) {
+      wait = retry;
+    }
+    (void)sl_sleeptimer_stop_timer(&s_work_timer);
+    if (wait != 0u && sl_sleeptimer_start_timer_ms(&s_work_timer, wait, work_timer_expired,
+                                                   NULL, 0u, 0u) == SL_STATUS_OK) {
+      return;
+    }
+#endif
     app_proceed();
     return;
   }

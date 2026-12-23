@@ -514,6 +514,11 @@ int od_hal_spi_open(const od_hal_spi_pins_t *pins)
     return OD_HAL_SPI_OK;
 }
 void od_hal_spi_close(void) { mod_open = false; }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+static uint32_t fail_erase_at, fail_read_at, dirty_erase_at, busy_erase_at;
+static bool stuck_busy;
+#endif
+
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
 {
     if (!mod_open || (mod_fail_reads && tx_len != 0u && tx[0] == 0x03u) ||
@@ -523,7 +528,25 @@ int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx
          a24(tx + 1u) >= 256u && a24(tx + 1u) < 4096u)) {
         return OD_HAL_SPI_EIO;
     }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    const uint32_t addr = tx_len == 4u ? a24(tx + 1u) : 0u;
+    if (addr != 0u && ((tx[0] == 0x20u && addr == fail_erase_at) ||
+                       (tx[0] == 0x03u && addr == fail_read_at))) {
+        return OD_HAL_SPI_EIO;
+    }
+#endif
     spi_exec(tx, tx_len, rx, rx_len);
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+    if (addr != 0u && tx[0] == 0x20u) {
+        if (addr == dirty_erase_at) {
+            (spi_u5 ? u5_mem : mod_mem)[addr] = 0u;
+        }
+        stuck_busy = addr == busy_erase_at;
+    }
+    if (stuck_busy && tx_len == 1u && tx[0] == 0x05u && rx_len == 1u) {
+        rx[0] |= 1u;
+    }
+#endif
     return OD_HAL_SPI_OK;
 }
 int od_hal_spi_begin(void)

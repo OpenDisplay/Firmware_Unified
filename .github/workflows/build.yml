@@ -2,10 +2,10 @@ name: Build targets
 
 # Reusable: builds every firmware target. The three release targets upload their release/
 # directory as an artifact, already normalised by tools/release/collect.py into the asset set
-# that docs/RELEASE_ARTEFACTS.md defines. ci.yml calls it for every push and pull request;
+# that docs/RELEASE_ARTEFACTS.md defines. ci.yml calls it for PRs and pushes to main;
 # release.yml calls it for a tag and publishes the artifacts.
 #
-# One job per toolchain (ESP-IDF, nRF Connect SDK, Simplicity SDK, Telink TC32) because they
+# Separate jobs per toolchain (ESP-IDF, nRF Connect SDK, Simplicity SDK, Telink TC32) because they
 # share nothing, and an image carrying all of them would be enormous and slow to pull. The
 # Telink job builds only: the target is provisional and ships no release asset.
 #
@@ -57,6 +57,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The version docs/TOOLCHAINS.md pins. build.sh sources ESP-IDF itself from $IDF_PATH.
     container: espressif/idf:v5.5.4
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/build/ccache
+      CCACHE_MAXSIZE: 100M
     strategy:
       fail-fast: false
       matrix:
@@ -71,22 +74,42 @@ jobs:
           IN_VERSION: ${{ inputs.version }}
         run: echo "OD_FW_VERSION=$(tools/release/version.sh "$IN_VERSION")" >> "$GITHUB_ENV"
 
+      # The IDF image enables ccache. Use the effective board configuration, including
+      # inherited defaults, and only publish objects built on main.
+      - name: Restore ESP32 compiler cache
+        if: inputs.version == ''
+        id: esp32-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ccache
+          key: idf-ccache-${{ matrix.board }}-${{ hashFiles('targets/esp32-idf/.idf_version', format('targets/esp32-idf/sdkconfig.baselines/{0}.sdkconfig', matrix.board)) }}
+
       # -debug boards too, so CI covers them. collect.py drops their images from the artifact:
       # they are bench builds, not release assets.
-      - name: Build ${{ matrix.board }}
+      - name: Build ${{ matrix.board }} + sdkconfig baseline
         shell: bash
         env:
           BOARD: ${{ matrix.board }}
-          IN_VERSION: ${{ inputs.version }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
           ( cd targets/esp32-idf && ./build.sh "$BOARD" )
-          if [ -n "$IN_VERSION" ]; then
-            targets/esp32-idf/tools/sdkconfig_baseline.sh "$BOARD"
-          fi
+          targets/esp32-idf/tools/sdkconfig_baseline.sh "$BOARD"
           # Every board writes the same manifest name; keep them apart until esp32 joins them.
           mv release/MANIFEST-esp32-idf.txt "release/MANIFEST-esp32-idf.$BOARD.part"
+
+      - name: Report ESP32 compiler cache use
+        if: inputs.version == ''
+        run: |
+          ccache -s
+          ccache -z
+
+      - name: Save ESP32 compiler cache
+        if: inputs.version == '' && github.ref == 'refs/heads/main' && steps.esp32-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ccache
+          key: ${{ steps.esp32-ccache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -122,14 +145,33 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  nordic:
-    name: nordic-zephyr
+  nordic-boards:
+    name: nordic-zephyr / list boards
     runs-on: ubuntu-24.04
+    outputs:
+      boards: ${{ steps.list.outputs.boards }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        shell: bash
+        run: |
+          boards="$(python3 tools/release/nordic_join.py --matrix)"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
+
+  nordic-build:
+    name: nordic-zephyr / ${{ matrix.tag }}
+    needs: nordic-boards
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.nordic-boards.outputs.boards) }}
     # Nordic's published toolchain image for the pinned SDK. It carries west and the Zephyr SDK
     # but not the SDK sources, which are fetched below and cached by manifest revision.
     container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.3.1
     env:
       NCS_ROOT: ${{ github.workspace }}/.ncs/v3.3.1
+      CCACHE_DIR: ${{ github.workspace }}/build/ccache
     defaults:
       run:
         shell: bash
@@ -162,6 +204,7 @@ jobs:
       # own click as satisfying the dependency and leaves the venv without one; the tool then
       # fails to start once ncs-env.sh has changed the environment.
       - name: Install adafruit-nrfutil
+        if: matrix.tag == 'xiao_nrf52840'
         run: |
           python3 -m venv "$RUNNER_TEMP/nrfutil"
           env -u PYTHONPATH -u PYTHONHOME "$RUNNER_TEMP/nrfutil/bin/pip" install --quiet \
@@ -185,13 +228,60 @@ jobs:
           [ -n "$KEY_ED25519" ] && printf '%s\n' "$KEY_ED25519" > "$d/ed25519.pem"
           echo "OD_MCUBOOT_KEY_DIR=$d" >> "$GITHUB_ENV"
 
-      - name: Build all boards
+      # Zephyr already uses the SDK's ccache. Only main seeds each board's CI cache.
+      # Versioned builds neither restore nor publish cached objects.
+      - name: Restore Nordic compiler cache
+        if: inputs.version == ''
+        id: nordic-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ccache
+          key: ncs-ccache-v3.3.1-${{ matrix.tag }}-${{ hashFiles('targets/nordic-zephyr/zephyr/**/*.conf', 'targets/nordic-zephyr/zephyr/CMakeLists.txt') }}
+
+      - name: Build ${{ matrix.board }}
+        env:
+          BOARD: ${{ matrix.board }}
         run: |
           git config --global --add safe.directory '*'
-          ( cd targets/nordic-zephyr && ./build.sh --all )
+          ( cd targets/nordic-zephyr && ./build.sh )
 
       - name: nRF52840 USB install packages
+        if: matrix.tag == 'xiao_nrf52840'
         run: tools/release/nrf52840_usb_packages.sh release
+
+      - name: Report Nordic compiler cache use
+        if: inputs.version == ''
+        run: |
+          ccache -s
+          ccache -z
+
+      - name: Save Nordic compiler cache
+        if: inputs.version == '' && github.ref == 'refs/heads/main' && steps.nordic-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ccache
+          key: ${{ steps.nordic-ccache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nordic-board-${{ matrix.tag }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
+
+  nordic:
+    name: nordic-zephyr
+    needs: [nordic-boards, nordic-build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nordic-board-*
+          path: boards
+
+      - name: Join the per-board results
+        run: python3 tools/release/nordic_join.py boards release
 
       - name: Collect release assets
         run: python3 tools/release/collect.py fragment --target nordic-zephyr release
@@ -321,3 +411,56 @@ jobs:
           BUILD_DIR="$RUNNER_TEMP/tlsr-bringup" targets/telink-tlsr/build.sh -DOD_TLSR_BRINGUP=ON
           BUILD_DIR="$RUNNER_TEMP/tlsr-pmtest" targets/telink-tlsr/build.sh -DOD_TLSR_PMTEST=ON
           BUILD_DIR="$RUNNER_TEMP/tlsr-fault" targets/telink-tlsr/build.sh -DOD_TLSR_FAULT_TEST=ON
+
+  om6626:
+    name: onmicro-om6626
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    # Neither is committed here. The OnMicro SDK (BSD-3-Clause, with OnMicro's binary ROM
+    # library) is the sdk/ directory of FreeInk's GitHub repository at a pinned commit; the
+    # toolchain is xPack's arm-none-eabi-gcc release, checked against its pinned sha256.
+    env:
+      GCC_URL: https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v12.3.1-1.2/xpack-arm-none-eabi-gcc-12.3.1-1.2-linux-x64.tar.gz
+      GCC_SHA256: 771dfb9d10e7339ac40f3a32be9cd287405c537ca0bf16e1dbf6fa6f1fc1dd2a
+      SDK_REPO: https://github.com/zxcirr/freeink
+      SDK_REV: 8c6818d8d9adec6ff20ff3d51acd1e0ab660fa21
+      VENDOR: ${{ github.workspace }}/.om6626
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - name: Resolve version
+        env:
+          IN_VERSION: ${{ inputs.version }}
+        run: echo "OD_FW_VERSION=$(tools/release/version.sh "$IN_VERSION")" >> "$GITHUB_ENV"
+
+      - name: Restore the toolchain and the OnMicro SDK
+        id: om6626-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VENDOR }}
+          key: om6626-gcc-${{ env.GCC_SHA256 }}-sdk-${{ env.SDK_REV }}
+
+      - name: Fetch the toolchain and the OnMicro SDK
+        if: steps.om6626-cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q "$VENDOR/freeink"
+          git -C "$VENDOR/freeink" remote add origin "$SDK_REPO"
+          git -C "$VENDOR/freeink" fetch -q --depth 1 --filter=blob:none origin "$SDK_REV"
+          git -C "$VENDOR/freeink" checkout -q FETCH_HEAD
+          test "$(git -C "$VENDOR/freeink" rev-parse HEAD)" = "$SDK_REV"
+          tarball="$RUNNER_TEMP/arm-gcc.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors --max-time 600 -o "$tarball" "$GCC_URL"
+          echo "$GCC_SHA256  $tarball" | sha256sum -c -
+          mkdir -p "$VENDOR/gcc"
+          tar -xzf "$tarball" -C "$VENDOR/gcc" --strip-components=1
+
+      - name: Build (main and bring-up images)
+        run: |
+          export ARM_GCC_DIR="$VENDOR/gcc"
+          export OM6626_SDK_DIR="$VENDOR/freeink/sdk"
+          "$ARM_GCC_DIR/bin/arm-none-eabi-gcc" --version | head -1
+          targets/onmicro-om6626/build.sh
+          BUILD_DIR="$RUNNER_TEMP/om66-bringup" targets/onmicro-om6626/build.sh -DOD_OM66_BRINGUP=ON

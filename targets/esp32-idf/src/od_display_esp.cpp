@@ -403,9 +403,15 @@ bool displayBootConfigDriven(void)
     return false;
 }
 
+void displaySkipBootOnWake(void)
+{
+    /* A config that cannot draw yet still gets its first boot screen. */
+    s_boot_applied = display_cfg() != nullptr && !od_display_needs_migration();
+}
+
 void displayRequestBootAfterConfigWrite(void)
 {
-    if (!s_boot_applied && !displayUsesNativeDriver()) {
+    if (!s_boot_applied && !displayPictureShown() && !displayUsesNativeDriver()) {
         s_boot_pending = true;
     }
 }

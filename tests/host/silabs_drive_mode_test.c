@@ -82,8 +82,10 @@ void opendisplay_pipe_abort_xfer_barrier(uint32_t tag) { (void)tag; }
 void od_pipe_reset_state(void) { }
 int od_cmd_flash_take_arm(const od_reply_t *owner) { (void)owner; return OD_FLASH_ARM_NONE; }
 void od_cmd_flash_clear_arm(const od_reply_t *owner) { (void)owner; }
+/* The slideshow believes that its picture is on the panel. */
+static bool slot_on_panel;
 void od_slideshow_note_refresh(bool slot, uint8_t index, uint32_t digest)
-{ (void)slot; (void)index; (void)digest; }
+{ slot_on_panel = slot; (void)index; (void)digest; }
 
 bool od_store_begin(uint8_t slot, uint16_t w, uint16_t h, uint8_t scheme,
                     uint8_t passes, uint32_t len)
@@ -545,7 +547,9 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
     recording_claim = true;
     busy_command = 0x20;
     const uint32_t started = fx_clock_ms;
+    slot_on_panel = true;
     CHECK(od_claim_app_panel_start(generation, job, job == OD_BC_CODE ? 1 : 0, fx_clock_ms + 10000));
+    CHECK(!slot_on_panel);
     bool ok = false, done = false;
     uint64_t at;
     CHECK(rail && fx_clock_ms == started && !fx_cmd_count && !fx_reset_count);

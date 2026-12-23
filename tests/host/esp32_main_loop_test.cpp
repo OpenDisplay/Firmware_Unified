@@ -47,6 +47,7 @@ void loop();
 void enterDeepSleep(bool force, uint32_t overrideSleepSeconds);
 extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
+extern volatile bool buttonEventPending;
 extern struct od_config globalConfig;
 
 namespace {
@@ -76,6 +77,8 @@ bool lowVoltage;
 unsigned batterySamples;
 int pendingSlot = -1;
 unsigned refreshes;
+unsigned pressInRefresh;
+unsigned pressesServed;
 unsigned lowBatteryScreens;
 unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
@@ -84,7 +87,9 @@ bool sdReleaseFailed;
 bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
+unsigned advertisingSteps;  // stack calls a new payload still needs
 unsigned sessionAborts;
+bool bootScreenSkipped;
 
 struct DeepSleep {};
 
@@ -101,6 +106,7 @@ void startTimerWake()
 {
     setup();
     CHECK(woke_from_deep_sleep && advertising_timeout_active);
+    CHECK(bootScreenSkipped);
     CHECK(batterySamples == 1u);
     loop();
     CHECK(refreshes == 0u && batterySamples == 2u);
@@ -134,6 +140,17 @@ void testWakeRefresh()
     CHECK(refreshes == 1u && advertising_timeout_active);
     expectSleep(regularSleepSeconds);
     CHECK(refreshes == 2u && pendingSlot == -1 && lowBatteryScreens == 0u);
+}
+
+void testPressInLastRefresh()
+{
+    startTimerWake();
+    expireWindow();
+    loop();
+    pressInRefresh = 2u;
+    loop();
+    CHECK(refreshes == 2u && pressesServed == 1u && wakeTimerUs == 0u);
+    expectSleep(regularSleepSeconds);
 }
 
 void testLowBatteryAtExpiry()
@@ -190,6 +207,15 @@ void testLowBatterySdFault()
 }
 
 unsigned sdPolls, inventoryPolls, claimFrames;
+
+void testAdvertiseBeforeDraw()
+{
+    startTimerWake();
+    expireWindow();
+    advertisingSteps = 3u;  // stop, program, start
+    loop();
+    CHECK(refreshes == 1u);
+}
 
 void testClaimDeadline()
 {
@@ -295,8 +321,10 @@ int main(int argc, char **argv)
     if (argc != 2) return 1;
     CASE(argv[1]);
     if (std::strcmp(argv[1], "refresh") == 0) testWakeRefresh();
+    else if (std::strcmp(argv[1], "press_in_refresh") == 0) testPressInLastRefresh();
     else if (std::strcmp(argv[1], "low_battery") == 0) testLowBatteryAtExpiry();
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
+    else if (std::strcmp(argv[1], "advertise_before_draw") == 0) testAdvertiseBeforeDraw();
     else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
@@ -356,6 +384,7 @@ void displayServicePendingSlot()
 
     CHECK(batterySamples == 3u);  // The expiry sample precedes either slot refresh.
     CHECK(pendingSlot == static_cast<int>(refreshes + 1u));
+    CHECK(advertisingSteps == 0u);  // What was published before the draw is on the air.
     pendingSlot = -1;
     epdRefreshInProgress = true;
     if (admission == Admission::DuringRefresh && refreshes == 0u) admitClient();
@@ -364,6 +393,7 @@ void displayServicePendingSlot()
     linkStampRefreshEnd();
     requestAdvertisingRestart();
     ++refreshes;
+    if (refreshes == pressInRefresh) buttonEventPending = true;
     od_action_slot_done(now);
 }
 
@@ -477,6 +507,7 @@ void initio() {}
 void securityBoot() {}
 void serviceSecurityPolicyReload() {}
 void initDisplay() { std::abort(); }
+void displaySkipBootOnWake() { bootScreenSkipped = true; }
 void displayReloadStore(bool) {}
 void displayServiceDeferredStartup(bool &) {}
 void displayServiceDeferredBoot() {}
@@ -505,7 +536,11 @@ bool od_sd_esp_quiesce()
 }
 void updatemsdata() {}
 void initButtons() {}
-void processButtonEvents() {}
+void processButtonEvents()
+{
+    if (buttonEventPending) ++pressesServed;
+    buttonEventPending = false;
+}
 void initTouchInput() {}
 void processTouchInput() {}
 void touchPrepareForDeepSleep() {}
@@ -514,7 +549,13 @@ void ledActionStop() {}
 void buzzerService() {}
 void buzzerStopPlayback() {}
 bool od_smp_upload_held() { return false; }
-bool od_ble_service_advertising(bool allowed) { CHECK(allowed); return true; }
+bool od_ble_service_advertising(bool allowed)
+{
+    CHECK(allowed);
+    if (advertisingSteps == 0u) return false;
+    --advertisingSteps;
+    return true;
+}
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }
 od_txq_status_t od_config_read_pump() { return OD_TXQ_OK; }

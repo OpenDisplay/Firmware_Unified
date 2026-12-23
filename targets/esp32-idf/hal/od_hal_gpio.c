@@ -8,6 +8,8 @@
 
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
+#include "od_esp_gpio_range.h"
+#include "od_log.h"
 
 #if defined(OD_SD_TRANSACTION_GUARD) && OD_SD_TRANSACTION_GUARD
 #include <pthread.h>
@@ -32,6 +34,16 @@ static bool s_known_service;
  * Note this rejects OD_PIN_UNUSED for free: 0xFF is not a valid GPIO on any supported part. */
 static inline bool od_pin_valid(uint8_t cfg)
 {
+    if (od_esp_gpio_is_memory(cfg)) {
+        /* Reads and writes ask each time, so each pin is named once per boot. */
+        static uint64_t s_named;
+        const uint64_t pin = UINT64_C(1) << cfg;
+        if ((s_named & pin) == 0u) {
+            s_named |= pin;
+            od_log_warn("GPIO %u is a flash or PSRAM line, ignored", (unsigned)cfg);
+        }
+        return false;
+    }
     return cfg < GPIO_NUM_MAX && GPIO_IS_VALID_GPIO(cfg);
 }
 
@@ -277,7 +289,8 @@ bool od_hal_gpio_claim_input_irq(uint8_t cfg, bool pull_up, bool pull_down,
     }
 
     const uint64_t pin = UINT64_C(1) << cfg;
-    if (esp_gpio_reserve(pin) != 0u) {
+    /* IDF returns the entire previous reservation mask. Only this pin can conflict. */
+    if ((esp_gpio_reserve(pin) & pin) != 0u) {
         goto cleanup;
     }
     __atomic_store_n(&s_exclusive_pin, cfg, __ATOMIC_RELEASE);

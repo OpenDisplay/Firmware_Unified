@@ -77,17 +77,24 @@ static void wipe(void *p, size_t n)
         *v++ = 0;
 }
 
-/* Diagnostic only. The superloop serializes this with battery measurements.
- * Both users reinitialize the ADC. Timing, health limits and entropy per
- * word are unqualified. The SDK's 23 kHz setting gives ~43 us per sample. */
+/* SP 800-90B 4.4 health tests on the raw 16-bit RNG register, sized for an ASSUMED min-entropy
+ * of 2 bits per sample (alpha = 2^-20). The assumption is unqualified: it has to be checked
+ * against a raw-sample dump from hardware. The tests catch a stuck or collapsed source, not a
+ * deterministic one. RCT runs across the whole call. Each 32-byte block is SHA-256 over one
+ * 512-sample APT window (~1024 bits assumed), released only after the window passes.
+ * The superloop serializes this with battery measurements. Both users reinitialize the ADC.
+ * The SDK's 23 kHz setting gives ~43 us per sample, so a block takes ~26 ms. */
+enum { RNG_WINDOW = 512, RNG_RCT_CUTOFF = 11, RNG_APT_CUTOFF = 177 };
+
 bool od_tlsr_random(uint8_t *buf, uint16_t len)
 {
     struct {
         br_sha256_context hash;
-        uint16_t raw[64];
+        uint16_t raw[32];
         uint8_t digest[32];
     } w;
-    unsigned done = 0;
+    unsigned done = 0, run = 0;
+    uint16_t last = 0;
 
     adc_init();
     adc_set_chn_enable_and_max_state_cnt(ADC_RNS_CHN, 2);
@@ -97,24 +104,25 @@ bool od_tlsr_random(uint8_t *buf, uint16_t len)
     sleep_us(200);
 
     while (done < len) {
-        unsigned varied = 0, ones = 0, repeats = 0;
-        unsigned n = len - done;
+        unsigned n = len - done, apt = 0;
+        uint16_t ref = 0;
         if (n > sizeof w.digest)
             n = sizeof w.digest;
-        for (unsigned i = 0; i < 64; ++i) {
-            sleep_us(50);
-            w.raw[i] = RNG_Read();
-            varied |= w.raw[i] ^ w.raw[0];
-            ones += w.raw[i] & 1u;
-            /* Catch a stall or alternating pair even partway through a batch. */
-            repeats = i >= 2 && w.raw[i] == w.raw[i - 2] ? repeats + 1 : 0;
-            if (repeats >= 4)
-                goto cleanup;
-        }
-        if (varied != 0xffffu || ones < 16 || ones > 48)
-            goto cleanup;
         br_sha256_init(&w.hash);
-        br_sha256_update(&w.hash, w.raw, sizeof w.raw);
+        for (unsigned i = 0; i < RNG_WINDOW; ++i) {
+            sleep_us(50);
+            const uint16_t x = RNG_Read();
+            run = run && x == last ? run + 1 : 1;
+            last = x;
+            if (i == 0)
+                ref = x;
+            apt += x == ref;
+            if (run >= RNG_RCT_CUTOFF || apt >= RNG_APT_CUTOFF)
+                goto cleanup;
+            w.raw[i % 32] = x;
+            if (i % 32 == 31)
+                br_sha256_update(&w.hash, w.raw, sizeof w.raw);
+        }
         br_sha256_out(&w.hash, w.digest);
         memcpy(buf + done, w.digest, n);
         done += n;

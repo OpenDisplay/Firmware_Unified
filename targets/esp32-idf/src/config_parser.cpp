@@ -366,6 +366,10 @@ void serviceSecurityPolicyReload(void) {
     // A secrets scrub leaves the socket config in use until its open file is closed.
     if (s_configChanged && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
         s_configChanged = false;
+        // The scrub may have dropped every setting, and shutdown needs the panel's.
+        if (epdSessionIsWarm()) {
+            epdSessionForceOff();
+        }
         s_configLoaded = applyStoredConfig(true);
     }
 }

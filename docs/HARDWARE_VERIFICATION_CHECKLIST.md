@@ -24,7 +24,7 @@ right SHA to reach for; it just isn't a gate this checklist enforces.
 
 ## BLE claim release gates
 
-**All connected checks are pending.** Use an integrated candidate with the new claim flow.
+Clear these rows on an integrated candidate with the new claim flow.
 Never flash the stripped measurement images or the sizing probe. Compile results and
 simulations cannot clear these rows. Use [Revision 13](BLE_CLAIM_SEC2_SPEC.md#required-changes-and-qualification)
 and [Security V3](SECURITY_V3.md) for the full acceptance criteria.

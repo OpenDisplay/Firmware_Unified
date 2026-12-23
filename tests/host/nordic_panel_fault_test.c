@@ -44,6 +44,7 @@ static unsigned s_touch_resumes;
 static uint8_t s_phase;
 static enum fault_point s_inject;
 static bool s_panel_busy;
+static bool s_adv_settling;
 static uint8_t s_drive_write_error;
 static unsigned s_refresh_faults;
 static uint8_t s_start_error;
@@ -198,6 +199,7 @@ void od_watchdog_app_phase(uint8_t phase) { s_phase = phase; }
 bool od_watchdog_app_safe_mode(void) { return false; }
 void opendisplay_touch_resume_after_refresh(void) { ++s_touch_resumes; }
 float opendisplay_ble_get_chip_temperature(void) { return 20.0f; }
+bool opendisplay_ble_advertising_settling(void) { return s_adv_settling; }
 uint32_t od_hal_uptime_ms(void) { return s_now_ms; }
 void od_msleep(int32_t ms) { s_now_ms += (uint32_t)ms; }
 k_tid_t k_current_get(void) { return NULL; }
@@ -294,6 +296,7 @@ static void panel_failures_request_abort(void)
     CHECK(od_color_display_geometry(d, d->color_scheme, &geometry) == OD_COLOR_OK);
 
     CASE("a boot screen whose panel stays BUSY requests a carrier abort");
+    od_sec2_app_key_screen_changed();   /* due again, after the pictures above */
     s_panel_busy = true;
     CARRIER_ABORT_RESET();
     od_test_nrfx_reset();
@@ -361,6 +364,7 @@ static void panel_failures_request_abort(void)
     s_inject = NO_FAULT;
 
     CASE("a boot screen whose panel bus cannot be acquired requests a carrier abort");
+    od_sec2_app_key_screen_changed();
     s_inject = BUS_ACQUIRE;
     CARRIER_ABORT_RESET();
     od_test_nrfx_reset();
@@ -399,6 +403,7 @@ static void panel_failures_request_abort(void)
     CHECK_CARRIER_ABORT_IF(false);
 
     CASE("a pass begun after adoption that times out at refresh requests a carrier abort");
+    od_sec2_app_key_screen_changed();
     s_panel_busy = true;
     CHECK(!opendisplay_display_boot_apply() && od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
     s_panel_busy = false;
@@ -478,9 +483,39 @@ static void drive_fault_reports(void)
     CHECK_CARRIER_ABORT();
 }
 
+static void draw_picture(void)
+{
+    bool completed;
+
+    CHECK(od_xfer_app_write(0u, od_span_make(s_frame, sizeof s_frame)) == sizeof s_frame);
+    CHECK(od_xfer_app_refresh(0u, &completed) && completed);
+    od_test_nrfx_reset();
+}
+
+static void picture_replaces_boot_screen(void)
+{
+    CASE("a boot screen that falls due during an upload does not cover the new picture");
+    begin_drive();
+    opendisplay_display_request_boot();
+    opendisplay_display_service();
+    draw_picture();
+    opendisplay_display_service();
+    CHECK(od_test_nrfx.init_calls == 0u && !s_powered);
+
+    CASE("a changed key is still shown over a new picture");
+    begin_drive();
+    od_sec2_app_key_screen_changed();
+    draw_picture();
+    s_panel_busy = true;
+    opendisplay_display_service();
+    s_panel_busy = false;
+    CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
+}
+
 int main(void)
 {
     install_config();
+    picture_replaces_boot_screen();
 
     CASE("SPIM timeout during image data suppresses refresh and sleep");
     draw_slot(IMAGE_TIMEOUT);
@@ -510,11 +545,22 @@ int main(void)
     CHECK(od_test_nrfx.transmitted_len == sizeof expected);
     CHECK(memcmp(od_test_nrfx.transmitted, expected, sizeof expected) == 0);
     CHECK(od_test_nrfx.uninit_calls == 1u && s_touch_resumes == 1u);
+
+    CASE("a slot is drawn once the new advertising data is on the air");
+    od_test_nrfx_reset();
+    s_adv_settling = true;
+    CHECK(od_display_from_slot_arm(SLOT));
+    opendisplay_display_service();
+    CHECK(od_test_nrfx.init_calls == 0u);
+    s_adv_settling = false;
+    opendisplay_display_service();
+    CHECK(od_test_nrfx.init_calls == 1u && !opendisplay_display_config_busy());
     drive_fault_reports();
 
     panel_failures_request_abort();
 
     CASE("a boot screen whose panel fails twice requests a carrier abort");
+    od_sec2_app_key_screen_changed();
     s_inject = GPIO_WRITE;
     CARRIER_ABORT_RESET();
     CHECK(!opendisplay_display_boot_apply());

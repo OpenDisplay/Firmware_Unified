@@ -72,6 +72,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
 }
 
 void opendisplay_ble_health_served(void) { }
+void opendisplay_ble_stamp_activity(void) { }
 uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
 uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
 

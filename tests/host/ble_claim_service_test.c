@@ -1,5 +1,6 @@
 /* Included by sec2_test.c to exercise the serialized service with delayed I/O. */
 #include "spake2_faults.inc"
+#include "od_ble_claim_runtime.h"
 
 static void check_curve_error(uint8_t request_kind)
 {
@@ -88,6 +89,20 @@ static void test_claim_service(void)
     g_radio_budget = 10;
     pump_claim(3);
     CHECK(!reservation && !g_sent_n && !od_sec2_session_live(NULL) && closes == 1);
+
+    CASE("the loop may sleep only while the claim waits for SUBMIT");
+    CHECK(!od_bc_runtime_wait_ms());
+    begin_claim(0);
+    CHECK(od_bc_runtime_wait_ms() == v->remaining_ms);
+    request(vectors[0].wrong);
+    CHECK(!od_bc_runtime_wait_ms());
+    pump_claim(2);
+    expect_value(vectors[0].mismatch);
+    CHECK(od_bc_runtime_wait_ms() == v->remaining_ms);
+    storage_time += v->remaining_ms;
+    CHECK(!od_bc_runtime_wait_ms());
+    pump_claim(3);
+    CHECK(!reservation && !od_bc_runtime_wait_ms());
 
     CASE("three wrong confirmations");
     begin_claim(0);

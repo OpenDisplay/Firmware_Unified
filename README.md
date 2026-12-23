@@ -106,7 +106,7 @@ single build system. Do not attempt to make one build system drive all three.
 ## The `shared/` rule
 
 `shared/` compiles for every target, so it may use only the C standard library and
-`shared/hal` interfaces. It is **plain C** — two targets are C-only, and `tools/check.sh` rejects
+`shared/hal` interfaces. It is **plain C** — two targets are C-only, and CI rejects
 `.cpp`/`.hpp` and Arduino `String` under `shared/`. **No `esp_*`, `nrf_*`, `sl_*`, `zephyr/*`,
 or `Arduino.h` includes.**
 Anything needing a peripheral goes through `shared/hal`, implemented per target.

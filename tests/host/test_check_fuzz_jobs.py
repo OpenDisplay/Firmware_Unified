@@ -12,16 +12,7 @@ import unittest
 
 RUN_STAGE = r"""
 source "$1"
-wait() {
-    if [[ ! -f "$REPO/first-wait" ]]; then
-        printf '%s\n' "$@" > "$REPO/first-wait-args"
-        printf '%s\n' "$-" > "$REPO/first-wait-options"
-        jobs -pr > "$REPO/first-wait.tmp"
-        mv "$REPO/first-wait.tmp" "$REPO/first-wait"
-    fi
-    builtin wait "$@"
-}
-fuzz_all
+fuzz_all "$CLANG_FUZZ_DIR"
 """
 
 SCHEDULER = Path(__file__).resolve().parents[2] / "tools" / "check-fuzz.sh"
@@ -72,10 +63,10 @@ class FuzzScheduler(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(dir=scratch, prefix="check-fuzz-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        bin_dir = self.root / "build/fuzz/fuzz"
+        bin_dir = self.root / "build/host-clang/fuzz"
         bin_dir.mkdir(parents=True)
         for name, script in [
-            ("cmake", "#!/usr/bin/env bash\nexit 0\n"),
+            ("cmake", "#!/usr/bin/env bash\nexit 99\n"),
             ("nproc", '#!/usr/bin/env bash\necho "$DUMMY_CPUS"\n'),
             *[(f"od_fuzz_{t}", f"#!{sys.executable}\n{DUMMY_JOB}") for t in TARGETS],
         ]:
@@ -83,7 +74,7 @@ class FuzzScheduler(unittest.TestCase):
             path.write_text(script)
             path.chmod(0o755)
         self.env = dict(os.environ, REPO=str(self.root), BUILD_ROOT=str(self.root / "build"),
-                        FUZZ_TIME="60", DUMMY_FAILURES="",
+                        FUZZ_TIME="60", DUMMY_FAILURES="", CLANG_FUZZ_DIR=str(bin_dir),
                         PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
         self.log = self.root / "stage.log"
 
@@ -158,8 +149,6 @@ class FuzzScheduler(unittest.TestCase):
             self.assertEqual(self.active_jobs(), set(pair), "the scheduler exceeded the bound")
             self.release(pair)
         self.assertEqual(process.wait(timeout=5), 1, "job failures must fail the stage")
-        self.assertEqual(len((self.root / "first-wait").read_text().splitlines()), 2,
-                         "the scheduler exceeded the bound")
         run, = (self.root / "build/fuzz").glob("run.*")
         log = self.log.read_text()
         for t in TARGETS:
@@ -172,11 +161,13 @@ class FuzzScheduler(unittest.TestCase):
 
     def assert_default_limit(self, cpus, expected):
         process = self.start(cpus=cpus)
-        first_wait = self.root / "first-wait"
-        self.wait_until(first_wait.exists, "scheduler did not begin waiting")
-        self.assertEqual(len(first_wait.read_text().splitlines()), expected,
-                         "default worker count did not match the CPU-capped limit")
         self.wait_for_jobs(process, TARGETS[:expected])
+        self.assertEqual(self.active_jobs(), set(TARGETS[:expected]))
+        if expected < len(TARGETS):
+            # A free slot must be reused even while the first worker is blocked.
+            self.release([TARGETS[1]])
+            self.wait_for_jobs(process, [TARGETS[expected]])
+            self.assertEqual(self.active_jobs(), set(TARGETS[:expected + 1]) - {TARGETS[1]})
         self.release(TARGETS)
         self.assertEqual(process.wait(timeout=5), 0)
 
@@ -193,8 +184,6 @@ class FuzzScheduler(unittest.TestCase):
             self.assertEqual(self.active_jobs(), {t}, "serial mode launched more than one job")
             self.release([t])
         self.assertEqual(process.wait(timeout=5), 0)
-        self.assertEqual(len((self.root / "first-wait").read_text().splitlines()), 1,
-                         "serial mode launched more than one job")
         log = self.log.read_text()
         self.assertEqual(log.count("new inputs (not committed): 1"), 6)
         self.assertEqual([line.split()[1] for line in log.splitlines() if line.startswith("--- ")],
@@ -214,20 +203,16 @@ class FuzzScheduler(unittest.TestCase):
     def test_stopped_job_keeps_its_slot_until_cancellation(self):
         process = self.start(jobs=2)
         stopped, peer = self.wait_for_jobs(process, TARGETS[:2])
-        self.wait_until((self.root / "first-wait").exists, "scheduler did not begin waiting")
-        wait_options = (self.root / "first-wait-options").read_text()
-        self.assertNotIn("m", wait_options, "monitor mode remained enabled during wait")
-        wait_args = (self.root / "first-wait-args").read_text().splitlines()
-        self.assertEqual(wait_args, ["-f", str(stopped)], "wait for the stopped job to terminate")
         os.kill(stopped, signal.SIGSTOP)
         self.wait_until(lambda: self.process_state(stopped) == "T", "dummy did not stop")
         self.release([TARGETS[1]])
         self.wait_until(lambda: self.process_state(peer) is None, "peer did not finish")
 
+        self.wait_for_jobs(process, [TARGETS[2]])
         process.terminate()
         self.assertEqual(process.wait(timeout=5), 143)
         self.assertIsNone(self.process_state(stopped), "the stopped job escaped cancellation")
-        self.assertEqual(self.active_jobs(), {TARGETS[0]}, "the stopped job lost its slot")
+        self.assertEqual(self.active_jobs(), {TARGETS[0], TARGETS[2]}, "the stopped job lost its slot")
 
     @unittest.skipUnless(sys.platform == "linux", "uses Linux child subreaping")
     def test_terminate_kills_worker_descendants(self):
@@ -261,8 +246,15 @@ class FuzzScheduler(unittest.TestCase):
         except ChildProcessError:
             return self.process_state(child) is None
 
+    def test_failed_host_build_rejects_stale_executables(self):
+        self.env["CLANG_FUZZ_DIR"] = ""
+        process = self.start()
+        self.assertEqual(process.wait(timeout=5), 1)
+        self.assertEqual(self.active_jobs(), set())
+        self.assertIn("Clang host build failed", self.log.read_text())
+
     def test_missing_executable_fails_before_any_job_starts(self):
-        (self.root / f"build/fuzz/fuzz/od_fuzz_{TARGETS[-1]}").unlink()
+        (self.root / f"build/host-clang/fuzz/od_fuzz_{TARGETS[-1]}").unlink()
         process = self.start(jobs=2)
         self.assertEqual(process.wait(timeout=5), 1)
         self.assertEqual(self.active_jobs(), set())

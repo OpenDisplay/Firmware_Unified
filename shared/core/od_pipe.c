@@ -91,9 +91,13 @@ static uint32_t read_be32(const uint8_t *p)
         | (uint32_t)p[3];
 }
 
+/* By absolute frame number (received_count is that of expected_seq): 256 is no multiple of the slot
+ * count, so seq % SLOTS repeats inside a window that crosses 255 -> 0. */
 static uint8_t pipe_slot(uint8_t seq)
 {
-    return (uint8_t)(seq % OD_PIPE_REORDER_SLOTS);
+    const uint8_t ahead = (uint8_t)(seq - s_pipe.expected_seq);
+
+    return (uint8_t)((s_pipe.received_count + ahead) % OD_PIPE_REORDER_SLOTS);
 }
 
 void od_pipe_reset_state(void)

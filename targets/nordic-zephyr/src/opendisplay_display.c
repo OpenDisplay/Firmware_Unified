@@ -65,6 +65,7 @@
 static bool s_boot_applied;
 /* Set by a config write while the boot screen has never been shown; serviced on the loop. */
 static bool s_boot_pending;
+static bool s_key_redraw;      /* the pending boot screen is the SECURITY_V2 10.7 redraw */
 static uint8_t s_decompression_chunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
 #if OD_CAP_DISPLAYED_ETAG
 static uint32_t s_displayed_etag;
@@ -410,6 +411,7 @@ bool opendisplay_display_boot_apply(void)
                                      s_boot_qr, sizeof(s_boot_qr) };
 
   s_boot_pending = false;
+  s_key_redraw = false;
   if (s_boot_applied) {
     return true;
   }
@@ -509,6 +511,7 @@ void od_sec2_app_key_screen_changed(void)
   }
   s_boot_applied = false;
   s_boot_pending = true;
+  s_key_redraw = true;
 }
 
 /* --- CMD_SPI_RAW ------------------------------------------------------------------------------
@@ -676,6 +679,9 @@ bool od_xfer_app_panel_info(od_xfer_panel_info_t *out)
   out->height = d->pixel_height;
   /* Partial needs a "partial" mode to drive it, whatever 0x20 claims. */
   out->partial_enabled = !out->needs_migration && od_display_partial_available();
+  /* The drive stream walks a split frame by the sequence's IMAGE_SLICE markers. Not yet with a second
+   * chip select: od_epd_nordic.c releases it after every call, which left such a panel blank. */
+  out->split_halves_ok = d->cs_pin_2 == 0xFFu || d->cs_pin_2 == d->cs_pin;
   return true;
 }
 
@@ -841,6 +847,10 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   od_epd_spi_deinit();
   opendisplay_touch_resume_after_refresh();
   *completed = ok;
+  /* The picture takes the place of a boot screen that is still due, but not of that redraw. */
+  if (ok && !s_key_redraw) {
+    s_boot_applied = true;
+  }
   return true;
 }
 
@@ -871,7 +881,10 @@ bool od_display_from_slot_arm(uint8_t index)
   const uint32_t generation = od_config_store_generation();
   bool valid;
 
-  if (s_spi_raw_open || d == NULL || xfer_app_busy() || od_display_needs_migration()) {
+  /* Any transfer, a qualified STORE upload included, holds the flash: the wake/sleep below would
+   * power it down under the upload. */
+  if (s_spi_raw_open || d == NULL || od_xfer_active() || xfer_app_busy() ||
+      od_display_needs_migration()) {
     return false;
   }
   od_flash_store_wake();
@@ -1017,8 +1030,10 @@ bool od_store_display_app_legacy_pending(void)
 
 void opendisplay_display_service(void)
 {
+  /* A draw blocks the loop. One that starts while new advertising data is being installed keeps
+   * the device off the air until the panel is done. */
   if (od_txq_depth() != 0u || od_xfer_active() || xfer_app_busy() || s_spi_raw_open ||
-      od_boot_render_gate_busy()) {
+      od_boot_render_gate_busy() || opendisplay_ble_advertising_settling()) {
     return;
   }
 #if OD_CAP_IMGSTORE

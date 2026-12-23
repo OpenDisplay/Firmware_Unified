@@ -1,8 +1,12 @@
 name: CI
 
+# Run the tools/check.sh gate on pull requests and pushes to main: the host suites,
+# sanitizers, fuzz targets and wire corpus here, and all five firmware targets through
+# build.yml. Any skip reported by a host suite fails its job.
+
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,16 +18,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  syntax:
-    name: script syntax
+  host:
+    name: host / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [static, gcc, clang, sanitizers]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Check shell and Python syntax
-        shell: bash
+
+      # Clang builds the fuzz targets. The ESP32 CLI tests import PyYAML and cryptography.
+      - name: Install host toolchain
         run: |
-          git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n --
-          git ls-files -z '*.py' | xargs -0 -r python3 -m py_compile --
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build python3 python3-pip python3-venv python3-yaml python3-cryptography
+
+      # uv runs the wire corpus against the pinned py-opendisplay (and fetches the Python 3.13
+      # it needs).
+      - uses: astral-sh/setup-uv@v6
+        if: matrix.suite == 'static'
+
+      - run: tools/check.sh --host-suite ${{ matrix.suite }} --fuzz-time 120
 
   compatibility:
     runs-on: ubuntu-24.04
@@ -48,7 +65,7 @@ jobs:
   gate:
     name: all green
     runs-on: ubuntu-24.04
-    needs: [syntax, compatibility, targets]
+    needs: [host, compatibility, targets]
     if: always()
     steps:
       # One required status check for branch protection, so adding a job above does not mean

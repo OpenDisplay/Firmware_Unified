@@ -12,6 +12,9 @@
 #include "opendisplay_buzzer.h"
 #include "opendisplay_led.h"
 
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+#endif
 #include "od_claim_app.h"
 #include "od_cmd_config.h"
 #include "od_config_read.h"
@@ -27,8 +30,9 @@
 #include <zephyr/kernel.h>
 
 /* Bumped on every close. A frame carries the generation that produced it, so both queues can
- * discard work belonging to a connection that has gone. */
-static atomic_t s_conn_gen;
+ * discard work belonging to a connection that has gone. Never 0: od_store_direct_link() treats a
+ * zero tag as no link, so the first connection after boot starts at 1. */
+static atomic_t s_conn_gen = 1;
 /* Raised by the BT RX thread on disconnect; the cleanup it triggers runs on main, because tearing
  * down the display and the session from a stack callback is what starved ATT in the first place. */
 static atomic_t s_close_pending;
@@ -63,6 +67,9 @@ void opendisplay_pipe_on_notify_changed(bool enabled)
 void opendisplay_pipe_on_connection_closed(void)
 {
   atomic_inc(&s_conn_gen);
+  if (atomic_get(&s_conn_gen) == 0) {
+    atomic_set(&s_conn_gen, 1);
+  }
   atomic_set(&s_close_pending, 1);
 }
 
@@ -116,6 +123,12 @@ void opendisplay_pipe_process(void)
     /* A raw session is not a transfer, so od_core_reset() does not end it. The protocol says a
      * disconnect force-closes it. */
     opendisplay_display_spi_raw_close();
+#endif
+#ifdef CONFIG_OD_CARRIER_NOR
+    /* Here on the loop rather than in the disconnect callback: a stored-image draw holds its
+     * carrier session only inside one loop pass, so it is never cut by a link it does not
+     * belong to. A session the link left open is closed by the next service pass. */
+    od_carrier_nor_request_abort();
 #endif
   }
 

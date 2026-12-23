@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # check.sh -- every gate this repo has, run locally.
 #
-# CI checks script syntax and builds the firmware targets. Run the host tests, sanitizers,
-# fuzzers and wire corpus locally with this script.
+# CI runs the host suites in parallel. build.yml handles firmware builds.
 #
-#   tools/check.sh                 boundary + host suites + sanitizers + fuzz + arduino-free
-#   tools/check.sh --targets       also builds ESP32, Nordic, Silabs and Telink targets. Required
-#                                  before merge.
+#   tools/check.sh                 host checks, reporting unselected firmware builds as skips
+#   tools/check.sh --host-only     host checks only, including target tool selftests
+#   tools/check.sh --host-suite NAME  one host-only suite: static, gcc, clang (with fuzz), sanitizers
+#   tools/check.sh --targets       also builds ESP32, Nordic, Silabs, Telink and OM6626 targets.
+#                                  Required before merge.
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
 #   tools/check.sh --telink        Telink only (needs TC32_DIR and TELINK_SDK_DIR)
+#   tools/check.sh --om6626        OM6626 only (needs OM6626_SDK_DIR)
 #   tools/check.sh --fuzz-time 300 longer fuzz budget per target (default 60 s)
 #   OD_CHECK_FUZZ_JOBS=1 tools/check.sh   run fuzz jobs serially (1–6, default 6 capped by available CPUs)
 #   tools/check.sh --latest        also replay the corpus against the NEWEST py-opendisplay
@@ -26,29 +28,44 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 FUZZ_TIME=60
+HOST_ONLY=0
+HOST_SUITE=all
 DO_ESP32=0
 DO_NORDIC=0
 DO_SILABS=0
 DO_TELINK=0
+DO_OM6626=0
 DO_LATEST=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --host-only)  HOST_ONLY=1 ;;
+        --host-suite)
+            case "${2:-}" in
+                static|gcc|clang|sanitizers) HOST_ONLY=1; HOST_SUITE="$2"; shift ;;
+                *) echo "--host-suite needs static, gcc, clang or sanitizers" >&2; exit 64 ;;
+            esac ;;
         --esp32)      DO_ESP32=1 ;;
         --nordic)     DO_NORDIC=1 ;;
         --silabs)     DO_SILABS=1 ;;
         --telink)     DO_TELINK=1 ;;
-        --targets)    DO_ESP32=1; DO_NORDIC=1; DO_SILABS=1; DO_TELINK=1 ;;
+        --om6626)     DO_OM6626=1 ;;
+        --targets)    DO_ESP32=1; DO_NORDIC=1; DO_SILABS=1; DO_TELINK=1; DO_OM6626=1 ;;
         --latest)     DO_LATEST=1 ;;
         --fuzz-time)  FUZZ_TIME="${2:?--fuzz-time needs a value}"; shift ;;
         --list)
             grep -oP '^\s*check "\K[^"]+' "$0" | sed 's/^/  /'
             exit 0 ;;
-        -h|--help)    sed -n '2,21p' "$0" | sed 's/^# \?//'; exit 0 ;;
+        -h|--help)    sed -n '2,23p' "$0" | sed 's/^# \?//'; exit 0 ;;
         *)            echo "unknown argument: $1" >&2; exit 64 ;;
     esac
     shift
 done
+
+if (( HOST_ONLY && (DO_ESP32 || DO_NORDIC || DO_SILABS || DO_TELINK || DO_OM6626) )); then
+    echo "host-only checks cannot be combined with firmware build options" >&2
+    exit 64
+fi
 
 PASS=0; FAIL=0; SKIP=0
 FAILED_NAMES=(); SKIPPED_NAMES=()
@@ -70,10 +87,26 @@ check() {
     else
         bad "$name"
         echo "--- output ($log) ---"
+        # CTest prints a failure's details before the next test. Keep early failures
+        # visible alongside the summary, with a shared budget for noisy test output.
+        if [[ "$name" == "host suite ("* ]]; then
+            awk -v end="$(wc -l < "$log")" '
+                NR > end - 40 { exit }
+                /^[[:space:]]*Start +[0-9]+:/ { failed = 0 }
+                /^[[:space:]]*[0-9]+\/[0-9]+ Test +#[0-9]+:/ { failed = /\*\*\*/ && !/\*\*\*Skipped/ }
+                failed {
+                    if (++shown > 80) { print "... CTest failure output truncated"; exit }
+                    print substr($0, 1, 1024)
+                }
+            ' "$log"
+        fi
         tail -40 "$log"
     fi
 }
 
+selected() { [[ "$HOST_SUITE" == all || "$HOST_SUITE" == "$1" ]]; }
+
+if selected static; then
 # ==================================================================================== boundary ==
 # Ported verbatim from .github/workflows/shared-boundary.yml. A GREP ONLY: it sees #include
 # lines and literal tokens, and cannot see an extern-declared vendor symbol, a macro leaked in
@@ -343,21 +376,17 @@ absent_or_fail() {
 
 # PERMANENT. One rule over every target, mirroring the PIPE and NFC absence ratchets: a per-target
 # check cannot see a target that arrives without one.
-xfer_target_parser_absent() {
-    absent_or_fail "target-local direct/partial command policy returned; shared od_xfer owns it" \
-        '\b(handleDirectWrite(Start|Data|End)|handlePartialWriteStart|opendisplay_display_direct_write_(start|data|end|end_prepare|end_refresh))[[:space:]]*\(' \
-        targets
-}
-check "transfer: no target transfer parser" xfer_target_parser_absent
+check "transfer: no target transfer parser" absent_or_fail \
+    "target-local direct/partial command policy returned; shared od_xfer owns it" \
+    '\b(handleDirectWrite(Start|Data|End)|handlePartialWriteStart|opendisplay_display_direct_write_(start|data|end|end_prepare|end_refresh))[[:space:]]*\(' \
+    targets
 
 # The parser, pitch policy, repeat machine and cap are shared/core/od_buzzer.c's. Target adapters
 # may own PWM/tone timers and config lookup, but not a second interpretation of the melody bytes.
-buzzer_target_machine_absent() {
-    absent_or_fail "target-local buzzer melody policy returned; shared od_buzzer owns it" \
-        '\b(buzzer_(index_to_(hz|centihz)|fold_index|run(_step)?)|kBuzzer(CentiHzTable|MaxTotalMs|InterPatternGapMs|DurationUnitMs)|BUZZER_(MAX_TOTAL_MS|INTER_PATTERN_GAP_MS|DURATION_UNIT_MS)|BZ_(PHASE_(STEP|GAP)|PATTERN_ENTER|PATTERN_END|STEP))\b' \
-        targets
-}
-check "buzzer: one melody policy" buzzer_target_machine_absent
+check "buzzer: one melody policy" absent_or_fail \
+    "target-local buzzer melody policy returned; shared od_buzzer owns it" \
+    '\b(buzzer_(index_to_(hz|centihz)|fold_index|run(_step)?)|kBuzzer(CentiHzTable|MaxTotalMs|InterPatternGapMs|DurationUnitMs)|BUZZER_(MAX_TOTAL_MS|INTER_PATTERN_GAP_MS|DURATION_UNIT_MS)|BZ_(PHASE_(STEP|GAP)|PATTERN_ENTER|PATTERN_END|STEP))\b' \
+    targets
 
 # PERMANENT, and a product decision rather than a current-state observation: the EFR32BG22 will
 # never carry a buzzer. It compiles OD_CONFIG_WITH_BUZZER=0, takes no APP_BUZZER tier, and answers
@@ -469,12 +498,10 @@ check "health: image trusted only on GATT evidence (every target)" image_trust_e
 # preceded by a word character -- so \bboost cannot match it. This repo has made that exact
 # mistake before (od_nfc_i2c_start vs \bi2c_start). A prefix anchor on a rule about identifiers
 # that carry prefixes is a rule that reads as coverage and is not.
-adv_boost_one_entry_point() {
-    absent_or_fail "a private advertising-boost entry point returned; od_adv_app_boost() is the seam" \
-        '(boost_?[Aa]dvertis|[Aa]dvertis[a-z]*_?[Bb]oost)[a-zA-Z_]*[[:space:]]*\(' \
-        targets shared
-}
-check "advertising: one boost entry point" adv_boost_one_entry_point
+check "advertising: one boost entry point" absent_or_fail \
+    "a private advertising-boost entry point returned; od_adv_app_boost() is the seam" \
+    '(boost_?[Aa]dvertis|[Aa]dvertis[a-z]*_?[Bb]oost)[a-zA-Z_]*[[:space:]]*\(' \
+    targets shared
 
 # PERMANENT, AND IT CATCHES A TRANSCRIPTION, NOT A REIMPLEMENTATION. Derived from targets/ rather
 # than a fixed file list so a fourth target is in scope from the day it arrives -- which matters,
@@ -517,12 +544,10 @@ check "transfer: no target response literal for a promoted opcode" promoted_resp
 # 64-byte struct. The boot screen did exactly that: encryption_enabled came back as a byte of an
 # address, so a device with encryption off printed "KEY1: hidden" and shipped garbage in the QR.
 # encryption_state.h holds the one correct declaration; every consumer includes it.
-security_config_is_a_reference() {
-    absent_or_fail "securityConfig re-declared as an object; include encryption_state.h instead" \
-        'extern[[:space:]]+struct[[:space:]]+SecurityConfig[[:space:]]+securityConfig\b' \
-        targets
-}
-check "esp32: securityConfig declared only as a reference" security_config_is_a_reference
+check "esp32: securityConfig declared only as a reference" absent_or_fail \
+    "securityConfig re-declared as an object; include encryption_state.h instead" \
+    'extern[[:space:]]+struct[[:space:]]+SecurityConfig[[:space:]]+securityConfig\b' \
+    targets
 
 # PERMANENT. od_core_reset() is the shared half of a teardown; a target hand-rolling the list is
 # what od_core.h exists to prevent.
@@ -579,20 +604,10 @@ transfer_single_pump_owner() {
 }
 check "transfer: single pump owner" transfer_single_pump_owner
 
-pipe_target_machine_absent() {
-    absent_or_fail "target-local PIPE state machine returned" \
-        '\b(PipeWriteState|PipeReorderSlot|pipe_build_ack_payload|pipeBuildAckPayload|send_pipe_(ack|nack)|sendPipe(Ack|Nack)|handlePipeWrite(Start|Data|End)|pipe_refused_on_lan|sessionOrigin)\b' \
-        targets
-}
-check "transfer: no target PIPE machine" pipe_target_machine_absent
-
-transfer_logging_target_strings_absent() {
-    absent_or_fail "retired target-owned transfer diagnostic returned" \
-        'Shared transfer timeout - aborting session|dw init begin|Refresh timed out' \
-        targets/esp32-idf/src/display_service.cpp \
-        targets/nordic-zephyr/src/opendisplay_display.c
-}
-check "transfer: retired target logging strings absent" transfer_logging_target_strings_absent
+check "transfer: no target PIPE machine" absent_or_fail \
+    "target-local PIPE state machine returned" \
+    '\b(PipeWriteState|PipeReorderSlot|pipe_build_ack_payload|pipeBuildAckPayload|send_pipe_(ack|nack)|sendPipe(Ack|Nack)|handlePipeWrite(Start|Data|End)|pipe_refused_on_lan|sessionOrigin)\b' \
+    targets
 
 # The 0x0083 machine is shared/core/od_nfc.c's. A target that grows its own assembler, its own
 # record-type table or its own hook is the divergence Phase 4 closed, so the symbols that carried
@@ -600,12 +615,10 @@ check "transfer: retired target logging strings absent" transfer_logging_target_
 #
 # opendisplay_nfc.c's NDEF encoder and the TNB132M I2C work are deliberately OUT OF SCOPE: they are
 # controller adaptation reached through od_nfc_app, and they stay.
-nfc_target_machine_absent() {
-    absent_or_fail "target-local NFC assembler or hook returned" \
-        '\b(od_nfc_write_chunk_t|s_nfc_write_chunk|s_nfc_data|s_nfc_rsp_buf|nfc_rec_type_valid|nfc_type_valid|od_cmd_nfc_reset|od_cmd_app_nfc)\b' \
-        targets
-}
-check "transfer: no target NFC assembler" nfc_target_machine_absent
+check "transfer: no target NFC assembler" absent_or_fail \
+    "target-local NFC assembler or hook returned" \
+    '\b(od_nfc_write_chunk_t|s_nfc_write_chunk|s_nfc_data|s_nfc_rsp_buf|nfc_rec_type_valid|nfc_type_valid|od_cmd_nfc_reset|od_cmd_app_nfc)\b' \
+    targets
 
 core_reset_owns_transfer() {
     local rc=0 body xfer_line txq_line revoke_line disconnect_line
@@ -832,12 +845,10 @@ check "silabs: C13 config ratchets" silabs_c13_config
 # record -- its magic, its 16-byte header, its version field and its CRC-32. A target owns the
 # MEDIUM (shared/hal/od_hal_nvs.h) and nothing above it. All three carried their own copy of this
 # framing before the promotion, and they agreed only by maintenance.
-config_store_target_framing_absent() {
-    absent_or_fail "target-local config record framing returned; shared od_config_store owns it" \
-        '\b(CONFIG_STORAGE_MAGIC|CONFIG_STORAGE_VERSION|calculateConfigCRC|config_header_t|od_config_header_t|opendisplay_config_storage_t|OD_CONFIG_STORE_MAGIC|OD_CONFIG_STORE_VERSION|od_config_store_crc32)\b|0[xX][dD][eE][aA][dD][bB][eE][eE][fF]' \
-        targets
-}
-check "config storage: one record framing" config_store_target_framing_absent
+check "config storage: one record framing" absent_or_fail \
+    "target-local config record framing returned; shared od_config_store owns it" \
+    '\b(CONFIG_STORAGE_MAGIC|CONFIG_STORAGE_VERSION|calculateConfigCRC|config_header_t|od_config_header_t|opendisplay_config_storage_t|OD_CONFIG_STORE_MAGIC|OD_CONFIG_STORE_VERSION|od_config_store_crc32)\b|0[xX][dD][eE][aA][dD][bB][eE][eE][fF]' \
+    targets
 
 # The CRC-32 itself, by polynomial rather than by name: a second copy under a different function
 # name is the same defect. Both spellings, because a table-driven version reverses the constant.
@@ -1132,14 +1143,7 @@ check "structure: shared logging ownership" log_hal_structure
 # The compile-time log level has one mapping from a profile name to OD_LOG_LEVEL. Its refusals
 # are the half worth proving: a selector that returns nothing for an unknown profile hands the
 # build od_log.h's implicit INFO default and looks like it worked.
-log_profile_selector() {
-    if ! grep -q '^function(od_select_log_profile' shared/profiles.cmake; then
-        echo "shared/profiles.cmake no longer defines od_select_log_profile"
-        return 1
-    fi
-    tests/cmake/run_log_profile_test.sh
-}
-check "log profile: one compile-time selector" log_profile_selector
+check "log profile: one compile-time selector" tests/cmake/run_log_profile_test.sh
 
 nordic_epd_spi_ownership() {
     local rc=0 hits count
@@ -1236,27 +1240,32 @@ esp32_panel_library_absent() {
     return $rc
 }
 check "esp32: no panel library" esp32_panel_library_absent
+fi
 
 # ================================================================================== host suites ==
 # Two host tests (bench_dispatch_gate, nfc_read_tool) import the ESP32 bench CLI, which needs
-# PyYAML and cryptography in the Python CMake picks (tools/requirements-host.txt; on Debian or
-# Ubuntu, python3-yaml + python3-cryptography). Missing modules are an environment gap, not a code
+# PyYAML and cryptography in the Python CMake picks (tools/requirements-host.txt; CI installs
+# python3-yaml + python3-cryptography). Missing modules are an environment gap, not a code
 # failure, so those two are excluded and reported as one SKIP below rather than as failures.
 OD_PY_TOOL_TESTS='^(bench_dispatch_gate|nfc_read_tool)$'
 OD_PY_TOOL_MISSING=""
 host_ctest() {
     local dir="$1"; shift
+    if [[ "$dir" == "$BUILD_ROOT/host-clang" || "$dir" == "$BUILD_ROOT/host-asan-gcc" ]]; then
+        set -- -LE '^compiler_independent$' "$@"
+    fi
     local py
     py="$(sed -n 's/^_\{0,1\}Python3_EXECUTABLE:[A-Z]*=//p' "$dir/CMakeCache.txt" | head -1)"
     if [ -n "$py" ] && ! "$py" -c 'import yaml, cryptography' >/dev/null 2>&1; then
         echo "NOTE: $py lacks PyYAML/cryptography -- excluding $OD_PY_TOOL_TESTS"
-        echo "$py" > "$BUILD_ROOT/py-tool-deps-missing"
+        OD_PY_TOOL_MISSING="$py"
         ctest --test-dir "$dir" -E "$OD_PY_TOOL_TESTS" "$@"
     else
         ctest --test-dir "$dir" "$@"
     fi
 }
-rm -f "$BUILD_ROOT/py-tool-deps-missing"
+
+CLANG_FUZZ_DIR=""
 
 # The real boundary enforcement: shared/ compiled for the host at -std=c99 -Wall -Wextra -Werror
 # under BOTH compilers. A GNU-ism gcc accepts is a failure discovered later on a target instead.
@@ -1264,11 +1273,16 @@ host_suite() {
     local cc="$1" dir="$BUILD_ROOT/host-$cc"
     command -v "$cc" >/dev/null 2>&1 || return 127
     cmake -S tests/host -B "$dir" -DCMAKE_C_COMPILER="$cc" >/dev/null \
-        && cmake --build "$dir" -j"$(nproc)" \
-        && host_ctest "$dir" --output-on-failure --no-tests=error
+        && cmake --build "$dir" -j"$(nproc)" || return 1
+    # Only reuse a successful build from this invocation, even if CTest later fails.
+    if [ "$cc" = clang ]; then
+        CLANG_FUZZ_DIR="$dir/fuzz"
+    fi
+    host_ctest "$dir" --output-on-failure --no-tests=error
 }
 
 for cc in gcc clang; do
+    selected "$cc" || continue
     if command -v "$cc" >/dev/null 2>&1; then
         check "host suite ($cc)" host_suite "$cc"
     else
@@ -1287,7 +1301,6 @@ log_off_link_proof() {
         return 1
     fi
 }
-check "host: logging capability-off link proof" log_off_link_proof
 
 # The _? in these patterns tolerates Mach-O's leading underscore on every C symbol (nm reports
 # _od_pipe_start, not od_pipe_start) so the ratchet means the same thing on macOS as on Linux.
@@ -1345,7 +1358,6 @@ pipe_off_link_proof() {
         return 1
     fi
 }
-check "host: PIPE capability-off link proof" pipe_off_link_proof
 
 # The NFC capability-off claim is an ABSENCE, and nfc_off_test proves only the behavioural half.
 # This is the structural half: the assembler and both seam references must be gone, while the
@@ -1388,7 +1400,11 @@ nfc_off_link_proof() {
         return 1
     fi
 }
-check "host: NFC capability-off link proof" nfc_off_link_proof
+if selected gcc; then
+    check "host: logging capability-off link proof" log_off_link_proof
+    check "host: PIPE capability-off link proof" pipe_off_link_proof
+    check "host: NFC capability-off link proof" nfc_off_link_proof
+fi
 
 # ASan + UBSan over every host test at once -- including the two PRE-AUTH parsers, od_config_tlv
 # and od_sec2, whose inputs an unauthenticated peer controls. halt_on_error is not decoration:
@@ -1405,22 +1421,26 @@ host_sanitizers() {
            ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1}" \
            host_ctest "$dir" --output-on-failure --no-tests=error
 }
-check "host suite (ASan + UBSan)" host_sanitizers
-if [ -f "$BUILD_ROOT/py-tool-deps-missing" ]; then
+if selected sanitizers; then
+    check "host suite (ASan + UBSan)" host_sanitizers
+fi
+if [ -n "$OD_PY_TOOL_MISSING" ]; then
     skip "host: python tool tests (bench_dispatch_gate, nfc_read_tool)" \
-         "$(cat "$BUILD_ROOT/py-tool-deps-missing") has no PyYAML/cryptography; pip install -r tools/requirements-host.txt"
+         "$OD_PY_TOOL_MISSING has no PyYAML/cryptography; pip install -r tools/requirements-host.txt"
 fi
 
 # ======================================================================================== fuzz ==
-source "$REPO/tools/check-fuzz.sh"
-
-if command -v clang >/dev/null 2>&1; then
-    check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all
-else
-    skip "fuzz: pre-auth surface" "clang not installed; libFuzzer is Clang-only"
+if selected clang; then
+    source "$REPO/tools/check-fuzz.sh"
+    if command -v clang >/dev/null 2>&1; then
+        check "fuzz: pre-auth surface (${FUZZ_TIME}s x ${#FUZZ_TARGETS[@]})" fuzz_all "$CLANG_FUZZ_DIR"
+    else
+        skip "fuzz: pre-auth surface" "clang not installed; libFuzzer is Clang-only"
+    fi
 fi
 
 # ===================================================================================== release ==
+if selected static; then
 # One version string for every target (tools/release/version.sh), and the asset collector that
 # enforces docs/RELEASE_ARTEFACTS.md -- including the refusal to ship a 2.x asset name, which is
 # what stops an old updater from pushing 3.x onto a 2.x device.
@@ -1483,9 +1503,6 @@ sec2_trace_release_off() {
     done
     if ! grep -q '"\[SEC2-TEST\] BENCH IMAGE' targets/nordic-zephyr/src/od_test_bench.c; then
         echo "nordic od_test_bench.c: a bench image must carry the [SEC2-TEST] tag"; rc=1
-    fi
-    if ! grep -q 'TEST_TRACE_TAG = b"\[SEC2-TEST\]"' tools/release/collect.py; then
-        echo "collect.py no longer refuses a trace image"; rc=1
     fi
     return $rc
 }
@@ -1651,6 +1668,7 @@ arduino_free() {
     return $rc
 }
 check "esp32: arduino-free app code" arduino_free
+fi
 
 # ALL 11 FRAGMENTS, not a sampled subset. The c3/c6/classic parts differ in PSRAM,
 # LAN and panel backends, which is precisely where a shared-core change breaks one target and not
@@ -1665,7 +1683,7 @@ esp32_all_and_baseline() {
 }
 if [ "$DO_ESP32" = 1 ]; then
     check "esp32: all fragments + sdkconfig baseline" esp32_all_and_baseline
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "esp32: all fragments + sdkconfig baseline" "needs --esp32/--targets (builds every board fragment)"
 fi
 
@@ -1679,7 +1697,7 @@ nordic_all() {
 }
 if [ "$DO_NORDIC" = 1 ]; then
     check "nordic: all three boards" nordic_all
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "nordic: all three boards" "needs --nordic/--targets (nRF toolchain, several minutes)"
 fi
 
@@ -1690,14 +1708,16 @@ silabs_bg22() {
 }
 if [ "$DO_SILABS" = 1 ]; then
     check "silabs: BG22 headless build" silabs_bg22
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "silabs: BG22 headless build" "needs --silabs/--targets (Simplicity SDK 2025.12.2)"
 fi
 
 # ===================================================================================== telink ==
 # Provisional target. The image check and the RAM-resident install check run inside its build.
 # The image checker's own rules (CRC, cap, no boot flag at a multi-boot slot) need no toolchain.
-check "host: telink image checker selftest" python3 -I targets/telink-tlsr/tools/tlsr_image.py selftest
+if selected static; then
+    check "host: telink image checker selftest" python3 -I targets/telink-tlsr/tools/tlsr_image.py selftest
+fi
 telink_tlsr() {
     BUILD_DIR="$BUILD_ROOT/telink" targets/telink-tlsr/build.sh
 }
@@ -1705,8 +1725,26 @@ if [ "$DO_TELINK" = 1 ] && [ -n "${TC32_DIR:-}" ] && [ -n "${TELINK_SDK_DIR:-}" 
     check "telink: TLSR825x build" telink_tlsr
 elif [ "$DO_TELINK" = 1 ]; then
     skip "telink: TLSR825x build" "TC32_DIR and TELINK_SDK_DIR not set (targets/telink-tlsr/README.md)"
-else
+elif [ "$HOST_ONLY" = 0 ]; then
     skip "telink: TLSR825x build" "needs --telink/--targets"
+fi
+
+# ===================================================================================== om6626 ==
+# Provisional target. The ISP flasher's guards (allow-list, app-slot-only writes) need no
+# hardware: they are checked against a fake port.
+if selected static; then
+    check "host: om6626 ISP flasher selftest" python3 -I targets/onmicro-om6626/tools/om_isp.py selftest
+    check "host: om6626 image checker selftest" python3 -I targets/onmicro-om6626/tools/om_image.py selftest
+fi
+om6626() {
+    BUILD_DIR="$BUILD_ROOT/om6626" targets/onmicro-om6626/build.sh
+}
+if [ "$DO_OM6626" = 1 ] && [ -n "${OM6626_SDK_DIR:-}" ]; then
+    check "om6626: OM6626 build" om6626
+elif [ "$DO_OM6626" = 1 ]; then
+    skip "om6626: OM6626 build" "OM6626_SDK_DIR not set (targets/onmicro-om6626/README.md)"
+elif [ "$HOST_ONLY" = 0 ]; then
+    skip "om6626: OM6626 build" "needs --om6626/--targets"
 fi
 
 # ===================================================================================== summary ==

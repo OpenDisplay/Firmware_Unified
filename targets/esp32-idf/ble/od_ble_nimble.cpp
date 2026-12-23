@@ -229,7 +229,7 @@ bool od_ble_service_advertising(bool start_allowed);
 
 /* Advertising interval policy, as the Firmware 2.x fleet runs it: idle at 160-1000 ms, and for
  * 3 s after a button event at 20-30 ms so a ~230 ms press reaches a passive scanner. The boost
- * ends early on connect and on an advertising restart, so a later restart never inherits it.
+ * ends early on connect, so the restart after a disconnect never inherits it.
  * On USB power idle is 100-150 ms: it costs no battery, and a host connecting every minute finds
  * the display in one scan. Units are 0.625 ms. Loop-task only, like s_adv. */
 #define OD_ADV_IDLE_ITVL_MIN  0x0100u   /* 160 ms */
@@ -446,9 +446,14 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
              * ASK THE STACK INSTEAD OF INFERRING. ble_gap_conn_find() is authoritative: if a
              * descriptor exists, the link is real and must be adopted exactly as a status-0
              * connect would be. Only when it does not exist is this genuinely a failed attempt
-             * with nothing to own, which is the case the advertise-resume was written for. */
+             * with nothing to own, which is the case the advertise-resume was written for.
+             *
+             * BLE_HS_EAGAIN IS THE EXCEPTION. ble_gap_conn_broken() sends it for a link that ended
+             * before NimBLE had reported it. The descriptor still exists during this callback, is
+             * deleted right after it, and no DISCONNECT follows: an adopted link would stay counted
+             * for good, and advertising starts only at a count of 0. */
             struct ble_gap_conn_desc desc;
-            const bool link_exists =
+            const bool link_exists = event->connect.status != BLE_HS_EAGAIN &&
                 (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0);
             ESP_LOGW(TAG, "[instr] GAP CONNECT status=%d link_exists=%d",
                      event->connect.status, (int)link_exists);
@@ -1067,7 +1072,6 @@ void od_ble_restart_advertising(void)
      * does the work on the loop task. That is what makes a request landing before host sync
      * simply wait rather than fail, and it is why this no longer needs to be told whether the
      * stack is up. */
-    s_adv_boost_until_ms = 0;
     od_adv_request_start(&s_adv);
 }
 

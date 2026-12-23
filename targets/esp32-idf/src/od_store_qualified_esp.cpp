@@ -76,7 +76,7 @@ struct Evidence {
 #if OD_CAP_STORE_INVENTORY
 // What a proof was published for. Any difference publishes a new proof. nonce is the adopted
 // incarnation read with the evidence (zero: unadopted). legacy_mark is the mark evidence from a mount
-// or snapshot, for the legacy commands; it outlives a retired proof.
+// or snapshot, for the legacy commands and refresh(); it outlives a retired proof.
 struct Location {
     od_store_inventory_snapshot_t cached;
     Evidence evidence;
@@ -478,6 +478,8 @@ uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snap
     // An unreadable mark file reads unadopted.
     const int found = od_cardstore_medium_mark(file);
     const uint64_t nonce = card_nonce(evidence, found == 1 ? file : nullptr);
+    s_locations[kCard].legacy_mark = found < 0 ? OD_LEGACY_MARK_UNREADABLE
+                                   : nonce != 0u ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
     const bool closed = od_cardstore_medium_close(found < 0);
     if (!closed || !evidence.compatible) {
         unproven(kCard, binding, OD_STORE_STATE_UNKNOWN, out);
@@ -628,6 +630,9 @@ void od_store_qualified_esp_reload(const FlashConfig *socket)
     const bool selected = socket != nullptr;
     if (selected != s_socket_selected ||
         (selected && std::memcmp(socket, &s_socket, sizeof s_socket) != 0)) {
+#if OD_STORE_ORDERED_NAV
+        od_store_display_invalidate(OD_STORE_ESP_SOCKET_ID, s_locations[kCard].cached.proof);
+#endif
         retire(kCard);
     }
     s_socket_selected = selected;
@@ -660,12 +665,19 @@ extern "C" uint64_t od_slideshow_app_incarnation(const od_store_binding_t *bindi
 
 namespace {
 constexpr uint32_t kRefreshRetryMs = 1000u;
+constexpr uint32_t kFailedRetryMs = 60000u;
 // Navigation kept across deep sleep. The bootloader zeroes it on every other reset.
 RTC_DATA_ATTR od_slideshow_retained_t s_retained;
 uint32_t s_refresh_at;
 uint32_t s_insertions;
 
-// Navigation reads cached snapshots only. Take one for each ordered source that has no proof,
+// The store and its mark could be read when it was last asked.
+bool answered(const Location &at)
+{
+    return at.cached.proof != 0u && at.legacy_mark != OD_LEGACY_MARK_UNREADABLE;
+}
+
+// Navigation reads cached snapshots only. Take one for each ordered source that did not answer,
 // or for every source after a reload; an unchanged medium keeps its proof.
 void refresh()
 {
@@ -677,9 +689,11 @@ void refresh()
     const od_store_registry_t *registry = od_store_esp_registry();
     for (uint8_t i = 0u; i < preference.count; ++i) {
         const od_store_binding_t *binding = od_store_registry_find(registry, preference.ids[i]);
-        if (binding == nullptr || (!all && s_locations[location_of(binding)].cached.proof != 0u)) continue;
+        if (binding == nullptr || (!all && answered(s_locations[location_of(binding)]))) continue;
         od_store_inventory_snapshot_t snapshot;
-        if (od_store_inventory_app_snapshot(binding, &snapshot) == OD_ERR_STORE_BUSY) {
+        // A card with a proof answers from the cache while the panel is in use, unread.
+        if (od_store_inventory_app_snapshot(binding, &snapshot) == OD_ERR_STORE_BUSY ||
+            (binding->kind == OD_STORE_KIND_SD && od_sd_esp_panel_held())) {
             s_refresh_pending = true;
             s_refresh_all = all;
         }
@@ -768,6 +782,12 @@ void od_store_qualified_esp_poll(uint32_t now_ms)
         s_insertions = insertions;
         s_refresh_pending = true;
         s_refresh_at = now_ms - kRefreshRetryMs;
+    }
+    // One failed access takes a card out of navigation that is still in the socket, and no event
+    // follows it. Ask the card again, once a minute while it keeps failing.
+    if (!answered(card) && card.cached.state != OD_STORE_STATE_ABSENT &&
+        now_ms - s_refresh_at >= kFailedRetryMs) {
+        s_refresh_pending = true;
     }
     if (s_refresh_pending && now_ms - s_refresh_at >= kRefreshRetryMs) {
         s_refresh_at = now_ms;

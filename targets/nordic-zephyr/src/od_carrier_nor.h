@@ -69,6 +69,9 @@ od_carrier_nor_status_t od_carrier_nor_open(void);
  * faulted, with the rail held. */
 bool od_carrier_nor_close(void);
 
+/* SPIM cannot release the open session's pins. Hold power and forbid GPIO recovery. */
+void od_carrier_nor_bus_fault(void);
+
 /* Loop pass: a requested abort, the idle close, then one non-blocking recovery step. */
 void od_carrier_nor_service(void);
 

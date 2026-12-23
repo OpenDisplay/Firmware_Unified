@@ -41,6 +41,7 @@
 #define OD_REFRESH_TX_TIMEOUT_MS 2000u
 
 static bool s_boot_applied;
+static bool s_key_redraw;      /* the requested boot screen is the SECURITY_V2 10.7 redraw */
 static uint8_t s_decompression_chunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
 
 enum XferAppMode : uint8_t {
@@ -1034,6 +1035,7 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
 extern "C" void opendisplay_display_boot_apply(void)
 {
   const struct DisplayConfig *d = display_cfg();
+  s_key_redraw = false;
   if (s_boot_applied || d == nullptr) {
     return;
   }
@@ -1098,7 +1100,16 @@ extern "C" void od_sec2_app_key_screen_changed(void)
     return;
   }
   s_boot_applied = false;
+  s_key_redraw = true;
   od_panel_defer_request(&s_boot_defer);
+}
+
+/* A drawn picture takes the place of a boot screen that is still due, but not of that redraw. */
+static void boot_screen_replaced(void)
+{
+  if (!s_key_redraw) {
+    s_boot_applied = true;
+  }
 }
 
 extern "C" void od_xfer_app_prepare_start(void)
@@ -1295,6 +1306,9 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   display_power_set(false);
   memset(&s_xfer_app, 0, sizeof(s_xfer_app));
   *completed = rc == OD_EPD_RC_OK;
+  if (*completed) {
+    boot_screen_replaced();
+  }
   return true;
 }
 
@@ -1435,6 +1449,7 @@ static void display_slot(uint8_t index)
   }
   if (ok && od_epd_shim_finish()) {
     od_slideshow_note_refresh(true, index, slot.digest);
+    boot_screen_replaced();
   }
   od_epd_shim_sleep();
   display_power_set(false);
@@ -1515,6 +1530,7 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
     claim.job = job;
     claim.code = code;
     displayed_etag_forget();
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     od_claim_app_screen_lock(true);
     if (display_power_switch(true)) claim.ready_at = od_claim_app_now_ms() + OD_PANEL_RAIL_SETTLE_MS;
     return claim.epd;

@@ -172,7 +172,7 @@ static uint8_t fw_patch_from_build_version(void)
 #define PRESS_COUNT_MASK           0x0Fu
 #define PRESS_COUNT_SHIFT          3u
 #define BUTTON_STATE_SHIFT         7u
-#define OD_MAX_CONNECTION_MS       300000u
+#define OD_MAX_CONNECTION_MS       300000u   /* without an accepted command */
 
 /* OD_TNB132M_BOOT_PROBE=1 (e.g. -DOD_TNB132M_BOOT_PROBE=1): read the phone-visible
  * NDEF via TNB132M at boot and log it over RTT. Type-3 AI lives at I2C 0x48 sub=0;
@@ -460,6 +460,14 @@ static bool od_advertising_api_ok(sl_status_t sc, const char *operation)
   OD_DIAG_FATAL_SC(operation, sc);
   od_enter_gecko_bootloader();
   return false;
+}
+
+/* For a restart while no link is known. The controller may have accepted one whose opened event is
+ * still queued. It holds the only connection slot, so the start is refused, but the radio is fine:
+ * the event follows, and the link's closed event restarts advertising. */
+static bool od_advertising_restart_ok(sl_status_t sc, const char *operation)
+{
+  return sc == SL_STATUS_BT_CTRL_CONNECTION_LIMIT_EXCEEDED || od_advertising_api_ok(sc, operation);
 }
 
 static bool od_pin_decode(uint8_t v, GPIO_Port_TypeDef *port_out, uint8_t *pin_out)
@@ -759,9 +767,9 @@ static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
                              "button advertising data update") ||
       !od_advertising_api_ok(od_apply_advertising_timing(adv_handle, now_ms),
                              "button advertising timing") ||
-      !od_advertising_api_ok(sl_bt_legacy_advertiser_start(
-                                 adv_handle, sl_bt_legacy_advertiser_connectable),
-                             "button advertising restart")) {
+      !od_advertising_restart_ok(sl_bt_legacy_advertiser_start(
+                                     adv_handle, sl_bt_legacy_advertiser_connectable),
+                                 "button advertising restart")) {
     return;
   }
 }
@@ -1041,7 +1049,7 @@ static void od_nfc_tnb132m_prime_type3(uint8_t bus_id)
 
   /* Results are deliberately discarded, as they always were: these are wake/window pokes whose
    * ACKs the deployed sequence never checked, and starting to check them here would be a
-   * behaviour change on a transport no board in this fleet can exercise. */
+   * behaviour change. */
   (void)od_hal_i2c_write(bus_id, 0x30u, open_window, (uint16_t)sizeof open_window);
   (void)od_hal_i2c_write_read(bus_id, 0x30u, sel_25, 1u, &sink1, 1u);
 
@@ -1854,9 +1862,9 @@ static void od_advertising_interval_tick(uint8_t adv_handle, uint32_t now_ms)
   }
   if (g_connection == 0xFFu && !s_adv_paused) {
     (void)sl_bt_advertiser_stop(adv_handle);
-    (void)od_advertising_api_ok(sl_bt_legacy_advertiser_start(
-                                   adv_handle, sl_bt_legacy_advertiser_connectable),
-                               "advertising boost restart");
+    (void)od_advertising_restart_ok(sl_bt_legacy_advertiser_start(
+                                       adv_handle, sl_bt_legacy_advertiser_connectable),
+                                   "advertising boost restart");
   }
 }
 
@@ -2233,7 +2241,7 @@ static bool opendisplay_ble_restart_advertising(uint8_t advertising_set_handle)
   }
   sc = sl_bt_legacy_advertiser_start(advertising_set_handle,
                                      sl_bt_legacy_advertiser_connectable);
-  if (!od_advertising_api_ok(sc, "advertising restart")) {
+  if (!od_advertising_restart_ok(sc, "advertising restart")) {
     return false;
   }
   return true;
@@ -2334,6 +2342,11 @@ void opendisplay_ble_schedule_deep_sleep(void)
   s_pending_deep_sleep = true;
 }
 
+void opendisplay_ble_stamp_activity(void)
+{
+  s_connection_open_ms = od_hal_uptime_ms();
+}
+
 void opendisplay_ble_process(void)
 {
   opendisplay_pipe_process();
@@ -2364,6 +2377,10 @@ void opendisplay_ble_process(void)
   if ((now_ms - s_last_msd_refresh_ms) >= OD_MSD_UPDATE_INTERVAL_MS) {
     s_last_msd_refresh_ms = now_ms;
     if (s_adv_handle != 0xFFu) {
+      /* Repeats what the stack refused at the last config change, or a removed tracker would stay
+       * on air. */
+      od_net_a_sync(od_config_findmy(&s_od_global_config));
+      od_net_g_sync(od_config_findmy(&s_od_global_config));
       if (!od_advertising_api_ok(build_and_apply_adv(s_adv_handle, s_dev_name, false),
                                  "periodic advertising data update")) {
         return;

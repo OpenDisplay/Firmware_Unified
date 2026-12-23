@@ -404,6 +404,12 @@ static void test_scoped_write_and_erase()
     assert(slot_state(OD_STORE_ESP_SOCKET_ID, 1) == OD_SLOT_VALID);
     assert(managed_files(card_a) == 2u);
 
+    reload(true);
+    const auto sd = snapshot(OD_STORE_ESP_SOCKET_ID);
+    assert(sd.state == OD_STORE_STATE_AVAILABLE && sd.slot_count == OD_STORE_SLOT_MAX);
+    assert(slot_state(OD_STORE_ESP_SOCKET_ID, 0) == OD_SLOT_VALID);
+    assert(slot_state(OD_STORE_ESP_SOCKET_ID, 1) == OD_SLOT_VALID);
+
     // Erasing one store never reaches the other.
     const std::vector<uint8_t> raw_before(flash, flash + sizeof flash);
     assert(erase(OD_STORE_ESP_SOCKET_ID, 0) == 0u);

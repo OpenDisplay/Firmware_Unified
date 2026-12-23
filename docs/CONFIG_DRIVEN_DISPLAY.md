@@ -292,7 +292,7 @@ Build switches (`targets/esp32-idf/main/CMakeLists.txt`), all default 0 elsewher
 | `OD_CAP_READ_IDENT=1`, `OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE` | 0x0046 answered |
 | `OD_IDENT_NATIVE_PANELS=1` | `od_ident_app_native_panel()`: built-in-driver panels are not NEEDS_MIGRATION |
 | `OD_DISPLAY_SHARED_BOOT_SINK=0` | od_display exports its boot sink as `od_display_boot_sink_*`; `boot_screen.cpp` picks od_display or FastEPD per frame |
-| `OD_XFER_SPLIT_HALVES=1` | `od_xfer_panel_info_t.split_halves_ok`: SPLIT_HALVES uploads (dual-controller Spectra 6, 0x002B / 0x0042) start instead of being refused |
+| `OD_XFER_SPLIT_HALVES=1` | `od_xfer_panel_info_t.split_halves_ok`: SPLIT_HALVES uploads (dual-controller Spectra 6, 0x002B / 0x0042) start instead of being refused. Nordic sets it too, but still refuses a panel with a second chip select |
 | `OD_CFG_INDEX_CONTROLLER=1` | od_cfg_index records 0xB3 |
 
 Behaviour that is target logic rather than drive data:

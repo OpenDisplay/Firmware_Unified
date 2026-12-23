@@ -68,6 +68,9 @@ struct ButtonState {
     uint8_t button_id;          // Button ID (0-7, from instance_number + pin offset)
     uint8_t press_count;         // Press count (0-15)
     volatile uint8_t current_state;       // Current button state (0=released, 1=pressed, updated in ISR)
+    volatile bool changed;       // Edge the loop has not published yet (set in ISR)
+    volatile bool press_waiting; // Press the loop has not acted on yet (set in ISR)
+    uint32_t pressed_ms;         // Uptime when the waiting press began (ISR only)
     uint8_t byte_index;          // Byte index in dynamicreturndata
     uint8_t pin;                 // GPIO pin number
     uint8_t instance_index;      // BinaryInputs instance index

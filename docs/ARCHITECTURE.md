@@ -432,8 +432,8 @@ scans `shared/` and would flag test-framework includes.
 
 **Ownership is decided: the tests live in this repo** (2026-07-25). `Firmware_Unified` owns the
 C unit tests, the fuzz harnesses, and the wire-vector corpus; the corpus has exactly one copy
-and is never synced outward; `py-opendisplay` is consumed as a pinned dependency of the replay that
-`tools/check.sh` runs locally in this repo rather than being asked to host anything. Rationale, mechanism, and
+and is never synced outward; `py-opendisplay` is consumed as a pinned dependency of a replay job
+running in this repo's CI rather than being asked to host anything. Rationale, mechanism, and
 the first step are in TEST_OWNERSHIP.md.
 
 ### What must be covered
@@ -547,7 +547,8 @@ The required boot-time connection-TX-report enable follows the same recovery rul
 enters AppLoader. Runtime report errors remain fail-closed for the affected DIRECT END operation.
 The Silabs BLE event layer is the sole owner of post-disconnect advertising restart; the outer SDK
 event callback only forwards the close event. A restart API error enters AppLoader instead of an
-`app_assert` loop.
+`app_assert` loop, except the refusal while a link that is just opening holds the only connection
+slot: the close of that link restarts advertising.
 
 ## One execution model: run-to-completion, for threaded and single-threaded alike
 

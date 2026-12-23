@@ -47,6 +47,33 @@ removes the config and the key; configure the device again afterwards. To update
 already runs 3.x and keep its config, write the four update parts at their offsets instead
 (§ 4.1 of RELEASE_ARTEFACTS.md) or use BLE OTA.
 
+## From 3.4.x: claim, login and preset changes
+
+- **Claiming needs an updated host.** The old claim commands, 0x0055 claim mode and 0x0059,
+  are withdrawn, and the display answers them with an error. Claiming now uses 0x005A
+  (protocol 4.0, SECTION 15). The website has done so since version 1.31.0. `py-opendisplay`
+  up to 8.16 claims only on 0x0055, so it cannot claim a display that runs this firmware. A
+  display that is already claimed keeps its owner key.
+- **Login takes whole values.** Each SEC_AUTH HELLO and FINISH must arrive in one write, on
+  a link with an MTU of at least 89. The display refuses a host that splits them. Update
+  that host, or use a link with a larger MTU. Do not reset or reclaim the display to get
+  around this. Check that you can log in with the saved key before you update a display.
+- **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range
+  of an unclaimed display, or on its network, can replace or erase its stored images.
+  Claim the display to stop that.
+- **reTerminal E1001:** the preset now installs `s3-n32r8-e1001`. It needs 32 MiB of flash,
+  and its partition layout adds an `odstore` partition. The release has no USB update
+  manifest for this board: update it over BLE OTA, or run
+  `targets/esp32-idf/tools/check_usb_layout.py` before you write the parts by hand. An E1001
+  that already runs `s3-n16r8` keeps that build. Update it with the app only, because
+  flashing the new partition table over an existing store can destroy the stored images.
+- **reTerminal Sticky:** the preset now installs `s3-n32r8-extuart`, with the console on
+  the USB UART bridge. A Sticky that runs `s3-n32r8` keeps getting that build in BLE updates
+  until you choose another one.
+- **EE03:** the preset now reports Seeed `board_type` 18, because 8 is the reTerminal E1003.
+  An EE03 configured earlier keeps reporting 8 until its config is written again. The
+  firmware does not act on the value.
+
 ## Image trust: how a bad update undoes itself
 
 Every 3.0 target applies one rule (`shared/core/od_health.h`): **an image is trusted only after a
@@ -58,9 +85,13 @@ link has carried GATT traffic; a link that cannot serve is a failure.**
 | ESP32 (OTA rollback) | the same; on a battery config, also at the end of a 15 min deep-sleep hold if no dead link was seen | the same: marked invalid and rebooted, the bootloader boots the previous slot; also at the end of the sleep hold if a dead link was seen | UNTESTED (host-tested, builds) |
 | BG22 (no rollback slot) | the first GATT write it serves (stored as a marker for that image) | while not yet confirmed: the stack reports a heap failure on a link with no ATT, or three ≥ 8 s dead links: the device enters the AppLoader (advertises as `OTA`) and takes a `.gbl`. A confirmed image never does | UNTESTED (host-tested, builds) |
 
-**A BLE OTA needs a claimed device.** An unclaimed 3.x device refuses ENTER_DFU with
+**From 3.5.0 on, a BLE OTA needs a claimed device.** An unclaimed one refuses ENTER_DFU with
 `[FF][51][FC]` and keeps every update transport shut (SECURITY_V3.md § 6.1): claim it, then
-update it, or flash it by wire.
+update it, or flash it by wire. Home Assistant and `py-opendisplay` unlock a claimed device
+with its key. An unclaimed device on 3.0 to 3.4.x takes the update as it is, except in claim
+mode: update it first, then claim it. On ESP32 and nRF, `py-opendisplay` 8.16.0 and older, also in
+Home Assistant, reports an error after the update of an unclaimed device to 3.5.0 although it
+worked. Read the firmware version before you try again.
 
 So **after an OTA, connect once and send any command** (reading the identity is enough): that
 confirms the image. On ESP32 and nRF, a reset before that (power cut, battery swap) boots the
@@ -76,6 +107,22 @@ previous image again.
    server that never answers, and then only a debugger recovers it.
 
 Versions must increase from release to release (no target enforces it today).
+
+## Stored images on BG22 and nRF52840: lost when moving from 3.4.x
+
+Images saved in the external flash store by 3.4.x or older do not survive the update to the
+slideshow firmware on BG22 and nRF52840. The store layout changed (superblock version 2, and a
+check of the full frame identity), and this firmware does not read the old one.
+
+- **BG22, and nRF52840 on the Adafruit-only layout:** the store is reformatted on the first
+  boot after the update. Every saved image is erased.
+- **nRF52840 with MCUboot (the release layout):** the old store stays on the flash but is
+  reported as incompatible and not mounted. It holds no usable images until an owner
+  initializes it, which erases it.
+- **BG22:** the store now holds at most 8 slots (32 before).
+
+Keep the source images and upload them again after the update. ESP32 RAW and SD stores are
+not affected.
 
 ## ESP32 (all boards)
 
@@ -112,6 +159,8 @@ VERIFIED 2026-11 on `s3-n16r8-extuart`, plaintext only.
   - VERIFIED with encryption off on `s3-n16r8-extuart`.
   - UNTESTED: with encryption on (unlock via `ENTER_DFU`), on C3/C6/classic chips, and from
     non-BlueZ hosts.
+  - If the device runs 3.5.0 or later, claim it first, then update it with Home Assistant or
+    `py-opendisplay`.
 - **USB, keeping config:** `opendisplay-<board>-manifest.json` writes the bootloader,
   partition table, ota-data and app at their own offsets and never 0x9000-0xDFFF. UNTESTED
   on hardware. The offsets are checked at build time.
@@ -163,7 +212,8 @@ UNTESTED:
 
 - **BLE:** SMP upload of `opendisplay-xiao_nrf52840-ota.bin` (mcumgr / nRF Connect Device
   Manager, or `-dfu.zip`). VERIFIED 2026-11-06 on OD114608, both the update and the rollback
-  of a bad image.
+  of a bad image. If the device runs 3.5.0 or later, claim it first, then update it with Home
+  Assistant or `py-opendisplay`.
 - **USB:** step 3 alone (`usb-2-install.zip`). UNTESTED. Whether the config survives is
   **unknown**: the bootloader preserves 40 kB below itself (0xEA000-0xF4000), but settings
   start at 0xE9000. Plan for it to be lost.
@@ -188,7 +238,8 @@ says `project-key`), a 1.1.x unit will refuse the image. It then needs an SWD fl
 
 ### From 3.x
 
-SMP, as above. UNTESTED on this branch.
+SMP, as above. UNTESTED on this branch. If the device runs 3.5.0 or later, claim it first, then
+update it with Home Assistant or `py-opendisplay`.
 
 ## EFR32BG22
 
@@ -211,7 +262,8 @@ UNTESTED end to end from a real 2.3.0 image. What is VERIFIED is narrower:
 
 ### From 3.x
 
-`.gbl` OTA. VERIFIED twice on ODBEEBA6, with the config kept.
+`.gbl` OTA. VERIFIED twice on ODBEEBA6, with the config kept. If the device runs 3.5.0 or later,
+claim it first, then update it with Home Assistant or `py-opendisplay`.
 
 ### Virgin part
 

@@ -6,7 +6,7 @@
 
 ## 0. Scope and compatibility
 
-This is the target design. Existing firmware may still implement the old claim mode and fragmented authentication. The canonical protocol repository owns opcode, flag and transcript assignments. [Pending assignments](BLE_CLAIM_SEC2_SPEC.md#wire-contract-and-pending-canonical-assignments) must be published before interoperability can be claimed. Section numbers for retained SEC2 rules are stable.
+Firmware before protocol 4.0 used the older claim paths (0x0055, then 0x0059) and fragmented authentication. The canonical protocol repository owns opcode, flag and transcript assignments; the [BLE claim wire contract](BLE_CLAIM_SEC2_SPEC.md#wire-contract) points to them. Section numbers for retained SEC2 rules are stable.
 
 | Area | Authority |
 |---|---|
@@ -200,7 +200,7 @@ Request `[00][54]`. The 19-byte plaintext response keeps the original UID and se
 |---|---|
 | 0–2 | 00, 54, SEC2 version 02 |
 | 3 | UNCLAIMED 0, CLAIMED 2, LOCKED 3 |
-| 4 | SESSION_ACTIVE (bit 1), RESET_PENDING (2), LEGACY_SECRETS_OPEN (3), ROTATION_SUGGESTED (4) and proposed R13 capability (7) |
+| 4 | SESSION_ACTIVE (bit 1), RESET_PENDING (2), LEGACY_SECRETS_OPEN (3), ROTATION_SUGGESTED (4) and R13 claim capability (7) |
 | 5–6 | Admission wait seconds, little endian, under the capability |
 | 7–14 | UID |
 | 15–16 | Session lifetime in seconds, little endian |
@@ -662,8 +662,8 @@ D->H sealed frame:
   defective 0x01. On a connection with a live session, every device->host frame is either sealed
   (first byte 0xE5) or one of the plaintext frames of § 9.5.
 - **Empty payloads are legal** (CCM with zero-length plaintext). For example, a sealed
-  CONFIG_READ request is `[00][40][ctr:4][T:12]`, 18 bytes. The current HAL contract ("at least
-  one ciphertext byte") must be widened (plan WP2).
+  CONFIG_READ request is `[00][40][ctr:4][T:12]`, 18 bytes. The HAL accepts an empty plaintext
+  (`shared/hal/od_hal_crypto.h`).
 - **Tag length 12 bytes (96 bits).** The forgery probability is 2⁻⁹⁶ per attempt. A session is
   torn down after 3 bad tags, so an online forger's total success probability is about 2⁻⁹⁴·⁴.
   96 bits keeps the existing HAL slot policy (`OD_HAL_CRYPTO_TAG_LEN 12`).

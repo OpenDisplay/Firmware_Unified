@@ -595,8 +595,7 @@ on the S3, tick rate, optimisation level, watchdog panic); the remainder are rec
 [docs/TOOLCHAINS.md](../../docs/TOOLCHAINS.md) as reviewed divergences.
 
 A setting you did not write does not appear in any file you can review, which is why this gates
-the whole config rather than a curated subset. Branch CI does not run it; it runs
-locally with `tools/check.sh --targets` and in versioned release builds.
+the whole config rather than a curated subset. CI runs it after every board build.
 
 **`sdkconfig.defaults` edits need a config regeneration.** IDF applies the defaults *only* when
 creating `build/<board>/sdkconfig`; once that file exists it is authoritative and edits to the

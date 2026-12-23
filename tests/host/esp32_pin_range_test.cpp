@@ -25,8 +25,10 @@
 #include <csetjmp>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 void initButtons();
+void handleButtonISR(uint8_t buttonIndex);
 
 struct od_config globalConfig;
 ButtonState buttonStates[MAX_BUTTONS];
@@ -40,6 +42,7 @@ static unsigned wake_validation_calls;
 static unsigned adc_calls;
 static unsigned ledc_calls;
 static bool ladder_registered;
+static unsigned memory_pin_warnings;
 static std::jmp_buf sleeping;
 static uint32_t now;
 static unsigned quiesce_attempts;
@@ -52,6 +55,9 @@ void _od_log(int level, const char *format, ...)
 {
     if (level == OD_LOG_INFO && std::strncmp(format, "ADC ladder: pin ", 16) == 0) {
         ladder_registered = true;
+    }
+    if (level == OD_LOG_WARN && std::strstr(format, "flash or PSRAM") != nullptr) {
+        ++memory_pin_warnings;
     }
 }
 
@@ -143,6 +149,29 @@ esp_err_t ledc_set_duty(int, ledc_channel_t, uint32_t) { return ESP_OK; }
 esp_err_t ledc_update_duty(int, ledc_channel_t) { return ESP_OK; }
 esp_err_t ledc_stop(int, ledc_channel_t, uint32_t) { return ESP_OK; }
 
+// GPIO12 and 13 of the ESP32-C3 stay usable: the Xteink X4 has its power latch on 13.
+static bool memory_pin(uint8_t pin)
+{
+#if CONFIG_IDF_TARGET_ESP32C3
+    return pin >= 14u && pin <= 17u;
+#elif CONFIG_SPIRAM_MODE_OCT
+    return pin >= 26u && pin <= 37u;
+#else
+    return pin >= 27u && pin <= 32u;
+#endif
+}
+
+static void test_hal(uint8_t pin, bool usable)
+{
+    fake_esp32_reset();
+    od_hal_gpio_config_output(pin, true);
+    od_hal_gpio_config_input(pin, true, false);
+    od_hal_gpio_set_mode_output(pin);
+    od_hal_gpio_write(pin, true);
+    assert((fake_esp32_gpio_calls != 0u) == usable);
+    assert(od_hal_gpio_pin_valid(pin) == usable);
+}
+
 static void test_buttons(uint8_t pin, bool usable)
 {
     globalConfig = {};
@@ -215,6 +244,13 @@ static void test_latch(uint8_t pin, bool usable)
     assert(wake_mask == (usable ? UINT64_C(1) << pin : 0u));
 }
 
+static void power_off_button_edge(int level)
+{
+    fake_esp32_input_level = level;
+    handleButtonISR(0);
+    buttonEventPending = false;  // reporting the press is not under test
+}
+
 static void test_configured_power_off()
 {
     constexpr uint8_t latch_pin = 2u;
@@ -252,6 +288,22 @@ static void test_configured_power_off()
     assert(fake_esp32_pin_held(latch_pin));
     processButtonEvents();
     assert(quiesce_attempts == 2u && shutdown_alerts == 1u);
+
+    // Two taps, the second one at the end of a draw that blocked the loop since the first.
+    power_off_button_edge(1);
+    processButtonEvents();
+    power_off_button_edge(0);
+    processButtonEvents();
+    now += 5000u;
+    power_off_button_edge(1);
+    power_off_button_edge(0);
+    processButtonEvents();
+    assert(quiesce_attempts == 2u);
+
+    // Held on through the next draw.
+    now += 5000u;
+    processButtonEvents();
+    assert(quiesce_attempts == 3u);
 }
 
 static void test_touch(uint8_t pin, bool usable)
@@ -273,9 +325,14 @@ static void test_touch(uint8_t pin, bool usable)
 
 int main()
 {
-    for (uint8_t pin : {uint8_t{GPIO_NUM_MAX}, uint8_t{63}, uint8_t{64}, uint8_t{254},
-                        uint8_t{GPIO_NUM_MAX - 1}, uint8_t{OD_PIN_UNUSED}}) {
-        const bool usable = pin < GPIO_NUM_MAX;
+    std::vector<uint8_t> pins = {GPIO_NUM_MAX, 63, 64, 254, GPIO_NUM_MAX - 1, OD_PIN_UNUSED};
+    for (uint8_t pin = 12u; pin <= 37u; ++pin) {
+        if (GPIO_IS_VALID_GPIO(pin)) pins.push_back(pin);
+    }
+    for (uint8_t pin : pins) {
+        const bool usable = pin < GPIO_NUM_MAX && !memory_pin(pin);
+        memory_pin_warnings = 0;
+        test_hal(pin, usable);
         test_buttons(pin, usable);
         test_latch(pin, usable);
         test_touch(pin, usable);
@@ -286,6 +343,7 @@ int main()
         assert(buzzer_hw_tone_start(pin, 44000u, 50) == usable);
         assert(ledc_calls == (usable ? 1u : 0u));
         buzzer_hw_tone_stop(pin);
+        assert(memory_pin_warnings == (memory_pin(pin) ? 1u : 0u));
     }
     test_configured_power_off();
 }

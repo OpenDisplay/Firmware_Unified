@@ -252,8 +252,8 @@ invariants must be recorded before promotion because no other repo can cross-che
 
 - **Reorder queue**: `PIPE_REORDER_SLOTS` 33 (17 with `PIPE_SMALL_DRAM_WINDOW`), slot =
   4 + 248 data bytes ⇒ **~8.3 KB .bss** (~4.3 KB small) (`src/structs.h:32-53, 99-104`,
-  `display_service.cpp:573-577`). `seq % SLOTS` is collision-free because a live window
-  spans ≤ W < SLOTS.
+  `display_service.cpp:573-577`). `seq % SLOTS` collides inside a window that crosses
+  255 -> 0; `shared/core` indexes by the absolute frame number.
 - **Negotiation**: min-rule on window/ack-cadence/frame (`display_service.cpp:2725-2731`),
   response `{00,80,ver,W,N,frame:2LE,resp_flags}` (`:2785-2787`).
 - **SACK**: 7-byte `{00,81,highest_seen,mask:4 LE}`; mask bit *i* = chunk
@@ -1136,13 +1136,12 @@ that. This is the **non-authority** side of a disagreement, taken deliberately: 
 records the reasoning, and the short form is that ESP32 advertises at 30-60 ms permanently and so
 has no slow state a boost would rescue, while Nordic idles at 1000 ms and does.
 
-Consequence to be aware of: on ESP32 `od_adv_app_boost()` is an empty function, so this is
-behaviourally nil there **today**. It stops being nil the moment that target grows an
-advertising-interval policy, which its own implementation comment anticipates.
+**Superseded on `esp32-idf`:** it has an advertising-interval policy of its own now, 160-1000 ms
+idle and 20-30 ms for 3 s after a boost, so a touch is advertised fast there too.
 
 **The order is boost-then-publish; the Nordic donor was publish-then-boost.** No target in this
-repo can tell the difference: ESP32's boost is empty, and Nordic's publish only sets a pending flag
-with the payload and the interval both applied later in the same loop pass. The order was chosen
+repo can tell the difference: on ESP32 and Nordic the publish only sets a pending flag, with the
+payload and the interval both applied later in the same loop pass. The order was chosen
 because it is the one that stays correct if a target ever selects its interval *during* the
 publish — the nRF/Bluefruit shape, where doing it the other way round produced a real defect
 (a press advertised at the slow interval and only the release at the boosted one, so a host saw
