@@ -45,6 +45,7 @@ void updatemsdata();
 #include "od_sec2_app.h"
 
 extern ButtonState buttonStates[MAX_BUTTONS];
+extern uint8_t buttonPressCounts[MAX_BUTTONS];
 
 // The two powerLatch*Configured() predicates return false unless the board actually
 // declares a latch (DEVICE_FLAG_BATTERY_LATCH / DEVICE_FLAG_PWR_LATCH_DFF plus the
@@ -499,6 +500,7 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
         return;
     }
     btn->current_state = pressed ? 1u : 0u;
+    buttonPressCounts[btn - buttonStates] = btn->press_count;
     dynamicreturndata[btn->byte_index] = (uint8_t)((btn->button_id & 0x07u) |
                                                    ((btn->press_count & 0x0Fu) << 3) |
                                                    ((btn->current_state & 0x01u) << 7));
@@ -509,7 +511,8 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
 
 void buttonWakeDeliverSyntheticClick(int idx) {
     ButtonState* btn = &buttonStates[idx];
-    btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
+    // From 15 to 1: released with count 0 is what every boot advertises before the click.
+    btn->press_count = (uint8_t)(btn->press_count % 15u + 1u);
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
     publishButtonMsd(btn, 1u);   // before the blocking feedback, so scanners see it first
     buttonPressFeedback(btn->button_id);
@@ -703,7 +706,7 @@ void initButtons() {
             bool pinState = (od_hal_gpio_read(btn->pin) != 0);
             bool initialPressed = btn->inverted ? !pinState : pinState;
             btn->current_state = initialPressed ? 1 : 0;
-            btn->press_count = 0;
+            btn->press_count = buttonPressCounts[i];
             btn->changed = false;
             btn->press_waiting = false;
         }

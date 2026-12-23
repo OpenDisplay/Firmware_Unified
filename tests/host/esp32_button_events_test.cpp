@@ -17,11 +17,13 @@
 #include "touch_input.h"
 #include "wake_action.h"
 
+#include <algorithm>
 #include <cassert>
 #include <vector>
 
 struct od_config globalConfig;
 ButtonState buttonStates[MAX_BUTTONS];
+uint8_t buttonPressCounts[MAX_BUTTONS];
 uint8_t buttonStateCount;
 uint8_t dynamicreturndata[11];
 volatile bool buttonEventPending;
@@ -95,7 +97,7 @@ static uint8_t msd(uint8_t id, uint8_t count, bool pressed)
     return (uint8_t)(id | (count << 3) | (pressed ? 0x80u : 0u));
 }
 
-static void boot()
+static void wake()
 {
     globalConfig = {};
     globalConfig.binary_input_count = 2u;
@@ -110,6 +112,38 @@ static void boot()
     actions.clear();
     initButtons();
     assert(buttonStateCount == 2u);
+}
+
+static void boot()
+{
+    std::fill_n(buttonPressCounts, MAX_BUTTONS, 0u);   // RTC memory lasts through deep sleep only
+    wake();
+}
+
+// Only the end of the click that a wake makes is on the air. A host sees the press by its count: it
+// has to differ from the one before the sleep, and from 0, which every start advertises first.
+static void test_every_wake_press_counts()
+{
+    boot();
+    uint8_t last = 0u;
+    for (unsigned i = 0u; i < 40u; ++i) {
+        wake();
+        buttonWakeDeliverSyntheticClick(1);
+        const uint8_t count = (dynamicreturndata[1] >> 3) & 0x0Fu;
+        assert(dynamicreturndata[1] == msd(1u, count, false));
+        assert(count != last && count != 0u);
+        last = count;
+    }
+    assert(last == 10u);
+
+    wake();
+    tap(B, 80u);   // it was a timer that woke the display
+    processButtonEvents();
+    assert(dynamicreturndata[1] == msd(1u, 11u, false));
+
+    wake();
+    buttonWakeDeliverSyntheticClick(0);   // a button counts its own presses
+    assert(dynamicreturndata[0] == msd(0u, 1u, false));
 }
 
 static void test_tap_between_two_passes()
@@ -192,4 +226,5 @@ int main()
     test_claim_discards_the_press();
     test_tap_between_two_passes();
     test_two_buttons_between_two_passes();
+    test_every_wake_press_counts();
 }
