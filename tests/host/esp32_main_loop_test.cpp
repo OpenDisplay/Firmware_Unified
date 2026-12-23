@@ -92,6 +92,7 @@ bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
 unsigned advertisingSteps;  // stack calls a new payload still needs
+bool advertising = true;
 unsigned sessionAborts;
 bool bootScreenSkipped;
 od_ble_adv_pace_t pace;
@@ -342,6 +343,10 @@ void testLightSleep()
     woke_from_deep_sleep = advertising_timeout_active = false;
     loop();
     CHECK(pace == OD_BLE_ADV_NORMAL && waited == 20000u);
+    advertising = false;      // the radio refused the start
+    loop();
+    CHECK(waited == 1000u);
+    advertising = true;
 
     now += wakeWindowMs;
     loop();
@@ -645,6 +650,7 @@ bool od_ble_service_advertising(bool allowed)
     --advertisingSteps;
     return true;
 }
+bool od_ble_advertising_active() { return advertising; }
 void od_ble_set_adv_pace(od_ble_adv_pace_t value) { pace = value; }
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }

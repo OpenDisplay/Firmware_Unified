@@ -993,8 +993,9 @@ static od_ble_adv_pace_t advPace() {
 // Wait for `ms` at most, asleep between adverts where the device can do that.
 static void idleWait(uint32_t ms, uint32_t awakeMs) {
     const uint32_t now = od_hal_uptime_ms();
-    // The loop's periodic work: watchdog, battery, MSD; od_claim_mode_tick() has a window right after boot.
-    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u ? 1000u : 20000u;
+    // The loop's periodic work: watchdog, battery, MSD. More often right after boot, for the window of
+    // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active() ? 1000u : 20000u;
     const uint32_t action = od_action_next_delay(now);
     if (ms > pass) ms = pass;
     if (ms > action) ms = action;
