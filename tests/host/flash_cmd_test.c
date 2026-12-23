@@ -919,6 +919,19 @@ static void test_split_frame_upload(od_reply_t rp)
     CHECK(run(od_pipe_data, &rp, od_span_make(pipe_data, sizeof pipe_data)) == OD_CMD_OK);
     CHECK(s_refreshes == refreshes + 2u && !od_xfer_active());
 
+    CASE("a split frame goes into the picture memory like any other");
+    const uint8_t slot = 3u;
+    uint8_t stored[sizeof s_frame];
+    EXPECT(od_cmd_app_flash_preload, od_span_make(&slot, 1u), OD_CMD_OK, 0, 0x4A, 3);
+    EXPECT(od_xfer_direct_start, od_span_none(), OD_CMD_OK, 0, 0x70);
+    CHECK(od_store_storing());
+    EXPECT(od_xfer_data, od_span_make(s_frame, sizeof s_frame), OD_CMD_OK, 0, 0x71);
+    CHECK(run(od_xfer_end, &rp, od_span_none()) == OD_CMD_OK && !od_store_storing());
+    od_flash_store_wake();
+    CHECK(od_store_read(slot, 0u, stored, sizeof stored) && memcmp(stored, s_frame, sizeof stored) == 0);
+    od_flash_store_sleep();
+    CHECK(s_refreshes == refreshes + 2u);
+
     CASE("a panel with a second chip select keeps the clear refusal");
     d->cs_pin_2 = (uint8_t)(d->cs_pin + 1u);
     CHECK(run(od_xfer_direct_start, &rp, od_span_none()) != OD_CMD_OK && !od_xfer_active());
