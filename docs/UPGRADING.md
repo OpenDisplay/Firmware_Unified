@@ -89,7 +89,9 @@ link has carried GATT traffic; a link that cannot serve is a failure.**
 `[FF][51][FC]` and keeps every update transport shut (SECURITY_V3.md § 6.1): claim it, then
 update it, or flash it by wire. Home Assistant and `py-opendisplay` unlock a claimed device
 with its key. An unclaimed device on 3.0 to 3.4.x takes the update as it is, except in claim
-mode: update it first, then claim it.
+mode: update it first, then claim it. On ESP32 and nRF, `py-opendisplay` 8.16.0 and older, also in
+Home Assistant, reports an error after the update of an unclaimed device to 3.5.0 although it
+worked. Read the firmware version before you try again.
 
 So **after an OTA, connect once and send any command** (reading the identity is enough): that
 confirms the image. On ESP32 and nRF, a reset before that (power cut, battery swap) boots the
