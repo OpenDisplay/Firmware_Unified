@@ -78,6 +78,12 @@ gpio_mode_t fake_esp32_pin_mode(int pin)
     return pin >= 0 && pin < MAX_PINS ? s_mode[pin] : 0;
 }
 
+gpio_pull_mode_t fake_esp32_pin_pull(int pin)
+{
+    pins_init();
+    return pin >= 0 && pin < MAX_PINS ? s_pull[pin] : GPIO_FLOATING;
+}
+
 bool fake_esp32_pin_held(int pin)
 {
     return pin >= 0 && pin < MAX_PINS && s_held[pin];
@@ -422,7 +428,12 @@ static void check_gpio(gpio_num_t pin)
     if (pin < 0 || pin >= GPIO_NUM_MAX) abort();
 }
 
-esp_err_t gpio_reset_pin(gpio_num_t pin) { check_gpio(pin); return ESP_OK; }
+esp_err_t gpio_reset_pin(gpio_num_t pin)
+{
+    check_gpio(pin);
+    if (pin >= 0 && pin < MAX_PINS) s_pull[pin] = GPIO_PULLUP_ONLY;
+    return ESP_OK;
+}
 
 static uint64_t pin_mask(gpio_num_t pin)
 {
