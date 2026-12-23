@@ -876,7 +876,7 @@ and was deleted with the D9 fix.
 
 ## 12. ~~`Firmware_Unified` / nordic-zephyr — a short button press can be missed while idle~~ — resolved 2026-12-23
 
-An edge interrupt on every button pin starts a 20 ms timer. The timer reads the settled levels,
+An edge interrupt on every button pin starts a timer that reads the levels twice, 10 ms apart,
 counts the presses and wakes the idle wait, so a press that is over before the loop looks is still
 reported. A pin without interrupts (P2 on nRF54L) is only read by the loop, every 10 ms while
 connected and up to a second apart while idle. Host-tested (`tests/host/nordic_button_test.c`); not

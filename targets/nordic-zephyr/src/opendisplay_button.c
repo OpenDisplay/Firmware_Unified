@@ -21,26 +21,29 @@
 #include <zephyr/kernel.h>
 
 #define MAX_BUTTONS 8u
-/* A contact is read this long after it began to move, when it no longer bounces. */
-#define BUTTON_SETTLE_MS 20u
+#define NO_BUTTON 0xFFu
+/* A level counts when two reads this far apart agree, so a bouncing contact counts once. */
+#define BUTTON_SETTLE_MS 10u
 
 typedef struct {
   bool initialized;
   uint8_t button_id;
   uint8_t press_count;
   uint8_t current_state;
+  uint8_t read_state; /* at the timer's last read */
   uint8_t byte_index;
   uint8_t pin;
   bool inverted;
-  bool changed;       /* not reported yet */
-  bool press_waiting; /* a press whose action has not been triggered yet */
+  bool changed; /* not reported yet */
 } ButtonState;
 
 static ButtonState s_buttons[MAX_BUTTONS];
 static uint8_t s_button_count;
 static uint8_t s_last_changed;
+static uint8_t s_last_pressed = NO_BUTTON; /* until its action has been triggered */
 static struct k_timer s_settle_timer;
 static volatile bool s_settling;
+static volatile bool s_edge_in_claim;
 
 static bool read_logical_pressed(const ButtonState *btn)
 {
@@ -49,15 +52,10 @@ static bool read_logical_pressed(const ButtonState *btn)
 }
 
 /* Takes over a button's level and counts a new press. From the timer, or with interrupts locked. */
-static void update_button(uint8_t idx)
+static void update_button(uint8_t idx, uint8_t logical_state, bool in_claim)
 {
   ButtonState *btn = &s_buttons[idx];
-  uint8_t logical_state;
 
-  if (!btn->initialized) {
-    return;
-  }
-  logical_state = read_logical_pressed(btn) ? 1u : 0u;
   if (logical_state == btn->current_state) {
     return;
   }
@@ -67,15 +65,14 @@ static void update_button(uint8_t idx)
   if (logical_state != 0u) {
     btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
     /* A press made during a claim belongs to the claim. */
-    if (!opendisplay_ble_claim_reserved()) {
-      btn->press_waiting = true;
+    if (!in_claim) {
+      s_last_pressed = idx;
     }
   }
 }
 
-/* GPIO interrupt of every button. More edges do not restart the wait, so a noisy pin cannot hold
- * the others up. */
-static void button_edge(void)
+/* More edges do not restart the wait, so a noisy pin cannot hold the others up. */
+static void read_soon(void)
 {
   if (!s_settling) {
     s_settling = true;
@@ -83,13 +80,34 @@ static void button_edge(void)
   }
 }
 
+/* GPIO interrupt of every button. */
+static void button_edge(void)
+{
+  s_edge_in_claim = opendisplay_ble_claim_reserved();
+  read_soon();
+}
+
 static void button_settled(struct k_timer *timer)
 {
+  const bool in_claim = s_edge_in_claim || opendisplay_ble_claim_reserved();
+
   ARG_UNUSED(timer);
   /* Before the reads, so an edge from here on is followed by another read. */
   s_settling = false;
   for (uint8_t i = 0; i < s_button_count; i++) {
-    update_button(i);
+    ButtonState *btn = &s_buttons[i];
+    uint8_t logical_state;
+
+    if (!btn->initialized) {
+      continue;
+    }
+    logical_state = read_logical_pressed(btn) ? 1u : 0u;
+    if (logical_state == btn->read_state) {
+      update_button(i, logical_state, in_claim);
+    } else {
+      btn->read_state = logical_state;
+      read_soon();
+    }
   }
   opendisplay_idle_wake();
 }
@@ -100,6 +118,7 @@ void opendisplay_button_init(void)
 
   memset(s_buttons, 0, sizeof(s_buttons));
   s_button_count = 0;
+  s_last_pressed = NO_BUTTON;
   k_timer_init(&s_settle_timer, button_settled, NULL);
   if (cfg == NULL || !cfg->loaded || cfg->binary_input_count == 0u) {
     return;
@@ -149,6 +168,7 @@ void opendisplay_button_init(void)
       bool pull_down = (input->pulldowns & (1u << pin_idx)) != 0u;
       od_gpio_configure_input(pin, pull_up, pull_down);
       btn->current_state = read_logical_pressed(btn) ? 1u : 0u;
+      btn->read_state = btn->current_state;
       btn->initialized = true;
       od_log_info("button id=%u pin=0x%02X byte=%u pull=%s", (unsigned)btn->button_id,
              (unsigned)pin, (unsigned)btn->byte_index,
@@ -219,9 +239,9 @@ bool od_claim_app_hold_blank(void)
 void opendisplay_button_process(void)
 {
   const uint8_t last = s_last_changed;
+  uint8_t pressed;
 
-  /* The button that changed last is served last: it keeps a shared MSD byte, and the action runner
-   * holds only the newest event. */
+  /* The button that changed last is served last: it keeps a shared MSD byte. */
   for (uint8_t n = 1; n <= s_button_count; n++) {
     const uint8_t idx = (uint8_t)((last + n) % s_button_count);
     ButtonState *btn = &s_buttons[idx];
@@ -230,11 +250,10 @@ void opendisplay_button_process(void)
 
     od_gpio_irq_lock();
     if (!s_settling) {
-      update_button(idx);
+      update_button(idx, read_logical_pressed(btn) ? 1u : 0u, false);
     }
     now = *btn;
     btn->changed = false;
-    btn->press_waiting = false;
     od_gpio_irq_unlock();
     if (!now.changed) {
       continue;
@@ -245,14 +264,24 @@ void opendisplay_button_process(void)
     opendisplay_ble_set_dynamic_byte(now.byte_index, button_data);
     opendisplay_ble_update_msd(true);
     od_adv_app_boost();
-#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
-    /* The press edge the advertisement reports, not the release. Not in claim mode, which runs
-     * none of the device's own content and reads the buttons itself (SECURITY_V2 7.11). */
-    if (now.press_waiting && !od_claim_mode_active()) {
-      od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << now.button_id));
-    }
-#endif
     od_log_info("button id=%u state=%u count=%u", (unsigned)now.button_id,
            (unsigned)now.current_state, (unsigned)now.press_count);
   }
+
+  /* The action runner holds one event: the newest press, once the advertisement reports it. */
+  od_gpio_irq_lock();
+  pressed = s_last_pressed;
+  if (pressed == NO_BUTTON || s_buttons[pressed].changed) {
+    od_gpio_irq_unlock();
+    return;
+  }
+  s_last_pressed = NO_BUTTON;
+  od_gpio_irq_unlock();
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  /* Not in claim mode, which runs none of the device's own content and reads the buttons itself
+   * (SECURITY_V2 7.11). */
+  if (!od_claim_mode_active()) {
+    od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << s_buttons[pressed].button_id));
+  }
+#endif
 }

@@ -267,7 +267,7 @@ static void loop_is_busy(void)
     CHECK(msd[0] == report(0u, 3u, false));
     CHECK(action_count == 2u);
 
-    CASE("two buttons: the action runner keeps the newest event, so the newest press comes last");
+    CASE("two buttons: the action runner holds one event, so only the newest press asks for one");
     action_count = 0u;
     loop_busy = true;
     tap(1u, 80u);
@@ -278,7 +278,7 @@ static void loop_is_busy(void)
     wait_ms(1500u);
     CHECK(msd[0] == report(0u, 4u, false));
     CHECK(msd[1] == report(1u, 1u, false));
-    CHECK(action_count == 2u && actions[0] == 1u << 1 && actions[1] == 1u << 0);
+    CHECK(action_count == 1u && actions[0] == 1u << 0);
 
     action_count = 0u;
     loop_busy = true;
@@ -288,7 +288,40 @@ static void loop_is_busy(void)
     wait_ms(1000u);
     loop_busy = false;
     wait_ms(1500u);
-    CHECK(action_count == 2u && actions[0] == 1u << 0 && actions[1] == 1u << 1);
+    CHECK(action_count == 1u && actions[0] == 1u << 1);
+
+    action_count = 0u;
+    loop_busy = true;
+    move(0u, true);
+    wait_ms(100u);
+    tap(1u, 80u);
+    wait_ms(100u);
+    move(0u, false);            /* the newest change, but not the newest press */
+    wait_ms(1000u);
+    loop_busy = false;
+    wait_ms(1500u);
+    CHECK(msd[0] == report(0u, 6u, false));
+    CHECK(action_count == 1u && actions[0] == 1u << 1);
+}
+
+/* The buttons share one timer, so it can fire right after another one began to move. */
+static void glitch_next_to_a_press(void)
+{
+    CASE("a glitch on one button while another one is pressed is no press");
+    for (uint32_t at = 1u; at <= 40u; ++at) {
+        for (uint32_t ms = 1u; ms <= 9u; ++ms) {
+            boot(PASS_IDLE_MS);
+            move(0u, true);
+            wait_ms(at);
+            tap(1u, ms);
+            wait_ms(100u);
+            move(0u, false);
+            wait_ms(1500u);
+            CHECK(msd[0] == report(0u, 1u, false));
+            CHECK(msd[1] == 0u);
+            CHECK(action_count == 1u && actions[0] == 1u << 0);
+        }
+    }
 }
 
 static void claim(void)
@@ -301,6 +334,33 @@ static void claim(void)
     claim_reserved = false;
     wait_ms(1500u);
     CHECK(action_count == 0u);
+    tap(0u, 80u);
+    wait_ms(1500u);
+    CHECK(action_count == 1u);
+
+    CASE("a press made just before the claim ends or begins starts nothing after it");
+    for (uint32_t before_ms = 1u; before_ms <= 15u; ++before_ms) {
+        action_count = 0u;
+        claim_reserved = true;
+        wait_ms(500u);
+        move(0u, true);
+        wait_ms(before_ms);
+        claim_reserved = false;
+        wait_ms(80u);
+        move(0u, false);
+        wait_ms(1500u);
+        CHECK(action_count == 0u);
+
+        move(0u, true);
+        wait_ms(before_ms);
+        claim_reserved = true;
+        wait_ms(80u);
+        move(0u, false);
+        wait_ms(500u);
+        claim_reserved = false;
+        wait_ms(1500u);
+        CHECK(action_count == 0u);
+    }
     tap(0u, 80u);
     wait_ms(1500u);
     CHECK(action_count == 1u);
@@ -350,6 +410,7 @@ int main(void)
     CASE("a bouncing contact while connected");
     bouncing_contact(PASS_CONNECTED_MS);
     loop_is_busy();
+    glitch_next_to_a_press();
     claim();
     held_since_boot();
     pin_without_interrupt();
