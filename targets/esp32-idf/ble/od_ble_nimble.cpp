@@ -222,7 +222,7 @@ static uint32_t s_adv_stall_logged_ms = 0;
 /* After an error od_adv_control makes no further call. Start over at once, and then once per
  * interval while the error stays. Loop-task only. */
 #define OD_ADV_RETRY_MS 1000u
-static uint32_t s_adv_retried_ms = 0;
+static uint32_t s_adv_retried_ms = 0;        /* 0 = advertising has worked since the last error */
 
 /* The one fact the stack must hand across: advertising is no longer running.
  *
@@ -1107,7 +1107,11 @@ bool od_ble_service_advertising(bool start_allowed)
     }
 
     /* Facts. Each is a LEVEL read from an authoritative source, except the ended edge. */
-    if (od_ble_identity_valid()) {
+    if (!ble_hs_synced()) {
+        /* While NimBLE restarts itself, calls fail and can block for 2 s, and the radio loses its
+         * data. */
+        od_adv_stack_reset(&s_adv);
+    } else if (od_ble_identity_valid()) {
         od_adv_stack_ready(&s_adv);
     }
     od_adv_set_connection_count(&s_adv, od_ble_connected_count());
@@ -1126,7 +1130,9 @@ bool od_ble_service_advertising(bool start_allowed)
         if (!s_adv.active) s_adv_started_fast = false;
     }
 
-    const enum od_adv_process_result r = od_adv_process(&s_adv, start_allowed);
+    /* After an error only the new start below makes calls, unless the display is told to stop. */
+    const enum od_adv_process_result r = (s_adv.faulted && s_adv.desired)
+        ? OD_ADV_FAULTED : od_adv_process(&s_adv, start_allowed);
 
     /* Advertising wanted but not running, once every 5 s. The fields are the ones
      * od_adv_process() branches on, so the line names the gate that is stuck. */
@@ -1149,16 +1155,19 @@ bool od_ble_service_advertising(bool start_allowed)
         s_adv_stall_logged_ms = 0u;
     }
 
+    if (s_adv.active && !s_adv.faulted) {
+        s_adv_retried_ms = 0u;
+    }
     /* Start over after an error. It can leave NimBLE taking advertising for off while the radio has
-     * it on, and NimBLE ignores a client that connects then, so switch it off first. While NimBLE
-     * restarts itself, calls fail and can block for 2 s, so wait until it is back. */
+     * it on, and NimBLE ignores a client that connects then, so switch it off first. */
     if (s_adv.faulted && s_adv.desired && start_allowed && ble_hs_synced() &&
-        (od_hal_uptime_ms() - s_adv_retried_ms) >= OD_ADV_RETRY_MS) {
+        (s_adv_retried_ms == 0u || (od_hal_uptime_ms() - s_adv_retried_ms) >= OD_ADV_RETRY_MS)) {
         s_adv_retried_ms = od_hal_uptime_ms();
         ESP_LOGW(TAG, "advertising failed, starting over");
-        (void)ble_gap_adv_stop();
-        od_adv_stack_reset(&s_adv);
-        return true;
+        if (od_hal_adv_stop() != OD_HAL_ADV_ERROR) {
+            od_adv_stack_reset(&s_adv);
+            return true;
+        }
     }
     return r == OD_ADV_ACTED;
 }

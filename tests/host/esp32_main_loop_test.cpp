@@ -212,7 +212,7 @@ void testAdvertiseBeforeDraw()
 {
     startTimerWake();
     expireWindow();
-    advertisingSteps = 3u;  // stop, program, start
+    advertisingSteps = 5u;  // stop, program, a refused start, then program and start again
     loop();
     CHECK(refreshes == 1u);
 }

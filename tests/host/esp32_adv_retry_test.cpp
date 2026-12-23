@@ -18,23 +18,32 @@ struct od_config globalConfig;
 std::mutex od_ble_security_link;
 
 static const int REFUSED = 0x20C;   // the radio's "command disallowed", as NimBLE returns it
+static const unsigned ALWAYS = ~0u;
 
-static uint32_t now_ms = 5000u;
+static uint32_t now_ms = 300u;
 static ble_gap_event_fn *on_gap;
 static bool host_on, radio_on;      // whether NimBLE and the radio take advertising for on
 static bool slot_used;              // a connection, or an attempt at one, holds the only slot
 static bool unchecked;              // NimBLE passes its next start on without its own checks
-static bool refuse_start, refuse_stop;
-static unsigned starts;
+static unsigned refuse_starts, refuse_stops;   // how many of the next ones the radio refuses
+static bool no_answer;              // to the next start, which makes NimBLE restart itself
+static unsigned starts, stops;
 
 // NimBLE ignores a client that connects while it takes advertising for off.
 static bool reachable(void) { return host_on && radio_on; }
 
-// One pass of loop() every 5 ms, with its three steps.
+static bool refused(unsigned *left)
+{
+    if (*left == 0u) return false;
+    --*left;
+    return true;
+}
+
+// One pass of loop() every 5 ms, with its five steps.
 static void run(uint32_t ms, bool start_allowed = true)
 {
     for (uint32_t t = 0u; t < ms; t += 5u) {
-        for (unsigned step = 0u; step < 3u && od_ble_service_advertising(start_allowed); ++step) {}
+        for (unsigned step = 0u; step < 5u && od_ble_service_advertising(start_allowed); ++step) {}
         now_ms += 5u;
     }
 }
@@ -74,22 +83,31 @@ static void attempt_fails(void)
 
 int main()
 {
+    CASE("the first start after boot is refused");
     CHECK(ble.begin("OD"));
     publish(1u);
+    refuse_starts = 1u;
     ble.startAdvertising();
     CHECK(reachable());
 
-    // Repaired in the same pass, because a draw can block the loop right after it.
-    CASE("a connection attempt fails while the data changes");
-    attempt(2u);
-    attempt_fails();
+    // One error is repaired in the same pass, because a draw can block the loop right after it.
+    CASE("two connection attempts within a second fail while the data changes");
+    for (uint8_t value = 2u; value < 4u; value++) {
+        attempt(value);
+        attempt_fails();
+        run(5u);
+        CHECK(reachable());
+    }
+
+    CASE("new data, and the radio refuses the start: this takes all five steps");
+    refuse_starts = 1u;
+    publish(4u);
     run(5u);
     CHECK(reachable());
 
     CASE("the data changes during the attempt after a failed one");
-    run(1000u);
     unchecked = true;
-    attempt(3u);
+    attempt(5u);
     event(BLE_GAP_EVENT_CONNECT);
     run(2000u);
     slot_used = false;
@@ -98,64 +116,92 @@ int main()
     CHECK(reachable());
 
     CASE("a radio that keeps refusing is asked once a second");
-    run(1000u);
-    refuse_start = true;
-    publish(4u);
+    refuse_starts = ALWAYS;
+    publish(6u);
     starts = 0u;
     run(10000u);
     CHECK(!reachable() && starts >= 10u && starts <= 12u);
-    refuse_start = false;
+    refuse_starts = 0u;
     run(1000u);
     CHECK(reachable());
+
+    CASE("so is one that keeps refusing to stop, right after another error");
+    attempt(7u);
+    attempt_fails();
+    run(5u);
+    refuse_stops = ALWAYS;
+    publish(8u);
+    stops = 0u;
+    run(10000u);
+    CHECK(reachable() && stops >= 10u && stops <= 12u);
+    refuse_stops = 0u;
+    fake_nimble_fields_set = false;
+    run(1000u);
+    CHECK(reachable() && fake_nimble_fields_set);
 
     CASE("a refused stop");
-    run(1000u);
-    refuse_stop = true;
-    publish(5u);
+    refuse_stops = 1u;
+    fake_nimble_fields_set = false;
+    publish(9u);
     run(5u);
-    refuse_stop = false;
-    run(1000u);
-    CHECK(reachable());
+    CHECK(reachable() && fake_nimble_fields_set);
 
     CASE("refused data");
-    run(1000u);
     fake_nimble_fields_rc = REFUSED;
-    publish(6u);
+    publish(10u);
     run(5u);
     fake_nimble_fields_rc = 0;
     run(1000u);
     CHECK(reachable());
 
     CASE("NimBLE restarts itself: no call until it is back, then the data and the start");
-    run(1000u);
-    refuse_start = true;
-    fake_nimble_synced = false;
-    publish(7u);
-    starts = 0u;
+    host_on = radio_on = fake_nimble_fields_set = fake_nimble_synced = false;
+    event(BLE_GAP_EVENT_ADV_COMPLETE);
+    starts = stops = 0u;
     run(5000u);
-    CHECK(!reachable() && starts == 1u);
-    refuse_start = fake_nimble_fields_set = false;
+    CHECK(starts == 0u && stops == 0u && !fake_nimble_fields_set);
     fake_nimble_synced = true;
     run(5u);
     CHECK(reachable() && fake_nimble_fields_set);
 
-    CASE("during a refresh advertising is not switched off for a new start");
-    run(1000u);
-    for (uint8_t i = 0u; i < 2u; i++) {   // the second time less than a second after the first
-        attempt(8u + i);
-        attempt_fails();
-        run(5u);
-    }
-    run(2000u, false);
-    CHECK(radio_on);
+    CASE("so it is after a start without an answer");
+    host_on = radio_on = false;
+    event(BLE_GAP_EVENT_ADV_COMPLETE);
+    no_answer = true;
+    starts = stops = 0u;
+    run(5000u);
+    CHECK(starts == 1u && stops == 0u);
+    fake_nimble_synced = true;
     run(5u);
     CHECK(reachable());
 
-    CASE("a display that is told to stop does stop");
-    run(1000u);
-    refuse_stop = true;
+    CASE("during a refresh advertising is not switched off for a new start");
+    attempt(11u);
+    attempt_fails();
+    fake_nimble_fields_rc = REFUSED;
+    publish(12u);
+    run(2000u, false);
+    CHECK(radio_on);
+    fake_nimble_fields_rc = 0;
+    run(5u);
+    CHECK(reachable());
+
+    CASE("a display is told to stop after two refused stops and refused data");
+    refuse_stops = 2u;
+    fake_nimble_fields_rc = REFUSED;
+    publish(13u);
+    run(5u);
+    fake_nimble_fields_rc = 0;
     ble.stopAdvertising();
-    refuse_stop = false;
+    CHECK(!radio_on);
+
+    CASE("a display that is told to stop does stop");
+    ble.startAdvertising();
+    run(1000u);
+    CHECK(reachable());
+    refuse_stops = 8u;
+    ble.stopAdvertising();
+    refuse_stops = 0u;
     starts = 0u;
     run(3000u);
     CHECK(!radio_on && starts == 0u);
@@ -167,9 +213,11 @@ int ble_gap_adv_start(uint8_t, const ble_addr_t *, int32_t, const struct ble_gap
 {
     on_gap = cb;
     starts++;
+    if (no_answer) no_answer = fake_nimble_synced = false;
+    if (!fake_nimble_synced) return REFUSED;
     if (!unchecked && host_on) return BLE_HS_EALREADY;
     if (!unchecked && slot_used) return BLE_HS_ENOMEM;
-    host_on = !refuse_start && !radio_on && !slot_used;
+    host_on = !refused(&refuse_starts) && !radio_on && !slot_used;
     if (!host_on) return REFUSED;
     radio_on = true;
     unchecked = false;
@@ -180,7 +228,8 @@ int ble_gap_adv_stop(void)
 {
     const bool was_on = host_on;
 
-    if (refuse_stop) return REFUSED;
+    stops++;
+    if (!fake_nimble_synced || refused(&refuse_stops)) return REFUSED;
     host_on = radio_on = false;
     return was_on ? 0 : BLE_HS_EALREADY;
 }
