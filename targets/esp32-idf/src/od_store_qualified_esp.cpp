@@ -691,7 +691,9 @@ void refresh()
         const od_store_binding_t *binding = od_store_registry_find(registry, preference.ids[i]);
         if (binding == nullptr || (!all && answered(s_locations[location_of(binding)]))) continue;
         od_store_inventory_snapshot_t snapshot;
-        if (od_store_inventory_app_snapshot(binding, &snapshot) == OD_ERR_STORE_BUSY) {
+        // A card with a proof answers from the cache while the panel is in use, unread.
+        if (od_store_inventory_app_snapshot(binding, &snapshot) == OD_ERR_STORE_BUSY ||
+            (binding->kind == OD_STORE_KIND_SD && od_sd_esp_panel_held())) {
             s_refresh_pending = true;
             s_refresh_all = all;
         }

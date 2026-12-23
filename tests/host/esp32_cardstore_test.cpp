@@ -2770,14 +2770,19 @@ void ordered_card_error()
     poll(60000u);
     assert(mounts == before);
 
-    // The check of a card just put in reads everything but the mark that adopts it.
+    // The check of a card just put in reads everything but the mark that adopts it. The next one is
+    // due while the panel is powered and waits for it.
     inserted = &card;
     ++insertions;
     card.files.at(OD_STORE_MARK_FILE).fail_read = true;
     poll(0u);
     assert(cached(socket_binding()).state == OD_STORE_STATE_READ_ONLY);
     card.files.at(OD_STORE_MARK_FILE).fail_read = false;
+    panel_warm = true;
     poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_READ_ONLY);
+    panel_warm = false;
+    poll(1000u);
     assert(cached(socket_binding()).state == OD_STORE_STATE_AVAILABLE);
     before = mounts;
     poll(60000u);
