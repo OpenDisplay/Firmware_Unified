@@ -15,7 +15,9 @@
  *
  * THE CLOSED SECRET LIST (section 10.4): 0x26 password[32] and password_ext[29]; 0x27
  * encryption_enabled / encryption_key[16]; 0x2D eik[32], net_a_adv_key[28],
- * advertisement_key[20]. Every instance.
+ * advertisement_key[20]. Every instance. Those of 0x26 and 0x2D never leave the display: a read
+ * shows which are stored, and an empty one in a write keeps the stored one
+ * (opendisplay_protocol.h SECTION 4j).
  *
  * OD_SEC2=0 (a "Core" build without the module, Q14): every blob carrying a secret is refused
  * with 0x10, whatever the device state. There is no flag that allows storing one.
@@ -49,6 +51,9 @@ extern "C" {
  * firmware), OD_ERR_CONFIG_READ_ONLY (0x02, od_cfg_policy_read_only()),
  * OD_ERR_CONFIG_SECRET_NEEDS_CLAIM (0x10) or OD_ERR_CONFIG_KEY_MISMATCH (0x11). On a refusal
  * the blob may be partly transformed and must not be stored.
+ *   always:    an empty WiFi password or FindMy key keeps the stored one. It is no new secret, so
+ *              the rules below look only at the ones the blob brings. If the stored record cannot
+ *              be read, the write is refused with 0x00.
  *   claimed:   0x27 key 0 or K_dev (else 0x11); stored at rest (enabled 1, K_v1, marker 0x02);
  *              0x27 absent: the stored 0x27 at rest is inserted before the first packet whose id
  *              is > 0x27; an enabled reset pin is sticky (section 10.6); secrets accepted.
@@ -91,11 +96,11 @@ bool od_cfg_policy_zero_stale_key(void);
 bool od_cfg_policy_scrub(void);
 void od_cfg_policy_rest_sync(void);
 
-/* Read view (10.2), applied by od_config_read to every chunk it copies: blob is the stored
- * record payload being read, [off, off + n) the bytes just copied into dst. Patches the 0x27
- * fields to the truthful values (claimed: enabled 1, K_dev, reserved[0] 0; else 0 / 0 / 0). */
-void od_cfg_policy_read_view(const uint8_t *blob, uint32_t blob_len, uint32_t off,
-                             uint8_t *dst, uint32_t n);
+/* Turns a stored record payload into what a CONFIG_READ returns (10.2), in place. 0x27 gets the
+ * truthful values (claimed: enabled 1, K_dev, reserved[0] 0; else 0 / 0 / 0). The WiFi passwords and
+ * FindMy keys become 0, password_ext[0] and keys_set say which are stored. What the walk cannot
+ * reach becomes 0 too. A valid CRC stays valid. */
+void od_cfg_policy_read_view(uint8_t *blob, uint32_t len);
 
 #ifdef __cplusplus
 }

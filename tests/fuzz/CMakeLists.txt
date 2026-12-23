@@ -98,7 +98,6 @@ target_include_directories(od_fuzz_seed_config_drive PRIVATE ${CMAKE_CURRENT_LIS
 # The SEC2 config policy (od_cfg_policy.c) and the OS2R marker decoder over arbitrary blobs, with
 # od_sec2 stubbed so the selector byte picks the device state. Same seeds as the vectors.
 add_executable(od_fuzz_cfg_policy fuzz_cfg_policy.c ../host/od_log_test_stub.c
-    ../host/nvs_empty_test_stub.c
     ${OD_FUZZ_CORE}/od_cfg_policy.c
     ${OD_FUZZ_CORE}/od_factory_reset.c)
 target_link_libraries(od_fuzz_cfg_policy od_shared)

@@ -18,7 +18,7 @@ static struct {
     bool                active;
     od_reply_t          rp;
     od_tx_reservation_t res;         /* transferred in by start(); pays for chunk 0 */
-    const uint8_t      *blob;
+    uint8_t            *blob;
     uint32_t            blob_len;
     uint32_t            offset;
     uint16_t            chunk;
@@ -46,7 +46,6 @@ static od_txq_status_t emit_chunk(od_tx_reservation_t *r)
     take = (remaining < (uint32_t)room) ? (uint16_t)remaining : room;
     if (take > 0u) {
         memcpy(frame + n, s.blob + s.offset, take);
-        od_cfg_policy_read_view(s.blob, s.blob_len, s.offset, frame + n, take);   /* 10.2 */
         n = (uint16_t)(n + take);
     }
 
@@ -60,13 +59,13 @@ static od_txq_status_t emit_chunk(od_tx_reservation_t *r)
     s.offset += take;
     s.chunk++;
     if (s.offset >= s.blob_len) {
-        s.active = false;            /* the last chunk is queued; the read is done */
+        od_config_read_cancel();     /* the last chunk is queued; the read is done */
     }
     return OD_TXQ_OK;
 }
 
 od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *r,
-                                     const uint8_t *blob, uint32_t blob_len)
+                                     uint8_t *blob, uint32_t blob_len)
 {
     if (rp == NULL || r == NULL) {
         return OD_TXQ_INVARIANT;
@@ -93,6 +92,7 @@ od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *
         return od_reply_refusal(r, rp, err, sizeof err);
     }
 
+    od_cfg_policy_read_view(blob, blob_len);   /* 10.2 */
     s.blob = blob;
     s.blob_len = blob_len;
     s.active = true;
@@ -104,8 +104,7 @@ od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *
         if (rc != OD_TXQ_OK) {
             /* Chunk 0 could not be queued, so nothing was promised to the host and there is no
              * partial read to preserve. */
-            od_txq_release(&s.res);
-            s.active = false;
+            od_config_read_cancel();
         }
         return rc;
     }
@@ -161,5 +160,6 @@ void od_config_read_cancel(void)
      * this is already correct. */
     od_txq_release(&s.res);
     s.active = false;
+    memset(s.blob, 0, s.blob_len);
     s.blob = NULL;
 }

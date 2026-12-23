@@ -65,7 +65,7 @@ static size_t unhex(const char *h, uint8_t *out, size_t cap)
 
 static uint8_t  g_rec[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t g_rec_len;
-static bool     g_rec_present, g_read_failed;
+static bool     g_rec_present, g_read_failed, g_nvs_read_fail;
 static int      g_nvs_fail;    /* writes left before a failure; < 0 never */
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
@@ -78,6 +78,7 @@ int od_hal_nvs_size(uint32_t *len)
 }
 int od_hal_nvs_read(uint32_t off, void *buf, uint32_t len)
 {
+    if (g_nvs_read_fail) { return OD_HAL_NVS_EIO; }
     if (!g_rec_present) { return OD_HAL_NVS_ENOENT; }
     if (off + len > g_rec_len) { return OD_HAL_NVS_E2BIG; }
     memcpy(buf, g_rec + off, len);
@@ -260,24 +261,46 @@ static void test_v10_secrets(void)
     }
 }
 
+static bool blob_crc_ok(const uint8_t *b, uint32_t n)
+{
+    return od_config_tlv_crc16(od_span_make(b, n - 2u)) == (uint16_t)(b[n - 2u] | (b[n - 1u] << 8));
+}
+
+/* The record as a CONFIG_READ returns it. */
+static void read_view(uint8_t *view, const uint8_t *rec, uint32_t n)
+{
+    memcpy(view, rec, n);
+    od_cfg_policy_read_view(view, n);
+}
+
+/* The vectors return the WiFi password, as a display below READ_IDENT level 11 does. */
+static bool hide_password(void *ctx, uint8_t id, od_span_t body)
+{
+    struct WifiConfig *w = (struct WifiConfig *)(uintptr_t)body.p;
+
+    (void)ctx;
+    if (id == 0x26u && w->password[0] != 0u) {
+        memset(w->password, 0, sizeof w->password);
+        w->password_ext[0] = OD_WIFI_PASSWORD_SET;
+    }
+    return true;
+}
+
 static void read_view_matches(const uint8_t *rec, uint32_t n, const char *frame_hex)
 {
-    uint8_t frame[OD_CONFIG_MAX_SIZE + 6u], view[OD_CONFIG_MAX_SIZE];
+    uint8_t frame[OD_CONFIG_MAX_SIZE + 6u], view[OD_CONFIG_MAX_SIZE], *want = frame + 6u;
     const uint32_t fn = (uint32_t)unhex(frame_hex, frame, sizeof frame);
+    uint16_t c;
 
-    /* chunked as od_config_read does: 94 bytes in chunk 0, 96 after */
-    for (uint32_t off = 0u; off < n;) {
-        const uint32_t take = (n - off) < (off == 0u ? 94u : 96u) ? (n - off) : (off == 0u ? 94u : 96u);
-        memcpy(view + off, rec + off, take);
-        od_cfg_policy_read_view(rec, n, off, view + off, take);
-        off += take;
+    CHECK(fn == n + 6u && od_config_tlv_walk(od_span_make(want, n), hide_password, NULL, NULL, NULL) ==
+                              OD_CFG_TLV_OK);
+    if (blob_crc_ok(rec, n)) {
+        c = od_config_tlv_crc16(od_span_make(want, n - 2u));
+        want[n - 2u] = (uint8_t)(c & 0xFFu);
+        want[n - 1u] = (uint8_t)(c >> 8);
     }
-    /* The trailing CRC is excluded: SECURITY_V2 10.2 says no CRC is computed over the read
-     * image, and the generator recomputes it for a claimed read. Recorded as a client-side
-     * disagreement in the sec2-fw report; every other byte must match. */
-    CHECK(fn == n + 6u);
-    CHECK(fn == n + 6u && memcmp(view, frame + 6u, n - 2u) == 0);
-    CHECK(memcmp(view + n - 2u, rec + n - 2u, 2u) == 0);
+    read_view(view, rec, n);
+    CHECK(memcmp(view, want, n) == 0);
 }
 
 static void test_v11_at_rest(void)
@@ -618,11 +641,6 @@ static uint32_t pkt26_len(uint8_t *p, unsigned len)
     return n;
 }
 
-static bool blob_crc_ok(const uint8_t *b, uint32_t n)
-{
-    return od_config_tlv_crc16(od_span_make(b, n - 2u)) == (uint16_t)(b[n - 2u] | (b[n - 1u] << 8));
-}
-
 static void test_long_password(void)
 {
     enum { PW = 5u + 32u, EXT = 5u + offsetof(struct WifiConfig, password_ext), EXT_LEN = 29u };
@@ -679,6 +697,297 @@ static void test_long_password(void)
     CHECK(save(b, n) == OD_CFG_POLICY_OK);
     b[EXT + EXT_LEN - 1u] = 'x';
     CHECK(save(b, n) == OD_ERR_CONFIG_SECRET_NEEDS_CLAIM);
+}
+
+/* ---------------------------------------- secrets that stay in the display (SECTION 4j) --- */
+
+/* 0x26 for network `ssid` with a password of `len` bytes 'p' / 'q'; type 3 is WPA2. */
+static uint32_t pkt26_net(uint8_t *p, const char *ssid, uint8_t type, unsigned len)
+{
+    const uint32_t n = pkt26_len(p, len);
+
+    memset(p + 2u, 0, 32u);
+    memcpy(p + 2u, ssid, strlen(ssid));
+    p[2u + offsetof(struct WifiConfig, encryption_type)] = type;
+    return n;
+}
+
+/* 0x2D with every byte of a key `eik`, `net_a` and `adv`, 0 for none. */
+static uint32_t pkt2d(uint8_t *p, uint8_t eik, uint8_t net_a, uint8_t adv)
+{
+    struct FindMyConfig f;
+
+    memset(&f, 0, sizeof f);
+    memset(f.eik, eik, sizeof f.eik);
+    memset(f.net_a_adv_key, net_a, sizeof f.net_a_adv_key);
+    memset(f.advertisement_key, adv, sizeof f.advertisement_key);
+    p[0] = 0u;
+    p[1] = 0x2Du;
+    memcpy(p + 2u, &f, sizeof f);
+    return 2u + (uint32_t)sizeof f;
+}
+
+/* The i-th stored body of packet `id`, or NULL. */
+struct nth { uint8_t id; unsigned skip; const uint8_t *body; };
+static bool nth_cb(void *ctx, uint8_t id, od_span_t body)
+{
+    struct nth *f = ctx;
+
+    if (id == f->id && f->skip-- == 0u) { f->body = body.p; }
+    return true;
+}
+static const uint8_t *stored_body(uint8_t id, unsigned i)
+{
+    static uint8_t rec[OD_CONFIG_MAX_SIZE];
+    struct nth f = { id, i, NULL };
+    const uint32_t n = stored(rec);
+
+    CHECK(n != 0u && blob_crc_ok(rec, n));
+    (void)od_config_tlv_walk(od_span_make(rec, n), nth_cb, &f, NULL, NULL);
+    return f.body;
+}
+static unsigned stored_password_len(unsigned i)
+{
+    const struct WifiConfig *w = (const struct WifiConfig *)stored_body(0x26u, i);
+    unsigned n = 0u;
+
+    if (w == NULL) { return 999u; }
+    while (n < 32u && w->password[n] == 'p') { ++n; }
+    while (n >= 32u && n < 61u && w->password_ext[n - 32u] == 'q') { ++n; }
+    for (unsigned k = n; k < 61u; ++k) {
+        CHECK((k < 32u ? w->password[k] : w->password_ext[k - 32u]) == 0u);
+    }
+    return n;
+}
+/* Which first bytes of the stored keys are what: eik, net_a, adv as three hex digits. */
+static unsigned stored_keys(unsigned i)
+{
+    const struct FindMyConfig *f = (const struct FindMyConfig *)stored_body(0x2Du, i);
+
+    if (f == NULL) { return 0x999u; }
+    CHECK(f->keys_set == 0u);
+    CHECK(f->eik[0] == f->eik[31] && f->net_a_adv_key[0] == f->net_a_adv_key[27] &&
+          f->advertisement_key[0] == f->advertisement_key[19]);
+    return ((unsigned)f->eik[0] << 8) | ((unsigned)f->net_a_adv_key[0] << 4) | f->advertisement_key[0];
+}
+
+static void claim(void)
+{
+    reset_all();
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+    boot();
+}
+
+static uint8_t save_packets(const uint8_t *pk, uint32_t n)
+{
+    uint8_t b[OD_CONFIG_MAX_SIZE];
+
+    n = frame_blob(pk, n, b);
+    return save(b, n);
+}
+
+static void test_secrets_never_read(void)
+{
+    uint8_t pk[600], rec[OD_CONFIG_MAX_SIZE], view[OD_CONFIG_MAX_SIZE];
+    const struct WifiConfig *w;
+    const struct FindMyConfig *f;
+    uint32_t n, gn;
+
+    CASE("a read returns no secret, says which are stored and has a CRC of its own");
+    claim();
+    n = pkt26_net(pk, "Net", 3u, 61u);
+    n += pkt2d(pk + n, 1u, 0u, 3u);
+    n += pkt26_net(pk + n, "Open", 0u, 0u);
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    gn = stored(rec);
+    read_view(view, rec, gn);
+    CHECK(blob_crc_ok(view, gn));
+    for (uint32_t i = 0u; i + 4u < gn; ++i) {
+        CHECK(memcmp(view + i, "pppp", 4u) != 0 && memcmp(view + i, "qqqq", 4u) != 0);
+    }
+    w = (const struct WifiConfig *)(view + 5u);
+    CHECK(memcmp(w->ssid, "Net", 4u) == 0 && w->encryption_type == 3u);
+    CHECK(w->password_ext[0] == OD_WIFI_PASSWORD_SET && w->password_ext[1] == 0u);
+    f = (const struct FindMyConfig *)(view + 5u + 162u + 66u);
+    CHECK(f->keys_set == (OD_FINDMY_KEY_EIK | OD_FINDMY_KEY_ADVERTISEMENT));
+    CHECK(f->eik[0] == 0u && f->eik[31] == 0u && f->advertisement_key[0] == 0u &&
+          f->advertisement_key[19] == 0u);
+    w = (const struct WifiConfig *)((const uint8_t *)f + sizeof *f + 2u);
+    CHECK(memcmp(w->ssid, "Open", 5u) == 0 && w->password_ext[0] == 0u);
+
+    CASE("what was read is written back: every secret stays");
+    CHECK(save(view, gn) == OD_CFG_POLICY_OK);
+    CHECK(stored(view) == gn && memcmp(view, rec, gn) == 0);
+
+    CASE("a wrong CRC stays wrong");
+    memcpy(view, rec, gn);
+    view[gn - 1u] ^= 1u;
+    od_cfg_policy_read_view(view, gn);
+    CHECK(!blob_crc_ok(view, gn));
+
+    CASE("bytes this firmware cannot walk read as 0");
+    reset_all();
+    n = pkt26_net(pk, "Net", 3u, 8u);
+    pk[n++] = 0u;
+    pk[n++] = 0x3Fu;
+    n += pkt26_net(pk + n, "Net2", 3u, 8u);
+    gn = frame_blob(pk, n, rec);
+    memcpy(view, rec, gn);
+    od_cfg_policy_read_view(view, gn);
+    CHECK(memcmp(view + 5u, "Net", 4u) == 0 && blob_crc_ok(view, gn));
+    for (uint32_t i = 3u + 162u; i < gn - 2u; ++i) { CHECK(view[i] == 0u); }
+
+    CASE("a record too short to walk");
+    memset(view, 0x5A, 8u);
+    for (n = 0u; n < 5u; ++n) { od_cfg_policy_read_view(view + 1u, n); }
+    CHECK(view[0] == 0x5Au && view[6] == 0x5Au);
+
+    CASE("LEGACY_SECRETS: an unclaimed display does not return them either");
+    reset_all();
+    gn = frame_blob(pk, pkt26_net(pk, "Net", 3u, 8u), rec);
+    store_blob(rec, gn);
+    boot();
+    CHECK(od_sec2_legacy_secrets());
+    read_view(view, rec, gn);
+    CHECK(view[5u + 32u] == 0u && ((const struct WifiConfig *)(view + 5u))->password_ext[0] == 1u);
+    CHECK(save(view, gn) == OD_CFG_POLICY_OK && stored_password_len(0u) == 8u);
+    boot();
+    CHECK(od_sec2_legacy_secrets());
+}
+
+static void test_kept_password(void)
+{
+    static const char name32[] = "abcdefghijklmnopqrstuvwxyz012345";
+    uint8_t pk[600];
+    uint32_t n;
+
+    CASE("an empty password keeps the one of the same network");
+    claim();
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 61u)) == OD_CFG_POLICY_OK);
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 61u);
+
+    CASE("a typed one replaces it, and nothing of the longer one stays");
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 9u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 9u);
+
+    CASE("a typed one of 32 bytes beside the sign of a read does not get a 33rd");
+    n = pkt26_net(pk, "Net", 3u, 32u);
+    pk[2u + offsetof(struct WifiConfig, password_ext)] = OD_WIFI_PASSWORD_SET;
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 32u);
+
+    CASE("another security type or name: the empty password counts");
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 0u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 9u)) == OD_CFG_POLICY_OK);
+    CHECK(save_packets(pk, pkt26_net(pk, "Net2", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+
+    CASE("a name of 32 bytes that a host cut to 31 is the same network");
+    CHECK(save_packets(pk, pkt26_net(pk, name32, 3u, 9u)) == OD_CFG_POLICY_OK);
+    n = pkt26_net(pk, name32, 3u, 0u);
+    pk[2u + 31u] = 0u;
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 9u);
+    pk[2u + 30u] = 0u;
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+
+    CASE("a config without the packet deletes it");
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 9u)) == OD_CFG_POLICY_OK);
+    CHECK(save_packets(pk, pkt2d(pk, 0u, 0u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+
+    CASE("each instance keeps its own, found behind packets of both kinds");
+    n = pkt2d(pk, 0u, 0u, 0u);
+    pk[n++] = 0u;
+    pk[n++] = 0xF0u;
+    pk[n++] = 3u;
+    pk[n++] = 0u;
+    memset(pk + n, 0x26, 3u);
+    n += 3u;
+    n += pkt26_net(pk + n, "A", 3u, 10u);
+    n += pkt26_net(pk + n, "B", 3u, 40u);
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    n = pkt26_net(pk, "B", 3u, 0u);
+    n += pkt26_net(pk + n, "A", 3u, 0u);
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 40u && stored_password_len(1u) == 10u);
+
+    CASE("nothing stored: the empty password is stored as it is");
+    claim();
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+
+    CASE("the stored record cannot be read: refused, and it stays");
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 9u)) == OD_CFG_POLICY_OK);
+    g_nvs_read_fail = true;
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_ERR_CONFIG_WRITE_FAILED);
+    g_nvs_read_fail = false;
+    CHECK(stored_password_len(0u) == 9u);
+
+    CASE("a stored packet that is cut off does not block the next write");
+    n = pkt26_net(pk, "Net", 3u, 40u);
+    {
+        uint8_t b[300];
+        n = frame_blob(pk, n - 20u, b);
+        store_blob(b, n);
+    }
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+
+    CASE("UNCLAIM's scrub: an empty password finds nothing to keep");
+    claim();
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 9u)) == OD_CFG_POLICY_OK);
+    CHECK(od_cfg_policy_scrub());
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+}
+
+static void test_kept_findmy_keys(void)
+{
+    uint8_t pk[600];
+    uint32_t n;
+
+    CASE("empty keys keep the stored ones");
+    claim();
+    CHECK(save_packets(pk, pkt2d(pk, 1u, 2u, 3u)) == OD_CFG_POLICY_OK);
+    n = pkt2d(pk, 0u, 0u, 0u);
+    pk[2u + offsetof(struct FindMyConfig, keys_set)] = 7u;
+    pk[2u] = 1u;                                           /* a flag changes */
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(stored_keys(0u) == 0x123u && stored_body(0x2Du, 0u)[0] == 1u);
+
+    CASE("net_a_adv_key alone is replaced, the pair stays");
+    CHECK(save_packets(pk, pkt2d(pk, 0u, 5u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_keys(0u) == 0x153u);
+
+    CASE("eik and advertisement_key are one pair: a new eik takes no old advertisement_key");
+    CHECK(save_packets(pk, pkt2d(pk, 7u, 0u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_keys(0u) == 0x750u);
+    CHECK(save_packets(pk, pkt2d(pk, 0u, 0u, 8u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_keys(0u) == 0x058u);
+
+    CASE("a config without the packet deletes them");
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(save_packets(pk, pkt2d(pk, 0u, 0u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_keys(0u) == 0x000u);
+
+    CASE("LEGACY_SECRETS: kept without a claim, a new one is refused");
+    reset_all();
+    {
+        uint8_t b[300];
+        n = frame_blob(pk, pkt2d(pk, 1u, 2u, 3u), b);
+        store_blob(b, n);
+    }
+    boot();
+    CHECK(od_sec2_legacy_secrets());
+    CHECK(save_packets(pk, pkt2d(pk, 0u, 0u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_keys(0u) == 0x123u);
+    CHECK(save_packets(pk, pkt2d(pk, 0u, 5u, 0u)) == OD_ERR_CONFIG_SECRET_NEEDS_CLAIM);
+    CHECK(stored_keys(0u) == 0x123u);
 }
 
 /* SECURITY_V2 10.3 / 10.7: SHOW_KEY_ON_SCREEN is stored only on a claimed device, and a stored
@@ -916,6 +1225,9 @@ int main(void)
     test_v13_url();
     test_branches();
     test_long_password();
+    test_secrets_never_read();
+    test_kept_password();
+    test_kept_findmy_keys();
     test_show_key();
     test_firmware_flags();
     test_claimed_binding_rewrites();

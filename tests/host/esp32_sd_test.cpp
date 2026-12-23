@@ -76,6 +76,7 @@ const ff_diskio_impl_t *disk_ops;
 uint32_t volume_start, volume_sectors;
 bool probe_outside_card, status_failed;
 unsigned status_checks, csd_reads, before_unmounts, config_reads;
+bool config_read_active;
 unsigned discarded_mounts;
 unsigned sector_reads, sector_faults;
 size_t last_read_lba, last_read_count;
@@ -1157,8 +1158,14 @@ void policy_reload()
     CHECK(config_save_error == OD_ERR_CONFIG_WRITE_FAILED);
     CHECK(globalConfig.loaded && wifiConfigured && !od_sd_esp_transaction_active());
 
-    // The settings can be gone: a warm panel goes off while its pins are known.
+    // A config read sends from the buffer that the reload fills.
     fail_bus_release = false;
+    config_read_active = true;
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 0u && globalConfig.loaded);
+    config_read_active = false;
+
+    // The settings can be gone: a warm panel goes off while its pins are known.
     const auto old_pin = globalConfig.system_config.pwr_pin;
     pwrmgmState = kWarm;
     serviceSecurityPolicyReload();
@@ -2087,6 +2094,7 @@ enum od_config_store_result od_cfg_policy_clear_store(void)
     return config_clear_fails ? OD_CONFIG_STORE_IO : OD_CONFIG_STORE_OK;
 }
 int od_cfg_index_build(void) { return 0; }
+extern "C" bool od_config_read_active(void) { return config_read_active; }
 enum od_config_store_result od_config_store_load(uint8_t *data, uint32_t *len)
 {
     ++config_reads;

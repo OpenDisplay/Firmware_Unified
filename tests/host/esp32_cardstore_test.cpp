@@ -3556,7 +3556,7 @@ bool od_claim_mode_before_sleep() { std::abort(); }
 bool od_claim_mode_defer_boot_screen() { return false; }
 bool od_sec2_dfu_needs_unlock() { return false; }
 od_txq_status_t od_config_read_start(const od_reply_t *, od_tx_reservation_t *,
-                                     const uint8_t *, uint32_t)
+                                     uint8_t *, uint32_t)
 {
     std::abort();
 }

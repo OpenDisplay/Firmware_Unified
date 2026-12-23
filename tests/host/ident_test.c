@@ -141,7 +141,7 @@ int main(void)
     g_sec_flags = 0u;
 
     CASE("READ_IDENT reports protocol minor 10");
-    CHECK(g_rsp[2] == 10u);
+    CHECK(g_rsp[2] == 11u);
 
     CASE("a read-only config reports max_config 0");
     g_cfg.loaded = true;

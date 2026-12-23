@@ -10,6 +10,7 @@
 #include "encryption_state.h"
 #include "od_cfg_index.h"
 #include "od_cfg_policy.h"
+#include "od_config_read.h"
 #include "od_claim_mode.h"
 #include "od_sec2.h"
 #include "power_latch.h"
@@ -364,8 +365,9 @@ void securityBoot(void) {
 }
 
 void serviceSecurityPolicyReload(void) {
-    // A secrets scrub leaves the socket config in use until its open file is closed.
-    if (s_configChanged && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
+    // A secrets scrub leaves the socket config in use until its open file is closed. A config read
+    // sends from the buffer that a reload fills.
+    if (s_configChanged && !od_config_read_active() && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
         s_configChanged = false;
         // The scrub may have dropped every setting, and shutdown needs the panel's.
         if (epdSessionIsWarm()) {

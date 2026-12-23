@@ -8,8 +8,8 @@
  * simply stays pending when capacity is unavailable. It never truncates, never spins, and never
  * needs a frame to say "not yet".
  *
- * WHY IT MUST EXCLUDE CONFIG WRITES WHILE ACTIVE. The producer reads from the target's config
- * scratch, and CONFIG_WRITE -> reload -> parse overwrites that same buffer. A write landing between
+ * WHY IT MUST EXCLUDE CONFIG WRITES WHILE ACTIVE. The producer turns the target's config scratch
+ * into the read view (od_cfg_policy_read_view) and reads from there, and CONFIG_WRITE -> reload -> parse overwrites that same buffer. A write landing between
  * two chunks would splice two different configs into one read-back that still passes CRC. So while
  * a read is active, any config-mutating command and any second CONFIG_READ must be DEFERRED by the
  * dispatcher BEFORE decrypt and before reservation -- deferring after decrypt would advance the
@@ -37,14 +37,15 @@ extern "C" {
  * pays for chunk 0, or for the read error if the blob could not be loaded. The caller must not
  * release or reuse it afterwards.
  *
- * `blob` must stay valid and unmodified until the producer completes -- that is what the
- * dispatcher's DEFERRED rule guarantees. A NULL blob means "load failed" and emits the 4-byte
+ * `blob` belongs to the producer until it completes: it is changed into the read view, and wiped at
+ * the end, because an owner's view holds K_dev. Nobody else may write to it until then -- that is
+ * what the dispatcher's DEFERRED rule guarantees. A NULL blob means "load failed" and emits the 4-byte
  * error frame, which is a completed read, not a pending one.
  *
  * Returns the od_reply status of the first frame. Starting a read while one is active is
  * OD_TXQ_INVARIANT: the dispatcher is supposed to have deferred it. */
 od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *r,
-                                     const uint8_t *blob, uint32_t blob_len);
+                                     uint8_t *blob, uint32_t blob_len);
 
 /* One pass. Reserves a slot and emits the next chunk if it can; OD_TXQ_FULL simply leaves the
  * producer pending for the next pass, which is the whole point and is not an error. Returns
