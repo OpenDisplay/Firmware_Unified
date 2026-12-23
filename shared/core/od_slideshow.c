@@ -784,6 +784,12 @@ static bool store_unavailable(uint8_t error)
            error == OD_ERR_STORE_UNSUPPORTED;
 }
 
+/* A store that failed on access: the step goes on with the other sources. */
+static bool store_failed(uint8_t error)
+{
+    return error == OD_ERR_STORE_STALE || error == OD_ERR_STORE_IO;
+}
+
 static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
                                     const od_store_display_identity_t *glass,
                                     od_store_display_request_t *out);
@@ -885,7 +891,7 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
             if (result == 0u) {
                 return true;
             }
-            if (result != OD_ERR_STORE_CONFLICT) {
+            if (result != OD_ERR_STORE_CONFLICT && !store_failed(result)) {
                 return false;
             }
             remaining -= length;
@@ -970,14 +976,19 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
     for (uint8_t i = 0u; i < preference->count; ++i) {
         ordered_source_t *source = &sources[count];
         source->binding = od_store_registry_find(registry, preference->ids[i]);
-        const uint8_t error = od_store_display_cached(source->binding, &source->snapshot);
-        if (store_unavailable(error)) {
+        uint8_t error = od_store_display_cached(source->binding, &source->snapshot);
+        if (error == 0u && source->snapshot.slot_count != 0u) {
+            error = od_store_display_scan(source->binding, &source->snapshot, glass,
+                                          round_matches(i, source) ? s_round[i].shown : NULL,
+                                          playable + bytes, shown + bytes);
+        }
+        if (store_unavailable(error) || store_failed(error)) {
+            /* The next source takes over this segment. */
+            memset(playable + bytes, 0, SEGMENT);
+            memset(shown + bytes, 0, SEGMENT);
             continue;
         }
-        if (error != 0u || (source->snapshot.slot_count != 0u &&
-            od_store_display_scan(source->binding, &source->snapshot, glass,
-                                  round_matches(i, source) ? s_round[i].shown : NULL,
-                                  playable + bytes, shown + bytes) != 0u)) {
+        if (error != 0u) {
             return false;
         }
         position[count] = i;
@@ -1003,7 +1014,7 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         od_store_display_request_t request;
         const uint8_t result = od_store_display_find(sources[j].binding, &sources[j].snapshot,
                                                      slot, slot + 1u, NULL, glass, &request);
-        if (result == OD_ERR_STORE_CONFLICT) {
+        if (result == OD_ERR_STORE_CONFLICT || store_failed(result)) {
             playable[pick >> 3] &= (uint8_t)~(1u << (pick & 7u));
             continue;
         }

@@ -561,7 +561,7 @@ bool release_hold()
     bool current = true;
     if (s_held == kCard) {
         const bool latched = !s_card_lease || od_sd_esp_lease_latch_current();
-        current = (!s_card_open || od_cardstore_medium_close()) && latched;
+        current = (!s_card_open || od_cardstore_medium_close(s_hold == Hold::Read)) && latched;
         s_card_open = false;
         release_lease();
     } else {

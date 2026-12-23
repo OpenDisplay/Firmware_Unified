@@ -2797,7 +2797,7 @@ target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
 foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
-                           ordered_legacy
+                           ordered_legacy ordered_unreadable_picture
                            qualified_display qualified_display_swap qualified_draw_removal
                            qualified_draw_latch qualified_upload_lost qualified_xfer_clear
                            list upload upload_magic erase_magic display wake_admission cache remount

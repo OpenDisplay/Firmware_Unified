@@ -285,6 +285,19 @@ uint8_t od_store_display_cached(const od_store_binding_t *binding,
     return check_store(out, out->proof);
 }
 
+/* A slot that cannot be read is passed over like one without a playable image. After this many
+ * in a row the store counts as failed: each such read can last as long as a card's timeout. */
+enum { UNREADABLE_RUN_MAX = 4u };
+
+static bool passed_over(uint8_t error, uint8_t *unreadable)
+{
+    if (error != OD_ERR_STORE_IO) {
+        *unreadable = 0u;
+        return error == OD_ERR_STORE_CONFLICT || error == OD_ERR_STORE_UNAVAILABLE;
+    }
+    return ++*unreadable < UNREADABLE_RUN_MAX;
+}
+
 uint8_t od_store_display_find(const od_store_binding_t *binding,
                               const od_store_inventory_snapshot_t *snapshot,
                               uint8_t first, uint8_t end,
@@ -307,6 +320,7 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
     }
 
     error = OD_ERR_STORE_CONFLICT;
+    uint8_t unreadable = 0u;
     for (uint8_t slot = first; slot < end; ++slot) {
         request.image.ref.slot = slot;
         uint8_t eligibility;
@@ -331,7 +345,7 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
         if (error == 0u) {
             error = od_store_display_app_check(&request.image);
         }
-        if (error != OD_ERR_STORE_CONFLICT && error != OD_ERR_STORE_UNAVAILABLE) {
+        if (!passed_over(error, &unreadable)) {
             break;
         }
         error = OD_ERR_STORE_CONFLICT;
@@ -397,6 +411,7 @@ uint8_t od_store_display_scan(const od_store_binding_t *binding,
      * that image, eligible or temporarily not; an invalid slot, a different identity or a
      * failed read clears it. */
     bool glass_changed = false;
+    uint8_t unreadable = 0u;
     for (uint8_t slot = 0u; slot < snapshot->slot_count && error == 0u; ++slot) {
         const uint8_t bit = (uint8_t)(1u << (slot & 7u));
         const bool glass_slot = excluded != NULL && excluded->proof == snapshot->proof &&
@@ -410,6 +425,7 @@ uint8_t od_store_display_scan(const od_store_binding_t *binding,
                               od_store_display_identity_equal(&found, excluded);
         glass_changed = glass_changed || (glass_slot && !on_glass);
         if (error == 0u) {
+            unreadable = 0u;
             if (marks != NULL && marks[slot] != 0u &&
                 od_store_display_identity_tag(&found) == marks[slot]) {
                 shown[slot >> 3] |= bit;
@@ -417,7 +433,10 @@ uint8_t od_store_display_scan(const od_store_binding_t *binding,
             if (eligibility == 0u && !on_glass) {
                 mask[slot >> 3] |= bit;
             }
-        } else if (error == OD_ERR_STORE_CONFLICT) {
+        } else if (passed_over(error, &unreadable)) {
+            if (error == OD_ERR_STORE_IO && marks != NULL && marks[slot] != 0u) {
+                shown[slot >> 3] |= bit;
+            }
             error = 0u;
         }
     }

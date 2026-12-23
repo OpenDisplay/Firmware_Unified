@@ -56,7 +56,7 @@ static od_slideshow_preference_t s_preference;
 static medium_t s_media[sizeof s_bindings / sizeof s_bindings[0]];
 static medium_t *s_open;
 static const medium_t *s_prepared;
-static unsigned s_draws, s_probes;
+static unsigned s_draws, s_probes, s_reads;
 static bool s_fail_draw, s_legacy_awake, s_display_busy;
 static uint8_t s_preference_error;
 static uint32_t s_now;
@@ -126,6 +126,7 @@ uint8_t od_store_inventory_app_close(void)
 static const image_t *visit(uint8_t index)
 {
     CHECK(s_open != NULL && index < s_open->snapshot.slot_count);
+    ++s_reads;
     image_t *image = &s_open->images[index];
     image->bad = image->bad_at != 0u && ++image->reads == image->bad_at;
     return image;
@@ -465,29 +466,27 @@ static void test_walk(void)
 
 static void test_walk_faults(void)
 {
-    CASE("a transient fault during NEXT stops the step and preserves the accepted navigation");
+    CASE("NEXT passes over a source that fails, and plays it once it answers again");
     start(ordered);
     put(MODULE, 0u, 1u);
+    put(SOCKET, 0u, 3u);
     put(CARRIER, 0u, 2u);
     step(NEXT, MODULE, 0u);
     medium(SOCKET)->open_error = OD_ERR_STORE_IO;
-    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
-    CHECK(medium(SOCKET)->opens == 1u && medium(CARRIER)->opens == 0u);
-    expect_ref(status().cursor, MODULE, 0u);
-    expect_ref(status().glass, MODULE, 0u);
-    medium(SOCKET)->open_error = 0u;
     step(NEXT, CARRIER, 0u);
+    CHECK(medium(SOCKET)->opens == 1u);
+    medium(SOCKET)->open_error = 0u;
+    step(NEXT, MODULE, 0u);
+    step(NEXT, SOCKET, 0u);
 
-    CASE("a stale cached source stops the step, and a later NEXT reaches the peer");
+    CASE("a stale cached source is passed over and not opened again before it has a new proof");
     start(ordered);
     put(MODULE, 0u, 1u);
     put(CARRIER, 0u, 2u);
     step(NEXT, MODULE, 0u);
     medium(SOCKET)->open_error = OD_ERR_STORE_STALE;
-    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
-    CHECK(medium(SOCKET)->opens == 1u && medium(CARRIER)->opens == 0u);
-    expect_ref(status().cursor, MODULE, 0u);
-    expect_ref(status().glass, MODULE, 0u);
+    step(NEXT, CARRIER, 0u);
+    step(NEXT, MODULE, 0u);
     step(NEXT, CARRIER, 0u);
     CHECK(medium(SOCKET)->opens == 1u);
     ++medium(SOCKET)->snapshot.proof;
@@ -495,6 +494,14 @@ static void test_walk_faults(void)
     put(SOCKET, 0u, 3u);
     step(NEXT, MODULE, 0u);
     step(NEXT, SOCKET, 0u);
+
+    CASE("a busy source refuses NEXT and preserves the accepted navigation");
+    medium(CARRIER)->open_error = OD_ERR_STORE_BUSY;
+    CHECK(!od_slideshow_step(NEXT) && !od_store_display_pending());
+    expect_ref(status().cursor, SOCKET, 0u);
+    expect_ref(status().glass, SOCKET, 0u);
+    medium(CARRIER)->open_error = 0u;
+    step(NEXT, CARRIER, 0u);
 }
 
 static void test_capacity(void)
@@ -1362,6 +1369,62 @@ static void test_shuffle_skips(void)
     expect_ref(status().cursor, MODULE, 1u);
 }
 
+static void test_unreadable(void)
+{
+    CASE("NEXT and PREV pass over an image that cannot be read, and return to it once it can");
+    start(ordered);
+    for (uint8_t slot = 0u; slot < 4u; ++slot) {
+        put(MODULE, slot, slot);
+        step(NEXT, MODULE, slot);
+    }
+    medium(MODULE)->images[1].unreadable = true;
+    medium(MODULE)->images[2].unreadable = true;
+    step(PREV, MODULE, 0u);
+    step(NEXT, MODULE, 3u);
+    medium(MODULE)->images[1].unreadable = false;
+    step(NEXT, MODULE, 0u);
+    step(NEXT, MODULE, 1u);
+
+    CASE("SHUFFLE plays every image of the source but the one that cannot be read");
+    start(ordered);
+    for (uint8_t slot = 0u; slot < 4u; ++slot) {
+        put(MODULE, slot, slot);
+    }
+    medium(MODULE)->images[1].unreadable = true;
+    shuffle_rank(0u, 3u, MODULE, 0u);
+    shuffle_rank(0u, 2u, MODULE, 2u);
+    shuffle_rank(0u, 1u, MODULE, 3u);
+    shuffle_rank(0u, 2u, MODULE, 0u);
+
+    CASE("a source without one readable slot is given up after a few reads and the peer plays");
+    start(ordered);
+    medium(MODULE)->snapshot.slot_count = 240u;
+    for (unsigned slot = 0u; slot < 240u; ++slot) {
+        medium(MODULE)->images[slot].unreadable = true;
+    }
+    put(CARRIER, 0u, 1u);
+    put(CARRIER, 1u, 2u);
+    put(CARRIER, 2u, 3u);
+    medium(SOCKET)->snapshot.state = OD_STORE_STATE_ABSENT;
+    s_reads = 0u;
+    step(NEXT, CARRIER, 0u);
+    CHECK(s_reads < 10u);
+    s_reads = 0u;
+    shuffle_rank(1u, 2u, CARRIER, 2u);
+    CHECK(s_reads < 20u);
+
+    CASE("with nothing readable a step ends after a few reads and keeps what was accepted");
+    for (uint8_t slot = 0u; slot < 8u; ++slot) {
+        medium(CARRIER)->images[slot].unreadable = true;
+    }
+    for (unsigned i = 0u; i < 2u; ++i) {
+        s_reads = 0u;
+        CHECK(!od_slideshow_step(NEXT) && !od_slideshow_step(SHUFFLE) && !od_slideshow_step(PREV));
+        CHECK(!od_store_display_pending() && s_open == NULL && s_reads < 40u);
+        expect_ref(status().cursor, CARRIER, 2u);
+    }
+}
+
 static void test_shuffle_changes(void)
 {
     CASE("candidates lost mid-round end the round against the remaining set");
@@ -1604,32 +1667,31 @@ static void test_shuffle_marks(void)
     put(MODULE, 1u, 1u);
     shuffle_rank(0u, 2u, MODULE, 1u);
 
-    CASE("unreadable glass metadata clears glass evidence and stops the step");
+    CASE("unreadable glass metadata clears glass evidence and the step goes on");
     start(ordered);
     put(MODULE, 1u, 1u);
     put(CARRIER, 5u, 3u);
     shuffle_rank(0u, 2u, MODULE, 1u);
     medium(MODULE)->images[1].unreadable = true;
-    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    script_rank(0u, 1u);
+    CHECK(od_slideshow_step(SHUFFLE) && od_store_display_pending() && s_open == NULL);
     CHECK(status().glass.proof == 0u);
-    expect_ref(status().cursor, MODULE, 1u);
-    medium(MODULE)->images[1].unreadable = false;
-    shuffle_rank(0u, 1u, CARRIER, 5u);
+    expect_ref(status().cursor, CARRIER, 5u);
 }
 
 static void test_shuffle_tentative_marks(void)
 {
-    CASE("a transient read failure refuses the step and keeps the committed round");
+    CASE("an image that cannot be read keeps its mark in the committed round");
     start(ordered);
     put(MODULE, 1u, 1u);
     put(MODULE, 4u, 2u);
     put(CARRIER, 5u, 3u);
-    shuffle_rank(0u, 3u, MODULE, 1u);
-    shuffle_rank(1u, 2u, CARRIER, 5u);
+    put(CARRIER, 6u, 4u);
+    shuffle_rank(0u, 4u, MODULE, 1u);
+    shuffle_rank(1u, 3u, CARRIER, 5u);
     medium(MODULE)->images[1].unreadable = true;
-    CHECK(!od_slideshow_step(SHUFFLE) && !od_store_display_pending() && s_open == NULL);
+    shuffle_rank(1u, 2u, CARRIER, 6u);
     medium(MODULE)->images[1].unreadable = false;
-    expect_ref(status().glass, CARRIER, 5u);
     /* One remaining image while M1 keeps its mark; rank 0 of 2 would be M1 had it lost it. */
     shuffle_rank(0u, 2u, MODULE, 4u);
 
@@ -1739,6 +1801,7 @@ int main(void)
     test_shuffle_ranks();
     test_shuffle_capacity();
     test_shuffle_skips();
+    test_unreadable();
     test_shuffle_changes();
     test_shuffle_actions();
     test_press_before_restore();
