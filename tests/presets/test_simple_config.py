@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -580,6 +581,23 @@ class TestIds(unittest.TestCase):
             ref = (b.get("defaults") or {}).get("display")
             if ref:
                 self.assertTrue(G.compatible(b, f.src["displays"][ref]), f"{bid} -> {ref}")
+
+
+class TestDisplaySize(unittest.TestCase):
+    # SoluM sells a tag as 1.6" whose active area is 27.0 x 27.0 mm.
+    OTHER_NAME = {"ssd1619-016-bwr": 1.5}
+
+    def test_active_area_matches_the_name(self):
+        """Hosts show the diagonal of the active area in inches, with one decimal."""
+        for did, d in Fixture.load().src["displays"].items():
+            size = d["display"].get("active_width_mm", 0), d["display"].get("active_height_mm", 0)
+            if not any(size):
+                continue
+            with self.subTest(display=did):
+                named = re.search(r'([\d.]+)[^"\d]*"', d["name"])
+                self.assertIsNotNone(named, d["name"])
+                want = self.OTHER_NAME.get(did, float(named.group(1)))
+                self.assertEqual(f"{math.hypot(*size) / 25.4:.1f}", f"{want:.1f}", f"{d['name']}: {size} mm")
 
 
 class TestInstall(unittest.TestCase):
