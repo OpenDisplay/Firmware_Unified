@@ -84,7 +84,7 @@ static wifi_ap_record_t air[3];
 static size_t air_n, own_ap, heard;
 static int limit_dbm;        // 0 = not armed
 static bool scanning;
-static bool visitor;         // a client connects while the next scan runs
+static enum { NOBODY, EARLY, LATE } visitor;   // connects during the next scan; LATE = right before its end
 static unsigned looks;
 static uint64_t rtc_us;
 [[maybe_unused]] static uint64_t esp_rtc_get_time_us() { return rtc_us; }
@@ -321,12 +321,9 @@ static void hours(double h)
         }
         handleWiFiServer();
         if (scanning) {
-            if (visitor) {
-                visitor = false;
-                client_waits = true;
-                handleWiFiServer();
-                CHECK(client);
-            }
+            client_waits = visitor != NOBODY;
+            if (visitor == EARLY) handleWiFiServer();
+            visitor = NOBODY;
             scanning = false;
             heard = 0u;
             on_wifi(nullptr, WIFI_EVENT, WIFI_EVENT_SCAN_DONE, nullptr);
@@ -560,17 +557,29 @@ int main(void)
     CHECK(station == JOINING && looks == 2u);
 
     CASE("after a client that connected during a look, the display looks again before it moves");
-    for (const int later : { -60, -78 }) {
-        hears(-78, -60);
-        on_weak_link();
-        visitor = true;
-        hours(5.0);
-        CHECK(station == JOINED && client && looks == 1u);
-        hears(later, -60);
-        disconnectWiFiServer();
-        hours(0.1);
-        CHECK(looks == 2u && station == (later == -60 ? JOINED : JOINING));
+    for (const auto when : { EARLY, LATE }) {
+        for (const int later : { -60, -78 }) {
+            hears(-78, -60);
+            on_weak_link();
+            visitor = when;
+            hours(5.0);
+            CHECK(station == JOINED && client && looks == 1u);
+            hears(later, -60);
+            disconnectWiFiServer();
+            hours(0.1);
+            CHECK(looks == 2u && station == (later == -60 ? JOINED : JOINING));
+        }
     }
+
+    CASE("a client that waits when a look is due is served first");
+    hears(-78, -60);
+    on_weak_link();
+    client_waits = true;
+    hours(2.0);
+    CHECK(station == JOINED && client && looks == 0u);
+    disconnectWiFiServer();
+    hours(0.1);
+    CHECK(station == JOINING && looks == 1u);
     hears(-50);
 
     CASE("a new display key replaces the old one on the network at once");

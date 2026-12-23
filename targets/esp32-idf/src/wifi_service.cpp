@@ -238,6 +238,7 @@ void getChipIdHex(char* out, size_t out_size);
 #define OD_CHIP_ID_HEX_LEN 6
 #endif
 static void lanBeginConnect(void);   // defined with the roaming / RTC AP-cache block below
+static void admitOrRefuseLanClient(int incomingFd);
 uint8_t getFirmwareMajor();
 uint8_t getFirmwareMinor();
 
@@ -1380,7 +1381,9 @@ void serviceLanRoam(void) {
     // disrupted by a full-channel scan under coex. Wait for genuine idle. transferActive()
     // covers DIRECT/PIPE/PARTIAL -- the previous direct+pipe test let a BLE-origin partial
     // write (no LAN client attached, so the check above does not fire either) be
-    // interrupted by the scan.
+    // interrupted by the scan. A client that is still waiting is let in first.
+    const int waitingFd = lanAcceptOne();
+    if (waitingFd >= 0) admitOrRefuseLanClient(waitingFd);
     if (lanClientConnected() || wifiServerConnected || transferActive()) {
         roamPending = true;   // what a look found is old by then: look again
         return;
