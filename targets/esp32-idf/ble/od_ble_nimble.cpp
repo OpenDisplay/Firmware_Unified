@@ -219,6 +219,11 @@ static struct od_adv_control s_adv;
 static uint32_t s_adv_wanted_since_ms = 0;   /* 0 = not currently stalled */
 static uint32_t s_adv_stall_logged_ms = 0;
 
+/* After an error od_adv_control makes no further call. Start over at once, and then once per
+ * interval while the error stays. Loop-task only. */
+#define OD_ADV_RETRY_MS 1000u
+static uint32_t s_adv_retried_ms = 0;
+
 /* The one fact the stack must hand across: advertising is no longer running.
  *
  * Consume-once rather than a level, because "it ended" is an edge and the controller reacts by
@@ -1144,6 +1149,17 @@ bool od_ble_service_advertising(bool start_allowed)
         s_adv_stall_logged_ms = 0u;
     }
 
+    /* Start over after an error. It can leave NimBLE taking advertising for off while the radio has
+     * it on, and NimBLE ignores a client that connects then, so switch it off first. While NimBLE
+     * restarts itself, calls fail and can block for 2 s, so wait until it is back. */
+    if (s_adv.faulted && s_adv.desired && start_allowed && ble_hs_synced() &&
+        (od_hal_uptime_ms() - s_adv_retried_ms) >= OD_ADV_RETRY_MS) {
+        s_adv_retried_ms = od_hal_uptime_ms();
+        ESP_LOGW(TAG, "advertising failed, starting over");
+        (void)ble_gap_adv_stop();
+        od_adv_stack_reset(&s_adv);
+        return true;
+    }
     return r == OD_ADV_ACTED;
 }
 

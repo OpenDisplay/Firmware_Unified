@@ -2941,6 +2941,18 @@ target_compile_options(od_esp32_fastepd_test PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 add_test(NAME esp32_fastepd COMMAND od_esp32_fastepd_test)
 
+# Advertising after an error of the radio, on the target's NimBLE file and transport.
+add_executable(od_esp32_adv_retry_test esp32_adv_retry_test.cpp
+    ../../targets/esp32-idf/ble/od_ble_nimble.cpp
+    ../../targets/esp32-idf/src/ble_transport_esp32.cpp
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../shared/core/od_adv_control.c od_log_test_stub.c)
+target_include_directories(od_esp32_adv_retry_test PRIVATE
+    fake_nimble fake_esp fake_esp32 ../../targets/esp32-idf/ble ../../targets/esp32-idf/src
+    ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_adv_retry_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
+add_test(NAME esp32_adv_retry COMMAND od_esp32_adv_retry_test)
+
 # The fast advertising window after a press, on the target's NimBLE file and transport.
 add_executable(od_esp32_adv_boost_test esp32_adv_boost_test.cpp
     ../../targets/esp32-idf/ble/od_ble_nimble.cpp
