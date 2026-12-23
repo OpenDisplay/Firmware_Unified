@@ -201,7 +201,8 @@ int main(void)
     od_tlsr_ble_loop(now);
     CHECK(reply_len == 4 && reply[3] == OD_SEC_ERR_MALFORMED);
     /* A stalled reply under a claim reservation clears the producers and keeps the session the
-     * claim installs. Without one the hold watchdog tears the session down. */
+     * claim installs, and the frame that waits behind the reply. Without a reservation the hold
+     * watchdog tears the session down. */
     keep_pumping = false;
     reply_len = 0;
     sec2c_init(&client, MASTER, UID);
@@ -211,12 +212,18 @@ int main(void)
     od_claim_app_reserve(&claim);
     status = LL_ERR_TX_FIFO_NOT_ENOUGH;
     write_value(query, sizeof query);
+    write_value(query, sizeof query);
     od_tlsr_ble_loop(now);
     CHECK(od_txq_depth() == 1);
     now += 2000;
     od_tlsr_ble_loop(now);
     CHECK(od_txq_depth() == 0 && resets == before + 1 && od_sec2_session_live(&next));
+    status = BLE_SUCCESS;
+    const unsigned sent = notifications;
+    od_tlsr_ble_loop(now);
+    CHECK(notifications == sent + 1 && od_tlsr_ble_idle());
     od_claim_app_reserve(NULL);
+    status = LL_ERR_TX_FIFO_NOT_ENOUGH;
     write_value(query, sizeof query);
     od_tlsr_ble_loop(now);
     CHECK(od_txq_depth() == 1);

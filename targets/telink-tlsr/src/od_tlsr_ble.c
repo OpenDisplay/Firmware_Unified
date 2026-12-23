@@ -244,17 +244,22 @@ static int ota_write_cb(void *p)
  * queued, so its frames are never the ones cleared. The hold watchdog runs it on a live link
  * with link_closed false: the updater belongs to the link, not to dispatch, so an update in
  * progress and its pending reply survive a stuck config read or notification queue. The SEC2
- * session does not (od_core_reset), and with it the updater's unlock (od_tlsr_ota.h). */
+ * session does not (od_core_reset), and with it the updater's unlock (od_tlsr_ota.h). A claim
+ * keeps its session and the frames that wait behind the stuck reply: one may be its FINISH. */
 static void teardown(bool link_closed)
 {
-    od_core_reset();
+    if (link_closed || !s_claim_reservation) {
+        od_core_reset();
+        s.rx_head = 0u;
+        s.rx_count = 0u;
+    } else {
+        od_core_revoke_producers();
+    }
     od_tlsr_cmd_reset();
     if (link_closed) {
         od_tlsr_ota_link_closed();
         s.ota_reply_len = 0u;
     }
-    s.rx_head = 0u;
-    s.rx_count = 0u;
     s.abuse = 0u;
     s.hold_active = false;
     s.read_active = false;
@@ -556,18 +561,6 @@ static void drain_rx(void)
     }
 }
 
-/* A stalled status reply can expire while a claim's SEC2 installation is pending. Clear the
- * producers but keep the installing session, as FINISH does (od_claim_app_revoke). */
-static void hold_expired(void)
-{
-    if (s_claim_reservation)
-        od_claim_app_revoke();
-    else
-        teardown(false);
-    s.hold_active = false;
-    s.read_active = false;
-}
-
 static void watch_holds(uint32_t now)
 {
     if (od_config_read_active()) {
@@ -575,7 +568,7 @@ static void watch_holds(uint32_t now)
             s.read_active = true;
             s.read_started = now;
         } else if ((uint32_t)(now - s.read_started) >= OD_CONFIG_READ_MAX_MS) {
-            hold_expired();
+            teardown(false);
             return;
         }
     } else {
@@ -587,7 +580,7 @@ static void watch_holds(uint32_t now)
         s.hold_active = true;
         s.hold_started = now;
     } else if ((uint32_t)(now - s.hold_started) >= OD_EVENT_HOLD_MAX_MS) {
-        hold_expired();
+        teardown(false);
     }
 }
 
