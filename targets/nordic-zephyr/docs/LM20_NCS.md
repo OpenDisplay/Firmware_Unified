@@ -70,8 +70,10 @@ pattern as BQ27220/SHT40:
 - VBAT via ADC TASK registers; SOC estimated from voltage; charging from CHG_STAT
 - Charges from USB with 100 mA to 4.10 V when the config names a Li-ion cell (`capacity_estimator`
   1 or 5, `power_mode` battery or solar) of 100 mAh or more; 0 = unknown does not charge
-- Measures every 30 s first: stops below 10 °C or above 45 °C chip temperature (starts between 12 and
-  38 °C) and when a measurement fails; a charger fault is cleared once an hour
+- Measures every 30 s first: stops below 10 °C or above 45 °C chip temperature while it charges
+  (otherwise 12 to 38 °C) and when a measurement fails
+- A charge timeout (0x20) is cleared after an hour, five times in a row; every other charger fault
+  stays until USB is plugged in again or the device restarts
 - Deep-sleep command → SHIP hibernate register write over the same bus
 - `bus_id` / `i2c_addr_7bit` are used (default addr 0x6B)
 

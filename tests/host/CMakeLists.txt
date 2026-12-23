@@ -484,9 +484,9 @@ target_link_libraries(od_nordic_i2c_trace_test od_shared)
 add_test(NAME nordic_i2c_trace COMMAND od_nordic_i2c_trace_test)
 
 # nordic_npm1300: the production driver of the nPM1300 over a model of the chip.
-add_executable(od_nordic_npm1300_test nordic_npm1300_test.c od_log_test_stub.c)
-target_include_directories(od_nordic_npm1300_test PRIVATE fake_zephyr ../../targets/nordic-zephyr/src
-    ${OD_SHARED_INCLUDE_DIRS})
+add_executable(od_nordic_npm1300_test nordic_npm1300_test.c)
+target_include_directories(od_nordic_npm1300_test PRIVATE fake_zephyr ../../targets/nordic-zephyr/src)
+target_link_libraries(od_nordic_npm1300_test od_shared)
 add_test(NAME nordic_npm1300 COMMAND od_nordic_npm1300_test)
 
 # sensor_sht40: the shared driver's DEVICE POLICY over the fake wire -- reset and fallback
