@@ -623,29 +623,24 @@ bool od_cfg_policy_scrub(void)
     uint32_t cap;
     uint32_t len;
     struct scan sc;
-    bool crc_was_ok;
     const enum od_config_store_result loaded = read_ws(&ws, &cap, &blob, &len);
+    const bool crc_was_ok = loaded == OD_CONFIG_STORE_OK && crc_ok(blob, len);
 
-    if (loaded == OD_CONFIG_STORE_CORRUPT || loaded == OD_CONFIG_STORE_TOO_BIG) {
-        /* No retry will ever read it, so like an unwalkable one below the record goes whole. */
-        return od_config_store_clear() == OD_CONFIG_STORE_OK && od_claim_app_scrub_extras();
-    }
-    if (loaded != OD_CONFIG_STORE_OK) {
-        uint8_t probe;
-        uint32_t probe_len = 0u;
-
-        /* No record: nothing to scrub there. Busy or unreadable: a failure. */
-        if (od_claim_app_workspace_busy() ||
-            od_config_store_load(&probe, &probe_len) != OD_CONFIG_STORE_EMPTY) {
+    if (loaded == OD_CONFIG_STORE_CORRUPT || loaded == OD_CONFIG_STORE_TOO_BIG ||
+        (loaded == OD_CONFIG_STORE_OK && !scan_blob(blob, len, &sc, SCAN_SCRUB))) {
+        /* Damaged for good, or not walkable to the end: what lies past the walk cannot be
+         * scrubbed field by field, so the record goes whole (it may hold a secret the walk never
+         * reached). The reload then takes away the settings the target still runs on. A display
+         * pass needs them to its end, so it refuses this like the rewrite below. */
+        if (od_sec2_app_display_busy() || od_config_store_clear() != OD_CONFIG_STORE_OK) {
             return false;
         }
+        od_claim_app_config_changed();
         return od_claim_app_scrub_extras();
     }
-    crc_was_ok = crc_ok(blob, len);
-    if (!scan_blob(blob, len, &sc, SCAN_SCRUB)) {
-        /* Not walkable to the end: what lies past the walk cannot be scrubbed field by field,
-         * so the record goes whole (it may hold a secret the walk never reached). */
-        return od_config_store_clear() == OD_CONFIG_STORE_OK && od_claim_app_scrub_extras();
+    if (loaded != OD_CONFIG_STORE_OK) {
+        /* No record: nothing to scrub there. Busy or unreadable: a failure. */
+        return loaded == OD_CONFIG_STORE_EMPTY && od_claim_app_scrub_extras();
     }
     if (sc.n27 && od_config_tlv_walk(od_span_make(blob, len), rewrite_27, NULL, NULL, NULL) != OD_CFG_TLV_OK)
         return false;
