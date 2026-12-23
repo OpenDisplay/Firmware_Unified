@@ -68,6 +68,7 @@ bool od_om66_config_loaded(void)
 
 void od_om66_config_reload(void)
 {
+    (void)od_om66_led_stop(0u, false); /* the new config may use its pins for something else */
     (void)od_om66_config_load();
     (void)od_cfg_index_build();
     od_om66_display_init();

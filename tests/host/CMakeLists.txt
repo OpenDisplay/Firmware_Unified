@@ -2264,8 +2264,10 @@ add_test(NAME om66_pins COMMAND od_om66_pins_test)
 
 # om66_wake_pins: the buttons' wake pins follow a config change, over stand-ins for the SDK.
 add_executable(od_om66_wake_pins_test om66_wake_pins_test.c od_log_test_stub.c
+    ../../shared/core/od_led.c
     ${OD_OM66_SRC}/od_om66_cmd.c
     ${OD_OM66_SRC}/od_om66_button.c
+    ${OD_OM66_SRC}/od_om66_led.c
     ${OD_OM66_SRC}/od_om66_sleep.c)
 target_include_directories(od_om66_wake_pins_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})

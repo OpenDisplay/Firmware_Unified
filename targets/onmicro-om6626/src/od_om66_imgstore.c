@@ -22,9 +22,9 @@
 #include "od_flash_app.h"
 #include "od_flash_record.h"
 #include "od_hal_spi.h"
-#include "od_led.h"
 #include "od_hal_time.h"
 #include "od_imgstore.h"
+#include "od_led.h"
 #include "od_log.h"
 #include "od_slideshow.h"
 
@@ -161,7 +161,6 @@ void od_om66_action_service(void)
     }
 }
 
-/* No LED pattern runner on this target yet (LED_ACTIVATE is refused): an LED step does nothing. */
 /* One flash of the first LED: mode "run" with brightness - 1 above it, one loop, one group. */
 void od_action_app_led(uint8_t colour, uint8_t brightness)
 {
