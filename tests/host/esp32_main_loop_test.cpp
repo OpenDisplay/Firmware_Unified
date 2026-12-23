@@ -39,6 +39,7 @@
 #include "session_guard.h"
 #include "touch_input.h"
 #include "usb_power.h"
+#include "wake_action.h"
 #include "wake_button.h"
 
 #include <cstdlib>
@@ -51,6 +52,7 @@ extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
 extern volatile bool buttonEventPending;
 extern struct od_config globalConfig;
+extern uint8_t dynamicreturndata[11];
 
 namespace {
 
@@ -362,6 +364,18 @@ void testLightSleep()
     now += wakeWindowMs;
     loop();
     CHECK(pace == OD_BLE_ADV_SLOW);
+
+    loop();                   // the WAKE refresh of that pass counts as activity
+    now += wakeWindowMs;
+    ++dynamicreturndata[7];   // a sensor
+    loop();
+    loop();
+    CHECK(pace == OD_BLE_ADV_SLOW);
+    ++dynamicreturndata[0];   // a button
+    WakeActions::noteInput();
+    loop();
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL);
 
     usbPower = true;
     waited = 0u;
