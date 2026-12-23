@@ -436,6 +436,7 @@ static unsigned s_refreshes, s_raw_sleeps, s_claim_refreshes;
 static uint32_t s_now_ms;
 
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
+#endif
 int od_hal_spi_open(const od_hal_spi_pins_t *pins) { (void)pins; return OD_HAL_SPI_OK; }
 void od_hal_spi_close(void) { }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
@@ -459,6 +460,7 @@ int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx
     return OD_HAL_SPI_OK;
 }
 void od_hal_delay_us(uint32_t us) { (void)us; }
+#if OD_TEST_NORDIC
 void od_msleep(int32_t ms)
 {
     (void)ms;
@@ -869,9 +871,22 @@ static void test_nor_config_selection(void)
         },
     };
 
-    CASE("BG22 raw store mount and whole-part erase use the lowest NOR instance");
+    CASE("BG22 raw store mount uses the lowest NOR instance");
     od_flash_store_mount(&s_cfg);
     CHECK(od_store_status()->mounted && s_nor_cs == 0x21u);
+
+    CASE("BG22 NOR sleeps after the mount and is awake between the hooks");
+    od_store_slot_t slot;
+    CHECK(!s_awake && !od_store_slot(0u, &slot));
+    od_flash_store_wake();
+    CHECK(s_awake && od_store_slot(0u, &slot) && slot.state == OD_SLOT_FREE);
+    od_flash_store_sleep();
+    CHECK(!s_awake);
+    od_imgstore_unmount();
+    od_flash_store_wake();
+    CHECK(!s_awake);
+
+    CASE("BG22 whole-part erase uses the lowest NOR instance");
     s_nor_cs = 0u;
     CHECK(opendisplay_ble_erase_images());
     CHECK(s_nor_cs == 0x21u);
