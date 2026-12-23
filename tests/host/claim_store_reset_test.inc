@@ -206,6 +206,19 @@ static void test_store_reset_damaged_settings(void)
         CHECK(g_rep.state == OD_SEC2_UNCLAIMED);
     }
 
+    CASE("a damaged record whose erase fails once stays, and the key with it, for the next boot");
+    for (unsigned damage = FLIPPED_BIT; damage < DAMAGES; ++damage) {
+        setup_store_reset();
+        damage_settings(damage);
+        g_config_failures = 1u;
+        CHECK(od_fr_start() == OD_FR_LOCKED && od_fr_pending(NULL));
+        CHECK(g_st.rec_present && g_st.sec[OD_HAL_SECRET_KEY].present && erase_log_n == 0u);
+        CHECK(od_fr_resume() == OD_FR_REBOOT);
+        check_reset_complete();
+        g_check_stores = true;
+        require_stores_erased();
+    }
+
     CASE("a settings write that fails once keeps the record and the key for the next boot");
     setup_store_reset();
     g_config_write_failures = 1u;
