@@ -23,7 +23,7 @@ static ble_gap_event_fn *on_gap;
 static bool on_air;
 static uint16_t interval_max;   // 0.625 ms units
 
-static const uint16_t IDLE = 1600u, FAST = 48u;
+static const uint16_t IDLE = 1600u, FAST = 48u, USB = 240u, SLOW = 3200u;
 
 static void run(uint32_t ms)
 {
@@ -83,6 +83,21 @@ int main()
     ble.restartAdvertising();
     run(20);
     CHECK(advertises(IDLE));
+
+    CASE("the loop sets how often a display advertises that nobody is connected to");
+    od_ble_set_adv_pace(OD_BLE_ADV_SLOW);
+    run(20);
+    CHECK(advertises(SLOW) && !od_ble_advertising_boosted());
+    od_ble_set_adv_pace(OD_BLE_ADV_USB);
+    run(20);
+    CHECK(advertises(USB));
+
+    CASE("a press is fast from the slow pace too, and the slow pace comes back");
+    od_ble_set_adv_pace(OD_BLE_ADV_SLOW);
+    press(0x98u);
+    CHECK(advertises(FAST) && od_ble_advertising_boosted());
+    run(3000u);
+    CHECK(advertises(SLOW) && !od_ble_advertising_boosted());
     return OD_CHECK_REPORT("esp32_adv_boost");
 }
 

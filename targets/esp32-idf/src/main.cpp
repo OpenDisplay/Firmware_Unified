@@ -52,6 +52,8 @@
 #include "od_hal_time.h"
 #include "od_hal_sleep.h"
 #include "low_battery.h"
+#include "light_sleep.h"
+#include "usb_power.h"
 
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
@@ -978,6 +980,32 @@ static uint32_t wakeIdleTimeout() {
 enum class SleepRefusal { Busy, Policy };
 static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds);
 
+// Often on USB power, where it costs no battery. A device that sleeps between its adverts pays for
+// each one, so without deep sleep to end the wait for a host it slows down after the awake time.
+static od_ble_adv_pace_t advPace() {
+    if (usbPowerPresent()) return OD_BLE_ADV_USB;
+    const bool slow = lightSleepPossible() && globalConfig.power_option.deep_sleep_time_seconds == 0 &&
+                      !od_claim_mode_active() && !minWakeHoldActive() &&
+                      od_hal_uptime_ms() - lastActivityMs >= wakeIdleTimeout();
+    return slow ? OD_BLE_ADV_SLOW : OD_BLE_ADV_NORMAL;
+}
+
+// Wait for `ms` at most, asleep between adverts where the device can do that.
+static void idleWait(uint32_t ms, uint32_t awakeMs) {
+    const uint32_t now = od_hal_uptime_ms();
+    // The loop's periodic work: watchdog, battery, MSD; od_claim_mode_tick() has a window right after boot.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u ? 1000u : 20000u;
+    const uint32_t action = od_action_next_delay(now);
+    if (ms > pass) ms = pass;
+    if (ms > action) ms = action;
+    if (buttonEventPending || !lightSleepWait(ms)) idleDelay(awakeMs);
+    if (lightSleepBluetoothHung()) {
+        od_log_error("Bluetooth no longer wakes up - restarting through deep sleep");
+        enterDeepSleep(true, 1);   // unlike a reset it keeps the picture
+        reboot();
+    }
+}
+
 // Platform policy hook 1: work this target does before the shared body, with the
 // option to claim the whole pass. Only ESP32 has any -- the deep-sleep wake
 // window is a real capability difference. Returns true when the pass is finished
@@ -1028,7 +1056,9 @@ static bool platformLoopPrologue(bool activityPolled) {
         // on every pass until a client connects. It lands in dynamicreturndata, reaches
         // a mid-window client, and pollActivity picks it up next pass to hold the window
         // open — none of which happens if we just od_hal_delay_ms() here without servicing input.
-        idleDelay(s_wakeActions.windowPollDelay(idle_duration, advertising_timeout_ms));
+        const bool held = idle_duration >= advertising_timeout_ms;
+        idleWait(held ? 1000u : advertising_timeout_ms - idle_duration,
+                 s_wakeActions.windowPollDelay(idle_duration, advertising_timeout_ms));
         return true;
     }
     return false;
@@ -1047,7 +1077,7 @@ static void platformIdle(bool waitingForSlide) {
         // button-wake window (woke_from_deep_sleep cleared on connect above).
         if (waitingForSlide || idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held() ||
             claimBlocksDeepSleep()) {
-            idleDelay(5);
+            idleWait(idleMs < idleHoldMs ? idleHoldMs - idleMs : 1000u, 5);
         } else {
             od_log_info("Idle %u ms (hold %u ms) - entering deep sleep", (unsigned)idleMs, (unsigned)idleHoldMs);
             enterDeepSleep();
@@ -1058,7 +1088,8 @@ static void platformIdle(bool waitingForSlide) {
         // connects mid-delay (the queued write waits out the delay before the
         // loop re-evaluates), which reads as a sluggish/unreliable first
         // exchange. Use the same short cadence as the battery idle-hold path.
-        idleDelay(5);
+        // (Light sleep ends with the connection and does not have that problem.)
+        idleWait(UINT32_MAX, 5);
     }
     static uint32_t lastMsdUpdate = 0;
     if (od_hal_uptime_ms() - lastMsdUpdate >= 60000) {
@@ -1099,6 +1130,8 @@ void loop() {
     // advertisement is never withdrawn for one.
     // A new payload takes three steps (stop, program, start). All of them run here: a draw below
     // blocks this task, and the press that asked for it has to be on the air by then.
+    usbPowerPoll();
+    od_ble_set_adv_pace(advPace());
     for (unsigned step = 0; step < 3u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
     if (!s_claim_reservation && !od_claim_mode_active()) {
@@ -1247,6 +1280,7 @@ void loop() {
                               epdRefreshInProgress ||
                               wifiLanSession;
     if (workInFlight) {
+        lightSleepEnd();
         od_hal_delay_ms(1);
     } else {
         platformIdle(waitingForSlide);
@@ -1350,6 +1384,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         lastActivityMs = od_hal_uptime_ms();
         return SleepRefusal::Policy;
     }
+    lightSleepEnd();
     // Keep the live upload intact until its owner finishes or aborts it.
     bool sdReleased = !od_sd_esp_transaction_active() && od_sd_esp_quiesce();
     if (sdReleased && lowBattery && !displayConfigBusy()) {
@@ -1554,6 +1589,7 @@ void pwrmgm(bool onoff){
     // OFF<->(ACTIVE) transitions; od_display_esp.cpp owns ACTIVE<->WARM.
     if (onoff  && pwrmgmState != PWR_OFF) return;   // already powered (WARM or ACTIVE)
     if (!onoff && pwrmgmState == PWR_OFF) return;   // already off
+    if (onoff) lightSleepEnd();   // it would cut the panel's bus off
     displayPowerState = onoff;
     pwrmgmState = onoff ? PWR_ACTIVE : PWR_OFF;
     if (!onoff) pwrmgmOffDeadlineMs = 0;

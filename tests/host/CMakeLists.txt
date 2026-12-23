@@ -2889,6 +2889,18 @@ foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline c
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 add_test(NAME esp32_main_loop_advertise_before_draw COMMAND od_esp32_main_loop_test advertise_before_draw)
+# The same loop on a board that sleeps between its adverts.
+get_target_property(main_loop_sources od_esp32_main_loop_test SOURCES)
+add_executable(od_esp32_light_sleep_loop_test ${main_loop_sources})
+foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_OPTIONS)
+    get_target_property(value od_esp32_main_loop_test ${property})
+    set_property(TARGET od_esp32_light_sleep_loop_test PROPERTY ${property} ${value})
+endforeach()
+target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+    CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
+foreach(loop_test IN ITEMS light_sleep refresh host_at_expiry)
+    add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
+endforeach()
 
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
