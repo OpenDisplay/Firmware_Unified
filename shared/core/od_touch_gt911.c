@@ -21,11 +21,13 @@
  * (2.1); register CONTENTS are little-endian. That inversion inside one protocol is the most
  * common way this part is got wrong, so both directions are written out where they are used.
  */
+#define GT911_REG_COMMAND 0x8040u
 #define GT911_REG_PID     0x8140u   /* 4 ASCII bytes, then fw version, then x/y resolution */
 #define GT911_REG_STATUS  0x814Eu   /* bit7 buffer ready, bits3..0 contact count */
 #define GT911_REG_POINT1  0x814Fu   /* 8-byte stride: id, x lo/hi, y lo/hi, size lo/hi, rsvd */
 
 #define GT911_STATUS_BUFFER_READY 0x80u
+#define GT911_COMMAND_SLEEP       0x05u
 
 /* Not a documented bound. 0x814E's count field is 4 bits wide and the guide never limits it; the
  * 1..5 range is the CONFIGURATION register 0x804C. Rev.10's own map enumerates six point blocks
@@ -46,6 +48,7 @@
 #define GT911_INT_HOLD_MS        6u
 #define GT911_INT_LOW_MS        51u
 #define GT911_POST_RESET_SETTLE_MS 200u
+#define GT911_INT_SLEEP_MS       5u
 #define GT911_PRE_RESET_DELAY_MS   300u
 
 #define GT911_ADDR_5D 0x5Du
@@ -78,6 +81,7 @@ struct touch_runtime {
      * slot out of eight, so eventually no controller can attach at all. */
     uint8_t  int_pin_attached;
     uint8_t  disabled;
+    uint8_t  asleep;          /* by od_touch_gt911_sleep(), until INT or RST wakes it */
     uint8_t  latched;         /* a contact has been seen, so a release is reportable */
     uint8_t  fail_streak;
     uint8_t  last_count;
@@ -303,6 +307,7 @@ static void gt911_hw_reset(const struct TouchController *t, struct touch_runtime
      * the record. It is here so the invariant "int_attached means a live trigger" holds without
      * a reader having to prove the unreachable case. Do not go looking for the test. */
     rt->int_attached = 0u;
+    rt->asleep = 0u;
     if (t->int_pin == 0xFFu) {
         od_touch_app_gpio_set_mode_output(t->rst_pin);
         od_touch_app_gpio_write(t->rst_pin, false);
@@ -352,6 +357,7 @@ static void gt911_int_wake(const struct TouchController *t, struct touch_runtime
     od_touch_app_delay_ms(10u);
     od_touch_app_gpio_config_input(t->int_pin, true);
     rt->int_attached = 0u;
+    rt->asleep = 0u;
 }
 
 static void touch_apply_enable_pin(const struct TouchController *t)
@@ -911,6 +917,31 @@ uint32_t od_touch_gt911_service(const struct od_config *cfg, uint32_t now_ms, ui
         }
     }
     return next;
+}
+
+bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index)
+{
+    static const uint8_t cmd = GT911_COMMAND_SLEEP;
+    const struct TouchController *t = touch_cfg(cfg, index);
+    struct touch_runtime *rt;
+
+    if (t == NULL || t->int_pin == 0xFFu || t->rst_pin == 0xFFu) {
+        return false;
+    }
+    rt = &s_rt[index];
+    if (!rt->ok || rt->asleep) {
+        return rt->ok && rt->asleep;
+    }
+    /* INT low first: the part leaves sleep when the line goes high, and it lets go of it when it
+     * falls asleep. */
+    rt->int_attached = 0u;
+    od_touch_app_gpio_set_mode_output(t->int_pin);
+    od_touch_app_gpio_write(t->int_pin, false);
+    od_touch_app_delay_ms(GT911_INT_SLEEP_MS);
+    rt->asleep = od_touch_app_bus_prepare(rt->bus_id) &&
+                 gt911_write(rt->bus_id, rt->addr7, GT911_REG_COMMAND, &cmd, 1u,
+                             rt->reg_high_first != 0u);
+    return rt->asleep;
 }
 
 void od_touch_gt911_suspend(void)

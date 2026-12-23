@@ -64,6 +64,12 @@ uint32_t od_touch_gt911_init(const struct od_config *cfg, uint32_t now_ms);
  * Returns the delay until the next call is wanted. */
 uint32_t od_touch_gt911_service(const struct od_config *cfg, uint32_t now_ms, uint8_t irq_mask);
 
+/* Send controller `index` to sleep, where it takes far less current than in reset. True when it is
+ * asleep: it stays that way while RST is high and INT low, and the next init() or resume() wakes it.
+ * False when it was never found, does not answer, or lacks one of the two pins: INT keeps it asleep
+ * and RST wakes it. Suspend first, or the next service() polls a part that no longer answers. */
+bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index);
+
 /* Suspend polling across a panel refresh, which contends for the bus. Nestable: the matching
  * resume() count must be reached before any controller is touched again. */
 void od_touch_gt911_suspend(void);
