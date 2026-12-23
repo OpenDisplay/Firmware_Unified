@@ -130,10 +130,12 @@ enum od_hal_adv_result od_hal_adv2_stop(uint8_t set)
         return OD_HAL_ADV_NOT_ACTIVE;
     }
     sl_status_t sc = sl_bt_advertiser_stop(s_set[set]);
-    s_active[set] = false;     /* cleared regardless: a stop that errored still left it not ours */
+    enum od_hal_adv_result r = from_sc(sc);
+    /* Refused for now: it is still on air, so the next stop has to reach the stack again. Any
+     * other error leaves it not ours. */
+    s_active[set] = r == OD_HAL_ADV_RETRY;
     if (sc != SL_STATUS_OK) {
         od_log_warn("adv2: stop sc=0x%04X", (unsigned)sc);
-        return from_sc(sc);
     }
-    return OD_HAL_ADV_OK;
+    return r;
 }

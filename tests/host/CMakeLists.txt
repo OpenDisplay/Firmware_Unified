@@ -233,6 +233,13 @@ add_executable(od_net_a_test net_a_test.c
 target_link_libraries(od_net_a_test od_shared)
 add_test(NAME net_a COMMAND od_net_a_test)
 
+# silabs_adv2: the same policy over the production BG22 advertising sets.
+add_executable(od_silabs_adv2_test silabs_adv2_test.c od_log_test_stub.c
+    ../../shared/core/od_net_a.c
+    ../../shared/core/od_net_g.c)
+target_include_directories(od_silabs_adv2_test PRIVATE ${OD_SHARED_INCLUDE_DIRS} fake_silabs)
+add_test(NAME silabs_adv2 COMMAND od_silabs_adv2_test)
+
 # od_action over a fake od_cfg_index and fake effects, so od_shared (which carries the real
 # index) is not linked.
 # (v3/bg22's action_test.c; renamed on merge with v3/host-tests, whose action_test.c drives
