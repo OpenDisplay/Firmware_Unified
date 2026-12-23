@@ -39,10 +39,19 @@ int main()
     CASE("the config's pulls stay");
     CHECK(up[3] && !down[3]);
     CHECK(!up[4] && down[4]);
+
+    CASE("a button with an external pull-down gets no pull");
+    buttonStateCount = 0u;
+    globalConfig.binary_inputs[0] = {};
+    armed = 0u;
+    button(1u, false);
+    up[1] = true;   // as after a reset
+    armButtonWakeSources();
+    CHECK(armed == 1u << 1 && !up[1] && !down[1]);
     return OD_CHECK_REPORT("esp32_wake_pulls");
 }
 
-int gpio_get_level(gpio_num_t pin) { return pin != 4; }   // nobody presses a button
+int gpio_get_level(gpio_num_t pin) { return pin != 1 && pin != 4; }   // nobody presses a button
 esp_err_t rtc_gpio_pullup_en(gpio_num_t pin) { up[pin] = true; return ESP_OK; }
 esp_err_t rtc_gpio_pullup_dis(gpio_num_t pin) { up[pin] = false; return ESP_OK; }
 esp_err_t rtc_gpio_pulldown_en(gpio_num_t pin) { down[pin] = true; return ESP_OK; }
