@@ -1324,6 +1324,8 @@ void opendisplay_ble_process(void)
 	opendisplay_button_process();
 	opendisplay_touch_process();
 	opendisplay_nfc_process();
+	/* Here too, so the charger is watched during a connection and without periodic adverts. */
+	opendisplay_sensor_npm1300_poll();
 	opendisplay_ble_advertising_tick();
 	/* No display-refresh gating exists on this target today (unlike ESP32's
 	 * !epdRefreshInProgress) -- start_allowed unconditionally true, preserving current
