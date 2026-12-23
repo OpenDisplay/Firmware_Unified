@@ -2813,19 +2813,27 @@ target_compile_options(od_esp32_claim_sleep_test PRIVATE -ffunction-sections -fd
 target_link_options(od_esp32_claim_sleep_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_claim_sleep COMMAND od_esp32_claim_sleep_test)
 
-add_executable(od_esp32_pin_range_test esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
-    ../../targets/esp32-idf/hal/od_hal_adc.c
-    ../../targets/esp32-idf/hal/od_hal_gpio.c
-    ../../targets/esp32-idf/src/buzzer_hw.cpp
-    ../../targets/esp32-idf/src/device_control.cpp
-    ../../targets/esp32-idf/src/od_touch_app.cpp
-    ../../targets/esp32-idf/src/power_latch.cpp
-    ../../targets/esp32-idf/src/wake_button.cpp)
-target_include_directories(od_esp32_pin_range_test PRIVATE
-    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
-target_compile_options(od_esp32_pin_range_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_esp32_pin_range_test PRIVATE -Wl,--gc-sections)
+foreach(pin_test_target IN ITEMS od_esp32_pin_range_test od_esp32_pin_range_octal_test
+                                 od_esp32_pin_range_c3_test)
+    add_executable(${pin_test_target} esp32_pin_range_test.cpp fake_esp32/fake_esp32.c
+        ../../targets/esp32-idf/hal/od_hal_adc.c
+        ../../targets/esp32-idf/hal/od_hal_gpio.c
+        ../../targets/esp32-idf/src/buzzer_hw.cpp
+        ../../targets/esp32-idf/src/device_control.cpp
+        ../../targets/esp32-idf/src/od_touch_app.cpp
+        ../../targets/esp32-idf/src/power_latch.cpp
+        ../../targets/esp32-idf/src/wake_button.cpp)
+    target_include_directories(${pin_test_target} PRIVATE
+        fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_options(${pin_test_target} PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(${pin_test_target} PRIVATE -Wl,--gc-sections)
+endforeach()
+target_compile_definitions(od_esp32_pin_range_octal_test PRIVATE
+    CONFIG_SPIRAM=1 CONFIG_SPIRAM_MODE_OCT=1)
+target_compile_definitions(od_esp32_pin_range_c3_test PRIVATE CONFIG_IDF_TARGET_ESP32C3=1)
 add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
+add_test(NAME esp32_pin_range_octal COMMAND od_esp32_pin_range_octal_test)
+add_test(NAME esp32_pin_range_c3 COMMAND od_esp32_pin_range_c3_test)
 
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
