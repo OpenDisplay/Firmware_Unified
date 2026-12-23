@@ -14,7 +14,9 @@
 
 #define NPM1300_DEFAULT_ADDR_7BIT 0x6Bu
 #define NPM1300_MSD_CHARGING_BIT  0x80u
-#define NPM1300_MSD_POLL_TTL_MS   30000u
+#define NPM1300_CHECK_MS          30000u
+#define NPM1300_CHECK_STARTED_MS  1000u     /* the state of a charger that has just started */
+#define NPM1300_FAULT_PAUSE_MS    3600000u
 
 #define NPM1300_VBUS_BASE  0x02u
 #define NPM1300_ADC_BASE   0x05u
@@ -29,11 +31,15 @@
 #define NPM1300_ADC_NTC_TYPE   0x0Au
 #define NPM1300_ADC_TASK_AUTO  0x0Cu
 #define NPM1300_ADC_RESULTS    0x10u
+#define NPM1300_CHGR_RELEASE_ERR 0x00u
+#define NPM1300_CHGR_CLEAR_ERR 0x01u
+#define NPM1300_CHGR_CLEAR_TIMER 0x02u
 #define NPM1300_CHGR_EN_SET    0x04u
 #define NPM1300_CHGR_EN_CLR    0x05u
 #define NPM1300_CHGR_ISET      0x08u
 #define NPM1300_CHGR_VTERM     0x0Cu
 #define NPM1300_CHGR_CHG_STAT  0x34u
+#define NPM1300_CHGR_ERR_REASON 0x36u
 #define NPM1300_SHIP_HIBERNATE 0x00u
 #define NPM1300_TIME_TIMER     0x08u
 #define NPM1300_TIME_LOAD      0x03u
@@ -49,13 +55,27 @@
 #define NPM1300_ISET_100MA_MSB    25u   /* 4 mA per step; the LSB register adds 2 mA */
 #define NPM1300_VTERM_4V10        6u    /* 50 mV per step, 4 = 4.00 V */
 #define NPM1300_CHARGE_MIN_MAH    100u  /* 100 mA fills a smaller cell in less than an hour */
-#define NPM1300_DIE_CODE_10C      485u  /* degC = 394.67 - 0.7926 * code: a higher code is colder */
+/* Temperature of the chip in 0.1 degC. Charging warms it by 5 degC, so the range in which the
+ * charger starts is narrower than the one in which it stays on. */
+#define NPM1300_STAY_MIN_DC       100
+#define NPM1300_STAY_MAX_DC       450
+#define NPM1300_START_MIN_DC      120
+#define NPM1300_START_MAX_DC      380
 
+/* Main loop only, except for the battery values, which the advertisement also reads. */
 static float s_batt_v = -1.0f;
 static bool s_gauge_ok;
 static bool s_charging;
-static uint16_t s_die_code = UINT16_MAX;   /* not measured counts as cold */
-static bool s_charger_started;   /* by this program, with the values above */
+static int16_t s_die_dc;
+static uint8_t s_error;          /* why the chip has stopped its charger, 0 = it has not */
+static bool s_enabled;
+static bool s_charger_on;        /* by this program, with the values above */
+static bool s_fault;
+static uint32_t s_fault_ms;
+static bool s_checked;
+static uint32_t s_check_ms;
+static uint32_t s_check_wait_ms;
+static int16_t s_published = -1; /* the advertised byte, -1 = not yet with these settings */
 
 static const struct SensorData *npm1300_config(void)
 {
@@ -129,6 +149,7 @@ static uint8_t soc_from_voltage(float volts)
 	return (uint8_t)((volts - 3.30f) * (100.0f / 0.90f));
 }
 
+/* True when every value below comes from this call. */
 static bool npm1300_sample(const struct SensorData *s)
 {
 	/*
@@ -138,7 +159,8 @@ static bool npm1300_sample(const struct SensorData *s)
 	 */
 	const uint8_t tasks[3] = {1u, 1u, 1u};
 	uint8_t results[11];
-	uint8_t chg_stat = 0u;
+	uint8_t chg_stat;
+	uint8_t enabled;
 
 	if (s->bus_id == 0xFFu) {
 		od_log_info("nPM1300: no data_bus assigned (bus_id 0xFF); not probed");
@@ -151,10 +173,14 @@ static bool npm1300_sample(const struct SensorData *s)
 		return false;
 	}
 
-	(void)npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CHG_STAT, &chg_stat, 1u);
+	const bool status_ok =
+		npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CHG_STAT, &chg_stat, 1u) &&
+		npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_ERR_REASON, &s_error, 1u) &&
+		npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_SET, &enabled, 1u);
 	k_busy_wait(NPM1300_ADC_CONV_TIME_US * 4u);
 
-	if (!npm1300_reg_read(s, NPM1300_ADC_BASE, NPM1300_ADC_RESULTS, results, sizeof(results))) {
+	if (!status_ok ||
+	    !npm1300_reg_read(s, NPM1300_ADC_BASE, NPM1300_ADC_RESULTS, results, sizeof(results))) {
 		od_log_info("nPM1300: ADC results read failed");
 		return false;
 	}
@@ -165,32 +191,39 @@ static bool npm1300_sample(const struct SensorData *s)
 	uint16_t code = (uint16_t)(((uint16_t)msb_vbat << NPM1300_ADC_MSB_SHIFT) |
 				   (lsb_a & NPM1300_ADC_LSB_MASK));
 	int32_t mv = (int32_t)code * 5000 / 1024;
+	const int32_t die = ((int32_t)msb_die << NPM1300_ADC_MSB_SHIFT) |
+			    ((lsb_a >> NPM1300_ADC_LSB_DIE_SHIFT) & NPM1300_ADC_LSB_MASK);
 
 	s_batt_v = (float)mv / 1000.0f;
 	/* Below threshold is a successfully measured steady state -- no battery fitted, or a flat
 	 * one -- not a fault, so it is not logged at any level. It repeats on every retry of every
 	 * poll, and npm1300_publish_msd() already reports it on the wire as 0xFF. */
 	s_gauge_ok = s_batt_v > 0.5f;
-	s_charging = (chg_stat & NPM1300_CHG_STAT_CHARGING) != 0u;
-	s_die_code = (uint16_t)(((uint16_t)msb_die << NPM1300_ADC_MSB_SHIFT) |
-				((lsb_a >> NPM1300_ADC_LSB_DIE_SHIFT) & NPM1300_ADC_LSB_MASK));
-	return s_gauge_ok;
+	s_charging = (chg_stat & NPM1300_CHG_STAT_CHARGING) != 0u && s_error == 0u;
+	s_die_dc = (int16_t)((3946700 - die * 7926) / 1000);   /* degC = 394.67 - 0.7926 * code */
+	s_enabled = (enabled & 1u) != 0u;
+	return true;
 }
 
+/* True when the last attempt has measured, 0 V included: no battery, or one that its protection has
+ * cut off. */
 static bool npm1300_sample_retries(const struct SensorData *s, unsigned attempts)
 {
+	bool measured = false;
+
 	for (unsigned i = 0u; i < attempts; i++) {
-		if (npm1300_sample(s)) {
-			return true;
+		measured = npm1300_sample(s);
+		if (measured && s_gauge_ok) {
+			break;
 		}
 		k_msleep(5);
 	}
-	return false;
+	return measured;
 }
 
-/* Only a cell the settings call a LiPo. The chip's input for the temperature of the cell is a fixed
- * resistor on the XIAO and always reads 25 degC. The chip's own temperature, a few degrees above the
- * air, keeps a cell from being charged in frost. */
+/* Only a cell the settings call a LiPo, of a known size. The chip's input for the temperature of the
+ * cell is a fixed resistor on the XIAO and always reads 25 degC. The chip's own temperature, a few
+ * degrees above the air, keeps a cell from being charged in frost or heat. */
 static bool npm1300_may_charge(void)
 {
 	const struct PowerOption *p = &opendisplay_get_global_config()->power_option;
@@ -201,7 +234,32 @@ static bool npm1300_may_charge(void)
 	return (p->power_mode == OD_POWER_MODE_BATTERY || p->power_mode == OD_POWER_MODE_SOLAR) &&
 	       (p->capacity_estimator == OD_CAPACITY_EST_LI_ION ||
 		p->capacity_estimator == OD_CAPACITY_EST_SEEED_LI_ION) &&
-	       (mah == 0u || mah >= NPM1300_CHARGE_MIN_MAH) && s_die_code <= NPM1300_DIE_CODE_10C;
+	       mah >= NPM1300_CHARGE_MIN_MAH &&
+	       s_die_dc >= (s_charger_on ? NPM1300_STAY_MIN_DC : NPM1300_START_MIN_DC) &&
+	       s_die_dc <= (s_charger_on ? NPM1300_STAY_MAX_DC : NPM1300_START_MAX_DC);
+}
+
+/* A fault, such as the safety timer after seven hours, stops the charger until the fault is cleared
+ * or USB is unplugged. */
+static bool npm1300_fault_holds(uint32_t now)
+{
+	if (s_error == 0u) {
+		s_fault = false;
+	} else if (!s_fault) {
+		s_fault = true;
+		s_fault_ms = now;
+		od_log_info("nPM1300: charger fault 0x%02X", (unsigned)s_error);
+	}
+	return s_fault && (now - s_fault_ms) < NPM1300_FAULT_PAUSE_MS;
+}
+
+static bool npm1300_charger_off(const struct SensorData *s)
+{
+	if (s_charger_on) {
+		od_log_info("nPM1300: charger off");
+	}
+	s_charger_on = s_charging = false;
+	return npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u);
 }
 
 static bool npm1300_charger_start(const struct SensorData *s)
@@ -209,7 +267,12 @@ static bool npm1300_charger_start(const struct SensorData *s)
 	static const uint8_t current[2] = {NPM1300_ISET_100MA_MSB, 0u};
 	uint8_t vterm;
 
-	return npm1300_reg_write_u8(s, NPM1300_ADC_BASE, NPM1300_ADC_NTC_TYPE, NPM1300_NTC_10K) &&
+	/* Off first: the charger takes over a new current only when it starts. */
+	return npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u) &&
+	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CLEAR_ERR, 1u) &&
+	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_RELEASE_ERR, 1u) &&
+	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CLEAR_TIMER, 1u) &&
+	       npm1300_reg_write_u8(s, NPM1300_ADC_BASE, NPM1300_ADC_NTC_TYPE, NPM1300_NTC_10K) &&
 	       npm1300_reg_write_u8(s, NPM1300_ADC_BASE, NPM1300_ADC_TASK_AUTO, 1u) &&
 	       /* After a reset the chip takes 100 mA from USB: too little for board and battery. */
 	       npm1300_reg_write_u8(s, NPM1300_VBUS_BASE, NPM1300_VBUS_ILIM_START, NPM1300_ILIM_500MA) &&
@@ -222,22 +285,29 @@ static bool npm1300_charger_start(const struct SensorData *s)
 	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_SET, 1u);
 }
 
-/* The chip starts with its charger off and forgets its registers whenever it loses power, also in
- * hibernate. A charger that is on begins by itself when USB is plugged in, and draws nothing until
- * then. */
-static void npm1300_charger_service(const struct SensorData *s)
+/* Measures, decides whether the battery may be charged, and switches the charger. The chip starts
+ * with its charger off and forgets its registers whenever it loses power, also in hibernate. A charger
+ * that is on begins by itself when USB is plugged in, and draws nothing until then. */
+static void npm1300_check(const struct SensorData *s, unsigned attempts)
 {
-	const bool charge = npm1300_may_charge();
-	uint8_t on;
+	const bool was_on = s_charger_on;
+	const bool allowed = npm1300_sample_retries(s, attempts) && npm1300_may_charge();
+	const uint32_t now = k_uptime_get_32();
+	const bool fault = allowed && npm1300_fault_holds(now);
 
-	if (!npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_SET, &on, 1u) ||
-	    (((on & 1u) != 0u) == charge && s_charger_started == charge)) {
-		return;
+	if (!allowed || (fault && !s_charger_on)) {
+		(void)npm1300_charger_off(s);
+	} else if (!fault && (s_error != 0u || !s_enabled || !s_charger_on)) {
+		s_fault = false;
+		s_charger_on = npm1300_charger_start(s);
+		od_log_info("nPM1300: charger %s", s_charger_on ? "on" : "did not start");
+		if (!s_charger_on) {
+			(void)npm1300_charger_off(s);
+		}
 	}
-	/* Off first: the charger takes over a new current only when it starts. */
-	s_charger_started = npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u) &&
-			    charge && npm1300_charger_start(s);
-	od_log_info("nPM1300: charger %s", s_charger_started ? "on" : "off");
+	s_checked = true;
+	s_check_ms = now;
+	s_check_wait_ms = s_charger_on && !was_on ? NPM1300_CHECK_STARTED_MS : NPM1300_CHECK_MS;
 }
 
 bool opendisplay_sensor_npm1300_is_configured(void)
@@ -250,26 +320,29 @@ float opendisplay_sensor_npm1300_voltage_volts(void)
 	return s_gauge_ok ? s_batt_v : -1.0f;
 }
 
-static void npm1300_publish_msd(const struct SensorData *s)
+/* True when the advertisement cannot wait for its next refresh: a battery came or went, or its
+ * charging began or ended. */
+static bool npm1300_publish_msd(const struct SensorData *s)
 {
-	uint8_t msd_idx;
-	uint8_t soc;
-	uint8_t packed;
+	uint8_t packed = 0xFFu;
 
 	if (s == NULL || s->msd_data_start_byte == 0xFFu || s->msd_data_start_byte > 10u) {
-		return;
+		return false;
 	}
-	msd_idx = s->msd_data_start_byte;
-	soc = s_gauge_ok ? soc_from_voltage(s_batt_v) : 0xFFu;
-	if (!s_gauge_ok || soc > 100u) {
-		opendisplay_ble_set_dynamic_byte(msd_idx, 0xFFu);
-		return;
+	if (s_gauge_ok) {
+		packed = soc_from_voltage(s_batt_v);
+		if (s_charging) {
+			packed |= NPM1300_MSD_CHARGING_BIT;
+		}
 	}
-	packed = (uint8_t)(soc & 0x7Fu);
-	if (s_charging) {
-		packed |= NPM1300_MSD_CHARGING_BIT;
-	}
-	opendisplay_ble_set_dynamic_byte(msd_idx, packed);
+	opendisplay_ble_set_dynamic_byte(s->msd_data_start_byte, packed);
+
+	const bool changed = s_published < 0 ||
+			     ((packed ^ s_published) & NPM1300_MSD_CHARGING_BIT) != 0 ||
+			     (packed == 0xFFu) != (s_published == 0xFF);
+
+	s_published = packed;
+	return changed;
 }
 
 void opendisplay_sensor_npm1300_init(void)
@@ -280,45 +353,39 @@ void opendisplay_sensor_npm1300_init(void)
 		return;
 	}
 	k_msleep(30);
-	const bool sampled = npm1300_sample_retries(s, 5u);
-
-	npm1300_charger_service(s);
-	if (!sampled) {
+	npm1300_check(s, 5u);
+	(void)npm1300_publish_msd(s);
+	if (!s_gauge_ok) {
 		od_log_info("nPM1300: I2C sample failed (bus/config)");
 		return;
 	}
 	od_log_info("nPM1300: VBAT=%d mV (config I2C)", (int)(s_batt_v * 1000.0f));
-	npm1300_publish_msd(s);
 }
 
 void opendisplay_sensor_npm1300_poll(void)
 {
-	static uint32_t last_poll_ms;
-	static bool have_polled;
-
 	const struct SensorData *s = npm1300_config();
 
-	if (s == NULL) {
+	if (s == NULL ||
+	    (s_checked && (k_uptime_get_32() - s_check_ms) < s_check_wait_ms)) {
 		return;
 	}
-
-	uint32_t now = k_uptime_get_32();
-
-	if (have_polled && (now - last_poll_ms) < NPM1300_MSD_POLL_TTL_MS) {
-		return;
+	npm1300_check(s, 3u);
+	/* Without a battery value this is silent: the common cause is an absent battery, a standing
+	 * condition that would otherwise reprint every poll forever. */
+	if (s_check_wait_ms == NPM1300_CHECK_MS && npm1300_publish_msd(s)) {
+		opendisplay_ble_update_msd(true);
 	}
-	last_poll_ms = now;
-	have_polled = true;
+}
 
-	npm1300_charger_service(s);
-	if (!npm1300_sample_retries(s, 3u)) {
-		/* Silent for the same reason as the threshold above: the common cause is an absent
-		 * battery, a standing condition that would otherwise reprint every poll forever. */
-		npm1300_publish_msd(s);
-		return;
+void opendisplay_sensor_npm1300_release(void)
+{
+	const struct SensorData *s = npm1300_config();
+
+	s_checked = false;
+	s_published = -1;
+	for (unsigned i = 0u; s != NULL && i < 3u && !npm1300_charger_off(s); i++) {
 	}
-
-	npm1300_publish_msd(s);
 }
 
 void opendisplay_sensor_npm1300_enter_hibernate(void)

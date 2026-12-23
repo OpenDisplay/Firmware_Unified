@@ -69,7 +69,9 @@ pattern as BQ27220/SHT40:
 - Toolbox preset `nrf54lm20-xiao`: bus pins `0xb1`/`0xb2`, addr `0x6b`, MSD byte 10
 - VBAT via ADC TASK registers; SOC estimated from voltage; charging from CHG_STAT
 - Charges from USB with 100 mA to 4.10 V when the config names a Li-ion cell (`capacity_estimator`
-  1 or 5, `power_mode` battery or solar) of 100 mAh or more, and the chip is above 10 °C
+  1 or 5, `power_mode` battery or solar) of 100 mAh or more; 0 = unknown does not charge
+- Measures every 30 s first: stops below 10 °C or above 45 °C chip temperature (starts between 12 and
+  38 °C) and when a measurement fails; a charger fault is cleared once an hour
 - Deep-sleep command → SHIP hibernate register write over the same bus
 - `bus_id` / `i2c_addr_7bit` are used (default addr 0x6B)
 

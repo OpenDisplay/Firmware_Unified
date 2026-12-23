@@ -566,7 +566,6 @@ static void update_msd_payload(void)
 	 * before packing the frame. All three are TTL-cached (30 s). */
 	od_sensor_sht40_poll(opendisplay_get_global_config(), k_uptime_get_32());
 	od_sensor_bq27220_poll(opendisplay_get_global_config(), k_uptime_get_32());
-	opendisplay_sensor_npm1300_poll();
 	battery_voltage_10mv = opendisplay_battery_get_10mv();
 	/* Reference updatemsdata() reads the die temperature per publish; every caller
 	 * of this function runs after bt_enable(). */
@@ -1059,6 +1058,7 @@ static void request_adv_restart(void)
 
 void opendisplay_ble_reload_config_from_nvm(void)
 {
+	opendisplay_sensor_npm1300_release();
 	od_flash_reload_config(&s_od_global_config);
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 	od_action_nordic_reload(false);
@@ -1163,6 +1163,7 @@ void opendisplay_ble_init(void)
 	}
 	if (s_config_changed) {
 		s_config_changed = false;
+		opendisplay_sensor_npm1300_release();
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 	od_flash_powerdown_from_config(&s_od_global_config);
@@ -1315,6 +1316,8 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
+	/* Before the return: a charger is watched in every state of the display. */
+	opendisplay_sensor_npm1300_poll();
 	if (opendisplay_ble_claim_reserved()) {
 		od_health_app_tick();
 		return;
@@ -1324,8 +1327,6 @@ void opendisplay_ble_process(void)
 	opendisplay_button_process();
 	opendisplay_touch_process();
 	opendisplay_nfc_process();
-	/* Here too, so the charger is watched during a connection and without periodic adverts. */
-	opendisplay_sensor_npm1300_poll();
 	opendisplay_ble_advertising_tick();
 	/* No display-refresh gating exists on this target today (unlike ESP32's
 	 * !epdRefreshInProgress) -- start_allowed unconditionally true, preserving current

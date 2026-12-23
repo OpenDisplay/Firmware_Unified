@@ -8,7 +8,14 @@ extern "C" {
 #endif
 
 void opendisplay_sensor_npm1300_init(void);
+
+/* From the main loop on every pass, never from an interrupt: watches the battery and its charger every
+ * 30 s and has the advertisement rebuilt when charging begins or ends. */
 void opendisplay_sensor_npm1300_poll(void);
+
+/* Before the settings are replaced or erased, which alone know the way to the chip: switches the
+ * charger off. The next poll measures and decides again. */
+void opendisplay_sensor_npm1300_release(void);
 
 /* True when config has OD_SENSOR_TYPE_NPM1300. */
 bool opendisplay_sensor_npm1300_is_configured(void);

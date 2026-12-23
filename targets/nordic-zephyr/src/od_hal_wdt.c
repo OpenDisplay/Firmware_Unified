@@ -11,6 +11,7 @@
 #include "od_log.h"
 #include "od_sec2_trace.h"
 #include "od_test_bench.h"
+#include "opendisplay_sensor_npm1300.h"
 
 #include <string.h>
 
@@ -175,6 +176,8 @@ void od_hal_retained_clear(void)
 
 void od_hal_reset_reboot(void)
 {
+	/* A factory reset has erased the settings. The power chip keeps its charger on without them. */
+	opendisplay_sensor_npm1300_release();
 	NVIC_SystemReset();
 }
 
