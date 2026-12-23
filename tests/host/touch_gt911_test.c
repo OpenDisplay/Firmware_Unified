@@ -92,6 +92,7 @@ struct fake_part {
     unsigned status_clears;        /* writes of 0 to 0x814E */
     unsigned reads;
     bool     fail_all;
+    bool     asleep;               /* by command with INT low; INT high or a reset ends it */
 };
 
 static struct fake_part g_part;
@@ -181,8 +182,14 @@ static bool set_pointer(uint8_t addr7, const uint8_t *sel, uint16_t n)
 
 int od_hal_i2c_write(uint8_t bus_id, uint8_t addr7, const uint8_t *data, uint16_t len)
 {
-    if (!part_on_bus(bus_id) || !g_part.present || g_part.fail_all || addr7 != g_part.addr7) {
+    if (!part_on_bus(bus_id) || !g_part.present || g_part.fail_all || g_part.asleep ||
+        addr7 != g_part.addr7) {
         return OD_HAL_I2C_ENODEV;
+    }
+    if (len == 3u && data[0] == 0x80u && data[1] == 0x40u && data[2] == 0x05u) {
+        trace("sleep", 0, 0);
+        g_part.asleep = !g_pin_int_high;
+        return OD_HAL_I2C_OK;
     }
     if (len == 3u) {                      /* pointer + one payload byte: a register write */
         if (!set_pointer(addr7, data, 2u)) {
@@ -202,7 +209,8 @@ int od_hal_i2c_read(uint8_t bus_id, uint8_t addr7, uint8_t *data, uint16_t len)
 {
     uint16_t i;
 
-    if (!part_on_bus(bus_id) || !g_part.present || g_part.fail_all || addr7 != g_part.addr7) {
+    if (!part_on_bus(bus_id) || !g_part.present || g_part.fail_all || g_part.asleep ||
+        addr7 != g_part.addr7) {
         return OD_HAL_I2C_ENODEV;
     }
     if (g_part.pointer == 0xFFFFu) {
@@ -278,6 +286,7 @@ void od_touch_app_gpio_write(uint8_t pin, bool level_high)
     if (pin == PIN_INT) {
         g_pin_int_high = level_high;
         g_int_driven_since_rst_low = true;
+        g_part.asleep &= !level_high;
     }
     if (pin == PIN_RST) {
         if (!level_high) {
@@ -292,6 +301,7 @@ void od_touch_app_gpio_write(uint8_t pin, bool level_high)
                 trace("strap:%02X", g_part.strap_addr7, 0);
             }
             g_saw_rst_rise = true;
+            g_part.asleep = false;
         }
         g_pin_rst_high = level_high;
     }
@@ -949,6 +959,55 @@ static void test_release_while_suspended(void)
     }
 }
 
+static void test_sleep(void)
+{
+    CASE("INT goes low before the command, and it is sent once");
+    setup(0u, 0u, 0x14u, PIN_INT);
+    part_reset(0x14u);
+    (void)od_touch_gt911_init(&g_cfg, 1000u);
+    od_touch_gt911_suspend();
+    g_trace_len = 0;
+    CHECK(od_touch_gt911_sleep(&g_cfg, 0u) && g_part.asleep);
+    CHECK(trace_index("w:21:0") < trace_index("sleep"));
+    g_trace_len = 0;
+    CHECK(od_touch_gt911_sleep(&g_cfg, 0u) && g_part.asleep && g_trace_len == 0u);
+
+    CASE("the resume wakes it with a reset, and it is polled again");
+    (void)od_touch_gt911_resume(&g_cfg, 2000u);
+    CHECK(!g_part.asleep && od_touch_gt911_address(0) == 0x14u && g_int_trigger_armed);
+    g_part.reads = 0;
+    (void)od_touch_gt911_service(&g_cfg, 3000u, 0u);
+    CHECK(g_part.reads > 0u);
+
+    CASE("a new config wakes it too, and it can be sent to sleep again");
+    od_touch_gt911_suspend();
+    CHECK(od_touch_gt911_sleep(&g_cfg, 0u));
+    (void)od_touch_gt911_init(&g_cfg, 4000u);
+    CHECK(!g_part.asleep);
+    CHECK(od_touch_gt911_sleep(&g_cfg, 0u) && g_part.asleep);
+
+    CASE("one that does not answer is not asleep");
+    setup(0u, 0u, 0x14u, PIN_INT);
+    part_reset(0x14u);
+    (void)od_touch_gt911_init(&g_cfg, 1000u);
+    g_part.fail_all = true;
+    CHECK(!od_touch_gt911_sleep(&g_cfg, 0u));
+    g_part.fail_all = false;
+    CHECK(od_touch_gt911_sleep(&g_cfg, 0u));
+
+    CASE("nor is one that was never found, or that nothing could keep asleep or wake");
+    setup(0u, 0u, 0x14u, PIN_INT);
+    CHECK(!od_touch_gt911_sleep(&g_cfg, 0u) && !od_touch_gt911_sleep(&g_cfg, 1u));
+    part_reset(0x5Du);
+    setup(0u, 0u, 0x5Du, 0xFFu);
+    (void)od_touch_gt911_init(&g_cfg, 1000u);
+    CHECK(od_touch_gt911_address(0) == 0x5Du && !od_touch_gt911_sleep(&g_cfg, 0u));
+    setup(0u, 0u, 0x5Du, PIN_INT);
+    g_cfg.touch_controllers[0].rst_pin = 0xFFu;
+    (void)od_touch_gt911_init(&g_cfg, 1000u);
+    CHECK(od_touch_gt911_address(0) == 0x5Du && !od_touch_gt911_sleep(&g_cfg, 0u));
+}
+
 /* ------------------------------------------------------------------ int-pin query */
 
 /* Both of these pin fixes made in review, and both were initially untested -- the mutants that
@@ -1507,6 +1566,7 @@ int main(void)
     test_bus_admission();
     test_suspend_resume();
     test_release_while_suspended();
+    test_sleep();
     test_no_change_and_retry_latency();
     test_retained_runtime_reinit();
     test_reestablish_and_int_rearm();

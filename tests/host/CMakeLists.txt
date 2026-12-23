@@ -2827,6 +2827,14 @@ target_compile_options(od_esp32_pin_range_test PRIVATE -ffunction-sections -fdat
 target_link_options(od_esp32_pin_range_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
 
+add_executable(od_esp32_touch_power_test esp32_touch_power_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/od_touch_app.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_touch_power_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_link_libraries(od_esp32_touch_power_test od_shared)
+add_test(NAME esp32_touch_power COMMAND od_esp32_touch_power_test)
+
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
 target_include_directories(od_esp32_button_events_test PRIVATE

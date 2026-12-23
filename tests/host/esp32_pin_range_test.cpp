@@ -111,6 +111,10 @@ void od_hal_delay_ms(uint32_t) {}
 void od_hal_delay_us(uint32_t) {}
 uint32_t od_touch_gt911_init(const struct od_config *, uint32_t) { return 0; }
 bool od_touch_gt911_is_int_pin(const struct od_config *, uint8_t) { return false; }
+bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index)
+{
+    return cfg->touch_controllers[index].int_pin != OD_PIN_UNUSED;
+}
 
 esp_err_t adc_oneshot_io_to_channel(int pin, adc_unit_t *unit, adc_channel_t *channel)
 {
@@ -283,8 +287,8 @@ static void test_touch(uint8_t pin, bool usable)
     globalConfig = {};
     globalConfig.touch_controller_count = 1;
     auto &touch = globalConfig.touch_controllers[0];
-    for (auto field : {&TouchController::rst_pin, &TouchController::enable_pin}) {
-        touch.rst_pin = touch.enable_pin = OD_PIN_UNUSED;
+    for (auto field : {&TouchController::rst_pin, &TouchController::enable_pin, &TouchController::int_pin}) {
+        touch.rst_pin = touch.enable_pin = touch.int_pin = OD_PIN_UNUSED;
         touch.*field = pin;
         fake_esp32_reset();
         touchPrepareForDeepSleep();
