@@ -989,6 +989,15 @@ static void test_connection_limit(void)
     CHECK(fake_silabs_close_calls == 1u);
     CHECK(fake_silabs_closed_connection == g_connection);
 
+    CASE("a command that is refused starts the five minutes again as well");
+    open_limited_link();
+    pass_after(OD_MAX_CONNECTION_MS - 1u, end, sizeof end);     /* there is no upload to end */
+    CHECK(fake_silabs_sent[0].data[0] == RESP_NACK);
+    pass_after(OD_MAX_CONNECTION_MS - 1u, NULL, 0u);
+    CHECK(fake_silabs_close_calls == 0u);
+    pass_after(1u, NULL, 0u);
+    CHECK(fake_silabs_close_calls == 1u);
+
     CASE("a host whose frames are only polls or unknown commands loses it as well");
     for (unsigned i = 0u; i < sizeof not_accepted / sizeof not_accepted[0]; ++i) {
         open_limited_link();
