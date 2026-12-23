@@ -615,6 +615,10 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
 #include "od_cfg_policy.h"
 #include "od_config.h"
 #include "od_hal_nvs.h"
+#include "od_hal_reset.h"
+
+static uint32_t reset_cause = OD_HAL_RESET_OTHER;
+uint32_t od_hal_reset_cause(void) { return reset_cause; }
 
 static uint8_t config_record[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t config_length;
@@ -1177,6 +1181,96 @@ static void test_recovery_rows(void)
     CHECK(od_sec2_boot_ex(NULL, true) == OD_SEC2_UNCLAIMED && od_sec2_legacy_secrets());
 }
 
+static void test_undecided_power_cycles(void)
+{
+    struct od_security_boot_report report;
+    struct od_sec2_state_rec state;
+
+    CASE("damaged settings keep an unclaimed display blocked until five power cycles reset it");
+    setup(false);
+    g_app_sec = NULL;
+    legacy_config(false, 1);
+    config_record[OD_CONFIG_STORE_HEADER_SIZE] ^= 1;
+    put_os2s(41);
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        g_now_ms = 0;
+        od_security_boot(NULL, false, false, &report);
+        CHECK(report.state == OD_SEC2_LOCKED && od_sec2_boot_uncertain() && config_length);
+        g_now_ms = OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+        CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
+        CHECK(state.short_boots == cycle + 1 && state.key_gen == 41 && !state.flags);
+    }
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.pattern == OD_PATTERN_FACTORY_RESET && !config_length);
+    reset_cause = OD_HAL_RESET_SOFTWARE;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.state == OD_SEC2_UNCLAIMED && !od_sec2_boot_uncertain());
+
+    CASE("an on-period of 10 s ends the count while the owner is undecided");
+    legacy_config(false, 1);
+    config_record[OD_CONFIG_STORE_HEADER_SIZE] ^= 1;
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(od_sec2_boot_uncertain());
+    for (unsigned i = 0; i < 2; ++i) {
+        g_now_ms = i ? OD_CM_T_CLEAR_MS : OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+        CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.short_boots == !i);
+    }
+
+    CASE("without a readable state record nothing is stored while the owner is undecided");
+    for (unsigned i = 0; i < 3; ++i) {
+        put_os2s(41);
+        if (i == 0) g_secret[1].present = false;
+        if (i == 1) g_secret[1].data[15] ^= 1;
+        state_io = i == 2;
+        g_now_ms = 0;
+        od_security_boot(NULL, false, false, &report);
+        CHECK(od_sec2_boot_uncertain());
+        g_secret_writes = 0;
+        g_now_ms = OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+        CHECK(!g_secret_writes);
+        state_io = false;
+    }
+
+    CASE("five power cycles erase a display that cannot read its key, unless its settings forbid it");
+    for (unsigned forbidden = 0; forbidden < 2; ++forbidden) {
+        setup(true);
+        if (forbidden) g_sec.flags |= OD_SECURITY_FLAG_NO_RESET_PATTERN;
+        legacy_config(false, 1);
+        key_readback = OD_SECRET_IO;
+        for (unsigned cycle = 0; cycle < 5; ++cycle) {
+            CHECK(g_secret[0].present);
+            g_now_ms = 0;
+            od_security_boot(&g_sec, true, false, &report);
+            CHECK(cycle == 4 || (report.state == OD_SEC2_LOCKED && od_sec2_boot_uncertain()));
+            g_now_ms = OD_CM_T_ARM_MS;
+            od_claim_mode_tick();
+        }
+        CHECK(g_secret[0].present == forbidden);
+        key_readback = OD_SECRET_OK;
+    }
+
+    CASE("a key from firmware 2.x that cannot be read back: this start counts too");
+    setup(false);
+    legacy_config(false, 1);
+    key_readback = OD_SECRET_IO;
+    g_now_ms = 0;
+    od_security_boot(&g_sec, true, false, &report);
+    CHECK(od_sec2_boot_uncertain() && g_secret[0].present);
+    g_now_ms = OD_CM_T_ARM_MS;
+    od_claim_mode_tick();
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.short_boots == 1);
+    key_readback = OD_SECRET_OK;
+    od_claim_mode_test_reset();
+    reset_cause = OD_HAL_RESET_OTHER;
+    config_length = 0;
+}
+
 static void test_owner_readback(void)
 {
     CASE("installation requires exact durable evidence before secondary writes");
@@ -1237,6 +1331,7 @@ static void test_publication(void)
     test_legacy_duplicates();
     test_reclaim_purge();
     test_recovery_rows();
+    test_undecided_power_cycles();
     test_owner_readback();
     CASE("boot I/O stays blocked until an explicit quiescent pass");
     fake_reset();
