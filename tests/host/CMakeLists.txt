@@ -2548,7 +2548,9 @@ add_test(NAME esp32_sleep_hold_reload COMMAND od_esp32_config_busy_test sleep_ho
 add_test(NAME esp32_bus_battery_pin_range COMMAND od_esp32_config_busy_test pins)
 
 add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/buzzer_control.cpp
     ../../targets/esp32-idf/src/od_epd_esp.cpp
+    ../../shared/core/od_buzzer.c
     ../../shared/core/od_log.c)
 target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
@@ -2557,6 +2559,7 @@ target_compile_definitions(od_esp32_panel_read_test PRIVATE
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
 add_test(NAME esp32_panel_fault COMMAND od_esp32_panel_read_test fault)
+add_test(NAME esp32_panel_melody COMMAND od_esp32_panel_read_test melody)
 
 function(od_esp32_panel_test target candidates)
     add_executable(${target} esp32_panel_candidates_test.cpp
