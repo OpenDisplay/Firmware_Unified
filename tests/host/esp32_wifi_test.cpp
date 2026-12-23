@@ -147,13 +147,15 @@ static int lwip_recv(int, void *out, size_t n, int flags)
 // ------------------------------ TLS: a configuration takes one PSK, the first, until it is freed ---
 #define MBEDTLS_TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256 1
 enum { MBEDTLS_ERR_NET_CONN_RESET = -80, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY = -4, MBEDTLS_ERR_SSL_WANT_READ, MBEDTLS_ERR_SSL_WANT_WRITE };
-enum { MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE = -0x7080, MBEDTLS_ERR_SSL_INVALID_MAC = -0x7180 };
+enum { MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE = -0x7080, MBEDTLS_ERR_SSL_INVALID_MAC = -0x7180, MBEDTLS_ERR_SSL_ALLOC_FAILED = -0x7F00 };
 enum { MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT };
 struct mbedtls_ssl_config { uint8_t psk[16]; size_t psk_n; };
 struct mbedtls_ssl_context { const mbedtls_ssl_config *conf; };
 struct mbedtls_ctr_drbg_context {};
-struct mbedtls_entropy_context {};
+struct mbedtls_entropy_context { bool memory; };   // held from the first seed until it is freed
 template <class... A> static int tls(A...) { return 0; }
+static enum { NOTHING, SEED, DEFAULTS, PSK } fails;
+static int fail(int step) { return fails == step ? MBEDTLS_ERR_SSL_ALLOC_FAILED : 0; }
 static uint8_t display_key, client_key;   // one digit stands for a key, 0 for none
 /* The digit is a key's last byte and the rest is 0, so two keys look the same until their end. */
 static void key_bytes(uint8_t *out, uint8_t key) { memset(out, 0, 16u); out[15] = key; }
@@ -162,6 +164,7 @@ static void mbedtls_ssl_config_free(mbedtls_ssl_config *c) { *c = {}; }
 static int mbedtls_ssl_conf_psk(mbedtls_ssl_config *c, const unsigned char *psk, size_t n, const unsigned char *, size_t)
 {
     if (c->psk_n != 0u) return MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+    if (fails == PSK) return fail(PSK);
     c->psk_n = n;
     memcpy(c->psk, psk, n);
     return 0;
@@ -176,16 +179,20 @@ static int mbedtls_ssl_handshake(mbedtls_ssl_context *s)
 static int mbedtls_ssl_read(mbedtls_ssl_context *, unsigned char *, size_t) { return MBEDTLS_ERR_SSL_WANT_READ; }
 static int mbedtls_ctr_drbg_random(void *, unsigned char *, size_t) { return 0; }
 static int mbedtls_entropy_func(void *, unsigned char *, size_t) { return 0; }
+static void mbedtls_entropy_init(mbedtls_entropy_context *e) { *e = {}; }
+static void mbedtls_entropy_free(mbedtls_entropy_context *e) { *e = {}; }
+template <class F> static int mbedtls_ctr_drbg_seed(mbedtls_ctr_drbg_context *, F, mbedtls_entropy_context *e, const unsigned char *, size_t)
+{
+    e->memory = true;
+    return fail(SEED);
+}
+static int mbedtls_ssl_config_defaults(mbedtls_ssl_config *, int, int, int) { return fail(DEFAULTS); }
 #define mbedtls_ctr_drbg_free tls
 #define mbedtls_ctr_drbg_init tls
-#define mbedtls_ctr_drbg_seed tls
-#define mbedtls_entropy_free tls
-#define mbedtls_entropy_init tls
 #define mbedtls_platform_set_calloc_free tls
 #define mbedtls_ssl_close_notify tls
 #define mbedtls_ssl_conf_ciphersuites tls
 #define mbedtls_ssl_conf_rng tls
-#define mbedtls_ssl_config_defaults tls
 #define mbedtls_ssl_free tls
 #define mbedtls_ssl_init tls
 #define mbedtls_ssl_set_bio tls
@@ -385,6 +392,15 @@ int main(void)
     display_key = 3u;
     CHECK(!lets_in(1u) && !lets_in(2u));
     CHECK(lets_in(3u));
+
+    CASE("a TLS setup that fails gives its memory back, and the next one works");
+    for (int step = SEED; step <= PSK; ++step) {
+        display_key = (uint8_t)(3 + step);
+        fails = (decltype(fails))step;
+        CHECK(!lets_in(display_key) && !tlsEntropy.memory);
+        fails = NOTHING;
+        CHECK(lets_in(display_key));
+    }
 
     return OD_CHECK_REPORT("esp32_wifi");
 }

@@ -250,7 +250,7 @@ static const char* kTlsPskIdentity = "opendisplay";
 static const int kTlsCiphersuites[] = { MBEDTLS_TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256, 0 };
 
 static bool tlsMode = false;            // true when the ACTIVE channel is TLS-PSK
-static bool tlsInited = false;          // mbedTLS config objects built once
+static bool tlsInited = false;          // mbedTLS config objects set up, not freed yet
 static bool tlsSessionActive = false;   // an mbedtls_ssl_context is live for s_lanClientFd
 static bool tlsHandshakeDone = false;
 static uint8_t tlsPsk[16];
@@ -500,12 +500,14 @@ static bool tlsEnsureConfig(void) {
     mbedtls_ssl_config_init(&tlsConf);
     mbedtls_ctr_drbg_init(&tlsDrbg);
     mbedtls_entropy_init(&tlsEntropy);
+    tlsInited = true;
     const char* pers = "opendisplay-tls";
     int rc = mbedtls_ctr_drbg_seed(&tlsDrbg, mbedtls_entropy_func, &tlsEntropy,
                                    reinterpret_cast<const unsigned char*>(pers), strlen(pers));
     if (rc != 0) {
         char note[128];
         od_log_error("TLS RNG seed failed%s", tlsFailNote(rc, note, sizeof(note)));
+        tlsFreeConfig();
         return false;
     }
     rc = mbedtls_ssl_config_defaults(&tlsConf, MBEDTLS_SSL_IS_SERVER,
@@ -514,6 +516,7 @@ static bool tlsEnsureConfig(void) {
     if (rc != 0) {
         char note[128];
         od_log_error("TLS config defaults failed%s", tlsFailNote(rc, note, sizeof(note)));
+        tlsFreeConfig();
         return false;
     }
     mbedtls_ssl_conf_rng(&tlsConf, mbedtls_ctr_drbg_random, &tlsDrbg);
@@ -524,9 +527,9 @@ static bool tlsEnsureConfig(void) {
     if (rc != 0) {
         char note[128];
         od_log_error("TLS conf_psk failed%s", tlsFailNote(rc, note, sizeof(note)));
+        tlsFreeConfig();
         return false;
     }
-    tlsInited = true;
     return true;
 }
 
