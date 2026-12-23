@@ -1041,7 +1041,7 @@ static void od_nfc_tnb132m_prime_type3(uint8_t bus_id)
 
   /* Results are deliberately discarded, as they always were: these are wake/window pokes whose
    * ACKs the deployed sequence never checked, and starting to check them here would be a
-   * behaviour change on a transport no board in this fleet can exercise. */
+   * behaviour change. */
   (void)od_hal_i2c_write(bus_id, 0x30u, open_window, (uint16_t)sizeof open_window);
   (void)od_hal_i2c_write_read(bus_id, 0x30u, sel_25, 1u, &sink1, 1u);
 
