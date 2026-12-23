@@ -184,10 +184,10 @@ void od_gpio_park_hard(uint8_t cfg)
 /* ------------------------------------------------------------------ pin interrupts ------- */
 
 /* One slot per attachable pin. A fixed table rather than an allocation: this runs on a part with
- * no heap policy for ISR state, and the consumers are bounded -- four buttons and up to four
+ * no heap policy for ISR state, and the consumers are bounded -- eight buttons and up to four
  * touch controllers. Zephyr wants a gpio_callback per registration, and it must outlive the
  * registration, so the struct lives here. */
-#define OD_GPIO_IRQ_SLOTS 8u
+#define OD_GPIO_IRQ_SLOTS 12u
 
 struct od_gpio_irq_slot {
 	struct gpio_callback cb;

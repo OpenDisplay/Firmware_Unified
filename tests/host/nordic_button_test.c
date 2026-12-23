@@ -1,0 +1,358 @@
+/* nordic_button: button presses that begin and end while the main loop sleeps or is busy. The real
+ * opendisplay_button.c on simulated time: moving a contact raises its pin's interrupt, a due kernel
+ * timer runs in between, and the loop passes as often as main.c does. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <zephyr/kernel.h>
+
+#include "od_action.h"
+#include "od_adv_app.h"
+#include "od_check.h"
+#include "od_claim_mode.h"
+#include "od_gpio.h"
+#include "od_runtime_types.h"
+#include "od_sec2_app.h"
+#include "opendisplay_ble.h"
+#include "opendisplay_button.h"
+#include "opendisplay_buzzer.h"
+#include "opendisplay_config_parser.h"
+#include "opendisplay_idle_wake.h"
+#include "opendisplay_led.h"
+#include "opendisplay_touch.h"
+
+/* The keys of an EN04, active low. Key n is button id n and reports in MSD byte n. */
+static const uint8_t KEY[3] = { 0x03u, 0x1Cu, 0x04u };
+
+/* main.c: the idle wait looks once a second and every 5 ms while an MSD update goes on air; a
+ * connected loop looks every 10 ms. */
+#define PASS_IDLE_MS      1000u
+#define PASS_SETTLING_MS  5u
+#define PASS_CONNECTED_MS 10u
+
+static struct od_config cfg;
+static uint32_t now_ms;
+static uint32_t next_pass_ms;
+static uint32_t pass_every_ms;
+static unsigned settling_passes;
+static bool loop_busy;
+static bool woken;
+
+static bool closed[256];
+static od_gpio_irq_fn isr[256];
+static bool pins_have_irq;
+static int lock_depth;
+static struct k_timer *timer;
+static uint32_t timer_due_ms;
+
+static bool claim_reserved;
+static bool claim_mode;
+static uint8_t msd[11];
+static unsigned msd_updates;
+static uint16_t actions[32];
+static unsigned action_count;
+static bool seen_down;          /* some MSD said "pressed" while the contact was closed */
+
+const struct od_config *opendisplay_get_global_config(void) { return &cfg; }
+
+void od_gpio_configure_input(uint8_t pin, bool pull_up, bool pull_down)
+{
+    (void)pull_up;
+    (void)pull_down;
+    isr[pin] = NULL;            /* configuring a pin again removes its trigger */
+}
+int od_gpio_read(uint8_t pin) { return closed[pin] ? 0 : 1; }
+int od_gpio_config_irq(uint8_t pin, od_gpio_edge_t edge, od_gpio_irq_fn handler)
+{
+    if (!pins_have_irq) {
+        return -1;
+    }
+    CHECK(edge == OD_GPIO_EDGE_BOTH);
+    isr[pin] = handler;
+    return 0;
+}
+void od_gpio_irq_lock(void) { ++lock_depth; }
+void od_gpio_irq_unlock(void) { --lock_depth; }
+
+void k_timer_init(struct k_timer *t, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *))
+{
+    (void)stop;
+    t->expire = expire;
+    t->armed = false;
+    timer = t;
+}
+void k_timer_start(struct k_timer *t, uint32_t delay, uint32_t period)
+{
+    CHECK(period == K_NO_WAIT);
+    t->armed = true;
+    timer_due_ms = now_ms + delay / K_MSEC(1);
+}
+
+void opendisplay_idle_wake(void) { woken = true; }
+void opendisplay_ble_set_dynamic_byte(uint8_t index, uint8_t value) { msd[index] = value; }
+void opendisplay_ble_update_msd(bool force)
+{
+    (void)force;
+    ++msd_updates;
+    settling_passes = 3u;
+    for (unsigned i = 0u; i < 3u; ++i) {
+        seen_down = seen_down || ((msd[i] & 0x80u) != 0u && closed[KEY[i]]);
+    }
+}
+void od_adv_app_boost(void) {}
+bool opendisplay_ble_claim_reserved(void) { return claim_reserved; }
+bool od_claim_mode_active(void) { return claim_mode; }
+void od_action_trigger(uint8_t trigger, uint16_t arg)
+{
+    CHECK(trigger == OD_TRIG_BUTTON_PRESS);
+    if (action_count < 32u) {
+        actions[action_count++] = arg;
+    }
+}
+
+bool opendisplay_touch_gpio_is_touch_int(uint8_t pin) { (void)pin; return false; }
+bool od_sec2_app_display_busy(void) { return false; }
+bool opendisplay_led_running(void) { return false; }
+bool opendisplay_buzzer_running(void) { return false; }
+
+static void wait_ms(uint32_t ms)
+{
+    while (ms-- > 0u) {
+        ++now_ms;
+        if (timer != NULL && timer->armed && now_ms >= timer_due_ms) {
+            timer->armed = false;
+            timer->expire(timer);
+        }
+        /* A claim keeps the loop running, but opendisplay_ble_process() leaves the buttons out. */
+        if (loop_busy || claim_reserved || (!woken && now_ms < next_pass_ms)) {
+            continue;
+        }
+        woken = false;
+        opendisplay_button_process();
+        next_pass_ms = now_ms + pass_every_ms;
+        if (settling_passes > 0u) {
+            --settling_passes;
+            next_pass_ms = now_ms + PASS_SETTLING_MS;
+        }
+    }
+}
+
+static void move(uint8_t key, bool close)
+{
+    const uint8_t pin = KEY[key];
+
+    if (closed[pin] != close) {
+        closed[pin] = close;
+        if (isr[pin] != NULL) {
+            isr[pin]();
+        }
+    }
+}
+
+static void tap(uint8_t key, uint32_t ms)
+{
+    move(key, true);
+    wait_ms(ms);
+    move(key, false);
+}
+
+static uint8_t report(uint8_t key, unsigned count, bool pressed)
+{
+    return (uint8_t)(key | ((count & 0x0Fu) << 3) | (pressed ? 0x80u : 0u));
+}
+
+static void boot(uint32_t every_ms)
+{
+    struct BinaryInputs *in = cfg.binary_inputs;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.loaded = true;
+    cfg.binary_input_count = 3u;
+    for (uint8_t i = 0u; i < 3u; ++i) {
+        memset(&in[i], 0, sizeof(in[i]));
+        in[i].input_type = 1u;
+        in[i].pins_used = in[i].invert = (uint8_t)(1u << i);
+        in[i].input_pin_1 = KEY[0];
+        in[i].input_pin_2 = KEY[1];
+        in[i].input_pin_3 = KEY[2];
+        in[i].button_data_byte_index = i;
+    }
+    pass_every_ms = every_ms;
+    next_pass_ms = now_ms;
+    settling_passes = 0u;
+    loop_busy = claim_reserved = claim_mode = woken = seen_down = false;
+    action_count = 0u;
+    memset(msd, 0, sizeof(msd));
+    opendisplay_button_init();
+    wait_ms(1u);
+    CHECK(action_count == 0u);
+}
+
+/* Every press counts once, whenever it falls between two passes and however short it is. */
+static void short_presses(uint32_t every_ms)
+{
+    unsigned count = 0u;
+
+    boot(every_ms);
+    for (uint32_t ms = 30u; ms <= 1500u; ms += 70u) {
+        action_count = 0u;
+        msd_updates = 0u;
+        seen_down = false;
+        wait_ms(137u);
+        tap(0u, ms);
+        wait_ms(2500u);
+        ++count;
+        CHECK(msd[0] == report(0u, count, false));
+        CHECK(action_count == 1u && actions[0] == 1u << 0);
+        CHECK(seen_down);       /* reported before the finger is off it, not at the next look */
+        CHECK(msd_updates == 2u);
+    }
+}
+
+static void bouncing_contact(uint32_t every_ms)
+{
+    boot(every_ms);
+    wait_ms(300u);
+    for (unsigned n = 1u; n <= 3u; ++n) {
+        action_count = 0u;
+        for (unsigned bounce = 0u; bounce < 4u; ++bounce) {
+            tap(0u, 1u);
+            wait_ms(1u);
+        }
+        tap(0u, 90u);
+        for (unsigned bounce = 0u; bounce < 6u; ++bounce) {
+            wait_ms(1u);
+            tap(0u, 1u);
+        }
+        wait_ms(1500u);
+        CHECK(msd[0] == report(0u, n, false));
+        CHECK(action_count == 1u);
+    }
+
+    action_count = 0u;
+    tap(0u, 2u);                /* nothing but a glitch on the line */
+    wait_ms(1500u);
+    CHECK(msd[0] == report(0u, 3u, false));
+    CHECK(action_count == 0u);
+}
+
+static void loop_is_busy(void)
+{
+    CASE("a press that is over before the loop returns");
+    boot(PASS_IDLE_MS);
+    loop_busy = true;
+    wait_ms(500u);
+    tap(0u, 80u);
+    wait_ms(2000u);
+    CHECK(action_count == 0u);
+    loop_busy = false;
+    wait_ms(1500u);
+    CHECK(msd[0] == report(0u, 1u, false));
+    CHECK(action_count == 1u && actions[0] == 1u << 0);
+
+    CASE("the next press begins while the loop draws what the last one asked for");
+    action_count = 0u;
+    move(0u, true);
+    wait_ms(40u);
+    CHECK(action_count == 1u);
+    loop_busy = true;
+    wait_ms(60u);
+    move(0u, false);
+    wait_ms(400u);
+    tap(0u, 80u);
+    wait_ms(2000u);
+    loop_busy = false;
+    wait_ms(1500u);
+    CHECK(msd[0] == report(0u, 3u, false));
+    CHECK(action_count == 2u);
+
+    CASE("two buttons: the action runner keeps the newest event, so the newest press comes last");
+    action_count = 0u;
+    loop_busy = true;
+    tap(1u, 80u);
+    wait_ms(100u);
+    tap(0u, 80u);
+    wait_ms(1000u);
+    loop_busy = false;
+    wait_ms(1500u);
+    CHECK(msd[0] == report(0u, 4u, false));
+    CHECK(msd[1] == report(1u, 1u, false));
+    CHECK(action_count == 2u && actions[0] == 1u << 1 && actions[1] == 1u << 0);
+
+    action_count = 0u;
+    loop_busy = true;
+    tap(0u, 80u);
+    wait_ms(100u);
+    tap(1u, 80u);
+    wait_ms(1000u);
+    loop_busy = false;
+    wait_ms(1500u);
+    CHECK(action_count == 2u && actions[0] == 1u << 0 && actions[1] == 1u << 1);
+}
+
+static void claim(void)
+{
+    CASE("a press made during a claim starts nothing after it");
+    boot(PASS_CONNECTED_MS);
+    claim_reserved = true;
+    tap(0u, 80u);
+    wait_ms(3000u);
+    claim_reserved = false;
+    wait_ms(1500u);
+    CHECK(action_count == 0u);
+    tap(0u, 80u);
+    wait_ms(1500u);
+    CHECK(action_count == 1u);
+
+    CASE("claim mode reads the buttons itself");
+    claim_mode = true;
+    action_count = 0u;
+    tap(0u, 80u);
+    wait_ms(1500u);
+    CHECK(action_count == 0u);
+}
+
+static void held_since_boot(void)
+{
+    CASE("a button held since before the boot is no press");
+    closed[KEY[0]] = true;
+    boot(PASS_IDLE_MS);
+    wait_ms(1500u);
+    move(0u, false);
+    wait_ms(1500u);
+    CHECK(msd[0] == 0u || msd[0] == report(0u, 0u, false));
+    CHECK(action_count == 0u);
+}
+
+/* nRF54L port 2 has no interrupts: a press the loop can see is still reported. */
+static void pin_without_interrupt(void)
+{
+    CASE("a pin without an interrupt is still looked at");
+    pins_have_irq = false;
+    boot(PASS_CONNECTED_MS);
+    tap(0u, 80u);
+    wait_ms(1500u);
+    CHECK(msd[0] == report(0u, 1u, false));
+    CHECK(action_count == 1u);
+    pins_have_irq = true;
+}
+
+int main(void)
+{
+    pins_have_irq = true;
+    CASE("short presses while nothing is connected");
+    short_presses(PASS_IDLE_MS);
+    CASE("short presses while connected");
+    short_presses(PASS_CONNECTED_MS);
+    CASE("a bouncing contact while nothing is connected");
+    bouncing_contact(PASS_IDLE_MS);
+    CASE("a bouncing contact while connected");
+    bouncing_contact(PASS_CONNECTED_MS);
+    loop_is_busy();
+    claim();
+    held_since_boot();
+    pin_without_interrupt();
+    CHECK(lock_depth == 0);
+    return OD_CHECK_REPORT("nordic_button");
+}

@@ -1417,8 +1417,8 @@ Every ESP32 row above applies here too and is untested. These are Nordic's alone
       five consecutive failures disable touch. Log: the disable line.
 - [ ] **Interrupt latency while disconnected**, timed from the host's arrivals. The driver's
       returned delay is a floor here: an ISR sets a bit and cannot shorten a `k_msleep` already
-      running (FOLLOWUPS § 16). GPIOTE idle current is the other half of that question
-      (FOLLOWUPS § 22) and needs a meter, so it is not a row.
+      running (FOLLOWUPS § 16). Idle current with the interrupt attached is the other half of that
+      question (FOLLOWUPS § 22) and needs a meter, so it is not a row.
 
 ### EFR32BG22 — nothing to run
 
