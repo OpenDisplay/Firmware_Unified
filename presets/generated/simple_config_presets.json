@@ -5,7 +5,7 @@
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
   "drive_presets_json_sha256": "0f666be34137bc70c8e46fd7ee3d7eeeba2bbee118c2c5114092364b47bbb10b",
-  "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
+  "drive_presets_nrf52811_json_sha256": "6fca6ad620e881994da71853a28d3fb3261d3666f5e61ef7205b565517ce3ca2",
   "panels_yaml_sha256": "af5cfa3e189b1093e70182aabc0d2f3ee4e79979aba5081b1f104b5ad3249877",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
@@ -1916,6 +1916,7 @@
     "ssd1619-420-bwr",
     "ssd1619-420-bwy",
     "uc43-430-bwr",
+    "uc8151-026-bwr",
     "uc8151-027-bwr",
     "uc8151-029-bwr",
     "uc8179-750-bwr"
@@ -2005,6 +2006,7 @@
     "ssd1619-420-bwr",
     "ssd1619-420-bwy",
     "uc43-430-bwr",
+    "uc8151-026-bwr",
     "uc8151-027-bwr",
     "uc8151-029-bwr",
     "uc8179-750-bwr"
@@ -11334,6 +11336,65 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "uc8151-026-bwr",
+   "index": 58,
+   "name": "UC8151 2.66\" 184×360 B/W/R (EL026H3BRA)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xE111",
+   "fields": {
+    "display": {
+     "pixel_width": 184,
+     "pixel_height": 360,
+     "active_width_mm": 31,
+     "active_height_mm": 60,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0
+    }
+   },
+   "drive": {
+    "nrf52811": {
+     "source": "panels/generated/drive_presets_nrf52811.json",
+     "key": "0xE111",
+     "panel_ic_type": 57617,
+     "name": "M3_2.6in_BWR_184x360_UC8151",
+     "status": "glass",
+     "verified": "untested",
+     "verified_note": "one 2.6in EL026H3BRA tag, 2026-12-04: full screen, black and white right; red not checked",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101ffff0000000102030111010200010207a50005c8000005c8000000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000"
+      }
+     ],
+     "framed_hex": "00b11e00000101ffff0000000102030111010200010207a50005c8000005c800000000ae5c00000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000",
+     "drive_bytes": 130
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11611,5 +11672,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1080
+ "combinations": 1111
 }

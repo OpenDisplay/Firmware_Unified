@@ -762,3 +762,47 @@ presets:
   - '13'
   - '@busy'
   - 10 03
+- key: '0xE111'
+  name: M3_2.6in_BWR_184x360_UC8151
+  aliases: []
+  width: 184
+  height: 360
+  color_scheme: 1
+  busy_idle_level: 1
+  source: the steps of 0xE00F (2.x C driver) with TRES 184x360
+  status: glass
+  verified: 'one 2.6in EL026H3BRA tag, 2026-12-04: full screen, black and white right; red not checked'
+  legacy:
+    color_scheme: 1
+    pixel_width: 184
+    pixel_height: 360
+  palette: null
+  notes:
+  - 'T2: bare data 00 after a busy wait is sent with cmd 0x04, before that wait'
+  - 'T3: 2.x held reset 50 ms per phase; od_epd_begin_pass holds 10 ms'
+  init:
+  - 4D 55
+  - F3 0A
+  - 31 00
+  - 06 E5 35 3C
+  - 50 57
+  - 00 03 09
+  - 61 B8 01 68
+  - 04 00
+  - '@busy'
+  - '10'
+  - '@image'
+  - '13'
+  - '@image'
+  - '04'
+  - '@busy'
+  - '12'
+  - '@delay 100'
+  - '@busy'
+  - '@busy'
+  sleep:
+  - '02'
+  - '@busy'
+  - 07 A5
+  - '@delay 200'
+  - '@delay 200'
