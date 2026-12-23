@@ -446,9 +446,14 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
              * ASK THE STACK INSTEAD OF INFERRING. ble_gap_conn_find() is authoritative: if a
              * descriptor exists, the link is real and must be adopted exactly as a status-0
              * connect would be. Only when it does not exist is this genuinely a failed attempt
-             * with nothing to own, which is the case the advertise-resume was written for. */
+             * with nothing to own, which is the case the advertise-resume was written for.
+             *
+             * BLE_HS_EAGAIN IS THE EXCEPTION. ble_gap_conn_broken() sends it for a link that ended
+             * before NimBLE had reported it. The descriptor still exists during this callback, is
+             * deleted right after it, and no DISCONNECT follows: an adopted link would stay counted
+             * for good, and advertising starts only at a count of 0. */
             struct ble_gap_conn_desc desc;
-            const bool link_exists =
+            const bool link_exists = event->connect.status != BLE_HS_EAGAIN &&
                 (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0);
             ESP_LOGW(TAG, "[instr] GAP CONNECT status=%d link_exists=%d",
                      event->connect.status, (int)link_exists);

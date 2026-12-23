@@ -2961,6 +2961,18 @@ target_include_directories(od_esp32_adv_boost_test PRIVATE
 target_compile_options(od_esp32_adv_boost_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
 add_test(NAME esp32_adv_boost COMMAND od_esp32_adv_boost_test)
 
+# Which of NimBLE's connect events are a connection, on the same files.
+add_executable(od_esp32_ble_connect_test esp32_ble_connect_test.cpp
+    ../../targets/esp32-idf/ble/od_ble_nimble.cpp
+    ../../targets/esp32-idf/src/ble_transport_esp32.cpp
+    ../../targets/esp32-idf/src/link_owner.cpp
+    ../../shared/core/od_adv_control.c od_log_test_stub.c)
+target_include_directories(od_esp32_ble_connect_test PRIVATE
+    fake_nimble fake_esp fake_esp32 ../../targets/esp32-idf/ble ../../targets/esp32-idf/src
+    ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_esp32_ble_connect_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
+add_test(NAME esp32_ble_connect COMMAND od_esp32_ble_connect_test)
+
 # nordic_adv_watch: H2 -- a Nordic advertiser that stays down (latched od_adv_control fault, or
 # wanted and not running with nobody connected) resets after a bound; transients never do.
 add_executable(od_nordic_adv_watch_test nordic_adv_watch_test.c
