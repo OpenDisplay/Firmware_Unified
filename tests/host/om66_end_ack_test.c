@@ -140,6 +140,7 @@ uint32_t od_hal_uptime_ms(void) { return now; }
 void od_om66_sleep_wait_ms(uint32_t ms) { now += ms; }
 void od_om66_feed_watchdog(void) {}
 void od_om66_buzzer_service(void) {}
+void od_om66_led_service(void) {}
 void od_claim_mode_tick_count(void) {}
 bool od_config_read_active(void) { return false; }
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }

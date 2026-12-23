@@ -2264,8 +2264,10 @@ add_test(NAME om66_pins COMMAND od_om66_pins_test)
 
 # om66_wake_pins: the buttons' wake pins follow a config change, over stand-ins for the SDK.
 add_executable(od_om66_wake_pins_test om66_wake_pins_test.c od_log_test_stub.c
+    ../../shared/core/od_led.c
     ${OD_OM66_SRC}/od_om66_cmd.c
     ${OD_OM66_SRC}/od_om66_button.c
+    ${OD_OM66_SRC}/od_om66_led.c
     ${OD_OM66_SRC}/od_om66_sleep.c)
 target_include_directories(od_om66_wake_pins_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_SHARED_INCLUDE_DIRS})
@@ -2322,6 +2324,12 @@ add_test(NAME om66_ota_tables COMMAND od_om66_ota_tables_test)
 add_executable(od_om66_tone_test om66_tone_test.c)
 target_include_directories(od_om66_tone_test PRIVATE ${OD_OM66_SRC})
 add_test(NAME om66_tone COMMAND od_om66_tone_test)
+
+# om66_led: the LED adapter over the shared pattern runner.
+add_executable(od_om66_led_test om66_led_test.c ${OD_OM66_SRC}/od_om66_led.c)
+target_include_directories(od_om66_led_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC})
+target_link_libraries(od_om66_led_test od_shared)
+add_test(NAME om66_led COMMAND od_om66_led_test)
 
 # om66_sleep: when the idle loop may sleep, over stand-ins for the SDK's power manager.
 add_executable(od_om66_sleep_test om66_sleep_test.c ${OD_OM66_SRC}/od_om66_sleep.c)

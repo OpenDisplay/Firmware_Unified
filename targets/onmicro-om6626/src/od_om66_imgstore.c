@@ -24,6 +24,7 @@
 #include "od_hal_spi.h"
 #include "od_hal_time.h"
 #include "od_imgstore.h"
+#include "od_led.h"
 #include "od_log.h"
 #include "od_slideshow.h"
 
@@ -160,15 +161,20 @@ void od_om66_action_service(void)
     }
 }
 
-/* No LED pattern runner on this target yet (LED_ACTIVATE is refused): an LED step does nothing. */
+/* One flash of the first LED: mode "run" with brightness - 1 above it, one loop, one group. */
 void od_action_app_led(uint8_t colour, uint8_t brightness)
 {
-    (void)colour;
-    (void)brightness;
+    const uint8_t b = brightness == 0u ? 1u : brightness > 16u ? 16u : brightness;
+    const uint8_t pattern[OD_LED_PATTERN_LEN] = {
+        [0] = (uint8_t)(0x01u | ((uint8_t)(b - 1u) << 4)), [1] = colour, [2] = 0x11u, [3] = 0x02u,
+    };
+
+    (void)od_om66_led_activate(0u, pattern, sizeof pattern);
 }
 
 void od_action_app_led_stop(void)
 {
+    (void)od_om66_led_stop(0u, true);
 }
 
 bool od_action_app_display_slot(uint8_t slot)

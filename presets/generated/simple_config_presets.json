@@ -5535,6 +5535,17 @@
      "clk_pin": 19,
      "transmission_modes": 19
     },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 0,
+      "led_1_r": 12,
+      "led_2_g": 25,
+      "led_3_b": 24,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ],
     "binary_inputs": [
      {
       "instance_number": 0,
@@ -5591,6 +5602,10 @@
      "body_hex": "00000000000000000000000000000000000000000000"
     },
     {
+     "id": 33,
+     "body_hex": "00000c1918ff07000000000000000000000000000000"
+    },
+    {
      "id": 37,
      "body_hex": "0001010bffffffffffffff01010100000000000000000000000000000000"
     },
@@ -5608,8 +5623,8 @@
    ],
    "largest_config": {
     "display": "slidetag-ep154-spectra-240x240",
-    "bytes": 631,
-    "with_options": 827
+    "bytes": 655,
+    "with_options": 851
    }
   }
  ],
