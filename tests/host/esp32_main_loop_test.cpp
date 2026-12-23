@@ -314,6 +314,21 @@ void testHostAdmission(Admission timing, unsigned expectedRefreshes)
     CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
 }
 
+void testOneOffSleep()
+{
+    setup();
+    globalConfig.power_option.deep_sleep_time_seconds = 0u;
+    enterDeepSleep(true, 0u);
+    CHECK(wakeTimerUs == 0u);
+    bool slept = false;
+    try {
+        enterDeepSleep(true, 90u);
+    } catch (const DeepSleep &) {
+        slept = true;
+    }
+    CHECK(slept && wakeTimerUs == 90000000ull);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -330,6 +345,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
+    else if (std::strcmp(argv[1], "one_off_sleep") == 0) testOneOffSleep();
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
 }

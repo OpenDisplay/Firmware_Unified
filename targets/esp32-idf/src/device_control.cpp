@@ -808,7 +808,9 @@ od_cmd_result_t handleDeepSleepCommand(const od_cmd_ctx_t *ctx, const uint8_t* p
         od_log_warn("Device not battery powered - 0x%04X rejected", CMD_DEEP_SLEEP);
         return deepSleepNack(ctx, OD_ERR_DEEP_SLEEP_NOT_BATTERY);
     }
-    if (globalConfig.power_option.deep_sleep_time_seconds == 0) {
+    // The short form with a length asks for one sleep and needs no cycle from the config.
+    const bool oneShot = !req.extended && req.first_s != 0u;
+    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !oneShot) {
         od_log_warn("Deep sleep disabled in config - 0x%04X rejected", CMD_DEEP_SLEEP);
         return deepSleepNack(ctx, OD_ERR_DEEP_SLEEP_DISABLED);
     }

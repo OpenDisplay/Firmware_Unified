@@ -1335,7 +1335,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         return SleepRefusal::Policy;
     }
     const bool lowBattery = lowBatterySleepPending();
-    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !lowBattery) {
+    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && overrideSleepSeconds == 0 && !lowBattery) {
         od_log_debug("Skipping deep sleep - deep_sleep_time_seconds is 0");
         return SleepRefusal::Policy;
     }
