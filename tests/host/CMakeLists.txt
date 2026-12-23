@@ -2903,6 +2903,14 @@ add_test(NAME esp32_pin_range COMMAND od_esp32_pin_range_test)
 add_test(NAME esp32_pin_range_octal COMMAND od_esp32_pin_range_octal_test)
 add_test(NAME esp32_pin_range_c3 COMMAND od_esp32_pin_range_c3_test)
 
+add_executable(od_esp32_wake_pulls_test esp32_wake_pulls_test.cpp
+    ../../targets/esp32-idf/src/wake_button.cpp od_log_test_stub.c)
+target_include_directories(od_esp32_wake_pulls_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_wake_pulls_test PRIVATE
+    SOC_PM_SUPPORT_EXT0_WAKEUP=1 SOC_PM_SUPPORT_EXT1_WAKEUP=1)
+add_test(NAME esp32_wake_pulls COMMAND od_esp32_wake_pulls_test)
+
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
 target_include_directories(od_esp32_button_events_test PRIVATE
