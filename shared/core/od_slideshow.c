@@ -108,7 +108,7 @@ static bool retained_valid(void)
         return false;
     }
     if (s_cursor == OD_SLIDESHOW_NONE) {
-        if (s_depth != 0u || s_panel_known != 0u || s_cursor_anchor_only != 0u) return false;
+        if (s_panel_known != 0u || s_cursor_anchor_only != 0u) return false;
         for (size_t i = 0u; i < sizeof s_shown; ++i) {
             if (s_shown[i] != 0u) return false;
         }
@@ -160,7 +160,7 @@ static void note_legacy_slot(uint8_t slot)
         s_cursor_anchor_only = 0u;
         return;
     }
-    if (s_cursor_anchor_only) {
+    if (s_cursor_anchor_only || s_cursor == OD_SLIDESHOW_NONE) {
         /* Stepping back onto the last surviving visit collapses the transition. */
         if (s_depth != 0u && s_history[s_depth - 1u] == slot) {
             --s_depth;
@@ -169,7 +169,7 @@ static void note_legacy_slot(uint8_t slot)
 #endif
         }
         s_cursor_anchor_only = 0u;
-    } else if (s_cursor != OD_SLIDESHOW_NONE) {
+    } else {
         if (s_depth == sizeof s_history) {
             memmove(s_history, s_history + 1u, sizeof s_history - 1u);
             --s_depth;
@@ -603,10 +603,6 @@ void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
             if (s_depth != 0u && s_cursor == s_history[s_depth - 1u]) {
                 --s_depth;
             }
-        } else {
-            /* Legacy history records transitions away from the cursor; with no legacy cursor
-             * there are none, and retained validation refuses history without one. */
-            s_depth = 0u;
         }
         s_qualified_depth = s_depth;
         if (known && glass.ref.slot == s_cursor) {
