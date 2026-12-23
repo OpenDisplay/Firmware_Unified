@@ -8,6 +8,7 @@
  * - that a geometry change never writes past an allocation (the fake heap keeps guard bytes);
  * - that a refresh timeout is reported and powers the controller down;
  * - that a failed init switches the board supply (EN) and controller supply (ITE_EN) off;
+ * - that no line stays high on a controller without a supply;
  * - on the IT8951 model (fake_it8951_*): that the first full refresh finds the record of the
  *   glass, that the load-state stream and the old plane of a partial write it so a waveform
  *   that draws against it does not ghost after a power cut, that the driver reports the record
@@ -107,6 +108,15 @@ static void begin(void)
     fake_esp32_rx_word = 0x0400u;
     od_it8951_epaper_begin();
     fake_esp32_rx_word = 0u;
+}
+
+/* Both supplies off, no line that could feed the controller, no pull-up against a low line. */
+static bool unpowered(void)
+{
+    for (int pin : {EN, ITE_EN, CS, RST}) {
+        if (fake_esp32_pin_level(pin) != 0 || fake_esp32_pin_pull(pin) != GPIO_FLOATING) return false;
+    }
+    return true;
 }
 
 static void power_cycle(void)
@@ -259,15 +269,27 @@ static void test_refresh_timeout(void)
     fake_esp32_rx_word = 0x0001u;                  /* LUTAFSR stays busy */
     od_it8951_refresh(OD_IT8951_WAVE_DU);
     CHECK(!od_it8951_wait_refresh(30));
-    CHECK(fake_esp32_pin_level(EN) == 0);
-    CHECK(fake_esp32_pin_level(ITE_EN) == 0);
+    CHECK(unpowered());
 
     begin();
+    CHECK(fake_esp32_pin_level(CS) == 1 && fake_esp32_pin_level(RST) == 1);
     CHECK(od_it8951_stream_begin(false));
     CHECK(od_it8951_stream_write(g_data, 64u));
     od_it8951_refresh(OD_IT8951_WAVE_DU);
     CHECK(od_it8951_wait_refresh(30));
     power_cycle();
+    CHECK(unpowered());
+}
+
+/* A controller that keeps its supply is deselected and not held in reset. */
+static void test_sleep_without_supply_switch(void)
+{
+    fake_esp32_reset();
+    od_it8951_set_panel(MOSI, MISO, SCLK, CS, BUSY, RST, -1, -1, 64u, 8u, false);
+    begin();
+    CHECK(!od_it8951_init_failed());
+    power_cycle();
+    CHECK(fake_esp32_pin_level(CS) == 1 && fake_esp32_pin_level(RST) == 1);
 }
 
 static void test_failed_init_powers_down(void)
@@ -277,9 +299,7 @@ static void test_failed_init_powers_down(void)
     fake_esp32_rx_word = 0u;             /* DEV_INFO reads 0: no controller answering */
     od_it8951_epaper_begin();
     CHECK(od_it8951_init_failed());
-    CHECK(fake_esp32_pin_level(EN) == 0);
-    CHECK(fake_esp32_pin_level(ITE_EN) == 0);
-    CHECK(fake_esp32_pin_level(CS) == 1);
+    CHECK(unpowered());
 
     /* A transfer on the failed controller: the bytes are refused, not swallowed. */
     CHECK(!od_it8951_stream_begin(false));
@@ -766,6 +786,7 @@ int main(void)
     test_boot_rows();
     test_refresh_timeout();
     test_failed_init_powers_down();
+    test_sleep_without_supply_switch();
     test_state_calibration();
     test_load_state();
     test_partial();
