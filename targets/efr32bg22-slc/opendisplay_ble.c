@@ -462,6 +462,14 @@ static bool od_advertising_api_ok(sl_status_t sc, const char *operation)
   return false;
 }
 
+/* For a restart while no link is known. The controller may have accepted one whose opened event is
+ * still queued. It holds the only connection slot, so the start is refused, but the radio is fine:
+ * the event follows, and the link's closed event restarts advertising. */
+static bool od_advertising_restart_ok(sl_status_t sc, const char *operation)
+{
+  return sc == SL_STATUS_BT_CTRL_CONNECTION_LIMIT_EXCEEDED || od_advertising_api_ok(sc, operation);
+}
+
 static bool od_pin_decode(uint8_t v, GPIO_Port_TypeDef *port_out, uint8_t *pin_out)
 {
   if (v == GPIO_PIN_UNUSED) {
@@ -759,9 +767,9 @@ static void od_publish_button_msd(uint8_t adv_handle, uint32_t now_ms)
                              "button advertising data update") ||
       !od_advertising_api_ok(od_apply_advertising_timing(adv_handle, now_ms),
                              "button advertising timing") ||
-      !od_advertising_api_ok(sl_bt_legacy_advertiser_start(
-                                 adv_handle, sl_bt_legacy_advertiser_connectable),
-                             "button advertising restart")) {
+      !od_advertising_restart_ok(sl_bt_legacy_advertiser_start(
+                                     adv_handle, sl_bt_legacy_advertiser_connectable),
+                                 "button advertising restart")) {
     return;
   }
 }
@@ -1854,9 +1862,9 @@ static void od_advertising_interval_tick(uint8_t adv_handle, uint32_t now_ms)
   }
   if (g_connection == 0xFFu && !s_adv_paused) {
     (void)sl_bt_advertiser_stop(adv_handle);
-    (void)od_advertising_api_ok(sl_bt_legacy_advertiser_start(
-                                   adv_handle, sl_bt_legacy_advertiser_connectable),
-                               "advertising boost restart");
+    (void)od_advertising_restart_ok(sl_bt_legacy_advertiser_start(
+                                       adv_handle, sl_bt_legacy_advertiser_connectable),
+                                   "advertising boost restart");
   }
 }
 
@@ -2233,7 +2241,7 @@ static bool opendisplay_ble_restart_advertising(uint8_t advertising_set_handle)
   }
   sc = sl_bt_legacy_advertiser_start(advertising_set_handle,
                                      sl_bt_legacy_advertiser_connectable);
-  if (!od_advertising_api_ok(sc, "advertising restart")) {
+  if (!od_advertising_restart_ok(sc, "advertising restart")) {
     return false;
   }
   return true;

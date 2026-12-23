@@ -11,12 +11,14 @@
 #define sl_bt_evt_gatt_server_characteristic_status_id    4u
 #define sl_bt_evt_gatt_mtu_exchanged_id                   5u
 #define sl_bt_evt_system_boot_id                          6u
+#define sl_bt_evt_system_resource_exhausted_id            7u
 #define SL_BT_MSG_ID(header_)                              (header_)
 
 #define sl_bt_gatt_write_request              1u
 #define sl_bt_gatt_write_command              2u
 #define sl_bt_gatt_server_client_config       1u
 #define sl_bt_gatt_server_notification        1u
+#define sl_bt_legacy_advertiser_connectable   2u
 
 #define SL_BT_RESOURCE_CONNECTION_TX_FLAGS_ERROR_PACKET_OVERFLOW 0x0001u
 #define SL_BT_RESOURCE_CONNECTION_TX_FLAGS_ERROR_CORRUPT         0x0002u
@@ -48,6 +50,13 @@ typedef struct {
 } sl_bt_evt_gatt_mtu_exchanged_t;
 
 typedef struct {
+    uint8_t num_buffers_discarded;
+    uint8_t num_buffer_allocation_failures;
+    uint8_t num_heap_allocation_failures;
+    uint8_t num_message_allocation_failures;
+} sl_bt_evt_system_resource_exhausted_t;
+
+typedef struct {
     uint32_t header;
     union {
         sl_bt_evt_connection_opened_t evt_connection_opened;
@@ -55,6 +64,7 @@ typedef struct {
         sl_bt_evt_gatt_server_attribute_value_t evt_gatt_server_attribute_value;
         sl_bt_evt_gatt_server_characteristic_status_t evt_gatt_server_characteristic_status;
         sl_bt_evt_gatt_mtu_exchanged_t evt_gatt_mtu_exchanged;
+        sl_bt_evt_system_resource_exhausted_t evt_system_resource_exhausted;
     } data;
 } sl_bt_msg_t;
 
