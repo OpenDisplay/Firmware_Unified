@@ -710,7 +710,10 @@ static od_store_display_identity_t restore_image(const od_slideshow_retained_ref
 
 bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record)
 {
-    if (!od_slideshow_know_mode() || od_slideshow_sources_app_busy()) {
+    /* A waiting event does not refuse the restore: the button press that ended deep sleep is
+     * posted before it and runs after it, from the restored position. */
+    if (!od_slideshow_know_mode() || od_xfer_active() || od_store_storing() ||
+        od_action_app_display_busy() || od_store_display_busy()) {
         return false;
     }
     const uint8_t mode = s_ordered ? OD_SLIDESHOW_MODE_ORDERED : OD_SLIDESHOW_MODE_LEGACY;
