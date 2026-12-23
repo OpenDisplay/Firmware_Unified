@@ -3,6 +3,7 @@
  * link, over a stand-in for the Bluetooth stack. */
 #include "od_check.h"
 
+#include "od_ble_claim.h"
 #include "od_boot_render_gate.h"
 #include "od_claim_app.h"
 #include "od_cmd_config.h"
@@ -70,6 +71,7 @@ static uint32_t load(const uint32_t *p) { const uint32_t v = *p; thread_switch()
 
 uint32_t fake_k_uptime_ms;
 uint32_t k_uptime_get_32(void) { thread_switch(); return fake_k_uptime_ms; }
+uint64_t od_claim_app_now_ms(void) { return fake_k_uptime_ms; }
 static void k_sleep(int ms) { (void)ms; }
 void NVIC_SystemReset(void) { CHECK(false); }
 
@@ -260,13 +262,36 @@ int main(void)
     check_closes_at_limit(1000u);
 
     CASE("a claim keeps the link while its code is on the display, and two minutes after it");
+    struct od_bc_controller claim = { 0 };
+
     open_link();
-    od_claim_app_reserve((const struct od_bc_controller *)stack_link);
+    claim.owner.instance = od_claim_app_link_id(true);
+    od_claim_app_reserve(&claim);
     pass_after(5u * OD_BLE_IDLE_TIMEOUT_MS);
-    od_claim_app_rebase(od_claim_app_link_id(true), fake_k_uptime_ms);
+    od_claim_app_rebase(claim.owner.instance, fake_k_uptime_ms);
     od_claim_app_reserve(NULL);
     CHECK(closes == 0u);
     check_closes_at_limit(0u);
+
+    CASE("the same for a claim that fails and cannot draw the picture again");
+    open_link();
+    claim.owner.instance = od_claim_app_link_id(true);
+    od_claim_app_reserve(&claim);
+    pass_after(5u * OD_BLE_IDLE_TIMEOUT_MS);
+    od_claim_app_reserve(NULL);
+    pass_after(0u);
+    CHECK(closes == 0u);
+    check_closes_at_limit(0u);
+
+    CASE("the end of a claim gives nothing to a host that connected after its own had left");
+    open_link();
+    claim.owner.instance = od_claim_app_link_id(true);
+    od_claim_app_reserve(&claim);
+    host_changes();
+    pass_after(30000u);
+    od_claim_app_reserve(NULL);
+    CHECK(closes == 0u);
+    check_closes_at_limit(30000u);
 
     CASE("a start picture that is still being drawn keeps the link");
     open_link();

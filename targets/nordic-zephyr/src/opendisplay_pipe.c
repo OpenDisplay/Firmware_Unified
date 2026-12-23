@@ -15,6 +15,7 @@
 #ifdef CONFIG_OD_CARRIER_NOR
 #include "od_carrier_nor.h"
 #endif
+#include "od_ble_claim.h"
 #include "od_claim_app.h"
 #include "od_cmd_config.h"
 #include "od_config_read.h"
@@ -206,6 +207,10 @@ bool opendisplay_ble_claim_reserved(void)
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
+  if (!controller && s_claim_reservation) {
+    /* Also after a claim that failed: it leaves its host connected. */
+    od_claim_app_rebase(s_claim_reservation->owner.instance, od_claim_app_now_ms());
+  }
   s_claim_reservation = controller;
   if (controller) {
     /* Only the loop starts effects. Both stops are synchronous and the

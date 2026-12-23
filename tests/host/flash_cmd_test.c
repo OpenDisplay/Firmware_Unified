@@ -326,6 +326,8 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 
 void opendisplay_ble_stamp_activity(void) { }
 #if OD_TEST_NORDIC
+uint64_t od_claim_app_now_ms(void) { return 0u; }
+void od_claim_app_rebase(uint32_t instance, uint64_t released) { (void)instance; (void)released; }
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { ++pumps; }
 void od_claim_mode_tick_wait(void) { }
