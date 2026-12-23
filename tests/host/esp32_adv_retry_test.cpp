@@ -175,6 +175,15 @@ int main()
     run(5u);
     CHECK(reachable());
 
+    CASE("NimBLE restarts itself between two passes, because a draw blocks the loop");
+    host_on = radio_on = fake_nimble_fields_set = fake_nimble_synced = false;
+    event(BLE_GAP_EVENT_ADV_COMPLETE);
+    ble_hs_cfg.reset_cb(1);
+    fake_nimble_synced = true;
+    ble_hs_cfg.sync_cb();
+    run(5u);
+    CHECK(reachable() && fake_nimble_fields_set);
+
     CASE("during a refresh advertising is not switched off for a new start");
     attempt(11u);
     attempt_fails();
@@ -205,6 +214,19 @@ int main()
     starts = 0u;
     run(3000u);
     CHECK(!radio_on && starts == 0u);
+
+    CASE("so it does after a failed attempt, right away or after a pass with a refused stop");
+    for (uint8_t passes = 0u; passes < 2u; passes++) {
+        ble.startAdvertising();
+        run(1000u);
+        attempt(14u + passes);
+        attempt_fails();
+        refuse_stops = passes;
+        run(5u * passes);
+        CHECK(radio_on && refuse_stops == 0u);
+        ble.stopAdvertising();
+        CHECK(!radio_on);
+    }
     return OD_CHECK_REPORT("esp32_adv_retry");
 }
 
