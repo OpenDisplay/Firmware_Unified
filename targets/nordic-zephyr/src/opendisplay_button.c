@@ -22,6 +22,7 @@
 
 #define MAX_BUTTONS 8u
 #define NO_BUTTON 0xFFu
+#define NOT_READ 0xFFu
 /* A level counts when two reads this far apart agree, so a bouncing contact counts once. */
 #define BUTTON_SETTLE_MS 10u
 
@@ -35,15 +36,18 @@ typedef struct {
   uint8_t pin;
   bool inverted;
   bool changed; /* not reported yet */
+  bool in_claim; /* the press began during a claim */
+  uint32_t press_order; /* 0 while the button is up */
 } ButtonState;
 
 static ButtonState s_buttons[MAX_BUTTONS];
 static uint8_t s_button_count;
 static uint8_t s_last_changed;
 static uint8_t s_last_pressed = NO_BUTTON; /* until its action has been triggered */
+static uint32_t s_last_pressed_order;
+static uint32_t s_press_order;
 static struct k_timer s_settle_timer;
 static volatile bool s_settling;
-static volatile bool s_edge_in_claim;
 
 static bool read_logical_pressed(const ButtonState *btn)
 {
@@ -51,11 +55,25 @@ static bool read_logical_pressed(const ButtonState *btn)
   return btn->inverted ? !level : level;
 }
 
+/* The first edge of a press decides when it was made and whether that was during a claim. No later
+ * edge does, of this button or another, until two reads have found the button up. */
+static void begin_press(ButtonState *btn)
+{
+  if (btn->press_order == 0u) {
+    btn->press_order = ++s_press_order;
+    btn->in_claim = opendisplay_ble_claim_reserved();
+    btn->read_state = NOT_READ;
+  }
+}
+
 /* Takes over a button's level and counts a new press. From the timer, or with interrupts locked. */
-static void update_button(uint8_t idx, uint8_t logical_state, bool in_claim)
+static void update_button(uint8_t idx, uint8_t logical_state)
 {
   ButtonState *btn = &s_buttons[idx];
 
+  if (logical_state == 0u) {
+    btn->press_order = 0u;
+  }
   if (logical_state == btn->current_state) {
     return;
   }
@@ -64,9 +82,13 @@ static void update_button(uint8_t idx, uint8_t logical_state, bool in_claim)
   s_last_changed = idx;
   if (logical_state != 0u) {
     btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
-    /* A press made during a claim belongs to the claim. */
-    if (!in_claim) {
+    begin_press(btn); /* no edge has done so on a pin without an interrupt */
+    /* A press made during a claim belongs to the claim. The newest press wins, whichever settles
+     * first. */
+    if (!btn->in_claim && !opendisplay_ble_claim_reserved() &&
+        btn->press_order > s_last_pressed_order) {
       s_last_pressed = idx;
+      s_last_pressed_order = btn->press_order;
     }
   }
 }
@@ -83,14 +105,16 @@ static void read_soon(void)
 /* GPIO interrupt of every button. */
 static void button_edge(void)
 {
-  s_edge_in_claim = opendisplay_ble_claim_reserved();
+  for (uint8_t i = 0; i < s_button_count; i++) {
+    if (s_buttons[i].initialized && read_logical_pressed(&s_buttons[i])) {
+      begin_press(&s_buttons[i]);
+    }
+  }
   read_soon();
 }
 
 static void button_settled(struct k_timer *timer)
 {
-  const bool in_claim = s_edge_in_claim || opendisplay_ble_claim_reserved();
-
   ARG_UNUSED(timer);
   /* Before the reads, so an edge from here on is followed by another read. */
   s_settling = false;
@@ -103,7 +127,7 @@ static void button_settled(struct k_timer *timer)
     }
     logical_state = read_logical_pressed(btn) ? 1u : 0u;
     if (logical_state == btn->read_state) {
-      update_button(i, logical_state, in_claim);
+      update_button(i, logical_state);
     } else {
       btn->read_state = logical_state;
       read_soon();
@@ -250,7 +274,7 @@ void opendisplay_button_process(void)
 
     od_gpio_irq_lock();
     if (!s_settling) {
-      update_button(idx, read_logical_pressed(btn) ? 1u : 0u, false);
+      update_button(idx, read_logical_pressed(btn) ? 1u : 0u);
     }
     now = *btn;
     btn->changed = false;

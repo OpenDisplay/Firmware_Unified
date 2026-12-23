@@ -43,8 +43,8 @@ void od_gpio_park_hard(uint8_t cfg);
  * Modelled on ESP32's od_hal_gpio surface so a shared consumer sees one shape. The board overlays
  * set sense-edge-mask for every pin, so an edge takes no GPIOTE channel.
  *
- * ISR CONTEXT: THE HANDLER MAY SET A FLAG OR START A TIMER ONLY. It runs from Zephyr's GPIO
- * callback, so it must not log, take a lock, touch I2C, or call anything that can block.
+ * ISR CONTEXT: THE HANDLER MAY READ PINS, SET A FLAG OR START A TIMER ONLY. It runs from Zephyr's
+ * GPIO callback, so it must not log, take a lock, touch I2C, or call anything that can block.
  *
  * Re-attaching a pin REPLACES its handler rather than failing. The pin's input mode and pull are
  * not touched here -- configure them with od_gpio_configure_input() first.

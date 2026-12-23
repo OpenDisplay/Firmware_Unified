@@ -302,6 +302,36 @@ static void loop_is_busy(void)
     wait_ms(1500u);
     CHECK(msd[0] == report(0u, 6u, false));
     CHECK(action_count == 1u && actions[0] == 1u << 1);
+
+    CASE("two presses close together: the newest asks last, also if the older contact bounces");
+    for (uint32_t apart = 1u; apart <= 25u; ++apart) {
+        for (unsigned variant = 0u; variant < 8u; ++variant) {
+            const uint8_t older = variant & 1u;
+            const uint8_t newer = older ^ 1u;
+
+            boot(PASS_IDLE_MS);
+            loop_busy = (variant & 2u) != 0u;
+            move(older, true);
+            wait_ms(apart);
+            move(newer, true);
+            if ((variant & 4u) != 0u) {
+                wait_ms(1u);
+                move(older, false);
+                wait_ms(1u);
+                move(older, true);
+            }
+            wait_ms(40u);
+            move(older, false);
+            move(newer, false);
+            wait_ms(40u);
+            if (loop_busy) {
+                loop_busy = false;
+                wait_ms(1500u);
+                CHECK(action_count == 1u);
+            }
+            CHECK(action_count > 0u && actions[action_count - 1u] == 1u << newer);
+        }
+    }
 }
 
 /* The buttons share one timer, so it can fire right after another one began to move. */
@@ -364,6 +394,32 @@ static void claim(void)
     tap(0u, 80u);
     wait_ms(1500u);
     CHECK(action_count == 1u);
+
+    CASE("a press made during a claim stays one when a contact moves right after the claim");
+    for (uint32_t ms = 1u; ms <= 15u; ++ms) {
+        boot(PASS_CONNECTED_MS);
+        claim_reserved = true;
+        move(0u, true);
+        wait_ms(ms);
+        claim_reserved = false;
+        tap(1u, 2u);
+        wait_ms(100u);
+        CHECK(msd[0] == report(0u, 1u, true));
+        CHECK(action_count == 0u);
+        move(0u, false);
+        wait_ms(1500u);
+
+        claim_reserved = true;
+        tap(1u, 2u);            /* starts the timer that the buttons share */
+        wait_ms(ms);
+        tap(0u, 1u);
+        claim_reserved = false;
+        wait_ms(1u);
+        tap(0u, 80u);           /* the same press, after a bounce */
+        wait_ms(1500u);
+        CHECK(msd[0] == report(0u, 2u, false));
+        CHECK(action_count == 0u);
+    }
 
     CASE("claim mode reads the buttons itself");
     claim_mode = true;
