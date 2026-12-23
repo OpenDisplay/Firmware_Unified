@@ -86,6 +86,7 @@ static void smp_lock_service(void) { }
 static void opendisplay_button_process(void) { }
 static void opendisplay_touch_process(void) { }
 static void opendisplay_nfc_process(void) { }
+void opendisplay_sensor_npm1300_poll(void) { }
 static void opendisplay_display_service(void) { }
 void opendisplay_ble_advertising_tick(void) { }
 void opendisplay_led_process(void) { }
