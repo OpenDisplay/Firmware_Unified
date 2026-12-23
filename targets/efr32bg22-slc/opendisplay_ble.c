@@ -7,6 +7,7 @@
 #include "od_fmt.h"
 #include "opendisplay_ble.h"
 #include "od_hal_i2c.h"
+#include "od_hal_reset.h"
 #include "od_nfc_app.h"
 #include "opendisplay_config_parser.h"
 #include "opendisplay_display.h"
@@ -2194,9 +2195,13 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   opendisplay_display_park_pins();
   opendisplay_led_init();
   /* Claim mode draws its own screen; a boot that may be one step of a power-cycle pattern
-   * waits until the pattern can no longer continue, so the pattern costs no refresh. */
+   * waits until the pattern can no longer continue, so the pattern costs no refresh. After a
+   * brown-out the panel keeps what it shows: a refresh that the battery cannot carry would
+   * restart the tag before it advertises, again and again. */
   if (od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = !od_claim_mode_active();
+  } else if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) != 0u) {
+    opendisplay_display_power_off();
   } else if (!od_claim_mode_active()) {
     opendisplay_display_boot_apply();
   }
