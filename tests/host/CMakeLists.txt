@@ -936,6 +936,33 @@ target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -
 target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
 add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
 
+# silabs_adv_restart: the BG22 advertising restarts and link events over a radio with one
+# connection slot. Compile the functions without pulling the Bluetooth stack into the host build.
+set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+file(READ ${silabs_ble} silabs_ble_source)
+string(REGEX MATCH "#define OD_ADV_INTERVAL_IDLE_SLOTS.*#define OD_ADV_BOOST_MS[^\n]*\n"
+    silabs_adv_restart "${silabs_ble_source}")
+foreach(function IN ITEMS od_advertising_api_ok od_advertising_restart_ok od_publish_button_msd
+                          od_apply_advertising_timing od_adv_app_boost od_advertising_interval_tick
+                          opendisplay_ble_restart_advertising opendisplay_ble_on_event
+                          opendisplay_ble_set_connectable)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        silabs_body "${silabs_ble_source}")
+    if(NOT silabs_body)
+        message(FATAL_ERROR "silabs_adv_restart could not extract ${function}() from ${silabs_ble}")
+    endif()
+    string(APPEND silabs_adv_restart "${silabs_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_adv_restart.inc
+    CONTENT "${silabs_adv_restart}")
+add_executable(od_silabs_adv_restart_test silabs_adv_restart_test.c)
+target_include_directories(od_silabs_adv_restart_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} fake_silabs ../../targets/efr32bg22-slc)
+target_compile_definitions(od_silabs_adv_restart_test PRIVATE OD_BG22_DIAG=0)
+target_link_libraries(od_silabs_adv_restart_test od_shared_silabs)
+add_test(NAME silabs_adv_restart COMMAND od_silabs_adv_restart_test)
+
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
 # capability-off build that deliberately supplies no log HAL. Compile the production source
 # directly so each executable gets exactly one profile rather than the aggregate archive's default.
