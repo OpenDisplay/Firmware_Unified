@@ -295,6 +295,12 @@ bool od_sec2_owner_config(const struct od_sec2_records *records,
 }
 #endif
 
+/* OS2S out of records just read. False leaves *out as it is. */
+static bool read_state(const struct od_sec2_records *records, struct od_sec2_state_rec *out)
+{
+    return records->state_status == OD_SECRET_OK && od_sec2_os2s_decode(records->state, out);
+}
+
 /* A lower generation must be durable before replacing a higher key.
  * Until that replacement succeeds the current owner still works at boot. */
 static bool floor_confirmed(uint16_t gen, uint8_t required_flags)
@@ -302,7 +308,7 @@ static bool floor_confirmed(uint16_t gen, uint8_t required_flags)
     struct od_sec2_records records;
     struct od_sec2_state_rec state;
     bool ok = od_sec2_owner_read(&records) && completed(records.key_status) &&
-              records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &state) &&
+              read_state(&records, &state) &&
               state.key_gen == gen && (state.flags & required_flags) == required_flags;
     wipe(&records, sizeof records);
     return ok;
@@ -370,7 +376,6 @@ static bool migrate(const uint8_t key[16])
 {
     struct od_sec2_records records;
     struct od_sec2_key_rec stored;
-    struct od_sec2_state_rec state;
     bool known = false;
     bool published = false;
 
@@ -382,8 +387,7 @@ static bool migrate(const uint8_t key[16])
         (void)write_os2k(OD_SEC2_ORIGIN_LEGACY, 1u, key);
     if (!od_sec2_owner_read(&records) || !completed(records.key_status) ||
         !completed(records.state_status)) goto cleanup;
-    s.os2s_valid = records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &state);
-    if (s.os2s_valid) s.os2s = state;
+    s.os2s_valid = read_state(&records, &s.os2s);
     retained_wrap_owner();
     if (records.key_status == OD_SECRET_OK && od_sec2_os2k_decode(records.key, &stored)) {
         if (stored.origin != OD_SEC2_ORIGIN_LEGACY || stored.gen != 1u ||
@@ -409,7 +413,7 @@ static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
 
     if (!completed(records->key_status) || !completed(records->state_status)) return result;
     bool key_valid = records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &k);
-    bool state_valid = records->state_status == OD_SECRET_OK && od_sec2_os2s_decode(records->state, &state);
+    bool state_valid = read_state(records, &state);
     result.known = true;
     if (apply) {
         s.boot_uncertain = false;
@@ -622,8 +626,7 @@ enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const 
     if (!od_sec2_owner_read(&records)) goto cleanup;
     /* The boot history needs OS2S alone. It is kept while the owner is undecided, because the
      * five-cycle reset may be the only way out of that. */
-    s.os2s_valid = s.history_known =
-        records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &s.os2s);
+    s.os2s_valid = s.history_known = read_state(&records, &s.os2s);
 #if OD_CAP_BLE_CLAIM
     bool scanned;
     if (!has_secrets) {
