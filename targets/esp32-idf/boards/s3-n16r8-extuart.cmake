@@ -6,7 +6,8 @@ set(OD_PARTITION_CSV partitions/default_16MB.csv)
 set(OD_SDKCONFIG_FRAGMENTS
     sdkconfig.defaults.esp32s3
     boards/s3-n16r8.sdkconfig
-    boards/_extuart.sdkconfig)
+    boards/_extuart.sdkconfig
+    boards/_lightsleep.sdkconfig)
 
 set(OD_BOARD_DEFINES
     OPENDISPLAY_ENABLE_WIFI

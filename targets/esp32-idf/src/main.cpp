@@ -999,6 +999,7 @@ static void idleWait(uint32_t ms, uint32_t awakeMs) {
     const uint32_t action = od_action_next_delay(now);
     if (ms > pass) ms = pass;
     if (ms > action) ms = action;
+    processTouchInput();   // off before the first sleep: after a deep sleep loop() ends right here
     if (buttonEventPending || !lightSleepWait(ms)) idleDelay(awakeMs);
     if (lightSleepBluetoothHung()) {
         od_log_error("Bluetooth no longer wakes up - restarting through deep sleep");

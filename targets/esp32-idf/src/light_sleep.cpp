@@ -204,14 +204,13 @@ void lightSleepLinkChanged(bool up)
     lightSleepWake();
 }
 
-// Touch, ADC buttons, a power button on a latch and a card slot are polled at the loop's usual pace,
-// and Wi-Fi has a power saving of its own.
+// ADC buttons and a power button on a latch are polled at the loop's usual pace, and Wi-Fi has a power
+// saving of its own. Touch is off on battery then (od_touch_app.cpp), so the board has to notice USB power.
 bool lightSleepPossible(void)
 {
     return s_btTimer != nullptr && globalConfig.power_option.power_mode == OD_POWER_MODE_BATTERY &&
-           globalConfig.touch_controller_count == 0u && !buttonsNeedPolling() &&
-           !powerLatchMosfetConfigured() && !powerLatchDffConfigured() &&
-           !od_sd_esp_guard_available() && !wifiInitialized;
+           (globalConfig.touch_controller_count == 0u || usbPowerKnown()) && !buttonsNeedPolling() &&
+           !powerLatchMosfetConfigured() && !powerLatchDffConfigured() && !wifiInitialized;
 }
 
 static bool begin(void)
@@ -253,7 +252,7 @@ bool lightSleepWait(uint32_t maxMs)
     const bool possible = lightSleepPossible() && !usbPowerPresent();
     btMaySleep(possible);
     if (maxMs == 0u || !possible || s_linkUp || epdSessionIsWarm() || od_claim_app_hold_blank() ||
-        od_ble_advertising_fast() || !begin()) {
+        od_ble_advertising_fast() || !od_sd_esp_idle() || !begin()) {
         lightSleepEnd();
         return false;
     }

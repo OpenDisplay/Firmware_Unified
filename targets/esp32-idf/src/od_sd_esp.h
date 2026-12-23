@@ -82,6 +82,8 @@ bool od_sd_esp_recheck_mark_read();
 bool od_sd_esp_io_failed();
 bool od_sd_esp_mounted_present();
 bool od_sd_esp_transaction_active();
+/* No card is open or watched for its removal, and the panel does not use the socket's bus. */
+bool od_sd_esp_idle();
 
 bool od_sd_esp_prepare_panel();
 void od_sd_esp_finish_panel();

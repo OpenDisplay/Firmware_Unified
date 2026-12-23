@@ -12,8 +12,11 @@
 #include "od_esp_gpio_range.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
+#include "od_log.h"
 #include "od_touch_gt911.h"
 #include "display_service.h"
+#include "light_sleep.h"
+#include "usb_power.h"
 #include "wake_action.h"
 
 #include "esp_attr.h"      // IRAM_ATTR
@@ -167,12 +170,20 @@ static void touch_drive_off(uint8_t i, bool hold)
     }
 }
 
+static void touch_all_off(bool hold)
+{
+    for (uint8_t i = 0; i < globalConfig.touch_controller_count; i++) touch_drive_off(i, hold);
+}
+
 void touchPrepareForDeepSleep(void)
 {
-    for (uint8_t i = 0; i < globalConfig.touch_controller_count; i++) {
-        touch_drive_off(i, true);
-    }
+    touch_all_off(true);
 }
+
+/* Off on battery where the chip sleeps between its adverts: a GT911 scans all the time and takes
+ * several times what the rest of the board does. It counts as one more suspend, so the resume after
+ * a panel refresh leaves it off. */
+static bool s_off = false;
 
 void initTouchInput(void)
 {
@@ -190,6 +201,23 @@ void initTouchInput(void)
 
     s_irq_mask = 0;
     s_next_due_ms = now + od_touch_gt911_init(&globalConfig, now);
+    if (s_off) touch_all_off(false);
+}
+
+static void touch_apply_resume(uint32_t delay_ms, uint32_t now);
+
+static void touch_set_off(bool off)
+{
+    const uint32_t now = od_hal_uptime_ms();
+
+    s_off = off;
+    od_log_info("Touch: %s", off ? "off on battery" : "on");
+    if (off) {
+        od_touch_gt911_suspend();
+        touch_all_off(false);
+    } else {
+        touch_apply_resume(od_touch_gt911_force_resume(&globalConfig, now), now);
+    }
 }
 
 void processTouchInput(void)
@@ -203,6 +231,8 @@ void processTouchInput(void)
     if (transferActive()) {
         return;
     }
+    const bool off = globalConfig.touch_controller_count != 0u && lightSleepPossible() && !usbPowerPresent();
+    if (off != s_off) touch_set_off(off);
     // AN EDGE PULLS SERVICE FORWARD. Checking the deadline first would mean a controller
     // scheduled 255 ms out could not be serviced by an interrupt until that expired -- the
     // authority looks at pending interrupts every 100 ms, so gating on the deadline alone
@@ -249,6 +279,8 @@ void touchResumeAfterEpdRefresh(void)
 void touchForceResume(void)
 {
     const uint32_t now = od_hal_uptime_ms();
+
+    if (s_off) return;
 
     touch_apply_resume(od_touch_gt911_force_resume(&globalConfig, now), now);
 }

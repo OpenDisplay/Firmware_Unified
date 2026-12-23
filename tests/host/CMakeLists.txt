@@ -2832,8 +2832,19 @@ add_executable(od_esp32_touch_power_test esp32_touch_power_test.cpp fake_esp32/f
     od_log_test_stub.c)
 target_include_directories(od_esp32_touch_power_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_touch_power_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
 target_link_libraries(od_esp32_touch_power_test od_shared)
 add_test(NAME esp32_touch_power COMMAND od_esp32_touch_power_test)
+
+add_executable(od_esp32_usb_power_test esp32_usb_power_test.cpp
+    ../../targets/esp32-idf/src/usb_power.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_usb_power_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_usb_power_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
+add_test(NAME esp32_usb_power COMMAND od_esp32_usb_power_test)
 
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
@@ -2908,7 +2919,7 @@ foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTION
 endforeach()
 target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE OPENDISPLAY_HAS_WIFI=1 CONFIG_IDF_TARGET_ESP32S3=1
     CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
-foreach(loop_test IN ITEMS light_sleep wifi_after_one_off_sleep wifi_in_sleep_cycle refresh host_at_expiry)
+foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep wifi_after_one_off_sleep wifi_in_sleep_cycle refresh host_at_expiry)
     add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
 endforeach()
 

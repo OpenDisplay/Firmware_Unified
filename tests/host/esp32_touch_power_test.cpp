@@ -1,5 +1,7 @@
-// A GT911 in deep sleep: asleep by command, or held in reset where that does not work.
+// A GT911 in deep sleep: asleep by command, or held in reset where that does not work. The same on
+// battery on a board that sleeps between its adverts.
 #include "driver/gpio.h"
+#include "od_adv_app.h"
 #include "od_config.h"
 #include "od_hal_gpio.h"
 #include "od_hal_i2c.h"
@@ -19,7 +21,7 @@ struct od_config globalConfig;
 uint8_t dynamicreturndata[11];
 
 static uint32_t now;
-static bool silent;
+static bool canSleep, usbPower, silent;
 static int level[GPIO_NUM_MAX];
 static bool asleep;         // by command, while INT stays low
 static unsigned traffic;    // I2C transactions that reached the chip
@@ -69,11 +71,14 @@ void od_hal_gpio_clear_irq(uint8_t) {}
 void od_hal_gpio_irq_lock(void) {}
 void od_hal_gpio_irq_unlock(void) {}
 
+bool lightSleepPossible(void) { return canSleep; }
+bool usbPowerPresent(void) { return usbPower; }
 bool initOrRestoreWireForBus(uint8_t bus) { return bus == 0u; }
 void invalidateOpenDisplayWire(void) {}
 bool transferActive(void) { return false; }
 void WakeActions::noteInput() {}
 void updatemsdata() {}
+void od_adv_app_boost(void) {}
 uint32_t od_hal_uptime_ms() { return now; }
 void od_hal_delay_ms(uint32_t ms) { now += ms; }
 void od_hal_delay_us(uint32_t) {}
@@ -86,6 +91,8 @@ static bool polledDuring(uint32_t ms)
     return traffic != before;
 }
 
+static bool off() { return !polledDuring(5000) && asleep; }
+static bool inReset() { return !polledDuring(5000) && level[kRst] == 0; }
 static bool on() { return polledDuring(5000) && level[kRst] == 1; }
 
 // The start after a deep sleep, which loses the RAM but no pad hold.
@@ -95,6 +102,63 @@ static void wake()
     initTouchInput();
     assert(!fake_esp32_pin_held(kInt) && !fake_esp32_pin_held(kRst) && !fake_esp32_pin_held(kEnable));
     assert(on());
+}
+
+static void testOnBattery()
+{
+    (void)od_touch_gt911_init(nullptr, now);
+    silent = canSleep = true;           // no answer at the start, then a new config finds it
+    initTouchInput();
+    processTouchInput();
+    silent = false;
+    initTouchInput();
+    assert(off());
+    canSleep = false;
+
+    assert(on());                       // a board that does not sleep between its adverts keeps it
+
+    canSleep = usbPower = true;
+    assert(on());
+    usbPower = false;
+    processTouchInput();
+    assert(off());
+
+    touchSuspendForEpdRefresh();        // a refresh on battery
+    touchResumeAfterEpdRefresh();
+    assert(off());
+    touchForceResume();                 // the end of every connection
+    assert(off());
+    touchSuspendForEpdRefresh();        // one that was aborted
+    touchForceResume();
+    assert(off());
+    initTouchInput();                   // a new config
+    assert(off());
+
+    usbPower = true;
+    processTouchInput();
+    assert(on());
+    touchSuspendForEpdRefresh();
+    assert(!polledDuring(5000));
+    touchResumeAfterEpdRefresh();
+    assert(on());
+
+    silent = true;                      // one that takes no command is held in reset
+    usbPower = false;
+    processTouchInput();
+    assert(inReset());
+    silent = false;
+    usbPower = true;
+    processTouchInput();
+    assert(on());
+
+    usbPower = false;
+    processTouchInput();
+    assert(off());
+    touchPrepareForDeepSleep();         // asleep already
+    assert(asleep && fake_esp32_pin_held(kInt) && !fake_esp32_pin_held(kRst));
+    globalConfig.touch_controller_count = 0;
+    processTouchInput();
+    assert(!polledDuring(5000));
 }
 
 int main()
@@ -132,5 +196,8 @@ int main()
     touchPrepareForDeepSleep();
     assert(!asleep && fake_esp32_pin_held(kEnable) && level[kEnable] == 0);
     assert(fake_esp32_pin_held(kRst) && level[kRst] == 0);
+
+    touch.enable_pin = 0;
+    testOnBattery();
     return 0;
 }

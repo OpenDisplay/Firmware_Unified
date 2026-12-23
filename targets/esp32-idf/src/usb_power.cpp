@@ -98,6 +98,11 @@ static bool pinsTaken(void)
     return false;
 }
 
+bool usbPowerKnown(void)
+{
+    return !pinsTaken();
+}
+
 void usbPowerPoll(void)
 {
     if (!lightSleepPossible() || pinsTaken()) {
@@ -159,4 +164,84 @@ void usbPowerArmWake(bool arm)
     gpio_sleep_sel_dis(kDm);   // gpio_wakeup_disable() hands the pin back to be cut off in light sleep
 }
 
-#endif  // OD_LIGHT_SLEEP && CONFIG_ESP_CONSOLE_USB_CDC
+#elif OD_LIGHT_SLEEP
+
+#include "od_config.h"
+#include "od_hal_i2c.h"
+#include "od_hal_time.h"
+#include "od_log.h"
+
+extern struct od_config globalConfig;
+
+// Silergy SY6974B, the battery charger of the reTerminal E1003. Only read: a write would start its
+// watchdog, which then resets it.
+static constexpr uint8_t kCharger = 0x6B;
+static constexpr uint8_t kRegBus = 0x0A;       // bit 7: there is a voltage on USB
+static constexpr uint8_t kBusGood = 0x80;
+static constexpr uint8_t kPartMask = 0x78;     // in the register after it
+static constexpr uint8_t kPart = 0x40;
+
+static constexpr uint32_t kPollMs = 1000;
+static constexpr uint8_t kMaxFails = 3;        // one failed read is no answer
+
+static bool s_polled;
+static bool s_known;
+static bool s_present;
+static uint8_t s_fails;
+static uint32_t s_polledMs;
+
+static bool readCharger(bool *present)
+{
+    for (uint8_t i = 0; i < globalConfig.data_bus_count; i++) {
+        const struct DataBus &bus = globalConfig.data_buses[i];
+        uint8_t value[2];
+        if (bus.bus_type != OD_BUS_TYPE_I2C ||
+            od_hal_i2c_write_read(bus.instance_number, kCharger, &kRegBus, 1u, value, sizeof value) !=
+                OD_HAL_I2C_OK ||
+            (value[1] & kPartMask) != kPart) {
+            continue;
+        }
+        *present = (value[0] & kBusGood) != 0;
+        return true;
+    }
+    return false;
+}
+
+void usbPowerPoll(void)
+{
+    const uint32_t now = od_hal_uptime_ms();
+    bool present;
+    if (globalConfig.power_option.power_mode != OD_POWER_MODE_BATTERY) {
+        s_known = s_present = false;
+        return;
+    }
+    if (s_polled && now - s_polledMs < kPollMs) return;
+    s_polled = true;
+    s_polledMs = now;
+    if (!readCharger(&present)) {
+        if (s_fails < kMaxFails && ++s_fails == kMaxFails) s_known = s_present = false;
+        return;
+    }
+    if (!s_known || s_present != present) od_log_info("USB power: %s", present ? "plugged in" : "none");
+    s_fails = 0;
+    s_known = true;
+    s_present = present;
+}
+
+bool usbPowerKnown(void)
+{
+    return s_known;
+}
+
+bool usbPowerPresent(void)
+{
+    return s_present;
+}
+
+// The charger has no line to the chip: a plug is noticed on the next pass of the loop.
+void usbPowerArmWake(bool arm)
+{
+    (void)arm;
+}
+
+#endif
