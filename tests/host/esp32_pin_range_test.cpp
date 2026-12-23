@@ -32,6 +32,7 @@ void handleButtonISR(uint8_t buttonIndex);
 
 struct od_config globalConfig;
 ButtonState buttonStates[MAX_BUTTONS];
+uint8_t buttonPressCounts[MAX_BUTTONS];
 uint8_t buttonStateCount;
 uint8_t dynamicreturndata[11];
 volatile bool buttonEventPending;

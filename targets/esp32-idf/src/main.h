@@ -81,6 +81,9 @@ uint8_t dynamicreturndata[11] = {0};  // Dynamic return data blocks (bytes 2-12 
 uint8_t msd_payload[16] = {0};  // Manufacturer Specific Data payload (public, updated by updatemsdata())
 
 ButtonState buttonStates[MAX_BUTTONS] = {0};  // Button state tracking
+// The press count that each button last advertised. A host tells a new press by its count, so
+// the counts go on across deep sleep.
+RTC_DATA_ATTR uint8_t buttonPressCounts[MAX_BUTTONS] = {0};
 uint8_t buttonStateCount = 0;  // Number of initialized buttons
 volatile bool buttonEventPending = false;  // Flag set by ISR to indicate button event
 volatile uint8_t lastChangedButtonIndex = 0xFF;  // Index of button that last changed (set by ISR)
