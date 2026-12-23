@@ -23,6 +23,7 @@
 #include "od_data_bus_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
+#include "light_sleep.h"
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
@@ -618,6 +619,7 @@ bool open_bus(CardBus &bus, bool panel_probe = false)
 {
     bus.claimed = true;
     const auto &sd = *s_socket;
+    lightSleepEnd();
     park_panel_cs();
     if (panel_probe) od_hal_gpio_config_output(sd.cs_pin, true);
     if (switched()) {
@@ -1266,6 +1268,15 @@ bool od_sd_esp_transaction_active()
 {
     return s_mount != nullptr && !s_mount->files_closed &&
            (s_mount->transaction || od_sd_esp_guarded());
+}
+
+bool od_sd_esp_idle()
+{
+    bool held = s_mount != nullptr || s_panel_bus.claimed;
+#if OD_SD_TRANSACTION_GUARD
+    held = held || s_guard_latch_held || s_lease_open;
+#endif
+    return !held;
 }
 
 void od_sd_esp_finish_panel()

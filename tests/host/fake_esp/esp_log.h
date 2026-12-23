@@ -9,6 +9,9 @@
 
 #include <stdio.h>
 
+typedef enum { ESP_LOG_WARN = 2 } esp_log_level_t;
+static inline void esp_log_level_set(const char *tag, esp_log_level_t level) { (void)tag; (void)level; }
+
 #define ESP_LOGE(tag, fmt, ...) do { if (0) { (void)printf("%s" fmt, (tag), ##__VA_ARGS__); } } while (0)
 #define ESP_LOGW(tag, fmt, ...) ESP_LOGE(tag, fmt, ##__VA_ARGS__)
 #define ESP_LOGI(tag, fmt, ...) ESP_LOGE(tag, fmt, ##__VA_ARGS__)

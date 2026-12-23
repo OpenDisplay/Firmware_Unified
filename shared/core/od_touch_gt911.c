@@ -944,6 +944,24 @@ bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index)
     return rt->asleep;
 }
 
+void od_touch_gt911_release(const struct od_config *cfg)
+{
+    uint8_t i;
+
+    for (i = 0; i < OD_TOUCH_MAX_CONTROLLERS; i++) {
+        const struct TouchController *t = touch_cfg(cfg, i);
+        struct touch_runtime *rt = &s_rt[i];
+
+        if (t == NULL || rt->last_count == 0u) {
+            continue;
+        }
+        rt->last_count = 0u;
+        touch_pack_msd(t->touch_data_start_byte, 0u, rt->last_id, rt->last_x, rt->last_y, true);
+        od_adv_app_boost();
+        od_touch_app_msd_publish();
+    }
+}
+
 void od_touch_gt911_suspend(void)
 {
     if (s_suspend < 255u) {
@@ -1058,6 +1076,11 @@ bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index)
     (void)cfg;
     (void)index;
     return false;
+}
+
+void od_touch_gt911_release(const struct od_config *cfg)
+{
+    (void)cfg;
 }
 
 void od_touch_gt911_suspend(void)

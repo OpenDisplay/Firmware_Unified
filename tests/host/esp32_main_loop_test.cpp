@@ -88,6 +88,7 @@ unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
 bool sdTransactionActive;
 bool sdReleaseFailed;
+bool touchServed;
 bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
@@ -335,6 +336,16 @@ bool usbPower, bluetoothHung;
 uint32_t waited;
 unsigned sleepEnds;
 
+// Touch is switched off by its own service, so that comes before the first light sleep.
+void testTouchAfterDeepSleep()
+{
+    startTimerWake();
+    touchServed = false;
+    waited = 0u;
+    loop();
+    CHECK(advertising_timeout_active && touchServed && waited != 0u);
+}
+
 // On battery, no deep sleep in the config, nobody connected.
 void testLightSleep()
 {
@@ -347,6 +358,10 @@ void testLightSleep()
     loop();
     CHECK(waited == 1000u);
     advertising = true;
+    globalConfig.touch_controller_count = 1u;
+    loop();
+    CHECK(waited == 5000u);
+    globalConfig.touch_controller_count = 0u;
 
     now += wakeWindowMs;
     loop();
@@ -403,6 +418,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "sleep_switched_off") == 0) testSleepSwitchedOff();
 #if OD_LIGHT_SLEEP
     else if (std::strcmp(argv[1], "light_sleep") == 0) testLightSleep();
+    else if (std::strcmp(argv[1], "touch_after_deep_sleep") == 0) testTouchAfterDeepSleep();
 #endif
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
@@ -557,6 +573,7 @@ bool lightSleepPossible() { return true; }
 bool lightSleepWait(uint32_t maxMs)
 {
     if (usbPower) return false;
+    CHECK(touchServed);
     waited = maxMs;
     now += maxMs;
     return true;
@@ -636,7 +653,7 @@ void processButtonEvents()
     buttonEventPending = false;
 }
 void initTouchInput() {}
-void processTouchInput() {}
+void processTouchInput() { touchServed = true; }
 void touchPrepareForDeepSleep() {}
 void processLedFlash() {}
 void ledActionStop() {}

@@ -2795,7 +2795,7 @@ target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
 target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
-foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error ordered_swap
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
                            ordered_legacy
                            qualified_display qualified_display_swap qualified_draw_removal
@@ -2917,8 +2917,31 @@ add_executable(od_esp32_touch_power_test esp32_touch_power_test.cpp fake_esp32/f
     od_log_test_stub.c)
 target_include_directories(od_esp32_touch_power_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_touch_power_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
 target_link_libraries(od_esp32_touch_power_test od_shared)
 add_test(NAME esp32_touch_power COMMAND od_esp32_touch_power_test)
+
+add_executable(od_esp32_usb_power_test esp32_usb_power_test.cpp
+    ../../targets/esp32-idf/src/usb_power.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_usb_power_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_usb_power_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
+add_test(NAME esp32_usb_power COMMAND od_esp32_usb_power_test)
+
+# Behind a USB-UART chip, and with the console on the chip's own USB port.
+foreach(port IN ITEMS uart usb_console)
+    add_executable(od_esp32_light_sleep_${port}_test esp32_light_sleep_test.cpp
+        ../../targets/esp32-idf/src/light_sleep.cpp)
+    target_include_directories(od_esp32_light_sleep_${port}_test PRIVATE fake_esp fake_esp32
+        ../../targets/esp32-idf/ble ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(od_esp32_light_sleep_${port}_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+        CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240)
+    add_test(NAME esp32_light_sleep_${port} COMMAND od_esp32_light_sleep_${port}_test)
+endforeach()
+target_compile_definitions(od_esp32_light_sleep_usb_console_test PRIVATE CONFIG_ESP_CONSOLE_USB_CDC=1)
 
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
@@ -2993,7 +3016,7 @@ foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTION
 endforeach()
 target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
     CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
-foreach(loop_test IN ITEMS light_sleep sleep_switched_off refresh host_at_expiry)
+foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry)
     add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
 endforeach()
 
