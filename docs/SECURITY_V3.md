@@ -918,12 +918,15 @@ secret must be added here, and to the protocol header's packet table, before it 
 
 | Packet | Field(s) | "Carries a secret" when |
 |---|---|---|
-| 0x26 WifiConfig | `password[32]` | any of the 32 bytes is non-zero |
+| 0x26 WifiConfig | `password[32]`, `password_ext[29]` | any byte of `password` is non-zero |
 | 0x27 SecurityConfig | `encryption_enabled`, `encryption_key[16]` | `encryption_enabled != 0` or any key byte is non-zero (§ 10.3) |
 | 0x2D FindMyConfig | `eik[32]`, `net_a_adv_key[28]`, `advertisement_key[20]` | any byte of any of the three is non-zero |
 
 The check covers **every** instance of the packet in the blob; singletons are not trusted to be
 single.
+
+`password_ext` holds bytes 33 to 61 of a WiFi password. It counts only behind a full `password`
+(whose last byte is not 0) and is stored as 0 otherwise, so on its own it is not a secret.
 
 Not secrets:
 - the SSID, `encryption_type`, `server_host` / `server_port` (an open network with an SSID and no
@@ -964,7 +967,7 @@ removes them, and the LEGACY_SECRETS flag is cleared at the next boot (§ 10.1).
 
 **Scrub procedure** (used by SEC_KEY UNCLAIM and factory-reset step R1b):
 1. One **atomic** config rewrite that:
-   - zeroes every 0x26 `password`;
+   - zeroes every 0x26 `password` and `password_ext`;
    - zeroes every 0x2D `eik`, `net_a_adv_key` and `advertisement_key`;
    - sets 0x27 to the UNCLAIMED form (`encryption_enabled` 0, key 0, `reserved[0]` 0, `flags`
      bit 1 SHOW_KEY_ON_SCREEN 0), keeping `session_timeout_seconds`, the other `flags` and

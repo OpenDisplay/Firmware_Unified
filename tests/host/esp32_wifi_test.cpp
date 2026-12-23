@@ -204,7 +204,7 @@ static void *heap_caps_calloc(size_t n, size_t size, uint32_t) { return calloc(n
 
 // ------------------------------------------------------------------------- the rest of it ---
 struct od_config globalConfig;
-char wifiSsid[33], wifiPassword[33];
+char wifiSsid[33], wifiPassword[62];
 uint8_t wifiEncryptionType, msd_payload[16];
 bool wifiConfigured, wifiConnected, wifiInitialized, wifiServerConnected;
 uint16_t wifiServerPort;
@@ -329,6 +329,16 @@ int main(void)
     lan_config_write("one");
     passes();
     CHECK(station == JOINED && listening && client && cleanups == 0u);
+
+    CASE("a password of 61 bytes reaches the station whole, and a new last byte replaces the link");
+    memset(wifiPassword, 'p', 61u);
+    start("one");
+    CHECK(strcmp((const char *)network.sta.password, wifiPassword) == 0 && network.sta.password[60] == 'p');
+    join();
+    wifiPassword[60] = 'q';
+    config_write("one");
+    CHECK(station == JOINING && network.sta.password[60] == 'q');
+    memset(wifiPassword, 0, sizeof wifiPassword);
 
     CASE("WiFi off stops the station and the LAN server, and it stays off");
     start("one");

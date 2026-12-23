@@ -413,7 +413,8 @@ BLOCKS: dict[int, Block] = {
             # scans server_host for an embedded 0x00 to tell a hostname from a raw IP
             Field("server_host", "str", 64),
             Field("server_port", "u16be", 2),
-            Field("reserved", "hex", 29),
+            # bytes 33-61 of a password that fills all 32 bytes above
+            Field("password_ext", "str", 29, needs_nul=False),
         ],
         160,
         1,
