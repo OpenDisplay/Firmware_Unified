@@ -9,11 +9,12 @@
  * needs a frame to say "not yet".
  *
  * WHY IT MUST EXCLUDE CONFIG WRITES WHILE ACTIVE. The producer turns the target's config scratch
- * into the read view (od_cfg_policy_read_view) and reads from there, and CONFIG_WRITE -> reload -> parse overwrites that same buffer. A write landing between
- * two chunks would splice two different configs into one read-back that still passes CRC. So while
- * a read is active, any config-mutating command and any second CONFIG_READ must be DEFERRED by the
- * dispatcher BEFORE decrypt and before reservation -- deferring after decrypt would advance the
- * replay window for a frame that is then re-dispatched.
+ * into the read view (od_cfg_policy_read_view) and reads from there, and CONFIG_WRITE -> reload ->
+ * parse overwrites that same buffer. A write landing between two chunks would splice two different
+ * configs into one read-back that still passes CRC. So while a read is active, any config-mutating
+ * command and any second CONFIG_READ must be DEFERRED by the dispatcher BEFORE decrypt and before
+ * reservation -- deferring after decrypt would advance the replay window for a frame that is then
+ * re-dispatched.
  *
  * Cancelling a partly-sent read is also not free: the host was told a chunk count in chunk 0 and
  * would wait forever for the rest. Only od_core_reset() or the death of the tag cancels one.
@@ -39,8 +40,8 @@ extern "C" {
  *
  * `blob` belongs to the producer until it completes: it is changed into the read view, and wiped at
  * the end, because an owner's view holds K_dev. Nobody else may write to it until then -- that is
- * what the dispatcher's DEFERRED rule guarantees. A NULL blob means "load failed" and emits the 4-byte
- * error frame, which is a completed read, not a pending one.
+ * what the dispatcher's DEFERRED rule guarantees. A NULL blob means "load failed" and emits the
+ * 4-byte error frame, which is a completed read, not a pending one.
  *
  * Returns the od_reply status of the first frame. Starting a read while one is active is
  * OD_TXQ_INVARIANT: the dispatcher is supposed to have deferred it. */
