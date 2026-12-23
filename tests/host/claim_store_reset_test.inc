@@ -177,19 +177,26 @@ static void test_store_reset_failures(void)
     }
 }
 
+enum { INTACT, FLIPPED_BIT, TOO_SHORT, TOO_LONG, DAMAGES };
+
+static void damage_settings(unsigned damage)
+{
+    if (damage == FLIPPED_BIT) {
+        g_st.rec[OD_CONFIG_STORE_HEADER_SIZE + 40u] ^= 1u;
+    } else if (damage == TOO_SHORT) {
+        g_st.rec_len = OD_CONFIG_STORE_HEADER_SIZE - 1u;
+    } else if (damage == TOO_LONG) {
+        g_st.rec[13] = 0x20u;   /* its length field says 8 kB */
+    }
+    g_check_stores = damage == INTACT;     /* a damaged record goes before the stores */
+}
+
 static void test_store_reset_damaged_settings(void)
 {
     CASE("five power cycles reset a claimed display whose settings record is damaged");
-    for (unsigned damage = 0; damage < 3u; ++damage) {
+    for (unsigned damage = FLIPPED_BIT; damage < DAMAGES; ++damage) {
         setup_store_reset();
-        g_check_stores = false;     /* the record goes before the stores */
-        if (damage == 0u) {
-            g_st.rec[OD_CONFIG_STORE_HEADER_SIZE + 40u] ^= 1u;
-        } else if (damage == 1u) {
-            g_st.rec_len = OD_CONFIG_STORE_HEADER_SIZE - 1u;
-        } else {
-            g_st.rec[13] = 0x20u;   /* its length field says 8 kB */
-        }
+        damage_settings(damage);
         for (unsigned i = 0; i < 5u; ++i) cycle(3000u);
         CHECK(g_reboots == 1u);
         check_reset_complete();
@@ -209,13 +216,14 @@ static void test_store_reset_damaged_settings(void)
     require_stores_erased();
 }
 
-static void test_store_reset_cuts(void)
+static void test_store_reset_cuts(unsigned damage)
 {
     CASE("a cut anywhere resumes until every fixed store is erased and the reset finishes");
     int total = 0;
-    bool repeated = false;
+    bool repeated = false, key_without_record = false;
     for (int limit = -1; limit < total || limit < 0; ++limit) {
         setup_store_reset();
+        damage_settings(damage);
         g_cut_at = limit;
         (void)od_fr_start();
         if (limit < 0) {
@@ -232,15 +240,17 @@ static void test_store_reset_cuts(void)
         pinned = -1;
         const bool pending = od_fr_pending(NULL);
         const unsigned before = opens[0];
+        key_without_record |= !g_st.rec_present && g_st.sec[OD_HAL_SECRET_KEY].present;
         for (unsigned b = 0; b < 4u; ++b) {
             if (od_fr_resume() != OD_FR_REBOOT || !od_fr_pending(NULL)) break;
         }
         if (!pending) continue;
         check_reset_complete();
+        g_check_stores = true;
         require_stores_erased();
         repeated |= before != 0u && opens[0] > before;
     }
-    CHECK(repeated);
+    CHECK(repeated && key_without_record == (damage != INTACT));
 }
 
 static void test_owner_publication_cuts(void)
@@ -309,7 +319,7 @@ static void run_store_reset_tests(void)
     test_store_reset_fixed_only();
     test_store_reset_failures();
     test_store_reset_damaged_settings();
-    test_store_reset_cuts();
+    for (unsigned damage = INTACT; damage < DAMAGES; ++damage) test_store_reset_cuts(damage);
     test_owner_publication_cuts();
     printf("claim_store_reset: %u checks, %u failures\n", g_checks, g_failures);
 }
