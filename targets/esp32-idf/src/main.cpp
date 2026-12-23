@@ -339,8 +339,9 @@ void setup() {
     }
     if (is_deep_sleep_wake) { od_log_info("[wake] << ble_begin"); od_log_flush(); }
     #ifdef OPENDISPLAY_HAS_WIFI
-    if (!is_deep_sleep_wake) {
-        initWiFi(false);  // wake: WiFi stays deferred to fullSetupAfterConnection()
+    // A wake stays short and leaves WiFi to fullSetupAfterConnection(), unless no deep sleep follows it.
+    if (!is_deep_sleep_wake || globalConfig.power_option.deep_sleep_time_seconds == 0) {
+        initWiFi(false);
     }
     #endif
     updatemsdata();

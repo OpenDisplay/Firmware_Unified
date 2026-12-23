@@ -75,6 +75,7 @@ Admission admission = Admission::None;
 LinkId client = {};
 bool connectEvent;
 uint32_t now = setupMs;
+uint16_t cycleSeconds = regularSleepSeconds;
 bool lowVoltage;
 unsigned batterySamples;
 int pendingSlot = -1;
@@ -332,6 +333,18 @@ void testOneOffSleep()
     CHECK(slept && wakeTimerUs == 90000000ull);
 }
 
+#ifdef OPENDISPLAY_HAS_WIFI
+unsigned wifiStarts;
+
+// After a one-off deep sleep the display stays on, so WiFi has to come back without a Bluetooth client.
+void testWifiAtTimerWake(uint16_t cycle, unsigned starts)
+{
+    cycleSeconds = cycle;
+    setup();
+    CHECK(woke_from_deep_sleep && wifiStarts == starts);
+}
+#endif
+
 #if OD_LIGHT_SLEEP
 bool usbPower, bluetoothHung;
 uint32_t waited;
@@ -389,6 +402,10 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "one_off_sleep") == 0) testOneOffSleep();
 #if OD_LIGHT_SLEEP
     else if (std::strcmp(argv[1], "light_sleep") == 0) testLightSleep();
+#endif
+#ifdef OPENDISPLAY_HAS_WIFI
+    else if (std::strcmp(argv[1], "wifi_after_one_off_sleep") == 0) testWifiAtTimerWake(0u, 1u);
+    else if (std::strcmp(argv[1], "wifi_in_sleep_cycle") == 0) testWifiAtTimerWake(regularSleepSeconds, 0u);
 #endif
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
@@ -488,7 +505,7 @@ void full_config_init()
 {
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
-    globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
+    globalConfig.power_option.deep_sleep_time_seconds = cycleSeconds;
     globalConfig.power_option.sleep_timeout_ms = wakeWindowMs;
     od_action_reload(now);
 }
@@ -555,6 +572,19 @@ esp_err_t gpio_hold_dis(gpio_num_t) { std::abort(); }
 esp_err_t gpio_hold_en(gpio_num_t) { std::abort(); }
 void gpio_deep_sleep_hold_en() { std::abort(); }
 void od_hal_gpio_config_output(uint8_t, bool) { std::abort(); }
+#endif
+
+#ifdef OPENDISPLAY_HAS_WIFI
+void initWiFi(bool) { ++wifiStarts; }
+void od_tls_reserve_records() {}
+void odLanReserveRxBuffer() {}
+bool wifiLanClientConnected() { return false; }
+void wifiLanReapClosedSession() {}
+void handleWiFiServer() {}
+bool wifiLinkIsUp() { std::abort(); }
+void disconnectWiFiServer() { std::abort(); }
+void wifiLocalIpStr(char *, size_t) { std::abort(); }
+void restartWiFiLanAfterReconnect() { std::abort(); }
 #endif
 
 // Services outside the wake path are inert for this fixture.
