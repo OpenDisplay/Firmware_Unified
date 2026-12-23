@@ -1,0 +1,15 @@
+index: 58
+name: SOLUM EL029F3WRA 2.9" FPC-5704 Rev.B B/W/R (168×384)
+connector_pins:
+  - 2302
+drive:
+  profile: solum-el029f3wra-bwr.json
+display:
+  pixel_width: 168
+  pixel_height: 384
+  active_width_mm: 0
+  active_height_mm: 0
+  partial_update_support: 0
+  color_scheme: 1
+  full_update_mC: 0
+  rotation: 0
