@@ -118,10 +118,11 @@ int main()
     globalConfig.system_config.sleep_hold_pins[0] = GPIO_NUM_MAX;
     globalConfig.system_config.sleep_hold_pins[1] = 64;
     globalConfig.system_config.sleep_hold_pins[2] = 254;
+    globalConfig.system_config.sleep_hold_pins[3] = 30;  // flash clock
     sleepHoldBoot();
     sleepHoldForSleep();
     if (sd_hold_calls != 5 || fake_esp32_gpio_calls != 0) {
-        std::fprintf(stderr, "out-of-range hold list: expected one SD hold step and no generic holds\n");
+        std::fprintf(stderr, "unusable hold list: expected one SD hold step and no generic holds\n");
         return 1;
     }
     return 0;

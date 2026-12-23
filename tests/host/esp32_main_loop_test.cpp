@@ -77,7 +77,6 @@ Admission admission = Admission::None;
 LinkId client = {};
 bool connectEvent;
 uint32_t now = setupMs;
-uint16_t cycleSeconds = regularSleepSeconds;
 bool lowVoltage;
 unsigned batterySamples;
 int pendingSlot = -1;
@@ -94,6 +93,7 @@ bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
 unsigned advertisingSteps;  // stack calls a new payload still needs
+bool advertising = true;
 unsigned sessionAborts;
 bool bootScreenSkipped;
 od_ble_adv_pace_t pace;
@@ -219,7 +219,7 @@ void testAdvertiseBeforeDraw()
 {
     startTimerWake();
     expireWindow();
-    advertisingSteps = 3u;  // stop, program, start
+    advertisingSteps = 5u;  // stop, program, a refused start, then program and start again
     loop();
     CHECK(refreshes == 1u);
 }
@@ -321,32 +321,15 @@ void testHostAdmission(Admission timing, unsigned expectedRefreshes)
     CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
 }
 
-void testOneOffSleep()
+// Deep sleep switched off in the config: no request brings it, not even one with a length of its own.
+void testSleepSwitchedOff()
 {
     setup();
     globalConfig.power_option.deep_sleep_time_seconds = 0u;
     enterDeepSleep(true, 0u);
+    enterDeepSleep(true, 90u);
     CHECK(wakeTimerUs == 0u);
-    bool slept = false;
-    try {
-        enterDeepSleep(true, 90u);
-    } catch (const DeepSleep &) {
-        slept = true;
-    }
-    CHECK(slept && wakeTimerUs == 90000000ull);
 }
-
-#ifdef OPENDISPLAY_HAS_WIFI
-unsigned wifiStarts;
-
-// After a one-off deep sleep the display stays on, so WiFi has to come back without a Bluetooth client.
-void testWifiAtTimerWake(uint16_t cycle, unsigned starts)
-{
-    cycleSeconds = cycle;
-    setup();
-    CHECK(woke_from_deep_sleep && wifiStarts == starts);
-}
-#endif
 
 #if OD_LIGHT_SLEEP
 bool usbPower, bluetoothHung;
@@ -371,6 +354,10 @@ void testLightSleep()
     woke_from_deep_sleep = advertising_timeout_active = false;
     loop();
     CHECK(pace == OD_BLE_ADV_NORMAL && waited == 20000u);
+    advertising = false;      // the radio refused the start
+    loop();
+    CHECK(waited == 1000u);
+    advertising = true;
 
     now += wakeWindowMs;
     loop();
@@ -424,14 +411,10 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
-    else if (std::strcmp(argv[1], "one_off_sleep") == 0) testOneOffSleep();
+    else if (std::strcmp(argv[1], "sleep_switched_off") == 0) testSleepSwitchedOff();
 #if OD_LIGHT_SLEEP
     else if (std::strcmp(argv[1], "light_sleep") == 0) testLightSleep();
     else if (std::strcmp(argv[1], "touch_after_deep_sleep") == 0) testTouchAfterDeepSleep();
-#endif
-#ifdef OPENDISPLAY_HAS_WIFI
-    else if (std::strcmp(argv[1], "wifi_after_one_off_sleep") == 0) testWifiAtTimerWake(0u, 1u);
-    else if (std::strcmp(argv[1], "wifi_in_sleep_cycle") == 0) testWifiAtTimerWake(regularSleepSeconds, 0u);
 #endif
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
@@ -531,7 +514,7 @@ void full_config_init()
 {
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
-    globalConfig.power_option.deep_sleep_time_seconds = cycleSeconds;
+    globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
     globalConfig.power_option.sleep_timeout_ms = wakeWindowMs;
     od_action_reload(now);
 }
@@ -599,19 +582,6 @@ esp_err_t gpio_hold_dis(gpio_num_t) { std::abort(); }
 esp_err_t gpio_hold_en(gpio_num_t) { std::abort(); }
 void gpio_deep_sleep_hold_en() { std::abort(); }
 void od_hal_gpio_config_output(uint8_t, bool) { std::abort(); }
-#endif
-
-#ifdef OPENDISPLAY_HAS_WIFI
-void initWiFi(bool) { ++wifiStarts; }
-void od_tls_reserve_records() {}
-void odLanReserveRxBuffer() {}
-bool wifiLanClientConnected() { return false; }
-void wifiLanReapClosedSession() {}
-void handleWiFiServer() {}
-bool wifiLinkIsUp() { std::abort(); }
-void disconnectWiFiServer() { std::abort(); }
-void wifiLocalIpStr(char *, size_t) { std::abort(); }
-void restartWiFiLanAfterReconnect() { std::abort(); }
 #endif
 
 // Services outside the wake path are inert for this fixture.
@@ -693,6 +663,7 @@ bool od_ble_service_advertising(bool allowed)
     --advertisingSteps;
     return true;
 }
+bool od_ble_advertising_active() { return advertising; }
 void od_ble_set_adv_pace(od_ble_adv_pace_t value) { pace = value; }
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }

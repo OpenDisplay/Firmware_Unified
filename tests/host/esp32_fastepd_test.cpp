@@ -20,10 +20,13 @@
 #include "fake_fastepd.h"
 #include "od_controller_esp.h"
 #include "od_sensor_sht40.h"
+#include "od_slideshow.h"
 #include "structs.h"
 
+#include <FastEPD.h>
 #include <stdio.h>
 #include <string.h>
+#include "fastepd_backup.inc"
 
 struct od_config globalConfig;
 static struct od_controller_desc g_desc;
@@ -32,6 +35,9 @@ const struct od_controller_desc *od_controller_esp(void) { return &g_desc; }
 bool od_sensor_sht40_read_temp_c(const struct od_config *, int *) { return false; }
 void initOrRestoreWireForOpenDisplay(void) {}
 bool fastepd_driver_used(void) { return true; }
+/* The slideshow believes that its picture is on the panel. */
+static bool slot_on_panel;
+void od_slideshow_note_refresh(bool from_slot, uint8_t, uint32_t) { slot_on_panel = from_slot; }
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -178,6 +184,30 @@ static void test_unknown_parallel_panel(void)
     }
 }
 
+/* The library keeps the previous picture in the second half of the frame buffer. Copying the
+ * picture there must end with the buffer: what follows belongs to another allocation. */
+static void test_backup_stays_in_buffer(void)
+{
+    enum { FRAME = 960 * 540 / 2 };
+    static const uint8_t kModes[] = { BB_MODE_1BPP, BB_MODE_2BPP };
+    static uint8_t mem[2 * FRAME];
+
+    for (uint8_t mode : kModes) {
+        FASTEPDSTATE st = {};
+        st.mode = mode;
+        st.native_width = 960;
+        st.native_height = 540;
+        st.pCurrent = mem;
+        st.pPrevious = &mem[FRAME / 2];
+        memset(mem, 0xA5, sizeof mem);
+        memset(mem, 0, FRAME);
+        memset(mem, 0x5A, FRAME / 2);
+        bbepBackupPlane(&st);
+        CHECK(!memcmp(st.pPrevious, mem, 960 * 540 / (mode == BB_MODE_1BPP ? 8 : 4)));
+        CHECK(mem[FRAME] == 0xA5 && !memcmp(&mem[FRAME], &mem[FRAME + 1], FRAME - 1));
+    }
+}
+
 static void test_rejected_rows()
 {
     config(OD_CTRL_PARALLEL_M5PAPERS3, 960u, 540u, false);
@@ -286,11 +316,12 @@ static void test_claim_jobs()
     bool ok;
     uint64_t at;
     CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, 1));
-    rail_fail = true;
+    rail_fail = slot_on_panel = true;
     CHECK(!od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
-    CHECK(!rail && !suspended);
+    CHECK(!rail && !suspended && slot_on_panel);
     rail_fail = false;
     CHECK(od_claim_app_panel_start(9, OD_BC_CODE, 123456, until));
+    CHECK(!slot_on_panel);
     CHECK(!od_claim_app_panel_drain(9, OD_BC_CODE, true));
     CHECK(!od_claim_app_panel_start(9, OD_BC_RESTORE, 0, until));
     worker(nullptr);
@@ -526,6 +557,7 @@ int main(void)
     test_native_size_works();
     test_panel_changes_with_buffer();
     test_unknown_parallel_panel();
+    test_backup_stays_in_buffer();
     test_rejected_rows();
     test_claim_jobs();
     test_setup();

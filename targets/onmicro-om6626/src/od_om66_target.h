@@ -74,9 +74,19 @@ int od_om66_buzzer_activate(const uint8_t *payload, uint16_t payload_len);
 void od_om66_buzzer_service(void);
 bool od_om66_buzzer_running(void);
 
+/* od_om66_led.c */
+void od_om66_led_init(void);
+/* CMD_LED_ACTIVATE and CMD_LED_STOP: 0 accepted, else the error byte of the NACK. */
+int od_om66_led_activate(uint8_t instance, const uint8_t *pattern, uint16_t len);
+int od_om66_led_stop(uint8_t instance, bool instance_given);
+/* Advance the pattern; cheap when idle. From the loop and the panel bus's waits. */
+void od_om66_led_service(void);
+
 /* od_om66_display.c */
 /* Drive a config pin as a push-pull output; a pin the board may not drive is ignored. */
 void od_om66_pin_output(uint8_t pin, bool high);
+/* Set the level of a pin that is an output already. */
+void od_om66_pin_level(uint8_t pin, bool high);
 void od_om66_display_init(void);
 void od_om66_display_request_boot(void);
 void od_om66_display_service(void);

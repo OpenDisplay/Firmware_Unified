@@ -547,7 +547,8 @@ The required boot-time connection-TX-report enable follows the same recovery rul
 enters AppLoader. Runtime report errors remain fail-closed for the affected DIRECT END operation.
 The Silabs BLE event layer is the sole owner of post-disconnect advertising restart; the outer SDK
 event callback only forwards the close event. A restart API error enters AppLoader instead of an
-`app_assert` loop.
+`app_assert` loop, except the refusal while a link that is just opening holds the only connection
+slot: the close of that link restarts advertising.
 
 ## One execution model: run-to-completion, for threaded and single-threaded alike
 

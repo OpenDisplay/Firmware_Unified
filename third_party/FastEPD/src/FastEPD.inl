@@ -3617,7 +3617,9 @@ int bbepPartialUpdate(FASTEPDSTATE *pState, bool bKeepOn, int iStartLine, int iE
 void bbepBackupPlane(FASTEPDSTATE *pState)
 {
     if (pState->mode == BB_MODE_4BPP) return; // not applicable to 4-bpp mode
-    int iSize = (pState->native_width/2) * pState->native_height;
+    /* OD-PATCH: native_width/4, not /2. pPrevious is the second half of a buffer of native_width/2
+     * bytes per line, so a copy of that size would run past its end. */
+    int iSize = (pState->native_width/4) * pState->native_height;
     if (!pState->pPrevious || !pState->pCurrent) return;
     memcpy(pState->pPrevious, pState->pCurrent, iSize);
     pState->prev_mode = pState->mode; // indicate both buffers are the same bpp mode

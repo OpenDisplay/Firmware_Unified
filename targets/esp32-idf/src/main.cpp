@@ -339,9 +339,8 @@ void setup() {
     }
     if (is_deep_sleep_wake) { od_log_info("[wake] << ble_begin"); od_log_flush(); }
     #ifdef OPENDISPLAY_HAS_WIFI
-    // A wake stays short and leaves WiFi to fullSetupAfterConnection(), unless no deep sleep follows it.
-    if (!is_deep_sleep_wake || globalConfig.power_option.deep_sleep_time_seconds == 0) {
-        initWiFi(false);
+    if (!is_deep_sleep_wake) {
+        initWiFi(false);  // wake: WiFi stays deferred to fullSetupAfterConnection()
     }
     #endif
     updatemsdata();
@@ -994,8 +993,9 @@ static od_ble_adv_pace_t advPace() {
 // Wait for `ms` at most, asleep between adverts where the device can do that.
 static void idleWait(uint32_t ms, uint32_t awakeMs) {
     const uint32_t now = od_hal_uptime_ms();
-    // The loop's periodic work: watchdog, battery, MSD; od_claim_mode_tick() has a window right after boot.
-    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u ? 1000u : 20000u;
+    // The loop's periodic work: watchdog, battery, MSD. More often right after boot, for the window of
+    // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active() ? 1000u : 20000u;
     const uint32_t action = od_action_next_delay(now);
     if (ms > pass) ms = pass;
     if (ms > action) ms = action;
@@ -1130,11 +1130,12 @@ void loop() {
     // ble_gap_adv_start(), so a policy branch that returns early must not be able to skip it.
     // Policy belongs in the argument -- while a refresh runs a NEW start waits, but a running
     // advertisement is never withdrawn for one.
-    // A new payload takes three steps (stop, program, start). All of them run here: a draw below
-    // blocks this task, and the press that asked for it has to be on the air by then.
+    // A new payload takes three steps (stop, program, start), and two more if the radio refuses one.
+    // All of them run here: a draw below blocks this task, and the press that asked for it has to be
+    // on the air by then.
     usbPowerPoll();
     od_ble_set_adv_pace(advPace());
-    for (unsigned step = 0; step < 3u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
+    for (unsigned step = 0; step < 5u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
     if (!s_claim_reservation && !od_claim_mode_active()) {
         WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields
@@ -1371,7 +1372,9 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
         return SleepRefusal::Policy;
     }
     const bool lowBattery = lowBatterySleepPending();
-    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && overrideSleepSeconds == 0 && !lowBattery) {
+    // Without a cycle in the config only the device itself may sleep: on a low battery, or to get
+    // Bluetooth back.
+    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !lowBattery && !lightSleepBluetoothHung()) {
         od_log_debug("Skipping deep sleep - deep_sleep_time_seconds is 0");
         return SleepRefusal::Policy;
     }

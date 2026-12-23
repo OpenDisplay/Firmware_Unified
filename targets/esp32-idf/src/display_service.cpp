@@ -1,6 +1,7 @@
 #include "od_action.h"
 #include "od_claim_mode.h"
 #include "display_service.h"
+#include "device_control.h"
 #include "od_cmd_reply.h"
 
 #include <algorithm>
@@ -414,7 +415,7 @@ void initio(){
                 if (led->led_3_b != 0xFF) {
                     od_hal_gpio_config_output(led->led_3_b, invertBlue);
                 }
-                if (led->led_4 != 0xFF) {
+                if (fourthLedPin(led) != 0xFF) {
                     od_hal_gpio_config_output(led->led_4, invertLed4);
                 }
         }

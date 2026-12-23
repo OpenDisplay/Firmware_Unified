@@ -381,7 +381,7 @@ bool od_epd_esp_open(const struct DisplayConfig *d)
     const uint8_t pins[] = {d->clk_pin, d->data_pin};
     for (uint8_t pin : pins) {
         if (pin != PIN_UNUSED && !od_esp_gpio_in_range(pin)) {
-            od_log_warn("panel: GPIO %u out of range", (unsigned)pin);
+            od_log_warn("panel: GPIO %u not usable", (unsigned)pin);
             return false;
         }
     }

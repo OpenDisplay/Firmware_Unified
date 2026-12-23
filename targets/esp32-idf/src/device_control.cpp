@@ -415,14 +415,14 @@ static void ledButtonPressAlert(void) {
         const struct LedConfig* cand = &globalConfig.leds[i];
         if ((cand->led_flags & OD_LED_FLAG_BUTTON_PRESS) == 0u) continue;
         if (cand->led_1_r == 0xFF && cand->led_2_g == 0xFF &&
-            cand->led_3_b == 0xFF && cand->led_4 == 0xFF) continue;
+            cand->led_3_b == 0xFF && fourthLedPin(cand) == 0xFF) continue;
         led = cand;
         break;
     }
     if (led == nullptr) {
         return;
     }
-    const uint8_t pins[4] = {led->led_1_r, led->led_2_g, led->led_3_b, led->led_4};
+    const uint8_t pins[4] = {led->led_1_r, led->led_2_g, led->led_3_b, fourthLedPin(led)};
     const uint8_t inv[4] = {OD_LED_FLAG_LED1_INVERT, OD_LED_FLAG_LED2_INVERT,
                             OD_LED_FLAG_LED3_INVERT, OD_LED_FLAG_LED4_INVERT};
     for (int c = 0; c < 4; c++) {
@@ -851,9 +851,7 @@ od_cmd_result_t handleDeepSleepCommand(const od_cmd_ctx_t *ctx, const uint8_t* p
         od_log_warn("Device not battery powered - 0x%04X rejected", CMD_DEEP_SLEEP);
         return deepSleepNack(ctx, OD_ERR_DEEP_SLEEP_NOT_BATTERY);
     }
-    // The short form with a length asks for one sleep and needs no cycle from the config.
-    const bool oneShot = !req.extended && req.first_s != 0u;
-    if (globalConfig.power_option.deep_sleep_time_seconds == 0 && !oneShot) {
+    if (globalConfig.power_option.deep_sleep_time_seconds == 0) {
         od_log_warn("Deep sleep disabled in config - 0x%04X rejected", CMD_DEEP_SLEEP);
         return deepSleepNack(ctx, OD_ERR_DEEP_SLEEP_DISABLED);
     }

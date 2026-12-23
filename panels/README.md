@@ -26,6 +26,9 @@ panels/
                             gray16_<ic>_<unit>.json: i1Pro reads of a native 16-gray panel. Not a
                             0xB0 source (its 4-bit codes do not fit 0xB0's 2/3-bit fields): the
                             host's measured palette for (panel_ic_type, scheme) is built from it
+                            spectra6_<ic>_<panel or unit>.json: i1Pro reads of the six Spectra 6
+                            inks, not a 0xB0 source either: the hosts' measured palettes are built
+                            from them. 0x0042 has two, the 7.09in and the 13.3in share the id
                             Lab is CIELAB D50, media-relative (paper white = L* 100).
                             `absolute_white_d50` (fleet: the unit's white `lab`) is that paper
                             white's absolute Lab; the generators append it to the 0xB0 (structs
