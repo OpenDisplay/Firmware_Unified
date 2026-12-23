@@ -1932,7 +1932,25 @@ if(Python3_FOUND)
         ../../targets/efr32bg22-slc/od_inflate_app.c
         ../../targets/efr32bg22-slc/opendisplay_pipe.c
         ../../targets/efr32bg22-slc/od_hal_radio.c)
+    # The connection limit is part of the event layer, which needs the vendor stack. Take it alone.
+    set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+    file(READ ${silabs_ble} silabs_ble_source)
+    string(REGEX MATCH "#define OD_MAX_CONNECTION_MS[^\n]*\n" limit_ms "${silabs_ble_source}")
+    string(REGEX MATCH "\nvoid opendisplay_ble_stamp_activity[(]void[)]\n[{]\n(  [^\n]*\n)*[}]\n"
+        limit_restart "${silabs_ble_source}")
+    string(REGEX MATCH "\n  if [(]g_connection != 0xFFu\n(    [^\n]*\n)*  [}]\n"
+        limit_check "${silabs_ble_source}")
+    if(NOT limit_ms OR NOT limit_restart OR NOT limit_check)
+        message(FATAL_ERROR "silabs_fault could not extract the connection limit from ${silabs_ble}")
+    endif()
+    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_connection_limit.inc CONTENT
+"${limit_ms}${limit_restart}
+static void connection_limit(uint32_t now_ms)
+{${limit_check}}
+")
     add_executable(od_silabs_fault_test silabs_fault_test.c ${silabs_transport_sources})
+    target_include_directories(od_silabs_fault_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
     foreach(target od_silabs_claim_test od_silabs_recovery_test)
         add_executable(${target} silabs_claim_test.c ${silabs_transport_sources}
             session_fake.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c

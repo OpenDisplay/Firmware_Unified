@@ -68,6 +68,7 @@ void od_claim_app_reserve(const struct od_bc_controller *c) { reservation = c; }
 bool od_claim_app_reserved(const struct od_bc_controller *c) { return c == reservation; }
 bool opendisplay_ble_claim_reserved(void) { return reservation != NULL; }
 void od_claim_app_rebase(uint32_t id, uint64_t released) { (void)id; (void)released; }
+void opendisplay_ble_stamp_activity(void) { }
 void od_claim_app_panel_snapshot(struct od_bc_snapshot *s)
 {
     s->busy = busy;

@@ -172,7 +172,7 @@ static uint8_t fw_patch_from_build_version(void)
 #define PRESS_COUNT_MASK           0x0Fu
 #define PRESS_COUNT_SHIFT          3u
 #define BUTTON_STATE_SHIFT         7u
-#define OD_MAX_CONNECTION_MS       300000u
+#define OD_MAX_CONNECTION_MS       300000u   /* without an accepted command */
 
 /* OD_TNB132M_BOOT_PROBE=1 (e.g. -DOD_TNB132M_BOOT_PROBE=1): read the phone-visible
  * NDEF via TNB132M at boot and log it over RTT. Type-3 AI lives at I2C 0x48 sub=0;
@@ -2332,6 +2332,11 @@ void opendisplay_ble_schedule_dfu(void)
 void opendisplay_ble_schedule_deep_sleep(void)
 {
   s_pending_deep_sleep = true;
+}
+
+void opendisplay_ble_stamp_activity(void)
+{
+  s_connection_open_ms = od_hal_uptime_ms();
 }
 
 void opendisplay_ble_process(void)
