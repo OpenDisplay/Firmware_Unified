@@ -1203,7 +1203,9 @@ static void lanArmRssiThreshold(void) {
 // The scan returns to the channel of the link between two others, so the link stays up.
 static void lanLookForStrongerAp(void) {
     s_roamLookS = rtcSeconds();
-    s_roamLookDbm = (int8_t)s_lastRssiLowDbm;   // the driver's average, always below the threshold
+    // The driver's average, below the threshold. It can be old, if a client was connected since.
+    const int now = (int)odWifiRssi();
+    s_roamLookDbm = (int8_t)(now > OD_LAN_ROAM_RSSI_THRESHOLD ? now : s_lastRssiLowDbm);
     wifi_scan_config_t scan = {};
     scan.ssid = (uint8_t*)wifiSsid;
     scan.show_hidden = true;
