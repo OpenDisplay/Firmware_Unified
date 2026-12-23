@@ -21,7 +21,8 @@ struct od_config globalConfig;
 uint8_t dynamicreturndata[11];
 
 static uint32_t now;
-static bool canSleep, usbPower, silent;
+static bool canSleep, usbPower, silent, finger;
+static uint8_t published;   // the first byte of the touch in the adverts
 static int level[GPIO_NUM_MAX];
 static bool asleep;         // by command, while INT stays low
 static unsigned traffic;    // I2C transactions that reached the chip
@@ -51,7 +52,7 @@ int od_hal_i2c_write(uint8_t bus, uint8_t address, const uint8_t *data, uint16_t
 int od_hal_i2c_read(uint8_t bus, uint8_t address, uint8_t *data, uint16_t len)
 {
     if (!answers(bus, address)) return OD_HAL_I2C_ENODEV;
-    std::memset(data, 0, len);
+    std::memset(data, finger ? 0x81 : 0, len);
     if (len >= 4u) std::memcpy(data, "911", 4);
     return OD_HAL_I2C_OK;
 }
@@ -77,7 +78,7 @@ bool initOrRestoreWireForBus(uint8_t bus) { return bus == 0u; }
 void invalidateOpenDisplayWire(void) {}
 bool transferActive(void) { return false; }
 void WakeActions::noteInput() {}
-void updatemsdata() {}
+void updatemsdata() { published = dynamicreturndata[1]; }
 void od_adv_app_boost(void) {}
 uint32_t od_hal_uptime_ms() { return now; }
 void od_hal_delay_ms(uint32_t ms) { now += ms; }
@@ -140,6 +141,16 @@ static void testOnBattery()
     touchSuspendForEpdRefresh();
     assert(!polledDuring(5000));
     touchResumeAfterEpdRefresh();
+    assert(on());
+
+    finger = true;                      // still down when USB goes: 1 contact, then 6, a release
+    assert(on() && (published & 0x0Fu) == 1u);
+    usbPower = false;
+    processTouchInput();
+    assert(off() && (published & 0x0Fu) == 6u);
+    finger = false;
+    usbPower = true;
+    processTouchInput();
     assert(on());
 
     silent = true;                      // one that takes no command is held in reset

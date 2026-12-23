@@ -70,6 +70,10 @@ uint32_t od_touch_gt911_service(const struct od_config *cfg, uint32_t now_ms, ui
  * and RST wakes it. Suspend first, or the next service() polls a part that no longer answers. */
 bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index);
 
+/* Publish the release of a finger that is still down. Call it before touch is switched off: the
+ * part reports no release after that. */
+void od_touch_gt911_release(const struct od_config *cfg);
+
 /* Suspend polling across a panel refresh, which contends for the bus. Nestable: the matching
  * resume() count must be reached before any controller is touched again. */
 void od_touch_gt911_suspend(void);

@@ -213,6 +213,7 @@ static void touch_set_off(bool off)
     s_off = off;
     od_log_info("Touch: %s", off ? "off on battery" : "on");
     if (off) {
+        od_touch_gt911_release(&globalConfig);
         od_touch_gt911_suspend();
         touch_all_off(false);
     } else {
