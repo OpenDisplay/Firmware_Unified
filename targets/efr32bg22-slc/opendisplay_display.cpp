@@ -1530,6 +1530,7 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
     claim.job = job;
     claim.code = code;
     displayed_etag_forget();
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     od_claim_app_screen_lock(true);
     if (display_power_switch(true)) claim.ready_at = od_claim_app_now_ms() + OD_PANEL_RAIL_SETTLE_MS;
     return claim.epd;

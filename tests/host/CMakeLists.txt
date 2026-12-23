@@ -2936,7 +2936,8 @@ target_include_directories(od_esp32_fastepd_test PRIVATE
     ../../shared/core
     ../../shared/hal
     ../../shared/protocol)
-target_compile_definitions(od_esp32_fastepd_test PRIVATE OPENDISPLAY_FASTEPD=1)
+target_compile_definitions(od_esp32_fastepd_test PRIVATE OPENDISPLAY_FASTEPD=1
+    OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1 OD_CAP_SLIDESHOW=1)
 target_compile_options(od_esp32_fastepd_test PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 add_test(NAME esp32_fastepd COMMAND od_esp32_fastepd_test)

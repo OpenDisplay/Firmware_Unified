@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "od_boot_screen.h"
 #include "od_controller_esp.h"
+#include "od_slideshow.h"
 #include "structs.h"
 
 extern struct od_config globalConfig;
@@ -132,6 +133,9 @@ bool od_claim_app_panel_start(uint64_t gen, od_bc_panel_job next, uint32_t code,
 #endif
     if (!displayRailAcquire()) return false;
     od_xfer_app_set_displayed_etag(0u);
+#if OD_CAP_SLIDESHOW
+    od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
+#endif
     touchSuspendForEpdRefresh();
     job = next;
     generation = gen;
