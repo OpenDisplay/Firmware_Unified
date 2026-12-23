@@ -789,7 +789,7 @@ void od_ble_set_adv_pace(od_ble_adv_pace_t pace)
     s_adv_pace = pace;
 }
 
-bool od_ble_advertising_boosted(void)
+bool od_ble_advertising_fast(void)
 {
     return s_adv_started_min == OD_ADV_BOOST_ITVL_MIN && s_adv.active;
 }

@@ -253,7 +253,7 @@ bool lightSleepWait(uint32_t maxMs)
     const bool possible = lightSleepPossible() && !usbPowerPresent();
     btMaySleep(possible);
     if (maxMs == 0u || !possible || s_linkUp || epdSessionIsWarm() || od_claim_app_hold_blank() ||
-        od_ble_advertising_boosted() || !begin()) {
+        od_ble_advertising_fast() || !begin()) {
         lightSleepEnd();
         return false;
     }

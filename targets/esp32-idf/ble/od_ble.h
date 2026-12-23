@@ -137,7 +137,7 @@ typedef enum {
 void od_ble_set_adv_pace(od_ble_adv_pace_t pace);
 
 /* True while the fast adverts after a button event are on air. Loop task only. */
-bool od_ble_advertising_boosted(void);
+bool od_ble_advertising_fast(void);
 
 /* ------------------------------------------------------------------ connections */
 

@@ -87,7 +87,7 @@ int main()
     CASE("the loop sets how often a display advertises that nobody is connected to");
     od_ble_set_adv_pace(OD_BLE_ADV_SLOW);
     run(20);
-    CHECK(advertises(SLOW) && !od_ble_advertising_boosted());
+    CHECK(advertises(SLOW) && !od_ble_advertising_fast());
     od_ble_set_adv_pace(OD_BLE_ADV_USB);
     run(20);
     CHECK(advertises(USB));
@@ -95,9 +95,9 @@ int main()
     CASE("a press is fast from the slow pace too, and the slow pace comes back");
     od_ble_set_adv_pace(OD_BLE_ADV_SLOW);
     press(0x98u);
-    CHECK(advertises(FAST) && od_ble_advertising_boosted());
+    CHECK(advertises(FAST) && od_ble_advertising_fast());
     run(3000u);
-    CHECK(advertises(SLOW) && !od_ble_advertising_boosted());
+    CHECK(advertises(SLOW) && !od_ble_advertising_fast());
     return OD_CHECK_REPORT("esp32_adv_boost");
 }
 
