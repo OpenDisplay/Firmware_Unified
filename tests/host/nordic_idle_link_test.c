@@ -29,13 +29,14 @@
 #define K_MSEC(ms) (ms)
 #define BT_HCI_ERR_REMOTE_USER_TERM_CONN 0x13
 struct bt_conn { bool open; };
-static struct bt_conn stack_link;
+static struct bt_conn stack_links[2], *stack_link = stack_links;
 static unsigned closes;
 static struct bt_conn *bt_conn_ref(struct bt_conn *conn) { return conn; }
 static void bt_conn_unref(struct bt_conn *conn) { (void)conn; }
 static int bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
 {
-    CHECK(conn == &stack_link && conn->open && reason == BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+    if (!conn->open) return -1;
+    CHECK(conn == stack_link && reason == BT_HCI_ERR_REMOTE_USER_TERM_CONN);
     ++closes;
     return 0;
 }
@@ -44,12 +45,31 @@ enum mgmt_cb_return { MGMT_CB_OK, MGMT_CB_ERROR_RC };
 enum { MGMT_EVT_OP_CMD_RECV = 1, MGMT_EVT_OP_CMD_DONE = 2, MGMT_EVT_OP_OS_MGMT_RESET = 4 };
 enum { MGMT_ERR_EBUSY = 10 };
 
+/* ---- the Bluetooth threads: they can run at every one of these points, unless locked out ---- */
+
+static void (*other_thread)(void);
+static unsigned other_thread_at, sched_locks;
+static bool sched_locked;
+
+static void thread_switch(void)
+{
+    if (!sched_locked && other_thread != NULL && other_thread_at-- == 0u) {
+        void (*const run)(void) = other_thread;
+
+        other_thread = NULL;
+        run();
+    }
+}
+
+static void k_sched_lock(void) { thread_switch(); sched_locked = true; ++sched_locks; }
+static void k_sched_unlock(void) { sched_locked = false; thread_switch(); }
+static uint32_t load(const uint32_t *p) { const uint32_t v = *p; thread_switch(); return v; }
+#define __atomic_load_n(p, order) load(p)
+
 /* ---- the rest of the loop ---- */
 
 uint32_t fake_k_uptime_ms;
-uint32_t k_uptime_get_32(void) { return fake_k_uptime_ms; }
-static void k_sched_lock(void) { }
-static void k_sched_unlock(void) { }
+uint32_t k_uptime_get_32(void) { thread_switch(); return fake_k_uptime_ms; }
 static void k_sleep(int ms) { (void)ms; }
 void NVIC_SystemReset(void) { CHECK(false); }
 
@@ -80,7 +100,7 @@ static bool opendisplay_cs_config_enabled(const void *cfg) { (void)cfg; return f
 static void opendisplay_cs_on_connected(struct bt_conn *conn) { (void)conn; }
 static void opendisplay_cs_on_disconnected(struct bt_conn *conn) { (void)conn; }
 static bool boot_screen_drawing;
-bool od_boot_render_gate_busy(void) { return boot_screen_drawing; }
+bool od_boot_render_gate_busy(void) { thread_switch(); return boot_screen_drawing; }
 
 void od_core_reset(void) { }
 void od_core_revoke_producers(void) { }
@@ -119,17 +139,63 @@ static void frame_after(uint32_t ms, od_frame_outcome_t result)
     opendisplay_ble_process();
 }
 
-static void open_link(void)
+static void host_leaves(void)
 {
     if (s_conn != NULL) {
-        stack_link.open = false;
-        disconnected(&stack_link, 0x13u);
-        opendisplay_ble_process();
+        stack_link->open = false;
+        disconnected(stack_link, 0x13u);
     }
-    closes = 0u;
-    stack_link.open = true;
-    connected(&stack_link, 0u);
+}
+
+static void host_connects(void)
+{
+    stack_link = stack_link == stack_links ? stack_links + 1 : stack_links;
+    stack_link->open = true;
+    connected(stack_link, 0u);
+}
+
+static void host_changes(void)
+{
+    host_leaves();
+    host_connects();
+}
+
+static void open_link(void)
+{
+    host_leaves();
     opendisplay_ble_process();
+    closes = 0u;
+    host_connects();
+    opendisplay_ble_process();
+}
+
+static void update_command(void)
+{
+    int32_t rc;
+    uint16_t group;
+    bool abort_more;
+
+    CHECK(smp_guard(MGMT_EVT_OP_CMD_RECV, MGMT_CB_OK, &rc, &group, &abort_more, NULL, 0u) == MGMT_CB_OK);
+    (void)smp_guard(MGMT_EVT_OP_CMD_DONE, MGMT_CB_OK, &rc, &group, &abort_more, NULL, 0u);
+}
+
+/* One pass, with `thread` running at its `at`th point. False when the pass has no such point. */
+static bool pass_with(void (*thread)(void), unsigned at)
+{
+    other_thread = thread;
+    other_thread_at = at;
+    sched_locks = 0u;
+    opendisplay_ble_process();
+    const bool ran = other_thread == NULL;
+    other_thread = NULL;
+    return ran;
+}
+
+static unsigned locks_before_update;
+static void late_update_command(void)
+{
+    locks_before_update = sched_locks;
+    update_command();
 }
 
 /* The link is `used_ms` past its last sign of use: it has the rest of the two minutes left. */
@@ -162,8 +228,7 @@ int main(void)
     check_closes_at_limit(0u);
 
     CASE("nobody connected: nothing to close");
-    stack_link.open = false;
-    disconnected(&stack_link, 0x13u);
+    host_leaves();
     closes = 0u;
     pass_after(10u * OD_BLE_IDLE_TIMEOUT_MS);
     CHECK(closes == 0u);
@@ -188,12 +253,7 @@ int main(void)
     CASE("a firmware update sends no OpenDisplay command and keeps the link");
     open_link();
     for (unsigned n = 0u; n < 600u; ++n) {
-        int32_t rc;
-        uint16_t group;
-        bool abort_more;
-
-        CHECK(smp_guard(MGMT_EVT_OP_CMD_RECV, MGMT_CB_OK, &rc, &group, &abort_more, NULL, 0u) == MGMT_CB_OK);
-        (void)smp_guard(MGMT_EVT_OP_CMD_DONE, MGMT_CB_OK, &rc, &group, &abort_more, NULL, 0u);
+        update_command();
         pass_after(1000u);
     }
     CHECK(closes == 0u);
@@ -201,7 +261,7 @@ int main(void)
 
     CASE("a claim keeps the link while its code is on the display, and two minutes after it");
     open_link();
-    od_claim_app_reserve((const struct od_bc_controller *)&stack_link);
+    od_claim_app_reserve((const struct od_bc_controller *)stack_link);
     pass_after(5u * OD_BLE_IDLE_TIMEOUT_MS);
     od_claim_app_rebase(od_claim_app_link_id(true), fake_k_uptime_ms);
     od_claim_app_reserve(NULL);
@@ -216,6 +276,38 @@ int main(void)
     boot_screen_drawing = false;
     pass_after(0u);
     CHECK(closes == 1u);
+
+    unsigned at;
+
+    CASE("a host that connects while the loop looks has its own two minutes");
+    for (at = 0u;; ++at) {
+        host_leaves();
+        pass_after(2u * OD_BLE_IDLE_TIMEOUT_MS);
+        closes = 0u;
+        if (!pass_with(host_connects, at)) break;
+        CHECK(closes == 0u);
+        check_closes_at_limit(0u);
+    }
+    CHECK(at != 0u);
+
+    CASE("so has the next one, when the host before leaves at that moment");
+    for (at = 0u;; ++at) {
+        open_link();
+        fake_k_uptime_ms += OD_BLE_IDLE_TIMEOUT_MS;
+        if (!pass_with(host_changes, at)) break;
+        CHECK(closes == 0u);
+        check_closes_at_limit(0u);
+    }
+    CHECK(at != 0u);
+
+    CASE("an update command keeps the link until the loop has decided");
+    for (at = 0u;; ++at) {
+        open_link();
+        fake_k_uptime_ms += OD_BLE_IDLE_TIMEOUT_MS;
+        if (!pass_with(late_update_command, at)) break;
+        CHECK(closes == (locks_before_update != 0u));
+    }
+    CHECK(at != 0u);
 
     CASE("the clock wraps after 49.7 days");
     fake_k_uptime_ms = UINT32_MAX - 1000u;

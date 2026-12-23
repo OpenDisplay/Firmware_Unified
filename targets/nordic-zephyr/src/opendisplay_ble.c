@@ -1323,16 +1323,19 @@ void opendisplay_ble_stamp_activity(void)
 /* A central that stays connected and silent keeps every other host out. */
 static void idle_link_service(void)
 {
-	/* Before the clock, or a callback's stamp in between reads as 49 days of silence. */
-	const uint32_t active_at = __atomic_load_n(&s_active_at, __ATOMIC_RELAXED);
-
-	if (s_conn == NULL || od_boot_render_gate_busy() ||
-	    k_uptime_get_32() - active_at < OD_BLE_IDLE_TIMEOUT_MS) {
-		return;
+	/* The callbacks that open a link and count its use run in other threads. */
+	k_sched_lock();
+	const uint32_t tag = od_pipe_conn_gen();
+	const bool idle = s_conn != NULL && !od_boot_render_gate_busy() &&
+			  k_uptime_get_32() - s_active_at >= OD_BLE_IDLE_TIMEOUT_MS;
+	if (idle) {
+		opendisplay_ble_stamp_activity();   /* ask once, not on every pass until the link is down */
 	}
-	od_log_info("no command for %u s: disconnecting", OD_BLE_IDLE_TIMEOUT_MS / 1000u);
-	opendisplay_ble_stamp_activity();   /* ask once, not on every pass until the link is down */
-	od_sec2_app_close(od_pipe_conn_gen());
+	k_sched_unlock();
+	if (idle) {
+		od_log_info("no command for %u s: disconnecting", OD_BLE_IDLE_TIMEOUT_MS / 1000u);
+		od_sec2_app_close(tag);
+	}
 }
 
 void opendisplay_ble_process(void)
