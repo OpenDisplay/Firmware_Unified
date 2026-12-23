@@ -3090,13 +3090,6 @@ target_include_directories(od_nordic_adv_watch_test PRIVATE
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_adv_watch COMMAND od_nordic_adv_watch_test)
 
-# nordic_smp_lock: H3 (b) -- an ENTER_DFU unlock of SMP lasts one session: it ends when the link
-# opened after the unlock closes, or when none opens in time, and never cuts an open session.
-add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
-    ../../targets/nordic-zephyr/src/od_smp_lock.c)
-target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
-add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
-
 # nordic_device_name: the name a host reads over the connection, with the name taken from the event layer
 # and the link options from the build.
 set(nordic_cmake ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/zephyr/CMakeLists.txt)
@@ -3118,6 +3111,13 @@ target_include_directories(od_nordic_device_name_test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ${OD_SHARED_INCLUDE_DIRS})
 target_link_options(od_nordic_device_name_test PRIVATE ${nordic_wraps})
 add_test(NAME nordic_device_name COMMAND od_nordic_device_name_test)
+
+# nordic_smp_lock: H3 (b) -- an ENTER_DFU unlock of SMP lasts one session: it ends when the link
+# opened after the unlock closes, or when none opens in time, and never cuts an open session.
+add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c)
+target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
+add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
 
 add_executable(od_esp32_sd_latch_test
     esp32_sd_latch_test.cpp od_log_test_stub.c
