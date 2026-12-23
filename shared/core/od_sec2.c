@@ -60,6 +60,7 @@ static struct {
     bool     os2s_valid;
     uint64_t owner_transaction;
     bool boot_uncertain, repair_state, repair_marker, legacy_pending;
+    bool history_known;           /* boot_uncertain, yet OS2S was read at boot */
 
     /* the live session */
     bool       live;
@@ -412,6 +413,7 @@ static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
     result.known = true;
     if (apply) {
         s.boot_uncertain = false;
+        s.history_known = false;
         s.os2s_valid = state_valid;
         s.os2s = state;
         s.repair_state = false;
@@ -618,6 +620,10 @@ enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const 
     s.state = OD_SEC2_LOCKED;
     s.boot_uncertain = true;
     if (!od_sec2_owner_read(&records)) goto cleanup;
+    /* The boot history needs OS2S alone. It is kept while the owner is undecided, because the
+     * five-cycle reset may be the only way out of that. */
+    s.os2s_valid = s.history_known =
+        records.state_status == OD_SECRET_OK && od_sec2_os2s_decode(records.state, &s.os2s);
 #if OD_CAP_BLE_CLAIM
     bool scanned;
     if (!has_secrets) {
@@ -672,7 +678,8 @@ void od_sec2_os2s_get(struct od_sec2_state_rec *out, bool *valid)
 
 bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
-    if (od_sec2_owner_pending() || s.boot_uncertain || s.repair_state || !writer_idle()) return false;
+    if (od_sec2_owner_pending() || (s.boot_uncertain && !s.history_known) || s.repair_state ||
+        !writer_idle()) return false;
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
     return write_os2s();
