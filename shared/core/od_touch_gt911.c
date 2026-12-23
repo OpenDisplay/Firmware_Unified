@@ -1053,6 +1053,13 @@ uint32_t od_touch_gt911_service(const struct od_config *cfg, uint32_t now_ms, ui
     return OD_TOUCH_IDLE_MS;
 }
 
+bool od_touch_gt911_sleep(const struct od_config *cfg, uint8_t index)
+{
+    (void)cfg;
+    (void)index;
+    return false;
+}
+
 void od_touch_gt911_suspend(void)
 {
 }
