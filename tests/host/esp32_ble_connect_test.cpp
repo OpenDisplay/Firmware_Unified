@@ -98,6 +98,14 @@ int main()
     run(20);
     CHECK(waits_for_client());
 
+    CASE("also when advertising starts again before NimBLE has dropped its record");
+    connect(BLE_HS_EAGAIN);
+    run(20);
+    CHECK(!on_air);
+    fake_nimble_link = false;
+    run(1100);
+    CHECK(waits_for_client());
+
     CASE("and the next client gets in");
     connect(0);
     run(20);
