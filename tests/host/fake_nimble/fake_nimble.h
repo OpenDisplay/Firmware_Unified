@@ -81,6 +81,7 @@ struct ble_hs_cfg {
     unsigned sm_io_cap, sm_bonding, sm_mitm, sm_sc, sm_our_key_dist, sm_their_key_dist;
 };
 inline struct ble_hs_cfg ble_hs_cfg;
+inline bool fake_nimble_link;   /* the stack holds a record of a connection */
 
 void nimble_port_freertos_init(void (*host_task)(void *));
 int ble_gap_adv_start(uint8_t own_addr_type, const ble_addr_t *peer, int32_t duration_ms,
@@ -97,7 +98,10 @@ inline void ble_svc_gatt_init() {}
 inline int ble_svc_gap_device_name_set(const char *) { return 0; }
 inline int ble_gap_adv_set_fields(const struct ble_hs_adv_fields *) { return 0; }
 inline int ble_gap_adv_rsp_set_fields(const struct ble_hs_adv_fields *) { return 0; }
-inline int ble_gap_conn_find(uint16_t, struct ble_gap_conn_desc *) { return BLE_HS_ENOTCONN; }
+inline int ble_gap_conn_find(uint16_t, struct ble_gap_conn_desc *)
+{
+    return fake_nimble_link ? 0 : BLE_HS_ENOTCONN;
+}
 inline int ble_gap_terminate(uint16_t, uint8_t) { return 0; }
 inline int ble_gap_update_params(uint16_t, const struct ble_gap_upd_params *) { return 0; }
 inline int ble_gap_set_prefered_le_phy(uint16_t, uint8_t, uint8_t, uint16_t) { return 0; }
