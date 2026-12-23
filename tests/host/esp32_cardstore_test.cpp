@@ -2736,6 +2736,55 @@ void ordered_removal()
     idle();
 }
 
+// One failed access drops the proof of a card that never left the socket. The poll asks such a card
+// again, once a minute while it keeps failing; an empty socket is left to the detect pin.
+void ordered_card_error()
+{
+    const auto poll = [](uint32_t ms) {
+        now_ms += ms;
+        od_store_qualified_esp_poll(now_ms);
+        idle();
+    };
+    ordered_setup();
+    poll(60000u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+
+    card.usable = false;
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && cached(socket_binding()).proof == 0u);
+    poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_UNKNOWN);
+    card.usable = true;
+    unsigned before = mounts;
+    poll(59999u);
+    assert(mounts == before && cached(socket_binding()).proof == 0u);
+    poll(1u);
+    assert(mounts == before + 1u && cached(socket_binding()).proof != 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+
+    inserted = nullptr;
+    ++changes;
+    poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_ABSENT);
+    before = mounts;
+    poll(60000u);
+    assert(mounts == before);
+
+    // The check of a card just put in reads everything but the mark that adopts it.
+    inserted = &card;
+    ++insertions;
+    card.files.at(OD_STORE_MARK_FILE).fail_read = true;
+    poll(0u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_READ_ONLY);
+    card.files.at(OD_STORE_MARK_FILE).fail_read = false;
+    poll(60000u);
+    assert(cached(socket_binding()).state == OD_STORE_STATE_AVAILABLE);
+    before = mounts;
+    poll(60000u);
+    assert(mounts == before);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+}
+
 // A connection admitted before a WAKE refresh reads its image, while it does, or after the panel
 // was written cancels the refresh. The step is done and the cursor stays where the queue put it.
 void ordered_wake_cancel()
@@ -3195,6 +3244,7 @@ int main(int argc, char **argv)
     else if (test == "ordered_mixed") ordered_mixed();
     else if (test == "ordered_shuffle") ordered_shuffle();
     else if (test == "ordered_removal") ordered_removal();
+    else if (test == "ordered_card_error") ordered_card_error();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
     else if (test == "ordered_redraw_failure") ordered_redraw_failure();
     else if (test == "ordered_sleep") ordered_sleep();
