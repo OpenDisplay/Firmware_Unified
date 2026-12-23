@@ -461,6 +461,28 @@ static void test_bus_and_battery_pins()
     }
 }
 
+uint8_t activeLedInstance;
+void flashLed(uint8_t, uint8_t) {}
+void initPassiveBuzzers() {}
+extern "C" void od_log_flush(void) {}
+extern "C" void od_sensor_bq27220_init(const struct od_config *) {}
+extern "C" void od_sensor_sht40_init(const struct od_config *) {}
+
+// 0 in led_4 means no fourth LED, as in the presets of the XIAO boards. Four separate LEDs can use GPIO0.
+static void test_led_4_on_gpio0()
+{
+    globalConfig = {};
+    globalConfig.system_config.pwr_pin = OD_PIN_UNUSED;
+    globalConfig.led_count = 1;
+    auto &led = globalConfig.leds[0];
+    led.led_1_r = led.led_2_g = led.led_3_b = OD_PIN_UNUSED;
+    for (uint8_t type : {OD_LED_TYPE_RGB, OD_LED_TYPE_SINGLE, OD_LED_TYPE_FOUR_SEPARATE}) {
+        led.led_type = type;
+        initio();
+        assert((fake_esp32_pin_mode(0) == GPIO_MODE_OUTPUT) == (type == OD_LED_TYPE_FOUR_SEPARATE));
+    }
+}
+
 int main(int argc, char **argv)
 {
     const auto run = [](auto handler, auto... args) {
@@ -474,6 +496,7 @@ int main(int argc, char **argv)
     };
     if (argc > 1 && std::strcmp(argv[1], "pins") == 0) {
         test_bus_and_battery_pins();
+        test_led_4_on_gpio0();
         return 0;
     }
     if (argc > 1) {
