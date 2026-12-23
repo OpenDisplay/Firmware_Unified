@@ -921,6 +921,13 @@ static void compute_device_name(void)
 	snprintf(s_dev_name, sizeof(s_dev_name), "%s%s", OD_NAME_PREFIX, hex);
 }
 
+/* The name a host reads over the connection (--wrap in zephyr/CMakeLists.txt). bt_set_name() would
+ * store it in the settings flash, which a large config nearly fills. */
+__used const char *__wrap_bt_get_name(void)
+{
+	return s_dev_name;
+}
+
 /* Thread-safe LEVEL read of connections, per od_adv_control.h's contract ("from the transport
  * instance table, not counted callback edges") -- NOT s_conn != NULL, which is written by
  * connected()/disconnected() on the BT RX thread with no synchronization against the loop
