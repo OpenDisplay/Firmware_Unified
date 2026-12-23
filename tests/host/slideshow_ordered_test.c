@@ -1450,6 +1450,44 @@ static void test_unreadable(void)
         CHECK(medium(MODULE)->opens == 1u + picks && s_randoms == picks + 1u);
         CHECK(s_failed_reads == (failures[i] == 0u ? picks : 0u));
     }
+
+    CASE("past the end, NEXT tries a source once more that has used up its limit, and no failed one");
+    for (unsigned i = 0u; i < 3u; ++i) {
+        start(ordered);
+        medium(SOCKET)->snapshot.state = OD_STORE_STATE_ABSENT;
+        medium(CARRIER)->snapshot.state = OD_STORE_STATE_ABSENT;
+        medium(MODULE)->snapshot.slot_count = 240u;
+        put(MODULE, 100u, 100u);
+        step(NEXT, MODULE, 100u);
+        for (unsigned slot = 0u; slot < 240u; ++slot) {
+            put(MODULE, (uint8_t)slot, slot);
+            medium(MODULE)->images[slot].unreadable = i != 0u || (slot > 100u && slot < 105u);
+        }
+        medium(MODULE)->open_error = i == 2u ? OD_ERR_STORE_IO : 0u;
+        medium(MODULE)->opens = s_failed_reads = 0u;
+        if (i == 0u) {
+            step(NEXT, MODULE, 0u);
+        } else {
+            CHECK(!od_slideshow_step(NEXT));
+        }
+        CHECK(s_failed_reads == (i == 0u ? 4u : i == 1u ? 5u : 0u));
+        CHECK(medium(MODULE)->opens == (i == 0u ? 3u : i == 1u ? 2u : 1u));
+    }
+
+    CASE("PREV goes past a source that fails to an older image");
+    for (size_t i = 1u; i < sizeof failures; ++i) {
+        start(ordered);
+        put(MODULE, 0u, 1u);
+        step(NEXT, MODULE, 0u);
+        put(SOCKET, 0u, 2u);
+        step(NEXT, SOCKET, 0u);
+        put(SOCKET, 1u, 3u);
+        step(NEXT, SOCKET, 1u);
+        put(CARRIER, 0u, 4u);
+        step(NEXT, CARRIER, 0u);
+        medium(SOCKET)->open_error = failures[i];
+        step(PREV, MODULE, 0u);
+    }
 }
 
 static void test_shuffle_changes(void)

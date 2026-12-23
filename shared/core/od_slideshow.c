@@ -806,7 +806,7 @@ static bool ordered_prev(const od_slideshow_preference_t *preference,
         const od_store_binding_t *binding = od_store_registry_find(registry, entry.ref.store_id);
         od_store_inventory_snapshot_t snapshot = { 0 };
         const uint8_t error = od_store_display_cached(binding, &snapshot);
-        if (store_unavailable(error)) {
+        if (store_unavailable(error) || store_failed(error)) {
             continue;
         }
         if (error != 0u) {
@@ -820,7 +820,7 @@ static bool ordered_prev(const od_slideshow_preference_t *preference,
         const uint8_t result = od_store_display_find(binding, &snapshot, entry.ref.slot,
                                                       entry.ref.slot + 1u, &entry, NULL,
                                                       &unreadable, &request);
-        if (result == OD_ERR_STORE_CONFLICT) {
+        if (result == OD_ERR_STORE_CONFLICT || store_failed(result)) {
             continue;
         }
         if (result != 0u) {
@@ -882,16 +882,19 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
         remaining += snapshot.slot_count;
     }
 
+    /* The search ends with the slots up to the cursor, in the source it began with. If that one has
+     * used up its limit, they get one read more: the slideshow starts over, and does not stand
+     * still in front of slots that cannot be read. */
+    uint8_t unreadable[OD_STORE_SLIDESHOW_CAPACITY] = { 0 };
     uint8_t i = start;
     while (remaining != 0u) {
         const ordered_source_t *source = &sources[i];
         const uint8_t span = source->snapshot.slot_count - first;
         const uint8_t length = remaining < span ? (uint8_t)remaining : span;
         if (length != 0u) {
-            uint8_t unreadable = 0u;
             const uint8_t result = od_store_display_find(source->binding, &source->snapshot,
                                                          first, first + length, NULL, glass,
-                                                         &unreadable, out);
+                                                         &unreadable[i], out);
             if (result == 0u) {
                 return true;
             }
@@ -899,6 +902,9 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
                 return false;
             }
             remaining -= length;
+            if (store_failed(result) && unreadable[i] == 0u) {
+                remaining -= first;   /* A store that failed as a whole is not opened again. */
+            }
         }
         first = 0u;
         if (++i == count) {
