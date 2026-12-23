@@ -363,12 +363,13 @@ class TestBoardPins(unittest.TestCase):
             with self.subTest(chip=chip, pins=pins):
                 self.assertEqual(len(set(flags.values())), 1, flags)
 
-    def test_xiao_names_no_fourth_led(self):
-        """Pin 0 instead of 0xFF would be the BOOT button of the ESP32-S3."""
+    def test_xiao_leds(self):
+        """They light when their pin is low, and there is no fourth one: pin 0 instead of 0xFF would be
+        the BOOT button of the ESP32-S3."""
         boards = Fixture.load().src["boards"]
         for bid in ("esp32s3-xiao", "esp32s3-xiao-driver", "nrf52840-xiao", "nrf52840-xiao-driver"):
             with self.subTest(board_id=bid):
-                self.assertEqual({led["led_4"] for led in boards[bid]["led"]}, {0xFF})
+                self.assertEqual({(led["led_flags"] & 7, led["led_4"]) for led in boards[bid]["led"]}, {(7, 0xFF)})
 
     def test_led_channels_can_name_the_same_gpio(self):
         self.build_with_board(led=[{"led_1_r": 6, "led_2_g": 6, "led_3_b": 6, "led_4": 0xFF}])
