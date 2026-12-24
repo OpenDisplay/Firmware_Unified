@@ -371,8 +371,7 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
         if (type == id && (rc = od_hal_nvs_read(off + n, h, OD_CFG_TLV_CRC_LEN)) == OD_HAL_NVS_OK) {
             bool same = true;
 
-            if (id == 0x26u) {
-                rc = od_hal_nvs_read(off, h, sizeof h);
+            if (id == 0x26u && (rc = od_hal_nvs_read(off, h, sizeof h)) == OD_HAL_NVS_OK) {
                 if (h[31] == 0u || b[31] == 0u) {
                     h[31] = b[31];   /* hosts have cut a name of 32 bytes to 31 */
                 }
