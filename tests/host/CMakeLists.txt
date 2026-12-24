@@ -3097,6 +3097,18 @@ add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
 target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
 add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
 
+# nordic_button: presses that begin and end while the Nordic main loop sleeps or is busy, a
+# bouncing contact, a claim, and a pin without an interrupt.
+add_executable(od_nordic_button_test nordic_button_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/opendisplay_button.c)
+target_include_directories(od_nordic_button_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_nordic_button_test PRIVATE
+    OD_EPD_WITH_ASYNC=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1)
+target_compile_options(od_nordic_button_test PRIVATE
+    $<IF:$<C_COMPILER_ID:GNU>,-Wno-discarded-qualifiers,-Wno-incompatible-pointer-types-discards-qualifiers>)
+add_test(NAME nordic_button COMMAND od_nordic_button_test)
+
 add_executable(od_esp32_sd_latch_test
     esp32_sd_latch_test.cpp od_log_test_stub.c
     ../../targets/esp32-idf/hal/od_hal_gpio.c
