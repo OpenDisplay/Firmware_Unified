@@ -1272,6 +1272,7 @@ void od_sd_esp_finish_panel()
 {
     if (!s_panel_card_powered) return;
     s_panel_card_powered = false;
+    s_spi_ready = false;
     od_hal_gpio_config_output(s_socket->sck_pin, false);
     od_hal_gpio_config_output(s_socket->mosi_pin, false);
     idle_pins();
@@ -1281,29 +1282,26 @@ bool od_sd_esp_prepare_panel()
 {
     if (!od_sd_esp_quiesce()) return false;
     if (s_socket == nullptr) return true;
-    od_sd_esp_finish_panel();
-    idle_pins();
-    const auto &sd = *s_socket;
-    // The reTerminal socket shares the panel clock and data. Keep an inserted
-    // card powered in SPI idle with CS high while the panel drives those lines.
-    const bool reterminal = sd.power_pin == 16 && sd.power_active != 0 && sd.cs_pin == 14 &&
-        sd.card_detect_pin == 15 && sd.sck_pin == 7 && sd.mosi_pin == 9 &&
-        sd.miso_pin == 8 && globalConfig.displays[0].cs_pin == 10;
-    const bool prime = reterminal || (!switched() && !(wired(sd.card_detect_pin) && s_spi_ready));
-    if (prime && present_before_init()) {
+    const bool present = present_before_init();
+    // With the card gone, only its supply and CS change: a warm panel still uses the other lines.
+    if (!present) s_panel_card_powered = false;
+    if (!s_panel_card_powered) idle_pins();
+    // The socket shares the panel clock and data. Keep an inserted card powered in SPI idle
+    // with CS high while the panel drives those lines, and until the panel rail goes off.
+    if (present && !(wired(s_socket->card_detect_pin) && s_spi_ready)) {
         s_spi_ready = false;
         epdSessionForceOff();
         od_watchdog_app_service();
         bool silent = false;
-        const bool opened = open_bus(s_panel_bus, reterminal);
+        const bool opened = open_bus(s_panel_bus, switched());
         const bool ready = opened && enter_spi(s_panel_bus.device, silent);
-        if (ready && !reterminal) note_spi_ready();
+        if (ready) note_spi_ready();
         if (!ready) od_log_warn("SD: could not enter SPI mode before panel session");
-        if (!close_bus(s_panel_bus, reterminal && ready)) {
+        if (!close_bus(s_panel_bus, switched() && ready)) {
             s_release_retry_ms = od_hal_uptime_ms();
             return false;
         }
-        s_panel_card_powered = reterminal && ready;
+        s_panel_card_powered = switched() && ready;
         // An undetectable empty socket yields no response to CMD0.
         if (!opened || (!ready && !(silent && !wired(s_socket->card_detect_pin)))) return false;
     }

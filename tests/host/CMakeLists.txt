@@ -2610,6 +2610,8 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
                                od_esp32_sd_coexistence_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
         ../../targets/esp32-idf/src/config_parser.cpp
+        ../../targets/esp32-idf/src/display_native.cpp
+        ../../targets/esp32-idf/src/display_service.cpp
         ../../targets/esp32-idf/src/od_display_esp.cpp
         ../../targets/esp32-idf/src/od_sd_esp.cpp
         ../../shared/core/od_config.c
@@ -2620,13 +2622,15 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
     target_include_directories(${sd_test_target} PRIVATE
         fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
     target_compile_definitions(${sd_test_target} PRIVATE
-        OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
+        OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE
+        OD_DRIVE_NATIVE=1 OD_XFER_SPLIT_HALVES=1)
     target_compile_options(${sd_test_target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=spi_bus_free)
 endforeach()
 target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
 target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
-target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE OD_ESP32_STORE_COEXISTENCE=1)
+target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
 add_test(NAME esp32_sd_detect_coexistence COMMAND od_esp32_sd_coexistence_test detect)
 add_test(NAME esp32_sd_records COMMAND od_esp32_sd_test records)
 add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)

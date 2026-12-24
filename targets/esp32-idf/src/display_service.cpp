@@ -1387,7 +1387,11 @@ extern "C" bool od_drive_app_native_accepts(uint8_t color_scheme, uint8_t wavefo
 
 extern "C" bool od_drive_app_native_ready(uint8_t *waveform, bool needs_record,
                                           bool prior_claimed, bool may_substitute) {
-    return native_drive_ready(waveform, needs_record, prior_claimed, may_substitute);
+    // A new card restarts a warm panel and its controller forgets the glass: acquire, then ask.
+    if (epdSessionIsWarm()) (void)displayRailAcquire();
+    const bool ready = native_drive_ready(waveform, needs_record, prior_claimed, may_substitute);
+    if (!ready) displayRailRelease(true);
+    return ready;
 }
 
 extern "C" bool od_drive_app_native_adopt(const od_color_geometry_t *frame, uint8_t color_scheme,
