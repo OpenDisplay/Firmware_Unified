@@ -1669,6 +1669,15 @@ add_executable(od_watchdog_test watchdog_test.c)
 target_link_libraries(od_watchdog_test od_shared)
 add_test(NAME watchdog COMMAND od_watchdog_test)
 
+# nordic_crash: a crash restarts a Nordic display and counts as a strike, through the target's own
+# reset code and the shared watchdog policy.
+add_executable(od_nordic_crash_test nordic_crash_test.c
+    ../../targets/nordic-zephyr/src/od_hal_wdt.c)
+target_include_directories(od_nordic_crash_test PRIVATE
+    fake_nordic_wdt ../../targets/nordic-zephyr/src)
+target_link_libraries(od_nordic_crash_test od_shared)
+add_test(NAME nordic_crash COMMAND od_nordic_crash_test)
+
 # --------------------------------------------------------------------------------------------
 # TARGET HAL suites. These compile PRODUCTION target sources against fake vendor APIs, which is
 # the point: the defects they cover are lifecycle defects -- which key id is destroyed, whether a

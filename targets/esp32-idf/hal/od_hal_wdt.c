@@ -39,7 +39,7 @@ uint32_t od_hal_wdt_reset_reason(void)
     case ESP_RST_CPU_LOCKUP: return OD_HAL_WDT_RESET_LOCKUP;
 #endif
     /* PANIC, DEEPSLEEP, SDIO, USB, JTAG, EFUSE, PWR_GLITCH. Recognised, deliberately not
-     * modelled: none is a watchdog, and the shared policy treats every non-watchdog reset
+     * modelled: none is a watchdog, and the shared policy treats every one of them
      * identically (it clears the strike counter). A deep-sleep wake lands here, which is why
      * OTHER must not be confused with UNKNOWN -- an ordinary wake is a known cause. */
     case ESP_RST_UNKNOWN:   return OD_HAL_WDT_RESET_UNKNOWN;

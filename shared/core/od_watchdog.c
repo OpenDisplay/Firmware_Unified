@@ -129,13 +129,13 @@ void od_watchdog_boot_init(struct od_watchdog *s, uint32_t now_ms,
     }
 
     /* --- strike accounting -------------------------------------------------------------- */
-    if ((reason & OD_HAL_WDT_RESET_WATCHDOG) != 0u) {
+    if ((reason & (OD_HAL_WDT_RESET_WATCHDOG | OD_HAL_WDT_RESET_LOCKUP)) != 0u) {
         if (strikes < 3u) {
             strikes++;
         }
         strikes_store(s, strikes);
     } else if (strikes != 0u) {
-        /* ANY non-watchdog reset means the fast-reset cycle was broken by something else -- a
+        /* ANY other reset means the fast-reset cycle was broken by something else -- a
          * power cycle, a pin reset, a deliberate reboot. Start clean rather than letting an old
          * count push an otherwise healthy device into safe mode. */
         strikes = 0u;
