@@ -853,12 +853,12 @@ bool od_cardstore_medium_handoff()
     return true;
 }
 
-bool od_cardstore_medium_close(bool mark_read_failed)
+bool od_cardstore_medium_close(bool only_read)
 {
-    // No file on a read-only mark probe has pending writes. If the card is still proven,
-    // unmount it even when a failed mark read left the read handle unusable.
+    // No file on a read-only mount has pending writes. If the card is still proven,
+    // unmount it even when a failed read left the read handle unusable.
     bool ok;
-    if (mark_read_failed && !guarded() && (s_file_close_failed || od_sd_esp_io_failed())) {
+    if (only_read && !guarded() && (s_file_close_failed || od_sd_esp_io_failed())) {
         ok = od_sd_esp_recheck_mark_read();
         if (ok) s_file_close_failed = false;
     } else {

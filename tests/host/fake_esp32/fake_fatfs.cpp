@@ -442,7 +442,8 @@ FRESULT f_read(FIL *file, void *dst, UINT bytes, UINT *read)
     validate(file);
     *read = 0;
     const auto &entry = *static_cast<File *>(file->entry);
-    if (entry.fail_disk_read) {
+    if (entry.fail_disk_read ||
+        (entry.fail_payload_disk_read && file->pos >= OD_ODF_HEADER_SIZE)) {
         io_failed = true;
         return FR_DISK_ERR;
     }

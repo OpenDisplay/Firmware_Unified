@@ -57,17 +57,20 @@ bool od_store_display_identity_equal(const od_store_display_identity_t *a,
                                      const od_store_display_identity_t *b);
 uint8_t od_store_display_cached(const od_store_binding_t *binding,
                                 od_store_inventory_snapshot_t *out);
-/* Search an already qualified range under one read lease. A conflict means there
- * were no matching playable candidates. All other errors stop selection. */
+/* Search an already qualified range under one read lease, passing over slots that cannot be
+ * read. A conflict means there were no matching playable candidates. STALE and IO mean that the
+ * store failed as a whole. All other errors stop selection. *unreadable counts the slots in a row
+ * that could not be read; a caller that searches a store slot by slot keeps it between calls. */
 uint8_t od_store_display_find(const od_store_binding_t *binding,
                               const od_store_inventory_snapshot_t *snapshot,
                               uint8_t first, uint8_t end,
                               const od_store_display_identity_t *expected,
                               const od_store_display_identity_t *excluded,
-                              od_store_display_request_t *out);
+                              uint8_t *unreadable, od_store_display_request_t *out);
 /* Under one read lease, set bit i of mask for each playable slot i of an already qualified
  * store other than excluded. Slot metadata alone decides; the caller checks its pick with
- * od_store_display_find. A candidate-specific conflict leaves its bit clear. Any other error
+ * od_store_display_find. A candidate-specific conflict leaves its bit clear. A slot that cannot
+ * be read does too, and keeps its mark. Any other error
  * stops the scan. Marks (may be NULL) hold one entry per slot: zero, or the
  * od_store_display_identity_tag of the image shown there. Bit i of shown is set when slot i
  * still holds its marked image; marks themselves are left for the caller to commit. Glass
