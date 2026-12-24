@@ -977,6 +977,24 @@ target_compile_definitions(od_silabs_adv_restart_test PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_silabs_adv_restart_test od_shared_silabs)
 add_test(NAME silabs_adv_restart COMMAND od_silabs_adv_restart_test)
 
+# silabs_boot_screen: whether a BG22 start draws the start picture, on a supply that a refresh pulls
+# down. The decision is part of the boot function, which needs the vendor stack. Take it alone.
+string(REGEX MATCH
+    "\n  if [(]od_claim_mode_defer_boot_screen[(][)][)] [{]\n(    [^\n]*\n|  [}] else[^\n]*\n)*  [}]\n"
+    silabs_boot_screen "${silabs_ble_source}")
+if(NOT silabs_boot_screen)
+    message(FATAL_ERROR "silabs_boot_screen could not extract the decision from ${silabs_ble}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_boot_screen.inc CONTENT
+"static void boot_screen(void)
+{${silabs_boot_screen}}
+")
+add_executable(od_silabs_boot_screen_test silabs_boot_screen_test.c)
+target_include_directories(od_silabs_boot_screen_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_silabs_boot_screen_test PRIVATE ${OD_PROFILE_SILABS})
+add_test(NAME silabs_boot_screen COMMAND od_silabs_boot_screen_test)
+
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
 # capability-off build that deliberately supplies no log HAL. Compile the production source
 # directly so each executable gets exactly one profile rather than the aggregate archive's default.
