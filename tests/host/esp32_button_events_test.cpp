@@ -122,6 +122,7 @@ static void test_tap_between_two_passes()
     processButtonEvents();
     assert(actions.size() == 1u);
 
+    now += 40u;   // a fast double press
     tap(A, 80u);
     now += 1u;
     tap(A, 2u);   // the contact bounces as it opens
@@ -141,6 +142,7 @@ static void test_two_buttons_between_two_passes()
     assert((actions == std::vector<uint16_t>{1u << 0, 1u << 1}));
 
     actions.clear();
+    now += 40u;
     tap(B, 80u);
     tap(A, 80u);
     processButtonEvents();
@@ -175,6 +177,39 @@ static void test_one_press_acts_once()
     assert(actions.empty());
 }
 
+static void test_a_bouncing_contact_acts_once()
+{
+    // One press that bounces at both ends. The loop looks after any of its edges.
+    static const uint8_t gaps[] = {0u, 1u, 15u, 80u, 1u, 2u};
+    for (unsigned looks = 0u; looks < 64u; ++looks) {
+        boot();
+        for (unsigned edge = 0u; edge < 6u; ++edge) {
+            now += gaps[edge];
+            if (edge % 2u == 0u) {
+                press(A);
+            } else {
+                release(A);
+            }
+            if ((looks & (1u << edge)) != 0u) processButtonEvents();
+        }
+        processButtonEvents();
+        assert(actions.size() == 1u);
+    }
+
+    down[A] = true;   // the press that woke the display
+    boot();
+    buttonWakeDeliverSyntheticClick(0);
+    now += 500u;
+    release(A);
+    now += 1u;
+    press(A);
+    processButtonEvents();
+    now += 2u;
+    release(A);
+    processButtonEvents();
+    assert(actions.size() == 1u);
+}
+
 static void test_claim_discards_the_press()
 {
     boot();
@@ -189,6 +224,7 @@ static void test_claim_discards_the_press()
 int main()
 {
     test_one_press_acts_once();
+    test_a_bouncing_contact_acts_once();
     test_claim_discards_the_press();
     test_tap_between_two_passes();
     test_two_buttons_between_two_passes();

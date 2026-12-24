@@ -71,6 +71,7 @@ struct ButtonState {
     volatile bool changed;       // Edge the loop has not published yet (set in ISR)
     volatile bool press_waiting; // Press the loop has not acted on yet (set in ISR)
     uint32_t pressed_ms;         // Uptime when the waiting press began (ISR only)
+    uint32_t released_ms;        // Uptime when the last press ended (ISR only)
     uint8_t byte_index;          // Byte index in dynamicreturndata
     uint8_t pin;                 // GPIO pin number
     uint8_t instance_index;      // BinaryInputs instance index

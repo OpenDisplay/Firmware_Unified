@@ -585,6 +585,8 @@ void flashLed(uint8_t color, uint8_t brightness) {
 
 // A press that is over sooner, before the loop has seen it, is contact bounce or a glitch.
 #define BUTTON_MIN_PRESS_MS 20u
+// A press that begins sooner after the last one is that press again: its contact bounces.
+#define BUTTON_MIN_GAP_MS 20u
 
 void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
     if (buttonIndex >= MAX_BUTTONS || !buttonStates[buttonIndex].initialized) return;
@@ -600,12 +602,15 @@ void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
             btn->press_count = (btn->press_count + 1) & 0x0F;
             // A waiting press keeps its start time, or bounce at its release would take it back.
             // A press made during a claim belongs to the claim.
-            if (!btn->press_waiting && !powerLatchClaimReserved()) {
+            if (!btn->press_waiting && !powerLatchClaimReserved() &&
+                od_hal_uptime_ms() - btn->released_ms >= BUTTON_MIN_GAP_MS) {
                 btn->press_waiting = true;
                 btn->pressed_ms = od_hal_uptime_ms();
             }
-        } else if (od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
+        } else if (btn->press_waiting && od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
             btn->press_waiting = false;
+        } else {
+            btn->released_ms = od_hal_uptime_ms();
         }
         buttonEventPending = true;
     }
