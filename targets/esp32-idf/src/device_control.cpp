@@ -40,6 +40,7 @@ void updatemsdata();
 #include "od_cmd_reply.h"
 #include "od_deep_sleep.h"
 #include "config_parser.h"
+#include "od_config_store.h"
 #include "od_claim_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
@@ -774,10 +775,12 @@ static od_cmd_result_t deepSleepNack(const od_cmd_ctx_t *ctx, uint8_t err) {
 }
 
 // PERSIST: rewrite deep_sleep_time_seconds in the stored record, then in RAM. No config reload:
-// nothing else changed, and a reload would clear the session the ACK is sealed under.
+// nothing else changed, and a reload would clear the session the ACK is sealed under. Not in the
+// scratch: a CONFIG_READ that has not sent everything yet still reads from there.
 static bool persistDeepSleepCycle(uint16_t seconds) {
-    uint8_t *blob = getConfigScratch();
-    uint32_t len = OD_CONFIG_MAX_SIZE;
+    uint32_t len;
+    uint8_t *blob = od_config_store_payload(getConfigWorkspace(&len));
+    len = OD_CONFIG_MAX_SIZE;
     if (!loadConfig(blob, &len)) {
         od_log_warn("Deep sleep cycle: stored config unreadable");
         return false;

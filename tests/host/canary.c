@@ -36,13 +36,14 @@ OD_STATIC_ASSERT(CONFIG_CHUNK_SIZE_WITH_PREFIX == CONFIG_CHUNK_SIZE + 2u,
                  "first chunk payload must be total(2) + CONFIG_CHUNK_SIZE");
 
 /* The header revision is independent of READ_IDENT and the mDNS pv value. */
-OD_STATIC_ASSERT(OD_PROTOCOL_VERSION_MAJOR == 4u && OD_PROTOCOL_VERSION_MINOR == 1u,
-                 "protocol headers are 4.1");
-OD_STATIC_ASSERT(OD_IDENT_PROTO_MINOR_MAX == 10u, "READ_IDENT feature ceiling is 10");
+OD_STATIC_ASSERT(OD_PROTOCOL_VERSION_MAJOR == 4u && OD_PROTOCOL_VERSION_MINOR == 2u,
+                 "protocol headers are 4.2");
+OD_STATIC_ASSERT(OD_IDENT_PROTO_MINOR_MAX == 11u, "READ_IDENT feature ceiling is 11");
 OD_STATIC_ASSERT(OD_STORE_PROTO_MINOR == 10u, "STORE discovery starts at level 10");
 OD_STATIC_ASSERT(OD_SLIDESHOW_PROTO_MINOR == 10u, "ordered slideshow discovery starts at level 10");
-OD_STATIC_ASSERT(OD_IMPLEMENTED_PROTOCOL_MAJOR == 2u && OD_IMPLEMENTED_PROTOCOL_MINOR == 10u,
-                 "mDNS advertises 2.10");
+OD_STATIC_ASSERT(OD_CONFIG_SECRETS_PROTO_MINOR == 11u, "kept config secrets start at level 11");
+OD_STATIC_ASSERT(OD_IMPLEMENTED_PROTOCOL_MAJOR == 2u && OD_IMPLEMENTED_PROTOCOL_MINOR == 11u,
+                 "mDNS advertises 2.11");
 
 /* OD_PKT_NFC is canonical schema, not an extension — the fact that settles the NFC
  * placement decision (docs/SHARED_API_DESIGN.md § "NFC: standard packet, optional

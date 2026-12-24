@@ -855,7 +855,8 @@ an open compatibility question.
 | UNCLAIMED (open read) | 0 | 16 x 0x00 | 0x00 |
 
 On a claimed device the stored config always contains 0x27 (§ 10.1, § 10.3), so the read
-only substitutes values in place. No CRC is computed over the read image.
+only substitutes values in place. WiFi passwords and FindMy keys read as 0 on every device
+(§ 10.4). The config CRC is computed over what is returned; a wrong stored one stays wrong.
 
 ### 10.3 Config writes: the key field
 
@@ -918,12 +919,15 @@ secret must be added here, and to the protocol header's packet table, before it 
 
 | Packet | Field(s) | "Carries a secret" when |
 |---|---|---|
-| 0x26 WifiConfig | `password[32]` | any of the 32 bytes is non-zero |
+| 0x26 WifiConfig | `password[32]`, `password_ext[29]` | any byte of `password` is non-zero |
 | 0x27 SecurityConfig | `encryption_enabled`, `encryption_key[16]` | `encryption_enabled != 0` or any key byte is non-zero (§ 10.3) |
 | 0x2D FindMyConfig | `eik[32]`, `net_a_adv_key[28]`, `advertisement_key[20]` | any byte of any of the three is non-zero |
 
 The check covers **every** instance of the packet in the blob; singletons are not trusted to be
 single.
+
+`password_ext` holds bytes 33 to 61 of a WiFi password. It counts only behind a full `password`
+(whose last byte is not 0) and is stored as 0 otherwise, so on its own it is not a secret.
 
 Not secrets:
 - the SSID, `encryption_type`, `server_host` / `server_port` (an open network with an SSID and no
@@ -934,6 +938,33 @@ Not secrets:
 `net_a_adv_key` and `advertisement_key` are broadcast, so they are not confidential. They are
 gated anyway: an open device must not be turnable by anyone in range into a beacon registered to
 *their* tracker account.
+
+**They stay in the display.** Since READ_IDENT level 11 a CONFIG_READ returns no WiFi password and
+no FindMy key: not to an owner, not on the LAN, not before a claim. They read as 0, and
+`password_ext[0]` of 0x26 and `keys_set` of 0x2D say which are stored. What the TLV walk cannot
+reach reads as 0 too. The 0x27 key is still returned to its owner (§ 10.2).
+
+**An empty secret keeps the stored one**, so a client can write back what it read:
+
+| Written | Result |
+|---|---|
+| a WiFi password | replaces the stored one |
+| an empty one, `ssid` and `encryption_type` as stored | the stored password stays |
+| an empty one, another `ssid` or `encryption_type` | the network has no password |
+| `eik` or `advertisement_key` | both are replaced; they are one pair |
+| `eik` and `advertisement_key` empty | the stored pair stays, also when the tracker is switched off |
+| `net_a_adv_key` empty | the stored one stays |
+| no 0x26 / 0x2D packet | its secrets are deleted |
+
+A name of 32 bytes and the same name cut to 31 are one network, because clients have cut it. A
+`password_ext` that starts with the sign of a read (1) is no part of a new password. If a
+config has several 0x26 or 0x2D packets, the last stored one that fits counts. A kept secret is
+not a new one: it needs no claim. If the stored record cannot be read, the write is refused with
+0x00. A backup made from a CONFIG_READ holds no secrets, so a client that restores one onto an
+empty display has to ask for the WiFi password.
+
+What to tell users: *"Claim a display in a place you trust. If somebody may have recorded the
+claim, change the WiFi password."*
 
 **One walk (A13).** The scan is a callback inside the **same TLV walk the loader uses to store
 and apply the config**, over the same assembled blob. It is not a second parser. If the walk does
@@ -957,14 +988,14 @@ telling the user why.
 **Exception for flagged 2.x devices.** On an unclaimed device with LEGACY_SECRETS (§ 10.5), a write
 whose secret fields are **byte-identical** to the stored ones is accepted, because it adds no
 secret. Per packet instance: every 0x26 / 0x2D instance in the write that carries a secret must
-equal (in its secret fields) one stored instance; a write with fewer of them is accepted. This is what lets a client read the config, add drive packets and write it back before claiming. Different or additional secret bytes still get 0x10. A write without the secrets
+equal (in its secret fields) one stored instance; a write with fewer of them is accepted. This is what lets a client read the config, add drive packets and write it back before claiming. Different or additional secret bytes still get 0x10. A write without the packets
 removes them, and the LEGACY_SECRETS flag is cleared at the next boot (§ 10.1).
 
 **On a claimed device** secrets are stored normally (the write is sealed).
 
 **Scrub procedure** (used by SEC_KEY UNCLAIM and factory-reset step R1b):
 1. One **atomic** config rewrite that:
-   - zeroes every 0x26 `password`;
+   - zeroes every 0x26 `password` and `password_ext`;
    - zeroes every 0x2D `eik`, `net_a_adv_key` and `advertisement_key`;
    - sets 0x27 to the UNCLAIMED form (`encryption_enabled` 0, key 0, `reserved[0]` 0, `flags`
      bit 1 SHOW_KEY_ON_SCREEN 0), keeping `session_timeout_seconds`, the other `flags` and
@@ -1023,7 +1054,8 @@ secrets keep working: WiFi joins, FindMy advertises.
 - SEC_STATUS flags bit 3, READ_IDENT bit 6 and the legacy state flag mark the device.
   claimed. Anyone nearby can read them. Select this display and claim it now."*
 - After a successful claim, the client adds: *"Change your WiFi password: it was readable while
-  the display was unclaimed."* (residual R8)
+  the display was unclaimed."* (residual R8) Since READ_IDENT level 11 they are no longer readable
+  (§ 10.4), but they were before.
 - A new write that carries *new* secret bytes gets 0x10. An identical write is accepted (§ 10.4).
   So drive packets can be added before claiming.
 
@@ -1126,7 +1158,8 @@ Enrollment derives the owner key independently at both ends.
   warn *"Anyone who can see the display, or a photo of it, has the key: they can change the
   display, update its firmware, and read your WiFi password and FindMy keys."* and require an
   explicit confirmation; show the option as off by default; offer "rotate the key" after turning it
-  off (a photo taken meanwhile stays valid until a rotation). Threat model: § 1.4.
+  off (a photo taken meanwhile stays valid until a rotation). Threat model: § 1.4. Since READ_IDENT
+  level 11 the key no longer reads the WiFi password and the FindMy keys (§ 10.4).
 - Clients MAY show a key to their own user so it can be moved to a second client (HA options flow
   "Show key", `opendisplay key export`). That is client UX and the user's responsibility.
 

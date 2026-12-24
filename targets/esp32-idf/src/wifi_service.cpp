@@ -38,7 +38,7 @@
 
 extern struct od_config globalConfig;
 extern char wifiSsid[33];
-extern char wifiPassword[33];
+extern char wifiPassword[62];
 extern uint8_t wifiEncryptionType;
 extern bool wifiConfigured;
 extern bool wifiConnected;
@@ -1372,7 +1372,7 @@ void initWiFi(bool waitForConnection) {
     // No setAutoReconnect(): IDF has no such switch, and the Arduino one was a no-op here
     // anyway. Reconnection is driven explicitly by the STA_DISCONNECTED handler below.
     wifiSsid[32] = '\0';
-    wifiPassword[32] = '\0';
+    wifiPassword[sizeof(wifiPassword) - 1] = '\0';
     od_log_info("Encryption type: 0x%X", (unsigned)wifiEncryptionType);
     if (wifiInitialized && !odWifiHasNetwork(wifiSsid, wifiPassword)) stopWiFi();
     wifiConnected = false;

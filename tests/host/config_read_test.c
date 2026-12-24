@@ -7,6 +7,7 @@
  */
 
 #include "od_config_read.h"
+#include "od_config_tlv.h"
 
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -90,6 +91,29 @@ static const od_reply_t BLE = { OD_ORIGIN_BLE, 5u };
  * case actually stalls: at ~96 bytes of payload per chunk, OD_TXQ_SLOTS-1 slots absorb roughly
  * 3.1 KB, so a 1.4 KB read simply completes and proves nothing. OD_CONFIG_MAX_SIZE is 4096. */
 static uint8_t g_blob[4096];
+static uint8_t g_want[sizeof g_blob];
+
+/* A config of `len` bytes: one packet of an unknown length-prefixed type, position-dependent so a
+ * splice is detectable. The read wipes g_blob at its end; g_want keeps the bytes. */
+static uint8_t *a_blob(uint32_t len)
+{
+    const uint32_t body = len - 3u - 4u - 2u;
+    uint16_t c;
+    uint32_t i;
+
+    for (i = 0u; i < len; ++i) {
+        g_blob[i] = (uint8_t)(i * 7u + 3u);
+    }
+    g_blob[2] = 1u;
+    g_blob[4] = 0xF0u;
+    g_blob[5] = (uint8_t)(body & 0xFFu);
+    g_blob[6] = (uint8_t)(body >> 8);
+    c = od_config_tlv_crc16(od_span_make(g_blob, len - 2u));
+    g_blob[len - 2u] = (uint8_t)(c & 0xFFu);
+    g_blob[len - 1u] = (uint8_t)(c >> 8);
+    memcpy(g_want, g_blob, len);
+    return g_blob;
+}
 
 static struct sec2c C;
 
@@ -103,8 +127,6 @@ static void clear_sent(void)
 /* `claimed` boots from a 2.x key (row 4), so od_reply seals over BLE once a session is live. */
 static void setup(bool claimed)
 {
-    unsigned i;
-
     fake_reset();
     sec_init(0);
     od_config_read_cancel();
@@ -114,9 +136,6 @@ static void setup(bool claimed)
     clear_sent();
     g_radio_stalled = false;
     g_tag_dead = false;
-    for (i = 0; i < sizeof g_blob; ++i) {
-        g_blob[i] = (uint8_t)(i * 7u + 3u);   /* position-dependent, so a splice is detectable */
-    }
 }
 
 /* Reassemble the payloads of every captured chunk and compare against the blob. Also checks the
@@ -154,7 +173,7 @@ static void check_reassembly(uint32_t blob_len)
         }
     }
     CHECK(got_n == blob_len);
-    CHECK(memcmp(got, g_blob, blob_len) == 0);
+    CHECK(memcmp(got, g_want, blob_len) == 0);
 }
 
 /* ----------------------------------------------------------------------------------- cases --- */
@@ -168,7 +187,7 @@ static void test_full_read_unimpeded(void)
     CASE("a read with capacity available completes and reassembles exactly");
     setup(false);
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, len) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(len), len) == OD_TXQ_OK);
     while (od_config_read_active() && passes < 200u) {
         (void)od_txq_process();               /* the loop drains between passes */
         CHECK(od_config_read_pump() == OD_TXQ_OK);
@@ -185,6 +204,56 @@ static void test_full_read_unimpeded(void)
     CHECK(g_sent[1].len == MAX_RESPONSE_DATA_SIZE);
 }
 
+static bool wiped(uint32_t len)
+{
+    uint32_t i;
+
+    for (i = 0u; i < len && g_blob[i] == 0u; ++i) { }
+    return i == len;
+}
+
+/* SECTION 4j: the WiFi password stays in the display. SECURITY_V3 10.2: an owner's read has K_dev. */
+static void test_secrets_stay(void)
+{
+    enum { WIFI = 5u, LEN = 5u + 160u + 2u + 64u + 2u };
+    static uint8_t got[LEN];
+    od_tx_reservation_t r;
+    uint32_t n = 0u;
+    uint16_t c;
+    unsigned i;
+
+    CASE("the chunks carry no WiFi password, and the buffer is wiped at the end");
+    setup(false);
+    memset(g_blob, 0, LEN);
+    g_blob[2] = 1u;
+    g_blob[4] = 0x26u;
+    memset(g_blob + WIFI, 'n', 8u);
+    memset(g_blob + WIFI + 32u, 'p', 32u);
+    memset(g_blob + WIFI + 131u, 'p', 29u);
+    g_blob[WIFI + 160u + 1u] = 0x27u;
+    c = od_config_tlv_crc16(od_span_make(g_blob, LEN - 2u));
+    g_blob[LEN - 2u] = (uint8_t)(c & 0xFFu);
+    g_blob[LEN - 1u] = (uint8_t)(c >> 8);
+    CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, g_blob, LEN) == OD_TXQ_OK);
+    while (od_config_read_active()) {
+        (void)od_txq_process();
+        CHECK(od_config_read_pump() == OD_TXQ_OK);
+    }
+    (void)od_txq_process();
+    CHECK(wiped(LEN));
+    for (i = 0u; i < g_sent_n; ++i) {
+        const uint16_t hdr = i == 0u ? 6u : 4u;
+
+        memcpy(got + n, g_sent[i].data + hdr, (size_t)(g_sent[i].len - hdr));
+        n += (uint32_t)(g_sent[i].len - hdr);
+    }
+    CHECK(n == LEN && got[WIFI] == 'n' && memchr(got, 'p', LEN) == NULL);
+    CHECK(got[WIFI + 131u] == OD_WIFI_PASSWORD_SET);
+    c = od_config_tlv_crc16(od_span_make(got, LEN - 2u));
+    CHECK(got[LEN - 2u] == (uint8_t)(c & 0xFFu) && got[LEN - 1u] == (uint8_t)(c >> 8));
+}
+
 static void test_backpressure_never_truncates(void)
 {
     od_tx_reservation_t r;
@@ -194,7 +263,7 @@ static void test_backpressure_never_truncates(void)
     CASE("a stalled radio fills the queue; the producer waits and loses nothing");
     setup(false);
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, len) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(len), len) == OD_TXQ_OK);
 
     /* Stall the radio until the queue is completely full and pump() can only return FULL. */
     g_radio_stalled = true;
@@ -264,7 +333,7 @@ static void test_second_read_is_refused(void)
      * already promised to the host in chunk 0, and could splice two configs into one read-back. */
     setup(false);
     CHECK(od_txq_reserve(1u, &r1) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r1, g_blob, 900u) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r1, a_blob(900u), 900u) == OD_TXQ_OK);
     CHECK(od_config_read_active());
     CHECK(od_txq_reserve(1u, &r2) == OD_TXQ_OK);
     CHECK(od_config_read_start(&BLE, &r2, g_blob, 900u) == OD_TXQ_INVARIANT);
@@ -279,10 +348,10 @@ static void test_cancel_releases_capacity(void)
     CASE("cancel ends the read and leaks no reservation");
     setup(false);
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, 4000u) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(4000u), 4000u) == OD_TXQ_OK);
     CHECK(od_config_read_active());
     od_config_read_cancel();
-    CHECK(!od_config_read_active());
+    CHECK(!od_config_read_active() && wiped(4000u));
     /* Everything the producer held is back, so a full-size reserve succeeds. */
     (void)od_txq_process();
     {
@@ -309,7 +378,7 @@ static void test_chunks_are_sealed_when_a_session_is_live(void)
     setup(true);
     open_session();
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, 300u) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(300u), 300u) == OD_TXQ_OK);
     while (od_config_read_active() && passes < 100u) {
         (void)od_txq_process();
         (void)od_config_read_pump();
@@ -349,7 +418,7 @@ static void test_a_seal_failure_ends_the_read(void)
     setup(true);
     open_session();
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, 4096u) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(4096u), 4096u) == OD_TXQ_OK);
     (void)od_txq_process();
     CHECK(g_sent_n == 1u);                       /* chunk 0 went out sealed */
     CHECK(od_config_read_active());
@@ -402,13 +471,13 @@ static void test_a_terminal_failure_ends_the_read(void)
     CASE("a read whose tag dies is OVER, not pending");
     setup(false);
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, len) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(len), len) == OD_TXQ_OK);
     (void)od_txq_process();
     CHECK(g_sent_n == 1u);                       /* chunk 0 is out */
 
     g_tag_dead = true;
     CHECK(od_config_read_pump() != OD_TXQ_OK);
-    CHECK(!od_config_read_active());             /* terminal: the producer released itself */
+    CHECK(!od_config_read_active() && wiped(len));   /* terminal: the producer released itself */
 
     CASE("and it leaves nothing reserved, so the next command is not starved");
     CHECK(od_txq_reserved() == 0u);
@@ -416,7 +485,7 @@ static void test_a_terminal_failure_ends_the_read(void)
     CASE("a later read is accepted normally rather than deferred behind the dead one");
     g_tag_dead = false;
     CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
-    CHECK(od_config_read_start(&BLE, &r, g_blob, len) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(len), len) == OD_TXQ_OK);
     CHECK(od_config_read_active());
     od_config_read_cancel();
 }
@@ -424,6 +493,7 @@ static void test_a_terminal_failure_ends_the_read(void)
 int main(void)
 {
     test_full_read_unimpeded();
+    test_secrets_stay();
     test_backpressure_never_truncates();
     test_a_seal_failure_ends_the_read();
     test_a_terminal_failure_ends_the_read();

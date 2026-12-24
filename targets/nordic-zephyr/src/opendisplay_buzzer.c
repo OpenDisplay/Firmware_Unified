@@ -172,7 +172,7 @@ int opendisplay_buzzer_activate(const uint8_t *payload, uint16_t payload_len)
 	if (payload == NULL || payload_len < 3u) {
 		return 1;
 	}
-	instance = payload[0];
+	instance = payload[0] & (uint8_t)~OD_BUZZER_APPEND;
 	gc = opendisplay_get_global_config();
 	if (gc == NULL || !gc->loaded || instance >= gc->passive_buzzer_count) {
 		return 2;
