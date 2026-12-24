@@ -45,7 +45,8 @@
   "SSD1619_013_BWR": "0xE01D",
   "SSD1619_022_LITE_BWR": "0xE01F",
   "SSD1619_420_BWY": "0xE020",
-  "M3_2.2in_BWR_160x296": "0xE101"
+  "M3_2.2in_BWR_160x296": "0xE101",
+  "M3_2.6in_BWR_184x360_UC8151": "0xE111"
  },
  "panels": {
   "0xE002": {
@@ -1242,6 +1243,73 @@
      "name": "as the source (op list (extracted, not cross-checked))"
     }
    ]
+  },
+  "0xE111": {
+   "panel_ic_type": 57617,
+   "name": "M3_2.6in_BWR_184x360_UC8151",
+   "aliases": [],
+   "notes": [
+    "T2: bare data 00 after a busy wait is sent with cmd 0x04, before that wait",
+    "T3: 2.x held reset 50 ms per phase; od_epd_begin_pass holds 10 ms"
+   ],
+   "source": "the steps of 0xE00F (2.x C driver) with TRES 184x360",
+   "width": 184,
+   "height": 360,
+   "legacy": {
+    "color_scheme": 1,
+    "pixel_width": 184,
+    "pixel_height": 360
+   },
+   "color_scheme": 1,
+   "status": "glass",
+   "verified": "one 2.6in EL026H3BRA tag, 2026-12-04: full screen, black and white right; red not checked",
+   "blocked_on": [],
+   "modes": [
+    {
+     "index": 0,
+     "name": "full",
+     "refresh": "full",
+     "passes": 1,
+     "color_scheme": 1,
+     "planes": 2,
+     "window": false,
+     "seq_bytes": 55,
+     "steps": 20,
+     "fits": {
+      "nrf52811": true
+     }
+    }
+   ],
+   "modes_blocked": [],
+   "requires_escapes": [],
+   "packets": [
+    {
+     "id": 177,
+     "number": 0,
+     "body_hex": "000101ffff0000000102030111010200010207a50005c8000005c8000000"
+    },
+    {
+     "id": 174,
+     "number": 0,
+     "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000"
+    }
+   ],
+   "framed_hex": "00b11e00000101ffff0000000102030111010200010207a50005c8000005c800000000ae5c00000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000",
+   "drive_bytes": 130,
+   "equivalence": {
+    "0": {
+     "rc": 0,
+     "equal": true
+    },
+    "sleep": {
+     "rc": 0,
+     "equal": true
+    },
+    "all_equal": true
+   },
+   "fits_target": {
+    "nrf52811": true
+   }
   }
  },
  "native_controllers": {}
