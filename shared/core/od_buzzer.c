@@ -69,6 +69,13 @@ static struct {
     uint32_t deadline_ms;
 } s_run;
 
+/* The melody that starts when s_run has ended (OD_BUZZER_APPEND). */
+static struct {
+    bool waiting;
+    struct od_buzzer_config config;
+    uint8_t payload[OD_BUZZER_PAYLOAD_MAX];
+} s_next;
+
 static bool deadline_reached(uint32_t now, uint32_t deadline)
 {
     return (uint32_t)(now - deadline) < 0x80000000u;
@@ -126,7 +133,40 @@ static void finish(void)
 
 void od_buzzer_stop(void)
 {
+    s_next.waiting = false;
     finish();
+}
+
+static void start(const struct od_buzzer_config *config, const uint8_t *payload,
+                  uint16_t payload_len, uint32_t now_ms)
+{
+    memset(&s_run, 0, sizeof s_run);
+    s_run.config = *config;
+    memcpy(s_run.payload, payload, payload_len);
+    s_run.outer = payload[1] == 0u ? 1u : payload[1];
+    s_run.pattern_count = payload[2];
+    s_run.offset = 3u;
+    s_run.step_count = s_run.payload[s_run.offset++];
+    s_run.phase = OD_BUZZER_PHASE_STEP;
+    s_run.started_ms = now_ms;
+    s_run.deadline_ms = now_ms;
+    s_run.active = true;
+}
+
+/* The melody has ended. True when the one that waited has taken its place. */
+static bool follow(uint32_t now_ms)
+{
+    if (!s_next.waiting) {
+        finish();
+        return false;
+    }
+    stop_tone();
+    if (s_next.config.enable_pin != s_run.config.enable_pin) {
+        set_enable(false);
+    }
+    start(&s_next.config, s_next.payload, sizeof s_next.payload, now_ms);
+    s_next.waiting = false;
+    return true;
 }
 
 int od_buzzer_activate(const struct od_buzzer_config *config,
@@ -161,17 +201,17 @@ int od_buzzer_activate(const struct od_buzzer_config *config,
         return 5;
     }
 
-    finish();
-    s_run.config = *config;
-    memcpy(s_run.payload, payload, payload_len);
-    s_run.outer = payload[1] == 0u ? 1u : payload[1];
-    s_run.pattern_count = payload[2];
-    s_run.offset = 3u;
-    s_run.step_count = s_run.payload[s_run.offset++];
-    s_run.phase = OD_BUZZER_PHASE_STEP;
-    s_run.started_ms = now_ms;
-    s_run.deadline_ms = now_ms;
-    s_run.active = true;
+    if ((payload[0] & OD_BUZZER_APPEND) != 0u && s_run.active) {
+        if (s_next.waiting) {
+            return OD_ERR_BUZZER_QUEUE_FULL;
+        }
+        s_next.config = *config;
+        memcpy(s_next.payload, payload, payload_len);
+        s_next.waiting = true;
+        return 0;
+    }
+    od_buzzer_stop();
+    start(config, payload, payload_len, now_ms);
     return 0;
 }
 
@@ -201,7 +241,9 @@ uint32_t od_buzzer_service(uint32_t now_ms)
         uint32_t elapsed = (uint32_t)(now_ms - s_run.started_ms);
 
         if (elapsed >= OD_BUZZER_MAX_TOTAL_MS) {
-            finish();
+            if (follow(now_ms)) {
+                continue;
+            }
             return OD_BUZZER_IDLE;
         }
         if (s_run.phase == OD_BUZZER_PHASE_GAP) {
@@ -242,7 +284,9 @@ uint32_t od_buzzer_service(uint32_t now_ms)
         }
         s_run.repeat++;
         if (s_run.repeat >= s_run.outer) {
-            finish();
+            if (follow(now_ms)) {
+                continue;
+            }
             return OD_BUZZER_IDLE;
         }
         s_run.pattern = 0u;
