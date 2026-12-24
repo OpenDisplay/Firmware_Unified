@@ -483,6 +483,12 @@ target_include_directories(od_nordic_i2c_trace_test PRIVATE
 target_link_libraries(od_nordic_i2c_trace_test od_shared)
 add_test(NAME nordic_i2c_trace COMMAND od_nordic_i2c_trace_test)
 
+# nordic_npm1300: the production driver of the nPM1300 over a model of the chip.
+add_executable(od_nordic_npm1300_test nordic_npm1300_test.c)
+target_include_directories(od_nordic_npm1300_test PRIVATE fake_zephyr ../../targets/nordic-zephyr/src)
+target_link_libraries(od_nordic_npm1300_test od_shared)
+add_test(NAME nordic_npm1300 COMMAND od_nordic_npm1300_test)
+
 # sensor_sht40: the shared driver's DEVICE POLICY over the fake wire -- reset and fallback
 # addresses, the write/delay/read ordering (two transactions, not a repeated START), both CRC-8
 # words independently, conversion and clamping, the poll TTL, the invalid-sample marker, and the
@@ -905,6 +911,35 @@ target_compile_definitions(od_nordic_slideshow_test PRIVATE OD_CARRIER_PINS=1 CO
 target_compile_options(od_nordic_slideshow_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_nordic_slideshow_test PRIVATE -Wl,--gc-sections)
 add_test(NAME nordic_slideshow COMMAND od_nordic_slideshow_test)
+
+# nordic_npm1300: where the event layer and the restart call the driver.
+set(nordic_wdt ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/src/od_hal_wdt.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_wdt})
+file(READ ${nordic_wdt} nordic_wdt_source)
+set(od_c_body "[(]void[)]\n[{]\n([\t#][^\n]*\n|\n)*[}]\n")
+string(REGEX MATCH "\nstatic void update_msd_payload${od_c_body}" nordic_msd "${nordic_ble_source}")
+string(REGEX MATCH "\nvoid opendisplay_ble_process${od_c_body}" nordic_loop "${nordic_ble_source}")
+string(REGEX MATCH "\nvoid opendisplay_ble_reload_config_from_nvm${od_c_body}" nordic_reload
+    "${nordic_ble_source}")
+string(REGEX MATCH "\nvoid od_hal_reset_reboot${od_c_body}" nordic_reboot "${nordic_wdt_source}")
+if(NOT nordic_msd OR NOT nordic_loop OR NOT nordic_reload OR NOT nordic_reboot)
+    message(FATAL_ERROR "nordic_npm1300 could not extract the callers of the driver")
+endif()
+function(od_nordic_npm1300_call name body calls)
+    if(${body} MATCHES "${calls}")
+        target_compile_definitions(od_nordic_npm1300_test PRIVATE ${name}=1)
+    else()
+        target_compile_definitions(od_nordic_npm1300_test PRIVATE ${name}=0)
+    endif()
+endfunction()
+od_nordic_npm1300_call(NPM1300_POLL_IN_MSD nordic_msd "npm1300_poll[(]")
+od_nordic_npm1300_call(NPM1300_POLL_BEFORE_CLAIM nordic_loop "npm1300_poll[(].*claim_reserved[(]")
+od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_RELOAD nordic_reload
+    "npm1300_release[(].*od_flash_reload_config[(]")
+od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_BOOT_RELOAD nordic_ble_source
+    "npm1300_release[(][)][^\n]*\n\t\tconfig_loaded = loadGlobalConfig[(]")
+od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_REBOOT nordic_reboot
+    "npm1300_release[(].*NVIC_SystemReset[(]")
 
 foreach(suite IN ITEMS store_registry store_qualified initialize slideshow)
     target_sources(od_nordic_${suite}_test PRIVATE
