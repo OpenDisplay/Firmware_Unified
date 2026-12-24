@@ -28,12 +28,14 @@ struct od_buzzer_config {
 uint32_t od_buzzer_index_centihz(uint8_t index);
 
 /* Validate and start one complete CMD_BUZZER body. Instance lookup and the drive-pin check stay
- * target-side; payload[0] is retained only as the opaque instance tag. Returns deployed errors:
- * 1 short, 4 zero patterns, 5 truncated/too large, 6 trailing bytes, or 0 accepted. */
+ * target-side; of payload[0] only OD_BUZZER_APPEND counts here: while a melody plays, the body
+ * waits for its end, one at a time. Without it the body replaces both. Returns deployed errors:
+ * 1 short, 4 zero patterns, 5 truncated/too large, 6 trailing bytes, OD_ERR_BUZZER_QUEUE_FULL,
+ * or 0 accepted. */
 int od_buzzer_activate(const struct od_buzzer_config *config,
                        const uint8_t *payload, uint16_t payload_len, uint32_t now_ms);
 
-/* Stop immediately. Safe while idle. */
+/* Stop immediately and drop the melody that waits. Safe while idle. */
 void od_buzzer_stop(void);
 
 /* Advance at most one timed item and return a relative delay, or OD_BUZZER_IDLE. Early calls are

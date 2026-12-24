@@ -17,7 +17,7 @@
 #include "od_hal_gpio.h"
 #include "od_claim_mode.h"
 
-char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
+char wifiSsid[33], wifiPassword[62], wifiServerUrl[65];
 bool wifiConfigured;
 uint8_t wifiEncryptionType, activeLedInstance;
 uint16_t wifiServerPort;

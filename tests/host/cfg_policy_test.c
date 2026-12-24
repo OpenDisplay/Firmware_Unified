@@ -608,6 +608,79 @@ static void test_branches(void)
     CHECK(save(b, n) == OD_ERR_CONFIG_SECRET_NEEDS_CLAIM);
 }
 
+/* 0x26 with a password of `len` bytes: 'p' in password, 'q' in password_ext. */
+static uint32_t pkt26_len(uint8_t *p, unsigned len)
+{
+    const uint32_t n = pkt26(p, 0u);
+
+    memset(p + 2u + 32u, 'p', len < 32u ? len : 32u);
+    memset(p + 2u + offsetof(struct WifiConfig, password_ext), 'q', len > 32u ? len - 32u : 0u);
+    return n;
+}
+
+static bool blob_crc_ok(const uint8_t *b, uint32_t n)
+{
+    return od_config_tlv_crc16(od_span_make(b, n - 2u)) == (uint16_t)(b[n - 2u] | (b[n - 1u] << 8));
+}
+
+static void test_long_password(void)
+{
+    enum { PW = 5u + 32u, EXT = 5u + offsetof(struct WifiConfig, password_ext), EXT_LEN = 29u };
+    static const uint8_t zero[32] = {0};
+    uint8_t pk[200], b[300], got[OD_CONFIG_MAX_SIZE];
+    uint32_t n, gn;
+
+    CASE("a password of 61 bytes needs a claim, and an owner's is stored whole");
+    reset_all();
+    boot();
+    n = frame_blob(pk, pkt26_len(pk, 61u), b);
+    CHECK(save(b, n) == OD_ERR_CONFIG_SECRET_NEEDS_CLAIM);
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+    boot();
+    CHECK(save(b, n) == OD_CFG_POLICY_OK);
+    gn = stored(got);
+    CHECK(memcmp(got + PW, b + PW, 32u) == 0 && memcmp(got + EXT, b + EXT, EXT_LEN) == 0);
+    CHECK(blob_crc_ok(got, gn));
+
+    CASE("UNCLAIM's scrub takes both parts");
+    CHECK(od_cfg_policy_scrub());
+    gn = stored(got);
+    CHECK(memcmp(got + PW, zero, 32u) == 0 && memcmp(got + EXT, zero, EXT_LEN) == 0);
+    CHECK(got[5] == 'N' && blob_crc_ok(got, gn));
+
+    CASE("password_ext behind a shorter password is no part of it: stored as 0");
+    reset_all();
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+    boot();
+    n = pkt26_len(pk, 61u);
+    pk[2u + 63u] = 0u;
+    n = frame_blob(pk, n, b);
+    CHECK(save(b, n) == OD_CFG_POLICY_OK);
+    gn = stored(got);
+    CHECK(memcmp(got + PW, b + PW, 32u) == 0 && memcmp(got + EXT, zero, EXT_LEN) == 0);
+    CHECK(blob_crc_ok(got, gn));
+
+    CASE("password_ext without a password is not a secret");
+    reset_all();
+    boot();
+    n = pkt26(pk, 0u);
+    pk[2u + EXT - 5u] = 1u;
+    n = frame_blob(pk, n, b);
+    CHECK(save(b, n) == OD_CFG_POLICY_OK);
+    gn = stored(got);
+    CHECK(gn == n && memcmp(got + EXT, zero, EXT_LEN) == 0 && blob_crc_ok(got, gn));
+
+    CASE("LEGACY_SECRETS: the same 61 bytes are accepted, another last byte is new");
+    reset_all();
+    n = frame_blob(pk, pkt26_len(pk, 61u), b);
+    store_blob(b, n);
+    boot();
+    CHECK(od_sec2_legacy_secrets());
+    CHECK(save(b, n) == OD_CFG_POLICY_OK);
+    b[EXT + EXT_LEN - 1u] = 'x';
+    CHECK(save(b, n) == OD_ERR_CONFIG_SECRET_NEEDS_CLAIM);
+}
+
 /* SECURITY_V2 10.3 / 10.7: SHOW_KEY_ON_SCREEN is stored only on a claimed device, and a stored
  * toggle asks the target for a boot-screen redraw. */
 /* The config in force, as the target's parse holds it (od_ident_app.h). */
@@ -842,6 +915,7 @@ int main(void)
     test_v11_at_rest();
     test_v13_url();
     test_branches();
+    test_long_password();
     test_show_key();
     test_firmware_flags();
     test_claimed_binding_rewrites();

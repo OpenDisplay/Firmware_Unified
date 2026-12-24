@@ -89,7 +89,7 @@ uint8_t activeLedInstance = 0xFF;  // LED instance index for flashing (0xFF = no
 uint8_t staticRowBuffer[BOOT_ROW_BUFFER_SIZE];
 
 char wifiSsid[33] = {0};  // 32 bytes + null terminator
-char wifiPassword[33] = {0};  // 32 bytes + null terminator
+char wifiPassword[62] = {0};  // 61 bytes + null terminator
 uint8_t wifiEncryptionType = 0;  // 0x00=none, 0x01=WEP, 0x02=WPA, 0x03=WPA2, 0x04=WPA3
 bool wifiConfigured = false;  // True if WiFi config packet (0x26) was received and parsed
 // Small config-storage / status globals: kept on all ESP32 targets (config_parser

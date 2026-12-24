@@ -32,25 +32,22 @@
 #define S27_LEN       64u
 #define S27_PIN_BITS  (OD_SECURITY_FLAG_RESET_PIN_ENABLED | OD_SECURITY_FLAG_RESET_PIN_POLARITY | \
                        OD_SECURITY_FLAG_RESET_PIN_PULLUP | OD_SECURITY_FLAG_RESET_PIN_PULLDOWN)
-/* 0x26 WifiConfig: password[32] at 32. 0x2D FindMyConfig: eik[32] at 8, net_a_adv_key[28] at 40,
- * advertisement_key[20] at 76. */
-#define S26_PW        32u
-#define S26_PW_LEN    32u
-#define S2D_EIK       8u
-#define S2D_NETA      40u
-#define S2D_NETA_LEN  28u
-#define S2D_ADV       76u
-#define S2D_ADV_LEN   20u
-#define S2D_MIN       96u
+/* The secrets of 0x26 WifiConfig and 0x2D FindMyConfig (10.4), {offset, length} in a body. The walk
+ * takes the size of a body from the same structs. */
+#define FIELD(type, name) { (uint8_t)offsetof(struct type, name), (uint8_t)sizeof(((struct type *)0)->name) }
+#define SECRET_FIELDS 3u
+static const uint8_t SECRETS[2][SECRET_FIELDS][2] = {
+    { FIELD(WifiConfig, password), FIELD(WifiConfig, password_ext) },
+    { FIELD(FindMyConfig, eik), FIELD(FindMyConfig, net_a_adv_key), FIELD(FindMyConfig, advertisement_key) },
+};
+#define S26_PW        offsetof(struct WifiConfig, password)
+#define S26_EXT       offsetof(struct WifiConfig, password_ext)
 
 #define INSERT_LEN    (2u + S27_LEN)   /* [00][27][body] */
 /* 0x02 ManufacturerData: firmware_flags at byte 16. */
 #define S02_FW_FLAGS  16u
 OD_STATIC_ASSERT(offsetof(struct ManufacturerData, firmware_flags) == S02_FW_FLAGS, "0x02 layout");
-
 OD_STATIC_ASSERT(sizeof(struct SecurityConfig) == S27_LEN, "0x27 layout");
-OD_STATIC_ASSERT(sizeof(struct WifiConfig) >= S26_PW + S26_PW_LEN, "0x26 layout");
-OD_STATIC_ASSERT(sizeof(struct FindMyConfig) >= S2D_MIN, "0x2D layout");
 
 /* The stored secrets of a LEGACY_SECRETS device, one 8-byte keyed digest per packet instance
  * that carries one, under a key drawn at boot. Keyed so a writer cannot construct different
@@ -80,6 +77,7 @@ struct scan {
     bool           record;          /* fill g.d (the boot scan) instead of checking against it */
     bool           scrub;           /* zero every secret field as it is found */
     bool           third_party;     /* a 0x02 with OD_FW_FLAG_THIRD_PARTY */
+    bool           crc_ok;          /* the blob's own CRC, before the scan changed anything */
 };
 
 enum scan_mode { SCAN_CHECK = 0, SCAN_RECORD, SCAN_SCRUB, SCAN_STORED };
@@ -95,27 +93,52 @@ static bool any_nonzero(const uint8_t *p, uint32_t n)
     return acc != 0u;
 }
 
+/* Which secrets of a 0x26 or 0x2D body are set, bit n for the n-th of SECRETS. `clear` empties them. */
+static uint8_t secrets(uint8_t id, uint8_t *body, bool clear)
+{
+    uint8_t set = 0u;
+    uint8_t i;
+
+    for (i = 0u; i < SECRET_FIELDS; ++i) {
+        const uint8_t *f = SECRETS[id != 0x26u][i];
+
+        if (any_nonzero(body + f[0], f[1])) {
+            set |= (uint8_t)(1u << i);
+        }
+        if (clear) {
+            memset(body + f[0], 0, f[1]);
+        }
+    }
+    return set;
+}
+
 static bool digest(uint8_t id, const uint8_t *body, uint8_t out[8])
 {
-    uint8_t msg[1u + S2D_ADV + S2D_ADV_LEN];
+    uint8_t msg[1u + 32u + 28u + 20u];   /* the id and every secret, 0x2D having the most */
     uint8_t mac[16];
-    uint32_t n;
+    uint32_t n = 1u;
+    uint8_t i;
     bool ok;
 
     msg[0] = id;
-    if (id == 0x26u) {
-        memcpy(msg + 1u, body + S26_PW, S26_PW_LEN);
-        n = 1u + S26_PW_LEN;
-    } else {
-        memcpy(msg + 1u, body + S2D_EIK, S2D_ADV + S2D_ADV_LEN - S2D_EIK);
-        memset(msg + 1u + (S2D_NETA + S2D_NETA_LEN - S2D_EIK), 0, 8u);   /* the time bases */
-        n = 1u + S2D_ADV + S2D_ADV_LEN - S2D_EIK;
+    for (i = 0u; i < SECRET_FIELDS; ++i) {
+        const uint8_t *f = SECRETS[id != 0x26u][i];
+
+        memcpy(msg + n, body + f[0], f[1]);
+        n += f[1];
     }
     ok = od_hal_crypto_cmac(g.key, msg, n, mac) == OD_HAL_CRYPTO_OK;
     memcpy(out, mac, 8u);
     memset(msg, 0, sizeof msg);
     memset(mac, 0, sizeof mac);
     return ok;
+}
+
+static bool crc_ok(const uint8_t *blob, uint32_t len)
+{
+    const uint16_t stored = (uint16_t)((uint16_t)blob[len - 2u] | ((uint16_t)blob[len - 1u] << 8));
+
+    return od_config_tlv_crc16(od_span_make(blob, len - 2u)) == stored;
 }
 
 static void secret_instance(struct scan *sc, uint8_t id, const uint8_t *body)
@@ -126,13 +149,6 @@ static void secret_instance(struct scan *sc, uint8_t id, const uint8_t *body)
 
     sc->secret = true;
     if (sc->scrub) {
-        if (id == 0x26u) {
-            memset((uint8_t *)(uintptr_t)body + S26_PW, 0, S26_PW_LEN);
-        } else {
-            memset((uint8_t *)(uintptr_t)body + S2D_EIK, 0, 32u);
-            memset((uint8_t *)(uintptr_t)body + S2D_NETA, 0, S2D_NETA_LEN);
-            memset((uint8_t *)(uintptr_t)body + S2D_ADV, 0, S2D_ADV_LEN);
-        }
         return;
     }
     if (sc->record) {
@@ -179,14 +195,11 @@ static bool scan_cb(void *ctx, uint8_t id, od_span_t body)
         }
         break;
     case 0x26:
-        if (body.n >= S26_PW + S26_PW_LEN && any_nonzero(b + S26_PW, S26_PW_LEN)) {
-            secret_instance(sc, id, b);
-        }
-        break;
     case 0x2D:
-        if (body.n >= S2D_MIN && (any_nonzero(b + S2D_EIK, 32u) ||
-                                  any_nonzero(b + S2D_NETA, S2D_NETA_LEN) ||
-                                  any_nonzero(b + S2D_ADV, S2D_ADV_LEN))) {
+        if (id == 0x26u && b[S26_PW + 31u] == 0u) {
+            memset(b + S26_EXT, 0, 29u);   /* no part of a password that ends before it */
+        }
+        if (secrets(id, b, sc->scrub) != 0u) {
             secret_instance(sc, id, b);
         }
         break;
@@ -221,6 +234,7 @@ static bool scan_blob(uint8_t *blob, uint32_t len, struct scan *sc, enum scan_mo
     sc->record = mode == SCAN_RECORD;
     sc->scrub = mode == SCAN_SCRUB;
     sc->last_end = OD_CFG_TLV_HEADER_LEN;
+    sc->crc_ok = len > OD_CFG_TLV_CRC_LEN && crc_ok(blob, len);
     r = od_config_tlv_walk(od_span_make(blob, len), scan_cb, sc, NULL, &unknown);
     if (r != OD_CFG_TLV_OK || unknown) return false;
     if (sc->too_many_27 && mode == SCAN_CHECK) return false;
@@ -235,13 +249,6 @@ static bool scan_blob(uint8_t *blob, uint32_t len, struct scan *sc, enum scan_mo
         }
     }
     return sc->last_end == len - OD_CFG_TLV_CRC_LEN;
-}
-
-static bool crc_ok(const uint8_t *blob, uint32_t len)
-{
-    const uint16_t stored = (uint16_t)((uint16_t)blob[len - 2u] | ((uint16_t)blob[len - 1u] << 8));
-
-    return od_config_tlv_crc16(od_span_make(blob, len - 2u)) == stored;
 }
 
 static void crc_put(uint8_t *blob, uint32_t len)
@@ -310,7 +317,6 @@ uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
 {
     struct scan sc;
     enum od_sec2_state st;
-    bool crc_was_ok;
     uint8_t i;
 
     if (blob == NULL || len == NULL || !scan_blob(blob, *len, &sc, SCAN_CHECK)) {
@@ -322,14 +328,14 @@ uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
     if (sc.third_party) {
         return OD_ERR_CONFIG_WRITE_FAILED;
     }
-    crc_was_ok = crc_ok(blob, *len);
 
 #if !OD_SEC2
-    (void)crc_was_ok;
     (void)st;
     (void)i;
     (void)cap;
-    return (sc.secret || sc.key27) ? OD_ERR_CONFIG_SECRET_NEEDS_CLAIM : OD_CFG_POLICY_OK;
+    if (sc.secret || sc.key27) {
+        return OD_ERR_CONFIG_SECRET_NEEDS_CLAIM;
+    }
 #else
     st = od_sec2_state();
     s_admit_show_key_changed = false;
@@ -388,11 +394,11 @@ uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
             sc.p27[i][S27_FLAGS] = (uint8_t)(sc.p27[i][S27_FLAGS] & ~OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN);
         }
     }
-    if (crc_was_ok) {
+#endif
+    if (sc.crc_ok) {
         crc_put(blob, *len);
     }
     return OD_CFG_POLICY_OK;
-#endif
 }
 
 /* od_ident_app.h's seam, declared here: that header needs the build's OD_IDENT_TARGET. */
@@ -568,13 +574,11 @@ bool od_cfg_policy_zero_stale_key(void)
     uint32_t len;
     struct scan sc;
     bool changed = false;
-    bool crc_was_ok;
     uint8_t i;
 
     if (!load_ws(&ws, &cap, &blob, &len) || !scan_blob(blob, len, &sc, SCAN_CHECK)) {
         return false;
     }
-    crc_was_ok = crc_ok(blob, len);
     for (i = 0u; i < sc.n27; ++i) {
         if (sc.p27[i][S27_ENABLED] == 0u && sc.p27[i][S27_RES0] != OD_SEC27_AT_REST_SEC2 &&
             any_nonzero(sc.p27[i] + S27_KEY, 16u)) {
@@ -585,7 +589,7 @@ bool od_cfg_policy_zero_stale_key(void)
     if (!changed) {
         return false;
     }
-    if (crc_was_ok) {
+    if (sc.crc_ok) {
         crc_put(blob, len);
     }
     if (od_config_store_save(ws, cap, blob, len) != OD_CONFIG_STORE_OK) {
@@ -624,7 +628,6 @@ bool od_cfg_policy_scrub(void)
     uint32_t len;
     struct scan sc;
     const enum od_config_store_result loaded = read_ws(&ws, &cap, &blob, &len);
-    const bool crc_was_ok = loaded == OD_CONFIG_STORE_OK && crc_ok(blob, len);
 
     if (loaded == OD_CONFIG_STORE_CORRUPT || loaded == OD_CONFIG_STORE_TOO_BIG ||
         (loaded == OD_CONFIG_STORE_OK && !scan_blob(blob, len, &sc, SCAN_SCRUB))) {
@@ -644,7 +647,7 @@ bool od_cfg_policy_scrub(void)
     }
     if (sc.n27 && od_config_tlv_walk(od_span_make(blob, len), rewrite_27, NULL, NULL, NULL) != OD_CFG_TLV_OK)
         return false;
-    if (crc_was_ok) {
+    if (sc.crc_ok) {
         crc_put(blob, len);
     }
     if (od_config_store_save(ws, cap, blob, len) != OD_CONFIG_STORE_OK) {
@@ -662,7 +665,6 @@ void od_cfg_policy_rest_sync(void)
     uint32_t len;
     struct scan sc;
     bool changed = false;
-    bool crc_was_ok;
 
     if (od_sec2_state() != OD_SEC2_CLAIMED) {
         return;
@@ -683,7 +685,6 @@ void od_cfg_policy_rest_sync(void)
     if (!scan_blob(blob, len, &sc, SCAN_STORED)) {
         return;   /* a record this firmware cannot walk is not rewritten in place */
     }
-    crc_was_ok = crc_ok(blob, len);
     if (sc.n27) {
         if (od_config_tlv_walk(od_span_make(blob, len), rewrite_27, &changed, NULL, NULL) != OD_CFG_TLV_OK)
             return;
@@ -705,7 +706,7 @@ void od_cfg_policy_rest_sync(void)
     if (!changed) {
         return;
     }
-    if (crc_was_ok) {
+    if (sc.crc_ok) {
         crc_put(blob, len);
     }
     if (od_config_store_save_rest(ws, cap, blob, len) == OD_CONFIG_STORE_OK) {
