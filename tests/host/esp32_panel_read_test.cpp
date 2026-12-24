@@ -1,3 +1,6 @@
+#include "buzzer_control.h"
+#include "buzzer_hw.h"
+#include "od_cmd_reply.h"
 #include "od_drive_app.h"
 #include "od_epd.h"
 #include "od_epd_esp.h"
@@ -6,7 +9,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_log.h"
-#include "opendisplay_structs.h"
+#include "structs.h"
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -21,7 +24,8 @@
 } } while (0)
 
 static constexpr uint8_t DATA = 4u, CLK = 5u, DC = 6u, CS0 = 7u, CS1 = 8u, RESET = 9u;
-static constexpr uint8_t BUSY = 10u;
+static constexpr uint8_t BUSY = 10u, BUZZER = 11u;
+struct od_config globalConfig;
 static uint8_t s_cs;
 static uint8_t s_read_len;
 static bool s_expect_read;
@@ -29,6 +33,8 @@ static bool s_gpio_output[64];
 static bool s_probing;
 static bool s_busy_pulldown;
 static uint32_t s_delay_ms;
+static std::string s_notes;
+static uint32_t s_quiet_ms;
 static std::string s_events;
 static std::string s_log;
 static const od_epd_cfg_bus_t *const bus = od_epd_esp_bus();
@@ -37,11 +43,20 @@ uint8_t od_epd_cfg_busy_idle_level(void) { return 0u; }
 bool od_epd_cfg_probing(void) { return s_probing; }
 int8_t od_drive_app_temp_c(void) { return OD_DRIVE_TEMP_UNKNOWN; }
 void od_hal_delay_ms(uint32_t ms) { s_delay_ms += ms; }
-uint32_t od_hal_uptime_ms(void) { return 0u; }
+uint32_t od_hal_uptime_ms(void) { return s_delay_ms; }
 bool od_hal_log_is_open(void) { return true; }
 void od_hal_log_flush(void) {}
 uint32_t od_hal_log_cycle_count(void) { return 0u; }
 void od_hal_log_write(char *record, size_t len) { s_log.assign(record, len); }
+
+bool buzzer_hw_tone_start(uint8_t, uint32_t centihz, uint8_t)
+{
+    s_notes += std::to_string(centihz / 100u) + "@" + std::to_string(s_delay_ms) + " ";
+    return true;
+}
+void buzzer_hw_tone_stop(uint8_t) { s_quiet_ms = s_delay_ms; }
+od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *, const uint8_t *, uint16_t) { return OD_TXQ_OK; }
+od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *, const uint8_t *, uint16_t) { std::abort(); }
 
 bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < GPIO_NUM_MAX && GPIO_IS_VALID_GPIO(pin); }
 int od_hal_gpio_read(uint8_t pin) { return gpio_get_level(pin); }
@@ -348,9 +363,31 @@ static void check_pin_support()
     fake_esp32_reset();
 }
 
+/* A melody keeps its time while the panel is busy: BUSY polls and fixed waits both serve it. */
+static void check_melody_during_refresh()
+{
+    globalConfig.passive_buzzer_count = 1u;
+    globalConfig.passive_buzzers[0] = { 0u, BUZZER, 0xFFu, 0u, 50u, {} };
+    uint8_t melody[] = { 0u, 1u, 1u, 3u, nA4, 20u, nA5, 20u, nA4, 20u };   // three notes of 100 ms
+    const od_cmd_ctx_t ctx = {};
+    open_panel(CS0, true, BUSY);
+    s_delay_ms = 0u;
+    CHECK(handleBuzzerActivate(&ctx, melody, sizeof(melody)) == OD_CMD_OK);
+    while (s_delay_ms < 150u) bus->delay_ms(5u);
+    CHECK(s_notes == "440@0 880@100 ");
+    bus->delay_ms(15000u);
+    CHECK(s_notes == "440@0 880@100 440@200 ");
+    CHECK(s_quiet_ms == 300u && !buzzerActive());
+    od_epd_esp_close();
+}
+
 int main(int argc, char **argv)
 {
     od_log_init();
+    if (argc == 2 && std::strcmp(argv[1], "melody") == 0) {
+        check_melody_during_refresh();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "close") == 0) {
         check_close_and_reopen();
         return 0;
