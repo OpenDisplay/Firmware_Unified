@@ -956,7 +956,7 @@ reach reads as 0 too. The 0x27 key is still returned to its owner (§ 10.2).
 | `net_a_adv_key` empty | the stored one stays |
 | no 0x26 / 0x2D packet | its secrets are deleted |
 
-Only the first 31 bytes of `ssid` are compared, because clients have cut a name of 32 bytes. A
+A name of 32 bytes and the same name cut to 31 are one network, because clients have cut it. A
 `password_ext` that starts with the sign of a read (1) is no part of a new password. If a
 config has several 0x26 or 0x2D packets, the last stored one that fits counts. A kept secret is
 not a new one: it needs no claim. If the stored record cannot be read, the write is refused with
