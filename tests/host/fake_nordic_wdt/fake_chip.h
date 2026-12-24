@@ -37,7 +37,8 @@ int hwinfo_get_reset_cause(uint32_t *cause);
 int hwinfo_clear_reset_cause(void);
 
 void NVIC_SystemReset(void);
-#define LOG_PANIC() ((void)0)
+void fake_log_panic(void);
+#define LOG_PANIC() fake_log_panic()
 
 static inline uint8_t sys_read8(uintptr_t addr)
 {

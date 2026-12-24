@@ -53,12 +53,14 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 	NVIC_SystemReset();
 }
 
-/* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual. */
+/* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual.
+ * All bits set is what other firmware left: nothing on this chip stamps phase 15. */
 static bool take_crash_mark(void)
 {
 	uint8_t byte;
 
-	if (!od_hal_wdt_retained_read(&byte) || (byte & OD_WDT_CRASHED) != OD_WDT_CRASHED) {
+	if (!od_hal_wdt_retained_read(&byte) || byte == 0xFFu ||
+	    (byte & OD_WDT_CRASHED) != OD_WDT_CRASHED) {
 		return false;
 	}
 	byte = (uint8_t)((byte & ~OD_WDT_RETAINED_TAG_MASK) | OD_WDT_RETAINED_TAG_VALUE);
@@ -86,7 +88,9 @@ static bool raw_cause(uint32_t *out)
 				      (unsigned)cause, (unsigned)NRF_POWER->RESETREAS);
 #endif
 			(void)hwinfo_clear_reset_cause();
-			if ((cause & RESET_SOFTWARE) != 0u && take_crash_mark()) {
+			/* The watchdog or a second fault can end a crash before its own restart. */
+			if ((cause & (RESET_SOFTWARE | RESET_WATCHDOG | RESET_CPU_LOCKUP)) != 0u &&
+			    take_crash_mark()) {
 				cause |= RESET_CPU_LOCKUP;
 			}
 			if (od_test_bench_take_fake_cause(&cause)) {

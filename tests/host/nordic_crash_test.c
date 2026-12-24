@@ -20,6 +20,7 @@ enum end { HANGS, RESTARTS };
 static struct chip {
     uint32_t resetreas;
     uint8_t gpregret2;
+    uint32_t in_log;    /* the reset that comes while a crash writes its log, 0 for none */
     struct od_watchdog_boot_report boot;
     uint32_t cause;
 } *chip;
@@ -62,6 +63,14 @@ void NVIC_SystemReset(void)
 {
     chip->resetreas |= RESET_SOFTWARE;
     _exit(RESTARTS);
+}
+
+void fake_log_panic(void)
+{
+    if (chip->in_log != 0u) {
+        chip->resetreas |= chip->in_log;
+        _exit(RESTARTS);
+    }
 }
 
 /* The kernel's own handler, which a target replaces: it stops the processor for good. */
@@ -132,14 +141,40 @@ static void a_crash_at_every_start_ends_in_safe_mode(void)
     CHECK(chip->cause == OD_HAL_RESET_SOFTWARE);
 }
 
+static void a_crash_counts_too_if_the_watchdog_or_a_second_fault_ends_it(void)
+{
+    static const uint32_t resets[] = { RESET_WATCHDOG, RESET_CPU_LOCKUP };
+
+    for (size_t i = 0u; i < sizeof resets / sizeof resets[0]; i++) {
+        power_on();
+        chip->in_log = resets[i];
+        (void)start(true);
+        (void)start(true);
+        (void)start(true);
+        chip->in_log = 0u;
+
+        (void)start(false);
+        CHECK(chip->boot.prev_phase == (uint8_t)OD_WDT_PHASE_REFRESH_WAIT);
+        CHECK(chip->boot.strikes == 3u);
+        CHECK(chip->boot.safe_mode);
+    }
+}
+
 static void what_other_firmware_left_is_no_crash(void)
 {
-    chip->resetreas = RESET_PIN;
-    chip->gpregret2 = 0xFFu;
-    (void)start(false);
-    CHECK(chip->boot.strikes == 0u);
-    CHECK(!chip->boot.safe_mode);
-    CHECK(chip->cause == OD_HAL_RESET_PIN);
+    static const struct { uint32_t reset; uint8_t left; uint32_t cause; } starts[] = {
+        { RESET_PIN, 0xF6u, OD_HAL_RESET_PIN },
+        { RESET_SOFTWARE, 0xFFu, OD_HAL_RESET_SOFTWARE },
+    };
+
+    for (size_t i = 0u; i < sizeof starts / sizeof starts[0]; i++) {
+        chip->resetreas = starts[i].reset;
+        chip->gpregret2 = starts[i].left;
+        (void)start(false);
+        CHECK(chip->boot.strikes == 0u);
+        CHECK(!chip->boot.safe_mode);
+        CHECK(chip->cause == starts[i].cause);
+    }
 }
 
 int main(void)
@@ -150,6 +185,7 @@ int main(void)
     }
     a_crash_restarts_the_display();
     a_crash_at_every_start_ends_in_safe_mode();
+    a_crash_counts_too_if_the_watchdog_or_a_second_fault_ends_it();
     what_other_firmware_left_is_no_crash();
     return failures != 0;
 }
