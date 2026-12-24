@@ -22,12 +22,18 @@
 #include "od_cfg_index.h"
 #include "od_config.h"
 #include "od_controller_esp.h"
+#include "od_hal_gpio.h"
 
 #include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 
 bool native_setup_stopped() { return false; }
+
+void od_hal_gpio_config_output(uint8_t pin, bool high)
+{
+    if (pin < GPIO_NUM_MAX) gpio_set_level((gpio_num_t)pin, high);
+}
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -94,6 +100,45 @@ static void test_configured_pin_range()
         }
         *field = original;
     }
+}
+
+/* 0xB3 is the same on every board that can carry the panel. A board that names its own supply pins in
+ * 0x01 keeps them on, because they supply more than the panel, and the pins of 0xB3 are left alone.
+ * With a power latch the two fields are something else. */
+static void test_board_supply_pins(void)
+{
+    auto &sys = globalConfig.system_config;
+    const struct {
+        uint8_t flags, pwr_pin_2, pwr_pin_3;
+        bool own;
+    } boards[] = {
+        {0, 43, 0xFE, true},                             /* Seeed EE03 */
+        {0, 0, 0, false},                                /* reTerminal E1003 */
+        {0, 0xFF, 0xFF, false},
+        {0, 0, 0xFE, false},                             /* no usable pin */
+        {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, false},      /* M5Paper */
+        {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, false},
+    };
+    for (const auto &board : boards) {
+        sys.device_flags = board.flags;
+        sys.pwr_pin_2 = board.pwr_pin_2;
+        sys.pwr_pin_3 = board.pwr_pin_3;
+        fake_esp32_reset();
+        const int untouched = fake_esp32_pin_level(EN);
+        fake_esp32_rx_word = 0x0400u;
+        od_controller_esp_reload();
+        for (int on : {1, 0}) {
+            on ? native_epaper_begin() : od_it8951_sleep();
+            CHECK(!native_init_failed());
+            for (int pin : {2, 3, static_cast<int>(EN), static_cast<int>(ITE_EN), 43}) {
+                const bool switched = !board.own && (pin == EN || pin == ITE_EN);
+                const bool kept = board.own && pin == board.pwr_pin_2;
+                CHECK(fake_esp32_pin_level(pin) == (switched ? on : kept ? 1 : untouched));
+            }
+        }
+        od_it8951_release_bus();
+    }
+    sys.device_flags = sys.pwr_pin_2 = sys.pwr_pin_3 = 0u;
 }
 
 static void panel(uint16_t w, uint16_t h, bool gray16, bool mirrored = true)
@@ -778,6 +823,7 @@ static void test_up1sr_kept(void)
 int main(void)
 {
     test_configured_pin_range();
+    test_board_supply_pins();
     test_depth_per_stream();
     test_short_and_overrun();
     test_mono_row_order();
