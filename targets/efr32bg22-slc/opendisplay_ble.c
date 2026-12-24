@@ -1633,6 +1633,10 @@ static bool od_nfc_write_record_raw(uint8_t rec_type, const uint8_t *data, uint1
   } else {
     return false;
   }
+  /* The chip takes the offset of a block as one byte, and the record starts at 0x10. */
+  if (record_len > 15u * 16u) {
+    return false;
+  }
 
   CORE_ENTER_CRITICAL();
 
