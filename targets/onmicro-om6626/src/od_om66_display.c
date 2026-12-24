@@ -627,12 +627,14 @@ void od_sec2_app_key_screen_changed(void)
     s_key_redraw = true;
 }
 
-/* A drawn picture takes the place of a boot screen that is still due, but not of that redraw. */
+/* A drawn picture takes the place of a boot screen or BOOT that is still due, but not of that
+ * redraw. */
 static void boot_screen_replaced(void)
 {
     if (!s_key_redraw) {
         s_boot_applied = true;
     }
+    od_om66_action_picture_drawn();
 }
 
 void od_om66_pin_output(uint8_t pin, bool high)
@@ -884,6 +886,7 @@ bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
     if (display_cfg() == NULL || geometry == NULL || geometry->total_bytes == 0u) {
         return false;
     }
+    od_claim_mode_before_picture();
     rc = od_display_begin_full(geometry);
     if (rc == OD_DISPLAY_PANEL_BUSY) {
         od_xfer_app_note_start_error(OD_ERR_PANEL_BUSY);
@@ -1012,6 +1015,7 @@ static void display_pending_slot(void)
     if (ok) {
         od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
         od_om66_render_mark(true);
+        od_claim_mode_before_picture();
         ok = od_display_begin_full(&geometry) == OD_DISPLAY_OK;
     }
     while (ok && off < slot.payload_len) {

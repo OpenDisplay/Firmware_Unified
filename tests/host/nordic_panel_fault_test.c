@@ -48,6 +48,7 @@ static bool s_adv_settling;
 static uint8_t s_drive_write_error;
 static unsigned s_refresh_faults;
 static uint8_t s_start_error;
+static enum { COUNTING, CLEARED_BEFORE_POWER, CLEARED_BEFORE_REFRESH } s_restart_count;
 
 #ifdef CONFIG_OD_CARRIER_NOR
 /* A failed display must ask the loop to end the carrier flash session; a clean one powers the
@@ -119,6 +120,13 @@ void od_claim_mode_tick_wait(void)
         od_test_nrfx.xfer_result = -EIO;
         CHECK(!od_epd_spi_write(&byte, 1u));
         CHECK(od_epd_spi_faulted());
+    }
+}
+
+void od_claim_mode_before_picture(void)
+{
+    if (s_restart_count == COUNTING) {
+        s_restart_count = od_display_active() ? CLEARED_BEFORE_REFRESH : CLEARED_BEFORE_POWER;
     }
 }
 
@@ -512,10 +520,24 @@ static void picture_replaces_boot_screen(void)
     CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
 }
 
+static void picture_clears_restart_count(void)
+{
+    CASE("a picture clears the restart count before the panel has power, a drive write before the "
+         "refresh");
+    s_restart_count = COUNTING;
+    draw_slot(NO_FAULT);
+    CHECK(s_restart_count == CLEARED_BEFORE_POWER);
+    s_restart_count = COUNTING;
+    begin_drive();
+    draw_picture();
+    CHECK(s_restart_count == CLEARED_BEFORE_REFRESH);
+}
+
 int main(void)
 {
     install_config();
     picture_replaces_boot_screen();
+    picture_clears_restart_count();
 
     CASE("SPIM timeout during image data suppresses refresh and sleep");
     draw_slot(IMAGE_TIMEOUT);

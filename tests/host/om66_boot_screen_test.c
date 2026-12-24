@@ -22,6 +22,8 @@ static struct { volatile uint32_t MASK_0_7[0x400], DATA, OUTENSET, OUTENCLR; } g
 static const uint8_t frame[2] = { 0xA5u, 0x27u };
 static struct od_config cfg;
 static bool held_back, transfer, panel_up;
+static enum { COUNTING, CLEARED_BEFORE_POWER, CLEARED_BEFORE_REFRESH } restart_count;
+static unsigned boot_actions_dropped;
 static bool died, marked;
 static unsigned boot_screens, pictures, slept, slots_done;
 
@@ -110,6 +112,22 @@ int main(void)
     CHECK(boot_screens == 0u && slept == 2u && !panel_up);
     cfg.displays[0].transmission_modes = 0u;
 
+    CASE("an upload and a stored picture clear the restart count before the panel has power and "
+         "replace the start action, the boot screen does neither");
+    boot_actions_dropped = 0u;
+    power_on();
+    restart_count = COUNTING;
+    upload(true);
+    CHECK(restart_count == CLEARED_BEFORE_POWER && boot_actions_dropped == 1u);
+    CHECK(od_display_from_slot_arm(0u));
+    restart_count = COUNTING;
+    od_om66_display_service();
+    CHECK(restart_count == CLEARED_BEFORE_POWER && boot_actions_dropped == 2u);
+    od_sec2_app_key_screen_changed();
+    restart_count = COUNTING;
+    od_om66_display_service();
+    CHECK(boot_screens == 1u && restart_count == COUNTING && boot_actions_dropped == 2u);
+
     CASE("an upload that displaces a queued slot tells the action runner");
     CHECK(od_display_from_slot_arm(0u));
     slots_done = 0u;
@@ -180,6 +198,13 @@ od_display_rc_t od_display_boot(const struct od_config *c, const struct od_boot_
 void drv_pin_init(const pin_config_t *c, uint32_t n) { (void)c; (void)n; abort(); }
 void evt_schedule(void) { abort(); }
 void od_claim_mode_tick_count(void) { abort(); }
+void od_om66_action_picture_drawn(void) { ++boot_actions_dropped; }
+void od_claim_mode_before_picture(void)
+{
+    if (restart_count == COUNTING) {
+        restart_count = panel_up ? CLEARED_BEFORE_REFRESH : CLEARED_BEFORE_POWER;
+    }
+}
 void od_hal_delay_us(uint32_t us) { (void)us; abort(); }
 void od_om66_buzzer_service(void) { abort(); }
 void od_om66_led_service(void) { abort(); }

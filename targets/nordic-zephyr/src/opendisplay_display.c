@@ -34,6 +34,7 @@
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action.h"
 #include "od_action_app.h"
+#include "od_action_nordic.h"
 #include "od_slideshow.h"
 #include "od_store_nordic.h"
 #endif
@@ -705,6 +706,7 @@ static bool begin_full_panel(const od_color_geometry_t *geometry)
     od_log_warn("display: full upload refused, boot render in flight");
     return false;
   }
+  od_claim_mode_before_picture();
   return display_started(od_display_begin_full(geometry), "full upload");
 }
 
@@ -838,6 +840,7 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   if (completed == NULL || !od_display_active() || od_epd_spi_faulted()) {
     return false;
   }
+  od_claim_mode_before_picture();   /* a drive write powered the panel by itself */
   ok = od_display_refresh(mode);
 #if OD_CAP_DRIVE_WRITE
   if (od_epd_spi_faulted() || (!ok && od_epd_cfg_last_rc() != OD_EPD_RC_BUSY)) {
@@ -851,6 +854,11 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   if (ok && !s_key_redraw) {
     s_boot_applied = true;
   }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  if (ok) {
+    od_action_nordic_picture_drawn();
+  }
+#endif
   return true;
 }
 

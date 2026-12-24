@@ -161,6 +161,11 @@ void od_om66_action_service(void)
     }
 }
 
+void od_om66_action_picture_drawn(void)
+{
+    s_boot_trigger = false;
+}
+
 /* One flash of the first LED: mode "run" with brightness - 1 above it, one loop, one group. */
 void od_action_app_led(uint8_t colour, uint8_t brightness)
 {

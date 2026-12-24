@@ -235,8 +235,8 @@ bool od_claim_mode_active(void)
 bool od_claim_mode_defer_boot_screen(void)
 {
     /* A counted boot with a count running may be one step of a pattern: its refresh waits until
-     * the on-period is no longer short. */
-    return c.counted && c.history && c.k != 0u && (c.arm_due || c.armed);
+     * the on-period is no longer short. Only a counted boot sets arm_due and armed. */
+    return c.k != 0u && (c.arm_due || c.armed);
 }
 
 void od_claim_mode_tick_count(void)
@@ -254,6 +254,14 @@ void od_claim_mode_tick_count(void)
     if (c.armed && !before(t, OD_CM_T_CLEAR_MS)) {
         c.armed = false;
         count_put(0u);
+    }
+}
+
+void od_claim_mode_before_picture(void)
+{
+    if (od_claim_mode_defer_boot_screen()) {
+        c.armed = true;   /* before T_ARM the older count goes too */
+        count_disarm();
     }
 }
 
