@@ -13,7 +13,7 @@
  *      - a k_timer resets the SoC after OD_SEC2_TEST_REVERT_S seconds (MCUboot then reverts);
  *      - from OD_SEC2_TEST_REVERT_S + 30 s the main-loop watchdog feed is withheld, so the hardware
  *        watchdog (300 s) resets it even if the timer path were broken;
- *      - a fatal error resets it (CONFIG_RESET_ON_FATAL_ERROR), which MCUboot also reverts.
+ *      - a fatal error resets it (od_hal_wdt.c), which MCUboot also reverts.
  *    Confirming (SMP image confirm over BLE, or `od confirm` on the console) cancels both.
  *
  * 2. A line-based console on the USB CDC port, which the release image never reads:

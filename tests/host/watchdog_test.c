@@ -214,6 +214,13 @@ static void test_strikes_accumulate_to_safe_mode(void)
     reboot(&s, &r, OD_HAL_WDT_RESET_WATCHDOG, 0u);
     CHECK(r.strikes == 3u);
     CHECK(r.safe_mode);
+
+    CASE("strikes: a crash that restarts the chip counts too");
+    fake_reset();
+    reboot(&s, &r, OD_HAL_WDT_RESET_WATCHDOG, 0u);
+    reboot(&s, &r, OD_HAL_WDT_RESET_SOFTWARE | OD_HAL_WDT_RESET_LOCKUP, 0u);
+    CHECK(r.strikes == 2u);
+    CHECK(!r.was_watchdog);
 }
 
 static void test_non_watchdog_reset_clears(void)

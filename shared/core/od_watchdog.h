@@ -71,7 +71,7 @@ extern "C" {
 #error "OD_WDT_TIMEOUT_S must be 0 (disabled) or in 60..3600 seconds"
 #endif
 
-/* Consecutive watchdog resets before this boot skips all panel work. */
+/* Consecutive watchdog resets or crashes before this boot skips all panel work. */
 #define OD_WDT_SAFE_MODE_STRIKES 3u
 
 /* Continuous uptime that proves the device is not boot-looping, clearing the strike counter.
@@ -137,7 +137,7 @@ const char *od_watchdog_phase_name(uint8_t phase);
  *   7:6  validity tag, always 0b10. Distinguishes a value we wrote from cold-boot garbage or
  *        another writer. A bad tag means DISCARD -- not "assume zero", which would silently
  *        report phase IDLE and strikes 0 for a byte that was never ours.
- *   5:4  consecutive watchdog-reset strikes, 0..3, saturating.
+ *   5:4  consecutive watchdog-reset and crash strikes, 0..3, saturating.
  *   3:0  breadcrumb phase (enum od_wdt_phase).
  *
  * The allocation is explicit because without it a breadcrumb write -- which happens on

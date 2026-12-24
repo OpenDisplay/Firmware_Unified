@@ -7,6 +7,7 @@
  */
 
 #include "od_hal_wdt.h"
+#include "od_watchdog.h"
 #include "od_hal_reset.h"
 #include "od_log.h"
 #include "od_sec2_trace.h"
@@ -19,8 +20,11 @@
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/drivers/retained_mem.h>
 #include <zephyr/drivers/watchdog.h>
+#include <zephyr/fatal.h>
 #include <zephyr/kernel.h>          /* CMSIS NVIC_SystemReset */
 #include <zephyr/linker/section_tags.h>
+#include <zephyr/logging/log_ctrl.h>
+#include <zephyr/sys/sys_io.h>
 
 #include <hal/nrf_wdt.h>
 
@@ -31,6 +35,35 @@
 #define OD_WDT_HAVE_RETAINED DT_NODE_HAS_STATUS(OD_RETAINED_NODE, okay)
 
 /* --------------------------------------------------------------------------- reset cause --- */
+
+/* A crash restarts the chip at once and leaves its mark for the next start: both tag bits of the
+ * retained byte set, which od_watchdog.c never writes. Straight to the register, because the
+ * retained_mem API takes a mutex. */
+#define OD_WDT_CRASHED OD_WDT_RETAINED_TAG_MASK
+
+void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+{
+	(void)reason;
+	(void)esf;
+#if OD_WDT_HAVE_RETAINED
+	sys_write8(sys_read8(DT_REG_ADDR(OD_RETAINED_NODE)) | OD_WDT_CRASHED,
+		   DT_REG_ADDR(OD_RETAINED_NODE));
+#endif
+	LOG_PANIC();
+	NVIC_SystemReset();
+}
+
+/* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual. */
+static bool take_crash_mark(void)
+{
+	uint8_t byte;
+
+	if (!od_hal_wdt_retained_read(&byte) || (byte & OD_WDT_CRASHED) != OD_WDT_CRASHED) {
+		return false;
+	}
+	byte = (uint8_t)((byte & ~OD_WDT_RETAINED_TAG_MASK) | OD_WDT_RETAINED_TAG_VALUE);
+	return od_hal_wdt_retained_write(byte);
+}
 
 /* The hwinfo cause word, read ONCE per boot and then cleared, serving both od_hal_wdt and
  * od_hal_reset. nRF latches causes cumulatively; reading it twice would see 0 the second time. */
@@ -53,6 +86,9 @@ static bool raw_cause(uint32_t *out)
 				      (unsigned)cause, (unsigned)NRF_POWER->RESETREAS);
 #endif
 			(void)hwinfo_clear_reset_cause();
+			if (take_crash_mark()) {
+				cause |= RESET_CPU_LOCKUP;
+			}
 			if (od_test_bench_take_fake_cause(&cause)) {
 				OD_SEC2_TRACE("reset cause: BENCH FAKE -> hwinfo=0x%08x", (unsigned)cause);
 			}
