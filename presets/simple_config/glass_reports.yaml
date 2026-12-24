@@ -39,3 +39,13 @@ reports:
     reporter: Kahtaf
     source: https://github.com/OpenDisplay/Firmware_Unified/pull/125
     note: Black, white and yellow in the right places at 384x168 landscape; one tag.
+  - panel: "0x7001"
+    target_class: bg22
+    framed_sha256: 9e1ab11d79decf2c22ba5986836e39646264c29e7e0e9131675999dd0d3fed09
+    modes: [full]
+    board: SOLUM EL029F3WRA 2.9in BWR, FPC-5704 Rev.B, EFR32BG22
+    firmware: 3.4.0 (72568c570813e67022e0bcc7d2791eac149cd5a4)
+    date: 2026-12-23
+    reporter: device owner
+    source: hardware verification in the EL029F3WRA preset PR
+    note: One unit on stock firmware; 384x168 landscape test card and HA dashboard, black/white/red colours and orientation confirmed. Sleep current not measured.

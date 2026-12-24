@@ -5626,6 +5626,161 @@
     "bytes": 655,
     "with_options": 851
    }
+  },
+  {
+   "id": "solum-el029f3wra-bg22",
+   "index": 47,
+   "name": "SOLUM EL029F3WRA 2.9\" (EFR32BG22)",
+   "target": "bg22",
+   "drive_class": "bg22",
+   "config_cap": 3120,
+   "connector_pins": [
+    2302
+   ],
+   "supports_encryption": true,
+   "defaults": {
+    "display": "solum-el029f3wra-bwr-168x384",
+    "power": "solum-el029f3wra-default"
+   },
+   "install": {
+    "firmwareLetter": "S",
+    "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified",
+    "board": "bg22",
+    "type": "silabs_bg22"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 6,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 0,
+     "sleep_hold_pins": 0,
+     "sleep_hold_high": 0,
+     "pwr_pin_2": 255,
+     "pwr_pin_3": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 3,
+     "board_type": 2,
+     "board_revision": 255,
+     "simple_config_driver_index": 0,
+     "simple_config_display_index": 0,
+     "simple_config_power_index": 0,
+     "simple_config_configured_at": 0,
+     "firmware_flags": 0
+    },
+    "display": {
+     "reset_pin": 7,
+     "busy_pin": 8,
+     "dc_pin": 6,
+     "cs_pin": 16,
+     "data_pin": 3,
+     "clk_pin": 4,
+     "transmission_modes": 8
+    },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 0,
+      "led_1_r": 37,
+      "led_2_g": 38,
+      "led_3_b": 39,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ],
+    "data_bus": [
+     {
+      "instance_number": 0,
+      "bus_type": 1,
+      "pin_1": 49,
+      "pin_2": 51,
+      "pin_3": 255,
+      "pin_4": 255,
+      "pin_5": 255,
+      "pin_6": 255,
+      "pin_7": 255,
+      "bus_speed_hz": 100000,
+      "bus_flags": 0,
+      "pullups": 0,
+      "pulldowns": 0
+     }
+    ],
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 17,
+      "input_pin_2": 5,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 3,
+      "invert": 3,
+      "pullups": 3,
+      "pulldowns": 0,
+      "button_data_byte_index": 0,
+      "power_off_flags": 0,
+      "power_off_hold_sec": 0
+     }
+    ],
+    "nfc_config": [
+     {
+      "instance_number": 0,
+      "nfc_ic_type": 1,
+      "bus_instance": 0,
+      "flags": 1,
+      "field_detect_pin": 50,
+      "field_detect_mode": 1,
+      "field_detect_active": 1,
+      "field_detect_debounce_ms": 20,
+      "power_pin": 48,
+      "power_active": 1,
+      "power_on_delay_ms": 40,
+      "power_off_delay_ms": 0,
+      "adv_button_byte_index": 1,
+      "adv_button_button_id": 7
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "0600010000000000000000000000000000000000ffff"
+    },
+    {
+     "id": 2,
+     "body_hex": "030002ff000000000000000000000000000000000000"
+    },
+    {
+     "id": 33,
+     "body_hex": "0000252627ff07000000000000000000000000000000"
+    },
+    {
+     "id": 36,
+     "body_hex": "00013133ffffffffffa08601000000000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001011105ffffffffffff03030300000000000000000000000000000000"
+    },
+    {
+     "id": 42,
+     "body_hex": "0001000132010114300128000107000000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "solum-el029f3wra-bwr-168x384"
+   ],
+   "largest_config": {
+    "display": "solum-el029f3wra-bwr-168x384",
+    "bytes": 671,
+    "with_options": 867
+   }
   }
  ],
  "displays": [
@@ -11334,6 +11489,73 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "solum-el029f3wra-bwr-168x384",
+   "index": 58,
+   "name": "SOLUM EL029F3WRA 2.9\" FPC-5704 Rev.B B/W/R (168×384)",
+   "connector_pins": [
+    2302
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": {
+    "profile": "solum-el029f3wra-bwr.json"
+   },
+   "fields": {
+    "display": {
+     "pixel_width": 168,
+     "pixel_height": 384,
+     "active_width_mm": 0,
+     "active_height_mm": 0,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/profiles/solum-el029f3wra-bwr.json",
+     "key": "0x7001",
+     "panel_ic_type": 28673,
+     "name": "solum-el029f3wra-bwr",
+     "status": "profile",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000100409c00000001020301050210030000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003f000112000104017f010002110303440115054500007f01023c0502188003210000024e01034f000001240003024e01034f0000012600030222f7012000010000"
+      }
+     ],
+     "glass_reports": [
+      {
+       "board": "SOLUM EL029F3WRA 2.9in BWR, FPC-5704 Rev.B, EFR32BG22",
+       "firmware": "3.4.0 (72568c570813e67022e0bcc7d2791eac149cd5a4)",
+       "date": "2026-12-23",
+       "reporter": "device owner",
+       "source": "hardware verification in the EL029F3WRA preset PR"
+      }
+     ],
+     "framed_hex": "00b11200000100409c0000000102030105021003000000ae6400000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003f000112000104017f010002110303440115054500007f01023c0502188003210000024e01034f000001240003024e01034f0000012600030222f7012000010000",
+     "drive_bytes": 126
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11609,7 +11831,34 @@
     }
    },
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
+  },
+  {
+   "id": "solum-el029f3wra-default",
+   "index": 15,
+   "name": "SOLUM EL029F3WRA (capacity unspecified)",
+   "fields": {
+    "power_option": {
+     "power_mode": 1,
+     "battery_capacity_mah": 0,
+     "sleep_timeout_ms": 0,
+     "tx_power": 0,
+     "sleep_flags": 0,
+     "battery_sense_pin": 255,
+     "battery_sense_enable_pin": 255,
+     "battery_sense_flags": 0,
+     "capacity_estimator": 0,
+     "voltage_scaling_factor": 0,
+     "deep_sleep_current_ua": 0,
+     "deep_sleep_time_seconds": 0,
+     "charge_enable_pin": 255,
+     "charge_state_pin": 255,
+     "charger_flags": 0,
+     "min_wake_time_seconds": 0,
+     "screen_timeout_seconds": 0
+    }
+   },
+   "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1080
+ "combinations": 1081
 }

@@ -187,3 +187,25 @@ solum-r23-01-primary:
     charger_flags: 0x00
     min_wake_time_seconds: 0
     screen_timeout_seconds: 0
+
+solum-el029f3wra-default:
+  index: 15
+  name: SOLUM EL029F3WRA (capacity unspecified)
+  power_option:
+    power_mode: 1
+    battery_capacity_mah: 0
+    sleep_timeout_ms: 0
+    tx_power: 0
+    sleep_flags: 0
+    battery_sense_pin: 255
+    battery_sense_enable_pin: 255
+    battery_sense_flags: 0
+    capacity_estimator: 0
+    voltage_scaling_factor: 0
+    deep_sleep_current_ua: 0
+    deep_sleep_time_seconds: 0
+    charge_enable_pin: 255
+    charge_state_pin: 255
+    charger_flags: 0
+    min_wake_time_seconds: 0
+    screen_timeout_seconds: 0
