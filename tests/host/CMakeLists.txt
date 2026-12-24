@@ -3090,6 +3090,28 @@ target_include_directories(od_nordic_adv_watch_test PRIVATE
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_adv_watch COMMAND od_nordic_adv_watch_test)
 
+# nordic_device_name: the name a host reads over the connection, with the name taken from the event layer
+# and the link options from the build.
+set(nordic_cmake ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/zephyr/CMakeLists.txt)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_cmake})
+file(STRINGS ${nordic_cmake} nordic_wraps REGEX "^zephyr_ld_options[(]-Wl,--wrap=")
+list(TRANSFORM nordic_wraps REPLACE "^zephyr_ld_options[(](.*)[)]$" "\\1")
+string(REGEX MATCH "#define OD_NAME_PREFIX[^\n]*\n" nordic_name_prefix "${nordic_ble_source}")
+string(REGEX MATCH "\nstatic void compute_device_name[(]void[)]\n[{]\n(\t[^\n]*\n|\n)*[}]\n"
+    nordic_name "${nordic_ble_source}")
+string(REGEX MATCH "\n[^\n]*__wrap_bt_get_name[(]void[)]\n[{]\n(\t[^\n]*\n)*[}]\n"
+    nordic_name_wrap "${nordic_ble_source}")
+if(NOT nordic_name_prefix OR NOT nordic_name)
+    message(FATAL_ERROR "nordic_device_name could not extract the name from ${nordic_ble}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_device_name.inc CONTENT
+    "${nordic_name_prefix}${nordic_name}${nordic_name_wrap}")
+add_executable(od_nordic_device_name_test nordic_device_name_test.c nordic_device_name_stub.c)
+target_include_directories(od_nordic_device_name_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} ${OD_SHARED_INCLUDE_DIRS})
+target_link_options(od_nordic_device_name_test PRIVATE ${nordic_wraps})
+add_test(NAME nordic_device_name COMMAND od_nordic_device_name_test)
+
 # nordic_smp_lock: H3 (b) -- an ENTER_DFU unlock of SMP lasts one session: it ends when the link
 # opened after the unlock closes, or when none opens in time, and never cuts an open session.
 add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c

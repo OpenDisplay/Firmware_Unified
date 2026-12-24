@@ -198,6 +198,9 @@ if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
 endif()
 target_compile_definitions(app PRIVATE OD_IDENT_BOARD="${OD_IDENT_BOARD}")
 
+# The stack reads the advertised name from opendisplay_ble.c, not CONFIG_BT_DEVICE_NAME.
+zephyr_ld_options(-Wl,--wrap=bt_get_name)
+
 zephyr_get(OD_CAP_BLE_CLAIM_V2)
 od_ble_claim_profile(app)
 
