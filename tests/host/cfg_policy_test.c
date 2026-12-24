@@ -890,7 +890,17 @@ static void test_kept_password(void)
     pk[2u + 31u] = 0u;
     CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
     CHECK(stored_password_len(0u) == 9u);
-    pk[2u + 30u] = 0u;
+    CHECK(save_packets(pk, pkt26_net(pk, name32, 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 9u);
+
+    CASE("another name is not, also when only its last byte differs");
+    n = pkt26_net(pk, name32, 3u, 0u);
+    pk[2u + 31u] = (uint8_t)'6';
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+    CHECK(save_packets(pk, pkt26_net(pk, name32, 3u, 9u)) == OD_CFG_POLICY_OK);
+    n = pkt26_net(pk, name32, 3u, 0u);
+    pk[2u + 30u] = pk[2u + 31u] = 0u;
     CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
     CHECK(stored_password_len(0u) == 0u);
 
@@ -928,15 +938,15 @@ static void test_kept_password(void)
     g_nvs_read_fail = false;
     CHECK(stored_password_len(0u) == 9u);
 
-    CASE("a stored packet that is cut off does not block the next write");
-    n = pkt26_net(pk, "Net", 3u, 40u);
-    {
+    CASE("a stored packet that is cut off gives nothing, and does not block the next write");
+    for (uint32_t cut = 1u; cut <= 20u; ++cut) {
         uint8_t b[300];
-        n = frame_blob(pk, n - 20u, b);
+
+        n = frame_blob(pk, pkt26_net(pk, "Net", 3u, 61u) - cut, b);
         store_blob(b, n);
+        CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+        CHECK(stored_password_len(0u) == 0u);
     }
-    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
-    CHECK(stored_password_len(0u) == 0u);
 
     CASE("UNCLAIM's scrub: an empty password finds nothing to keep");
     claim();

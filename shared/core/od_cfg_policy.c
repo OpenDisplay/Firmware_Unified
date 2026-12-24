@@ -341,7 +341,7 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
 {
     uint8_t *b = (uint8_t *)(uintptr_t)body.p;
     uint32_t off = OD_CONFIG_STORE_HEADER_SIZE + OD_CFG_TLV_HEADER_LEN;
-    uint8_t h[32];          /* a packet header, or 31 bytes of ssid and encryption_type */
+    uint8_t h[S26_ENC + 1u];   /* a packet header, or ssid to encryption_type */
     uint8_t set;
     uint8_t i;
     int rc;
@@ -367,15 +367,16 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
         } else if (n == 0u) {
             break;
         }
-        if (type == id && (rc = od_hal_nvs_read(off + n - 1u, h, 1u)) == OD_HAL_NVS_OK) {
+        /* A whole body has the CRC behind it. */
+        if (type == id && (rc = od_hal_nvs_read(off + n, h, OD_CFG_TLV_CRC_LEN)) == OD_HAL_NVS_OK) {
             bool same = true;
 
-            if (id == 0x26u) {   /* 31 bytes: hosts have cut a name of 32 */
-                rc = od_hal_nvs_read(off, h, 31u);
-                if (rc == OD_HAL_NVS_OK) {
-                    rc = od_hal_nvs_read(off + S26_ENC, h + 31u, 1u);
+            if (id == 0x26u) {
+                rc = od_hal_nvs_read(off, h, sizeof h);
+                if (h[31] == 0u || b[31] == 0u) {
+                    h[31] = b[31];   /* hosts have cut a name of 32 bytes to 31 */
                 }
-                same = memcmp(h, b, 31u) == 0 && h[31] == b[S26_ENC];
+                same = memcmp(h, b, 32u) == 0 && h[S26_ENC] == b[S26_ENC];
             }
             for (i = 0u; same && i < SECRET_FIELDS && rc == OD_HAL_NVS_OK; ++i) {
                 const uint8_t *f = SECRETS[id != 0x26u][i];
