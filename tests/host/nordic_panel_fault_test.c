@@ -48,7 +48,8 @@ static bool s_adv_settling;
 static uint8_t s_drive_write_error;
 static unsigned s_refresh_faults;
 static uint8_t s_start_error;
-static enum { COUNTING, CLEARED_BEFORE_POWER, CLEARED_BEFORE_REFRESH } s_restart_count;
+static enum { COUNTING, CLEARED_BEFORE_POWER, CLEARED_AFTER_POWER } s_restart_count;
+static bool s_count_stuck;
 
 #ifdef CONFIG_OD_CARRIER_NOR
 /* A failed display must ask the loop to end the carrier flash session; a clean one powers the
@@ -123,11 +124,12 @@ void od_claim_mode_tick_wait(void)
     }
 }
 
-void od_claim_mode_before_picture(void)
+bool od_claim_mode_before_picture(void)
 {
     if (s_restart_count == COUNTING) {
-        s_restart_count = od_display_active() ? CLEARED_BEFORE_REFRESH : CLEARED_BEFORE_POWER;
+        s_restart_count = s_powered ? CLEARED_AFTER_POWER : CLEARED_BEFORE_POWER;
     }
+    return !s_count_stuck;
 }
 
 void od_gpio_write(uint8_t pin, bool high)
@@ -522,15 +524,26 @@ static void picture_replaces_boot_screen(void)
 
 static void picture_clears_restart_count(void)
 {
-    CASE("a picture clears the restart count before the panel has power, a drive write before the "
-         "refresh");
+    CASE("a stored picture, a drive write and a changed key clear the restart count before the "
+         "panel has power");
     s_restart_count = COUNTING;
     draw_slot(NO_FAULT);
     CHECK(s_restart_count == CLEARED_BEFORE_POWER);
     s_restart_count = COUNTING;
     begin_drive();
+    CHECK(s_restart_count == CLEARED_BEFORE_POWER);
     draw_picture();
-    CHECK(s_restart_count == CLEARED_BEFORE_REFRESH);
+    s_restart_count = COUNTING;
+    od_sec2_app_key_screen_changed();
+    s_panel_busy = true;
+    opendisplay_display_service();
+    s_panel_busy = false;
+    CHECK(s_restart_count == CLEARED_BEFORE_POWER);
+
+    CASE("the panel gets no power while the count cannot be cleared");
+    s_count_stuck = true;
+    CHECK(opendisplay_display_spi_raw_open(false) == -(int)OD_ERR_SPI_RAW_PANEL && !s_powered);
+    s_count_stuck = false;
 }
 
 int main(void)

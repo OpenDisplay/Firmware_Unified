@@ -819,8 +819,8 @@ static void timers_and_buttons(void)
     loop_pass();
     CHECK(refreshes == before + 1u);
 
-    CASE("a reload at boot raises BOOT, which runs its entry; none in claim mode, none while quick "
-         "restarts are counted, and none after a picture drawn in that time");
+    CASE("a reload at boot raises BOOT, which runs its entry; none while quick restarts are "
+         "counted, and none after a picture drawn in that time");
     index_current = false;
     od_action_nordic_reload(true);
     CHECK(index_builds != 0u);
@@ -848,6 +848,26 @@ static void timers_and_buttons(void)
     od_action_nordic_service();
     od_action_nordic_picture_drawn();
     xfer_busy = legacy_pending = false;
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+
+    CASE("a button press that waits when the count ends runs, and BOOT not before its picture");
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    od_action_trigger(OD_TRIG_HOST, 4u);
+    restarts_counted = false;
+    od_action_nordic_service();
+    CHECK(legacy_pending);
+    od_action_nordic_service();
+    od_action_nordic_picture_drawn();
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+
+    CASE("settings loaded while restarts are counted end the wait of BOOT; none in claim mode");
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    od_action_nordic_reload(false);
+    restarts_counted = false;
     loop_pass();
     CHECK(refreshes == before + 3u);
     claim_active = true;

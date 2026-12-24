@@ -322,7 +322,7 @@ void od_drive_app_abort(void)
 
 bool od_drive_app_panel_up(const struct DisplayConfig *d)
 {
-  if (!display_power_set(true)) {
+  if (!od_claim_mode_before_picture() || !display_power_set(true)) {
     return false;
   }
   if (!display_bus_acquire(d)) {
@@ -706,7 +706,6 @@ static bool begin_full_panel(const od_color_geometry_t *geometry)
     od_log_warn("display: full upload refused, boot render in flight");
     return false;
   }
-  od_claim_mode_before_picture();
   return display_started(od_display_begin_full(geometry), "full upload");
 }
 
@@ -840,7 +839,6 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   if (completed == NULL || !od_display_active() || od_epd_spi_faulted()) {
     return false;
   }
-  od_claim_mode_before_picture();   /* a drive write powered the panel by itself */
   ok = od_display_refresh(mode);
 #if OD_CAP_DRIVE_WRITE
   if (od_epd_spi_faulted() || (!ok && od_epd_cfg_last_rc() != OD_EPD_RC_BUSY)) {

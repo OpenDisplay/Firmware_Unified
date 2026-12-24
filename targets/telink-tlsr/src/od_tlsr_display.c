@@ -520,7 +520,7 @@ void od_drive_app_abort(void)
 
 bool od_drive_app_panel_up(const struct DisplayConfig *d)
 {
-    if (!panel_power_up(d)) {
+    if (!od_claim_mode_before_picture() || !panel_power_up(d)) {
         panel_power_down();
         return false;
     }
@@ -897,7 +897,6 @@ bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
     if (display_cfg() == NULL || geometry == NULL || geometry->total_bytes == 0u) {
         return false;
     }
-    od_claim_mode_before_picture();
     rc = od_display_begin_full(geometry);
     if (rc == OD_DISPLAY_PANEL_BUSY) {
         od_xfer_app_note_start_error(OD_ERR_PANEL_BUSY);

@@ -102,9 +102,7 @@ void od_action_nordic_reload(bool boot)
 	}
 	od_action_reload(od_hal_uptime_ms());
 	/* Claim mode runs none of the device's own content (SECURITY_V2 7.4). */
-	if (boot && !od_claim_mode_active()) {
-		s_boot_trigger = true;
-	}
+	s_boot_trigger = boot && !od_claim_mode_active();
 }
 
 void od_action_nordic_picture_drawn(void)
@@ -118,8 +116,10 @@ void od_action_nordic_service(void)
 	if (!od_cfg_index_current()) {
 		return;
 	}
-	/* Not during an upload: BOOT would wait behind it and then draw over the new picture. */
-	if (s_boot_trigger && !od_claim_mode_defer_boot_screen() && !od_xfer_active()) {
+	/* Not while a picture is on its way or a button waits: BOOT would draw over the one and
+	 * take the place of the other. */
+	if (s_boot_trigger && !od_claim_mode_defer_boot_screen() && !od_xfer_active() &&
+	    !od_action_busy()) {
 		s_boot_trigger = false;
 		od_action_trigger(OD_TRIG_BOOT, 0u);
 	}

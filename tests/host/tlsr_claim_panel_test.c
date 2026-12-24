@@ -13,7 +13,7 @@
 
 static uint64_t now = UINT32_MAX - 500u;
 static bool writable = true, supply_ok = true;
-static bool reserved, marked, stuck, aux, aux_input, restarts_counted;
+static bool reserved, marked, stuck, aux, aux_input, restarts_counted, count_stuck;
 static unsigned writes, clocks, rail;
 static struct od_config cfg;
 static uint8_t record[256];
@@ -30,10 +30,11 @@ void od_claim_mode_tick_count(void) {}
 bool od_claim_mode_active(void) { return false; }
 bool od_claim_mode_defer_boot_screen(void) { return restarts_counted; }
 /* A supply that gives way as soon as the panel has power must find the restart count cleared. */
-void od_claim_mode_before_picture(void)
+bool od_claim_mode_before_picture(void)
 {
-    CHECK(!restarts_counted || !od_display_active());
-    restarts_counted = false;
+    CHECK(!restarts_counted || !rail);
+    restarts_counted = restarts_counted && count_stuck;
+    return !restarts_counted;
 }
 bool od_tlsr_hal_render_died(void) { return false; }
 const char *od_boot_app_build_id(void) { return ""; }
@@ -261,10 +262,16 @@ int main(void)
     CASE("the boot screen waits while quick restarts are counted; an upload clears the count and "
          "takes its place");
     drive(1);
+    cfg.system_config.pwr_pin = 9;
     restarts_counted = true;
     CHECK(!service() && !od_tlsr_display_idle());
     upload();
     CHECK(!restarts_counted && !service() && od_tlsr_display_idle());
+
+    CASE("the panel gets no power while the count cannot be cleared");
+    restarts_counted = count_stuck = true;
+    CHECK(opendisplay_display_spi_raw_open(false) == -(int)OD_ERR_SPI_RAW_PANEL && !rail);
+    restarts_counted = count_stuck = false;
 
     CASE("a changed key waits as well, and is shown over a new picture");
     od_sec2_app_key_screen_changed();
