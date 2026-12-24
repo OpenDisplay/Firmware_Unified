@@ -600,6 +600,18 @@ class TestInstall(unittest.TestCase):
                                  "https://github.com/OpenDisplay/Firmware_Unified")
                 self.assertFalse({"manifest", "downloadFile"} & set(inst))
 
+    def test_usb_console_leaves_the_i2c_pins_alone(self):
+        """GPIO19 and GPIO20 are the USB port of the ESP32-S3: an image that logs there cannot use
+        them for a sensor bus."""
+        baselines = REPO / "targets" / "esp32-idf" / "sdkconfig.baselines"
+        for bid, b in Fixture.load().src["boards"].items():
+            image = b["install"].get("board", "")
+            i2c = {bus[pin] for bus in b.get("data_bus", []) if bus["bus_type"] == 1 for pin in ("pin_1", "pin_2")}
+            if image.startswith("s3-") and i2c & {19, 20}:
+                with self.subTest(board=bid):
+                    config = (baselines / f"{image}.sdkconfig").read_text().splitlines()
+                    self.assertFalse("CONFIG_ESP_CONSOLE_USB_CDC=y" in config, f"{image} logs on the USB port")
+
 
 class TestGlassCoverage(unittest.TestCase):
     def glass_keys(self) -> dict[str, str]:
