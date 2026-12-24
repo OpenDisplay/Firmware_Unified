@@ -498,10 +498,9 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     if (btn == nullptr || btn->byte_index >= 11) {
         return;
     }
-    btn->current_state = pressed ? 1u : 0u;
     dynamicreturndata[btn->byte_index] = (uint8_t)((btn->button_id & 0x07u) |
                                                    ((btn->press_count & 0x0Fu) << 3) |
-                                                   ((btn->current_state & 0x01u) << 7));
+                                                   (pressed ? 0x80u : 0u));
     WakeActions::noteInput();
     od_adv_app_boost();
     updatemsdata();
@@ -513,8 +512,8 @@ void buttonWakeDeliverSyntheticClick(int idx) {
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
     publishButtonMsd(btn, 1u);   // before the blocking feedback, so scanners see it first
     buttonPressFeedback(btn->button_id);
-    // Still held: leave current_state=1 so the real release edge fires the ISR. Released during
-    // boot: publish the release, or a host never sees the lift.
+    // Still held: the real release edge fires the ISR. Released during boot: publish the release,
+    // or a host never sees the lift.
     const bool pinState = (od_hal_gpio_read(btn->pin) != 0);
     const bool stillHeld = btn->inverted ? !pinState : pinState;
     if (!stillHeld) {
@@ -549,8 +548,7 @@ void processButtonEvents() {
             bool logicalPressed = btn->inverted ? !pinState : pinState;
             od_log_debug("Pin state: %d, Logical pressed: %d, inverted: %d", pinState, logicalPressed, btn->inverted);
             uint8_t logicalState = logicalPressed ? 1 : 0;
-            btn->current_state = logicalState;
-            od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, btn->current_state);
+            od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, logicalState);
             // Publish before feedback: the LED/buzzer delays would postpone the advertisement.
             publishButtonMsd(btn, logicalState);
             if (newPress) {
@@ -707,6 +705,7 @@ void initButtons() {
             ButtonState* btn = &buttonStates[i];
             bool pinState = (od_hal_gpio_read(btn->pin) != 0);
             bool initialPressed = btn->inverted ? !pinState : pinState;
+            if (btn->current_state && !initialPressed) btn->released_ms = od_hal_uptime_ms();
             btn->current_state = initialPressed ? 1 : 0;
             btn->press_count = 0;
             btn->changed = false;
