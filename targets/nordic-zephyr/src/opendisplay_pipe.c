@@ -15,6 +15,7 @@
 #ifdef CONFIG_OD_CARRIER_NOR
 #include "od_carrier_nor.h"
 #endif
+#include "od_ble_claim.h"
 #include "od_claim_app.h"
 #include "od_cmd_config.h"
 #include "od_config_read.h"
@@ -82,13 +83,13 @@ static bool rx_tag_is_live(uint32_t tag, void *context)
 
 /* IMPLEMENTED FOR shared/core/od_cmd.h. Applies od_frame_policy() with this target's scoping.
  *
- * Nordic has NO exclusive-link idle clock and NO auth-abuse drop -- those are ESP32's
- * CONNECTION_POLICY mechanisms -- and a SEC2 session's lifetime is absolute, so nothing is
- * stamped here. */
+ * Nordic has NO auth-abuse drop -- that is ESP32's CONNECTION_POLICY mechanism -- and a SEC2
+ * session's lifetime is absolute, so only the link's idle clock is stamped here. */
 void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
 {
-  (void)rp;
-  (void)outcome;
+  if (od_frame_policy(outcome).stamp_activity && rp->tag == od_pipe_conn_gen()) {
+    opendisplay_ble_stamp_activity();
+  }
 }
 
 /* The main-thread pump. The ORDER is the design, and each step is here because leaving it out is
@@ -206,6 +207,10 @@ bool opendisplay_ble_claim_reserved(void)
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)
 {
+  if (!controller && s_claim_reservation) {
+    /* Also after a claim that failed: it leaves its host connected. */
+    od_claim_app_rebase(s_claim_reservation->owner.instance, od_claim_app_now_ms());
+  }
   s_claim_reservation = controller;
   if (controller) {
     /* Only the loop starts effects. Both stops are synchronous and the

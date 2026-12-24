@@ -216,11 +216,14 @@ static uint8_t fw_patch_from_build_version(void)
 #define OD_ADV_BOOST_INTERVAL_MAX 48u   /* 30 ms */
 #define OD_ADV_BOOST_MS           3000u
 
+#define OD_BLE_IDLE_TIMEOUT_MS    120000u /* docs/CONNECTION_POLICY.md R4 */
+
 static struct od_config s_od_global_config;
 static uint8_t msd_payload[MSD_PAYLOAD_LEN];
 static uint8_t dynamic_return[OD_ADVERT_DYNAMIC_LEN];
 static char s_dev_name[16];
 static struct bt_conn *s_conn;
+static uint32_t s_active_at;         /* the link's last accepted command, or the end of a redraw */
 static uint32_t s_adv_boost_start_ms;
 static bool s_adv_boost_on;
 static uint8_t s_msd_loop_counter;
@@ -337,6 +340,8 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 				    int32_t *rc, uint16_t *group, bool *abort_more,
 				    void *data, size_t size)
 {
+	/* An update sends no OpenDisplay command, however long it takes. */
+	opendisplay_ble_stamp_activity();
 	if (event == MGMT_EVT_OP_CMD_DONE) {
 		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
 	} else if (prev == MGMT_CB_OK) {
@@ -719,6 +724,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		opendisplay_idle_wake();
 		return;
 	}
+	opendisplay_ble_stamp_activity();
 	s_conn = bt_conn_ref(conn);
 	__atomic_fetch_add(&s_link_opens, 1u, __ATOMIC_RELEASE);
 	s_reboot_flag = 0;
@@ -1309,6 +1315,29 @@ static void smp_lock_service(void)
 	}
 }
 
+void opendisplay_ble_stamp_activity(void)
+{
+	__atomic_store_n(&s_active_at, k_uptime_get_32(), __ATOMIC_RELAXED);
+}
+
+/* A central that stays connected and silent keeps every other host out. */
+static void idle_link_service(void)
+{
+	/* The callbacks that open a link and count its use run in other threads. */
+	k_sched_lock();
+	const uint32_t tag = od_pipe_conn_gen();
+	const bool idle = s_conn != NULL && !od_boot_render_gate_busy() &&
+			  k_uptime_get_32() - s_active_at >= OD_BLE_IDLE_TIMEOUT_MS;
+	if (idle) {
+		opendisplay_ble_stamp_activity();   /* ask once, not on every pass until the link is down */
+	}
+	k_sched_unlock();
+	if (idle) {
+		od_log_info("no command for %u s: disconnecting", OD_BLE_IDLE_TIMEOUT_MS / 1000u);
+		od_sec2_app_close(tag);
+	}
+}
+
 void opendisplay_ble_process(void)
 {
 #ifdef CONFIG_OD_CARRIER_NOR
@@ -1343,6 +1372,8 @@ void opendisplay_ble_process(void)
 	od_action_nordic_service();
 #endif
 	opendisplay_display_service();
+	/* Last, so the frames this pass served count. */
+	idle_link_service();
 	od_health_app_tick();
 }
 
@@ -1397,9 +1428,9 @@ bool od_claim_app_update_hold(bool acquire)
 
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
-	/* No local connection timeout. */
-	(void)instance;
-	(void)released;
+	if (od_claim_app_link_id(true) == instance) {
+		__atomic_store_n(&s_active_at, (uint32_t)released, __ATOMIC_RELAXED);
+	}
 }
 
 void opendisplay_ble_schedule_deep_sleep(void)
