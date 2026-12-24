@@ -132,6 +132,16 @@ static void a_crash_at_every_start_ends_in_safe_mode(void)
     CHECK(chip->cause == OD_HAL_RESET_SOFTWARE);
 }
 
+static void what_other_firmware_left_is_no_crash(void)
+{
+    chip->resetreas = RESET_PIN;
+    chip->gpregret2 = 0xFFu;
+    (void)start(false);
+    CHECK(chip->boot.strikes == 0u);
+    CHECK(!chip->boot.safe_mode);
+    CHECK(chip->cause == OD_HAL_RESET_PIN);
+}
+
 int main(void)
 {
     chip = mmap(NULL, sizeof *chip, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -140,5 +150,6 @@ int main(void)
     }
     a_crash_restarts_the_display();
     a_crash_at_every_start_ends_in_safe_mode();
+    what_other_firmware_left_is_no_crash();
     return failures != 0;
 }

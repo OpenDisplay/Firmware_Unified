@@ -86,7 +86,7 @@ static bool raw_cause(uint32_t *out)
 				      (unsigned)cause, (unsigned)NRF_POWER->RESETREAS);
 #endif
 			(void)hwinfo_clear_reset_cause();
-			if (take_crash_mark()) {
+			if ((cause & RESET_SOFTWARE) != 0u && take_crash_mark()) {
 				cause |= RESET_CPU_LOCKUP;
 			}
 			if (od_test_bench_take_fake_cause(&cause)) {
