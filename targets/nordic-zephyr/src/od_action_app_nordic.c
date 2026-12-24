@@ -23,6 +23,7 @@
 #include "od_hal_time.h"
 #include "od_led.h"
 #include "od_store_nordic.h"
+#include "od_xfer.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_led.h"
 
@@ -88,6 +89,10 @@ int8_t od_action_app_temperature_c(void)
 	return (int8_t)c;
 }
 
+/* BOOT can draw a slot, so like the boot screen it waits until this start can no longer be a step of
+ * the power-cycle pattern. */
+static bool s_boot_trigger;
+
 /* The table is read through od_cfg_index, which the display path builds on demand: build it for
  * the config in use before the reload validates the table against it. */
 void od_action_nordic_reload(bool boot)
@@ -97,9 +102,12 @@ void od_action_nordic_reload(bool boot)
 	}
 	od_action_reload(od_hal_uptime_ms());
 	/* Claim mode runs none of the device's own content (SECURITY_V2 7.4). */
-	if (boot && !od_claim_mode_active()) {
-		od_action_trigger(OD_TRIG_BOOT, 0u);
-	}
+	s_boot_trigger = boot && !od_claim_mode_active();
+}
+
+void od_action_nordic_picture_drawn(void)
+{
+	s_boot_trigger = false;
 }
 
 void od_action_nordic_service(void)
@@ -107,6 +115,13 @@ void od_action_nordic_service(void)
 	/* A config written but not yet reloaded: the index offsets describe the old config. */
 	if (!od_cfg_index_current()) {
 		return;
+	}
+	/* Not while a picture is on its way or a button waits: BOOT would draw over the one and
+	 * take the place of the other. */
+	if (s_boot_trigger && !od_claim_mode_defer_boot_screen() && !od_xfer_active() &&
+	    !od_action_busy()) {
+		s_boot_trigger = false;
+		od_action_trigger(OD_TRIG_BOOT, 0u);
 	}
 	od_store_nordic_step_window(true);
 	(void)od_action_service(od_hal_uptime_ms());

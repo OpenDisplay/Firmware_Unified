@@ -641,6 +641,35 @@ static void test_history_edges(void)
     run_until(3000u);
     CHECK(od_claim_mode_before_reboot());
     CHECK(short_boots() == 0u);
+
+    for (uint32_t at = 1000u; at <= 5000u; at += 4000u) {
+        CASE("a picture while restarts are counted clears the count, before T_ARM and after it");
+        wipe_device();
+        provision(false, false, 0u, 0xFFu);
+        cycle(5000u);
+        boot(OD_HAL_RESET_POWER_ON);
+        run_until(at);
+        CHECK(short_boots() != 0u && od_claim_mode_defer_boot_screen());
+        CHECK(od_claim_mode_before_picture());
+        CHECK(short_boots() == 0u && !od_claim_mode_defer_boot_screen());
+        run_until(9000u);
+        CHECK(short_boots() == 0u);
+    }
+
+    CASE("a count that the store does not clear keeps the panel off, until T_CLEAR writes again");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    cycle(5000u);
+    boot(OD_HAL_RESET_POWER_ON);
+    run_until(3000u);
+    g_dead = true;
+    CHECK(!od_claim_mode_before_picture());
+    CHECK(!od_claim_mode_before_picture());
+    g_dead = false;
+    run_until(9000u);
+    CHECK(short_boots() == 2u && od_claim_mode_defer_boot_screen());
+    run_until(10000u);
+    CHECK(short_boots() == 0u && od_claim_mode_before_picture());
 }
 
 static void test_gesture_claimed(void)
@@ -742,6 +771,46 @@ static void test_five_cycles(void)
     CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
     boot(OD_HAL_RESET_POWER_ON);                  /* k=4 */
     CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
+
+    CASE("five quick power-cycles reset a device that draws a picture of its own at every start");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 4u; ++i) {
+        boot(OD_HAL_RESET_POWER_ON);
+        run_until(3000u);
+        if (!od_claim_mode_defer_boot_screen()) { CHECK(od_claim_mode_before_picture()); }
+        run_until(5000u);
+    }
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
+
+    CASE("a supply that gives way in every picture somebody asks for never completes the pattern");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 9u; ++i) {
+        boot(OD_HAL_RESET_POWER_ON_OR_BROWNOUT);
+        CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
+        run_until(5000u);
+        CHECK(od_claim_mode_before_picture());
+        run_until(8000u);
+    }
+    CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("nor does one that is too low to store the clear when the picture is asked for");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 9u; ++i) {
+        bool powered;
+
+        boot(OD_HAL_RESET_POWER_ON_OR_BROWNOUT);
+        CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
+        run_until(5000u);
+        g_dead = true;
+        powered = od_claim_mode_before_picture();
+        g_dead = false;
+        run_until(powered ? 8000u : 12000u);
+    }
+    CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
 
     CASE("k=2: the count clears without drawing a setup screen");
     wipe_device();

@@ -34,6 +34,7 @@
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action.h"
 #include "od_action_app.h"
+#include "od_action_nordic.h"
 #include "od_slideshow.h"
 #include "od_store_nordic.h"
 #endif
@@ -321,7 +322,7 @@ void od_drive_app_abort(void)
 
 bool od_drive_app_panel_up(const struct DisplayConfig *d)
 {
-  if (!display_power_set(true)) {
+  if (!od_claim_mode_before_picture() || !display_power_set(true)) {
     return false;
   }
   if (!display_bus_acquire(d)) {
@@ -851,6 +852,11 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   if (ok && !s_key_redraw) {
     s_boot_applied = true;
   }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  if (ok) {
+    od_action_nordic_picture_drawn();
+  }
+#endif
   return true;
 }
 

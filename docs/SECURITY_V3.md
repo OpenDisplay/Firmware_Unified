@@ -439,6 +439,10 @@ at boot, every state (UNCLAIMED, CLAIMED, LOCKED):
 
 before deep sleep / System OFF / EM4 / power-off / planned reboot, while armed:
    write short_boots = 0 first               # the on-period ends here
+
+before the panel powers up, if k != 0 and uptime < T_CLEAR, where brown-outs count:
+   write short_boots = 0 first               # own pictures wait until T_CLEAR: somebody asked for it
+   if that fails, the panel stays off        # T_CLEAR writes again
 ```
 
 ### 7.8 Setup and reset displays

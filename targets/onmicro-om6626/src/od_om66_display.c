@@ -459,7 +459,7 @@ void od_drive_app_abort(void)
 
 bool od_drive_app_panel_up(const struct DisplayConfig *d)
 {
-    if (!panel_power_up(d)) {
+    if (!od_claim_mode_before_picture() || !panel_power_up(d)) {
         panel_power_down();
         return false;
     }
@@ -627,12 +627,14 @@ void od_sec2_app_key_screen_changed(void)
     s_key_redraw = true;
 }
 
-/* A drawn picture takes the place of a boot screen that is still due, but not of that redraw. */
+/* A drawn picture takes the place of a boot screen or BOOT that is still due, but not of that
+ * redraw. */
 static void boot_screen_replaced(void)
 {
     if (!s_key_redraw) {
         s_boot_applied = true;
     }
+    od_om66_action_picture_drawn();
 }
 
 void od_om66_pin_output(uint8_t pin, bool high)

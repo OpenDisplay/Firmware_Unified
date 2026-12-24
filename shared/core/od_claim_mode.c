@@ -41,27 +41,29 @@ bool od_claim_cause_counted(uint32_t cause)
     return cause != 0u && (cause & ~ok) == 0u;
 }
 
-static void count_put(uint8_t v)
+static bool count_put(uint8_t v)
 {
     struct od_sec2_state_rec st;
     bool valid;
 
+    /* Not valid: the last write failed, so the store may still hold an older count. */
     od_sec2_os2s_get(&st, &valid);
-    if (st.short_boots != v) {
+    if (!valid || st.short_boots != v) {
         const bool ok = od_sec2_os2s_put(st.flags, v);
 
         OD_SEC2_TRACE("boot history: short_boots %u -> %u at %u ms (%s)", (unsigned)st.short_boots,
                       (unsigned)v, (unsigned)now_ms(), ok ? "ok" : "WRITE FAILED");
-        (void)ok;
+        return ok;
     }
+    return true;
 }
 
-/* The on-period ends now (sleep, power-off, planned reboot): an armed count is not a short one. */
+/* The on-period ends now (sleep, power-off, planned reboot): an armed count is not a short one.
+ * After a failed write it stays armed, and T_CLEAR writes again. */
 static void count_disarm(void)
 {
     if (c.armed) {
-        count_put(0u);
-        c.armed = false;
+        c.armed = !count_put(0u);
     }
     c.arm_due = false;
 }
@@ -235,8 +237,8 @@ bool od_claim_mode_active(void)
 bool od_claim_mode_defer_boot_screen(void)
 {
     /* A counted boot with a count running may be one step of a pattern: its refresh waits until
-     * the on-period is no longer short. */
-    return c.counted && c.history && c.k != 0u && (c.arm_due || c.armed);
+     * the on-period is no longer short. Only a counted boot sets arm_due and armed. */
+    return c.k != 0u && (c.arm_due || c.armed);
 }
 
 void od_claim_mode_tick_count(void)
@@ -255,6 +257,15 @@ void od_claim_mode_tick_count(void)
         c.armed = false;
         count_put(0u);
     }
+}
+
+bool od_claim_mode_before_picture(void)
+{
+    if (od_claim_mode_defer_boot_screen()) {
+        c.armed = true;   /* before T_ARM the older count goes too */
+        count_disarm();
+    }
+    return !od_claim_mode_defer_boot_screen();
 }
 
 void od_claim_mode_tick(void) { od_claim_mode_tick_count(); }

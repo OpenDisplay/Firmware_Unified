@@ -154,6 +154,13 @@ void od_claim_mode_tick_count(void);
 /* Advance the same count during blocking panel work. */
 void od_claim_mode_tick_wait(void);
 
+/* Before the panel powers up, on a target that holds back its own screens and its start action
+ * while od_claim_mode_defer_boot_screen() is true: somebody asked for this picture, with a button
+ * or over Bluetooth, and nobody does that during the pattern. The count starts again at 0, so a
+ * weak supply that gives way under the panel never completes the pattern. False when the store did
+ * not take the 0: the panel must stay off. */
+bool od_claim_mode_before_picture(void);
+
 /* Disarm the short-boot count before planned sleep or reboot. */
 bool od_claim_mode_before_reboot(void);
 bool od_claim_mode_before_sleep(void);

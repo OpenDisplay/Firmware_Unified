@@ -55,6 +55,7 @@ void od_carrier_nor_request_abort(void) { ++carrier_aborts; }
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action_app.h"
 #include "od_action.h"
+#include "od_action_nordic.h"
 #include <zephyr/kernel.h>
 #include "od_drive_app.h"
 #include "od_store_nordic.h"
@@ -328,6 +329,7 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { ++pumps; }
 void od_claim_mode_tick_wait(void) { }
+bool od_claim_mode_before_picture(void) { return true; }
 bool opendisplay_ble_advertising_settling(void) { return false; }
 void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 #else
@@ -588,9 +590,10 @@ od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_set
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 static struct k_timer *timers[3];
 static unsigned timer_count, writes;
-static bool pins[4], script_running;
+static bool pins[4], script_running, boot_replaced;
 
 bool od_action_busy(void) { return script_running; }
+void od_action_nordic_picture_drawn(void) { boot_replaced = true; }
 
 void k_timer_init(struct k_timer *timer, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *))
 {
@@ -1006,7 +1009,8 @@ static void test_action_wiring(od_reply_t rp)
     od_flash_store_mount();
     CHECK(s_keep_calls == 3u && s_nordic_mounts == 2u && od_store_status()->mounted);
 
-    CASE("a queued slot drawn: one completion, the busy view clears, the glass is noted");
+    CASE("a queued slot drawn: one completion, the busy view clears, the glass is noted, a held BOOT "
+         "is dropped");
     od_slideshow_restore(5u);
     done = s_display_completions;
     refreshes = s_refreshes;
@@ -1014,19 +1018,20 @@ static void test_action_wiring(od_reply_t rp)
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
     CHECK(od_action_app_display_busy() && s_display_completions == done);
     opendisplay_display_service();
-    CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 1u);
+    CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 1u && boot_replaced);
     CHECK(!od_action_app_display_busy() && od_slideshow_panel_slot() == 5u);
     opendisplay_display_service();
     CHECK(s_display_completions == done + 1u);
 
     CASE("a queued slot whose panel write fails: one completion, the glass is not noted");
+    boot_replaced = false;
     od_slideshow_restore(5u);
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
     s_panel_write_fail = true;
     opendisplay_display_service();
     s_panel_write_fail = false;
     CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 2u);
-    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && !boot_replaced);
 
     CASE("a queued slot replaced by another: the first completes on replacement");
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);

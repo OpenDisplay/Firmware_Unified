@@ -520,7 +520,7 @@ void od_drive_app_abort(void)
 
 bool od_drive_app_panel_up(const struct DisplayConfig *d)
 {
-    if (!panel_power_up(d)) {
+    if (!od_claim_mode_before_picture() || !panel_power_up(d)) {
         panel_power_down();
         return false;
     }
@@ -853,7 +853,7 @@ bool od_tlsr_display_idle(void)
 void od_tlsr_display_service(void)
 {
     if (!s_boot_pending || s_spi_raw_open || od_txq_depth() != 0u || od_xfer_active() ||
-        od_display_active()) {
+        od_display_active() || od_claim_mode_defer_boot_screen()) {
         return;
     }
     (void)boot_apply();
@@ -946,6 +946,10 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
         return false;
     }
     *completed = od_display_refresh(mode);
+    /* The picture takes the place of a boot screen that is still due, but not of a key redraw. */
+    if (*completed && !s_key_redraw) {
+        s_boot_applied = true;
+    }
     return true;
 }
 
