@@ -9,17 +9,17 @@
 # § Ownership). A shared/core change and the vectors that constrain it are one review,
 # not two: splitting them is how a promotion lands with its tests relaxed to match.
 
-* @davelee98
+* @OpenDisplay/firmware
 
 # The boundary and the contract. Every target consumes these.
-/shared/                    @davelee98
-/tests/                     @davelee98
+/shared/                    @OpenDisplay/firmware
+/tests/                     @OpenDisplay/firmware
 
 # Synced byte-for-byte from opendisplay-protocol -- never hand-edited here. A diff in
 # this directory means either a legitimate --push or a mistake, and both want eyes.
 # See CLAUDE.md § "Protocol header -- do not hand-edit".
-/shared/protocol/           @davelee98
+/shared/protocol/           @OpenDisplay/firmware
 
 # The mechanical enforcement. Weakening a check here is the cheapest way to make a real
 # problem invisible, so it should never be an incidental part of a larger diff.
-/.github/workflows/         @davelee98
+/.github/workflows/         @OpenDisplay/firmware
