@@ -857,6 +857,8 @@ void od_sd_esp_poll(uint32_t now_ms)
     if (s_socket == nullptr || !wired(s_socket->card_detect_pin) || now_ms - s_last_poll < kPollMs) return;
     s_last_poll = now_ms;
     const Detect reading = sample_present() ? Detect::Present : Detect::Absent;
+    // At the first look already: another card may be in before the second.
+    if (reading == Detect::Absent) s_spi_ready = false;
     if (reading == s_sample && reading != s_stable) {
         if (s_stable != Detect::Unknown) {
             if (reading == Detect::Absent) {
@@ -866,7 +868,6 @@ void od_sd_esp_poll(uint32_t now_ms)
                     poison(*s_mount);
                 }
             }
-            s_spi_ready = false;
         }
 #if OD_ESP32_STORE_COEXISTENCE
         if (reading == Detect::Present) ++s_card_insertions;

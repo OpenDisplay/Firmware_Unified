@@ -922,7 +922,7 @@ void initDisplay(){
         if (native_init_failed()) {
             od_log_warn("FastEPD init failed — skipping boot refresh");
             native_mark_hw_deinitialized();
-            pwrmgm(false);
+            epdSessionForceOff();
             od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
             return;
         }

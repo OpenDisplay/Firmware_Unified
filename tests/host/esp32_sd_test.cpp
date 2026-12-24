@@ -1416,6 +1416,10 @@ void panel_with_card()
         const auto socket_is = [&sd](bool ready) {
             return fake_esp32_pin_level(sd.power_pin) == ready && fake_esp32_pin_level(sd.cs_pin) == ready;
         };
+        const auto look = [](bool card, unsigned times) {
+            fake_esp32_input_level = !card;
+            while (times--) od_sd_esp_poll(now_ms += 1000);
+        };
         const auto bus_kept_since = [&sd](unsigned start) {
             return first_gpio_write(start, sd.sck_pin, false) == fake_esp32_gpio_write_count &&
                    first_gpio_write(start, sd.mosi_pin, false) == fake_esp32_gpio_write_count;
@@ -1446,12 +1450,20 @@ void panel_with_card()
 
         // So is one that took the place of another between two pictures.
         displayRailRelease(true);
-        for (now_ms = 1000; now_ms <= 4000; now_ms += 1000) {
-            fake_esp32_input_level = now_ms <= 2000;
-            od_sd_esp_poll(now_ms);
-        }
+        look(false, 1);
+        look(true, 1);
         CHECK(displayRailAcquire());
         CHECK(rail_offs == 2 && cmd0s == 6 && socket_is(true));
+
+        // Once is enough for a card that comes just before a picture.
+        displayRailRelease(true);
+        look(false, 2);
+        fake_esp32_input_level = 0;
+        CHECK(displayRailAcquire());
+        displayRailRelease(true);
+        look(true, 2);
+        CHECK(displayRailAcquire());
+        CHECK(rail_offs == 3 && cmd0s == 8 && socket_is(true));
 
         displayRailRelease(true);
         now_ms = pwrmgmOffDeadlineMs;
