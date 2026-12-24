@@ -2849,7 +2849,7 @@ add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
 # names it uses. Their headers are empty here.
 set(OD_ESP32_WIFI_FAKE ${CMAKE_CURRENT_BINARY_DIR}/fake_esp32_wifi)
 foreach(header IN ITEMS mdns esp_wifi esp_netif esp_event lwip/sockets mbedtls/ssl mbedtls/ctr_drbg
-        mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform)
+        mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform esp_rtc_time)
     file(WRITE ${OD_ESP32_WIFI_FAKE}/${header}.h "")
 endforeach()
 add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c)
