@@ -484,7 +484,8 @@ target_link_libraries(od_nordic_i2c_trace_test od_shared)
 add_test(NAME nordic_i2c_trace COMMAND od_nordic_i2c_trace_test)
 
 # nordic_npm1300: the production driver of the nPM1300 over a model of the chip.
-add_executable(od_nordic_npm1300_test nordic_npm1300_test.c)
+add_executable(od_nordic_npm1300_test nordic_npm1300_test.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c)
 target_include_directories(od_nordic_npm1300_test PRIVATE fake_zephyr ../../targets/nordic-zephyr/src)
 target_link_libraries(od_nordic_npm1300_test od_shared)
 add_test(NAME nordic_npm1300 COMMAND od_nordic_npm1300_test)
@@ -924,7 +925,9 @@ string(REGEX MATCH "\nvoid opendisplay_ble_process${od_c_body}" nordic_loop "${n
 string(REGEX MATCH "\nvoid opendisplay_ble_reload_config_from_nvm${od_c_body}" nordic_reload
     "${nordic_ble_source}")
 string(REGEX MATCH "\nvoid od_hal_reset_reboot${od_c_body}" nordic_reboot "${nordic_wdt_source}")
-if(NOT nordic_msd OR NOT nordic_loop OR NOT nordic_reload OR NOT nordic_reboot)
+string(REGEX MATCH "\nstatic enum mgmt_cb_return smp_guard[(][^{]*[{]\n([\t#][^\n]*\n|\n)*[}]\n" nordic_smp
+    "${nordic_ble_source}")
+if(NOT nordic_msd OR NOT nordic_loop OR NOT nordic_reload OR NOT nordic_reboot OR NOT nordic_smp)
     message(FATAL_ERROR "nordic_npm1300 could not extract the callers of the driver")
 endif()
 function(od_nordic_npm1300_call name body calls)
@@ -942,6 +945,7 @@ od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_BOOT_RELOAD nordic_ble_source
     "npm1300_release[(][)][^\n]*\n\t\tconfig_loaded = loadGlobalConfig[(]")
 od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_REBOOT nordic_reboot
     "npm1300_release[(].*NVIC_SystemReset[(]")
+od_nordic_npm1300_call(NPM1300_UPDATE_SEEN nordic_smp "od_smp_command_seen[(]k_uptime_get_32[(][)][)]")
 od_nordic_npm1300_call(NPM1300_KEPT_OVER_RESTART nordic_npm1300_source
     "\nstatic __noinit uint32_t s_kept")
 

@@ -366,6 +366,46 @@ static void test_firmware_on_trial(void)
     CHECK(charger_is_careful() && starts == 1u);
 }
 
+static void test_update(void)
+{
+    CASE("an update switches the charger off within a second, and it stays off until ten minutes after");
+    setup();
+    od_smp_command_seen(k_uptime_get_32());
+    run(1u);
+    CHECK(charger_is_off() && s_kept[0] == 0u && msd == 44u && adverts == 1u);
+    const uint32_t switched_off = s_check_ms;
+    run(29u);
+    CHECK(s_check_ms == switched_off);
+    for (unsigned i = 0u; i < 1200u; ++i) {
+        od_smp_command_seen(k_uptime_get_32());
+        run(1u);
+    }
+    run(599u);
+    CHECK(charger_is_off() && starts == 0u);
+    next_check();
+    CHECK(charger_is_careful() && starts == 1u);
+
+    CASE("an update from seven weeks ago does not come back with the clock");
+    fake_k_uptime_ms -= 660000u;
+    next_check();
+    CHECK(charger_is_careful() && starts == 1u);
+
+    CASE("a chip that does not answer during an update is asked once a second");
+    setup();
+    od_smp_command_seen(k_uptime_get_32());
+    bus_dead = true;
+    run(3u);
+    CHECK(!charger_is_off());
+    const uint32_t asked = s_check_ms;
+    fake_k_uptime_ms += 500u;
+    opendisplay_sensor_npm1300_poll();
+    CHECK(s_check_ms == asked);
+    bus_dead = false;
+    run(1u);
+    CHECK(charger_is_off());
+    run(700u);
+}
+
 static void test_temperature(void)
 {
     static const struct { int c; bool charge; } walk[] = {
@@ -1083,12 +1123,14 @@ static void test_callers(void)
     CHECK(NPM1300_RELEASE_BEFORE_BOOT_RELOAD == 1);
     CHECK(NPM1300_RELEASE_BEFORE_REBOOT == 1);
     CHECK(NPM1300_KEPT_OVER_RESTART == 1);
+    CHECK(NPM1300_UPDATE_SEEN == 1);
 }
 
 int main(void)
 {
     test_cells();
     test_firmware_on_trial();
+    test_update();
     test_temperature();
     test_transfers();
     test_new_settings();

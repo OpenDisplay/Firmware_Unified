@@ -4,6 +4,7 @@
 #include "od_config.h"
 #include "od_hal_i2c.h"
 #include "od_health_app.h"
+#include "od_smp_lock.h"
 #include "od_store_display.h"
 /* OD_SENSOR_TYPE_NPM1300 (6) is not in the canonical contract yet -- see the header. */
 #include "protocol_pending.h"
@@ -394,9 +395,11 @@ static void npm1300_check(const struct SensorData *s, unsigned attempts)
 {
 	const bool follow_up = s_checked && s_check_wait_ms == NPM1300_CHECK_STARTED_MS;
 	/* A second chip waits until the one that is kept has switched off. A firmware on trial charges
-	 * nothing: the one before it may come back and leave the charger alone. */
+	 * nothing, and neither does an update: the one before it, or an older one, may come back and
+	 * leave the charger alone. */
 	const bool allowed = npm1300_sample_retries(s, attempts) && npm1300_may_charge() &&
-			     od_health_app_confirmed() && npm1300_kept() == npm1300_way(s);
+			     od_health_app_confirmed() && npm1300_kept() == npm1300_way(s) &&
+			     !od_smp_update_running(k_uptime_get_32());
 	const uint32_t now = k_uptime_get_32();
 	const bool fault = allowed && npm1300_fault_holds(now);
 	bool started = false;
@@ -479,9 +482,11 @@ void opendisplay_sensor_npm1300_poll(void)
 {
 	const struct SensorData *s = npm1300_config();
 	const uint32_t now = k_uptime_get_32();
+	/* The end of an update does not wait for the next check. */
+	const uint32_t wait_ms = s_charger_on && od_smp_update_running(now) ? NPM1300_CHECK_STARTED_MS
+									    : s_check_wait_ms;
 
-	if ((s == NULL && npm1300_kept() == 0u) ||
-	    (s_checked && (now - s_check_ms) < s_check_wait_ms)) {
+	if ((s == NULL && npm1300_kept() == 0u) || (s_checked && (now - s_check_ms) < wait_ms)) {
 		return;
 	}
 	npm1300_left_off();

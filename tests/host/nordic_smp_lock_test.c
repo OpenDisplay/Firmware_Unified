@@ -137,9 +137,31 @@ static void test_missing_done(void)
     CHECK(od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE));
 }
 
+/* An update runs from its first command until some time after the last one. */
+static void test_update_running(void)
+{
+    const uint32_t at = 0u - 5001u;               /* the clock starts again during the wait */
+
+    CHECK(!od_smp_update_running(0u));
+    CHECK(!od_smp_update_running(at));
+    od_smp_command_seen(at);
+    CHECK(od_smp_update_running(at));
+    CHECK(od_smp_update_running(at - 1u));        /* the clock was read before the command came */
+    CHECK(od_smp_update_running(at + OD_SMP_QUIET_MS - 1u));
+    od_smp_command_seen(at + 1000u);
+    CHECK(od_smp_update_running(at + OD_SMP_QUIET_MS + 999u));
+    CHECK(!od_smp_update_running(at + OD_SMP_QUIET_MS + 1000u));
+    CHECK(!od_smp_update_running(at + 1000u));    /* 49 days later */
+    od_smp_command_seen(0u);
+    CHECK(od_smp_update_running(0u));
+    CHECK(!od_smp_update_running(2u * OD_SMP_QUIET_MS));
+    CHECK(OD_SMP_QUIET_MS == 600000u);
+}
+
 int main(void)
 {
     test_missing_done();
+    test_update_running();
     CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
     CHECK(od_smp_pending());
     CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));

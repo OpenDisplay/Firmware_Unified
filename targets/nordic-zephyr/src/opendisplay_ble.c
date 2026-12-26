@@ -347,6 +347,7 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 			*rc = MGMT_ERR_EBUSY;
 			return MGMT_CB_ERROR_RC;
 		}
+		od_smp_command_seen(k_uptime_get_32());
 	}
 	return MGMT_CB_OK;
 }
