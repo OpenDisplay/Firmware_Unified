@@ -41,26 +41,38 @@
  * retained_mem API takes a mutex. */
 #define OD_WDT_CRASHED OD_WDT_RETAINED_TAG_MASK
 
+/* All bits set is what other firmware left: nothing on this chip stamps phase 15. */
+static bool crash_marked(uint8_t byte)
+{
+	return byte != 0xFFu && (byte & OD_WDT_CRASHED) == OD_WDT_CRASHED;
+}
+
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
 	(void)reason;
 	(void)esf;
 #if OD_WDT_HAVE_RETAINED
-	sys_write8(sys_read8(DT_REG_ADDR(OD_RETAINED_NODE)) | OD_WDT_CRASHED,
-		   DT_REG_ADDR(OD_RETAINED_NODE));
+	static bool marked;   /* a second fault in here belongs to the same crash */
+	uint8_t byte = sys_read8(DT_REG_ADDR(OD_RETAINED_NODE));
+
+	/* This start crashed before it took the mark of the last crash: that one is a strike now. */
+	if (!marked && crash_marked(byte) &&
+	    (byte & OD_WDT_RETAINED_CNT_MASK) != OD_WDT_RETAINED_CNT_MASK) {
+		byte += 1u << OD_WDT_RETAINED_CNT_SHIFT;
+	}
+	marked = true;
+	sys_write8(byte | OD_WDT_CRASHED, DT_REG_ADDR(OD_RETAINED_NODE));
 #endif
 	LOG_PANIC();
 	NVIC_SystemReset();
 }
 
-/* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual.
- * All bits set is what other firmware left: nothing on this chip stamps phase 15. */
+/* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual. */
 static bool take_crash_mark(void)
 {
 	uint8_t byte;
 
-	if (!od_hal_wdt_retained_read(&byte) || byte == 0xFFu ||
-	    (byte & OD_WDT_CRASHED) != OD_WDT_CRASHED) {
+	if (!od_hal_wdt_retained_read(&byte) || !crash_marked(byte)) {
 		return false;
 	}
 	byte = (uint8_t)((byte & ~OD_WDT_RETAINED_TAG_MASK) | OD_WDT_RETAINED_TAG_VALUE);
