@@ -1374,6 +1374,17 @@ static void test_shuffle_skips(void)
     expect_ref(status().cursor, MODULE, 1u);
 }
 
+/* From now on the store cannot be opened, or without an error none of its images can be read. */
+static void fail(uint8_t id, uint8_t open_error)
+{
+    medium_t *m = medium(id);
+    m->open_error = open_error;
+    for (uint16_t slot = 0u; slot < m->snapshot.slot_count; ++slot) {
+        m->images[slot].unreadable = open_error == 0u;
+    }
+    m->opens = s_failed_reads = 0u;
+}
+
 static void test_unreadable(void)
 {
     CASE("NEXT and PREV pass over an image that cannot be read, and return to it once it can");
@@ -1474,19 +1485,56 @@ static void test_unreadable(void)
         CHECK(medium(MODULE)->opens == (i == 0u ? 3u : i == 1u ? 2u : 1u));
     }
 
-    CASE("PREV goes past a source that fails to an older image");
-    for (size_t i = 1u; i < sizeof failures; ++i) {
+    CASE("PREV gives a source up that fails, and goes past its images to an older one");
+    for (size_t i = 0u; i < sizeof failures; ++i) {
         start(ordered);
         put(MODULE, 0u, 1u);
         step(NEXT, MODULE, 0u);
-        put(SOCKET, 0u, 2u);
-        step(NEXT, SOCKET, 0u);
-        put(SOCKET, 1u, 3u);
-        step(NEXT, SOCKET, 1u);
-        put(CARRIER, 0u, 4u);
+        for (uint8_t slot = 0u; slot < 6u; ++slot) {
+            put(SOCKET, slot, slot);
+            step(NEXT, SOCKET, slot);
+        }
+        put(CARRIER, 0u, 2u);
         step(NEXT, CARRIER, 0u);
-        medium(SOCKET)->open_error = failures[i];
+        fail(SOCKET, failures[i]);
         step(PREV, MODULE, 0u);
+        CHECK(medium(SOCKET)->opens == (failures[i] == 0u ? 4u : 1u));
+        CHECK(s_failed_reads == (failures[i] == 0u ? 4u : 0u));
+    }
+
+    CASE("PREV counts the unreadable images of each source on its own");
+    start(ordered);
+    for (uint8_t slot = 0u; slot < 2u; ++slot) {
+        put(SOCKET, slot, slot);
+        step(NEXT, SOCKET, slot);
+    }
+    for (uint8_t slot = 0u; slot < 4u; ++slot) {
+        put(CARRIER, slot, slot);
+        step(NEXT, CARRIER, slot);
+        medium(CARRIER)->images[slot].unreadable = true;
+    }
+    put(MODULE, 0u, 1u);
+    step(NEXT, MODULE, 0u);
+    medium(SOCKET)->images[1].unreadable = true;
+    step(PREV, SOCKET, 0u);
+
+    CASE("PREV does not go back to a failed source to look for a peer of the image on glass");
+    for (size_t i = 0u; i < sizeof failures; ++i) {
+        start(ordered);
+        put(MODULE, 0u, 1u);
+        put(CARRIER, 0u, 2u);
+        for (uint8_t slot = 0u; slot < 5u; ++slot) {
+            put(SOCKET, slot, slot);
+        }
+        step(NEXT, MODULE, 0u);
+        for (uint8_t slot = 0u; slot < 5u; ++slot) {
+            CHECK(od_slideshow_step(NEXT));
+            od_store_display_drop();
+        }
+        fail(SOCKET, failures[i]);
+        step(PREV, MODULE, 0u);
+        CHECK(medium(SOCKET)->opens == (failures[i] == 0u ? 4u : 1u));
+        CHECK(s_failed_reads == (failures[i] == 0u ? 4u : 0u));
     }
 }
 

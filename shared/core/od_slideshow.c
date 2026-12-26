@@ -794,10 +794,12 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
                                     const od_store_display_identity_t *glass,
                                     od_store_display_request_t *out);
 
-static bool ordered_prev(const od_slideshow_preference_t *preference,
+/* Works on the caller's copy of the preference: a source that fails is taken out of it. */
+static bool ordered_prev(od_slideshow_preference_t *preference,
                          const od_store_display_identity_t *glass)
 {
     const od_store_registry_t *registry = od_store_inventory_app_registry();
+    uint8_t unreadable[OD_SLIDESHOW_SOURCE_MAX] = { 0 };
     for (uint8_t depth = s_qualified_depth; depth != 0u;) {
         const od_store_display_identity_t entry = s_qualified_history[--depth];
         if (!belongs(preference, &entry) || od_store_display_identity_equal(&entry, &s_qualified_cursor)) {
@@ -815,12 +817,16 @@ static bool ordered_prev(const od_slideshow_preference_t *preference,
         if (entry.proof != snapshot.proof || entry.ref.slot >= snapshot.slot_count) {
             continue;
         }
+        const uint8_t source = source_index(preference, entry.ref.store_id);
         od_store_display_request_t request;
-        uint8_t unreadable = 0u;
         const uint8_t result = od_store_display_find(binding, &snapshot, entry.ref.slot,
                                                       entry.ref.slot + 1u, &entry, NULL,
-                                                      &unreadable, &request);
-        if (result == OD_ERR_STORE_CONFLICT || store_failed(result)) {
+                                                      &unreadable[source], &request);
+        if (result == OD_ERR_STORE_CONFLICT) {
+            continue;
+        }
+        if (store_failed(result)) {
+            preference->ids[source] = OD_STORE_ID_NONE;
             continue;
         }
         if (result != 0u) {
