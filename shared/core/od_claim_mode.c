@@ -256,14 +256,15 @@ void od_claim_mode_tick_count(void)
         }
     }
     if (c.armed && !before(t, c.clear_at)) {
-        /* A refused 0 is tried again, each time a little later. Pictures wait for it when this
-         * boot made the count longer, because a supply that gives way under the panel would add
-         * the next step. A store that is broken for good holds them back for an hour only. */
+        /* A refused 0 is tried again, each time a little later. */
         count_disarm();
         c.clear_at = t + t / 16u;
-        if (!c.stored || !before(t, OD_CM_T_GIVE_UP_MS)) {
-            c.k = 0u;
-        }
+    }
+    /* Pictures wait for that 0 when this boot made the count longer, because a supply that gives
+     * way under the panel would add the next step. A store that is broken for good holds them back
+     * for an hour only. */
+    if (!before(t, c.stored ? OD_CM_T_GIVE_UP_MS : OD_CM_T_CLEAR_MS)) {
+        c.k = 0u;
     }
 }
 

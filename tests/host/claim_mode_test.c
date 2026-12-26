@@ -704,7 +704,7 @@ static void test_history_edges(void)
     run_until(OD_CM_T_GIVE_UP_MS - 50u);
     CHECK(!od_claim_mode_before_picture());
     CHECK(g_refused < 120u);                     /* the tries do not wear the flash */
-    run_until(OD_CM_T_GIVE_UP_MS + OD_CM_T_GIVE_UP_MS / 16u);
+    run_until(OD_CM_T_GIVE_UP_MS);
     CHECK(od_claim_mode_before_picture());
     boot(OD_HAL_RESET_POWER_ON);
     run_until(9950u);
