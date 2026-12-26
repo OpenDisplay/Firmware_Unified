@@ -49,6 +49,7 @@ static unsigned charge_ma, charge_mv, transfers, starts;
 static unsigned vbat_mv;
 static int air_c, heating_c;                 /* a running charger warms the chip */
 static bool unplugged, full;
+static bool held_back;                       /* charged once, and a second time is disabled */
 static bool halted;                          /* by a fault, until that is cleared and released */
 static bool timer_over;                      /* its fault cannot be cleared before the timer */
 static uint8_t fail_base, fail_offset;       /* a write there is not acknowledged */
@@ -58,10 +59,22 @@ static bool bus_dead, garbled;
 static bool ack_lost;                        /* the charger is switched on, but nobody hears it */
 static unsigned by_pins;                     /* transfers over pins that the driver kept */
 static bool stranger;                        /* another device answers at every other address */
+static bool second_chip;                     /* and it is a chip like this one */
+static unsigned second_starts;
 
-static bool charging(void) { return charge_ma != 0u && !halted && !unplugged && !full; }
+/* Below 2.1 V only when register 0x50 allows it, and after a full charge again only when bit 0 of
+ * 0x06 does not forbid it. */
+static bool charging(void)
+{
+    return charge_ma != 0u && !halted && !unplugged && !full && !held_back &&
+           (vbat_mv >= 2100u || (reg[0x03][0x50] & 1u) != 0u);
+}
 
-static void chip_status(void) { reg[0x03][0x34] = charging() ? 0x09u : full ? 0x03u : 0x01u; }
+static void chip_status(void)
+{
+    if (full && (reg[0x03][0x06] & 1u) != 0u) held_back = true;
+    reg[0x03][0x34] = charging() ? 0x09u : full ? 0x03u : 0x01u;
+}
 
 static void chip_power_on(void)
 {
@@ -71,7 +84,7 @@ static void chip_power_on(void)
     reg[0x03][0x08] = 8u;                    /* 32 mA */
     reg[0x03][0x0C] = 2u;                    /* 3.60 V */
     charge_ma = charge_mv = 0u;
-    halted = timer_over = false;
+    halted = timer_over = held_back = false;
     chip_status();
     memset(s_kept, 0x5A, sizeof s_kept);     /* it feeds the processor, whose memory is lost too */
 }
@@ -107,12 +120,17 @@ static void chip_write(uint8_t base, uint8_t offset, uint8_t value)
     reg[base][offset] = value;
     if (base != 0x03u) return;
     if (offset == 0x0Cu && garbled) reg[base][offset] = 13u;   /* 4.45 V */
+    if (offset == 0x07u) {
+        reg[base][0x06] &= (uint8_t)~value;
+        reg[base][offset] = reg[base][0x06];
+    }
     if (offset == 0x02u) timer_over = false;
     if (offset == 0x01u && !timer_over) reg[base][0x36] = 0u;
     if (offset == 0x00u && reg[base][0x36] == 0u) halted = false;
     if (offset == 0x05u && value == 1u) {
         reg[base][0x04] = 0u;
         charge_ma = charge_mv = 0u;
+        held_back = false;
     } else if (offset == 0x04u && value == 1u && charge_ma == 0u) {
         const uint8_t step = reg[base][0x0C];
 
@@ -135,7 +153,10 @@ static int chip_receive(bool here, const uint8_t *data, size_t len)
 {
     CHECK(len >= 3u);
     ++transfers;
-    if (!here) return stranger ? OD_HAL_I2C_OK : OD_HAL_I2C_ENODEV;
+    if (!here) {
+        if (second_chip && data[0] == 0x03u && data[1] == 0x04u) ++second_starts;
+        return stranger || second_chip ? OD_HAL_I2C_OK : OD_HAL_I2C_ENODEV;
+    }
     if (bus_dead || (fail_base == data[0] && fail_offset == data[1])) return OD_HAL_I2C_EIO;
     if (fail_writes != 0u) {
         --fail_writes;
@@ -174,12 +195,13 @@ int od_hal_i2c_write_read(uint8_t bus_id, uint8_t addr7, const uint8_t *tx, uint
 {
     CHECK(tx_len == 2u);
     ++transfers;
-    if (!settings_lead_here(bus_id, addr7)) {
+    if (!settings_lead_here(bus_id, addr7) && !second_chip) {
         memset(rx, 6, rx_len);
         return stranger ? OD_HAL_I2C_OK : OD_HAL_I2C_ENODEV;
     }
-    if (bus_dead || (unread_base == tx[0] && unread_offset == tx[1])) return OD_HAL_I2C_EIO;
+    if ((bus_dead && !second_chip) || (unread_base == tx[0] && unread_offset == tx[1])) return OD_HAL_I2C_EIO;
     memcpy(rx, &reg[tx[0]][tx[1]], rx_len);
+    if (!settings_lead_here(bus_id, addr7) && tx[0] == 0x03u && tx[1] == 0x04u) rx[0] = second_starts != 0u;
     return OD_HAL_I2C_OK;
 }
 
@@ -196,6 +218,7 @@ static void battery(unsigned mv, int temperature_c)
 static void settings(uint8_t power_mode, uint8_t cell, uint32_t mah)
 {
     memset(&cfg, 0, sizeof cfg);
+    cfg.loaded = true;
     cfg.data_bus_count = 1u;
     cfg.data_buses[0].instance_number = BUS;
     cfg.data_buses[0].bus_type = 1u;
@@ -262,6 +285,7 @@ static void setup(void)
 static bool charger_is_careful(void)
 {
     return (reg[0x03][0x04] & 1u) != 0u && charge_ma == 100u && charge_mv == 4100u && !halted &&
+           reg[0x03][0x06] == 0u && reg[0x03][0x50] == 1u &&
            reg[0x02][0x01] == 5u && reg[0x02][0x02] == 5u && reg[0x05][0x0A] == 1u;
 }
 
@@ -362,6 +386,22 @@ static void test_temperature(void)
         CHECK(charger_is_careful() && starts == 1u);
     }
 
+    CASE("another program had forbidden a second charge and the look at the cell's temperature");
+    chip_power_on();
+    battery(3700u, 24);
+    lipo();
+    chip_write(0x03u, 0x06u, 3u);
+    boot();
+    CHECK(charger_is_careful());
+    full = true;
+    chip_status();
+    next_check();
+    CHECK(!charging());
+    full = false;
+    chip_status();
+    next_check();
+    CHECK(charger_is_careful() && charging());
+
     CASE("so has one that another program left on");
     chip_power_on();
     battery(3700u, 40);
@@ -388,7 +428,7 @@ static void test_transfers(void)
     static const uint8_t values[][2] = {
         { 0x05u, 0x0Au }, { 0x05u, 0x0Cu }, { 0x02u, 0x00u }, { 0x02u, 0x01u }, { 0x02u, 0x02u },
         { 0x03u, 0x00u }, { 0x03u, 0x01u }, { 0x03u, 0x02u }, { 0x03u, 0x05u }, { 0x03u, 0x08u },
-        { 0x03u, 0x0Cu }, { 0x03u, 0x04u },
+        { 0x03u, 0x0Cu }, { 0x03u, 0x04u }, { 0x03u, 0x07u }, { 0x03u, 0x50u },
     };
     static const uint8_t readings[][2] = {
         { 0x03u, 0x34u }, { 0x03u, 0x36u }, { 0x03u, 0x04u }, { 0x05u, 0x10u },
@@ -477,9 +517,9 @@ static void test_transfers(void)
     chip_power_on();
     battery(0u, 24);
     boot();
-    CHECK(charger_is_careful());
+    CHECK(charger_is_careful() && charging());
     next_check();
-    CHECK(charger_is_careful() && msd == 0xFFu);
+    CHECK(charger_is_careful() && charging() && msd == 0xFFu);
 
     CASE("the chip lost its registers while the program ran on");
     setup();
@@ -590,6 +630,39 @@ static void test_new_settings(void)
     next_check();
     CHECK(charger_is_off());
 
+    CASE("the same, and the chip confirms nothing but the first write");
+    chip_power_on();
+    battery(3700u, 24);
+    lipo();
+    chip_write(0x03u, 0x04u, 1u);
+    fail_base = unread_base = 0x03u;
+    fail_offset = 0x05u;
+    unread_offset = 0x34u;
+    boot();
+    CHECK(!charger_is_off());
+    cfg.sensor_count = 0u;
+    boot();
+    fail_base = fail_offset = unread_base = unread_offset = 0u;
+    next_check();
+    CHECK(charger_is_off());
+
+    CASE("another chip is charged only when the first one is off, also after a restart");
+    for (unsigned i = 0u; i < 2u; ++i) {
+        setup();
+        bus_dead = true;
+        opendisplay_sensor_npm1300_release();
+        cfg.sensors[0].i2c_addr_7bit = 0x55u;
+        second_chip = true;
+        second_starts = 0u;
+        if (i != 0u) boot();
+        run(300u);
+        CHECK(second_starts == 0u && !charger_is_off());
+        bus_dead = false;
+        next_check();
+        CHECK(charger_is_off() && second_starts == 1u);
+        second_chip = false;
+    }
+
     CASE("another device answers where the new settings lead");
     setup();
     bus_dead = true;
@@ -623,6 +696,25 @@ static void test_new_settings(void)
     by_pins = 0u;
     run(600u);
     CHECK(charger_is_careful() && starts == 1u && by_pins == 0u);
+
+    CASE("new settings for a chip that is silent: nobody hears that it is off");
+    setup();
+    bus_dead = true;
+    opendisplay_sensor_npm1300_release();
+    run(120u);
+    CHECK(!charger_is_off() && logged_off == 0u && (msd & 0x80u) != 0u);
+    bus_dead = false;
+
+    CASE("settings that were not read to their end charge nothing");
+    for (unsigned i = 0u; i < 3u; ++i) {
+        setup();
+        if (i == 0u) chip_power_on();
+        if (i == 1u) opendisplay_sensor_npm1300_release();
+        cfg.loaded = false;
+        if (i != 1u) boot();
+        run(120u);
+        CHECK(charger_is_off() && starts == 0u);
+    }
 
     CASE("pins on which the chip has never answered are left alone");
     setup();
@@ -682,8 +774,24 @@ static void test_faults(void)
 {
     static const uint8_t lasting[] = { 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x40u, 0x21u, 0x60u };
 
+    static const struct { uint32_t mah; unsigned times; } cells[] = {
+        { 100u, 0u }, { 499u, 0u }, { 500u, 1u }, { 2000u, 4u }, { 2500u, 5u }, { 65600u, 5u },
+    };
+
+    CASE("the charge timer is cleared only as often as a cell of this size can need it");
+    for (unsigned i = 0u; i < sizeof cells / sizeof cells[0]; ++i) {
+        setup();
+        settings(OD_POWER_MODE_BATTERY, OD_CAPACITY_EST_LI_ION, cells[i].mah);
+        for (unsigned n = 0u; n < 7u; ++n) {
+            chip_fault(0x20u);
+            run(3700u);
+        }
+        CHECK(starts == cells[i].times && halted);
+    }
+
     CASE("the charge timer is cleared after an hour, five times in a row, then only by USB");
     setup();
+    settings(OD_POWER_MODE_BATTERY, OD_CAPACITY_EST_LI_ION, 4000u);
     for (unsigned row = 0u; row < 2u; ++row) {
         starts = 0u;
         for (unsigned i = 0u; i < 5u; ++i) {
@@ -722,6 +830,7 @@ static void test_faults(void)
 
     CASE("a start that breaks off does not end it");
     setup();
+    settings(OD_POWER_MODE_BATTERY, OD_CAPACITY_EST_LI_ION, 4000u);
     for (unsigned i = 0u; i < 6u; ++i) {
         chip_fault(0x20u);
         fail_base = 0x03u;
@@ -770,7 +879,7 @@ static void test_faults(void)
         chip_fault(0x20u);
         run(3700u);
     }
-    CHECK(starts == 5u && halted);
+    CHECK(starts == 4u && halted);           /* as for every cell of 2000 mAh */
 }
 
 static void test_advertised(void)
