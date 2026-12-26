@@ -67,6 +67,8 @@ def class_defines(cls: str) -> list[str]:
         return cmake_list(REPO / "targets" / "telink-tlsr" / "CMakeLists.txt", "OD_PROFILE_TELINK")
     if cls == "om6626":
         return cmake_list(REPO / "targets" / "onmicro-om6626" / "CMakeLists.txt", "OD_PROFILE_OM6626")
+    if cls == "realtek":
+        return cmake_list(REPO / "targets" / "realtek-bee" / "CMakeLists.txt", "OD_PROFILE_REALTEK")
     if cls == "nrf52811":
         # Firmware_NRF builds od_epd without WINDOW/FILL (panels/tools/gen_nrf52811.py).
         return [f"OD_CONFIG_MAX_SIZE={G.TARGETS['nrf52811']['config_cap']}u", "OD_EPD_WITH_WINDOW=0"]
@@ -585,7 +587,7 @@ class TestIds(unittest.TestCase):
 class TestInstall(unittest.TestCase):
     """Boards that run Firmware_Unified point the setup tool at its releases, not at 2.x files."""
 
-    OTHER_FIRMWARE = {"nrf52811", "telink", "om6626"}
+    OTHER_FIRMWARE = {"nrf52811", "telink", "om6626", "realtek"}
 
     def test_install_names_a_release_board(self):
         sys.path.insert(0, str(REPO / "tools" / "release"))
