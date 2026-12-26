@@ -52,6 +52,8 @@ static bool unplugged, full;
 static bool held_back;                       /* charged once, and a second time is disabled */
 static bool halted;                          /* by a fault, until that is cleared and released */
 static bool timer_over;                      /* its fault cannot be cleared before the timer */
+static unsigned timers_cleared;
+static bool silent_once_off;                 /* the chip hears its switch-off and nothing after it */
 static uint8_t fail_base, fail_offset;       /* a write there is not acknowledged */
 static unsigned fail_writes;                 /* as many writes are not acknowledged */
 static uint8_t unread_base, unread_offset;   /* a read there is not acknowledged */
@@ -124,7 +126,10 @@ static void chip_write(uint8_t base, uint8_t offset, uint8_t value)
         reg[base][0x06] &= (uint8_t)~value;
         reg[base][offset] = reg[base][0x06];
     }
-    if (offset == 0x02u) timer_over = false;
+    if (offset == 0x02u) {
+        timer_over = false;
+        ++timers_cleared;
+    }
     if (offset == 0x01u && !timer_over) reg[base][0x36] = 0u;
     if (offset == 0x00u && reg[base][0x36] == 0u) halted = false;
     if (offset == 0x05u && value == 1u) {
@@ -186,8 +191,11 @@ enum od_i2c_result od_i2c_write_ex(struct od_i2c_bus *bus, uint8_t addr7, const 
 {
     CHECK(stop);
     ++by_pins;
-    return chip_receive(bus->scl_cfg == SCL && bus->sda_cfg == SDA && addr7 == 0x6Bu, data, len) ==
-           OD_HAL_I2C_OK ? OD_I2C_RES_OK : OD_I2C_RES_ERR;
+    const bool ok = chip_receive(bus->scl_cfg == SCL && bus->sda_cfg == SDA && addr7 == 0x6Bu, data,
+                                 len) == OD_HAL_I2C_OK;
+
+    if (ok && silent_once_off) bus_dead = true;
+    return ok ? OD_I2C_RES_OK : OD_I2C_RES_ERR;
 }
 
 int od_hal_i2c_write_read(uint8_t bus_id, uint8_t addr7, const uint8_t *tx, uint16_t tx_len,
@@ -427,8 +435,8 @@ static void test_transfers(void)
 {
     static const uint8_t values[][2] = {
         { 0x05u, 0x0Au }, { 0x05u, 0x0Cu }, { 0x02u, 0x00u }, { 0x02u, 0x01u }, { 0x02u, 0x02u },
-        { 0x03u, 0x00u }, { 0x03u, 0x01u }, { 0x03u, 0x02u }, { 0x03u, 0x05u }, { 0x03u, 0x08u },
-        { 0x03u, 0x0Cu }, { 0x03u, 0x04u }, { 0x03u, 0x07u }, { 0x03u, 0x50u },
+        { 0x03u, 0x00u }, { 0x03u, 0x01u }, { 0x03u, 0x05u }, { 0x03u, 0x08u }, { 0x03u, 0x0Cu },
+        { 0x03u, 0x04u }, { 0x03u, 0x07u }, { 0x03u, 0x50u },
     };
     static const uint8_t readings[][2] = {
         { 0x03u, 0x34u }, { 0x03u, 0x36u }, { 0x03u, 0x04u }, { 0x05u, 0x10u },
@@ -615,6 +623,12 @@ static void test_new_settings(void)
     run(600u);
     CHECK(transfers == 0u);
 
+    CASE("a restart with settings without the chip: its charger is off before the main loop runs");
+    setup();
+    cfg.sensor_count = 0u;
+    boot();
+    CHECK(charger_is_off());
+
     CASE("a charger that another program left on, and that did not obey this one either");
     chip_power_on();
     battery(3700u, 60);
@@ -704,6 +718,16 @@ static void test_new_settings(void)
     run(120u);
     CHECK(!charger_is_off() && logged_off == 0u && (msd & 0x80u) != 0u);
     bus_dead = false;
+
+    CASE("it obeys at last and is silent from then on: nobody hears that it charges");
+    setup();
+    bus_dead = true;
+    opendisplay_sensor_npm1300_release();
+    bus_dead = false;
+    silent_once_off = true;
+    run(120u);
+    CHECK(charger_is_off() && (msd & 0x80u) == 0u);
+    bus_dead = silent_once_off = false;
 
     CASE("settings that were not read to their end charge nothing");
     for (unsigned i = 0u; i < 3u; ++i) {
@@ -813,7 +837,38 @@ static void test_faults(void)
         CHECK(charger_is_careful() && (msd & 0x80u) != 0u);
     }
 
+    CASE("an interruption does not give the cell the chip's full time again, only a cleared fault does");
+    setup();
+    timers_cleared = 0u;
+    air_c = 60;
+    next_check();
+    CHECK(charger_is_off());
+    air_c = 24;
+    next_check();
+    unread_base = 0x03u;
+    unread_offset = 0x34u;
+    next_check();
+    CHECK(charger_is_off());
+    unread_base = unread_offset = 0u;
+    next_check();
+    opendisplay_sensor_npm1300_release();
+    CHECK(charger_is_off());
+    next_check();
+    boot();
+    CHECK(charger_is_careful() && starts == 4u && timers_cleared == 0u);
+    chip_fault(0x20u);
+    run(3700u);
+    CHECK(charger_is_careful() && starts == 5u && timers_cleared == 1u);
+    chip_fault(0x20u);
+    fail_base = 0x03u;
+    fail_offset = 0x02u;
+    run(3700u);
+    CHECK(charger_is_off() && starts == 5u);
+    fail_base = fail_offset = 0u;
+
     CASE("a full battery ends the row");
+    setup();
+    settings(OD_POWER_MODE_BATTERY, OD_CAPACITY_EST_LI_ION, 4000u);
     starts = 0u;
     for (unsigned i = 0u; i < 12u; ++i) {
         chip_fault(0x20u);

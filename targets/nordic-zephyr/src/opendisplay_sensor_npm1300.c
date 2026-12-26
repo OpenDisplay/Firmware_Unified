@@ -340,6 +340,7 @@ static void npm1300_left_off(void)
 	    od_i2c_init(&bus, (uint8_t)way, (uint8_t)(way >> 8), 100000u, true, true) &&
 	    od_i2c_write_ex(&bus, (uint8_t)(way >> 16), off, sizeof(off), true) == OD_I2C_RES_OK) {
 		npm1300_keep(0u);
+		s_charging = false;
 		od_log_info("nPM1300: charger off");
 	}
 }
@@ -351,7 +352,9 @@ static bool npm1300_charger_start(const struct SensorData *s)
 
 	/* Off first: the charger takes over a new current only when it starts. */
 	return npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u) &&
-	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CLEAR_TIMER, 1u) &&
+	       /* An interruption must not give a bad cell the full ten minutes or seven hours again. */
+	       (s_error == 0u ||
+		npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CLEAR_TIMER, 1u)) &&
 	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CLEAR_ERR, 1u) &&
 	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_RELEASE_ERR, 1u) &&
 	       /* Another program may have switched these off, and no restart brings them back. */
@@ -447,6 +450,7 @@ void opendisplay_sensor_npm1300_init(void)
 	const struct SensorData *s = npm1300_config();
 
 	if (s == NULL) {
+		npm1300_left_off();
 		return;
 	}
 	k_msleep(30);
