@@ -465,6 +465,27 @@ target_include_directories(od_silabs_i2c_trace_test PRIVATE
 target_link_libraries(od_silabs_i2c_trace_test od_shared_silabs)
 add_test(NAME silabs_i2c_trace COMMAND od_silabs_i2c_trace_test)
 
+# silabs_nfc: the BG22 function that writes an NFC record, over a model of the chip's memory. Compile
+# it without pulling the Bluetooth stack into the host build.
+set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+file(READ ${silabs_ble} silabs_ble_source)
+string(REGEX MATCH "\nstatic uint8_t s_od_nfc_write_blocks[^\n]*\n" silabs_nfc "${silabs_ble_source}")
+foreach(function IN ITEMS od_nfc_type3_paged_block_read16 od_nfc_type3_paged_block_write16
+                          od_nfc_tnb132m_prime_type3 od_nfc_write_record_raw)
+    string(REGEX MATCH "\nstatic [a-z]+ ${function}[(][^{;]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        silabs_body "${silabs_ble_source}")
+    if(NOT silabs_nfc OR NOT silabs_body)
+        message(FATAL_ERROR "silabs_nfc could not extract ${function}() from ${silabs_ble}")
+    endif()
+    string(APPEND silabs_nfc "${silabs_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_nfc.inc CONTENT "${silabs_nfc}")
+add_executable(od_silabs_nfc_test silabs_nfc_test.c fake_silabs/em_gpio.c)
+target_include_directories(od_silabs_nfc_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_nfc COMMAND od_silabs_nfc_test)
+
 # nordic_i2c_trace: the PREREQUISITE the plan gained after step 4's review. An adapter that hands
 # pins to an engine can transpose SCL and SDA, and that compiles, links and passes everything else
 # here -- it is exactly what shipped in b5bdffe. The trace is labelled by pin CONFIG BYTE, the two
