@@ -351,11 +351,11 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
         return true;
     }
     set = secrets(id, b, false);
-    if (id == 0x26u && set != 0u) {
-        return true;
-    }
     if ((set & (OD_FINDMY_KEY_EIK | OD_FINDMY_KEY_ADVERTISEMENT)) != 0u) {
         set |= OD_FINDMY_KEY_EIK | OD_FINDMY_KEY_ADVERTISEMENT;   /* one pair */
+    }
+    if (id == 0x26u ? set != 0u : set == (1u << SECRET_FIELDS) - 1u) {
+        return true;   /* nothing to keep */
     }
     /* E2BIG for its first bytes: the store cannot hold the record. In the loop it is the end of it. */
     if (od_hal_nvs_read(0u, h, 4u) == OD_HAL_NVS_E2BIG) {

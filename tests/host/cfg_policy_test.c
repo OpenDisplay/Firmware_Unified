@@ -1001,6 +1001,16 @@ static void test_kept_findmy_keys(void)
     CHECK(save_packets(pk, pkt2d(pk, 0u, 0u, 8u)) == OD_CFG_POLICY_OK);
     CHECK(stored_keys(0u) == 0x058u);
 
+    CASE("new keys for all of them replace a record that cannot be read, one alone does not");
+    for (unsigned i = 0u; i < 6u; ++i) {
+        CHECK(save_packets(pk, pkt2d(pk, 1u, 2u, 3u)) == OD_CFG_POLICY_OK);
+        g_nvs_read_error = i % 2u == 0u ? OD_HAL_NVS_EIO : OD_HAL_NVS_E2BIG;
+        n = pkt2d(pk, i / 2u == 2u ? 0u : 4u, 5u, i / 2u == 0u ? 6u : 0u);
+        CHECK(save_packets(pk, n) == (i / 2u == 2u ? OD_ERR_CONFIG_WRITE_FAILED : OD_CFG_POLICY_OK));
+        g_nvs_read_error = 0;
+        CHECK(stored_keys(0u) == (i / 2u == 0u ? 0x456u : i / 2u == 1u ? 0x450u : 0x123u));
+    }
+
     CASE("a config without the packet deletes them");
     CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
     CHECK(save_packets(pk, pkt2d(pk, 0u, 0u, 0u)) == OD_CFG_POLICY_OK);
