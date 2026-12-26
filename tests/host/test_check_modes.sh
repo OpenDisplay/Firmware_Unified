@@ -30,7 +30,7 @@ for tool in gcc clang python3 uv; do
     ln -s /bin/true "$tmp/tools/$tool"
 done
 export PATH="$tmp/tools:$PATH"
-unset TC32_DIR TELINK_SDK_DIR OM6626_SDK_DIR FAIL_CHECK REAL_CHECK
+unset TC32_DIR TELINK_SDK_DIR OM6626_SDK_DIR REALTEK_SDK_DIR FAIL_CHECK REAL_CHECK
 
 expect() {
     local expected=$1 rc=0
@@ -44,7 +44,7 @@ expect() {
 }
 
 expect 2 --fuzz-time 120
-grep -q '5 skipped' "$tmp/log"
+grep -q '6 skipped' "$tmp/log"
 grep 'PASS' "$tmp/log" > "$tmp/default"
 expect 0 --host-only --fuzz-time 120
 grep 'PASS' "$tmp/log" | diff "$tmp/default" -
@@ -78,8 +78,8 @@ expect 64 --host-suite gcc --targets
 FAIL_CHECK="host suite (clang)" expect 1 --host-suite clang
 
 expect 2 --targets
-grep -q '2 skipped' "$tmp/log"
-for option in --targets --esp32 --nordic --silabs --telink --om6626; do
+grep -q '3 skipped' "$tmp/log"
+for option in --targets --esp32 --nordic --silabs --telink --om6626 --realtek; do
     expect 64 --host-only "$option"
     expect 64 "$option" --host-only
 done

@@ -6,11 +6,13 @@
 #   tools/check.sh                 host checks, reporting unselected firmware builds as skips
 #   tools/check.sh --host-only     host checks only, including target tool selftests
 #   tools/check.sh --host-suite NAME  one host-only suite: static, gcc, clang (with fuzz), sanitizers
-#   tools/check.sh --targets       also builds ESP32, Nordic, Silabs, Telink and OM6626 targets.
+#   tools/check.sh --targets       also builds ESP32, Nordic, Silabs, Telink, OM6626 and Realtek
+#                                  targets.
 #                                  Required before merge.
 #   tools/check.sh --esp32         ESP32 only, as --targets used to be
 #   tools/check.sh --telink        Telink only (needs TC32_DIR and TELINK_SDK_DIR)
 #   tools/check.sh --om6626        OM6626 only (needs OM6626_SDK_DIR)
+#   tools/check.sh --realtek       Realtek only (needs REALTEK_SDK_DIR, arm-none-eabi on PATH or ARM_GNU_DIR)
 #   tools/check.sh --fuzz-time 300 longer fuzz budget per target (default 60 s)
 #   OD_CHECK_FUZZ_JOBS=1 tools/check.sh   run fuzz jobs serially (1–6, default 6 capped by available CPUs)
 #   tools/check.sh --latest        also replay the corpus against the NEWEST py-opendisplay
@@ -35,6 +37,7 @@ DO_NORDIC=0
 DO_SILABS=0
 DO_TELINK=0
 DO_OM6626=0
+DO_REALTEK=0
 DO_LATEST=0
 
 while [ $# -gt 0 ]; do
@@ -50,7 +53,8 @@ while [ $# -gt 0 ]; do
         --silabs)     DO_SILABS=1 ;;
         --telink)     DO_TELINK=1 ;;
         --om6626)     DO_OM6626=1 ;;
-        --targets)    DO_ESP32=1; DO_NORDIC=1; DO_SILABS=1; DO_TELINK=1; DO_OM6626=1 ;;
+        --realtek)    DO_REALTEK=1 ;;
+        --targets)    DO_ESP32=1; DO_NORDIC=1; DO_SILABS=1; DO_TELINK=1; DO_OM6626=1; DO_REALTEK=1 ;;
         --latest)     DO_LATEST=1 ;;
         --fuzz-time)  FUZZ_TIME="${2:?--fuzz-time needs a value}"; shift ;;
         --list)
@@ -62,7 +66,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if (( HOST_ONLY && (DO_ESP32 || DO_NORDIC || DO_SILABS || DO_TELINK || DO_OM6626) )); then
+if (( HOST_ONLY && (DO_ESP32 || DO_NORDIC || DO_SILABS || DO_TELINK || DO_OM6626 || DO_REALTEK) )); then
     echo "host-only checks cannot be combined with firmware build options" >&2
     exit 64
 fi
@@ -1745,6 +1749,20 @@ elif [ "$DO_OM6626" = 1 ]; then
     skip "om6626: OM6626 build" "OM6626_SDK_DIR not set (targets/onmicro-om6626/README.md)"
 elif [ "$HOST_ONLY" = 0 ]; then
     skip "om6626: OM6626 build" "needs --om6626/--targets"
+fi
+
+# ==================================================================================== realtek ==
+# Provisional target. The built image must pass the updater's own local checks.
+realtek_bee() {
+    BUILD_DIR="$BUILD_ROOT/realtek" targets/realtek-bee/build.sh &&
+        python3 -I targets/realtek-bee/tools/rtk_ota.py check "$BUILD_ROOT/realtek/opendisplay_rtk.bin"
+}
+if [ "$DO_REALTEK" = 1 ] && [ -n "${REALTEK_SDK_DIR:-}" ]; then
+    check "realtek: RTL8752H build" realtek_bee
+elif [ "$DO_REALTEK" = 1 ]; then
+    skip "realtek: RTL8752H build" "REALTEK_SDK_DIR not set (targets/realtek-bee/README.md)"
+elif [ "$HOST_ONLY" = 0 ]; then
+    skip "realtek: RTL8752H build" "needs --realtek/--targets"
 fi
 
 # ===================================================================================== summary ==
