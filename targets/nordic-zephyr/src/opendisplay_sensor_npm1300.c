@@ -482,9 +482,11 @@ void opendisplay_sensor_npm1300_poll(void)
 {
 	const struct SensorData *s = npm1300_config();
 	const uint32_t now = k_uptime_get_32();
-	/* The end of an update does not wait for the next check. */
-	const uint32_t wait_ms = s_charger_on && od_smp_update_running(now) ? NPM1300_CHECK_STARTED_MS
-									    : s_check_wait_ms;
+	/* Asked on every pass, so that an old update is forgotten in time. A new one can end before the
+	 * next check, so a charger that may be on is switched off right away. */
+	const bool update = od_smp_update_running(now);
+	const uint32_t wait_ms = update && npm1300_kept() != 0u ? NPM1300_CHECK_STARTED_MS
+								: s_check_wait_ms;
 
 	if ((s == NULL && npm1300_kept() == 0u) || (s_checked && (now - s_check_ms) < wait_ms)) {
 		return;

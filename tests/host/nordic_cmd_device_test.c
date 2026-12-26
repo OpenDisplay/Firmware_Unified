@@ -154,6 +154,8 @@ void fake_zephyr_reset(void)   { fake_k_sleep_ms = 0u; }
 void k_msleep(int32_t ms)      { fake_k_sleep_ms += (uint32_t)((ms > 0) ? ms : 0); }
 uint32_t k_uptime_get_32(void) { return fake_k_uptime_ms; }
 void NVIC_SystemReset(void)    { ++fake_nvic_resets; }
+static unsigned g_charger_off;      /* before a restart */
+void opendisplay_sensor_npm1300_release(void) { g_charger_off += fake_nvic_resets == 0u; }
 
 void _od_log(int level, const char *fmt, ...);
 void _od_log(int level, const char *fmt, ...)
@@ -313,8 +315,10 @@ static void test_reboot_resets_and_says_nothing(void)
 {
     CASE("0x0F resets; the reply is the absence of one");
     reset_all();
+    g_charger_off = 0u;
     (void)od_cmd_app_reboot(&CTX, empty());
     CHECK(fake_nvic_resets == 1u);
+    CHECK(g_charger_off == 1u);
     CHECK(g_sent_n == 0u);
 }
 

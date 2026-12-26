@@ -13,8 +13,8 @@ void opendisplay_sensor_npm1300_init(void);
  * 30 s and has the advertisement rebuilt when charging begins or ends. */
 void opendisplay_sensor_npm1300_poll(void);
 
-/* Before the settings are replaced or erased, which alone know the way to the chip: switches the
- * charger off and empties the advertised byte. If the chip does not obey, every later check tries again
+/* Before the settings are replaced or erased, which alone know the way to the chip, and before a
+ * restart that a host asks for, which can bring another firmware: switches the charger off and empties the advertised byte. If the chip does not obey, every later check tries again
  * over the same pins, also after a restart. The next poll measures and decides again. */
 void opendisplay_sensor_npm1300_release(void);
 

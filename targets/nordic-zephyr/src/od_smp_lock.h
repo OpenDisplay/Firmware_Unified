@@ -34,7 +34,7 @@ bool od_smp_pending(void);
 #define OD_SMP_QUIET_MS 600000u
 #endif
 void od_smp_command_seen(uint32_t now_ms);     /* the SMP worker */
-bool od_smp_update_running(uint32_t now_ms);   /* any thread */
+bool od_smp_update_running(uint32_t now_ms);   /* any thread, and the main loop on every pass */
 
 struct od_smp_lock {
     bool     unlocked;

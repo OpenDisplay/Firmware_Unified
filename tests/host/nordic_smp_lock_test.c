@@ -146,12 +146,12 @@ static void test_update_running(void)
     CHECK(!od_smp_update_running(at));
     od_smp_command_seen(at);
     CHECK(od_smp_update_running(at));
-    CHECK(od_smp_update_running(at - 1u));        /* the clock was read before the command came */
+    CHECK(od_smp_update_running(at - 5000u));     /* the clock was read before the command came */
     CHECK(od_smp_update_running(at + OD_SMP_QUIET_MS - 1u));
     od_smp_command_seen(at + 1000u);
     CHECK(od_smp_update_running(at + OD_SMP_QUIET_MS + 999u));
     CHECK(!od_smp_update_running(at + OD_SMP_QUIET_MS + 1000u));
-    CHECK(!od_smp_update_running(at + 1000u));    /* 49 days later */
+    CHECK(!od_smp_update_running(at + 1000u));    /* the clock has come round to it */
     od_smp_command_seen(0u);
     CHECK(od_smp_update_running(0u));
     CHECK(!od_smp_update_running(2u * OD_SMP_QUIET_MS));

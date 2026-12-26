@@ -404,6 +404,18 @@ static void test_update(void)
     run(1u);
     CHECK(charger_is_off());
     run(700u);
+
+    CASE("a charger that did not obey before the update is switched off within a second too");
+    setup();
+    bus_dead = true;
+    opendisplay_sensor_npm1300_release();
+    run(5u);
+    bus_dead = false;
+    CHECK(!charger_is_off() && !s_charger_on && s_kept[0] != 0u);
+    od_smp_command_seen(k_uptime_get_32());
+    run(1u);
+    CHECK(charger_is_off());
+    run(700u);
 }
 
 static void test_temperature(void)

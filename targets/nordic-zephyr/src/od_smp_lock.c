@@ -29,13 +29,12 @@ bool od_smp_update_running(uint32_t now_ms)
     if (last == 0u) {
         return false;
     }
-    /* A command may have come since the caller read the clock. */
-    if ((uint32_t)(now_ms - last + 1000u) < OD_SMP_QUIET_MS + 1000u) {
+    /* Signed: a command may have come since the caller read the clock. */
+    if ((int32_t)(now_ms - last) < (int32_t)OD_SMP_QUIET_MS) {
         return true;
     }
-    /* Forgotten, or the clock would come round to it after 49 days. */
-    (void)__atomic_compare_exchange_n(&command_ms, &last, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-    return false;
+    /* Forgotten, or the clock would come round to it. This fails when another command has just come. */
+    return !__atomic_compare_exchange_n(&command_ms, &last, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 void od_smp_lock_unlock(struct od_smp_lock *l, uint32_t opens, uint32_t now_ms)
