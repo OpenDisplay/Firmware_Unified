@@ -437,12 +437,14 @@ at boot, every state (UNCLAIMED, CLAIMED, LOCKED):
    else:
        if k != 0: write short_boots = 0      # any other reset breaks the sequence
 
+   a 0 that the store refuses is written again at T_CLEAR, then each time a little later
+
 before deep sleep / System OFF / EM4 / power-off / planned reboot, while armed:
    write short_boots = 0 first               # the on-period ends here
 
-before the panel powers up, if k != 0 and uptime < T_CLEAR, where brown-outs count:
+before the panel powers up, if k != 0 and that 0 is not stored, where brown-outs count:
    write short_boots = 0 first               # own pictures wait until T_CLEAR: somebody asked for it
-   if that fails, the panel stays off        # T_CLEAR writes again
+   if that fails, the panel stays off        # for an hour; until T_CLEAR if k + 1 was not stored
 ```
 
 ### 7.8 Setup and reset displays

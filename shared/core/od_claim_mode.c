@@ -16,12 +16,13 @@
 
 static struct {
     /* boot history */
-    uint8_t  k;              /* short_boots as read at boot */
+    uint8_t  k;              /* short_boots as read at boot, 0 once no picture waits for it */
     bool     counted;
     bool     arm_due;        /* write k+1 at T_ARM */
-    bool     armed;          /* k+1 written, the T_CLEAR write still owed */
+    bool     armed;          /* the write of 0 is still owed */
+    bool     stored;         /* the store holds this boot's k+1 */
     bool     history;        /* this boot maintains the count at all */
-
+    uint32_t clear_at;       /* the next try to write that 0 */
 } c;
 
 static uint32_t now_ms(void)
@@ -59,7 +60,7 @@ static bool count_put(uint8_t v)
 }
 
 /* The on-period ends now (sleep, power-off, planned reboot): an armed count is not a short one.
- * After a failed write it stays armed, and T_CLEAR writes again. */
+ * After a failed write it stays armed, and od_claim_mode_tick_count() writes again. */
 static void count_disarm(void)
 {
     if (c.armed) {
@@ -119,6 +120,7 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
 
     memset(&rep, 0, sizeof rep);
     memset(&c, 0, sizeof c);
+    c.clear_at = OD_CM_T_CLEAR_MS;
 
     /* 1. the reset pin (FACTORY_RESET.md 3.1 step 3) */
     pin = od_fr_pin_check(sec);
@@ -212,7 +214,7 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     c.history = OD_FR_PATTERN_SHORT_BOOTS != 0u && (!pattern_off || rep.state == OD_SEC2_LOCKED);
     if (!c.counted || !c.history) {
         if (c.k != 0u) {
-            count_put(0u);
+            c.armed = !count_put(0u);
         }
     } else {
         c.arm_due = true;
@@ -237,7 +239,7 @@ bool od_claim_mode_active(void)
 bool od_claim_mode_defer_boot_screen(void)
 {
     /* A counted boot with a count running may be one step of a pattern: its refresh waits until
-     * the on-period is no longer short. Only a counted boot sets arm_due and armed. */
+     * the on-period is no longer short and the store took the 0. */
     return c.k != 0u && (c.arm_due || c.armed);
 }
 
@@ -248,14 +250,20 @@ void od_claim_mode_tick_count(void)
     if (c.arm_due && !before(t, OD_CM_T_ARM_MS)) {
         c.arm_due = false;
         if (before(t, OD_CM_T_CLEAR_MS)) {
-            count_put((uint8_t)(c.k < 0xFEu ? c.k + 1u : 0xFFu));
+            c.stored = count_put((uint8_t)(c.k < 0xFEu ? c.k + 1u : 0xFFu));
             c.armed = true;
             od_claim_app_signal(OD_CLAIM_SIG_PATTERN_COUNT, (uint8_t)(c.k + 1u));
         }
     }
-    if (c.armed && !before(t, OD_CM_T_CLEAR_MS)) {
-        c.armed = false;
-        count_put(0u);
+    if (c.armed && !before(t, c.clear_at)) {
+        /* A refused 0 is tried again, each time a little later. Pictures wait for it when this
+         * boot made the count longer, because a supply that gives way under the panel would add
+         * the next step. A store that is broken for good holds them back for an hour only. */
+        count_disarm();
+        c.clear_at = t + t / 16u;
+        if (!c.stored || !before(t, OD_CM_T_GIVE_UP_MS)) {
+            c.k = 0u;
+        }
     }
 }
 

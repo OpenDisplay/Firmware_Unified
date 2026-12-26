@@ -82,6 +82,7 @@ static void require_stores_erased(void);
 static int g_mut;
 static int g_cut_at = -1;
 static bool g_dead;
+static unsigned g_refused;         /* writes the dead store was asked for */
 static struct storage g_cut_snap;
 static int g_erase_fail_key;       /* OS2K erases that fail */
 static unsigned g_erase_fail_buttons;
@@ -94,6 +95,7 @@ static unsigned g_os2b_writes;     /* OS2B writes and erases */
 static bool mutate(void)
 {
     if (g_dead) {
+        ++g_refused;
         return false;
     }
     if (g_mut++ == g_cut_at) {
@@ -670,6 +672,56 @@ static void test_history_edges(void)
     CHECK(short_boots() == 2u && od_claim_mode_defer_boot_screen());
     run_until(10000u);
     CHECK(short_boots() == 0u && od_claim_mode_before_picture());
+
+    for (unsigned loop = 0; loop < 2u; ++loop) {
+        CASE("a clear that the store refuses at T_CLEAR too: the next picture or the loop writes it");
+        wipe_device();
+        provision(false, false, 0u, 0xFFu);
+        cycle(5000u);
+        boot(OD_HAL_RESET_POWER_ON);
+        run_until(3000u);
+        g_dead = true;
+        run_until(60000u);
+        CHECK(!od_claim_mode_before_picture());
+        g_dead = false;
+        CHECK(short_boots() == 2u && od_claim_mode_defer_boot_screen());
+        if (loop != 0u) {
+            run_until(64000u);
+        } else {
+            CHECK(od_claim_mode_before_picture());
+        }
+        CHECK(short_boots() == 0u && !od_claim_mode_defer_boot_screen());
+    }
+
+    CASE("a store that breaks for good holds the panel back for an hour, after the next start for 10 s");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    cycle(5000u);
+    boot(OD_HAL_RESET_POWER_ON);
+    run_until(3000u);
+    g_dead = true;
+    g_refused = 0u;
+    run_until(OD_CM_T_GIVE_UP_MS - 50u);
+    CHECK(!od_claim_mode_before_picture());
+    CHECK(g_refused < 120u);                     /* the tries do not wear the flash */
+    run_until(OD_CM_T_GIVE_UP_MS + OD_CM_T_GIVE_UP_MS / 16u);
+    CHECK(od_claim_mode_before_picture());
+    boot(OD_HAL_RESET_POWER_ON);
+    run_until(9950u);
+    CHECK(!od_claim_mode_before_picture());
+    run_until(10000u);
+    CHECK(od_claim_mode_before_picture());
+
+    CASE("an uncounted boot whose clear the store refuses writes it at T_CLEAR");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    cycle(5000u);
+    g_dead = true;
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(!od_claim_mode_before_picture());
+    g_dead = false;
+    run_until(10000u);
+    CHECK(short_boots() == 0u && od_claim_mode_before_picture());
 }
 
 static void test_gesture_claimed(void)
@@ -811,6 +863,25 @@ static void test_five_cycles(void)
         run_until(powered ? 8000u : 12000u);
     }
     CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("nor does one that is too low to store the clear for the next half hour");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 9u; ++i) {
+        boot(OD_HAL_RESET_POWER_ON_OR_BROWNOUT);
+        CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
+        run_until(5000u);
+        g_dead = true;
+        run_until(1800000u);
+        g_dead = false;
+        /* It gives way under the first picture: now, or when the clear is stored. */
+        run_until(od_claim_mode_defer_boot_screen() ? 2000000u : g_now);
+    }
+    CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("five quick power-cycles on purpose reset that device");
+    for (i = 0; i < 5u && g_reboots == 0u; ++i) { cycle(3000u); }
+    CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
 
     CASE("k=2: the count clears without drawing a setup screen");
     wipe_device();
