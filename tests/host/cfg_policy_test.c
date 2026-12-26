@@ -65,7 +65,8 @@ static size_t unhex(const char *h, uint8_t *out, size_t cap)
 
 static uint8_t  g_rec[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t g_rec_len;
-static bool     g_rec_present, g_read_failed, g_nvs_read_fail;
+static bool     g_rec_present, g_read_failed;
+static int      g_nvs_read_error;   /* what every read gets, 0 for the record */
 static int      g_nvs_fail;    /* writes left before a failure; < 0 never */
 
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
@@ -78,7 +79,7 @@ int od_hal_nvs_size(uint32_t *len)
 }
 int od_hal_nvs_read(uint32_t off, void *buf, uint32_t len)
 {
-    if (g_nvs_read_fail) { return OD_HAL_NVS_EIO; }
+    if (g_nvs_read_error != 0) { return g_nvs_read_error; }
     if (!g_rec_present) { return OD_HAL_NVS_ENOENT; }
     if (off + len > g_rec_len) { return OD_HAL_NVS_E2BIG; }
     memcpy(buf, g_rec + off, len);
@@ -931,12 +932,32 @@ static void test_kept_password(void)
     CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
     CHECK(stored_password_len(0u) == 0u);
 
-    CASE("the stored record cannot be read: refused, and it stays");
+    CASE("a stored config without packets: stored as it is, too");
+    reset_all();
+    {
+        uint8_t b[8];
+
+        store_blob(b, frame_blob(pk, 0u, b));
+    }
+    boot();
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_CFG_POLICY_OK);
+    CHECK(stored_password_len(0u) == 0u);
+
+    CASE("the stored record cannot be read, or is larger than this build reads: refused, and it stays");
+    claim();
     CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 9u)) == OD_CFG_POLICY_OK);
-    g_nvs_read_fail = true;
-    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_ERR_CONFIG_WRITE_FAILED);
-    g_nvs_read_fail = false;
-    CHECK(stored_password_len(0u) == 9u);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        g_nvs_read_error = i == 0u ? OD_HAL_NVS_EIO : OD_HAL_NVS_E2BIG;
+        CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 0u)) == OD_ERR_CONFIG_WRITE_FAILED);
+        g_nvs_read_error = 0;
+        CHECK(stored_password_len(0u) == 9u);
+    }
+
+    CASE("a typed password replaces such a record");
+    g_nvs_read_error = OD_HAL_NVS_E2BIG;
+    CHECK(save_packets(pk, pkt26_net(pk, "Net", 3u, 8u)) == OD_CFG_POLICY_OK);
+    g_nvs_read_error = 0;
+    CHECK(stored_password_len(0u) == 8u);
 
     CASE("a stored packet that is cut off gives nothing, and does not block the next write");
     for (uint32_t cut = 1u; cut <= 20u; ++cut) {

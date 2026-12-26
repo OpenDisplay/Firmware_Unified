@@ -357,6 +357,10 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
     if ((set & (OD_FINDMY_KEY_EIK | OD_FINDMY_KEY_ADVERTISEMENT)) != 0u) {
         set |= OD_FINDMY_KEY_EIK | OD_FINDMY_KEY_ADVERTISEMENT;   /* one pair */
     }
+    /* E2BIG for its first bytes: the store cannot hold the record. In the loop it is the end of it. */
+    if (od_hal_nvs_read(0u, h, 4u) == OD_HAL_NVS_E2BIG) {
+        return false;
+    }
     while ((rc = od_hal_nvs_read(off, h, 4u)) == OD_HAL_NVS_OK) {
         const uint8_t type = h[1];
         uint32_t n = od_config_tlv_body_size(type);
