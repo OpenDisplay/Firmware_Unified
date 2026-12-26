@@ -221,18 +221,21 @@ static void test_one_press_acts_once()
 
 static void test_a_bouncing_contact_acts_once()
 {
-    // One press that bounces at both ends. The loop looks after any of its edges.
+    // One press that bounces at both ends. The loop looks after any of its edges, awake or woken by it.
     static const uint8_t gaps[] = {0u, 1u, 15u, 80u, 1u, 2u};
-    for (unsigned looks = 0u; looks < 64u; ++looks) {
+    for (unsigned looks = 0u; looks < 128u; ++looks) {
         boot();
         for (unsigned edge = 0u; edge < 6u; ++edge) {
+            const bool look = (looks & (1u << edge)) != 0u, asleep = look && looks >= 64u;
+            if (asleep) buttonsArmWake(true);
             now += gaps[edge];
             if (edge % 2u == 0u) {
                 press(A);
             } else {
                 release(A);
             }
-            if ((looks & (1u << edge)) != 0u) processButtonEvents();
+            if (asleep) buttonsArmWake(false);
+            if (look) processButtonEvents();
         }
         processButtonEvents();
         assert(actions.size() == 1u);
