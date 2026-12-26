@@ -41,7 +41,7 @@ static bool woken;
 
 static bool closed[256];
 static od_gpio_irq_fn isr[256];
-static bool pins_have_irq;
+static bool no_irq[256];
 static int lock_depth;
 static struct k_timer *timer;
 static uint32_t timer_due_ms;
@@ -65,7 +65,7 @@ void od_gpio_configure_input(uint8_t pin, bool pull_up, bool pull_down)
 int od_gpio_read(uint8_t pin) { return closed[pin] ? 0 : 1; }
 int od_gpio_config_irq(uint8_t pin, od_gpio_edge_t edge, od_gpio_irq_fn handler)
 {
-    if (!pins_have_irq) {
+    if (no_irq[pin]) {
         return -1;
     }
     CHECK(edge == OD_GPIO_EDGE_BOTH);
@@ -441,22 +441,75 @@ static void held_since_boot(void)
     CHECK(action_count == 0u);
 }
 
-/* nRF54L port 2 has no interrupts: a press the loop can see is still reported. */
+/* nRF54L port 2 has no interrupts: a press the loop or the timer can see is still reported. */
 static void pin_without_interrupt(void)
 {
     CASE("a pin without an interrupt is still looked at");
-    pins_have_irq = false;
+    no_irq[KEY[0]] = true;
     boot(PASS_CONNECTED_MS);
     tap(0u, 80u);
     wait_ms(1500u);
     CHECK(msd[0] == report(0u, 1u, false));
     CHECK(action_count == 1u);
-    pins_have_irq = true;
+    no_irq[KEY[0]] = false;
+
+    /* A tap on another key starts the timer, which finds key 1 down after 8 ms. */
+    no_irq[KEY[1]] = true;
+    for (uint32_t ms = 8u; ms <= 40u; ++ms) {
+        CASE("a press that the timer finds during a claim starts nothing after it");
+        boot(PASS_CONNECTED_MS);
+        claim_reserved = true;
+        tap(0u, 2u);
+        move(1u, true);
+        wait_ms(ms);
+        claim_reserved = false;
+        wait_ms(80u);
+        CHECK(msd[1] == report(1u, 1u, true));
+        CHECK(action_count == 0u);
+        move(1u, false);
+        wait_ms(1500u);
+
+        CASE("a press that the timer finds is older than the next one on another key");
+        boot(PASS_CONNECTED_MS);
+        loop_busy = true;
+        tap(2u, 2u);
+        move(1u, true);
+        wait_ms(ms);
+        move(0u, true);
+        wait_ms(80u);
+        loop_busy = false;
+        wait_ms(80u);
+        CHECK(action_count == 1u && actions[0] == 1u << 0);
+        move(0u, false);
+        move(1u, false);
+        wait_ms(1500u);
+    }
+    no_irq[KEY[1]] = false;
+
+    CASE("a press that nobody has seen yet is older than the next one on another key");
+    for (uint8_t older = 0u; older < 2u; ++older) {
+        const uint8_t newer = older ^ 1u;
+
+        no_irq[KEY[older]] = true;
+        boot(PASS_CONNECTED_MS);
+        loop_busy = true;
+        move(older, true);
+        wait_ms(50u);
+        move(newer, true);
+        wait_ms(80u);
+        loop_busy = false;
+        wait_ms(80u);
+        CHECK(msd[older] == report(older, 1u, true));
+        CHECK(action_count == 1u && actions[0] == 1u << newer);
+        move(older, false);
+        move(newer, false);
+        wait_ms(1500u);
+        no_irq[KEY[older]] = false;
+    }
 }
 
 int main(void)
 {
-    pins_have_irq = true;
     CASE("short presses while nothing is connected");
     short_presses(PASS_IDLE_MS);
     CASE("short presses while connected");

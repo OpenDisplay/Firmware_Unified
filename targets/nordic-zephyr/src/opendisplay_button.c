@@ -35,6 +35,7 @@ typedef struct {
   uint8_t byte_index;
   uint8_t pin;
   bool inverted;
+  bool has_irq;
   bool changed; /* not reported yet */
   bool in_claim; /* the press began during a claim */
   uint32_t press_order; /* 0 while the button is up */
@@ -55,8 +56,9 @@ static bool read_logical_pressed(const ButtonState *btn)
   return btn->inverted ? !level : level;
 }
 
-/* The first edge of a press decides when it was made and whether that was during a claim. No later
- * edge does, of this button or another, until two reads have found the button up. */
+/* The first edge of a press, or the first look at it on a pin without an interrupt, decides when it
+ * was made and whether that was during a claim. No later edge does, of this button or another,
+ * until two reads have found the button up. */
 static void begin_press(ButtonState *btn)
 {
   if (btn->press_order == 0u) {
@@ -82,7 +84,7 @@ static void update_button(uint8_t idx, uint8_t logical_state)
   s_last_changed = idx;
   if (logical_state != 0u) {
     btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
-    begin_press(btn); /* no edge has done so on a pin without an interrupt */
+    begin_press(btn); /* the loop's look at a pin without an interrupt */
     /* A press made during a claim belongs to the claim. The newest press wins, whichever settles
      * first. */
     if (!btn->in_claim && !opendisplay_ble_claim_reserved() &&
@@ -105,9 +107,12 @@ static void read_soon(void)
 /* GPIO interrupt of every button. */
 static void button_edge(void)
 {
-  for (uint8_t i = 0; i < s_button_count; i++) {
-    if (s_buttons[i].initialized && read_logical_pressed(&s_buttons[i])) {
-      begin_press(&s_buttons[i]);
+  /* Pins without an interrupt first: the edge is not theirs, so what is down there is older. */
+  for (uint8_t n = 0; n < 2u * s_button_count; n++) {
+    ButtonState *btn = &s_buttons[n % s_button_count];
+
+    if (btn->initialized && btn->has_irq == (n >= s_button_count) && read_logical_pressed(btn)) {
+      begin_press(btn);
     }
   }
   read_soon();
@@ -126,6 +131,9 @@ static void button_settled(struct k_timer *timer)
       continue;
     }
     logical_state = read_logical_pressed(btn) ? 1u : 0u;
+    if (logical_state != 0u) {
+      begin_press(btn);
+    }
     if (logical_state == btn->read_state) {
       update_button(i, logical_state);
     } else {
@@ -198,6 +206,7 @@ void opendisplay_button_init(void)
              (unsigned)pin, (unsigned)btn->byte_index,
              pull_up ? "up" : (pull_down ? "down" : "none"));
       int err = od_gpio_config_irq(pin, OD_GPIO_EDGE_BOTH, button_edge);
+      btn->has_irq = err == 0;
       if (err != 0) {
         od_log_warn("button pin=0x%02X has no interrupt (%d), a short press can be missed",
                (unsigned)pin, err);
