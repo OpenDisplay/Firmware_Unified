@@ -1414,6 +1414,7 @@ static void test_refresh_modes(void)
     fx_cfg_store(&c);
     CHECK(load(&g_d0) && od_epd_cfg_select(0u, NULL));
     CHECK(od_epd_cfg_begin_pass(0u));
+    fx_busy_rest_first = 1u;                  /* at rest after the picture, then the refresh */
     fx_busy_release_after = 1000000u;
     fx_clock_ms = 0u;
     CHECK(!od_epd_cfg_finish() && od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);

@@ -330,6 +330,11 @@ typedef struct {
     const od_epd_io_t     *io;
     uint8_t                mode;
     uint8_t                pass;
+    /* How long the BUSY steps wait (WAIT_* in od_epd.c). */
+    uint8_t                busy_wait;
+#if OD_EPD_WITH_ASYNC
+    uint8_t                phase;
+#endif
     od_epd_mode_t          active;   /* the selected mode, read from config */
     /* The sequence being walked: a reference into storage (mode `seq_mode` through
      * io->seq_read, or the descriptor's sleep_seq), its length and the resume position. The
@@ -339,6 +344,8 @@ typedef struct {
     uint8_t                seq_mode;
     uint16_t               seq_len;
     uint16_t               seq_pos;
+    /* The offset just past the last image marker, 0 = none (od_epd_validate()). */
+    uint16_t               seq_tail;
     /* The storage window and a resident probe or inspection are mutually exclusive. */
     union {
         uint8_t window[OD_EPD_SEQ_WINDOW];
@@ -349,13 +356,11 @@ typedef struct {
     uint16_t               seq_win_off;
     uint16_t               seq_win_n;
     /* Filled by od_epd_validate(): whether the sequence has a WINDOW step, whether it routes to
-     * a second chip select, the largest IMAGE_SLICE `of` (0 = none), and the offset just past its
-     * last image marker (0 = none). */
+     * a second chip select, and the largest IMAGE_SLICE `of` (0 = none). */
     bool                   seq_has_window;
     bool                   seq_has_cs2;
     uint8_t                seq_slice_of;
     bool                   seq_has_lut;
-    uint16_t               seq_tail;
     /* io->config_gen at pass start (gen_on: the hook exists and a pass sampled it). */
     uint32_t               gen;
     bool                   gen_on;
@@ -386,8 +391,6 @@ typedef struct {
      * controller planes of the window's frame. Reset by od_epd_select_mode(). */
     uint16_t               win_x, win_y, win_w, win_h;
     uint8_t                win_planes;
-    /* BUSY did not come to rest after this pass's reset: its sleep sequence does not wait again. */
-    bool                   reset_timed_out;
 #if OD_EPD_WITH_CANDIDATE_ESC
     uint16_t               seq_temp_patch; /* offset just past the last TEMP_PATCH, or 0 */
     int8_t                 pass_temp_c;
@@ -397,7 +400,6 @@ typedef struct {
 #endif
 #if OD_EPD_WITH_ASYNC
     uint32_t               wait_start, wait_ms;
-    uint8_t                phase;
     bool                   wait_busy, wait_armed;
 #endif
 } od_epd_t;
