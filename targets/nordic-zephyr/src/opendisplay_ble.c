@@ -1348,6 +1348,8 @@ void opendisplay_ble_process(void)
 		od_health_app_tick();
 		return;
 	}
+	/* Right behind the pipe, which has served every command that waited. */
+	idle_link_service();
 	opendisplay_led_process();
 	opendisplay_buzzer_process();
 	opendisplay_button_process();
@@ -1372,8 +1374,6 @@ void opendisplay_ble_process(void)
 	od_action_nordic_service();
 #endif
 	opendisplay_display_service();
-	/* Last, so the frames this pass served count. */
-	idle_link_service();
 	od_health_app_tick();
 }
 

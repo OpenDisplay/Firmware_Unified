@@ -31,7 +31,7 @@
 #define BT_HCI_ERR_REMOTE_USER_TERM_CONN 0x13
 struct bt_conn { bool open; };
 static struct bt_conn stack_links[2], *stack_link = stack_links;
-static unsigned closes;
+static unsigned closes;   /* how often the loop asked for the end of the link that is up */
 static struct bt_conn *bt_conn_ref(struct bt_conn *conn) { return conn; }
 static void bt_conn_unref(struct bt_conn *conn) { (void)conn; }
 static int bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
@@ -87,7 +87,12 @@ static void opendisplay_button_process(void) { }
 static void opendisplay_touch_process(void) { }
 static void opendisplay_nfc_process(void) { }
 void opendisplay_sensor_npm1300_poll(void) { }
-static void opendisplay_display_service(void) { }
+static void (*in_display_service)(void);
+static void opendisplay_display_service(void)
+{
+    if (in_display_service != NULL) in_display_service();
+    in_display_service = NULL;
+}
 void opendisplay_ble_advertising_tick(void) { }
 void opendisplay_led_process(void) { }
 int opendisplay_led_stop(uint8_t instance, bool given) { (void)instance; (void)given; return 0; }
@@ -132,13 +137,18 @@ static void pass_after(uint32_t ms)
     opendisplay_ble_process();
 }
 
-static void frame_after(uint32_t ms, od_frame_outcome_t result)
+static void write_frame(void)
 {
     static const uint8_t frame[] = { 0x00u, 0x70u };
 
+    CHECK(opendisplay_pipe_on_write(frame, sizeof frame, od_pipe_conn_gen()));
+}
+
+static void frame_after(uint32_t ms, od_frame_outcome_t result)
+{
     outcome = result;
     fake_k_uptime_ms += ms;
-    CHECK(opendisplay_pipe_on_write(frame, sizeof frame, od_pipe_conn_gen()));
+    write_frame();
     opendisplay_ble_process();
 }
 
@@ -154,6 +164,7 @@ static void host_connects(void)
 {
     stack_link = stack_link == stack_links ? stack_links + 1 : stack_links;
     stack_link->open = true;
+    closes = 0u;
     connected(stack_link, 0u);
 }
 
@@ -170,6 +181,22 @@ static void open_link(void)
     closes = 0u;
     host_connects();
     opendisplay_ble_process();
+}
+
+static void write_frame_in_last_ms(void)
+{
+    write_frame();
+    ++fake_k_uptime_ms;
+}
+
+/* The pass before the limit has served the pipe when a frame arrives and the limit passes. */
+static void frame_in_last_ms(od_frame_outcome_t result)
+{
+    open_link();
+    outcome = result;
+    in_display_service = write_frame_in_last_ms;
+    pass_after(OD_BLE_IDLE_TIMEOUT_MS - 1u);
+    pass_after(0u);
 }
 
 static void update_command(void)
@@ -252,6 +279,22 @@ int main(void)
         frame_after(2000u, polls[i]);
         CHECK(closes == 1u);
     }
+
+    CASE("a command that arrives in the last moment, after the pipe was served, counts; a poll does not");
+    for (unsigned i = 0u; i < sizeof uses / sizeof uses[0]; ++i) {
+        frame_in_last_ms(uses[i]);
+        CHECK(closes == 0u);
+        check_closes_at_limit(0u);
+    }
+    for (unsigned i = 0u; i < sizeof polls / sizeof polls[0]; ++i) {
+        frame_in_last_ms(polls[i]);
+        CHECK(closes == 1u);
+    }
+
+    CASE("a command that waits because its answer cannot be sent does not keep the link");
+    open_link();
+    frame_after(1000u, OD_FRAME_DEFERRED);
+    check_closes_at_limit(1000u);
 
     CASE("a firmware update sends no OpenDisplay command and keeps the link");
     open_link();
