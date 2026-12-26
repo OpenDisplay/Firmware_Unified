@@ -671,9 +671,9 @@ panels:
   # column 392 and addressed through cmd | 0x80. From bb_epaper bbepWriteHalf (orientation 0) and
   # epd579_init_full / _fast: data entry 0x11 05 fills each 50-byte x 272-row half column-major,
   # so the frame layout is split 400 / 392, COLUMN_MAJOR. The 0x26 / 0xA6 planes bb_epaper zeroes
-  # are left out. full draws without them. fast does not: with what they hold after a start it
-  # changed nothing on the glass (Firmware_Unified issue 508), so 21 40 10 makes the update take
-  # them as 0 (GxEPD2 sends the same to the GDEY0579T93).
+  # are left out. full draws without them. fast with a plain 22 C7 changed nothing on the glass
+  # (Firmware_Unified issue 508). It ends like the fast refresh of GxEPD2 for the GDEY0579T93 now:
+  # 21 40 10 takes these planes as 0, 22 D7 loads the waveform in the same step, as 22 F7 does.
   #
   # full is on glass with this layout (issue 508), fast not yet. The linear one (data entry
   # 0x11 01 / 0x91 00, X first, so the halves are plain rows) is not tried; docs/FOLLOWUPS.md.
@@ -756,7 +756,7 @@ panels:
         - "A4"
         - "@slice 1 2"
         - "21 40 10"            # take the second memory as 0: nothing writes it
-        - "22 C7"
+        - "22 D7"               # with the waveform for 100 degrees, loaded once more
         - "20"
         - "@busy"
 

@@ -1890,11 +1890,11 @@ part_width 400, part_stride 392, COLUMN_MAJOR. No unit is on the bench.
 
 - `full` draws right with it on a CrowPanel DIS08792E (#508, firmware 3.4.0): both halves, not
   mirrored, no seam.
-- `fast` ran to its end there and changed nothing. The `26` / `A6` planes, which bb_epaper zeroes,
-  are not written, and the fast waveform probably depends on them. It now takes them as 0
-  (`21 40 10`), as GxEPD2 does for the GDEY0579T93 (same size, two SSD1683s) and our 4.2in mono
-  (0x0002) for one SSD1683. If that is not enough, try `22 D7` for `22 C7` (loads the waveform in
-  the same step), then zeros in `26` / `A6`.
+- `fast` ran to its end there (0.9 s, `full` takes 1.7 s) and changed nothing. Either its waveform
+  depends on the `26` / `A6` planes, which bb_epaper zeroes and we do not write, or the waveform
+  loaded before the picture was not the one that ran. It now ends like GxEPD2's fast refresh of the
+  GDEY0579T93 (same size, two SSD1683s): `21 40 10` takes those planes as 0, `22 D7` loads the
+  waveform in the same step. If that is not enough, write zeros in `26` / `A6` as bb_epaper does.
 - Once both modes are seen: a record in `panels/glass_reports.yaml`.
 - Not tried: the linear layout (CLAUDE.md decision 16). Data entry `11 01` / `91 00` (X first)
   takes the halves as plain rows and drops COLUMN_MAJOR. bb_epaper's second-controller window is
