@@ -17,6 +17,8 @@
 
 static struct od_config cfg;
 const struct od_config *opendisplay_get_global_config(void) { return &cfg; }
+static bool confirmed = true;                /* no restart brings an older firmware back */
+bool od_health_app_confirmed(void) { return confirmed; }
 static uint8_t msd, other_msd;
 static unsigned adverts;
 void opendisplay_ble_set_dynamic_byte(uint8_t index, uint8_t value)
@@ -347,6 +349,21 @@ static void test_cells(void)
         boot();
         CHECK(cells[i].charge ? charger_is_careful() : charger_is_off());
     }
+}
+
+static void test_firmware_on_trial(void)
+{
+    CASE("a firmware on trial switches the charger off, and charges once it is confirmed");
+    setup();
+    CHECK(charger_is_careful());
+    confirmed = false;
+    boot();
+    CHECK(charger_is_off() && s_kept[0] == 0u);
+    run(3600u);
+    CHECK(charger_is_off() && starts == 0u && msd == 44u);
+    confirmed = true;
+    next_check();
+    CHECK(charger_is_careful() && starts == 1u);
 }
 
 static void test_temperature(void)
@@ -1071,6 +1088,7 @@ static void test_callers(void)
 int main(void)
 {
     test_cells();
+    test_firmware_on_trial();
     test_temperature();
     test_transfers();
     test_new_settings();

@@ -3,6 +3,7 @@
 #include "opendisplay_sensor_common.h"
 #include "od_config.h"
 #include "od_hal_i2c.h"
+#include "od_health_app.h"
 #include "od_store_display.h"
 /* OD_SENSOR_TYPE_NPM1300 (6) is not in the canonical contract yet -- see the header. */
 #include "protocol_pending.h"
@@ -392,9 +393,10 @@ static bool npm1300_charger_start(const struct SensorData *s)
 static void npm1300_check(const struct SensorData *s, unsigned attempts)
 {
 	const bool follow_up = s_checked && s_check_wait_ms == NPM1300_CHECK_STARTED_MS;
-	/* A second chip waits until the one that is kept has switched off. */
+	/* A second chip waits until the one that is kept has switched off. A firmware on trial charges
+	 * nothing: the one before it may come back and leave the charger alone. */
 	const bool allowed = npm1300_sample_retries(s, attempts) && npm1300_may_charge() &&
-			     npm1300_kept() == npm1300_way(s);
+			     od_health_app_confirmed() && npm1300_kept() == npm1300_way(s);
 	const uint32_t now = k_uptime_get_32();
 	const bool fault = allowed && npm1300_fault_holds(now);
 	bool started = false;

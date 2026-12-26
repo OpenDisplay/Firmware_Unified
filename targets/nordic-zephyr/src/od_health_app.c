@@ -68,6 +68,11 @@ void od_health_app_boot(void)
 				  : "UNCONFIRMED -- confirms on the first served GATT write");
 }
 
+bool od_health_app_confirmed(void)
+{
+	return s_health.confirmed;
+}
+
 void od_health_app_link_opened(void)
 {
 	s_open_ms = k_uptime_get_32();
@@ -170,6 +175,7 @@ void od_health_app_tick(void)
 #else /* !CONFIG_MCUBOOT_IMG_MANAGER */
 
 void od_health_app_boot(void) {}
+bool od_health_app_confirmed(void) { return true; }
 void od_health_app_link_opened(void) {}
 void od_health_app_link_closed(void) {}
 void od_health_app_att_seen(void) {}
