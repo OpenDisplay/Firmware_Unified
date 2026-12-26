@@ -43,8 +43,6 @@ OD_STATIC_ASSERT(5u + 2u * OD_SEQ_TEMP_PATCH_MAX <= OD_EPD_SEQ_WINDOW,
 #define OD_EPD_READY_BUSY_MS 10000u
 /* A panel that has only taken picture data is at rest after this time. */
 #define OD_EPD_PICTURE_SETTLE_MS 200u
-/* od_epd_t.busy_wait: the descriptor's limit, at most OD_EPD_READY_BUSY_MS, no wait at all. */
-enum { WAIT_FULL, WAIT_READY, WAIT_NONE };
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -97,7 +95,7 @@ static bool at_rest(od_epd_t *e)
         return false;
     }
     if (e->seq_pos == e->seq_tail) {
-        e->busy_wait = WAIT_FULL;
+        e->busy_wait = OD_EPD_WAIT_FULL;
     }
     return true;
 }
@@ -116,7 +114,7 @@ static int wait_idle(od_epd_t *e, uint32_t timeout_ms)
         e->io->delay_ms(d ? d : timeout_ms);
         return panel_faulted(e) ? OD_ERR_IO : OD_OK;
     }
-    if (e->busy_wait == WAIT_READY && timeout_ms > OD_EPD_READY_BUSY_MS) {
+    if (e->busy_wait == OD_EPD_WAIT_READY && timeout_ms > OD_EPD_READY_BUSY_MS) {
         timeout_ms = OD_EPD_READY_BUSY_MS;
     }
     uint32_t waited = 0;
@@ -952,7 +950,7 @@ static int run_sequence(od_epd_t *e)
                 e->seq_pos = (uint16_t)(i + st.size);
                 return 1;        /* caller streams frame_bytes / img_of bytes, then resumes */
             case OD_EPD_ESC_BUSY:
-                if (e->busy_wait != WAIT_NONE &&
+                if (e->busy_wait != OD_EPD_WAIT_NONE &&
                     (rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
                     return rc;
                 }
@@ -1257,11 +1255,11 @@ static int pass_failed(od_epd_t *e, int rc)
     }
 #endif
     if (e->io_started && !panel_faulted(e)) {
-        if (rc == OD_ERR_BUSY && e->busy_wait == WAIT_READY) {
-            e->busy_wait = WAIT_NONE;   /* a line that never came to rest does not do so now */
+        if (rc == OD_ERR_BUSY && e->busy_wait == OD_EPD_WAIT_READY) {
+            e->busy_wait = OD_EPD_WAIT_NONE;   /* a line that never came to rest does not do so now */
         }
         (void)od_epd_sleep(e);
-        e->busy_wait = WAIT_FULL;
+        e->busy_wait = OD_EPD_WAIT_FULL;
         e->slept_on_fail = true;
     }
     return rc;
@@ -1341,7 +1339,7 @@ static int prepare_pass(od_epd_t *e, uint8_t pass, int tail_mode)
     e->pass = pass;
     e->paused = false;
     e->slept_on_fail = false;
-    e->busy_wait = WAIT_READY;
+    e->busy_wait = OD_EPD_WAIT_READY;
 #if OD_EPD_WITH_CANDIDATE_ESC
     e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;
 #endif

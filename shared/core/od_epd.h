@@ -325,13 +325,16 @@ typedef struct {
     bool     (*faulted)(void);
 } od_epd_io_t;
 
+/* How long the BUSY steps of a walk wait: up to the descriptor's limit, a few seconds at most, not
+ * at all. */
+enum { OD_EPD_WAIT_FULL, OD_EPD_WAIT_READY, OD_EPD_WAIT_NONE };
+
 typedef struct {
     const od_panel_desc_t *desc;
     const od_epd_io_t     *io;
     uint8_t                mode;
     uint8_t                pass;
-    /* How long the BUSY steps wait (WAIT_* in od_epd.c). */
-    uint8_t                busy_wait;
+    uint8_t                busy_wait;   /* OD_EPD_WAIT_* */
 #if OD_EPD_WITH_ASYNC
     uint8_t                phase;
 #endif

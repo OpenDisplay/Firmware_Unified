@@ -1845,6 +1845,7 @@ bool od_epd_cfg_begin_pass_with_fast_tail(void)
 
 void od_epd_cfg_raw_detach(void)
 {
+    s_epd.busy_wait = OD_EPD_WAIT_FULL;   /* the host can start a refresh itself */
     set_in_pass(false);
 }
 
