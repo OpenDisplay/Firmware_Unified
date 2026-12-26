@@ -508,10 +508,14 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     updatemsdata();
 }
 
+// From 15 to 1: released with count 0 is what every boot advertises before the first press.
+static inline uint8_t nextPressCount(uint8_t count) {
+    return (uint8_t)(count % 15u + 1u);
+}
+
 void buttonWakeDeliverSyntheticClick(int idx) {
     ButtonState* btn = &buttonStates[idx];
-    // From 15 to 1: released with count 0 is what every boot advertises before the click.
-    btn->press_count = (uint8_t)(btn->press_count % 15u + 1u);
+    btn->press_count = nextPressCount(btn->press_count);
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
     publishButtonMsd(btn, 1u);   // before the blocking feedback, so scanners see it first
     buttonPressFeedback(btn->button_id);
@@ -600,7 +604,7 @@ void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
         btn->changed = true;
         lastChangedButtonIndex = buttonIndex;
         if (pressed) {
-            btn->press_count = (btn->press_count + 1) & 0x0F;
+            btn->press_count = nextPressCount(btn->press_count);
             // A waiting press keeps its start time, or bounce at its release would take it back.
             // A press made during a claim belongs to the claim.
             if (!btn->press_waiting && !powerLatchClaimReserved() &&

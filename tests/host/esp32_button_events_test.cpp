@@ -142,26 +142,28 @@ static void boot()
     wake();
 }
 
-// Only the end of the click that a wake makes is on the air. A host sees the press by its count: it
-// has to differ from the one before the sleep, and from 0, which every start advertises first.
-static void test_every_wake_press_counts()
+// A host that hears only the end of a press sees it by its count: it has to differ from the one before
+// the sleep, and from 0, which every start advertises first.
+static void test_every_press_after_a_wake_counts()
 {
-    boot();
-    uint8_t last = 0u;
-    for (unsigned i = 0u; i < 40u; ++i) {
-        wake();
-        buttonWakeDeliverSyntheticClick(1);
-        const uint8_t count = (dynamicreturndata[1] >> 3) & 0x0Fu;
-        assert(dynamicreturndata[1] == msd(1u, count, false));
-        assert(count != last && count != 0u);
-        last = count;
+    for (const bool byTimer : {false, true}) {
+        boot();
+        uint8_t last = 0u;
+        for (unsigned i = 0u; i < 40u; ++i) {
+            wake();
+            if (byTimer) {
+                tap(B, 80u);
+                processButtonEvents();
+            } else {
+                buttonWakeDeliverSyntheticClick(1);
+            }
+            const uint8_t count = (dynamicreturndata[1] >> 3) & 0x0Fu;
+            assert(dynamicreturndata[1] == msd(1u, count, false));
+            assert(count != last && count != 0u);
+            last = count;
+        }
+        assert(last == 10u);
     }
-    assert(last == 10u);
-
-    wake();
-    tap(B, 80u);   // it was a timer that woke the display
-    processButtonEvents();
-    assert(dynamicreturndata[1] == msd(1u, 11u, false));
 
     wake();
     buttonWakeDeliverSyntheticClick(0);   // a button counts its own presses
@@ -331,5 +333,5 @@ int main()
     test_claim_discards_the_press();
     test_tap_between_two_passes();
     test_two_buttons_between_two_passes();
-    test_every_wake_press_counts();
+    test_every_press_after_a_wake_counts();
 }
