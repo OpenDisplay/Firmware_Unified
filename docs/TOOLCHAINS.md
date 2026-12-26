@@ -485,6 +485,9 @@ consequence of a different MSS. Revisit as a group **if and only if** LAN throug
 and disappoints — at which point `CORE_LOCKING` and `SACK_OUT` are the two to try first, and
 the affinity difference is the one most likely to matter on the dual-core S3.
 
+`LWIP_SO_RCVBUF` has a consequence for code: without it lwIP does not know `ioctl(FIONREAD)` and
+answers `ENOSYS`. Read with `MSG_DONTWAIT` instead of asking how many bytes are waiting.
+
 **The six declared differences — deliberate, and already justified in the tree**
 
 | Setting | arduino → ours | Where the reason lives |

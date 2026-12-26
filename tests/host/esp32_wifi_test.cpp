@@ -19,7 +19,6 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 
 // ------------------------------------------------------------------------------- station ---
@@ -133,14 +132,20 @@ static int lwip_accept(int, sockaddr *, socklen_t *)
     client = true;
     return CLIENT;
 }
-static int lwip_close(int fd) { (fd == LISTENER ? listening : client) = false; return 0; }
+static int lwip_close(int fd) { (fd == LISTENER ? listening : client) = false; inbox_n = 0u; return 0; }
 static int lwip_send(int, const void *, size_t n, int) { return (int)n; }
-static int lwip_ioctl(int, long, int *n) { *n = (int)inbox_n; return 0; }
+/* No lwip_ioctl() here: without LWIP_SO_RCVBUF the lwIP of this firmware cannot say how much is waiting. */
+static unsigned would_wait;   // reads that would have stopped the main loop
 static int lwip_recv(int, void *out, size_t n, int flags)
 {
-    if (flags & MSG_PEEK) { errno = EWOULDBLOCK; return -1; }
+    if (inbox_n == 0u) {
+        if (!(flags & MSG_DONTWAIT)) ++would_wait;
+        errno = EWOULDBLOCK;
+        return -1;
+    }
+    if (n > inbox_n) n = inbox_n;
     memcpy(out, inbox, n);
-    inbox_n = 0;
+    if (!(flags & MSG_PEEK)) memmove(inbox, inbox + n, inbox_n -= n);
     return (int)n;
 }
 
@@ -169,10 +174,21 @@ static int mbedtls_ssl_conf_psk(mbedtls_ssl_config *c, const unsigned char *psk,
     memcpy(c->psk, psk, n);
     return 0;
 }
-static int mbedtls_ssl_setup(mbedtls_ssl_context *s, const mbedtls_ssl_config *c) { s->conf = c; return 0; }
+static size_t hello_n;                    // how much of the client's hello the display has read
+static int mbedtls_ssl_setup(mbedtls_ssl_context *s, const mbedtls_ssl_config *c) { s->conf = c; hello_n = 0u; return 0; }
+typedef int (*bio_recv_t)(void *, unsigned char *, size_t);
+static bio_recv_t bio_recv;
+template <class S> static void mbedtls_ssl_set_bio(mbedtls_ssl_context *, void *, S, bio_recv_t r, void *) { bio_recv = r; }
+/* The client speaks first. It is done as soon as all of its hello has been read. */
+static uint8_t hello[4];
 static int mbedtls_ssl_handshake(mbedtls_ssl_context *s)
 {
     uint8_t key[16];
+    while (hello_n < sizeof hello) {
+        const int r = bio_recv(nullptr, hello + hello_n, sizeof hello - hello_n);
+        if (r <= 0) return r;
+        hello_n += (size_t)r;
+    }
     key_bytes(key, client_key);
     return s->conf->psk_n == 16u && memcmp(s->conf->psk, key, 16u) == 0 ? 0 : MBEDTLS_ERR_SSL_INVALID_MAC;
 }
@@ -195,7 +211,6 @@ static int mbedtls_ssl_config_defaults(mbedtls_ssl_config *, int, int, int) { re
 #define mbedtls_ssl_conf_rng tls
 #define mbedtls_ssl_free tls
 #define mbedtls_ssl_init tls
-#define mbedtls_ssl_set_bio tls
 #define mbedtls_ssl_write tls
 
 static void *heap_caps_calloc(size_t n, size_t size, uint32_t) { return calloc(n, size); }
@@ -250,12 +265,12 @@ od_frame_outcome_t od_dispatch_app_frame(const od_reply_t *, uint8_t *, uint16_t
     config_write(lan_write);
     return OD_FRAME_ACCEPTED;
 }
+static void arrives(const uint8_t *bytes, size_t n) { memcpy(inbox + inbox_n, bytes, n); inbox_n += n; }
+static const uint8_t config_frame[] = { 2u, 0u, 0u, 0x41u };
 static void lan_config_write(const char *ssid)
 {
-    static const uint8_t frame[] = { 2u, 0u, 0u, 0x41u };
     lan_write = ssid;
-    memcpy(inbox, frame, sizeof frame);
-    inbox_n = sizeof frame;
+    arrives(config_frame, sizeof config_frame);
     handleWiFiServer();
 }
 
@@ -273,12 +288,15 @@ static void join(void)
     CHECK(listening && mdns_up && client && owner.who == OWNER_LAN);
 }
 
-/* A client with this key connects, after the last one has left. */
-static bool lets_in(uint8_t key)
+/* A client with this key connects, after the last one has left, and sends its hello. */
+static const uint8_t client_hello[sizeof hello] = { 0x16u, 3u, 1u, 0u };
+static bool lets_in(uint8_t key, size_t hello_bytes = sizeof hello)
 {
     disconnectWiFiServer();
     client_key = key;
     client_waits = true;
+    handleWiFiServer();
+    arrives(client_hello, hello_bytes);
     passes();
     return lanTlsSessionEstablished();
 }
@@ -329,6 +347,17 @@ int main(void)
     lan_config_write("one");
     passes();
     CHECK(station == JOINED && listening && client && cleanups == 0u);
+
+    CASE("a command that arrives in two pieces is carried out once it is complete");
+    start("one");
+    join();
+    lan_write = "two";
+    arrives(config_frame, 3u);
+    passes();
+    CHECK(station == JOINED && runs("one") && client);
+    arrives(config_frame + 3, sizeof config_frame - 3u);
+    passes();
+    CHECK(station == JOINING && runs("two"));
 
     CASE("WiFi off stops the station and the LAN server, and it stays off");
     start("one");
@@ -386,6 +415,12 @@ int main(void)
     CHECK(!lets_in(1u));
     CHECK(lets_in(2u));
 
+    CASE("the display waits for the rest of a client's hello, and its main loop goes on");
+    CHECK(!lets_in(2u, 1u) && client);
+    arrives(client_hello + 1, sizeof hello - 1u);
+    passes();
+    CHECK(lanTlsSessionEstablished());
+
     CASE("a display without a key takes none, and the next owner's is the only one");
     display_key = 0u;
     CHECK(!lets_in(1u) && !lets_in(2u));
@@ -401,6 +436,9 @@ int main(void)
         fails = NOTHING;
         CHECK(lets_in(display_key));
     }
+
+    CASE("no read has waited for the client");
+    CHECK(would_wait == 0u);
 
     return OD_CHECK_REPORT("esp32_wifi");
 }
