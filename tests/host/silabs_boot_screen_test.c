@@ -1,7 +1,9 @@
-/* The start picture of a BG22 tag on a battery that can carry the radio but not a refresh. The
- * picture is drawn before the tag advertises, so a start that ends in the refresh is never seen. */
+/* The start of a BG22 tag on a battery that can carry the radio but not a refresh. The start picture
+ * is drawn before the tag advertises and the picture of a BOOT action right after it, so a start
+ * that ends in one of them is hardly ever seen. */
 #include "od_check.h"
 
+#include "od_action.h"
 #include "od_claim_mode.h"
 #include "od_hal_reset.h"
 #include "opendisplay_display.h"
@@ -10,6 +12,8 @@
 
 static uint32_t cause;
 static bool claim_mode, deferred, weak_battery;
+static bool boot_action;    /* the settings show a stored picture at every start */
+static bool action_due;
 static bool rail_off;
 static unsigned pictures;
 static jmp_buf reset;
@@ -21,7 +25,13 @@ bool od_claim_mode_active(void) { return claim_mode; }
 bool od_claim_mode_defer_boot_screen(void) { return deferred; }
 void opendisplay_display_power_off(void) { rail_off = true; }
 
-void opendisplay_display_boot_apply(void)
+void od_action_trigger(uint8_t trigger, uint16_t arg)
+{
+    (void)arg;
+    action_due = boot_action && trigger == OD_TRIG_BOOT;
+}
+
+static void refresh(void)
 {
     ++pictures;
     if (weak_battery) {
@@ -31,9 +41,11 @@ void opendisplay_display_boot_apply(void)
     rail_off = true;
 }
 
+void opendisplay_display_boot_apply(void) { refresh(); }
+
 #include "silabs_boot_screen.inc"
 
-/* Starts the tag and returns how many restarts it takes until it advertises, 10 at most. */
+/* Starts the tag and returns how many restarts it takes until it stays on the air, 10 at most. */
 static unsigned start(uint32_t reset_cause)
 {
     volatile unsigned restarts = 0u;
@@ -47,7 +59,11 @@ static unsigned start(uint32_t reset_cause)
     }
     rail_off = false;       /* the chip lets go of its pins when it resets */
     s_boot_screen_deferred = false;
-    boot_screen();
+    action_due = false;
+    boot();
+    if (action_due) {       /* the first loop pass runs it */
+        refresh();
+    }
     return restarts;
 }
 
@@ -61,6 +77,10 @@ int main(void)
     CASE("a good battery: the start picture is drawn before the tag advertises");
     for (unsigned i = 0u; i < sizeof causes / sizeof causes[0]; ++i) {
         CHECK(start(causes[i]) == 0u && pictures == 1u && !s_boot_screen_deferred);
+    }
+    boot_action = true;
+    for (unsigned i = 0u; i < sizeof causes / sizeof causes[0]; ++i) {
+        CHECK(start(causes[i]) == 0u && pictures == 2u);
     }
 
     CASE("a refresh that the battery cannot carry: the next start advertises");
@@ -78,7 +98,7 @@ int main(void)
     CASE("claim mode draws its own screen, a counted start draws later");
     claim_mode = true;
     CHECK(start(OD_HAL_RESET_POWER_ON) == 0u && pictures == 0u && !s_boot_screen_deferred);
-    claim_mode = false;
+    claim_mode = boot_action = false;
     deferred = true;
     CHECK(start(OD_HAL_RESET_POWER_ON) == 0u && pictures == 0u && s_boot_screen_deferred);
 

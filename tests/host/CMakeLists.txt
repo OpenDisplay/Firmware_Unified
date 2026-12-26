@@ -977,17 +977,21 @@ target_compile_definitions(od_silabs_adv_restart_test PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_silabs_adv_restart_test od_shared_silabs)
 add_test(NAME silabs_adv_restart COMMAND od_silabs_adv_restart_test)
 
-# silabs_boot_screen: whether a BG22 start draws the start picture, on a supply that a refresh pulls
-# down. The decision is part of the boot function, which needs the vendor stack. Take it alone.
+# silabs_boot_screen: whether a BG22 start draws the start picture and runs a BOOT action, on a supply
+# that a refresh pulls down. The decisions are part of the boot function, which needs the vendor
+# stack. Take them alone.
 string(REGEX MATCH
     "\n  if [(]od_claim_mode_defer_boot_screen[(][)][)] [{]\n(    [^\n]*\n|  [}] else[^\n]*\n)*  [}]\n"
     silabs_boot_screen "${silabs_ble_source}")
-if(NOT silabs_boot_screen)
-    message(FATAL_ERROR "silabs_boot_screen could not extract the decision from ${silabs_ble}")
+string(REGEX MATCH
+    "\n  if [(][^\n]*[)] [{]\n    od_action_trigger[(]OD_TRIG_BOOT[^\n]*\n  [}]\n"
+    silabs_boot_action "${silabs_ble_source}")
+if(NOT silabs_boot_screen OR NOT silabs_boot_action)
+    message(FATAL_ERROR "silabs_boot_screen could not extract the decisions from ${silabs_ble}")
 endif()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_boot_screen.inc CONTENT
-"static void boot_screen(void)
-{${silabs_boot_screen}}
+"static void boot(void)
+{${silabs_boot_action}${silabs_boot_screen}}
 ")
 add_executable(od_silabs_boot_screen_test silabs_boot_screen_test.c)
 target_include_directories(od_silabs_boot_screen_test PRIVATE

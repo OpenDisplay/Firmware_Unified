@@ -2161,8 +2161,9 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   od_flash_store_mount(&s_od_global_config);
 
   od_action_reload(od_hal_uptime_ms());
-  /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */
-  if (!od_claim_mode_active()) {
+  /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). A BOOT action can
+   * draw, so a brown-out leaves it out like the boot screen below. */
+  if (!od_claim_mode_active() && (od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) == 0u) {
     od_action_trigger(OD_TRIG_BOOT, 0u);
   }
 
