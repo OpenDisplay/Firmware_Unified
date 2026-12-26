@@ -1881,19 +1881,25 @@ Seeed 2.13in mono panel; id 4 (EP213B_122x250) drives it correctly
 (HARDWARE_VERIFICATION_CHECKLIST.md § 2.13" BW (0x0004)). External follow-up: confirm which glass
 the preset is sold with and switch it to id 4, keeping a migration for devices configured as 3.
 
-## 5.79in CrowPanel EP579_792x272 (0x0033) is not checked on glass
+## 5.79in CrowPanel EP579_792x272 (0x0033): `fast` is not checked on glass
 
-OpenDisplay/Firmware#191. The panel has two SSD1683s, each owning a 400-column half. `panels.yaml`
-now carries a per-half sequence transcribed from bb_epaper `bbepWriteHalf` (`24` + IMAGE_SLICE 0/2,
-`91`/`C4`/`C5`/`CE`/`CF` + `A4` + IMAGE_SLICE 1/2) with `frame_split` HALVES, part_width 400,
-part_stride 392, COLUMN_MAJOR; `status: untested`, as no unit is on the bench. When one is:
+OpenDisplay/Firmware#191, #508. The panel has two SSD1683s, each owning a 400-column half.
+`panels.yaml` carries a per-half sequence transcribed from bb_epaper `bbepWriteHalf` (`24` +
+IMAGE_SLICE 0/2, `91`/`C4`/`C5`/`CE`/`CF` + `A4` + IMAGE_SLICE 1/2) with `frame_split` HALVES,
+part_width 400, part_stride 392, COLUMN_MAJOR. No unit is on the bench.
 
-- try the linear layout first (CLAUDE.md decision 16): data entry `11 01` / `91 00` (X first)
+- `full` draws right with it on a CrowPanel DIS08792E (#508, firmware 3.4.0): both halves, not
+  mirrored, no seam.
+- `fast` ran to its end there and changed nothing. The `26` / `A6` planes, which bb_epaper zeroes,
+  are not written, and the fast waveform probably depends on them. It now takes them as 0
+  (`21 40 10`), as GxEPD2 does for the GDEY0579T93 (same size, two SSD1683s) and our 4.2in mono
+  (0x0002) for one SSD1683. If that is not enough, try `22 D7` for `22 C7` (loads the waveform in
+  the same step), then zeros in `26` / `A6`.
+- Once both modes are seen: a record in `panels/glass_reports.yaml`.
+- Not tried: the linear layout (CLAUDE.md decision 16). Data entry `11 01` / `91 00` (X first)
   takes the halves as plain rows and drops COLUMN_MAJOR. bb_epaper's second-controller window is
   `C4 30 00` (49 bytes) with the counter at `CE 31`; with X-first entry a 50-byte row would wrap
-  mid-row, so check that window first;
-- the `26` / `A6` planes bb_epaper zeroes are not written; the full (`22 F7`) and fast (`22 C7`)
-  updates should not read them, but an artefact from stale RAM would point there.
+  mid-row, so check that window first.
 
 ## IT8951 native drive modes — what the hosts and the protocol still need
 

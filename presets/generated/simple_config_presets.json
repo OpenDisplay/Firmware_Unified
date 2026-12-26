@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "a46485770e292228887134d56c218090c9d3d2d9af16d3097a236cd9f9f73206",
+  "drive_presets_json_sha256": "78902e7b266d00f3931c8e2442b42201700d0a496823a012477e1eb0a4decec8",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84",
+  "panels_yaml_sha256": "4e05a33f5fca74888106a1bf92cb61d9a322b59dc1babb1aed5b49e3aec6e938",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
