@@ -108,6 +108,7 @@ static void test_configured_pin_range()
 static void test_board_supply_pins(void)
 {
     auto &sys = globalConfig.system_config;
+    constexpr uint8_t INPUT_ONLY = 4;
     const struct {
         uint8_t flags, pwr_pin_2, pwr_pin_3;
         bool own;
@@ -116,6 +117,7 @@ static void test_board_supply_pins(void)
         {0, 0, 0, false},                                /* reTerminal E1003 */
         {0, 0xFF, 0xFF, false},
         {0, 0, 0xFE, false},                             /* no usable pin */
+        {0, 22, INPUT_ONLY, false},                      /* the ESP32-S3 has no GPIO22 */
         {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, false},      /* M5Paper */
         {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, false},
     };
@@ -124,6 +126,7 @@ static void test_board_supply_pins(void)
         sys.pwr_pin_2 = board.pwr_pin_2;
         sys.pwr_pin_3 = board.pwr_pin_3;
         fake_esp32_reset();
+        fake_esp32_input_only_pin = INPUT_ONLY;
         const int untouched = fake_esp32_pin_level(EN);
         fake_esp32_rx_word = 0x0400u;
         od_controller_esp_reload();

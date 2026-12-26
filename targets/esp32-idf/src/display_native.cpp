@@ -44,7 +44,7 @@ static bool board_supply_on(void) {
     const uint8_t pins[] = {sys.pwr_pin_2, sys.pwr_pin_3};
     bool named = false;
     for (const uint8_t pin : pins) {
-        if (pin == 0u || !od_esp_gpio_in_range(pin)) continue;
+        if (pin == 0u || !od_esp_gpio_in_range(pin) || !GPIO_IS_VALID_OUTPUT_GPIO(pin)) continue;
         od_hal_gpio_config_output(pin, true);
         named = true;
     }
