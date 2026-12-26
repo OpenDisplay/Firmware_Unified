@@ -18,6 +18,7 @@ struct fake_silabs_gpio_regs *GPIO = &s_gpio;
 static fake_silabs_usart_regs_t s_usart = { .TXDATA = UINT32_MAX };
 static unsigned s_txbl_limit, s_tx_count, s_cs_assertions, s_sw_clocks, s_claim_ticks;
 static bool s_stall_txc, s_cs_high;
+static uint32_t s_busy_ms;       /* the panel still refreshes for this long */
 static uint8_t s_tx[32];
 static const uint8_t PIXELS[] = { 0x91, 0x82, 0x73 };
 
@@ -76,18 +77,22 @@ void GPIO_PinOutClear(GPIO_Port_TypeDef port, uint8_t pin)
     }
 }
 
-unsigned GPIO_PinInGet(GPIO_Port_TypeDef port, uint8_t pin) { (void)port; (void)pin; return 1u; }
+unsigned GPIO_PinInGet(GPIO_Port_TypeDef port, uint8_t pin)
+{
+    (void)port;
+    return pin != BUSY || s_busy_ms == 0u;
+}
 uint32_t sl_sleeptimer_get_tick_count(void) { return 0u; }
 uint32_t sl_sleeptimer_tick_to_ms(uint32_t ticks) { return ticks; }
-void sl_sleeptimer_delay_millisecond(uint16_t ms) { (void)ms; }
+void sl_sleeptimer_delay_millisecond(uint16_t ms) { s_busy_ms -= ms < s_busy_ms ? ms : s_busy_ms; }
 void sl_udelay_wait(uint32_t us) { (void)us; }
 void od_claim_mode_tick_wait(void) { ++s_claim_ticks; }
 
-static void store_panel(void)
+static void store_panel(uint16_t busy_timeout_ms)
 {
     const uint8_t panel[] = {
-        0, 1, 1, 0xe8, 0x03, 0, 0, 0, 1, 3, 2, 1, 5,
-        2, 0x10, 0x01, 0, 0,       /* Sleep */
+        0, 1, 1, (uint8_t)busy_timeout_ms, (uint8_t)(busy_timeout_ms >> 8), 0, 0, 0, 1, 3, 2, 1, 7,
+        0, 1, 2, 0x10, 0x01, 0, 0, /* Sleep, once the panel is at rest */
     };
     const uint8_t seq[] = {
         2, 0x24, 0x55, 0, 3,       /* First plane */
@@ -156,7 +161,7 @@ static void check_fault_stays_latched(void)
 
 int main(void)
 {
-    store_panel();
+    store_panel(1000u);
 
     CASE("TXBL stalls partway through pixel data");
     start_usart_session();
@@ -226,5 +231,14 @@ int main(void)
     od_epd_shim_sleep();
     CHECK(s_usart.EN == 0u && s_gpio.USARTROUTE[1].ROUTEEN == 0u);
     CHECK(s_sw_clocks == 8u * sizeof expected && s_cs_high);
+
+    CASE("A raw session closed during the refresh its host has started: sleep comes after that");
+    store_panel(40000u);
+    CHECK(od_epd_shim_raw_begin(0u, 0u, DC, RST, BUSY, CS, MOSI, SCK, true));
+    od_epd_shim_raw_cmd(0x20u, NULL, 0u);
+    s_busy_ms = 25000u;
+    s_sw_clocks = 0u;
+    od_epd_shim_sleep();
+    CHECK(s_busy_ms == 0u && s_sw_clocks == 8u * 2u);
     return OD_CHECK_REPORT("silabs_epd_fault");
 }
