@@ -57,8 +57,10 @@ static bool silent_once_off;                 /* the chip hears its switch-off an
 static uint8_t fail_base, fail_offset;       /* a write there is not acknowledged */
 static unsigned fail_writes;                 /* as many writes are not acknowledged */
 static uint8_t unread_base, unread_offset;   /* a read there is not acknowledged */
-static bool bus_dead, garbled;
+static bool bus_dead;
+static uint8_t garbled;                      /* the charger's register that takes a wrong value */
 static bool ack_lost;                        /* the charger is switched on, but nobody hears it */
+static bool silent_once_on;                  /* and the chip answers nothing from then on */
 static unsigned by_pins;                     /* transfers over pins that the driver kept */
 static bool stranger;                        /* another device answers at every other address */
 static bool second_chip;                     /* and it is a chip like this one */
@@ -84,7 +86,7 @@ static void chip_power_on(void)
     reg[0x02][0x01] = 1u;                    /* 100 mA from USB */
     reg[0x02][0x02] = 1u;
     reg[0x03][0x08] = 8u;                    /* 32 mA */
-    reg[0x03][0x0C] = 2u;                    /* 3.60 V */
+    reg[0x03][0x0C] = reg[0x03][0x0D] = 2u;  /* 3.60 V */
     charge_ma = charge_mv = 0u;
     halted = timer_over = held_back = false;
     chip_status();
@@ -121,7 +123,7 @@ static void chip_write(uint8_t base, uint8_t offset, uint8_t value)
     if (base == 0x05u && offset == 0x00u) chip_measure();
     reg[base][offset] = value;
     if (base != 0x03u) return;
-    if (offset == 0x0Cu && garbled) reg[base][offset] = 13u;   /* 4.45 V */
+    if (offset == garbled && garbled != 0u) reg[base][offset] = 13u;   /* 4.45 V */
     if (offset == 0x07u) {
         reg[base][0x06] &= (uint8_t)~value;
         reg[base][offset] = reg[base][0x06];
@@ -168,7 +170,10 @@ static int chip_receive(bool here, const uint8_t *data, size_t len)
         return OD_HAL_I2C_EIO;
     }
     for (size_t i = 2u; i < len; ++i) chip_write(data[0], (uint8_t)(data[1] + i - 2u), data[i]);
-    if (ack_lost && data[0] == 0x03u && data[1] == 0x04u) return OD_HAL_I2C_EIO;
+    if (ack_lost && data[0] == 0x03u && data[1] == 0x04u) {
+        bus_dead = silent_once_on;
+        return OD_HAL_I2C_EIO;
+    }
     return OD_HAL_I2C_OK;
 }
 
@@ -294,6 +299,7 @@ static bool charger_is_careful(void)
 {
     return (reg[0x03][0x04] & 1u) != 0u && charge_ma == 100u && charge_mv == 4100u && !halted &&
            reg[0x03][0x06] == 0u && reg[0x03][0x50] == 1u &&
+           reg[0x03][0x0D] == 4u && reg[0x03][0x0E] == 0u &&     /* 4.00 V when warm, trickle to 2.9 V */
            reg[0x02][0x01] == 5u && reg[0x02][0x02] == 5u && reg[0x05][0x0A] == 1u;
 }
 
@@ -334,7 +340,8 @@ static void test_cells(void)
         chip_power_on();
         reg[0x03][0x08] = 37u;
         reg[0x03][0x09] = 1u;
-        reg[0x03][0x0C] = 8u;
+        reg[0x03][0x0C] = reg[0x03][0x0D] = 8u;
+        reg[0x03][0x0E] = 1u;                /* trickle to 2.5 V */
         chip_write(0x03u, 0x04u, 1u);
         CHECK(charge_ma == 150u && charge_mv == 4200u);
         boot();
@@ -455,11 +462,12 @@ static void test_transfers(void)
         next_check();
         CHECK(charger_is_careful());
     }
-    chip_power_on();
-    garbled = true;
-    boot();
-    CHECK(charger_is_off());
-    garbled = false;
+    for (garbled = 0x0Cu; garbled <= 0x0Eu; ++garbled) {
+        chip_power_on();
+        boot();
+        CHECK(charger_is_off());
+    }
+    garbled = 0u;
     ack_lost = true;
     next_check();
     CHECK(charger_is_off());
@@ -916,6 +924,24 @@ static void test_faults(void)
         CHECK(charger_is_careful() && starts == i % 2u && msd == (0x80u | 44u));
     }
 
+    CASE("so does the fault of a start that nobody has heard");
+    chip_power_on();
+    battery(2500u, 24);
+    lipo();
+    starts = 0u;
+    ack_lost = silent_once_on = true;
+    boot();
+    CHECK(starts == 1u && charging() && bus_dead);
+    ack_lost = silent_once_on = false;
+    run(700u);
+    chip_fault(0x40u);                       /* ten minutes of 10 mA were not enough */
+    bus_dead = false;
+    run(24u * 3600u);
+    CHECK(starts == 1u && halted && charger_is_off());
+    usb_replugged();
+    next_check();
+    CHECK(charger_is_careful() && starts == 2u);
+
     CASE("a restart of the device clears a fault once");
     for (unsigned i = 0u; i < 2u; ++i) {
         setup();
@@ -926,6 +952,15 @@ static void test_faults(void)
         run(24u * 3600u);
         CHECK(starts == 1u && halted);
     }
+    setup();
+    chip_fault(0x40u);
+    fail_base = 0x03u;
+    fail_offset = 0x01u;
+    boot();
+    CHECK(starts == 0u && halted);           /* that start broke off and does not count */
+    fail_base = fail_offset = 0u;
+    next_check();
+    CHECK(charger_is_careful() && starts == 1u);
     setup();
     chip_fault(0x20u);
     boot();

@@ -63,7 +63,9 @@
 #define NPM1300_RECHARGE_AND_NTC  3u
 #define NPM1300_ILIM_500MA        5u    /* 100 mA per step */
 #define NPM1300_ISET_100MA_MSB    25u   /* 4 mA per step; the LSB register adds 2 mA */
-#define NPM1300_VTERM_4V10        6u    /* 50 mV per step, 4 = 4.00 V */
+#define NPM1300_VTERM_4V00        4u    /* 50 mV per step */
+#define NPM1300_VTERM_4V10        6u
+#define NPM1300_TRICKLE_2V9       0u    /* 1 = 2.5 V */
 #define NPM1300_CHARGE_MIN_MAH    100u  /* 100 mA fills a smaller cell in less than an hour */
 /* Temperature of the chip in 0.1 degC. Charging warms it by 5 degC, so the range in which the
  * charger starts is narrower than the one in which it goes on charging. */
@@ -348,10 +350,13 @@ static void npm1300_left_off(void)
 static bool npm1300_charger_start(const struct SensorData *s)
 {
 	static const uint8_t current[2] = {NPM1300_ISET_100MA_MSB, 0u};
-	uint8_t vterm;
+	/* The end of the charge, the same for a warm cell, and the end of the 10 mA. */
+	static const uint8_t volts[3] = {NPM1300_VTERM_4V10, NPM1300_VTERM_4V00, NPM1300_TRICKLE_2V9};
+	uint8_t set[sizeof(volts)];
 
 	/* Off first: the charger takes over a new current only when it starts. */
-	return npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u) &&
+	const bool ready =
+	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u) &&
 	       /* An interruption must not give a bad cell the full ten minutes or seven hours again. */
 	       (s_error == 0u ||
 		npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_CLEAR_TIMER, 1u)) &&
@@ -370,10 +375,15 @@ static bool npm1300_charger_start(const struct SensorData *s)
 	       npm1300_reg_write_u8(s, NPM1300_VBUS_BASE, NPM1300_VBUS_ILIM, NPM1300_ILIM_500MA) &&
 	       npm1300_reg_write_u8(s, NPM1300_VBUS_BASE, NPM1300_VBUS_ILIM_TASK, 1u) &&
 	       npm1300_reg_write(s, NPM1300_CHGR_BASE, NPM1300_CHGR_ISET, current, sizeof(current)) &&
-	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_VTERM, NPM1300_VTERM_4V10) &&
-	       npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_VTERM, &vterm, 1u) &&
-	       vterm == NPM1300_VTERM_4V10 &&
-	       npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_SET, 1u);
+	       npm1300_reg_write(s, NPM1300_CHGR_BASE, NPM1300_CHGR_VTERM, volts, sizeof(volts)) &&
+	       npm1300_reg_read(s, NPM1300_CHGR_BASE, NPM1300_CHGR_VTERM, set, sizeof(set)) &&
+	       memcmp(set, volts, sizeof(set)) == 0;
+
+	if (!ready) {
+		return false;
+	}
+	s_started = true;    /* the chip may start and its answer get lost */
+	return npm1300_reg_write_u8(s, NPM1300_CHGR_BASE, NPM1300_CHGR_EN_SET, 1u);
 }
 
 /* Measures, decides whether the battery may be charged, and switches the charger. The chip starts
@@ -399,7 +409,7 @@ static void npm1300_check(const struct SensorData *s, unsigned attempts)
 		started = npm1300_charger_start(s);
 		od_log_info("nPM1300: charger %s", started ? "on" : "did not start");
 		if (started) {
-			s_charger_on = s_started = true;
+			s_charger_on = true;
 		} else {
 			(void)npm1300_charger_off(s);
 		}
