@@ -906,6 +906,17 @@
    "preset_partial_update_support": null,
    "in_bg22_2x_map": false
   },
+  "0x0050": {
+   "panel_ic_type": 80,
+   "bb_epaper_enum": "EP29YR_168x384_SOLUM",
+   "alias_of": null,
+   "presets": [],
+   "preset_color_scheme": null,
+   "preset_pixel_width": null,
+   "preset_pixel_height": null,
+   "preset_partial_update_support": null,
+   "in_bg22_2x_map": false
+  },
   "0x03EC": {
    "panel_ic_type": 1004,
    "bb_epaper_enum": "EP42YR_400x300",

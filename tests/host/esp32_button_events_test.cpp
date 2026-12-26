@@ -32,23 +32,40 @@ static uint32_t now;
 static bool down[8];
 static od_hal_gpio_irq_arg_fn isr[8];
 static void *isrArg[8];
+static bool irqOn[8];
+static void (*afterRead)(), (*everyMs)();   // what happens right after the next read of a pin, and in a wait
 static bool claimReserved;
 static std::vector<uint16_t> actions;
 
 uint32_t od_hal_uptime_ms() { return now; }
-void od_hal_delay_ms(uint32_t ms) { now += ms; }
+void od_hal_delay_ms(uint32_t ms)
+{
+    for (; ms != 0u; --ms) {
+        ++now;
+        if (everyMs) everyMs();
+    }
+}
 
-int od_hal_gpio_read(uint8_t pin) { return down[pin] ? 0 : 1; }
+int od_hal_gpio_read(uint8_t pin)
+{
+    const int level = down[pin] ? 0 : 1;
+    if (const auto then = afterRead) {
+        afterRead = nullptr;
+        then();
+    }
+    return level;
+}
 void od_hal_gpio_write(uint8_t, bool) {}
 void od_hal_gpio_config_input(uint8_t, bool, bool) {}
 int od_hal_gpio_config_irq_arg(uint8_t pin, od_hal_gpio_edge_t, od_hal_gpio_irq_arg_fn fn, void *arg)
 {
     isr[pin] = fn;
     isrArg[pin] = arg;
+    irqOn[pin] = true;
     return 0;
 }
-void od_hal_gpio_irq_disable(uint8_t) {}
-void od_hal_gpio_irq_enable(uint8_t) {}
+void od_hal_gpio_irq_disable(uint8_t pin) { irqOn[pin] = false; }
+void od_hal_gpio_irq_enable(uint8_t pin) { irqOn[pin] = true; }
 void od_hal_gpio_irq_lock() {}
 void od_hal_gpio_irq_unlock() {}
 bool od_hal_adc_pin_readable(uint8_t) { return false; }
@@ -81,8 +98,13 @@ void od_action_trigger(uint8_t trigger, uint16_t arg)
     actions.push_back(arg);
 }
 
-static void press(uint8_t pin) { down[pin] = true; isr[pin](isrArg[pin]); }
-static void release(uint8_t pin) { down[pin] = false; isr[pin](isrArg[pin]); }
+static void edge(uint8_t pin, bool closed)
+{
+    down[pin] = closed;
+    if (irqOn[pin]) isr[pin](isrArg[pin]);
+}
+static void press(uint8_t pin) { edge(pin, true); }
+static void release(uint8_t pin) { edge(pin, false); }
 static void tap(uint8_t pin, uint32_t ms)
 {
     press(pin);
@@ -122,6 +144,7 @@ static void test_tap_between_two_passes()
     processButtonEvents();
     assert(actions.size() == 1u);
 
+    now += 40u;   // a fast double press
     tap(A, 80u);
     now += 1u;
     tap(A, 2u);   // the contact bounces as it opens
@@ -141,6 +164,7 @@ static void test_two_buttons_between_two_passes()
     assert((actions == std::vector<uint16_t>{1u << 0, 1u << 1}));
 
     actions.clear();
+    now += 40u;
     tap(B, 80u);
     tap(A, 80u);
     processButtonEvents();
@@ -175,6 +199,84 @@ static void test_one_press_acts_once()
     assert(actions.empty());
 }
 
+static void test_a_bouncing_contact_acts_once()
+{
+    // One press that bounces at both ends. The loop looks after any of its edges.
+    static const uint8_t gaps[] = {0u, 1u, 15u, 80u, 1u, 2u};
+    for (unsigned looks = 0u; looks < 64u; ++looks) {
+        boot();
+        for (unsigned edge = 0u; edge < 6u; ++edge) {
+            now += gaps[edge];
+            if (edge % 2u == 0u) {
+                press(A);
+            } else {
+                release(A);
+            }
+            if ((looks & (1u << edge)) != 0u) processButtonEvents();
+        }
+        processButtonEvents();
+        assert(actions.size() == 1u);
+    }
+
+    down[A] = true;   // the press that woke the display
+    boot();
+    buttonWakeDeliverSyntheticClick(0);
+    now += 500u;
+    release(A);
+    now += 1u;
+    press(A);
+    processButtonEvents();
+    now += 2u;
+    release(A);
+    processButtonEvents();
+    assert(actions.size() == 1u);
+}
+
+static void test_a_press_while_the_loop_looks()
+{
+    boot();
+    tap(A, 80u);
+    afterRead = [] { now += 40u; press(A); };   // a fast double press: the pin was still open when the loop read it
+    processButtonEvents();
+    assert(afterRead == nullptr);
+    now += 80u;
+    release(A);
+    processButtonEvents();
+    assert(actions.size() == 2u);
+    now += 1u;
+    press(A);
+    processButtonEvents();
+    now += 2u;
+    release(A);
+    processButtonEvents();
+    assert(actions.size() == 2u);
+}
+
+static void test_the_waking_press_ends_while_the_buttons_start()
+{
+    // Its contact opens 5 ms before the interrupts are on again, and closes once more for 32 ms.
+    static uint32_t off, opened;
+    off = opened = 0u;
+    boot();
+    down[A] = true;
+    everyMs = [] {
+        if (!irqOn[A] && ++off == 45u) {
+            release(A);
+            opened = now;
+        } else if (opened != 0u && now == opened + 8u) {
+            press(A);
+        } else if (opened != 0u && now == opened + 40u) {
+            release(A);
+        }
+    };
+    boot();
+    buttonWakeDeliverSyntheticClick(0);
+    everyMs = nullptr;
+    assert(off == 50u && buttonEventPending);
+    processButtonEvents();
+    assert(actions.size() == 1u);
+}
+
 static void test_claim_discards_the_press()
 {
     boot();
@@ -189,6 +291,9 @@ static void test_claim_discards_the_press()
 int main()
 {
     test_one_press_acts_once();
+    test_a_bouncing_contact_acts_once();
+    test_a_press_while_the_loop_looks();
+    test_the_waking_press_ends_while_the_buttons_start();
     test_claim_discards_the_press();
     test_tap_between_two_passes();
     test_two_buttons_between_two_passes();
