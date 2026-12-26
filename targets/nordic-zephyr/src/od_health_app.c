@@ -70,7 +70,8 @@ void od_health_app_boot(void)
 
 bool od_health_app_confirmed(void)
 {
-	return s_health.confirmed;
+	/* An SMP client may have confirmed it, which s_health does not hear of. */
+	return s_health.confirmed || boot_is_img_confirmed();
 }
 
 void od_health_app_link_opened(void)
