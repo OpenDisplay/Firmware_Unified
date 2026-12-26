@@ -364,6 +364,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
     link opens. An open session is never cut. `targets/nordic-zephyr/src/od_smp_lock.h`.
   - efr32bg22-slc reboots into the Gecko AppLoader, which accepts any peer and any unsigned GBL.
   - telink-tlsr opens its updater for the link and the session that sent ENTER_DFU.
+  - realtek-bee does the same, with its own updater (`targets/realtek-bee/src/od_rtk_ota.h`).
   - No connection binding (maintainer Q6 = (a)), and no time limit on ESP32 and BG22.
     Residual: § 1.4.
 - **Unclaimed device, including during enrollment** (revision 6, maintainer decision): **no
