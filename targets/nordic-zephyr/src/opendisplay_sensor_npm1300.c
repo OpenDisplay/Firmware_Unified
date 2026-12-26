@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/linker/section_tags.h>
 
 #define NPM1300_DEFAULT_ADDR_7BIT 0x6Bu
 #define NPM1300_MSD_CHARGING_BIT  0x80u
@@ -79,13 +80,14 @@ static bool s_started;           /* the charger, at least once since the device 
 static bool s_fault;
 static uint32_t s_fault_ms;
 static uint8_t s_timeouts;       /* charge timeouts cleared in a row */
-static bool s_seen;              /* the chip has answered with these settings */
-static struct DataBus s_left_bus;
-static uint8_t s_left_addr;      /* a charger left on by earlier settings, 0 = none */
 static bool s_checked;
 static uint32_t s_check_ms;
 static uint32_t s_check_wait_ms;
 static int16_t s_published = -1; /* the advertised byte, -1 = not yet with these settings */
+/* The way to a chip that has answered and may be charging, and its complement. The pair outlives a
+ * restart, after which the settings may no longer lead to the chip. A loss of power spoils it, and
+ * switches the charger off as well. */
+static __noinit uint32_t s_kept[2];
 
 static const struct SensorData *npm1300_config(void)
 {
@@ -110,6 +112,28 @@ static uint8_t npm1300_addr_7bit(const struct SensorData *s)
 		return NPM1300_DEFAULT_ADDR_7BIT;
 	}
 	return a;
+}
+
+/* SCL, SDA and address in one word, 0 = none. */
+static uint32_t npm1300_way(const struct SensorData *s)
+{
+	const struct DataBus *bus = od_config_data_bus(opendisplay_get_global_config(), s->bus_id);
+
+	if (bus == NULL) {
+		return 0u;
+	}
+	return bus->pin_1 | ((uint32_t)bus->pin_2 << 8) | ((uint32_t)npm1300_addr_7bit(s) << 16);
+}
+
+static uint32_t npm1300_kept(void)
+{
+	return s_kept[1] == ~s_kept[0] ? s_kept[0] : 0u;
+}
+
+static void npm1300_keep(uint32_t way)
+{
+	s_kept[0] = way;
+	s_kept[1] = ~way;
 }
 
 static bool npm1300_reg_write(const struct SensorData *s, uint8_t base, uint8_t offset,
@@ -212,7 +236,10 @@ static bool npm1300_sample(const struct SensorData *s)
 	s_charging = (chg_stat & NPM1300_CHG_STAT_CHARGING) != 0u && s_error == 0u;
 	s_die_dc = (int16_t)((3946700 - die * 7926) / 1000);   /* degC = 394.67 - 0.7926 * code */
 	s_enabled = (enabled & 1u) != 0u;
-	s_seen = true;
+	/* A chip that has not switched off yet stays the one that is kept. */
+	if (npm1300_kept() == 0u) {
+		npm1300_keep(npm1300_way(s));
+	}
 	if ((chg_stat & NPM1300_CHG_STAT_FULL) != 0u && s_error == 0u) {
 		s_timeouts = 0u;
 	}
@@ -284,20 +311,24 @@ static bool npm1300_charger_off(const struct SensorData *s)
 		od_log_info("nPM1300: charger off");
 	}
 	s_charger_on = s_charging = false;
+	if (npm1300_kept() == npm1300_way(s)) {
+		npm1300_keep(0u);
+	}
 	return true;
 }
 
-/* The same for a charger that did not obey before its settings were replaced, over the pins of that
- * time. */
+/* The same for a charger that did not obey before its settings were replaced or the device restarted,
+ * over the pins of that time. */
 static void npm1300_left_off(void)
 {
 	static const uint8_t off[3] = {NPM1300_CHGR_BASE, NPM1300_CHGR_EN_CLR, 1u};
+	const uint32_t way = npm1300_kept();
 	struct od_i2c_bus bus;
 
-	if (s_left_addr != 0u &&
-	    od_i2c_init(&bus, s_left_bus.pin_1, s_left_bus.pin_2, s_left_bus.bus_speed_hz, true, true) &&
-	    od_i2c_write_ex(&bus, s_left_addr, off, sizeof(off), true) == OD_I2C_RES_OK) {
-		s_left_addr = 0u;
+	if (way != 0u && !s_charger_on &&
+	    od_i2c_init(&bus, (uint8_t)way, (uint8_t)(way >> 8), 100000u, true, true) &&
+	    od_i2c_write_ex(&bus, (uint8_t)(way >> 16), off, sizeof(off), true) == OD_I2C_RES_OK) {
+		npm1300_keep(0u);
 		od_log_info("nPM1300: charger off");
 	}
 }
@@ -414,7 +445,7 @@ void opendisplay_sensor_npm1300_poll(void)
 	const struct SensorData *s = npm1300_config();
 	const uint32_t now = k_uptime_get_32();
 
-	if ((s == NULL && s_left_addr == 0u) ||
+	if ((s == NULL && npm1300_kept() == 0u) ||
 	    (s_checked && (now - s_check_ms) < s_check_wait_ms)) {
 		return;
 	}
@@ -439,22 +470,16 @@ void opendisplay_sensor_npm1300_release(void)
 
 	npm1300_left_off();
 	if (s != NULL) {
-		const struct DataBus *bus =
-			od_config_data_bus(opendisplay_get_global_config(), s->bus_id);
 		bool off = false;
 
 		for (unsigned i = 0u; !off && i < 3u; i++) {
 			off = npm1300_charger_off(s);
 		}
-		if (!off && s_seen && bus != NULL) {
-			s_left_bus = *bus;
-			s_left_addr = npm1300_addr_7bit(s);
-		}
 		if (s_published >= 0) {
 			opendisplay_ble_set_dynamic_byte(s->msd_data_start_byte, 0u);
 		}
 	}
-	s_charger_on = s_charging = s_seen = s_checked = false;
+	s_charger_on = s_charging = s_checked = false;
 	s_published = -1;
 }
 

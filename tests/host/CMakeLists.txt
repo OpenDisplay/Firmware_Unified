@@ -912,10 +912,12 @@ target_compile_options(od_nordic_slideshow_test PRIVATE -ffunction-sections -fda
 target_link_options(od_nordic_slideshow_test PRIVATE -Wl,--gc-sections)
 add_test(NAME nordic_slideshow COMMAND od_nordic_slideshow_test)
 
-# nordic_npm1300: where the event layer and the restart call the driver.
+# nordic_npm1300: where the event layer and the restart call the driver, and what outlives a restart.
 set(nordic_wdt ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/src/od_hal_wdt.c)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_wdt})
+set(nordic_npm1300 ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/src/opendisplay_sensor_npm1300.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_wdt} ${nordic_npm1300})
 file(READ ${nordic_wdt} nordic_wdt_source)
+file(READ ${nordic_npm1300} nordic_npm1300_source)
 set(od_c_body "[(]void[)]\n[{]\n([\t#][^\n]*\n|\n)*[}]\n")
 string(REGEX MATCH "\nstatic void update_msd_payload${od_c_body}" nordic_msd "${nordic_ble_source}")
 string(REGEX MATCH "\nvoid opendisplay_ble_process${od_c_body}" nordic_loop "${nordic_ble_source}")
@@ -940,6 +942,8 @@ od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_BOOT_RELOAD nordic_ble_source
     "npm1300_release[(][)][^\n]*\n\t\tconfig_loaded = loadGlobalConfig[(]")
 od_nordic_npm1300_call(NPM1300_RELEASE_BEFORE_REBOOT nordic_reboot
     "npm1300_release[(].*NVIC_SystemReset[(]")
+od_nordic_npm1300_call(NPM1300_KEPT_OVER_RESTART nordic_npm1300_source
+    "\nstatic __noinit uint32_t s_kept")
 
 foreach(suite IN ITEMS store_registry store_qualified initialize slideshow)
     target_sources(od_nordic_${suite}_test PRIVATE

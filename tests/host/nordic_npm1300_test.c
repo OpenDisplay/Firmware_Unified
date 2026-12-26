@@ -57,6 +57,7 @@ static uint8_t unread_base, unread_offset;   /* a read there is not acknowledged
 static bool bus_dead, garbled;
 static bool ack_lost;                        /* the charger is switched on, but nobody hears it */
 static unsigned by_pins;                     /* transfers over pins that the driver kept */
+static bool stranger;                        /* another device answers at every other address */
 
 static bool charging(void) { return charge_ma != 0u && !halted && !unplugged && !full; }
 
@@ -72,6 +73,7 @@ static void chip_power_on(void)
     charge_ma = charge_mv = 0u;
     halted = timer_over = false;
     chip_status();
+    memset(s_kept, 0x5A, sizeof s_kept);     /* it feeds the processor, whose memory is lost too */
 }
 
 static void chip_fault(uint8_t reason)
@@ -133,7 +135,7 @@ static int chip_receive(bool here, const uint8_t *data, size_t len)
 {
     CHECK(len >= 3u);
     ++transfers;
-    if (!here) return OD_HAL_I2C_ENODEV;
+    if (!here) return stranger ? OD_HAL_I2C_OK : OD_HAL_I2C_ENODEV;
     if (bus_dead || (fail_base == data[0] && fail_offset == data[1])) return OD_HAL_I2C_EIO;
     if (fail_writes != 0u) {
         --fail_writes;
@@ -172,7 +174,10 @@ int od_hal_i2c_write_read(uint8_t bus_id, uint8_t addr7, const uint8_t *tx, uint
 {
     CHECK(tx_len == 2u);
     ++transfers;
-    if (!settings_lead_here(bus_id, addr7)) return OD_HAL_I2C_ENODEV;
+    if (!settings_lead_here(bus_id, addr7)) {
+        memset(rx, 6, rx_len);
+        return stranger ? OD_HAL_I2C_OK : OD_HAL_I2C_ENODEV;
+    }
     if (bus_dead || (unread_base == tx[0] && unread_offset == tx[1])) return OD_HAL_I2C_EIO;
     memcpy(rx, &reg[tx[0]][tx[1]], rx_len);
     return OD_HAL_I2C_OK;
@@ -210,13 +215,18 @@ static void settings(uint8_t power_mode, uint8_t cell, uint32_t mah)
 
 static void lipo(void) { settings(OD_POWER_MODE_BATTERY, OD_CAPACITY_EST_LI_ION, 2000u); }
 
-/* The program starts; the chip keeps what it has. */
+/* The processor restarts: the chip keeps what it has, and so does s_kept. */
+static void restart(void)
+{
+    s_charger_on = s_started = s_fault = s_checked = false;
+    s_gauge_ok = s_charging = false;
+    s_timeouts = 0u;
+    s_published = -1;
+}
+
 static void boot(void)
 {
-    s_charger_on = s_started = s_fault = s_checked = s_seen = false;
-    s_gauge_ok = s_charging = false;
-    s_timeouts = s_left_addr = 0u;
-    s_published = -1;
+    restart();
     opendisplay_sensor_npm1300_init();
 }
 
@@ -520,17 +530,22 @@ static void test_new_settings(void)
         CHECK(charger_is_off() && starts == 0u);
     }
 
-    CASE("a charger that did not switch off before is switched off over the pins of that time");
-    for (unsigned i = 0u; i < 6u; ++i) {
+    CASE("a charger that did not switch off before is switched off over the pins of that time, also "
+         "when the device restarts after the attempt, before and after it, or instead of it");
+    for (unsigned i = 0u; i < 24u; ++i) {
+        const unsigned change = i % 6u, restarts = i / 6u;
+
         setup();
         bus_dead = true;
-        opendisplay_sensor_npm1300_release();
-        if (i == 0u) cfg.sensor_count = 0u;
-        if (i == 1u) cfg.sensors[0].bus_id = BUS + 1u;
-        if (i == 2u) cfg.sensors[0].i2c_addr_7bit = 0x55u;
-        if (i == 3u) cfg.data_buses[0].pin_1 = 0x05u;
-        if (i == 4u) memset(&cfg, 0, sizeof cfg);
-        if (i == 5u) cfg.power_option.capacity_estimator = OD_CAPACITY_EST_LITHIUM_PRIMARY;
+        if (restarts == 2u) restart();
+        if (restarts != 3u) opendisplay_sensor_npm1300_release();
+        if (change == 0u) cfg.sensor_count = 0u;
+        if (change == 1u) cfg.sensors[0].bus_id = BUS + 1u;
+        if (change == 2u) cfg.sensors[0].i2c_addr_7bit = 0x55u;
+        if (change == 3u) cfg.data_buses[0].pin_1 = 0x05u;
+        if (change == 4u) memset(&cfg, 0, sizeof cfg);
+        if (change == 5u) cfg.power_option.capacity_estimator = OD_CAPACITY_EST_LITHIUM_PRIMARY;
+        if (restarts != 0u) boot();
         run(300u);
         CHECK(!charger_is_off() && logged_off == 0u);
         by_pins = 0u;
@@ -543,6 +558,50 @@ static void test_new_settings(void)
         run(600u);
         CHECK(charger_is_off() && starts == 0u && logged_off == 1u && by_pins == 0u);
     }
+
+    CASE("a factory reset runs before the chip is asked, and the restart after it has no settings");
+    setup();
+    restart();
+    bus_dead = true;
+    opendisplay_sensor_npm1300_release();
+    CHECK(!charger_is_off());
+    bus_dead = false;
+    memset(&cfg, 0, sizeof cfg);
+    boot();
+    run(1u);
+    CHECK(charger_is_off());
+    transfers = 0u;
+    boot();
+    run(600u);
+    CHECK(transfers == 0u);
+
+    CASE("a charger that another program left on, and that did not obey this one either");
+    chip_power_on();
+    battery(3700u, 60);
+    lipo();
+    chip_write(0x03u, 0x04u, 1u);
+    fail_base = 0x03u;
+    fail_offset = 0x05u;
+    boot();
+    CHECK(!charger_is_off());
+    cfg.sensor_count = 0u;
+    boot();
+    fail_base = fail_offset = 0u;
+    next_check();
+    CHECK(charger_is_off());
+
+    CASE("another device answers where the new settings lead");
+    setup();
+    bus_dead = true;
+    opendisplay_sensor_npm1300_release();
+    cfg.sensors[0].i2c_addr_7bit = 0x55u;
+    stranger = true;
+    run(300u);
+    opendisplay_sensor_npm1300_release();
+    cfg.sensor_count = 0u;
+    bus_dead = stranger = false;
+    run(1u);
+    CHECK(charger_is_off());
 
     CASE("the settings change once more, or the device restarts, before it has obeyed");
     setup();
@@ -574,6 +633,17 @@ static void test_new_settings(void)
     cfg.sensor_count = 0u;
     transfers = 0u;
     run(600u);
+    boot();
+    run(600u);
+    CHECK(transfers == 0u);
+
+    CASE("a memory that has lost power names no pins");
+    setup();
+    s_kept[1] ^= 1u;
+    cfg.sensor_count = 0u;
+    transfers = 0u;
+    boot();
+    run(600u);
     CHECK(transfers == 0u);
 
     CASE("the byte of a sensor that is gone or has moved is empty");
@@ -594,6 +664,7 @@ static void test_new_settings(void)
     }
 
     CASE("settings without the chip leave the bus alone");
+    chip_power_on();
     cfg.sensor_count = 0u;
     transfers = 0u;
     boot();
@@ -795,6 +866,7 @@ static void test_callers(void)
     CHECK(NPM1300_RELEASE_BEFORE_RELOAD == 1);
     CHECK(NPM1300_RELEASE_BEFORE_BOOT_RELOAD == 1);
     CHECK(NPM1300_RELEASE_BEFORE_REBOOT == 1);
+    CHECK(NPM1300_KEPT_OVER_RESTART == 1);
 }
 
 int main(void)
