@@ -26,7 +26,7 @@ if not (WS / "Firmware").exists():
 
 
 # Panel ids with no 2.x driver: driven from panels.yaml only. -> the name gen_all uses as the key.
-YAML_ONLY = {78: "EP579YR_792x272"}
+YAML_ONLY = {78: "EP579YR_792x272", 80: "EP29YR_168x384_SOLUM"}
 
 
 def show(repo: str, ref: str, path: str) -> str:

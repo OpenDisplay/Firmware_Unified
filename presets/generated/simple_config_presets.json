@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "0f666be34137bc70c8e46fd7ee3d7eeeba2bbee118c2c5114092364b47bbb10b",
+  "drive_presets_json_sha256": "a46485770e292228887134d56c218090c9d3d2d9af16d3097a236cd9f9f73206",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "af5cfa3e189b1093e70182aabc0d2f3ee4e79979aba5081b1f104b5ad3249877",
+  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
@@ -204,7 +204,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -332,7 +333,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -458,7 +460,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -584,7 +587,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -776,7 +780,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -970,7 +975,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1378,7 +1384,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1479,7 +1486,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1565,7 +1573,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1651,7 +1660,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1737,7 +1747,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2200,7 +2211,8 @@
     "ep42yr-400x300",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2369,7 +2381,8 @@
     "ep42yr-400x300",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2494,7 +2507,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2586,7 +2600,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2829,7 +2844,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "panel_candidates": {
     "ep397-800x480": [
@@ -2977,7 +2993,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3128,7 +3145,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3312,7 +3330,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3571,7 +3590,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3814,7 +3834,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4293,7 +4314,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4732,7 +4754,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4833,7 +4856,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4919,7 +4943,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5005,7 +5030,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5106,7 +5132,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5402,7 +5429,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5491,7 +5519,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -11334,6 +11363,99 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "solum-el029f5c4c-bwry-168x384",
+   "index": 60,
+   "name": "SOLUM EL029F5C4C / EL029F6B4A 2.9\" BWRY (168x384)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0x0050",
+   "fields": {
+    "display": {
+     "pixel_width": 168,
+     "pixel_height": 384,
+     "active_width_mm": 29,
+     "active_height_mm": 62,
+     "partial_update_support": 0,
+     "color_scheme": 3,
+     "full_update_mC": 120,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0050",
+     "panel_ic_type": 80,
+     "name": "EP29YR_168x384_SOLUM",
+     "status": "untested",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137
+    },
+    "default": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0050",
+     "panel_ic_type": 80,
+     "name": "EP29YR_168x384_SOLUM",
+     "status": "untested",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11611,5 +11733,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1080
+ "combinations": 1111
 }
