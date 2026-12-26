@@ -142,7 +142,7 @@ class Schema(unittest.TestCase):
             with self.subTest(key=key):
                 modes = {m["name"] for m in PRESETS["panels"][r["use"]]["modes"]}
                 self.assertTrue(set(r["modes"]) <= modes | {"gray4"}, (r, modes))
-        self.assertEqual(len(IDS), 78)
+        self.assertEqual(len(IDS), 79)
         self.assertNotIn("0x0041", IDS)
 
     def test_panel_ids_omit_obsolete_nordic_map(self):
@@ -496,7 +496,7 @@ class Untested(unittest.TestCase):
 
     def test_untested_entries(self):
         ents = {k: e for k, e in yaml_entries().items() if e.get("status") == "untested"}
-        self.assertEqual(set(ents), {"0x0033"})
+        self.assertEqual(set(ents), {"0x0033", "0x0050"})
         for key in ents:
             e = PRESETS["panels"][key]
             with self.subTest(key=key):

@@ -809,6 +809,7 @@ extern "C" void opendisplay_display_abort(void)
   }
   if (s_xfer_app.mode == XFER_APP_STORE) {
     od_store_abort();
+    od_flash_store_sleep();
   }
   if (s_xfer_app.panel_up) {
     od_epd_shim_sleep();
@@ -1156,8 +1157,13 @@ extern "C" bool od_xfer_app_begin_store(uint8_t slot, const od_color_geometry_t 
     (void)was_protected;
   const struct DisplayConfig *d = display_cfg();
 
-  if (d == nullptr || !od_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
-                                      1u, geometry->total_bytes)) {
+  if (d == nullptr) {
+    return false;
+  }
+  od_flash_store_wake();
+  if (!od_store_begin(slot, d->pixel_width, d->pixel_height, d->color_scheme,
+                      1u, geometry->total_bytes)) {
+    od_flash_store_sleep();
     return false;
   }
   s_xfer_app.mode = XFER_APP_STORE;
@@ -1285,6 +1291,7 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   if (s_xfer_app.mode == XFER_APP_STORE) {
     uint32_t digest = 0u;
     const bool stored = od_store_finish(&digest);
+    od_flash_store_sleep();
     memset(&s_xfer_app, 0, sizeof(s_xfer_app));
     *completed = stored;
     return true;
@@ -1349,7 +1356,10 @@ extern "C" bool od_display_from_slot_arm(uint8_t index)
   if (d == nullptr || s_xfer_app.mode != XFER_APP_IDLE || s_spi_raw_open) {
     return false;
   }
-  if (!od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
+  od_flash_store_wake();
+  const bool valid = od_store_slot(index, &slot) && slot.state == OD_SLOT_VALID;
+  od_flash_store_sleep();
+  if (!valid) {
     return false;
   }
   /* A stored plane set is only meaningful for the panel it was rendered for. Refusing a
@@ -1400,7 +1410,12 @@ extern "C" void opendisplay_display_service(void)
   const uint8_t index = (uint8_t)s_pending_slot;
   s_pending_slot = -1;
 
-  display_slot(index);
+  /* A transfer that started meanwhile replaces the draw, and an upload to a slot owns the flash. */
+  if (s_xfer_app.mode == XFER_APP_IDLE) {
+    od_flash_store_wake();
+    display_slot(index);
+    od_flash_store_sleep();
+  }
   od_action_slot_done(od_hal_uptime_ms());
 }
 
@@ -1409,8 +1424,7 @@ static void display_slot(uint8_t index)
   const struct DisplayConfig *d = display_cfg();
   od_store_slot_t slot;
   od_color_geometry_t geometry;
-  if (d == nullptr || !od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID
-      || s_xfer_app.mode != XFER_APP_IDLE) {
+  if (d == nullptr || !od_store_slot(index, &slot) || slot.state != OD_SLOT_VALID) {
     return;
   }
   /* The stored bytes are a 0x0070 frame for this panel, planes included; the arm already

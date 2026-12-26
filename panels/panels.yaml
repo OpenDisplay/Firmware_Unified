@@ -831,6 +831,72 @@ panels:
         - "@busy"
 
   # ---------------------------------------------------------------------------
+  # SOLUM EL029F5C4C 2.9in 168x384 BWRY (Newton M3, EFR32BG22; Solum ctrltype 0x20, the
+  # OpenEPaperLink hwtype 0x2B "M3 2.9\" BWRY"). The EL029F6B4A carries the same glass (user
+  # data ctrltype 0x20, colortype 3, 384x168). Same JD BWRY glass family as 0x001E: TRES
+  # 168x384, one 2bpp frame through DTM1, codes 0 K / 1 W / 2 Y / 3 R.
+  #
+  # Sequence: 0x001E's full mode with one change, the booster soft start the stock firmware
+  # sends to this glass. Source: the 168x384 branch of OpenEPaperLink Tag_FW_EFR32xG22
+  # firmware/drivers/oepl_display_driver_jd.c, an SPI capture of the Solum stock firmware:
+  #   BTST_P "06 0F 0A 2F 25 22 2E 21" (0x001E: 05 00 3F 0A 25 12 1A). The Solum 3.5in
+  #   EL035F5C4C (0x0036) runs with the same bytes.
+  # Kept from 0x001E:
+  #   PSR "00 0F 29". The capture has 87 09, which clears UD (gate scan reversed). The Solum
+  #   3.5in capture has 07 09 the same way, and that tag draws upright under 0x0036's 0F 29
+  #   with the M3 Core board, so this entry keeps the OpenDisplay orientation.
+  #   PWRR "01 07 00" (the capture sends 01 07 only) and PON before the frame (the capture
+  #   writes the frame first; JD79661 takes either order, and 0x001E's is on glass).
+  # No colour16 mode: its waveforms and palettes were measured on GDEY029F51H glass.
+  #
+  # full is on glass (glass_reports.yaml); status stays untested until the website lists the
+  # preset with these bytes.
+  - id: 0x0050
+    status: untested
+    name: EP29YR_168x384_SOLUM
+    controller: JD79661
+    geometry: { width: 168, height: 384 }
+    colour:
+      scheme: BWRY            # OD_COLOR_SCHEME_BWRY = 3
+      plane_format: 2bpp_packed
+      code_map: [0, 1, 2, 3]  # the stock driver packs 0 K, 1 W, 2 Y, 3 R
+    busy:
+      usable: true
+      idle_level: 1
+      timeout_ms: 30000
+    lut:
+      supported: false
+    sleep_sequence:
+      - "02 00"               # POF
+      - "07 A5"               # deep sleep
+    modes:
+      - name: full
+        init: full
+        passes: 1
+    init_sequences:
+      full:
+        - "4D 78"
+        - "00 0F 29"            # PSR (0x001E's; see above)
+        - "01 07 00"            # PWRR
+        - "03 10 54 44"         # POFS
+        - "06 0F 0A 2F 25 22 2E 21"   # BTST_P, the stock firmware's
+        - "50 37"               # CDI
+        - "60 02 02"            # TCON
+        - "61 00 A8 01 80"      # TRES 168x384
+        - "E7 1C"
+        - "E3 22"
+        - "B4 D0"
+        - "B5 03"
+        - "E9 01"
+        - "30 08"
+        - "04"                  # PON
+        - "@busy"
+        - "10"                  # DTM
+        - "@image"
+        - "12 00"               # DRF
+        - "@busy"
+
+  # ---------------------------------------------------------------------------
   # PROVISIONAL -- not glass-verified, not on the website, id not assigned by
   # ../opendisplay-protocol. The 2.0" 200x152 BWRY glass of the legacy firmware
   # Telink tags (legacy screen type 38, hw 0x6C), on a JD79661 like 0x001E.
