@@ -1678,6 +1678,13 @@ target_include_directories(od_nordic_crash_test PRIVATE
 target_link_libraries(od_nordic_crash_test od_shared)
 add_test(NAME nordic_crash COMMAND od_nordic_crash_test)
 
+# esp32_crash: the same for an ESP32, whose reset cause names the crash.
+add_executable(od_esp32_crash_test esp32_crash_test.c
+    ../../targets/esp32-idf/hal/od_hal_wdt.c)
+target_include_directories(od_esp32_crash_test PRIVATE fake_esp32)
+target_link_libraries(od_esp32_crash_test od_shared)
+add_test(NAME esp32_crash COMMAND od_esp32_crash_test)
+
 # --------------------------------------------------------------------------------------------
 # TARGET HAL suites. These compile PRODUCTION target sources against fake vendor APIs, which is
 # the point: the defects they cover are lifecycle defects -- which key id is destroyed, whether a
