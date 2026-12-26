@@ -1,0 +1,35 @@
+index: 48
+name: "Solum ELM35R3C4C, RTL8752H, 3.5\" BWRY (provisional)"
+target: "realtek"
+connector_pins: [2003]
+install:
+  type: "realtek_bee"
+system_config:
+  ic_type: 0
+  communication_modes: 0x01
+  device_flags: 0x01
+  pwr_pin: 0x05
+manufacturer_data:
+  manufacturer_id: 0
+  board_type: 0
+  board_revision: 0x00
+display:
+  reset_pin: 0x00
+  busy_pin: 0x1b
+  dc_pin: 0x01
+  cs_pin: 0x02
+  data_pin: 0x06
+  clk_pin: 0x04
+  transmission_modes: 19
+led:
+  - instance_number: 0x00
+    led_type: 0
+    led_1_r: 0x15
+    led_2_g: 0x16
+    led_3_b: 0x17
+    led_4: 0xff
+    led_flags: 0x07
+power_defaults:
+  battery_sense_pin: 0xff
+  battery_sense_enable_pin: 0xff
+  voltage_scaling_factor: 0x00

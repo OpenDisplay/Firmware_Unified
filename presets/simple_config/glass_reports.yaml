@@ -1,10 +1,10 @@
 # On-glass sightings of drive data that panels/generated/drive_presets.json does not publish:
-# provisional panels.yaml ids (classes telink and om6626), panels/profiles/ files (the class they ran on) and
+# provisional panels.yaml ids (classes telink, om6626 and realtek), panels/profiles/ files (the class they ran on) and
 # native controllers. Same record as panels/glass_reports.yaml; a report applies only while the
 # display's drive.<target_class>.framed_hex in the output still hashes to framed_sha256.
 #
 #   panel          drive key ("0xF002"; a profile's 0x20 panel_ic_type)
-#   target_class   default | bg22 | nrf52811 | telink | om6626
+#   target_class   default | bg22 | nrf52811 | telink | om6626 | realtek
 #   framed_sha256  sha256 of bytes.fromhex(drive.<target_class>.framed_hex)
 #   modes          mode names seen drawing correctly
 #   board, firmware, date, reporter, source, note (optional)
@@ -39,3 +39,13 @@ reports:
     reporter: Kahtaf
     source: https://github.com/OpenDisplay/Firmware_Unified/pull/125
     note: Black, white and yellow in the right places at 384x168 landscape; one tag.
+  - panel: "0xF004"
+    target_class: realtek
+    framed_sha256: a27abf29cd7f5efeb709ef7a3d2e3a36c7938618f1860becfd76a1aaaab1a2f6
+    modes: [full]
+    board: Solum ELM35R3C4C (RTL8752HJL, PCB M3_NEWTON_REALTEK_3.45_TAG_R25-03), OD6A27A7
+    firmware: realtek-bee-dev 3.0
+    date: 2026-12-21
+    reporter: techniker
+    source: the realtek-bee target PR
+    note: Labelled colour bands; black, white, yellow, red and orientation right. One tag.

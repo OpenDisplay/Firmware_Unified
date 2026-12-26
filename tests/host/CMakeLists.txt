@@ -2255,6 +2255,14 @@ target_compile_definitions(od_tlsr_install_test PRIVATE OD_TLSR_INSTALL_HOST=1)
 target_link_libraries(od_tlsr_install_test od_fake_tlsr_flash)
 add_test(NAME tlsr_install COMMAND od_tlsr_install_test)
 
+# rtk_ota: the RTL8752H updater over a simulated flash; nothing outside the staging area is
+# written and nothing installs without a verified image and an open gate.
+set(OD_RTK_DIR ${CMAKE_CURRENT_LIST_DIR}/../../targets/realtek-bee)
+add_executable(od_rtk_ota_test rtk_ota_test.c ${OD_RTK_DIR}/src/od_rtk_ota.c ${OD_BEARSSL_HASH_SOURCES})
+target_include_directories(od_rtk_ota_test PRIVATE ${OD_RTK_DIR}/src ${OD_RTK_DIR}/config
+    ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
+add_test(NAME rtk_ota COMMAND od_rtk_ota_test)
+
 # tlsr_pins: config pin encoding; port E and PA7 (SWS) are refused (L7).
 add_executable(od_tlsr_pins_test tlsr_pins_test.c)
 target_include_directories(od_tlsr_pins_test PRIVATE ${OD_TLSR_SRC})

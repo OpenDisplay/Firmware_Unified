@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "0f666be34137bc70c8e46fd7ee3d7eeeba2bbee118c2c5114092364b47bbb10b",
+  "drive_presets_json_sha256": "733d19ded26fe3781571d8421f642446c54375398a2569454db4a9a5ca21e858",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "af5cfa3e189b1093e70182aabc0d2f3ee4e79979aba5081b1f104b5ad3249877",
+  "panels_yaml_sha256": "c273408a278d65ec62af476f43a628d21c2efbeb5af86d8abf5cbbdfc9428456",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
@@ -39,6 +39,11 @@
    "class": "om6626",
    "config_cap": 4096,
    "firmware": "Firmware_Unified onmicro-om6626"
+  },
+  "realtek": {
+   "class": "realtek",
+   "config_cap": 4096,
+   "firmware": "Firmware_Unified realtek-bee"
   },
   "nrf52811": {
    "class": "nrf52811",
@@ -5626,6 +5631,82 @@
     "bytes": 655,
     "with_options": 851
    }
+  },
+  {
+   "id": "rtk-elm35",
+   "index": 48,
+   "name": "Solum ELM35R3C4C, RTL8752H, 3.5\" BWRY (provisional)",
+   "target": "realtek",
+   "drive_class": "realtek",
+   "config_cap": 4096,
+   "connector_pins": [
+    2003
+   ],
+   "supports_encryption": true,
+   "defaults": {},
+   "install": {
+    "type": "realtek_bee"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 0,
+     "communication_modes": 1,
+     "device_flags": 1,
+     "pwr_pin": 5
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 0,
+     "board_type": 0,
+     "board_revision": 0
+    },
+    "display": {
+     "reset_pin": 0,
+     "busy_pin": 27,
+     "dc_pin": 1,
+     "cs_pin": 2,
+     "data_pin": 6,
+     "clk_pin": 4,
+     "transmission_modes": 19
+    },
+    "power_defaults": {
+     "battery_sense_pin": 255,
+     "battery_sense_enable_pin": 255,
+     "voltage_scaling_factor": 0
+    },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 0,
+      "led_1_r": 21,
+      "led_2_g": 22,
+      "led_3_b": 23,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "00000101050000000000000000000000000000000000"
+    },
+    {
+     "id": 2,
+     "body_hex": "00000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 33,
+     "body_hex": "0000151617ff07000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "rtk-ep35yr-224x480"
+   ],
+   "largest_config": {
+    "display": "rtk-ep35yr-224x480",
+    "bytes": 589,
+    "with_options": 785
+   }
   }
  ],
  "displays": [
@@ -10806,6 +10887,45 @@
      "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6e00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000b0b02a000000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01",
      "drive_bytes": 185
     },
+    "realtek": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF001",
+     "panel_ic_type": 61441,
+     "name": "EP20YR_200x152",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000"
+      },
+      {
+       "id": 176,
+       "number": 176,
+       "body_hex": "0000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6e00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000b0b02a000000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01",
+     "drive_bytes": 185
+    },
     "telink": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF001",
@@ -10871,6 +10991,40 @@
    },
    "drive": {
     "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF002",
+     "panel_ic_type": 61442,
+     "name": "EP35Y_184x384",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea000000010203010701020207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000001f0001040005900103008f0f025097011000030113000301120005140000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b1140000010160ea000000010203010701020207a5000000ae4400000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000001f0001040005900103008f0f025097011000030113000301120005140000010000",
+     "drive_bytes": 96
+    },
+    "realtek": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF002",
      "panel_ic_type": 61442,
@@ -11298,6 +11452,40 @@
      "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
      "drive_bytes": 108
     },
+    "realtek": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF003",
+     "panel_ic_type": 61443,
+     "name": "EP154_SPECTRA6_240x240",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010150c3000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
+     "drive_bytes": 108
+    },
     "telink": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF003",
@@ -11331,6 +11519,141 @@
      "glass_reports": [],
      "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
      "drive_bytes": 108
+    }
+   },
+   "no_drive": {}
+  },
+  {
+   "id": "rtk-ep35yr-224x480",
+   "index": 61,
+   "name": "3.5\" BWRY (224×480), Solum ELM35R3C4C (RTL8752H)",
+   "connector_pins": [
+    2003
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xF004",
+   "fields": {
+    "display": {
+     "pixel_width": 224,
+     "pixel_height": 480,
+     "active_width_mm": 38,
+     "active_height_mm": 80,
+     "partial_update_support": 0,
+     "color_scheme": 3,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF004",
+     "panel_ic_type": 61444,
+     "name": "EP35YR_224x480",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101c8af000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004a00000103000f290701070022780a22040310544402e71c0506c7d71d1e02410002503703600202056100e001e005650008000002e32202e901023008011000030104000102120000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b11700000101c8af000000010203010a02020000010207a5000000ae6f00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004a00000103000f290701070022780a22040310544402e71c0506c7d71d1e02410002503703600202056100e001e005650008000002e32202e901023008011000030104000102120000010000",
+     "drive_bytes": 142
+    },
+    "realtek": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF004",
+     "panel_ic_type": 61444,
+     "name": "EP35YR_224x480",
+     "status": "provisional",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101c8af000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004a00000103000f290701070022780a22040310544402e71c0506c7d71d1e02410002503703600202056100e001e005650008000002e32202e901023008011000030104000102120000010000"
+      }
+     ],
+     "glass_reports": [
+      {
+       "board": "Solum ELM35R3C4C (RTL8752HJL, PCB M3_NEWTON_REALTEK_3.45_TAG_R25-03), OD6A27A7",
+       "firmware": "realtek-bee-dev 3.0",
+       "date": "2026-12-21",
+       "reporter": "techniker",
+       "source": "the realtek-bee target PR"
+      }
+     ],
+     "framed_hex": "00b11700000101c8af000000010203010a02020000010207a5000000ae6f00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004a00000103000f290701070022780a22040310544402e71c0506c7d71d1e02410002503703600202056100e001e005650008000002e32202e901023008011000030104000102120000010000",
+     "drive_bytes": 142
+    },
+    "telink": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF004",
+     "panel_ic_type": 61444,
+     "name": "EP35YR_224x480",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101c8af000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004a00000103000f290701070022780a22040310544402e71c0506c7d71d1e02410002503703600202056100e001e005650008000002e32202e901023008011000030104000102120000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b11700000101c8af000000010203010a02020000010207a5000000ae6f00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004a00000103000f290701070022780a22040310544402e71c0506c7d71d1e02410002503703600202056100e001e005650008000002e32202e901023008011000030104000102120000010000",
+     "drive_bytes": 142
     }
    },
    "no_drive": {}
@@ -11611,5 +11934,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1080
+ "combinations": 1081
 }

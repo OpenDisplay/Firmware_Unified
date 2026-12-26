@@ -48,9 +48,10 @@ TARGETS = {
     "bg22":     {"class": "bg22",     "config_cap": 3120, "firmware": "Firmware_Unified efr32bg22-slc"},
     "telink":   {"class": "telink",   "config_cap": 4096, "firmware": "Firmware_Unified telink-tlsr"},
     "om6626":   {"class": "om6626",   "config_cap": 4096, "firmware": "Firmware_Unified onmicro-om6626"},
+    "realtek":  {"class": "realtek",  "config_cap": 4096, "firmware": "Firmware_Unified realtek-bee"},
     "nrf52811": {"class": "nrf52811", "config_cap": 2000, "firmware": "Firmware_NRF"},
 }
-CLASSES = ("default", "bg22", "nrf52811", "telink", "om6626")
+CLASSES = ("default", "bg22", "nrf52811", "telink", "om6626", "realtek")
 
 # Board packets, in the order a composed config carries them (ascending id). Repeatable ones
 # are lists in the source.
@@ -162,6 +163,7 @@ class DriveSources:
         if key in self.yaml and self.yaml[key].get("status") == "provisional":
             out["telink"] = self._yaml_view(key, self.yaml[key], "telink")
             out["om6626"] = self._yaml_view(key, self.yaml[key], "om6626")
+            out["realtek"] = self._yaml_view(key, self.yaml[key], "realtek")
         if not out and not why:
             why["default"] = f"{key} is not in panels/ (drive_presets, nrf52811, panels.yaml)"
         return out, why

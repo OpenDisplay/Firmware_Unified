@@ -1000,6 +1000,65 @@ panels:
         - "@delay 10"
         - "@busy"
 
+  # PROVISIONAL -- not on the website, id not assigned by ../opendisplay-protocol.
+  # The 3.5" 224x480 BWRY glass of the Solum ELM35R3C4C tag
+  # (RTL8752H, targets/realtek-bee), on a JD7966x-family controller.
+  #
+  # Sequence: atc1441's ATC_RTL_BLE_OEPL epd.c, PANEL_ELM35 branch, byte for byte except PSR: the BUSY wait
+  # after the reset, the register block, then DTM, PON, DRF as its drawing.c sends them.
+  # Sleep: POF, BUSY, DSLP. atc1441's image path ends with DSLP alone; POF first is the order
+  # of this controller family (0x001E, 0xF001) and of atc1441's own white fill, and the rail is
+  # cut right after either way.
+  # code_map: seen on glass 2026-12-20 (ELM35R3C4C, labelled colour bands): raw 0 black, 1 white,
+  # 2 yellow, 3 red, so the map is the identity. atc1441's PSR 03 29 drew the image rotated by 180
+  # degrees with the host's rotate 270 (the wide-mode convention of the other Solum tags); PSR 0F 29
+  # sets UD and SHL, as the other JD7966x BWRY entries (0x001E, 0xF001) do.
+  - id: 0xF004
+    status: provisional
+    name: EP35YR_224x480
+    controller: JD7966x
+    geometry: { width: 224, height: 480 }
+    colour:
+      scheme: BWRY            # OD_COLOR_SCHEME_BWRY = 3
+      plane_format: 2bpp_packed
+      code_map: [0, 1, 2, 3]
+    busy:
+      usable: true
+      idle_level: 1           # low = busy
+      timeout_ms: 45000       # a BWRY DRF holds BUSY 20-30 s
+    lut:
+      supported: false
+    sleep_sequence:
+      - "02 00"               # POF
+      - "@busy"
+      - "07 A5"               # deep sleep
+    modes:
+      - name: full
+        init: full
+        passes: 1
+    init_sequences:
+      full:
+        - "@busy"               # atc1441 waits for BUSY after the reset
+        - "00 0F 29"            # PSR: UD + SHL set (atc1441 sends 03 29, upside down here)
+        - "01 07 00 22 78 0A 22"  # PWR
+        - "03 10 54 44"         # PFS
+        - "E7 1C"
+        - "06 C7 D7 1D 1E"      # BTST
+        - "41 00"               # TSE
+        - "50 37"               # CDI
+        - "60 02 02"            # TCON
+        - "61 00 E0 01 E0"      # TRES 224x480
+        - "65 00 08 00 00"
+        - "E3 22"               # PWS
+        - "E9 01"
+        - "30 08"               # PLL
+        - "10"                  # DTM
+        - "@image"
+        - "04"                  # PON
+        - "@busy"
+        - "12 00"               # DRF
+        - "@busy"
+
 native_controllers:
 
   # Native modes (0xAE, no sequence, lut_slot[0] = waveform of the ED103TC2's waveform file).

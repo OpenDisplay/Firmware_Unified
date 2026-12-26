@@ -464,3 +464,58 @@ jobs:
           "$ARM_GCC_DIR/bin/arm-none-eabi-gcc" --version | head -1
           targets/onmicro-om6626/build.sh
           BUILD_DIR="$RUNNER_TEMP/om66-bringup" targets/onmicro-om6626/build.sh -DOD_OM66_BRINGUP=ON
+
+  realtek:
+    name: realtek-bee
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    # Neither is committed here. The Arm GNU Toolchain is Arm's tarball, pinned by sha256. The
+    # RTL8752H SDK is the copy in atc1441's ATC_RTL_BLE_OEPL repository at a pinned commit.
+    env:
+      ARM_URL: https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
+      ARM_SHA256: 62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823
+      SDK_REPO: https://github.com/atc1441/ATC_RTL_BLE_OEPL
+      SDK_REV: 6b3b782c2781bc8adccef9a68485b1b58cda068a
+      VENDOR: ${{ github.workspace }}/.realtek
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - name: Resolve version
+        env:
+          IN_VERSION: ${{ inputs.version }}
+        run: echo "OD_FW_VERSION=$(tools/release/version.sh "$IN_VERSION")" >> "$GITHUB_ENV"
+
+      - name: Restore the Arm toolchain and the Realtek SDK
+        id: realtek-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VENDOR }}
+          key: realtek-arm-${{ env.ARM_SHA256 }}-sdk-${{ env.SDK_REV }}
+
+      - name: Fetch the Arm toolchain and the Realtek SDK
+        if: steps.realtek-cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q "$VENDOR/sdk"
+          git -C "$VENDOR/sdk" remote add origin "$SDK_REPO"
+          git -C "$VENDOR/sdk" sparse-checkout set \
+            ATC_RTL_BLE_OEPL_8752HJL/{sdk,config,gcc}
+          git -C "$VENDOR/sdk" fetch -q --depth 1 --filter=blob:none origin "$SDK_REV"
+          git -C "$VENDOR/sdk" checkout -q FETCH_HEAD
+          test "$(git -C "$VENDOR/sdk" rev-parse HEAD)" = "$SDK_REV"
+          tarball="$RUNNER_TEMP/arm-gnu.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors --max-time 600 -o "$tarball" "$ARM_URL"
+          echo "$ARM_SHA256  $tarball" | sha256sum -c -
+          mkdir -p "$VENDOR/arm"
+          tar -xJf "$tarball" -C "$VENDOR/arm" --strip-components=1
+
+      - name: Build (main and recovery images)
+        run: |
+          export ARM_GNU_DIR="$VENDOR/arm"
+          export REALTEK_SDK_DIR="$VENDOR/sdk/ATC_RTL_BLE_OEPL_8752HJL/sdk"
+          "$ARM_GNU_DIR/bin/arm-none-eabi-gcc" --version | head -1
+          targets/realtek-bee/build.sh
+          python3 -I targets/realtek-bee/tools/rtk_ota.py check targets/realtek-bee/build/opendisplay_rtk.bin
+          BUILD_DIR="$RUNNER_TEMP/rtk-recovery" targets/realtek-bee/build.sh -DOD_CAP_BLE_CLAIM_V2=OFF
