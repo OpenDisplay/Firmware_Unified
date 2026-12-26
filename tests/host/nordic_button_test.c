@@ -43,6 +43,10 @@ static bool closed[256];
 static od_gpio_irq_fn isr[256];
 static bool no_irq[256];
 static int lock_depth;
+static bool booting;
+static unsigned unlocked_looks; /* another interrupt could come in the middle of these */
+static bool glitch_waits;       /* its interrupt, for the end of the lock */
+static unsigned glitch_at_lock; /* key 0 moves in the n-th lock from now, before the pin is read */
 static struct k_timer *timer;
 static uint32_t timer_due_ms;
 
@@ -62,7 +66,11 @@ void od_gpio_configure_input(uint8_t pin, bool pull_up, bool pull_down)
     (void)pull_down;
     isr[pin] = NULL;            /* configuring a pin again removes its trigger */
 }
-int od_gpio_read(uint8_t pin) { return closed[pin] ? 0 : 1; }
+int od_gpio_read(uint8_t pin)
+{
+    unlocked_looks += lock_depth == 0 && !booting;
+    return closed[pin] ? 0 : 1;
+}
 int od_gpio_config_irq(uint8_t pin, od_gpio_edge_t edge, od_gpio_irq_fn handler)
 {
     if (no_irq[pin]) {
@@ -72,8 +80,20 @@ int od_gpio_config_irq(uint8_t pin, od_gpio_edge_t edge, od_gpio_irq_fn handler)
     isr[pin] = handler;
     return 0;
 }
-void od_gpio_irq_lock(void) { ++lock_depth; }
-void od_gpio_irq_unlock(void) { --lock_depth; }
+void od_gpio_irq_lock(void)
+{
+    if (++lock_depth == 1 && glitch_at_lock > 0u && --glitch_at_lock == 0u) {
+        closed[KEY[0]] = !closed[KEY[0]];
+        glitch_waits = true;
+    }
+}
+void od_gpio_irq_unlock(void)
+{
+    if (--lock_depth == 0 && glitch_waits) {
+        glitch_waits = false;
+        isr[KEY[0]]();
+    }
+}
 
 void k_timer_init(struct k_timer *t, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *))
 {
@@ -101,7 +121,11 @@ void opendisplay_ble_update_msd(bool force)
     }
 }
 void od_adv_app_boost(void) {}
-bool opendisplay_ble_claim_reserved(void) { return claim_reserved; }
+bool opendisplay_ble_claim_reserved(void)
+{
+    unlocked_looks += lock_depth == 0;
+    return claim_reserved;
+}
 bool od_claim_mode_active(void) { return claim_mode; }
 void od_action_trigger(uint8_t trigger, uint16_t arg)
 {
@@ -184,7 +208,9 @@ static void boot(uint32_t every_ms)
     loop_busy = claim_reserved = claim_mode = woken = seen_down = false;
     action_count = 0u;
     memset(msd, 0, sizeof(msd));
+    booting = true;
     opendisplay_button_init();
+    booting = false;
     wait_ms(1u);
     CHECK(action_count == 0u);
 }
@@ -429,6 +455,31 @@ static void claim(void)
     CHECK(action_count == 0u);
 }
 
+static void glitch_while_the_loop_looks(void)
+{
+    CASE("a glitch in the moment the loop looks is no press, and no release of a held button");
+    for (unsigned nth = 1u; nth <= 4u; ++nth) {
+        for (unsigned held = 0u; held < 2u; ++held) {
+            boot(PASS_CONNECTED_MS);
+            move(0u, held != 0u);
+            wait_ms(1500u);
+            CHECK(action_count == held);
+            glitch_at_lock = nth;
+            for (unsigned ms = 0u; ms < 1500u && glitch_at_lock > 0u; ++ms) {
+                wait_ms(1u);
+            }
+            CHECK(glitch_at_lock == 0u);
+            wait_ms(1u);
+            move(0u, held != 0u);
+            wait_ms(1500u);
+            CHECK(msd[0] == (held != 0u ? report(0u, 1u, true) : 0u));
+            CHECK(action_count == held);
+            move(0u, false);
+            wait_ms(1500u);
+        }
+    }
+}
+
 static void held_since_boot(void)
 {
     CASE("a button held since before the boot is no press");
@@ -520,9 +571,12 @@ int main(void)
     bouncing_contact(PASS_CONNECTED_MS);
     loop_is_busy();
     glitch_next_to_a_press();
+    glitch_while_the_loop_looks();
     claim();
     held_since_boot();
     pin_without_interrupt();
     CHECK(lock_depth == 0);
+    CASE("no interrupt comes in the middle of a look at a pin");
+    CHECK(unlocked_looks == 0u);
     return OD_CHECK_REPORT("nordic_button");
 }

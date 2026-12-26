@@ -68,7 +68,7 @@ static void begin_press(ButtonState *btn)
   }
 }
 
-/* Takes over a button's level and counts a new press. From the timer, or with interrupts locked. */
+/* Takes over a button's level and counts a new press. With interrupts locked. */
 static void update_button(uint8_t idx, uint8_t logical_state)
 {
   ButtonState *btn = &s_buttons[idx];
@@ -104,9 +104,10 @@ static void read_soon(void)
   }
 }
 
-/* GPIO interrupt of every button. */
+/* GPIO interrupt of every button. The timer's interrupt can be the more urgent one, hence the lock. */
 static void button_edge(void)
 {
+  od_gpio_irq_lock();
   /* Pins without an interrupt first: the edge is not theirs, so what is down there is older. */
   for (uint8_t n = 0; n < 2u * s_button_count; n++) {
     ButtonState *btn = &s_buttons[n % s_button_count];
@@ -116,11 +117,13 @@ static void button_edge(void)
     }
   }
   read_soon();
+  od_gpio_irq_unlock();
 }
 
 static void button_settled(struct k_timer *timer)
 {
   ARG_UNUSED(timer);
+  od_gpio_irq_lock();
   /* Before the reads, so an edge from here on is followed by another read. */
   s_settling = false;
   for (uint8_t i = 0; i < s_button_count; i++) {
@@ -141,6 +144,7 @@ static void button_settled(struct k_timer *timer)
       read_soon();
     }
   }
+  od_gpio_irq_unlock();
   opendisplay_idle_wake();
 }
 
@@ -283,7 +287,13 @@ void opendisplay_button_process(void)
 
     od_gpio_irq_lock();
     if (!s_settling) {
-      update_button(idx, read_logical_pressed(btn) ? 1u : 0u);
+      const uint8_t logical_state = read_logical_pressed(btn) ? 1u : 0u;
+
+      if (!btn->has_irq) {
+        update_button(idx, logical_state);
+      } else if (logical_state != btn->current_state) {
+        read_soon(); /* its interrupt waits for the unlock */
+      }
     }
     now = *btn;
     btn->changed = false;
