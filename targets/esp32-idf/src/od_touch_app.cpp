@@ -146,13 +146,22 @@ static void touch_pad_hold(uint8_t pin)
     gpio_hold_en((gpio_num_t)pin);
 }
 
-static void touch_drive_off(const struct TouchController *tc, bool hold)
+static void touch_drive_off(uint8_t i, bool hold)
 {
+    const struct TouchController *tc = &globalConfig.touch_controllers[i];
+    const bool switched = touch_enable_pin_used(tc->enable_pin);
+
+    /* A GT911 without a switch for its supply takes least when it is told to sleep. RST gets no
+     * hold then: its pull-up keeps it high, and a held GPIO48 costs the reTerminal E1003 0.37 mA. */
+    if (!switched && od_touch_gt911_sleep(&globalConfig, i)) {
+        if (hold) touch_pad_hold(tc->int_pin);
+        return;
+    }
     if (tc->rst_pin != 0xFFu) {
         od_hal_gpio_config_output(tc->rst_pin, false);   /* GT911 RST is active-low */
         if (hold) touch_pad_hold(tc->rst_pin);
     }
-    if (touch_enable_pin_used(tc->enable_pin)) {
+    if (switched) {
         od_hal_gpio_config_output(tc->enable_pin, false);
         if (hold) touch_pad_hold(tc->enable_pin);
     }
@@ -161,7 +170,7 @@ static void touch_drive_off(const struct TouchController *tc, bool hold)
 void touchPrepareForDeepSleep(void)
 {
     for (uint8_t i = 0; i < globalConfig.touch_controller_count; i++) {
-        touch_drive_off(&globalConfig.touch_controllers[i], true);
+        touch_drive_off(i, true);
     }
 }
 
@@ -173,9 +182,10 @@ void initTouchInput(void)
         const struct TouchController *tc = &globalConfig.touch_controllers[i];
         /* A line held across the previous deep sleep ignores writes until released. */
         touch_pad_hold_disable(tc->rst_pin);
+        touch_pad_hold_disable(tc->int_pin);
         if (tc->enable_pin != 0u) touch_pad_hold_disable(tc->enable_pin);
         /* Force-disabled controller: hold it in reset rather than leave RST floating. */
-        if (tc->touch_ic_type == OD_TOUCH_IC_NONE) touch_drive_off(tc, false);
+        if (tc->touch_ic_type == OD_TOUCH_IC_NONE) touch_drive_off(i, false);
     }
 
     s_irq_mask = 0;

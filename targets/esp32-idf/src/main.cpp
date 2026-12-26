@@ -1097,9 +1097,10 @@ void loop() {
     // ble_gap_adv_start(), so a policy branch that returns early must not be able to skip it.
     // Policy belongs in the argument -- while a refresh runs a NEW start waits, but a running
     // advertisement is never withdrawn for one.
-    // A new payload takes three steps (stop, program, start). All of them run here: a draw below
-    // blocks this task, and the press that asked for it has to be on the air by then.
-    for (unsigned step = 0; step < 3u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
+    // A new payload takes three steps (stop, program, start), and two more if the radio refuses one.
+    // All of them run here: a draw below blocks this task, and the press that asked for it has to be
+    // on the air by then.
+    for (unsigned step = 0; step < 5u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).
     if (!s_claim_reservation && !od_claim_mode_active()) {
         WakeActions::serviceActions(od_hal_uptime_ms());   // at most one step; every step yields

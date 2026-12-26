@@ -1,5 +1,6 @@
 #include "communication.h"
 #include "config_parser.h"
+#include "device_control.h"
 #include "display_native.h"
 #include "display_service.h"
 #include "driver/gpio.h"
@@ -23,6 +24,7 @@
 #include "od_hal_i2c_esp.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
+#include "od_led.h"
 #include "od_reply.h"
 #include "od_sd_esp.h"
 #include "od_sensor_bq27220.h"
@@ -40,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 
 od_cmd_result_t handleClearConfig(const od_cmd_ctx_t *ctx);
 
@@ -280,7 +283,7 @@ od_radio_result_t od_hal_radio_send(od_origin_t, uint32_t, const uint8_t *frame,
 
 void od_txq_app_dropped(const od_reply_t *, uint16_t, od_radio_result_t) { assert(false); }
 uint32_t od_hal_uptime_ms(void) { return 0; }
-void od_hal_delay_ms(uint32_t ms) { assert(ms == 2u || ms == 10u); }
+void od_hal_delay_ms(uint32_t ms) { assert(ms == 2u || ms == 10u || ms == 60u); }
 void od_watchdog_app_service(void) { assert(false); }
 
 od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *frame,
@@ -461,6 +464,61 @@ static void test_bus_and_battery_pins()
     }
 }
 
+uint8_t activeLedInstance;
+void initPassiveBuzzers() {}
+void passiveBuzzerButtonPressAlert() {}
+const od_action_stats_t *od_action_stats()
+{
+    static const od_action_stats_t no_table = {};
+    return &no_table;
+}
+void od_action_trigger(uint8_t, uint16_t) { std::abort(); }
+extern "C" void od_led_flash_once(const struct od_led_pins *, uint8_t, uint8_t) {}
+extern "C" void od_log_flush(void) {}
+extern "C" void od_sensor_bq27220_init(const struct od_config *) {}
+extern "C" void od_sensor_sht40_init(const struct od_config *) {}
+
+// Every level written to a pin since the last reset, in order.
+static std::string levels(int pin)
+{
+    std::string out;
+    for (unsigned i = 0; i < fake_esp32_gpio_write_count; ++i) {
+        const auto &write = fake_esp32_gpio_writes[i];
+        if (write.pin == pin) out += write.high ? '1' : '0';
+    }
+    return out;
+}
+
+// 0 in led_4 means no fourth LED, as in the presets of the XIAO boards. Four separate LEDs can use GPIO0.
+static void test_led_4_on_gpio0()
+{
+    globalConfig = {};
+    globalConfig.system_config.pwr_pin = OD_PIN_UNUSED;
+    globalConfig.led_count = 2;
+    auto &led = globalConfig.leds[0];
+    auto &second = globalConfig.leds[1];
+    led.led_2_g = led.led_3_b = OD_PIN_UNUSED;
+    led.led_flags = OD_LED_FLAG_BUTTON_PRESS | OD_LED_FLAG_LED4_INVERT;
+    second = led;
+    second.led_type = OD_LED_TYPE_SINGLE;
+    second.led_1_r = 5;
+    second.led_4 = OD_PIN_UNUSED;
+    for (uint8_t type : {OD_LED_TYPE_RGB, OD_LED_TYPE_SINGLE, OD_LED_TYPE_FOUR_SEPARATE}) {
+        for (int red : {4, 0xFF}) {
+            const bool four = type == OD_LED_TYPE_FOUR_SEPARATE;
+            led.led_type = type;
+            led.led_1_r = (uint8_t)red;
+            fake_esp32_reset();
+            initio();
+            assert((fake_esp32_pin_mode(0) == GPIO_MODE_OUTPUT) == four);
+            // A press flashes the first record with an LED: off, on, off.
+            buttonPressFeedback(0);
+            assert(levels(0) == (four ? "101" : ""));
+            assert(levels(5) == (four || red == 4 ? "0" : "010"));
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     const auto run = [](auto handler, auto... args) {
@@ -474,6 +532,7 @@ int main(int argc, char **argv)
     };
     if (argc > 1 && std::strcmp(argv[1], "pins") == 0) {
         test_bus_and_battery_pins();
+        test_led_4_on_gpio0();
         return 0;
     }
     if (argc > 1) {
