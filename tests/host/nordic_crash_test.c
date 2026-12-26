@@ -302,6 +302,25 @@ static void crashes_before_the_count_are_strikes_too(void)
     }
 }
 
+static void a_crash_before_the_count_keeps_the_hangs(void)
+{
+    for (unsigned i = 0u; i < 4u; i++) {
+        const unsigned hangs = 1u + i / 2u;
+
+        power_on();
+        chip->nrf52840 = i % 2u != 0u;
+        for (unsigned n = 0u; n < hangs; n++) {
+            hang();
+        }
+        crash_before_the_count();
+        (void)start(false);
+        CHECK(chip->boot.strikes == hangs + 1u);
+        CHECK(chip->boot.safe_mode == (hangs == 2u));
+        CHECK(chip->boot.prev_phase == (uint8_t)OD_WDT_PHASE_REFRESH_WAIT);
+    }
+    chip->nrf52840 = false;
+}
+
 static void a_crash_in_the_log_of_a_crash_is_no_second_strike(void)
 {
     chip->fault_in_log = true;
@@ -343,6 +362,7 @@ int main(void)
     a_hang_at_every_start_ends_in_safe_mode();
     a_doubtful_copy_is_not_used();
     crashes_before_the_count_are_strikes_too();
+    a_crash_before_the_count_keeps_the_hangs();
     a_crash_in_the_log_of_a_crash_is_no_second_strike();
     what_other_firmware_left_is_no_crash();
     return failures != 0;

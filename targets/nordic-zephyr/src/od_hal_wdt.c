@@ -57,16 +57,35 @@ static uint32_t copy_of(uint8_t byte)
 	return 0x4F440000u | ((uint32_t)(uint8_t)~byte << 8) | byte;
 }
 
+/* Brings the byte back if the watchdog cleared the register. */
+static void restore_from_copy(uint32_t cause)
+{
+	(void)cause;
+#if OD_WDT_HAVE_RETAINED
+	const uint32_t copy = s_copy;
+
+	if ((cause & RESET_WATCHDOG) != 0u && sys_read8(DT_REG_ADDR(OD_RETAINED_NODE)) == 0u &&
+	    copy == copy_of((uint8_t)copy)) {
+		sys_write8((uint8_t)copy, DT_REG_ADDR(OD_RETAINED_NODE));
+	}
+#endif
+}
+
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
 	(void)reason;
 	(void)esf;
 #if OD_WDT_HAVE_RETAINED
 	static bool marked;   /* a second fault in here belongs to the same crash */
-	uint8_t byte = sys_read8(DT_REG_ADDR(OD_RETAINED_NODE));
+	uint32_t cause = 0;
+	uint8_t byte;
 
-	/* This start crashed before it took the mark of the last crash: that one is a strike now. */
-	if (!marked && crash_marked(byte) &&
+	/* The mark or the watchdog's cause is still there: this start crashed before it counted how
+	 * the last one ended. That one is a strike now. */
+	(void)hwinfo_get_reset_cause(&cause);
+	restore_from_copy(cause);
+	byte = sys_read8(DT_REG_ADDR(OD_RETAINED_NODE));
+	if (!marked && (crash_marked(byte) || (cause & RESET_WATCHDOG) != 0u) &&
 	    (byte & OD_WDT_RETAINED_CNT_MASK) != OD_WDT_RETAINED_CNT_MASK) {
 		byte += 1u << OD_WDT_RETAINED_CNT_SHIFT;
 	}
@@ -77,17 +96,6 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 #endif
 	LOG_PANIC();
 	NVIC_SystemReset();
-}
-
-/* Brings the byte back if the watchdog cleared the register. */
-static void restore_from_copy(void)
-{
-	const uint32_t copy = s_copy;
-	uint8_t byte;
-
-	if (od_hal_wdt_retained_read(&byte) && byte == 0u && copy == copy_of((uint8_t)copy)) {
-		(void)od_hal_wdt_retained_write((uint8_t)copy);
-	}
 }
 
 /* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual. */
@@ -123,9 +131,7 @@ static bool raw_cause(uint32_t *out)
 				      (unsigned)cause, (unsigned)NRF_POWER->RESETREAS);
 #endif
 			(void)hwinfo_clear_reset_cause();
-			if ((cause & RESET_WATCHDOG) != 0u) {
-				restore_from_copy();
-			}
+			restore_from_copy(cause);
 			/* The watchdog or a second fault can end a crash before its own restart. */
 			if ((cause & (RESET_SOFTWARE | RESET_WATCHDOG | RESET_CPU_LOCKUP)) != 0u &&
 			    take_crash_mark()) {
