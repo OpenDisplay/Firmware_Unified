@@ -47,6 +47,16 @@ static bool crash_marked(uint8_t byte)
 	return byte != 0xFFu && (byte & OD_WDT_CRASHED) == OD_WDT_CRASHED;
 }
 
+/* A copy of the retained byte: a reset by the watchdog clears the register of the nRF52840, but
+ * not the RAM. The complement of the byte is in it too, as this RAM holds anything after a power
+ * loss and a bootloader is free to write over it. */
+static __noinit volatile uint32_t s_copy;
+
+static uint32_t copy_of(uint8_t byte)
+{
+	return 0x4F440000u | ((uint32_t)(uint8_t)~byte << 8) | byte;
+}
+
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
 	(void)reason;
@@ -61,10 +71,23 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 		byte += 1u << OD_WDT_RETAINED_CNT_SHIFT;
 	}
 	marked = true;
-	sys_write8(byte | OD_WDT_CRASHED, DT_REG_ADDR(OD_RETAINED_NODE));
+	byte |= OD_WDT_CRASHED;
+	s_copy = copy_of(byte);
+	sys_write8(byte, DT_REG_ADDR(OD_RETAINED_NODE));
 #endif
 	LOG_PANIC();
 	NVIC_SystemReset();
+}
+
+/* Brings the byte back if the watchdog cleared the register. */
+static void restore_from_copy(void)
+{
+	const uint32_t copy = s_copy;
+	uint8_t byte;
+
+	if (od_hal_wdt_retained_read(&byte) && byte == 0u && copy == copy_of((uint8_t)copy)) {
+		(void)od_hal_wdt_retained_write((uint8_t)copy);
+	}
 }
 
 /* Takes the mark off again, so that the strikes and the breadcrumb below it are read as usual. */
@@ -100,6 +123,9 @@ static bool raw_cause(uint32_t *out)
 				      (unsigned)cause, (unsigned)NRF_POWER->RESETREAS);
 #endif
 			(void)hwinfo_clear_reset_cause();
+			if ((cause & RESET_WATCHDOG) != 0u) {
+				restore_from_copy();
+			}
 			/* The watchdog or a second fault can end a crash before its own restart. */
 			if ((cause & (RESET_SOFTWARE | RESET_WATCHDOG | RESET_CPU_LOCKUP)) != 0u &&
 			    take_crash_mark()) {
@@ -238,10 +264,10 @@ void od_hal_reset_reboot(void)
  * gpregret2, and gpregret1 is retained-register 0 -- the one MCUboot and the DFU handshake use.
  * Taking it would make a breadcrumb write cancel a pending DFU request.
  *
- * A hardware register and not a .noinit RAM byte: MCUboot runs before the application and its
- * stack and bss are free to sit anywhere in RAM, so a retained RAM byte would be clobbered on
- * exactly the reset paths that pass through the bootloader. The whole value of the strike
- * counter is that it survives those.
+ * A hardware register, and the copy in .noinit RAM only where a reset clears it: MCUboot runs
+ * before the application and its stack and bss are free to sit anywhere in RAM, so a retained RAM
+ * byte may be clobbered on exactly the reset paths that pass through the bootloader. The whole
+ * value of the strike counter is that it survives those.
  */
 static const struct device *retained_device(void)
 {
@@ -271,6 +297,7 @@ bool od_hal_wdt_retained_write(uint8_t value)
 	if (dev == NULL) {
 		return false;
 	}
+	s_copy = copy_of(value);
 	return retained_mem_write(dev, 0, &value, 1) == 0;
 }
 

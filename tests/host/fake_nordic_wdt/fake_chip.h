@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define __noinit
+#define __noinit __attribute__((section("noinit")))
 
 struct device {
     int unused;
