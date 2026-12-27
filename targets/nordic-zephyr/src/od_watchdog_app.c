@@ -116,8 +116,8 @@ void od_watchdog_app_boot(void)
 	}
 
 	if (report.safe_mode) {
-		od_log_error("[WDT] SAFE MODE: %u consecutive watchdog resets - skipping ALL panel "
-			     "work this boot so the device stays reachable over BLE/DFU. "
+		od_log_error("[WDT] SAFE MODE: %u consecutive watchdog resets or crashes - skipping "
+			     "ALL panel work this boot so the device stays reachable over BLE/DFU. "
 			     "Clears after %lu s of healthy uptime.",
 			     (unsigned)report.strikes,
 			     (unsigned long)(OD_WDT_HEALTHY_MS / 1000UL));
