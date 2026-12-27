@@ -45,6 +45,7 @@ void updatemsdata();
 #include "od_sec2_app.h"
 
 extern ButtonState buttonStates[MAX_BUTTONS];
+extern uint8_t buttonPressCounts[MAX_BUTTONS];
 
 // The two powerLatch*Configured() predicates return false unless the board actually
 // declares a latch (DEVICE_FLAG_BATTERY_LATCH / DEVICE_FLAG_PWR_LATCH_DFF plus the
@@ -498,23 +499,28 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     if (btn == nullptr || btn->byte_index >= 11) {
         return;
     }
-    btn->current_state = pressed ? 1u : 0u;
+    buttonPressCounts[btn - buttonStates] = btn->press_count;
     dynamicreturndata[btn->byte_index] = (uint8_t)((btn->button_id & 0x07u) |
                                                    ((btn->press_count & 0x0Fu) << 3) |
-                                                   ((btn->current_state & 0x01u) << 7));
+                                                   (pressed ? 0x80u : 0u));
     WakeActions::noteInput();
     od_adv_app_boost();
     updatemsdata();
 }
 
+// From 15 to 1: released with count 0 is what every boot advertises before the first press.
+static inline uint8_t nextPressCount(uint8_t count) {
+    return (uint8_t)(count % 15u + 1u);
+}
+
 void buttonWakeDeliverSyntheticClick(int idx) {
     ButtonState* btn = &buttonStates[idx];
-    btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
+    btn->press_count = nextPressCount(btn->press_count);
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
     publishButtonMsd(btn, 1u);   // before the blocking feedback, so scanners see it first
     buttonPressFeedback(btn->button_id);
-    // Still held: leave current_state=1 so the real release edge fires the ISR. Released during
-    // boot: publish the release, or a host never sees the lift.
+    // Still held: the real release edge fires the ISR. Released during boot: publish the release,
+    // or a host never sees the lift.
     const bool pinState = (od_hal_gpio_read(btn->pin) != 0);
     const bool stillHeld = btn->inverted ? !pinState : pinState;
     if (!stillHeld) {
@@ -549,8 +555,7 @@ void processButtonEvents() {
             bool logicalPressed = btn->inverted ? !pinState : pinState;
             od_log_debug("Pin state: %d, Logical pressed: %d, inverted: %d", pinState, logicalPressed, btn->inverted);
             uint8_t logicalState = logicalPressed ? 1 : 0;
-            btn->current_state = logicalState;
-            od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, btn->current_state);
+            od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, logicalState);
             // Publish before feedback: the LED/buzzer delays would postpone the advertisement.
             publishButtonMsd(btn, logicalState);
             if (newPress) {
@@ -585,6 +590,8 @@ void flashLed(uint8_t color, uint8_t brightness) {
 
 // A press that is over sooner, before the loop has seen it, is contact bounce or a glitch.
 #define BUTTON_MIN_PRESS_MS 20u
+// A press that begins sooner after the last one is that press again: its contact bounces.
+#define BUTTON_MIN_GAP_MS 20u
 
 void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
     if (buttonIndex >= MAX_BUTTONS || !buttonStates[buttonIndex].initialized) return;
@@ -597,15 +604,18 @@ void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
         btn->changed = true;
         lastChangedButtonIndex = buttonIndex;
         if (pressed) {
-            btn->press_count = (btn->press_count + 1) & 0x0F;
+            btn->press_count = nextPressCount(btn->press_count);
             // A waiting press keeps its start time, or bounce at its release would take it back.
             // A press made during a claim belongs to the claim.
-            if (!btn->press_waiting && !powerLatchClaimReserved()) {
+            if (!btn->press_waiting && !powerLatchClaimReserved() &&
+                od_hal_uptime_ms() - btn->released_ms >= BUTTON_MIN_GAP_MS) {
                 btn->press_waiting = true;
                 btn->pressed_ms = od_hal_uptime_ms();
             }
-        } else if (od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
+        } else if (btn->press_waiting && od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
             btn->press_waiting = false;
+        } else {
+            btn->released_ms = od_hal_uptime_ms();
         }
         buttonEventPending = true;
     }
@@ -702,8 +712,9 @@ void initButtons() {
             ButtonState* btn = &buttonStates[i];
             bool pinState = (od_hal_gpio_read(btn->pin) != 0);
             bool initialPressed = btn->inverted ? !pinState : pinState;
+            if (btn->current_state && !initialPressed) btn->released_ms = od_hal_uptime_ms();
             btn->current_state = initialPressed ? 1 : 0;
-            btn->press_count = 0;
+            btn->press_count = buttonPressCounts[i];
             btn->changed = false;
             btn->press_waiting = false;
         }

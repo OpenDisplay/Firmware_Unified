@@ -35,6 +35,7 @@ const struct od_controller_desc *od_controller_esp(void) { return &g_desc; }
 bool od_sensor_sht40_read_temp_c(const struct od_config *, int *) { return false; }
 void initOrRestoreWireForOpenDisplay(void) {}
 bool fastepd_driver_used(void) { return true; }
+void buzzerService(void) {}
 /* The slideshow believes that its picture is on the panel. */
 static bool slot_on_panel;
 void od_slideshow_note_refresh(bool from_slot, uint8_t, uint32_t) { slot_on_panel = from_slot; }

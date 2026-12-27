@@ -976,6 +976,32 @@ static void test_busy(void)
     CHECK(still && elapsed == 0xFFFFu);                    /* saturates, does not wrap */
     fx_busy_release_after = 0u;
 
+    CASE("a raw session after the init: closed during the host's refresh, the panel sleeps after it");
+    {
+        static const uint8_t sleep[] = { 1, 0x02, 0, 1, 2, 0x07, 0xA5, 0, 0 };   /* off, BUSY, sleep */
+        struct DisplayPanelHead head;
+        uint16_t n = panel_body(g_b, 0u, sleep, sizeof sleep);
+
+        memcpy(&head, g_b, sizeof head);
+        head.busy_timeout_ms = 40000u;
+        memcpy(g_b, &head, sizeof head);
+        begin_cfg(&c, 1u);
+        fx_cfg_ext(&c, OD_PKT_DISPLAY_PANEL, g_b, n);
+        add_mode(&c, 0u, 0u, "full", 0, 0, 0, 0xFFu, SEQ_NOLUT, sizeof SEQ_NOLUT);
+        fx_cfg_finish(&c);
+        fx_cfg_store(&c);
+        CHECK(load(&g_d0) && od_epd_cfg_select(0u, NULL) && od_epd_cfg_begin_pass(0u));
+        od_epd_cfg_raw_detach();
+        fx_bus_clear();
+        const uint8_t refresh = 0x12u;
+        od_epd_cfg_raw_cmd(&refresh, 1u);
+        fx_busy_release_after = 5000u;          /* 25 s, one look every 5 ms */
+        fx_clock_ms = 0u;
+        od_epd_cfg_sleep();
+        CHECK(fx_clock_ms == 25000u);
+        CHECK(strstr(fx_trace, "C 12\nC 02\n") != NULL && strstr(fx_trace, "C 07\nD a5\n") != NULL);
+    }
+
     CASE("no BUSY pin: the raw wait reports not-busy at once");
     fx_busy_level = -1;
     od_epd_cfg_raw_busy(1000u, &elapsed, &still);
@@ -1413,9 +1439,11 @@ static void test_refresh_modes(void)
     fx_cfg_finish(&c);
     fx_cfg_store(&c);
     CHECK(load(&g_d0) && od_epd_cfg_select(0u, NULL));
+    CHECK(od_epd_cfg_begin_pass(0u));
+    fx_busy_rest_first = 1u;                  /* at rest after the picture, then the refresh */
     fx_busy_release_after = 1000000u;
     fx_clock_ms = 0u;
-    CHECK(!od_epd_cfg_begin_pass(0u) && od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
+    CHECK(!od_epd_cfg_finish() && od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
     CHECK(fx_clock_ms >= 120000u && fx_clock_ms <= 120010u);
     fx_busy_release_after = 0u;
 

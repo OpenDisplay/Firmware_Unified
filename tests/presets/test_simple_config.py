@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -582,6 +583,29 @@ class TestIds(unittest.TestCase):
                 self.assertTrue(G.compatible(b, f.src["displays"][ref]), f"{bid} -> {ref}")
 
 
+class TestDisplaySize(unittest.TestCase):
+    # Displays whose name does not give the inches of the active area. SoluM sells a tag as 1.6"
+    # whose area is 27.0 x 27.0 mm.
+    INCHES = {"ssd1619-016-bwr": 1.5, "inkplate-10-1200x825": 9.7, "inkplate-5v2-1280x720": 5.2}
+    # Has to equal the profile that was tested on glass, which has no size.
+    NO_SIZE = {"solum-r23-01-bwy-168x384", "solum-el029f3wra-bwr-168x384"}
+
+    def test_active_area_matches_the_name(self):
+        """Hosts show the diagonal of the active area in inches, with one decimal."""
+        for did, d in Fixture.load().src["displays"].items():
+            if did in self.NO_SIZE:
+                continue
+            with self.subTest(display=did):
+                size = d["display"].get("active_width_mm", 0), d["display"].get("active_height_mm", 0)
+                self.assertGreater(min(size), 0, f"{d['name']}: {size} mm")
+                want = self.INCHES.get(did)
+                if want is None:
+                    named = re.search(r'([\d.]+)[^"\d]*"', d["name"])
+                    self.assertIsNotNone(named, d["name"])
+                    want = float(named.group(1))
+                self.assertEqual(f"{math.hypot(*size) / 25.4:.1f}", f"{want:.1f}", f"{d['name']}: {size} mm")
+
+
 class TestInstall(unittest.TestCase):
     """Boards that run Firmware_Unified point the setup tool at its releases, not at 2.x files."""
 
@@ -599,6 +623,18 @@ class TestInstall(unittest.TestCase):
                 self.assertEqual(inst.get("githubRepo"),
                                  "https://github.com/OpenDisplay/Firmware_Unified")
                 self.assertFalse({"manifest", "downloadFile"} & set(inst))
+
+    def test_usb_console_leaves_the_i2c_pins_alone(self):
+        """GPIO19 and GPIO20 are the USB port of the ESP32-S3: an image that logs there cannot use
+        them for a sensor bus."""
+        baselines = REPO / "targets" / "esp32-idf" / "sdkconfig.baselines"
+        for bid, b in Fixture.load().src["boards"].items():
+            image = b["install"].get("board", "")
+            i2c = {bus[pin] for bus in b.get("data_bus", []) if bus["bus_type"] == 1 for pin in ("pin_1", "pin_2")}
+            if image.startswith("s3-") and i2c & {19, 20}:
+                with self.subTest(board=bid):
+                    config = (baselines / f"{image}.sdkconfig").read_text().splitlines()
+                    self.assertFalse("CONFIG_ESP_CONSOLE_USB_CDC=y" in config, f"{image} logs on the USB port")
 
 
 class TestGlassCoverage(unittest.TestCase):

@@ -14,6 +14,7 @@
  *   that draws against it does not ghost after a power cut, that the driver reports the record
  *   lost whenever the controller loses its supply, and that no register answer is clocked so
  *   fast that a frame writes a wrong value back to UP1SR. */
+#include "buzzer_control.h"
 #include "display_it8951.h"
 #include "display_native.h"
 #include "native_setup.h"
@@ -28,6 +29,8 @@
 #include <string.h>
 
 bool native_setup_stopped() { return false; }
+static unsigned g_buzzer_served;
+void buzzerService(void) { ++g_buzzer_served; }
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -775,6 +778,26 @@ static void test_up1sr_kept(void)
     power_cycle();
 }
 
+/* A melody goes on through a refresh and a wait for the controller. The setup worker is a second
+ * task: the main loop serves the buzzer while it draws. */
+static void test_buzzer_served(void)
+{
+    for (bool worker : {false, true}) {
+        model(true, 8u);
+        pic_random(false);
+        od_it8951_setup_worker(worker);
+        g_buzzer_served = 0u;
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        CHECK((g_buzzer_served > 0u) == !worker);
+        g_buzzer_served = 0u;
+        fake_esp32_input_level = 0;                 /* HRDY stays low */
+        od_it8951_sleep();
+        CHECK((g_buzzer_served > 0u) == !worker);
+        fake_esp32_input_level = 1;
+        od_it8951_setup_worker(false);
+    }
+}
+
 int main(void)
 {
     test_configured_pin_range();
@@ -795,6 +818,7 @@ int main(void)
     test_whole_after_rect_cold();
     test_state_validity();
     test_up1sr_kept();
+    test_buzzer_served();
     printf("esp32_it8951: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }
