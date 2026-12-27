@@ -1017,8 +1017,10 @@ static float readBatteryVoltageUncached() {
         }
     }
     od_hal_gpio_config_input(sensePin, false, false);
+    const bool enableHigh =
+        (globalConfig.power_option.battery_sense_flags & OD_BATTERY_SENSE_FLAG_ENABLE_INVERTED) == 0;
     if (enablePin != 0xFF) {
-        od_hal_gpio_config_output(enablePin, true);
+        od_hal_gpio_config_output(enablePin, enableHigh);
         od_hal_delay_ms(10);
     }
     const int numSamples = 10;
@@ -1038,7 +1040,7 @@ static float readBatteryVoltageUncached() {
         od_hal_delay_ms(2);
     }
     if (enablePin != 0xFF) {
-        od_hal_gpio_write(enablePin, false);
+        od_hal_gpio_write(enablePin, !enableHigh);
     }
     // A failed read is "unknown", not a plausible 0.0 V (see od_hal_adc.h).
     if (readFailed) return -1.0;
