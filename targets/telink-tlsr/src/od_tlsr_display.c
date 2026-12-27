@@ -588,15 +588,12 @@ static bool boot_apply(void)
     if (d == NULL) {
         return false;
     }
-    if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
-        s_boot_applied = true;
-        return true;
-    }
     /* Once a boot-screen render has ended in a reset, none at boot until the next power-on: a
      * render that resets the chip would otherwise do so on every boot, before the radio or the
      * power-cycle count can reach it. The key-state redraw still runs: a host asked for it,
      * and if it resets the next boot skips the screen as before. */
-    if (od_tlsr_hal_render_died() && !s_key_redraw) {
+    if (!s_key_redraw && ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u ||
+                          od_tlsr_hal_render_died())) {
         s_boot_applied = true;
         return true;
     }

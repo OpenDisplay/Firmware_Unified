@@ -4,6 +4,7 @@
 #include "od_config_store.h"
 #include "od_display.h"
 #include "od_hal_nvs.h"
+#include "od_sec2.h"
 #include "od_sec2_app.h"
 #include "od_spi_raw_app.h"
 #include "od_tlsr_pins.h"
@@ -14,7 +15,7 @@
 static uint64_t now = UINT32_MAX - 500u;
 static bool writable = true, supply_ok = true;
 static bool reserved, marked, stuck, aux, aux_input, restarts_counted, count_stuck;
-static unsigned writes, clocks, rail;
+static unsigned writes, clocks, rail, key_reads;
 static struct od_config cfg;
 static uint8_t record[256];
 static uint32_t size;
@@ -41,6 +42,14 @@ const char *od_boot_app_build_id(void) { return ""; }
 void od_tlsr_mac(uint8_t mac[6]) { memset(mac, 0, 6); }
 uint16_t od_tlsr_battery_mv(void) { return 3000; }
 float od_tlsr_chip_temperature_c(void) { return 25; }
+const struct SecurityConfig *od_sec2_app_security(void) { return &cfg.security; }
+enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
+bool od_sec2_k_dev(uint8_t out[16])
+{
+    ++key_reads;
+    memset(out, 0x55, 16);
+    return true;
+}
 uint16_t od_txq_depth(void) { return 0; }
 bool od_xfer_active(void) { return false; }
 void od_xfer_app_note_start_error(uint8_t err) { (void)err; CHECK(false); }
@@ -132,7 +141,7 @@ static void upload(void)
     CHECK(od_xfer_app_refresh(0, &shown) && shown);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct DisplayConfig *d = &cfg.displays[0];
     cfg.loaded = true;
@@ -149,6 +158,16 @@ int main(void)
     d->reset_pin = 5;
     d->busy_pin = 8;
     d->aux_pin_1 = 10;
+
+    if (argc == 2 && strcmp(argv[1], "clear_on_boot") == 0) {
+        CASE("ordinary reboot with key hidden and CLEAR_ON_BOOT leaves the glass alone");
+        drive(1);
+        d->transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
+        od_tlsr_display_init();
+        od_tlsr_display_request_boot();
+        CHECK(!service() && od_tlsr_display_idle() && !key_reads);
+        return OD_CHECK_REPORT("tlsr_clear_on_boot");
+    }
 
     CASE("preflight before power or debit");
     drive(29070);
@@ -280,5 +299,21 @@ int main(void)
     CHECK(!service());
     restarts_counted = false;
     CHECK(service() && od_tlsr_display_idle() && !service());
+
+    CASE("disabling key display and enabling CLEAR_ON_BOOT redraws once after disconnect");
+    cfg.security.flags = OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
+    od_sec2_app_key_screen_changed();
+    CHECK(service() >= 128 * 48 && key_reads == 1);
+    restarts_counted = true;
+    od_sec2_app_key_screen_changed();
+    cfg.security.flags = 0;
+    d->transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
+    od_tlsr_display_init();
+    od_tlsr_display_request_boot();
+    CHECK(!service() && !od_tlsr_display_idle());
+    od_xfer_app_abort(OD_XFER_ABORT_RESET);
+    restarts_counted = false;
+    CHECK(service() >= 128 * 48 && key_reads == 1);
+    CHECK(od_tlsr_display_idle() && !service());
     return OD_CHECK_REPORT("tlsr_claim_panel");
 }
