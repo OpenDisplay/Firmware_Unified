@@ -317,7 +317,7 @@ pipe_dispatch_ownership() {
     local rows=shared/core/od_dispatch_ops.h
 
     for row in \
-        'X(CMD_PIPE_WRITE_START,    od_pipe_start,              1u)' \
+        'X(CMD_PIPE_WRITE_START,    od_pipe_start,              (OD_CAP_PIPE ? 2u : 1u))' \
         'X(CMD_PIPE_WRITE_DATA,     od_pipe_data,               (OD_CAP_PIPE ? 3u : 1u))' \
         'X(CMD_PIPE_WRITE_END,      od_pipe_end,                (OD_CAP_PIPE ? 3u : 1u))'; do
         if ! grep -Fq "$row" "$rows"; then
