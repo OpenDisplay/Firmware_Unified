@@ -595,6 +595,16 @@ static void serviceBleDisconnectCleanup() {
     abortToKnownState("owner disconnected", false, owner);
 }
 
+// An owner who gave the display up leaves old secrets that only a boot can purge, and nobody can
+// claim it before. The reply has left with the link, and the last test keeps a new link out.
+static void serviceReleaseRestart() {
+    if (!od_sec2_restart_due() || epdRefreshInProgress || od_smp_upload_held() || !linkMarkTerminalIfUnowned())
+        return;
+    od_log_info("Ownership given up - restarting to purge the old secrets");
+    (void)od_claim_mode_before_reboot();
+    reboot();
+}
+
 // Deferral policy for re-arming the radio, formerly buried inside
 // esp32_restart_ble_advertising(). BleTransport::restartAdvertising() is
 // unconditional by contract; deciding *when* to call it is an application
@@ -1152,6 +1162,7 @@ void loop() {
     wifiLanReapClosedSession();
 #endif
     serviceBleDisconnectCleanup();
+    serviceReleaseRestart();
     serviceContenderRefusal();
     serviceBleRx();
     // Egress and the resumable producer, once per pass, AFTER RX so a reply queued by this pass's

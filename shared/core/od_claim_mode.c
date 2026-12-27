@@ -226,10 +226,13 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         }
     }
 
-    /* 4a. A completed release still needs purge if a new owner claimed
-     * before reboot. Recovery excludes an interrupted wrap before repair. */
+    /* 4a. An upgrade can inherit a pending purge alongside a new owner.
+     * Only in-place compaction is safe while that owner is present. */
     od_sec2_os2s_get(&st, &st_valid);
     if (rep.state != OD_SEC2_LOCKED && st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
+#if OD_PURGE_REWRITES_STORAGE
+        && rep.state == OD_SEC2_UNCLAIMED
+#endif
 #if OD_STORE_FACTORY_RESET
         && !rep.reset_locked
 #endif

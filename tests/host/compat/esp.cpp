@@ -16,6 +16,12 @@
 #include "diskio_impl.h"
 #include "od_hal_gpio.h"
 #include "od_claim_mode.h"
+#if !HISTORICAL
+extern "C" {
+#include "od_hal_nvs_esp.h"
+extern bool nvs_init_fails;
+}
+#endif
 
 char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
 bool wifiConfigured;
@@ -298,6 +304,19 @@ int main(int argc, char **argv)
             if (socket) {
                 reload(true, false);
 #if !HISTORICAL
+                // Keep the running config through a failed purge reload unless a scrub supersedes it.
+                for (bool scrub : {false, true}) {
+                    od_hal_nvs_esp_invalidate();
+                    nvs_init_fails = true;
+                    if (scrub) configChangedBySecurityPolicy();
+                    configReloadAfterPurgeFailure();
+                    serviceSecurityPolicyReload();
+                    assert(globalConfig.loaded == !scrub);
+                    nvs_init_fails = false;
+                    globalConfig.loaded = false;
+                    serviceSecurityPolicyReload();
+                    assert(globalConfig.loaded && globalConfig.flash_config_count == 1);
+                }
                 if (phase != "upgrade") inspect(1, 0x51, false);
 #endif
             }

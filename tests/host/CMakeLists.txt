@@ -1562,7 +1562,8 @@ add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
 target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
+target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1
+    OD_PURGE_REWRITES_STORAGE=1)
 target_link_options(od_sec2_slideshow_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
 add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)
@@ -2962,7 +2963,8 @@ target_include_directories(od_esp32_claim_indicators_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc)
 target_compile_definitions(od_esp32_claim_indicators_test PRIVATE DISABLE_USB_SERIAL
-    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_CAP_ACTION=1 OD_EPD_WITH_ASYNC=1 OD_DISPLAY_SHARED_BOOT_SINK=0)
+    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_CAP_ACTION=1 OD_EPD_WITH_ASYNC=1 OD_DISPLAY_SHARED_BOOT_SINK=0
+    OD_PURGE_REWRITES_STORAGE=1)
 target_compile_options(od_esp32_claim_indicators_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_claim_indicators_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_claim_indicators COMMAND od_esp32_claim_indicators_test)
@@ -3068,12 +3070,12 @@ target_compile_definitions(od_esp32_main_loop_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
     DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1
-    OPENDISPLAY_ENABLE_WIFI)
+    OD_PURGE_REWRITES_STORAGE=1 OPENDISPLAY_ENABLE_WIFI)
 set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle release_restart host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 add_test(NAME esp32_main_loop_advertise_before_draw COMMAND od_esp32_main_loop_test advertise_before_draw)
