@@ -133,14 +133,12 @@ static struct {
     uint16_t mtu;
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
+    uint8_t  ota_reply_len;
+    bool     hold_active, read_active;
     uint32_t rx_epoch;  /* teardown empties the whole ring before another link can enqueue */
     uint32_t rx_dropped;
     uint8_t  ota_reply[OD_TLSR_OTA_REPLY_MAX];
-    uint8_t  ota_reply_len;
-    bool     hold_active;
-    uint32_t hold_started;
-    bool     read_active;
-    uint32_t read_started;
+    uint32_t hold_started, read_started;
     /* Last: short instructions reach every field before them (image size). */
     uint16_t rx_len[RXQ_SLOTS];
     uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
@@ -231,16 +229,21 @@ static int ota_write_cb(void *p)
     uint16_t len = (uint16_t)(req->l2capLen - 3u);
     uint8_t n;
 
+    if (len == 0u) return 0;
     /* The updater programs flash synchronously, here, so its writes are acknowledged at the ATT
      * layer only once they are in flash. */
     n = od_tlsr_ota_write(&req->value, len, s.ota_reply);
     if (n != 0u) {
         s.ota_reply_len = n;
         pm_set(false);
-    } else {
-        /* A step of an update. A status query or a refused write has its reply above. */
-        od_tlsr_ble_stamp_activity();
+        /* As od_frame_policy() has it for commands: a poll, an unknown op and a write that the
+         * lock refuses do not count as use of the link. Any other refusal does. */
+        if (s.ota_reply[0] == 0x85u /* STATUS */ || s.ota_reply[1] == OD_TLSR_OTA_E_OPCODE ||
+            s.ota_reply[1] == OD_TLSR_OTA_E_LOCKED) {
+            return 0;
+        }
     }
+    od_tlsr_ble_stamp_activity();
     return 0;
 }
 

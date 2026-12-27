@@ -26,7 +26,7 @@ static bool closing, close_refused; /* the SDK ends a link once, and not while i
 static bool scripted;               /* a command has this outcome, after a redraw that long */
 static od_frame_outcome_t outcome;
 static uint32_t redraw_ms;
-static uint8_t update_answer;       /* length of what the updater answers at once */
+static uint8_t update_answer[2];    /* how the updater's reply starts; nothing at once if 0 */
 static uint32_t now = 1000;
 enum { VALUE = 14, CCC = 15, UPDATE = 18 };
 enum { LIMIT_MS = 120000 };         /* docs/CONNECTION_POLICY.md R4 */
@@ -155,11 +155,12 @@ static void command_after(uint32_t ms, od_frame_outcome_t result)
     od_tlsr_ble_loop(now);
 }
 
-static void update_write_after(uint32_t ms, uint8_t answer)
+static void update_write_after(uint32_t ms, u16 len, uint8_t reply_op, uint8_t result)
 {
-    rf_packet_att_write_t packet = {.l2capLen = 3 + 1, .opcode = 0x12};
+    rf_packet_att_write_t packet = {.l2capLen = 3 + len, .opcode = 0x12};
 
-    update_answer = answer;
+    update_answer[0] = reply_op;
+    update_answer[1] = result;
     now += ms;
     att[UPDATE].write(&packet);
     od_tlsr_ble_loop(now);
@@ -179,6 +180,14 @@ static void silent_hosts(void)
     static const od_frame_outcome_t others[] = {
         OD_FRAME_DISCOVERY, OD_FRAME_UNKNOWN_OPCODE, OD_FRAME_REJECTED_FRAME, OD_FRAME_AUTH_CONTROL,
         OD_FRAME_AUTH_ESTABLISHED, OD_FRAME_AUTH_REQUIRED, OD_FRAME_DEFERRED,
+    };
+    static const uint8_t steps[][2] = {
+        {0x84, OD_TLSR_OTA_OK}, {0x86, OD_TLSR_OTA_OK}, {0x81, OD_TLSR_OTA_E_SUPPLY},
+        {0x83, OD_TLSR_OTA_E_OFFSET}, {0x84, OD_TLSR_OTA_E_STATE},
+    };
+    static const uint8_t no_steps[][2] = {
+        {0x85, OD_TLSR_OTA_IDLE}, {0x85, OD_TLSR_OTA_VERIFIED}, {0x81, OD_TLSR_OTA_E_LOCKED},
+        {0xFE, OD_TLSR_OTA_E_OPCODE},
     };
     static struct od_bc_controller claim;
 
@@ -241,13 +250,26 @@ static void silent_hosts(void)
 
     CASE("an update keeps the link, one that stalls does not");
     next_host();
-    for (unsigned n = 0; n < 600; ++n) update_write_after(1000, 0);
+    update_write_after(1000, 5, 0x81, OD_TLSR_OTA_E_LOCKED); /* the blocks after it still count */
+    for (unsigned n = 0; n < 600; ++n) update_write_after(1000, 244, 0, 0);
     CHECK(!closes);
     check_closes_in(LIMIT_MS);
 
-    CASE("what the updater answers at once, a status or a refusal, does not keep it");
+    CASE("an install, an abort and a step that is refused with its reason count too");
+    for (unsigned i = 0; i < sizeof steps / sizeof *steps; ++i) {
+        next_host();
+        update_write_after(LIMIT_MS - 1, 1, steps[i][0], steps[i][1]);
+        check_closes_in(LIMIT_MS);
+    }
+
+    CASE("a status query, an unknown write, one that the lock refuses and an empty one do not");
+    for (unsigned i = 0; i < sizeof no_steps / sizeof *no_steps; ++i) {
+        next_host();
+        update_write_after(LIMIT_MS / 2, 1, no_steps[i][0], no_steps[i][1]);
+        check_closes_in(LIMIT_MS / 2);
+    }
     next_host();
-    update_write_after(LIMIT_MS / 2, 13);
+    update_write_after(LIMIT_MS / 2, 0, 0, 0);
     check_closes_in(LIMIT_MS / 2);
 
     CASE("a claim keeps the link while it waits for its code, and two minutes after it");
@@ -429,8 +451,10 @@ void od_tlsr_ota_link_closed(void) { ++ota_resets; }
 enum od_tlsr_ota_state od_tlsr_ota_state(void) { return OD_TLSR_OTA_IDLE; }
 uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_REPLY_MAX])
 {
-    (void)p; (void)n; (void)out;
-    return update_answer;
+    (void)p; (void)n;
+    if (!update_answer[0]) return 0;
+    memcpy(out, update_answer, sizeof update_answer);
+    return out[0] == 0x85 ? OD_TLSR_OTA_REPLY_MAX : 6;
 }
 void od_nfc_reset(void) {}
 void od_xfer_reset(void) { ++cancels; }
