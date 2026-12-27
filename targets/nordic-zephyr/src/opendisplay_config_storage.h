@@ -9,7 +9,7 @@
 /*
  * The stored record is [magic4][version4][crc4][data_len4][data[len]] = 16 + len
  * bytes, saved as a single Zephyr settings/NVS item. A replacement must
- * fit alongside the live record, security settings and Bluetooth bonds.
+ * fit alongside security settings and Bluetooth bonds after compaction.
  * A config within the BLE upload limit can still exceed available space.
  */
 

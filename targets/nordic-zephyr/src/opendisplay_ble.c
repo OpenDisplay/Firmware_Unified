@@ -68,6 +68,9 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>   /* also CMSIS, for NVIC_SystemReset() */
 #include <zephyr/settings/settings.h>
+#ifdef CONFIG_MCUBOOT_IMG_MANAGER
+#include <zephyr/dfu/mcuboot.h>
+#endif
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
 #include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
@@ -1138,7 +1141,12 @@ void opendisplay_ble_init(void)
 {
 	int err;
 
-	if (!od_settings_init()) {
+	enum od_settings_status settings = od_settings_init();
+	if (settings == OD_SETTINGS_UNAVAILABLE
+#ifdef CONFIG_MCUBOOT_IMG_MANAGER
+	    || (settings == OD_SETTINGS_LOCKED && !boot_is_img_confirmed())
+#endif
+	) {
 		bt_enable_failed_reset();
 		return;
 	}
@@ -1154,7 +1162,7 @@ void opendisplay_ble_init(void)
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 		factory_provisioned = config_loaded;
 	}
-	if (tryProvisionFactorySlot()) {
+	if (settings == OD_SETTINGS_READY && tryProvisionFactorySlot()) {
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 #if OD_CAP_IMGSTORE
@@ -1175,6 +1183,11 @@ void opendisplay_ble_init(void)
 
 		od_security_boot(config_loaded ? od_get_parsed_security() : NULL, config_loaded,
 				 factory_provisioned, &rep);
+		if (settings == OD_SETTINGS_LOCKED) {
+			od_sec2_force_locked();
+			rep.state = OD_SEC2_LOCKED;
+			od_log_error("settings counter unreadable, recovery only");
+		}
 		od_log_info("sec2: cause=0x%03x k=%u state=%u claim=%u", (unsigned)rep.cause,
 			    (unsigned)rep.short_boots, (unsigned)rep.state, (unsigned)rep.kind);
 	}
@@ -1355,6 +1368,7 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
+	od_settings_reconcile();
 	if (opendisplay_ble_claim_reserved()) {
 		od_health_app_tick();
 		return;
