@@ -118,17 +118,13 @@ static void rail_off(void)
  * now. Never calls back into od_display, which is mid end_session when it gets here. */
 static void rail_release(uint32_t min_ms)
 {
-    od_sd_esp_finish_panel();
     uint32_t window = keep_alive_window_ms();
 
     if (window < min_ms) {
         window = min_ms;
     }
 
-    if (pwrmgmState == PWR_OFF) {
-        return;
-    }
-    if (window == 0u) {
+    if (pwrmgmState == PWR_OFF || window == 0u) {
         rail_off();
         return;
     }
@@ -140,6 +136,12 @@ static void rail_release(uint32_t min_ms)
 
 bool displayRailAcquire(void)
 {
+    /* Never bring the rail up in watchdog safe mode: the one refusal point for the boot screen
+     * and every pushed image alike. */
+    if (od_watchdog_app_safe_mode()) {
+        od_log_warn("panel: power-up refused - watchdog safe mode");
+        return false;
+    }
     if (!od_sd_esp_prepare_panel()) {
         od_log_warn("panel: SD bus handoff failed");
         return false;
@@ -243,12 +245,6 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
         return false;
     }
 #endif
-    /* Never bring the rail up in watchdog safe mode: the one refusal point for the boot screen
-     * and every pushed image alike. */
-    if (od_watchdog_app_safe_mode()) {
-        od_log_warn("panel: power-up refused - watchdog safe mode");
-        return false;
-    }
     if (!displayRailAcquire()) {
         return false;
     }

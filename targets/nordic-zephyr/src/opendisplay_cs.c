@@ -1,4 +1,5 @@
 #include "opendisplay_cs.h"
+#include "opendisplay_ble.h"
 #include "od_runtime_types.h"
 #include "od_log.h"
 
@@ -162,11 +163,21 @@ static void cs_procedure_enable_cb(struct bt_conn *conn, uint8_t status,
 	}
 }
 
+/* A ranging central sends no OpenDisplay command: every measurement keeps its link open. */
+static void cs_subevent_cb(struct bt_conn *conn, struct bt_conn_le_cs_subevent_result *result)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(result);
+
+	opendisplay_ble_stamp_activity();
+}
+
 BT_CONN_CB_DEFINE(cs_conn_cb) = {
 	.le_cs_read_remote_capabilities_complete = cs_remote_capabilities_cb,
 	.le_cs_config_complete = cs_config_create_cb,
 	.le_cs_security_enable_complete = cs_security_enable_cb,
 	.le_cs_procedure_enable_complete = cs_procedure_enable_cb,
+	.le_cs_subevent_data_available = cs_subevent_cb,
 };
 
 #endif /* CONFIG_BT_CHANNEL_SOUNDING */
