@@ -20,6 +20,8 @@ static bool pinInput, pinHigh;
 
 uint32_t od_hal_uptime_ms() { return now; }
 
+bool od_hal_gpio_pin_valid(uint8_t pin) { return pin < 49u; }
+
 void od_hal_gpio_config_input(uint8_t pin, bool pullUp, bool pullDown)
 {
     assert(pin == globalConfig.power_option.usb_power_pin && !pullUp && !pullDown);
@@ -110,7 +112,14 @@ int main()
     poll(1);
     assert(usbPowerKnown() && usbPowerPresent());
 
-    assert(!pinInput);
+    globalConfig.sensors[1].bus_id = 0xFF;      // a charger that belongs to no bus
+    poll(3);
+    assert(!usbPowerKnown());
+    globalConfig.sensors[1].bus_id = 7;
+
+    globalConfig.power_option.usb_power_pin = 254;  // no such pin: the charger tells
+    poll(1);
+    assert(!pinInput && usbPowerKnown() && usbPowerPresent());
     const unsigned asked = reads;
     globalConfig.power_option.usb_power_pin = 9;
     for (const uint8_t flags : {0u, OD_CHARGER_FLAG_USB_POWER_ACTIVE_LOW}) {

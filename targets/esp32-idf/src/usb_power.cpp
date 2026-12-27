@@ -190,7 +190,7 @@ static bool readUsbPin(bool *present)
 {
     const struct PowerOption &power = globalConfig.power_option;
     const uint8_t pin = power.usb_power_pin;
-    if (pin == 0u || pin == 0xFFu) return false;
+    if (pin == 0u || !od_hal_gpio_pin_valid(pin)) return false;
     if (s_pin != pin) od_hal_gpio_config_input(pin, false, false);
     s_pin = pin;
     const bool high = od_hal_gpio_read(pin) != 0;
@@ -202,11 +202,10 @@ static bool readCharger(bool *present)
 {
     for (uint8_t i = 0; i < globalConfig.sensor_count; i++) {
         const struct SensorData &sensor = globalConfig.sensors[i];
-        const uint8_t bus = sensor.bus_id == 0xFFu ? 0u : sensor.bus_id;
         const bool own = sensor.i2c_addr_7bit != 0u && sensor.i2c_addr_7bit != 0xFFu;
         uint8_t value[2];
-        if (sensor.sensor_type != OD_SENSOR_TYPE_SY6974B ||
-            od_hal_i2c_write_read(bus, own ? sensor.i2c_addr_7bit : kChargerAddress, &kRegBus, 1u, value,
+        if (sensor.sensor_type != OD_SENSOR_TYPE_SY6974B || sensor.bus_id == 0xFFu ||
+            od_hal_i2c_write_read(sensor.bus_id, own ? sensor.i2c_addr_7bit : kChargerAddress, &kRegBus, 1u, value,
                                   sizeof value) != OD_HAL_I2C_OK ||
             (value[1] & kPartMask) != kPart) {
             continue;
