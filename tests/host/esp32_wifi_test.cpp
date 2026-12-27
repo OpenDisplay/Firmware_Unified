@@ -202,7 +202,21 @@ static int mbedtls_ssl_conf_psk(mbedtls_ssl_config *c, const unsigned char *psk,
     memcpy(c->psk, psk, n);
     return 0;
 }
-static int mbedtls_ssl_setup(mbedtls_ssl_context *s, const mbedtls_ssl_config *c) { s->conf = c; return 0; }
+/* A session takes two buffers, the content and 333 bytes each, through the allocator it was given. */
+#define MBEDTLS_SSL_IN_CONTENT_LEN 16384
+#define MBEDTLS_SSL_OUT_CONTENT_LEN 4096
+static void *(*tls_calloc)(size_t, size_t) = calloc;
+static void (*tls_free)(void *) = free;
+static void *tls_in, *tls_out;
+static int mbedtls_platform_set_calloc_free(void *(*c)(size_t, size_t), void (*f)(void *)) { tls_calloc = c; tls_free = f; return 0; }
+static int mbedtls_ssl_setup(mbedtls_ssl_context *s, const mbedtls_ssl_config *c)
+{
+    s->conf = c;
+    tls_in = tls_calloc(1, MBEDTLS_SSL_IN_CONTENT_LEN + 333u);
+    tls_out = tls_calloc(1, MBEDTLS_SSL_OUT_CONTENT_LEN + 333u);
+    return 0;
+}
+static void mbedtls_ssl_free(mbedtls_ssl_context *) { tls_free(tls_in); tls_free(tls_out); tls_in = tls_out = nullptr; }
 static int mbedtls_ssl_handshake(mbedtls_ssl_context *s)
 {
     uint8_t key[16];
@@ -222,16 +236,15 @@ template <class F> static int mbedtls_ctr_drbg_seed(mbedtls_ctr_drbg_context *, 
 static int mbedtls_ssl_config_defaults(mbedtls_ssl_config *, int, int, int) { return fail(DEFAULTS); }
 #define mbedtls_ctr_drbg_free tls
 #define mbedtls_ctr_drbg_init tls
-#define mbedtls_platform_set_calloc_free tls
 #define mbedtls_ssl_close_notify tls
 #define mbedtls_ssl_conf_ciphersuites tls
 #define mbedtls_ssl_conf_rng tls
-#define mbedtls_ssl_free tls
 #define mbedtls_ssl_init tls
 #define mbedtls_ssl_set_bio tls
 #define mbedtls_ssl_write tls
 
-static void *heap_caps_calloc(size_t n, size_t size, uint32_t) { return calloc(n, size); }
+static size_t reserved, late;   // internal memory taken in advance, and while a client is there
+static void *heap_caps_calloc(size_t n, size_t size, uint32_t) { late += n * size; return calloc(n, size); }
 
 #include "wifi_service.cpp"
 
@@ -248,7 +261,7 @@ static LinkId owner;
 static unsigned cleanups;
 
 const char *BleTransport::addressString() { return ""; }
-void *heap_caps_malloc(size_t n, uint32_t) { return malloc(n); }
+void *heap_caps_malloc(size_t n, uint32_t) { reserved += n; return malloc(n); }
 void heap_caps_free(void *p) { free(p); }
 size_t heap_caps_get_free_size(uint32_t) { return 0u; }
 size_t heap_caps_get_largest_free_block(uint32_t) { return 0u; }
@@ -585,8 +598,23 @@ int main(void)
     CHECK(station == JOINING && looks == 1u);
     hears(-50);
 
-    CASE("a new display key replaces the old one on the network at once");
+    CASE("only a claimed display that uses Wi-Fi takes memory for encrypted connections in advance");
+    start("one");
+    od_tls_reserve_records();
+    CHECK(reserved == 0u);
     display_key = 1u;
+    config_write(nullptr);
+    od_tls_reserve_records();
+    CHECK(reserved == 0u);
+    config_write("one");
+    globalConfig.system_config.communication_modes = 0u;
+    od_tls_reserve_records();
+    CHECK(reserved == 0u);
+    globalConfig.system_config.communication_modes = COMM_MODE_WIFI;
+    od_tls_reserve_records();
+    CHECK(reserved != 0u);
+
+    CASE("a new display key replaces the old one on the network at once");
     start("one");
     station = JOINED;
     passes();
@@ -601,6 +629,11 @@ int main(void)
     display_key = 3u;
     CHECK(!lets_in(1u) && !lets_in(2u));
     CHECK(lets_in(3u));
+
+    CASE("the buffers of a client come from the memory taken in advance, which is not much larger");
+    late = 0u;
+    CHECK(lets_in(3u) && late == 0u);
+    CHECK(reserved < 23u * 1024u);
 
     CASE("a TLS setup that fails gives its memory back, and the next one works");
     for (int step = SEED; step <= PSK; ++step) {

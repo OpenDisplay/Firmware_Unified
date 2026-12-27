@@ -476,7 +476,7 @@ a divergence to fix: the Arduino `esp32` sdkconfig has `SPIRAM=y`, `esp32-n4` ha
 | `LWIP_MAX_SOCKETS` | `16 → 10` |
 | `LWIP_TCP_MSS` | `1436 → 1440` |
 | `LWIP_SO_RCVBUF` | `y → n` |
-| `LWIP_TCP_SND_BUF_DEFAULT` | `5744 → 5760` |
+| `LWIP_TCP_SND_BUF_DEFAULT` | `5744 → 5760`, on the S3 `2880` (`sdkconfig.defaults.esp32s3` says why) |
 | `LWIP_TCPIP_TASK_AFFINITY` | `CPU0 → no affinity` |
 
 All four chips, all inherited. **Verdict: record only.** Each is individually plausible in both

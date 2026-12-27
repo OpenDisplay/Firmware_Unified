@@ -251,21 +251,6 @@ void setup() {
     constexpr bool slideshowRetained = false;
 #endif
     full_config_init();
-#ifdef OPENDISPLAY_HAS_WIFI
-    // Reserve mbedTLS's two ~16.7 KB record buffers HERE and nowhere else: config is
-    // loaded (so we know whether TLS is even used) but ble.begin() and initWiFi() have not
-    // yet taken their ~100 KB, so internal DRAM is still contiguous. mbedtls_ssl_setup()
-    // needs both buffers contiguous and cannot be satisfied later on a churned heap --
-    // observed failing with -0x7f00 at 51 KB free / 31.7 KB largest block. No-op when
-    // encryption is disabled.
-    od_tls_reserve_records();
-    // Strictly after the TLS slots: this prefers PSRAM and normally costs no internal
-    // DRAM at all, but on a board whose PSRAM is absent or dead it falls back to 16 KB
-    // of internal -- which must not land in the middle of the contiguous region the
-    // reservation above depends on. One call site serves both the normal-boot and the
-    // deep-sleep-wake path, which share this stretch of setup().
-    odLanReserveRxBuffer();
-#endif
     // A cold boot raised by the RTC (power-off sleep, see enterDeepSleep()) is a
     // timer wake in all but the ESP32's own wake cause. Always called when an RTC
     // is configured: it also clears the flag that holds INT (and the rail) on.
@@ -288,6 +273,20 @@ void setup() {
 #endif
     if (cause == WakeCause::LatchTimer) od_esp_reset_note_rtc_wake();
     securityBoot();
+#ifdef OPENDISPLAY_HAS_WIFI
+    // Reserve mbedTLS's two record buffers HERE and nowhere else: securityBoot() has decided
+    // whether the display is claimed (so we know whether TLS is even used) but ble.begin() and
+    // initWiFi() have not yet taken their ~100 KB, so internal DRAM is still contiguous.
+    // mbedtls_ssl_setup() needs each buffer in one piece, which a churned heap cannot promise
+    // later. No-op when encryption or Wi-Fi is off.
+    od_tls_reserve_records();
+    // Strictly after the TLS slots: this prefers PSRAM and normally costs no internal
+    // DRAM at all, but on a board whose PSRAM is absent or dead it falls back to 16 KB
+    // of internal -- which must not land in the middle of the contiguous region the
+    // reservation above depends on. One call site serves both the normal-boot and the
+    // deep-sleep-wake path, which share this stretch of setup().
+    odLanReserveRxBuffer();
+#endif
     lowBatteryBoot(reset_reason, is_deep_sleep_wake);
 #if OD_SD_SELF_CHECK
     od_sd_esp_self_check();
