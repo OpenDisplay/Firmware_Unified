@@ -865,6 +865,7 @@ static void test_reclaim_purge(void)
         state_readback = 0;
         CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 41);
         CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == (cut != 0));
+        CHECK(od_sec2_restart_due() == (cut == 2));
         od_security_boot(NULL, true, false, &report);
         if (cut < 2) {
             CHECK(len == 4 && reply[3] == OD_SEC_ERR_STORAGE_ERROR);
@@ -906,6 +907,7 @@ static void test_reclaim_purge(void)
                 purge_fails = true;
                 od_security_boot(NULL, true, false, &report);
                 CHECK(purge_calls == 1 && !report.purged && !od_sec2_owner_begin(42, next, records.key));
+                CHECK(!od_sec2_restart_due());   /* a purge that fails must not restart for ever */
                 purge_fails = false;
                 g_secret_fail_after = 0;
                 od_security_boot(NULL, true, false, &report);

@@ -999,9 +999,9 @@ The scrub (§ 10.4) and the key erase are logical only. So they are followed by 
 2. The next boot, in `od_security_boot()` before the radio starts, sees PURGE and calls
    `od_claim_app_storage_purge()`. Only when that succeeds does it clear PURGE. A purge that fails
    or is cut by a power loss is retried at the following boot if PURGE survives.
-3. **Reboot ESP32 after UNCLAIM before selecting a new owner.** Claiming returns BUSY
-   with zero wait while PURGE is pending. If selection ends with BUSY after reboot, reboot
-   again to retry a failed purge. If an upgrade or interrupted release leaves PURGE alongside
+3. **ESP32 restarts itself after UNCLAIM**, as soon as the link has ended. Claiming returns BUSY
+   with zero wait while PURGE is pending. If selection still ends with BUSY after the restart,
+   reboot again to retry a failed purge. If an upgrade or interrupted release leaves PURGE alongside
    an owner, ESP32 defers the partition rewrite until the device is unclaimed.
 
 | Target | Purge | Power cut in between |
@@ -1190,8 +1190,8 @@ Rules:
 - After rotation, a client that held the old key (M) can no longer authenticate.
 - **Re-claim by a new owner:**
   - with the current owner's cooperation, send UNCLAIM, then make a new explicit claim.
-    On ESP32, UNCLAIM verifies PURGE before step (1). Reboot to complete the purge before
-    selecting the new claim (§ 10.4a).
+    On ESP32, UNCLAIM verifies PURGE before step (1). Disconnect and let the restart complete
+    the purge before selecting the new claim (§ 10.4a).
   - without it: factory reset, provisioning and explicit claim.
 
   There is no remote re-claim of a claimed device.

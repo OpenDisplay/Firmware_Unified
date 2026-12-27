@@ -160,6 +160,11 @@ void od_sec2_owner_repair(void);
 bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
                          uint8_t out[OD_SEC2_OS2K_LEN]);
 bool od_sec2_owner_pending(void);
+#if OD_PURGE_REWRITES_STORAGE
+/* UNCLAIM succeeded in this boot. Nobody can claim before the next boot has purged, so the target
+ * restarts as soon as the link has ended. False after that boot, whether or not the purge worked. */
+bool od_sec2_restart_due(void);
+#endif
 bool od_sec2_boot_uncertain(void);
 /* Only rows without valid OS2K require the stored configuration scan.
  * Pass NULL at boot to perform that scan on claim-capable targets. */

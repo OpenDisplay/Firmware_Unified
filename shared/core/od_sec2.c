@@ -61,6 +61,9 @@ static struct {
     uint64_t owner_transaction;
     bool boot_uncertain, repair_state, repair_marker, legacy_pending;
     bool history_known;           /* boot_uncertain, yet OS2S was read at boot */
+#if OD_PURGE_REWRITES_STORAGE
+    bool restart_due;             /* UNCLAIM in this boot: the next one purges */
+#endif
 
     /* the live session */
     bool       live;
@@ -576,6 +579,11 @@ bool od_sec2_owner_pending(void)
 static bool purge_blocks_claim(void)
 {
     return (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u;
+}
+
+bool od_sec2_restart_due(void)
+{
+    return s.restart_due;
 }
 #endif
 
@@ -1392,6 +1400,9 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
         if (after == UNCLAIMED) {
             /* 10.4a: the scrubbed secrets and the erased key leave the medium at the next boot */
             s.os2s.flags = (uint8_t)(s.os2s.flags | OD_SEC2_OS2S_PURGE);
+#if OD_PURGE_REWRITES_STORAGE
+            s.restart_due = true;
+#endif
         }
         if (gen != 0) (void)write_os2s();
         OD_SEC2_TRACE_PAUSE(after == ROTATED ? "rotate step 3 (OS2S key_gen written)"
