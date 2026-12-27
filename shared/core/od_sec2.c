@@ -60,7 +60,7 @@ static struct {
     bool     os2s_valid;
     uint64_t owner_transaction;
     bool boot_uncertain, repair_state, repair_marker, legacy_pending;
-    bool history_known;           /* boot_uncertain, yet OS2S was read at boot */
+    bool history_known;           /* boot_uncertain, yet safe to update OS2S */
 
     /* the live session */
     bool       live;
@@ -281,17 +281,23 @@ static bool writer_idle(void)
 }
 
 #if OD_CAP_BLE_CLAIM
-bool od_sec2_owner_config(const struct od_sec2_records *records,
-                          const struct SecurityConfig **sec, bool *secrets)
+static enum od_cfg_scan_status owner_config(const struct od_sec2_records *records,
+                                             const struct SecurityConfig **sec, bool *secrets)
 {
     struct od_sec2_key_rec key;
     *secrets = false;
-    if (!completed(records->key_status) || !completed(records->state_status)) return false;
+    if (!completed(records->key_status) || !completed(records->state_status)) return OD_CFG_SCAN_INCOMPLETE;
     if (records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &key)) {
         wipe(&key, sizeof key);
-        return true;
+        return OD_CFG_SCAN_OK;
     }
-    return od_cfg_policy_scan_secrets(s.boot_uncertain, secrets, sec);
+    return od_cfg_policy_scan_status(s.boot_uncertain, secrets, sec);
+}
+
+bool od_sec2_owner_config(const struct od_sec2_records *records,
+                          const struct SecurityConfig **sec, bool *secrets)
+{
+    return owner_config(records, sec, secrets) == OD_CFG_SCAN_OK;
 }
 #endif
 
@@ -631,7 +637,14 @@ enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const 
 #if OD_CAP_BLE_CLAIM
     bool scanned;
     if (!has_secrets) {
-        if (!od_sec2_owner_config(&records, &sec, &scanned)) goto cleanup;
+        enum od_cfg_scan_status status = owner_config(&records, &sec, &scanned);
+        if (status != OD_CFG_SCAN_OK) {
+            /* Both secret lookups completed before a corrupt config was found.
+             * Missing or malformed OS2S can start at zero. Never manufacture
+             * state on a transient failure: its presence affects legacy recovery. */
+            if (status == OD_CFG_SCAN_CORRUPT) s.history_known = true;
+            goto cleanup;
+        }
         has_secrets = &scanned;
     }
 #else
