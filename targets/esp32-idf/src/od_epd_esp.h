@@ -18,6 +18,7 @@ extern "C" {
 struct DisplayConfig;
 
 const od_epd_cfg_bus_t *od_epd_esp_bus(void);
+/* Main task only: it ticks claim mode and serves the buzzer. */
 void od_epd_esp_delay_ms(uint32_t ms);
 /* Bus up and pins claimed: D/C, CS, CS2 (when distinct), RST high, BUSY pulled toward
  * od_epd_cfg_busy_idle_level(). False leaves the bus down. */
