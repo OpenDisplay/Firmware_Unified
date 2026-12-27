@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import hashlib
 import struct
@@ -51,7 +52,7 @@ KNOWN_BLOCKERS = {"SEQ_MAX", "MAX_STEPS", "LUT_MAX", "LUT_AFTER_IMAGE", "LUT_SLO
                   "REPLAY_REFUSED"}
 CLASSES = PRESETS["target_classes"]
 KNOWN_ESCAPES = {"SET_PIN", "CS_SELECT"}
-DIFFS = {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"}
+DIFFS = set(re.findall(r"^- \*\*(D\d+) ", (P.PANELS / "README.md").read_text(), re.M))
 
 
 class TestCandidateEscapes(unittest.TestCase):
@@ -239,6 +240,24 @@ class Layout(unittest.TestCase):
                         if merged(v):
                             # an experimental set never reaches a class that cannot inflate it
                             self.assertTrue(CLASSES[cls]["inflate"] or not G.compressed_packets(packets(v)))
+
+    def test_ssd16xx_uses_its_own_temperature_sensor(self):
+        """After a reset register 0x18 names an outside sensor, which no display has: a refresh that
+        loads the temperature (0x22 bit 5) needs 18 80 first."""
+        for key, e in PRESETS["panels"].items():
+            for cls, v in views(e) if e.get("controller") == "SSD16xx" else ():
+                for _, i, b in packets(v):
+                    if i != P.PKT_MODE:
+                        continue
+                    reg = {}
+                    for s in P.walk_seq(P.mode_seq(b)[0]):
+                        if s[:2] in (("cmd", 0x12), ("pin", P.PINREF_RESET)):
+                            reg = {}
+                        elif s[0] == "cmd":
+                            reg[s[1]] = s[2]
+                            if s[1] == 0x20 and reg[0x22][0] & 0x20:
+                                with self.subTest(key=key, cls=cls, mode=b[2:14].rstrip(b"\0")):
+                                    self.assertEqual(reg.get(0x18), b"\x80")
 
     def test_first_row_and_gray_planes_of_0x0045(self):
         """A picture starts on the first row of the window, and the gray planes go out as 0x26, 0x24."""
