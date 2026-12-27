@@ -825,17 +825,32 @@ static void test_five_cycles(void)
         g_dead = true;
         od_claim_mode_tick();
         CHECK(short_boots() == (late ? 3u : 4u));
+        CHECK(od_claim_mode_defer_boot_screen() == (late != 2u));
         g_dead = false;
         uint32_t retry = od_claim_mode_next_delay_ms();
         CHECK(retry > 0u && retry < OD_CM_T_CLEAR_MS);
         g_now += retry;
         od_claim_mode_tick();
         CHECK(short_boots() == 0u && od_claim_mode_next_delay_ms() == UINT32_MAX);
+        CHECK(!od_claim_mode_defer_boot_screen());
         cycle(3000u);
         boot(OD_HAL_RESET_POWER_ON);
         CHECK(g_rep.pattern == OD_PATTERN_COUNTING && g_rep.state == OD_SEC2_CLAIMED);
         CHECK(g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present);
     }
+
+    CASE("a refused clear wakes the screen at the give-up deadline and keeps retrying");
+    g_now = OD_CM_T_GIVE_UP_MS - 1u;
+    g_dead = true;
+    od_claim_mode_tick();
+    CHECK(od_claim_mode_defer_boot_screen() && od_claim_mode_next_delay_ms() == 1u);
+    ++g_now;
+    od_claim_mode_tick();
+    CHECK(!od_claim_mode_defer_boot_screen());
+    g_dead = false;
+    g_now += od_claim_mode_next_delay_ms();
+    od_claim_mode_tick();
+    CHECK(short_boots() == 0u && od_claim_mode_next_delay_ms() == UINT32_MAX);
 
     CASE("a brown-out or watchdog in the middle restarts the pattern");
     wipe_device();

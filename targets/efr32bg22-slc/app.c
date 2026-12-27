@@ -67,6 +67,7 @@ void app_init(void)
 void app_process_action(void)
 {
   (void)app_is_process_required();
+  od_claim_mode_tick();
   opendisplay_ble_process();
 #if OD_CAP_BLE_CLAIM
   const uint32_t retry = od_bg22_secret_poll(od_hal_uptime_ms());

@@ -672,6 +672,21 @@ void od_sec2_force_locked(void)
     s.state = OD_SEC2_LOCKED;
 }
 
+#if OD_CAP_BLE_CLAIM
+enum od_secret_status od_sec2_history_refresh(void)
+{
+    uint8_t rec[OD_SEC2_OS2S_LEN];
+
+    if (!s.boot_uncertain || s.history_known) return OD_SECRET_OK;
+    if (od_sec2_owner_pending() || !writer_idle()) return OD_SECRET_IO;
+    enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, rec, sizeof rec);
+    if (status != OD_SECRET_OK) return status;
+    if (!od_sec2_os2s_decode(rec, &s.os2s)) return OD_SECRET_MALFORMED;
+    s.os2s_valid = s.history_known = true;
+    return OD_SECRET_OK;
+}
+#endif
+
 void od_sec2_os2s_get(struct od_sec2_state_rec *out, bool *valid)
 {
     *out = s.os2s;

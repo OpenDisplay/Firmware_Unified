@@ -179,6 +179,8 @@ if(OD_CAP_BLE_CLAIM_V2)
   target_sources(od_shared PRIVATE ${OD_CLAIM_PANEL_SOURCES})
   # Raw SPI plus claiming needs the smaller boot renderer, boot history and factory reset.
   # Suppress the TC32 switch helpers there and retain -O2 elsewhere (libc/od_rt.c).
+  set_source_files_properties("${OD_SHARED_DIR}/core/od_cfg_index.c"
+      PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   target_compile_options(od_shared PRIVATE -fno-inline-small-functions)
   set_source_files_properties(${OD_SHARED_SOURCES_APP_BOOT}
       "${OD_SHARED_DIR}/core/od_claim_mode.c" "${OD_SHARED_DIR}/core/od_factory_reset.c"

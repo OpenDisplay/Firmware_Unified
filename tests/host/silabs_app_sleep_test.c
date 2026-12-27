@@ -84,6 +84,10 @@ static void expire_timer(void)
     CHECK(app_sleep_on_isr_exit() == SL_POWER_MANAGER_WAKEUP);
 }
 
+void od_claim_mode_tick(void)
+{
+    if (history_delay == 0u) history_delay = UINT32_MAX;
+}
 uint32_t od_claim_mode_next_delay_ms(void) { return history_delay; }
 #if OD_CAP_BLE_CLAIM
 static bool reserved;
@@ -211,7 +215,11 @@ static void test_action_and_slot(void)
     CHECK(app_is_ok_to_sleep());
     CHECK(timer.handle && timer.delay_ms == history_delay);
     expire_timer();
-    history_delay = UINT32_MAX;
+
+    CASE("an idle BLE pass cannot leave an overdue history timer spinning");
+    history_delay = 0u;
+    app_process_action();
+    CHECK(app_is_ok_to_sleep() && timer.handle == NULL && history_delay == UINT32_MAX);
 
 #if OD_CAP_BLE_CLAIM
     CASE("waiting for SUBMIT wakes for the boot count clear and then the claim deadline");
@@ -221,7 +229,8 @@ static void test_action_and_slot(void)
     CHECK(app_is_ok_to_sleep());
     CHECK(timer.handle && timer.delay_ms == history_delay);
     expire_timer();
-    history_delay = UINT32_MAX;
+
+    history_delay = 0u;
     app_process_action();
     CHECK(app_is_ok_to_sleep());
     CHECK(timer.handle && timer.delay_ms == OD_BLE_CLAIM_DEADLINE_MS);

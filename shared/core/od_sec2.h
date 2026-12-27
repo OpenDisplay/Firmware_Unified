@@ -176,6 +176,11 @@ struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
  * whatever the records say. */
 void od_sec2_force_locked(void);
 
+#if OD_CAP_BLE_CLAIM
+/* Retry an unresolved STATE read before clearing history, leaving ownership undecided. */
+enum od_secret_status od_sec2_history_refresh(void);
+#endif
+
 /* OS2S as od_sec2 holds it (read at boot, kept current). *valid = the record was readable. */
 void od_sec2_os2s_get(struct od_sec2_state_rec *out, bool *valid);
 
