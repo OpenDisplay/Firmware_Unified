@@ -58,6 +58,8 @@ static struct {
     uint8_t  k_dev[16];
     struct od_sec2_state_rec os2s;
     bool     os2s_valid;
+    bool     pending_rotation;
+    uint16_t pending_gen;   /* rotation or non-wrap tombstone awaiting readback */
     uint64_t owner_transaction;
     bool boot_uncertain, repair_state, repair_marker, legacy_pending;
     bool history_known;           /* boot_uncertain, yet OS2S was read at boot */
@@ -334,8 +336,8 @@ static bool prepare_wrap(bool release)
 }
 
 /* A failed OS2K operation can have landed. Only a durable match permits
- * success or continued use of the old session after crossing the floor. */
-static bool wrap_published(const uint8_t *next, bool *uncertain)
+ * success or continued use of the old session. */
+static bool key_published(uint16_t gen, const uint8_t *next, bool *uncertain)
 {
 #if OD_CAP_BLE_CLAIM
     uint8_t record[OD_SEC2_OS2K_LEN];
@@ -348,7 +350,7 @@ static bool wrap_published(const uint8_t *next, bool *uncertain)
         published = next == NULL;
         *uncertain = !published && !s.legacy_pending;
     } else if (status == OD_SECRET_OK && od_sec2_os2k_decode(record, &key)) {
-        published = next && key.gen == 0 && key.origin == OD_SEC2_ORIGIN_CLAIMED &&
+        published = next && key.gen == gen && key.origin == OD_SEC2_ORIGIN_CLAIMED &&
                     ct_equal(key.key, next, sizeof key.key);
         *uncertain = !published && !(key.gen == s.gen && key.origin == s.origin &&
                                      ct_equal(key.key, s.k_dev, sizeof key.key));
@@ -358,6 +360,7 @@ static bool wrap_published(const uint8_t *next, bool *uncertain)
     return published;
 #else
     /* A boolean read cannot confirm an erase. */
+    (void)gen;
     (void)next;
     *uncertain = true;
     return false;
@@ -512,6 +515,14 @@ void od_sec2_owner_repair(void)
     od_sec2_app_rest_sync();
 }
 
+/* 10.7: a panel showing the key must not go on showing the dead one. */
+static void redraw_rotated_key(void)
+{
+    const struct SecurityConfig *sc = od_sec2_app_security();
+    if (sc != NULL && (sc->flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != 0u)
+        od_sec2_app_key_screen_changed();
+}
+
 #if OD_STORE_SLIDESHOW
 static bool wrapped_release(void)
 {
@@ -540,11 +551,24 @@ bool od_sec2_owner_refresh(const struct od_sec2_records *records,
     const bool claimed = unclaimed && s.state != OD_SEC2_UNCLAIMED;
     if (claimed) invalidate_store_session();
 #endif
+    const bool released = result.known && !s.pending_rotation && s.pending_gen &&
+                          result.state == OD_SEC2_UNCLAIMED && records->key_status == OD_SECRET_MISSING;
+    if (released) {
+        s.os2s.key_gen = s.pending_gen;
+        s.os2s.flags |= OD_SEC2_OS2S_PURGE;
+        (void)write_os2s();
+    }
+    if (result.known) {
+        if (s.pending_rotation && result.state == OD_SEC2_CLAIMED && s.gen == s.pending_gen)
+            redraw_rotated_key();
+        s.pending_rotation = false;
+        s.pending_gen = 0;
+        s.repair_marker = result.state == OD_SEC2_CLAIMED;
+    }
 #if OD_STORE_SLIDESHOW
     if (claimed) od_slideshow_sources_claimed(unclaimed_period(unclaimed_gen));
-    if (recovering && result.known && wrapped_release()) od_slideshow_sources_unclaim();
+    if (released || (recovering && result.known && wrapped_release())) od_slideshow_sources_unclaim();
 #endif
-    if (result.known) s.repair_marker = result.state == OD_SEC2_CLAIMED;
     return result.known;
 }
 
@@ -1323,7 +1347,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
 #endif
             } else if ((gen == 0 && !prepare_wrap(false)) ||
                        (!write_os2k(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.k_new) &&
-                        (gen != 0 || !wrap_published(s.u.k_new, &uncertain)))) {
+                        !key_published(gen, s.u.k_new, &uncertain))) {
                 err = OD_SEC_ERR_STORAGE_ERROR;
             } else {
                 OD_SEC2_TRACE_PAUSE("rotate step 2 (OS2K gen+1 written)");
@@ -1338,7 +1362,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
                body.p[2] == 0x5Au) {
         if ((gen == 0 && !prepare_wrap(true)) ||
             !od_sec2_app_scrub() || (!od_hal_secret_erase(OD_HAL_SECRET_KEY) &&
-                                     (gen != 0 || !wrap_published(NULL, &uncertain)))) {
+                                     !key_published(gen, NULL, &uncertain))) {
             err = OD_SEC_ERR_STORAGE_ERROR;
         } else {
             after = UNCLAIMED;
@@ -1365,22 +1389,20 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
         f[3] = err;
         n = 4u;
     }
-    /* Sealed under the CURRENT session, so before the RAM state moves. */
-    (void)od_reply(ctx->r, &ctx->rp, f, n);
+    /* Seal under the current session before moving RAM state.
+     * STORAGE_ERROR promises the old owner survived. With no proof either
+     * way, use lost-reply recovery so the host retains both candidates. */
+    if (!uncertain) (void)od_reply(ctx->r, &ctx->rp, f, n);
     if (uncertain) {
+        s.pending_rotation = sub == OD_SEC2_KEY_ROTATE_CONFIRM;
+        s.pending_gen = gen;
         od_sec2_force_locked();
         s.boot_uncertain = true;
     } else if (after == ROTATED) {
         set_key(OD_SEC2_ORIGIN_CLAIMED, gen, s.u.k_new);
         od_sec2_app_rest_sync();
         OD_SEC2_TRACE_PAUSE("rotate step 4 (0x27 at rest rewritten)");
-        {
-            /* 10.7: a panel showing the key must not go on showing the dead one. */
-            const struct SecurityConfig *sc = od_sec2_app_security();
-            if (sc != NULL && (sc->flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != 0u) {
-                od_sec2_app_key_screen_changed();
-            }
-        }
+        redraw_rotated_key();
     } else if (after == UNCLAIMED) {
 #if OD_STORE_SLIDESHOW
         od_slideshow_sources_unclaim();

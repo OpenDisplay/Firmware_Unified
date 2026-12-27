@@ -215,6 +215,7 @@ struct fake_secret g_secret[3];
 unsigned g_secret_writes;
 int32_t  g_secret_fail_after = -1;
 bool g_secret_key_uncertain;
+bool g_secret_key_erase_failed;
 
 bool g_force_once;
 
@@ -255,6 +256,7 @@ void fake_reset(void)
     g_secret_writes = 0;
     g_secret_fail_after = -1;
     g_secret_key_uncertain = false;
+    g_secret_key_erase_failed = false;
 }
 
 enum od_hal_crypto_status od_hal_crypto_key_set(od_hal_crypto_slot_t slot, const uint8_t key[16])
@@ -424,6 +426,7 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
     if ((unsigned)id > 2u) { return false; }
+    if (id == OD_HAL_SECRET_KEY && g_secret_key_erase_failed) return false;
     memset(&g_secret[id], 0, sizeof g_secret[id]);
     return id != OD_HAL_SECRET_KEY || !g_secret_key_uncertain;
 }
