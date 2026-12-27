@@ -1115,8 +1115,8 @@ void loop() {
 #if OD_SEC2_TRACE_BUILD
     sec2TestFaultHooks();
 #endif
+    od_claim_mode_tick();
     if (!s_claim_reservation) {
-        od_claim_mode_tick();
         serviceSecurityPolicyReload();
         displayServiceDeferredStartup(s_bootScreenDeferred);
     }

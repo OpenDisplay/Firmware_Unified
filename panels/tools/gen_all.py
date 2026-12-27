@@ -92,10 +92,13 @@ UNUSED_REMOVED = ("0x000C", "0x000F", "0x0010", "0x0019", "0x0021", "0x0024", "0
                   "0x0030", "0x0032", "0x003E", "0x003F", "0x0047", "0x0049", "0x004B")
 REPLACED = {"0x0003": "0x0004"}
 # 4-gray enums whose plane order on glass is the opposite of what their bb_epaper lookup implies
-# (the mid-grays come out swapped), with the checklist section that shows it.
+# (the mid-grays come out swapped), with the checklist section or glass report that shows it.
 GRAY_SWAP_ON_GLASS = {"EP42B_400x300_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 4.2" BW (0x0002)',
                       "EP29_128x296_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 2.9" flex BW (0x0017)',
-                      "EP154_200x200_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 1.54" BW (0x001A)'}
+                      "EP154_200x200_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 1.54" BW (0x001A)',
+                      "EP397_800x480_4GRAY": "glass_reports.yaml, 0x0045"}
+# 2.x started a full picture on the last line of the window here (D10).
+FIRST_LINE = {"EP397_800x480"}
 
 
 def frame_all(pk: list[tuple[int, int, bytes]]) -> bytes:
@@ -658,6 +661,8 @@ def build(prev: dict | None) -> tuple[dict, str, str, str]:
             diffs += ["D6", "D7", "D9"]
         if any(m.get("window") for m in top["modes"]):
             diffs.append("D8")
+        if enum in FIRST_LINE:
+            diffs.append("D10")
         e["differences"] = sorted(set(diffs))
         out[key] = e
 

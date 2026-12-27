@@ -160,6 +160,27 @@ static void boot_config(void)
     marker.stage = OD_FR_STAGE_DRAW;
     od_fr_marker_encode(&marker, encoded);
     CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
+
+    reset();
+    marker.stage = OD_FR_STAGE_SCRUB;
+    od_fr_marker_encode(&marker, encoded);
+    blob[4] = 0x7f;
+    CHECK(od_config_store_save(work, sizeof work, blob, sizeof blob) == OD_CONFIG_STORE_OK);
+    CHECK(od_tlsr_config_load());
+    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
+
+    reset();
+    work[OD_CONFIG_STORE_HEADER_SIZE] ^= 1;
+    CHECK(od_hal_nvs_write(work, sizeof work) == OD_HAL_NVS_OK);
+    mismatch = reads + 1;
+    CHECK(!od_tlsr_config_load());
+    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
+    s_reset_blocked = false;
+    CHECK(!od_tlsr_config_load());
+    CHECK(put(records.key) == OD_SECRET_OK);
+    CHECK(!od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
+    CHECK(od_hal_secret_erase(OD_HAL_SECRET_KEY));
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
 }
 
 static void evidence(void)

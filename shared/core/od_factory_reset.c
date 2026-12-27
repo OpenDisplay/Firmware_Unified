@@ -278,19 +278,23 @@ static bool marker_put(const struct od_fr_marker *m)
     return od_hal_secret_write(OD_HAL_SECRET_MARKER, rec, OD_FR_OS2R_LEN);
 }
 
-bool od_fr_pending(struct od_fr_marker *out)
+static enum od_secret_status marker_read(struct od_fr_marker *out)
 {
     uint8_t rec[OD_FR_OS2R_LEN];
+#if OD_CAP_BLE_CLAIM
+    enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_MARKER, rec, sizeof rec);
+    if (status != OD_SECRET_OK) return status;
+#else
+    if (!od_hal_secret_read(OD_HAL_SECRET_MARKER, rec, sizeof rec)) return OD_SECRET_MISSING;
+#endif
+    return od_fr_marker_decode(rec, out) ? OD_SECRET_OK : OD_SECRET_MALFORMED;
+}
+
+bool od_fr_pending(struct od_fr_marker *out)
+{
     struct od_fr_marker m;
 
-    if (!od_hal_secret_read(OD_HAL_SECRET_MARKER, rec, OD_FR_OS2R_LEN) ||
-        !od_fr_marker_decode(rec, &m)) {
-        return false;
-    }
-    if (out != NULL) {
-        *out = m;
-    }
-    return true;
+    return marker_read(out ? out : &m) == OD_SECRET_OK;
 }
 
 /* -------------------------------------------------------------------- the stages --- */
@@ -485,7 +489,11 @@ static enum od_fr_result run(struct od_fr_marker m)
     OD_SEC2_TRACE("factory reset R6: OS2S FRESH, key_gen %u", (unsigned)st.key_gen);
     OD_SEC2_TRACE_PAUSE("factory reset R6");
     /* R7, R8 */
-    (void)od_hal_secret_erase(OD_HAL_SECRET_MARKER);
+    if (!od_hal_secret_erase(OD_HAL_SECRET_MARKER)) {
+        od_log_error("factory reset: marker erase failed");
+        od_claim_app_signal(OD_CLAIM_SIG_FR_LOCKED, 0u);
+        return OD_FR_LOCKED;
+    }
     OD_SEC2_TRACE("factory reset R7: marker deleted; R8: reboot into fresh claim mode");
     od_claim_app_signal(OD_CLAIM_SIG_FR_DONE, 0u);
     return OD_FR_REBOOT;
@@ -499,7 +507,7 @@ enum od_fr_result od_fr_start(void)
     /* R1 gates erasure on a durable marker. */
     if (!marker_put(&m)) {
         od_log_error("factory reset: marker write failed");
-        return OD_FR_NONE;
+        return OD_FR_LOCKED;
     }
     OD_SEC2_TRACE("factory reset R1: marker written (stage 1)");
     OD_SEC2_TRACE_PAUSE("factory reset R1");
@@ -510,8 +518,13 @@ enum od_fr_result od_fr_resume(void)
 {
     struct od_fr_marker m;
 
-    if (od_sec2_owner_pending() || !od_fr_pending(&m)) {
-        return OD_FR_NONE;
+    if (od_sec2_owner_pending()) return OD_FR_NONE;
+    enum od_secret_status status = marker_read(&m);
+    if (status == OD_SECRET_MISSING) return OD_FR_NONE;
+    if (status == OD_SECRET_MALFORMED) return OD_FR_MALFORMED;
+    if (status != OD_SECRET_OK) {
+        od_log_error("factory reset: marker unreadable");
+        return OD_FR_LOCKED;
     }
     return run(m);
 }

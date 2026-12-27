@@ -121,16 +121,17 @@ bool od_fr_marker_decode(const uint8_t in[OD_FR_OS2R_LEN], struct od_fr_marker *
 enum od_fr_result {
     OD_FR_NONE = 0,     /* no marker: nothing to do */
     OD_FR_REBOOT,       /* done (R8), or a retry after a failed key erase: reboot now */
-    OD_FR_LOCKED        /* stage 4: boot on LOCKED, the radio runs, gated commands get FE */
+    OD_FR_MALFORMED,    /* only a physical reset may replace a corrupt marker */
+    OD_FR_LOCKED        /* reset unresolved: keep ownership locked until the next boot */
 };
 
-/* Is a valid marker stored? (boot step 3) */
+/* Is a valid marker stored? False does not establish absence. */
 bool od_fr_pending(struct od_fr_marker *out);
 
 /* Start a factory reset (writes R1) and run it. */
 enum od_fr_result od_fr_start(void);
 
-/* Resume from a stored marker, or report OD_FR_NONE. */
+/* Resume from a stored marker. A failed lookup blocks ownership for this boot. */
 enum od_fr_result od_fr_resume(void);
 
 #ifdef __cplusplus
