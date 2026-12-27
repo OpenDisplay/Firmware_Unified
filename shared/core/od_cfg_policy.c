@@ -376,10 +376,11 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
             bool same = true;
 
             if (id == 0x26u && (rc = od_hal_nvs_read(off, h, sizeof h)) == OD_HAL_NVS_OK) {
-                if (h[31] == 0u || b[31] == 0u) {
-                    h[31] = b[31];   /* hosts have cut a name of 32 bytes to 31 */
+                same = memcmp(h, b, 31u) == 0 && h[S26_ENC] == b[S26_ENC] &&
+                       (h[31] == b[31] || h[31] == 0u || b[31] == 0u);
+                if (same) {
+                    b[31] |= h[31];   /* hosts have cut a name of 32 bytes to 31 */
                 }
-                same = memcmp(h, b, 32u) == 0 && h[S26_ENC] == b[S26_ENC];
             }
             for (i = 0u; same && i < SECRET_FIELDS && rc == OD_HAL_NVS_OK; ++i) {
                 const uint8_t *f = SECRETS[id != 0x26u][i];

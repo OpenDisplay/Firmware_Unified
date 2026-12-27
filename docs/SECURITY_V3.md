@@ -956,12 +956,13 @@ reach reads as 0 too. The 0x27 key is still returned to its owner (§ 10.2).
 | `net_a_adv_key` empty | the stored one stays |
 | no 0x26 / 0x2D packet | its secrets are deleted |
 
-A name of 32 bytes and the same name cut to 31 are one network, because clients have cut it. A
-`password_ext` that starts with the sign of a read (1) is no part of a new password. If a
-config has several 0x26 or 0x2D packets, the last stored one that fits counts. A kept secret is
-not a new one: it needs no claim. If the stored record cannot be read, the write is refused with
-0x00. A backup made from a CONFIG_READ holds no secrets, so a client that restores one onto an
-empty display has to ask for the WiFi password.
+A name of 32 bytes and the same name cut to 31 are one network, because clients have cut it. The
+display stores the whole name again when it keeps the password. A `password_ext` that starts with
+the sign of a read (1) is no part of a new password. If a config has several 0x26 or 0x2D packets,
+the last stored one that fits counts. A kept secret is not a new one: it needs no claim. If the
+stored record cannot be read, the write is refused with 0x00. A backup made from a CONFIG_READ
+holds no secrets, so a client that restores one onto an empty display has to ask for the WiFi
+password.
 
 What to tell users: *"Claim a display in a place you trust. If somebody may have recorded the
 claim, change the WiFi password."*

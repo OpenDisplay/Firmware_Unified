@@ -760,6 +760,12 @@ static unsigned stored_password_len(unsigned i)
     }
     return n;
 }
+static bool stored_name_is(const char *name)
+{
+    const struct WifiConfig *w = (const struct WifiConfig *)stored_body(0x26u, 0u);
+
+    return w != NULL && memcmp(w->ssid, name, 32u) == 0;
+}
 /* Which first bytes of the stored keys are what: eik, net_a, adv as three hex digits. */
 static unsigned stored_keys(unsigned i)
 {
@@ -885,14 +891,18 @@ static void test_kept_password(void)
     CHECK(save_packets(pk, pkt26_net(pk, "Net2", 3u, 0u)) == OD_CFG_POLICY_OK);
     CHECK(stored_password_len(0u) == 0u);
 
-    CASE("a name of 32 bytes that a host cut to 31 is the same network");
+    CASE("a name of 32 bytes that a host cut to 31 is the same network, and is whole again");
     CHECK(save_packets(pk, pkt26_net(pk, name32, 3u, 9u)) == OD_CFG_POLICY_OK);
     n = pkt26_net(pk, name32, 3u, 0u);
     pk[2u + 31u] = 0u;
     CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
-    CHECK(stored_password_len(0u) == 9u);
+    CHECK(stored_password_len(0u) == 9u && stored_name_is(name32));
+    n = pkt26_net(pk, name32, 3u, 9u);
+    pk[2u + 31u] = 0u;
+    CHECK(save_packets(pk, n) == OD_CFG_POLICY_OK);
+    CHECK(!stored_name_is(name32));   /* with a password it counts as it is written */
     CHECK(save_packets(pk, pkt26_net(pk, name32, 3u, 0u)) == OD_CFG_POLICY_OK);
-    CHECK(stored_password_len(0u) == 9u);
+    CHECK(stored_password_len(0u) == 9u && stored_name_is(name32));
 
     CASE("another name is not, also when only its last byte differs");
     n = pkt26_net(pk, name32, 3u, 0u);
