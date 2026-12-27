@@ -22,6 +22,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_sd_esp.h"
+#include "od_sec2.h"
 #include "od_sleep_hold.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
@@ -65,6 +66,7 @@ bool xfer_active, display_active, glass_known;
 unsigned rail_offs, panel_sessions, native_sleeps;
 uint8_t rail_off_pin;
 bool config_clear_fails;
+enum od_sec2_state claim_state = OD_SEC2_UNCLAIMED;
 unsigned config_clear_calls;
 unsigned config_save_calls;
 uint8_t saved_config[OD_CONFIG_MAX_SIZE];
@@ -1175,9 +1177,14 @@ void config_clear()
     setup(sticky_sd);
     const auto old_pin = globalConfig.system_config.pwr_pin;
     pwrmgmState = kWarm;
+    globalConfig.security_loaded = true;
+    globalConfig.security.flags = OD_SECURITY_FLAG_RESET_PIN_ENABLED | OD_SECURITY_FLAG_RESET_PIN_PULLUP;
+    globalConfig.security.reset_pin = 14;
+    const auto security = globalConfig.security;
     config_clear_fails = true;
     CHECK(!clearStoredConfig());
     CHECK(config_clear_calls == 1u && rail_offs == 0u && pwrmgmState == kWarm);
+    CHECK(globalConfig.security_loaded && globalConfig.security.flags == security.flags);
     CHECK(globalConfig.loaded && globalConfig.display_count == 1u);
     CHECK(globalConfig.system_config.pwr_pin == old_pin);
 
@@ -1186,6 +1193,20 @@ void config_clear()
     CHECK(config_clear_calls == 2u && rail_offs == 1u && pwrmgmState == kOff);
     CHECK(rail_off_pin == old_pin);
     CHECK(!globalConfig.loaded && globalConfig.display_count == 0u);
+    CHECK(!globalConfig.security_loaded && !globalConfig.security.flags);
+
+    // A claimed owner can send two clears in one RX drain, before the policy reload.
+    setup(sticky_sd);
+    claim_state = OD_SEC2_CLAIMED;
+    globalConfig.security = security;
+    globalConfig.security_loaded = true;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(clearStoredConfig());
+        CHECK(!globalConfig.loaded && globalConfig.display_count == 0u);
+        CHECK(globalConfig.security_loaded && globalConfig.security.flags == security.flags);
+        CHECK(globalConfig.security.reset_pin == security.reset_pin);
+    }
+    CHECK(config_reads == 0u);
 }
 
 void detect()
@@ -2186,10 +2207,13 @@ void od_config_store_set_save_error(uint8_t error)
     config_save_error = error;
 }
 
+enum od_sec2_state od_sec2_state(void) { return claim_state; }
+
 enum od_config_store_result od_cfg_policy_clear_store(void)
 {
     ++config_clear_calls;
-    CHECK(pwrmgmState == kWarm && rail_offs == 0u);
+    if (claim_state == OD_SEC2_CLAIMED) configChangedBySecurityPolicy();
+    else CHECK(pwrmgmState == kWarm && rail_offs == 0u);
     return config_clear_fails ? OD_CONFIG_STORE_IO : OD_CONFIG_STORE_OK;
 }
 int od_cfg_index_build(void) { return 0; }
