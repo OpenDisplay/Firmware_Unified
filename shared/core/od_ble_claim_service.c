@@ -2,6 +2,7 @@
 #include "od_ble_claim_storage.h"
 #include "od_claim_app.h"
 #include "od_ble_claim_epd.h"
+#include "od_cfg_policy.h"
 #include "od_config_store.h"
 #include "od_config_asm.h"
 #include "od_xfer.h"
@@ -67,6 +68,8 @@ struct od_bc_decision od_bc_admission(struct od_bc_service *s, struct od_bc_snap
             od_claim_app_teardown_pending() || od_xfer_active() ||
             !body.p || body.n < 128 || !workspace();
         if (!snapshot.busy) od_claim_app_panel_snapshot(&snapshot);
+        if (snapshot.drawable && !snapshot.busy && !od_cfg_policy_claim_fits())
+            snapshot.drawable = false;
     }
     return od_bc_eligibility(c, snapshot, od_claim_app_now_ms());
 }
@@ -306,17 +309,12 @@ void od_bc_pump(struct od_bc_service *s)
 
 static bool refuse_start(const od_reply_t *rp, const uint8_t *frame, uint16_t len)
 {
-#if OD_CAP_RXQ
-    return od_hal_radio_send(rp->origin, rp->tag, frame, len) != OD_RADIO_RETRY;
-#else
-    /* With no RX queue the input cannot be replayed after a busy send.
-     * Queue only the immediate refusal, never a proof or timed READY. */
+    /* Keep refusals behind discovery replies awaiting a radio retry. */
     od_tx_reservation_t r;
     if (od_txq_reserve(1, &r) != OD_TXQ_OK) return false;
     od_txq_status_t status = od_reply_plain(&r, rp, frame, len);
     od_txq_release(&r);
     return status == OD_TXQ_OK;
-#endif
 }
 
 static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
@@ -380,9 +378,20 @@ bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
         ++c->recheck_id;
         s->checked_instance = source.instance;
     }
-    if (cmd == CMD_SEC_STATUS) return false;
+    if (cmd == CMD_SEC_STATUS || cmd == CMD_FIRMWARE_VERSION ||
+        cmd == CMD_READ_IDENT || cmd == CMD_READ_MSD) return false;
     if (cmd != CMD_BLE_CLAIM_V2) {
         if (!c->active) return c->writer || c->unresolved || od_sec2_boot_uncertain();
+        if (cmd == CMD_SEC_AUTH && q->phase == OD_BC_CLEANUP && snapshot.claimed &&
+            !snapshot.recovering && !c->writer && !c->unresolved) return false;
+        if (!snapshot.claimed && !snapshot.locked &&
+            (cmd == CMD_DIRECT_WRITE_START || cmd == CMD_PARTIAL_WRITE_START ||
+             cmd == CMD_PIPE_WRITE_START || (OD_CAP_DRIVE_WRITE && cmd == CMD_DRIVE_WRITE_START))) {
+            const uint8_t refused[] = {RESP_NACK, (uint8_t)cmd, OD_GATE_CLAIM_MODE};
+            *outcome = refuse_start(rp, refused, sizeof refused) ?
+                OD_FRAME_HANDLER_NACK : OD_FRAME_DEFERRED;
+            return true;
+        }
         if (owner && q->handed && cmd != CMD_SEC_AUTH) return false;
         return !owner || cmd != CMD_SEC_AUTH || q->phase != OD_BC_INSTALLING || q->accepted;
     }

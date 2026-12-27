@@ -212,7 +212,7 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
-unsigned sdPolls, inventoryPolls, claimFrames;
+unsigned sdPolls, inventoryPolls, claimFrames, historyTicks;
 
 void testAdvertiseBeforeDraw()
 {
@@ -237,7 +237,9 @@ void testClaimDeadline()
     sdPolls = inventoryPolls = 0;
     od_claim_app_reserve(&claim);
 
+    historyTicks = 0;
     loop();
+    CHECK(historyTicks == 1);
     CHECK(!sdPolls && !inventoryPolls);
     od_claim_app_reserve(nullptr);
     loop();
@@ -516,7 +518,7 @@ void od_watchdog_app_boot() {}
 void od_watchdog_app_arm() {}
 void od_watchdog_app_service() {}
 bool od_claim_mode_active() { return false; }
-void od_claim_mode_tick() {}
+void od_claim_mode_tick() { ++historyTicks; }
 bool od_claim_mode_before_sleep() { return true; }
 bool od_claim_mode_before_reboot() { return bootCountDisarmed = true; }
 bool od_sec2_restart_due() { return restartDue; }

@@ -966,7 +966,7 @@ add_executable(od_silabs_secret_sleep_test silabs_app_sleep_test.c
 target_include_directories(od_silabs_secret_sleep_test PRIVATE
     fake_silabs ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_silabs_secret_sleep_test PRIVATE
-    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1)
+    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1 OD_EPD_WITH_ASYNC=1)
 target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
 add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
@@ -1503,23 +1503,29 @@ add_test(NAME silabs_secret_claim COMMAND od_silabs_secret_claim_test)
 
 add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_core.c
+    ../../shared/core/od_factory_reset.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 od_ble_claim_profile(od_sec2_test)
-target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1)
+target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1)
 target_link_options(od_sec2_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
+add_executable(od_sec2_boolean_test sec2_test.c od_log_test_stub.c ../../shared/core/od_sec2.c)
+target_link_libraries(od_sec2_boolean_test od_session_fake_dispatch)
+add_test(NAME sec2_boolean COMMAND od_sec2_boolean_test)
+
 # Explicit opt-out retains SEC2 login and storage recovery.
 add_executable(od_sec2_recovery_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_core.c
+    ../../shared/core/od_factory_reset.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_recovery_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 set(OD_CAP_BLE_CLAIM_V2 OFF)
 od_ble_claim_profile(od_sec2_recovery_test)
 unset(OD_CAP_BLE_CLAIM_V2)
-target_compile_definitions(od_sec2_recovery_test PRIVATE OD_TEST_EXPECT_CLAIM=0)
+target_compile_definitions(od_sec2_recovery_test PRIVATE OD_TEST_EXPECT_CLAIM=0 OD_CAP_READ_IDENT=1)
 target_link_libraries(od_sec2_recovery_test od_session_fake_dispatch)
 add_test(NAME sec2_recovery COMMAND od_sec2_recovery_test)
 
@@ -1542,6 +1548,7 @@ target_compile_definitions(od_shared_slideshow_fixture PUBLIC
     OD_STORE_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1 OD_STORE_REGISTRY=1)
 add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
     ../../shared/core/od_core.c
+    ../../shared/core/od_factory_reset.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
 target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
@@ -1563,13 +1570,16 @@ add_custom_command(
             ${CMAKE_CURRENT_LIST_DIR}/fixtures/sec2_vectors.json ${OD_SEC2_VEC_INC}
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/gen_sec2_vectors.py ${CMAKE_CURRENT_LIST_DIR}/fixtures/sec2_vectors.json
     VERBATIM)
-add_executable(od_cfg_policy_test cfg_policy_test.c od_log_test_stub.c ${OD_SEC2_VEC_INC})
-target_sources(od_cfg_policy_test PRIVATE ../../shared/core/od_cfg_policy.c
-    ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
-target_compile_definitions(od_cfg_policy_test PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
-target_include_directories(od_cfg_policy_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(od_cfg_policy_test od_session_fake)
-add_test(NAME cfg_policy COMMAND od_cfg_policy_test)
+foreach(suffix IN ITEMS "" "_silabs")
+    set(target od_cfg_policy${suffix}_test)
+    add_executable(${target} cfg_policy_test.c od_log_test_stub.c ${OD_SEC2_VEC_INC})
+    target_sources(${target} PRIVATE ../../shared/core/od_cfg_policy.c
+        ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(${target} od_session_fake${suffix})
+    add_test(NAME cfg_policy${suffix} COMMAND ${target})
+endforeach()
 
 # cfg_policy_core: the same policy compiled with OD_SEC2=0 (a "Core" build, Q14).
 add_executable(od_cfg_policy_core_test cfg_policy_core_test.c od_log_test_stub.c
@@ -2252,7 +2262,8 @@ target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fda
 target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
 
-add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c boot_key_stub.c
+add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c
+    ../../shared/core/od_boot_key.c
     ../../shared/core/od_boot_payload.c ../../third_party/qrcode/qrcode.c
     ../../shared/core/od_config_tlv.c
     ../../shared/core/od_boot_screen.c ../../shared/core/od_color.c ../../shared/core/od_config_store.c
@@ -2268,6 +2279,7 @@ target_compile_options(od_tlsr_claim_panel_test PRIVATE -ffunction-sections -fda
     -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/panel_sdk.h)
 target_link_options(od_tlsr_claim_panel_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_claim_panel COMMAND od_tlsr_claim_panel_test)
+add_test(NAME tlsr_clear_on_boot COMMAND od_tlsr_claim_panel_test clear_on_boot)
 
 add_library(od_fake_tlsr_flash STATIC fake_tlsr/fake_tlsr_flash.c)
 target_include_directories(od_fake_tlsr_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr ${OD_TLSR_SRC})
@@ -2935,6 +2947,7 @@ add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
     ../../targets/esp32-idf/src/main.cpp ../../targets/esp32-idf/src/device_control.cpp
     ../../targets/esp32-idf/src/buzzer_control.cpp ../../targets/esp32-idf/src/boot_screen.cpp
     ../../shared/core/od_ble_claim_service.c ${OD_BLE_CLAIM_SOURCE}
+    ../../shared/core/od_txq.c ../../shared/core/od_reply.c
     ../../shared/core/od_led.c ../../shared/core/od_buzzer.c od_log_test_stub.c)
 target_include_directories(od_esp32_claim_indicators_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble

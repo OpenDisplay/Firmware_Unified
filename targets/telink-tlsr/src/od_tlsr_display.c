@@ -44,7 +44,9 @@
 #define PIN_SETTLE_MS  100u
 
 #define INFLATE_CHUNK 256u
+#define UPLOAD_IDLE_MS 120000u
 
+static uint32_t s_upload_progress;
 static uint8_t s_dc = PIN_UNUSED;
 static uint8_t s_cs = PIN_UNUSED;
 static uint8_t s_rst = PIN_UNUSED;
@@ -588,15 +590,12 @@ static bool boot_apply(void)
     if (d == NULL) {
         return false;
     }
-    if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
-        s_boot_applied = true;
-        return true;
-    }
     /* Once a boot-screen render has ended in a reset, none at boot until the next power-on: a
      * render that resets the chip would otherwise do so on every boot, before the radio or the
      * power-cycle count can reach it. The key-state redraw still runs: a host asked for it,
      * and if it resets the next boot skips the screen as before. */
-    if (od_tlsr_hal_render_died() && !s_key_redraw) {
+    if (!s_key_redraw && ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u ||
+                          od_tlsr_hal_render_died())) {
         s_boot_applied = true;
         return true;
     }
@@ -850,6 +849,12 @@ bool od_tlsr_display_idle(void)
            !s_spi_raw_open && !od_display_active();
 }
 
+bool od_tlsr_upload_stalled(void)
+{
+    /* Dispatch can write the panel after the BLE loop sampled its clock. */
+    return od_xfer_active() && (uint32_t)(od_hal_uptime_ms() - s_upload_progress) >= UPLOAD_IDLE_MS;
+}
+
 void od_tlsr_display_service(void)
 {
     if (!s_boot_pending || s_spi_raw_open || od_txq_depth() != 0u || od_xfer_active() ||
@@ -898,6 +903,7 @@ bool od_xfer_app_begin_full(const od_color_geometry_t *geometry)
         return false;
     }
     rc = od_display_begin_full(geometry);
+    s_upload_progress = od_hal_uptime_ms();
     if (rc == OD_DISPLAY_PANEL_BUSY) {
         od_xfer_app_note_start_error(OD_ERR_PANEL_BUSY);
     }
@@ -910,6 +916,7 @@ uint32_t od_xfer_app_write(uint32_t stream_offset, od_span_t data)
         return 0u;
     }
     wd_clear();
+    s_upload_progress = od_hal_uptime_ms();
     return od_display_write(stream_offset, data.p, data.n) ? (uint32_t)data.n : 0u;
 }
 
