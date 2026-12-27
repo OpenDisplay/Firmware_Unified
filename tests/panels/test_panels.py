@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import hashlib
 import struct
@@ -51,7 +52,7 @@ KNOWN_BLOCKERS = {"SEQ_MAX", "MAX_STEPS", "LUT_MAX", "LUT_AFTER_IMAGE", "LUT_SLO
                   "REPLAY_REFUSED"}
 CLASSES = PRESETS["target_classes"]
 KNOWN_ESCAPES = {"SET_PIN", "CS_SELECT"}
-DIFFS = {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"}
+DIFFS = set(re.findall(r"^- \*\*(D\d+) ", (P.PANELS / "README.md").read_text(), re.M))
 
 
 class TestCandidateEscapes(unittest.TestCase):
@@ -252,6 +253,14 @@ class Layout(unittest.TestCase):
                     self.assertEqual([steps[n - 1][1] for n in images], planes)
                     row = {s[1]: s[2][:2] for s in steps[:images[0]] if s[0] == "cmd"}
                     self.assertEqual(row[0x4F], row[0x45])
+
+    def test_full_of_0x003b_sets_the_booster_before_power_on(self):
+        """The maker's 0x06 setting, which the controller keeps for the whole picture."""
+        for cls, v in PRESETS["panels"]["0x003B"]["targets"].items():
+            with self.subTest(cls=cls):
+                full = next(P.walk_seq(P.mode_seq(b)[0]) for _, i, b in packets(v)
+                            if i == P.PKT_MODE and b[2:14].rstrip(b"\0") == b"full")
+                self.assertIn(("cmd", 0x06, bytes.fromhex("17172817")), full[:full.index(("cmd", 0x04, b""))])
 
     def check_view(self, e: dict, caps: dict):
         if True:
