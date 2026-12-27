@@ -142,6 +142,11 @@ class TestGenerated(unittest.TestCase):
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
 
+    def test_ep42yr_claim_warning(self):
+        display = next(d for d in Fixture.load().out["displays"] if d["id"] == "ep42yr-400x300")
+        self.assertIn("BLE claiming unavailable", display["name"])
+        self.assertIn("60-second", display["notes"])
+
     def test_bg22_display_offers(self):
         offers = {b["id"]: b["displays_3x"] for b in Fixture.load().out["boards"]}
         for bid in ("m3-pro-silabs", "m3-core-silabs"):
