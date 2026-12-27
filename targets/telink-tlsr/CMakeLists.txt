@@ -189,6 +189,7 @@ if(OD_CAP_BLE_CLAIM_V2)
   set_source_files_properties(${OD_SHARED_SOURCES_APP_BOOT}
       "${OD_SHARED_DIR}/core/od_cfg_policy.c"
       "${OD_SHARED_DIR}/core/od_claim_mode.c" "${OD_SHARED_DIR}/core/od_factory_reset.c"
+      "${OD_SHARED_DIR}/core/od_dispatch.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   set_source_files_properties("${OD_SHARED_DIR}/core/od_pipe.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
