@@ -88,6 +88,9 @@ static void pump_claim(unsigned n)
     while (n--) od_sec2_pump();
 }
 
+#if OD_CAP_DRIVE_WRITE
+HOOK(od_cmd_app_drive_write_start, CMD_DRIVE_WRITE_START)
+#endif
 #if OD_CAP_READ_IDENT
 HOOK(od_cmd_app_read_ident, CMD_READ_IDENT)
 #endif

@@ -49,10 +49,15 @@ static void test_claim_service(void)
     CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
     (void)od_txq_process();
     CHECK(g_sent_n == 2 && g_sent[1].data[18] == OD_BLE_CLAIM_REASON_ELIGIBLE);
-    CHECK(od_dispatch_frame(&LAN, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
-    request(v->start);
-    CHECK(!reservation && g_sent_n == 1 && g_sent[0].data[4] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
+    g_radio_budget = 0;
     (void)od_txq_process();
+    g_radio_budget = 1000;
+    request(v->start);
+    CHECK(!reservation && !g_sent_n);
+    (void)od_txq_process();
+    CHECK(g_sent_n == 2 && g_sent[0].data[1] == CMD_SEC_STATUS &&
+          g_sent[1].data[4] == OD_BLE_CLAIM_REASON_BUSY);
     begin_claim(0);
     storage_time += v->remaining_ms;
     pump_claim(3);

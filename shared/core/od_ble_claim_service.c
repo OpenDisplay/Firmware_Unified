@@ -306,17 +306,12 @@ void od_bc_pump(struct od_bc_service *s)
 
 static bool refuse_start(const od_reply_t *rp, const uint8_t *frame, uint16_t len)
 {
-#if OD_CAP_RXQ
-    return od_hal_radio_send(rp->origin, rp->tag, frame, len) != OD_RADIO_RETRY;
-#else
-    /* With no RX queue the input cannot be replayed after a busy send.
-     * Queue only the immediate refusal, never a proof or timed READY. */
+    /* Keep refusals behind discovery replies awaiting a radio retry. */
     od_tx_reservation_t r;
     if (od_txq_reserve(1, &r) != OD_TXQ_OK) return false;
     od_txq_status_t status = od_reply_plain(&r, rp, frame, len);
     od_txq_release(&r);
     return status == OD_TXQ_OK;
-#endif
 }
 
 static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
@@ -386,8 +381,10 @@ bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
         if (!c->active) return c->writer || c->unresolved || od_sec2_boot_uncertain();
         if (cmd == CMD_SEC_AUTH && q->phase == OD_BC_CLEANUP && snapshot.claimed &&
             !snapshot.recovering && !c->writer && !c->unresolved) return false;
-        if (cmd == CMD_DIRECT_WRITE_START && !snapshot.claimed && !snapshot.locked) {
-            const uint8_t refused[] = {RESP_NACK, CMD_DIRECT_WRITE_START, OD_GATE_CLAIM_MODE};
+        if (!snapshot.claimed && !snapshot.locked &&
+            (cmd == CMD_DIRECT_WRITE_START || cmd == CMD_PARTIAL_WRITE_START ||
+             cmd == CMD_PIPE_WRITE_START || (OD_CAP_DRIVE_WRITE && cmd == CMD_DRIVE_WRITE_START))) {
+            const uint8_t refused[] = {RESP_NACK, (uint8_t)cmd, OD_GATE_CLAIM_MODE};
             *outcome = refuse_start(rp, refused, sizeof refused) ?
                 OD_FRAME_HANDLER_NACK : OD_FRAME_DEFERRED;
             return true;

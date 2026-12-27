@@ -117,10 +117,14 @@ static void test_claim_dispatch(void)
     pump_claim(4);
     expect_value(v->ready);
     CASE("upload during code entry is refused without consuming the challenge");
-    const uint8_t start[] = {0, CMD_DIRECT_WRITE_START};
-    const uint8_t refused[] = {RESP_NACK, CMD_DIRECT_WRITE_START, OD_GATE_CLAIM_MODE};
-    CHECK(send(&BLE, start, sizeof start) == 1 && plain_is(refused, sizeof refused));
-    CHECK(!g_hook_calls);
+    const uint8_t starts[] = {CMD_DIRECT_WRITE_START, CMD_PARTIAL_WRITE_START,
+                              CMD_PIPE_WRITE_START, CMD_DRIVE_WRITE_START};
+    for (unsigned i = 0; i < sizeof starts; ++i) {
+        const uint8_t start[] = {0, starts[i]};
+        const uint8_t refused[] = {RESP_NACK, starts[i], OD_GATE_CLAIM_MODE};
+        CHECK(send(&BLE, start, sizeof start) == 1 && plain_is(refused, sizeof refused));
+        CHECK(!g_hook_calls);
+    }
     request(v->submit);
     pump_claim(2);
     expect_value(v->proof);
