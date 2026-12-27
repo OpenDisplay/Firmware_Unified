@@ -23,7 +23,7 @@ static int (*host)(u32, u8 *, int);
 static u8 state, opcode, reply[244], status;
 static u16 reply_len, power;
 static unsigned closes, dispatched, notifications, resets, cancels, ota_resets;
-static bool revoke, keep_pumping;
+static bool revoke, keep_pumping, stalled;
 static uint32_t now = 1000;
 enum { VALUE = 14, CCC = 15 };
 
@@ -232,6 +232,10 @@ int main(void)
     CHECK(od_txq_depth() == 0 && resets == before + 2 && !od_sec2_session_live(&next));
     status = BLE_SUCCESS;
     CHECK(!closes);
+    const unsigned cancelled = cancels;
+    stalled = true;
+    od_tlsr_ble_loop(now);
+    CHECK(cancels == cancelled + 1 && resets == before + 3 && !closes);
     att[CCC].value[0] = 0;
     write_value(hello, sizeof hello);
     od_tlsr_ble_loop(now);
@@ -263,7 +267,8 @@ uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_
     return 0;
 }
 void od_nfc_reset(void) {}
-void od_xfer_reset(void) { ++cancels; }
+bool od_tlsr_upload_stalled(void) { return stalled; }
+void od_xfer_reset(void) { ++cancels; stalled = false; }
 bool od_cmd_mutates_config(uint16_t cmd) { (void)cmd; return false; }
 #define UNUSED_HOOK(fn) od_cmd_result_t fn(const od_cmd_ctx_t *ctx, od_span_t body) \
     { (void)ctx; (void)body; abort(); }

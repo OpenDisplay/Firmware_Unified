@@ -44,12 +44,6 @@ uint16_t od_tlsr_battery_mv(void) { return 3000; }
 float od_tlsr_chip_temperature_c(void) { return 25; }
 uint16_t od_txq_depth(void) { return 0; }
 bool od_xfer_active(void) { return uploading; }
-void od_xfer_reset(void)
-{
-    CHECK(uploading);
-    uploading = false;
-    od_xfer_app_abort(OD_XFER_ABORT_RESET);
-}
 void od_xfer_app_note_start_error(uint8_t err) { (void)err; CHECK(false); }
 void od_tlsr_hal_render_mark(bool on) { CHECK(marked != on); marked = on; }
 void sleep_us(uint32_t us) { now += us / 1000; }
@@ -282,17 +276,17 @@ int main(void)
         CHECK(od_xfer_app_begin_full(&g));
         uploading = true;
         now += 119999;
-        service();
-        CHECK(uploading && rail);
+        CHECK(!od_tlsr_upload_stalled() && rail);
         if (progress) {
             CHECK(od_xfer_app_write(0, od_span_make(record, 1)) == 1);
             now += 119999;
-            service();
-            CHECK(uploading && rail);
+            CHECK(!od_tlsr_upload_stalled() && rail);
         }
         ++now;
-        service();
-        CHECK(!uploading && !rail && od_tlsr_display_idle());
+        CHECK(od_tlsr_upload_stalled());
+        od_xfer_app_abort(OD_XFER_ABORT_RESET);
+        uploading = false;
+        CHECK(!od_tlsr_upload_stalled() && !rail && od_tlsr_display_idle());
     }
 
     CASE("the panel gets no power while the count cannot be cleared");

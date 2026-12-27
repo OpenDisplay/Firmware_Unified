@@ -852,15 +852,15 @@ bool od_tlsr_display_idle(void)
            !s_spi_raw_open && !od_display_active();
 }
 
+bool od_tlsr_upload_stalled(void)
+{
+    /* Dispatch can write the panel after the BLE loop sampled its clock. */
+    return od_xfer_active() && (uint32_t)(od_hal_uptime_ms() - s_upload_progress) >= UPLOAD_IDLE_MS;
+}
+
 void od_tlsr_display_service(void)
 {
-    if (od_xfer_active()) {
-        if ((uint32_t)(od_hal_uptime_ms() - s_upload_progress) >= UPLOAD_IDLE_MS) {
-            od_xfer_reset();
-        }
-        return;
-    }
-    if (!s_boot_pending || s_spi_raw_open || od_txq_depth() != 0u ||
+    if (!s_boot_pending || s_spi_raw_open || od_txq_depth() != 0u || od_xfer_active() ||
         od_display_active() || od_claim_mode_defer_boot_screen()) {
         return;
     }
