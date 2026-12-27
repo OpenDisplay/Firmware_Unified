@@ -2953,7 +2953,8 @@ target_include_directories(od_esp32_claim_indicators_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
     ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc)
 target_compile_definitions(od_esp32_claim_indicators_test PRIVATE DISABLE_USB_SERIAL
-    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_CAP_ACTION=1 OD_EPD_WITH_ASYNC=1 OD_DISPLAY_SHARED_BOOT_SINK=0)
+    OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_CAP_ACTION=1 OD_EPD_WITH_ASYNC=1 OD_DISPLAY_SHARED_BOOT_SINK=0
+    OD_PURGE_REWRITES_STORAGE=1)
 target_compile_options(od_esp32_claim_indicators_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_claim_indicators_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_claim_indicators COMMAND od_esp32_claim_indicators_test)
