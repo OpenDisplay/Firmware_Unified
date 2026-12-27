@@ -262,3 +262,16 @@ reports:
       solum-el029f5c4c-bwry-168x384 + battery-prim-2p written over BLE; its 0xB1/0xAE equal these
       bytes. full: TOP bar, L/R markers, K/R/Y/W bands, text and a red triangle drawn by
       upload_image (no dither); upright, not mirrored, colours right, no ghosting, BUSY released.
+  - panel: "0x0045"
+    target_class: default
+    framed_sha256: 60403865c8f263c074ab833d1a8cfbd8cea6cc371de5b3d97de4e74af5be008d
+    modes: [full, partial, gray4]
+    board: Seeed reTerminal Sticky (ESP32-S3), SSD1677 panel, OD6C79FC
+    firmware: 3.0.0 (3ad84cc3)
+    date: 2026-12-27
+    reporter: jonasniesner
+    source: 3.97in mono first line and greys PR (this entry)
+    note: >-
+      Settings of the reterminal-sticky preset. full: one-pixel frame on all four edges, text
+      right. partial: a block removed without a trace. gray4: four bars black, dark grey, light
+      grey, white in this order.
