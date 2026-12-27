@@ -186,6 +186,8 @@ if(OD_CAP_BLE_CLAIM_V2)
       "${OD_SHARED_DIR}/core/od_cfg_policy.c"
       "${OD_SHARED_DIR}/core/od_claim_mode.c" "${OD_SHARED_DIR}/core/od_factory_reset.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
+  set_source_files_properties("${OD_SHARED_DIR}/core/od_pipe.c"
+      PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 endif()
 
 add_library(od_tlsr OBJECT ${OD_TLSR_TARGET_SOURCES})

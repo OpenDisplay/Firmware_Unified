@@ -13,6 +13,7 @@
 #include <string.h>
 
 static uint64_t now = UINT32_MAX - 500u;
+static bool uploading;
 static bool writable = true, supply_ok = true;
 static bool reserved, marked, stuck, aux, aux_input, restarts_counted, count_stuck;
 static unsigned writes, clocks, rail, key_reads;
@@ -51,7 +52,7 @@ bool od_sec2_k_dev(uint8_t out[16])
     return true;
 }
 uint16_t od_txq_depth(void) { return 0; }
-bool od_xfer_active(void) { return false; }
+bool od_xfer_active(void) { return uploading; }
 void od_xfer_app_note_start_error(uint8_t err) { (void)err; CHECK(false); }
 void od_tlsr_hal_render_mark(bool on) { CHECK(marked != on); marked = on; }
 void sleep_us(uint32_t us) { now += us / 1000; }
@@ -286,6 +287,26 @@ int main(int argc, char **argv)
     CHECK(!service() && !od_tlsr_display_idle());
     upload();
     CHECK(!restarts_counted && !service() && od_tlsr_display_idle());
+
+    CASE("silence after upload start or the last write releases the panel");
+    od_color_geometry_t g;
+    CHECK(od_color_display_geometry(d, d->color_scheme, &g) == OD_COLOR_OK);
+    for (unsigned progress = 0; progress <= 1; ++progress) {
+        CHECK(od_xfer_app_begin_full(&g));
+        uploading = true;
+        now += 119999;
+        CHECK(!od_tlsr_upload_stalled() && rail);
+        if (progress) {
+            CHECK(od_xfer_app_write(0, od_span_make(record, 1)) == 1);
+            now += 119999;
+            CHECK(!od_tlsr_upload_stalled() && rail);
+        }
+        ++now;
+        CHECK(od_tlsr_upload_stalled());
+        od_xfer_app_abort(OD_XFER_ABORT_RESET);
+        uploading = false;
+        CHECK(!od_tlsr_upload_stalled() && !rail && od_tlsr_display_idle());
+    }
 
     CASE("the panel gets no power while the count cannot be cleared");
     restarts_counted = count_stuck = true;
