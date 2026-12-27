@@ -28,6 +28,7 @@
 #define OD_EVENT_HOLD_MAX_MS  2000u
 #define OD_CONFIG_READ_MAX_MS 1500u
 #define OD_MSD_REFRESH_MS     10000u
+#define OD_BLE_IDLE_TIMEOUT_MS 120000u /* docs/CONNECTION_POLICY.md R4 */
 
 /* ---- GATT table ---- */
 
@@ -128,6 +129,7 @@ static struct {
     bool     connected;
     bool     closed_pending;  /* a link ended; the loop owes it a teardown */
     uint32_t epoch;           /* od_reply_t tag of the current link; 0 = none */
+    uint32_t active_at;       /* when the link was last in use (watch_idle) */
     uint16_t mtu;
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
@@ -235,6 +237,9 @@ static int ota_write_cb(void *p)
     if (n != 0u) {
         s.ota_reply_len = n;
         pm_set(false);
+    } else {
+        /* A step of an update. A status query or a refused write has its reply above. */
+        od_tlsr_ble_stamp_activity();
     }
     return 0;
 }
@@ -287,6 +292,7 @@ static void on_connect(u8 e, u8 *p, int n)
         s.closed_pending = false;
         teardown(true);
     }
+    od_tlsr_ble_stamp_activity();
     s.connected = true;
     s.mtu = 23u;
     if (++s.epoch == 0u) {
@@ -389,6 +395,9 @@ void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
 
     if (rp == NULL || !od_hal_radio_tag_is_live(rp->origin, rp->tag)) {
         return;
+    }
+    if (policy.stamp_activity) {
+        od_tlsr_ble_stamp_activity();
     }
     if (policy.reset_abuse) {
         s.abuse = 0u;
@@ -585,6 +594,23 @@ static void watch_holds(uint32_t now)
     }
 }
 
+void od_tlsr_ble_stamp_activity(void)
+{
+    s.active_at = od_hal_uptime_ms();
+}
+
+/* A central that stays connected and silent keeps every other host out. A claim has a deadline of
+ * its own. active_at may be later than `now`, which is from before drain_rx(): a frame can hold
+ * that for a whole redraw. The SDK refuses while its send queue is full, so every pass asks. */
+static void watch_idle(uint32_t now)
+{
+    if (s_claim_reservation) {
+        s.active_at = now;
+    } else if ((int32_t)(now - s.active_at) >= (int32_t)OD_BLE_IDLE_TIMEOUT_MS) {
+        bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
+    }
+}
+
 void od_tlsr_ota_app_notify(const uint8_t *reply, uint8_t len)
 {
     if (len <= sizeof s.ota_reply) {
@@ -625,6 +651,7 @@ void od_tlsr_ble_loop(uint32_t now)
     drain_rx();
     if (s.connected) {
         watch_holds(now);
+        watch_idle(now);
     }
 
     if (!s.connected && (uint32_t)(now - s_msd_at) >= OD_MSD_REFRESH_MS) {
@@ -672,7 +699,7 @@ bool od_claim_app_reserved(const struct od_bc_controller *controller)
 
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
-    /* No local connection timeout. */
+    /* watch_idle() starts the link's time again until the claim is released. */
     (void)instance;
     (void)released;
 }

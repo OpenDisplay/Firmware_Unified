@@ -3,6 +3,7 @@
 #include "od_config_store.h"
 #include "od_hal_nvs.h"
 #include "od_spi_raw_app.h"
+#include "od_drive_app.h"
 #include "od_tlsr_pins.h"
 #include "od_tlsr_target.h"
 #include <string.h>
@@ -59,6 +60,9 @@ int od_hal_nvs_write(const void *p, uint32_t n)
     size = n;
     return OD_HAL_NVS_OK;
 }
+
+static unsigned stamps;
+void od_tlsr_ble_stamp_activity(void) { CHECK(!rail); ++stamps; }
 
 static void drive_escape(unsigned delay, uint8_t escape, uint8_t ref, uint8_t arg)
 {
@@ -183,6 +187,12 @@ int main(void)
     CHECK(!aux);
     CHECK(done && ok && clocks >= 128 * 48 && !rail && !marked);
     CHECK(od_claim_app_panel_drain(1, OD_BC_CODE, false));
+
+    CASE("the time of a silent host starts again once the panel is off");
+    rail = 1;
+    stamps = 0;
+    od_drive_app_panel_down();
+    CHECK(!rail && stamps == 1);
 
     CASE("cancel before pins settle and drain a stuck BUSY");
     CHECK(od_claim_app_panel_start(2, OD_BC_CLEAR, 0, now + 60000));
