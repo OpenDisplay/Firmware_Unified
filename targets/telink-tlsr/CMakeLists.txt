@@ -177,6 +177,8 @@ target_include_directories(od_shared PRIVATE "${CMAKE_CURRENT_LIST_DIR}/libc/inc
 target_compile_options(od_shared PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wall -Wno-unused-function)
 if(OD_CAP_BLE_CLAIM_V2)
   target_sources(od_shared PRIVATE ${OD_CLAIM_PANEL_SOURCES})
+  set_source_files_properties("${OD_SHARED_DIR}/core/od_ble_claim_service.c"
+      PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   # Raw SPI plus claiming needs the smaller boot renderer, boot history and factory reset.
   # Suppress the TC32 switch helpers there and retain -O2 elsewhere (libc/od_rt.c).
   target_compile_options(od_shared PRIVATE -fno-inline-small-functions)
