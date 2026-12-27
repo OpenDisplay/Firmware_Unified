@@ -595,7 +595,7 @@ class TestDisplaySize(unittest.TestCase):
     # whose area is 27.0 x 27.0 mm.
     INCHES = {"ssd1619-016-bwr": 1.5, "inkplate-10-1200x825": 9.7, "inkplate-5v2-1280x720": 5.2}
     # Has to equal the profile that was tested on glass, which has no size.
-    NO_SIZE = {"solum-r23-01-bwy-168x384"}
+    NO_SIZE = {"solum-r23-01-bwy-168x384", "solum-el029f3wra-bwr-168x384"}
 
     def test_active_area_matches_the_name(self):
         """Hosts show the diagonal of the active area in inches, with one decimal."""

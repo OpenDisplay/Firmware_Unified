@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "minor_version": 1,
+  "packets": [
+    {
+      "id": "1",
+      "name": "system_config",
+      "fields": {
+        "ic_type": "6",
+        "communication_modes": "1",
+        "device_flags": "0",
+        "pwr_pin": "0",
+        "sleep_hold_pins": "0",
+        "sleep_hold_high": "0",
+        "pwr_pin_2": "255",
+        "pwr_pin_3": "255"
+      }
+    },
+    {
+      "id": "2",
+      "name": "manufacturer_data",
+      "fields": {
+        "manufacturer_id": "3",
+        "board_type": "2",
+        "board_revision": "255",
+        "simple_config_driver_index": "0",
+        "simple_config_display_index": "0",
+        "simple_config_power_index": "0",
+        "simple_config_configured_at": "0",
+        "firmware_flags": "0"
+      }
+    },
+    {
+      "id": "4",
+      "name": "power_option",
+      "fields": {
+        "power_mode": "1",
+        "battery_capacity_mah": "0",
+        "sleep_timeout_ms": "0",
+        "tx_power": "0",
+        "sleep_flags": "0",
+        "battery_sense_pin": "255",
+        "battery_sense_enable_pin": "255",
+        "battery_sense_flags": "0",
+        "capacity_estimator": "0",
+        "voltage_scaling_factor": "0",
+        "deep_sleep_current_ua": "0",
+        "deep_sleep_time_seconds": "0",
+        "charge_enable_pin": "255",
+        "charge_state_pin": "255",
+        "charger_flags": "0",
+        "min_wake_time_seconds": "0",
+        "screen_timeout_seconds": "0"
+      }
+    },
+    {
+      "id": "32",
+      "name": "display",
+      "fields": {
+        "instance_number": "0",
+        "display_technology": "1",
+        "panel_ic_type": "28673",
+        "pixel_width": "168",
+        "pixel_height": "384",
+        "active_width_mm": "0",
+        "active_height_mm": "0",
+        "legacy_tag_type": "0",
+        "rotation": "0",
+        "reset_pin": "7",
+        "busy_pin": "8",
+        "dc_pin": "6",
+        "cs_pin": "16",
+        "data_pin": "3",
+        "partial_update_support": "0",
+        "color_scheme": "1",
+        "transmission_modes": "8",
+        "clk_pin": "4",
+        "cs_pin_2": "255",
+        "aux_pin_1": "255",
+        "aux_pin_2": "255",
+        "aux_pin_3": "255",
+        "aux_pin_4": "255",
+        "aux_pin_5": "255",
+        "aux_pin_6": "255",
+        "full_update_mC": "0",
+        "frame_split": "0",
+        "frame_scan": "0",
+        "part_width": "0",
+        "part_stride": "0",
+        "plane_invert": "0",
+        "pixel_pack": "0",
+        "row_order": "0"
+      }
+    },
+    {
+      "id": "33",
+      "name": "led",
+      "fields": {
+        "instance_number": "0",
+        "led_type": "0",
+        "led_1_r": "37",
+        "led_2_g": "38",
+        "led_3_b": "39",
+        "led_4": "255",
+        "led_flags": "7"
+      }
+    },
+    {
+      "id": "36",
+      "name": "data_bus",
+      "fields": {
+        "instance_number": "0",
+        "bus_type": "1",
+        "pin_1": "49",
+        "pin_2": "51",
+        "pin_3": "255",
+        "pin_4": "255",
+        "pin_5": "255",
+        "pin_6": "255",
+        "pin_7": "255",
+        "bus_speed_hz": "100000",
+        "bus_flags": "0",
+        "pullups": "0",
+        "pulldowns": "0"
+      }
+    },
+    {
+      "id": "37",
+      "name": "binary_inputs",
+      "fields": {
+        "instance_number": "0",
+        "input_type": "1",
+        "display_as": "1",
+        "input_pin_1": "17",
+        "input_pin_2": "5",
+        "input_pin_3": "255",
+        "input_pin_4": "255",
+        "input_pin_5": "255",
+        "input_pin_6": "255",
+        "input_pin_7": "255",
+        "input_pin_8": "255",
+        "pins_used": "3",
+        "invert": "3",
+        "pullups": "3",
+        "pulldowns": "0",
+        "button_data_byte_index": "0",
+        "power_off_flags": "0",
+        "power_off_hold_sec": "0"
+      }
+    },
+    {
+      "id": "42",
+      "name": "nfc_config",
+      "fields": {
+        "instance_number": "0",
+        "nfc_ic_type": "1",
+        "bus_instance": "0",
+        "flags": "1",
+        "field_detect_pin": "50",
+        "field_detect_mode": "1",
+        "field_detect_active": "1",
+        "field_detect_debounce_ms": "20",
+        "power_pin": "48",
+        "power_active": "1",
+        "power_on_delay_ms": "40",
+        "power_off_delay_ms": "0",
+        "adv_button_byte_index": "1",
+        "adv_button_button_id": "7"
+      }
+    }
+  ],
+  "length_prefixed_packets": [
+    {
+      "number": 0,
+      "id": "177",
+      "body": "0x000100409c00000001020301050210030000"
+    },
+    {
+      "number": 0,
+      "id": "174",
+      "body": "0x000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003f000112000104017f010002110303440115054500007f01023c0502188003210000024e01034f000001240003024e01034f0000012600030222f7012000010000"
+    }
+  ]
+}
