@@ -1544,6 +1544,11 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
     claim.config_id = od_config_store_generation();
     claim.job = job;
     claim.code = code;
+    if (job == OD_BC_CODE) {
+        // The code must leave the panel: the boot screen is due until OD_BC_RESTORE is drawn.
+        s_boot_applied = false;
+        od_panel_defer_request(&s_boot_defer);
+    }
     displayed_etag_forget();
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     od_claim_app_screen_lock(true);

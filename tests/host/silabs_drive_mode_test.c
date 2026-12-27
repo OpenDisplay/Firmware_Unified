@@ -851,6 +851,15 @@ int main(void)
     claim_draw(15, OD_BC_RESTORE, false);
     opendisplay_display_boot_request();
     CHECK(!od_action_app_display_busy());
+
+    CASE("the boot screen takes the code off the panel when NAME fails");
+    config.displays[0].pixel_width = config.displays[0].pixel_height = 200;
+    claim_draw(16, OD_BC_CODE, false);
+    claim_draw(17, OD_BC_RESTORE, true);
+    CHECK(od_action_app_display_busy());
+    clear_faults();
+    opendisplay_display_boot_apply();
+    CHECK(fx_data_bytes == 200 / 8 * 200 && strstr(fx_trace, "C 20\n"));
     CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
     setups = rail_ups = 0;
 
