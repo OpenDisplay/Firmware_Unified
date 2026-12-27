@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "367a1407b726fd9e1834a023cae89ffe9ad3117a4bcbbd5170f4d86a02df3ccb",
+  "drive_presets_json_sha256": "5c0d91fca52537d2cef6df216d56d6e0fe72a703b4afb9f53a43000952d1b9c9",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84",
+  "panels_yaml_sha256": "43f4b663754824b5ede4391abb7e2650b337cf625c9aa46b4932e518e9e93a8f",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
@@ -7269,7 +7269,7 @@
   {
    "id": "ep42yr-400x300",
    "index": 11,
-   "name": "4.2\" BWRY (400×300) — BLE claiming unavailable",
+   "name": "4.2\" BWRY (400×300)",
    "connector_pins": [
     24
    ],
@@ -7457,8 +7457,7 @@
      "drive_bytes": 2312
     }
    },
-   "no_drive": {},
-   "notes": "Fixed panel delays exceed the 60-second restore budget for BLE claiming. Normal image updates are supported."
+   "no_drive": {}
   },
   {
    "id": "ep426-800x480",

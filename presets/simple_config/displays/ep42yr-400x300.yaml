@@ -1,6 +1,5 @@
 index: 11
-name: "4.2\" BWRY (400×300) — BLE claiming unavailable"
-notes: "Fixed panel delays exceed the 60-second restore budget for BLE claiming. Normal image updates are supported."
+name: "4.2\" BWRY (400×300)"
 connector_pins: [24]
 panel_ic_type_2x: 58
 drive: "0x003A"
