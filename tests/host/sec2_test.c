@@ -565,6 +565,7 @@ static void test_owner_evidence(void)
 #endif
 
 #ifndef SEC2_CTR_SUITE
+#if OD_CAP_BLE_CLAIM
 static bool idle = true, io_failure, state_io, scan_failure, erase_io;
 static enum od_secret_status key_readback;
 static uint16_t state_readback;
@@ -778,6 +779,8 @@ static void legacy_owner(unsigned path, uint16_t floor)
     CHECK(sec2c_auth(&C, &BLE) == 0);
 }
 
+#endif
+
 static unsigned rotate_confirm(uint8_t next[16])
 {
     uint8_t p[17] = { OD_SEC2_KEY_ROTATE }, r[256], ctx[24], kconf[16];
@@ -793,6 +796,40 @@ static unsigned rotate_confirm(uint8_t next[16])
     return send_sealed(CMD_SEC_KEY, p, sizeof p);
 }
 
+#if !OD_CAP_BLE_CLAIM
+static void test_publication(void)
+{
+    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
+    uint8_t next[16];
+    CASE("boolean key reads confirm owners but cannot confirm erasure");
+    for (unsigned i = 0; i < 8; ++i) {
+        const bool unclaim = i & 1, applied = i & 2, delayed = i & 4;
+        setup(true);
+        CHECK(sec2c_auth(&C, &BLE) == 0);
+        g_secret_key_uncertain = applied;
+        g_secret_key_erase_failed = !applied && unclaim;
+        if (!applied && !unclaim) g_secret_fail_after = 0;
+        g_secret_key_read_failed = delayed;
+        unsigned replies = unclaim ? send_sealed(CMD_SEC_KEY, release, sizeof release)
+                                   : rotate_confirm(next);
+        const bool unknown = delayed || (applied && unclaim);
+        CHECK(replies == !unknown);
+        CHECK(od_sec2_boot_uncertain() == unknown);
+        CHECK(od_sec2_session_live(&BLE) == (!applied && !delayed));
+        od_sec2_disconnect();
+        g_secret_key_read_failed = false;
+        g_secret_fail_after = -1;
+        sec2c_init(&C, applied && !unclaim ? next : MASTER, UID);
+        if (applied && unclaim) {
+            CHECK(sec2c_auth(&C, &BLE) != 0);
+            CHECK(od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_LOCKED);
+        } else {
+            CHECK(sec2c_auth(&C, &BLE) == 0);
+            CHECK(!od_sec2_boot_uncertain());
+        }
+    }
+}
+#else
 static void legacy_rotate(uint8_t next[16], bool success)
 {
     uint8_t r[256];
@@ -955,6 +992,22 @@ static void test_key_readback(void)
         g_secret_key_uncertain = g_secret_key_erase_failed = io_failure = false;
         g_secret_fail_after = -1;
         if (!cold_boot) {
+            if (delayed && unclaim) {
+                struct od_sec2_records records = {.key_status = OD_SECRET_MALFORMED,
+                                                   .state_status = OD_SECRET_MISSING};
+                CHECK(!od_sec2_owner_refresh(&records, NULL, false));
+                records.key_status = OD_SECRET_OK; /* wrong magic */
+                CHECK(!od_sec2_owner_refresh(&records, NULL, false));
+                CHECK(od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_LOCKED);
+                if (applied) {
+                    g_secret_fail_after = 0;
+                    struct od_bc_controller retry = {.recheck = true};
+                    od_bc_storage_pump(&retry);
+                    CHECK(od_sec2_boot_uncertain() && od_sec2_state() == OD_SEC2_LOCKED);
+                    CHECK(!od_sec2_os2s_put(0, 1));
+                    g_secret_fail_after = -1;
+                }
+            }
             if (delayed) {
                 struct od_bc_controller c = {.recheck = true};
                 od_bc_storage_pump(&c);
@@ -1478,6 +1531,7 @@ static void test_publication(void)
         scan_failure = false;
     }
 }
+#endif
 
 #endif
 
@@ -2227,7 +2281,9 @@ static void test_busy_and_stall(void)
     tp256_free(k);
 }
 
+#if OD_CAP_BLE_CLAIM
 #include "sec2_ble_claim_test.inc"
+#endif
 
 #if OD_CAP_BLE_CLAIM_V2
 #include "ble_claim_dispatch_test.c"
@@ -2272,7 +2328,9 @@ int main(int argc, char **argv)
     test_slideshow_unclaimed();
 #endif
     test_ident_and_klan();
+#if OD_CAP_BLE_CLAIM
     test_ble_claim();
+#endif
     printf("sec2: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

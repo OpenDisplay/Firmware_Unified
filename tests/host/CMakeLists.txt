@@ -1511,6 +1511,10 @@ target_link_options(od_sec2_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
 
+add_executable(od_sec2_boolean_test sec2_test.c od_log_test_stub.c ../../shared/core/od_sec2.c)
+target_link_libraries(od_sec2_boolean_test od_session_fake_dispatch)
+add_test(NAME sec2_boolean COMMAND od_sec2_boolean_test)
+
 # Explicit opt-out retains SEC2 login and storage recovery.
 add_executable(od_sec2_recovery_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_core.c

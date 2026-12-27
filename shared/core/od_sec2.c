@@ -58,7 +58,7 @@ static struct {
     uint8_t  k_dev[16];
     struct od_sec2_state_rec os2s;
     bool     os2s_valid;
-    bool     pending_rotation;
+    uint8_t  pending_key_cmd;
     uint16_t pending_gen;   /* rotation or non-wrap tombstone awaiting readback */
     uint64_t owner_transaction;
     bool boot_uncertain, repair_state, repair_marker, legacy_pending;
@@ -339,13 +339,18 @@ static bool prepare_wrap(bool release)
  * success or continued use of the old session. */
 static bool key_published(uint16_t gen, const uint8_t *next, bool *uncertain)
 {
-#if OD_CAP_BLE_CLAIM
     uint8_t record[OD_SEC2_OS2K_LEN];
     struct od_sec2_key_rec key;
     bool published = false;
     *uncertain = true;
     if (!writer_idle()) return false;
+#if OD_CAP_BLE_CLAIM
     enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_KEY, record, sizeof record);
+#else
+    /* A boolean read can confirm a key but never an erase. */
+    enum od_secret_status status = od_hal_secret_read(OD_HAL_SECRET_KEY, record, sizeof record)
+                                   ? OD_SECRET_OK : OD_SECRET_UNCERTAIN;
+#endif
     if (status == OD_SECRET_MISSING) {
         published = next == NULL;
         *uncertain = !published && !s.legacy_pending;
@@ -358,13 +363,6 @@ static bool key_published(uint16_t gen, const uint8_t *next, bool *uncertain)
     wipe(&key, sizeof key);
     wipe(record, sizeof record);
     return published;
-#else
-    /* A boolean read cannot confirm an erase. */
-    (void)gen;
-    (void)next;
-    *uncertain = true;
-    return false;
-#endif
 }
 
 /* A surviving pre-wrap owner means release did not complete. Discard
@@ -416,6 +414,7 @@ static struct od_sec2_evidence evaluate(const struct od_sec2_records *records,
 
     if (!completed(records->key_status) || !completed(records->state_status)) return result;
     bool key_valid = records->key_status == OD_SECRET_OK && od_sec2_os2k_decode(records->key, &k);
+    if (s.pending_key_cmd && !key_valid && records->key_status != OD_SECRET_MISSING) return result;
     bool state_valid = read_state(records, &state);
     result.known = true;
     if (apply) {
@@ -551,17 +550,22 @@ bool od_sec2_owner_refresh(const struct od_sec2_records *records,
     const bool claimed = unclaimed && s.state != OD_SEC2_UNCLAIMED;
     if (claimed) invalidate_store_session();
 #endif
-    const bool released = result.known && !s.pending_rotation && s.pending_gen &&
+    const bool released = result.known && s.pending_key_cmd == OD_SEC2_KEY_UNCLAIM && s.pending_gen &&
                           result.state == OD_SEC2_UNCLAIMED && records->key_status == OD_SECRET_MISSING;
     if (released) {
         s.os2s.key_gen = s.pending_gen;
         s.os2s.flags |= OD_SEC2_OS2S_PURGE;
-        (void)write_os2s();
+        if (!write_os2s()) {
+            s.state = OD_SEC2_LOCKED;
+            s.boot_uncertain = true;
+            return false;
+        }
     }
     if (result.known) {
-        if (s.pending_rotation && result.state == OD_SEC2_CLAIMED && s.gen == s.pending_gen)
+        if (s.pending_key_cmd == OD_SEC2_KEY_ROTATE_CONFIRM &&
+            result.state == OD_SEC2_CLAIMED && s.gen == s.pending_gen)
             redraw_rotated_key();
-        s.pending_rotation = false;
+        s.pending_key_cmd = 0;
         s.pending_gen = 0;
         s.repair_marker = result.state == OD_SEC2_CLAIMED;
     }
@@ -681,7 +685,7 @@ bool od_sec2_owner_read(struct od_sec2_records *records)
     records->state_status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, records->state, sizeof records->state);
 #else
     records->key_status = od_hal_secret_read(OD_HAL_SECRET_KEY, records->key, sizeof records->key)
-                          ? OD_SECRET_OK : OD_SECRET_MISSING;
+                          ? OD_SECRET_OK : (s.pending_key_cmd ? OD_SECRET_UNCERTAIN : OD_SECRET_MISSING);
     records->state_status = od_hal_secret_read(OD_HAL_SECRET_STATE, records->state, sizeof records->state)
                             ? OD_SECRET_OK : OD_SECRET_MISSING;
 #endif
@@ -1234,6 +1238,15 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
     const uint8_t sub = (body.n >= 1u) ? body.p[0] : 0u;
     uint8_t err;
 
+#if !OD_CAP_BLE_CLAIM
+    /* No claim service pumps storage here. Retry on the next status or auth request. */
+    if (s.boot_uncertain && s.pending_key_cmd) {
+        struct od_sec2_records records;
+        if (od_sec2_owner_read(&records) && records.state_status == OD_SECRET_OK &&
+            od_sec2_owner_refresh(&records, NULL, false)) od_sec2_owner_repair();
+        wipe(&records, sizeof records);
+    }
+#endif
     if (cmd == CMD_AUTHENTICATE) {
         uint8_t f[3];
         f[0] = RESP_ACK;
@@ -1394,7 +1407,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
      * way, use lost-reply recovery so the host retains both candidates. */
     if (!uncertain) (void)od_reply(ctx->r, &ctx->rp, f, n);
     if (uncertain) {
-        s.pending_rotation = sub == OD_SEC2_KEY_ROTATE_CONFIRM;
+        s.pending_key_cmd = sub;
         s.pending_gen = gen;
         od_sec2_force_locked();
         s.boot_uncertain = true;
