@@ -6,6 +6,7 @@
 #include "od_action_app.h"
 #include "od_boot_screen.h"
 #include "od_cfg_index.h"
+#include "od_claim_mode.h"
 #include "od_config.h"
 #include "od_display.h"
 #include "od_display_esp.h"
@@ -17,6 +18,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_sd_esp.h"
+#include "od_sec2_app.h"
 #include "od_sensor_sht40.h"
 #include "od_slideshow.h"
 #include "od_spi_raw_app.h"
@@ -443,6 +445,7 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 
 static bool picture_shown;
 bool displayPictureShown() { return picture_shown; }
+bool od_claim_mode_active() { return false; }
 
 static void check_boot_after_config_write()
 {
@@ -452,6 +455,19 @@ static void check_boot_after_config_write()
     picture_shown = false;
     displayRequestBootAfterConfigWrite();
     CHECK(od_action_app_display_busy());
+
+    // A boot screen that is switched off is drawn for a changed key only.
+    store_config(false);
+    CHECK(od_cfg_index_build() >= 0);
+    globalConfig.displays[0].transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
+    fx_busy_level = 0;
+    fx_bus_clear();
+    od_sec2_app_key_screen_changed();
+    displayBootConfigDriven();
+    CHECK(strstr(fx_trace, "C 24\n") != nullptr);
+    fx_bus_clear();
+    displayBootConfigDriven();
+    CHECK(fx_trace[0] == '\0');
 }
 
 static void check_raw_slideshow(bool expect_busy)
