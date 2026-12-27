@@ -314,6 +314,7 @@ target_sources(app PRIVATE
   ${SRC_DIR}/od_zephyr_time.c
   ${SRC_DIR}/od_hal_log.c
   ${SRC_DIR}/od_hal_nvs.c
+  ${SRC_DIR}/od_settings.c
   ${SRC_DIR}/od_hal_i2c.c
   ${SRC_DIR}/od_sensor_app.c
   ${SRC_DIR}/od_hal_wdt.c

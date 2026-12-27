@@ -11,6 +11,7 @@
 #endif
 #include "opendisplay_config_parser.h"
 #include "opendisplay_config_storage.h"
+#include "od_settings.h"
 #include "opendisplay_cs.h"
 #include "opendisplay_constants.h"
 #include "opendisplay_display.h"
@@ -1137,7 +1138,10 @@ void opendisplay_ble_init(void)
 {
 	int err;
 
-	(void)initConfigStorage();
+	if (!od_settings_init()) {
+		bt_enable_failed_reset();
+		return;
+	}
 #ifdef FACTORY_CLEAR_CONFIG_ON_BOOT
 	/* One-shot clear build (scripts/factory_config_gen.py). */
 	od_log_info("factory clear build: erasing stored config");

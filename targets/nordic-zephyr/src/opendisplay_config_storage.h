@@ -8,12 +8,9 @@
 
 /*
  * The stored record is [magic4][version4][crc4][data_len4][data[len]] = 16 + len
- * bytes, saved as a single Zephyr settings/NVS item. The nRF54L RRAM NVS sector
- * is 4096 B, so the largest storable record is ~sector - 4*ATE = 4064 B. The BLE
- * write paths cap an inbound config at MAX_CONFIG_CHUNKS(20)*CONFIG_CHUNK_SIZE(200)
- * = 4000 B (chunked) or 200 B (single-shot), so any client-writable config fits
- * (16 + 4000 = 4016 B < 4064 B). A blob larger than that is unreachable over BLE
- * and, if ever provisioned, fails cleanly via settings_save_one (see saveConfig).
+ * bytes, saved as a single Zephyr settings/NVS item. A replacement must
+ * fit alongside the live record, security settings and Bluetooth bonds.
+ * A config within the BLE upload limit can still exceed available space.
  */
 
 bool initConfigStorage(void);
