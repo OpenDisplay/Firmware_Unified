@@ -93,7 +93,7 @@ unsigned sessionAborts;
 bool bootScreenSkipped;
 bool claimDecided;
 unsigned tlsReservations;
-bool restartDue;
+bool restartDue, uploadHeld;
 bool bootCountDisarmed;
 unsigned restarts;
 
@@ -323,8 +323,13 @@ void testReleaseRestart()
     loop();
     CHECK(!restarts);
     epdRefreshInProgress = false;
+    uploadHeld = true;
+    loop();
+    CHECK(!restarts);
+    uploadHeld = false;
     loop();
     CHECK(restarts == 1u);
+    CHECK(!linkClaim({OWNER_BLE, 7u, linkNextEpoch()}));   // a host that connects just now would be cut off
 }
 
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
@@ -601,7 +606,7 @@ void processLedFlash() {}
 void ledActionStop() {}
 void buzzerService() {}
 void buzzerStopPlayback() {}
-bool od_smp_upload_held() { return false; }
+bool od_smp_upload_held() { return uploadHeld; }
 bool od_ble_service_advertising(bool allowed)
 {
     CHECK(allowed == !epdRefreshInProgress);
