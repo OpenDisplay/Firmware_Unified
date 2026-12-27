@@ -465,6 +465,27 @@ target_include_directories(od_silabs_i2c_trace_test PRIVATE
 target_link_libraries(od_silabs_i2c_trace_test od_shared_silabs)
 add_test(NAME silabs_i2c_trace COMMAND od_silabs_i2c_trace_test)
 
+# silabs_nfc: the BG22 function that writes an NFC record, over a model of the chip's memory. Compile
+# it without pulling the Bluetooth stack into the host build.
+set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+file(READ ${silabs_ble} silabs_ble_source)
+string(REGEX MATCH "\nstatic uint8_t s_od_nfc_write_blocks[^\n]*\n" silabs_nfc "${silabs_ble_source}")
+foreach(function IN ITEMS od_nfc_type3_paged_block_read16 od_nfc_type3_paged_block_write16
+                          od_nfc_tnb132m_prime_type3 od_nfc_write_record_raw)
+    string(REGEX MATCH "\nstatic [a-z]+ ${function}[(][^{;]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        silabs_body "${silabs_ble_source}")
+    if(NOT silabs_nfc OR NOT silabs_body)
+        message(FATAL_ERROR "silabs_nfc could not extract ${function}() from ${silabs_ble}")
+    endif()
+    string(APPEND silabs_nfc "${silabs_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_nfc.inc CONTENT "${silabs_nfc}")
+add_executable(od_silabs_nfc_test silabs_nfc_test.c fake_silabs/em_gpio.c)
+target_include_directories(od_silabs_nfc_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_nfc COMMAND od_silabs_nfc_test)
+
 # nordic_i2c_trace: the PREREQUISITE the plan gained after step 4's review. An adapter that hands
 # pins to an engine can transpose SCL and SDA, and that compiles, links and passes everything else
 # here -- it is exactly what shipped in b5bdffe. The trace is labelled by pin CONFIG BYTE, the two
@@ -1669,6 +1690,15 @@ add_executable(od_watchdog_test watchdog_test.c)
 target_link_libraries(od_watchdog_test od_shared)
 add_test(NAME watchdog COMMAND od_watchdog_test)
 
+# nordic_crash: a crash restarts a Nordic display and counts as a strike, through the target's own
+# reset code and the shared watchdog policy.
+add_executable(od_nordic_crash_test nordic_crash_test.c
+    ../../targets/nordic-zephyr/src/od_hal_wdt.c)
+target_include_directories(od_nordic_crash_test PRIVATE
+    fake_nordic_wdt ../../targets/nordic-zephyr/src)
+target_link_libraries(od_nordic_crash_test od_shared)
+add_test(NAME nordic_crash COMMAND od_nordic_crash_test)
+
 # --------------------------------------------------------------------------------------------
 # TARGET HAL suites. These compile PRODUCTION target sources against fake vendor APIs, which is
 # the point: the defects they cover are lifecycle defects -- which key id is destroyed, whether a
@@ -1743,6 +1773,30 @@ target_include_directories(od_nordic_sec2_app_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
 target_link_libraries(od_nordic_sec2_app_test od_shared)
 add_test(NAME nordic_sec2_app COMMAND od_nordic_sec2_app_test)
+
+# nordic_idle_link: a silent host loses the link after two minutes. Compile what opendisplay_ble.c
+# does with the link without pulling the Bluetooth stack into the host build.
+string(REGEX MATCH "#define OD_BLE_IDLE_TIMEOUT_MS[^\n]*\n" nordic_idle_link "${nordic_ble_source}")
+foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close smp_guard
+                          connected disconnected idle_link_service opendisplay_ble_process
+                          od_claim_app_rebase)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        nordic_body "${nordic_ble_source}")
+    if(NOT nordic_body)
+        message(FATAL_ERROR "nordic_idle_link could not extract ${function}() from ${nordic_ble}")
+    endif()
+    string(APPEND nordic_idle_link "${nordic_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_idle_link.inc CONTENT "${nordic_idle_link}")
+add_executable(od_nordic_idle_link_test nordic_idle_link_test.c od_log_test_stub.c
+    ../../shared/core/od_cmd.c
+    ../../shared/core/od_rxq.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c
+    ../../targets/nordic-zephyr/src/opendisplay_pipe.c)
+target_include_directories(od_nordic_idle_link_test PRIVATE fake_zephyr ${CMAKE_CURRENT_BINARY_DIR}
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_nordic_idle_link_test PRIVATE -Wno-unused-parameter)
+add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
 
 # nordic_config_parser: the loop thread publishes one derived security byte only after a config
 # load completes; the BT RX thread's debug predicate reads that byte instead of the mutable
@@ -3090,6 +3144,28 @@ add_executable(od_nordic_adv_watch_test nordic_adv_watch_test.c
 target_include_directories(od_nordic_adv_watch_test PRIVATE
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_adv_watch COMMAND od_nordic_adv_watch_test)
+
+# nordic_device_name: the name a host reads over the connection, with the name taken from the event layer
+# and the link options from the build.
+set(nordic_cmake ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/zephyr/CMakeLists.txt)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_cmake})
+file(STRINGS ${nordic_cmake} nordic_wraps REGEX "^zephyr_ld_options[(]-Wl,--wrap=")
+list(TRANSFORM nordic_wraps REPLACE "^zephyr_ld_options[(](.*)[)]$" "\\1")
+string(REGEX MATCH "#define OD_NAME_PREFIX[^\n]*\n" nordic_name_prefix "${nordic_ble_source}")
+string(REGEX MATCH "\nstatic void compute_device_name[(]void[)]\n[{]\n(\t[^\n]*\n|\n)*[}]\n"
+    nordic_name "${nordic_ble_source}")
+string(REGEX MATCH "\n[^\n]*__wrap_bt_get_name[(]void[)]\n[{]\n(\t[^\n]*\n)*[}]\n"
+    nordic_name_wrap "${nordic_ble_source}")
+if(NOT nordic_name_prefix OR NOT nordic_name)
+    message(FATAL_ERROR "nordic_device_name could not extract the name from ${nordic_ble}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_device_name.inc CONTENT
+    "${nordic_name_prefix}${nordic_name}${nordic_name_wrap}")
+add_executable(od_nordic_device_name_test nordic_device_name_test.c nordic_device_name_stub.c)
+target_include_directories(od_nordic_device_name_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} ${OD_SHARED_INCLUDE_DIRS})
+target_link_options(od_nordic_device_name_test PRIVATE ${nordic_wraps})
+add_test(NAME nordic_device_name COMMAND od_nordic_device_name_test)
 
 # nordic_smp_lock: H3 (b) -- an ENTER_DFU unlock of SMP lasts one session: it ends when the link
 # opened after the unlock closes, or when none opens in time, and never cuts an open session.

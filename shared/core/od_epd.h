@@ -325,11 +325,19 @@ typedef struct {
     bool     (*faulted)(void);
 } od_epd_io_t;
 
+/* How long the BUSY steps of a walk wait: up to the descriptor's limit, a few seconds at most, not
+ * at all. */
+enum { OD_EPD_WAIT_FULL, OD_EPD_WAIT_READY, OD_EPD_WAIT_NONE };
+
 typedef struct {
     const od_panel_desc_t *desc;
     const od_epd_io_t     *io;
     uint8_t                mode;
     uint8_t                pass;
+    uint8_t                busy_wait;   /* OD_EPD_WAIT_* */
+#if OD_EPD_WITH_ASYNC
+    uint8_t                phase;
+#endif
     od_epd_mode_t          active;   /* the selected mode, read from config */
     /* The sequence being walked: a reference into storage (mode `seq_mode` through
      * io->seq_read, or the descriptor's sleep_seq), its length and the resume position. The
@@ -339,6 +347,8 @@ typedef struct {
     uint8_t                seq_mode;
     uint16_t               seq_len;
     uint16_t               seq_pos;
+    /* The offset just past the last image marker, 0 = none (od_epd_validate()). */
+    uint16_t               seq_tail;
     /* The storage window and a resident probe or inspection are mutually exclusive. */
     union {
         uint8_t window[OD_EPD_SEQ_WINDOW];
@@ -349,13 +359,11 @@ typedef struct {
     uint16_t               seq_win_off;
     uint16_t               seq_win_n;
     /* Filled by od_epd_validate(): whether the sequence has a WINDOW step, whether it routes to
-     * a second chip select, the largest IMAGE_SLICE `of` (0 = none), and the offset just past its
-     * last image marker (0 = none). */
+     * a second chip select, and the largest IMAGE_SLICE `of` (0 = none). */
     bool                   seq_has_window;
     bool                   seq_has_cs2;
     uint8_t                seq_slice_of;
     bool                   seq_has_lut;
-    uint16_t               seq_tail;
     /* io->config_gen at pass start (gen_on: the hook exists and a pass sampled it). */
     uint32_t               gen;
     bool                   gen_on;
@@ -395,7 +403,6 @@ typedef struct {
 #endif
 #if OD_EPD_WITH_ASYNC
     uint32_t               wait_start, wait_ms;
-    uint8_t                phase;
     bool                   wait_busy, wait_armed;
 #endif
 } od_epd_t;
