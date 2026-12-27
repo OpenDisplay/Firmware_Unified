@@ -111,6 +111,7 @@ static void log_unknown_command(uint16_t cmd)
  * a handler that mutates state and then cannot answer looks to the host exactly like a command
  * that never ran.
  *
+ * 0x80 is 2: its ack, then a data NACK when the panel cannot be prepared.
  * 0x81 is 3 because od_pipe_data can emit the data ACK, the END ack AND the refresh status
  * in one call. 0x71 is 2 because it emits the data ack OR calls END, never both. The END opcodes
  * are 2: their own ack, then the post-refresh status -- and that reservation is HELD ACROSS THE
