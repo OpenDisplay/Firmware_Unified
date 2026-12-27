@@ -106,7 +106,8 @@ void native_mark_hw_deinitialized() {}
 bool native_drive_supported() { return false; }
 bool native_drive_temp_c(int *) { return false; }
 bool od_sensor_sht40_read_temp_c(const struct od_config *, int *) { return false; }
-bool od_watchdog_app_safe_mode() { return false; }
+static bool safe_mode;
+bool od_watchdog_app_safe_mode() { return safe_mode; }
 void od_watchdog_app_phase(uint8_t) {}
 void od_watchdog_app_service() {}
 uint32_t od_hal_uptime_ms() { return fx_bus_now(); }
@@ -278,6 +279,17 @@ static void check_sd_handoff()
     epdSessionForceOff();
     config.power_option.screen_timeout_seconds = 0u;
     CHECK(pwrmgmState == PWR_OFF);
+}
+
+/* The built-in drivers take the rail themselves, without od_drive_app_panel_up(). */
+static void check_safe_mode()
+{
+    fx_bus_clear();
+    safe_mode = true;
+    CHECK(!displayRailAcquire());
+    CHECK(!od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(pwrmgmState == PWR_OFF && fx_trace[0] == '\0');
+    safe_mode = false;
 }
 
 #if OD_TEST_REAL_PANEL
@@ -585,6 +597,7 @@ int main(int argc, char **argv)
     }
 #endif
     check_sd_handoff();
+    check_safe_mode();
     check_raw(false, "RAIL UP\nBUS OPEN\nC 10\nBUS CLOSE\nRAIL DOWN\n");
 #if OD_CAP_PANEL_CANDIDATES
     check_raw(true, "RAIL UP\nBUS OPEN\nC 70\nPROBE READ\nBUS CLOSE\nRAIL DOWN\n"
