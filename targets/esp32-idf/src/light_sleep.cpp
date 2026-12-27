@@ -39,8 +39,9 @@ extern bool wifiInitialized;
 // between them, before anyone knows of the connection. Each time it would listen 3 % of that sleep too late,
 // and some connections would fail.
 //   - Bluetooth stays awake where its next event is less than half a second away. Adverts are further apart.
-// All of them hook into ESP-IDF at link time (main/CMakeLists.txt) and depend on how 5.5 does it.
-static_assert(ESP_IDF_VERSION_MAJOR == 5 && ESP_IDF_VERSION_MINOR == 5,
+// All of them hook into ESP-IDF at link time (main/CMakeLists.txt) and depend on how 5.5.4 and 5.5.5 do it.
+static_assert(ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 4) ||
+              ESP_IDF_VERSION == ESP_IDF_VERSION_VAL(5, 5, 5),
               "check the hooks below against this ESP-IDF before trusting light sleep with it");
 
 #define BT_CAL_SHORTER_PERCENT 3u
