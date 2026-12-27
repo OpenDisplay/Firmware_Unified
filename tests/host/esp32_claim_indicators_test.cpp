@@ -6,6 +6,7 @@
 #include "link_owner.h"
 #include "od_action.h"
 #include "od_ble_claim_epd.h"
+#include "od_cfg_policy.h"
 #include "od_claim_app.h"
 #include "od_cmd_reply.h"
 #include "od_config_asm.h"
@@ -68,6 +69,7 @@ uint8_t *od_claim_app_workspace(uint32_t *cap)
     return space;
 }
 bool od_claim_app_workspace_busy() { return false; }
+bool od_cfg_policy_claim_fits() { return true; }
 od_mut_span_t od_dispatch_claim_buffer() { static uint8_t data[128]; return od_mut_span_make(data, sizeof data); }
 uint32_t od_config_store_generation() { return 0; }
 void od_config_store_claim_hold(bool) {}

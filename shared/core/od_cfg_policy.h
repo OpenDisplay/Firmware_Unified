@@ -73,6 +73,10 @@ enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspa
  * the stored 0x27 at rest. LOCKED: refused (IO), never erasing the claim evidence. */
 enum od_config_store_result od_cfg_policy_clear_store(void);
 
+/* Check the stored record in the workspace before claiming. Its repaired form must
+ * fit both the target and the CONFIG_WRITE chunk limit. */
+bool od_cfg_policy_claim_fits(void);
+
 /* Return whether the scan completed, including an empty store. Only boot
  * and an interrupted boot's recheck may replace the legacy digest set.
  * A stored 0x27 overrides *security until the next workspace use. */

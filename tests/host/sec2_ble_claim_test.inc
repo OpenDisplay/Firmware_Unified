@@ -112,7 +112,23 @@ static void test_ble_claim(void)
     }
     CHECK(!reservation && !code_count);
     limits = (struct od_sec2_link){247, 244, 244};
-#if !OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM_V2
+    CASE("a config too large for claim repair is unusable before drawing");
+    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    const uint32_t n = OD_CONFIG_ASM_MAX_TRANSFERABLE;
+    uint8_t blob[OD_CONFIG_ASM_MAX_TRANSFERABLE] = {0, 0, 1, 0, 0xf0, (uint8_t)(n - 9), (n - 9) >> 8};
+    CHECK(od_config_store_save(scratch, sizeof scratch, blob, n) == OD_CONFIG_STORE_OK);
+    scan_failure = true;
+    od_config_store_payload(scratch)[0] = 0xaa;
+    CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[18] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(send(&BLE, start, sizeof start) == 1 && n0 == 7 && f0[4] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(od_config_store_payload(scratch)[0] == 0xaa);
+    scan_failure = false;
+    CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[18] == OD_BLE_CLAIM_REASON_UNUSABLE);
+    CHECK(send(&BLE, start, sizeof start) == 1 && n0 == 7 && f0[4] == OD_BLE_CLAIM_REASON_UNUSABLE);
+    CHECK(!reservation && !code_count && !update_held);
+    CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
+#else
     _Static_assert(OD_SEC2_BODY_MAX == 82, "ordinary SEC2 body");
     CASE("storage recovery profile refuses START without disrupting saved owners");
     const uint8_t refused[] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_REFUSED, 0x80,

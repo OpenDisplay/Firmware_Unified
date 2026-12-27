@@ -2,6 +2,7 @@
 #include "od_ble_claim_storage.h"
 #include "od_claim_app.h"
 #include "od_ble_claim_epd.h"
+#include "od_cfg_policy.h"
 #include "od_config_store.h"
 #include "od_config_asm.h"
 #include "od_xfer.h"
@@ -67,6 +68,8 @@ struct od_bc_decision od_bc_admission(struct od_bc_service *s, struct od_bc_snap
             od_claim_app_teardown_pending() || od_xfer_active() ||
             !body.p || body.n < 128 || !workspace();
         if (!snapshot.busy) od_claim_app_panel_snapshot(&snapshot);
+        if (snapshot.drawable && !snapshot.busy && !od_cfg_policy_claim_fits())
+            snapshot.drawable = false;
     }
     return od_bc_eligibility(c, snapshot, od_claim_app_now_ms());
 }
