@@ -56,6 +56,7 @@ void od_carrier_nor_request_abort(void) { ++carrier_aborts; }
 #include "od_action_app.h"
 #include "od_action.h"
 #include "od_action_nordic.h"
+#include "od_settings.h"
 #include <zephyr/kernel.h>
 #include "od_drive_app.h"
 #include "od_store_nordic.h"
@@ -594,6 +595,8 @@ static struct k_timer *timers[3];
 static unsigned timer_count, writes;
 static bool pins[4], script_running, boot_replaced;
 
+static bool settings_full;
+bool od_settings_claim_fits(void) { return !settings_full; }
 bool od_action_busy(void) { return script_running; }
 void od_action_nordic_picture_drawn(void) { boot_replaced = true; }
 
@@ -647,6 +650,10 @@ static void test_claim_outputs(void)
     CASE("status and refused START preserve standalone effects");
     unsigned before = writes;
     CHECK(od_bc_eligibility(&controller, claim_snapshot(), 100).reason == OD_BC_ELIGIBLE);
+    settings_full = true;
+    CHECK(od_bc_start(&controller, claim_snapshot(), link, 100).reason == OD_BC_BUSY);
+    CHECK(!controller.active && !controller.budget.count && writes == before);
+    settings_full = false;
     script_running = true;
     CHECK(od_bc_start(&controller, claim_snapshot(), link, 100).reason == OD_BC_BUSY);
     CHECK(!controller.active && !controller.budget.count && writes == before);
@@ -665,6 +672,9 @@ static void test_claim_outputs(void)
     CASE("late callbacks cannot restart output through cleanup or release");
     before = writes;
     controller.challenge.phase = OD_BC_CLEANUP;
+    settings_full = true;
+    CHECK(!claim_snapshot().busy);
+    settings_full = false;
     for (unsigned i = 0; i < timer_count; ++i) timers[i]->expire(timers[i]);
     CHECK(opendisplay_ble_claim_reserved() && writes == before);
     od_claim_app_reserve(NULL);

@@ -1485,6 +1485,16 @@ add_test(NAME esp32_secret COMMAND od_esp32_secret_test)
 add_executable(od_nordic_secret_test nordic_secret_test.c ../../targets/nordic-zephyr/src/od_hal_secret.c)
 target_include_directories(od_nordic_secret_test PRIVATE fake_nordic_records ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_secret COMMAND od_nordic_secret_test)
+add_executable(od_nordic_settings_test nordic_settings_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/factory_config.c
+    ../../targets/nordic-zephyr/src/od_settings.c ../../targets/nordic-zephyr/src/od_hal_nvs.c
+    ../../targets/nordic-zephyr/src/od_hal_secret.c)
+target_include_directories(od_nordic_settings_test PRIVATE fake_nordic_records
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_nordic_settings_test PRIVATE FACTORY_HAS_EMBED PM_MCUBOOT_SECONDARY_ID=1)
+add_test(NAME nordic_settings COMMAND od_nordic_settings_test)
+add_test(NAME nordic_settings_locked COMMAND od_nordic_settings_test locked)
+add_test(NAME nordic_settings_malformed COMMAND od_nordic_settings_test malformed)
 
 add_executable(od_silabs_secret_test silabs_secret_test.c fake_silabs/nvm3_fake.c
     ../../targets/efr32bg22-slc/od_hal_secret.c)
