@@ -474,6 +474,15 @@ const od_action_stats_t *od_action_stats()
 }
 void od_action_trigger(uint8_t, uint16_t) { std::abort(); }
 extern "C" void od_led_flash_once(const struct od_led_pins *, uint8_t, uint8_t) {}
+static int flashed_led;
+static uint8_t flashed_pin;
+extern "C" int od_led_activate(uint8_t instance, const struct od_led_pins *pins, const uint8_t *, uint32_t)
+{
+    flashed_led = instance;
+    flashed_pin = pins->r;
+    return 0;
+}
+extern "C" uint32_t od_led_service(uint32_t) { return OD_LED_IDLE; }
 extern "C" void od_log_flush(void) {}
 extern "C" void od_sensor_bq27220_init(const struct od_config *) {}
 extern "C" void od_sensor_sht40_init(const struct od_config *) {}
@@ -519,6 +528,25 @@ static void test_led_4_on_gpio0()
     }
 }
 
+// An action's flash is on LED instance 0, whatever type it and the next one have.
+static void test_action_led()
+{
+    globalConfig = {};
+    flashed_led = -1;
+    ledActionFlash(0xE0, 1);
+    assert(flashed_led == -1);
+    globalConfig.led_count = 2;
+    globalConfig.leds[0].led_1_r = 4;
+    globalConfig.leds[1].led_1_r = 5;
+    for (uint8_t type : {OD_LED_TYPE_RGB, OD_LED_TYPE_SINGLE, OD_LED_TYPE_RY, OD_LED_TYPE_FOUR_SEPARATE}) {
+        globalConfig.leds[0].led_type = type;
+        globalConfig.leds[1].led_type = type == OD_LED_TYPE_SINGLE ? OD_LED_TYPE_RGB : OD_LED_TYPE_SINGLE;
+        flashed_led = -1;
+        ledActionFlash(0xE0, 1);
+        assert(flashed_led == 0 && flashed_pin == 4);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const auto run = [](auto handler, auto... args) {
@@ -533,6 +561,7 @@ int main(int argc, char **argv)
     if (argc > 1 && std::strcmp(argv[1], "pins") == 0) {
         test_bus_and_battery_pins();
         test_led_4_on_gpio0();
+        test_action_led();
         return 0;
     }
     if (argc > 1) {
