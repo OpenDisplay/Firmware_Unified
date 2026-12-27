@@ -129,9 +129,11 @@ Every boot, on every target, in this order:
 3. **Reset-pin check** (this section). It runs before the boot screen, BLE advertising and the
    display init, so that a stuck panel cannot prevent a factory reset. Then the power-cycle
    pattern (§ 3.4) is read from the boot history.
-4. Resume an interrupted factory reset if a valid reset marker exists (§ 5.3); otherwise start one
-   if the pin committed or the pattern completed. This runs even when there is no config.
-5. Evaluate SEC2 ownership (SECURITY_V3 § 10.1). Boot never initiates a claim.
+4. Check the reset marker even without a config (§ 5.3). Resume a valid marker. An unreadable
+   marker blocks new resets for this boot. With an absent or corrupt marker, start a reset if
+   the pin committed or the pattern completed.
+5. Stay **LOCKED** while reset status is unresolved. Otherwise evaluate SEC2 ownership
+   (SECURITY_V3 § 10.1). Boot never initiates a claim.
 6. Only then start the radio and the display.
 
 The check runs on every kind of device: unclaimed, claimed and **LOCKED**. LOCKED is the case it
@@ -317,7 +319,7 @@ counter wraps to zero and it retries.
 | Step | Action | Why here |
 |---|---|---|
 | R0 | trigger accepted (released between 5 and 30 s) | |
-| R1 | write the marker {stage 1, draw 0, erase 0} | from here on, the reset finishes even across power loss |
+| R1 | write the marker {stage 1, draw 0, erase 0} | if the write fails, stop **LOCKED** before scrubbing and check the marker again at the next boot |
 | **R1b** | **scrub the secrets**: the SECURITY_V3 § 10.4 scrub procedure. One atomic config rewrite zeroes every 0x26 `password` and every 0x2D `eik` / `net_a_adv_key` / `advertisement_key`, and sets 0x27 to the unclaimed form (enabled 0, key 0, marker 0). The display, drive and 0x02 packets are kept for R3. ESP32: erase `nvs.net80211` | review A4. From here on, **every** interruption point leaves either a claimed device without secrets or an unclaimed device without secrets, even if the marker is later lost. With the marker lost after R1b and before R2, the boot decision sees a valid key and an unmarked 0x27, so the device is CLAIMED and the marker is repaired: it stays claimed, without secrets, and the user repeats the reset. This is the same code as SEC_KEY UNCLAIM |
 | R2 | erase the **key record** OS2K (secure erase where the HAL supports it; best effort, SECURITY_V3 § 1.4), clear OS2C, and tear down any session. If the erase fails: increment `erase_attempts` in the marker and retry at the next boot. At 3 failures, write stage 4 KEY_ERASE_FAILED and stop: the device is **LOCKED** (§ 5.3) and shows the § 3.3 pattern; it never boot-loops | the key is not needed to draw |
 | R3 | write the marker {stage 2, draw_attempts + 1}. If `draw_attempts` ≤ 2 **and** mode 0 is drawable from the config, draw the RESET screen. The result is ignored | the attempt is counted *before* drawing, so a brown-out or watchdog reset during the refresh counts |
@@ -326,7 +328,7 @@ counter wraps to zero and it retries.
 | R5b | attempt to erase the **claim-button snapshot** (OS2B). Erase the **BLE bonds** (nordic-zephyr `bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY)`; BG22 `sl_bt_sm_delete_bondings()`, if the SM ever stored any; ESP32 persists none) and the target extras: BG22 FMDN / FindMy runtime NVM3 objects, if any exist outside the config | an OS2B erase failure does not delay reset |
 | R5c | erase the **config record** (`od_config_store_clear()`; on ESP32 via `od_hal_nvs_secure_erase()`) | the last data erase |
 | R6 | write `OS2S {FRESH, MIGRATED, PURGE, short_boots 0, key_gen = previous key_gen + 1}`. The key_gen tombstone means an erased OS2K that a backend brings back is caught (SECURITY_V3 § 10.1). PURGE makes the next boot remove the superseded copies from the raw storage (SECURITY_V3 § 10.4a) | the device must come back fresh |
-| R7 | delete the marker | |
+| R7 | delete the marker | if deletion fails, stay **LOCKED** without rebooting. The next boot resumes if the marker remains |
 | R8 | Software reset without OS2C. Boot sees FRESH and returns to unclaimed provisioning. | No automatic START or claim code. |
 
 ### 5.3 Resume on boot
@@ -340,13 +342,15 @@ At every boot, after the reset-pin check (§ 3.1 step 4), if a valid marker exis
 | 3 ERASE_REST | R5a | Retry within the image budget. Once erasure or the warning draw attempt is recorded, resume at R5b. With qualified stores, R5a runs again in full on every resume while the marker is at stage 3. ESP32's NVS wipe at R5b also removes the marker |
 | 4 KEY_ERASE_FAILED | — | **LOCKED**, overriding the boot decision. Gated commands get FE, SEC_* answer LOCKED, and the radio runs so that a client can read SEC_STATUS. Recovery: a full USB/SWD erase. A storage that cannot erase one record is a hardware fault |
 
-A power failure between any two steps therefore repeats at most one step. The marker write itself
-is atomic per the `od_hal_nvs` contract (whole old, whole new, or nothing):
-- a lost R1 write means no reset happened yet, and the user holds the button again;
-- a lost R7 makes the next boot run R5-R7 again, which is harmless.
+If the marker is absent, there is no reset to resume. A lost R1 write requires another
+physical reset. If the marker is lost after R1b, the scrub keeps secrets off an open device.
 
-If the marker itself is lost or corrupt (SECURITY_V3 § 10.1 cannot tell), R1b ensures no secrets
-are left on an open device.
+If storage cannot determine whether a marker exists, the device stays **LOCKED** and ignores
+both reset triggers for this boot. The next boot checks storage again.
+
+A corrupt marker leaves the device **LOCKED** until a fresh physical reset replaces it.
+Use the reset pin or the five-cycle pattern (§ 3.4). The pattern ignores `NO_RESET_PATTERN`
+in this case, provided the build includes it and boot history is writable.
 
 ### 5.4 Panel absent, broken or slow
 

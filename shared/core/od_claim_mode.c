@@ -21,6 +21,7 @@ static struct {
     bool     arm_due;        /* write k+1 at T_ARM */
     bool     armed;          /* the write of 0 is still owed */
     bool     stored;         /* the store holds this boot's k+1 */
+    bool     reset_locked;   /* no SEC2 state cache while reset is unresolved */
     bool     history;        /* this boot maintains the count at all */
     uint32_t clear_at;       /* the next try to write that 0 */
 } c;
@@ -42,11 +43,37 @@ bool od_claim_cause_counted(uint32_t cause)
     return cause != 0u && (cause & ~ok) == 0u;
 }
 
+/* A reset can advance the generation before it stalls. Update only the
+ * count in a freshly validated record, never the uninitialized SEC2 cache. */
+static bool reset_count_put(uint8_t v)
+{
+    uint8_t rec[OD_SEC2_OS2S_LEN];
+    struct od_sec2_state_rec st;
+
+#if OD_CAP_BLE_CLAIM
+    if (!od_hal_secret_idle()) return false;
+    enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, rec, sizeof rec);
+    if (status == OD_SECRET_MISSING) {
+        memset(&st, 0, sizeof st);
+    } else if (status != OD_SECRET_OK || !od_sec2_os2s_decode(rec, &st)) {
+        return false;
+    }
+#else
+    if (!od_hal_secret_read(OD_HAL_SECRET_STATE, rec, sizeof rec) ||
+        !od_sec2_os2s_decode(rec, &st)) return false;
+#endif
+    if (st.short_boots == v) return true;
+    st.short_boots = v;
+    od_sec2_os2s_encode(&st, rec);
+    return od_hal_secret_write(OD_HAL_SECRET_STATE, rec, sizeof rec);
+}
+
 static bool count_put(uint8_t v)
 {
     struct od_sec2_state_rec st;
     bool valid;
 
+    if (c.reset_locked) return reset_count_put(v);
     /* Not valid: the last write failed, so the store may still hold an older count. */
 #if OD_CAP_BLE_CLAIM
     if (v == 0u) {
@@ -143,9 +170,12 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
                   (unsigned)pin);
 
     /* 3. a factory reset: pending, or triggered by the pin or the pattern */
-    if (od_fr_pending(NULL)) {
-        fr = od_fr_resume();
-    } else if (pin == OD_FR_PIN_COMMIT || rep.pattern == OD_PATTERN_FACTORY_RESET) {
+    fr = od_fr_resume();
+    if (fr == OD_FR_MALFORMED) {
+        rep.pattern = pattern_of(c.k, c.counted, true);   /* LOCKED overrides NO_RESET_PATTERN */
+    }
+    if ((fr == OD_FR_NONE || fr == OD_FR_MALFORMED) &&
+        (pin == OD_FR_PIN_COMMIT || rep.pattern == OD_PATTERN_FACTORY_RESET)) {
         od_log_warn("factory reset: %s", pin == OD_FR_PIN_COMMIT ? "reset pin" : "power-cycle pattern");
         fr = od_fr_start();
     }
@@ -158,13 +188,8 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     }
 
     /* 4. the boot decision */
-    if (fr == OD_FR_LOCKED) {
-#if OD_STORE_FACTORY_RESET
-        (void)od_sec2_boot_ex(NULL, false);
-#else
-        (void)od_sec2_boot_ex(sec, false);
-#endif
-        od_sec2_force_locked();
+    if (fr == OD_FR_LOCKED || fr == OD_FR_MALFORMED) {
+        od_sec2_boot_locked();
         rep.reset_locked = true;
     } else {
         (void)od_cfg_policy_zero_stale_key();
@@ -195,7 +220,7 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
                 return;   /* host tests only */
             }
             if (fr == OD_FR_LOCKED) {
-                od_sec2_force_locked();
+                od_sec2_boot_locked();
                 rep.reset_locked = true;
             }
         }
@@ -215,6 +240,16 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         } else {
             od_log_error("storage purge failed; retried at the next boot");
         }
+    }
+
+    /* A corrupt marker needs a fresh physical reset. Other reset failures
+     * interrupt the pattern until the stored marker can be resolved. */
+    if (rep.reset_locked) {
+        c.reset_locked = true;
+        c.arm_due = fr == OD_FR_MALFORMED && c.counted && OD_FR_PATTERN_SHORT_BOOTS != 0u;
+        c.armed = c.arm_due || !count_put(0u);
+        if (out != NULL) *out = rep;
+        return;
     }
 
     c.history = OD_FR_PATTERN_SHORT_BOOTS != 0u && (!pattern_off || rep.state == OD_SEC2_LOCKED);

@@ -172,6 +172,9 @@ struct od_sec2_evidence od_sec2_owner_settle(uint64_t transaction,
                                              const struct od_sec2_records *records,
                                              const struct SecurityConfig *sec, bool has_secrets);
 
+/* Initialize LOCKED without reading, migrating or repairing ownership records. */
+void od_sec2_boot_locked(void);
+
 /* A factory reset that could not erase the key (FACTORY_RESET.md stage 4): LOCKED for this boot,
  * whatever the records say. */
 void od_sec2_force_locked(void);
