@@ -558,24 +558,25 @@ bool od_sec2_owner_pending(void)
     return s.owner_transaction != 0;
 }
 
+#if OD_PURGE_REWRITES_STORAGE
 /* A purge that holds live records only in RAM must finish before a new
  * owner can be acknowledged. The flag also covers an unsaved tombstone. */
 static bool purge_blocks_claim(void)
 {
-#if OD_PURGE_REWRITES_STORAGE
     return (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u;
-#else
-    return false;
-#endif
 }
+#endif
 
 bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
                          uint8_t out[OD_SEC2_OS2K_LEN])
 {
     if (!transaction || od_sec2_owner_pending() || !writer_idle() || s.state != OD_SEC2_UNCLAIMED ||
-        s.os2s.key_gen == UINT16_MAX || purge_blocks_claim()) {
+        s.os2s.key_gen == UINT16_MAX) {
         return false;
     }
+#if OD_PURGE_REWRITES_STORAGE
+    if (purge_blocks_claim()) return false;
+#endif
     struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = s.os2s.key_gen + 1u };
     memcpy(key.key, owner, sizeof key.key);
     od_sec2_os2k_encode(&key, out);
@@ -695,12 +696,19 @@ bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
     if (od_sec2_owner_pending() || (s.boot_uncertain && !s.history_known) || s.repair_state ||
         !writer_idle()) return false;
+#if OD_PURGE_REWRITES_STORAGE
     const bool pending = purge_blocks_claim();
+#endif
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
-    if (write_os2s()) return true;
-    if (pending) s.os2s.flags |= OD_SEC2_OS2S_PURGE;
-    return false;
+#if OD_PURGE_REWRITES_STORAGE
+    if (pending) {
+        if (write_os2s()) return true;
+        s.os2s.flags |= OD_SEC2_OS2S_PURGE;
+        return false;
+    }
+#endif
+    return write_os2s();
 }
 
 bool od_sec2_key_is(const uint8_t key[16])
@@ -1032,7 +1040,10 @@ uint16_t od_sec2_owner_generation(void)
 
 od_mut_span_t od_sec2_claim_buffer(void)
 {
-    if (s.live || s.pstep != P_NONE || purge_blocks_claim()) return od_mut_span_make(NULL, 0);
+#if OD_PURGE_REWRITES_STORAGE
+    if (purge_blocks_claim()) return od_mut_span_make(NULL, 0);
+#endif
+    if (s.live || s.pstep != P_NONE) return od_mut_span_make(NULL, 0);
     return od_mut_span_make(s.buf, sizeof s.buf);
 }
 
