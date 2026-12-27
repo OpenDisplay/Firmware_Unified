@@ -3044,7 +3044,8 @@ target_include_directories(od_esp32_main_loop_test PRIVATE
 target_compile_definitions(od_esp32_main_loop_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
-    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1)
+    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1
+    OPENDISPLAY_ENABLE_WIFI)
 set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)

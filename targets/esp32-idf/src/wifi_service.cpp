@@ -344,22 +344,19 @@ static const char* tlsFailNote(int ret, char* buf, size_t n) {
 }
 
 // -------------------------------------------- TLS record pre-reservation ---
-// mbedtls_ssl_setup() allocates TWO record buffers of CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN
-// (16384) + record overhead, i.e. ~16.7 KB EACH, and CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
-// forces both into internal DRAM. Both values are baked into the prebuilt SDK libs, so
-// neither the size nor the region can be changed from here.
+// mbedtls_ssl_setup() allocates two record buffers, one for what comes in (16384 bytes of
+// content) and one for what goes out (4096), each plus 333 bytes of record overhead, and
+// CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y forces both into internal DRAM.
 //
-// That fails in the field even with plenty of free RAM, because what matters is the
-// LARGEST CONTIGUOUS block, not the total. Observed on hardware:
-//   ssl_setup failed (ret=-0x7f00, internal free=51144, largest block=31732)
-// 51 KB free, yet the first 16.7 KB allocation leaves only ~15 KB in that block and the
-// second has nowhere to go -- short by under 2 KB.
+// What matters for the larger one is the LARGEST CONTIGUOUS block, not the total. Measured on
+// an E1003 with WiFi and BLE up, before the first client:
+//   internal free=60815, largest block=28672
 //
-// Worse, ssl_setup runs on EVERY LAN client connect and ssl_free releases on every
-// disconnect, so TLS cycles 33 KB through the heap per connection while String logging
+// And ssl_setup runs on EVERY LAN client connect and ssl_free releases on every
+// disconnect, so TLS cycles 21 KB through the heap per connection while String logging
 // churns small blocks in between: the odds degrade the longer the device stays up.
 //
-// Fix: reserve the two slots ONCE at boot -- from setup(), right after full_config_init()
+// Fix: reserve the two slots ONCE at boot -- from setup(), right after securityBoot()
 // and BEFORE BleTransport::begin()/initWiFi() take their ~100 KB -- when the heap is still
 // contiguous, then serve mbedTLS from them via its allocator hook. This does not raise
 // peak usage (the buffers are needed whenever TLS runs); it moves the allocation to the
@@ -372,10 +369,13 @@ static const char* tlsFailNote(int ret, char* buf, size_t n) {
 //
 // Single-task by design: every mbedTLS call here runs on the loop task (handleWiFiServer
 // drives handshake + reads), so the busy flags need no locking.
-#define OD_TLS_RECORD_SLOT_SIZE  17408u   /* 17 KB: 16384 content + record overhead margin */
 #define OD_TLS_RECORD_SLOTS      2        /* ssl_setup takes exactly one in + one out */
-#define OD_TLS_POOL_MIN_ALLOC    8192u    /* only record-sized requests use the pool */
+#define OD_TLS_POOL_MIN_ALLOC    MBEDTLS_SSL_OUT_CONTENT_LEN   /* only record-sized requests use the pool */
 
+/* Content plus room for the record overhead. The smaller one comes first: a request takes the
+ * first slot it fits, and the outgoing buffer must leave the large one to the incoming. */
+static const size_t kTlsSlotSize[OD_TLS_RECORD_SLOTS] = { MBEDTLS_SSL_OUT_CONTENT_LEN + 1024u,
+                                                          MBEDTLS_SSL_IN_CONTENT_LEN + 1024u };
 static uint8_t* s_tlsSlot[OD_TLS_RECORD_SLOTS];
 static bool     s_tlsSlotBusy[OD_TLS_RECORD_SLOTS];
 static bool     s_tlsAllocHooked = false;
@@ -384,7 +384,7 @@ static void* od_tls_calloc(size_t n, size_t size) {
     const size_t total = n * size;
     if (total >= OD_TLS_POOL_MIN_ALLOC) {
         for (int i = 0; i < OD_TLS_RECORD_SLOTS; i++) {
-            if (s_tlsSlot[i] != nullptr && !s_tlsSlotBusy[i] && total <= OD_TLS_RECORD_SLOT_SIZE) {
+            if (s_tlsSlot[i] != nullptr && !s_tlsSlotBusy[i] && total <= kTlsSlotSize[i]) {
                 s_tlsSlotBusy[i] = true;
                 memset(s_tlsSlot[i], 0, total);   /* calloc semantics */
                 return s_tlsSlot[i];
@@ -396,9 +396,8 @@ static void* od_tls_calloc(size_t n, size_t size) {
         static bool warned = false;
         if (!warned) {
             warned = true;
-            od_log_warn("TLS alloc %u B not served from the reserved pool (slot %u B) "
-                   "-- falling back to heap",
-                   (unsigned)total, (unsigned)OD_TLS_RECORD_SLOT_SIZE);
+            od_log_warn("TLS alloc %u B not served from the reserved pool -- falling back to heap",
+                   (unsigned)total);
         }
     }
     return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -417,14 +416,15 @@ static void od_tls_free(void* p) {
 
 void od_tls_reserve_records(void) {
     if (s_tlsAllocHooked) return;
-    // Gate on config: a device without encryption must not hold 34 KB it never uses.
-    if (!(od_sec2_state() == OD_SEC2_CLAIMED)) {
-        od_log_info("TLS: encryption disabled, no record buffers reserved");
+    // Gate on config: a device without encryption or Wi-Fi must not hold 22 KB it never uses.
+    if (od_sec2_state() != OD_SEC2_CLAIMED || !wifiConfigured ||
+        !(globalConfig.system_config.communication_modes & COMM_MODE_WIFI)) {
+        od_log_info("TLS: encryption or WiFi is off, no record buffers reserved");
         return;
     }
     int got = 0;
     for (int i = 0; i < OD_TLS_RECORD_SLOTS; i++) {
-        s_tlsSlot[i] = (uint8_t*)heap_caps_malloc(OD_TLS_RECORD_SLOT_SIZE,
+        s_tlsSlot[i] = (uint8_t*)heap_caps_malloc(kTlsSlotSize[i],
                                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         s_tlsSlotBusy[i] = false;
         if (s_tlsSlot[i] != nullptr) got++;
@@ -433,8 +433,8 @@ void od_tls_reserve_records(void) {
     // and od_tls_calloc falls back to the heap for the rest.
     mbedtls_platform_set_calloc_free(od_tls_calloc, od_tls_free);
     s_tlsAllocHooked = true;
-    od_log_info("TLS: reserved %d/%d record slots of %u B, internal free=%u, largest block=%u",
-           (int)got, (int)OD_TLS_RECORD_SLOTS, (unsigned)OD_TLS_RECORD_SLOT_SIZE,
+    od_log_info("TLS: reserved %d/%d record slots, internal free=%u, largest block=%u",
+           (int)got, (int)OD_TLS_RECORD_SLOTS,
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (got < OD_TLS_RECORD_SLOTS) {
@@ -446,7 +446,7 @@ void odLanReserveRxBuffer(void) {
     if (tcpReceiveBuffer != nullptr) return;   // idempotent, per od_tls_reserve_records
     // calloc, not malloc: this was a .bss array and callers may read ahead of the write
     // cursor on a partial frame. PSRAM first -- it is 16 KB of internal DRAM otherwise,
-    // on a part where mbedTLS alone needs 34 KB contiguous internal.
+    // on a part where mbedTLS alone needs 17 KB contiguous internal.
     tcpReceiveBuffer = (uint8_t*)heap_caps_calloc(1, OD_LAN_RX_BUFFER_SIZE,
                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const bool inPsram = (tcpReceiveBuffer != nullptr);
