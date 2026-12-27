@@ -132,8 +132,6 @@ static struct {
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
     uint32_t rx_epoch;  /* teardown empties the whole ring before another link can enqueue */
-    uint16_t rx_len[RXQ_SLOTS];
-    uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
     uint32_t rx_dropped;
     uint8_t  ota_reply[OD_TLSR_OTA_REPLY_MAX];
     uint8_t  ota_reply_len;
@@ -141,6 +139,9 @@ static struct {
     uint32_t hold_started;
     bool     read_active;
     uint32_t read_started;
+    /* Last: short instructions reach every field before them (image size). */
+    uint16_t rx_len[RXQ_SLOTS];
+    uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
 } s;
 
 static u8 s_adv[OD_ADVERT_LEGACY_PDU_MAX];
