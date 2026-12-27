@@ -592,7 +592,7 @@ enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *bu
 {
     CHECK(idle);
     if (io_failure || (state_io && id == OD_HAL_SECRET_STATE)) return OD_SECRET_IO;
-    if (id == OD_HAL_SECRET_KEY && erase_io && !g_secret[id].present) return OD_SECRET_IO;
+    if (id == OD_HAL_SECRET_KEY && erase_io && g_secret_key_erase_attempted) return OD_SECRET_IO;
     if (!g_secret[id].present) return OD_SECRET_MISSING;
     if (id == OD_HAL_SECRET_STATE && (state_readback || hide_purge)) {
         struct od_sec2_state_rec state = {.key_gen = state_readback};
@@ -977,7 +977,8 @@ static void test_key_readback(void)
         g_secret_key_uncertain = applied;
         g_secret_key_erase_failed = !applied && unclaim;
         if (!applied && !unclaim) g_secret_fail_after = 0;
-        io_failure = delayed;
+        erase_io = delayed && unclaim;
+        io_failure = delayed && !unclaim;
         unsigned replies = unclaim ? send_sealed(CMD_SEC_KEY, release, sizeof release)
                                    : rotate_confirm(next);
         CHECK(replies == !delayed);
@@ -989,7 +990,7 @@ static void test_key_readback(void)
             CHECK(applied ? reply_is(ack, sizeof ack) : reply_is(nack, sizeof nack));
         }
         od_sec2_disconnect();
-        g_secret_key_uncertain = g_secret_key_erase_failed = io_failure = false;
+        g_secret_key_uncertain = g_secret_key_erase_failed = erase_io = io_failure = false;
         g_secret_fail_after = -1;
         if (!cold_boot) {
             if (delayed && unclaim) {
@@ -1018,7 +1019,11 @@ static void test_key_readback(void)
             CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
             CHECK(g_key_screen == (applied && !unclaim));
             CHECK(state.key_gen == (applied ? 42 : 41));
+#if OD_PURGE_REWRITES_STORAGE
+            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == unclaim);
+#else
             CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == (applied && unclaim));
+#endif
             CHECK(od_sec2_state() == (applied && unclaim ? OD_SEC2_UNCLAIMED : OD_SEC2_CLAIMED));
         }
         struct od_security_boot_report report;
