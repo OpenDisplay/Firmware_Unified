@@ -52,6 +52,8 @@ bool od_om66_button_any_pressed(void);
 void od_om66_imgstore_mount(void);
 void od_om66_action_reload(bool boot);
 void od_om66_action_service(void);
+/* A picture is on the panel: it takes the place of a BOOT that is still held back. */
+void od_om66_action_picture_drawn(void);
 /* od_om66_display.c: a config change would swap the panel or the store under running work. */
 bool od_om66_display_config_busy(void);
 

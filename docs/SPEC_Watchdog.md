@@ -143,8 +143,13 @@ its boundary; spans we cannot reach must individually fit inside the timeout.**
 ### 5.1 Why not GPREGRET (id 0)
 
 `GPREGRET` (id 0) is **already taken**: `device_control.cpp:868-869` uses it for the DFU handshake
-(writes `0xB1`). `GPREGRET2` (id 1) is free, and is retained across a watchdog or soft reset —
-cleared only by power-on/brownout.
+(writes `0xB1`). `GPREGRET2` (id 1) is free, and is retained across a soft reset and a CPU lockup.
+
+**A watchdog reset clears it on the nRF52840**, as a pin reset, a brownout and a power-on do
+(nRF52840 product specification, POWER, "Reset behavior"). With the register alone the strikes of
+repeated hangs never get past 1 there, so `targets/nordic-zephyr` also keeps the byte in `.noinit`
+RAM and takes it back from there after a watchdog reset. The nRF54L15 and the nRF54LM20A retain the
+register.
 
 ### 5.2 Bit allocation
 
@@ -668,7 +673,9 @@ Decision **D-3** is **deferred and NOT implemented**. The WDT `TIMEOUT` event fi
 (2 LFCLK cycles) before the reset — enough to stamp a final breadcrumb, not enough to write flash or
 drain a UART. It was dropped because phase-transition breadcrumbs are stamped **eagerly** at every
 panel-phase entry, so the retained value is already correct when the reset lands; the ISR would add
-only ~61 µs of redundancy. Revisit if a real failure shows a phase gap.
+only ~61 µs of redundancy. Revisit if a real failure shows a phase gap. A soft reset from the ISR
+does not save `GPREGRET2` on the nRF52840 (§5.1): once the event is there, the watchdog reset always
+follows.
 
 ---
 

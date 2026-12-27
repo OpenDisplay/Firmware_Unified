@@ -75,20 +75,35 @@ static void rec(int kind, uint8_t a, const uint8_t *d, size_t n)
     }
 }
 
-static void io_cmd(uint8_t c)                    { rec(OP_CMD, c, NULL, 0u); }
+static bool g_busy_stuck;                        /* BUSY never reaches its idle level */
+static uint8_t g_stuck_cmd;                      /* from this command on (0 = no such command) */
+static void io_cmd(uint8_t c)
+{
+    rec(OP_CMD, c, NULL, 0u);
+    g_busy_stuck |= g_stuck_cmd != 0u && c == g_stuck_cmd;
+}
 static void io_data(const uint8_t *d, size_t n)  { rec(OP_DATA, 0u, d, n); }
 static void io_reset(uint32_t ms)                { (void)ms; rec(OP_RESET, 0u, NULL, 0u); }
 static uint32_t g_delays[16];
 static unsigned g_ndelays;
+static uint32_t g_delay_ms;                      /* all of them together */
 static void io_delay(uint32_t ms)
 {
+    g_delay_ms += ms;
     if (g_ndelays < sizeof g_delays / sizeof g_delays[0]) {
         g_delays[g_ndelays] = ms;
     }
     ++g_ndelays;
 }
-static bool g_busy_stuck;                        /* BUSY never reaches its idle level */
-static bool io_busy(void)                        { return !g_busy_stuck; }   /* idle level 1 */
+static uint32_t g_rest_at;                       /* it comes to rest when g_delay_ms gets there (0 = no) */
+static bool io_busy(void)                                                    /* idle level 1 */
+{
+    if (g_rest_at != 0u && g_delay_ms >= g_rest_at) {
+        g_busy_stuck = false;
+        g_rest_at = 0u;
+    }
+    return !g_busy_stuck;
+}
 
 /* Storage faults: the g_fail_call'th seq_read (1-based; 0 = never) returns 0 bytes, or one byte
  * short when g_fail_short is set, and
@@ -186,6 +201,8 @@ static void setup(const uint8_t *seq, uint16_t len, uint8_t passes, bool cs_hook
     g_cs_held = false;
     g_release_failed = false;
     g_busy_stuck = false;
+    g_stuck_cmd = 0u;
+    g_rest_at = 0u;
     for (unsigned k = 0; k < sizeof g_read_src; ++k) {
         g_read_src[k] = (uint8_t)(0xA0u + k);
     }
@@ -848,6 +865,103 @@ static void test_failed_begin_sleeps_once(void)
     CHECK(count_cmd(0x10u) == 0u && count_cmd(0x07u) == 1u);
     CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
     CHECK(count_cmd(0x07u) == 1u);
+
+    {
+        /* Two planes, each after a wait; a wait before the refresh (0x12) and one for it. */
+        static const uint8_t seq[] = { 1u, 0x06u, 0u, 0x01u, 1u, 0x10u, 0u, 0x03u, 0u, 0x01u,
+                                       1u, 0x13u, 0u, 0x03u, 1u, 0x04u, 0u, 0x01u, 1u, 0x12u,
+                                       0u, 0x01u, 0u, 0u };
+        static const uint8_t sleep[] = { 1u, 0x02u, 0u, 0x01u, 2u, 0x07u, 0xA5u, 0u, 0u };
+        /* Where BUSY leaves its rest level for good: with the reset (0) or with a command. A panel
+         * whose BUSY has the other polarity reads as at rest while it starts after the reset, and
+         * as busy as soon as it is ready: during the picture data in the last two rows. */
+        static const struct { uint32_t limit, waited; uint8_t from_cmd; } rows[] = {
+            { 3000u, 3000u, 0u }, { 10005u, 10000u, 0u }, { 60000u, 10000u, 0u },
+            { 3000u, 3000u, 0x06u }, { 60000u, 10000u, 0x06u },
+            { 60000u, 10000u, 0x10u }, { 60000u, 10200u, 0x13u }, { 3000u, 3200u, 0x13u } };
+
+        CASE("BUSY not at rest where nothing runs: 10 s, the whole sleep sequence, no second wait");
+        for (unsigned i = 0u; i < sizeof rows / sizeof rows[0]; ++i) {
+            const uint8_t from = rows[i].from_cmd;
+            setup(seq, sizeof seq, 1u, false, false);
+            memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+            g_desc.sleep_seq_len = sizeof sleep;
+            g_desc.busy_timeout_ms = rows[i].limit;
+            g_busy_stuck = from == 0u;
+            g_stuck_cmd = from;
+            g_delay_ms = 0u;
+            if (from < 0x10u) {
+                CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_BUSY);
+            } else {
+                CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK && g_delay_ms == 0u);
+                CHECK(od_epd_next_plane(&g_epd) == (from == 0x10u ? OD_EPD_RC_BUSY : OD_EPD_RC_OK));
+            }
+            if (from == 0x13u) {
+                CHECK(g_delay_ms == 0u && od_epd_finish_pass(&g_epd) == OD_EPD_RC_BUSY);
+            }
+            CHECK(g_delay_ms == rows[i].waited);
+            CHECK(count_cmd(0x12u) == 0u && count_cmd(0x02u) == 1u && count_cmd(0x07u) == 1u);
+            CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_OK);
+            CHECK(g_delay_ms == rows[i].waited);
+            /* Only the sleep sequence of that pass goes without a wait. */
+            CHECK(od_epd_sleep(&g_epd) == OD_EPD_RC_BUSY);
+            CHECK(g_delay_ms == rows[i].waited + rows[i].limit);
+        }
+
+        CASE("a line that works: the refresh and the sleep sequence after it have the whole limit");
+        /* Busy from the refresh on; from the last plane on, but at rest 150 ms or 4 s after it. */
+        static const struct { uint8_t from_cmd; uint32_t rest_at, waited; } good[] = {
+            { 0x12u, 0u, 120000u }, { 0x13u, 150u, 120200u }, { 0x13u, 4000u, 124000u } };
+        for (unsigned i = 0u; i < sizeof good / sizeof good[0]; ++i) {
+            setup(seq, sizeof seq, 1u, false, false);
+            memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+            g_desc.sleep_seq_len = sizeof sleep;
+            g_desc.busy_timeout_ms = 60000u;
+            g_stuck_cmd = good[i].from_cmd;
+            g_rest_at = good[i].rest_at;
+            g_delay_ms = 0u;
+            CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+            CHECK(od_epd_next_plane(&g_epd) == OD_EPD_RC_OK && g_delay_ms == 0u);
+            CHECK(g_busy_stuck == (good[i].rest_at != 0u));
+            g_stuck_cmd = 0x12u;                  /* the refresh never ends */
+            CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_BUSY);
+            CHECK(g_delay_ms == good[i].waited);
+        }
+
+        CASE("at rest a moment after the picture: a refresh that follows at once has the whole limit");
+        static const uint8_t at_once[] = { 1u, 0x10u, 0u, 0x03u, 1u, 0x12u, 0u, 0x01u, 0u, 0u };
+        setup(at_once, sizeof at_once, 1u, false, false);
+        g_desc.busy_timeout_ms = 60000u;
+        g_stuck_cmd = 0x10u;
+        g_rest_at = 150u;
+        g_delay_ms = 0u;
+        CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK && g_busy_stuck);
+        g_stuck_cmd = 0x12u;
+        CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_BUSY && g_delay_ms == 60200u);
+
+        CASE("no refresh is running: the sleep sequence waits 10 s at most after another failure");
+        setup(seq, sizeof seq, 1u, false, false);
+        memcpy(g_desc.sleep_seq, sleep, sizeof sleep);
+        g_desc.sleep_seq_len = sizeof sleep;
+        g_desc.busy_timeout_ms = 60000u;
+        g_io.config_gen = io_config_gen;
+        CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+        ++g_gen;                                  /* a settings write between the planes */
+        g_stuck_cmd = 0x02u;
+        g_delay_ms = 0u;
+        CHECK(od_epd_next_plane(&g_epd) == OD_EPD_RC_STALE);
+        CHECK(count_cmd(0x02u) == 1u && g_delay_ms == 10000u);
+
+        CASE("a BUSY line that cannot be used: the steps keep their delay");
+        setup(seq, sizeof seq, 1u, false, false);
+        g_desc.busy_usable = false;
+        g_desc.busy_timeout_ms = 60000u;
+        g_delay_ms = 0u;
+        CHECK(od_epd_begin_pass(&g_epd, 0u) == OD_EPD_RC_OK);
+        CHECK(g_delay_ms == 200u + 60000u);
+        CHECK(od_epd_next_plane(&g_epd) == OD_EPD_RC_OK && g_delay_ms == 200u + 2u * 60000u);
+        CHECK(od_epd_finish_pass(&g_epd) == OD_EPD_RC_OK && g_delay_ms == 200u + 4u * 60000u);
+    }
 
     CASE("no image marker: the whole walk ran, so it is slept");
     setup(no_marker, sizeof no_marker, 1u, false, false);

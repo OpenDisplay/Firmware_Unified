@@ -27,6 +27,7 @@
 #include "od_led.h"
 #include "od_log.h"
 #include "od_slideshow.h"
+#include "od_xfer.h"
 
 #include <limits.h>
 
@@ -152,13 +153,21 @@ void od_om66_action_reload(bool boot)
 
 void od_om66_action_service(void)
 {
-    if (s_boot_trigger && !od_claim_mode_defer_boot_screen()) {
+    /* Not while a picture is on its way or a button waits: BOOT would draw over the one and take
+     * the place of the other. */
+    if (s_boot_trigger && !od_claim_mode_defer_boot_screen() && !od_xfer_active() &&
+        !od_action_busy()) {
         s_boot_trigger = false;
         od_action_trigger(OD_TRIG_BOOT, 0u);
     }
     if (od_cfg_index_current()) {
         (void)od_action_service(od_hal_uptime_ms());
     }
+}
+
+void od_om66_action_picture_drawn(void)
+{
+    s_boot_trigger = false;
 }
 
 /* One flash of the first LED: mode "run" with brightness - 1 above it, one loop, one group. */

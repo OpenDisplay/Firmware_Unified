@@ -3,7 +3,7 @@
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "diskio_impl.h"
-#include "display_native.h"
+#include "display_it8951.h"
 #include "display_service.h"
 #include "esp_err.h"
 #include "od_action.h"
@@ -24,11 +24,13 @@
 #include "od_sd_esp.h"
 #include "od_sleep_hold.h"
 #include "od_spi_raw_app.h"
+#include "od_store.h"
 #include "od_watchdog_app.h"
 #include "od_xfer.h"
 #include "od_xfer_app.h"
 #include "sdkconfig.h"
 #include "sd_protocol_defs.h"
+#include "touch_input.h"
 #if OD_SD_TRANSACTION_GUARD
 #include "od_sd_removal_latch.h"
 #endif
@@ -45,8 +47,8 @@
 
 struct od_config globalConfig;
 volatile uint8_t pwrmgmState;
-volatile bool epdRefreshInProgress;
 uint32_t pwrmgmOffDeadlineMs;
+uint32_t displayed_etag;
 uint8_t activeLedInstance;
 char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
 uint8_t wifiEncryptionType;
@@ -59,7 +61,7 @@ constexpr int kWarm = 1;
 constexpr int kActive = 2;
 uint32_t now_ms;
 od_controller_desc controller;
-bool xfer_active, display_active;
+bool xfer_active, display_active, glass_known;
 unsigned rail_offs, panel_sessions, native_sleeps;
 uint8_t rail_off_pin;
 bool config_clear_fails;
@@ -181,7 +183,7 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     pwrmgmState = kOff;
     now_ms = 0;
     rail_offs = panel_sessions = native_sleeps = 0;
-    epdRefreshInProgress = xfer_active = display_active = false;
+    epdRefreshInProgress = xfer_active = display_active = glass_known = false;
     reserved_gpio = 0;
     sd_device = nullptr;
     filesystem = nullptr;
@@ -1390,6 +1392,130 @@ void panel()
     od_sd_esp_yield();
 }
 
+void setup_e1003()
+{
+    setup(reterminal_sd);
+    auto &sd = globalConfig.flash_configs[0];
+    controller.cls = OD_CTRL_CLASS_IT8951;
+    controller.miso_pin = globalConfig.displays[0].dc_pin = sd.miso_pin;
+    controller.en_pin = 11;
+    controller.ite_en_pin = 21;
+    sd.power_pin = 39;
+}
+
+// A card in the socket hears the panel's clock and data: it is powered, in SPI idle and deselected
+// from before the panel gets its supply until it loses it.
+void panel_with_card()
+{
+    enum Board { Sticky, E1003, E1001 };
+    for (const auto board : {Sticky, E1003, E1001}) {
+        if (board == E1003) setup_e1003();
+        else setup(board == Sticky ? sticky_sd : reterminal_sd);
+        const auto &sd = globalConfig.flash_configs[0];
+        globalConfig.power_option.screen_timeout_seconds = 30;
+        const auto socket_is = [&sd](bool ready) {
+            return fake_esp32_pin_level(sd.power_pin) == ready && fake_esp32_pin_level(sd.cs_pin) == ready;
+        };
+        const auto look = [](bool card, unsigned times) {
+            fake_esp32_input_level = !card;
+            while (times--) od_sd_esp_poll(now_ms += 1000);
+        };
+        const auto bus_kept_since = [&sd](unsigned start) {
+            return first_gpio_write(start, sd.sck_pin, false) == fake_esp32_gpio_write_count &&
+                   first_gpio_write(start, sd.mosi_pin, false) == fake_esp32_gpio_write_count;
+        };
+        od_sd_esp_reload();
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 2 && socket_is(true));
+
+        // A panel that is kept on for the next picture keeps the card ready, too.
+        unsigned start = fake_esp32_gpio_write_count;
+        displayRailRelease(true);
+        CHECK(pwrmgmState == kWarm && socket_is(true));
+        CHECK(displayRailAcquire());
+        CHECK(pwrmgmState == kActive && cmd0s == 2 && socket_is(true) && bus_kept_since(start));
+
+        // The card is taken out: the socket loses its supply, the panel does not.
+        displayRailRelease(true);
+        fake_esp32_input_level = 1;
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 2 && socket_is(false) && bus_kept_since(start));
+        CHECK(rail_offs == 0 && native_sleeps == 0);
+
+        // A new card is made ready while the panel is off.
+        displayRailRelease(true);
+        fake_esp32_input_level = 0;
+        CHECK(displayRailAcquire());
+        CHECK(rail_offs == 1 && cmd0s == 4 && socket_is(true));
+
+        // So is one that took the place of another between two pictures.
+        displayRailRelease(true);
+        look(false, 1);
+        look(true, 1);
+        CHECK(displayRailAcquire());
+        CHECK(rail_offs == 2 && cmd0s == 6 && socket_is(true));
+
+        // Once is enough for a card that comes just before a picture.
+        displayRailRelease(true);
+        look(false, 2);
+        fake_esp32_input_level = 0;
+        CHECK(displayRailAcquire());
+        displayRailRelease(true);
+        look(true, 2);
+        CHECK(displayRailAcquire());
+        CHECK(rail_offs == 3 && cmd0s == 8 && socket_is(true));
+
+        displayRailRelease(true);
+        now_ms = pwrmgmOffDeadlineMs;
+        epdSessionTick();
+        CHECK(pwrmgmState == kOff && socket_is(false));
+    }
+
+    // Without a detect pin, a socket that stays silent is an empty one.
+    setup();
+    auto &sd = globalConfig.flash_configs[0];
+    sd.card_detect_pin = OD_PIN_UNUSED;
+    silent_socket = true;
+    od_sd_esp_reload();
+    CHECK(displayRailAcquire());
+    CHECK(cmd0s == 2 && fake_esp32_pin_level(sd.power_pin) == 0);
+}
+
+// The controller of an E1003 draws a fast picture over the one it remembers. A new card restarts
+// the panel, and it forgets: a rectangle is refused then, a whole picture gets a full refresh.
+void fast_picture_with_new_card()
+{
+    enum Answer { Refused, Full, Fast };
+    for (const bool rectangle : {true, false}) {
+        setup_e1003();
+        globalConfig.power_option.screen_timeout_seconds = 30;
+        fake_esp32_input_level = 1;
+        od_sd_esp_reload();
+        const Answer forgotten = rectangle ? Refused : Full;
+        const auto ask = [rectangle] {
+            uint8_t waveform = OD_IT8951_WAVE_DU;
+            if (!od_drive_app_native_ready(&waveform, true, false, !rectangle)) return Refused;
+            return waveform == OD_IT8951_WAVE_DU ? Fast : Full;
+        };
+        const auto draw = [] {
+            CHECK(displayRailAcquire());
+            glass_known = true;
+            displayRailRelease(true);
+        };
+
+        // The question does not switch a panel on.
+        CHECK(ask() == forgotten && pwrmgmState == kOff);
+        draw();
+        fake_esp32_input_level = 0;
+        CHECK(ask() == forgotten);
+        if (rectangle) CHECK(pwrmgmState == kWarm);
+
+        // The card stays: the panel is not restarted, and the next picture is a fast one.
+        draw();
+        CHECK(ask() == Fast && rail_offs == 1);
+    }
+}
+
 void sleep()
 {
     for (bool active_high : {false, true}) {
@@ -1665,8 +1791,8 @@ void shutdown()
 } // namespace
 
 bool esp_gpio_is_reserved(uint64_t mask) { return (mask & reserved_gpio) != 0; }
-bool displayUsesNativeDriver() { return controller.cls == OD_CTRL_CLASS_IT8951; }
 const struct od_controller_desc *od_controller_esp() { return &controller; }
+void od_controller_esp_describe(const struct DisplayConfig *, struct od_controller_desc *) {}
 bool od_epd_esp_open(const struct DisplayConfig *)
 {
     cmd0s_at_panel_open = cmd0s;
@@ -1682,10 +1808,13 @@ bool od_epd_cfg_begin_pass(uint8_t) { return true; }
 int od_epd_cfg_last_rc() { return 0; }
 void od_epd_cfg_raw_detach() {}
 void od_epd_cfg_sleep() {}
-void displayXferClear(bool) {}
-void native_direct_sleep() { ++native_sleeps; }
-void native_mark_hw_deinitialized() {}
-void od_xfer_app_set_displayed_etag(uint32_t) {}
+void od_it8951_sleep() { ++native_sleeps; }
+void od_it8951_mark_hw_deinitialized() { glass_known = false; }
+bool od_it8951_state_known() { return true; }
+bool od_it8951_state_valid() { return glass_known; }
+bool od_store_storing() { return false; }
+void od_store_abort() {}
+void touchResumeAfterEpdRefresh() {}
 bool od_xfer_active() { return xfer_active; }
 bool od_display_active() { return display_active; }
 void od_display_abort() { display_active = false; }
@@ -2019,7 +2148,11 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "records") == 0) records();
     else if (std::strcmp(argv[1], "mount") == 0) { mount(); reset_mount(); }
     else if (std::strcmp(argv[1], "detect") == 0) detect();
-    else if (std::strcmp(argv[1], "panel") == 0) panel();
+    else if (std::strcmp(argv[1], "panel") == 0) {
+        panel();
+        panel_with_card();
+        fast_picture_with_new_card();
+    }
     else if (std::strcmp(argv[1], "sleep") == 0) sleep();
     else if (std::strcmp(argv[1], "shutdown") == 0) shutdown();
     else if (std::strcmp(argv[1], "bounds") == 0) bounds();

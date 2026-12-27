@@ -545,8 +545,9 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body)
 #if OD_CAP_IMGSTORE
     if (slot == OD_FLASH_ARM_NONE)
 #endif
-    {
-        (void)od_xfer_pipe_activate();
+    if (!od_xfer_pipe_activate()) {
+        /* START is accepted already, so its DATA is refused. */
+        pipe_send_data_nack(ctx, 0x03u, OD_XFER_TERM_PANEL_PREPARATION);
     }
     return OD_CMD_OK;
 }
