@@ -46,7 +46,8 @@
     "heltec-wireless-paper": 44,
     "esp32c6-pico-epaper-42": 45,
     "kodak-slidetag": 46,
-    "solum-el029f3wra-bg22": 47
+    "solum-el029f3wra-bg22": 47,
+    "solum-el116h3bra-nrf52811": 48
   },
   "displays": {
     "ep154-200x200": 1,
@@ -107,7 +108,8 @@
     "solum-r23-01-bwy-168x384": 56,
     "slidetag-ep154-spectra-240x240": 57,
     "solum-el029f3wra-bwr-168x384": 58,
-    "solum-el029f5c4c-bwry-168x384": 60
+    "solum-el029f5c4c-bwry-168x384": 60,
+    "solum-el116h3bra-bwr-960x640": 61
   },
   "power": {
     "usb": 1,
@@ -124,6 +126,7 @@
     "m5paper-1150": 12,
     "solum-r23-01-primary": 13,
     "battery-prim-3p": 14,
-    "solum-el029f3wra-default": 15
+    "solum-el029f3wra-default": 15,
+    "solum-el116h3bra-default": 16
   }
 }
