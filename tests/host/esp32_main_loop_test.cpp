@@ -364,6 +364,11 @@ void testLightSleep()
     loop();
     CHECK(pace == OD_BLE_ADV_NORMAL);
 
+    waited = sleepEnds = pressesServed = 0u;
+    buttonEventPending = true;   // right after a wait that ran out
+    loop();
+    CHECK(sleepEnds != 0u && waited == 0u && pressesServed == 1u);
+
     usbPower = true;
     waited = 0u;
     loop();

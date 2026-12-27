@@ -999,7 +999,10 @@ static void idleWait(uint32_t ms, uint32_t awakeMs) {
     const uint32_t action = od_action_next_delay(now);
     if (ms > pass) ms = pass;
     if (ms > action) ms = action;
-    if (buttonEventPending || !lightSleepWait(ms)) idleDelay(awakeMs);
+    if (buttonEventPending || !lightSleepWait(ms)) {
+        lightSleepEnd();   // for a press right after a wait that ran out
+        idleDelay(awakeMs);
+    }
     if (lightSleepBluetoothHung()) {
         od_log_error("Bluetooth no longer wakes up - restarting through deep sleep");
         enterDeepSleep(true, 1);   // unlike a reset it keeps the picture
