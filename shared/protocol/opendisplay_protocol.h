@@ -70,7 +70,7 @@
  *       A display without it refuses the frame with 0x02 and plays on.
  *       New error 0x07 OD_ERR_BUZZER_QUEUE_FULL.
  *     - ADDITIVE: WiFi passwords of up to 61 bytes. WifiConfig password_ext
- *       (opendisplay_structs.h 2.22) continues password.
+ *       (opendisplay_structs.h 2.23) continues password.
  *     - BEHAVIOUR: a display of level 11 never returns a WiFi password or a
  *       FindMy key. CONFIG_READ shows which are stored, and a CONFIG_WRITE
  *       that carries an empty one keeps the stored one (SECTION 4j).
