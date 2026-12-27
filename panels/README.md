@@ -129,6 +129,9 @@ these differences accepted:
 - **D8 partial window on a whole-panel update.** A WINDOW/FILL partial mode always sends the
   window commands and the two white fills; 2.x skipped both when the rectangle was the whole
   panel.
+- **D13 partial waveform.** 2.x drew a partial of EP75 GEN2 (0x003B) with a table of its own that
+  drives every pixel, also those that keep their colour. The data use the quick waveform built into
+  the display, as Waveshare's driver does (`E0 02`, `E5 6E`).
 - **D10 first line.** 2.x started a full picture of EP397 (0x0045) with the row counter on the
   window's last line: every line was drawn one too high and the first one at the bottom edge.
   The data starts on the first line.

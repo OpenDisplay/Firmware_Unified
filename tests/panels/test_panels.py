@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import hashlib
 import struct
@@ -51,7 +52,7 @@ KNOWN_BLOCKERS = {"SEQ_MAX", "MAX_STEPS", "LUT_MAX", "LUT_AFTER_IMAGE", "LUT_SLO
                   "REPLAY_REFUSED"}
 CLASSES = PRESETS["target_classes"]
 KNOWN_ESCAPES = {"SET_PIN", "CS_SELECT"}
-DIFFS = {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"}
+DIFFS = set(re.findall(r"^- \*\*(D\d+) ", (P.PANELS / "README.md").read_text(), re.M))
 
 
 class TestCandidateEscapes(unittest.TestCase):
@@ -399,6 +400,16 @@ class Equivalence(unittest.TestCase):
         t = e["targets"]["bg22"]
         rc, _ = P.replay(bytes.fromhex(t["framed_hex"]), str(m["index"]), "bg22", [e["width"], e["height"]])
         self.assertEqual(rc, 0)
+
+    def test_partial_of_0x003b_uses_the_built_in_waveform(self):
+        """The refresh runs with the display's quick waveform (PSR 1F, temperature forced to 6E), no own table."""
+        for cls, v in PRESETS["panels"]["0x003B"]["targets"].items():
+            with self.subTest(cls=cls):
+                steps = next(P.walk_seq(P.mode_seq(b)[0]) for _, i, b in packets(v)
+                             if i == P.PKT_MODE and b[2:14].rstrip(b"\0") == b"partial")
+                sent = [s[1:] for s in steps[steps.index(("pin", P.PINREF_RESET, 1)):] if s[0] == "cmd"]
+                self.assertEqual([s for s in sent if s[0] in (0x00, *range(0x20, 0x26), 0xE0, 0xE5, 0x12)],
+                                 [(0x00, b"\x1f"), (0xE0, b"\x02"), (0xE5, b"\x6e"), (0x12, b"")])
 
     def test_long_double_init_runs_on_bg22(self):
         """Full flows longer than the old 128 B BG22 cap (the doubled bb_epaper init) now run there
