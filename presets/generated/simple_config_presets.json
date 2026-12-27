@@ -5,7 +5,7 @@
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
   "drive_presets_json_sha256": "5c0d91fca52537d2cef6df216d56d6e0fe72a703b4afb9f53a43000952d1b9c9",
-  "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
+  "drive_presets_nrf52811_json_sha256": "c29702e85fa2cfbd9eb439e742fb0c8bcbd652586ca930c47c8c3c44d68d86d1",
   "panels_yaml_sha256": "43f4b663754824b5ede4391abb7e2650b337cf625c9aa46b4932e518e9e93a8f",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
@@ -5809,6 +5809,184 @@
     "display": "solum-el029f3wra-bwr-168x384",
     "bytes": 671,
     "with_options": 867
+   }
+  },
+  {
+   "id": "solum-el116h3bra-nrf52811",
+   "index": 48,
+   "name": "SOLUM EL116H3BRA 11.6-inch (nRF52811)",
+   "target": "nrf52811",
+   "drive_class": "nrf52811",
+   "config_cap": 2000,
+   "connector_pins": [
+    1160
+   ],
+   "supports_encryption": false,
+   "defaults": {
+    "display": "solum-el116h3bra-bwr-960x640",
+    "power": "solum-el116h3bra-default"
+   },
+   "install": {
+    "firmwareLetter": "N",
+    "githubRepo": "https://github.com/OpenDisplay/Firmware_NRF",
+    "type": "nrf52811"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 5,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 255,
+     "sleep_hold_pins": 0,
+     "sleep_hold_high": 0,
+     "pwr_pin_2": 255,
+     "pwr_pin_3": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 3,
+     "board_type": 255,
+     "board_revision": 255,
+     "simple_config_driver_index": 0,
+     "simple_config_display_index": 0,
+     "simple_config_power_index": 0,
+     "simple_config_configured_at": 0,
+     "firmware_flags": 0
+    },
+    "display": {
+     "reset_pin": 4,
+     "busy_pin": 3,
+     "dc_pin": 5,
+     "cs_pin": 6,
+     "data_pin": 20,
+     "clk_pin": 19,
+     "transmission_modes": 136
+    },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 1,
+      "led_1_r": 16,
+      "led_2_g": 17,
+      "led_3_b": 18,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ],
+    "data_bus": [
+     {
+      "instance_number": 0,
+      "bus_type": 1,
+      "pin_1": 9,
+      "pin_2": 8,
+      "pin_3": 255,
+      "pin_4": 255,
+      "pin_5": 255,
+      "pin_6": 255,
+      "pin_7": 255,
+      "bus_speed_hz": 100000,
+      "bus_flags": 0,
+      "pullups": 0,
+      "pulldowns": 0
+     }
+    ],
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 28,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 0,
+      "power_off_flags": 0,
+      "power_off_hold_sec": 0
+     },
+     {
+      "instance_number": 1,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 29,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 2,
+      "power_off_flags": 0,
+      "power_off_hold_sec": 0
+     }
+    ],
+    "nfc_config": [
+     {
+      "instance_number": 0,
+      "nfc_ic_type": 1,
+      "bus_instance": 0,
+      "flags": 1,
+      "field_detect_pin": 255,
+      "field_detect_mode": 0,
+      "field_detect_active": 1,
+      "field_detect_debounce_ms": 20,
+      "power_pin": 10,
+      "power_active": 1,
+      "power_on_delay_ms": 40,
+      "power_off_delay_ms": 0,
+      "adv_button_byte_index": 1,
+      "adv_button_button_id": 7
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "05000100ff000000000000000000000000000000ffff"
+    },
+    {
+     "id": 2,
+     "body_hex": "0300ffff000000000000000000000000000000000000"
+    },
+    {
+     "id": 33,
+     "body_hex": "0001101112ff07000000000000000000000000000000"
+    },
+    {
+     "id": 36,
+     "body_hex": "00010908ffffffffffa08601000000000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001011cffffffffffffff01010100000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0101011dffffffffffffff01010100020000000000000000000000000000"
+    },
+    {
+     "id": 42,
+     "body_hex": "00010001ff0001140a0128000107000000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "solum-el116h3bra-bwr-960x640"
+   ],
+   "largest_config": {
+    "display": "solum-el116h3bra-bwr-960x640",
+    "bytes": 741,
+    "with_options": 741
    }
   }
  ],
@@ -11678,6 +11856,66 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "solum-el116h3bra-bwr-960x640",
+   "index": 61,
+   "name": "SOLUM EL116H3BRA 11.6-inch B/W/R (960x640)",
+   "connector_pins": [
+    1160
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xE180",
+   "fields": {
+    "display": {
+     "pixel_width": 960,
+     "pixel_height": 640,
+     "active_width_mm": 0,
+     "active_height_mm": 0,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "nrf52811": {
+     "source": "panels/generated/drive_presets_nrf52811.json",
+     "key": "0xE180",
+     "panel_ic_type": 57728,
+     "name": "SOLUM_EL116H3BRA_BWR_960x640",
+     "status": "glass",
+     "verified": "glass",
+     "verified_note": "glass: SOLUM EL116H3BRA / HE116A15, nRF52811-QFAA A1, stock Firmware_NRF 3.0.2 (b3a4871), 2026-12-27; owner confirmed full 960x640 B/W/R geometry and colours after a 153600-byte raw upload",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 1,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000100ffff000000010203010902101100050a000000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff0000000000000000610001120001023c0102110305440000bf03034e0000054500007f02034f000002110305440000bf03034e0000054500007f02034f00000124000302110305440000bf03034e0000054500007f02034f0000012600030222f701200005050000010000"
+      }
+     ],
+     "framed_hex": "00b11600000100ffff000000010203010902101100050a00000000ae8600000066756c6c00000000000000000101000000ffffffffffffffff0000000000000000610001120001023c0102110305440000bf03034e0000054500007f02034f000002110305440000bf03034e0000054500007f02034f00000124000302110305440000bf03034e0000054500007f02034f0000012600030222f701200005050000010000",
+     "drive_bytes": 164
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11980,7 +12218,34 @@
     }
    },
    "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
+  },
+  {
+   "id": "solum-el116h3bra-default",
+   "index": 16,
+   "name": "SOLUM EL116H3BRA (capacity unspecified)",
+   "fields": {
+    "power_option": {
+     "power_mode": 1,
+     "battery_capacity_mah": 0,
+     "sleep_timeout_ms": 0,
+     "tx_power": 0,
+     "sleep_flags": 0,
+     "battery_sense_pin": 255,
+     "battery_sense_enable_pin": 255,
+     "battery_sense_flags": 0,
+     "capacity_estimator": 0,
+     "voltage_scaling_factor": 0,
+     "deep_sleep_current_ua": 0,
+     "deep_sleep_time_seconds": 0,
+     "charge_enable_pin": 255,
+     "charge_state_pin": 255,
+     "charger_flags": 0,
+     "min_wake_time_seconds": 0,
+     "screen_timeout_seconds": 0
+    }
+   },
+   "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1112
+ "combinations": 1113
 }
