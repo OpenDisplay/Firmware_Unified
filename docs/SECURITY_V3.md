@@ -1208,9 +1208,8 @@ Rules:
 
 - BLE claim, SEC_AUTH and SEC_KEY from any LAN origin get WRONG_TRANSPORT. Sessions, claims and
   rotation are BLE-only.
-- The TLS ciphersuite should be an (EC)DHE-PSK suite for forward secrecy. That is not verified on
-  the ESP32 build (§ 19).
-- The LAN transport is unverified on hardware.
+- The TLS ciphersuite is ECDHE-PSK-AES128-CBC-SHA256, for forward secrecy. It is verified on a
+  claimed ESP32-S3 display. The plaintext port is unverified on hardware.
 
 
 ## 13. Client flows

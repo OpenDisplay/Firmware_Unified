@@ -5,9 +5,15 @@
  * handler before it returns. */
 #include "od_check.h"
 
+#include "od_ble_security.h"
 #include "od_cmd.h"
 #include "od_config.h"
+#include "od_core.h"
+#include "od_flash_app.h"
+#include "od_rxq.h"
 #include "od_sec2.h"
+#include "od_spi_raw_app.h"
+#include "od_xfer.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -133,7 +139,14 @@ static int lwip_accept(int, sockaddr *, socklen_t *)
     return CLIENT;
 }
 static int lwip_close(int fd) { (fd == LISTENER ? listening : client) = false; inbox_n = 0u; return 0; }
-static int lwip_send(int, const void *, size_t n, int) { return (int)n; }
+static uint8_t outbox[64];
+static size_t outbox_n;
+static int lwip_send(int, const void *bytes, size_t n, int)
+{
+    memcpy(outbox + outbox_n, bytes, n);
+    outbox_n += n;
+    return (int)n;
+}
 /* No lwip_ioctl() here: without LWIP_SO_RCVBUF the lwIP of this firmware cannot say how much is waiting. */
 static unsigned would_wait;   // reads that would have stopped the main loop
 static int lwip_recv(int, void *out, size_t n, int flags)
@@ -192,7 +205,9 @@ static int mbedtls_ssl_handshake(mbedtls_ssl_context *s)
     key_bytes(key, client_key);
     return s->conf->psk_n == 16u && memcmp(s->conf->psk, key, 16u) == 0 ? 0 : MBEDTLS_ERR_SSL_INVALID_MAC;
 }
-static int mbedtls_ssl_read(mbedtls_ssl_context *, unsigned char *, size_t) { return MBEDTLS_ERR_SSL_WANT_READ; }
+/* This TLS encrypts nothing. */
+static int mbedtls_ssl_read(mbedtls_ssl_context *, unsigned char *out, size_t n) { return bio_recv(nullptr, out, n); }
+static int mbedtls_ssl_write(mbedtls_ssl_context *, const unsigned char *bytes, size_t n) { return lwip_send(CLIENT, bytes, n, 0); }
 static int mbedtls_ctr_drbg_random(void *, unsigned char *, size_t) { return 0; }
 static int mbedtls_entropy_func(void *, unsigned char *, size_t) { return 0; }
 static void mbedtls_entropy_init(mbedtls_entropy_context *e) { *e = {}; }
@@ -211,11 +226,13 @@ static int mbedtls_ssl_config_defaults(mbedtls_ssl_config *, int, int, int) { re
 #define mbedtls_ssl_conf_rng tls
 #define mbedtls_ssl_free tls
 #define mbedtls_ssl_init tls
-#define mbedtls_ssl_write tls
 
 static void *heap_caps_calloc(size_t n, size_t size, uint32_t) { return calloc(n, size); }
 
 #include "wifi_service.cpp"
+
+#include "session_guard.h"
+#include "touch_input.h"
 
 // ------------------------------------------------------------------------- the rest of it ---
 struct od_config globalConfig;
@@ -246,10 +263,30 @@ void getAuthDeviceIdBytes(uint8_t *out) { memset(out, 0, 4u); }
 uint8_t getFirmwareMajor() { return 3u; }
 uint8_t getFirmwareMinor() { return 0u; }
 LinkId linkOwnerId(void) { return owner; }
+uint32_t linkOwnerWord(void) { return linkIdWord(owner); }
+void linkRelease(LinkId id) { if (linkIsOwnerWord(linkIdWord(id))) owner = {}; }
 uint16_t linkNextEpoch(void) { return 1u; }
 bool linkClaim(LinkId id) { owner = id; return true; }
 void linkStampOwnerCommand(void) {}
 void requestTransferSessionCleanup(void) { ++cleanups; owner = {}; }
+
+/* The rest of what od_hal_radio.cpp and session_guard.cpp call. */
+bool BleTransport::notify(const uint8_t *, uint16_t) { return false; }
+bool BleTransport::notifyReady() const { return false; }
+bool BleTransport::instanceLive(uint16_t, uint16_t) const { return false; }
+bool BleTransport::disconnect(uint16_t, uint16_t) { return false; }
+od_radio_result_t od_ble_security_send(uint32_t, const uint8_t *, uint16_t) { return OD_RADIO_ERROR; }
+uint16_t od_txq_depth(void) { return 0u; }
+bool od_xfer_log_quiet(uint16_t) { return true; }
+void od_log_hex_line(char *, size_t, const char *, const uint8_t *, uint16_t) {}
+uint8_t od_rxq_reset(void) { return 0u; }
+void od_cmd_flash_clear_arm(const od_reply_t *) {}
+void od_core_reset(void) {}
+void od_core_revoke_producers(void) {}
+void opendisplay_display_spi_raw_close(void) {}
+void resetAuthAbuseCounter(void) {}
+void resetChunkedWriteState(void) {}
+void touchForceResume(void) {}
 
 static void config_write(const char *ssid)
 {
@@ -258,11 +295,17 @@ static void config_write(const char *ssid)
     initWiFi(false);
 }
 
-/* One command: a config write that arrives over the LAN connection. */
+/* Two commands: a config write that arrives over the LAN connection, and a question. */
 static const char *lan_write;
-od_frame_outcome_t od_dispatch_app_frame(const od_reply_t *, uint8_t *, uint16_t)
+static const uint8_t question[] = { 2u, 0u, 0u, 0x43u }, answer[] = { 0u, 0x43u, 3u, 5u };
+od_frame_outcome_t od_dispatch_app_frame(const od_reply_t *rp, uint8_t *frame, uint16_t)
 {
-    config_write(lan_write);
+    if (frame[1] == 0x43u) {
+        CHECK(od_hal_radio_tag_is_live(rp->origin, rp->tag));
+        CHECK(od_hal_radio_send(rp->origin, rp->tag, answer, sizeof answer) == OD_RADIO_SENT);
+    } else {
+        config_write(lan_write);
+    }
     return OD_FRAME_ACCEPTED;
 }
 static void arrives(const uint8_t *bytes, size_t n) { memcpy(inbox + inbox_n, bytes, n); inbox_n += n; }
@@ -274,8 +317,17 @@ static void lan_config_write(const char *ssid)
     handleWiFiServer();
 }
 
-static bool runs(const char *ssid) { return strcmp((const char *)network.sta.ssid, ssid) == 0; }
 static void passes(void) { for (int i = 0; i < 3; ++i) handleWiFiServer(); }
+static bool gets_an_answer(void)
+{
+    static const uint8_t frame[] = { sizeof answer, 0u, 0u, 0x43u, 3u, 5u };
+    outbox_n = 0u;
+    arrives(question, sizeof question);
+    passes();
+    return outbox_n == sizeof frame && memcmp(outbox, frame, sizeof frame) == 0;
+}
+
+static bool runs(const char *ssid) { return strcmp((const char *)network.sta.ssid, ssid) == 0; }
 
 /* The access point answers, and a LAN client connects. */
 static void join(void)
@@ -359,6 +411,18 @@ int main(void)
     passes();
     CHECK(station == JOINING && runs("two"));
 
+    CASE("a command gets its answer");
+    start("one");
+    join();
+    CHECK(gets_an_answer());
+
+    CASE("a session the firmware ends loses its connection, and the next client gets one");
+    abortToKnownState("idle timeout", true, owner);
+    CHECK(!client && owner.who == OWNER_NONE && listening);
+    client_waits = true;
+    passes();
+    CHECK(client && gets_an_answer());
+
     CASE("WiFi off stops the station and the LAN server, and it stays off");
     start("one");
     join();
@@ -410,7 +474,7 @@ int main(void)
     start("one");
     station = JOINED;
     passes();
-    CHECK(lets_in(1u) && !lets_in(2u));
+    CHECK(lets_in(1u) && gets_an_answer() && !lets_in(2u));
     display_key = 2u;                         // replaced over Bluetooth
     CHECK(!lets_in(1u));
     CHECK(lets_in(2u));
