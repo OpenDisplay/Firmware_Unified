@@ -84,6 +84,7 @@ static int g_cut_at = -1;
 static bool g_dead;
 static unsigned g_refused;         /* writes the dead store was asked for */
 static struct storage g_cut_snap;
+static bool g_erase_fail_marker;
 static int g_erase_fail_key;       /* OS2K erases that fail */
 static unsigned g_erase_fail_buttons;
 static unsigned g_image_failures, g_config_failures, g_config_write_failures;
@@ -176,6 +177,7 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 }
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
+    if (id == OD_HAL_SECRET_MARKER && g_erase_fail_marker) return false;
     if (id == OD_HAL_SECRET_KEY && g_erase_fail_key > 0) {
         --g_erase_fail_key;
         return false;
@@ -971,6 +973,39 @@ static void test_pin(void)
     CHECK(g_signals[OD_CLAIM_SIG_FR_HOLDING] == 1u && g_signals[OD_CLAIM_SIG_FR_RELEASE_NOW] == 1u);
     CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
 
+    CASE("a committed pin can replace a corrupt reset marker");
+    wipe_device();
+    provision(true, true, OD_SECURITY_FLAG_RESET_PIN_ENABLED, 3u);
+    const uint8_t corrupt[OD_FR_OS2R_LEN] = {0};
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, corrupt, sizeof corrupt));
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.reset_locked && !g_reboots && g_st.sec[OD_HAL_SECRET_KEY].present);
+    memset(g_trace, 0, 600u);
+    memset(g_trace + 600u, 1, 100u);
+    g_pin_trace = g_trace; g_pin_n = 700u; g_pin_i = 0u;
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_reboots == 1u && !g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
+    CHECK(!g_st.sec[OD_HAL_SECRET_MARKER].present);
+
+    CASE("a buttonless locked device can replace a corrupt marker by power cycling");
+    wipe_device();
+    provision(true, true, OD_SECURITY_FLAG_NO_RESET_PATTERN, 0xFFu);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, corrupt, sizeof corrupt));
+    cycle(3000u);
+    cycle(30000u);
+    CHECK(!short_boots() && g_rep.reset_locked);
+    for (unsigned i = 1; i <= 4; ++i) {
+        cycle(3000u);
+        CHECK(g_rep.reset_locked && od_sec2_state() == OD_SEC2_LOCKED && !g_reboots);
+        CHECK(short_boots() == i && os2s_flags() == OD_SEC2_OS2S_MIGRATED);
+        CHECK(g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present);
+    }
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
+    CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && !g_rep.reset_locked);
+
     CASE("pin disabled in 0x27: never sampled");
     wipe_device();
     provision(true, true, 0u, 3u);
@@ -1149,6 +1184,19 @@ static void test_power_cut_everywhere(void)
         }
     }
 
+    CASE("R1: an unconfirmed marker write blocks admission until reboot");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    for (int i = 0; i < 4; ++i) { cycle(3000u); }
+    g_marker_writes_before_fail = 0;
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.reset_locked && g_rep.state == OD_SEC2_LOCKED && !g_reboots);
+    CHECK(!od_fr_pending(NULL) && g_st.rec_present);
+    run_until(30000u);
+    CHECK(short_boots() == 0u);
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(!g_reboots && g_rep.state == OD_SEC2_UNCLAIMED && g_st.rec_present);
+
     CASE("R2: the key erase fails twice, then succeeds: two reboots, then done");
     wipe_device();
     provision(true, true, 0u, 0xFFu);
@@ -1170,6 +1218,21 @@ static void test_power_cut_everywhere(void)
     boot(OD_HAL_RESET_SOFTWARE);
     CHECK(g_rep.reset_locked && g_reboots == 0u);
     g_erase_fail_key = 0;
+
+    CASE("R7: a persistent marker erase failure locks without a reboot loop");
+    wipe_device();
+    g_erase_fail_marker = true;
+    CHECK(od_fr_start() == OD_FR_LOCKED);
+    for (int i = 0; i < 2; ++i) {
+        boot(OD_HAL_RESET_SOFTWARE);
+        CHECK(g_rep.reset_locked && g_rep.state == OD_SEC2_LOCKED && !g_reboots);
+        CHECK(od_fr_pending(NULL) && !g_signals[OD_CLAIM_SIG_FR_DONE]);
+    }
+    g_erase_fail_marker = false;
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_reboots == 1u && !od_fr_pending(NULL) && g_signals[OD_CLAIM_SIG_FR_DONE]);
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && !g_reboots);
 
     CASE("R3: the draw counts its attempt first; after two the RESET screen is skipped");
     wipe_device();
@@ -1555,7 +1618,7 @@ static void test_reset_button_record(void)
         const enum od_fr_result result = od_fr_start();
         CHECK(g_dead);
 #if !OD_STORE_FACTORY_RESET
-        CHECK(result == OD_FR_REBOOT);
+        CHECK(result == (cut == total - 1 ? OD_FR_LOCKED : OD_FR_REBOOT));
 #else
         (void)result;
 #endif

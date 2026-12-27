@@ -566,7 +566,8 @@ static void test_owner_evidence(void)
 
 #ifndef SEC2_CTR_SUITE
 static bool idle = true, io_failure, state_io, scan_failure, erase_io;
-static enum od_secret_status key_readback;
+static enum od_secret_status key_readback, marker_error;
+static unsigned marker_reads;
 static uint16_t state_readback;
 static bool hide_purge, purge_fails;
 static unsigned puts_count, revocations, purge_calls;
@@ -590,6 +591,10 @@ void od_claim_app_revoke(void)
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
     CHECK(idle);
+    if (id == OD_HAL_SECRET_MARKER) {
+        ++marker_reads;
+        if (marker_error != OD_SECRET_OK) return marker_error;
+    }
     if (io_failure || (state_io && id == OD_HAL_SECRET_STATE)) return OD_SECRET_IO;
     if (id == OD_HAL_SECRET_KEY && erase_io && !g_secret[id].present) return OD_SECRET_IO;
     if (!g_secret[id].present) return OD_SECRET_MISSING;
@@ -612,6 +617,7 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
 }
 
 #include "od_claim_mode.h"
+#include "od_factory_reset.h"
 #include "od_cfg_policy.h"
 #include "od_config.h"
 #include "od_hal_nvs.h"
@@ -1271,6 +1277,80 @@ static void test_undecided_power_cycles(void)
     config_length = 0;
 }
 
+static void test_reset_marker(void)
+{
+    struct od_security_boot_report report;
+    struct od_sec2_records records;
+    const struct od_fr_marker marker = { .stage = OD_FR_STAGE_ERASE_REST };
+    uint8_t encoded[OD_FR_OS2R_LEN];
+
+    CASE("a long boot with a marker I/O error interrupts the reset pattern");
+    setup(false);
+    put_os2s(41);
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    for (int i = 0; i < 3; ++i) {
+        g_now_ms = 0;
+        od_security_boot(NULL, false, false, &report);
+        g_now_ms = OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+    }
+    struct od_sec2_state_rec state;
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.short_boots == 3);
+    state.flags = OD_SEC2_OS2S_MIGRATED;
+    od_sec2_os2s_encode(&state, g_secret[1].data);
+    marker_error = OD_SECRET_IO;
+    state_io = true;
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.reset_locked && report.short_boots == 3);
+    marker_error = OD_SECRET_OK;
+    state_io = false;
+    g_now_ms = 30000;
+    od_claim_mode_tick();
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && !state.short_boots);
+    CHECK(state.key_gen == 41 && state.flags == OD_SEC2_OS2S_MIGRATED);
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    g_now_ms = OD_CM_T_ARM_MS;
+    od_claim_mode_tick();
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.pattern == OD_PATTERN_COUNTING && report.short_boots == 1);
+    reset_cause = OD_HAL_RESET_OTHER;
+
+    CASE("a failed reset lookup fences ownership even after storage recovers");
+    setup(false);
+    od_fr_marker_encode(&marker, encoded);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
+    const enum od_secret_status failures[] = {OD_SECRET_IO, OD_SECRET_UNCERTAIN, OD_SECRET_MALFORMED};
+    for (unsigned i = 0; i < sizeof failures / sizeof failures[0]; ++i) {
+        marker_reads = 0;
+        marker_error = failures[i];
+        od_security_boot(NULL, false, false, &report);
+        marker_error = OD_SECRET_OK;
+        CHECK(marker_reads == 1 && report.reset_locked && report.state == OD_SEC2_LOCKED);
+        CHECK(od_sec2_owner_read(&records));
+        CHECK(!od_sec2_owner_refresh(&records, NULL, false));
+        CHECK(!od_sec2_owner_begin(5, MASTER, records.key));
+        CHECK(g_secret[OD_HAL_SECRET_MARKER].present);
+    }
+
+    CASE("resume reads once and finishes before admitting the next owner");
+    marker_reads = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(marker_reads == 1 && !g_secret[OD_HAL_SECRET_MARKER].present);
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.state == OD_SEC2_UNCLAIMED);
+    CHECK(od_sec2_owner_begin(5, MASTER, records.key));
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, records.key, sizeof records.key));
+    CHECK(od_sec2_owner_read(&records));
+    CHECK(od_sec2_owner_settle(5, &records, NULL, false).durable);
+    od_sec2_owner_repair();
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.state == OD_SEC2_CLAIMED && od_sec2_key_is(MASTER));
+    config_length = 0;
+}
+
 static void test_owner_readback(void)
 {
     CASE("installation requires exact durable evidence before secondary writes");
@@ -1332,6 +1412,7 @@ static void test_publication(void)
     test_reclaim_purge();
     test_recovery_rows();
     test_undecided_power_cycles();
+    test_reset_marker();
     test_owner_readback();
     CASE("boot I/O stays blocked until an explicit quiescent pass");
     fake_reset();

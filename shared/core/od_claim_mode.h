@@ -119,7 +119,7 @@ struct od_security_boot_report {
     enum od_sec2_state    state;
     enum od_claim_kind    kind;           /* always NONE */
     bool                  continued;      /* always false */
-    bool                  reset_locked;   /* factory reset stage 4: LOCKED */
+    bool                  reset_locked;   /* factory reset unresolved: LOCKED */
     bool                  purged;         /* the storage purge ran this boot (SECURITY_V2 10.4a) */
 };
 

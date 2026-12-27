@@ -614,15 +614,20 @@ enum od_sec2_state od_sec2_boot_ex(const struct SecurityConfig *sec, bool has_se
     return od_sec2_boot_checked(sec, &has_secrets);
 }
 
-enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const bool *has_secrets)
+void od_sec2_boot_locked(void)
 {
-    struct od_sec2_records records;
     od_hal_crypto_ecdh_discard();
     od_hal_crypto_key_clear(SLOT_H2D);
     od_hal_crypto_key_clear(SLOT_D2H);
     wipe(&s, sizeof s);
 
     s.state = OD_SEC2_LOCKED;
+}
+
+enum od_sec2_state od_sec2_boot_checked(const struct SecurityConfig *sec, const bool *has_secrets)
+{
+    struct od_sec2_records records;
+    od_sec2_boot_locked();
     s.boot_uncertain = true;
     if (!od_sec2_owner_read(&records)) goto cleanup;
     /* The boot history needs OS2S alone. It is kept while the owner is undecided, because the
