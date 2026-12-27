@@ -47,21 +47,52 @@ static bool crash_marked(uint8_t byte)
 	return byte != 0xFFu && (byte & OD_WDT_CRASHED) == OD_WDT_CRASHED;
 }
 
+/* A copy of the retained byte: a reset by the watchdog clears the register of the nRF52840, but
+ * not the RAM. The complement of the byte is in it too, as this RAM holds anything after a power
+ * loss and a bootloader is free to write over it. */
+static __noinit volatile uint32_t s_copy;
+
+static uint32_t copy_of(uint8_t byte)
+{
+	return 0x4F440000u | ((uint32_t)(uint8_t)~byte << 8) | byte;
+}
+
+/* Brings the byte back if the watchdog cleared the register. */
+static void restore_from_copy(uint32_t cause)
+{
+	(void)cause;
+#if OD_WDT_HAVE_RETAINED
+	const uint32_t copy = s_copy;
+
+	if ((cause & RESET_WATCHDOG) != 0u && sys_read8(DT_REG_ADDR(OD_RETAINED_NODE)) == 0u &&
+	    copy == copy_of((uint8_t)copy)) {
+		sys_write8((uint8_t)copy, DT_REG_ADDR(OD_RETAINED_NODE));
+	}
+#endif
+}
+
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
 	(void)reason;
 	(void)esf;
 #if OD_WDT_HAVE_RETAINED
 	static bool marked;   /* a second fault in here belongs to the same crash */
-	uint8_t byte = sys_read8(DT_REG_ADDR(OD_RETAINED_NODE));
+	uint32_t cause = 0;
+	uint8_t byte;
 
-	/* This start crashed before it took the mark of the last crash: that one is a strike now. */
-	if (!marked && crash_marked(byte) &&
+	/* The mark or the watchdog's cause is still there: this start crashed before it counted how
+	 * the last one ended. That one is a strike now. */
+	(void)hwinfo_get_reset_cause(&cause);
+	restore_from_copy(cause);
+	byte = sys_read8(DT_REG_ADDR(OD_RETAINED_NODE));
+	if (!marked && (crash_marked(byte) || (cause & RESET_WATCHDOG) != 0u) &&
 	    (byte & OD_WDT_RETAINED_CNT_MASK) != OD_WDT_RETAINED_CNT_MASK) {
 		byte += 1u << OD_WDT_RETAINED_CNT_SHIFT;
 	}
 	marked = true;
-	sys_write8(byte | OD_WDT_CRASHED, DT_REG_ADDR(OD_RETAINED_NODE));
+	byte |= OD_WDT_CRASHED;
+	s_copy = copy_of(byte);
+	sys_write8(byte, DT_REG_ADDR(OD_RETAINED_NODE));
 #endif
 	LOG_PANIC();
 	NVIC_SystemReset();
@@ -100,6 +131,7 @@ static bool raw_cause(uint32_t *out)
 				      (unsigned)cause, (unsigned)NRF_POWER->RESETREAS);
 #endif
 			(void)hwinfo_clear_reset_cause();
+			restore_from_copy(cause);
 			/* The watchdog or a second fault can end a crash before its own restart. */
 			if ((cause & (RESET_SOFTWARE | RESET_WATCHDOG | RESET_CPU_LOCKUP)) != 0u &&
 			    take_crash_mark()) {
@@ -238,10 +270,10 @@ void od_hal_reset_reboot(void)
  * gpregret2, and gpregret1 is retained-register 0 -- the one MCUboot and the DFU handshake use.
  * Taking it would make a breadcrumb write cancel a pending DFU request.
  *
- * A hardware register and not a .noinit RAM byte: MCUboot runs before the application and its
- * stack and bss are free to sit anywhere in RAM, so a retained RAM byte would be clobbered on
- * exactly the reset paths that pass through the bootloader. The whole value of the strike
- * counter is that it survives those.
+ * A hardware register, and the copy in .noinit RAM only where a reset clears it: MCUboot runs
+ * before the application and its stack and bss are free to sit anywhere in RAM, so a retained RAM
+ * byte may be clobbered on exactly the reset paths that pass through the bootloader. The whole
+ * value of the strike counter is that it survives those.
  */
 static const struct device *retained_device(void)
 {
@@ -271,6 +303,7 @@ bool od_hal_wdt_retained_write(uint8_t value)
 	if (dev == NULL) {
 		return false;
 	}
+	s_copy = copy_of(value);
 	return retained_mem_write(dev, 0, &value, 1) == 0;
 }
 
