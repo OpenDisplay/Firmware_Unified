@@ -30,6 +30,40 @@ static void test_claim_dispatch(void)
         (void)od_txq_process();
         expect_value(v->ordinary_reply);
     }
+    for (unsigned failed_send = 0; failed_send < 2; ++failed_send) {
+        CASE("lost FINISH notification, host reconnects before panel drain");
+        prove(0);
+        request(v->finish);
+        idle = hold_panel = true;
+        indeterminate = failed_send;
+        pump_claim(4);
+        indeterminate = false;
+        if (failed_send) CHECK(!g_sent_n && closes == 1);
+        else expect_value(v->finish_reply);
+        ++link_instance;
+        od_sec2_disconnect();
+        discover();
+        const uint8_t status[] = {0, CMD_SEC_STATUS};
+        CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[3] == OD_SEC2_STATE_CLAIMED);
+        CHECK(reservation && !od_sec2_session_live(NULL));
+        for (unsigned i = 0; i < OD_SEC2_RATE_EVENTS; ++i) {
+            request(v->hello);
+            (void)od_txq_process();
+            expect_value("ff56010c");
+        }
+        request(v->hello);
+        (void)od_txq_process();
+        expect_value("ff560103");
+        hold_panel = false;
+        live_advance(OD_SEC2_RATE_WINDOW_MS);
+        CHECK(!reservation);
+        request(v->hello);
+        (void)od_txq_process();
+        request(v->ordinary_finish);
+        (void)od_txq_process();
+        expect_value(v->ordinary_reply);
+    }
+
     CASE("SUBMIT precedes FINISH");
     prove(0);
     request(v->submit);
@@ -82,6 +116,11 @@ static void test_claim_dispatch(void)
     storage_time += 180000 - v->remaining_ms;
     pump_claim(4);
     expect_value(v->ready);
+    CASE("upload during code entry is refused without consuming the challenge");
+    const uint8_t start[] = {0, CMD_DIRECT_WRITE_START};
+    const uint8_t refused[] = {RESP_NACK, CMD_DIRECT_WRITE_START, OD_GATE_CLAIM_MODE};
+    CHECK(send(&BLE, start, sizeof start) == 1 && plain_is(refused, sizeof refused));
+    CHECK(!g_hook_calls);
     request(v->submit);
     pump_claim(2);
     expect_value(v->proof);

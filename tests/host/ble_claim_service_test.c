@@ -182,6 +182,10 @@ static void test_claim_service(void)
     state_io = true;
     pump_claim(5);
     CHECK(!reservation && !g_sent_n && od_sec2_owner_pending());
+    discover();
+    const uint8_t reboot[] = {0, CMD_REBOOT};
+    CHECK(send(&BLE, reboot, sizeof reboot) == 0 && !g_hook_calls);
+    pump_claim(1);
     state_io = false;
     pump_claim(5);
     CHECK(od_sec2_owner_pending());

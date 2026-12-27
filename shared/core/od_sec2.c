@@ -1036,7 +1036,7 @@ static void reply_error(od_tx_reservation_t *r, const od_reply_t *rp, uint8_t cm
 
 /* -------------------------------------------------------------------------------- auth --- */
 
-static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
+static uint8_t auth_hello(const od_reply_t *rp, uint32_t now, od_span_t body)
 {
     uint8_t *const ta = s.u.a.ta;
     uint8_t *const t = ta + TA_PFX;
@@ -1048,8 +1048,13 @@ static uint8_t auth_hello(const od_reply_t *rp, uint32_t now)
     if (!candidate) {
         if (!rate_allows(now)) return OD_SEC_ERR_RATE_LIMITED;
         rate_count(now);
+#if OD_CAP_BLE_CLAIM_V2
+        /* The radio may still own the FINISH reply in s.buf until cleanup drains. */
+        if (od_bc_restoring()) return OD_SEC_ERR_BUSY;
+#endif
         if (od_sec2_app_display_busy()) return OD_SEC_ERR_BUSY;
     }
+    memcpy(s.buf, body.p + 2, body.n - 2);
     od_sec2_teardown();                   /* a HELLO replaces the live session */
     clear_pending(true);
     if (!od_sec2_point_valid(&s.buf[2])) {
@@ -1255,9 +1260,11 @@ od_frame_outcome_t od_sec2_command(od_tx_reservation_t *r, const od_reply_t *rp,
         err = OD_SEC_ERR_BUSY;
     } else if (!hello && (s.pstep != P_AUTH_HELLOED || !od_reply_same(rp, &s.p_rp))) {
         err = OD_SEC_ERR_BAD_STATE;
+    } else if (hello) {
+        err = auth_hello(rp, now, body);
     } else {
         memcpy(s.buf, body.p + 2, body.n - 2);
-        err = hello ? auth_hello(rp, now) : auth_finish(rp, now);
+        err = auth_finish(rp, now);
     }
 #if OD_CAP_BLE_CLAIM_V2
     if (install) {

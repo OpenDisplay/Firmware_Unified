@@ -88,6 +88,20 @@ static void pump_claim(unsigned n)
     while (n--) od_sec2_pump();
 }
 
+#if OD_CAP_READ_IDENT
+HOOK(od_cmd_app_read_ident, CMD_READ_IDENT)
+#endif
+
+static void discover(void)
+{
+    const uint8_t version[] = {0, CMD_FIRMWARE_VERSION};
+    CHECK(send(&BLE, version, sizeof version) == 1 && n0 == 3 && !f0[0] && f0[1] == version[1]);
+#if OD_CAP_READ_IDENT
+    const uint8_t ident[] = {0, CMD_READ_IDENT};
+    CHECK(send(&BLE, ident, sizeof ident) == 1 && n0 == 3 && !f0[0] && f0[1] == ident[1]);
+#endif
+}
+
 static void test_ble_claim(void)
 {
     CASE("every legacy fragment is refused, including missing and unknown subcommands");
@@ -128,6 +142,7 @@ static void test_ble_claim(void)
     CASE("uncertain storage drops ordinary authentication until explicit recheck");
     io_failure = true;
     CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    discover();
     uint8_t hello[86];
     decode(hello, sizeof hello, vectors[0].hello);
     CHECK(send(&BLE, hello, sizeof hello) == 0);

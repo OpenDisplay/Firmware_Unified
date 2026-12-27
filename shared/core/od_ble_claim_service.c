@@ -380,9 +380,18 @@ bool od_bc_route(struct od_bc_service *s, struct od_bc_snapshot snapshot,
         ++c->recheck_id;
         s->checked_instance = source.instance;
     }
-    if (cmd == CMD_SEC_STATUS) return false;
+    if (cmd == CMD_SEC_STATUS || cmd == CMD_FIRMWARE_VERSION ||
+        cmd == CMD_READ_IDENT || cmd == CMD_READ_MSD) return false;
     if (cmd != CMD_BLE_CLAIM_V2) {
         if (!c->active) return c->writer || c->unresolved || od_sec2_boot_uncertain();
+        if (cmd == CMD_SEC_AUTH && q->phase == OD_BC_CLEANUP && snapshot.claimed &&
+            !snapshot.recovering && !c->writer && !c->unresolved) return false;
+        if (cmd == CMD_DIRECT_WRITE_START && !snapshot.claimed && !snapshot.locked) {
+            const uint8_t refused[] = {RESP_NACK, CMD_DIRECT_WRITE_START, OD_GATE_CLAIM_MODE};
+            *outcome = refuse_start(rp, refused, sizeof refused) ?
+                OD_FRAME_HANDLER_NACK : OD_FRAME_DEFERRED;
+            return true;
+        }
         if (owner && q->handed && cmd != CMD_SEC_AUTH) return false;
         return !owner || cmd != CMD_SEC_AUTH || q->phase != OD_BC_INSTALLING || q->accepted;
     }
