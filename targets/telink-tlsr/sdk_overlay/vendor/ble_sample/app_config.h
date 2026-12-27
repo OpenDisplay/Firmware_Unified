@@ -57,6 +57,6 @@
 /* Fed from the main loop; the install routine stops it before it erases. A hang therefore
  * reboots instead of leaving a tag that neither advertises nor answers. */
 #define MODULE_WATCHDOG_ENABLE           1
-#define WATCHDOG_INIT_TIMEOUT            4000 /* ms */
+#define WATCHDOG_INIT_TIMEOUT            30000 /* ms */
 
 #include "vendor/common/default_config.h"

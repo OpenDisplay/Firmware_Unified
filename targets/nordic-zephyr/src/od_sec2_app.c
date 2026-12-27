@@ -14,6 +14,14 @@
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/kernel.h>
 
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+	const uint16_t mtu = opendisplay_ble_pipe_mtu(tag);
+	const uint16_t value = mtu > 247 ? 244 : mtu > 3 ? mtu - 3 : 0;
+
+	return (struct od_sec2_link){mtu, value, value};
+}
+
 uint32_t od_sec2_app_now_ms(void)
 {
 	return k_uptime_get_32();

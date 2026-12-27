@@ -25,6 +25,7 @@
 /* Records what the policy asked the stack to do, so the sync half is testable without one. */
 static struct {
     bool     supported;
+    bool     on_air[OD_HAL_ADV2_SETS];
     unsigned programs, starts, stops;
     uint8_t  adv[OD_NET_A_LEGACY_ADV_LEN];
     uint8_t  adv_len;
@@ -63,11 +64,17 @@ enum od_hal_adv_result od_hal_adv2_start(uint8_t set)
 {
     g_hal.starts++;
     g_hal.start_set = set;
+    g_hal.on_air[set] = g_hal.start_result == OD_HAL_ADV_OK;
     return g_hal.start_result;
 }
 
+/* A set that is not on air answers NOT_ACTIVE and costs no stack call, as on BG22. */
 enum od_hal_adv_result od_hal_adv2_stop(uint8_t set)
 {
+    if (!g_hal.on_air[set]) {
+        return OD_HAL_ADV_NOT_ACTIVE;
+    }
+    g_hal.on_air[set] = false;
     g_hal.stops++;
     g_hal.stop_set = set;
     return OD_HAL_ADV_OK;
@@ -294,6 +301,17 @@ static void test_sync_policy(void)
     od_net_a_sync(&cfg);
     CHECK(g_hal.stops == stops_after_first);
 
+    CASE("UNCLAIM takes the network off the air");
+    hal_reset();
+    od_net_a_invalidate();
+    active_cfg(&cfg);
+    od_net_a_sync(&cfg);
+    CHECK(g_hal.on_air[OD_HAL_ADV2_SET_NET_A]);
+    memset(cfg.net_a_adv_key, 0, sizeof cfg.net_a_adv_key);   /* the enable flag stays */
+    od_net_a_invalidate();                 /* every config change calls it before the sync */
+    od_net_a_sync(&cfg);
+    CHECK(!g_hal.on_air[OD_HAL_ADV2_SET_NET_A]);
+
     CASE("NULL config is treated as inactive, not as a crash");
     hal_reset();
     od_net_a_invalidate();
@@ -470,6 +488,17 @@ static void test_net_g_sync(void)
     od_net_g_sync(&cfg);
     CHECK(g_hal.stops >= 1u);
     CHECK(g_hal.stop_set == OD_HAL_ADV2_SET_NET_G);
+
+    CASE("net_g: UNCLAIM takes it off the air");
+    hal_reset();
+    od_net_g_invalidate();
+    g_active_cfg(&cfg);
+    od_net_g_sync(&cfg);
+    CHECK(g_hal.on_air[OD_HAL_ADV2_SET_NET_G]);
+    memset(cfg.advertisement_key, 0, sizeof cfg.advertisement_key);
+    od_net_g_invalidate();
+    od_net_g_sync(&cfg);
+    CHECK(!g_hal.on_air[OD_HAL_ADV2_SET_NET_G]);
 
     CASE("net_g: invalidate after a key change reprograms with the new address");
     hal_reset();

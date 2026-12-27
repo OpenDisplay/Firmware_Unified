@@ -75,10 +75,10 @@ void od_net_g_sync(const struct FindMyConfig *cfg)
         return;
     }
     if (!od_net_g_config_active(cfg)) {
-        if (s_started) {
-            (void)od_hal_adv2_stop(OD_HAL_ADV2_SET_NET_G);
-            s_started = false;
-        }
+        /* Not only when s_started: a config change calls od_net_g_invalidate() first, which clears
+         * it while the set is still on air. */
+        (void)od_hal_adv2_stop(OD_HAL_ADV2_SET_NET_G);
+        s_started = false;
         return;
     }
     if (s_started) {

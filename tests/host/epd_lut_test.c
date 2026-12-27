@@ -58,6 +58,21 @@ static void test_inflate_vectors(void)
         }
     }
 
+    CASE("validation accepts each encoding at its output cap");
+    for (size_t v = 0; v < sizeof k_lut_vectors / sizeof k_lut_vectors[0]; ++v) {
+        const lut_vector_t *t = &k_lut_vectors[v];
+
+        for (int e = 0; e < 3; ++e) {
+            buf_src_t src = { t->z[e], t->z_len[e], 0u };
+            uint16_t n = 0u;
+
+            CHECK(!od_lut_inflate(buf_reader, &src, src.n, NULL, t->raw_len, &n));
+            CHECK(od_lut_validate_deflate(buf_reader, &src, src.n, t->raw_len, &n) &&
+                  n == t->raw_len);
+            CHECK(!od_lut_validate_deflate(buf_reader, &src, src.n, t->raw_len - 1u, &n));
+        }
+    }
+
     CASE("an output cap below the table refuses instead of truncating");
     {
         const lut_vector_t *t = &k_lut_vectors[0];

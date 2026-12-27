@@ -95,6 +95,29 @@
 
 get_filename_component(OD_SHARED_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
 
+# Claim builds default to the software curve backend.
+set(OD_CLAIM_RANDOM_SOURCE "${OD_SHARED_DIR}/core/od_claim_random.c")
+set(OD_BEARSSL_DIR "${OD_SHARED_DIR}/../third_party/bearssl")
+set(OD_CLAIM_SOFT_CURVE_SOURCES
+    "${OD_SHARED_DIR}/core/od_p256_soft.c"
+    "${OD_BEARSSL_DIR}/src/ec/ec_p256_m31.c"
+)
+set(OD_BEARSSL_HASH_SOURCES
+    "${OD_BEARSSL_DIR}/src/codec/ccopy.c"
+    "${OD_BEARSSL_DIR}/src/codec/dec32be.c"
+    "${OD_BEARSSL_DIR}/src/codec/enc32be.c"
+    "${OD_BEARSSL_DIR}/src/hash/sha2small.c"
+    "${OD_BEARSSL_DIR}/src/mac/hmac.c"
+    "${OD_BEARSSL_DIR}/src/kdf/hkdf.c"
+)
+
+set(OD_CLAIM_CRYPTO_SOURCES
+    "${OD_SHARED_DIR}/core/od_claim_crypto.c"
+    ${OD_CLAIM_RANDOM_SOURCE}
+    ${OD_CLAIM_SOFT_CURVE_SOURCES}
+    ${OD_BEARSSL_HASH_SOURCES}
+)
+
 # ----------------------------------------------------------------------------- source tiers ---
 #
 # The tiers answer ONE question: what must a consumer already have in order to link this source?
@@ -122,6 +145,20 @@ get_filename_component(OD_SHARED_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
 # A tier is a statement about LINKAGE, not about quality or readiness: od_config_tlv.c is PURE and
 # also the most wire-sensitive file here.
 
+set(OD_CLAIM_EPD_SOURCE "${OD_SHARED_DIR}/core/od_ble_claim_epd.c")
+set(OD_CLAIM_PANEL_SOURCES
+    ${OD_CLAIM_EPD_SOURCE}
+    "${OD_SHARED_DIR}/core/od_ble_claim_binding.c")
+set(OD_BLE_CLAIM_SOURCE "${CMAKE_CURRENT_LIST_DIR}/core/od_ble_claim.c")
+set(OD_BLE_CLAIM_SERVICE_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_ble_claim_service.c"
+    ${OD_BLE_CLAIM_SOURCE} ${OD_CLAIM_CRYPTO_SOURCES})
+
+set(OD_BLE_CLAIM_RUNTIME_SOURCES
+    "${OD_SHARED_DIR}/core/od_ble_claim_storage.c"
+    "${OD_SHARED_DIR}/core/od_ble_claim_runtime.c"
+    ${OD_BLE_CLAIM_SERVICE_SOURCES})
+
 set(OD_SHARED_SOURCES_PURE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_boot_payload.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_color.c"
@@ -141,7 +178,6 @@ set(OD_SHARED_SOURCES_HAL_ADV
 
 set(OD_SHARED_SOURCES_HAL_CRYPTO
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_kdf.c"
-    "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_code.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_p256.c"
 )
 
@@ -165,8 +201,10 @@ set(OD_SHARED_SOURCES_APP_SESSION
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_rec.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cfg_policy.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_slideshow_sources.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_claim_mode.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_factory_reset.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_reset.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_sec2_hooks.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_boot_key.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_reply.c"
@@ -294,8 +332,8 @@ set(OD_SHARED_SOURCES_APP_EPD
 # on the device identity. Only BG22 takes this tier today; the others answer false from
 # od_hal_adv2_supported() and link none of it.
 # APP_DRIVE binds od_epd to the stored config (od_epd_cfg) and carries the CMD_DRIVE_WRITE_START
-# handler over it. Needs APP_EPD and the od_drive_app.h seam. BG22 has its own adapter and
-# handler and does not take this tier.
+# handler over it. Needs APP_EPD, the od_drive_app.h seam and, when OD_CAP_SLIDESHOW is set,
+# APP_ACTION to track panel identity. BG22 has its own adapter and handler.
 set(OD_SHARED_SOURCES_APP_DRIVE
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_drive.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_epd_cfg.c"
@@ -323,12 +361,50 @@ set(OD_SHARED_SOURCES_APP_SPI_RAW
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_spi_raw.c"
 )
 
-# APP_IMGSTORE is the external SPI NOR image store: a real NOR driver and fixed-slot storage
-# over shared/hal/od_hal_spi.h. Needs a flash chip on config-named pins and a target
-# implementation of the SPI seam, so it is gated by OD_CAP_IMGSTORE and only BG22 takes it.
+# APP_IMGSTORE is fixed-slot storage over the synchronous od_flash_nor.h calls.
 set(OD_SHARED_SOURCES_APP_IMGSTORE
-    "${CMAKE_CURRENT_LIST_DIR}/core/od_flash_nor.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_imgstore.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_slot_hint.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_mark.c"
+)
+
+set(OD_SHARED_SOURCES_APP_STORE_REGISTRY
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_store.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_adopt.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_display.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_erase.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_registry.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_write.c"
+)
+
+# APP_RAW_RECOVERY needs the dedicated recovery-key and owned raw-media hooks.
+set(OD_SHARED_SOURCES_APP_RAW_RECOVERY
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_raw_recovery.c"
+)
+
+# HAL_SPI_NOR implements those calls for external flash over shared/hal/od_hal_spi.h.
+set(OD_SHARED_SOURCES_HAL_SPI_NOR
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_flash_nor.c"
+)
+
+# Slot commands shared by the raw and card backends.
+set(OD_SHARED_SOURCES_APP_FLASH
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_flash.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_named_store.c"
+)
+
+set(OD_SHARED_SOURCES_APP_FLASH_RAW
+    ${OD_SHARED_SOURCES_APP_FLASH}
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_store_raw.c"
+)
+
+set(OD_SHARED_SOURCES_APP_FLASH_RECORD
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_flash_record.c"
+)
+
+# ODF headers use the config index and config-store CRC.
+set(OD_SHARED_SOURCES_APP_ODF
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_odf.c"
 )
 
 # APP_ACTION is the trigger -> effect table: the generalisation of the
@@ -336,10 +412,11 @@ set(OD_SHARED_SOURCES_APP_IMGSTORE
 # spare bits on single-purpose reactions. Needs od_action_app.h from the target
 # and od_cfg_index to read the table on demand; od_cmd_action.c answers
 # CMD_ACTION_INFO / CMD_ACTION_FIRE and compiles to nothing unless OD_CAP_ACTION.
-# Taken by efr32bg22-slc and esp32-idf.
+# Taken by efr32bg22-slc, esp32-idf and the nordic-zephyr qualified test build.
 set(OD_SHARED_SOURCES_APP_ACTION
     "${CMAKE_CURRENT_LIST_DIR}/core/od_action.c"
     "${CMAKE_CURRENT_LIST_DIR}/core/od_cmd_action.c"
+    "${CMAKE_CURRENT_LIST_DIR}/core/od_slideshow.c"
 )
 
 set(OD_SHARED_SOURCES_APP_NET_A

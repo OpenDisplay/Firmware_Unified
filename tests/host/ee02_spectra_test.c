@@ -482,6 +482,7 @@ void od_display_app_phase(od_display_phase_t phase) { (void)phase; }
 
 uint32_t od_boot_app_device_id24(void) { return 0x123456u; }
 void od_boot_app_firmware_version(uint8_t *a, uint8_t *b, uint8_t *c) { *a = 3; *b = 0; *c = 0; }
+const char *od_boot_app_build_id(void) { return ""; }
 float od_boot_app_battery_volts(void) { return 3.0f; }
 float od_boot_app_chip_temp_c(void) { return 25.0f; }
 
@@ -939,8 +940,8 @@ static void test_database_preset(bool compressed)
     ccset = find_cmd(pon, 0xE0u);
     CHECK(ccset < g_ntok && ccset > pon);
     tail_shape(pon, shape, sizeof shape);
-    CHECK(strcmp(shape, "04b B E0b B 10m 10s 12s 12m B 02b B 02b ") == 0);
-    if (strcmp(shape, "04b B E0b B 10m 10s 12s 12m B 02b B 02b ") != 0) {
+    CHECK(strcmp(shape, "04b B E0b B 10m 10s B 12s 12m B 02b B 02b ") == 0);
+    if (strcmp(shape, "04b B E0b B 10m 10s B 12s 12m B 02b B 02b ") != 0) {
         printf("  tail: %s\n", shape);
     }
     CHECK(never_sent_forbidden());
@@ -965,8 +966,8 @@ static void test_lab_order(void)
     tail_shape(ccset, shape, sizeof shape);
     /* main.cpp pushFrame (CCSET both, wait, DTM main, DTM slave) then refreshFull (PON both, wait,
      * 30 ms, DRF slave then main (README D9), wait, 30 ms, POF both, wait); the sleep sequence's POF follows. */
-    CHECK(strcmp(shape, "E0b D1 B 10m 10s 04b D1 B D30 12s 12m D1 B D30 02b D1 B 02b ") == 0);
-    if (strcmp(shape, "E0b D1 B 10m 10s 04b D1 B D30 12s 12m D1 B D30 02b D1 B 02b ") != 0) {
+    CHECK(strcmp(shape, "E0b D1 B 10m 10s B 04b D1 B D30 12s 12m D1 B D30 02b D1 B 02b ") == 0);
+    if (strcmp(shape, "E0b D1 B 10m 10s B 04b D1 B D30 12s 12m D1 B D30 02b D1 B 02b ") != 0) {
         printf("  tail: %s\n", shape);
     }
     CHECK(never_sent_forbidden());

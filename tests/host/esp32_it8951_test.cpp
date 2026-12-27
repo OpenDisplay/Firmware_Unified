@@ -8,15 +8,26 @@
  * - that a geometry change never writes past an allocation (the fake heap keeps guard bytes);
  * - that a refresh timeout is reported and powers the controller down;
  * - that a failed init switches the board supply (EN) and controller supply (ITE_EN) off;
+ * - that no line stays high on a controller without a supply;
  * - on the IT8951 model (fake_it8951_*): that the first full refresh finds the record of the
  *   glass, that the load-state stream and the old plane of a partial write it so a waveform
- *   that draws against it does not ghost after a power cut, and that the driver reports the
- *   record lost whenever the controller loses its supply. */
+ *   that draws against it does not ghost after a power cut, that the driver reports the record
+ *   lost whenever the controller loses its supply, and that no register answer is clocked so
+ *   fast that a frame writes a wrong value back to UP1SR. */
 #include "display_it8951.h"
+#include "display_native.h"
+#include "native_setup.h"
+#include "driver/gpio.h"
 #include "fake_esp32.h"
+#include "od_cfg_index.h"
+#include "od_config.h"
+#include "od_controller_esp.h"
 
+#include <initializer_list>
 #include <stdio.h>
 #include <string.h>
+
+bool native_setup_stopped() { return false; }
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -33,6 +44,57 @@ static unsigned g_failures;
 enum { MOSI = 9, MISO = 8, SCLK = 7, CS = 10, BUSY = 13, RST = 12, EN = 11, ITE_EN = 21 };
 
 static uint8_t g_data[8192];
+struct od_config globalConfig;
+static uint8_t controller_packet[] = {0, 0, OD_CTRL_CLASS_IT8951, 0, 0, 0, 0x7F, 0,
+                                      MISO, EN, ITE_EN, 0};
+
+int od_cfg_index_build(void) { return 1; }
+const od_cfg_entry_t *od_cfg_find(uint8_t packet, uint8_t nth)
+{
+    static const od_cfg_entry_t entry = {OD_PKT_DISPLAY_CONTROLLER, 0, 0, 0,
+                                         sizeof controller_packet};
+    return packet == entry.type && nth == 0 ? &entry : nullptr;
+}
+
+uint32_t od_cfg_read(const od_cfg_entry_t *, uint16_t off, uint8_t *dst, uint16_t len)
+{
+    memcpy(dst, controller_packet + off, len);
+    return len;
+}
+
+static void test_configured_pin_range()
+{
+    globalConfig.display_count = 1;
+    auto &d = globalConfig.displays[0];
+    d.pixel_width = 64;
+    d.pixel_height = 8;
+    d.clk_pin = SCLK;
+    d.data_pin = MOSI;
+    d.cs_pin = CS;
+    d.busy_pin = BUSY;
+    d.reset_pin = RST;
+    uint8_t *fields[] = {&d.clk_pin, &d.data_pin, &d.cs_pin, &d.busy_pin, &d.reset_pin,
+                         &controller_packet[8], &controller_packet[9], &controller_packet[10]};
+    for (auto field : fields) {
+        const auto original = *field;
+        const bool supply = field == &controller_packet[9] || field == &controller_packet[10];
+        for (int pin : {GPIO_NUM_MAX, 63, 64, 128, 254, 255, GPIO_NUM_MAX - 1}) {
+            *field = static_cast<uint8_t>(pin);
+            fake_esp32_reset();
+            fake_esp32_rx_word = 0x0400u;
+            od_controller_esp_reload();
+            const bool allowed = supply || pin < GPIO_NUM_MAX || pin == OD_PIN_UNUSED;
+            CHECK(native_drive_accepts(OD_COLOR_SCHEME_MONO, OD_IT8951_WAVE_GC16) == allowed);
+            native_epaper_begin();
+            CHECK(native_init_failed() == !allowed);
+            if (!allowed) CHECK(fake_esp32_gpio_calls == 0u);
+            if (supply && pin < GPIO_NUM_MAX) CHECK(fake_esp32_pin_level(pin) == 1);
+            od_it8951_sleep();
+            od_it8951_release_bus();
+        }
+        *field = original;
+    }
+}
 
 static void panel(uint16_t w, uint16_t h, bool gray16, bool mirrored = true)
 {
@@ -46,6 +108,15 @@ static void begin(void)
     fake_esp32_rx_word = 0x0400u;
     od_it8951_epaper_begin();
     fake_esp32_rx_word = 0u;
+}
+
+/* Both supplies off, no line that could feed the controller, no pull-up against a low line. */
+static bool unpowered(void)
+{
+    for (int pin : {EN, ITE_EN, CS, RST}) {
+        if (fake_esp32_pin_level(pin) != 0 || fake_esp32_pin_pull(pin) != GPIO_FLOATING) return false;
+    }
+    return true;
 }
 
 static void power_cycle(void)
@@ -198,15 +269,27 @@ static void test_refresh_timeout(void)
     fake_esp32_rx_word = 0x0001u;                  /* LUTAFSR stays busy */
     od_it8951_refresh(OD_IT8951_WAVE_DU);
     CHECK(!od_it8951_wait_refresh(30));
-    CHECK(fake_esp32_pin_level(EN) == 0);
-    CHECK(fake_esp32_pin_level(ITE_EN) == 0);
+    CHECK(unpowered());
 
     begin();
+    CHECK(fake_esp32_pin_level(CS) == 1 && fake_esp32_pin_level(RST) == 1);
     CHECK(od_it8951_stream_begin(false));
     CHECK(od_it8951_stream_write(g_data, 64u));
     od_it8951_refresh(OD_IT8951_WAVE_DU);
     CHECK(od_it8951_wait_refresh(30));
     power_cycle();
+    CHECK(unpowered());
+}
+
+/* A controller that keeps its supply is deselected and not held in reset. */
+static void test_sleep_without_supply_switch(void)
+{
+    fake_esp32_reset();
+    od_it8951_set_panel(MOSI, MISO, SCLK, CS, BUSY, RST, -1, -1, 64u, 8u, false);
+    begin();
+    CHECK(!od_it8951_init_failed());
+    power_cycle();
+    CHECK(fake_esp32_pin_level(CS) == 1 && fake_esp32_pin_level(RST) == 1);
 }
 
 static void test_failed_init_powers_down(void)
@@ -216,9 +299,7 @@ static void test_failed_init_powers_down(void)
     fake_esp32_rx_word = 0u;             /* DEV_INFO reads 0: no controller answering */
     od_it8951_epaper_begin();
     CHECK(od_it8951_init_failed());
-    CHECK(fake_esp32_pin_level(EN) == 0);
-    CHECK(fake_esp32_pin_level(ITE_EN) == 0);
-    CHECK(fake_esp32_pin_level(CS) == 1);
+    CHECK(unpowered());
 
     /* A transfer on the failed controller: the bytes are refused, not swallowed. */
     CHECK(!od_it8951_stream_begin(false));
@@ -673,8 +754,30 @@ static void test_whole_after_rect_cold(void)
     }
 }
 
+/* Every frame changes bit 2 of UP1SR and must keep the rest. Read too fast, the register answers
+ * with the image address written just before it. */
+static void test_up1sr_kept(void)
+{
+    const uint16_t px = 16u, py = 2u, pw = 24u, ph = 5u;
+    size_t n = 0u;
+
+    model(true, 8u);
+    pic_random(false);
+    CHECK(draw(true, OD_IT8951_WAVE_GC16));
+    pic_random(true);
+    CHECK(draw(false, OD_IT8951_WAVE_GC16));
+    pack_rect(px, py, pw, ph, g_data, &n);
+    pack_rect(px, py, pw, ph, g_data, &n);
+    CHECK(od_it8951_partial_begin(px, py, pw, ph));
+    CHECK(od_it8951_stream_write(g_data, (uint32_t)n));
+    CHECK(od_it8951_partial_refresh());
+    CHECK(fake_it8951_refreshes == 3u && fake_it8951_garbled == 0u);
+    power_cycle();
+}
+
 int main(void)
 {
+    test_configured_pin_range();
     test_depth_per_stream();
     test_short_and_overrun();
     test_mono_row_order();
@@ -683,6 +786,7 @@ int main(void)
     test_boot_rows();
     test_refresh_timeout();
     test_failed_init_powers_down();
+    test_sleep_without_supply_switch();
     test_state_calibration();
     test_load_state();
     test_partial();
@@ -690,6 +794,7 @@ int main(void)
     test_refresh_then();
     test_whole_after_rect_cold();
     test_state_validity();
+    test_up1sr_kept();
     printf("esp32_it8951: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

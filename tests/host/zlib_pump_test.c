@@ -17,6 +17,7 @@ static uint8_t s_output[1600];
 static size_t s_output_len;
 static size_t s_sink_limit;
 static uint32_t s_count_bias;
+static unsigned s_error_reads;
 
 static const uint8_t backref_fixture[] = {
     0x18, 0xd3, 0x73, 0x74, 0x72, 0x76, 0x71, 0x1c, 0xc5, 0xa3, 0x78, 0x14, 0x8f, 0xe2,
@@ -47,6 +48,7 @@ od_zlib_status_t od_inflate_app_poll(uint8_t *output, size_t capacity, size_t *p
 
 const char *od_inflate_app_error(void)
 {
+    ++s_error_reads;
     return od_zlib_stream_error();
 }
 
@@ -210,12 +212,17 @@ static int test_final_truncation_fails(void)
 
     reset_sink(sizeof(s_output));
     od_zlib_pump_reset(sizeof(plain));
+    s_error_reads = 0u;
     CHECK(od_zlib_pump_push(od_span_make(compressed, compressed_len - 1u),
                             true,
                             scratch,
                             collect,
                             NULL) == OD_ZLIB_PUMP_ERROR);
+    CHECK(s_error_reads == 0u);
     CHECK(strstr(od_zlib_pump_error(), "truncated") != NULL);
+    CHECK(s_error_reads == 1u);
+    od_zlib_pump_reset(sizeof(plain));
+    CHECK(od_zlib_pump_error()[0] == '\0');
     return 1;
 }
 
@@ -335,6 +342,11 @@ static int test_size_checksum_reset_and_final_twice(void)
     CHECK(od_zlib_pump_push(od_span_none(), true, scratch, collect, NULL)
           == OD_ZLIB_PUMP_DONE);
     CHECK(s_output_len == sizeof(expected));
+    s_error_reads = 0u;
+    CHECK(od_zlib_pump_push(od_span_make(backref_fixture, 1u), true, scratch, collect, NULL)
+          == OD_ZLIB_PUMP_ERROR);
+    CHECK(s_error_reads == 0u);
+    CHECK(strstr(od_zlib_pump_error(), "input after end") != NULL);
     return 1;
 }
 

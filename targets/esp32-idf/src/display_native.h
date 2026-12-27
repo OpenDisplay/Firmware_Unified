@@ -20,6 +20,7 @@ bool native_init_failed(void);
 void native_prepare_hardware(void);
 void native_epaper_begin(void);
 void native_full_update(void);
+bool native_setup_refresh(void);
 bool native_wait_refresh(int timeout_sec);
 void native_sleep_after_refresh(void);
 

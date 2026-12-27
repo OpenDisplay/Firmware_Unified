@@ -57,3 +57,17 @@ binary_inputs:
     pullups: 0x00
     pulldowns: 0x00
     button_data_byte_index: 0
+# U5 shares the panel rail. Keep legacy NOR commands off while the rail can be down.
+flash_config:
+  - instance_number: 0
+    flash_ic_type: 0
+    bus_instance: 0xff
+    flags: 0
+    mosi_pin: 0x27
+    sck_pin: 0x23
+    cs_pin: 0x21
+    power_pin: 0x2b
+    power_active: 1
+    miso_pin: 0x25
+    wp_pin: 0xff
+    hold_pin: 0xff

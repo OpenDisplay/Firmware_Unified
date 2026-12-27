@@ -10,6 +10,7 @@
  * is refused TEMP_RANGE naming the substituted mode (od_drive_subst.h).
  */
 #include "od_cmd_app.h"
+#include "od_store_display.h"
 
 #include "od_cfg_index.h"
 #include "od_color.h"
@@ -19,6 +20,9 @@
 #include "od_epd_lut.h"
 #include "od_reply.h"
 #include "od_xfer.h"
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+#endif
 #include "od_drive_etag.h"
 #include "od_drive_rect.h"
 #include "od_drive_subst.h"
@@ -51,13 +55,6 @@ static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t err, uint8_t mode)
 
     (void)od_reply(ctx->r, &ctx->rp, r, sizeof r);
     return OD_CMD_NACK;
-}
-
-/* Returns 0, or an OD_ERR_DRIVE_* code with the panel left down. */
-static uint8_t pass_error(int rc)
-{
-    return (rc == OD_EPD_RC_UNSUP || rc == OD_EPD_RC_LINT) ? OD_ERR_DRIVE_SEQ_UNSUPPORTED
-         : rc == OD_EPD_RC_BUSY ? OD_ERR_DRIVE_PANEL_BUSY : OD_ERR_DRIVE_NO_CONFIG;
 }
 
 #if OD_DRIVE_NATIVE
@@ -196,7 +193,7 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     const struct DisplayConfig *d = od_drive_app_display();
     const uint8_t asked = *mode;
     od_epd_cfg_mode_t hdr;
-    od_epd_cfg_mode_t asked_hdr = { 0 };
+    od_epd_cfg_mode_t asked_hdr;
     uint8_t scheme;
 
 #if OD_DRIVE_NATIVE
@@ -223,16 +220,13 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     }
     od_xfer_replace_active();
     od_drive_app_abort();
-    if (d == NULL || !od_epd_cfg_load(d, od_drive_app_bus())) {
+    if (d == NULL || !od_epd_cfg_load_for_drive(d, od_drive_app_bus())) {
         return OD_ERR_DRIVE_NO_CONFIG;
     }
 
     *temp_c = od_drive_app_temp_c();
-    /* The requested mode's shape, for a substitution the START's declared size cannot take.
-     * select_policy() selects again, so the mode that runs is still the active one. */
-    (void)od_epd_cfg_select(asked, &asked_hdr);
     {
-        const uint8_t err = od_epd_cfg_select_policy(mode, *temp_c, &hdr);
+        const uint8_t err = od_epd_cfg_prepare_mode(mode, *temp_c, &hdr, &asked_hdr);
         if (err != 0u) {
             return err;
         }
@@ -255,9 +249,6 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         if (rc != 0u) {
             return rc;
         }
-        /* After mode selection, which resets the window, and before any pass begins. A sequence
-         * with no WINDOW step is refused by the pass check. */
-        od_epd_cfg_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(geom));
 #else
         (void)asked;
         return OD_ERR_DRIVE_UNSUPPORTED;
@@ -276,13 +267,21 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
             return OD_ERR_DRIVE_TEMP_RANGE;
         }
     }
+    if (!od_epd_cfg_select(*mode, NULL)) {
+        return OD_ERR_DRIVE_BAD_MODE;
+    }
+#if OD_EPD_WITH_WINDOW
+    if (rect != NULL) {
+        od_epd_cfg_set_window(rect->x, rect->y, rect->w, rect->h, od_drive_rect_planes(geom));
+    }
+#endif
     if (inline_len != 0u) {
         /* Pass 0 needs the inline tables, which arrive in the stream: check what can be checked
          * without them now, and begin the pass once they are in. */
         const int rc = od_epd_cfg_check_pass(0u);
 
         if (rc != OD_EPD_RC_OK) {
-            return pass_error(rc);
+            return od_epd_drive_begin_error(rc, false);
         }
         if (!od_epd_cfg_inline_expect(inline_len)) {
             return OD_ERR_DRIVE_UNSUPPORTED;
@@ -291,11 +290,14 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
     if (!od_drive_app_panel_up(d)) {
         return OD_ERR_DRIVE_NO_CONFIG;
     }
-    if (inline_len == 0u && !od_epd_cfg_begin_pass(0u)) {
-        const int rc = od_epd_cfg_last_rc();
+#if OD_CAP_STORE_DISPLAY
+    od_store_display_forget_glass();
+#endif
+    if (inline_len == 0u && !od_epd_cfg_begin_drive_pass(0u)) {
+        const uint8_t err = od_epd_cfg_drive_begin_error();
 
         od_drive_app_panel_down();
-        return pass_error(rc);
+        return err;
     }
     if (!od_drive_app_adopt(geom, hdr.passes, (flags & DRIVE_WRITE_FLAG_COMPRESSED) != 0u,
                             tail)) {
@@ -326,6 +328,11 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (body.p == NULL || body.n < DRIVE_START_HDR) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, 0x00u);
     }
+#if OD_IMGSTORE_GROUPS
+    if ((body.p[2] & DRIVE_WRITE_FLAG_STORE_ONLY) != 0u) {
+        return nack(ctx, OD_ERR_DRIVE_STORE_REFUSED, body.p[0]);
+    }
+#endif
     if ((body.p[2] & DRIVE_WRITE_FLAG_INLINE_LUT) != 0u) {
         inline_len = (uint16_t)(body.p[3] | ((uint16_t)body.p[4] << 8));
         if (inline_len == 0u) {
@@ -340,6 +347,20 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     mode = body.p[0];
     compressed = (body.p[2] & DRIVE_WRITE_FLAG_COMPRESSED) != 0u;
     tail = od_span_drop(body, DRIVE_START_HDR);
+#if OD_CAP_STORE_WRITE
+    /* BUSY takes precedence over claim mismatch, but malformed requests keep the etag. */
+    if (od_store_write_active()) {
+        uint32_t claim;
+
+        if (!od_drive_etag_take(body.p[2], &tail, &claim) ||
+            !od_drive_rect_take(body.p[2], &tail, &rect, &has_rect) ||
+            (has_rect && claim == 0u)) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, mode);
+        }
+        od_xfer_app_set_displayed_etag(0u);
+        return nack(ctx, OD_ERR_DRIVE_PANEL_BUSY, mode);
+    }
+#endif
     err = od_drive_etag_check_claim(body.p[2], &tail, &prior_claimed);
     if (err != 0u) {
         return nack(ctx, err, body.p[0]);
@@ -372,9 +393,8 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     if (compressed) {
         tail = od_span_drop(tail, 4u);
     }
-    if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail)) {
-        od_drive_app_abort();
-        return nack(ctx, OD_ERR_DRIVE_BAD_SIZE, body.p[0]);
+    if (!od_xfer_adopt_full(&ctx->rp, &geom, expected, compressed, tail, &err)) {
+        return nack(ctx, err, body.p[0]);
     }
 
     r[0] = RESP_ACK;

@@ -5,6 +5,8 @@
  */
 
 #include "od_hal_radio.h"
+#include "od_ble_security.h"
+#include "opendisplay_protocol.h"
 
 #include "od_log.h"
 #include "od_txq.h"
@@ -44,6 +46,9 @@ extern "C" od_radio_result_t od_hal_radio_send(od_origin_t origin, uint32_t tag,
     if (frame == nullptr || len == 0u) {
         return OD_RADIO_ERROR;
     }
+    if (origin == OD_ORIGIN_BLE && len >= 2 && (frame[0] == RESP_ACK || frame[0] == RESP_NACK) &&
+        (frame[1] == CMD_SEC_AUTH || frame[1] == CMD_BLE_CLAIM_V2))
+        return od_ble_security_send(tag, frame, len);
     const uint16_t opcode = len >= 2u ? (uint16_t)((frame[0] << 8) | frame[1]) : frame[0];
     if (len < 2u || !od_xfer_log_quiet(opcode)) {
         logTxFrame(origin, frame, len);

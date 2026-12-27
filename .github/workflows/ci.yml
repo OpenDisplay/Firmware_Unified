@@ -1,14 +1,12 @@
 name: CI
 
-# The gate tools/check.sh describes, run on every push and pull request: the host suites,
-# sanitizers, fuzz targets and wire corpus here, and all four firmware targets through
-# build.yml. tools/ci_check.sh keeps the split honest: the host job tolerates exactly the four
-# target-build skips (build.yml covers them) and fails on any other skip, so coverage cannot
-# quietly shrink.
+# Run the tools/check.sh gate on pull requests and pushes to main: the host suites,
+# sanitizers, fuzz targets and wire corpus here, and all five firmware targets through
+# build.yml. Any skip reported by a host suite fails its job.
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -21,17 +19,16 @@ concurrency:
 
 jobs:
   host:
-    name: host gate
+    name: host / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [static, gcc, clang, sanitizers]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      # clang is what the sanitizer and fuzz checks need; without it they SKIP, and
-      # tools/ci_check.sh treats an unexpected skip as a failure.
-      #
-      # python3-yaml and python3-cryptography are not optional either: bench_dispatch_gate and
-      # nfc_read_tool import the esp32 CLI tooling, which imports both (tools/requirements-host.txt).
-      # Without them check.sh reports a SKIP, and tools/ci_check.sh refuses an unexpected skip.
+      # Clang builds the fuzz targets. The ESP32 CLI tests import PyYAML and cryptography.
       - name: Install host toolchain
         run: |
           sudo apt-get update
@@ -39,11 +36,27 @@ jobs:
             build-essential clang cmake ninja-build python3 python3-pip python3-venv python3-yaml python3-cryptography
 
       # uv runs the wire corpus against the pinned py-opendisplay (and fetches the Python 3.13
-      # it needs). Without it that check SKIPs, which ci_check.sh rightly refuses.
+      # it needs).
       - uses: astral-sh/setup-uv@v6
+        if: matrix.suite == 'static'
 
-      - name: check.sh (boundary, host suites, sanitizers, fuzz, wire corpus)
-        run: tools/ci_check.sh --fuzz-time 120
+      - run: tools/check.sh --host-suite ${{ matrix.suite }} --fuzz-time 120
+
+  compatibility:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run both storage downgrade tests
+        run: |
+          cmake -S tests/host -B build/compat -DOD_REQUIRE_COMPAT=ON
+          cmake --build build/compat --parallel 4 --target storage_compat
+          set -o pipefail
+          for board in nordic esp; do
+            ctest --test-dir build/compat --no-tests=error --output-on-failure -R "^storage_downgrade_${board}$" | tee build/compat/result.log
+            grep -Eq "storage_downgrade_${board} .+ Passed" build/compat/result.log
+          done
 
   targets:
     name: targets
@@ -52,7 +65,7 @@ jobs:
   gate:
     name: all green
     runs-on: ubuntu-24.04
-    needs: [host, targets]
+    needs: [host, compatibility, targets]
     if: always()
     steps:
       # One required status check for branch protection, so adding a job above does not mean

@@ -352,14 +352,14 @@ static bool dynamic_trees(inf_t *s)
     return build(&s->dist, &s->lens[hlit], hdist);
 }
 
-bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out, uint16_t cap,
+static bool inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out, uint16_t cap,
                     uint16_t *out_len)
 {
     inf_t *s = &s_inf;
     uint16_t o = 0u;
     uint32_t final = 0u;
 
-    if (rd == NULL || out == NULL || in_len == 0u) {
+    if (rd == NULL || in_len == 0u) {
         return false;
     }
     memset(s, 0, offsetof(inf_t, lit));
@@ -392,7 +392,10 @@ bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out
                 if (b < 0) {
                     return false;
                 }
-                out[o++] = (uint8_t)b;
+                if (out != NULL) {
+                    out[o] = (uint8_t)b;
+                }
+                ++o;
             }
             continue;
         }
@@ -417,7 +420,10 @@ bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out
                 if (o >= cap) {
                     return false;
                 }
-                out[o++] = (uint8_t)sym;
+                if (out != NULL) {
+                    out[o] = (uint8_t)sym;
+                }
+                ++o;
                 continue;
             }
             if (sym == 256) {
@@ -439,8 +445,12 @@ bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out
                 if (s->bad || dist > o || (uint32_t)o + len > cap) {
                     return false;
                 }
-                for (uint16_t k = 0u; k < len; k++, o++) {
-                    out[o] = out[o - dist];
+                if (out != NULL) {
+                    for (uint16_t k = 0u; k < len; k++, o++) {
+                        out[o] = out[o - dist];
+                    }
+                } else {
+                    o += len;
                 }
             }
         }
@@ -450,6 +460,18 @@ bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out
         *out_len = o;
     }
     return true;
+}
+
+bool od_lut_inflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint8_t *out, uint16_t cap,
+                    uint16_t *out_len)
+{
+    return out != NULL && inflate(rd, ctx, in_len, out, cap, out_len);
+}
+
+bool od_lut_validate_deflate(od_lut_reader_t rd, void *ctx, uint16_t in_len, uint16_t cap,
+                             uint16_t *out_len)
+{
+    return inflate(rd, ctx, in_len, NULL, cap, out_len);
 }
 
 /* --- cache -------------------------------------------------------------------------------- */

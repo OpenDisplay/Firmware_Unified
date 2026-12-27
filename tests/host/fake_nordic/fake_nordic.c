@@ -350,3 +350,5 @@ void od_watchdog_app_arm(void)           { }
 void od_watchdog_app_service(void)       { }
 bool od_watchdog_app_safe_mode(void)     { return false; }
 void od_watchdog_app_phase(uint8_t p)    { (void)p; }
+
+bool opendisplay_display_config_busy(void) { return false; }

@@ -15,5 +15,6 @@ typedef uint32_t sl_status_t;
 #define SL_STATUS_INVALID_PARAMETER ((sl_status_t)4u)
 #define SL_STATUS_COMMAND_TOO_LONG  ((sl_status_t)5u)
 #define SL_STATUS_NOT_INITIALIZED   ((sl_status_t)6u)
+#define SL_STATUS_BT_CTRL_CONNECTION_LIMIT_EXCEEDED ((sl_status_t)7u)
 
 #endif /* OD_TEST_FAKE_SILABS_STATUS_H */

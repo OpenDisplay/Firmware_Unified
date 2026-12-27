@@ -49,6 +49,9 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *rp, od_span_t frame);
  * the two drift, and the one that matters is whichever is live. */
 uint8_t od_dispatch_budget(uint16_t cmd);
 
+/* Empty when an outstanding producer already owns claim resources. */
+od_mut_span_t od_dispatch_claim_buffer(void);
+
 /* The per-command target seam is od_cmd_app.h. The opcode-to-hook map is od_dispatch.c's, not a
  * target's: two copies of that switch is how one target answers an opcode the other treats as
  * unknown, and unknown is wire-visible.

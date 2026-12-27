@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "od_claim_app.h"
+#include "od_ble_claim_panel.h"
 #include "od_config.h"
 
 #ifdef __cplusplus
@@ -19,10 +20,15 @@ struct od_boot_bufs {
   size_t qr_len;
 };
 
-/* The NORMAL boot screen. `security` is unused (kept for the callers): what the key lines and the
- * QR say comes only from od_boot_screen_key() (od_boot_payload.h, SECURITY_V2 10.7). */
+/* Native-order claim row for the reserved panel. Returns pitch or zero.
+ * The status page has no dependency on owner keys or configuration text. */
+unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job,
+                           uint32_t code, uint16_t y, const struct od_boot_bufs *bufs);
+
+/* The normal boot screen. Pass true to use the configured partial-update flag alone.
+ * The key lines and QR use od_boot_screen_key(). */
 bool od_boot_screen_render(const struct od_config *cfg,
-                           const struct SecurityConfig *security,
+                           bool partial_available,
                            const struct od_boot_bufs *bufs);
 
 /* One screen of the setup family (SECURITY_V2 7.8: SETUP, CODE, RESET) into the same sink. A

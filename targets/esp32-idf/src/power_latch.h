@@ -11,6 +11,9 @@
 // Safe to call on every boot, including timer-wake from deep sleep.
 void powerLatchBegin();
 
+// Keep polling while claim verification and panel cleanup still need the loop.
+bool powerLatchClaimReserved();
+
 // Poll the hardware power button; perform a clean power-off on a long press.
 // Cheap; intended to be called from the existing button-polling path.
 void powerButtonPoll();
@@ -24,6 +27,7 @@ void powerLatchHoldForSleep();
 // powerLatchTriggerOff(), which also cuts the MOSFET latch.
 bool powerLatchDffConfigured(void);
 bool powerLatchMosfetConfigured(void);
+bool powerLatchConfigured(void);
 // RTC power-off sleep (MOSFET latch only): drive the hold pin LOW and keep it
 // LOW through sleep. On battery the rail drops inside this call; on USB it
 // stays up and the caller's esp_deep_sleep_start() is the fallback.

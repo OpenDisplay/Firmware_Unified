@@ -120,8 +120,41 @@ static void test_locked_stays_quiet(void)
     CHECK(!od_smp_lock_step(&l, opens, closes, OD_SMP_UNLOCK_CONNECT_MS * 3u));
 }
 
+/* Missing CMD_DONE leaves the worker in possession across link loss and
+ * unlock expiry. Only a completed command can return its slot to idle. */
+static void test_missing_done(void)
+{
+    struct od_smp_lock l = {0};
+
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    od_smp_lock_unlock(&l, 0, 0);
+    CHECK(od_smp_lock_step(&l, 1, 1, UINT32_MAX));
+    CHECK(od_smp_pending());
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+    CHECK(od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE));
+}
+
 int main(void)
 {
+    test_missing_done();
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(od_smp_pending());
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+    CHECK(od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(!od_smp_pending());
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(!od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE));
+    CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND));
+    CHECK(od_smp_transition(OD_SMP_COMMAND, OD_SMP_RESET));
+    CHECK(!od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE));
+    CHECK(od_smp_pending());
+    CHECK(!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM));
+
     test_session_link_close_relocks();
     test_edges_seen_late_in_one_pass();
     test_unlock_recorded_after_drop();

@@ -206,6 +206,19 @@ bool od_xfer_app_panel_info(od_xfer_panel_info_t *out)
     return g_panel_info_ok;
 }
 
+#if OD_CAP_PANEL_CANDIDATES
+static bool bound_partial_available = true;
+
+bool od_xfer_app_panel_info_for_partial(od_xfer_panel_info_t *out)
+{
+    const bool ok = od_xfer_app_panel_info(out);
+    if (ok && !bound_partial_available) {
+        out->partial_enabled = false;
+    }
+    return ok;
+}
+#endif
+
 void od_xfer_app_prepare_start(void)
 {
     ++g_prepare_start_calls;
@@ -758,6 +771,17 @@ static void test_partial(void)
     CHECK(od_xfer_partial_start(&owner, od_span_make(start, sizeof start)) == OD_CMD_NACK);
     CHECK(g_etag == 0u && g_begin_partial_calls == 0u);
     CHECK(g_reply_n == 1u && g_replies[0].refusal && g_replies[0].len == 4u);
+
+#if OD_CAP_PANEL_CANDIDATES
+    CASE("partial START refuses when the bound drive set lacks partial mode");
+    setup();
+    bound_partial_available = false;
+    make_partial_start(start, 0u, g_etag, 0x55667788u);
+    CHECK(od_xfer_partial_start(&owner, od_span_make(start, sizeof start)) == OD_CMD_NACK);
+    CHECK(g_reply_n == 1u && g_replies[0].bytes[2] == OD_ERR_PARTIAL_UNSUPPORTED);
+    CHECK(g_begin_partial_calls == 0u);
+    bound_partial_available = true;
+#endif
 
     CASE("partial incomplete end clears etag");
     setup();

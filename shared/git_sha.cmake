@@ -52,3 +52,31 @@ function(od_git_sha out_var)
   endforeach()
   set(${out_var} "${sha}" PARENT_SCOPE)
 endfunction()
+
+# od_build_id_source(<target>) adds to <target> a generated C file defining od_boot_app_build_id()
+# (shared/core/od_boot_app.h), the build ID the boot screen shows. Unlike the stamp above it is
+# read on every build by shared/build_id.cmake, so its dirty marker cannot go stale; the file is
+# rewritten only when the commit or the dirty state changes, so an unchanged tree recompiles
+# nothing. An explicit stamp (GIT_SHA, then $SHA) is used as given and carries no marker.
+set(_OD_BUILD_ID_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/build_id.cmake")
+
+function(od_build_id_source target)
+  set(out "${CMAKE_CURRENT_BINARY_DIR}/od_build_id.c")
+  set(stamp "")
+  if(DEFINED GIT_SHA AND NOT "${GIT_SHA}" STREQUAL "")
+    set(stamp "${GIT_SHA}")
+  elseif(DEFINED ENV{SHA} AND NOT "$ENV{SHA}" STREQUAL "")
+    set(stamp "$ENV{SHA}")
+  endif()
+  find_package(Git QUIET)
+  set(git "")
+  if(GIT_FOUND)
+    set(git "${GIT_EXECUTABLE}")
+  endif()
+  add_custom_target(${target}_od_build_id
+    COMMAND "${CMAKE_COMMAND}" "-DOUT=${out}" "-DSTAMP=${stamp}" "-DGIT=${git}"
+            "-DROOT=${_OD_GIT_SHA_ROOT}" -P "${_OD_BUILD_ID_SCRIPT}"
+    BYPRODUCTS "${out}"
+    VERBATIM)
+  target_sources(${target} PRIVATE "${out}")
+endfunction()

@@ -26,6 +26,7 @@
 // The claim is the one thing beyond "copy and flag", and it belongs here because
 // the write filter must be able to test ownership before any loop pass runs.
 
+#include "od_ble_security.h"
 #include <string.h>
 
 #include "od_health_app.h"
@@ -38,6 +39,9 @@
 #include "link_owner.h"
 #include "structs.h"
 #include "od_log.h"
+#if OD_CAP_STORE_INVENTORY
+#include "od_store_inventory_app.h"
+#endif
 
 BleTransport ble;
 
@@ -235,7 +239,10 @@ void od_ble_evt_disconnect(uint16_t conn_handle, uint16_t reason) {
     // No RX-boundary capture here any more: frames carry their writer's identity
     // (od_rxq_item_t::tag), so a departed session's frames self-discard at
     // dispatch instead of needing a boundary that handle reuse could destroy.
-    instanceRetire(conn_handle);
+    {
+        std::lock_guard<std::mutex> lock(od_ble_security_link);
+        instanceRetire(conn_handle);
+    }
     // The token is deliberately NOT released here. Releasing on this callback
     // would admit a new owner while the departed session's state is still live,
     // and RX/TX run before the deferred cleanup. Release stays the abort's last
@@ -257,6 +264,7 @@ void od_ble_evt_subscribe(uint16_t conn_handle, bool enabled) {
     od_health_app_att_seen();   /* a CCC write is ATT traffic */
     const int idx = instanceIndexOf(conn_handle);
     if (idx < 0) return;
+    std::lock_guard<std::mutex> lock(od_ble_security_link);
     __atomic_store_n(&s_instances[idx].subscribed, (uint8_t)(enabled ? 1 : 0), __ATOMIC_RELAXED);
     od_log_info("BLE notify subscription h=%u: %s",
                 (unsigned)conn_handle, enabled ? "enabled" : "disabled");
@@ -366,9 +374,9 @@ void BleTransport::restartAdvertising() {
     //
     // THE 100 ms SETTLE IS GONE, and its absence is the point. It existed because this used
     // to issue ble_gap_adv_stop() and ble_gap_adv_start() back to back on the caller's task,
-    // racing the host. od_ble_restart_advertising() now only records INTENT; the stop/program/
-    // start sequence is reconciled one step per loop pass by od_ble_service_advertising(), so
-    // there is no back-to-back pair left to settle and nothing to sleep for. Blocking the loop
+    // racing the host. od_ble_restart_advertising() now only records INTENT; loop() reconciles it
+    // through od_ble_service_advertising(). NimBLE's stop returns with the controller's answer,
+    // so there is nothing left to settle and nothing to sleep for. Blocking the loop
     // task for 100 ms to no purpose was also stalling BLE RX and the panel.
     od_ble_restart_advertising();
     od_log_info("BLE advertising requested");
@@ -420,6 +428,12 @@ bool BleTransport::notifyReady() const {
     return __atomic_load_n(&s_instances[idx].subscribed, __ATOMIC_RELAXED) != 0;
 }
 
+static uint32_t s_wakeReplyOwner;
+
+void BleTransport::logFirstWakeReply(uint32_t owner) {
+    s_wakeReplyOwner = owner;
+}
+
 bool BleTransport::notify(const uint8_t* data, uint16_t len) {
     if (!s_ready) return false;
     // Requirement 3, and a LIVE LEAK FIX rather than a new feature. This used to
@@ -459,7 +473,12 @@ bool BleTransport::notify(const uint8_t* data, uint16_t len) {
     // concurrent client WRITE_NR on this shared RX/TX characteristic cannot
     // corrupt the outgoing frame. On mbuf exhaustion it returns false --
     // backpressure, not failure.
-    return od_ble_notify_handle(id.handle, data, len);
+    const bool sent = od_ble_notify_handle(id.handle, data, len) == OD_RADIO_SENT;
+    if (sent && owner == s_wakeReplyOwner) {
+        s_wakeReplyOwner = 0;
+        od_log_debug("First wake reply queued h=%u e=%u", (unsigned)id.handle, (unsigned)id.epoch);
+    }
+    return sent;
 }
 
 bool BleTransport::instanceLive(uint16_t handle, uint16_t epoch) const {
@@ -637,3 +656,13 @@ const char* BleTransport::addressString() {
              addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
     return cached;
 }
+
+#if OD_CAP_STORE_INVENTORY
+// The negotiated ATT MTU of the owning connection a reply is addressed to.
+extern "C" uint16_t od_store_inventory_app_att_mtu(const od_reply_t *rp) {
+    if (rp == nullptr || rp->origin != OD_ORIGIN_BLE || !linkIsOwnerWord(rp->tag)) return 0;
+    uint16_t mtu = 0;
+    od_ble_link_params(linkUnpackWord(rp->tag).handle, nullptr, nullptr, &mtu, nullptr);
+    return mtu;
+}
+#endif

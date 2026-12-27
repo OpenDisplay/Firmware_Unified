@@ -219,17 +219,24 @@ static struct od_adv_control s_adv;
 static uint32_t s_adv_wanted_since_ms = 0;   /* 0 = not currently stalled */
 static uint32_t s_adv_stall_logged_ms = 0;
 
-/* The one fact the stack must hand across: advertising is no longer running.
+/* After an error od_adv_control makes no further call. Start over at once, and then once per
+ * interval while the error stays. Loop-task only. */
+#define OD_ADV_RETRY_MS 1000u
+static uint32_t s_adv_retried_ms = 0;        /* 0 = advertising has worked since the last error */
+
+/* The two facts the stack must hand across: advertising is no longer running, and NimBLE restarted
+ * itself, which clears the radio. NimBLE can be back before the loop looks at ble_hs_synced().
  *
  * Consume-once rather than a level, because "it ended" is an edge and the controller reacts by
  * reconciling. Coalescing is safe: two ends before one drain state the same thing. */
 static volatile uint8_t s_adv_ended_pending = 0;
+static volatile uint8_t s_adv_reset_pending = 0;
 
 bool od_ble_service_advertising(bool start_allowed);
 
 /* Advertising interval policy, as the Firmware 2.x fleet runs it: idle at 160-1000 ms, and for
  * 3 s after a button event at 20-30 ms so a ~230 ms press reaches a passive scanner. The boost
- * ends early on connect and on an advertising restart, so a later restart never inherits it.
+ * ends early on connect, so the restart after a disconnect never inherits it.
  * On USB power idle is 100-150 ms: it costs no battery, and a host connecting every minute finds
  * the display in one scan. Units are 0.625 ms. Loop-task only, like s_adv. */
 #define OD_ADV_IDLE_ITVL_MIN  0x0100u   /* 160 ms */
@@ -255,7 +262,7 @@ static void od_adv_reapply_interval(void)
     }
 }
 
-/* HOST TASK. The only advertising-related thing a callback may now do. */
+/* HOST TASK. Noting this or the reset is all that a callback may do about advertising. */
 static void od_ble_note_adv_ended(void)
 {
     __atomic_store_n(&s_adv_ended_pending, (uint8_t)1, __ATOMIC_RELEASE);
@@ -294,35 +301,19 @@ static int od_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             s_chr_value_len = 0;
             return BLE_ATT_ERR_INSUFFICIENT_RES;
         }
-        /* Retain it, exactly as NimBLECharacteristic::writeEvent() does with setValue()
-         * (NimBLE-Arduino/src/NimBLECharacteristic.cpp:334). See the READ case for why. */
-        s_chr_value_len = len;
+        const bool private_value = len >= 2 && !s_chr_value[0] &&
+            (s_chr_value[1] == CMD_SEC_AUTH || s_chr_value[1] == CMD_BLE_CLAIM_V2);
+        s_chr_value_len = private_value ? 0 : len;
         /* The handle travels with the frame. Without it the transport cannot tell an owner's
          * write from a gatecrasher's, and the non-owner filter -- which must run HERE, before
          * the bytes reach the RX ring, because during a ~16 s refresh no loop-side decision
          * runs at all -- would have nothing to decide on. */
         od_ble_evt_write(conn_handle, s_chr_value, len);
+        if (private_value) memset(s_chr_value, 0, len);
         return 0;
     }
     case BLE_GATT_ACCESS_OP_READ_CHR: {
-        /* RETURN THE LAST WRITTEN VALUE, restoring NimBLE-Arduino behaviour (2026-08-05).
-         *
-         * This case used to return an empty value, claiming it "matches what the Arduino
-         * characteristic did with no value set". THAT PREMISE WAS WRONG: a value was always
-         * set, by every write. NimBLECharacteristic::writeEvent() calls setValue() on each
-         * write (NimBLECharacteristic.cpp:334) and the READ path appends the stored value with
-         * os_mbuf_append() (NimBLEServer.cpp:743). So under the shipped firmware, reading the
-         * characteristic returned the last command written to it; under this port it returned
-         * zero bytes.
-         *
-         * The primary data path is notify-based and unaffected either way -- this matters to
-         * diagnostic and third-party clients that read rather than subscribe.
-         *
-         * CONSEQUENCE WORTH KNOWING: the last frame written is readable by any connected
-         * client, with no authentication. That is the shipped behaviour being restored, not a
-         * new exposure, and with app-layer encryption enabled the retained bytes are AES-CCM
-         * ciphertext. With encryption disabled they are the plaintext command. If that is not
-         * wanted, the fix is to stop retaining rather than to keep diverging silently. */
+        /* Ordinary writes retain diagnostic readback. */
         if (s_chr_value_len == 0) {
             return 0;
         }
@@ -462,9 +453,14 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
              * ASK THE STACK INSTEAD OF INFERRING. ble_gap_conn_find() is authoritative: if a
              * descriptor exists, the link is real and must be adopted exactly as a status-0
              * connect would be. Only when it does not exist is this genuinely a failed attempt
-             * with nothing to own, which is the case the advertise-resume was written for. */
+             * with nothing to own, which is the case the advertise-resume was written for.
+             *
+             * BLE_HS_EAGAIN IS THE EXCEPTION. ble_gap_conn_broken() sends it for a link that ended
+             * before NimBLE had reported it. The descriptor still exists during this callback, is
+             * deleted right after it, and no DISCONNECT follows: an adopted link would stay counted
+             * for good, and advertising starts only at a count of 0. */
             struct ble_gap_conn_desc desc;
-            const bool link_exists =
+            const bool link_exists = event->connect.status != BLE_HS_EAGAIN &&
                 (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0);
             ESP_LOGW(TAG, "[instr] GAP CONNECT status=%d link_exists=%d",
                      event->connect.status, (int)link_exists);
@@ -801,6 +797,7 @@ static void od_on_sync(void)
 static void od_on_reset(int reason)
 {
     ESP_LOGW(TAG, "NimBLE host reset, reason %d", reason);
+    __atomic_store_n(&s_adv_reset_pending, (uint8_t)1, __ATOMIC_RELEASE);
 }
 
 static void od_host_task(void *param)
@@ -933,24 +930,16 @@ bool od_ble_is_ready(void)
     return s_inited && od_ble_identity_valid();
 }
 
-bool od_ble_notify_handle(uint16_t conn_handle, const uint8_t *data, uint16_t len)
+od_radio_result_t od_ble_notify_handle(uint16_t conn_handle, const uint8_t *data, uint16_t len)
 {
-    if (!s_inited || !data || len == 0 || conn_handle == OD_BLE_CONN_NONE) {
-        return false;
-    }
-    if (s_chr_val_handle == 0) {
-        return false;
-    }
+    if (!s_inited || !data || !len || conn_handle == OD_BLE_CONN_NONE || !s_chr_val_handle)
+        return OD_RADIO_ERROR;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
-    if (!om) {
-        return false;   /* mbuf exhaustion -- backpressure; caller retries from its queue */
-    }
-    /* Copies the payload into the mbuf above before this returns, so a concurrent client
-     * WRITE_NR on this shared RX/TX characteristic cannot corrupt the outgoing frame.
-     * ble_gatts_notify_custom() takes ownership of the mbuf on every path, success or not --
-     * do not free it here. It fails when conn_handle is not connected or has not subscribed,
-     * which is what makes a stale handle a false return rather than a misdelivery. */
-    return ble_gatts_notify_custom(conn_handle, s_chr_val_handle, om) == 0;
+    if (!om) return OD_RADIO_RETRY;
+    /* NimBLE owns the copy on every path. A submission error cannot authorize
+     * another attempt at handing off a private proof. */
+    return ble_gatts_notify_custom(conn_handle, s_chr_val_handle, om) == 0
+        ? OD_RADIO_SENT : OD_RADIO_ERROR;
 }
 
 /* 7.5-15 ms, no latency, 4 s supervision: the same request the Nordic target makes on connect.
@@ -1054,7 +1043,7 @@ void od_ble_link_params(uint16_t conn_handle, uint8_t *tx_phy_out, uint8_t *rx_p
 {
     uint8_t tx_phy = 0;
     uint8_t rx_phy = 0;
-    if (s_inited && conn_handle != OD_BLE_CONN_NONE) {
+    if ((tx_phy_out || rx_phy_out) && s_inited && conn_handle != OD_BLE_CONN_NONE) {
         if (ble_gap_read_le_phy(conn_handle, &tx_phy, &rx_phy) != 0) {
             tx_phy = 0;
             rx_phy = 0;
@@ -1091,13 +1080,17 @@ void od_ble_restart_advertising(void)
      * does the work on the loop task. That is what makes a request landing before host sync
      * simply wait rather than fail, and it is why this no longer needs to be told whether the
      * stack is up. */
-    s_adv_boost_until_ms = 0;
     od_adv_request_start(&s_adv);
 }
 
 void od_ble_stop_advertising(void)
 {
     od_adv_request_stop(&s_adv);
+    /* After a failed connection attempt NimBLE advertises again without telling, so ask for a stop
+     * even if advertising seems to be off. */
+    if (s_adv.stack_ready) {
+        s_adv.active = true;
+    }
     /* Drive the stop to completion here rather than leaving it to the next loop pass. The
      * deep-sleep and reboot paths call this and then proceed immediately, so a deferred stop
      * would be a stop that had not happened yet. Bounded: RETRY (a busy controller) must not
@@ -1126,8 +1119,15 @@ bool od_ble_service_advertising(bool start_allowed)
         return false;
     }
 
-    /* Facts. Each is a LEVEL read from an authoritative source, except the ended edge. */
-    if (od_ble_identity_valid()) {
+    /* Facts. Each is a LEVEL read from an authoritative source, except the reset and ended edges.
+     * ble_hs_synced() is read after the reset edge, so it cannot answer for the time before. */
+    if (__atomic_exchange_n(&s_adv_reset_pending, (uint8_t)0, __ATOMIC_ACQUIRE) ||
+        !ble_hs_synced()) {
+        /* While NimBLE restarts itself, calls fail and can block for 2 s, and the radio loses its
+         * data. */
+        od_adv_stack_reset(&s_adv);
+    }
+    if (ble_hs_synced() && od_ble_identity_valid()) {
         od_adv_stack_ready(&s_adv);
     }
     od_adv_set_connection_count(&s_adv, od_ble_connected_count());
@@ -1146,7 +1146,9 @@ bool od_ble_service_advertising(bool start_allowed)
         if (!s_adv.active) s_adv_started_fast = false;
     }
 
-    const enum od_adv_process_result r = od_adv_process(&s_adv, start_allowed);
+    /* After an error only the new start below makes calls, unless the display is told to stop. */
+    const enum od_adv_process_result r = (s_adv.faulted && s_adv.desired)
+        ? OD_ADV_FAULTED : od_adv_process(&s_adv, start_allowed);
 
     /* Advertising wanted but not running, once every 5 s. The fields are the ones
      * od_adv_process() branches on, so the line names the gate that is stuck. */
@@ -1169,6 +1171,20 @@ bool od_ble_service_advertising(bool start_allowed)
         s_adv_stall_logged_ms = 0u;
     }
 
+    if (s_adv.active && !s_adv.faulted) {
+        s_adv_retried_ms = 0u;
+    }
+    /* Start over after an error. It can leave NimBLE taking advertising for off while the radio has
+     * it on, and NimBLE ignores a client that connects then, so switch it off first. */
+    if (s_adv.faulted && s_adv.desired && start_allowed && ble_hs_synced() &&
+        (s_adv_retried_ms == 0u || (od_hal_uptime_ms() - s_adv_retried_ms) >= OD_ADV_RETRY_MS)) {
+        s_adv_retried_ms = od_hal_uptime_ms();
+        ESP_LOGW(TAG, "advertising failed, starting over");
+        if (od_hal_adv_stop() != OD_HAL_ADV_ERROR) {
+            od_adv_stack_reset(&s_adv);
+            return true;
+        }
+    }
     return r == OD_ADV_ACTED;
 }
 

@@ -33,6 +33,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od_caps.h"
 #include "od_config_tlv.h"
 
 #ifdef __cplusplus
@@ -61,7 +62,8 @@ enum od_action_trigger {
      * the window (hysteresis, see od_action.c), so sensor dither at an edge
      * cannot chatter. */
     OD_TRIG_TEMP_ENTER = 6,
-    OD_TRIG_TEMP_EXIT = 7
+    OD_TRIG_TEMP_EXIT = 7,
+    OD_TRIG_TIMER = OD_ACTION_TRIG_TIMER
 };
 
 enum od_action_effect {
@@ -102,7 +104,7 @@ typedef struct {
     uint8_t tables;         /* 0xB2 packets in the config; only the first is run */
 } od_action_stats_t;
 
-/* Re-read the table. Call after any config write, and once at boot.
+/* Reload after a config commit or at runtime, invalidating current action work.
  *
  * STRUCTURAL FAULTS ARE REJECTED, UNKNOWN TYPES ARE NOT. An entry running past the
  * packet, a step count that disagrees with entry_len, or a step argument naming a
@@ -110,17 +112,43 @@ typedef struct {
  * or effect this firmware simply does not know is kept and marked inactive -- it
  * is newer, not broken, and a firmware update should activate it without the host
  * rewriting anything. */
-void od_action_reload(void);
+void od_action_reload(uint32_t now_ms);
+/* Start-up reload when slideshow state can be retained across sleep. */
+void od_action_reload_retained(uint32_t now_ms);
+
+/* Main-loop transition. Entry clears transient work and blocks event publishing. */
+void od_action_set_claim_mode(bool active, uint32_t now_ms);
+
+/* Running sequence, held event, queued display or refresh. Main-loop only. */
+bool od_action_busy(void);
+
+/* Running TIMER sequence parked between slides, with no pending display work.
+ * Any held event still waits for the sequence. Main-loop only. */
+bool od_action_waiting_for_slide(uint32_t now_ms);
 
 const od_action_stats_t *od_action_stats(void);
 
 /* Fire any entry matching this trigger. Cheap to call from an interrupt-adjacent
- * path: it only records what to start; nothing is driven here. */
+ * path: it only records what to start; nothing is driven here. TIMER is loop-owned. */
 void od_action_trigger(uint8_t trigger, uint16_t arg);
+
+/* Main loop: a slot request ended, including failure or replacement. */
+void od_action_slot_done(uint32_t now_ms);
+
+#if OD_CAP_WAKE_ACTION
+/* Main loop: discard a held WAKE and its remaining steps. True if it queued
+ * the current slot request, which the caller must stop before refresh. */
+bool od_action_cancel_wake(void);
+#endif
 
 /* Advance at most one step. Returns ms until it wants calling again, or
  * OD_ACTION_IDLE. The caller arms whatever timer it already has. */
 uint32_t od_action_service(uint32_t now_ms);
+
+/* Earliest action deadline in ms after servicing work, or OD_ACTION_IDLE.
+ * Includes the next poll when the table has temperature entries. A target with
+ * queued display work must also schedule its display service. */
+uint32_t od_action_next_delay(uint32_t now_ms);
 
 #ifdef __cplusplus
 }

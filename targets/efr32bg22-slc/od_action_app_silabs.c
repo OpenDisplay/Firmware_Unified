@@ -10,6 +10,7 @@
 
 #include <limits.h>
 
+#include "em_core.h"
 #include "em_emu.h"
 
 #include "od_cmd_flash.h"
@@ -38,12 +39,22 @@ void od_action_app_led_stop(void)
     (void)opendisplay_led_stop(0u, true);
 }
 
-void od_action_app_display_slot(uint8_t slot)
+bool od_action_app_display_slot(uint8_t slot)
 {
     /* Queued, not driven. od_display_from_slot_arm only records the request; the
      * superloop runs the refresh, which is the whole reason an action can name a
      * display effect without stalling every later step behind it. */
-    (void)od_display_from_slot_arm(slot);
+    return od_display_from_slot_arm(slot);
+}
+
+uint32_t od_action_app_lock(void)
+{
+    return CORE_EnterCritical();
+}
+
+void od_action_app_unlock(uint32_t key)
+{
+    CORE_ExitCritical(key);
 }
 
 void od_action_app_buzzer(uint8_t melody)
@@ -57,6 +68,11 @@ bool od_action_app_has_buzzer(void)
      * report as INACTIVE at load instead of silently doing nothing at trigger
      * time, which is the difference between a diagnosable config and a mystery. */
     return false;
+}
+
+bool od_action_app_has_nfc_field(void)
+{
+    return true;
 }
 
 int8_t od_action_app_temperature_c(void)

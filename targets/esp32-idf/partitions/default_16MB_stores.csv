@@ -1,0 +1,13 @@
+# The 16 MB layout for the ESP32 store coexistence test build. Identical to default_16MB.csv
+# except that the last 64 KiB of spiffs holds odstore, the NVS partition for the playback
+# preference and cursor, which settings purge does not erase.
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x5000,
+otadata,    data, ota,      0xe000,   0x2000,
+app0,       app,  ota_0,    0x10000,  0x640000,
+app1,       app,  ota_1,    0x650000, 0x640000,
+spiffs,     data, spiffs,   0xc90000, 0x34e000,
+odstore,    data, nvs,      0xfde000, 0x10000,
+# First-boot config written by the web installer (src/factory_config.cpp).
+odfactory,  data, 0x40,     0xfee000, 0x2000,
+coredump,   data, coredump, 0xff0000, 0x10000,

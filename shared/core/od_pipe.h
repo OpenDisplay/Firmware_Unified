@@ -44,6 +44,11 @@ od_cmd_result_t od_pipe_start(const od_cmd_ctx_t *ctx, od_span_t body);
 od_cmd_result_t od_pipe_data(const od_cmd_ctx_t *ctx, od_span_t body);
 od_cmd_result_t od_pipe_end(const od_cmd_ctx_t *ctx, od_span_t body);
 void od_pipe_reset_state(void);
+#if OD_CAP_STORE_WRITE && OD_CAP_PIPE
+/* Open a qualified full-frame session from a validated 10-byte START body. ack_data receives
+ * the START ACK bytes after [00][80]. */
+void od_pipe_open_store(od_span_t body, uint8_t ack_data[6]);
+#endif
 
 #ifdef __cplusplus
 }

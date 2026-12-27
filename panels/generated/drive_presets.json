@@ -9,7 +9,7 @@
    "opendisplay.org_2": "a1216df",
    "Firmware_Silabs": "fd3bae8"
   },
-  "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62"
+  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84"
  },
  "caps": {
   "bg22": 3120,
@@ -75,7 +75,8 @@
   "EP397_800x480": "0x0045",
   "EP40_SPECTRA_400x600": "0x004A",
   "EP42R3_400x300": "0x004D",
-  "EP579YR_792x272": "0x004E"
+  "EP579YR_792x272": "0x004E",
+  "EP29YR_168x384_SOLUM": "0x0050"
  },
  "panels": {
   "0x0002": {
@@ -11739,6 +11740,200 @@
      },
      "equivalence": null,
      "glass_reports": []
+    }
+   },
+   "fits_target": {
+    "default": true,
+    "bg22": true
+   }
+  },
+  "0x0050": {
+   "panel_ic_type": 80,
+   "name": "EP29YR_168x384_SOLUM",
+   "aliases": [],
+   "notes": [
+    "no 2.x driver; driven from panels.yaml only",
+    "hand-written panels.yaml sequences, not on glass yet",
+    "DOUBT: 0xB1 code_map is carried but od_epd_cfg never applies it"
+   ],
+   "differences": [
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5"
+   ],
+   "width": 168,
+   "height": 384,
+   "controller": "JD79661",
+   "bbep_flags": [],
+   "legacy": {
+    "panel_ic_type": 80,
+    "color_scheme": 3,
+    "pixel_width": null,
+    "pixel_height": null,
+    "presets": []
+   },
+   "color_scheme": 3,
+   "status": "untested",
+   "verified": "untested",
+   "blocked_on": [],
+   "blocked_detail": {},
+   "modes": [
+    {
+     "index": 0,
+     "name": "full",
+     "refresh": "full",
+     "passes": 1,
+     "color_scheme": 255,
+     "seq_bytes": 71,
+     "steps": 21,
+     "fits": {
+      "default": true,
+      "bg22": true
+     },
+     "verified": "untested"
+    }
+   ],
+   "modes_blocked": [],
+   "requires_escapes": [],
+   "packets": [
+    {
+     "id": 177,
+     "number": 0,
+     "body_hex": "000101307500000001020301080202000207a50000"
+    },
+    {
+     "id": 174,
+     "number": 0,
+     "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+    }
+   ],
+   "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+   "drive_bytes": 137,
+   "fits": {
+    "bg22": true,
+    "esp32": true,
+    "nordic": true
+   },
+   "equivalence": null,
+   "glass_reports": [],
+   "targets": {
+    "default": {
+     "limits": {
+      "seq_max": 512,
+      "max_steps": 128,
+      "window": true
+     },
+     "status": "untested",
+     "verified": "untested",
+     "blocked_on": [],
+     "blocked_detail": {},
+     "modes_blocked": [],
+     "requires_escapes": [],
+     "notes": [],
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "seq_bytes": 71,
+       "steps": 21,
+       "fits": {
+        "default": true,
+        "bg22": true
+       },
+       "verified": "untested"
+      }
+     ],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137,
+     "fits_config": true,
+     "fits": {
+      "bg22": true,
+      "esp32": true,
+      "nordic": true
+     },
+     "glass_reports": []
+    },
+    "bg22": {
+     "limits": {
+      "seq_max": 512,
+      "max_steps": 128,
+      "window": true
+     },
+     "status": "untested",
+     "verified": "glass",
+     "blocked_on": [],
+     "blocked_detail": {},
+     "modes_blocked": [],
+     "requires_escapes": [],
+     "notes": [],
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "seq_bytes": 71,
+       "steps": 21,
+       "fits": {
+        "default": true,
+        "bg22": true
+       },
+       "verified": "glass"
+      }
+     ],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137,
+     "fits_config": true,
+     "fits": {
+      "bg22": true,
+      "esp32": true,
+      "nordic": true
+     },
+     "equivalence": null,
+     "glass_reports": [
+      {
+       "framed_sha256": "767eecec062a81035383f4ed6e8dd8ad6f27c6a6b72413af7b9972c92752e773",
+       "modes": [
+        "full"
+       ],
+       "board": "SOLUM EL029F6B4A (EFR32BG22C222F352) on m3-core-silabs, ODDB6638",
+       "firmware": "3.4.0 (72568c5)",
+       "date": "2026-12-20",
+       "reporter": "techniker",
+       "source": "SOLUM EL029F5C4C PR (this entry)",
+       "note": "User data ctrltype 0x20, colortype 3, 384x168. Config m3-core-silabs + solum-el029f5c4c-bwry-168x384 + battery-prim-2p written over BLE; its 0xB1/0xAE equal these bytes. full: TOP bar, L/R markers, K/R/Y/W bands, text and a red triangle drawn by upload_image (no dither); upright, not mirrored, colours right, no ghosting, BUSY released."
+      }
+     ]
     }
    },
    "fits_target": {

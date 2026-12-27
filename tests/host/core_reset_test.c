@@ -252,6 +252,25 @@ static void test_reset_clears_all_five(void)
     CHECK(nfc_data_is_refused());
 }
 
+static void test_revoke_preserves_sec2(void)
+{
+    CASE("revocation retires producers without releasing SEC2 keys");
+    setup();
+    start_an_owned_transfer();
+    start_a_stuck_read();
+    stage_a_partial_nfc_assembly();
+
+    od_core_revoke_producers();
+
+    CHECK(!od_config_read_active() && !od_xfer_frames_may_arrive());
+    CHECK(od_test_xfer_app_abort_calls() == 1u);
+    CHECK(!od_txq_depth() && !od_txq_reserved());
+    CHECK(od_sec2_session_live(&BLE));
+    CHECK(fake_slot_loaded(0u) && fake_slot_loaded(1u));
+    od_sec2_disconnect(); /* The NFC probe checks the plaintext refusal. */
+    CHECK(nfc_data_is_refused());
+}
+
 static void test_reset_releases_the_key_slot(void)
 {
     CASE("the reset tears the session down, so both record-key slots are released");
@@ -328,6 +347,7 @@ static void test_no_chunk_survives_the_reset(void)
 int main(void)
 {
     test_reset_clears_all_five();
+    test_revoke_preserves_sec2();
     test_reset_releases_the_key_slot();
     test_reset_does_not_touch_rx();
     test_reset_is_idempotent();

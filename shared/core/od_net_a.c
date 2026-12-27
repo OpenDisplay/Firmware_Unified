@@ -89,11 +89,12 @@ void od_net_a_sync(const struct FindMyConfig *cfg)
     }
 
     if (!od_net_a_config_active(cfg)) {
-        if (s_started) {
-            (void)od_hal_adv2_stop(OD_HAL_ADV2_SET_NET_A);
-            s_started = false;
+        /* Not only when s_started: a config change calls od_net_a_invalidate() first, which clears
+         * it while the set is still on air. */
+        if (od_hal_adv2_stop(OD_HAL_ADV2_SET_NET_A) == OD_HAL_ADV_OK) {
             od_log_info("net_a: stopped (config inactive)");
         }
+        s_started = false;
         return;
     }
     if (s_started) {

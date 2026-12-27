@@ -22,13 +22,14 @@ enum od_setup_screen {
     OD_SETUP_SCREEN_NORMAL = 0,
     OD_SETUP_SCREEN_SETUP  = 1,   /* claim mode, no claim yet: "SETUP MODE", id, QR /l/?f=1&k=1 */
     OD_SETUP_SCREEN_CODE   = 2,   /* a claim is pending: "CLAIM CODE", the 6 digits, id */
-    OD_SETUP_SCREEN_RESET  = 3,   /* factory reset, before the erase: "FACTORY RESET", QR /l/?f=1&k=2 */
-    OD_SETUP_SCREEN_LOW_BATTERY = 4 /* refreshes stopped: "LOW BATTERY", id; code != 0 = primary cell */
+    OD_SETUP_SCREEN_RESET  = 3,   /* factory reset: "FACTORY RESET", QR /l/?f=1&k=2 */
+    OD_SETUP_SCREEN_LOW_BATTERY = 4, /* refreshes stopped: "LOW BATTERY", id; code != 0 = primary cell */
+    OD_SETUP_SCREEN_NAME   = 5    /* a BLE claim ended: "OpenDisplay" alone */
 };
 
 /* Draw one screen of the family through the boot-screen path in display mode 0, from the config
- * as it is stored now. `code` is the 0..999999 claim code (CODE), or nonzero for a battery that is
- * replaced rather than charged (LOW_BATTERY). Fixed firmware text only:
+ * as it is stored now. `code` is the 0..999999 claim code (CODE). A nonzero value adds an image
+ * erase warning (RESET) or selects the replace-battery text (LOW_BATTERY). Fixed firmware text only:
  * nothing from 0x2C or any other config string. Returns false when nothing could be drawn (no
  * display, mode 0 not drawable, panel error). MAY BLOCK for the refresh (BG22); the caller has
  * already flushed any reply that must leave first. */
@@ -92,12 +93,30 @@ uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap);
  * couple into a button line. */
 bool od_claim_app_hold_blank(void);
 
-/* A BLE central is connected. */
-bool od_claim_app_link_open(void);
+/* Identity of the live BLE connection, or zero. When verifying entry, consult the stack if
+ * its close event could still be queued. Called only from the ordinary loop. */
+uint32_t od_claim_app_link_id(bool verify);
+
+/* Monotonic across sleep and retention, reset only on cold startup. */
+uint64_t od_claim_app_now_ms(void);
+
+/* The loop binds the persistent controller at admission and clears it after
+ * final release. Rebase only the still-live verified connection. */
+struct od_bc_controller;
+bool od_claim_app_teardown_pending(void);
+/* Serialize admission with out-of-band firmware updates. */
+bool od_claim_app_update_hold(bool acquire);
+void od_claim_app_reserve(const struct od_bc_controller *controller);
+bool od_claim_app_reserved(const struct od_bc_controller *controller);
+void od_claim_app_revoke(void);
+/* A claim-capable adapter serializes send with link loss and reset.
+ * RETRY guarantees nonacceptance. Keep the source pinned until released. */
+bool od_claim_app_released(uint32_t tag);
+void od_claim_app_rebase(uint32_t instance, uint64_t released);
 
 /* ------------------------------------------------------------------ factory reset --- */
 
-/* R5a: erase every image-store slot. true when done, or when no store is configured / mounts. */
+/* R5a: erase every image-store slot. true when done or when there is no store to erase. */
 bool od_claim_app_erase_images(void);
 
 /* R5b: erase BLE bonds and target extras kept outside the config (BG22 FMDN runtime objects).

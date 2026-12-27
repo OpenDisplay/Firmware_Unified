@@ -32,7 +32,7 @@ static bool write_enable(void)
     return od_hal_spi_xfer(&c, 1u, NULL, 0u) == OD_HAL_SPI_OK;
 }
 
-bool od_flash_nor_ready(void)
+static bool ready(void)
 {
     const uint8_t c = CMD_READ_STATUS;
     uint8_t sr = 0xFFu;
@@ -52,55 +52,63 @@ bool od_flash_nor_ready(void)
 
 static bool wait_ready(uint32_t timeout_ms)
 {
-    uint32_t steps = (timeout_ms * 1000u) / WAIT_STEP_US;
+    uint64_t steps = (uint64_t)timeout_ms * (1000u / WAIT_STEP_US);
 
-    do {
-        if (od_flash_nor_ready()) {
-            return true;
+    while (!ready()) {
+        if (steps == 0u) {
+            return false;
         }
+        --steps;
         od_hal_delay_us(WAIT_STEP_US);
-    } while (steps-- > 0u);
-    return false;
+    }
+    return true;
 }
 
-bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out)
+static bool open_bus(const od_hal_spi_pins_t *pins)
+{
+    if (od_hal_spi_open(pins) != OD_HAL_SPI_OK) {
+        od_log_warn("nor: bus not available (pins, or no MISO)");
+        return false;
+    }
+    return true;
+}
+
+static bool probe(od_flash_nor_info_t *info)
 {
     uint8_t cmd;
     uint8_t id[3] = { 0, 0, 0 };
 
-    memset(&s_info, 0, sizeof s_info);
-
-    if (od_hal_spi_open(pins) != OD_HAL_SPI_OK) {
-        od_log_warn("nor: bus not available (pins, or no MISO)");
-        goto done;
+    /* A chip in deep power-down can return only 0xFF and look like an empty socket.
+     * Pulse CS for MX25-style parts, then send the release and wait before reading JEDEC ID. */
+    if (od_hal_spi_begin() != OD_HAL_SPI_OK) {
+        return false;
     }
-
-    /* Wake before anything else. A CS pulse covers MX25-style parts that wake on CS; 0xAB is
-     * the standard release. Without this a previously-slept part answers 0xFF to everything
-     * and looks like an empty socket. */
-    (void)od_hal_spi_begin();
     od_hal_delay_us(20u);
-    (void)od_hal_spi_end();
+    if (od_hal_spi_end() != OD_HAL_SPI_OK) {
+        return false;
+    }
     od_hal_delay_us(35u);
     cmd = CMD_RELEASE_PD;
-    (void)od_hal_spi_xfer(&cmd, 1u, NULL, 0u);
+    if (od_hal_spi_xfer(&cmd, 1u, NULL, 0u) != OD_HAL_SPI_OK) {
+        return false;
+    }
     od_hal_delay_us(50u);
 
     cmd = CMD_JEDEC_ID;
     if (od_hal_spi_xfer(&cmd, 1u, id, sizeof id) != OD_HAL_SPI_OK) {
-        goto done;
+        return false;
     }
     /* 0x00 and 0xFF are what a floating or held bus reads as. Neither is a valid JEDEC
      * manufacturer, so neither is allowed to look like a chip. */
     if (id[0] == 0x00u || id[0] == 0xFFu) {
         od_log_warn("nor: no answer (id %02X %02X %02X)",
                     (unsigned)id[0], (unsigned)id[1], (unsigned)id[2]);
-        goto done;
+        return false;
     }
 
-    s_info.manufacturer = id[0];
-    s_info.mem_type = id[1];
-    s_info.capacity_code = id[2];
+    info->manufacturer = id[0];
+    info->mem_type = id[1];
+    info->capacity_code = id[2];
     /* Codes outside this range are not a size. Refusing is better than deriving a capacity
      * that would let the store address past the end of the part. The ceiling is 0x18 (16 MiB)
      * because every opcode here sends a 3-byte address: on a 32 MiB+ part an address at or
@@ -108,55 +116,56 @@ bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out)
      * part is refused rather than clamped, since some boot in 4-byte address mode, where
      * no 3-byte command addresses what it names. */
     if (id[2] >= 0x10u && id[2] <= 0x18u) {
-        s_info.size_bytes = 1uL << id[2];
-        s_info.present = true;
+        info->size_bytes = 1uL << id[2];
+        info->present = true;
     } else {
         od_log_warn("nor: id %02X %02X %02X has no usable capacity code",
                     (unsigned)id[0], (unsigned)id[1], (unsigned)id[2]);
     }
     od_log_info("nor: %02X %02X %02X, %u bytes",
                 (unsigned)id[0], (unsigned)id[1], (unsigned)id[2],
-                (unsigned)s_info.size_bytes);
+                (unsigned)info->size_bytes);
 
-done:
-    if (out != NULL) {
-        *out = s_info;
-    }
-    return s_info.present;
+    return info->present;
 }
 
-void od_flash_nor_deinit(void)
+static bool power_down(void)
 {
-    if (s_info.present) {
-        const uint8_t c = CMD_POWER_DOWN;
-        (void)od_hal_spi_xfer(&c, 1u, NULL, 0u);
-    }
-    od_hal_spi_close();
+    const uint8_t c = CMD_POWER_DOWN;
+    return od_hal_spi_xfer(&c, 1u, NULL, 0u) == OD_HAL_SPI_OK;
 }
 
-const od_flash_nor_info_t *od_flash_nor_info(void) { return &s_info; }
+static bool in_range(const od_flash_nor_info_t *info, uint32_t addr, size_t len)
+{
+    return info->present && len != 0u && addr < info->size_bytes &&
+           len <= info->size_bytes - addr;
+}
 
-bool od_flash_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
+static bool sector_valid(const od_flash_nor_info_t *info, uint32_t addr)
+{
+    return addr % OD_NOR_SECTOR_SIZE == 0u && in_range(info, addr, OD_NOR_SECTOR_SIZE);
+}
+
+static bool page_valid(const od_flash_nor_info_t *info, uint32_t addr, od_span_t src)
+{
+    /* A page program wraps to the start of the same page if its data crosses the boundary. */
+    return od_span_valid(src) && in_range(info, addr, src.n) &&
+           src.n <= OD_NOR_PAGE_SIZE - addr % OD_NOR_PAGE_SIZE;
+}
+
+static bool read_bytes(uint32_t addr, od_mut_span_t dst)
 {
     uint8_t hdr[4];
 
-    if (!s_info.present || dst == NULL || len == 0u ||
-        addr > s_info.size_bytes || len > s_info.size_bytes - addr) {
-        return false;
-    }
     hdr[0] = CMD_READ;
     addr3(&hdr[1], addr);
-    return od_hal_spi_xfer(hdr, sizeof hdr, dst, len) == OD_HAL_SPI_OK;
+    return od_hal_spi_xfer(hdr, sizeof hdr, dst.p, (uint32_t)dst.n) == OD_HAL_SPI_OK;
 }
 
-bool od_flash_nor_erase_sector(uint32_t addr)
+static bool erase_sector(uint32_t addr)
 {
     uint8_t hdr[4];
 
-    if (!s_info.present || (addr % OD_NOR_SECTOR_SIZE) != 0u ||
-        addr >= s_info.size_bytes) {
-        return false;
-    }
     if (!write_enable()) {
         return false;
     }
@@ -165,19 +174,11 @@ bool od_flash_nor_erase_sector(uint32_t addr)
     return od_hal_spi_xfer(hdr, sizeof hdr, NULL, 0u) == OD_HAL_SPI_OK;
 }
 
-bool od_flash_nor_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
+static bool program_page(uint32_t addr, od_span_t src)
 {
     uint8_t hdr[4];
+    bool ok = false;
 
-    if (!s_info.present || src == NULL || len == 0u || len > OD_NOR_PAGE_SIZE ||
-        addr > s_info.size_bytes || len > s_info.size_bytes - addr) {
-        return false;
-    }
-    /* A program that crosses a page boundary WRAPS to the start of the same page and
-     * overwrites the bytes just written, reporting success throughout. Refuse instead. */
-    if ((addr % OD_NOR_PAGE_SIZE) + len > OD_NOR_PAGE_SIZE) {
-        return false;
-    }
     if (!write_enable()) {
         return false;
     }
@@ -190,11 +191,61 @@ bool od_flash_nor_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
         return false;
     }
     if (od_hal_spi_cont(hdr, sizeof hdr) != OD_HAL_SPI_OK ||
-        od_hal_spi_cont(src, len) != OD_HAL_SPI_OK) {
-        (void)od_hal_spi_end();
-        return false;
+        od_hal_spi_cont(src.p, (uint32_t)src.n) != OD_HAL_SPI_OK) {
+        goto cleanup;
     }
-    return od_hal_spi_end() == OD_HAL_SPI_OK;
+    ok = true;
+
+cleanup:
+    return od_hal_spi_end() == OD_HAL_SPI_OK && ok;
+}
+
+bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out)
+{
+    if (s_info.present) {
+        od_hal_spi_close();
+    }
+    memset(&s_info, 0, sizeof s_info);
+    if (open_bus(pins) && !probe(&s_info)) {
+        od_hal_spi_close();
+    }
+    if (out != NULL) {
+        *out = s_info;
+    }
+    return s_info.present;
+}
+
+void od_flash_nor_deinit(void)
+{
+    if (s_info.present) {
+        (void)power_down();
+        od_hal_spi_close();
+        memset(&s_info, 0, sizeof s_info);
+    }
+}
+
+const od_flash_nor_info_t *od_flash_nor_info(void) { return &s_info; }
+
+bool od_flash_nor_ready(void)
+{
+    return s_info.present && ready();
+}
+
+bool od_flash_nor_read(uint32_t addr, uint8_t *dst, uint32_t len)
+{
+    return dst != NULL && in_range(&s_info, addr, len) &&
+           read_bytes(addr, od_mut_span_make(dst, len));
+}
+
+bool od_flash_nor_erase_sector(uint32_t addr)
+{
+    return sector_valid(&s_info, addr) && erase_sector(addr);
+}
+
+bool od_flash_nor_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
+{
+    const od_span_t bytes = od_span_make(src, len);
+    return page_valid(&s_info, addr, bytes) && program_page(addr, bytes);
 }
 
 bool od_flash_nor_erase_sector_sync(uint32_t addr, uint32_t timeout_ms)
@@ -206,4 +257,103 @@ bool od_flash_nor_program_page_sync(uint32_t addr, const uint8_t *src, uint32_t 
                                     uint32_t timeout_ms)
 {
     return od_flash_nor_program_page(addr, src, len) && wait_ready(timeout_ms);
+}
+
+static bool device_open(const od_flash_nor_device_t *dev)
+{
+    return dev->info.present && !s_info.present && open_bus(&dev->pins);
+}
+
+bool od_flash_nor_device_init(od_flash_nor_device_t *dev, const od_hal_spi_pins_t *pins)
+{
+    if (pins == NULL || dev->info.present || s_info.present || !open_bus(pins)) {
+        return false;
+    }
+    memset(&dev->info, 0, sizeof dev->info);
+    const bool ok = probe(&dev->info);
+    if (ok) {
+        dev->pins = *pins;
+    }
+    od_hal_spi_close();
+    return ok;
+}
+
+bool od_flash_nor_device_deinit(od_flash_nor_device_t *dev)
+{
+    if (!dev->info.present) {
+        return true;
+    }
+    if (!device_open(dev)) {
+        return false;
+    }
+    const bool ok = ready() && power_down();
+    od_hal_spi_close();
+    if (ok) {
+        memset(dev, 0, sizeof *dev);
+    }
+    return ok;
+}
+
+bool od_flash_nor_device_ready(const od_flash_nor_device_t *dev)
+{
+    if (!device_open(dev)) {
+        return false;
+    }
+    const bool ok = ready();
+    od_hal_spi_close();
+    return ok;
+}
+
+bool od_flash_nor_device_read(const od_flash_nor_device_t *dev, uint32_t addr, od_mut_span_t dst)
+{
+    if (!od_mut_span_valid(dst) || !in_range(&dev->info, addr, dst.n) || !device_open(dev)) {
+        return false;
+    }
+    const bool ok = ready() && read_bytes(addr, dst);
+    od_hal_spi_close();
+    return ok;
+}
+
+static bool device_erase(const od_flash_nor_device_t *dev, uint32_t addr,
+                         bool sync, uint32_t timeout_ms)
+{
+    if (!sector_valid(&dev->info, addr) || !device_open(dev)) {
+        return false;
+    }
+    const bool ok = ready() && erase_sector(addr) && (!sync || wait_ready(timeout_ms));
+    od_hal_spi_close();
+    return ok;
+}
+
+static bool device_program(const od_flash_nor_device_t *dev, uint32_t addr, od_span_t src,
+                           bool sync, uint32_t timeout_ms)
+{
+    if (!page_valid(&dev->info, addr, src) || !device_open(dev)) {
+        return false;
+    }
+    const bool ok = ready() && program_page(addr, src) && (!sync || wait_ready(timeout_ms));
+    od_hal_spi_close();
+    return ok;
+}
+
+bool od_flash_nor_device_erase_sector(const od_flash_nor_device_t *dev, uint32_t addr)
+{
+    return device_erase(dev, addr, false, 0u);
+}
+
+bool od_flash_nor_device_program_page(const od_flash_nor_device_t *dev, uint32_t addr, od_span_t src)
+{
+    return device_program(dev, addr, src, false, 0u);
+}
+
+bool od_flash_nor_device_erase_sector_sync(const od_flash_nor_device_t *dev, uint32_t addr,
+                                           uint32_t timeout_ms)
+{
+    return device_erase(dev, addr, true, timeout_ms);
+}
+
+bool od_flash_nor_device_program_page_sync(const od_flash_nor_device_t *dev, uint32_t addr,
+                                           od_span_t src, uint32_t timeout_ms)
+{
+    return device_program(dev, addr, src, true, timeout_ms);
 }

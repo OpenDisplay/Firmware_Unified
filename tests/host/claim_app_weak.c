@@ -24,7 +24,7 @@ WEAK int od_claim_app_pin_read(uint8_t pin) { (void)pin; return -1; }
 WEAK void od_claim_app_wait_ms(uint32_t ms) { (void)ms; }
 WEAK uint8_t od_claim_app_buttons(struct od_hold_button *out, uint8_t cap) { (void)out; (void)cap; return 0u; }
 WEAK bool od_claim_app_hold_blank(void) { return false; }
-WEAK bool od_claim_app_link_open(void) { return false; }
+WEAK uint32_t od_claim_app_link_id(bool verify) { (void)verify; return 0u; }
 WEAK bool od_claim_app_erase_images(void) { return true; }
 WEAK bool od_claim_app_erase_bonds(void) { return true; }
 WEAK bool od_claim_app_scrub_extras(void) { return true; }
@@ -45,3 +45,11 @@ WEAK void od_hal_reset_reboot(void) { }
 WEAK bool od_sec2_app_display_busy(void) { return false; }
 WEAK void od_sec2_app_key_screen_changed(void) { }
 WEAK void od_adv_app_boost(void) { }
+
+WEAK struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+    (void)tag;
+    return (struct od_sec2_link){247, 244, 244};
+}
+
+WEAK void od_sec2_app_close(uint32_t tag) { (void)tag; }

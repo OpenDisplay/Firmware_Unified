@@ -325,6 +325,7 @@ static uint8_t u8Cache[1024]; // used also for masking a row of 2-bit codes, nee
 #ifndef __LINUX__
 static gpio_num_t u8CKV, u8SPH;
 static uint8_t bSlowSPH = 0;
+#include "FastEPD_dma.inl"
 
 #ifdef CONFIG_IDF_TARGET_ESP32C5
 parlio_tx_unit_config_t parlio_tx_config;
@@ -1630,9 +1631,7 @@ void bbepWriteRow(FASTEPDSTATE *pState, uint8_t *pData, int iLen, int bRowStep)
 #else
     err = esp_lcd_panel_io_tx_color(io_handle, -1, pData, iLen + pState->panelDef.iLinePadding);
 #endif // S3/C5
-    if (err != ESP_OK) {
-       // Serial.printf("Error %d sending row data\n", (int)err);
-    }
+    bbepCheckSubmission(err);
 //    while (!dma_is_done) {
 //        delayMicroseconds(1);
 //        vTaskDelay(0);
@@ -3618,7 +3617,9 @@ int bbepPartialUpdate(FASTEPDSTATE *pState, bool bKeepOn, int iStartLine, int iE
 void bbepBackupPlane(FASTEPDSTATE *pState)
 {
     if (pState->mode == BB_MODE_4BPP) return; // not applicable to 4-bpp mode
-    int iSize = (pState->native_width/2) * pState->native_height;
+    /* OD-PATCH: native_width/4, not /2. pPrevious is the second half of a buffer of native_width/2
+     * bytes per line, so a copy of that size would run past its end. */
+    int iSize = (pState->native_width/4) * pState->native_height;
     if (!pState->pPrevious || !pState->pCurrent) return;
     memcpy(pState->pPrevious, pState->pCurrent, iSize);
     pState->prev_mode = pState->mode; // indicate both buffers are the same bpp mode

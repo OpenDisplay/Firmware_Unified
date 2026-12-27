@@ -1,7 +1,5 @@
-/* The three primitives od_tlsr_crypto.c builds od_hal_crypto from. The chip implements them
- * (od_tlsr_crypto_hw.c: the AES block, the SDK random generator, the SDK's software P-256);
- * tests/host/tlsr_crypto_test.c implements them over reference code. Byte order here is the
- * HAL's: AES as FIPS-197, P-256 coordinates and the shared secret big-endian. */
+/* The chip supplies AES and random. Both host and target use p256-m for ECDH.
+ * Byte order matches the HAL, with FIPS-197 AES and big-endian coordinates and secret. */
 #ifndef OD_TLSR_CRYPTO_BACKEND_H
 #define OD_TLSR_CRYPTO_BACKEND_H
 

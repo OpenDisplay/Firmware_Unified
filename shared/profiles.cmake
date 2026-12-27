@@ -32,7 +32,15 @@ set(OD_PROFILE_SILABS
     OD_CONFIG_WITH_BUZZER=0
     OD_CONFIG_WITH_WIFI=0
     OD_CONFIG_WITH_DATA_EXTENDED=0
+    OD_STORE_SD_EXCLUDED=1
+    # The 32 KB profile has no budget for raw group state.
+    OD_IMGSTORE_GROUPS_EXCLUDED=1
     OD_CAP_IMGSTORE=1
+    # The BG22 adapter uses absolute plane offsets in multi-pass streams.
+    OD_EPD_STORED_CONTROLLER_PLANES=0
+    OD_CLAIM_TARGET_PANEL=1
+    OD_CAP_SLIDESHOW=1
+    OD_STORE_SLOT_MAX=8u
     # CMD_DRIVE_WRITE_START: canonical at protocol 2.3, Silabs-first. Routed only by targets with
     # a display path driven from config drive packets; Nordic sets it in its own CMakeLists.
     OD_CAP_DRIVE_WRITE=1
@@ -44,10 +52,36 @@ set(OD_PROFILE_SILABS
     # od_epd's WINDOW/FILL escapes, for CMD_DRIVE_WRITE_START RECT (about 450 B of flash, no
     # RAM). There is still no 0x0076 partial transfer on this part.
     OD_EPD_WITH_WINDOW=1
+    # The BG22 adapter indexes exact plain LUT slots.
+    OD_CFG_DEFAULT_LUT_MATCH=OD_CFG_LUT_MATCH_PLAIN_SLOT
     # No inflated-waveform cache (2 x 1 KB + the inflater's trees): a deflated 0xAF slot reads
     # as absent and CMD_DRIVE_WRITE_START INLINE_LUT is refused UNSUPPORTED. Stored plain slots
     # up to 1024 B still stream from NVM3.
     OD_EPD_LUT_CACHE=0)
+
+function(od_check_ble_claim_option value)
+  string(TOUPPER "${value}" normalized)
+  if(NOT normalized MATCHES "^(ON|OFF|1|0|TRUE|FALSE|YES|NO)$")
+    message(FATAL_ERROR "Invalid OD_CAP_BLE_CLAIM_V2 value '${value}'. Use ON or OFF.")
+  endif()
+endfunction()
+
+# Only adapters with BLE enrollment and durable owner recovery select this profile.
+# Opting out of new claims must keep recovery for previously installed keys.
+function(od_ble_claim_profile target)
+  # Check untyped command-line values before option() converts them to BOOL.
+  if(DEFINED OD_CAP_BLE_CLAIM_V2)
+    od_check_ble_claim_option("${OD_CAP_BLE_CLAIM_V2}")
+  endif()
+  option(OD_CAP_BLE_CLAIM_V2 "Enable R13 BLE claiming" ON)
+  if(OD_CAP_BLE_CLAIM_V2)
+    message(STATUS "od: R13 BLE claiming ON")
+  else()
+    message(STATUS "od: R13 BLE claiming OFF")
+  endif()
+  target_compile_definitions(${target} PRIVATE
+      OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=$<BOOL:${OD_CAP_BLE_CLAIM_V2}>)
+endfunction()
 
 # Compile-time log level, one selector for every target.
 #
@@ -87,4 +121,14 @@ function(od_select_log_profile profile out_var)
   endforeach()
 
   set(${out_var} ${${out_var}} ${_definition} PARENT_SCOPE)
+endfunction()
+
+# A target with an SD adapter registers the socket by default. A disabled registry or
+# a target without a socket implementation must never expose an SD binding.
+function(od_select_sd_registry has_sd enabled out_var)
+  if(has_sd AND enabled)
+    set(${out_var} OD_STORE_REGISTRY_SD=1 PARENT_SCOPE)
+  else()
+    set(${out_var} "" PARENT_SCOPE)
+  endif()
 endfunction()

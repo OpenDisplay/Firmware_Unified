@@ -1,0 +1,20 @@
+busy:
+  idle_level: 1
+colour:
+  gray4_map: [0, 1, 2, 3]
+temp_gate: {min_c: -10, max_c: 20, policy: substitute}
+init_sequences:
+  full:
+    - "10"
+    - "@image"
+  gray:
+    - "@temp_patch 21 -10:82 20:83 84"
+    - "@pixel_xform 3 1 2 0"
+    - "10"
+    - "@image"
+    - "11"
+    - "@image"
+modes:
+  - {name: full, init: full}
+  - {index: 2, name: gray, init: gray, color_scheme: 5, lut_per_pass: [wave_edit]}
+sleep_sequence: ["12 00"]

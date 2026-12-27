@@ -5,8 +5,8 @@
  * because every part in this class agrees on them and SFDP is a lot of code for a value that
  * does not vary here.
  *
- * EVERY WRITE AND ERASE IS BLOCKING AND SLOW -- a 4 KB sector erase is tens of milliseconds.
- * od_flash_nor_poll_ready() is separate from the operations that start them so a caller on a
+ * PROGRAM AND ERASE CAN BE SLOW -- a 4 KB sector erase is tens of milliseconds.
+ * od_flash_nor_ready() is separate from the operations that start them so a caller on a
  * superloop can yield between passes instead of spinning past its watchdog. The convenience
  * wrappers that wait inline are marked, and are only for boot-time use.
  */
@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "od_hal_spi.h"
+#include "od_span.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,14 +34,40 @@ typedef struct {
     bool     present;
 } od_flash_nor_info_t;
 
-/* Open the bus, release the chip from deep power-down, and read the JEDEC id.
+/* The SPI route and geometry belong to one chip. Zero-initialize before first use and
+ * deinit before rebinding. The caller serializes each complete operation with all other SPI
+ * users, including direct HAL users, and keeps every other chip select inactive. A live NOR
+ * singleton excludes device calls that would open the bus.
  *
- * THE RELEASE IS THE POINT. OpenDisplay sends 0xB9 (deep power-down) at sleep and has never
- * sent 0xAB to release it, so a part that has slept once ignores every command and reads back
- * 0xFF -- identical to absent. A CS pulse precedes 0xAB for MX25-style parts that wake on CS. */
+ * Each operation closes the bus if it opened it. Keep a bound chip awake and reserve it
+ * for its device context until od_flash_nor_device_deinit() succeeds. This excludes use
+ * through the singleton and sleep commands from other SPI users. After a failed probe,
+ * the caller handles rail power for that route. After confirmed power loss or removal,
+ * zero the context before probing again. */
+typedef struct {
+    od_hal_spi_pins_t pins;
+    od_flash_nor_info_t info;
+} od_flash_nor_device_t;
+
+bool od_flash_nor_device_init(od_flash_nor_device_t *dev, const od_hal_spi_pins_t *pins);
+/* Sleep and invalidate this device. A busy chip or SPI error leaves it bound for retry. */
+bool od_flash_nor_device_deinit(od_flash_nor_device_t *dev);
+bool od_flash_nor_device_ready(const od_flash_nor_device_t *dev);
+/* Reads and mutations require a ready chip. Poll ready after starting a program or erase. */
+bool od_flash_nor_device_read(const od_flash_nor_device_t *dev, uint32_t addr, od_mut_span_t dst);
+bool od_flash_nor_device_erase_sector(const od_flash_nor_device_t *dev, uint32_t addr);
+bool od_flash_nor_device_program_page(const od_flash_nor_device_t *dev, uint32_t addr,
+                                      od_span_t src);
+bool od_flash_nor_device_erase_sector_sync(const od_flash_nor_device_t *dev, uint32_t addr,
+                                           uint32_t timeout_ms);
+bool od_flash_nor_device_program_page_sync(const od_flash_nor_device_t *dev, uint32_t addr,
+                                           od_span_t src, uint32_t timeout_ms);
+
+/* Successful singleton init keeps the bus open until deinit, including for direct NOR
+ * transfers. A failed wake or JEDEC probe releases an opened bus. */
 bool od_flash_nor_init(const od_hal_spi_pins_t *pins, od_flash_nor_info_t *out);
 
-/* Put the chip back to sleep and release the pins. */
+/* Put the chip back to sleep, release the pins and invalidate the singleton info. */
 void od_flash_nor_deinit(void);
 
 const od_flash_nor_info_t *od_flash_nor_info(void);

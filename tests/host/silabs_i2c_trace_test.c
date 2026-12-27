@@ -171,6 +171,17 @@ static void test_block_read_is_one_transaction(void)
     /* The only SDA rise while SCL is high is the final STOP, so the first STOP index must fall
      * after every read clock. */
     CHECK(nth(GPIO_EDGE_SDA_INPUT, 2) < gpio_trace_len);   /* released again for the read phase */
+
+    CASE("SDA gets 2 us to rise before SCL does, or the repeated START is a STOP on the wire");
+    unsigned starts = 0;
+    for (unsigned i = 2; i < gpio_trace_len && i < GPIO_TRACE_MAX; ++i) {
+        if (gpio_trace[i - 2u] == GPIO_EDGE_SDA_HIGH && gpio_trace[i - 1u] == GPIO_EDGE_SCL_HIGH &&
+            gpio_trace[i] == GPIO_EDGE_SDA_LOW) {
+            starts++;
+            CHECK(gpio_trace_us[i - 1u] - gpio_trace_us[i - 2u] >= 2u);
+        }
+    }
+    CHECK(starts == 2u);
 }
 
 static void test_final_read_byte_is_nacked(void)

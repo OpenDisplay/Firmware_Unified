@@ -49,6 +49,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "od_hal_radio.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -139,9 +140,8 @@ uint8_t od_ble_connected_count(void);
  * response -- authentication traffic included -- to any second central that connected and
  * subscribed. The transport targets the owner's handle to close that.
  *
- * Returns false when there is no such connection or the stack is out of mbufs. mbuf
- * exhaustion is BACKPRESSURE, not failure: the caller must leave the entry queued. */
-bool od_ble_notify_handle(uint16_t conn_handle, const uint8_t *data, uint16_t len);
+ * Only mbuf allocation failure guarantees retry before submission. */
+od_radio_result_t od_ble_notify_handle(uint16_t conn_handle, const uint8_t *data, uint16_t len);
 
 /* Ask the stack to terminate ONE link, with HCI reason 0x13 (REMOTE_USER_TERMINATED).
  *

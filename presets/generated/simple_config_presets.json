@@ -1,13 +1,13 @@
 {
  "schema": "opendisplay.simple_config_presets",
- "schema_version": 1,
- "schema_minor": 0,
+ "schema_version": 2,
+ "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "5f6038768e91d59d9679364f6f21df18b77e97f8253571faecf286109b131f06",
+  "drive_presets_json_sha256": "a46485770e292228887134d56c218090c9d3d2d9af16d3097a236cd9f9f73206",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "22d94c6d8497f60d511fddb6a459ba8a68001e8e24d4d9ae847d3c856f5bde62",
-  "structs_h_sha256": "3d859939d6fc7aea0230190c334a3fa6a1a41daa0bbbf5b06610518dd536e8e1"
+  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84",
+  "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
   "esp32": {
@@ -34,6 +34,11 @@
    "class": "telink",
    "config_cap": 4096,
    "firmware": "Firmware_Unified telink-tlsr"
+  },
+  "om6626": {
+   "class": "om6626",
+   "config_cap": 4096,
+   "firmware": "Firmware_Unified onmicro-om6626"
   },
   "nrf52811": {
    "class": "nrf52811",
@@ -135,6 +140,22 @@
       "pulldowns": 0,
       "button_data_byte_index": 0
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 0,
+      "bus_instance": 255,
+      "flags": 0,
+      "mosi_pin": 39,
+      "sck_pin": 35,
+      "cs_pin": 33,
+      "power_pin": 43,
+      "power_active": 1,
+      "miso_pin": 37,
+      "wp_pin": 255,
+      "hold_pin": 255
+     }
     ]
    },
    "packets": [
@@ -153,6 +174,10 @@
     {
      "id": 37,
      "body_hex": "000101031c04ffffffffff07070000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0000ff002723212b0100000025ffff0000000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -179,12 +204,13 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2844,
-    "with_options": 3040
+    "bytes": 2878,
+    "with_options": 3074
    }
   },
   {
@@ -307,7 +333,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -433,7 +460,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -482,7 +510,7 @@
     },
     "power_defaults": {
      "battery_sense_pin": 1,
-     "battery_sense_enable_pin": 6,
+     "battery_sense_enable_pin": 39,
      "voltage_scaling_factor": 2000,
      "deep_sleep_current_ua": 0
     },
@@ -504,7 +532,7 @@
       "display_as": 1,
       "input_pin_1": 2,
       "input_pin_2": 3,
-      "input_pin_3": 5,
+      "input_pin_3": 8,
       "input_pin_4": 255,
       "input_pin_5": 255,
       "input_pin_6": 255,
@@ -533,7 +561,7 @@
     },
     {
      "id": 37,
-     "body_hex": "000101020305ffffffffff07070000000000000000000000000000000000"
+     "body_hex": "000101020308ffffffffff07070000000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -559,7 +587,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -584,7 +613,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n16r8",
+    "board": "s3-n32r8-e1001",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -593,7 +622,12 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 11
+     "pwr_pin": 255,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -620,9 +654,10 @@
      {
       "instance_number": 0,
       "led_type": 0,
-      "led_1_r": 38,
+      "led_1_r": 255,
       "led_2_g": 6,
-      "led_3_b": 16,
+      "led_3_b": 255,
+      "led_4": 255,
       "led_flags": 2
      }
     ],
@@ -671,12 +706,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010b0000000000000000000000000000000000"
+     "body_hex": "02000101ff100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -684,7 +734,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00002606100002000000000000000000000000000000"
+     "body_hex": "0000ff06ffff02000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -701,6 +751,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -726,12 +780,13 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2942,
-    "with_options": 3300
+    "bytes": 2976,
+    "with_options": 3334
    }
   },
   {
@@ -752,7 +807,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n16r8",
+    "board": "s3-n16r8-extuart",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -761,7 +816,12 @@
      "ic_type": 2,
      "communication_modes": 1,
      "device_flags": 1,
-     "pwr_pin": 11
+     "pwr_pin": 255,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -788,9 +848,10 @@
      {
       "instance_number": 0,
       "led_type": 0,
-      "led_1_r": 38,
+      "led_1_r": 255,
       "led_2_g": 6,
-      "led_3_b": 16,
+      "led_3_b": 255,
+      "led_4": 255,
       "led_flags": 2
      }
     ],
@@ -839,12 +900,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010b0000000000000000000000000000000000"
+     "body_hex": "02000101ff100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -852,7 +928,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00002606100002000000000000000000000000000000"
+     "body_hex": "0000ff06ffff02000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -869,6 +945,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -895,12 +975,13 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2942,
-    "with_options": 3300
+    "bytes": 2976,
+    "with_options": 3334
    }
   },
   {
@@ -936,7 +1017,8 @@
       39,
       38,
       11,
-      21
+      21,
+      14
      ],
      "sleep_hold_high": 0
     },
@@ -967,7 +1049,7 @@
       "led_1_r": 255,
       "led_2_g": 16,
       "led_3_b": 255,
-      "led_4": 0,
+      "led_4": 255,
       "led_flags": 2
      }
     ],
@@ -1039,12 +1121,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 39,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "02000100ff27260b1500000000000000000000000000"
+     "body_hex": "02000100ff27260b150e000000000000000000000000"
     },
     {
      "id": 2,
@@ -1052,7 +1149,7 @@
     },
     {
      "id": 33,
-     "body_hex": "0000ff10ff0002000000000000000000000000000000"
+     "body_hex": "0000ff10ffff02000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -1073,6 +1170,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e27010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -1081,8 +1182,8 @@
    ],
    "largest_config": {
     "display": "seeed-ed103-1872x1404-4gray",
-    "bytes": 1925,
-    "with_options": 2283
+    "bytes": 1959,
+    "with_options": 2317
    }
   },
   {
@@ -1117,7 +1218,7 @@
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
-     "board_type": 8,
+     "board_type": 18,
      "board_revision": 1
     },
     "display": {
@@ -1169,7 +1270,7 @@
     },
     {
      "id": 2,
-     "body_hex": "01000801000000000000000000000000000000000000"
+     "body_hex": "01001201000000000000000000000000000000000000"
     },
     {
      "id": 35,
@@ -1241,8 +1342,8 @@
       "led_1_r": 26,
       "led_2_g": 30,
       "led_3_b": 6,
-      "led_4": 0,
-      "led_flags": 0
+      "led_4": 255,
+      "led_flags": 7
      }
     ]
    },
@@ -1257,7 +1358,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00001a1e060000000000000000000000000000000000"
+     "body_hex": "00001a1e06ff07000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -1283,7 +1384,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1342,8 +1444,8 @@
       "led_1_r": 21,
       "led_2_g": 21,
       "led_3_b": 21,
-      "led_4": 0,
-      "led_flags": 0
+      "led_4": 255,
+      "led_flags": 7
      }
     ]
    },
@@ -1358,7 +1460,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00001515150000000000000000000000000000000000"
+     "body_hex": "0000151515ff07000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -1384,7 +1486,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1470,7 +1573,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1556,7 +1660,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1642,7 +1747,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1776,11 +1882,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       13,
-       255,
-       255
-      ]
+      "miso_pin": 13,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2049,11 +2153,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       32,
-       255,
-       255
-      ]
+      "miso_pin": 32,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2107,10 +2209,10 @@
     "ep426-800x480",
     "ep42r-400x300",
     "ep42yr-400x300",
-    "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2225,11 +2327,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       32,
-       255,
-       255
-      ]
+      "miso_pin": 32,
+      "wp_pin": 255,
+      "hold_pin": 255
      }
     ]
    },
@@ -2279,10 +2379,10 @@
     "ep426-800x480",
     "ep42r-400x300",
     "ep42yr-400x300",
-    "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2407,7 +2507,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2499,7 +2600,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2524,7 +2626,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n32r8",
+    "board": "s3-n32r8-extuart",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -2535,7 +2637,13 @@
      "device_flags": 17,
      "pwr_pin": 47,
      "pwr_pin_2": 45,
-     "pwr_pin_3": 46
+     "pwr_pin_3": 46,
+     "sleep_hold_pins": [
+      10,
+      8,
+      38
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -2654,12 +2762,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 0,
+      "mosi_pin": 14,
+      "sck_pin": 13,
+      "cs_pin": 8,
+      "power_pin": 10,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 12,
+      "card_detect_pin": 11
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001112f0000000000000000000000000000002d2e"
+     "body_hex": "020001112f0a08260000000000000000000000002d2e"
     },
     {
      "id": 2,
@@ -2692,6 +2815,10 @@
     {
      "id": 41,
      "body_hex": "0030ff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "000100000e0d080a010000000c00000b00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -2717,12 +2844,32 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
+   "panel_candidates": {
+    "ep397-800x480": [
+     {
+      "id": 180,
+      "number": 0,
+      "body_hex": "00180100061000000514000006100100053200017000091401000007ff"
+     },
+     {
+      "id": 181,
+      "number": 0,
+      "body_hex": "00b1000101b88800000001020301120202000005140000010207a50005c8000000"
+     },
+     {
+      "id": 181,
+      "number": 0,
+      "body_hex": "00ae000066756c6c00000000000000000001000000ffffffffffffffff000000000000000075000300270e000105060f8b93c102e7c102300802507709627676765a9d8a76620561032001e002e01005650000000002e901000102e012000fe6040ae814eb1eee7ff1ee01a500051400000100050a00000e000300000110000301040005140000010212000005140000010202000005140000010000"
+     }
+    ]
+   },
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 3016,
-    "with_options": 3374
+    "bytes": 3050,
+    "with_options": 3408
    }
   },
   {
@@ -2846,7 +2993,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2933,6 +3081,22 @@
       "pulldowns": 0,
       "button_data_byte_index": 0
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 0,
+      "bus_instance": 255,
+      "flags": 0,
+      "mosi_pin": 39,
+      "sck_pin": 35,
+      "cs_pin": 33,
+      "power_pin": 43,
+      "power_active": 1,
+      "miso_pin": 37,
+      "wp_pin": 255,
+      "hold_pin": 255
+     }
     ]
    },
    "packets": [
@@ -2951,6 +3115,10 @@
     {
      "id": 37,
      "body_hex": "000101031c04ffffffffff07070000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0000ff002723212b0100000025ffff0000000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -2977,12 +3145,13 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2844,
-    "with_options": 3040
+    "bytes": 2878,
+    "with_options": 3074
    }
   },
   {
@@ -3102,11 +3271,9 @@
       "power_on_delay_ms": 0,
       "power_off_delay_ms": 0,
       "mode": 0,
-      "reserved": [
-       36,
-       35,
-       32
-      ]
+      "miso_pin": 36,
+      "wp_pin": 35,
+      "hold_pin": 32
      }
     ]
    },
@@ -3163,7 +3330,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3199,7 +3367,12 @@
      "device_flags": 1,
      "pwr_pin": 12,
      "pwr_pin_2": 0,
-     "pwr_pin_3": 0
+     "pwr_pin_3": 0,
+     "sleep_hold_pins": [
+      16,
+      14
+     ],
+     "sleep_hold_high": 0
     },
     "manufacturer_data": {
      "manufacturer_id": 1,
@@ -3279,12 +3452,27 @@
       "flags": 1,
       "duty_percent": 50
      }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 1,
+      "flags": 8,
+      "mosi_pin": 9,
+      "sck_pin": 7,
+      "cs_pin": 14,
+      "power_pin": 16,
+      "power_active": 1,
+      "mode": 0,
+      "miso_pin": 8,
+      "card_detect_pin": 15
+     }
     ]
    },
    "packets": [
     {
      "id": 1,
-     "body_hex": "020001010c0000000000000000000000000000000000"
+     "body_hex": "020001010c100e000000000000000000000000000000"
     },
     {
      "id": 2,
@@ -3305,6 +3493,10 @@
     {
      "id": 41,
      "body_hex": "002dff0132000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0001000809070e10010000000800000f00000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -3313,8 +3505,8 @@
    ],
    "largest_config": {
     "display": "ep133a-spectra-1200x1600",
-    "bytes": 899,
-    "with_options": 1257
+    "bytes": 933,
+    "with_options": 1291
    }
   },
   {
@@ -3398,7 +3590,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3641,7 +3834,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4120,7 +4314,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4517,8 +4712,8 @@
       "led_1_r": 26,
       "led_2_g": 30,
       "led_3_b": 6,
-      "led_4": 0,
-      "led_flags": 0
+      "led_4": 255,
+      "led_flags": 7
      }
     ]
    },
@@ -4533,7 +4728,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00001a1e060000000000000000000000000000000000"
+     "body_hex": "00001a1e06ff07000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -4559,7 +4754,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4618,8 +4814,8 @@
       "led_1_r": 21,
       "led_2_g": 21,
       "led_3_b": 21,
-      "led_4": 0,
-      "led_flags": 0
+      "led_4": 255,
+      "led_flags": 7
      }
     ]
    },
@@ -4634,7 +4830,7 @@
     },
     {
      "id": 33,
-     "body_hex": "00001515150000000000000000000000000000000000"
+     "body_hex": "0000151515ff07000000000000000000000000000000"
     }
    ],
    "displays_3x": [
@@ -4660,7 +4856,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4746,7 +4943,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4832,7 +5030,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4933,7 +5132,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5229,7 +5429,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5318,12 +5519,141 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
     "bytes": 2788,
     "with_options": 3146
+   }
+  },
+  {
+   "id": "kodak-slidetag",
+   "index": 46,
+   "name": "Kodak SlideTag (OnMicro OM6626B, provisional)",
+   "target": "om6626",
+   "drive_class": "om6626",
+   "config_cap": 4096,
+   "connector_pins": [
+    2101
+   ],
+   "supports_encryption": true,
+   "defaults": {},
+   "install": {
+    "type": "om6626_isp"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 0,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 0,
+     "board_type": 0,
+     "board_revision": 0
+    },
+    "display": {
+     "reset_pin": 17,
+     "busy_pin": 16,
+     "dc_pin": 9,
+     "cs_pin": 10,
+     "data_pin": 18,
+     "clk_pin": 19,
+     "transmission_modes": 19
+    },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 0,
+      "led_1_r": 12,
+      "led_2_g": 25,
+      "led_3_b": 24,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ],
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 11,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 0
+     }
+    ],
+    "buzzer": [
+     {
+      "instance_number": 0,
+      "drive_pin": 7,
+      "enable_pin": 255,
+      "flags": 0,
+      "duty_percent": 0
+     }
+    ],
+    "flash_config": [
+     {
+      "instance_number": 0,
+      "flash_ic_type": 0,
+      "bus_instance": 255,
+      "flags": 1,
+      "mosi_pin": 1,
+      "sck_pin": 3,
+      "cs_pin": 2,
+      "power_pin": 255,
+      "power_active": 1,
+      "miso_pin": 0,
+      "wp_pin": 255,
+      "hold_pin": 255
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "00000100ff0000000000000000000000000000000000"
+    },
+    {
+     "id": 2,
+     "body_hex": "00000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 33,
+     "body_hex": "00000c1918ff07000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001010bffffffffffffff01010100000000000000000000000000000000"
+    },
+    {
+     "id": 41,
+     "body_hex": "0007ff0000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+     "id": 43,
+     "body_hex": "0000ff01010302ff0100000000ffff0000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "slidetag-ep154-spectra-240x240"
+   ],
+   "largest_config": {
+    "display": "slidetag-ep154-spectra-240x240",
+    "bytes": 655,
+    "with_options": 851
    }
   }
  ],
@@ -5604,8 +5934,8 @@
     "display": {
      "pixel_width": 200,
      "pixel_height": 200,
-     "active_width_mm": 26,
-     "active_height_mm": 26,
+     "active_width_mm": 27,
+     "active_height_mm": 27,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 76,
@@ -6067,8 +6397,8 @@
     "display": {
      "pixel_width": 184,
      "pixel_height": 360,
-     "active_width_mm": 23,
-     "active_height_mm": 61,
+     "active_width_mm": 31,
+     "active_height_mm": 60,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 140,
@@ -6769,8 +7099,8 @@
     "display": {
      "pixel_width": 400,
      "pixel_height": 300,
-     "active_width_mm": 84,
-     "active_height_mm": 63,
+     "active_width_mm": 85,
+     "active_height_mm": 64,
      "partial_update_support": 1,
      "color_scheme": 0,
      "full_update_mC": 0
@@ -6949,8 +7279,8 @@
     "display": {
      "pixel_width": 400,
      "pixel_height": 300,
-     "active_width_mm": 84,
-     "active_height_mm": 63,
+     "active_width_mm": 85,
+     "active_height_mm": 64,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 165,
@@ -8546,8 +8876,8 @@
     "display": {
      "pixel_width": 800,
      "pixel_height": 480,
-     "active_width_mm": 160,
-     "active_height_mm": 96,
+     "active_width_mm": 163,
+     "active_height_mm": 98,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -8610,8 +8940,8 @@
     "display": {
      "pixel_width": 168,
      "pixel_height": 384,
-     "active_width_mm": 29,
-     "active_height_mm": 62,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -8674,8 +9004,8 @@
     "display": {
      "pixel_width": 168,
      "pixel_height": 384,
-     "active_width_mm": 29,
-     "active_height_mm": 62,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -8867,8 +9197,8 @@
     "display": {
      "pixel_width": 152,
      "pixel_height": 522,
-     "active_width_mm": 33,
-     "active_height_mm": 112,
+     "active_width_mm": 31,
+     "active_height_mm": 105,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -9054,8 +9384,8 @@
     "display": {
      "pixel_width": 168,
      "pixel_height": 384,
-     "active_width_mm": 29,
-     "active_height_mm": 62,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 120,
@@ -9486,8 +9816,8 @@
     "display": {
      "pixel_width": 1280,
      "pixel_height": 720,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 115,
+     "active_height_mm": 64,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -9535,8 +9865,8 @@
     "display": {
      "pixel_width": 1200,
      "pixel_height": 825,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 203,
+     "active_height_mm": 139,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -9948,8 +10278,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 0,
      "full_update_mC": 0,
@@ -9997,8 +10327,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -10139,8 +10469,8 @@
     "display": {
      "pixel_width": 400,
      "pixel_height": 300,
-     "active_width_mm": 84,
-     "active_height_mm": 63,
+     "active_width_mm": 85,
+     "active_height_mm": 64,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -10231,8 +10561,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 0,
      "full_update_mC": 0,
@@ -10280,8 +10610,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -10466,6 +10796,45 @@
     }
    },
    "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF001",
+     "panel_ic_type": 61441,
+     "name": "EP20YR_200x152",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000"
+      },
+      {
+       "id": 176,
+       "number": 176,
+       "body_hex": "0000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6e00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004900024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100c8009802e71c02e32202b4d002b50302e9010230080110000301040005900102120000010000b0b02a000000080400003e096c0265fe01001027000000000200e82205080522030094117717160fa0167aff9d01",
+     "drive_bytes": 185
+    },
     "telink": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF001",
@@ -10530,6 +10899,40 @@
     }
    },
    "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF002",
+     "panel_ic_type": 61442,
+     "name": "EP35Y_184x384",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010160ea000000010203010701020207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000001f0001040005900103008f0f025097011000030113000301120005140000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b1140000010160ea000000010203010701020207a5000000ae4400000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000001f0001040005900103008f0f025097011000030113000301120005140000010000",
+     "drive_bytes": 96
+    },
     "telink": {
      "source": "panels/panels.yaml (provisional id)",
      "key": "0xF002",
@@ -10859,6 +11262,200 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "slidetag-ep154-spectra-240x240",
+   "index": 57,
+   "name": "1.54\" Spectra 6 (240×240), Kodak SlideTag",
+   "connector_pins": [
+    2101
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xF003",
+   "fields": {
+    "display": {
+     "pixel_width": 240,
+     "pixel_height": 240,
+     "active_width_mm": 27,
+     "active_height_mm": 27,
+     "partial_update_support": 0,
+     "color_scheme": 4,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "om6626": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF003",
+     "panel_ic_type": 61443,
+     "name": "EP154_SPECTRA6_240x240",
+     "status": "provisional",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010150c3000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000"
+      }
+     ],
+     "glass_reports": [
+      {
+       "board": "Kodak SlideTag (OnMicro OM6626B, PCB T015D004-V3.0), controller ID 0C 84 03 00",
+       "firmware": "om6626-dev 3.0",
+       "date": "2026-12-17",
+       "reporter": "g4bri3lDev",
+       "source": "branch feat/onmicro-om6626 (the OM6626 target PR)"
+      }
+     ],
+     "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
+     "drive_bytes": 108
+    },
+    "telink": {
+     "source": "panels/panels.yaml (provisional id)",
+     "key": "0xF003",
+     "panel_ic_type": 61443,
+     "name": "EP154_SPECTRA6_240x240",
+     "status": "provisional",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "00010150c3000000010203010a02020000010207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000"
+      }
+     ],
+     "glass_reports": [],
+     "framed_hex": "00b1170000010150c3000000010203010a02020000010207a5000000ae4d00000066756c6c0000000000000000ff01000000ffffffffffffffff0000000000000000280002ffa502ae1002311c02ffe302e9010001011000030104000100050a0002120000050a0000010000",
+     "drive_bytes": 108
+    }
+   },
+   "no_drive": {}
+  },
+  {
+   "id": "solum-el029f5c4c-bwry-168x384",
+   "index": 60,
+   "name": "SOLUM EL029F5C4C / EL029F6B4A 2.9\" BWRY (168x384)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0x0050",
+   "fields": {
+    "display": {
+     "pixel_width": 168,
+     "pixel_height": 384,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
+     "partial_update_support": 0,
+     "color_scheme": 3,
+     "full_update_mC": 120,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0050",
+     "panel_ic_type": 80,
+     "name": "EP29YR_168x384_SOLUM",
+     "status": "untested",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137
+    },
+    "default": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0050",
+     "panel_ic_type": 80,
+     "name": "EP29YR_168x384_SOLUM",
+     "status": "untested",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11136,5 +11733,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1081
+ "combinations": 1111
 }

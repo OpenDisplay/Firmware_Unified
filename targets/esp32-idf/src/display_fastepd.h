@@ -20,6 +20,8 @@ bool fastepd_init_failed(void);
 
 void fastepd_epaper_begin(void);
 void fastepd_full_update(void);
+bool fastepd_setup_refresh(void);
+void fastepd_forget_setup(void);
 bool fastepd_wait_refresh(int timeout_sec);
 void fastepd_sleep_after_refresh(void);
 

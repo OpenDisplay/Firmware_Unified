@@ -1,0 +1,44 @@
+busy:
+  idle_level: 1
+  timeout_ms: 35000
+init_sequences:
+  full:
+    - "00 27 0E"  # PSR: scan down
+    - "@busy"
+    - "06 0F 8B 93 C1"
+    - "E7 C1"
+    - "30 08"
+    - "50 77"
+    - "62 76 76 76 5A 9D 8A 76 62"
+    - "61 03 20 01 E0"  # TRES: 800 x 480, no hidden rows in the image
+    - "E0 10"
+    - "65 00 00 00 00"
+    - "E9 01"
+    - "@busy"
+    - "E0 12"
+    - "@temp_patch E6 10:E8 20:EB 30:EE 127:F1 EE"
+    - "A5"
+    # Allow BUSY to assert before polling.
+    - "@delay 20"
+    - "@busy"
+    - "@delay 10"
+    - "@pixel_xform 0 3 0 0"
+    - "10"  # DTM1: one plane of packed 2-bit pixels
+    - "@image"
+    - "04"
+    - "@delay 20"
+    - "@busy"
+    - "12 00"
+    - "@delay 20"
+    - "@busy"
+    - "02 00"
+    - "@delay 20"
+    - "@busy"
+modes:
+  - {name: full, init: full, color_scheme: 0}
+sleep_sequence:
+  - "02 00"
+  - "@delay 20"
+  - "@busy"
+  - "07 A5"
+  - "@delay 200"

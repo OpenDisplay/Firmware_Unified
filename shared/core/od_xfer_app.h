@@ -73,6 +73,12 @@ typedef enum {
 
 void od_xfer_app_prepare_start(void);
 bool od_xfer_app_panel_info(od_xfer_panel_info_t *out);
+#if OD_CAP_PANEL_CANDIDATES
+/* Implemented on ESP32. A partial START needs the bound drive set. */
+bool od_xfer_app_panel_info_for_partial(od_xfer_panel_info_t *out);
+#else
+#define od_xfer_app_panel_info_for_partial od_xfer_app_panel_info
+#endif
 bool od_xfer_app_begin_full(const od_color_geometry_t *geometry);
 #if OD_CAP_PARTIAL
 bool od_xfer_app_begin_partial(uint16_t x, uint16_t y, uint16_t width, uint16_t height,
@@ -88,6 +94,14 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed);
  * drawing it (an image-store preload). The glass still shows the previous image, so the END then
  * leaves the displayed etag exactly as it was. A target that never calls it is unaffected. */
 void od_xfer_note_refresh_stored(void);
+#if OD_CAP_DRIVE_WRITE
+/* Report the cause of a failed app write during live drive START. */
+void od_xfer_note_drive_write_error(uint8_t err);
+/* Called from od_xfer_app_refresh() when an attempted completion hit an execution fault.
+ * The app can return true (completion attempted) with *completed false. Live drive END then
+ * replies with its NACK instead of the refresh timeout notification. */
+void od_xfer_note_refresh_fault(void);
+#endif
 #if OD_CAP_DISPLAYED_ETAG
 uint32_t od_xfer_app_displayed_etag(void);
 void od_xfer_app_set_displayed_etag(uint32_t etag);

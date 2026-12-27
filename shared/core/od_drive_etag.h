@@ -23,24 +23,31 @@
 /* [old_etag:4 BE] right after the 5-byte header when flags carry ETAG. */
 #define OD_DRIVE_ETAG_LEN 4u
 
-/* Consumes old_etag from *tail when flags carry ETAG. Returns 0, OD_ERR_DRIVE_BAD_ARGS for a
- * short body, or OD_ERR_DRIVE_ETAG_MISMATCH with the displayed etag cleared. old_etag 0 claims
- * nothing and always passes. */
-/* *claimed: the START named a non-zero old_etag and it matched. */
+/* Read the optional claim without consulting or changing the displayed identity. */
+static inline bool od_drive_etag_take(uint8_t flags, od_span_t *tail, uint32_t *old_etag)
+{
+    *old_etag = 0u;
+    if ((flags & DRIVE_WRITE_FLAG_ETAG) == 0u) {
+        return true;
+    }
+    if (!od_span_has(*tail, OD_DRIVE_ETAG_LEN)) {
+        return false;
+    }
+    *old_etag = ((uint32_t)tail->p[0] << 24) | ((uint32_t)tail->p[1] << 16)
+              | ((uint32_t)tail->p[2] << 8) | (uint32_t)tail->p[3];
+    *tail = od_span_drop(*tail, OD_DRIVE_ETAG_LEN);
+    return true;
+}
+
+/* A nonzero claim that does not match clears the displayed etag. */
 static inline uint8_t od_drive_etag_check_claim(uint8_t flags, od_span_t *tail, bool *claimed)
 {
     uint32_t old_etag;
 
     *claimed = false;
-    if ((flags & DRIVE_WRITE_FLAG_ETAG) == 0u) {
-        return 0u;
-    }
-    if (tail->p == NULL || tail->n < OD_DRIVE_ETAG_LEN) {
+    if (!od_drive_etag_take(flags, tail, &old_etag)) {
         return OD_ERR_DRIVE_BAD_ARGS;
     }
-    old_etag = ((uint32_t)tail->p[0] << 24) | ((uint32_t)tail->p[1] << 16)
-             | ((uint32_t)tail->p[2] << 8) | (uint32_t)tail->p[3];
-    *tail = od_span_drop(*tail, OD_DRIVE_ETAG_LEN);
     if (old_etag != 0u && old_etag != od_xfer_app_displayed_etag()) {
         od_xfer_app_set_displayed_etag(0u);
         return OD_ERR_DRIVE_ETAG_MISMATCH;

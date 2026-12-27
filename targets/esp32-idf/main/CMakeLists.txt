@@ -35,6 +35,7 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../vendor/fastepd/fastepd_a
 list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs_secure.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_log.c
+                           ${CMAKE_CURRENT_LIST_DIR}/../hal/od_flash_nor_esp_probe.cpp
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_gpio.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_time.c
                            ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_i2c.c
@@ -53,12 +54,16 @@ list(APPEND OD_APP_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs.c
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES})
 # Every SPI panel is driven from the config's drive packets (od_display, src/od_display_esp.cpp):
 # uploads, partials, the boot screen, CMD_DRIVE_WRITE_START and CMD_SPI_RAW. No panel library.
-list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_SHARED_SOURCES_APP_DRIVE}
+list(REMOVE_ITEM OD_BLE_CLAIM_RUNTIME_SOURCES ${OD_CLAIM_SOFT_CURVE_SOURCES})
+list(APPEND OD_BLE_CLAIM_RUNTIME_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../hal/od_p256_mbedtls.c)
+list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_EPD} ${OD_CLAIM_PANEL_SOURCES} ${OD_BLE_CLAIM_RUNTIME_SOURCES} ${OD_SHARED_SOURCES_APP_DRIVE}
                            ${OD_SHARED_SOURCES_APP_DISPLAY} ${OD_SHARED_SOURCES_APP_IDENT}
                            ${OD_SHARED_SOURCES_APP_SPI_RAW})
 # The 0xB2 action table (od_action + CMD_ACTION_INFO / CMD_ACTION_FIRE); effects in
 # src/od_action_app_esp.cpp.
 list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_ACTION})
+list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_IMGSTORE} ${OD_SHARED_SOURCES_APP_FLASH}
+                           ${OD_SHARED_SOURCES_APP_ODF} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
 
 # ble/od_ble_rx.cpp is GONE, not forgotten. It held od_ble_on_write(): the bounds check,
 # the RX hex log and the enqueue. All three now live in src/command_queue.cpp's
@@ -98,6 +103,8 @@ set(OD_FASTEPD_BOARDS
     s3-n16r8
     s3-n8r8
     s3-n32r8
+    s3-n32r8-e1001
+    s3-n32r8-extuart-debug
     s3-n16r8-extuart
     s3-n16r8-extuart-debug
     esp32-wrover-e-n4r8)
@@ -139,7 +146,11 @@ endfunction()
 
 od_assert_fastepd_list("${OD_BOARD}" "${CMAKE_CURRENT_LIST_DIR}/../boards/${OD_BOARD}.cmake")
 
+set(OD_FASTEPD_ENABLED FALSE)
 if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+    set(OD_FASTEPD_ENABLED TRUE)
+endif()
+if(OD_FASTEPD_ENABLED)
     list(APPEND OD_APP_SOURCES ${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
                                ${OD_TP_DIR}/FastEPD/src/Group5.cpp)
     message(STATUS "od: FastEPD board -- parallel panels on FastEPD")
@@ -231,6 +242,12 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND DEFINED OD_SEC2_TEST_CM_WINDOW_MS)
     endif()
 endif()
 
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND OD_STORE_COEXISTENCE_DEFINES)
+    message(STATUS "od: ESP32 store coexistence enabled")
+    list(APPEND OD_APP_SOURCES ${OD_SHARED_SOURCES_APP_STORE_REGISTRY}
+                               ${CMAKE_CURRENT_LIST_DIR}/../hal/od_hal_nvs_store.c)
+endif()
+
 idf_component_register(
     SRCS ${OD_APP_SOURCES}
     INCLUDE_DIRS
@@ -244,7 +261,8 @@ idf_component_register(
         # Consumed directly, NOT copied into this target: that is the whole reason phase A left
         # include/opendisplay_protocol.h behind. The list comes from shared/sources.cmake so
         # this target cannot drift from the host build's view of shared/.
-        ${OD_SHARED_INCLUDE_DIRS}
+        ${OD_SHARED_INCLUDE_DIRS} ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src
+    PRIV_REQUIRES esp_partition spi_flash esp_hw_support fatfs esp_driver_sdspi
     REQUIRES
         app_update bt nvs_flash esp_timer driver esp_wifi esp_event mbedtls spiffs vfs esp_adc
         # esp_lcd: FastEPD drives the S3 LCD peripheral for parallel e-paper
@@ -298,7 +316,7 @@ set_source_files_properties(${OD_SRC_DIR}/boot_screen.cpp
 set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../vendor/fastepd/fastepd_adapter.cpp
     TARGET_DIRECTORY ${COMPONENT_LIB}
     PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_ADAPTER_DIR}")
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+if(OD_FASTEPD_ENABLED)
     set_source_files_properties(${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
         TARGET_DIRECTORY ${COMPONENT_LIB}
         PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_INC_DIR};${OD_FASTEPD_ADAPTER_DIR}")
@@ -307,10 +325,7 @@ if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
         PROPERTIES INCLUDE_DIRECTORIES "${OD_FASTEPD_INC_DIR}")
 endif()
 
-# READ_IDENT reports the release board (the release manifest's boards[].board), which is
-# OD_BOARD. A -debug board is the same hardware, so it reports that board and a host update moves
-# it to the release image.
-string(REGEX REPLACE "-debug$" "" OD_IDENT_BOARD "${OD_BOARD}")
+include("${CMAKE_CURRENT_LIST_DIR}/../board_identity.cmake")
 if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
     message(FATAL_ERROR "od: board name '${OD_IDENT_BOARD}' is not [a-z0-9_-]+ (READ_IDENT)")
 endif()
@@ -322,6 +337,10 @@ if(NOT "${OD_GIT_SHA}" STREQUAL "")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE SHA=\"${OD_GIT_SHA}\")
     message(STATUS "OpenDisplay git SHA: ${OD_GIT_SHA}")
 endif()
+# The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
+od_build_id_source(${COMPONENT_LIB})
+
+od_ble_claim_profile(${COMPONENT_LIB})
 
 # Board defines from boards/<board>.cmake. These are the surviving half of the source repo's
 # build_flags: the -D flags that are genuinely application configuration, as opposed to the
@@ -330,6 +349,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ${OD_BOARD_DEFINES}
     ${OD_FACTORY_DEFINES}
     ${OD_SEC2_TRACE_DEFINES}
+    ${OD_STORE_COEXISTENCE_DEFINES}
     OD_XFER_DIRECT_AUTO_END=0
     # This target has no tag. It must be set HERE, with the commit that adds od_nfc.c to the
     # aggregate: od_core_reset() names od_nfc_reset(), so the machine is linked from that moment
@@ -337,12 +357,25 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_NFC=0
     # 0x0085 and 0x0084 run on od_epd (src/od_display_esp.cpp); SPI panels only.
     OD_CAP_DRIVE_WRITE=1
+    OD_EPD_WITH_CANDIDATE_ESC=1
+    OD_EPD_WITH_ASYNC=1
+    OD_CLAIM_NATIVE_PANEL=1
+    # SPI-panel claim screens go through od_claim_app_draw(), blocking for the refresh.
+    OD_CLAIM_ONE_SHOT=1
+    OD_EPD_WITH_PIN_CHECK=1
+    OD_CAP_PANEL_CANDIDATES=1
     # A display on the IT8951 takes drive modes too: each names a controller waveform.
     OD_DRIVE_NATIVE=1
     OD_CAP_SPI_RAW=1
     OD_CAP_READ_IDENT=1
-    # 0xB2 action table without an image store: DISPLAY_SLOT entries load as inactive.
+    OD_CAP_IMGSTORE=1 OD_STORE_LEGACY_OWNER=1 OD_SD_TRANSACTION_GUARD=1
+    OD_IMGSTORE_PRESERVE_UNKNOWN_LAYOUT=1
+    OD_STORE_REPORT_BACKEND=1
     OD_CAP_ACTION=1
+    OD_CAP_WAKE_ACTION=1
+    OD_CAP_SLIDESHOW=1
+    # Match the IDF linker input section for RTC_DATA_ATTR.
+    "OD_SLIDESHOW_STORAGE=__attribute__((section(\".rtc.data.od_slideshow\")))"
     OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
     # READ_IDENT release board: the release manifest's boards[].board (set below).
     OD_IDENT_BOARD="${OD_IDENT_BOARD}"
@@ -368,7 +401,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 #
 # Both this define and the patch disappear when FastEPD gains a real esp_idf IO backend
 # upstream. See third_party/NOTICE.md § "FastEPD has no ESP-IDF IO backend".
-if(OD_BOARD IN_LIST OD_FASTEPD_BOARDS)
+if(OD_FASTEPD_ENABLED)
     set_source_files_properties(${OD_TP_DIR}/FastEPD/src/FastEPD.cpp
         TARGET_DIRECTORY ${COMPONENT_LIB}
         PROPERTIES COMPILE_DEFINITIONS "OD_FASTEPD_IDF_SPI=1")

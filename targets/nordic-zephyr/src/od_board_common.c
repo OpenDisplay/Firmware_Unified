@@ -11,6 +11,11 @@ void od_board_flash_powerdown(uint8_t mosi_cfg, uint8_t sck_cfg, uint8_t cs_cfg,
 {
 	uint8_t cmd = 0xB9u;
 
+#ifdef CONFIG_OD_PLATFORM_NRF52840
+	if (od_board_flash_bus_faulted()) {
+		return;
+	}
+#endif
 	od_gpio_configure_output(mosi_cfg, false);
 	od_gpio_configure_output(sck_cfg, false);
 	od_gpio_configure_output(cs_cfg, false);

@@ -121,6 +121,7 @@ public:
     // false means backpressure ("retry next pass"), not a hard failure: the
     // caller must leave the entry queued and not advance its tail.
     bool notify(const uint8_t* data, uint16_t len);
+    void logFirstWakeReply(uint32_t owner);
 
     // --- advertising payload ---
     // Pushes a new manufacturer-specific-data payload into the advertisement.

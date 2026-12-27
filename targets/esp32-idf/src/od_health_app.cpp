@@ -16,6 +16,7 @@
 #include "od_health_app.h"
 
 #include "od_health.h"
+#include "od_partition_esp.h"
 #include "od_log.h"
 
 #include "esp_ota_ops.h"
@@ -102,7 +103,8 @@ void od_health_app_confirmed_externally(void) { post(EV_EXT); }
 static void act(enum od_health_action a)
 {
     if (a == OD_HEALTH_CONFIRM) {
-        const esp_err_t rc = esp_ota_mark_app_valid_cancel_rollback();
+        const esp_err_t rc = od_partition_esp_otadata_writable()
+                             ? esp_ota_mark_app_valid_cancel_rollback() : ESP_FAIL;
 
         od_log_info("image confirmed (%s): rc=%d", confirm_name(s_health.confirm_reason), (int)rc);
         if (rc != ESP_OK) {
@@ -113,8 +115,8 @@ static void act(enum od_health_action a)
             od_health_confirmed_externally(&s_health);
             return;
         }
-        if (!esp_ota_check_rollback_is_possible()) {
-            od_log_error("image cannot serve GATT, but no other valid OTA slot exists: kept");
+        if (!od_partition_esp_otadata_writable() || !esp_ota_check_rollback_is_possible()) {
+            od_log_error("image cannot serve GATT, but rollback is unavailable: kept");
             od_health_confirmed_externally(&s_health);   /* stop asking */
             return;
         }

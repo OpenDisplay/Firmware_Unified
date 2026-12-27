@@ -12,6 +12,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if OD_CAP_STORE_WRITE
+#include "od_store_write.h"
+
+/* Frame bytes go to the bound qualified store instead of the target while one is bound. */
+static inline uint32_t od_xfer_sink(uint32_t stream_offset, od_span_t data)
+{
+    return od_store_write_active() ? od_store_write_data(data)
+                                   : od_xfer_app_write(stream_offset, data);
+}
+#else
+#define od_xfer_sink od_xfer_app_write
+#endif
+
 /* The error od_xfer_app_note_start_error() recorded since the last call; 0 if none. */
 uint8_t od_xfer_take_start_error(void);
 
@@ -44,6 +57,10 @@ typedef struct {
     uint32_t received_bytes;
     uint32_t written_bytes;
     bool compressed;
+    bool drive;
+#if OD_CAP_DRIVE_WRITE
+    uint8_t drive_write_error;
+#endif
     bool finalized;              /* separate because zero is a valid uptime */
     od_color_geometry_t geometry;
 #if OD_CAP_PARTIAL
@@ -147,6 +164,11 @@ void od_xfer_fail_active(od_xfer_terminal_cause_t cause, const char *phase, int 
 od_xfer_terminal_cause_t od_xfer_stream_cause(od_xfer_stream_result_t result);
 
 od_txq_status_t od_xfer_reply_app(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len);
+#if OD_CAP_STORE_WRITE
+/* A qualified upload's completion: sent only to the link and SEC2 session that admitted it,
+ * sealed for that session or not at all, and dropped from the queue once that session ends. */
+void od_xfer_reply_qualified(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len);
+#endif
 void od_xfer_reply_error(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len);
 void od_xfer_reply_simple_error(const od_cmd_ctx_t *ctx, uint8_t opcode);
 #if OD_CAP_PARTIAL
@@ -168,6 +190,9 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
                                                 bool compressed, uint32_t old_etag,
                                                 uint16_t x, uint16_t y, uint16_t width,
                                                 uint16_t height, uint8_t *err_out);
+#endif
+#if OD_CAP_IMGSTORE
+bool od_xfer_pipe_begin_store(uint8_t slot, bool was_protected);
 #endif
 bool od_xfer_pipe_activate(void);
 od_xfer_stream_result_t od_xfer_pipe_consume(od_span_t payload);

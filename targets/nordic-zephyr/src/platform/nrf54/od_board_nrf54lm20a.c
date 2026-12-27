@@ -1,6 +1,7 @@
 #include "od_board.h"
 #include "od_gpio.h"
 
+#include <stddef.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 
@@ -40,6 +41,14 @@ bool od_board_epd_requires_cold_cycle(void)
 bool od_board_epd_pin_reserved(uint8_t port, uint8_t pin)
 {
 	return port == 1u && pin >= 10u && pin <= 14u;
+}
+
+const struct od_board_carrier_nor *od_board_carrier_nor(uint16_t manufacturer_id,
+							 uint8_t board_type)
+{
+	(void)manufacturer_id;
+	(void)board_type;
+	return NULL;
 }
 
 bool od_board_spim_pin_ok(uint8_t sck_port, uint8_t sck_pin,

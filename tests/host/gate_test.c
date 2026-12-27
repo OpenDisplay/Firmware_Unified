@@ -288,6 +288,8 @@ static void test_quarantine(void)
     static const uint16_t refused[] = {
         CMD_DIRECT_WRITE_START, CMD_DIRECT_WRITE_DATA, CMD_DIRECT_WRITE_END,
         CMD_PARTIAL_WRITE_START, CMD_PIPE_WRITE_START, CMD_PIPE_WRITE_END,
+        CMD_FLASH_INFO, CMD_FLASH_LIST, CMD_FLASH_ERASE, CMD_FLASH_PRELOAD, CMD_FLASH_DISPLAY,
+        CMD_ACTION_INFO, CMD_ACTION_FIRE,
         CMD_CONFIG_WRITE, CMD_CONFIG_CHUNK, CMD_CONFIG_CLEAR,
         CMD_LED_ACTIVATE, CMD_BUZZER, CMD_NFC_ENDPOINT };
     static const uint16_t allowed[] = {
@@ -474,26 +476,32 @@ static void test_open_crypto_error_and_no_room(void)
 {
     od_gate_result_t g;
 
-    CASE("OPEN_CRYPTO_ERROR: an engine fault is a sealed [FF][cmd][00], no strike");
-    setup(LIVE);
-    g_force_status = OD_HAL_CRYPTO_ERROR;
-    g_force_after = (int32_t)g_hal_calls;
-    g_force_once = true;
-    g = admit_sealed(0x0071u);
-    CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
-    CHECK(g_sent_n == 1u && sent_sealed_nack(0u, 0x0071u, 0x00u));
-    CHECK(od_sec2_session_live(&BLE));
+    static const uint16_t commands[] = {
+        CMD_DIRECT_WRITE_DATA, CMD_FLASH_ERASE, CMD_FLASH_PRELOAD, CMD_FLASH_DISPLAY,
+    };
 
-    CASE("OPEN_NO_ROOM: a scratch too small for the payload is a sealed [FF][cmd][00]");
-    setup(LIVE);
-    {
+    for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) {
+        const uint16_t cmd = commands[i];
+
+        CASE("OPEN_CRYPTO_ERROR: an engine fault is a sealed [FF][cmd][00], no strike");
+        setup(LIVE);
+        g_force_status = OD_HAL_CRYPTO_ERROR;
+        g_force_after = (int32_t)g_hal_calls;
+        g_force_once = true;
+        g = admit_sealed(cmd);
+        CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
+        CHECK(g_sent_n == 1u && sent_sealed_nack(0u, cmd, 0x00u));
+        CHECK(od_sec2_session_live(&BLE));
+
+        CASE("OPEN_NO_ROOM: a scratch too small for the payload is a sealed [FF][cmd][00]");
+        setup(LIVE);
         uint8_t f[64];
         uint8_t tiny[2];
-        const uint16_t n = sec2c_seal(&C, 0x0071u, PAYLOAD, sizeof PAYLOAD, f);
-        g = admit(&BLE, 0x0071u, f + 2, (uint16_t)(n - 2u), tiny, sizeof tiny);
+        const uint16_t n = sec2c_seal(&C, cmd, PAYLOAD, sizeof PAYLOAD, f);
+        g = admit(&BLE, cmd, f + 2, (uint16_t)(n - 2u), tiny, sizeof tiny);
+        CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
+        CHECK(g_sent_n == 1u && sent_sealed_nack(0u, cmd, 0x00u));
     }
-    CHECK(g.outcome == OD_FRAME_CRYPTO_FAILED);
-    CHECK(g_sent_n == 1u && sent_sealed_nack(0u, 0x0071u, 0x00u));
 
     CASE("a NULL scratch likewise");
     clear_sent();
@@ -566,6 +574,10 @@ static void test_claim_mode_allow_list(void)
 
     CASE("everything else is refused");
     CHECK(!od_gate_claim_mode_allows(CMD_DIRECT_WRITE_START, true, false, false));
+    CHECK(!od_gate_claim_mode_allows(CMD_FLASH_ERASE, true, false, false));
+    CHECK(!od_gate_claim_mode_allows(CMD_FLASH_PRELOAD, true, false, false));
+    CHECK(!od_gate_claim_mode_allows(CMD_FLASH_DISPLAY, true, false, false));
+    CHECK(!od_gate_claim_mode_allows(CMD_ACTION_FIRE, true, false, false));
     CHECK(!od_gate_claim_mode_allows(CMD_SEC_KEY, true, false, false));
     CHECK(!od_gate_claim_mode_allows(CMD_PIPE_WRITE_DATA, true, false, false));
 
@@ -595,6 +607,15 @@ int main(void)
     test_open_crypto_error_and_no_room();
     test_no_ack_opcodes_are_silent();
     test_claim_mode_allow_list();
+
+    CASE("claim mode refuses ACTION_FIRE at admission with FD");
+    setup(UNCLAIMED);
+    g_cm.active = true;
+    g_cm.fresh = true;
+    const od_gate_result_t fire = admit(&BLE, CMD_ACTION_FIRE, PAYLOAD, 1u,
+                                        g_scratch, sizeof g_scratch);
+    CHECK(fire.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ACTION_FIRE, OD_GATE_CLAIM_MODE));
 
     printf("gate: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

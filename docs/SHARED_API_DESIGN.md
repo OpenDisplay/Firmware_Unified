@@ -804,7 +804,7 @@ Two numeric couplings are load-bearing and undocumented outside code comments:
    under packet reorder (communication.cpp:740-745 ↔ encryption.cpp:128-136). */
 _Static_assert(OD_PIPE_MAX_W <= OD_REPLAY_WINDOW_HALF, "PIPE window exceeds replay window");
 
-/* reorder slot indexing seq % SLOTS is collision-free only if a live window fits. */
+/* reorder slot indexing, absolute frame number % SLOTS, is collision-free only if a live window fits. */
 _Static_assert(OD_PIPE_REORDER_SLOTS == OD_PIPE_MAX_W + 1, "slot count must be W+1");
 ```
 

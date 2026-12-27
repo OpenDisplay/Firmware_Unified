@@ -3,7 +3,7 @@
  * It was written from docs/SECURITY_V2.md by the same author as shared/core/od_sec2.c, in the
  * same session, on the same primitives (session_fake.c: host AES, CMAC, CCM; OpenSSL P-256). A
  * misreading of the spec common to both would pass every suite that uses it. What it does give:
- * an end-to-end drive through od_dispatch_frame(), fragmentation and pumping included, with the
+ * an end-to-end drive through od_dispatch_frame(), whole values and pumping included, with the
  * KDF, transcripts and record layout rewritten here rather than called from shared/.
  *
  * The suite links it with one function of its own, sec2c_radio_pop(), which hands back the
@@ -30,7 +30,7 @@ od_frame_outcome_t sec2c_deliver(const od_reply_t *rp, od_span_t frame);
 struct sec2c {
     uint8_t  k_dev[16];
     uint8_t  uid[8];
-    uint8_t  frag_max;     /* declared in BEGIN / HELLO; 20 unless a case sets it */
+    uint8_t  frag_max;     /* declared in BEGIN / HELLO; 86 unless a case sets it */
     uint8_t  dflags;
     uint8_t  k_h2d[16];
     uint8_t  k_d2h[16];
@@ -52,7 +52,7 @@ void sec2c_init(struct sec2c *c, const uint8_t k_dev[16], const uint8_t uid[8]);
 void sec2c_kdf(const uint8_t k[16], const char *label, const uint8_t *ctx, uint16_t ctx_len,
                uint8_t out[16]);
 
-/* One fragmented SEC_CLAIM / SEC_AUTH exchange through od_dispatch_frame(). Returns the response
+/* One whole SEC_CLAIM / SEC_AUTH exchange through od_dispatch_frame(). Returns the response
  * body length (>= 0), or -err for a 4-byte error, or -1000 when no well-formed reply came. */
 int sec2c_xchg(struct sec2c *c, const od_reply_t *rp, uint16_t cmd, uint8_t sub,
                const uint8_t *body, uint8_t len, uint8_t *resp, uint8_t resp_cap);

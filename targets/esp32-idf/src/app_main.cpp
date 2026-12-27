@@ -7,11 +7,23 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "od_hal_log.h"
+#include "od_log.h"
+#include "od_partition_esp.h"
+
 extern void setup();
 extern void loop();
 
 extern "C" void app_main(void)
 {
+#if defined(OPENDISPLAY_LOG_UART) || !defined(DISABLE_USB_SERIAL)
+    od_hal_log_open();
+    od_log_init();
+#endif
+    if (!od_partition_esp_layout_valid()) {
+        od_hal_log_flush();
+        return;
+    }
     setup();
     for (;;) {
         loop();

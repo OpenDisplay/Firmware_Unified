@@ -3,6 +3,7 @@
 #include "od_hal_nvs.h"
 #include "od_hal_nvs_esp.h"
 #include "od_log.h"
+#include "od_partition_esp.h"
 
 #include <string.h>
 
@@ -26,21 +27,12 @@ int od_hal_nvs_init(void)
         return OD_HAL_NVS_OK;
     }
 
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        /* The partition is unusable as-is: either full of dead entries or written by a newer
-         * NVS format. Erasing loses stored config, which is acceptable here and nowhere else
-         * -- the fleet transition is flash-and-reconfigure (docs/MIGRATION.md § "Deployed
-         * fleet status"), so a unit arriving in this state is one that is about to be
-         * reconfigured from the host anyway. Log it loudly: a device that silently forgets
-         * its panel type looks like a hardware fault. */
-        od_log_warn("NVS unusable (%s) -- erasing partition; config will be lost",
-                    esp_err_to_name(err));
-        err = nvs_flash_erase();
-        if (err == ESP_OK) {
-            err = nvs_flash_init();
-        }
+    if (!od_partition_esp_nvs_writable()) {
+        return OD_HAL_NVS_EIO;
     }
+    esp_err_t err = nvs_flash_init();
+    /* The partition also holds ownership records. An unreadable partition
+     * must not turn into an empty one during boot or reconciliation. */
     if (err != ESP_OK) {
         od_log_error("nvs_flash_init failed: %s", esp_err_to_name(err));
         return OD_HAL_NVS_EIO;

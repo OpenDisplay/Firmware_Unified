@@ -7,6 +7,12 @@
  * expectations are hand-written, not taken from the code.
  */
 
+#include "od_ble_claim.h"
+#include "od_claim_app.h"
+#include "od_hal_radio.h"
+#include "opendisplay_ble.h"
+#include "opendisplay_pipe.h"
+#include <errno.h>
 #include "od_sec2_app.h"
 #include "od_sec2_wire.h"
 
@@ -138,8 +144,105 @@ static void test_dflags_and_seams(void)
 bool od_xfer_active(void) { return false; }
 bool od_display_active(void) { return false; }
 
+static uint32_t tag = 3, instance = 7;
+static uint16_t mtu;
+static unsigned locked, sends;
+static int result;
+static bool delayed, reset, disconnect;
+static uint64_t now;
+static struct od_bc_controller claim;
+static struct k_work *queued;
+
+uint32_t od_pipe_conn_gen(void) { return tag; }
+uint32_t od_claim_app_link_id(bool verify) { (void)verify; return instance; }
+uint64_t od_claim_app_now_ms(void) { return now; }
+bool od_claim_app_teardown_pending(void) { return reset; }
+const struct od_bc_controller *opendisplay_ble_reservation(void)
+{
+    return claim.active ? &claim : NULL;
+}
+uint16_t opendisplay_ble_pipe_mtu(uint32_t id) { return id == tag ? mtu : 0; }
+void k_sched_lock(void) { ++locked; }
+void k_sched_unlock(void) { --locked; }
+int k_work_submit(struct k_work *job)
+{
+    if (disconnect) ++tag;
+    if (delayed) queued = job;
+    else job->run(job);
+    return 1;
+}
+int opendisplay_ble_pipe_notify(const uint8_t *data, uint16_t len)
+{
+    CHECK(locked && data && len == 22);
+    ++sends;
+    return result;
+}
+
+static od_radio_result_t send_reply(void)
+{
+    uint8_t frame[22] = {0};
+    return od_hal_radio_send(OD_ORIGIN_BLE, tag, frame, sizeof frame);
+}
+
+static void test_transport(void)
+{
+    CASE("only a subscribed current bearer supplies ATT capacity");
+    const uint16_t sizes[] = {0, 23, 88, 89, 103, 104, 256};
+    const uint16_t limits[] = {0, 20, 85, 86, 100, 101, 244};
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        mtu = sizes[i];
+        struct od_sec2_link link = od_sec2_app_link(tag);
+        CHECK(link.mtu == mtu && link.write == limits[i] && link.notify == limits[i]);
+        CHECK(!od_sec2_app_link(tag + 1).notify);
+    }
+    CASE("ordinary login and retry classification");
+    mtu = 89;
+    CHECK(send_reply() == OD_RADIO_SENT);
+    result = -ENOMEM;
+    CHECK(send_reply() == OD_RADIO_RETRY);
+    result = -EIO;
+    CHECK(send_reply() == OD_RADIO_ERROR);
+    result = 0;
+    CASE("a withdrawn offer cannot send when the workqueue catches up");
+    delayed = true;
+    CHECK(send_reply() == OD_RADIO_RETRY && od_claim_app_released(tag));
+    delayed = false;
+    queued->run(queued);
+    CHECK(sends == 3);
+    CASE("recheck expiry, link, teardown and capacity in the worker");
+    claim.active = true;
+    claim.owner = (struct od_bc_link){tag, instance};
+    claim.challenge.admitted = UINT32_MAX;
+    now = claim.challenge.admitted + 179999;
+    mtu = 104;
+    CHECK(send_reply() == OD_RADIO_SENT && od_claim_app_released(tag));
+    ++now;
+    CHECK(send_reply() == OD_RADIO_ERROR);
+    --now;
+    reset = true;
+    CHECK(send_reply() == OD_RADIO_ERROR);
+    reset = false;
+    mtu = 103;
+    CHECK(send_reply() == OD_RADIO_ERROR);
+    mtu = 0;
+    CHECK(send_reply() == OD_RADIO_ERROR);
+    mtu = 104;
+    ++instance;
+    CHECK(send_reply() == OD_RADIO_ERROR);
+    --instance;
+    disconnect = true;
+    CHECK(send_reply() == OD_RADIO_GONE);
+    CHECK(sends == 4 && !locked);
+    CASE("post-handoff session is independent of the claim clock");
+    disconnect = false;
+    claim.challenge.phase = OD_BC_CLEANUP;
+    ++now;
+    CHECK(send_reply() == OD_RADIO_SENT);
+}
+
 int main(void)
 {
+    test_transport();
     test_uid();
     test_dflags_and_seams();
     printf("nordic_sec2_app: %u checks, %u failures\n", g_checks, g_failures);

@@ -7,6 +7,7 @@
 
 enum gpio_edge gpio_trace[GPIO_TRACE_MAX];
 unsigned       gpio_trace_len;
+unsigned long  gpio_trace_us[GPIO_TRACE_MAX];
 unsigned long  fake_udelay_total_us;
 
 static GPIO_Port_TypeDef s_scl_port, s_sda_port;
@@ -21,6 +22,7 @@ static void emit(enum gpio_edge e)
 {
     if (gpio_trace_len < GPIO_TRACE_MAX) {
         gpio_trace[gpio_trace_len] = e;
+        gpio_trace_us[gpio_trace_len] = fake_udelay_total_us;
     }
     gpio_trace_len++;
 }

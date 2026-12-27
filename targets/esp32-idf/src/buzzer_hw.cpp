@@ -29,6 +29,7 @@
 // ---------------------------------------------------------------------------
 
 #include "driver/ledc.h"
+#include "od_esp_gpio_range.h"
 #include "od_hal_gpio.h"
 
 static const uint8_t  kBuzzerLedcResBits = 10;         // 10-bit -> duty 0..1023
@@ -43,7 +44,7 @@ static const uint8_t  kBuzzerLedcChannelId = 7;        // reserved buzzer channe
 static uint8_t s_ledc_pin = 0xFF;
 
 bool buzzer_hw_tone_start(uint8_t pin, uint32_t centihz, uint8_t duty_percent) {
-    if (centihz == 0) {
+    if (!od_esp_gpio_in_range(pin) || centihz == 0) {
         return false;
     }
     if (duty_percent == 0 || duty_percent > 100) {

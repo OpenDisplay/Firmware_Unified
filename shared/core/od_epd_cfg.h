@@ -13,7 +13,9 @@
 #ifndef OD_EPD_CFG_H
 #define OD_EPD_CFG_H
 
+#include "od_caps.h"
 #include "od_color.h"
+#include "od_epd.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -26,7 +28,13 @@ extern "C" {
 struct DisplayConfig;
 
 /* "No temperature reading": skips temp_policy. Same value as OD_DRIVE_TEMP_UNKNOWN. */
-#define OD_EPD_CFG_TEMP_UNKNOWN ((int8_t)0x7F)
+#define OD_EPD_CFG_TEMP_UNKNOWN OD_EPD_TEMP_UNKNOWN
+
+#if OD_EPD_WITH_PIN_CHECK
+typedef struct {
+    uint8_t data_pin, clk_pin, cs_pin, dc_pin;
+} od_epd_cfg_spi_pins_t;
+#endif
 
 typedef struct {
     /* One command byte: D/C low, CS framed around it. */
@@ -52,6 +60,14 @@ typedef struct {
     bool (*cs_select)(uint8_t which);
     /* READ_SCRATCH: clock n bytes in on the panel SCK, sampling `pin` as data-in. */
     bool (*read_bytes)(uint8_t pin, uint8_t *dst, uint8_t n);
+#if OD_EPD_WITH_PIN_CHECK
+    /* Optional, no I/O: can the resolved pin be used on these SPI pins at this level or read length? */
+    bool (*pin_supported)(od_epd_cfg_spi_pins_t pins, uint8_t escape, uint8_t pin, uint8_t arg);
+#endif
+#if OD_EPD_WITH_CANDIDATE_ESC
+    /* TEMP_PATCH: whole degrees C, or OD_EPD_CFG_TEMP_UNKNOWN. */
+    int8_t (*temperature_c)(void);
+#endif
 } od_epd_cfg_bus_t;
 
 typedef struct {
@@ -62,10 +78,88 @@ typedef struct {
     uint8_t temp_policy;
 } od_epd_cfg_mode_t;
 
+typedef enum {
+    OD_EPD_CFG_VIEW_UNRESOLVED,
+    OD_EPD_CFG_VIEW_DEFAULT,
+    OD_EPD_CFG_VIEW_ALTERNATE,
+} od_epd_cfg_view_t;
+
+/* Inspect a 0xAE header and its stored sequence bounds without loading a descriptor or
+ * expanding a sequence. First packet with the requested instance and mode index wins. */
+bool    od_epd_cfg_inspect_mode(uint8_t instance, od_epd_cfg_view_t view, uint8_t mode,
+                               od_epd_cfg_mode_t *out);
+#if OD_CAP_PANEL_CANDIDATES
+/* Consult the current generation's probe outcome. UNRESOLVED includes no cached probe. */
+od_epd_cfg_view_t od_epd_cfg_cached_view(uint8_t instance);
+#endif
+
+#if OD_CAP_IMGSTORE
+typedef struct {
+    od_color_geometry_t geometry;
+    uint32_t total_bytes;
+    uint32_t fingerprint;
+    uint32_t behavior_crc;
+    uint32_t sleep_crc;
+    uint8_t passes;
+    uint8_t color_scheme;
+    uint8_t temp_policy;
+    int8_t temp_min_c;
+    int8_t temp_max_c;
+} od_epd_cfg_stored_mode_t;
+
+typedef struct {
+    uint32_t board;
+    uint16_t panel_ic;
+    od_epd_cfg_view_t view;
+    uint8_t mode;
+    od_span_t recipe; /* Exact first B4 body. Empty for a fixed controller. */
+    uint32_t behavior_crc;
+    uint32_t sleep_crc;
+    uint8_t temp_policies; /* Allowed OD_DRIVE_TEMP_* values, one bit each. */
+    int8_t temp_min_c;
+    int8_t temp_max_c;
+} od_epd_cfg_stored_qualification_t;
+
+/* The caller supplies the generation owning display and serializes it with later use.
+ * These metadata operations can examine either possible set before a probe. On failure
+ * they leave the output unchanged. Only the qualification check authorizes a bound set. */
+bool od_epd_cfg_stored_fingerprint(const struct DisplayConfig *display, uint32_t generation,
+                                   od_epd_cfg_view_t view, uint8_t mode, uint32_t *out);
+bool od_epd_cfg_stored_recipe(const struct DisplayConfig *display, uint32_t generation,
+                              od_span_t recipe);
+bool od_epd_cfg_preflight_stored(const struct DisplayConfig *display, uint32_t generation,
+                                 od_epd_cfg_view_t view, uint8_t mode, const od_epd_cfg_bus_t *bus,
+                                 od_mut_span_t scratch, od_epd_cfg_stored_mode_t *out);
+
+/* The target supplies an entry from its tested local profiles. A candidate needs a
+ * successfully cached binding for this generation. The bus is queried only for capabilities. */
+bool od_epd_cfg_stored_qualified(const struct DisplayConfig *display, uint32_t generation,
+                                 uint32_t board, const od_epd_cfg_stored_qualification_t *qualification,
+                                 const od_epd_cfg_bus_t *bus, od_mut_span_t scratch,
+                                 od_epd_cfg_stored_mode_t *out);
+#endif
+
 /* Indexes the stored config and loads the panel descriptor for display `d`. Call once per
  * session: index entries are offsets and a config write invalidates them. False when the config
  * carries no drive packets for this display. `bus` must outlive the session. */
 bool    od_epd_cfg_load(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
+#if OD_CAP_PANEL_CANDIDATES
+/* Select the drive set, probing if needed. */
+bool    od_epd_cfg_load_for_drive(const struct DisplayConfig *d, const od_epd_cfg_bus_t *bus);
+/* True once a drive load starts, including while the panel is being brought up. */
+bool    od_epd_cfg_drive_view(void);
+/* After a successful drive load: no probe was configured, or the probe returned a result. */
+bool    od_epd_cfg_drive_resolved(void);
+/* True only during the probe panel-up, sequence and panel-down. */
+bool    od_epd_cfg_probing(void);
+/* Forget the loaded display's outcome after a failed presence check. */
+void    od_epd_cfg_forget_probe(void);
+#else
+#define od_epd_cfg_load_for_drive od_epd_cfg_load
+#endif
+#if OD_EPD_WITH_ASYNC
+od_epd_t *od_epd_cfg_selected(void);
+#endif
 bool    od_epd_cfg_loaded(void);
 /* The panel's BUSY idle level, for configuring the pin's pull. Valid after a load. */
 uint8_t od_epd_cfg_busy_idle_level(void);
@@ -93,9 +187,15 @@ int     od_epd_cfg_find_mode(const char *name);
  * under REJECT or SUBSTITUTE: the caller then falls back to mode 0. */
 int     od_epd_cfg_find_usable_mode(const char *name, int8_t temp_c);
 
-/* Select `*mode`, then apply its temp_policy against `temp_c` (OD_DRIVE_TEMP_UNKNOWN skips it):
- * REJECT refuses, SUBSTITUTE moves `*mode` to mode 0 when mode 0's window covers temp_c.
- * Returns 0 or an OD_ERR_DRIVE_* code (BAD_MODE, TEMP_RANGE). */
+/* Default-set capability query for device metadata, independent of the active descriptor. */
+bool    od_epd_cfg_has_usable_default_mode(uint8_t instance, const char *name, int8_t temp_c);
+
+/* Prepare a live drive on the loaded view. Validate the stored sequence and apply the
+ * temperature window without selecting a mode. SUBSTITUTE picks mode 0 if its window permits
+ * it. Return 0 or an OD_ERR_DRIVE_* code (BAD_MODE, TEMP_RANGE). */
+uint8_t od_epd_cfg_prepare_mode(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out,
+                                od_epd_cfg_mode_t *asked);
+/* Prepare and select a mode on the loaded view. */
 uint8_t od_epd_cfg_select_policy(uint8_t *mode, int8_t temp_c, od_epd_cfg_mode_t *out);
 
 /* WINDOW/FILL rectangle for the next begin_pass (partial update), its frame carrying `planes`
@@ -104,6 +204,9 @@ void    od_epd_cfg_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h, ui
 /* Finish the open pass with `mode`'s post-image tail instead of the active mode's own. */
 bool    od_epd_cfg_finish_with_tail(uint8_t mode);
 bool    od_epd_cfg_begin_pass(uint8_t pass);
+#if OD_EPD_WITH_CANDIDATE_ESC
+bool    od_epd_cfg_begin_pass_with_fast_tail(void);
+#endif
 bool    od_epd_cfg_write(const uint8_t *data, size_t len);
 bool    od_epd_cfg_next_plane(void);
 bool    od_epd_cfg_finish(void);
@@ -111,8 +214,12 @@ void    od_epd_cfg_sleep(void);
 /* CMD_SPI_RAW with panel init: the walk paused at the image marker is never resumed (the host
  * owns the panel from there), so the config-write hold ends here rather than at CLOSE. */
 void    od_epd_cfg_raw_detach(void);
-/* The od_epd return code of the last failed begin_pass. */
+/* The executor result of the latest pass operation. */
 int     od_epd_cfg_last_rc(void);
+#if OD_CAP_DRIVE_WRITE
+bool    od_epd_cfg_begin_drive_pass(uint8_t pass);
+uint8_t od_epd_cfg_drive_begin_error(void);
+#endif
 
 /* --- multi-pass stream ---------------------------------------------------------------------- */
 
@@ -143,6 +250,9 @@ typedef struct {
     uint8_t  layout;       /* od_color_layout_t */
     uint8_t  passes;
     uint8_t  pass;
+#if OD_CAP_DRIVE_WRITE
+    uint8_t  write_error;  /* live START NACK code if stream_write returns false */
+#endif
 } od_epd_cfg_stream_t;
 
 /* CMD_DRIVE_WRITE_START INLINE_LUT: the next od_epd_cfg_stream_init() reserves `prefix_len`

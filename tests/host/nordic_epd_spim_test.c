@@ -40,6 +40,8 @@ bool od_board_spim_pin_ok(uint8_t sck_port, uint8_t sck_pin,
 }
 
 #if !defined(OD_EPD_SPI_REQUIRE_SPIM)
+static bool s_bitbang_write_fail;
+
 bool od_epd_bitbang_init(uint8_t mosi_port, uint8_t mosi_pin,
 			 uint8_t sck_port, uint8_t sck_pin)
 {
@@ -56,7 +58,7 @@ bool od_epd_bitbang_write(const uint8_t *src, size_t len)
 	(void)src;
 	(void)len;
 	s_bitbang_write_calls++;
-	return true;
+	return !s_bitbang_write_fail;
 }
 
 void od_epd_bitbang_deinit(void) { s_bitbang_deinit_calls++; }
@@ -165,6 +167,69 @@ static void test_start_fault(void)
 	assert(!od_epd_spi_faulted());
 }
 
+static void test_write_without_backend(void)
+{
+	const uint8_t byte = 0x5au;
+
+	reset_fixture();
+	assert(od_epd_spi_backend() == OD_EPD_SPI_BACKEND_NONE);
+	assert(!od_epd_spi_write(&byte, 1u));
+	assert(od_epd_spi_faulted());
+	assert(!od_epd_spi_init(0x12u, 0x11u));
+	assert(od_test_nrfx.init_calls == 0u);
+	assert(od_epd_spi_fault_reset());
+	assert(od_epd_spi_init(0x12u, 0x11u));
+	assert(od_epd_spi_write(&byte, 1u));
+	od_epd_spi_deinit();
+}
+
+static void test_write_with_null_source(void)
+{
+	const uint8_t byte = 0x5au;
+
+	reset_fixture();
+	assert(od_epd_spi_init(0x12u, 0x11u));
+	assert(od_epd_spi_write(NULL, 0u));
+	assert(!od_epd_spi_write(NULL, 1u));
+	assert(od_epd_spi_faulted());
+	assert(!od_epd_spi_write(&byte, 1u));
+	assert(od_test_nrfx.xfer_calls == 0u);
+	assert(!od_epd_spi_fault_reset());
+	od_epd_spi_deinit();
+	assert(!od_epd_spi_init(0x12u, 0x11u));
+	assert(od_test_nrfx.init_calls == 1u);
+	assert(od_epd_spi_fault_reset());
+	assert(od_epd_spi_init(0x12u, 0x11u));
+	assert(od_epd_spi_write(&byte, 1u));
+	od_epd_spi_deinit();
+}
+
+#if !defined(OD_EPD_SPI_REQUIRE_SPIM)
+static void test_bitbang_fault(void)
+{
+	const uint8_t byte = 0x5au;
+
+	reset_fixture();
+	od_test_nrfx.reachable = false;
+	assert(od_epd_spi_init(0x12u, 0x11u));
+	assert(od_epd_spi_backend() == OD_EPD_SPI_BACKEND_BITBANG);
+	s_bitbang_write_fail = true;
+	assert(!od_epd_spi_write(&byte, 1u));
+	assert(od_epd_spi_faulted());
+	s_bitbang_write_fail = false;
+	assert(!od_epd_spi_write(&byte, 1u));
+	assert(s_bitbang_write_calls == 1u);
+	od_epd_spi_deinit();
+	assert(!od_epd_spi_init(0x12u, 0x11u));
+	assert(s_bitbang_init_calls == 1u);
+	assert(od_epd_spi_fault_reset());
+	assert(od_epd_spi_init(0x12u, 0x11u));
+	assert(od_epd_spi_write(&byte, 1u));
+	assert(s_bitbang_write_calls == 2u && od_test_nrfx.xfer_calls == 0u);
+	od_epd_spi_deinit();
+}
+#endif
+
 static void test_init_fault(void)
 {
 	reset_fixture();
@@ -233,6 +298,11 @@ int main(void)
 	test_already_recovery();
 	test_init_fault();
 	test_start_fault();
+	test_write_without_backend();
+	test_write_with_null_source();
+#if !defined(OD_EPD_SPI_REQUIRE_SPIM)
+	test_bitbang_fault();
+#endif
 	test_timeout_and_late_callback();
 	test_selection_and_validation();
 	return 0;

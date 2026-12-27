@@ -1,0 +1,6 @@
+#ifndef OD_TEST_FAKE_OM66_OB_CONFIG_H
+#define OD_TEST_FAKE_OM66_OB_CONFIG_H
+
+#define OB_LE_HOST_MAX_GATT_SERV_NUM 4
+
+#endif

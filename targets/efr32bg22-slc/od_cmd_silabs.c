@@ -1,12 +1,16 @@
 /* BG22 implementations of every shared command hook. */
 
+#include "od_boot_app.h"
 #include "od_claim_mode.h"
 #include "od_cmd_app.h"
 
 #include "od_config_read.h"
+#include "od_flash_app.h"
+#include "opendisplay_display.h"
 #include "od_dispatch.h"
 #include "od_ident_app.h"
 #include "od_reply.h"
+#include "opendisplay_pipe.h"
 #include "od_txq.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_config_parser.h"
@@ -21,10 +25,6 @@
 
 #include <stdio.h>
 #include <string.h>
-
-#ifndef OPENDISPLAY_BUILD_ID
-#define OPENDISPLAY_BUILD_ID "bg22-dev"
-#endif
 
 static od_txq_status_t reply(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
@@ -49,12 +49,21 @@ static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
   uint8_t err[] = { RESP_NACK, response, 0u, 0u };
   od_txq_status_t qrc;
 
+  if (opendisplay_display_config_busy()) {
+    err[2] = OD_ERR_CONFIG_WRITE_BUSY;
+    (void)reply_refusal(ctx, err, sizeof(err));
+    return OD_CMD_NACK;
+  }
+
   /* Persistence is the commit point. A success response must never get ahead of it. */
   if (!saveConfig((uint8_t *)(uintptr_t)data, len)) {
     err[2] = od_config_store_save_error();
     (void)reply_refusal(ctx, err, sizeof(err));
     return OD_CMD_NACK;
   }
+#if OD_CAP_IMGSTORE
+  od_cmd_flash_invalidate_arms();
+#endif
   /* Queued (and sealed, on a claimed device) before the reload. A config save does not end the
    * session: the key is not in the config record (SECURITY_V2 9.6), so the v1 rule "keep the
    * session only if 0x27 is byte-identical" (v3/reconnect-fix) has no SEC2 counterpart. */
@@ -66,17 +75,35 @@ static od_cmd_result_t persist_config(const od_cmd_ctx_t *ctx, uint8_t response,
 od_cmd_result_t od_cmd_app_firmware_version(const od_cmd_ctx_t *ctx, od_span_t body)
 {
   uint8_t rsp[46];
+#ifdef OPENDISPLAY_BUILD_ID
   const char *build = OPENDISPLAY_BUILD_ID;
-  uint8_t n = (uint8_t)strlen(build);
+#else
+  /* The 40-byte field holds the full commit, excluding the boot screen's dirty '+'. */
+  const char *build = od_boot_app_build_id();
+  if (!build[0]) build = "bg22-dev";
+#endif
+  size_t n = strlen(build);
   uint16_t version = opendisplay_ble_get_app_version();
 
   (void)body;
   if (n > 40u) n = 40u;
+#ifndef OPENDISPLAY_BUILD_ID
+  if (ctx->rp.origin == OD_ORIGIN_BLE) {
+    /* The server can miss the client MTU event. Reserve 3 ATT bytes and
+     * 6 fixed reply bytes, using the default MTU if the query fails. */
+    uint16_t mtu;
+    if (sl_bt_gatt_server_get_mtu(opendisplay_pipe_connection(), &mtu) != SL_STATUS_OK || mtu < 23u) {
+      mtu = 23u;
+    }
+    const size_t available = mtu - 9u;
+    if (n > available) n = available;
+  }
+#endif
   rsp[0] = RESP_ACK;
   rsp[1] = RESP_FIRMWARE_VERSION;
   rsp[2] = (uint8_t)(version >> 8);
   rsp[3] = (uint8_t)version;
-  rsp[4] = n;
+  rsp[4] = (uint8_t)n;
   memcpy(&rsp[5], build, n);
   rsp[5u + n] = opendisplay_ble_get_app_version_patch();
   (void)reply_plain(ctx, rsp, (uint16_t)(6u + n));
@@ -206,10 +233,18 @@ od_cmd_result_t od_cmd_app_config_clear(const od_cmd_ctx_t *ctx, od_span_t body)
   od_txq_status_t qrc;
 
   (void)body;
+  if (opendisplay_display_config_busy()) {
+    err[2] = OD_ERR_CONFIG_WRITE_BUSY;
+    (void)reply_refusal(ctx, err, sizeof(err));
+    return OD_CMD_NACK;
+  }
   if (!clearStoredConfig()) {
     (void)reply_refusal(ctx, err, sizeof(err));
     return OD_CMD_NACK;
   }
+#if OD_CAP_IMGSTORE
+  od_cmd_flash_invalidate_arms();
+#endif
   od_config_asm_reset(opendisplay_config_assembler());
   qrc = reply(ctx, ok, sizeof(ok));
   opendisplay_ble_reload_config_from_nvm();

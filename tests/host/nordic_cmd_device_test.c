@@ -105,6 +105,19 @@ uint8_t  opendisplay_ble_get_app_version_patch(void) { return g_app_patch; }
 void     opendisplay_ble_schedule_dfu(void)          { ++g_dfu_scheduled; }
 void     opendisplay_ble_schedule_deep_sleep(void)   { ++g_deep_sleep_scheduled; }
 
+#ifdef CONFIG_OD_CARRIER_NOR
+#include "od_carrier_nor.h"
+
+static bool     g_carrier_idle = true;
+static unsigned g_carrier_closes;
+
+bool od_carrier_nor_close(void)
+{
+    ++g_carrier_closes;
+    return g_carrier_idle;
+}
+#endif
+
 void opendisplay_ble_copy_msd_bytes(uint8_t out[16])
 {
     unsigned i;
@@ -169,6 +182,10 @@ static void reset_all(void)
     g_led_stops = 0u;
     g_led_stop_had_index = false;
     fake_nvic_resets = 0u;
+#ifdef CONFIG_OD_CARRIER_NOR
+    g_carrier_idle = true;
+    g_carrier_closes = 0u;
+#endif
 }
 
 static od_span_t body(const uint8_t *p, uint16_t n) { return od_span_make(p, n); }
@@ -220,6 +237,26 @@ static void test_deep_sleep_is_recognised_and_silent(void)
     CHECK(g_deep_sleep_scheduled == 1u);
     CHECK(g_sent_n == 0u);
 }
+
+#ifdef CONFIG_OD_CARRIER_NOR
+/* Hibernate drops the rail the carrier flash shares: a part not confirmed idle keeps the device
+ * awake, silently, and a confirmed-idle part lets the sleep go ahead after the close. */
+static void test_deep_sleep_waits_for_carrier_idle(void)
+{
+    reset_all();
+    g_carrier_idle = false;
+    CHECK(od_cmd_app_deep_sleep(&CTX, empty()) == OD_CMD_OK);
+    CHECK(g_carrier_closes == 1u);
+    CHECK(g_deep_sleep_scheduled == 0u);
+    CHECK(g_sent_n == 0u);
+
+    g_carrier_idle = true;
+    CHECK(od_cmd_app_deep_sleep(&CTX, empty()) == OD_CMD_OK);
+    CHECK(g_carrier_closes == 2u);
+    CHECK(g_deep_sleep_scheduled == 1u);
+    CHECK(g_sent_n == 0u);
+}
+#endif
 
 static void test_firmware_version_shape(void)
 {
@@ -336,6 +373,9 @@ int main(void)
 {
     test_power_off_is_the_canonical_unsupported_nack();
     test_deep_sleep_is_recognised_and_silent();
+#ifdef CONFIG_OD_CARRIER_NOR
+    test_deep_sleep_waits_for_carrier_idle();
+#endif
     test_firmware_version_shape();
     test_read_msd_shape();
     test_dfu_acks_before_scheduling();

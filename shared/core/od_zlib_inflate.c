@@ -153,15 +153,15 @@ typedef struct {
     uint32_t adler;
     uint8_t trailer_index;
     uint32_t trailer_value;
-
-    const char *error;
 } od_zlib_stream_state_t;
 
 static od_zlib_stream_state_t s;
+/* Keep diagnostics separate so LTO can drop the strings when no caller reads them. */
+static const char *s_error;
 
 static void set_error(const char *error) {
     s.stage = ST_ERROR;
-    s.error = error;
+    s_error = error;
 }
 
 static bool build_tree(unsigned short *table, unsigned short *trans, unsigned int trans_size, const unsigned char *lengths, unsigned int num) {
@@ -547,6 +547,7 @@ static int process_trailer(void) {
 
 void od_zlib_stream_reset(uint32_t expected_output_size) {
     memset(&s, 0, sizeof(s));
+    s_error = NULL;
     s.stage = ST_ZLIB_CMF;
     s.block_stage = BLK_SYMBOL;
     s.dynamic_stage = DYN_HLIT;
@@ -689,7 +690,7 @@ od_zlib_status_t od_zlib_stream_poll(uint8_t *output, size_t capacity, size_t *p
 }
 
 const char *od_zlib_stream_error(void) {
-    return s.error ? s.error : "";
+    return s_error ? s_error : "";
 }
 
 uint32_t od_zlib_stream_output_count(void) {

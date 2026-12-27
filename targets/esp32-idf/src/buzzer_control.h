@@ -102,14 +102,7 @@ void passiveBuzzerPowerOffAlert(void);
 void passiveBuzzerButtonPressAlert(void);   // OD_BUZZER_FLAG_BUTTON_PRESS chirp, blocking 60 ms
 bool buzzerActive(void);    // a pattern is playing
 void buzzerService(void);   // non-blocking playback tick, called from loop()
-/**
- * Silence the buzzer immediately. DEEP SLEEP ONLY -- not a session-teardown API.
- *
- * abortToKnownState() must never call this: a playing melody is a user-facing
- * effect, not session state, and cannot confuse a later connection the way a
- * half-open pipe session can. Deep sleep is the exception only because it stops the
- * clock playback depends on, so an unstopped tone holds the pin driven into sleep.
- */
-void buzzerStopForSleep(void);
+// Cancel playback for claim admission or deep sleep. Disconnect preserves it.
+void buzzerStopPlayback(void);
 
 #endif

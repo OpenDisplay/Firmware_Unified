@@ -75,7 +75,7 @@ nfc_config:
     power_off_delay_ms: 0x00
     adv_button_byte_index: 1
     adv_button_button_id: 0x07
-flash_config:  # reserved[0..2] = miso_pin, wp_pin, hold_pin (read by the firmware)
+flash_config:
   - instance_number: 0x00
     flash_ic_type: 0
     bus_instance: 0x00
@@ -88,4 +88,6 @@ flash_config:  # reserved[0..2] = miso_pin, wp_pin, hold_pin (read by the firmwa
     power_on_delay_ms: 0x00
     power_off_delay_ms: 0x00
     mode: 0x00
-    reserved: [0x24, 0x23, 0x20]
+    miso_pin: 0x24
+    wp_pin: 0x23
+    hold_pin: 0x20

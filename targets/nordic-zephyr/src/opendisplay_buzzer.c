@@ -195,6 +195,13 @@ int opendisplay_buzzer_activate(const uint8_t *payload, uint16_t payload_len)
 	return 0;
 }
 
+void opendisplay_buzzer_stop(void)
+{
+	step_timer_stop();
+	od_buzzer_stop();
+	s_running = false;
+}
+
 void opendisplay_buzzer_process(void)
 {
 	if (!s_running || !s_step_due) {

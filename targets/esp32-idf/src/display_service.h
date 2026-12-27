@@ -44,10 +44,23 @@ bool initOrRestoreWireForBus(uint8_t bus_id);
 void invalidateOpenDisplayWire(void);
 void scanI2CDevices();
 void initSensors();
+constexpr uint8_t kAxp2101EnablePin = 21;
+constexpr uint8_t kAxp2101SdaPin = 47;
+constexpr uint8_t kAxp2101SclPin = 48;
 void initAXP2101(uint8_t busId);
 void readAXP2101Data();
 void powerDownAXP2101();
 void initDisplay();
+void displayServiceDeferredStartup(bool &pending);
+// True once a picture other than the boot screen has been refreshed since boot.
+bool displayPictureShown(void);
+void displayReloadStore(bool retained = false);
+bool displayConfigBusy(void);
+void displayServicePendingSlot(void);
+// A slot draw is queued (od_display_from_slot_arm) and not yet serviced.
+bool displaySlotPending(void);
+// Drops a queued slot draw. A plain store: safe inside a critical section.
+void displayDropPendingSlot(void);
 void writeTextAndFill(const char* text);
 // True while shared transfer hardware is active.
 bool transferActive(void);

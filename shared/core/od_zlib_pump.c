@@ -2,13 +2,14 @@
 
 #include "od_inflate_app.h"
 
-static const char s_not_initialized[] = "zlib pump not initialized";
-static const char *s_pump_error = s_not_initialized;
+static const char *s_pump_error;
+static bool s_initialized;
 static uint32_t s_expected_output;
 static uint32_t s_emitted_output;
 
 void od_zlib_pump_reset(uint32_t expected_output_size)
 {
+    s_initialized = true;
     s_pump_error = NULL;
     s_expected_output = expected_output_size;
     s_emitted_output = 0u;
@@ -23,7 +24,7 @@ od_zlib_pump_status_t od_zlib_pump_push(od_span_t input,
 {
     od_zlib_status_t status;
 
-    if (s_pump_error == s_not_initialized) {
+    if (!s_initialized) {
         return OD_ZLIB_PUMP_ERROR;
     }
     if (!od_span_valid(input) || !od_mut_span_valid(scratch)
@@ -34,7 +35,7 @@ od_zlib_pump_status_t od_zlib_pump_push(od_span_t input,
 
     status = od_inflate_app_push(input, final);
     if (status == OD_ZLIB_STATUS_ERROR) {
-        s_pump_error = od_inflate_app_error();
+        s_pump_error = NULL;
         return OD_ZLIB_PUMP_ERROR;
     }
 
@@ -76,7 +77,7 @@ od_zlib_pump_status_t od_zlib_pump_push(od_span_t input,
             }
             return OD_ZLIB_PUMP_DONE;
         case OD_ZLIB_STATUS_ERROR:
-            s_pump_error = od_inflate_app_error();
+            s_pump_error = NULL;
             return OD_ZLIB_PUMP_ERROR;
         }
     }
@@ -84,6 +85,7 @@ od_zlib_pump_status_t od_zlib_pump_push(od_span_t input,
 
 const char *od_zlib_pump_error(void)
 {
+    if (!s_initialized) return "zlib pump not initialized";
     return s_pump_error != NULL ? s_pump_error : od_inflate_app_error();
 }
 

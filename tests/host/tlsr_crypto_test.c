@@ -2,9 +2,7 @@
  * its software CCM and CMAC over one AES block primitive, checked against independent
  * references: RFC 4493's CMAC vectors, OpenSSL's AES-128-CCM, and OpenSSL's ECDH.
  *
- * The backend (fake_tlsr/tlsr_crypto_ref.c) stands in for the chip's AES engine and software
- * P-256, so what this proves is the mode code and the key lifecycle, not the chip's byte order
- * -- the firmware detects that at boot (od_tlsr_crypto_hw.c). */
+ * The production p256-m binding runs with host substitutes for AES and random. */
 #define OPENSSL_SUPPRESS_DEPRECATED 1
 
 #include "od_hal_crypto.h"
@@ -18,7 +16,22 @@
 #include <string.h>
 
 extern bool tlsr_ref_fail_random;
-extern unsigned tlsr_ref_agrees;
+static unsigned tlsr_ref_agrees;
+static const uint8_t *private_slot;
+
+bool __real_od_tlsr_p256_keygen(uint8_t pub[64], uint8_t priv[32]);
+bool __wrap_od_tlsr_p256_keygen(uint8_t pub[64], uint8_t priv[32])
+{
+    private_slot = priv;
+    return __real_od_tlsr_p256_keygen(pub, priv);
+}
+
+bool __real_od_tlsr_p256_agree(const uint8_t peer[64], const uint8_t priv[32], uint8_t z[32]);
+bool __wrap_od_tlsr_p256_agree(const uint8_t peer[64], const uint8_t priv[32], uint8_t z[32])
+{
+    ++tlsr_ref_agrees;
+    return __real_od_tlsr_p256_agree(peer, priv, z);
+}
 
 static unsigned g_checks, g_failures;
 #define CHECK(c)                                                                \
@@ -191,6 +204,7 @@ static void ecdh(void)
     CHECK(p != NULL && EC_POINT_oct2point(EC_KEY_get0_group(peer), p, raw, sizeof raw, NULL) == 1);
     CHECK(ECDH_compute_key(zref, 32u, p, peer, NULL) == 32);
     CHECK(memcmp(z, zref, 32) == 0);
+    CHECK(tlsr_ref_agrees == 1u);
     /* one agreement per key pair */
     CHECK(od_hal_crypto_ecdh_agree(theirs, z) == OD_HAL_CRYPTO_ERROR);
     /* an off-curve point is refused before the backend sees it */
@@ -201,6 +215,14 @@ static void ecdh(void)
     CHECK(tlsr_ref_agrees == 0u);
     theirs[63] ^= 1u;
     CHECK(od_hal_crypto_ecdh_agree(theirs, z) == OD_HAL_CRYPTO_ERROR); /* consumed by the refusal */
+    /* A failed replacement must wipe even the bytes written by a failing RNG. */
+    CHECK(od_hal_crypto_ecdh_keygen(mine) == OD_HAL_CRYPTO_OK);
+    tlsr_ref_fail_random = true;
+    CHECK(od_hal_crypto_ecdh_keygen(mine) == OD_HAL_CRYPTO_ERROR);
+    tlsr_ref_fail_random = false;
+    CHECK(private_slot != NULL && memcmp(private_slot, (uint8_t[32]){0}, 32) == 0);
+    CHECK(od_hal_crypto_ecdh_agree(theirs, z) == OD_HAL_CRYPTO_ERROR);
+    CHECK(tlsr_ref_agrees == 0u);
     /* discard drops the pair */
     CHECK(od_hal_crypto_ecdh_keygen(mine) == OD_HAL_CRYPTO_OK);
     od_hal_crypto_ecdh_discard();

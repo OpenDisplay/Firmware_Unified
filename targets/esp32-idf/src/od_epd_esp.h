@@ -18,13 +18,16 @@ extern "C" {
 struct DisplayConfig;
 
 const od_epd_cfg_bus_t *od_epd_esp_bus(void);
+void od_epd_esp_delay_ms(uint32_t ms);
 /* Bus up and pins claimed: D/C, CS, CS2 (when distinct), RST high, BUSY pulled toward
  * od_epd_cfg_busy_idle_level(). False leaves the bus down. */
 bool od_epd_esp_open(const struct DisplayConfig *d);
 void od_epd_esp_close(void);
 bool od_epd_esp_is_open(void);
-/* True once a transfer failed since the last open. */
+/* Transfer faults remain latched until the next successful open. */
 bool od_epd_esp_faulted(void);
+/* Scope transmit failures to one raw CMD or DATA request. */
+void od_epd_esp_raw_request(bool active);
 
 #ifdef __cplusplus
 }

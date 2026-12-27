@@ -25,6 +25,7 @@ bool opendisplay_ble_erase_images(void);
 
 void opendisplay_ble_on_event(sl_bt_msg_t *evt);
 void opendisplay_ble_process(void);
+bool opendisplay_ble_claim_reserved(void);
 /* Stop or resume connectable OpenDisplay advertising (the finding-network sets are untouched).
  * Used around work that blocks the superloop, so no peer can open a link the host cannot serve. */
 void opendisplay_ble_set_connectable(bool connectable);
@@ -32,6 +33,8 @@ void opendisplay_ble_schedule_dfu(void);
 /* A write to the OpenDisplay characteristic was dispatched: the running image serves GATT. */
 void opendisplay_ble_health_served(void);
 void opendisplay_ble_schedule_deep_sleep(void);
+/* The host sent an accepted command: the time limit of the link starts again. */
+void opendisplay_ble_stamp_activity(void);
 
 uint16_t opendisplay_ble_get_app_version(void);
 uint8_t opendisplay_ble_get_app_version_patch(void);

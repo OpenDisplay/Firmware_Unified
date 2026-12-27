@@ -8,6 +8,9 @@
  *   R2  erase OS2K (3 failures: LOCKED, stage 4)
  *   R3  marker {DRAW, draws+1}; draw RESET if draws <= 2 and mode 0 is drawable
  *   R6  OS2S {FRESH, MIGRATED, key_gen tombstone}     R7 delete marker     R8 reboot
+ * With OD_STORE_FACTORY_RESET, R5a erases the fixed raw stores of protocol 13.4 instead, on every
+ * run of stage 3, and never touches a removable card.
+ *
  * Invariant (A4), host-tested at every interruption point: no point leaves an unclaimed device
  * with a secret in its config, even when the marker is lost there.
  *
@@ -19,6 +22,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od_caps.h"
 #include "opendisplay_structs.h"
 
 #ifdef __cplusplus
@@ -107,6 +111,7 @@ struct od_fr_marker {
     uint8_t stage;
     uint8_t draw_attempts;
     uint8_t erase_attempts;
+    uint8_t image_progress;
 };
 
 #define OD_FR_OS2R_LEN 12u

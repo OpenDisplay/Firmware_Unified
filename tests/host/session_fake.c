@@ -214,6 +214,7 @@ static void *g_ecdh_key;
 struct fake_secret g_secret[3];
 unsigned g_secret_writes;
 int32_t  g_secret_fail_after = -1;
+bool g_secret_key_uncertain;
 
 bool g_force_once;
 
@@ -253,6 +254,7 @@ void fake_reset(void)
     memset(g_secret, 0, sizeof g_secret);
     g_secret_writes = 0;
     g_secret_fail_after = -1;
+    g_secret_key_uncertain = false;
 }
 
 enum od_hal_crypto_status od_hal_crypto_key_set(od_hal_crypto_slot_t slot, const uint8_t key[16])
@@ -301,6 +303,10 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
     uint16_t i;
 
     if (f != OD_HAL_CRYPTO_OK) { return f; }
+#if OD_CAP_BLE_CLAIM
+    extern bool claim_entropy(uint8_t *out, uint16_t len);
+    if (claim_entropy(buf, len)) return OD_HAL_CRYPTO_OK;
+#endif
     for (i = 0; i < len; ++i) { buf[i] = g_rand_next++; }
     return OD_HAL_CRYPTO_OK;
 }
@@ -362,6 +368,17 @@ enum od_hal_crypto_status od_hal_crypto_ecdh_keygen(uint8_t pub[64])
 
     od_hal_crypto_ecdh_discard();
     if (f != OD_HAL_CRYPTO_OK) { return f; }
+#if OD_CAP_BLE_CLAIM_V2 || defined(OD_TEST_REAL_SILABS_PIPE)
+    extern bool claim_device_key(uint8_t pub[64], uint8_t private_key[32]);
+    uint8_t scalar[32];
+    if (claim_device_key(pub, scalar)) {
+        EC_KEY *key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+        BIGNUM *d = BN_bin2bn(scalar, 32, NULL);
+        if (!key || !d || !EC_KEY_set_private_key(key, d)) abort();
+        BN_clear_free(d);
+        g_ecdh_key = key;
+    } else
+#endif
     g_ecdh_key = tp256_new(pub);
     if (g_ecdh_key == NULL) { return OD_HAL_CRYPTO_ERROR; }
     g_ecdh_live = true;
@@ -401,14 +418,14 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
     g_secret[id].len = len;
     g_secret[id].present = true;
     ++g_secret_writes;
-    return true;
+    return id != OD_HAL_SECRET_KEY || !g_secret_key_uncertain;
 }
 
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
     if ((unsigned)id > 2u) { return false; }
     memset(&g_secret[id], 0, sizeof g_secret[id]);
-    return true;
+    return id != OD_HAL_SECRET_KEY || !g_secret_key_uncertain;
 }
 
 /* --------------------------------------------------------------------------------- fixture --- */

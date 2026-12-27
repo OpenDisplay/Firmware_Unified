@@ -287,7 +287,7 @@ without them, because the promotion is exactly when its error handling gets rewr
 **Gate 1 — host, no hardware** (ARCHITECTURE.md § "Everything on the wire is testable without
 hardware"; owned by this repo under `tests/` — see TEST_OWNERSHIP.md):
 
-- unit tests for every function in the promoted subsystem, run in CI on every push,
+- unit tests for every function in the promoted subsystem, run in CI on pull requests and pushes to `main`,
 - fuzz coverage for anything reachable pre-authentication (config TLV parse, frame dispatch),
 - stress coverage for the transfer state machines: reordered, duplicated, truncated, and
   interleaved chunks,

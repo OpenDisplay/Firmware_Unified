@@ -27,6 +27,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od_caps.h"
+#include "od_span.h"
 #include "opendisplay_structs.h"
 
 #ifdef __cplusplus
@@ -50,6 +52,15 @@ typedef struct {
     uint16_t len;       /* body length in bytes */
 } od_cfg_entry_t;
 
+typedef struct od_cfg_index_snapshot {
+    od_cfg_entry_t entries[OD_CFG_INDEX_MAX];
+    uint8_t count;
+#if OD_CAP_PANEL_CANDIDATES
+    uint8_t alt_count;
+    uint8_t alt_dropped[32];
+#endif
+} od_cfg_index_snapshot_t;
+
 /* IDENTITY IS IN THE BODY, NOT THE HEADER.
  *
  * A packet is [packet_number][packet_type][body]. It is tempting to read packet_number as the
@@ -63,8 +74,64 @@ typedef struct {
  * Returns the entry count, or -1 if nothing is stored or the record header is not ours. */
 int od_cfg_index_build(void);
 
+enum od_cfg_walk_status {
+    OD_CFG_WALK_COMPLETE,
+    OD_CFG_WALK_ABSENT,
+    OD_CFG_WALK_TRUNCATED,
+    OD_CFG_WALK_MALFORMED,
+    OD_CFG_WALK_IO,
+    OD_CFG_WALK_CHANGED,
+};
+
+/* Rule used by the caller's default-drive LUT lookup. */
+enum od_cfg_lut_match {
+    OD_CFG_LUT_MATCH_SLOT_ID,    /* match low slot bits when reserved bits are clear */
+    OD_CFG_LUT_MATCH_PLAIN_SLOT, /* match the plain slot byte exactly */
+};
+
+#ifndef OD_CFG_DEFAULT_LUT_MATCH
+#define OD_CFG_DEFAULT_LUT_MATCH OD_CFG_LUT_MATCH_SLOT_ID
+#endif
+
+typedef struct {
+    enum od_cfg_walk_status status;
+    uint32_t generation;
+    od_cfg_entry_t panel;      /* first B1 for this display, including a short body */
+    od_cfg_entry_t candidate;  /* first B4 for this display, including a short body */
+    bool overflow;             /* an index entry was dropped for lack of space */
+    bool panel_dropped;
+    bool default_drive_dropped; /* a first B1, AE mode or AF matching lut_match was dropped */
+    bool any_drive_dropped;     /* any display lost a required default or alternate entry */
+    bool alternate_dropped;     /* this display's indexed alternate set lost space */
+} od_cfg_index_inspection_t;
+
+/* Build the resident index and inspect all packet boundaries up to the CRC, including packets
+ * beyond the index capacity. Only COMPLETE establishes evidence. A zero entry length then
+ * means that no record matched. This checks framing and identity reads. Interpret selected
+ * bodies separately and use the offsets only while the reported generation is current. */
+void od_cfg_index_build_checked(uint8_t instance, enum od_cfg_lut_match lut_match,
+                                od_cfg_index_inspection_t *out);
+
+#if OD_CAP_IMGSTORE
+/* Inspect the full generation without changing the index used by an active driver. */
+void od_cfg_index_snapshot(uint8_t instance, enum od_cfg_lut_match lut_match,
+                           od_cfg_index_snapshot_t *index, od_cfg_index_inspection_t *out);
+const od_cfg_entry_t *od_cfg_snapshot_entry(const od_cfg_index_snapshot_t *index, uint8_t instance,
+                                             bool alternate, unsigned i);
+#endif
+
 int od_cfg_index_count(void);
 const od_cfg_entry_t *od_cfg_index_entry(int i);
+
+#if OD_CAP_PANEL_CANDIDATES
+/* Also record the first candidate with this instance, or leave candidate->len zero. */
+int od_cfg_index_build_for_candidate(uint8_t instance, od_cfg_entry_t *candidate);
+/* Iterate the shared alternate slots for one display. The limit spans all displays' slots,
+ * or is zero if this display has no available set. Entry returns NULL for other displays'
+ * slots. Returned entries describe the inner packet body. */
+int od_cfg_alt_slot_limit(uint8_t instance);
+const od_cfg_entry_t *od_cfg_alt_entry(uint8_t instance, int i);
+#endif
 
 /* Find the Nth packet of a type (nth is 0-based). NULL when there is no such packet. */
 const od_cfg_entry_t *od_cfg_find(uint8_t type, uint8_t nth);
@@ -94,6 +161,50 @@ bool od_cfg_has_drive_data(uint8_t instance, uint8_t color_scheme);
  * (3,2,1,0) for panel_ic 0x0028 and 0x0048, (3,1,2,0) for every other panel. A 0xB1 without the
  * flag holds the BWRY identity map, which read as a GRAY4 map would invert the panel. */
 void od_cfg_gray4_code_map(uint8_t instance, uint16_t panel_ic, uint8_t out[4]);
+
+struct DisplayConfig;
+#define OD_CFG_FRAME_IDENTITY_SIZE 15u
+
+/* Serializes the legacy ODF1 identity into a span of at least 15 bytes. */
+bool od_cfg_frame_identity_bytes(const struct DisplayConfig *d, od_mut_span_t out);
+
+#if OD_CAP_IMGSTORE
+/* Serialize the base identity using a checked first default panel record (or proven absence). */
+bool od_cfg_frame_identity_from_panel(const struct DisplayConfig *display,
+                                     const od_cfg_entry_t *panel, od_mut_span_t out);
+#endif
+
+/* CRC of the 15 ODF replay-identity bytes for a validated display layout. */
+uint32_t od_cfg_frame_identity(const struct DisplayConfig *d);
+
+enum od_cfg_executor_map {
+    OD_CFG_EXECUTOR_UNKNOWN,
+    OD_CFG_EXECUTOR_INDEXED,
+    OD_CFG_EXECUTOR_FULL,
+};
+
+typedef struct {
+    uint32_t generation;
+    uint32_t legacy_crc;
+    uint32_t checked_crc;
+    uint32_t executor_crc;
+    uint32_t map_prefix_crc; /* CRC of the identity bytes preceding the map byte. */
+    bool map_variable;
+} od_cfg_frame_evidence_t;
+
+/* The caller supplies the generation of the loaded display and proves which default map its
+ * ordinary executor selects. Hold that generation and the execution policy through store use.
+ * False leaves out untouched. Missing or short panels use the defined fallback only after
+ * a complete walk. */
+bool od_cfg_frame_evidence(const struct DisplayConfig *display, enum od_cfg_lut_match lut_match,
+                           uint32_t generation, enum od_cfg_executor_map executor,
+                           od_cfg_frame_evidence_t *out);
+
+#if OD_CAP_IMGSTORE
+/* Validates a proposed config without replacing the live index. Commit only if *generation
+ * is still current under the store lock. A refusal leaves *generation untouched. */
+bool od_cfg_index_admit(od_span_t payload, enum od_cfg_lut_match lut_match, uint32_t *generation);
+#endif
 
 #ifdef __cplusplus
 }

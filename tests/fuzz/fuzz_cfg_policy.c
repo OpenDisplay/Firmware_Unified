@@ -28,6 +28,7 @@ bool od_sec2_key_is(const uint8_t key[16]) { return g_state == OD_SEC2_CLAIMED &
 bool od_sec2_k_v1(uint8_t out[16]) { if (g_state != OD_SEC2_CLAIMED) return false; memcpy(out, KDEV, 16u); return true; }
 bool od_sec2_k_dev(uint8_t out[16]) { return od_sec2_k_v1(out); }
 const struct SecurityConfig *od_sec2_app_security(void) { return g_state == OD_SEC2_CLAIMED ? &g_sec : NULL; }
+bool od_sec2_owner_pending(void) { return false; }
 void od_sec2_teardown(void) { }
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *b, uint16_t n) { memset(b, 7, n); return OD_HAL_CRYPTO_OK; }
 enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t k[16], const uint8_t *m, uint32_t n, uint8_t o[16])

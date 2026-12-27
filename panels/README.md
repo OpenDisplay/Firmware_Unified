@@ -26,6 +26,9 @@ panels/
                             gray16_<ic>_<unit>.json: i1Pro reads of a native 16-gray panel. Not a
                             0xB0 source (its 4-bit codes do not fit 0xB0's 2/3-bit fields): the
                             host's measured palette for (panel_ic_type, scheme) is built from it
+                            spectra6_<ic>_<panel or unit>.json: i1Pro reads of the six Spectra 6
+                            inks, not a 0xB0 source either: the hosts' measured palettes are built
+                            from them. 0x0042 has two, the 7.09in and the 13.3in share the id
                             Lab is CIELAB D50, media-relative (paper white = L* 100).
                             `absolute_white_d50` (fleet: the unit's white `lab`) is that paper
                             white's absolute Lab; the generators append it to the 0xB0 (structs
@@ -361,7 +364,7 @@ Escapes a target must implement (`requires_escapes`, not blockers): `SET_PIN` wi
 `OD_SEQ_PINREF_RESET` (a mid-sequence hardware reset, emitted as pin 0 / 20 ms / pin 1 / 20 ms)
 and `CS_SELECT` (dual-controller panels).
 
-Not expressible and therefore only noted, never silently approximated: `PIXEL_XFORM`
-(firmware-side repacking, e.g. the SSD2677 2bpp repack), `READBACK` (runtime controller detection
-by register read, 2.x EP397 SSD1677/SSD2677), a WINDOW geometry byte with a fixed offset
-(EP213ZZ addresses RAM X as x/8 + 1, so its partial mode stays whole-panel).
+The panel generator does not derive `PIXEL_XFORM` steps, controller probes, or WINDOW geometry
+bytes with a fixed offset (EP213ZZ addresses RAM X as x/8 + 1, so its partial mode stays
+whole-panel). Author alternate drive sets in `panels/candidates/` and their probes in the board's
+`panel_candidates`.

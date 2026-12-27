@@ -3,7 +3,12 @@
 #include "od_log.h"
 #include "od_log_budget.h"
 #include "od_reply.h"
+#include "od_sec2.h"
 #include "opendisplay_protocol.h"
+
+#if OD_CAP_IMGSTORE && OD_CAP_PIPE
+#include "od_flash_app.h"
+#endif
 
 #include <limits.h>
 #include <stdarg.h>
@@ -14,6 +19,9 @@ static od_xfer_state_t s_xfer;
 static volatile uint8_t s_log_quiet;
 static bool s_sink_failed;
 static bool s_refresh_stored;   /* od_xfer_note_refresh_stored() during the current refresh */
+#if OD_CAP_DRIVE_WRITE
+static bool s_refresh_fault;
+#endif
 
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
 /* The last sink write, read only by the terminal failure record. */
@@ -72,12 +80,41 @@ void od_xfer_note_refresh_stored(void)
     s_refresh_stored = true;
 }
 
+#if OD_CAP_DRIVE_WRITE
+void od_xfer_note_drive_write_error(uint8_t err)
+{
+    if (s_xfer.drive) {
+        s_xfer.drive_write_error = err;
+    }
+}
+
+void od_xfer_note_refresh_fault(void)
+{
+    s_refresh_fault = true;
+}
+#endif
+
 bool od_xfer_refresh_call(uint8_t mode, bool *completed, bool *stored)
 {
     bool ok;
 
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        *completed = od_store_write_commit();
+        *stored = true;
+        return true;
+    }
+#endif
     s_refresh_stored = false;
+#if OD_CAP_DRIVE_WRITE
+    s_refresh_fault = false;
+#endif
     ok = od_xfer_app_refresh(mode, completed);
+#if OD_CAP_DRIVE_WRITE
+    if (s_xfer.drive && s_refresh_fault) {
+        ok = false;
+    }
+#endif
     *stored = s_refresh_stored;
     s_refresh_stored = false;
     return ok;
@@ -105,6 +142,7 @@ bool od_xfer_active(void)
 {
     return s_xfer.mode != OD_XFER_IDLE;
 }
+
 
 bool od_xfer_owns_hardware(void)
 {
@@ -140,6 +178,11 @@ bool od_xfer_owner_matches(const od_cmd_ctx_t *ctx)
 
 void od_xfer_clear_state(void)
 {
+#if OD_CAP_STORE_WRITE
+    if (od_store_write_active()) {
+        od_store_write_release();
+    }
+#endif
     memset(&s_xfer, 0, sizeof s_xfer);
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
     memset(&s_xfer_diag, 0, sizeof s_xfer_diag);
@@ -590,6 +633,7 @@ void od_xfer_fail_active(od_xfer_terminal_cause_t cause, const char *phase, int 
     od_xfer_abort_active(reason, clear_etag);
 }
 
+
 void od_xfer_replace_active(void)
 {
     if (od_xfer_active()) {
@@ -609,7 +653,7 @@ void od_xfer_abort_active(od_xfer_abort_reason_t reason, bool clear_etag)
         od_xfer_app_abort(reason);
     }
 #if OD_CAP_DISPLAYED_ETAG
-    if (clear_etag) {
+    if (clear_etag || s_xfer.drive) {
         od_xfer_app_set_displayed_etag(0u);
     }
 #else
@@ -652,6 +696,22 @@ od_txq_status_t od_xfer_reply_app(const od_cmd_ctx_t *ctx, const uint8_t *frame,
     return od_reply(ctx->r, &ctx->rp, frame, len);
 }
 
+#if OD_CAP_STORE_WRITE
+void od_xfer_reply_qualified(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
+{
+    if (ctx == NULL || !od_store_write_owner_current()) {
+        return;
+    }
+    const bool store_reply = ctx->r->store_reply;
+    ctx->r->store_reply = true;
+    /* An upload to an unclaimed display has no session to outlive; its link is checked at send. */
+    ctx->r->session_bound = od_sec2_state() != OD_SEC2_UNCLAIMED;
+    (void)od_reply_or_drop(ctx->r, &ctx->rp, frame, len);
+    ctx->r->store_reply = store_reply;
+    ctx->r->session_bound = false;
+}
+#endif
+
 void od_xfer_reply_error(const od_cmd_ctx_t *ctx, const uint8_t *frame, uint16_t len)
 {
     if (ctx != NULL) {
@@ -686,7 +746,7 @@ static bool stream_sink(void *ctx, od_mut_span_t bytes)
         || bytes.n > (size_t)(state->expected_bytes - state->written_bytes)) {
         return false;
     }
-    consumed = od_xfer_app_write(state->written_bytes, od_mut_span_const(bytes));
+    consumed = od_xfer_sink(state->written_bytes, od_mut_span_const(bytes));
     SINK_NOTE(state->written_bytes, (uint32_t)bytes.n);
     if (consumed != (uint32_t)bytes.n) {
         s_sink_failed = true;
@@ -760,6 +820,24 @@ od_xfer_start_cause_t od_xfer_pipe_arm_full(const od_cmd_ctx_t *ctx, uint32_t to
     return OD_XFER_START_OK;
 }
 
+#if OD_CAP_STORE_WRITE
+void od_xfer_adopt_store(const od_reply_t *owner, const od_color_geometry_t *geometry, bool pipe,
+                         bool compressed)
+{
+    od_xfer_clear_state();
+    s_xfer.mode = pipe ? OD_XFER_PIPE_FULL : OD_XFER_DIRECT_FULL;
+    s_xfer.owner = *owner;
+    s_xfer.started_ms = od_xfer_app_now_ms();
+    s_xfer.expected_bytes = geometry->total_bytes;
+    s_xfer.compressed = compressed;
+    s_xfer.geometry = *geometry;
+    od_xfer_log_start();
+    if (compressed) {
+        od_xfer_stream_reset(geometry->total_bytes);
+    }
+}
+#endif
+
 #if OD_CAP_PARTIAL
 od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t total,
                                                 bool compressed, uint32_t old_etag,
@@ -781,7 +859,7 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
     }
     od_xfer_app_prepare_start();
     memset(&panel, 0, sizeof panel);
-    if (!od_xfer_app_panel_info(&panel)) {
+    if (!od_xfer_app_panel_info_for_partial(&panel)) {
         od_xfer_app_set_displayed_etag(0u);
         return OD_XFER_START_PANEL_GEOMETRY;
     }
@@ -854,6 +932,14 @@ od_xfer_start_cause_t od_xfer_pipe_arm_partial(const od_cmd_ctx_t *ctx, uint32_t
         od_xfer_stream_reset(total);
     }
     return OD_XFER_START_OK;
+}
+#endif
+
+#if OD_CAP_IMGSTORE && OD_CAP_PIPE
+bool od_xfer_pipe_begin_store(uint8_t slot, bool was_protected)
+{
+    od_xfer_log_start();
+    return od_xfer_app_begin_store(slot, &s_xfer.geometry, was_protected);
 }
 #endif
 
@@ -932,7 +1018,7 @@ od_xfer_stream_result_t od_xfer_pipe_consume(od_span_t payload)
         return OD_XFER_STREAM_OK;
     }
     SINK_NOTE(s_xfer.written_bytes, (uint32_t)payload.n);
-    consumed = od_xfer_app_write(s_xfer.written_bytes, payload);
+    consumed = od_xfer_sink(s_xfer.written_bytes, payload);
     if (consumed != (uint32_t)payload.n) {
         return OD_XFER_STREAM_WRITE_FAILED;
     }
@@ -972,6 +1058,10 @@ void od_xfer_pipe_enter_fatal(void)
     if (od_xfer_owns_hardware()) {
         od_xfer_app_abort(OD_XFER_ABORT_STREAM_FAILED);
     }
+#if OD_CAP_STORE_WRITE
+    /* A fatal session takes no more DATA, so the qualified destination is abandoned now. */
+    od_store_write_release();
+#endif
 #if OD_CAP_PARTIAL
     if (partial) {
         od_xfer_app_set_displayed_etag(0u);
@@ -1052,6 +1142,7 @@ bool od_xfer_pipe_refresh(uint8_t mode, bool has_new_etag, uint32_t new_etag,
     od_xfer_clear_state();
     return true;
 }
+
 
 od_cmd_result_t od_xfer_data(const od_cmd_ctx_t *ctx, od_span_t body)
 {

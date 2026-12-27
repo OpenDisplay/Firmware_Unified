@@ -1,6 +1,19 @@
 /* od_smp_lock.c -- see od_smp_lock.h. */
 #include "od_smp_lock.h"
 
+static enum od_smp_owner owner;
+
+bool od_smp_transition(enum od_smp_owner from, enum od_smp_owner to)
+{
+    return __atomic_compare_exchange_n(&owner, &from, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+bool od_smp_pending(void)
+{
+    enum od_smp_owner current = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+    return current == OD_SMP_COMMAND || current == OD_SMP_RESET;
+}
+
 void od_smp_lock_unlock(struct od_smp_lock *l, uint32_t opens, uint32_t now_ms)
 {
     l->unlocked = true;

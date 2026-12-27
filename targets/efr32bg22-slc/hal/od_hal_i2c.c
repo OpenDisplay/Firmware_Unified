@@ -1,9 +1,8 @@
 /* od_hal_i2c for the EFR32BG22: the TNB132M transport, extracted from opendisplay_ble.c.
  *
  * EXTRACTED NEARLY VERBATIM, INCLUDING THE EDGE PACING. The sl_udelay_wait() counts below are
- * what the deployed TNB132M sequence was tuned against, and no board in this fleet carries that
- * part, so there is nothing here that could prove a replacement works. The Silabs I2C peripheral
- * driver is deliberately NOT substituted for the same reason.
+ * what the deployed TNB132M sequence was tuned against, except the first one in bb_start(), which
+ * was measured on an M3 Pro tag. The Silabs I2C peripheral driver is deliberately NOT substituted.
  *
  * WHAT THIS ENGINE CANNOT DO, stated because the shared header's status set depends on it: it
  * drives SCL push-pull and only ever READS SDA. It never checks that SCL was released, so it
@@ -70,6 +69,9 @@ static bool select_bus(uint8_t bus_id, struct od_bg22_bus *out)
 static void bb_start(const struct od_bg22_bus *b)
 {
     GPIO_PinOutSet(b->sda_port, b->sda_pin);
+    /* A repeated START finds SDA low. Give it time to rise before SCL does, or the TNB132M sees a
+     * STOP and answers the block read with 0xFF. */
+    sl_udelay_wait(2);
     GPIO_PinOutSet(b->scl_port, b->scl_pin);
     sl_udelay_wait(2);
     GPIO_PinOutClear(b->sda_port, b->sda_pin);

@@ -12,7 +12,7 @@ void sec2c_init(struct sec2c *c, const uint8_t k_dev[16], const uint8_t uid[8])
     memset(c, 0, sizeof *c);
     if (k_dev != NULL) { memcpy(c->k_dev, k_dev, 16u); }
     memcpy(c->uid, uid, 8u);
-    c->frag_max = 20u;
+    c->frag_max = 86u;
 }
 
 void sec2c_kdf(const uint8_t k[16], const char *label, const uint8_t *ctx, uint16_t ctx_len,
@@ -49,7 +49,7 @@ unsigned sec2c_send(const od_reply_t *rp, const uint8_t *frame, uint16_t n,
             }
             ++got;
         }
-        if (!od_sec2_tx_active() && od_txq_depth() == 0u) { break; }
+        if (od_txq_depth() == 0u) { break; }
         od_sec2_pump();
     }
     return got;
@@ -58,48 +58,21 @@ unsigned sec2c_send(const od_reply_t *rp, const uint8_t *frame, uint16_t n,
 int sec2c_xchg(struct sec2c *c, const od_reply_t *rp, uint16_t cmd, uint8_t sub,
                const uint8_t *body, uint8_t len, uint8_t *resp, uint8_t resp_cap)
 {
-    const uint8_t room = (uint8_t)(c->frag_max - 4u);
-    uint8_t frames[16][256];
-    uint16_t lens[16];
-    uint8_t f[256];
-    uint8_t off = 0u;
-    uint8_t idx = 0u;
-    unsigned n = 0u;
-    unsigned i;
-    int out = 0;
-
+    uint8_t frames[1][256];
+    uint16_t lens[1];
+    uint8_t f[256] = {(uint8_t)(cmd >> 8), (uint8_t)cmd, sub, 0x80};
     c->last_err = 0u;
-    do {
-        const uint8_t take = (uint8_t)((len - off) < room ? (len - off) : room);
-        const bool last = (uint8_t)(off + take) == len;
-
-        f[0] = (uint8_t)(cmd >> 8);
-        f[1] = (uint8_t)cmd;
-        f[2] = sub;
-        f[3] = (uint8_t)(idx | (last ? 0x80u : 0u));
-        if (take != 0u) { memcpy(&f[4], &body[off], take); }
-        n = sec2c_send(rp, f, (uint16_t)(4u + take), frames, lens, 16u);
-        off = (uint8_t)(off + take);
-        ++idx;
-        if (!last && n != 0u) { break; }          /* an error ends the message early */
-    } while (off < len);
-
-    if (n == 1u && lens[0] == 4u && frames[0][0] == 0xFFu) {
+    if (len) memcpy(f + 4, body, len);
+    unsigned n = sec2c_send(rp, f, 4u + len, frames, lens, 1);
+    if (n != 1 || lens[0] < 4 || frames[0][1] != (uint8_t)cmd || frames[0][2] != sub)
+        return -1000;
+    if (lens[0] == 4 && frames[0][0] == 0xff) {
         c->last_err = frames[0][3];
-        return -(int)frames[0][3];
+        return -(int)c->last_err;
     }
-    for (i = 0u; i < n && i < 16u; ++i) {
-        const uint8_t *p = frames[i];
-        if (lens[i] < 4u || p[0] != 0x00u || p[1] != (uint8_t)cmd || p[2] != sub ||
-            (p[3] & 0x7Fu) != i) {
-            return -1000;
-        }
-        if (out + (lens[i] - 4) > resp_cap) { return -1000; }
-        memcpy(&resp[out], &p[4], lens[i] - 4u);
-        out += lens[i] - 4;
-        if ((p[3] & 0x80u) != 0u) { return (i + 1u == n) ? out : -1000; }
-    }
-    return -1000;
+    if (frames[0][0] || frames[0][3] != 0x80 || lens[0] - 4 > resp_cap) return -1000;
+    memcpy(resp, frames[0] + 4, lens[0] - 4);
+    return lens[0] - 4;
 }
 
 /* Transcript: prefix || 02 || dflags || uid || Qc || Qd || Nc || Nd. */
