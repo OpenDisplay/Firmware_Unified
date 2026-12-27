@@ -476,7 +476,7 @@ a divergence to fix: the Arduino `esp32` sdkconfig has `SPIRAM=y`, `esp32-n4` ha
 | `LWIP_MAX_SOCKETS` | `16 → 10` |
 | `LWIP_TCP_MSS` | `1436 → 1440` |
 | `LWIP_SO_RCVBUF` | `y → n` |
-| `LWIP_TCP_SND_BUF_DEFAULT` | `5744 → 5760` |
+| `LWIP_TCP_SND_BUF_DEFAULT` | `5744 → 5760`, on the S3 `2880` (`sdkconfig.defaults.esp32s3` says why) |
 | `LWIP_TCPIP_TASK_AFFINITY` | `CPU0 → no affinity` |
 
 All four chips, all inherited. **Verdict: record only.** Each is individually plausible in both
@@ -484,6 +484,9 @@ directions and none has a known victim; the MSS/SND_BUF pair are just the arithm
 consequence of a different MSS. Revisit as a group **if and only if** LAN throughput is measured
 and disappoints — at which point `CORE_LOCKING` and `SACK_OUT` are the two to try first, and
 the affinity difference is the one most likely to matter on the dual-core S3.
+
+`LWIP_SO_RCVBUF` has a consequence for code: without it lwIP does not know `ioctl(FIONREAD)` and
+answers `ENOSYS`. Read with `MSG_DONTWAIT` instead of asking how many bytes are waiting.
 
 **The six declared differences — deliberate, and already justified in the tree**
 

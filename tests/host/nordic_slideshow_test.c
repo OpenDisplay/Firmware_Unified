@@ -175,6 +175,7 @@ static bool disconnect_on_read;
 static bool xfer_busy;
 static bool raw_open;
 static bool claim_active;
+static bool restarts_counted;
 static bool legacy_pending;
 static int legacy_slot = -1;
 static unsigned legacy_arms;
@@ -188,6 +189,7 @@ void od_xfer_app_set_displayed_etag(uint32_t etag) { (void)etag; }
 uint16_t od_txq_depth(void) { return 0u; }
 bool opendisplay_display_spi_raw_is_open(void) { return raw_open; }
 bool od_claim_mode_active(void) { return claim_active; }
+bool od_claim_mode_defer_boot_screen(void) { return restarts_counted; }
 /* The advertisement's copy, refreshed only with the MSD: never, here. */
 float opendisplay_ble_get_chip_temperature(void) { return -999.0f; }
 static float die_c = 21.0f;
@@ -817,15 +819,61 @@ static void timers_and_buttons(void)
     loop_pass();
     CHECK(refreshes == before + 1u);
 
-    CASE("a reload at boot raises BOOT, which runs its entry; none in claim mode");
+    CASE("a reload at boot raises BOOT, which runs its entry; none while quick restarts are "
+         "counted, and none after a picture drawn in that time");
     index_current = false;
     od_action_nordic_reload(true);
-    CHECK(index_builds != 0u && od_action_busy());
+    CHECK(index_builds != 0u);
     loop_pass();
     CHECK(refreshes == before + 2u && drawn[0] == M1);
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    loop_pass();
+    CHECK(refreshes == before + 2u);
+    restarts_counted = false;
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    od_action_nordic_picture_drawn();
+    restarts_counted = false;
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    xfer_busy = legacy_pending = true;   /* an upload, while the count ends */
+    restarts_counted = false;
+    od_action_nordic_service();
+    od_action_nordic_picture_drawn();
+    xfer_busy = legacy_pending = false;
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+
+    CASE("a button press that waits when the count ends runs, and BOOT not before its picture");
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    od_action_trigger(OD_TRIG_HOST, 4u);
+    restarts_counted = false;
+    od_action_nordic_service();
+    CHECK(legacy_pending);
+    od_action_nordic_service();
+    od_action_nordic_picture_drawn();
+    loop_pass();
+    CHECK(refreshes == before + 3u);
+
+    CASE("settings loaded while restarts are counted end the wait of BOOT; none in claim mode");
+    restarts_counted = true;
+    od_action_nordic_reload(true);
+    od_action_nordic_reload(false);
+    restarts_counted = false;
+    loop_pass();
+    CHECK(refreshes == before + 3u);
     claim_active = true;
     od_action_nordic_reload(true);
-    CHECK(!od_action_busy());
+    loop_pass();
+    CHECK(refreshes == before + 3u);
     od_action_set_claim_mode(true, od_hal_uptime_ms());
     od_action_trigger(OD_TRIG_HOST, 1u);
     CHECK(!od_action_busy());

@@ -227,8 +227,9 @@ def build_bwry29() -> dict:
     full = mode_seq(pkts, 0)
     t = wave("bwry29_BW2_kick3_w10.bin")
     modes = [
-        (2, "full_quick", replace_cmd(full, 0x30, b"\x07"), None, 0, 0, 0,
-         "stock waveform at fixed PLL 07: 9.2 s, ~8 % chroma loss (R-0046)"),
+        (2, "full_quick", replace_cmd(full, 0x30, b"\x05"), None, 0, 0, 0,
+         "stock waveform at fixed PLL 05: 11.8 s vs 19.8 s at 25 C, 20.2 s vs 34.2 s at 19 C; red "
+         "darker (dE00 7 to 9), black, white and yellow within about 3 [1 ex]"),
         (3, "partial_bw", jd29_partial(t[:7]), 2, 0, 0, 1,
          "BW2_kick3_w10 (B4 N0) full-window partial: 0 = to K, 1 = to W, 2/3 hold; "
          "product cycle K 3.1 / W 2.9 dE00 at 100 updates (R-0237, R-0238) [1 ex]; through the "

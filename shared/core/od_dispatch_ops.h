@@ -80,7 +80,7 @@
     X(CMD_LED_STOP,            od_cmd_app_led_stop,        1u)                       \
     X(CMD_PARTIAL_WRITE_START, od_xfer_partial_start,      1u)                       \
     X(CMD_BUZZER,              od_cmd_app_buzzer,          1u)                       \
-    X(CMD_PIPE_WRITE_START,    od_pipe_start,              1u)                       \
+    X(CMD_PIPE_WRITE_START,    od_pipe_start,              (OD_CAP_PIPE ? 2u : 1u))  \
     X(CMD_PIPE_WRITE_DATA,     od_pipe_data,               (OD_CAP_PIPE ? 3u : 1u))  \
     X(CMD_PIPE_WRITE_END,      od_pipe_end,                (OD_CAP_PIPE ? 3u : 1u))  \
     X(CMD_NFC_ENDPOINT,        od_nfc_frame,               1u)                       \

@@ -15,6 +15,8 @@ void opendisplay_ble_process(void);
 bool opendisplay_ble_claim_reserved(void);
 void opendisplay_ble_advertising_tick(void);
 bool opendisplay_ble_is_connected(void);
+/* Any thread. The link is in use: its time limit without a command starts again. */
+void opendisplay_ble_stamp_activity(void);
 bool opendisplay_ble_advertising_active(void);
 /* True while od_adv_process() still has a step to take toward the wanted advertiser state (a
  * stop, a payload install or a start). Each opendisplay_ble_process() pass takes one step, so an
