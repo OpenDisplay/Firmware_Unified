@@ -1473,7 +1473,8 @@ static void display_slot(uint8_t index)
 #if OD_EPD_WITH_ASYNC
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
 {
-    *busy = claim.epd || s_spi_raw_open || od_action_app_display_busy() || opendisplay_display_config_busy();
+    // An ordinary boot draw waits for disconnect. Claim can replace it on the config link.
+    *busy = claim.epd || s_spi_raw_open || s_key_redraw || opendisplay_display_config_busy();
     *native = false;
     bufs->row = s_boot_row;
     bufs->row_len = sizeof s_boot_row;
@@ -1587,6 +1588,12 @@ bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *
     }
     display_power_set(false);
     memset(s_boot_row, 0, sizeof s_boot_row);
+    if (*ok && s_boot_defer.pending && !s_key_redraw &&
+        (claim.job == OD_BC_RESTORE || claim.job == OD_BC_RESTORE_RETRY)) {
+        s_boot_applied = true;
+        s_boot_defer.pending = false;
+        if (od_panel_defer_done(&s_boot_defer)) opendisplay_ble_set_connectable(true);
+    }
     od_claim_app_screen_lock(false);
     claim = {};
     return true;
