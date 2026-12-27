@@ -22,8 +22,10 @@
 #include "opendisplay_led.h"
 #include "opendisplay_touch.h"
 
-/* The keys of an EN04, active low. Key n is button id n and reports in MSD byte n. */
+/* The keys of an EN04, active low. Key n is button id n and reports in MSD byte n, or all three in
+ * byte 0 as on that board. */
 static const uint8_t KEY[3] = { 0x03u, 0x1Cu, 0x04u };
+static bool shared_byte;
 
 /* main.c: the idle wait looks once a second and every 5 ms while an MSD update goes on air; a
  * connected loop looks every 10 ms. */
@@ -200,7 +202,7 @@ static void boot(uint32_t every_ms)
         in[i].input_pin_1 = KEY[0];
         in[i].input_pin_2 = KEY[1];
         in[i].input_pin_3 = KEY[2];
-        in[i].button_data_byte_index = i;
+        in[i].button_data_byte_index = shared_byte ? 0u : i;
     }
     pass_every_ms = every_ms;
     next_pass_ms = now_ms;
@@ -535,6 +537,18 @@ static void pin_without_interrupt(void)
         move(1u, false);
         wait_ms(1500u);
     }
+
+    CASE("a glitch that the loop sees there is no press while the timer reads the buttons");
+    for (uint32_t at = 1u; at <= 17u; ++at) {
+        boot(PASS_CONNECTED_MS);
+        move(0u, true);
+        wait_ms(at);
+        tap(1u, 2u);
+        wait_ms(100u);
+        CHECK(msd[1] == 0u);
+        move(0u, false);
+        wait_ms(1500u);
+    }
     no_irq[KEY[1]] = false;
 
     CASE("a press that nobody has seen yet is older than the next one on another key");
@@ -559,6 +573,35 @@ static void pin_without_interrupt(void)
     }
 }
 
+static void one_byte_for_all(void)
+{
+    CASE("buttons that share a byte: the newest change stays in it, whoever saw it first");
+    shared_byte = true;
+    for (unsigned variant = 0u; variant < 18u; ++variant) {
+        const uint8_t older = (uint8_t)(variant % 3u);
+        const uint8_t newer = (uint8_t)(variant / 3u % 3u);
+
+        if (older == newer) {
+            continue;
+        }
+        no_irq[KEY[newer]] = variant >= 9u;     /* only the loop sees it */
+        boot(PASS_CONNECTED_MS);
+        loop_busy = true;
+        tap(older, 80u);
+        wait_ms(100u);
+        move(newer, true);
+        wait_ms(50u);
+        loop_busy = false;
+        wait_ms(80u);
+        CHECK(msd[0] == report(newer, 1u, true));
+        move(newer, false);
+        wait_ms(1500u);
+        CHECK(msd[0] == report(newer, 1u, false));
+        no_irq[KEY[newer]] = false;
+    }
+    shared_byte = false;
+}
+
 int main(void)
 {
     CASE("short presses while nothing is connected");
@@ -575,6 +618,7 @@ int main(void)
     claim();
     held_since_boot();
     pin_without_interrupt();
+    one_byte_for_all();
     CHECK(lock_depth == 0);
     CASE("no interrupt comes in the middle of a look at a pin");
     CHECK(unlocked_looks == 0u);

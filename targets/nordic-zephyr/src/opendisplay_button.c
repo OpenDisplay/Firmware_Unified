@@ -271,44 +271,52 @@ bool od_claim_app_hold_blank(void)
   return od_sec2_app_display_busy() || opendisplay_led_running() || opendisplay_buzzer_running();
 }
 
-/* Reports what changed since the last call. The levels are read here too, for a pin without an
- * interrupt: there a press that is over between two calls is missed. */
+/* The loop's look, for a pin without an interrupt: there a press that is over between two looks is
+ * missed. With interrupts locked. */
+static void look_at_pins(void)
+{
+  for (uint8_t i = 0; i < s_button_count && !s_settling; i++) {
+    const uint8_t logical_state = read_logical_pressed(&s_buttons[i]) ? 1u : 0u;
+
+    if (!s_buttons[i].has_irq) {
+      update_button(i, logical_state);
+    } else if (logical_state != s_buttons[i].current_state) {
+      read_soon(); /* its interrupt waits for the unlock */
+    }
+  }
+}
+
+/* Reports what changed since the last call. */
 void opendisplay_button_process(void)
 {
-  const uint8_t last = s_last_changed;
+  ButtonState now[MAX_BUTTONS];
+  uint8_t last;
   uint8_t pressed;
+
+  od_gpio_irq_lock();
+  look_at_pins();
+  last = s_last_changed;
+  memcpy(now, s_buttons, sizeof(now));
+  for (uint8_t i = 0; i < s_button_count; i++) {
+    s_buttons[i].changed = false;
+  }
+  od_gpio_irq_unlock();
 
   /* The button that changed last is served last: it keeps a shared MSD byte. */
   for (uint8_t n = 1; n <= s_button_count; n++) {
-    const uint8_t idx = (uint8_t)((last + n) % s_button_count);
-    ButtonState *btn = &s_buttons[idx];
-    ButtonState now;
+    const ButtonState *btn = &now[(last + n) % s_button_count];
     uint8_t button_data;
 
-    od_gpio_irq_lock();
-    if (!s_settling) {
-      const uint8_t logical_state = read_logical_pressed(btn) ? 1u : 0u;
-
-      if (!btn->has_irq) {
-        update_button(idx, logical_state);
-      } else if (logical_state != btn->current_state) {
-        read_soon(); /* its interrupt waits for the unlock */
-      }
-    }
-    now = *btn;
-    btn->changed = false;
-    od_gpio_irq_unlock();
-    if (!now.changed) {
+    if (!btn->changed) {
       continue;
     }
-
-    button_data = (uint8_t)((now.button_id & 0x07u) | ((now.press_count & 0x0Fu) << 3) |
-                            ((now.current_state & 0x01u) << 7));
-    opendisplay_ble_set_dynamic_byte(now.byte_index, button_data);
+    button_data = (uint8_t)((btn->button_id & 0x07u) | ((btn->press_count & 0x0Fu) << 3) |
+                            ((btn->current_state & 0x01u) << 7));
+    opendisplay_ble_set_dynamic_byte(btn->byte_index, button_data);
     opendisplay_ble_update_msd(true);
     od_adv_app_boost();
-    od_log_info("button id=%u state=%u count=%u", (unsigned)now.button_id,
-           (unsigned)now.current_state, (unsigned)now.press_count);
+    od_log_info("button id=%u state=%u count=%u", (unsigned)btn->button_id,
+           (unsigned)btn->current_state, (unsigned)btn->press_count);
   }
 
   /* The action runner holds one event: the newest press, once the advertisement reports it. */
