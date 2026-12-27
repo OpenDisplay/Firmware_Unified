@@ -45,7 +45,7 @@ bool buzzer_hw_tone_start(uint8_t, uint32_t, uint8_t) { ++tones; tone = true; re
 void buzzer_hw_tone_stop(uint8_t) { tone = false; }
 od_txq_status_t od_cmd_reply(const od_cmd_ctx_t *, const uint8_t *, uint16_t) { return OD_TXQ_OK; }
 od_txq_status_t od_cmd_reply_refusal(const od_cmd_ctx_t *, const uint8_t *, uint16_t) { std::abort(); }
-uint16_t od_txq_depth() { return 0; }
+void od_txq_app_dropped(const od_reply_t *, uint16_t, od_radio_result_t) { std::abort(); }
 bool od_action_busy() { return script; }
 bool od_sd_esp_transaction_active() { return false; }
 bool opendisplay_display_spi_raw_is_open() { return false; }
@@ -104,6 +104,7 @@ int main()
     auto request = [&] {
         od_frame_outcome_t outcome;
         assert(od_bc_route(&service, {}, &rp, od_span_make(start, sizeof start), &outcome));
+        (void)od_txq_process();
     };
     // SEC_STATUS uses the same advisory admission check as START.
     const unsigned initialWrites = ledWrites;

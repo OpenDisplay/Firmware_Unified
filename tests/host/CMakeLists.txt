@@ -2934,6 +2934,7 @@ add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
     ../../targets/esp32-idf/src/main.cpp ../../targets/esp32-idf/src/device_control.cpp
     ../../targets/esp32-idf/src/buzzer_control.cpp ../../targets/esp32-idf/src/boot_screen.cpp
     ../../shared/core/od_ble_claim_service.c ${OD_BLE_CLAIM_SOURCE}
+    ../../shared/core/od_txq.c ../../shared/core/od_reply.c
     ../../shared/core/od_led.c ../../shared/core/od_buzzer.c od_log_test_stub.c)
 target_include_directories(od_esp32_claim_indicators_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
