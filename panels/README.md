@@ -129,6 +129,9 @@ these differences accepted:
 - **D8 partial window on a whole-panel update.** A WINDOW/FILL partial mode always sends the
   window commands and the two white fills; 2.x skipped both when the rectangle was the whole
   panel.
+- **D10 first line.** 2.x started a full picture of EP397 (0x0045) with the row counter on the
+  window's last line: every line was drawn one too high and the first one at the bottom edge.
+  The data starts on the first line.
 - **D7 Spectra nibbles.** 2.x `split_panel.cpp` clamped pixel nibbles 4 and 7-15 to 0 before
   writing; od_epd streams host bytes untouched, so the host must send only valid Spectra codes.
 
