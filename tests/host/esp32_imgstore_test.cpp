@@ -364,9 +364,10 @@ static void test_esp_store()
     for (unsigned i = 0; i < sizeof digest; ++i) {
         assert(store_reply[5 + i] == static_cast<uint8_t>(digest >> (8u * i)));
     }
-    assert(!od_store_begin(0, 8, 2, display.color_scheme, 1, sizeof frame));
-    assert(!od_store_storing() && od_store_esp_alloc_frame(sizeof frame) == nullptr);
-    assert(std::memcmp(before.data(), flash, before.size()) == 0);
+    assert(od_store_esp_alloc_frame(sizeof frame) == nullptr);
+    assert(od_store_begin(1, 8, 2, display.color_scheme, 1, sizeof frame));  // needs no memory for the frame
+    od_store_abort();
+    std::memcpy(before.data(), flash, before.size());
 
     psram_available = sizeof frame;
     uint8_t *allocated = od_store_esp_alloc_frame(sizeof frame);

@@ -290,7 +290,6 @@ bool od_store_esp_status(uint8_t store_id, od_store_info_t &status)
 }
 #endif
 
-#if OD_ESP32_STORE_COEXISTENCE || OD_STORE_LEGACY_OWNER
 bool od_store_esp_card_selected()
 {
 #if OD_STORE_REGISTRY
@@ -299,7 +298,6 @@ bool od_store_esp_card_selected()
     return legacy_backend() == StoreBackend::Card;
 #endif
 }
-#endif
 
 bool od_store_esp_erase_partition(void)
 {
@@ -385,12 +383,9 @@ bool od_store_erase_all(void)
 bool od_store_begin(uint8_t index, uint16_t w, uint16_t h, uint8_t scheme,
                     uint8_t passes, uint32_t payload_len)
 {
-    if (!od_store_esp_frame_fits(payload_len)) {
-        return false;
-    }
     const StoreBackend backend = legacy_backend();
     if (backend == StoreBackend::Card) {
-        return od_cardstore_begin(index, payload_len);
+        return od_store_esp_frame_fits(payload_len) && od_cardstore_begin(index, payload_len);
     }
     return backend == StoreBackend::Partition && od_imgstore_status()->mounted &&
            payload_len == s_frame_size &&

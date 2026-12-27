@@ -35,6 +35,7 @@
 #include "touch_input.h"
 #include "od_zlib_pump.h"
 #include "od_flash_app.h"
+#include "od_imgstore.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
 #include "od_store_display.h"
@@ -1560,6 +1561,27 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
     return true;
 }
 
+// Sends a stored picture to the panel: from `frame`, or piece by piece from the partition. After false it must
+// not be refreshed: the panel refused it, or the partition does not hold the bytes its digest stands for.
+static bool writeStored(const od_color_geometry_t &geometry, const uint8_t *frame, uint8_t slot, uint32_t digest) {
+    if (!od_xfer_app_begin_full(&geometry)) return false;
+    uint32_t crc = 0u;
+    for (uint32_t off = 0u; off < geometry.total_bytes;) {
+        const uint32_t n = std::min(geometry.total_bytes - off, (uint32_t)sizeof decompressionChunk);
+        const uint8_t *piece = decompressionChunk;
+        if (frame != nullptr) {
+            piece = frame + off;
+        } else {
+            if (!od_imgstore_read(slot, off, decompressionChunk, n)) return false;
+            crc = od_imgstore_crc32(crc, decompressionChunk, n);
+        }
+        if (od_xfer_app_write(off, od_span_make(piece, n)) != n) return false;
+        off += n;
+        od_claim_mode_tick_wait();
+    }
+    return frame != nullptr || crc == digest;
+}
+
 static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_store_slot_t *slot) {
     if (!od_store_status()->mounted || !fullGeometry(geometry) ||
         !od_store_slot(index, slot) || slot->state != OD_SLOT_VALID) {
@@ -1568,7 +1590,7 @@ static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_stor
     const struct DisplayConfig &d = globalConfig.displays[0];
     return slot->width == d.pixel_width && slot->height == d.pixel_height &&
            slot->colour_scheme == d.color_scheme && slot->payload_len == geometry->total_bytes &&
-           od_store_esp_frame_fits(slot->payload_len);
+           (!od_store_esp_card_selected() || od_store_esp_frame_fits(slot->payload_len));
 }
 
 extern "C" bool od_display_from_slot_arm(uint8_t index) {
@@ -1629,20 +1651,22 @@ extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t 
         slot.payload_len != geometry.total_bytes) {
         return OD_ERR_STORE_CONFLICT;
     }
-    return od_store_esp_frame_fits(slot.payload_len) ? 0u : OD_ERR_STORE_UNAVAILABLE;
+    return image->ref.store_id != OD_STORE_ESP_SOCKET_ID || od_store_esp_frame_fits(slot.payload_len)
+        ? 0u : OD_ERR_STORE_UNAVAILABLE;
 }
 
-// Stage the whole verified frame, so drawing needs neither the store nor its bus.
+// Verify the picture. A card shares the panel's bus, so its whole frame waits in RAM.
 extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *image) {
     od_color_geometry_t geometry;
-    if (storeFrame != nullptr || !fullGeometry(&geometry)) return false;
+    if (storeFrameSize != 0u || !fullGeometry(&geometry)) return false;
 #if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
     if (WakeActions::cancelOnAdmission()) return false;
 #endif
-    storeFrame = od_store_esp_alloc_frame(geometry.total_bytes);
     storeFrameSize = geometry.total_bytes;
-    if (storeFrame == nullptr ||
-        !od_store_qualified_esp_stage(image->ref.slot, storeFrame, storeFrameSize, image->digest)) {
+    const bool card = image->ref.store_id == OD_STORE_ESP_SOCKET_ID;
+    if (card) storeFrame = od_store_esp_alloc_frame(storeFrameSize);
+    if (!od_store_qualified_esp_stage(image->ref.slot, card ? storeFrame : decompressionChunk,
+                                      card ? storeFrameSize : sizeof decompressionChunk, image->digest)) {
         return false;
     }
 #if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
@@ -1652,21 +1676,13 @@ extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *
     return true;
 }
 
-extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *, uint8_t pass) {
+extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *image, uint8_t pass) {
     od_color_geometry_t geometry;
-    if (pass != 0u || storeFrame == nullptr || !fullGeometry(&geometry) ||
-        geometry.total_bytes != storeFrameSize || !od_xfer_app_begin_full(&geometry)) {
+    if (pass != 0u || storeFrameSize == 0u || !fullGeometry(&geometry) ||
+        geometry.total_bytes != storeFrameSize ||
+        !writeStored(geometry, storeFrame, image->ref.slot, image->digest)) {
         displayXferClear(true);
         return false;
-    }
-    for (uint32_t off = 0u; off < storeFrameSize;) {
-        const uint32_t n = std::min(storeFrameSize - off, (uint32_t)OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
-        if (od_xfer_app_write(off, od_span_make(storeFrame + off, n)) != n) {
-            displayXferClear(true);
-            return false;
-        }
-        off += n;
-        od_claim_mode_tick_wait();
     }
 #if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
     // Commit to the refresh against the latest admission after staging.
@@ -1723,16 +1739,15 @@ void displayServicePendingSlot(void) {
     od_color_geometry_t geometry;
     od_store_slot_t slot;
     uint8_t *frame = nullptr;
-    uint32_t size = 0u;
     bool loaded = false;
     bool ok = false;
     bool completed = false;
     bool canceled = false;
     od_flash_store_wake();
-    if (compatibleSlot(index, &geometry, &slot)) {
-        size = slot.payload_len;
-        frame = od_store_esp_alloc_frame(size);
-        loaded = frame != nullptr && od_store_read(index, 0u, frame, size);
+    loaded = compatibleSlot(index, &geometry, &slot);
+    if (loaded && od_store_esp_card_selected()) {
+        frame = od_store_esp_alloc_frame(slot.payload_len);
+        loaded = frame != nullptr && od_store_read(index, 0u, frame, slot.payload_len);
     }
     od_flash_store_sleep();
     if (!loaded) goto cleanup;
@@ -1747,18 +1762,9 @@ void displayServicePendingSlot(void) {
     // Staging can disturb the panel even when the requested slot matches the last draw.
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
 #endif
-    if (!od_xfer_app_begin_full(&geometry)) {
+    if (!writeStored(geometry, frame, index, slot.digest)) {
         displayXferClear(true);
         goto cleanup;
-    }
-    for (uint32_t off = 0u; off < size;) {
-        const uint32_t n = std::min(size - off, (uint32_t)OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE);
-        if (od_xfer_app_write(off, od_span_make(frame + off, n)) != n) {
-            displayXferClear(true);
-            goto cleanup;
-        }
-        off += n;
-        od_claim_mode_tick_wait();
     }
 #if OD_CAP_WAKE_ACTION
     // Commit to the refresh against the latest admission after staging.

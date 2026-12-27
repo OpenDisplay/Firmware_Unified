@@ -2889,7 +2889,7 @@ target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
 foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
-                           ordered_legacy ordered_unreadable_picture
+                           ordered_legacy ordered_unreadable_picture ordered_low_memory
                            qualified_display qualified_display_swap qualified_draw_removal
                            qualified_draw_latch qualified_upload_lost qualified_xfer_clear
                            list upload upload_magic erase_magic display wake_admission cache remount
@@ -2924,6 +2924,7 @@ endforeach()
 add_test(NAME esp32_drive_end_runtime COMMAND od_esp32_cardstore_test drive_end_runtime)
 add_test(NAME esp32_nor_slot_read_failure COMMAND od_esp32_cardstore_test nor_read_failure)
 add_test(NAME esp32_nor_slot_revalidate COMMAND od_esp32_cardstore_test nor_slot_revalidate)
+add_test(NAME esp32_nor_slot_pieces COMMAND od_esp32_cardstore_test nor_slot_pieces)
 add_test(NAME esp32_nor_slot_panel_failure COMMAND od_esp32_cardstore_test nor_slot_panel_failure)
 add_test(NAME esp32_nor_slot_native_panel_failure COMMAND od_esp32_cardstore_test nor_slot_native_panel_failure)
 add_test(NAME esp32_nor_upload_warm COMMAND od_esp32_cardstore_test nor_upload_warm)
