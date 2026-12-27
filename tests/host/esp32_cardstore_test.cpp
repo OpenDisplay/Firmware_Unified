@@ -2791,7 +2791,7 @@ void ordered_card_error()
 }
 
 // A quick swap that no poll of the detect pin saw: the step that reaches the socket finds another
-// card, and the next poll asks that one.
+// card and goes past it, and the next poll asks that one.
 void ordered_swap()
 {
     ordered_setup();
@@ -2803,7 +2803,8 @@ void ordered_swap()
     Volume other = card;
     other.cid = 0xb;
     inserted = &other;
-    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && cached(socket_binding()).proof == 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    assert(cached(socket_binding()).proof == 0u);
     now_ms += 1000u;
     od_store_qualified_esp_poll(now_ms);
     assert(cached(socket_binding()).proof != 0u);
