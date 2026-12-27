@@ -112,6 +112,10 @@ constexpr uint8_t wakeSlot = 4u;
 bool sensorChurn;
 uint32_t lastSensorPollMs;
 unsigned sensorReadings, cachedPublishes;
+// The wake-info block as last built, and as the radio last took it from the advertising pump.
+uint8_t msdBuilt[OD_WAKE_INFO_LEN], msdAired[OD_WAKE_INFO_LEN];
+bool msdQueued;
+uint8_t airedSleepInAtDraw, airedSleepInAtSleep;
 
 struct DeepSleep {};
 
@@ -367,8 +371,9 @@ void testWakeInfoSensorRefresh()
     CHECK(lastSleepIn == 0u && cachedPublishes >= 44u && sensorReadings == readingsAtBoot);
 }
 
-// A posted WAKE keeps the device awake until its refresh is done; the countdown reads "no sleep
-// scheduled" for that long, then 0 on the pass that sleeps.
+// A posted WAKE keeps the device awake until its refresh is done. The advertisement reads "no sleep
+// scheduled" before each draw starts and still does when the device sleeps: the pass that ends the
+// last draw sleeps before the advertising pump runs again.
 void testWakeInfoWakeAction()
 {
     wakeInfo = true;
@@ -378,8 +383,12 @@ void testWakeInfoWakeAction()
     loop();
     CHECK(refreshes == 1u && od_action_busy());
     CHECK(wakeSleepIn() == OD_WAKE_INFO_SLEEP_IN_NONE);
+    CHECK(airedSleepInAtDraw == OD_WAKE_INFO_SLEEP_IN_NONE);
+    airedSleepInAtDraw = 0u;
     expectSleep(regularSleepSeconds);
     CHECK(refreshes == 2u && wakeSleepIn() == 0u);
+    CHECK(airedSleepInAtDraw == OD_WAKE_INFO_SLEEP_IN_NONE);
+    CHECK(airedSleepInAtSleep == OD_WAKE_INFO_SLEEP_IN_NONE);
 }
 
 // A TIMER slideshow waiting for its next slide holds sleep; the countdown resumes once it ends.
@@ -512,6 +521,7 @@ void displayServicePendingSlot()
     CHECK(advertisingSteps == 0u);  // What was published before the draw is on the air.
     pendingSlot = -1;
     epdRefreshInProgress = true;
+    airedSleepInAtDraw = msdAired[1];
     if (admission == Admission::DuringRefresh && refreshes == 0u) admitClient();
     now += refreshMs;
     epdRefreshInProgress = false;
@@ -586,7 +596,11 @@ esp_err_t esp_sleep_enable_timer_wakeup(uint64_t delay)
     wakeTimerUs = delay;
     return ESP_OK;
 }
-void esp_deep_sleep_start() { throw DeepSleep{}; }
+void esp_deep_sleep_start()
+{
+    airedSleepInAtSleep = msdAired[1];
+    throw DeepSleep{};
+}
 void esp_restart() { std::abort(); }
 size_t heap_caps_get_free_size(uint32_t) { return 0; }
 size_t heap_caps_get_minimum_free_size(uint32_t) { return 0; }
@@ -685,7 +699,12 @@ void updatemsdata()
     ++sensorReadings;
     ++dynamicreturndata[0];
 }
-void updatemsdataFromCache() { ++cachedPublishes; }
+void updatemsdataFromCache()
+{
+    ++cachedPublishes;
+    std::memcpy(msdBuilt, dynamicreturndata + wakeSlot, sizeof msdBuilt);
+    msdQueued = true;
+}
 void initButtons() {}
 void processButtonEvents()
 {
@@ -703,6 +722,8 @@ bool od_smp_upload_held() { return false; }
 bool od_ble_service_advertising(bool allowed)
 {
     CHECK(allowed);
+    if (msdQueued) std::memcpy(msdAired, msdBuilt, sizeof msdAired);
+    msdQueued = false;
     if (advertisingSteps == 0u) return false;
     --advertisingSteps;
     return true;
