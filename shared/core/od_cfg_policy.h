@@ -69,13 +69,13 @@ bool od_cfg_policy_read_only(void);
 enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspace_cap,
                                                const uint8_t *payload, uint32_t len);
 
-/* CONFIG_CLEAR (10.6). Unclaimed: erase the record. Claimed: replace it with a config holding only
- * the stored 0x27 at rest. LOCKED: refused (IO), never erasing the claim evidence. */
-enum od_config_store_result od_cfg_policy_clear_store(void);
-
 /* Check the stored record in the workspace before claiming. Its repaired form must
  * fit both the target and the CONFIG_WRITE chunk limit. */
 bool od_cfg_policy_claim_fits(void);
+
+/* CONFIG_CLEAR (10.6). Unclaimed: erase the record. Claimed: replace it with a config holding only
+ * the stored 0x27 at rest. LOCKED: refused (IO), never erasing the claim evidence. */
+enum od_config_store_result od_cfg_policy_clear_store(void);
 
 /* Return whether the scan completed, including an empty store. Only boot
  * and an interrupted boot's recheck may replace the legacy digest set.
