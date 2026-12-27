@@ -603,13 +603,14 @@ void od_tlsr_ble_stamp_activity(void)
 }
 
 /* A central that stays connected and silent keeps every other host out. A claim has a deadline of
- * its own. active_at may be later than `now`, which is from before drain_rx(): a frame can hold
- * that for a whole redraw. The SDK refuses while its send queue is full, so every pass asks. */
+ * its own, and so has a reply that has to wait (watch_holds()): the frames behind it come first.
+ * active_at may be later than `now`, which is from before drain_rx(): a frame can hold that for a
+ * whole redraw. The SDK refuses while its send queue is full, so every pass asks. */
 static void watch_idle(uint32_t now)
 {
     if (s_claim_reservation) {
         s.active_at = now;
-    } else if ((int32_t)(now - s.active_at) >= (int32_t)OD_BLE_IDLE_TIMEOUT_MS) {
+    } else if (!s.hold_active && (int32_t)(now - s.active_at) >= (int32_t)OD_BLE_IDLE_TIMEOUT_MS) {
         bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
     }
 }

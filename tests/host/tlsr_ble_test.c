@@ -155,6 +155,19 @@ static void command_after(uint32_t ms, od_frame_outcome_t result)
     od_tlsr_ble_loop(now);
 }
 
+/* What a poll leaves when the SDK's queue is full. */
+static void reply_that_waits(void)
+{
+    const od_reply_t rp = {OD_ORIGIN_BLE, od_claim_app_link_id(true)};
+    const u8 frame[] = {0, CMD_SEC_STATUS};
+    od_tx_reservation_t r;
+
+    status = LL_ERR_TX_FIFO_NOT_ENOUGH;
+    CHECK(od_txq_reserve(1, &r) == OD_TXQ_OK);
+    CHECK(od_txq_commit(&r, &rp, frame, sizeof frame) == OD_TXQ_OK);
+    od_txq_release(&r);
+}
+
 static void update_write_after(uint32_t ms, u16 len, uint8_t reply_op, uint8_t result)
 {
     rf_packet_att_write_t packet = {.l2capLen = 3 + len, .opcode = 0x12};
@@ -231,6 +244,27 @@ static void silent_hosts(void)
     next_host();
     command_after(LIMIT_MS, OD_FRAME_DISCOVERY);
     CHECK(closes == 1);
+
+    CASE("the same when a reply has to go out before it");
+    next_host();
+    pass_after(LIMIT_MS - 1);
+    reply_that_waits();
+    command_after(1, OD_FRAME_ACCEPTED);
+    CHECK(!closes);
+    status = BLE_SUCCESS;
+    pass_after(1000);
+    check_closes_in(LIMIT_MS);
+
+    CASE("a reply that never goes out keeps the link for two seconds, with or without a command");
+    for (unsigned i = 0; i < 2; ++i) {
+        next_host();
+        pass_after(LIMIT_MS - 1);
+        reply_that_waits();
+        if (i) command_after(1, OD_FRAME_ACCEPTED);
+        else pass_after(1);
+        check_closes_in(2000);
+        status = BLE_SUCCESS;
+    }
 
     CASE("the time of a redraw does not count, however long it takes");
     next_host();
