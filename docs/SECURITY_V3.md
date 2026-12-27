@@ -1209,14 +1209,13 @@ Rules:
 |---|---|---|
 | UNCLAIMED, normal mode | open, as today (the § 10.4 rules apply) | not offered: there is no K_lan |
 | Active claim reservation | Block competing mutations | Block competing mutations |
-| CLAIMED | gated exactly like a BLE connection without a session: the plaintext set (minus SEC_*) is answered, and every gated command gets FE `[00][cmd][FE]` | PSK = K_lan (§ 2.2) instead of v1's `CMAC(K, "opendisplay-tls-psk")`. A TLS connection is "C/s" for gating (as today, `od_dispatch.c` origin check). CONFIG_READ over TLS is truthful (it returns K_dev) |
+| CLAIMED | closed: the display listens on one port only | on the next port up (2447). PSK = K_lan (§ 2.2) instead of v1's `CMAC(K, "opendisplay-tls-psk")`. A TLS connection is "C/s" for gating (as today, `od_dispatch.c` origin check). CONFIG_READ over TLS is truthful (it returns K_dev) |
 | LOCKED | WiFi is not started | — |
 
 - BLE claim, SEC_AUTH and SEC_KEY from any LAN origin get WRONG_TRANSPORT. Sessions, claims and
   rotation are BLE-only.
-- The TLS ciphersuite should be an (EC)DHE-PSK suite for forward secrecy. That is not verified on
-  the ESP32 build (§ 19).
-- The LAN transport is unverified on hardware.
+- The TLS ciphersuite is ECDHE-PSK-AES128-CBC-SHA256, for forward secrecy. It is verified on a
+  claimed ESP32-S3 display. The plaintext port is unverified on hardware.
 
 
 ## 13. Client flows

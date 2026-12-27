@@ -1270,8 +1270,9 @@ void panel()
         CHECK(fake_esp32_pin_level(socket.power_pin) == 0 && fake_esp32_pin_level(socket.cs_pin) == 0);
     }
     silent_socket = true;
-    CHECK(!displayRailAcquire());
-    CHECK(fake_esp32_pin_level(socket.power_pin) == 0 && fake_esp32_pin_level(socket.cs_pin) == 0);
+    CHECK(displayRailAcquire());
+    CHECK(fake_esp32_pin_level(socket.power_pin) == 1 && fake_esp32_pin_level(socket.cs_pin) == 1);
+    displayRailRelease(true);
     fake_esp32_input_level = 1;
     CHECK(displayRailAcquire());
     CHECK(cmd0s == 6 && fake_esp32_pin_level(socket.power_pin) == 0);
@@ -1358,13 +1359,14 @@ void panel()
     fake_esp32_input_level = 0;
     od_sd_esp_poll(3000);
     od_sd_esp_poll(4000);
+    // A card that answers wrongly is asked again before every picture.
     expected_idle_r1 = 0;
-    CHECK(!od_drive_app_panel_up(&globalConfig.displays[0]));
-    CHECK(cmd0s == 4 && panel_sessions == 2);
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s == 4 && panel_sessions == 3);
     CHECK(fake_esp32_pin_level(sd.cs_pin) == 1);
     expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
     CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
-    CHECK(cmd0s == 6 && panel_sessions == 3);
+    CHECK(cmd0s == 6 && panel_sessions == 4);
 
     setup(unswitched_sd);
     silent_socket = true;
@@ -1469,6 +1471,19 @@ void panel_with_card()
         now_ms = pwrmgmOffDeadlineMs;
         epdSessionTick();
         CHECK(pwrmgmState == kOff && socket_is(false));
+
+        // A card that does not answer keeps its supply as well and does not stop the picture. It is
+        // asked again before the next one.
+        silent_socket = true;
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 10 && socket_is(true));
+        displayRailRelease(true);
+        silent_socket = false;
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 12 && socket_is(true));
+        displayRailRelease(true);
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 12 && socket_is(true));
     }
 
     // Without a detect pin, a socket that stays silent is an empty one.

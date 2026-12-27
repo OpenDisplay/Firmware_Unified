@@ -2921,11 +2921,13 @@ foreach(header IN ITEMS mdns esp_wifi esp_netif esp_event lwip/sockets mbedtls/s
         mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform esp_rtc_time)
     file(WRITE ${OD_ESP32_WIFI_FAKE}/${header}.h "")
 endforeach()
-add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c)
+add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c
+    ../../targets/esp32-idf/hal/od_hal_radio.cpp ../../targets/esp32-idf/src/session_guard.cpp)
 target_include_directories(od_esp32_wifi_test PRIVATE ${OD_ESP32_WIFI_FAKE}
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
     ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_HAS_WIFI=1)
+# What the board files set. A file that does not read wifi_service.h must fail here as in the firmware.
+target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_ENABLE_WIFI)
 add_test(NAME esp32_wifi COMMAND od_esp32_wifi_test)
 
 add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
@@ -3042,7 +3044,8 @@ target_include_directories(od_esp32_main_loop_test PRIVATE
 target_compile_definitions(od_esp32_main_loop_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
-    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1)
+    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1
+    OPENDISPLAY_ENABLE_WIFI)
 set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
