@@ -48,6 +48,7 @@ static bool s_adv_settling;
 static uint8_t s_drive_write_error;
 static unsigned s_refresh_faults;
 static uint8_t s_start_error;
+static unsigned s_link_stamps;
 
 #ifdef CONFIG_OD_CARRIER_NOR
 /* A failed display must ask the loop to end the carrier flash session; a clean one powers the
@@ -200,6 +201,7 @@ bool od_watchdog_app_safe_mode(void) { return false; }
 void opendisplay_touch_resume_after_refresh(void) { ++s_touch_resumes; }
 float opendisplay_ble_get_chip_temperature(void) { return 20.0f; }
 bool opendisplay_ble_advertising_settling(void) { return s_adv_settling; }
+void opendisplay_ble_stamp_activity(void) { CHECK(!s_powered); ++s_link_stamps; }
 uint32_t od_hal_uptime_ms(void) { return s_now_ms; }
 void od_msleep(int32_t ms) { s_now_ms += (uint32_t)ms; }
 k_tid_t k_current_get(void) { return NULL; }
@@ -259,11 +261,13 @@ static void draw_slot(enum fault_point fault)
     s_cs_frames = 0u;
     s_touch_resumes = 0u;
     s_gpio_writes = 0u;
+    s_link_stamps = 0u;
     od_test_nrfx_reset();
     CARRIER_ABORT_RESET();
     CHECK(od_display_from_slot_arm(SLOT));
     opendisplay_display_service();
     CHECK_CARRIER_ABORT_IF(fault != NO_FAULT);
+    CHECK(s_link_stamps == 1u);   /* the time a redraw took is not the host's silence */
     CHECK(!s_powered && !s_flash_awake && !s_cs_asserted && !od_display_active());
     CHECK(!opendisplay_display_config_busy());
     CHECK(s_phase == OD_WDT_PHASE_IDLE_OFF);
