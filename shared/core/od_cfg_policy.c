@@ -239,6 +239,7 @@ static bool scan_blob(uint8_t *blob, uint32_t len, struct scan *sc, enum scan_mo
 
 static bool crc_ok(const uint8_t *blob, uint32_t len)
 {
+    if (len < OD_CFG_TLV_CRC_LEN) return false;
     const uint16_t stored = (uint16_t)((uint16_t)blob[len - 2u] | ((uint16_t)blob[len - 1u] << 8));
 
     return od_config_tlv_crc16(od_span_make(blob, len - 2u)) == stored;

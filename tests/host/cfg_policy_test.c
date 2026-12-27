@@ -529,6 +529,14 @@ static void test_branches(void)
         CHECK(s27[19] == OD_SECURITY_FLAG_RESET_PIN_ENABLED && s27[20] == 3u);
     }
 
+    CASE("scrub: a valid storage record too short for the inner CRC is dropped whole");
+    for (n = 0u; n < OD_CFG_TLV_CRC_LEN; ++n) {
+        reset_all();
+        store_blob(b, n);
+        CHECK(od_cfg_policy_scrub());
+        CHECK(!g_rec_present);
+    }
+
     CASE("scrub: an unwalkable record is dropped whole");
     reset_all();
     n = pkt26(pk, 0x55u);
