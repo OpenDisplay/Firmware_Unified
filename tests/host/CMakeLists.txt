@@ -1545,7 +1545,8 @@ add_executable(od_sec2_slideshow_test sec2_test.c od_log_test_stub.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES}
     session_fake.c sec2_client.c sec2_client_dispatch.c aes128.c)
 target_include_directories(od_sec2_slideshow_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
-target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1)
+target_compile_definitions(od_sec2_slideshow_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1
+    OD_PURGE_REWRITES_STORAGE=1)
 target_link_options(od_sec2_slideshow_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_slideshow_test od_shared_slideshow_fixture OpenSSL::Crypto)
 add_test(NAME sec2_slideshow COMMAND od_sec2_slideshow_test)

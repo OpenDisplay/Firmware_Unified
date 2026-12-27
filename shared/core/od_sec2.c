@@ -558,11 +558,22 @@ bool od_sec2_owner_pending(void)
     return s.owner_transaction != 0;
 }
 
+/* A purge that holds live records only in RAM must finish before a new
+ * owner can be acknowledged. The flag also covers an unsaved tombstone. */
+static bool purge_blocks_claim(void)
+{
+#if OD_PURGE_REWRITES_STORAGE
+    return (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u;
+#else
+    return false;
+#endif
+}
+
 bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
                          uint8_t out[OD_SEC2_OS2K_LEN])
 {
     if (!transaction || od_sec2_owner_pending() || !writer_idle() || s.state != OD_SEC2_UNCLAIMED ||
-        s.os2s.key_gen == UINT16_MAX) {
+        s.os2s.key_gen == UINT16_MAX || purge_blocks_claim()) {
         return false;
     }
     struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = s.os2s.key_gen + 1u };
@@ -684,9 +695,12 @@ bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
     if (od_sec2_owner_pending() || (s.boot_uncertain && !s.history_known) || s.repair_state ||
         !writer_idle()) return false;
+    const bool pending = purge_blocks_claim();
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
-    return write_os2s();
+    if (write_os2s()) return true;
+    if (pending) s.os2s.flags |= OD_SEC2_OS2S_PURGE;
+    return false;
 }
 
 bool od_sec2_key_is(const uint8_t key[16])
@@ -1018,7 +1032,7 @@ uint16_t od_sec2_owner_generation(void)
 
 od_mut_span_t od_sec2_claim_buffer(void)
 {
-    if (s.live || s.pstep != P_NONE) return od_mut_span_make(NULL, 0);
+    if (s.live || s.pstep != P_NONE || purge_blocks_claim()) return od_mut_span_make(NULL, 0);
     return od_mut_span_make(s.buf, sizeof s.buf);
 }
 

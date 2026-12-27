@@ -289,6 +289,8 @@ extern "C" bool od_claim_app_storage_purge(void)
             }
         }
         od_hal_nvs_esp_cache_drop();
+        /* securityBoot() must reload whatever survived a partial restore. */
+        if (!ok) configChangedBySecurityPolicy();
     }
     for (i = 0u; i < n; ++i) {
         if (list[i].data != NULL) {

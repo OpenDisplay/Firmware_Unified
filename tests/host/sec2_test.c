@@ -819,6 +819,21 @@ static void expect_retained_boot(void)
 #endif
 }
 
+static void release_owner(uint16_t generation)
+{
+    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
+    setup(false);
+    legacy_config(false, 1);
+    g_app_sec = NULL;
+    put_os2k(OD_SEC2_ORIGIN_CLAIMED, generation, MASTER);
+    put_os2s(generation);
+    od_security_boot(NULL, true, false, NULL);
+    CHECK(sec2c_auth(&C, &BLE) == 0);
+    CHECK(od_cfg_policy_scrub());
+    CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+}
+
 static void test_reclaim_purge(void)
 {
     const uint16_t generations[] = {41, UINT16_MAX - 2, UINT16_MAX};
@@ -826,22 +841,57 @@ static void test_reclaim_purge(void)
     uint8_t next[16];
     memcpy(next, MASTER, sizeof next);
     next[0] ^= 1;
+#if OD_PURGE_REWRITES_STORAGE
+    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    const uint8_t start[16] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_START, 0x80, 1};
+    CASE("erase-and-restore purge must finish before reclaim");
+    for (unsigned i = 0; i < sizeof generations / sizeof generations[0]; ++i) {
+        for (unsigned cut = 0; cut < 5; ++cut) {
+            struct od_security_boot_report report;
+            struct od_sec2_records records;
+            release_owner(generations[i]);
+            CHECK(send(&BLE, status, sizeof status) == 1 && f0[18] == OD_BLE_CLAIM_REASON_BUSY);
+            CHECK(send(&BLE, start, sizeof start) == 1 && f0[4] == OD_BLE_CLAIM_REASON_BUSY);
+            CHECK(!od_sec2_owner_begin(42, next, records.key));
+            purge_calls = 0;
+            if (cut == 4) {
+                /* Upgrade with a new owner already published before the purge. */
+                put_os2k(OD_SEC2_ORIGIN_CLAIMED, (uint16_t)(generations[i] + 2), next);
+            } else {
+                purge_fails = true;
+                od_security_boot(NULL, true, false, &report);
+                CHECK(purge_calls == 1 && !report.purged && !od_sec2_owner_begin(42, next, records.key));
+                purge_fails = false;
+                g_secret_fail_after = 0;
+                od_security_boot(NULL, true, false, &report);
+                CHECK(purge_calls == 2 && !od_sec2_owner_begin(42, next, records.key));
+                g_secret_fail_after = -1;
+
+                /* After erase, either record may be restored first. */
+                if (!(cut & 1)) config_length = 0;
+                if (!(cut & 2)) g_secret[OD_HAL_SECRET_STATE].present = false;
+                od_security_boot(NULL, config_length != 0, false, &report);
+                CHECK(report.purged == !!(cut & 2));
+                CHECK(od_sec2_owner_begin(42, next, records.key));
+                CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, records.key, sizeof records.key));
+                CHECK(od_sec2_owner_read(&records));
+                CHECK(od_sec2_owner_settle(42, &records, NULL, false).durable);
+                purge_calls = 0;
+            }
+            od_security_boot(NULL, config_length != 0, false, &report);
+            CHECK(!purge_calls && !report.purged && od_sec2_key_is(next));
+            sec2c_init(&C, next, UID);
+            CHECK(sec2c_auth(&C, &BLE) == 0);
+        }
+    }
+#else
     CASE("a completed release still purges after a new owner claims before reboot");
     for (unsigned i = 0; i < sizeof generations / sizeof generations[0]; ++i) {
         for (unsigned repaired = 0; repaired < 2; ++repaired) {
             struct od_security_boot_report report;
             struct od_sec2_records records;
             struct od_sec2_state_rec state;
-            setup(false);
-            legacy_config(false, 1);
-            g_app_sec = NULL;
-            put_os2k(OD_SEC2_ORIGIN_CLAIMED, generations[i], MASTER);
-            put_os2s(generations[i]);
-            od_security_boot(NULL, true, false, NULL);
-            CHECK(sec2c_auth(&C, &BLE) == 0);
-            CHECK(od_cfg_policy_scrub());
-            CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
-            CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
+            release_owner(generations[i]);
             CHECK(od_sec2_owner_begin(42, next, records.key));
             CHECK(od_hal_secret_write(OD_HAL_SECRET_KEY, records.key, sizeof records.key));
             CHECK(od_sec2_owner_read(&records));
@@ -861,6 +911,7 @@ static void test_reclaim_purge(void)
             CHECK(od_sec2_key_is(next) && sec2c_auth(&C, &BLE) == 0);
         }
     }
+#endif
 
     CASE("pending purge allows wrap and favors a surviving owner after interruption");
     for (unsigned unclaim = 0; unclaim < 2; ++unclaim) {
@@ -890,7 +941,11 @@ static void test_reclaim_purge(void)
                   (state.flags & OD_SEC2_OS2S_PURGE));
             g_secret_fail_after = cut ? 0 : -1;
             od_security_boot(NULL, true, false, &report);
+#if OD_PURGE_REWRITES_STORAGE
+            CHECK(report.purged == (!cut && unclaim) && purge_calls == (!cut && unclaim));
+#else
             CHECK(report.purged == !cut && purge_calls == !cut);
+#endif
             if (cut) {
                 CHECK(od_sec2_key_is(MASTER));
                 g_secret_fail_after = -1;
