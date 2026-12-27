@@ -139,6 +139,9 @@ bool od_claim_mode_active(void);
  * e-paper refresh per quick boot. */
 bool od_claim_mode_defer_boot_screen(void);
 
+/* Time to the next boot-history write or retry, UINT32_MAX if none is due. */
+uint32_t od_claim_mode_next_delay_ms(void);
+
 /* Advance the boot count once per loop pass. */
 void od_claim_mode_tick(void);
 

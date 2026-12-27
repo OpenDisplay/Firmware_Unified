@@ -89,6 +89,7 @@ static unsigned g_erase_fail_buttons;
 static unsigned g_image_failures, g_config_failures, g_config_write_failures;
 static unsigned g_image_calls, g_config_erase_calls, g_warning_draws;
 static int g_marker_writes_before_fail = -1;
+static bool g_fail_state_read;
 static unsigned g_os2s_writes;
 static unsigned g_os2b_writes;     /* OS2B writes and erases */
 
@@ -158,6 +159,10 @@ void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
+    if (id == OD_HAL_SECRET_STATE && g_fail_state_read) {
+        g_fail_state_read = false;
+        return false;
+    }
     if (!g_st.sec[id].present || g_st.sec[id].len != len) { return false; }
     memcpy(buf, g_st.sec[id].data, len);
     return true;
@@ -801,6 +806,36 @@ static void test_five_cycles(void)
     CHECK(g_rep.pattern == OD_PATTERN_NONE && g_rep.state == OD_SEC2_CLAIMED);
     boot(OD_HAL_RESET_POWER_ON);
     CHECK(g_rep.pattern == OD_PATTERN_COUNTING && g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("a late first tick clears inherited history even after a refused write");
+    for (unsigned late = 0; late < 3u; ++late) {
+        wipe_device();
+        provision(true, true, 0u, 0xFFu);
+        for (i = 0; i < 3u; ++i) { cycle(3000u); }
+        g_fail_state_read = late == 2u;
+        boot(OD_HAL_RESET_POWER_ON);
+        CHECK(g_rep.short_boots == (late == 2u ? 0u : 3u));
+        CHECK(od_claim_mode_next_delay_ms() == OD_CM_T_ARM_MS - g_now);
+        if (!late) {
+            run_until(3000u);
+            CHECK(od_claim_mode_next_delay_ms() == OD_CM_T_CLEAR_MS - g_now);
+        }
+        g_now = late ? 30000u : OD_CM_T_CLEAR_MS;
+        CHECK(od_claim_mode_next_delay_ms() == 0u);
+        g_dead = true;
+        od_claim_mode_tick();
+        CHECK(short_boots() == (late ? 3u : 4u));
+        g_dead = false;
+        uint32_t retry = od_claim_mode_next_delay_ms();
+        CHECK(retry > 0u && retry < OD_CM_T_CLEAR_MS);
+        g_now += retry;
+        od_claim_mode_tick();
+        CHECK(short_boots() == 0u && od_claim_mode_next_delay_ms() == UINT32_MAX);
+        cycle(3000u);
+        boot(OD_HAL_RESET_POWER_ON);
+        CHECK(g_rep.pattern == OD_PATTERN_COUNTING && g_rep.state == OD_SEC2_CLAIMED);
+        CHECK(g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present);
+    }
 
     CASE("a brown-out or watchdog in the middle restarts the pattern");
     wipe_device();

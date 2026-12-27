@@ -243,15 +243,23 @@ bool od_claim_mode_defer_boot_screen(void)
     return c.k != 0u && (c.arm_due || c.armed);
 }
 
+uint32_t od_claim_mode_next_delay_ms(void)
+{
+    if (!c.arm_due && !c.armed) return UINT32_MAX;
+    const uint32_t due = c.arm_due ? OD_CM_T_ARM_MS : c.clear_at;
+    const uint32_t t = now_ms();
+    return before(t, due) ? due - t : 0u;
+}
+
 void od_claim_mode_tick_count(void)
 {
     const uint32_t t = now_ms();
 
     if (c.arm_due && !before(t, OD_CM_T_ARM_MS)) {
         c.arm_due = false;
+        c.armed = true;   /* Even a late first tick owes a clear of any inherited history. */
         if (before(t, OD_CM_T_CLEAR_MS)) {
             c.stored = count_put((uint8_t)(c.k < 0xFEu ? c.k + 1u : 0xFFu));
-            c.armed = true;
             od_claim_app_signal(OD_CLAIM_SIG_PATTERN_COUNT, (uint8_t)(c.k + 1u));
         }
     }

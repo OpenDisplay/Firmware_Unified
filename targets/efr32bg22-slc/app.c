@@ -35,6 +35,7 @@
 #include "opendisplay_display.h"
 #include "od_app_deadline.h"
 #include "od_ble_claim_runtime.h"
+#include "od_claim_mode.h"
 #include "od_bg22_secret.h"
 #include "od_hal_time.h"
 #include "opendisplay_ble.h"
@@ -77,6 +78,10 @@ void app_process_action(void)
      * timer brings it back for the deadline. Any peer can start a claim, so spinning here would
      * keep an unclaimed coin cell device in EM0 on demand. */
     uint32_t wait = od_bc_runtime_wait_ms();
+    const uint32_t history = od_claim_mode_next_delay_ms();
+    if (history < wait) {
+      wait = history;
+    }
     if (retry < wait) {
       wait = retry;
     }
@@ -96,15 +101,20 @@ void app_process_action(void)
   opendisplay_display_service();
   (void)od_action_service(od_hal_uptime_ms());
   (void)sl_sleeptimer_stop_timer(&s_work_timer);
+  const uint32_t max_delay = sl_sleeptimer_get_max_ms32_conversion();
   uint32_t delay = od_app_sleep_delay(od_hal_uptime_ms(),
                                           opendisplay_display_slot_pending() &&
                                               !opendisplay_display_spi_raw_is_open(),
-                                          sl_sleeptimer_get_max_ms32_conversion());
+                                          max_delay);
 #if OD_CAP_BLE_CLAIM
   if (retry < delay) {
     delay = retry;
   }
 #endif
+  const uint32_t history = od_claim_mode_next_delay_ms();
+  if (history < delay) {
+    delay = history < max_delay ? history : max_delay;
+  }
   if (delay != OD_ACTION_IDLE &&
       (delay == 0u || sl_sleeptimer_start_timer_ms(&s_work_timer, delay, work_timer_expired,
                                                   NULL, 0u, 0u) != SL_STATUS_OK)) {

@@ -209,4 +209,30 @@ static void test_claim_service(void)
     CHECK(!reservation && !update_held && !code_count && !puts_count && g_sent_n == 1);
     CHECK(budget->count == 1 && budget->history[0].outcome == OD_BC_FAILED);
     CHECK(od_config_store_save(scratch, sizeof scratch, UID, sizeof UID) == OD_CONFIG_STORE_OK);
+
+    CASE("power loss while waiting for SUBMIT after ten seconds breaks the reset pattern");
+    select_device(0);
+    config_length = 0;
+    struct od_security_boot_report report;
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    for (unsigned i = 0; i < 4; ++i) {
+        g_now_ms = 0;
+        od_security_boot(NULL, false, false, &report);
+        CHECK(report.short_boots == i);
+        g_now_ms = OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+    }
+    request(v->start);
+    storage_time += 180000 - v->remaining_ms;
+    pump_claim(4);
+    expect_value(v->ready);
+    uint32_t wait = od_claim_mode_next_delay_ms();
+    CHECK(wait == OD_CM_T_CLEAR_MS - OD_CM_T_ARM_MS && wait < od_bc_runtime_wait_ms());
+    g_now_ms += wait;
+    storage_time += wait;
+    od_claim_mode_tick();
+    CHECK(reservation && od_bc_runtime_wait_ms() > 0u);
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.pattern == OD_PATTERN_NONE && !report.short_boots);
 }
