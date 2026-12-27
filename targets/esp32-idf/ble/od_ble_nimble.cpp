@@ -11,6 +11,7 @@
 #include "od_health_app.h"
 #include "../src/od_smp.h"
 #include "od_ble.h"
+#include "../src/od_ble_presence.h"
 
 #include <string.h>
 
@@ -446,29 +447,12 @@ static int od_gap_event(struct ble_gap_event *event, void *arg)
             }
             od_ble_evt_connect(event->connect.conn_handle);
         } else {
-            /* A NON-ZERO STATUS DOES NOT MEAN "NO LINK". This branch used to assume it did --
-             * skip the hook, resume advertising -- and that assumption cost every first
-             * connection after a wake.
-             *
-             * OBSERVED ON HARDWARE 2026-08-05: NimBLE delivers CONNECT with status 26,
-             * BLE_HS_EENCRYPT_KEY_SZ ("invalid encryption key size"), for a link that IS
-             * established. The proof is in the same log: the very next call to
-             * ble_gap_adv_start() returns BLE_HS_ENOMEM because the single connection slot is
-             * IN USE (CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1), and the link then completes an MTU
-             * exchange, carries a GATT write and produces a real DISCONNECT event. The
-             * application, never having been told, dropped that write as non-owner -- so the
-             * client saw a GATT server it could not use and gave up after ~8 s.
-             *
-             * ASK THE STACK INSTEAD OF INFERRING. ble_gap_conn_find() is authoritative: if a
-             * descriptor exists, the link is real and must be adopted exactly as a status-0
-             * connect would be. Only when it does not exist is this genuinely a failed attempt
-             * with nothing to own, which is the case the advertise-resume was written for. */
             struct ble_gap_conn_desc desc;
             const bool link_exists =
                 (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0);
             ESP_LOGW(TAG, "[instr] GAP CONNECT status=%d link_exists=%d",
                      event->connect.status, (int)link_exists);
-            if (link_exists) {
+            if (od_ble_adopt_failed_connect(event->connect.status, BLE_HS_EAGAIN, link_exists)) {
                 od_ble_note_adv_ended();   /* the link consumed it -- see the status-0 case */
                 if (s_conn_count < 0xFF) {
                     __atomic_fetch_add(&s_conn_count, (uint8_t)1, __ATOMIC_RELEASE);
@@ -803,6 +787,26 @@ static void od_on_reset(int reason)
     ESP_LOGW(TAG, "NimBLE host reset, reason %d", reason);
 }
 
+// Only the host task may synthesize a departure. Re-read the current table
+// and stack together here: a queued request may outlive its numeric handle.
+static struct ble_npl_event s_reconcile;
+
+static void reconcile_links(struct ble_npl_event *)
+{
+    for (unsigned i = 0; i < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; ++i) {
+        const uint16_t handle = od_ble_instance_handle(i);
+        const bool published = handle != OD_BLE_CONN_NONE;
+        const int rc = published ? ble_gap_conn_find(handle, nullptr) : 0;
+        if (!od_ble_stale_instance(published, rc, BLE_HS_ENOTCONN)) continue;
+        ESP_LOGW(TAG, "retiring stale BLE handle %u: stack_find=%d", (unsigned)handle, rc);
+        od_smp_link_lost();
+        if (od_ble_connected_count() > 0) {
+            __atomic_fetch_sub(&s_conn_count, (uint8_t)1, __ATOMIC_RELEASE);
+        }
+        od_ble_evt_disconnect(handle, BLE_HS_ENOTCONN);
+    }
+}
+
 static void od_host_task(void *param)
 {
     (void)param;
@@ -890,6 +894,7 @@ bool od_ble_init(const char *device_name)
      * od_adv_stack_reset(), which preserves application intent precisely so a later init
      * resumes advertising without the caller asking again. Re-initialising here would discard
      * the intent the deinit just took care to keep. */
+    ble_npl_event_init(&s_reconcile, reconcile_links, nullptr);
     nimble_port_freertos_init(od_host_task);
     s_inited = true;
 
@@ -1005,6 +1010,9 @@ bool od_ble_disconnect(uint16_t conn_handle)
         return false;
     }
     const int rc = ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    if (rc == BLE_HS_ENOTCONN) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_reconcile);
+    }
     /* "Already gone" is success, matching NimBLE-Arduino's NimBLEServer::disconnect(): a
      * client that left between the caller's decision and this call is a benign race, not a
      * failure to ask. Anything else is a genuine failure and the caller logs it. */
@@ -1237,6 +1245,7 @@ bool od_ble_deinit(void)
         ESP_LOGE(TAG, "nimble_port_stop() failed -- BLE left UP, state unchanged");
         return false;
     }
+    ble_npl_event_deinit(&s_reconcile);
     nimble_port_deinit();
     /* Drop the retained characteristic value. The wrapper got this for free -- deinit
      * destroyed the NimBLECharacteristic and a later init built a fresh one with an empty

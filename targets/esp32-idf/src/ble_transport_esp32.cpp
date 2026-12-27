@@ -169,6 +169,12 @@ static const char* phyName(uint8_t phy) {
 // NimBLEServerCallbacks / NimBLECharacteristicCallbacks methods. Same contract,
 // same task, same restrictions.
 
+uint16_t od_ble_instance_handle(unsigned slot) {
+    if (slot >= OD_BLE_MAX_INSTANCES) return OD_BLE_CONN_NONE;
+    const uint32_t word = __atomic_load_n(&s_instances[slot].word, __ATOMIC_ACQUIRE);
+    return word ? linkUnpackWord(word).handle : OD_BLE_CONN_NONE;
+}
+
 void od_ble_evt_connect(uint16_t conn_handle) {
     // ORDER IS NORMATIVE (R2): allocate the epoch, publish the table entry,
     // THEN attempt the claim -- so a successful claim never names an instance

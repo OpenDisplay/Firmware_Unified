@@ -214,6 +214,9 @@ bool od_ble_get_identity_addr(uint8_t addr_out[6], uint8_t *addr_type_out);
 /* A central attached. `conn_handle` is live from this point until od_ble_evt_disconnect. */
 void od_ble_evt_connect(uint16_t conn_handle);
 
+/* Published handle at this slot, or OD_BLE_CONN_NONE. Host task only. */
+uint16_t od_ble_instance_handle(unsigned slot);
+
 /* A central detached. `reason` is NimBLE's, at FULL WIDTH and unmodified -- it spans two
  * ranges, HCI reasons wrapped as BLE_HS_ERR_HCI_BASE + code (0x200 + code) and host-layer
  * BLE_HS_E* codes in 1..31, so it does not fit a uint8_t. Truncating aliases them onto each
