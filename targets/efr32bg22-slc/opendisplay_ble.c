@@ -2360,9 +2360,6 @@ void opendisplay_ble_process(void)
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();
   }
-  if (!s_claim_reservation && !s_pending_dfu && !s_pending_deep_sleep) {
-    od_claim_mode_tick();
-  }
   if (!s_claim_reservation && s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;
     opendisplay_display_boot_request();

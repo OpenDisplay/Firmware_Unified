@@ -142,6 +142,13 @@ class TestGenerated(unittest.TestCase):
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
 
+    def test_ep42yr_polls_busy(self):
+        """Fixed 35 s waits would take longer than a BLE claim may."""
+        display = next(d for d in Fixture.load().out["displays"] if d["id"] == "ep42yr-400x300")
+        for cls, drive in display["drive"].items():
+            panel = next(p for p in drive["packets"] if p["id"] == 0xB1)
+            self.assertTrue(bytes.fromhex(panel["body_hex"])[1] & 0x01, cls)
+
     def test_bg22_display_offers(self):
         offers = {b["id"]: b["displays_3x"] for b in Fixture.load().out["boards"]}
         for bid in ("m3-pro-silabs", "m3-core-silabs"):
@@ -588,7 +595,7 @@ class TestDisplaySize(unittest.TestCase):
     # whose area is 27.0 x 27.0 mm.
     INCHES = {"ssd1619-016-bwr": 1.5, "inkplate-10-1200x825": 9.7, "inkplate-5v2-1280x720": 5.2}
     # Has to equal the profile that was tested on glass, which has no size.
-    NO_SIZE = {"solum-r23-01-bwy-168x384", "solum-el116h3bra-bwr-960x640"}
+    NO_SIZE = {"solum-r23-01-bwy-168x384", "solum-el029f3wra-bwr-168x384", "solum-el116h3bra-bwr-960x640"}
 
     def test_active_area_matches_the_name(self):
         """Hosts show the diagonal of the active area in inches, with one decimal."""

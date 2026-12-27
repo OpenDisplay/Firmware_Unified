@@ -4,7 +4,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <zephyr/kernel.h>
+#include "od_hal_nvs.h"
+#include "od_hal_secret.h"
+#include "od_factory_reset.h"
+#include "od_config_store.h"
+#include "opendisplay_protocol.h"
 #include <zephyr/storage/flash_map.h>
 
 #include "opendisplay_config_storage.h"
@@ -67,11 +71,12 @@ static bool factory_embed_present(const factory_flash_cfg_t *fc)
 bool tryProvisionFactoryEmbed(void)
 {
 #ifdef FACTORY_HAS_EMBED
-  if (!factory_embed_present(&g_factory_embed)) {
+  uint32_t len;
+  if (!factory_embed_present(&g_factory_embed) || od_hal_nvs_size(&len) != OD_HAL_NVS_ENOENT) {
     return false;
   }
 
-  od_log_info("No valid stored config; provisioning from factory embed...");
+  od_log_info("No stored config; provisioning from factory embed...");
   if (saveConfig((uint8_t *)(void *)g_factory_embed.data, g_factory_embed.len)) {
     od_log_info("Factory config saved to settings");
     return true;
@@ -80,6 +85,37 @@ bool tryProvisionFactoryEmbed(void)
   od_log_error("Factory embed present but saveConfig failed");
 #endif
   return false;
+}
+
+#ifdef PM_MCUBOOT_SECONDARY_ID
+static bool retire_slot(const struct flash_area *fa)
+{
+  if (flash_area_erase(fa, 0, FACTORY_SLOT_BYTES) == 0) {
+    return true;
+  }
+  /* Clearing the magic's bits needs no erase and is enough to retire the record. */
+  const uint32_t retired = 0u;
+  od_log_error("Factory slot record erase failed");
+  return flash_area_write(fa, 0, &retired, sizeof(retired)) == 0;
+}
+#endif
+
+bool retireFactorySlot(void)
+{
+#ifdef PM_MCUBOOT_SECONDARY_ID
+  const struct flash_area *fa;
+  uint32_t magic;
+
+  if (flash_area_open(PM_MCUBOOT_SECONDARY_ID, &fa) != 0) {
+    return false;
+  }
+  bool ok = flash_area_read(fa, 0, &magic, sizeof(magic)) == 0 &&
+            (magic != FACTORY_CFG_MAGIC || retire_slot(fa));
+  flash_area_close(fa);
+  return ok;
+#else
+  return true;
+#endif
 }
 
 bool tryProvisionFactorySlot(void)
@@ -100,28 +136,34 @@ bool tryProvisionFactorySlot(void)
     return false;
   }
 
+  uint8_t marker[OD_FR_OS2R_LEN];
+  if (od_hal_secret_lookup(OD_HAL_SECRET_MARKER, marker, sizeof(marker)) != OD_SECRET_MISSING) {
+    goto cleanup;
+  }
+
   uint32_t cap = 0u;
   /* Read to where the stored record keeps its payload, so the save does not copy it. */
   uint8_t *packet = opendisplay_config_workspace(&cap) + FACTORY_SLOT_PAYLOAD_AT;
 
-  if (head.len < 4u || head.len > OD_CONFIG_MAX_SIZE || head.len + FACTORY_SLOT_PAYLOAD_AT > cap ||
-      flash_area_read(fa, sizeof(head), packet, head.len) != 0 ||
-      !factory_packet_valid(packet, head.len)) {
+  if (head.len < 4u || head.len > OD_CONFIG_MAX_SIZE || head.len + FACTORY_SLOT_PAYLOAD_AT > cap) {
+    od_log_error("Invalid factory slot length");
+  } else if (flash_area_read(fa, sizeof(head), packet, head.len) != 0) {
+    goto cleanup;
+  } else if (!factory_packet_valid(packet, head.len)) {
     od_log_error("Factory slot record is not a valid config packet");
   } else if (saveConfig(packet, head.len)) {
     od_log_info("Config imported from the factory slot record");
     saved = true;
   } else {
     od_log_error("Factory slot record present but saveConfig failed");
+    const uint8_t error = od_config_store_save_error();
+    if (error == OD_ERR_CONFIG_WRITE_FAILED || error == OD_ERR_CONFIG_WRITE_BUSY) {
+      goto cleanup;
+    }
   }
 
-  if (flash_area_erase(fa, 0, FACTORY_SLOT_BYTES) != 0) {
-    /* Clearing the magic's bits needs no erase and is enough to retire the record. */
-    const uint32_t retired = 0u;
-
-    od_log_error("Factory slot record erase failed");
-    (void)flash_area_write(fa, 0, &retired, sizeof(retired));
-  }
+  (void)retire_slot(fa);
+cleanup:
   flash_area_close(fa);
   return saved;
 #else
