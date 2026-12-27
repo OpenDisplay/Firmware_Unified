@@ -16,7 +16,6 @@ static uint64_t now = UINT32_MAX - 500u;
 static bool writable = true, supply_ok = true;
 static bool reserved, marked, stuck, aux, aux_input, restarts_counted, count_stuck;
 static unsigned writes, clocks, rail, key_reads;
-static uint16_t queued;
 static struct od_config cfg;
 static uint8_t record[256];
 static uint32_t size;
@@ -43,7 +42,6 @@ const char *od_boot_app_build_id(void) { return ""; }
 void od_tlsr_mac(uint8_t mac[6]) { memset(mac, 0, 6); }
 uint16_t od_tlsr_battery_mv(void) { return 3000; }
 float od_tlsr_chip_temperature_c(void) { return 25; }
-uint16_t od_txq_depth(void) { return queued; }
 const struct SecurityConfig *od_sec2_app_security(void) { return &cfg.security; }
 enum od_sec2_state od_sec2_state(void) { return OD_SEC2_CLAIMED; }
 bool od_sec2_k_dev(uint8_t out[16])
@@ -52,6 +50,7 @@ bool od_sec2_k_dev(uint8_t out[16])
     memset(out, 0x55, 16);
     return true;
 }
+uint16_t od_txq_depth(void) { return 0; }
 bool od_xfer_active(void) { return false; }
 void od_xfer_app_note_start_error(uint8_t err) { (void)err; CHECK(false); }
 void od_tlsr_hal_render_mark(bool on) { CHECK(marked != on); marked = on; }
@@ -305,7 +304,7 @@ int main(int argc, char **argv)
     cfg.security.flags = OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
     od_sec2_app_key_screen_changed();
     CHECK(service() >= 128 * 48 && key_reads == 1);
-    queued = 1;
+    restarts_counted = true;
     od_sec2_app_key_screen_changed();
     cfg.security.flags = 0;
     d->transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
@@ -313,7 +312,7 @@ int main(int argc, char **argv)
     od_tlsr_display_request_boot();
     CHECK(!service() && !od_tlsr_display_idle());
     od_xfer_app_abort(OD_XFER_ABORT_RESET);
-    queued = 0;
+    restarts_counted = false;
     CHECK(service() >= 128 * 48 && key_reads == 1);
     CHECK(od_tlsr_display_idle() && !service());
     return OD_CHECK_REPORT("tlsr_claim_panel");
