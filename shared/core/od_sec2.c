@@ -63,6 +63,9 @@ static struct {
     uint64_t owner_transaction;
     bool boot_uncertain, repair_state, repair_marker, legacy_pending;
     bool history_known;           /* boot_uncertain, yet safe to update OS2S */
+#if OD_PURGE_REWRITES_STORAGE
+    bool restart_due;             /* UNCLAIM in this boot: the next one purges */
+#endif
 
     /* the live session */
     bool       live;
@@ -341,6 +344,18 @@ static bool prepare_wrap(bool release)
     return true;
 }
 
+#if OD_PURGE_REWRITES_STORAGE
+/* Keep the floor at the current generation. History writes must retain PURGE
+ * even if OS2K erase lands but the driver reports failure. */
+static bool prepare_release(uint16_t floor)
+{
+    if (!writer_idle()) return false;
+    s.os2s.key_gen = floor;
+    s.os2s.flags |= OD_SEC2_OS2S_PURGE;
+    return write_os2s() && floor_confirmed(floor, OD_SEC2_OS2S_PURGE);
+}
+#endif
+
 /* A failed OS2K operation can have landed. Only a durable match permits
  * success or continued use of the old session. */
 static bool key_published(uint16_t gen, const uint8_t *next, bool *uncertain)
@@ -571,6 +586,10 @@ bool od_sec2_owner_refresh(const struct od_sec2_records *records,
         if (s.pending_key_cmd == OD_SEC2_KEY_ROTATE_CONFIRM &&
             result.state == OD_SEC2_CLAIMED && s.gen == s.pending_gen)
             redraw_rotated_key();
+#if OD_PURGE_REWRITES_STORAGE
+        if (s.pending_key_cmd == OD_SEC2_KEY_UNCLAIM && result.state == OD_SEC2_UNCLAIMED)
+            s.restart_due = true;
+#endif
         s.pending_key_cmd = 0;
         s.pending_gen = 0;
         s.repair_marker = result.state == OD_SEC2_CLAIMED;
@@ -592,6 +611,20 @@ bool od_sec2_owner_pending(void)
     return s.owner_transaction != 0;
 }
 
+#if OD_PURGE_REWRITES_STORAGE
+/* A purge that holds live records only in RAM must finish before a new
+ * owner can be acknowledged. The flag also covers an unsaved tombstone. */
+static bool purge_blocks_claim(void)
+{
+    return (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u;
+}
+
+bool od_sec2_restart_due(void)
+{
+    return s.restart_due;
+}
+#endif
+
 bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
                          uint8_t out[OD_SEC2_OS2K_LEN])
 {
@@ -599,6 +632,9 @@ bool od_sec2_owner_begin(uint64_t transaction, const uint8_t owner[16],
         s.os2s.key_gen == UINT16_MAX) {
         return false;
     }
+#if OD_PURGE_REWRITES_STORAGE
+    if (purge_blocks_claim()) return false;
+#endif
     struct od_sec2_key_rec key = { .origin = OD_SEC2_ORIGIN_CLAIMED, .gen = s.os2s.key_gen + 1u };
     memcpy(key.key, owner, sizeof key.key);
     od_sec2_os2k_encode(&key, out);
@@ -745,8 +781,18 @@ bool od_sec2_os2s_put(uint8_t flags, uint8_t short_boots)
 {
     if (od_sec2_owner_pending() || (s.boot_uncertain && !s.history_known) || s.repair_state ||
         !writer_idle()) return false;
+#if OD_PURGE_REWRITES_STORAGE
+    const bool pending = purge_blocks_claim();
+#endif
     s.os2s.flags = flags;
     s.os2s.short_boots = short_boots;
+#if OD_PURGE_REWRITES_STORAGE
+    if (pending) {
+        if (write_os2s()) return true;
+        s.os2s.flags |= OD_SEC2_OS2S_PURGE;
+        return false;
+    }
+#endif
     return write_os2s();
 }
 
@@ -1079,6 +1125,9 @@ uint16_t od_sec2_owner_generation(void)
 
 od_mut_span_t od_sec2_claim_buffer(void)
 {
+#if OD_PURGE_REWRITES_STORAGE
+    if (purge_blocks_claim()) return od_mut_span_make(NULL, 0);
+#endif
     if (s.live || s.pstep != P_NONE) return od_mut_span_make(NULL, 0);
     return od_mut_span_make(s.buf, sizeof s.buf);
 }
@@ -1414,6 +1463,9 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
     } else if (sub == OD_SEC2_KEY_UNCLAIM && body.n == 3u && body.p[1] == 0xA5u &&
                body.p[2] == 0x5Au) {
         if ((gen == 0 && !prepare_wrap(true)) ||
+#if OD_PURGE_REWRITES_STORAGE
+            (gen != 0 && !prepare_release(floor)) ||
+#endif
             !od_sec2_app_scrub() || (!od_hal_secret_erase(OD_HAL_SECRET_KEY) &&
                                      !key_published(gen, NULL, &uncertain))) {
             err = OD_SEC_ERR_STORAGE_ERROR;
@@ -1429,6 +1481,9 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
         if (after == UNCLAIMED) {
             /* 10.4a: the scrubbed secrets and the erased key leave the medium at the next boot */
             s.os2s.flags = (uint8_t)(s.os2s.flags | OD_SEC2_OS2S_PURGE);
+#if OD_PURGE_REWRITES_STORAGE
+            s.restart_due = true;
+#endif
         }
         if (gen != 0) (void)write_os2s();
         OD_SEC2_TRACE_PAUSE(after == ROTATED ? "rotate step 3 (OS2S key_gen written)"

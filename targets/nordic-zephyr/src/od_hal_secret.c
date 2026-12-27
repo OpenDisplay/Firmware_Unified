@@ -12,14 +12,9 @@
 #include <zephyr/settings/settings.h>
 
 #include "od_hal_nvs.h"
+#include "od_settings.h"
 
 static const char *const s_keys[4] = { "od/os2k", "od/os2s", "od/os2r", "od/os2b" };
-
-/* NCS 3.3.1 settings_priv.h. Serialize with deferred Bluetooth settings
- * writes while walking the same name/value pairs as settings_nvs_load.
- * Its settings_load_one fallback can delete pairs on a read error. */
-extern void settings_lock_take(void);
-extern void settings_lock_release(void);
 
 static enum od_secret_status lookup(struct nvs_fs *fs, const char *key, uint8_t *buf, uint16_t len)
 {

@@ -1068,6 +1068,7 @@ void opendisplay_display_service(void)
 
 #if OD_EPD_WITH_ASYNC
 #include "od_ble_claim_epd.h"
+#include "od_settings.h"
 #include "od_cmd_config.h"
 
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
@@ -1082,6 +1083,9 @@ const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *bus
 #if OD_CAP_STORE_DISPLAY
     *busy |= od_store_display_pending();
 #endif
+    if (!*busy && !opendisplay_ble_claim_reserved() && opendisplay_get_global_config()->display_count) {
+        *busy = !od_settings_claim_fits();
+    }
     *native = false;
     bufs->row = s_boot_row;
     bufs->row_len = sizeof s_boot_row;
