@@ -1228,7 +1228,7 @@ bool od_ble_service_advertising(bool start_allowed)
 bool od_ble_advertising_active(void)
 {
     /* The controller's belief, reconciled against the stack every pass. Loop-task only. */
-    return s_adv.active;
+    return s_adv.active && !s_adv.faulted;
 }
 
 void od_ble_set_preferred_mtu(uint16_t mtu)
