@@ -162,15 +162,15 @@ void usbPowerArmWake(bool arm)
 #elif OD_LIGHT_SLEEP
 
 #include "od_config.h"
+#include "od_hal_gpio.h"
 #include "od_hal_i2c.h"
 #include "od_hal_time.h"
 #include "od_log.h"
 
 extern struct od_config globalConfig;
 
-// Silergy SY6974B, the battery charger of the reTerminal E1003. Only read: a write would start its
-// watchdog, which then resets it.
-static constexpr uint8_t kCharger = 0x6B;
+// Silergy SY6974B, a battery charger. Only read: a write would start its watchdog, which then resets it.
+static constexpr uint8_t kChargerAddress = 0x6B;
 static constexpr uint8_t kRegBus = 0x0A;       // bit 7: there is a voltage on USB
 static constexpr uint8_t kBusGood = 0x80;
 static constexpr uint8_t kPartMask = 0x78;     // in the register after it
@@ -183,16 +183,31 @@ static bool s_polled;
 static bool s_known;
 static bool s_present;
 static uint8_t s_fails;
+static uint8_t s_pin;                          // set up as an input
 static uint32_t s_polledMs;
+
+static bool readUsbPin(bool *present)
+{
+    const struct PowerOption &power = globalConfig.power_option;
+    const uint8_t pin = power.usb_power_pin;
+    if (pin == 0u || pin == 0xFFu) return false;
+    if (s_pin != pin) od_hal_gpio_config_input(pin, false, false);
+    s_pin = pin;
+    const bool high = od_hal_gpio_read(pin) != 0;
+    *present = high != ((power.charger_flags & OD_CHARGER_FLAG_USB_POWER_ACTIVE_LOW) != 0u);
+    return true;
+}
 
 static bool readCharger(bool *present)
 {
-    for (uint8_t i = 0; i < globalConfig.data_bus_count; i++) {
-        const struct DataBus &bus = globalConfig.data_buses[i];
+    for (uint8_t i = 0; i < globalConfig.sensor_count; i++) {
+        const struct SensorData &sensor = globalConfig.sensors[i];
+        const uint8_t bus = sensor.bus_id == 0xFFu ? 0u : sensor.bus_id;
+        const bool own = sensor.i2c_addr_7bit != 0u && sensor.i2c_addr_7bit != 0xFFu;
         uint8_t value[2];
-        if (bus.bus_type != OD_BUS_TYPE_I2C ||
-            od_hal_i2c_write_read(bus.instance_number, kCharger, &kRegBus, 1u, value, sizeof value) !=
-                OD_HAL_I2C_OK ||
+        if (sensor.sensor_type != OD_SENSOR_TYPE_SY6974B ||
+            od_hal_i2c_write_read(bus, own ? sensor.i2c_addr_7bit : kChargerAddress, &kRegBus, 1u, value,
+                                  sizeof value) != OD_HAL_I2C_OK ||
             (value[1] & kPartMask) != kPart) {
             continue;
         }
@@ -213,7 +228,7 @@ void usbPowerPoll(void)
     if (s_polled && now - s_polledMs < kPollMs) return;
     s_polled = true;
     s_polledMs = now;
-    if (!readCharger(&present)) {
+    if (!readUsbPin(&present) && !readCharger(&present)) {
         if (s_fails < kMaxFails && ++s_fails == kMaxFails) s_known = s_present = false;
         return;
     }
@@ -233,7 +248,7 @@ bool usbPowerPresent(void)
     return s_present;
 }
 
-// The charger has no line to the chip: a plug is noticed on the next pass of the loop.
+// A plug is noticed on the next pass of the loop.
 void usbPowerArmWake(bool arm)
 {
     (void)arm;

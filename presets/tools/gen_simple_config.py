@@ -78,8 +78,8 @@ FRAME_LAYOUT = ("frame_split", "frame_scan", "part_width", "part_stride", "plane
 # PowerOption fields a board's power_defaults replace when the power preset is not USB.
 POWER_OVERLAY = ("battery_sense_pin", "battery_sense_enable_pin", "voltage_scaling_factor",
                  "battery_sense_flags", "capacity_estimator", "deep_sleep_current_ua",
-                 "charge_enable_pin", "charge_state_pin", "charger_flags", "sleep_timeout_ms",
-                 "tx_power")
+                 "charge_enable_pin", "charge_state_pin", "charger_flags", "usb_power_pin",
+                 "sleep_timeout_ms", "tx_power")
 POWER_MODE_USB = 2
 DEFAULT_TRANSMISSION_MODES = 9   # bit 0 compression (bit 1 is its deprecated alias) + bit 3 direct write
 DISPLAY_TECHNOLOGY_EPD = 1
@@ -578,7 +578,7 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
         pins = {}
         fields, overrides = _power_fields(board, power)
         fields = odcfg.decode(0x04, odcfg.encode(0x04, fields))
-        charger = ("charge_enable_pin", "charge_state_pin")
+        charger = ("charge_enable_pin", "charge_state_pin", "usb_power_pin")
         names = ("battery_sense_pin", "battery_sense_enable_pin", *charger)
         sources = {name: "board power_defaults override" if name in overrides else "power.yaml"
                    for name in names}

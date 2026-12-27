@@ -77,6 +77,11 @@ sensor_data:
     bus_id: 0x00
     i2c_addr_7bit: 0x44
     msd_data_start_byte: 1
+  - sensor_type: 9  # battery charger, tells whether there is USB power
+    instance_number: 1
+    bus_id: 0x00
+    i2c_addr_7bit: 0x6B
+    msd_data_start_byte: 0xFF
 buzzer:
   - instance_number: 0x00
     drive_pin: 45

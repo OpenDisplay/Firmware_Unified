@@ -641,6 +641,15 @@ bool buttonsNeedPolling(void) {
     return adcLadderCount > 0u;
 }
 
+bool powerOffButtonDown(void) {
+    if (!powerLatchDffConfigured() && !powerLatchMosfetConfigured()) return false;
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        const ButtonState &btn = buttonStates[i];
+        if (btn.initialized && btn.power_off && (od_hal_gpio_read(btn.pin) != 0) != btn.inverted) return true;
+    }
+    return false;
+}
+
 // A pin ends light sleep by its level, not by an edge. While armed, every button wakes the chip with
 // the level it does not have now.
 void buttonsArmWake(bool arm) {

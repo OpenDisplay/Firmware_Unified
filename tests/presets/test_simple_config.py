@@ -341,7 +341,7 @@ class TestBoardPins(unittest.TestCase):
 
     def test_zero_is_unused_for_charger_pins(self):
         self.build_with_board(display={"data_pin": 0},
-                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0})
+                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0, "usb_power_pin": 0})
 
     def test_zero_button_mask_uses_configured_slots_on_esp32_and_zephyr(self):
         for board_id, pin in (("reterminal-e1001", 6), ("nrf52840-xiao", 0x1e), ("nrf54l15-xiao", 0x20)):

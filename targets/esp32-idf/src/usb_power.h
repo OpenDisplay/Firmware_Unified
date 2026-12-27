@@ -2,9 +2,9 @@
 
 #include "light_sleep.h"
 
-// Is there USB power? For boards that have no pin on the USB voltage. The chip's own USB port
-// (GPIO19/20) is only watched where light sleep is possible: the console leaves the bus for it while
-// nothing is plugged in. Behind a USB-UART chip the battery charger tells.
+// Is there USB power? The chip's own USB port (GPIO19/20) is only watched where light sleep is
+// possible: the console leaves the bus for it while nothing is plugged in. Behind a USB-UART chip the
+// settings name what tells: a pin, or the battery charger as a sensor.
 #if OD_LIGHT_SLEEP
 
 // Loop task only.

@@ -36,6 +36,7 @@ void processLedFlash();
 void initButtons();
 #if OD_LIGHT_SLEEP
 bool buttonsNeedPolling(void);     // ADC buttons
+bool powerOffButtonDown(void);     // its hold is timed by polling
 void buttonsArmWake(bool arm);     // let every button end light sleep, then back to edges
 #endif
 od_cmd_result_t handleLedActivate(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len);
