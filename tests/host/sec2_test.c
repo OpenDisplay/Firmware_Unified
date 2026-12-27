@@ -828,73 +828,6 @@ static void expect_retained_boot(void)
 #endif
 }
 
-static void test_key_readback(void)
-{
-    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
-    uint8_t next[16];
-    CASE("failed key operations settle against storage before continuing a session");
-    for (unsigned i = 0; i < 12; ++i) {
-        const bool unclaim = i & 1, applied = i & 2;
-        const bool delayed = i >= 4, cold_boot = i >= 8;
-        const uint8_t sub = unclaim ? OD_SEC2_KEY_UNCLAIM : OD_SEC2_KEY_ROTATE_CONFIRM;
-        const uint8_t ack[] = {RESP_ACK, CMD_SEC_KEY, sub};
-        const uint8_t nack[] = {RESP_NACK, CMD_SEC_KEY, sub, OD_SEC_ERR_STORAGE_ERROR};
-        setup(false);
-        legacy_config(false, 1);
-        g_app_sec = NULL;
-        put_os2k(OD_SEC2_ORIGIN_CLAIMED, 41, MASTER);
-        put_os2s(41);
-        od_security_boot(NULL, false, false, NULL);
-        CHECK(sec2c_auth(&C, &BLE) == 0);
-        if (unclaim) CHECK(od_cfg_policy_scrub());
-        else {
-            g_app_sec = &g_sec;
-            g_sec.flags |= OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
-        }
-        g_key_screen = 0;
-        g_secret_key_uncertain = applied;
-        g_secret_key_erase_failed = !applied && unclaim;
-        if (!applied && !unclaim) g_secret_fail_after = 0;
-        io_failure = delayed;
-        unsigned replies = unclaim ? send_sealed(CMD_SEC_KEY, release, sizeof release)
-                                   : rotate_confirm(next);
-        CHECK(replies == !delayed);
-        CHECK(od_sec2_session_live(&BLE) == (!applied && !delayed));
-        CHECK(od_sec2_boot_uncertain() == delayed);
-        if (delayed) {
-            CHECK(od_sec2_state() == OD_SEC2_LOCKED && !od_sec2_os2s_put(0, 1));
-        } else {
-            CHECK(applied ? reply_is(ack, sizeof ack) : reply_is(nack, sizeof nack));
-        }
-        od_sec2_disconnect();
-        g_secret_key_uncertain = g_secret_key_erase_failed = io_failure = false;
-        g_secret_fail_after = -1;
-        if (!cold_boot) {
-            if (delayed) {
-                struct od_bc_controller c = {.recheck = true};
-                od_bc_storage_pump(&c);
-                od_sec2_owner_repair();
-            }
-            CHECK(!od_sec2_boot_uncertain());
-            struct od_sec2_state_rec state;
-            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
-            CHECK(g_key_screen == (applied && !unclaim));
-            CHECK(state.key_gen == (applied ? 42 : 41));
-            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == (applied && unclaim));
-            CHECK(od_sec2_state() == (applied && unclaim ? OD_SEC2_UNCLAIMED : OD_SEC2_CLAIMED));
-        }
-        struct od_security_boot_report report;
-        od_security_boot(NULL, false, false, &report);
-        if (!cold_boot) CHECK(report.purged == (applied && unclaim));
-        if (applied && unclaim) {
-            CHECK(report.state == OD_SEC2_UNCLAIMED && !g_secret[0].present);
-        } else {
-            sec2c_init(&C, applied ? next : MASTER, UID);
-            CHECK(sec2c_auth(&C, &BLE) == 0);
-        }
-    }
-}
-
 static void test_reclaim_purge(void)
 {
     const uint16_t generations[] = {41, UINT16_MAX - 2, UINT16_MAX};
@@ -978,6 +911,73 @@ static void test_reclaim_purge(void)
         }
     }
     config_length = 0;
+}
+
+static void test_key_readback(void)
+{
+    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
+    uint8_t next[16];
+    CASE("failed key operations settle against storage before continuing a session");
+    for (unsigned i = 0; i < 12; ++i) {
+        const bool unclaim = i & 1, applied = i & 2;
+        const bool delayed = i >= 4, cold_boot = i >= 8;
+        const uint8_t sub = unclaim ? OD_SEC2_KEY_UNCLAIM : OD_SEC2_KEY_ROTATE_CONFIRM;
+        const uint8_t ack[] = {RESP_ACK, CMD_SEC_KEY, sub};
+        const uint8_t nack[] = {RESP_NACK, CMD_SEC_KEY, sub, OD_SEC_ERR_STORAGE_ERROR};
+        setup(false);
+        legacy_config(false, 1);
+        g_app_sec = NULL;
+        put_os2k(OD_SEC2_ORIGIN_CLAIMED, 41, MASTER);
+        put_os2s(41);
+        od_security_boot(NULL, false, false, NULL);
+        CHECK(sec2c_auth(&C, &BLE) == 0);
+        if (unclaim) CHECK(od_cfg_policy_scrub());
+        else {
+            g_app_sec = &g_sec;
+            g_sec.flags |= OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
+        }
+        g_key_screen = 0;
+        g_secret_key_uncertain = applied;
+        g_secret_key_erase_failed = !applied && unclaim;
+        if (!applied && !unclaim) g_secret_fail_after = 0;
+        io_failure = delayed;
+        unsigned replies = unclaim ? send_sealed(CMD_SEC_KEY, release, sizeof release)
+                                   : rotate_confirm(next);
+        CHECK(replies == !delayed);
+        CHECK(od_sec2_session_live(&BLE) == (!applied && !delayed));
+        CHECK(od_sec2_boot_uncertain() == delayed);
+        if (delayed) {
+            CHECK(od_sec2_state() == OD_SEC2_LOCKED && !od_sec2_os2s_put(0, 1));
+        } else {
+            CHECK(applied ? reply_is(ack, sizeof ack) : reply_is(nack, sizeof nack));
+        }
+        od_sec2_disconnect();
+        g_secret_key_uncertain = g_secret_key_erase_failed = io_failure = false;
+        g_secret_fail_after = -1;
+        if (!cold_boot) {
+            if (delayed) {
+                struct od_bc_controller c = {.recheck = true};
+                od_bc_storage_pump(&c);
+                od_sec2_owner_repair();
+            }
+            CHECK(!od_sec2_boot_uncertain());
+            struct od_sec2_state_rec state;
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
+            CHECK(g_key_screen == (applied && !unclaim));
+            CHECK(state.key_gen == (applied ? 42 : 41));
+            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == (applied && unclaim));
+            CHECK(od_sec2_state() == (applied && unclaim ? OD_SEC2_UNCLAIMED : OD_SEC2_CLAIMED));
+        }
+        struct od_security_boot_report report;
+        od_security_boot(NULL, false, false, &report);
+        if (!cold_boot) CHECK(report.purged == (applied && unclaim));
+        if (applied && unclaim) {
+            CHECK(report.state == OD_SEC2_UNCLAIMED && !g_secret[0].present);
+        } else {
+            sec2c_init(&C, applied ? next : MASTER, UID);
+            CHECK(sec2c_auth(&C, &BLE) == 0);
+        }
+    }
 }
 
 static void test_legacy_duplicates(void)
