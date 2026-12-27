@@ -53,12 +53,15 @@ static bool reset_count_put(uint8_t v)
 #if OD_CAP_BLE_CLAIM
     if (!od_hal_secret_idle()) return false;
     enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, rec, sizeof rec);
-    if (status == OD_SECRET_MISSING) return v == 0u;
-    if (status != OD_SECRET_OK) return false;
+    if (status == OD_SECRET_MISSING) {
+        memset(&st, 0, sizeof st);
+    } else if (status != OD_SECRET_OK || !od_sec2_os2s_decode(rec, &st)) {
+        return false;
+    }
 #else
-    if (!od_hal_secret_read(OD_HAL_SECRET_STATE, rec, sizeof rec)) return false;
+    if (!od_hal_secret_read(OD_HAL_SECRET_STATE, rec, sizeof rec) ||
+        !od_sec2_os2s_decode(rec, &st)) return false;
 #endif
-    if (!od_sec2_os2s_decode(rec, &st)) return false;
     if (st.short_boots == v) return true;
     st.short_boots = v;
     od_sec2_os2s_encode(&st, rec);

@@ -1318,6 +1318,30 @@ static void test_reset_marker(void)
     CHECK(report.pattern == OD_PATTERN_COUNTING && report.short_boots == 1);
     reset_cause = OD_HAL_RESET_OTHER;
 
+    CASE("a corrupt marker allows fresh history only on confirmed OS2S absence");
+    setup(false);
+    g_sec.flags = OD_SECURITY_FLAG_NO_RESET_PATTERN;
+    memset(encoded, 0, sizeof encoded);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, encoded, sizeof encoded));
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    for (unsigned i = 0; i <= OD_FR_PATTERN_SHORT_BOOTS; ++i) {
+        state_io = i == 0;
+        g_now_ms = 0;
+        od_security_boot(&g_sec, true, false, &report);
+        CHECK(report.reset_locked && report.state == OD_SEC2_LOCKED);
+        g_now_ms = OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+        if (state_io) {
+            CHECK(!g_secret[OD_HAL_SECRET_STATE].present);
+        } else {
+            CHECK(od_sec2_os2s_decode(g_secret[OD_HAL_SECRET_STATE].data, &state));
+            CHECK(state.short_boots == i && !state.flags && !state.key_gen);
+        }
+    }
+    od_security_boot(&g_sec, true, false, &report);
+    CHECK(report.pattern == OD_PATTERN_FACTORY_RESET && !g_secret[OD_HAL_SECRET_MARKER].present);
+    reset_cause = OD_HAL_RESET_OTHER;
+
     CASE("a failed reset lookup fences ownership even after storage recovers");
     setup(false);
     od_fr_marker_encode(&marker, encoded);
