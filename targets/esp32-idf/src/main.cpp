@@ -1138,7 +1138,7 @@ void loop() {
     // A new payload takes three steps (stop, program, start), and two more if the radio refuses one.
     // All of them run here: a draw below blocks this task, and the press that asked for it has to be
     // on the air by then.
-    usbPowerPoll();
+    if (!s_claim_reservation) usbPowerPoll();   // the claim's own task may be on the charger's I2C bus
     od_ble_set_adv_pace(advPace());
     for (unsigned step = 0; step < 5u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).

@@ -337,7 +337,7 @@ void testSleepSwitchedOff()
 #if OD_LIGHT_SLEEP
 bool usbPower, bluetoothHung;
 uint32_t waited;
-unsigned sleepEnds;
+unsigned sleepEnds, usbPolls;
 
 // Touch is switched off by its own service, so that comes before the first light sleep.
 void testTouchAfterDeepSleep()
@@ -365,6 +365,15 @@ void testLightSleep()
     loop();
     CHECK(waited == 5000u);
     globalConfig.touch_controller_count = 0u;
+
+    const od_bc_controller claim = {};
+    usbPolls = 0u;
+    od_claim_app_reserve(&claim);
+    loop();
+    CHECK(usbPolls == 0u);
+    od_claim_app_reserve(nullptr);
+    loop();
+    CHECK(usbPolls == 1u);
 
     now += wakeWindowMs;
     loop();
@@ -592,7 +601,7 @@ bool lightSleepWait(uint32_t maxMs)
 }
 void lightSleepEnd() { ++sleepEnds; }
 bool lightSleepBluetoothHung() { return bluetoothHung; }
-void usbPowerPoll() {}
+void usbPowerPoll() { ++usbPolls; }
 bool usbPowerPresent() { return usbPower; }
 esp_err_t gpio_hold_dis(gpio_num_t) { std::abort(); }
 esp_err_t gpio_hold_en(gpio_num_t) { std::abort(); }
