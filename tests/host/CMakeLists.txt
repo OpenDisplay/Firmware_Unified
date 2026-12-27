@@ -2251,7 +2251,8 @@ target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fda
 target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
 
-add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c boot_key_stub.c
+add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c
+    ../../shared/core/od_boot_key.c
     ../../shared/core/od_boot_payload.c ../../third_party/qrcode/qrcode.c
     ../../shared/core/od_config_tlv.c
     ../../shared/core/od_boot_screen.c ../../shared/core/od_color.c ../../shared/core/od_config_store.c
@@ -2267,6 +2268,7 @@ target_compile_options(od_tlsr_claim_panel_test PRIVATE -ffunction-sections -fda
     -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/panel_sdk.h)
 target_link_options(od_tlsr_claim_panel_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_claim_panel COMMAND od_tlsr_claim_panel_test)
+add_test(NAME tlsr_clear_on_boot COMMAND od_tlsr_claim_panel_test clear_on_boot)
 
 add_library(od_fake_tlsr_flash STATIC fake_tlsr/fake_tlsr_flash.c)
 target_include_directories(od_fake_tlsr_flash PUBLIC ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr ${OD_TLSR_SRC})
