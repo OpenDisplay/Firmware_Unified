@@ -48,6 +48,12 @@ static bool count_put(uint8_t v)
     bool valid;
 
     /* Not valid: the last write failed, so the store may still hold an older count. */
+#if OD_CAP_BLE_CLAIM
+    if (v == 0u) {
+        enum od_secret_status status = od_sec2_history_refresh();
+        if (status != OD_SECRET_OK) return status == OD_SECRET_MISSING;
+    }
+#endif
     od_sec2_os2s_get(&st, &valid);
     if (!valid || st.short_boots != v) {
         const bool ok = od_sec2_os2s_put(st.flags, v);
@@ -243,16 +249,27 @@ bool od_claim_mode_defer_boot_screen(void)
     return c.k != 0u && (c.arm_due || c.armed);
 }
 
+uint32_t od_claim_mode_next_delay_ms(void)
+{
+    if (!c.arm_due && !c.armed) return UINT32_MAX;
+    uint32_t due = c.arm_due ? OD_CM_T_ARM_MS : c.clear_at;
+    if (c.k && before(OD_CM_T_GIVE_UP_MS, due)) due = OD_CM_T_GIVE_UP_MS;
+    const uint32_t t = now_ms();
+    return before(t, due) ? due - t : 0u;
+}
+
 void od_claim_mode_tick_count(void)
 {
     const uint32_t t = now_ms();
 
     if (c.arm_due && !before(t, OD_CM_T_ARM_MS)) {
         c.arm_due = false;
+        c.armed = true;   /* Even a late first tick owes a clear of any inherited history. */
         if (before(t, OD_CM_T_CLEAR_MS)) {
             c.stored = count_put((uint8_t)(c.k < 0xFEu ? c.k + 1u : 0xFFu));
-            c.armed = true;
             od_claim_app_signal(OD_CLAIM_SIG_PATTERN_COUNT, (uint8_t)(c.k + 1u));
+        } else {
+            c.stored = true;   /* The inherited count still needs the same protection. */
         }
     }
     if (c.armed && !before(t, c.clear_at)) {
@@ -260,9 +277,7 @@ void od_claim_mode_tick_count(void)
         count_disarm();
         c.clear_at = t + t / 16u;
     }
-    /* Pictures wait for that 0 when this boot made the count longer, because a supply that gives
-     * way under the panel would add the next step. A store that is broken for good holds them back
-     * for an hour only. */
+    /* When the store refuses even the arm write, defer only until T_CLEAR. */
     if (!before(t, c.stored ? OD_CM_T_GIVE_UP_MS : OD_CM_T_CLEAR_MS)) {
         c.k = 0u;
     }

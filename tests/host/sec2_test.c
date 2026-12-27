@@ -1345,12 +1345,38 @@ static void test_owner_readback(void)
     }
 }
 
+static void test_history_retry(void)
+{
+    CASE("a STATE lookup retry clears only history while ownership stays undecided");
+    setup(false);
+    g_app_sec = NULL;
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    put_os2s(41);
+    struct od_security_boot_report report;
+    struct od_sec2_state_rec state = { .key_gen = 41, .flags = OD_SEC2_OS2S_PURGE, .short_boots = 3 };
+    od_sec2_os2s_encode(&state, g_secret[1].data);
+    state_io = true;
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.short_boots == 3 && od_sec2_boot_uncertain());
+    g_now_ms = OD_CM_T_CLEAR_MS;
+    od_claim_mode_tick();
+    CHECK(od_claim_mode_defer_boot_screen());
+    state_io = false;
+    g_now_ms += od_claim_mode_next_delay_ms();
+    od_claim_mode_tick();
+    CHECK(!od_claim_mode_defer_boot_screen() && od_sec2_boot_uncertain());
+    CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
+    CHECK(!state.short_boots && state.key_gen == 41 && state.flags == OD_SEC2_OS2S_PURGE);
+}
+
 static void test_publication(void)
 {
     test_legacy_storage();
     test_legacy_duplicates();
     test_reclaim_purge();
     test_recovery_rows();
+    test_history_retry();
     test_undecided_power_cycles();
     test_owner_readback();
     CASE("boot I/O stays blocked until an explicit quiescent pass");

@@ -966,7 +966,7 @@ add_executable(od_silabs_secret_sleep_test silabs_app_sleep_test.c
 target_include_directories(od_silabs_secret_sleep_test PRIVATE
     fake_silabs ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_silabs_secret_sleep_test PRIVATE
-    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1)
+    ${OD_PROFILE_SILABS} OD_BOOT_LOGO_SIZES=2 OD_CAP_BLE_CLAIM=1 OD_EPD_WITH_ASYNC=1)
 target_compile_options(od_silabs_secret_sleep_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_silabs_secret_sleep_test PRIVATE -Wl,--gc-sections)
 add_test(NAME silabs_secret_sleep COMMAND od_silabs_secret_sleep_test)
