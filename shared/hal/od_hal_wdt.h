@@ -51,10 +51,10 @@ extern "C" {
  */
 #define OD_HAL_WDT_RESET_UNKNOWN   0x00u
 #define OD_HAL_WDT_RESET_POWER_ON  0x01u
-#define OD_HAL_WDT_RESET_WATCHDOG  0x02u  /* the one the strike counter keys on */
+#define OD_HAL_WDT_RESET_WATCHDOG  0x02u  /* counts as a strike */
 #define OD_HAL_WDT_RESET_PIN       0x04u
 #define OD_HAL_WDT_RESET_SOFTWARE  0x08u  /* NVIC_SystemReset, esp_restart, sys_reboot */
-#define OD_HAL_WDT_RESET_LOCKUP    0x10u
+#define OD_HAL_WDT_RESET_LOCKUP    0x10u  /* CPU lockup, crash; counts as a strike */
 #define OD_HAL_WDT_RESET_BROWNOUT  0x20u
 #define OD_HAL_WDT_RESET_OTHER     0x40u  /* recognised by the target, not modelled here */
 

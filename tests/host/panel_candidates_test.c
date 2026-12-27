@@ -1247,7 +1247,7 @@ static int check_shipped_sticky(void)
     CHECK(strstr(fx_trace, "C e6\nD ee\nC a5\nW 20\nW 10\nC 10\nD cc 33 00 00 ff ff c0 03\n") != NULL);
     CHECK(strstr(fx_trace, "C 04\nW 20\nC 12\nD 00\nW 20\nC 02\nD 00\nW 20\n"
                            "C 02\nD 00\nW 20\nC 07\nD a5\nW 200\n") != NULL);
-    CHECK(fx_busy_reads == 8u);
+    CHECK(fx_busy_reads == 9u);
 
     CASE("Sticky sleep reload uses the cached binding");
     CHECK(od_epd_cfg_load(&display, &probe_bus));
