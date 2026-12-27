@@ -1082,6 +1082,19 @@ void loop() {
         displayServiceDeferredStartup(s_bootScreenDeferred);
     }
     serviceBleEvents();
+    static uint32_t lastWakeReportMs;
+    const uint32_t now = od_hal_uptime_ms();
+    if (globalConfig.power_option.power_mode == 1 && now - lastWakeReportMs >= 60000u) {
+        lastWakeReportMs = now;
+        const LinkId owner = linkOwnerId();
+        od_log_warn("awake=%u idle=%u adv=%d conns=%u instances=%u owner=%u/h%u/e%u silent=%u "
+                    "restart=%d rx=%d tx=%u refresh=%d",
+                    (unsigned)now, (unsigned)(now - lastActivityMs), (int)od_ble_advertising_active(),
+                    (unsigned)ble.connectedCount(), (unsigned)ble.liveInstanceCount(),
+                    (unsigned)owner.who, (unsigned)owner.handle, (unsigned)owner.epoch,
+                    (unsigned)linkMsSinceOwnerCommand(), (int)s_advertisingRestartPending,
+                    (int)od_rxq_pending(), (unsigned)od_txq_depth(), (int)epdRefreshInProgress);
+    }
     const bool hadPendingWake = !s_claim_reservation && s_wakeActions.pending();
     if (hadPendingWake) {
         pollActivity();

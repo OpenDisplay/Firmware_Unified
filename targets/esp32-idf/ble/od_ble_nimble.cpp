@@ -10,6 +10,7 @@
 
 #include "od_health_app.h"
 #include "../src/od_smp.h"
+#include "../src/od_ble_presence.h"
 #include "od_ble.h"
 
 #include <string.h>
@@ -800,6 +801,26 @@ static void od_on_reset(int reason)
     __atomic_store_n(&s_adv_reset_pending, (uint8_t)1, __ATOMIC_RELEASE);
 }
 
+// Only the host task may synthesize a departure. Re-read the current table
+// and stack together here: a queued request may outlive its numeric handle.
+static struct ble_npl_event s_reconcile;
+
+static void reconcile_links(struct ble_npl_event *)
+{
+    for (unsigned i = 0; i < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; ++i) {
+        const uint16_t handle = od_ble_instance_handle(i);
+        const bool published = handle != OD_BLE_CONN_NONE;
+        const int rc = published ? ble_gap_conn_find(handle, nullptr) : 0;
+        if (!od_ble_stale_instance(published, rc, BLE_HS_ENOTCONN)) continue;
+        ESP_LOGW(TAG, "retiring stale BLE handle %u: stack_find=%d", (unsigned)handle, rc);
+        od_smp_link_lost();
+        if (od_ble_connected_count() > 0) {
+            __atomic_fetch_sub(&s_conn_count, (uint8_t)1, __ATOMIC_RELEASE);
+        }
+        od_ble_evt_disconnect(handle, BLE_HS_ENOTCONN);
+    }
+}
+
 static void od_host_task(void *param)
 {
     (void)param;
@@ -887,6 +908,7 @@ bool od_ble_init(const char *device_name)
      * od_adv_stack_reset(), which preserves application intent precisely so a later init
      * resumes advertising without the caller asking again. Re-initialising here would discard
      * the intent the deinit just took care to keep. */
+    ble_npl_event_init(&s_reconcile, reconcile_links, nullptr);
     nimble_port_freertos_init(od_host_task);
     s_inited = true;
 
@@ -994,6 +1016,9 @@ bool od_ble_disconnect(uint16_t conn_handle)
         return false;
     }
     const int rc = ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    if (rc == BLE_HS_ENOTCONN) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_reconcile);
+    }
     /* "Already gone" is success, matching NimBLE-Arduino's NimBLEServer::disconnect(): a
      * client that left between the caller's decision and this call is a benign race, not a
      * failure to ask. Anything else is a genuine failure and the caller logs it. */
@@ -1253,6 +1278,7 @@ bool od_ble_deinit(void)
         ESP_LOGE(TAG, "nimble_port_stop() failed -- BLE left UP, state unchanged");
         return false;
     }
+    ble_npl_event_deinit(&s_reconcile);
     nimble_port_deinit();
     /* Drop the retained characteristic value. The wrapper got this for free -- deinit
      * destroyed the NimBLECharacteristic and a later init built a fresh one with an empty

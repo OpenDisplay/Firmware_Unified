@@ -3131,6 +3131,10 @@ target_include_directories(od_esp32_adv_boost_test PRIVATE
 target_compile_options(od_esp32_adv_boost_test PRIVATE -Wno-missing-field-initializers -include stdio.h)
 add_test(NAME esp32_adv_boost COMMAND od_esp32_adv_boost_test)
 
+add_executable(od_ble_presence_test ../../targets/esp32-idf/tools/test_ble_presence.cpp)
+target_include_directories(od_ble_presence_test PRIVATE ../../targets/esp32-idf/src)
+add_test(NAME esp32_ble_presence COMMAND od_ble_presence_test)
+
 # Which of NimBLE's connect events are a connection, on the same files.
 add_executable(od_esp32_ble_connect_test esp32_ble_connect_test.cpp
     ../../targets/esp32-idf/ble/od_ble_nimble.cpp
