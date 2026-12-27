@@ -2684,8 +2684,8 @@ void ordered_shuffle()
 }
 
 // A removal the detect pin saw skips the card from the next step; a detected insertion brings the
-// card back once the panel lets it be read. A card pulled between polls stops the first step that
-// reaches it, and later steps skip it. A different card has no adoption and is skipped.
+// card back once the panel lets it be read. A card pulled between polls is passed over by the first
+// step that reaches it, and later steps skip it. A different card has no adoption and is skipped.
 void ordered_removal()
 {
     ordered_setup();
@@ -2716,10 +2716,8 @@ void ordered_removal()
     step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
 
     inserted = nullptr;
-    const unsigned before = draws;
-    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && !displaySlotPending());
-    assert(draws == before && cached(socket_binding()).proof == 0u && !glass_known());
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    assert(cached(socket_binding()).proof == 0u);
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
 
     static Volume other;
@@ -2751,7 +2749,9 @@ void ordered_card_error()
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
 
     card.usable = false;
-    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT) && cached(socket_binding()).proof == 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    assert(cached(socket_binding()).proof == 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
     poll(60000u);
     assert(cached(socket_binding()).state == OD_STORE_STATE_UNKNOWN);
     card.usable = true;
@@ -2924,6 +2924,57 @@ void ordered_sleep()
     assert(!glass_known());
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
     idle();
+}
+
+// A picture whose header or pixels the card cannot read costs the slideshow only that picture: a
+// card that still answers keeps its proof, its round and the place in its list, also over a sleep.
+void ordered_unreadable_picture()
+{
+    constexpr char slot4[] = "/OD/004.ODF";
+    for (const bool header : {true, false}) {
+        // The step that meets unreadable pixels leaves the picture before it on the glass.
+        const auto damaged = [&] {
+            if (header) return;
+            const unsigned before = draws;
+            assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+            displayServicePendingSlot();
+            assert(draws == before && on_glass(socket_id, 3u));
+            idle();
+        };
+        ordered_setup();
+        put(slot4, image());
+        (header ? card.files.at(slot4).fail_disk_read : card.files.at(slot4).fail_payload_disk_read) = true;
+        uint64_t proof = cached(socket_binding()).proof;
+        for (unsigned round = 0u; round < 2u; ++round) {
+            step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+            step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+            step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+            damaged();
+            step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+        }
+
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
+        damaged();
+        assert(cached(socket_binding()).proof == proof);
+        assert(od_store_qualified_esp_sleep(false));
+        reboot(&card);
+        od_store_qualified_esp_wake(true, false, now_ms);
+        step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
+
+        random_seed = 1u;
+        proof = cached(socket_binding()).proof;
+        std::set<uint8_t> seen;
+        for (unsigned i = 0u; i < 9u; ++i) {
+            assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+            displayServicePendingSlot();
+            od_store_display_identity_t glass = {};
+            assert(od_store_display_glass(&glass));
+            seen.insert(glass.ref.slot);
+            idle();
+        }
+        assert((seen == std::set<uint8_t>{3u, 5u}) && cached(socket_binding()).proof == proof);
+    }
 }
 
 // Where the rail is cut, only the ordered cursor survives, in NVS, written when it changed.
@@ -3255,6 +3306,7 @@ int main(int argc, char **argv)
     else if (test == "ordered_sleep") ordered_sleep();
     else if (test == "ordered_persist") ordered_persist();
     else if (test == "ordered_legacy") ordered_legacy();
+    else if (test == "ordered_unreadable_picture") ordered_unreadable_picture();
 #endif
 #endif
 #if OD_SD_TRANSACTION_GUARD

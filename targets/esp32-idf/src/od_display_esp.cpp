@@ -118,17 +118,13 @@ static void rail_off(void)
  * now. Never calls back into od_display, which is mid end_session when it gets here. */
 static void rail_release(uint32_t min_ms)
 {
-    od_sd_esp_finish_panel();
     uint32_t window = keep_alive_window_ms();
 
     if (window < min_ms) {
         window = min_ms;
     }
 
-    if (pwrmgmState == PWR_OFF) {
-        return;
-    }
-    if (window == 0u) {
+    if (pwrmgmState == PWR_OFF || window == 0u) {
         rail_off();
         return;
     }

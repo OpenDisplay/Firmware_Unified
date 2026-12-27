@@ -33,6 +33,9 @@ extern "C" {
 #ifndef OD_CM_T_CLEAR_MS
 #define OD_CM_T_CLEAR_MS           10000u   /* ... until this one */
 #endif
+#ifndef OD_CM_T_GIVE_UP_MS
+#define OD_CM_T_GIVE_UP_MS         3600000u /* no picture waits longer for a store that refuses */
+#endif
 #ifndef OD_CM_GESTURE_SHORT_BOOTS
 #define OD_CM_GESTURE_SHORT_BOOTS  1u       /* two quick power-cycles */
 #endif
@@ -131,8 +134,9 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
 bool od_claim_mode_active(void);
 
 /* This boot may be one on-period of a power-cycle pattern in progress (a counted boot with a
- * non-zero count, before T_CLEAR): the target defers its normal boot-screen refresh until this
- * turns false, so the pattern costs no e-paper refresh per quick boot. */
+ * non-zero count, before T_CLEAR), or the store has not taken the 0 yet (T_GIVE_UP at the latest):
+ * the target defers its normal boot-screen refresh until this turns false, so the pattern costs no
+ * e-paper refresh per quick boot. */
 bool od_claim_mode_defer_boot_screen(void);
 
 /* Advance the boot count once per loop pass. */
@@ -153,6 +157,13 @@ void od_claim_mode_tick_count(void);
 
 /* Advance the same count during blocking panel work. */
 void od_claim_mode_tick_wait(void);
+
+/* Before the panel powers up, on a target that holds back its own screens and its start action
+ * while od_claim_mode_defer_boot_screen() is true: somebody asked for this picture, with a button
+ * or over Bluetooth, and nobody does that during the pattern. The count starts again at 0, so a
+ * weak supply that gives way under the panel never completes the pattern. False when the store did
+ * not take the 0: the panel must stay off. */
+bool od_claim_mode_before_picture(void);
 
 /* Disarm the short-boot count before planned sleep or reboot. */
 bool od_claim_mode_before_reboot(void);

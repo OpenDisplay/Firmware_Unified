@@ -75,6 +75,7 @@ void od_epd_esp_raw_request(bool) {}
 
 const od_epd_cfg_bus_t *od_epd_esp_bus() { return &bus; }
 #else
+void buzzerService() {}
 esp_err_t gpio_config(const gpio_config_t *cfg)
 {
     for (int pin = 0; pin < GPIO_NUM_MAX; ++pin) {
