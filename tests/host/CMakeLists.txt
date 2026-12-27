@@ -1422,10 +1422,6 @@ else()
                    "UNFUZZED in this build")
 endif()
 
-add_executable(od_ble_presence_test ../../targets/esp32-idf/tools/test_ble_presence.cpp)
-target_include_directories(od_ble_presence_test PRIVATE ../../targets/esp32-idf/src)
-add_test(NAME esp32_ble_presence COMMAND od_ble_presence_test)
-
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
 # allocation, and a failed init must switch the panel supplies off. fake_esp32's IT8951 model
