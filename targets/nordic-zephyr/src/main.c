@@ -43,6 +43,7 @@ static enum idle_wait_result idle_wait_until(int64_t deadline_ms)
 		 * requirement for a feed site. */
 		od_watchdog_app_service();
 		opendisplay_ble_process();
+		od_claim_mode_tick_count();
 		if (opendisplay_ble_is_connected() || opendisplay_ble_claim_reserved()) {
 			return IDLE_WAIT_INTERRUPTED;
 		}

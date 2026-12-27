@@ -1288,12 +1288,12 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
+	od_claim_mode_tick();
 	if (opendisplay_ble_claim_reserved()) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
 	}
-	od_claim_mode_tick();
 	if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
 		s_boot_screen_deferred = false;
 		opendisplay_display_request_boot();

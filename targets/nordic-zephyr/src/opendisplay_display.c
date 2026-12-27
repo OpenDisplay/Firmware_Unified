@@ -414,7 +414,6 @@ bool opendisplay_display_boot_apply(void)
                                      s_boot_qr, sizeof(s_boot_qr) };
 
   s_boot_pending = false;
-  s_key_redraw = false;
   if (s_boot_applied) {
     return true;
   }
@@ -429,7 +428,7 @@ bool opendisplay_display_boot_apply(void)
     od_log_error("boot display: no display config");
     return false;
   }
-  if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
+  if (!s_key_redraw && (d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
     od_log_info("boot display intentionally skipped by CLEAR_ON_BOOT");
     s_boot_applied = true;
     return true;
@@ -440,6 +439,7 @@ bool opendisplay_display_boot_apply(void)
     return true;
   }
 
+  s_key_redraw = false;
   displayed_etag_forget();
   for (unsigned attempt = 1; attempt <= 2; attempt++) {
     OD_SEC2_TRACE("draw NORMAL boot screen (attempt %u) at %u ms", attempt,

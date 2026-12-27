@@ -538,7 +538,7 @@ static bool boot_apply(void)
     if (d == NULL) {
         return false;
     }
-    if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
+    if (!s_key_redraw && (d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
         s_boot_applied = true;
         panel_sleep_only(d);
         return true;

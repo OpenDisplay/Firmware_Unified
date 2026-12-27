@@ -124,9 +124,14 @@ bool clearStoredConfig(void) {
 #if OD_CAP_SLIDESHOW
     const bool latch = powerLatchConfigured();
 #endif
-    /* One memset, not two: securityConfig is a member of globalConfig now, so zeroing the
-     * config zeroes the key as well. */
+    // Queued clears and writes consult the live 0x27 until the policy reload runs.
+    const auto security = globalConfig.security;
+    const bool securityLoaded = globalConfig.security_loaded;
     od_config_reset(&globalConfig);
+    if (od_sec2_state() == OD_SEC2_CLAIMED) {
+        globalConfig.security = security;
+        globalConfig.security_loaded = securityLoaded;
+    }
     od_sd_esp_reload();
     (void)od_cfg_index_build();
     od_action_reload(od_hal_uptime_ms());
