@@ -86,7 +86,7 @@ static void lanSockClose(int* fd) {
 }
 
 // Is the PEER still there? Deliberately not `s_lanClientFd >= 0`: on the plain-TCP
-// path lanClientAvailable() also returns 0 for a socket the peer has closed, so
+// path lanClientRead() also returns 0 for a socket the peer has closed, so
 // holding an fd is not evidence of a live session and wifiServerConnected would stay
 // true until reboot. (The TLS path is unaffected -- it maps recv == 0 to
 // OD_LAN_READ_CLOSED itself.) MSG_PEEK|MSG_DONTWAIT answers the question without
@@ -122,15 +122,13 @@ static bool lanClientConnected(void) {
              errno == EPIPE      || errno == EBADF);
 }
 
-static int lanClientAvailable(void) {
-    if (s_lanClientFd < 0) return 0;
-    int n = 0;
-    return (lwip_ioctl(s_lanClientFd, FIONREAD, &n) == 0) ? n : 0;
-}
-
+// Takes what has arrived, up to n bytes, and never waits. 0 when there is nothing.
+// Asking for the number of bytes first (FIONREAD) does not work here: lwIP only answers that
+// when it is built with LWIP_SO_RCVBUF.
 static int lanClientRead(uint8_t* buf, size_t n) {
-    if (s_lanClientFd < 0) return -1;
-    return (int)lwip_recv(s_lanClientFd, buf, n, 0);
+    if (s_lanClientFd < 0) return 0;
+    const int r = (int)lwip_recv(s_lanClientFd, buf, n, MSG_DONTWAIT);
+    return (r > 0) ? r : 0;
 }
 
 // Returns bytes accepted by the stack; 0 on failure. Callers compare against the
@@ -319,10 +317,8 @@ static int tls_bio_send(void* ctx, const unsigned char* buf, size_t len) {
 static int tls_bio_recv(void* ctx, unsigned char* buf, size_t len) {
     (void)ctx;
     if (!lanClientConnected()) return MBEDTLS_ERR_NET_CONN_RESET;
-    if (lanClientAvailable() <= 0) return MBEDTLS_ERR_SSL_WANT_READ;
-    int r = lanClientRead(buf, len);
-    if (r <= 0) return MBEDTLS_ERR_SSL_WANT_READ;
-    return r;
+    const int r = lanClientRead(buf, len);
+    return (r > 0) ? r : MBEDTLS_ERR_SSL_WANT_READ;
 }
 
 // mbedTLS on this SDK is built with CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y, so every TLS
@@ -1621,12 +1617,9 @@ static int lanReadIntoBuffer(void) {
         tcpReceiveBufferPos += (uint32_t)r;
         return r;
     }
-    int available = lanClientAvailable();
-    if (available <= 0) return 0;
-    int bytesToRead = (available > space) ? space : available;
-    int bytesRead = lanClientRead(&tcpReceiveBuffer[tcpReceiveBufferPos], bytesToRead);
-    if (bytesRead > 0) tcpReceiveBufferPos += (uint32_t)bytesRead;
-    return (bytesRead > 0) ? bytesRead : 0;
+    const int bytesRead = lanClientRead(&tcpReceiveBuffer[tcpReceiveBufferPos], (size_t)space);
+    tcpReceiveBufferPos += (uint32_t)bytesRead;
+    return bytesRead;
 }
 
 void wifiLanReapClosedSession(void) {

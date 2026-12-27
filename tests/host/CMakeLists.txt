@@ -2251,7 +2251,8 @@ target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fda
 target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
 
-add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c
+add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c boot_key_stub.c
+    ../../shared/core/od_boot_payload.c ../../third_party/qrcode/qrcode.c
     ../../shared/core/od_config_tlv.c
     ../../shared/core/od_boot_screen.c ../../shared/core/od_color.c ../../shared/core/od_config_store.c
     ${OD_TLSR_SRC}/od_tlsr_display.c ${OD_CLAIM_PANEL_SOURCES}
@@ -2865,7 +2866,7 @@ target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
 foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
-                           ordered_legacy
+                           ordered_legacy ordered_unreadable_picture
                            qualified_display qualified_display_swap qualified_draw_removal
                            qualified_draw_latch qualified_upload_lost qualified_xfer_clear
                            list upload upload_magic erase_magic display wake_admission cache remount
@@ -2920,11 +2921,13 @@ foreach(header IN ITEMS mdns esp_wifi esp_netif esp_event lwip/sockets mbedtls/s
         mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform esp_rtc_time)
     file(WRITE ${OD_ESP32_WIFI_FAKE}/${header}.h "")
 endforeach()
-add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c)
+add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c
+    ../../targets/esp32-idf/hal/od_hal_radio.cpp ../../targets/esp32-idf/src/session_guard.cpp)
 target_include_directories(od_esp32_wifi_test PRIVATE ${OD_ESP32_WIFI_FAKE}
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
     ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_HAS_WIFI=1)
+# What the board files set. A file that does not read wifi_service.h must fail here as in the firmware.
+target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_ENABLE_WIFI)
 add_test(NAME esp32_wifi COMMAND od_esp32_wifi_test)
 
 add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
