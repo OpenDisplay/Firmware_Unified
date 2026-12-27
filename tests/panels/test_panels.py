@@ -240,6 +240,19 @@ class Layout(unittest.TestCase):
                             # an experimental set never reaches a class that cannot inflate it
                             self.assertTrue(CLASSES[cls]["inflate"] or not G.compressed_packets(packets(v)))
 
+    def test_first_row_and_gray_planes_of_0x0045(self):
+        """A picture starts on the first row of the window, and the gray planes go out as 0x26, 0x24."""
+        for cls, v in PRESETS["panels"]["0x0045"]["targets"].items():
+            modes = {b[2:14].rstrip(b"\0"): P.walk_seq(P.mode_seq(b)[0])
+                     for _, i, b in packets(v) if i == P.PKT_MODE}
+            for name, planes in ((b"full", [0x24]), (b"gray4", [0x26, 0x24])):
+                with self.subTest(cls=cls, mode=name):
+                    steps = modes[name]
+                    images = [n for n, s in enumerate(steps) if s[0] == "image"]
+                    self.assertEqual([steps[n - 1][1] for n in images], planes)
+                    row = {s[1]: s[2][:2] for s in steps[:images[0]] if s[0] == "cmd"}
+                    self.assertEqual(row[0x4F], row[0x45])
+
     def check_view(self, e: dict, caps: dict):
         if True:
             if True:
