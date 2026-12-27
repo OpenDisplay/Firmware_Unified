@@ -1251,6 +1251,17 @@ void detect()
 #if OD_ESP32_STORE_COEXISTENCE
     CHECK(od_sd_esp_card_insertions() == insertions + 2u);
 #endif
+    // The slot is empty only between two polls, but an access finds it so.
+    fake_esp32_input_level = 1;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    CHECK(od_sd_esp_card_changes() == changes + 2);
+    fake_esp32_input_level = 0;
+    od_sd_esp_poll(10000);
+    od_sd_esp_poll(11000);
+    CHECK(od_sd_esp_card_changes() == changes + 2);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 3u);
+#endif
 }
 
 void panel()

@@ -217,6 +217,7 @@ void testLowBatterySdFault()
 }
 
 unsigned sdPolls, inventoryPolls, claimFrames;
+bool cardSlot;
 
 void testAdvertiseBeforeDraw()
 {
@@ -365,6 +366,10 @@ void testLightSleep()
     loop();
     CHECK(waited == 5000u);
     globalConfig.touch_controller_count = 0u;
+    cardSlot = true;
+    loop();
+    CHECK(waited == 5000u);
+    cardSlot = false;
 
     const od_bc_controller claim = {};
     usbPolls = 0u;
@@ -672,6 +677,7 @@ extern "C" bool od_slideshow_step(uint8_t) { std::abort(); }
 extern "C" void od_store_display_drop() {}
 void od_store_qualified_esp_wake(bool, bool, uint32_t) {}
 void od_sd_esp_poll(uint32_t) { ++sdPolls; }
+bool od_sd_esp_detects() { return cardSlot; }
 void od_store_qualified_esp_poll(uint32_t) { ++inventoryPolls; }
 bool od_store_qualified_esp_sleep(bool) { return true; }
 bool od_sd_esp_transaction_active() { return sdTransactionActive; }

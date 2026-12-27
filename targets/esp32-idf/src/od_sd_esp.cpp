@@ -329,6 +329,9 @@ bool present_before_init()
 {
     if (!wired(s_socket->card_detect_pin) || detect_present()) return true;
     s_spi_ready = false;
+    // The next card counts as a new one, also when no poll falls into the time between the two.
+    if (s_stable == Detect::Present) ++s_card_changes;
+    s_sample = s_stable = Detect::Absent;
     return false;
 }
 
@@ -1269,6 +1272,11 @@ bool od_sd_esp_transaction_active()
 {
     return s_mount != nullptr && !s_mount->files_closed &&
            (s_mount->transaction || od_sd_esp_guarded());
+}
+
+bool od_sd_esp_detects()
+{
+    return s_socket != nullptr && wired(s_socket->card_detect_pin);
 }
 
 bool od_sd_esp_idle()

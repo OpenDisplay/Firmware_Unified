@@ -994,10 +994,11 @@ static void idleWait(uint32_t ms, uint32_t awakeMs) {
     const uint32_t now = od_hal_uptime_ms();
     // The loop's periodic work: watchdog, battery, MSD. More often right after boot, for the window of
     // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat. With
-    // touch too: it is off until a pass finds USB power.
-    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active() ? 1000u
-                          : globalConfig.touch_controller_count != 0u                    ? 5000u
-                                                                                         : 20000u;
+    // touch too: it is off until a pass finds USB power. And with a card slot: a card counts as out
+    // after two passes.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active()     ? 1000u
+                          : globalConfig.touch_controller_count != 0u || od_sd_esp_detects() ? 5000u
+                                                                                             : 20000u;
     const uint32_t action = od_action_next_delay(now);
     if (ms > pass) ms = pass;
     if (ms > action) ms = action;
