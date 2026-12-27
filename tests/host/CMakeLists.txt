@@ -1562,13 +1562,16 @@ add_custom_command(
             ${CMAKE_CURRENT_LIST_DIR}/fixtures/sec2_vectors.json ${OD_SEC2_VEC_INC}
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/gen_sec2_vectors.py ${CMAKE_CURRENT_LIST_DIR}/fixtures/sec2_vectors.json
     VERBATIM)
-add_executable(od_cfg_policy_test cfg_policy_test.c od_log_test_stub.c ${OD_SEC2_VEC_INC})
-target_sources(od_cfg_policy_test PRIVATE ../../shared/core/od_cfg_policy.c
-    ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
-target_compile_definitions(od_cfg_policy_test PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
-target_include_directories(od_cfg_policy_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(od_cfg_policy_test od_session_fake)
-add_test(NAME cfg_policy COMMAND od_cfg_policy_test)
+foreach(suffix IN ITEMS "" "_silabs")
+    set(target od_cfg_policy${suffix}_test)
+    add_executable(${target} cfg_policy_test.c od_log_test_stub.c ${OD_SEC2_VEC_INC})
+    target_sources(${target} PRIVATE ../../shared/core/od_cfg_policy.c
+        ${OD_SHARED_SOURCES_APP_STORE_REGISTRY} ${OD_SHARED_SOURCES_APP_FLASH_RECORD})
+    target_compile_definitions(${target} PRIVATE OD_STORE_REGISTRY=1 OD_STORE_CONFIG_BINDINGS=1)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(${target} od_session_fake${suffix})
+    add_test(NAME cfg_policy${suffix} COMMAND ${target})
+endforeach()
 
 # cfg_policy_core: the same policy compiled with OD_SEC2=0 (a "Core" build, Q14).
 add_executable(od_cfg_policy_core_test cfg_policy_core_test.c od_log_test_stub.c
