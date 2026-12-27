@@ -35,11 +35,12 @@ static void wr32(uint8_t *p, uint32_t v)
  * with a destructive update. A volatile fallback MAC is also unsafe for
  * ownership. Keep the store unavailable until reboot in either case. */
 static bool s_blocked;
-static bool s_reset_blocked;
+static bool s_reset_blocked, s_config_corrupt;
 
-void od_tlsr_store_block_reset(void)
+void od_tlsr_store_block_reset(bool corrupt)
 {
     s_reset_blocked = true;
+    s_config_corrupt = corrupt;
 }
 
 void od_tlsr_store_block(void)
@@ -569,11 +570,13 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
     if (buf == NULL || (unsigned)id >= SECRET_IDS || !len || len > SECRET_CAP) {
         return OD_SECRET_IO;
     }
-#if OD_CAP_BLE_CLAIM
-    /* A previously authorized reset may still advance its durable marker. */
-    if (id == OD_HAL_SECRET_MARKER && s_reset_blocked && !od_fr_pending(NULL)) return OD_SECRET_IO;
-#endif
     status = secret_snapshot(rec);
+#if OD_CAP_BLE_CLAIM
+    /* A damaged config cannot supply NO_RESET_PATTERN. Require an absent
+     * owner key for a new reset, and never start one on a failed read. */
+    if (status == OD_SECRET_OK && id == OD_HAL_SECRET_MARKER && s_reset_blocked &&
+        (!s_config_corrupt || rec[0]) && !od_fr_pending(NULL)) status = OD_SECRET_IO;
+#endif
     if (status == OD_SECRET_OK) {
         uint8_t *slot = &rec[(unsigned)id * (1u + SECRET_CAP)];
         slot[0] = (uint8_t)len;

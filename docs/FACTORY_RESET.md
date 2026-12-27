@@ -400,7 +400,13 @@ picker.
 
 ### 7.3 No reset pin (button-less boards, or a config without an enabled 0x27 pin)
 
-There is no physical factory reset through firmware. For a lost key, the recovery is:
+The five-cycle pattern (§ 3.4) needs writable boot history. If the stored config record
+fails framing or CRC checks, the device can start a count with missing or malformed history.
+An unsupported config packet or a storage read error prevents starting fresh history.
+On Telink, a corrupt config record with a stored owner key blocks a new reset because
+the device cannot verify the owner's reset policy. These cases may require wired service.
+
+If the pattern is unavailable, recovery options include
 - a **full flash erase** over USB/SWD (ESP32 `esptool erase_flash`, then a reflash; nRF and BG22
   mass erase over SWD), which also proves physical access;
 - or, where the board data names a free **pad or jumper**, a preset default that uses it as the

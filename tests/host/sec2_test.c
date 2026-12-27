@@ -622,6 +622,7 @@ uint32_t od_hal_reset_cause(void) { return reset_cause; }
 
 static uint8_t config_record[OD_CONFIG_STORE_MAX_RECORD];
 static uint32_t config_length;
+static bool config_io;
 int od_hal_nvs_init(void) { return OD_HAL_NVS_OK; }
 int od_hal_nvs_size(uint32_t *len)
 {
@@ -630,7 +631,7 @@ int od_hal_nvs_size(uint32_t *len)
 }
 int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len)
 {
-    if (offset > config_length || len > config_length - offset) return OD_HAL_NVS_EIO;
+    if (config_io || offset > config_length || len > config_length - offset) return OD_HAL_NVS_EIO;
     memcpy(buf, config_record + offset, len);
     return OD_HAL_NVS_OK;
 }
@@ -1186,24 +1187,29 @@ static void test_undecided_power_cycles(void)
     struct od_security_boot_report report;
     struct od_sec2_state_rec state;
 
-    CASE("damaged settings keep an unclaimed display blocked until five power cycles reset it");
+    CASE("damaged settings keep a display locked until five cycles, even without usable history");
     setup(false);
     g_app_sec = NULL;
-    legacy_config(false, 1);
-    config_record[OD_CONFIG_STORE_HEADER_SIZE] ^= 1;
-    put_os2s(41);
     reset_cause = OD_HAL_RESET_POWER_ON;
-    for (unsigned cycle = 0; cycle < 4; ++cycle) {
-        g_now_ms = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        legacy_config(false, 1);
+        config_record[OD_CONFIG_STORE_HEADER_SIZE] ^= 1;
+        put_os2s(41);
+        if (i == 1) g_secret[1].present = false;
+        if (i == 2) g_secret[1].data[15] ^= 1;
+        if (i == 3) g_secret[1].len--;
+        for (unsigned cycle = 0; cycle < 4; ++cycle) {
+            g_now_ms = 0;
+            od_security_boot(NULL, false, false, &report);
+            CHECK(report.state == OD_SEC2_LOCKED && od_sec2_boot_uncertain() && config_length);
+            g_now_ms = OD_CM_T_ARM_MS;
+            od_claim_mode_tick();
+            CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
+            CHECK(state.short_boots == cycle + 1 && state.key_gen == (i ? 0 : 41) && !state.flags);
+        }
         od_security_boot(NULL, false, false, &report);
-        CHECK(report.state == OD_SEC2_LOCKED && od_sec2_boot_uncertain() && config_length);
-        g_now_ms = OD_CM_T_ARM_MS;
-        od_claim_mode_tick();
-        CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
-        CHECK(state.short_boots == cycle + 1 && state.key_gen == 41 && !state.flags);
+        CHECK(report.pattern == OD_PATTERN_FACTORY_RESET && !config_length);
     }
-    od_security_boot(NULL, false, false, &report);
-    CHECK(report.pattern == OD_PATTERN_FACTORY_RESET && !config_length);
     reset_cause = OD_HAL_RESET_SOFTWARE;
     od_security_boot(NULL, false, false, &report);
     CHECK(report.state == OD_SEC2_UNCLAIMED && !od_sec2_boot_uncertain());
@@ -1221,12 +1227,15 @@ static void test_undecided_power_cycles(void)
         CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.short_boots == !i);
     }
 
-    CASE("without a readable state record nothing is stored while the owner is undecided");
-    for (unsigned i = 0; i < 3; ++i) {
+    CASE("incomplete storage lookups cannot initialize history");
+    legacy_config(false, 1);
+    config_record[OD_CONFIG_STORE_HEADER_SIZE] ^= 1;
+    for (unsigned i = 0; i < 4; ++i) {
         put_os2s(41);
-        if (i == 0) g_secret[1].present = false;
-        if (i == 1) g_secret[1].data[15] ^= 1;
-        state_io = i == 2;
+        g_secret[1].present = state_io = i == 0;
+        config_io = i == 1;
+        scan_failure = i == 2;
+        erase_io = i == 3;
         g_now_ms = 0;
         od_security_boot(NULL, false, false, &report);
         CHECK(od_sec2_boot_uncertain());
@@ -1234,8 +1243,19 @@ static void test_undecided_power_cycles(void)
         g_now_ms = OD_CM_T_ARM_MS;
         od_claim_mode_tick();
         CHECK(!g_secret_writes);
-        state_io = false;
+        state_io = config_io = scan_failure = erase_io = false;
     }
+
+    CASE("an unknown legacy packet leaves absent history untouched for compatible firmware");
+    uint8_t blob[] = {0, 0, 1, 0, 0x7f, 0, 0};
+    uint8_t work[OD_CONFIG_STORE_HEADER_SIZE + sizeof blob];
+    CHECK(od_config_store_save(work, sizeof work, blob, sizeof blob) == OD_CONFIG_STORE_OK);
+    g_now_ms = 0;
+    od_security_boot(NULL, true, false, &report);
+    CHECK(report.state == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    g_now_ms = OD_CM_T_ARM_MS;
+    od_claim_mode_tick();
+    CHECK(!g_secret[1].present);
 
     CASE("five power cycles erase a display that cannot read its key, unless its settings forbid it");
     for (unsigned forbidden = 0; forbidden < 2; ++forbidden) {
