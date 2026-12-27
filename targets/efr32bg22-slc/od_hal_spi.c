@@ -89,8 +89,9 @@ void od_hal_spi_close(void)
         return;
     }
     GPIO_PinOutSet(s.cs_p, s.cs);          /* deselect before letting the pins go */
-    GPIO_PinModeSet(s.sck_p, s.sck, gpioModeDisabled, 0);
-    GPIO_PinModeSet(s.mosi_p, s.mosi, gpioModeDisabled, 0);
+    /* Pulled down, so that no input of the sleeping part floats. */
+    GPIO_PinModeSet(s.sck_p, s.sck, gpioModeInputPull, 0);
+    GPIO_PinModeSet(s.mosi_p, s.mosi, gpioModeInputPull, 0);
     GPIO_PinModeSet(s.miso_p, s.miso, gpioModeDisabled, 0);
     s.open = false;
     s.in_txn = false;

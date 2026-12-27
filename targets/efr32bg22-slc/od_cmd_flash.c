@@ -3,9 +3,15 @@
 #include "od_cfg_index.h"
 #include "od_color.h"
 #include "od_flash_record.h"
+#include "od_hal_time.h"
 #include "od_imgstore.h"
 #include "od_slideshow.h"
 #include "opendisplay_ble.h"
+
+#define NOR_CMD_RELEASE_PD 0xABu
+#define NOR_CMD_POWER_DOWN 0xB9u
+
+static bool s_awake;
 
 static bool od_imgstore_pins(const struct od_config *cfg, od_hal_spi_pins_t *pins, bool *conflict)
 {
@@ -32,6 +38,9 @@ void od_flash_store_mount(const struct od_config *cfg)
       !od_imgstore_mount(&pins, od_cfg_frame_identity(d), g.total_bytes)) {
     od_imgstore_unmount();
   }
+  /* A mounted part is awake, with the bus open. */
+  s_awake = od_imgstore_status()->mounted;
+  od_flash_store_sleep();
 }
 
 bool opendisplay_ble_erase_images(void)
@@ -46,6 +55,30 @@ bool opendisplay_ble_erase_images(void)
   return od_imgstore_erase_part(&pins);
 }
 
-/* The BG22 store keeps the flash available on its dedicated bus. */
-void od_flash_store_wake(void) { }
-void od_flash_store_sleep(void) { }
+/* The part sleeps with the bus closed between uses: its standby current would drain the battery. */
+void od_flash_store_wake(void)
+{
+  const uint8_t cmd = NOR_CMD_RELEASE_PD;
+  od_hal_spi_pins_t pins;
+
+  if (s_awake || !od_imgstore_status()->mounted ||
+      !od_imgstore_pins(opendisplay_get_global_config(), &pins, NULL) ||
+      od_hal_spi_open(&pins) != OD_HAL_SPI_OK) {
+    return;
+  }
+  (void)od_hal_spi_xfer(&cmd, 1u, NULL, 0u);
+  od_hal_delay_us(50u);
+  s_awake = true;
+}
+
+void od_flash_store_sleep(void)
+{
+  const uint8_t cmd = NOR_CMD_POWER_DOWN;
+
+  if (!s_awake) {
+    return;
+  }
+  (void)od_hal_spi_xfer(&cmd, 1u, NULL, 0u);
+  od_hal_spi_close();
+  s_awake = false;
+}

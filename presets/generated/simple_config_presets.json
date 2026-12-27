@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "0f666be34137bc70c8e46fd7ee3d7eeeba2bbee118c2c5114092364b47bbb10b",
+  "drive_presets_json_sha256": "3624be18dba1c4de4fe9e873472dbcd5f6f86dfef5db41e457e6208deafba61e",
   "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "af5cfa3e189b1093e70182aabc0d2f3ee4e79979aba5081b1f104b5ad3249877",
+  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
@@ -204,7 +204,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -332,7 +333,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -458,7 +460,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -584,7 +587,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -776,7 +780,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -802,7 +807,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n16r8",
+    "board": "s3-n16r8-extuart",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -970,7 +975,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1378,7 +1384,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1479,7 +1486,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1565,7 +1573,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1651,7 +1660,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -1737,7 +1747,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2200,7 +2211,8 @@
     "ep42yr-400x300",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2369,7 +2381,8 @@
     "ep42yr-400x300",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep42yr-400x300",
@@ -2494,7 +2507,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2586,7 +2600,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -2829,7 +2844,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "panel_candidates": {
     "ep397-800x480": [
@@ -2977,7 +2993,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3128,7 +3145,8 @@
     "ep583-648x480",
     "ep73-spectra-800x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3312,7 +3330,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3571,7 +3590,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -3814,7 +3834,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4293,7 +4314,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4732,7 +4754,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4833,7 +4856,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -4919,7 +4943,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5005,7 +5030,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5106,7 +5132,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5402,7 +5429,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5491,7 +5519,8 @@
     "ep579yr-792x272",
     "ep583-648x480",
     "ep75-800x480",
-    "ep75-bwry-800x480"
+    "ep75-bwry-800x480",
+    "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
@@ -5905,8 +5934,8 @@
     "display": {
      "pixel_width": 200,
      "pixel_height": 200,
-     "active_width_mm": 26,
-     "active_height_mm": 26,
+     "active_width_mm": 27,
+     "active_height_mm": 27,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 76,
@@ -6368,8 +6397,8 @@
     "display": {
      "pixel_width": 184,
      "pixel_height": 360,
-     "active_width_mm": 23,
-     "active_height_mm": 61,
+     "active_width_mm": 31,
+     "active_height_mm": 60,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 140,
@@ -7070,8 +7099,8 @@
     "display": {
      "pixel_width": 400,
      "pixel_height": 300,
-     "active_width_mm": 84,
-     "active_height_mm": 63,
+     "active_width_mm": 85,
+     "active_height_mm": 64,
      "partial_update_support": 1,
      "color_scheme": 0,
      "full_update_mC": 0
@@ -7250,8 +7279,8 @@
     "display": {
      "pixel_width": 400,
      "pixel_height": 300,
-     "active_width_mm": 84,
-     "active_height_mm": 63,
+     "active_width_mm": 85,
+     "active_height_mm": 64,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 165,
@@ -8847,8 +8876,8 @@
     "display": {
      "pixel_width": 800,
      "pixel_height": 480,
-     "active_width_mm": 160,
-     "active_height_mm": 96,
+     "active_width_mm": 163,
+     "active_height_mm": 98,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -8911,8 +8940,8 @@
     "display": {
      "pixel_width": 168,
      "pixel_height": 384,
-     "active_width_mm": 29,
-     "active_height_mm": 62,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -8975,8 +9004,8 @@
     "display": {
      "pixel_width": 168,
      "pixel_height": 384,
-     "active_width_mm": 29,
-     "active_height_mm": 62,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -9168,8 +9197,8 @@
     "display": {
      "pixel_width": 152,
      "pixel_height": 522,
-     "active_width_mm": 33,
-     "active_height_mm": 112,
+     "active_width_mm": 31,
+     "active_height_mm": 105,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -9355,8 +9384,8 @@
     "display": {
      "pixel_width": 168,
      "pixel_height": 384,
-     "active_width_mm": 29,
-     "active_height_mm": 62,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
      "partial_update_support": 0,
      "color_scheme": 3,
      "full_update_mC": 120,
@@ -9508,7 +9537,7 @@
       {
        "id": 174,
        "number": 4,
-       "body_hex": "000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023007010400010110000302120000010000010100ff"
+       "body_hex": "000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023005010400010110000302120000010000010100ff"
       },
       {
        "id": 174,
@@ -9541,7 +9570,7 @@
        "body_hex": "0001081005002708890288fe1500072702001c001600fd23ee08ca2317002c111117950e2100c8236802370025002022e9ff98ff2200d81e76039c082600d41bec02c0101900221b4eff87fc3e00fb190601dd013800d918b803450414009318d7109b123600da172e01bd063400b1167e0456071f006211ca0a48041e00420f7c010300a1166bff7701"
       }
      ],
-     "framed_hex": "01b11e00000301307500000001020304080202000207a50000011e0001000014027802ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e90102300801040001011000030212000001000003ae8c000001636f6c6f75723136000000000a03121e01000101ffffffffff00144100000000006300024d7803000fa900020700010007ff00ff01ff02ff03ff040403105444080605003f0a25121a0002020030ff0602503703600202056100a8018002e71c02e32202b4d002b50302e9010002020082ffff01200004011000030104000102120000010000010101ff04ae7000000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023007010400010110000302120000010000010100ff05ae8a0000037061727469616c5f62770000ff010f1e0102ffffffffffffff00000000000000006000024d7803000fa907010700222d2d220403105444080605003f0a25121a02300202503703600202056100a8018002e71c02e32202b4d002b50302e9010282a0012000040a83000000a70000017f01011000030250970104000102120000010000010101ff0c06af1b020000af770022782d222008ef7fffffff657fffffffff7f7fff7fafef3faf7feffdef7fff7f7fff3c3ce6f5efef7fff00877defbebe3fefef7fffafefffefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffefdddf696dffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6fed6fafefffb17f6faf7e7ffd7e6f6fb5ffefef2def7f3fffef6fd6ffefbe6fef2dffffefefd3d67fefbcef6fbff7efefffffffffffefffffffffefbbfbb47cffefffffffef7fdede7fafef3faf7feffdefdeff7f7fff3cff6cefefefdede6fefefbefdef3fbfefdfdf7dafffbfef7fbdefeffff7d9ef73efac7dffefffffffffffffffffffffffffffffffffffffffffffffefdddf36f7ffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6d6c6eefeff29def6f2f7e7f7f7e6fef9ddfefe77fbf7fef6fafefd9f77fedafef7afdffefffffffffffffffffffffffffffffffffffffffffffffefdddfaaefffefffffffef7fdede7fafef3faf7feffdefdeb77f7fff3caf7d7fafeff2b5ef6faf7eafbf6e6fefd6ffefbeed6fbd3fffef6f94ffef6d2fef6fadffefefbdf6ef7dbeeffd7effefffffffffffffffffffffffefffffffff657fffffffff7fffff7fafef3faf7feffdefffba7f7fff3c3c87beefeffbffe700ffefffffffffefffffffafffefedffffefefffbfbebeffeffdec6defffffffffffffffffffffffffffffffffffffffffffff07af1b02000124d000147814142408ef7fff3dedfeefee6fafefef7fffedadedefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffeff7deeeedafefbdef7f6fefbbdbed3f6fefefffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff3dedfeefee6fafefefffffedadedefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeff5ff7cedbfefee6fafefeff9ff3fbeafefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffdbf3f2f37efefef2fefeff3ff2faf2eefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefbebabd6dfeefee6fafefefbaffedadedefffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff08af1b020002b78500222d2d222002efffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffbff3dffffefffffffefeffffff6ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefb7dc2d7d7fef7d7f7defeff3ff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffebb2d7d7fef7d7f7defeffeff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff09b02a00000008040000c208b4025bff010010270000000002008b24a70a332703004411da16b50fca1579ff2c000ab08a000001081005002708890288fe1500072702001c001600fd23ee08ca2317002c111117950e2100c8236802370025002022e9ff98ff2200d81e76039c082600d41bec02c0101900221b4eff87fc3e00fb190601dd013800d918b803450414009318d7109b123600da172e01bd063400b1167e0456071f006211ca0a48041e00420f7c010300a1166bff7701",
+     "framed_hex": "01b11e00000301307500000001020304080202000207a50000011e0001000014027802ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e90102300801040001011000030212000001000003ae8c000001636f6c6f75723136000000000a03121e01000101ffffffffff00144100000000006300024d7803000fa900020700010007ff00ff01ff02ff03ff040403105444080605003f0a25121a0002020030ff0602503703600202056100a8018002e71c02e32202b4d002b50302e9010002020082ffff01200004011000030104000102120000010000010101ff04ae7000000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023005010400010110000302120000010000010100ff05ae8a0000037061727469616c5f62770000ff010f1e0102ffffffffffffff00000000000000006000024d7803000fa907010700222d2d220403105444080605003f0a25121a02300202503703600202056100a8018002e71c02e32202b4d002b50302e9010282a0012000040a83000000a70000017f01011000030250970104000102120000010000010101ff0c06af1b020000af770022782d222008ef7fffffff657fffffffff7f7fff7fafef3faf7feffdef7fff7f7fff3c3ce6f5efef7fff00877defbebe3fefef7fffafefffefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffefdddf696dffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6fed6fafefffb17f6faf7e7ffd7e6f6fb5ffefef2def7f3fffef6fd6ffefbe6fef2dffffefefd3d67fefbcef6fbff7efefffffffffffefffffffffefbbfbb47cffefffffffef7fdede7fafef3faf7feffdefdeff7f7fff3cff6cefefefdede6fefefbefdef3fbfefdfdf7dafffbfef7fbdefeffff7d9ef73efac7dffefffffffffffffffffffffffffffffffffffffffffffffefdddf36f7ffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6d6c6eefeff29def6f2f7e7f7f7e6fef9ddfefe77fbf7fef6fafefd9f77fedafef7afdffefffffffffffffffffffffffffffffffffffffffffffffefdddfaaefffefffffffef7fdede7fafef3faf7feffdefdeb77f7fff3caf7d7fafeff2b5ef6faf7eafbf6e6fefd6ffefbeed6fbd3fffef6f94ffef6d2fef6fadffefefbdf6ef7dbeeffd7effefffffffffffffffffffffffefffffffff657fffffffff7fffff7fafef3faf7feffdefffba7f7fff3c3c87beefeffbffe700ffefffffffffefffffffafffefedffffefefffbfbebeffeffdec6defffffffffffffffffffffffffffffffffffffffffffff07af1b02000124d000147814142408ef7fff3dedfeefee6fafefef7fffedadedefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffeff7deeeedafefbdef7f6fefbbdbed3f6fefefffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff3dedfeefee6fafefefffffedadedefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeff5ff7cedbfefee6fafefeff9ff3fbeafefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffdbf3f2f37efefef2fefeff3ff2faf2eefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefbebabd6dfeefee6fafefefbaffedadedefffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff08af1b020002b78500222d2d222002efffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffbff3dffffefffffffefeffffff6ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefb7dc2d7d7fef7d7f7defeff3ff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffebb2d7d7fef7d7f7defeffeff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff09b02a00000008040000c208b4025bff010010270000000002008b24a70a332703004411da16b50fca1579ff2c000ab08a000001081005002708890288fe1500072702001c001600fd23ee08ca2317002c111117950e2100c8236802370025002022e9ff98ff2200d81e76039c082600d41bec02c0101900221b4eff87fc3e00fb190601dd013800d918b803450414009318d7109b123600da172e01bd063400b1167e0456071f006211ca0a48041e00420f7c010300a1166bff7701",
      "drive_bytes": 2365
     }
    },
@@ -9787,8 +9816,8 @@
     "display": {
      "pixel_width": 1280,
      "pixel_height": 720,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 115,
+     "active_height_mm": 64,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -9836,8 +9865,8 @@
     "display": {
      "pixel_width": 1200,
      "pixel_height": 825,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 203,
+     "active_height_mm": 139,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -10249,8 +10278,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 0,
      "full_update_mC": 0,
@@ -10298,8 +10327,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -10440,8 +10469,8 @@
     "display": {
      "pixel_width": 400,
      "pixel_height": 300,
-     "active_width_mm": 84,
-     "active_height_mm": 63,
+     "active_width_mm": 85,
+     "active_height_mm": 64,
      "partial_update_support": 0,
      "color_scheme": 1,
      "full_update_mC": 0
@@ -10532,8 +10561,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 0,
      "full_update_mC": 0,
@@ -10581,8 +10610,8 @@
     "display": {
      "pixel_width": 960,
      "pixel_height": 540,
-     "active_width_mm": 0,
-     "active_height_mm": 0,
+     "active_width_mm": 104,
+     "active_height_mm": 58,
      "partial_update_support": 0,
      "color_scheme": 6,
      "full_update_mC": 0,
@@ -11334,6 +11363,99 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "solum-el029f5c4c-bwry-168x384",
+   "index": 60,
+   "name": "SOLUM EL029F5C4C / EL029F6B4A 2.9\" BWRY (168x384)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0x0050",
+   "fields": {
+    "display": {
+     "pixel_width": 168,
+     "pixel_height": 384,
+     "active_width_mm": 30,
+     "active_height_mm": 68,
+     "partial_update_support": 0,
+     "color_scheme": 3,
+     "full_update_mC": 120,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0050",
+     "panel_ic_type": 80,
+     "name": "EP29YR_168x384_SOLUM",
+     "status": "untested",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137
+    },
+    "default": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0050",
+     "panel_ic_type": 80,
+     "name": "EP29YR_168x384_SOLUM",
+     "status": "untested",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 255,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101307500000001020301080202000207a50000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000"
+      }
+     ],
+     "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
+     "drive_bytes": 137
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -11611,5 +11733,5 @@
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1080
+ "combinations": 1111
 }

@@ -41,6 +41,7 @@
 #include "usb_power.h"
 #include "wake_action.h"
 #include "wake_button.h"
+#include "wifi_service.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -96,6 +97,8 @@ unsigned advertisingSteps;  // stack calls a new payload still needs
 bool advertising = true;
 unsigned sessionAborts;
 bool bootScreenSkipped;
+bool claimDecided;
+unsigned tlsReservations;
 od_ble_adv_pace_t pace;
 
 struct DeepSleep {};
@@ -379,6 +382,11 @@ void testLightSleep()
     loop();
     CHECK(pace == OD_BLE_ADV_NORMAL);
 
+    waited = sleepEnds = pressesServed = 0u;
+    buttonEventPending = true;   // right after a wait that ran out
+    loop();
+    CHECK(sleepEnds != 0u && waited == 0u && pressesServed == 1u);
+
     usbPower = true;
     waited = 0u;
     loop();
@@ -426,7 +434,11 @@ int main(int argc, char **argv)
 
 // BLE callbacks publish the owner and link event at the selected point in the pass.
 BleTransport ble;
-bool BleTransport::begin(const char *) { return true; }
+bool BleTransport::begin(const char *)
+{
+    CHECK(tlsReservations == 1u);
+    return true;
+}
 bool BleTransport::isReady() const { return true; }
 bool BleTransport::restartsAdvertisingOnDisconnect() const { return false; }
 uint8_t BleTransport::connectedCount() const { return client.who == OWNER_BLE; }
@@ -615,7 +627,22 @@ void powerLatchReleaseForRtcSleep() { std::abort(); }
 void sleepHoldForSleep() {}
 void od_hal_gpio_write(uint8_t, bool) { std::abort(); }
 void initio() {}
-void securityBoot() {}
+void securityBoot() { claimDecided = true; }
+// Only a claimed display needs the TLS buffers, and only before the radio starts is there room for them.
+void od_tls_reserve_records()
+{
+    CHECK(claimDecided);
+    ++tlsReservations;
+}
+void odLanReserveRxBuffer() { CHECK(tlsReservations == 1u); }
+void initWiFi(bool) { CHECK(tlsReservations == 1u); }
+void handleWiFiServer() {}
+void disconnectWiFiServer() { std::abort(); }
+void restartWiFiLanAfterReconnect() { std::abort(); }
+void wifiLanReapClosedSession() {}
+bool wifiLanClientConnected() { return false; }
+bool wifiLinkIsUp() { return false; }
+void wifiLocalIpStr(char *, size_t) { std::abort(); }
 void serviceSecurityPolicyReload() {}
 void initDisplay() { std::abort(); }
 void displaySkipBootOnWake() { bootScreenSkipped = true; }

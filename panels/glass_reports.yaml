@@ -248,3 +248,17 @@ reports:
       HALVES with these drive packets. Boot screen on both halves; full: six K/W/Y/R/B/G bands
       across the seam drawn by upload_image, the host packing the layout; colours and halves
       right. 29.3 s.
+  - panel: "0x0050"
+    target_class: bg22
+    framed_sha256: 767eecec062a81035383f4ed6e8dd8ad6f27c6a6b72413af7b9972c92752e773
+    modes: [full]
+    board: SOLUM EL029F6B4A (EFR32BG22C222F352) on m3-core-silabs, ODDB6638
+    firmware: 3.4.0 (72568c5)
+    date: 2026-12-20
+    reporter: techniker
+    source: SOLUM EL029F5C4C PR (this entry)
+    note: >-
+      User data ctrltype 0x20, colortype 3, 384x168. Config m3-core-silabs +
+      solum-el029f5c4c-bwry-168x384 + battery-prim-2p written over BLE; its 0xB1/0xAE equal these
+      bytes. full: TOP bar, L/R markers, K/R/Y/W bands, text and a red triangle drawn by
+      upload_image (no dither); upright, not mirrored, colours right, no ghosting, BUSY released.

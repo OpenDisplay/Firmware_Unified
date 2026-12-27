@@ -97,6 +97,8 @@ bool od_store_write(const uint8_t *data, uint32_t len) { (void)data; (void)len; 
 bool od_store_finish(uint32_t *digest) { (void)digest; return false; }
 bool od_store_storing(void) { return false; }
 void od_store_abort(void) { }
+void od_flash_store_wake(void) { }
+void od_flash_store_sleep(void) { }
 
 bool od_hal_radio_tag_is_live(od_origin_t origin, uint32_t tag)
 {

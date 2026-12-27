@@ -55,6 +55,7 @@ void od_carrier_nor_request_abort(void) { ++carrier_aborts; }
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action_app.h"
 #include "od_action.h"
+#include "od_action_nordic.h"
 #include <zephyr/kernel.h>
 #include "od_drive_app.h"
 #include "od_store_nordic.h"
@@ -324,17 +325,20 @@ od_frame_outcome_t od_dispatch_frame(const od_reply_t *owner, od_span_t frame)
     return OD_FRAME_UNKNOWN_OPCODE;
 }
 
+void opendisplay_ble_stamp_activity(void) { }
 #if OD_TEST_NORDIC
+uint64_t od_claim_app_now_ms(void) { return 0u; }
+void od_claim_app_rebase(uint32_t instance, uint64_t released) { (void)instance; (void)released; }
 od_txq_status_t od_config_read_pump(void) { return OD_TXQ_OK; }
 void od_sec2_pump(void) { ++pumps; }
 void od_claim_mode_tick_wait(void) { }
+bool od_claim_mode_before_picture(void) { return true; }
 bool opendisplay_ble_advertising_settling(void) { return false; }
 void od_epd_nordic_delay_ms(uint32_t ms) { (void)ms; }
 #else
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
 void opendisplay_display_abort(void) { od_xfer_app_abort(OD_XFER_ABORT_RESET); }
 void opendisplay_ble_health_served(void) { }
-void opendisplay_ble_stamp_activity(void) { }
 
 static void open_silabs_link(void)
 {
@@ -437,6 +441,7 @@ static unsigned s_refreshes, s_raw_sleeps, s_claim_refreshes;
 static uint32_t s_now_ms;
 
 const struct od_config *opendisplay_get_global_config(void) { return &s_cfg; }
+#endif
 int od_hal_spi_open(const od_hal_spi_pins_t *pins) { (void)pins; return OD_HAL_SPI_OK; }
 void od_hal_spi_close(void) { }
 int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx_len)
@@ -460,6 +465,7 @@ int od_hal_spi_xfer(const uint8_t *tx, uint32_t tx_len, uint8_t *rx, uint32_t rx
     return OD_HAL_SPI_OK;
 }
 void od_hal_delay_us(uint32_t us) { (void)us; }
+#if OD_TEST_NORDIC
 void od_msleep(int32_t ms)
 {
     (void)ms;
@@ -586,9 +592,10 @@ od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_set
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 static struct k_timer *timers[3];
 static unsigned timer_count, writes;
-static bool pins[4], script_running;
+static bool pins[4], script_running, boot_replaced;
 
 bool od_action_busy(void) { return script_running; }
+void od_action_nordic_picture_drawn(void) { boot_replaced = true; }
 
 void k_timer_init(struct k_timer *timer, void (*expire)(struct k_timer *), void (*stop)(struct k_timer *))
 {
@@ -857,7 +864,7 @@ static void test_list_digests(od_reply_t rp, const od_hal_spi_pins_t *pins)
 }
 
 #if !OD_TEST_NORDIC
-static void test_nor_config_selection(void)
+static void test_nor_config_selection(od_reply_t rp)
 {
     s_cfg = (struct od_config){
         .loaded = true,
@@ -870,9 +877,33 @@ static void test_nor_config_selection(void)
         },
     };
 
-    CASE("BG22 raw store mount and whole-part erase use the lowest NOR instance");
+    CASE("BG22 raw store mount uses the lowest NOR instance");
     od_flash_store_mount(&s_cfg);
     CHECK(od_store_status()->mounted && s_nor_cs == 0x21u);
+
+    CASE("BG22 NOR sleeps after the mount and is awake between the hooks");
+    od_store_slot_t slot;
+    CHECK(!s_awake && !od_store_slot(0u, &slot));
+    od_flash_store_wake();
+    CHECK(s_awake && od_store_slot(0u, &slot) && slot.state == OD_SLOT_FREE);
+    od_flash_store_sleep();
+    CHECK(!s_awake);
+
+    CASE("BG22 LIST and ERASE refused during a stored upload leave the NOR awake for it");
+    const uint8_t frame[] = { 0xA5u, 0x27u }, erase_all = 0xFFu;
+    od_flash_store_wake();
+    CHECK(od_store_begin(0u, 8u, 2u, OD_COLOR_SCHEME_MONO, 1u, sizeof frame));
+    EXPECT(od_cmd_app_flash_list, od_span_make(NULL, 0u), OD_CMD_NACK, 0xFF, 0x48);
+    EXPECT(od_cmd_app_flash_erase, od_span_make(&erase_all, 1u), OD_CMD_NACK, 0xFF, 0x49);
+    CHECK(od_store_write(frame, sizeof frame) && od_store_finish(NULL));
+    od_flash_store_sleep();
+
+    CASE("BG22 NOR without a mounted store is not woken");
+    od_imgstore_unmount();
+    od_flash_store_wake();
+    CHECK(!s_awake);
+
+    CASE("BG22 whole-part erase uses the lowest NOR instance");
     s_nor_cs = 0u;
     CHECK(opendisplay_ble_erase_images());
     CHECK(s_nor_cs == 0x21u);
@@ -980,7 +1011,8 @@ static void test_action_wiring(od_reply_t rp)
     od_flash_store_mount();
     CHECK(s_keep_calls == 3u && s_nordic_mounts == 2u && od_store_status()->mounted);
 
-    CASE("a queued slot drawn: one completion, the busy view clears, the glass is noted");
+    CASE("a queued slot drawn: one completion, the busy view clears, the glass is noted, a held BOOT "
+         "is dropped");
     od_slideshow_restore(5u);
     done = s_display_completions;
     refreshes = s_refreshes;
@@ -988,19 +1020,20 @@ static void test_action_wiring(od_reply_t rp)
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
     CHECK(od_action_app_display_busy() && s_display_completions == done);
     opendisplay_display_service();
-    CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 1u);
+    CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 1u && boot_replaced);
     CHECK(!od_action_app_display_busy() && od_slideshow_panel_slot() == 5u);
     opendisplay_display_service();
     CHECK(s_display_completions == done + 1u);
 
     CASE("a queued slot whose panel write fails: one completion, the glass is not noted");
+    boot_replaced = false;
     od_slideshow_restore(5u);
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
     s_panel_write_fail = true;
     opendisplay_display_service();
     s_panel_write_fail = false;
     CHECK(s_refreshes == refreshes + 1u && s_display_completions == done + 2u);
-    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+    CHECK(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && !boot_replaced);
 
     CASE("a queued slot replaced by another: the first completes on replacement");
     EXPECT(od_cmd_app_flash_display, operand, OD_CMD_OK, 0, 0x4B, 5);
@@ -1792,7 +1825,7 @@ int main(int argc, char **argv)
     test_action_wiring(rp);
 #endif
 #if !OD_TEST_NORDIC
-    test_nor_config_selection();
+    test_nor_config_selection(rp);
 #endif
 #if OD_STORE_LEGACY_OWNER && !OD_CAP_STORE_ADOPT
     CASE("production module honors the qualified mark across mounts");

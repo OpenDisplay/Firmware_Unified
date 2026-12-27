@@ -465,6 +465,27 @@ target_include_directories(od_silabs_i2c_trace_test PRIVATE
 target_link_libraries(od_silabs_i2c_trace_test od_shared_silabs)
 add_test(NAME silabs_i2c_trace COMMAND od_silabs_i2c_trace_test)
 
+# silabs_nfc: the BG22 function that writes an NFC record, over a model of the chip's memory. Compile
+# it without pulling the Bluetooth stack into the host build.
+set(silabs_ble ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/efr32bg22-slc/opendisplay_ble.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${silabs_ble})
+file(READ ${silabs_ble} silabs_ble_source)
+string(REGEX MATCH "\nstatic uint8_t s_od_nfc_write_blocks[^\n]*\n" silabs_nfc "${silabs_ble_source}")
+foreach(function IN ITEMS od_nfc_type3_paged_block_read16 od_nfc_type3_paged_block_write16
+                          od_nfc_tnb132m_prime_type3 od_nfc_write_record_raw)
+    string(REGEX MATCH "\nstatic [a-z]+ ${function}[(][^{;]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        silabs_body "${silabs_ble_source}")
+    if(NOT silabs_nfc OR NOT silabs_body)
+        message(FATAL_ERROR "silabs_nfc could not extract ${function}() from ${silabs_ble}")
+    endif()
+    string(APPEND silabs_nfc "${silabs_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_nfc.inc CONTENT "${silabs_nfc}")
+add_executable(od_silabs_nfc_test silabs_nfc_test.c fake_silabs/em_gpio.c)
+target_include_directories(od_silabs_nfc_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} fake_silabs ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME silabs_nfc COMMAND od_silabs_nfc_test)
+
 # nordic_i2c_trace: the PREREQUISITE the plan gained after step 4's review. An adapter that hands
 # pins to an engine can transpose SCL and SDA, and that compiles, links and passes everything else
 # here -- it is exactly what shipped in b5bdffe. The trace is labelled by pin CONFIG BYTE, the two
@@ -1669,6 +1690,22 @@ add_executable(od_watchdog_test watchdog_test.c)
 target_link_libraries(od_watchdog_test od_shared)
 add_test(NAME watchdog COMMAND od_watchdog_test)
 
+# nordic_crash: a crash restarts a Nordic display and counts as a strike, through the target's own
+# reset code and the shared watchdog policy.
+add_executable(od_nordic_crash_test nordic_crash_test.c
+    ../../targets/nordic-zephyr/src/od_hal_wdt.c)
+target_include_directories(od_nordic_crash_test PRIVATE
+    fake_nordic_wdt ../../targets/nordic-zephyr/src)
+target_link_libraries(od_nordic_crash_test od_shared)
+add_test(NAME nordic_crash COMMAND od_nordic_crash_test)
+
+# esp32_crash: the same for an ESP32, whose reset cause names the crash.
+add_executable(od_esp32_crash_test esp32_crash_test.c
+    ../../targets/esp32-idf/hal/od_hal_wdt.c)
+target_include_directories(od_esp32_crash_test PRIVATE fake_esp32)
+target_link_libraries(od_esp32_crash_test od_shared)
+add_test(NAME esp32_crash COMMAND od_esp32_crash_test)
+
 # --------------------------------------------------------------------------------------------
 # TARGET HAL suites. These compile PRODUCTION target sources against fake vendor APIs, which is
 # the point: the defects they cover are lifecycle defects -- which key id is destroyed, whether a
@@ -1743,6 +1780,30 @@ target_include_directories(od_nordic_sec2_app_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
 target_link_libraries(od_nordic_sec2_app_test od_shared)
 add_test(NAME nordic_sec2_app COMMAND od_nordic_sec2_app_test)
+
+# nordic_idle_link: a silent host loses the link after two minutes. Compile what opendisplay_ble.c
+# does with the link without pulling the Bluetooth stack into the host build.
+string(REGEX MATCH "#define OD_BLE_IDLE_TIMEOUT_MS[^\n]*\n" nordic_idle_link "${nordic_ble_source}")
+foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close smp_guard
+                          connected disconnected idle_link_service opendisplay_ble_process
+                          od_claim_app_rebase)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        nordic_body "${nordic_ble_source}")
+    if(NOT nordic_body)
+        message(FATAL_ERROR "nordic_idle_link could not extract ${function}() from ${nordic_ble}")
+    endif()
+    string(APPEND nordic_idle_link "${nordic_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_idle_link.inc CONTENT "${nordic_idle_link}")
+add_executable(od_nordic_idle_link_test nordic_idle_link_test.c od_log_test_stub.c
+    ../../shared/core/od_cmd.c
+    ../../shared/core/od_rxq.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c
+    ../../targets/nordic-zephyr/src/opendisplay_pipe.c)
+target_include_directories(od_nordic_idle_link_test PRIVATE fake_zephyr ${CMAKE_CURRENT_BINARY_DIR}
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_nordic_idle_link_test PRIVATE -Wno-unused-parameter)
+add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
 
 # nordic_config_parser: the loop thread publishes one derived security byte only after a config
 # load completes; the BT RX thread's debug predicate reads that byte instead of the mutable
@@ -2190,7 +2251,8 @@ target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fda
 target_link_options(od_tlsr_config_busy_test PRIVATE -Wl,--gc-sections)
 add_test(NAME tlsr_config_busy COMMAND od_tlsr_config_busy_test)
 
-add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c
+add_executable(od_tlsr_claim_panel_test tlsr_claim_panel_test.c od_log_test_stub.c boot_key_stub.c
+    ../../shared/core/od_boot_payload.c ../../third_party/qrcode/qrcode.c
     ../../shared/core/od_config_tlv.c
     ../../shared/core/od_boot_screen.c ../../shared/core/od_color.c ../../shared/core/od_config_store.c
     ${OD_TLSR_SRC}/od_tlsr_display.c ${OD_CLAIM_PANEL_SOURCES}
@@ -2549,7 +2611,9 @@ add_test(NAME esp32_sleep_hold_reload COMMAND od_esp32_config_busy_test sleep_ho
 add_test(NAME esp32_bus_battery_pin_range COMMAND od_esp32_config_busy_test pins)
 
 add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
+    ../../targets/esp32-idf/src/buzzer_control.cpp
     ../../targets/esp32-idf/src/od_epd_esp.cpp
+    ../../shared/core/od_buzzer.c
     ../../shared/core/od_log.c)
 target_include_directories(od_esp32_panel_read_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
@@ -2558,6 +2622,7 @@ target_compile_definitions(od_esp32_panel_read_test PRIVATE
 add_test(NAME esp32_panel_read COMMAND od_esp32_panel_read_test)
 add_test(NAME esp32_panel_close COMMAND od_esp32_panel_read_test close)
 add_test(NAME esp32_panel_fault COMMAND od_esp32_panel_read_test fault)
+add_test(NAME esp32_panel_melody COMMAND od_esp32_panel_read_test melody)
 
 function(od_esp32_panel_test target candidates)
     add_executable(${target} esp32_panel_candidates_test.cpp
@@ -2610,6 +2675,8 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
                                od_esp32_sd_coexistence_test)
     add_executable(${sd_test_target} esp32_sd_test.cpp fake_esp32/fake_esp32.c
         ../../targets/esp32-idf/src/config_parser.cpp
+        ../../targets/esp32-idf/src/display_native.cpp
+        ../../targets/esp32-idf/src/display_service.cpp
         ../../targets/esp32-idf/src/od_display_esp.cpp
         ../../targets/esp32-idf/src/od_sd_esp.cpp
         ../../shared/core/od_config.c
@@ -2620,13 +2687,15 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
     target_include_directories(${sd_test_target} PRIVATE
         fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
     target_compile_definitions(${sd_test_target} PRIVATE
-        OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE)
+        OD_SD_SELF_CHECK=1 OD_IDENT_TARGET=OD_IDENT_TARGET_FIRMWARE
+        OD_DRIVE_NATIVE=1 OD_XFER_SPLIT_HALVES=1)
     target_compile_options(${sd_test_target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=spi_bus_free)
 endforeach()
 target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
 target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
-target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE OD_ESP32_STORE_COEXISTENCE=1)
+target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE
+    OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1)
 add_test(NAME esp32_sd_detect_coexistence COMMAND od_esp32_sd_coexistence_test detect)
 add_test(NAME esp32_sd_records COMMAND od_esp32_sd_test records)
 add_test(NAME esp32_sd_records_octal COMMAND od_esp32_sd_octal_test records)
@@ -2797,7 +2866,7 @@ target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
 foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error ordered_swap
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
-                           ordered_legacy
+                           ordered_legacy ordered_unreadable_picture
                            qualified_display qualified_display_swap qualified_draw_removal
                            qualified_draw_latch qualified_upload_lost qualified_xfer_clear
                            list upload upload_magic erase_magic display wake_admission cache remount
@@ -2849,14 +2918,16 @@ add_test(NAME esp32_sleep_hold COMMAND od_esp32_sleep_hold_test)
 # names it uses. Their headers are empty here.
 set(OD_ESP32_WIFI_FAKE ${CMAKE_CURRENT_BINARY_DIR}/fake_esp32_wifi)
 foreach(header IN ITEMS mdns esp_wifi esp_netif esp_event lwip/sockets mbedtls/ssl mbedtls/ctr_drbg
-        mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform)
+        mbedtls/entropy mbedtls/net_sockets mbedtls/ssl_ciphersuites mbedtls/platform esp_rtc_time)
     file(WRITE ${OD_ESP32_WIFI_FAKE}/${header}.h "")
 endforeach()
-add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c)
+add_executable(od_esp32_wifi_test esp32_wifi_test.cpp ../../shared/core/od_cmd.c od_log_test_stub.c
+    ../../targets/esp32-idf/hal/od_hal_radio.cpp ../../targets/esp32-idf/src/session_guard.cpp)
 target_include_directories(od_esp32_wifi_test PRIVATE ${OD_ESP32_WIFI_FAKE}
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ../../targets/esp32-idf/ble
     ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_HAS_WIFI=1)
+# What the board files set. A file that does not read wifi_service.h must fail here as in the firmware.
+target_compile_definitions(od_esp32_wifi_test PRIVATE OPENDISPLAY_ENABLE_WIFI)
 add_test(NAME esp32_wifi COMMAND od_esp32_wifi_test)
 
 add_executable(od_esp32_claim_indicators_test esp32_claim_indicators_test.cpp
@@ -2998,7 +3069,8 @@ target_include_directories(od_esp32_main_loop_test PRIVATE
 target_compile_definitions(od_esp32_main_loop_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
-    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1)
+    DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1
+    OPENDISPLAY_ENABLE_WIFI)
 set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
@@ -3126,6 +3198,28 @@ add_executable(od_nordic_adv_watch_test nordic_adv_watch_test.c
 target_include_directories(od_nordic_adv_watch_test PRIVATE
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 add_test(NAME nordic_adv_watch COMMAND od_nordic_adv_watch_test)
+
+# nordic_device_name: the name a host reads over the connection, with the name taken from the event layer
+# and the link options from the build.
+set(nordic_cmake ${CMAKE_CURRENT_SOURCE_DIR}/../../targets/nordic-zephyr/zephyr/CMakeLists.txt)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${nordic_cmake})
+file(STRINGS ${nordic_cmake} nordic_wraps REGEX "^zephyr_ld_options[(]-Wl,--wrap=")
+list(TRANSFORM nordic_wraps REPLACE "^zephyr_ld_options[(](.*)[)]$" "\\1")
+string(REGEX MATCH "#define OD_NAME_PREFIX[^\n]*\n" nordic_name_prefix "${nordic_ble_source}")
+string(REGEX MATCH "\nstatic void compute_device_name[(]void[)]\n[{]\n(\t[^\n]*\n|\n)*[}]\n"
+    nordic_name "${nordic_ble_source}")
+string(REGEX MATCH "\n[^\n]*__wrap_bt_get_name[(]void[)]\n[{]\n(\t[^\n]*\n)*[}]\n"
+    nordic_name_wrap "${nordic_ble_source}")
+if(NOT nordic_name_prefix OR NOT nordic_name)
+    message(FATAL_ERROR "nordic_device_name could not extract the name from ${nordic_ble}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_device_name.inc CONTENT
+    "${nordic_name_prefix}${nordic_name}${nordic_name_wrap}")
+add_executable(od_nordic_device_name_test nordic_device_name_test.c nordic_device_name_stub.c)
+target_include_directories(od_nordic_device_name_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} ${OD_SHARED_INCLUDE_DIRS})
+target_link_options(od_nordic_device_name_test PRIVATE ${nordic_wraps})
+add_test(NAME nordic_device_name COMMAND od_nordic_device_name_test)
 
 # nordic_smp_lock: H3 (b) -- an ENTER_DFU unlock of SMP lasts one session: it ends when the link
 # opened after the unlock closes, or when none opens in time, and never cuts an open session.

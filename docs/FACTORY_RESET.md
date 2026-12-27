@@ -213,7 +213,8 @@ erase. The count is written at 2 s even when a boot-screen refresh is blocking (
 ESP32-S3 Sticky: the write lands at 2.9 s, so an on-period of about 3-10 s counts there).
 
 **False triggers.** A false trigger needs five power-ons in a row whose first four on-periods each
-last 2-10 s, with no other reset in between. The supplies that can produce it, and why nRF52
+last 2-10 s, with no other reset in between and, where brown-outs count, no picture that somebody
+asked for by button or over Bluetooth. The supplies that can produce it, and why nRF52
 brown-outs count, are in SECURITY_V3 § 7.2. The result is an erased, unclaimed device.
 Claiming requires a configured panel and its displayed code. A
 device on such a supply should have the pattern switched off (bit 6) **and** a reset pin

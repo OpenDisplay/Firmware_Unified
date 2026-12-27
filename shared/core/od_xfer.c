@@ -968,17 +968,6 @@ bool od_xfer_pipe_activate(void)
     case OD_XFER_FATAL:
         break;
     }
-    if (!ok) {
-#if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
-        {
-            od_xfer_terminal_snapshot_t snapshot;
-            od_xfer_terminal_capture(&snapshot);
-            od_xfer_terminal_failure(&snapshot, OD_XFER_TERM_PANEL_PREPARATION,
-                                     "START", -1, 0u, 0u);
-        }
-#endif
-        od_xfer_pipe_enter_fatal();
-    }
     return ok;
 }
 

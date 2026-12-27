@@ -63,7 +63,8 @@ static uint32_t s_rtcCal;                      // length of a clock cycle as mea
 static uint32_t s_btCal;                       // the same as Bluetooth believes it to be
 static esp_timer_handle_t s_btTimer;           // wakes the chip for Bluetooth
 static volatile uint32_t s_btSleeps;           // how often Bluetooth went to sleep
-static bool s_btSlept;                         // it did, during light sleep
+static uint32_t s_btSleepsSeen;                // as of the last lightSleepWait()
+static bool s_btSlept;                         // it did since the controller started
 static uint32_t s_btSilentMs;
 static volatile bool s_linkUp;
 static bool s_btMaySleep = true;               // as far as the loop task is concerned
@@ -191,6 +192,7 @@ void lightSleepBtStopping(void)
     lightSleepEnd();
     s_btTimer = nullptr;
     s_linkUp = false;
+    s_btSleepsSeen = s_btSleeps;
     s_btSlept = false;
     s_btSilentMs = 0;
 }
@@ -256,13 +258,15 @@ bool lightSleepWait(uint32_t maxMs)
         lightSleepEnd();
         return false;
     }
-    const uint32_t sleeps = s_btSleeps;
     buttonsArmWake(true);
     usbPowerArmWake(true);
     const bool woken = xSemaphoreTake(s_wake, pdMS_TO_TICKS(maxMs)) == pdTRUE;
     usbPowerArmWake(false);
     buttonsArmWake(false);
-    if (s_btSleeps != sleeps) {
+    // A sleep from before the wait counts too: the first one begins during the start.
+    const uint32_t sleeps = s_btSleeps;
+    if (sleeps != s_btSleepsSeen) {
+        s_btSleepsSeen = sleeps;
         s_btSlept = true;
         s_btSilentMs = 0;
     } else if (!od_ble_advertising_active()) {

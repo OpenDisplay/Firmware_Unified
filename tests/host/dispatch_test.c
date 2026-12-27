@@ -516,9 +516,11 @@ static void test_budget_covers_the_worst_case(void)
     {
         static const struct { uint16_t cmd; uint8_t replies; } BUDGETS[] = {
 #if OD_CAP_PIPE
+            { CMD_PIPE_WRITE_START,  2u },
             { CMD_PIPE_WRITE_DATA,   3u },
             { CMD_PIPE_WRITE_END,    3u },
 #else
+            { CMD_PIPE_WRITE_START,  1u },
             { CMD_PIPE_WRITE_DATA,   1u },
             { CMD_PIPE_WRITE_END,    1u },
 #endif
