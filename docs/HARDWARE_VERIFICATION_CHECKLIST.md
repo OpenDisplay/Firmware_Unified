@@ -1528,9 +1528,9 @@ config-driven drive path.
 
 Open:
 
-- [ ] With a Bluetooth bond stored, a config replacement that cannot fit alongside the old
-      record returns an error. Verify that the old config and owner survive a power cut and
-      that claim admission checks space for the owner and security packet repair.
+- [ ] With a Bluetooth bond stored and a config above 2 kB, claim the display and then replace
+      the config. Verify that a power cut during either leaves the old or the new config and the
+      owner in place.
 - [ ] The original failure itself (1978 B over 1980 B NACKing on `9.9.10`) did not recur in four
       later attempts on `9.9.11`, and its errno was never captured.
 - [ ] Boot refresh takes ~34 s on this panel, past the 30 s limit, so each boot logs

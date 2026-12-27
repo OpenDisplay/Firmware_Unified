@@ -200,13 +200,13 @@ int main(int argc, char **argv)
     uint8_t replacement[sizeof(config) + 66] = {7};
     available = -EIO;
     CHECK(!od_settings_claim_fits());
-    available = 1800;
+    available = 337;
     CHECK(od_settings_claim_fits());
-    available -= sizeof(bond);
+    --available;
     CHECK(!od_settings_claim_fits());
     CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, owner, sizeof(owner)) == OD_SECRET_UNCERTAIN);
     CHECK(!writes);
-    available = 1800;
+    available = 503;
     CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, owner, sizeof(owner)) == OD_SECRET_OK);
     available -= 112;
     CHECK(settings_save_one("bt/keys", bond, sizeof(bond)) == -ENOSPC);
@@ -227,7 +227,7 @@ int main(int argc, char **argv)
     CHECK(settings_save_one("od/os2s", owner, 16) == 0);
     CHECK(settings_save_one("bt/keys", bond, sizeof(bond)) == 0);
 
-    available = 1900;
+    available = 503;
     fail_owner = true;
     CHECK(od_hal_secret_put(OD_HAL_SECRET_KEY, owner, sizeof(owner)) == OD_SECRET_UNCERTAIN);
     od_settings_reconcile();

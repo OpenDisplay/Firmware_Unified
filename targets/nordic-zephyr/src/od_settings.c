@@ -117,11 +117,12 @@ static size_t claim_space(void)
 	if (!s_fs || od_hal_nvs_size(&record) != OD_HAL_NVS_OK) {
 		return 0;
 	}
-	/* Two sectors leave one for live data. Allow for inserting 0x27,
+	/* Two sectors leave one for live data. replace_config() needs no room
+	 * for a second config. Allow for inserting 0x27,
 	 * rounding up the replacement plus its ATE, and creating both OS2K
 	 * and OS2S (counter, name and value each with an ATE). At most 16
 	 * bytes per aligned block and ATE on nRF52 and nRF54. */
-	size_t repair = record + 2u + sizeof(struct SecurityConfig);
+	size_t repair = 2u + sizeof(struct SecurityConfig);
 	/* Leave one extra ATE for garbage collection. */
 	return repair + (BLOCK - 1u) + BLOCK + 2u * SECRET + BLOCK;
 }
