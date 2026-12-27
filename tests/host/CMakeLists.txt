@@ -644,6 +644,7 @@ target_compile_options(od_silabs_drive_mode_test PRIVATE -ffunction-sections -fd
 target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
+add_test(NAME silabs_drive_mode_active_low COMMAND od_silabs_drive_mode_test active_low)
 
 # Exercise the grouped START branch alongside the shipped BG22 handler.
 add_library(od_silabs_grouped_start OBJECT ../../targets/efr32bg22-slc/od_cmd_drive.c)
@@ -792,6 +793,7 @@ target_include_directories(od_nordic_rail_test PRIVATE fake_zephyr
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_nordic_rail_test PRIVATE OD_CARRIER_PINS=1)
 add_test(NAME nordic_rail COMMAND od_nordic_rail_test)
+add_test(NAME nordic_rail_active_low COMMAND od_nordic_rail_test active_low)
 
 # nordic_ab_record: the store evidence and slideshow preference objects on the nRF52840 od_records
 # partition, over a NOR fake of the partition that cuts power inside any program or erase.
