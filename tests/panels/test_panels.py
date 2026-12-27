@@ -540,7 +540,7 @@ class SplitFrame(unittest.TestCase):
                 self.assertEqual(rc, 0, out[-3:])
                 last = max(i for i, ln in enumerate(out) if ln.startswith("I"))
                 self.assertEqual([ln.split()[:2] for ln in out[last + 1:]],
-                                 [["C", "21"], ["D", "4010"], ["C", "22"], ["D", "d7"], ["C", "20"], ["B"]])
+                                 [["B"], ["C", "21"], ["D", "4010"], ["C", "22"], ["D", "d7"], ["C", "20"], ["B"]])
 
 
 class Glass(unittest.TestCase):
