@@ -819,9 +819,8 @@ static void expect_retained_boot(void)
 #endif
 }
 
-static void release_owner(uint16_t generation)
+static void prepare_owner_release(uint16_t generation)
 {
-    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
     setup(false);
     legacy_config(false, 1);
     g_app_sec = NULL;
@@ -830,6 +829,12 @@ static void release_owner(uint16_t generation)
     od_security_boot(NULL, true, false, NULL);
     CHECK(sec2c_auth(&C, &BLE) == 0);
     CHECK(od_cfg_policy_scrub());
+}
+
+static void release_owner(uint16_t generation)
+{
+    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
+    prepare_owner_release(generation);
     CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
     CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
 }
@@ -844,6 +849,46 @@ static void test_reclaim_purge(void)
 #if OD_PURGE_REWRITES_STORAGE
     const uint8_t status[] = {0, CMD_SEC_STATUS};
     const uint8_t start[16] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_START, 0x80, 1};
+    CASE("purge intent survives a lost tombstone without locking a surviving owner");
+    for (unsigned cut = 0; cut < 3; ++cut) {
+        struct od_security_boot_report report;
+        struct od_sec2_state_rec state;
+        uint8_t reply[256];
+        uint16_t len;
+        prepare_owner_release(41);
+        purge_calls = 0;
+        g_secret_fail_after = cut == 0 ? 0 : 1;
+        state_readback = cut == 1 ? 41 : 0;  /* same generation, missing PURGE */
+        CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+        CHECK(sec2c_open(&C, f0, n0, reply, &len));
+        g_secret_fail_after = -1;
+        state_readback = 0;
+        CHECK(od_sec2_os2s_decode(g_secret[1].data, &state) && state.key_gen == 41);
+        CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == (cut != 0));
+        od_security_boot(NULL, true, false, &report);
+        if (cut < 2) {
+            CHECK(len == 4 && reply[3] == OD_SEC_ERR_STORAGE_ERROR);
+            CHECK(!purge_calls && od_sec2_key_is(MASTER));
+            sec2c_init(&C, MASTER, UID);
+            CHECK(sec2c_auth(&C, &BLE) == 0);
+        } else {
+            CHECK(len == 3 && reply[0] == RESP_ACK);
+            CHECK(purge_calls == 1 && report.purged && report.state == OD_SEC2_UNCLAIMED);
+        }
+    }
+    CASE("boot history preserves purge when erase lands but reports failure");
+    prepare_owner_release(41);
+    g_secret_key_uncertain = true;
+    CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+    g_secret_key_uncertain = false;
+    CHECK(!g_secret[0].present);
+    struct od_sec2_state_rec history;
+    od_sec2_os2s_get(&history, NULL);
+    CHECK(od_sec2_os2s_put(history.flags, 1));
+    purge_calls = 0;
+    od_security_boot(NULL, true, false, NULL);
+    CHECK(purge_calls == 1 && od_sec2_state() == OD_SEC2_UNCLAIMED);
+
     CASE("erase-and-restore purge must finish before reclaim");
     for (unsigned i = 0; i < sizeof generations / sizeof generations[0]; ++i) {
         for (unsigned cut = 0; cut < 5; ++cut) {

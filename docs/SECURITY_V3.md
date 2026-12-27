@@ -993,10 +993,16 @@ copies and the last K_dev; before the R5 fix, a factory reset left 3 password co
 The scrub (§ 10.4) and the key erase are logical only. So they are followed by a **purge**:
 
 1. SEC_KEY UNCLAIM and factory-reset step R6 set OS2S flag bit 3 **PURGE** in the same write that
-   ends them.
+   ends them. On ESP32, UNCLAIM also writes and verifies PURGE before the scrub and key
+   erase. It keeps the current generation until erase, except at wrap, which prepares zero.
+   A failed preparation returns STORAGE_ERROR and leaves the owner in place.
 2. The next boot, in `od_security_boot()` before the radio starts, sees PURGE and calls
    `od_claim_app_storage_purge()`. Only when that succeeds does it clear PURGE. A purge that fails
-   or is cut by a power loss is retried at the following boot.
+   or is cut by a power loss is retried at the following boot if PURGE survives.
+3. **Reboot ESP32 after UNCLAIM before selecting a new owner.** Claiming returns BUSY
+   with zero wait while PURGE is pending. If selection ends with BUSY after reboot, reboot
+   again to retry a failed purge. If an upgrade or interrupted release leaves PURGE alongside
+   an owner, ESP32 defers the partition rewrite until the device is unclaimed.
 
 | Target | Purge | Power cut in between |
 |---|---|---|
@@ -1011,7 +1017,7 @@ is not an option on BG22 and Nordic. Residuals:
 - On Nordic, a store whose live entries nearly fill a sector cannot complete the purge. It then
   retries at every boot, costing a few writes and a GC each time, until the config shrinks.
 - Between UNCLAIM and the next boot, the old secrets are still in the raw medium.
-- A new claim before reboot keeps the completed release's purge pending. One overlap is
+- Where supported, a claim before reboot keeps the purge pending. One overlap is
   unhandled. If the new owner reaches generation 65535 and an authenticated rotation or
   release wraps to zero but stops before replacing or removing the key, the records look
   like an interrupted release with the old owner still present. Recovery protects that
@@ -1183,7 +1189,9 @@ Rules:
   useless in another.
 - After rotation, a client that held the old key (M) can no longer authenticate.
 - **Re-claim by a new owner:**
-  - with the current owner's cooperation: UNCLAIM, then a new explicit claim;
+  - with the current owner's cooperation, send UNCLAIM, then make a new explicit claim.
+    On ESP32, UNCLAIM verifies PURGE before step (1). Reboot to complete the purge before
+    selecting the new claim (§ 10.4a).
   - without it: factory reset, provisioning and explicit claim.
 
   There is no remote re-claim of a claimed device.

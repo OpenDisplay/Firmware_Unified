@@ -283,6 +283,10 @@ static void logWifiRuntimeState() {
 #endif
 }
 
+static bool s_configLoaded;
+enum class ConfigReload { None, Policy, Purge };
+static ConfigReload s_reload;
+
 /* THE PER-PACKET SWITCH IS GONE, and that is the promotion. It spelled out the instance caps
  * eight times, the DataExtended terminators once more, and the zero-key rule once -- each an
  * independent chance to compare against the wrong bound or normalise nothing. Storage now
@@ -290,7 +294,14 @@ static void logWifiRuntimeState() {
  * what is left here is this target's own: the LED re-detect, the WiFi apply, and target-specific
  * configuration/runtime detail. Shared parsing reports its own outcomes directly.
  */
-static bool applyStoredConfig(bool reset_slideshow) {
+static bool applyStoredConfig(bool reset_slideshow, ConfigReload pending = ConfigReload::None) {
+    uint8_t* configData = getConfigScratch();
+    uint32_t configLen = OD_CONFIG_MAX_SIZE;
+    const auto result = od_config_store_load(configData, &configLen);
+    if (pending != ConfigReload::None && result == OD_CONFIG_STORE_IO) {
+        configReloadAfterPurgeFailure();
+        if (pending == ConfigReload::Purge) return s_configLoaded;
+    }
     const auto reloadActions = reset_slideshow ? od_action_reload : od_action_reload_retained;
 #if OD_CAP_SLIDESHOW
     const bool hadLatch = powerLatchConfigured();
@@ -300,9 +311,7 @@ static bool applyStoredConfig(bool reset_slideshow) {
     wifiPassword[0] = '\0';
     wifiEncryptionType = 0;
 
-    uint8_t* configData = getConfigScratch();
-    uint32_t configLen = OD_CONFIG_MAX_SIZE;
-    if (!loadConfig(configData, &configLen)) {
+    if (result != OD_CONFIG_STORE_OK) {
         od_config_reset(&globalConfig);
         od_controller_esp_reload();
         od_sd_esp_reload();
@@ -340,12 +349,15 @@ bool loadGlobalConfig(bool reset_slideshow) {
     return od_sd_esp_quiesce() && applyStoredConfig(reset_slideshow);
 }
 
-static bool s_configLoaded;
 static bool s_factoryProvisioned;
-static bool s_configChanged;
 
 void configChangedBySecurityPolicy(void) {
-    s_configChanged = true;
+    s_reload = ConfigReload::Policy;
+}
+
+void configReloadAfterPurgeFailure(void) {
+    // Only a purge preserves the live config. A pending scrub must still drop credentials.
+    if (s_reload == ConfigReload::None) s_reload = ConfigReload::Purge;
 }
 
 /* SECURITY_V2 7.1 / 10.1, FACTORY_RESET.md 3.1: the reset pin, the boot history, a pending or
@@ -364,13 +376,14 @@ void securityBoot(void) {
 
 void serviceSecurityPolicyReload(void) {
     // A secrets scrub leaves the socket config in use until its open file is closed.
-    if (s_configChanged && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
-        s_configChanged = false;
+    if (s_reload != ConfigReload::None && !od_sd_esp_transaction_active() && od_sd_esp_quiesce()) {
+        const auto pending = s_reload;
+        s_reload = ConfigReload::None;
         // The scrub may have dropped every setting, and shutdown needs the panel's.
         if (epdSessionIsWarm()) {
             epdSessionForceOff();
         }
-        s_configLoaded = applyStoredConfig(true);
+        s_configLoaded = applyStoredConfig(true, pending);
     }
 }
 
