@@ -21,7 +21,7 @@ uint32_t od_hal_wdt_reset_reason(void)
 {
     /* esp_reset_reason() reports ONE cause, not a bitmask, so exactly one bit is ever set.
      * That is a narrowing the shared side tolerates -- it keys on OD_HAL_WDT_RESET_WATCHDOG
-     * and prints the rest -- and not something to paper over by guessing extra bits.
+     * and _LOCKUP and prints the rest -- and not something to paper over by guessing extra bits.
      *
      * All three watchdogs fold into one bit. The strike counter asks "did a watchdog end the
      * last run", and which of the three fired is a diagnostic the target already logs by name.
@@ -35,11 +35,12 @@ uint32_t od_hal_wdt_reset_reason(void)
     case ESP_RST_TASK_WDT:  return OD_HAL_WDT_RESET_WATCHDOG;
     case ESP_RST_WDT:       return OD_HAL_WDT_RESET_WATCHDOG;
     case ESP_RST_BROWNOUT:  return OD_HAL_WDT_RESET_BROWNOUT;
+    case ESP_RST_PANIC:     return OD_HAL_WDT_RESET_LOCKUP;
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
     case ESP_RST_CPU_LOCKUP: return OD_HAL_WDT_RESET_LOCKUP;
 #endif
-    /* PANIC, DEEPSLEEP, SDIO, USB, JTAG, EFUSE, PWR_GLITCH. Recognised, deliberately not
-     * modelled: none is a watchdog, and the shared policy treats every non-watchdog reset
+    /* DEEPSLEEP, SDIO, USB, JTAG, EFUSE, PWR_GLITCH. Recognised, deliberately not
+     * modelled: none is a watchdog or a crash, and the shared policy treats every one of them
      * identically (it clears the strike counter). A deep-sleep wake lands here, which is why
      * OTHER must not be confused with UNKNOWN -- an ordinary wake is a known cause. */
     case ESP_RST_UNKNOWN:   return OD_HAL_WDT_RESET_UNKNOWN;

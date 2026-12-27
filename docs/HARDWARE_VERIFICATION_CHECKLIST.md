@@ -869,10 +869,9 @@ antenna, so none of this has run.
 ### EFR32BG22 — needs a board with a TNB132M fitted
 
 - [ ] Inline write ≤ 120 bytes, read back by an independent NFC reader
-- [ ] Chunked write **above 240 bytes** as `RAW_NDEF`: capture the I2C block sequence and read back
-      every byte. The write loop's block offset truncates at `i == 15`
-      (`opendisplay_ble.c:1526-1530`), so this is an **addressing investigation**, not a presumed
-      pass. 240 must pass, 241 is the minimal reproducer, 512 is the deployed-scale case
+- [ ] Chunked write of **240 bytes** as `RAW_NDEF`: read back every byte. 241 bytes are refused with
+      `0x03` and leave the old record as it was: the offset of a block goes to the chip as one byte,
+      and how it is asked for the blocks above that is not known
 - [ ] The controller limit: RAW_NDEF records of 128 and 129 raw bytes read back through the
       bespoke BLE tool — 128 whole, 129 refused `0x02`. Confirm the boundary against the adapter
       first; `sizeof(s_od_nfc_read_data)` is the constant, but which length is compared to it is

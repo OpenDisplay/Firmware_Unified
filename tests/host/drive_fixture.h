@@ -322,6 +322,7 @@ static uint32_t fx_clock_ms;
 static int      fx_busy_level = -1;      /* -1 = no BUSY pin */
 static unsigned fx_busy_reads;
 static uint32_t fx_busy_release_after;   /* reads that report busy before it releases, 0 = never busy */
+static uint32_t fx_busy_rest_first;      /* reads that report rest before that */
 static unsigned fx_cmd_count;
 static unsigned fx_data_bytes;
 static unsigned fx_reset_count;
@@ -382,7 +383,9 @@ static inline int fx_bus_busy_read(void)
     if (fx_busy_level < 0) {
         return -1;
     }
-    if (fx_busy_release_after > 0u) {
+    if (fx_busy_rest_first > 0u) {
+        --fx_busy_rest_first;
+    } else if (fx_busy_release_after > 0u) {
         --fx_busy_release_after;
         return fx_busy_level ? 0 : 1;      /* the non-idle level */
     }
