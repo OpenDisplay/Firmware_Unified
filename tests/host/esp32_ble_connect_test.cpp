@@ -106,6 +106,33 @@ int main()
     run(1100);
     CHECK(waits_for_client());
 
+    CASE("missing DISCONNECT is repaired on the host task");
+    connect(0);
+    run(20);
+    fake_nimble_link = false;
+    const LinkId stale = linkOwnerId();
+    CHECK(ble.disconnect(stale.handle, stale.epoch));
+    CHECK(serves_client());
+    fake_run_pending();
+    CHECK(!ble.instanceLive(stale.handle, stale.epoch));
+    linkRelease(stale);
+    run(20);
+    CHECK(waits_for_client());
+
+    CASE("a delayed reconciliation cannot retire a reused handle");
+    connect(0);
+    fake_nimble_link = false;
+    const LinkId former = linkOwnerId();
+    CHECK(ble.disconnect(former.handle, former.epoch));
+    disconnect();
+    run(20);
+    connect(0);
+    fake_run_pending();
+    run(20);
+    CHECK(serves_client());
+    disconnect();
+    run(20);
+
     CASE("and the next client gets in");
     connect(0);
     run(20);

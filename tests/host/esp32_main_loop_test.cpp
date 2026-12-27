@@ -340,6 +340,7 @@ bool BleTransport::begin(const char *) { return true; }
 bool BleTransport::isReady() const { return true; }
 bool BleTransport::restartsAdvertisingOnDisconnect() const { return false; }
 uint8_t BleTransport::connectedCount() const { return client.who == OWNER_BLE; }
+uint8_t BleTransport::liveInstanceCount() const { return connectedCount(); }
 bool BleTransport::instanceLive(uint16_t handle, uint16_t epoch) const
 {
     return client.who == OWNER_BLE && handle == client.handle && epoch == client.epoch;
@@ -549,6 +550,7 @@ void ledActionStop() {}
 void buzzerService() {}
 void buzzerStopPlayback() {}
 bool od_smp_upload_held() { return false; }
+bool od_ble_advertising_active() { return advertisingSteps == 0u && !ble.isConnected(); }
 bool od_ble_service_advertising(bool allowed)
 {
     CHECK(allowed);

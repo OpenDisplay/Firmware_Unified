@@ -88,6 +88,22 @@ int ble_gap_adv_start(uint8_t own_addr_type, const ble_addr_t *peer, int32_t dur
                       const struct ble_gap_adv_params *params, ble_gap_event_fn *cb, void *arg);
 int ble_gap_adv_stop(void);
 
+#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 1
+struct ble_npl_event { void (*run)(ble_npl_event *); };
+struct ble_npl_eventq { ble_npl_event *pending; };
+inline ble_npl_eventq *nimble_port_get_dflt_eventq() {
+    static ble_npl_eventq queue{};
+    return &queue;
+}
+inline void ble_npl_event_init(ble_npl_event *e, void (*run)(ble_npl_event *), void *) { e->run = run; }
+inline void ble_npl_event_deinit(ble_npl_event *) {}
+inline void ble_npl_eventq_put(ble_npl_eventq *q, ble_npl_event *e) { q->pending = e; }
+inline void fake_run_pending() {
+    auto *q = nimble_port_get_dflt_eventq();
+    auto *event = q->pending;
+    q->pending = nullptr;
+    if (event) event->run(event);
+}
 inline int nimble_port_init() { return 0; }
 inline int nimble_port_stop() { return 0; }
 inline void nimble_port_run() {}
@@ -110,7 +126,7 @@ inline int ble_gap_conn_find(uint16_t, struct ble_gap_conn_desc *)
 {
     return fake_nimble_link ? 0 : BLE_HS_ENOTCONN;
 }
-inline int ble_gap_terminate(uint16_t, uint8_t) { return 0; }
+inline int ble_gap_terminate(uint16_t, uint8_t) { return fake_nimble_link ? 0 : BLE_HS_ENOTCONN; }
 inline int ble_gap_update_params(uint16_t, const struct ble_gap_upd_params *) { return 0; }
 inline int ble_gap_set_prefered_le_phy(uint16_t, uint8_t, uint8_t, uint16_t) { return 0; }
 inline int ble_gap_set_data_len(uint16_t, uint16_t, uint16_t) { return 0; }
