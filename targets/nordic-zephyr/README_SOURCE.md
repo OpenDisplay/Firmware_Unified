@@ -67,7 +67,7 @@ Images are signed with the NCS default **ED25519** development key (`bootloader/
 
 | Display | SMP GATT at boot | How to open OTA |
 |----------------------|------------------|-----------------|
-| Unclaimed | Registered; a claim removes it without a restart | Upload with nRF Connect Device Manager / `mcumgr` / `nrfutil` |
+| Unclaimed | Registered; removed when the link that claimed the display closes | Upload with nRF Connect Device Manager / `mcumgr` / `nrfutil` |
 | Claimed | Hidden | Authenticate over the OpenDisplay pipe, send `CMD_ENTER_DFU` (`0x0051`), reconnect, then upload |
 
 After `0x0051` a claimed device registers the SMP service, disconnects, and re-advertises so the client rediscovers GATT. SMP is hidden again when that connection closes.

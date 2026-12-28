@@ -456,3 +456,8 @@ elseif(CONFIG_SOC_NRF54L15)
 endif()
 
 add_dependencies(app factory_config_gen)
+
+# img_mgmt.h needs bootutil/image.h.
+if(CONFIG_MCUBOOT_BOOTUTIL_LIB)
+  target_link_libraries(app PRIVATE MCUBOOT_BOOTUTIL)
+endif()

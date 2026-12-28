@@ -379,10 +379,15 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
     unlocks SMP on BLE. No target takes the image itself over the network.
   - nRF52840 without MCUboot: FC as well. There ENTER_DFU starts the USB serial bootloader,
     which takes nothing over BLE and, with a USB host attached, waits until a reset.
-  - An update and a claim exclude each other. A claim START is refused while an update runs. It
-    drops an image that is uploaded but not installed: ESP32 selects the running image again
-    and ends its trial, MCUboot loses the mark in the second slot, Telink loses the staged
-    image. nordic-zephyr also takes the SMP service out of the GATT table, and refuses a peer that still has its handle.
+  - An update and a claim exclude each other. A claim START is refused while an update runs, on
+    nordic-zephyr only while one of its commands runs: a claim between two pieces of an upload
+    wins, and the upload is dropped. START also drops an image that is uploaded but not
+    installed: ESP32 selects the running image again and ends its trial, MCUboot loses the mark
+    in the second slot, Telink loses the staged image.
+  - nordic-zephyr refuses every SMP command from START on. START also drops MCUmgr's upload state
+    and a half-received packet, or the owner's update would go on where a stranger's stopped.
+    The SMP service stays in the GATT table until the link that claimed the display closes:
+    taking it away under that link can cost a client with robust caching its next write.
   - BG22: the AppLoader has no time limit while nobody connects. A device that was sent there
     and is left alone advertises as `OTA`, without sleeping, until somebody connects and
     disconnects, or until its battery is pulled or empty.

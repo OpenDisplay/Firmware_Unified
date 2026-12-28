@@ -80,9 +80,11 @@ int main(void)
     shut = false;
     CHECK(request() == 1 && requests == 1 && om_ota_active());
 
-    CASE("an ENTER_DFU whose answer is lost leaves the running update alone");
+    CASE("unclaimed: ENTER_DFU is answered and arms nothing, and leaves the running update alone");
     const od_cmd_ctx_t ctx = {0};
-    reply_fails = true;
+    CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_OK && !om_ota_armed() && om_ota_active());
+    CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){(const uint8_t[]){1}, 1}) == OD_CMD_NACK);
+    reply_fails = true;   /* also when the answer is lost */
     CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_NACK && om_ota_active());
     reply_fails = false;
 

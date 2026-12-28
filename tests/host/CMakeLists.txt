@@ -1860,7 +1860,7 @@ add_test(NAME nordic_sec2_app COMMAND od_nordic_sec2_app_test)
 string(REGEX MATCH "#define OD_BLE_IDLE_TIMEOUT_MS[^\n]*\n" nordic_idle_link "${nordic_ble_source}")
 foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close smp_guard
                           connected disconnected idle_link_service opendisplay_ble_process
-                          od_claim_app_rebase)
+                          od_claim_app_rebase od_claim_app_teardown_pending)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         nordic_body "${nordic_ble_source}")
     if(NOT nordic_body)
@@ -1881,8 +1881,8 @@ add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
 
 # nordic_update: who may use the SMP service of opendisplay_ble.c, and what a claim leaves of an update.
 set(nordic_update "")
-foreach(function IN ITEMS smp_guard od_smp_sync dfu_work_handler smp_lock_service unmark_update
-                          od_claim_app_update_hold)
+foreach(function IN ITEMS smp_guard smp_drop_partial od_smp_sync dfu_work_handler smp_lock_service
+                          unmark_update od_claim_app_update_hold)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^;\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         nordic_body "${nordic_ble_source}")
     if(NOT nordic_body)

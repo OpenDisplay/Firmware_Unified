@@ -104,8 +104,9 @@ uint64_t od_claim_app_now_ms(void);
  * final release. Rebase only the still-live verified connection. */
 struct od_bc_controller;
 bool od_claim_app_teardown_pending(void);
-/* Serialize admission with out-of-band firmware updates. True on acquire: no update runs, none
- * can start before the release, and an image uploaded before will not be installed. */
+/* Serialize admission with out-of-band firmware updates. True on acquire: no update command runs,
+ * none can start before the release, an image uploaded before will not be installed, and an upload
+ * begun before is not continued. */
 bool od_claim_app_update_hold(bool acquire);
 void od_claim_app_reserve(const struct od_bc_controller *controller);
 bool od_claim_app_reserved(const struct od_bc_controller *controller);

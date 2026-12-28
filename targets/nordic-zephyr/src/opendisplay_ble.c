@@ -74,6 +74,7 @@
 #include <zephyr/storage/flash_map.h>
 #endif
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+#include <zephyr/mgmt/mcumgr/grp/img_mgmt/img_mgmt.h>
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
 #include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
 #include <zephyr/mgmt/mcumgr/mgmt/mgmt_defines.h>
@@ -258,7 +259,6 @@ static struct k_sem s_boot_display_done;
 /* On a claimed display SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
  * (od_smp_lock.h). Set by dfu_work, cleared only by the loop thread. */
 static bool s_ota_unlocked;
-static bool s_update_hold;
 /* Links opened/closed, counted by the BT callbacks; the unlock edge carries `opens` at the
  * moment SMP became visible. Drained into s_smp_lock on the loop thread. */
 static uint32_t s_link_opens;
@@ -351,16 +351,19 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 	if (event == MGMT_EVT_OP_CMD_DONE) {
 		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
 	} else if (prev == MGMT_CB_OK) {
-		/* A peer that was let in before the claim may still have the handle. */
-		if (!s_ota_unlocked && od_sec2_dfu_needs_unlock()) {
-			*rc = MGMT_ERR_EACCESSDENIED;
+		const bool reset = event == MGMT_EVT_OP_OS_MGMT_RESET;
+		const enum od_smp_owner from = reset ? OD_SMP_COMMAND : OD_SMP_IDLE;
+		const enum od_smp_owner to = reset ? OD_SMP_RESET : OD_SMP_COMMAND;
+
+		if (!od_smp_transition(from, to)) {
+			*rc = MGMT_ERR_EBUSY;
 			return MGMT_CB_ERROR_RC;
 		}
-		bool acquired = event == MGMT_EVT_OP_OS_MGMT_RESET
-			? od_smp_transition(OD_SMP_COMMAND, OD_SMP_RESET)
-			: od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND);
-		if (!acquired) {
-			*rc = MGMT_ERR_EBUSY;
+		/* Only with the slot in hand: no claim can begin after this check. The link that claimed
+		 * the display still has the service (od_smp_sync). */
+		if (!s_ota_unlocked && od_sec2_dfu_needs_unlock()) {
+			(void)od_smp_transition(to, from);
+			*rc = MGMT_ERR_EACCESSDENIED;
 			return MGMT_CB_ERROR_RC;
 		}
 		od_smp_command_seen(k_uptime_get_32());
@@ -378,6 +381,24 @@ static struct mgmt_callback smp_reset = {
 };
 #endif
 
+/* smp_bt.c keeps a half-received packet after its link is gone, and the next peer's first bytes would
+ * complete it. It drops one only when notifications are switched off, so this says they were. */
+static void smp_drop_partial(void)
+{
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+	const struct bt_gatt_attr *chr =
+		bt_gatt_find_by_uuid(NULL, 0, BT_UUID_DECLARE_128(SMP_BT_CHR_UUID_VAL));
+
+	if (chr != NULL) {
+		const struct bt_gatt_attr *ccc = chr + 1;
+
+		k_sched_lock();   /* the Bluetooth thread fills the packet */
+		((struct bt_gatt_ccc_managed_user_data *)ccc->user_data)->cfg_changed(ccc, 0);
+		k_sched_unlock();
+	}
+#endif
+}
+
 static void od_smp_sync(void)
 {
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
@@ -385,10 +406,12 @@ static void od_smp_sync(void)
 	/* SECURITY_V3 6.1: in the table of an unclaimed device, hidden on a claimed one until a sealed
 	 * ENTER_DFU. From the security state, never from the 0x27 bytes at rest (10.2); the same
 	 * predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
-	const bool want = !s_update_hold && (s_ota_unlocked || !od_sec2_dfu_needs_unlock());
+	const bool want = s_ota_unlocked || !od_sec2_dfu_needs_unlock();
 	int err;
 
-	if (want == s_smp_visible) {
+	/* Never taken away under a link: a client with robust caching would lose what it writes next,
+	 * the claim code for one. smp_guard refuses every command until that link is gone. */
+	if (want == s_smp_visible || (!want && s_conn != NULL)) {
 		return;
 	}
 	if (want) {
@@ -764,6 +787,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	ARG_UNUSED(conn);
 	od_log_info("disconnected reason=%u", (unsigned)reason);
+	smp_drop_partial();   /* before s_conn is cleared, which lets the loop remove the service */
 	__atomic_fetch_add(&s_link_closes, 1u, __ATOMIC_RELEASE);
 	od_health_app_link_closed();
 	opendisplay_cs_on_disconnected(conn);
@@ -1457,8 +1481,11 @@ static bool unmark_update(void)
 	const struct flash_area *slot;
 	int err;
 
-	if (type != BOOT_SWAP_TYPE_TEST && type != BOOT_SWAP_TYPE_PERM) {
+	if (type == BOOT_SWAP_TYPE_NONE || type == BOOT_SWAP_TYPE_REVERT) {
 		return true;
+	}
+	if (type != BOOT_SWAP_TYPE_TEST && type != BOOT_SWAP_TYPE_PERM) {
+		return false;   /* not readable: there may be a mark */
 	}
 	if (flash_area_open(flash_img_get_upload_slot(), &slot) != 0) {
 		return false;
@@ -1469,20 +1496,27 @@ static bool unmark_update(void)
 }
 #endif
 
+/* The slot keeps SMP commands out while it is held, and smp_guard refuses them once the display is
+ * claimed. What was there before must not mix with the owner's update: an upload between two pieces,
+ * which MCUmgr would continue for anyone who names the same SHA, and a half-received packet. */
 bool od_claim_app_update_hold(bool acquire)
 {
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
-	if (acquire && !od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM)) return false;
-	if (!acquire) (void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
-#endif
-	s_update_hold = acquire;
-	od_smp_sync();
-#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
-	if (acquire && (s_smp_visible || !unmark_update())) {
-		s_update_hold = false;
+	if (!acquire) {
+		(void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
+		return true;
+	}
+	if (!od_smp_transition(OD_SMP_IDLE, OD_SMP_CLAIM)) {
+		return false;
+	}
+	img_mgmt_reset_upload();
+	smp_drop_partial();
+	if (!unmark_update()) {
 		(void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
 		return false;
 	}
+#else
+	ARG_UNUSED(acquire);
 #endif
 	return true;
 }

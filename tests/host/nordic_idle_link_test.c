@@ -45,7 +45,7 @@ static int bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
 enum mgmt_cb_return { MGMT_CB_OK, MGMT_CB_ERROR_RC };
 enum { MGMT_EVT_OP_CMD_RECV = 1, MGMT_EVT_OP_CMD_DONE = 2, MGMT_EVT_OP_OS_MGMT_RESET = 4 };
 enum { MGMT_ERR_EBUSY = 10, MGMT_ERR_EACCESSDENIED };
-static const bool s_ota_unlocked;
+static bool s_ota_unlocked;
 bool od_sec2_dfu_needs_unlock(void) { return false; }
 
 /* ---- the Bluetooth threads: they can run at every one of these points, unless locked out ---- */
@@ -130,6 +130,13 @@ static int s_od_global_config;
 static uint8_t s_reboot_flag;
 static uint32_t s_link_opens, s_link_closes, s_active_at;
 static volatile uint8_t s_adv_ended_pending, s_adv_txp_pending;
+static bool s_boot_screen_deferred, s_config_changed;
+static uint32_t s_unlock_pending;
+static int s_boot_display_work;
+static struct { int work; } s_dfu_work;
+static int k_work_busy_get(const int *work) { return *work; }
+static unsigned partial_drops;
+static void smp_drop_partial(void) { CHECK(s_conn != NULL); ++partial_drops; }
 #include "nordic_idle_link.inc"
 
 /* ---- the cases ---- */
@@ -240,6 +247,22 @@ static void check_closes_at_limit(uint32_t used_ms)
     CHECK(closes == 1u);
 }
 
+/* Each of these outlives the frame that began it, and must be over before a claim takes the display. */
+static void check_teardown(void)
+{
+    CHECK(!od_claim_app_teardown_pending());
+#define PENDING_WHILE(set, clear) set; CHECK(od_claim_app_teardown_pending()); clear; CHECK(!od_claim_app_teardown_pending())
+    PENDING_WHILE(s_boot_screen_deferred = true, s_boot_screen_deferred = false);
+    PENDING_WHILE(s_boot_display_work = 1, s_boot_display_work = 0);
+    PENDING_WHILE(s_config_changed = true, s_config_changed = false);
+    PENDING_WHILE(s_ota_unlocked = true, s_ota_unlocked = false);
+    PENDING_WHILE(s_dfu_work.work = 1, s_dfu_work.work = 0);
+    PENDING_WHILE(s_unlock_pending = 1u, s_unlock_pending = 0u);
+    PENDING_WHILE(CHECK(od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND)),
+                  CHECK(od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE)));
+#undef PENDING_WHILE
+}
+
 int main(void)
 {
     static const od_frame_outcome_t uses[] = { OD_FRAME_ACCEPTED, OD_FRAME_HANDLER_NACK };
@@ -255,6 +278,14 @@ int main(void)
     CASE("the link is asked to close once, not on every pass until it is down");
     for (unsigned i = 0u; i < 10u; ++i) pass_after(10u);
     CHECK(closes == 1u);
+
+    CASE("a link that ends takes its half-received SMP packet along, while the loop still sees the link");
+    partial_drops = 0u;
+    host_leaves();
+    CHECK(partial_drops == 1u);
+
+    CASE("what is left of the last owner keeps a claim out");
+    check_teardown();
 
     CASE("the next host has its own two minutes");
     open_link();
