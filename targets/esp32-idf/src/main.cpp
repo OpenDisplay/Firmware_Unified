@@ -1077,11 +1077,15 @@ static bool wakeInfoSleepIn(uint32_t* ms) {
 // force, skip that limit. The rebuild reuses
 // the last sensor readings: a fresh reading could change the sensor slots, which counts as
 // activity and would hold the device awake.
+static bool s_wakeInfoCounting = false;   // the advertised seconds count down to a sleep
+
 static void wakeInfoTick(bool force) {
     const uint8_t slot = od_wake_info_slot(&globalConfig.power_option);
-    if (slot == OD_WAKE_INFO_NO_SLOT) return;
+    if (slot == OD_WAKE_INFO_NO_SLOT) {
+        s_wakeInfoCounting = false;
+        return;
+    }
     static uint32_t lastTickMs = 0;
-    static bool lastScheduled = false;
     const uint32_t now = od_hal_uptime_ms();
 
     const PowerOption& po = globalConfig.power_option;
@@ -1090,9 +1094,9 @@ static void wakeInfoTick(bool force) {
     in.cause = s_wakeCause;
     in.external_power = (po.power_mode == 2);
     in.sleep_scheduled = wakeInfoSleepIn(&in.sleep_in_ms);
-    if (!force && in.sleep_scheduled == lastScheduled && now - lastTickMs < 1000u) return;
+    if (!force && in.sleep_scheduled == s_wakeInfoCounting && now - lastTickMs < 1000u) return;
     lastTickMs = now;
-    lastScheduled = in.sleep_scheduled;
+    s_wakeInfoCounting = in.sleep_scheduled;
     if (po.power_mode == 1 && !lowBatterySleepPending() && po.deep_sleep_time_seconds != 0) {
         // The cycle enterDeepSleep() will use. A low-battery sleep has its own length and a
         // short-form 0x0053 override sleeps at once, so neither is published.
@@ -1126,8 +1130,9 @@ static void idleWait(uint32_t ms, uint32_t awakeMs) {
     // The loop's periodic work: watchdog, battery, MSD. More often right after boot, for the window of
     // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat. With
     // touch too: it is off until a pass finds USB power. And with a card slot: a card counts as out
-    // after two passes.
-    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active()     ? 1000u
+    // after two passes. The countdown in the advert changes every second.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active() ||
+                                  s_wakeInfoCounting                                         ? 1000u
                           : globalConfig.touch_controller_count != 0u || od_sd_esp_detects() ? 5000u
                                                                                              : 20000u;
     const uint32_t action = od_action_next_delay(now);

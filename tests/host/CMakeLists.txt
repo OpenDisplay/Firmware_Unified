@@ -3181,7 +3181,8 @@ foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTION
 endforeach()
 target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
     CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
-foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry)
+foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry
+        wake_info_sensor wake_info_wake_action wake_info_claim wake_info_slide)
     add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
 endforeach()
 
