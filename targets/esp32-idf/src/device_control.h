@@ -16,7 +16,7 @@ void processButtonEvents();
  *  OD_LED_FLAG_BUTTON_PRESS and OD_BUZZER_FLAG_BUTTON_PRESS, blocking (~60 ms each). Call after
  *  publishing the press. */
 void buttonPressFeedback(uint8_t button_id);
-/** od_action's LED effect: a single non-blocking flash on the first RGB LED instance. */
+/** od_action's LED effect: a single non-blocking flash on LED instance 0. */
 void ledActionFlash(uint8_t colour, uint8_t brightness);
 /** od_action's LED_STOP effect. */
 void ledActionStop(void);

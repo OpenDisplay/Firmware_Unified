@@ -451,18 +451,11 @@ void buttonPressFeedback(uint8_t button_id) {
     passiveBuzzerButtonPressAlert();
 }
 
-/* od_action's LED effect: one flash on the first RGB instance, as a LED_ACTIVATE run so it is
+/* od_action's LED effect: one flash on LED instance 0, as a LED_ACTIVATE run so it is
  * non-blocking and LED_STOP / a later LED_ACTIVATE displace it the usual way. The pattern is
  * the 12-byte LedFlashPattern: mode 1 | (brightness-1) << 4, colour, one loop, one repeat. */
 void ledActionFlash(uint8_t colour, uint8_t brightness) {
-    uint8_t instance = 0xFF;
-    for (uint8_t i = 0; i < globalConfig.led_count; i++) {
-        if (globalConfig.leds[i].led_type == 1) {
-            instance = i;
-            break;
-        }
-    }
-    struct LedConfig* led = led_instance(instance);
+    struct LedConfig* led = led_instance(0);
     if (led == nullptr) {
         return;
     }
@@ -480,9 +473,9 @@ void ledActionFlash(uint8_t colour, uint8_t brightness) {
     pins.g = led->led_2_g;
     pins.b = led->led_3_b;
     pins.flags = led->led_flags;
-    if (od_led_activate(instance, &pins, led->reserved, od_hal_uptime_ms()) == 0) {
+    if (od_led_activate(0, &pins, led->reserved, od_hal_uptime_ms()) == 0) {
         s_led_running = true;
-        activeLedInstance = instance;
+        activeLedInstance = 0;
         led_pump();
     }
 }
