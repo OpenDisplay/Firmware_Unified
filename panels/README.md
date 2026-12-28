@@ -130,8 +130,10 @@ these differences accepted:
   window commands and the two white fills; 2.x skipped both when the rectangle was the whole
   panel.
 - **D13 partial waveform.** 2.x drew a partial of EP75 GEN2 (0x003B) with a table of its own that
-  drives every pixel, also those that keep their colour. The data use the quick waveform built into
-  the display, as Waveshare's driver does (`E0 02`, `E5 6E`).
+  drives every pixel, also those that keep their colour, and left the common voltage at its reset
+  value. The data keep the same 30-frame push for pixels that change, let the others rest and set
+  -2.0 V (`82 26`), as GxEPD2_750_T7 does. The waveform built into newer lots (`E5 6E`) is not used:
+  a panel without it flashes for over 4 s.
 - **D10 first line.** 2.x started a full picture of EP397 (0x0045) with the row counter on the
   window's last line: every line was drawn one too high and the first one at the bottom edge.
   The data starts on the first line.
