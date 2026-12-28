@@ -151,10 +151,12 @@ static float battery_read_saadc_volts(void)
 		return -1.0f;
 	}
 
-	/* Enable the sense divider (reference drives it HIGH; battery_sense_flags
-	 * ENABLE_INVERTED is not honored, matching readBatteryVoltageUncached). */
+	/* Enable the sense divider. */
+	const bool enable_high =
+		(cfg->power_option.battery_sense_flags & OD_BATTERY_SENSE_FLAG_ENABLE_INVERTED) == 0u;
+
 	if (enable_pin != 0xFFu) {
-		od_gpio_configure_output(enable_pin, true);
+		od_gpio_configure_output(enable_pin, enable_high);
 		k_msleep(10);
 	}
 
@@ -170,7 +172,7 @@ static float battery_read_saadc_volts(void)
 	}
 
 	if (enable_pin != 0xFFu) {
-		od_gpio_write(enable_pin, false);
+		od_gpio_write(enable_pin, !enable_high);
 		od_gpio_park(enable_pin);
 	}
 

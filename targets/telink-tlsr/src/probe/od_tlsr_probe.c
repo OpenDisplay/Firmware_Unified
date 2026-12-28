@@ -342,6 +342,7 @@ _attribute_ram_code_ void irq_handler(void)
 _attribute_ram_code_ int main(void)
 {
     blc_pm_select_internal_32k_crystal();
+    od_tlsr_boot_slot();
     cpu_wakeup_init();
 #if OD_TLSR_PMTEST
     pmtest_rail_off();

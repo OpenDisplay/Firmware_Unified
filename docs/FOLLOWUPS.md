@@ -874,39 +874,13 @@ and was deleted with the D9 fix.
 
 ---
 
-## 12. `Firmware_Unified` / nordic-zephyr — a short button press can be missed while idle
+## 12. ~~`Firmware_Unified` / nordic-zephyr — a short button press can be missed while idle~~ — resolved 2026-12-23
 
-`targets/nordic-zephyr/src/opendisplay_button.c` detects presses by comparing the pin level to the
-last observed state on each `opendisplay_button_process()` call. A press whose rising and falling
-edge both fall between two calls leaves the level where it started and is never reported.
-
-The window is set by the caller, not the button code
-(`targets/nordic-zephyr/src/main.c`):
-
-| Link state | `opendisplay_ble_process()` interval |
-|---|---|
-| Connected | 10 ms |
-| Advertising, no `sleep_timeout_ms` | 500 ms |
-| Advertising, `sleep_timeout_ms` configured | 1 s (`idle_delay_ms` chunk) |
-
-So the exposure is roughly a second on an idle-advertising device — exactly when a user is most
-likely to press a button to wake it.
-
-**A both-edges GPIO interrupt used to be attached, and it did not help.** Its handler set a single
-`volatile bool` that nothing ever read; `opendisplay_button_process()` only cleared it. Reading it
-would not have closed the window either: one anonymous flag cannot say which pin moved and carries
-no count, so the poll still finds an unchanged level. The flag, the handler and the now-unused
-`od_gpio_configure_interrupt()` were deleted on 2026-08-22 rather than left looking like a solution
-(dedup plan D10, "delete" chosen by project direction).
-
-**Closing it needs the transition recorded in ISR context** — per-button edge state, or a press
-counter incremented in the handler — so the information survives until the main loop looks. That is
-a wire-visible change to what reaches the MSD dynamic block and needs its own hardware gate on a
-board with buttons fitted. `od_gpio_configure_interrupt()` is in git history if it is wanted back
-(`git show f4f0aa1:targets/nordic-zephyr/src/od_gpio.c`).
-
-**Planned:** `plans/PLAN_NORDIC_BUTTONS_2026-08-22.md` ports the ESP32 ISR that already does this.
-
+An edge interrupt on every button pin starts a timer that reads the levels twice, 10 ms apart,
+counts the presses and wakes the idle wait, so a press that is over before the loop looks is still
+reported. A pin without interrupts (P2 on nRF54L) is only read by the loop, every 10 ms while
+connected and up to a second apart while idle. Host-tested (`tests/host/nordic_button_test.c`); not
+run on a board with buttons yet.
 
 ---
 
@@ -1324,41 +1298,12 @@ other, which is worth adding whenever the behaviour is revisited.
 
 ---
 
-## 22. `Firmware_Unified` / nordic-zephyr — interrupt-driven touch allocates a GPIOTE channel, and nobody has measured what it costs
+## 22. ~~`Firmware_Unified` / nordic-zephyr — interrupt-driven touch allocates a GPIOTE channel, and nobody has measured what it costs~~ — resolved 2026-12-23
 
-Raised 2026-08-25 in review of the touch promotion. **Not a defect — an unpriced capability.**
-
-`Firmware_NRF54` and the port it fed used **polling only**: "INT-driven wakeups are not used here:
-like the button/led modules this is a cooperatively polled module driven from the main loop"
-(`Firmware_NRF54/src/opendisplay_touch.c:21`). The INT pin was driven during reset, because that
-selects the I2C address, and never carried a handler.
-
-The shared driver attaches one. `od_touch_app_gpio_attach_int()` requests `OD_GPIO_EDGE_FALLING`,
-Zephyr maps that to `GPIO_INT_EDGE_FALLING`, and `gpio_nrfx_pin_interrupt_configure()` allocates a
-dedicated **GPIOTE IN channel** for any edge trigger on a pin not covered by `sense-edge-mask`.
-There is no `sense-edge-mask` on any board in this repo.
-
-**Why that matters on this product.** A GPIOTE channel in event mode holds its power domain up.
-Nordic's own figures put System ON IDLE at roughly 20 µA with one allocated against ~3 µA without,
-on nRF54L — and nRF52840 errata 89 describes 400-450 µA static current when GPIOTE event mode is
-combined with EasyDMA TWIM/SPIM, which is exactly this firmware's configuration: SPIM to the panel
-and TWIM to the GT911. On a battery e-paper tag that is not a rounding error.
-
-**Mitigating, and the reason this is a follow-up rather than a blocker:** it is config-gated. Only
-a board that declares a touch controller attaches anything, and no board in this fleet has one, so
-nothing ships paying for it today.
-
-**What to do when a touch board exists.** Measure first — the checklist carries the row. If the
-cost is real, the standard remedy is `sense-edge-mask` in the board devicetree plus a level
-trigger, which uses the shared SENSE mechanism instead of a dedicated channel. That is a per-board
-change, not a driver change, which is why the driver is not the place to fix it.
-
-**Channel budget, separately.** `OD_GPIO_IRQ_SLOTS` is 8 and the seam's stated consumers are four
-buttons and up to four touch controllers — exactly 8, no headroom. On nRF54L15 the P0 GPIOTE
-instance has only **4** channels, so four touch controllers on P0 exhaust the hardware before the
-slot table does. Attach failure degrades to polling with a warning rather than failing, so this is
-a capacity note rather than a fault, but a board wanting more than a couple of interrupt sources
-per port should check it.
+It no longer allocates one. The board overlays set `sense-edge-mask` for every pin, so the edge
+interrupts of buttons and touch controllers use the pins' SENSE mechanism, and the four or eight
+channels of a GPIOTE instance stay free. `OD_GPIO_IRQ_SLOTS` is 12: eight buttons and four touch
+controllers. The idle current with interrupts attached has not been measured.
 
 ---
 

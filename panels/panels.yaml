@@ -708,6 +708,7 @@ panels:
         - "@busy"
         - "12"                  # SWRESET
         - "@busy"
+        - "18 80"               # internal temperature sensor
         - "3C C0"               # border white
         - "@busy"
         - "11 05"               # first controller: X+, Y-, Y first

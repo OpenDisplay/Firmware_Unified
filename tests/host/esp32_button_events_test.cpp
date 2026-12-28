@@ -3,6 +3,8 @@
 
 #include "buzzer_control.h"
 #include "device_control.h"
+#include "driver/gpio.h"
+#include "light_sleep.h"
 #include "od_action.h"
 #include "od_adv_app.h"
 #include "od_claim_mode.h"
@@ -35,8 +37,9 @@ static bool down[8];
 static od_hal_gpio_irq_arg_fn isr[8];
 static void *isrArg[8];
 static bool irqOn[8];
+static uint8_t pressedAtEnable;   // the pin that goes down as soon as its interrupt is on again
 static void (*afterRead)(), (*everyMs)();   // what happens right after the next read of a pin, and in a wait
-static bool claimReserved;
+static bool claimReserved, latch, switchedOff;
 static std::vector<uint16_t> actions;
 
 uint32_t od_hal_uptime_ms() { return now; }
@@ -76,13 +79,21 @@ int od_hal_adc_read(uint8_t) { return 0; }
 
 bool touch_input_gpio_is_touch_int(uint8_t) { return false; }
 void powerButtonPoll() {}
-bool powerLatchDffConfigured() { return false; }
+bool powerLatchDffConfigured() { return latch; }
 bool powerLatchMosfetConfigured() { return false; }
 bool powerLatchClaimReserved() { return claimReserved; }
-void powerLatchTriggerOff() {}
+void powerLatchTriggerOff() { switchedOff = true; }
 bool od_sd_esp_quiesce() { return true; }
 void passiveBuzzerPowerOffAlert() {}
 void passiveBuzzerButtonPressAlert() {}
+
+int gpio_get_level(gpio_num_t pin) { return down[pin] ? 0 : 1; }
+esp_err_t gpio_set_intr_type(gpio_num_t, gpio_int_type_t) { return ESP_OK; }
+esp_err_t gpio_wakeup_enable(gpio_num_t, gpio_int_type_t) { return ESP_OK; }
+esp_err_t gpio_wakeup_disable(gpio_num_t) { return ESP_OK; }
+esp_err_t gpio_sleep_sel_dis(gpio_num_t) { return ESP_OK; }
+esp_err_t gpio_intr_disable(gpio_num_t pin) { irqOn[pin] = false; return ESP_OK; }
+void lightSleepWakeFromIsr() {}
 
 void WakeActions::noteInput() {}
 void od_adv_app_boost() {}
@@ -107,6 +118,15 @@ static void edge(uint8_t pin, bool closed)
 }
 static void press(uint8_t pin) { edge(pin, true); }
 static void release(uint8_t pin) { edge(pin, false); }
+esp_err_t gpio_intr_enable(gpio_num_t pin)
+{
+    irqOn[pin] = true;
+    if (pressedAtEnable == pin) {
+        pressedAtEnable = 0u;
+        press((uint8_t)pin);
+    }
+    return ESP_OK;
+}
 static void tap(uint8_t pin, uint32_t ms)
 {
     press(pin);
@@ -237,18 +257,21 @@ static void test_one_press_acts_once()
 
 static void test_a_bouncing_contact_acts_once()
 {
-    // One press that bounces at both ends. The loop looks after any of its edges.
+    // One press that bounces at both ends. The loop looks after any of its edges, awake or woken by it.
     static const uint8_t gaps[] = {0u, 1u, 15u, 80u, 1u, 2u};
-    for (unsigned looks = 0u; looks < 64u; ++looks) {
+    for (unsigned looks = 0u; looks < 128u; ++looks) {
         boot();
         for (unsigned edge = 0u; edge < 6u; ++edge) {
+            const bool look = (looks & (1u << edge)) != 0u, asleep = look && looks >= 64u;
+            if (asleep) buttonsArmWake(true);
             now += gaps[edge];
             if (edge % 2u == 0u) {
                 press(A);
             } else {
                 release(A);
             }
-            if ((looks & (1u << edge)) != 0u) processButtonEvents();
+            if (asleep) buttonsArmWake(false);
+            if (look) processButtonEvents();
         }
         processButtonEvents();
         assert(actions.size() == 1u);
@@ -324,8 +347,61 @@ static void test_claim_discards_the_press()
     assert(actions.empty());
 }
 
+// A pin ends light sleep by its level, and its interrupt goes off with that. Afterwards it reports edges.
+static void test_buttons_after_light_sleep()
+{
+    boot();
+    for (uint8_t atEnable : {0u, 4u, 5u}) {
+        now += 40u;
+        buttonsArmWake(true);
+        if (atEnable == 0u) press(A);
+        pressedAtEnable = atEnable;
+        buttonsArmWake(false);
+        const uint8_t pin = atEnable == 0u ? A : atEnable;
+        now += 80u;
+        release(pin);
+        processButtonEvents();
+        assert(actions.size() == 1u && !(dynamicreturndata[pin - A] & 0x80u));
+        now += 40u;
+        tap(pin, 80u);
+        processButtonEvents();
+        assert(actions.size() == 2u);
+        actions.clear();
+    }
+}
+
+// The loop times the hold, so it may not sleep before the button is up again.
+static void test_a_held_power_button_keeps_the_loop_awake()
+{
+    boot();
+    ButtonState &button = buttonStates[0];
+    button.power_off = true;
+    button.power_off_hold_ms = 3000u;
+    assert(!powerOffButtonDown());
+    press(A);
+    assert(!powerOffButtonDown());    // without a latch it switches nothing off
+    latch = true;
+    assert(powerOffButtonDown());
+    release(A);
+    assert(!powerOffButtonDown());
+    press(B);
+    assert(!powerOffButtonDown());
+    release(B);
+
+    processButtonEvents();
+    press(A);
+    for (const uint32_t start = now; powerOffButtonDown() && now - start < 2900u; now += 5u) processButtonEvents();
+    assert(!switchedOff);
+    for (unsigned i = 0; i < 40u; ++i, now += 5u) processButtonEvents();
+    assert(switchedOff);
+    release(A);
+    latch = false;
+}
+
 int main()
 {
+    test_a_held_power_button_keeps_the_loop_awake();
+    test_buttons_after_light_sleep();
     test_one_press_acts_once();
     test_a_bouncing_contact_acts_once();
     test_a_press_while_the_loop_looks();

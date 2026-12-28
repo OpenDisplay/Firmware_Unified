@@ -5,6 +5,7 @@
  * start. */
 #include "od_hal_reset.h"
 #include "od_watchdog.h"
+#include "opendisplay_sensor_npm1300.h"
 
 #include "fake_chip.h"
 
@@ -97,6 +98,9 @@ void fake_log_panic(void)
         reset(chip->in_log);
     }
 }
+
+/* No chip in this test has a charger. */
+void opendisplay_sensor_npm1300_release(void) {}
 
 /* The kernel's own handler, which a target replaces: it stops the processor for good. */
 __attribute__((weak)) void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)

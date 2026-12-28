@@ -179,8 +179,8 @@ if(OD_CAP_BLE_CLAIM_V2)
   target_sources(od_shared PRIVATE ${OD_CLAIM_PANEL_SOURCES})
   set_source_files_properties("${OD_SHARED_DIR}/core/od_ble_claim_service.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
-  # Raw SPI plus claiming needs the smaller boot renderer, boot history and factory reset.
-  # Suppress the TC32 switch helpers there and retain -O2 elsewhere (libc/od_rt.c).
+  # Raw SPI plus claiming needs the smaller boot renderer, config code, boot history and factory
+  # reset. Suppress the TC32 switch helpers there and retain -O2 elsewhere (libc/od_rt.c).
   set_source_files_properties("${OD_SHARED_DIR}/core/od_cfg_index.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   target_compile_options(od_shared PRIVATE -fno-inline-small-functions)
@@ -195,6 +195,8 @@ if(OD_CAP_BLE_CLAIM_V2)
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 endif()
 
+# Built for size, as the shared files above.
+set_source_files_properties(src/od_tlsr_ota.c PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 add_library(od_tlsr OBJECT ${OD_TLSR_TARGET_SOURCES})
 od_ble_claim_profile(od_tlsr)
 target_compile_definitions(od_tlsr PRIVATE ${OD_DEFS} ${SDK_DEFS})
@@ -203,6 +205,9 @@ target_include_directories(od_tlsr PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/src" "${CMAKE_CURRENT_LIST_DIR}/libc/include"
     ${OD_SHARED_INCLUDE_DIRS} ${SDK_INCLUDES})
 target_compile_options(od_tlsr PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wall)
+# Small rather than fast, as for the shared files above.
+set_source_files_properties(src/od_tlsr_flash.c src/od_tlsr_store.c
+    PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 # The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
 include("${OD_SHARED_DIR}/git_sha.cmake")
 od_build_id_source(od_tlsr)

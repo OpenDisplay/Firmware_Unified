@@ -399,7 +399,7 @@ def build_bwry75() -> dict:
 
 # ------------------------------------------------------------------------- 7.5in BW GEN2 (0x003B)
 # 4-gray on the GDEY075T7 glass: the register-LUT gray4 of EP75_800x480 (0x0014, the
-# EP75_800x480_4GRAY flow), its table in slot 1 here (slot 0 is the partial). The OTP 4-gray of
+# EP75_800x480_4GRAY flow), its table in slot 0 here. The OTP 4-gray of
 # EP75_800x480_4GRAY_GEN2 draws only K and W on this glass: it ignores the 0x10 plane. In
 # 0x0014's plane order the two mid-grays come out swapped against the host's u8Colors_4gray
 # codes, so plane 0 (code bit 0) goes to 0x10 and plane 1 to 0x13; endpoints are unaffected.
@@ -422,12 +422,12 @@ def build_ep75bw() -> dict:
     table = next(b[4:] for pid, b in src if pid == 0xAF and (b[1] & 0x0F) == gm[19])
     assert not next(b for pid, b in src if pid == 0xAF and (b[1] & 0x0F) == gm[19])[1] & 0x80
     modes = [
-        (3, "gray4", ep75_gray4(mode_seq(src, gm[1])), 1, 0, 0, 0,
+        (3, "gray4", ep75_gray4(mode_seq(src, gm[1])), 0, 0, 0, 0,
          "4-gray full, the 0x0014 gray4 register LUTs with the planes swapped: i1Pro L* 14.7 / "
          "27.0 / 43.0 / 67.6 on OD7C42E9 (bare), K and W as the stock full; about 5 s; needs a "
          "host that encodes a scheme-5 mode on a scheme-0 display [1 ex, prov]"),
     ]
-    return assemble(key, "0x003B", pkts, modes, {1: table}, budget=50, family=0, timeout_s=60, compress=False,
+    return assemble(key, "0x003B", pkts, modes, {0: table}, budget=50, family=0, timeout_s=60, compress=False,
                     cals={3: "palettes/gray4_0x003B_OD7C42E9.json"}, schemes={3: 5})
 
 
