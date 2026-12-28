@@ -552,16 +552,17 @@ static void smp_task(void *arg)
 static bool deselect_update(void)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
-    esp_ota_img_states_t st = ESP_OTA_IMG_VALID;
+    esp_ota_img_states_t st = ESP_OTA_IMG_NEW;
 
     if (esp_ota_get_boot_partition() != run) {
         /* This puts it on trial. If the confirmation fails, the next claim tries it again below. */
         if (!od_partition_esp_otadata_writable() || esp_ota_set_boot_partition(run) != ESP_OK) return false;
-    } else if (esp_ota_get_state_partition(run, &st) != ESP_OK ||
-               (st != ESP_OTA_IMG_NEW && st != ESP_OTA_IMG_PENDING_VERIFY)) {
+    } else if (esp_ota_get_state_partition(run, &st) != ESP_OK || st == ESP_OTA_IMG_VALID) {
         return true;
     }
-    return od_smp_confirm_running();
+    /* Up to 3.4.0, selecting an image twice left two entries for it, and st is only the first one's:
+     * the other may still be on trial. With no usable entry this fails, and slot 0 stays the choice. */
+    return od_smp_confirm_running() || (st != ESP_OTA_IMG_NEW && st != ESP_OTA_IMG_PENDING_VERIFY);
 }
 
 extern "C" bool od_claim_app_update_hold(bool acquire)
@@ -653,7 +654,7 @@ void od_smp_link_lost(void)
     portENTER_CRITICAL(&s_hold_mux);
     const bool starts = od_smp_hold_lost(&s_hold, (uint64_t)esp_timer_get_time());
     portEXIT_CRITICAL(&s_hold_mux);
-    if (!starts) return;
+    if (!starts && s_hold_timer != NULL) return;
     if (s_hold_timer != NULL || esp_timer_create(&args, &s_hold_timer) == ESP_OK) {
         (void)esp_timer_stop(s_hold_timer);
         (void)esp_timer_start_once(s_hold_timer, OD_SMP_HOLD_US);

@@ -257,9 +257,14 @@ extern "C" bool od_claim_app_update_hold(bool acquire);
 // The peer left and nobody came back for two minutes.
 static void drop_upload()
 {
+    timer_result = ESP_FAIL;
     od_smp_link_lost();
+    timer_result = ESP_OK;
+    od_smp_link_lost(); // a timer that could not be made is tried again
+    const unsigned starts = timer_starts;
     now_us += 60000000;
     od_smp_link_lost(); // a link without an SMP frame
+    assert(timer_starts == starts);
     now_us += 60000000;
     timer_callback(nullptr);
 }
@@ -308,6 +313,23 @@ static void test_claim_ends_an_update()
         od_smp_rx(1, select, sizeof select);
         assert(reply == 11 && boot_partition == &entries[0]);
     }
+
+    // Nothing selected, but the running image is on trial.
+    sec_state = OD_SEC2_UNCLAIMED;
+    for (auto state : {ESP_OTA_IMG_NEW, ESP_OTA_IMG_PENDING_VERIFY}) {
+        run_state = state;
+        confirm_result = ESP_FAIL;
+        assert(!od_claim_app_update_hold(true));
+        confirm_result = ESP_OK;
+        assert(od_claim_app_update_hold(true) && run_state == ESP_OTA_IMG_VALID);
+    }
+    // Two entries for it: the first says aborted, the other may be on trial or missing.
+    run_state = ESP_OTA_IMG_ABORTED;
+    confirm_result = ESP_FAIL;
+    assert(od_claim_app_update_hold(true));
+    confirm_result = ESP_OK;
+    assert(od_claim_app_update_hold(true) && run_state == ESP_OTA_IMG_VALID);
+    assert(od_claim_app_update_hold(false));
 
     // The owner's unlock ends with the ownership.
     const uint8_t params[] = {0,0,0,1,0,0,0,6, 0xa0};

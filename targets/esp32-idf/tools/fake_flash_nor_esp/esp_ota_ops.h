@@ -3,7 +3,8 @@
 #include "esp_app_desc.h"
 
 using esp_ota_handle_t = int;
-enum esp_ota_img_states_t { ESP_OTA_IMG_VALID, ESP_OTA_IMG_PENDING_VERIFY, ESP_OTA_IMG_NEW };
+enum esp_ota_img_states_t { ESP_OTA_IMG_VALID, ESP_OTA_IMG_PENDING_VERIFY, ESP_OTA_IMG_NEW,
+                           ESP_OTA_IMG_ABORTED };
 constexpr int OTA_WITH_SEQUENTIAL_WRITES = -1;
 const esp_partition_t *esp_ota_get_running_partition();
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *);

@@ -356,7 +356,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
 ### 6.1 DFU
 
 - **Claimed device**: DFU is reachable only after a **sealed** ENTER_DFU, as before.
-  - esp32-idf SMP then stays unlocked for **any peer until reboot**
+  - esp32-idf SMP then stays unlocked for **any peer until a reboot or a release**
     (`targets/esp32-idf/src/od_smp.cpp`, `od_smp_unlock`).
   - nordic-zephyr SMP is unlocked for **any peer, for one session** (maintainer, 2026-11-15,
     revising Q6 for Nordic: review H3 option (b)). ENTER_DFU drops the link that sent it, so
