@@ -100,7 +100,11 @@ int main(void)
     session = false;
     om_ota_loop(0, 1, 0);
     CHECK(!om_ota_active() && request() == 8);
-    session = reply_fails = true;
+    CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_NACK && !om_ota_armed());
+    session = true;
+    CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_OK && request() == 1);
+    om_ota_reset();
+    reply_fails = true;
     CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_NACK && request() == 8);
     return OD_CHECK_REPORT("om66_ota_access");
 }

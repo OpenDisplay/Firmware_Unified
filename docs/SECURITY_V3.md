@@ -361,7 +361,8 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
   - nordic-zephyr SMP is unlocked for **any peer, for one session** (maintainer, 2026-11-15,
     revising Q6 for Nordic: review H3 option (b)). ENTER_DFU drops the link that sent it, so
     the unlock covers the next connection. It ends when that link closes, or after 120 s if no
-    link opens. An open session is never cut. `targets/nordic-zephyr/src/od_smp_lock.h`.
+    link opens. An open session is cut only when the display loses its owner (a release or a lock).
+    `targets/nordic-zephyr/src/od_smp_lock.h`.
   - efr32bg22-slc reboots into the Gecko AppLoader, which accepts any peer and any unsigned GBL.
   - telink-tlsr opens its updater for the link and the session that sent ENTER_DFU.
   - No connection binding (maintainer Q6 = (a)), and no time limit on ESP32 and BG22.

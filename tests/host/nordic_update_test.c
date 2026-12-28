@@ -128,7 +128,7 @@ int main(void)
         erases = 0;
         swap_type = type;
         CHECK(od_claim_app_update_hold(true));
-        CHECK(command() == MGMT_ERR_EBUSY);
+        CHECK(command() == MGMT_ERR_EBUSY && command() == MGMT_ERR_EBUSY);   /* a refused one frees nothing */
         CHECK(erases == 1 && swap_type == BOOT_SWAP_TYPE_NONE);
         CHECK(od_claim_app_update_hold(false) && command() == 0);
     }
@@ -164,9 +164,10 @@ int main(void)
     int32_t rc = 0;
     uint16_t group = 0;
     bool more = false;
-    claim_comes = true;
+    claim_comes = upload_begun = half_packet = true;
     CHECK(smp_guard(MGMT_EVT_OP_CMD_RECV, MGMT_CB_OK, &rc, &group, &more, NULL, 0) == MGMT_CB_OK);
     CHECK(!claim_comes && !claim_got_in && !od_claim_app_update_hold(true));
+    CHECK(upload_begun && half_packet);   /* the loop must not wait for the upload's mutex */
     (void)smp_guard(MGMT_EVT_OP_CMD_DONE, MGMT_CB_OK, &rc, &group, &more, NULL, 0);
     CHECK(od_claim_app_update_hold(true) && od_claim_app_update_hold(false));
 
@@ -178,7 +179,15 @@ int main(void)
     (void)smp_guard(MGMT_EVT_OP_CMD_DONE, MGMT_CB_OK, &rc, &group, &more, NULL, 0);
     state = OD_SEC2_UNCLAIMED;
 
+    CASE("a restart that is under way keeps the claim out until it happens");
+    CHECK(smp_guard(MGMT_EVT_OP_CMD_RECV, MGMT_CB_OK, &rc, &group, &more, NULL, 0) == MGMT_CB_OK);
+    CHECK(smp_guard(MGMT_EVT_OP_OS_MGMT_RESET, MGMT_CB_OK, &rc, &group, &more, NULL, 0) == MGMT_CB_OK);
+    (void)smp_guard(MGMT_EVT_OP_CMD_DONE, MGMT_CB_OK, &rc, &group, &more, NULL, 0);
+    CHECK(od_smp_pending() && !od_claim_app_update_hold(true) && command() == MGMT_ERR_EBUSY);
+    CHECK(od_smp_transition(OD_SMP_RESET, OD_SMP_IDLE));   /* the display is up again */
+
     CASE("claimed: the table stays as it is for the link that claimed, but no command runs");
+    CHECK(!od_smp_update_running(2000u + OD_SMP_QUIET_MS));   /* the commands above are long ago */
     CHECK(od_claim_app_update_hold(true));
     smp_lock_service();
     CHECK(registered && command() == MGMT_ERR_EBUSY);
@@ -187,6 +196,7 @@ int main(void)
     smp_lock_service();
     stamps = 0;
     CHECK(registered && command() == MGMT_ERR_EACCESSDENIED && stamps == 0);   /* no activity */
+    CHECK(!od_smp_update_running(k_uptime_get_32()));                          /* and no update */
 
     CASE("the service goes when that link does, and is tried again if that fails");
     s_conn = NULL;
@@ -196,6 +206,7 @@ int main(void)
     table_error = 0;
     smp_lock_service();
     CHECK(!registered && command() == MGMT_ERR_EACCESSDENIED);
+    smp_drop_partial();   /* a link that ends while the service is hidden */
     s_conn = &link;
 
     CASE("claimed: ENTER_DFU opens it for the next connection only");
