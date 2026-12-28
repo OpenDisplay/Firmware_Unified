@@ -120,7 +120,7 @@ od_cmd_result_t handleBuzzerActivate(const od_cmd_ctx_t *ctx, uint8_t *data, uin
         (void)od_cmd_reply_refusal(ctx, err, sizeof err);
         return OD_CMD_NACK;
     }
-    instance = data[0];
+    instance = data[0] & (uint8_t)~OD_BUZZER_APPEND;
     if (instance >= globalConfig.passive_buzzer_count) {
         uint8_t err[] = {RESP_NACK, RESP_BUZZER_ACK, 0x02u, 0x00u};
         (void)od_cmd_reply_refusal(ctx, err, sizeof err);
