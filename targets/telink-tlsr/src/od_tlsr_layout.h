@@ -9,7 +9,7 @@
  *   0x00000 +---------------------+
  *           | running image       |  OD_TLSR_IMAGE_MAX
  *   0x2D000 +---------------------+
- *           | (not written)       |
+ *           | (not written)       |  its first sector: write test of an unknown flash chip
  *   0x40000 +---------------------+
  *           | update staging      |  OD_TLSR_IMAGE_MAX: an OpenDisplay or a legacy image
  *   0x6D000 +---------------------+
@@ -28,6 +28,8 @@
 #define OD_TLSR_IMAGE_BASE      0x00000u
 #define OD_TLSR_IMAGE_MAX       0x2D000u
 #define OD_TLSR_STAGE_BASE      0x40000u
+/* Behind every image and no boot slot, but still where the legacy updater writes its own. */
+#define OD_TLSR_PROBE_SECTOR    OD_TLSR_IMAGE_MAX
 
 #define OD_TLSR_CFG_BANK_A      0x6D000u
 #define OD_TLSR_CFG_BANK_B      0x6F000u
@@ -61,6 +63,9 @@
 
 #if (OD_TLSR_STAGE_BASE + OD_TLSR_IMAGE_MAX) > OD_TLSR_CFG_BANK_A
 #error "staging overlaps the config banks"
+#endif
+#if (OD_TLSR_PROBE_SECTOR + OD_TLSR_SECTOR) > 0x33000u
+#error "the write test leaves the legacy image range"
 #endif
 #if (OD_TLSR_CFG_BANK_B + OD_TLSR_CFG_BANK_SIZE) > OD_TLSR_SEC_BANK_A
 #error "config banks overlap the secrets banks"

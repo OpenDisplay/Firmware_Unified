@@ -2,6 +2,7 @@
 
 #include "od_buzzer.h"
 #include "od_buzzer_app.h"
+#include "opendisplay_protocol.h"
 #include "opendisplay_structs.h"
 
 #include "od_check.h"
@@ -400,6 +401,157 @@ static void test_total_cap_during_gap(void)
     CHECK(!g_enables[g_enable_count - 1u].high);
 }
 
+static void test_append_joins_without_gap(void)
+{
+    uint8_t first[] = {0u, 1u, 1u, 1u, 120u, 10u};
+    uint8_t second[] = {OD_BUZZER_APPEND, 1u, 1u, 1u, 144u, 2u};
+    unsigned enable_count;
+
+    setup();
+    CASE("an appended melody starts in the call that ends the one before it");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, first, sizeof first, g_now) == 0);
+    CHECK(service() == 50u);
+    g_now += 20u;
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, second, sizeof second, g_now) == 0);
+    memset(second, 0, sizeof second);
+    CHECK(service() == 30u);
+    CHECK(g_tone_count == 1u);
+    CHECK(g_stop_count == 0u);
+    enable_count = g_enable_count;
+
+    g_now += 30u;
+    CHECK(service() == 10u);
+    CHECK(g_tone_count == 2u);
+    CHECK(g_tones[1].centihz == 88000u);
+    for (unsigned i = enable_count; i < g_enable_count; i++) {
+        CHECK(g_enables[i].high);
+    }
+    g_now += 10u;
+    CHECK(service() == OD_BUZZER_IDLE);
+    CHECK(!g_enables[g_enable_count - 1u].high);
+}
+
+static void test_append_while_idle(void)
+{
+    uint8_t p[] = {OD_BUZZER_APPEND, 1u, 1u, 1u, 120u, 2u};
+
+    setup();
+    CASE("an appended melody starts at once when none plays");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, p, sizeof p, g_now) == 0);
+    CHECK(service() == 10u);
+    CHECK(g_tone_count == 1u);
+    g_now += 10u;
+    CHECK(service() == OD_BUZZER_IDLE);
+}
+
+static void test_append_holds_one(void)
+{
+    uint8_t first[] = {0u, 1u, 1u, 1u, 120u, 10u};
+    uint8_t second[] = {OD_BUZZER_APPEND, 1u, 1u, 1u, 144u, 10u};
+    uint8_t third[] = {OD_BUZZER_APPEND, 1u, 1u, 1u, 168u, 10u};
+    uint8_t malformed[] = {OD_BUZZER_APPEND, 1u, 0u};
+
+    setup();
+    CASE("one melody waits; a refused one changes neither it nor the one that plays");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, first, sizeof first, g_now) == 0);
+    CHECK(service() == 50u);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, malformed, sizeof malformed, g_now) == 4);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, second, sizeof second, g_now) == 0);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, malformed, sizeof malformed, g_now) == 4);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, third, sizeof third, g_now) ==
+          (int)OD_ERR_BUZZER_QUEUE_FULL);
+    CHECK(service() == 50u);
+
+    g_now += 50u;
+    CHECK(service() == 50u);
+    CHECK(g_tones[1].centihz == 88000u);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, third, sizeof third, g_now) == 0);
+    g_now += 50u;
+    CHECK(service() == 50u);
+    CHECK(g_tones[2].centihz == 176000u);
+    g_now += 50u;
+    CHECK(service() == OD_BUZZER_IDLE);
+    CHECK(g_tone_count == 3u);
+}
+
+static void test_replacement_and_stop_drop_the_waiting_melody(void)
+{
+    uint8_t first[] = {0u, 1u, 1u, 1u, 120u, 10u};
+    uint8_t second[] = {OD_BUZZER_APPEND, 1u, 1u, 1u, 144u, 10u};
+    uint8_t other[] = {0u, 1u, 1u, 1u, 168u, 2u};
+
+    setup();
+    CASE("a melody without the flag replaces the one that plays and the one that waits");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, first, sizeof first, g_now) == 0);
+    CHECK(service() == 50u);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, second, sizeof second, g_now) == 0);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, other, sizeof other, g_now) == 0);
+    CHECK(service() == 10u);
+    CHECK(g_tones[1].centihz == 176000u);
+    g_now += 10u;
+    CHECK(service() == OD_BUZZER_IDLE);
+    CHECK(g_tone_count == 2u);
+
+    setup();
+    CASE("a stop drops the melody that waits");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, first, sizeof first, g_now) == 0);
+    CHECK(service() == 50u);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, second, sizeof second, g_now) == 0);
+    od_buzzer_stop();
+    CHECK(service() == OD_BUZZER_IDLE);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, first, sizeof first, g_now) == 0);
+    CHECK(service() == 50u);
+    g_now += 50u;
+    CHECK(service() == OD_BUZZER_IDLE);
+    CHECK(g_tone_count == 2u);
+}
+
+static void test_append_on_another_buzzer(void)
+{
+    static const struct od_buzzer_config second_buzzer = {
+        11u, 12u, OD_BUZZER_FLAG_ENABLE_ACTIVE_HIGH, 42u
+    };
+    uint8_t first[] = {0u, 1u, 1u, 1u, 120u, 2u};
+    uint8_t second[] = {OD_BUZZER_APPEND | 1u, 1u, 1u, 1u, 144u, 2u};
+    unsigned enable_count;
+
+    setup();
+    CASE("an appended melody for another buzzer switches the first one off");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, first, sizeof first, g_now) == 0);
+    CHECK(service() == 10u);
+    CHECK(od_buzzer_activate(&second_buzzer, second, sizeof second, g_now) == 0);
+    enable_count = g_enable_count;
+    g_now += 10u;
+    CHECK(service() == 10u);
+    CHECK(g_enable_count == enable_count + 2u);
+    CHECK(g_enables[enable_count].pin == ACTIVE_HIGH.enable_pin);
+    CHECK(!g_enables[enable_count].high);
+    CHECK(g_enables[enable_count + 1u].pin == second_buzzer.enable_pin);
+    CHECK(g_enables[enable_count + 1u].high);
+    CHECK(g_tones[1].pin == second_buzzer.drive_pin);
+    CHECK(g_tones[1].duty == second_buzzer.duty_percent);
+}
+
+static void test_total_cap_per_melody(void)
+{
+    uint8_t endless[] = {0u, 255u, 1u, 1u, 120u, 255u};
+    uint8_t second[] = {OD_BUZZER_APPEND, 1u, 1u, 1u, 144u, 2u};
+
+    setup();
+    g_now = 0u;
+    CASE("the 30000 ms cap ends one melody, then the one that waits plays");
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, endless, sizeof endless, g_now) == 0);
+    CHECK(service_at_deadline() == 1275u);
+    CHECK(od_buzzer_activate(&ACTIVE_HIGH, second, sizeof second, g_now) == 0);
+    while (g_now < OD_BUZZER_MAX_TOTAL_MS) {
+        CHECK(service_at_deadline() != OD_BUZZER_IDLE);
+    }
+    CHECK(g_now == OD_BUZZER_MAX_TOTAL_MS);
+    CHECK(service_at_deadline() == 10u);
+    CHECK(g_tones[g_tone_count - 1u].centihz == 88000u);
+    CHECK(service() == OD_BUZZER_IDLE);
+}
+
 int main(void)
 {
     test_frequency_authority();
@@ -414,5 +566,11 @@ int main(void)
     test_total_cap();
     test_total_cap_across_wrap();
     test_total_cap_during_gap();
-    return OD_CHECK_REPORT_NONEMPTY("buzzer_test", 340u);
+    test_append_joins_without_gap();
+    test_append_while_idle();
+    test_append_holds_one();
+    test_replacement_and_stop_drop_the_waiting_melody();
+    test_append_on_another_buzzer();
+    test_total_cap_per_melody();
+    return OD_CHECK_REPORT_NONEMPTY("buzzer_test", 450u);
 }

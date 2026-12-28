@@ -41,8 +41,9 @@ void securityBoot(void);
 /* od_claim_app_config_changed(): the policy rewrote the stored config; reload at the next
  * serviceSecurityPolicyReload() (loop task). */
 void configChangedBySecurityPolicy(void);
+void configReloadAfterPurgeFailure(void);
 void serviceSecurityPolicyReload(void);
-/* The record workspace saveConfig() uses, lent to the SEC2 policy. */
+/* The record workspace saveConfig() uses, lent to the SEC2 policy and to CMD_DEEP_SLEEP. */
 uint8_t* getConfigWorkspace(uint32_t* cap);
 
 // The one 4 KB config staging buffer, shared by every consumer that needs a

@@ -11,6 +11,7 @@
 #include "od_hal_i2c.h"
 #include "od_hal_i2c_esp.h"
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 
 /* Port 0. Every board's config uses one I2C bus at a time -- display_service.c switches pins
@@ -94,6 +95,11 @@ bool od_hal_i2c_esp_begin(uint8_t sda, uint8_t scl, uint32_t hz)
         s_bus = NULL;
         return false;
     }
+#if CONFIG_PM_SLP_DISABLE_GPIO
+    /* Keep the pull-ups in light sleep, or the lines float into a sensor that has power. */
+    gpio_sleep_sel_dis((gpio_num_t)sda);
+    gpio_sleep_sel_dis((gpio_num_t)scl);
+#endif
     s_sda = (int)sda;
     s_scl = (int)scl;
     return true;

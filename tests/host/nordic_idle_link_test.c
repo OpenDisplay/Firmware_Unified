@@ -83,6 +83,7 @@ static bool od_adv_watch_step(int *w, void *adv, uint32_t now)
 static bool ble_service_advertising(bool allowed) { return allowed; }
 static bool od_claim_mode_before_reboot(void) { return true; }
 static void smp_lock_service(void) { }
+static void od_settings_reconcile(void) { }
 static void opendisplay_button_process(void) { }
 static void opendisplay_touch_process(void) { }
 static void opendisplay_nfc_process(void) { }

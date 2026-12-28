@@ -43,7 +43,7 @@ typedef enum {
 bool od_rail_acquire(od_rail_user_t user, uint8_t pin);
 
 /* Drop `user`'s reference. A storage release parks the carrier flash pins first. With no user
- * left the display and carrier flash pins are parked and `pin` is driven low, also when `user`
+ * left the display and carrier flash pins are parked and `pin` switches the rail off, also when `user`
  * held nothing, which is how the panel path has always forced the rail off. With another user
  * left nothing else changes. */
 void od_rail_release(od_rail_user_t user, uint8_t pin);

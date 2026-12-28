@@ -140,7 +140,7 @@ od_xfer_state_t *od_xfer_state(void)
 
 bool od_xfer_active(void)
 {
-    return s_xfer.mode != OD_XFER_IDLE;
+    return od_xfer_owns_hardware();
 }
 
 
@@ -636,7 +636,8 @@ void od_xfer_fail_active(od_xfer_terminal_cause_t cause, const char *phase, int 
 
 void od_xfer_replace_active(void)
 {
-    if (od_xfer_active()) {
+    /* A new START also retires the latch that suppresses late PIPE DATA. */
+    if (od_xfer_frames_may_arrive()) {
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
         terminal_ended("replaced", NULL);
 #endif

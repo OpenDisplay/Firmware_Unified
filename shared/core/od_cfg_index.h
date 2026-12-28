@@ -148,7 +148,8 @@ bool od_cfg_index_current(void);
 /* Payload length of the stored config, for diagnostics. */
 uint32_t od_cfg_blob_len(void);
 
-/* Rebuilds the index, then: can display `instance` be driven by a client that knows nothing
+/* Builds a private index when OD_CONFIG_STORE_LOCKING is set, otherwise rebuilds the live one.
+ * Can display `instance` be driven by a client that knows nothing
  * about modes? True when its first 0xB1 has a full head and its first 0xAE with mode_index 0
  * has a sequence, is single-pass and renders `color_scheme` (DisplayConfig 0x20's, or 0xFF).
  * False is the "needs migration" state: a 2.x config, or a 3.x config breaking the mode-0

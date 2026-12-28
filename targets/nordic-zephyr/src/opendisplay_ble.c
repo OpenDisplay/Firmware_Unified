@@ -11,6 +11,7 @@
 #endif
 #include "opendisplay_config_parser.h"
 #include "opendisplay_config_storage.h"
+#include "od_settings.h"
 #include "opendisplay_cs.h"
 #include "opendisplay_constants.h"
 #include "opendisplay_display.h"
@@ -67,6 +68,9 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>   /* also CMSIS, for NVIC_SystemReset() */
 #include <zephyr/settings/settings.h>
+#ifdef CONFIG_MCUBOOT_IMG_MANAGER
+#include <zephyr/dfu/mcuboot.h>
+#endif
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
 #include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
@@ -352,6 +356,7 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 			*rc = MGMT_ERR_EBUSY;
 			return MGMT_CB_ERROR_RC;
 		}
+		od_smp_command_seen(k_uptime_get_32());
 	}
 	return MGMT_CB_OK;
 }
@@ -568,10 +573,10 @@ static void update_msd_payload(void)
 
 	/* Mirror the reference updatemsdata() ordering: refresh the sensor
 	 * dynamic slots, then the battery source (BQ27220-preferred, else SAADC),
-	 * before packing the frame. All three are TTL-cached (30 s). */
+	 * before packing the frame. All three are TTL-cached (30 s). The nPM1300 is read in
+	 * opendisplay_ble_process(): this function also runs in the NFC interrupt. */
 	od_sensor_sht40_poll(opendisplay_get_global_config(), k_uptime_get_32());
 	od_sensor_bq27220_poll(opendisplay_get_global_config(), k_uptime_get_32());
-	opendisplay_sensor_npm1300_poll();
 	battery_voltage_10mv = opendisplay_battery_get_10mv();
 	/* Reference updatemsdata() reads the die temperature per publish; every caller
 	 * of this function runs after bt_enable(). */
@@ -1072,6 +1077,7 @@ static void request_adv_restart(void)
 
 void opendisplay_ble_reload_config_from_nvm(void)
 {
+	opendisplay_sensor_npm1300_release();
 	od_flash_reload_config(&s_od_global_config);
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 	od_action_nordic_reload(false);
@@ -1137,7 +1143,15 @@ void opendisplay_ble_init(void)
 {
 	int err;
 
-	(void)initConfigStorage();
+	enum od_settings_status settings = od_settings_init();
+	if (settings == OD_SETTINGS_UNAVAILABLE
+#ifdef CONFIG_MCUBOOT_IMG_MANAGER
+	    || (settings == OD_SETTINGS_LOCKED && !boot_is_img_confirmed())
+#endif
+	) {
+		bt_enable_failed_reset();
+		return;
+	}
 #ifdef FACTORY_CLEAR_CONFIG_ON_BOOT
 	/* One-shot clear build (scripts/factory_config_gen.py). */
 	od_log_info("factory clear build: erasing stored config");
@@ -1150,7 +1164,7 @@ void opendisplay_ble_init(void)
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 		factory_provisioned = config_loaded;
 	}
-	if (tryProvisionFactorySlot()) {
+	if (settings == OD_SETTINGS_READY && tryProvisionFactorySlot()) {
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 #if OD_CAP_IMGSTORE
@@ -1171,11 +1185,17 @@ void opendisplay_ble_init(void)
 
 		od_security_boot(config_loaded ? od_get_parsed_security() : NULL, config_loaded,
 				 factory_provisioned, &rep);
+		if (settings == OD_SETTINGS_LOCKED) {
+			od_sec2_force_locked();
+			rep.state = OD_SEC2_LOCKED;
+			od_log_error("settings counter unreadable, recovery only");
+		}
 		od_log_info("sec2: cause=0x%03x k=%u state=%u claim=%u", (unsigned)rep.cause,
 			    (unsigned)rep.short_boots, (unsigned)rep.state, (unsigned)rep.kind);
 	}
 	if (s_config_changed) {
 		s_config_changed = false;
+		opendisplay_sensor_npm1300_release();
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 	od_flash_powerdown_from_config(&s_od_global_config);
@@ -1288,12 +1308,12 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
+	od_claim_mode_tick();
 	if (opendisplay_ble_claim_reserved()) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
 	}
-	od_claim_mode_tick();
 	if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
 		s_boot_screen_deferred = false;
 		opendisplay_display_request_boot();
@@ -1351,6 +1371,9 @@ void opendisplay_ble_process(void)
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
+	od_settings_reconcile();
+	/* Before the return: a charger is watched in every state of the display. */
+	opendisplay_sensor_npm1300_poll();
 	if (opendisplay_ble_claim_reserved()) {
 		od_health_app_tick();
 		return;

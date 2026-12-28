@@ -17,6 +17,7 @@
 #include "opendisplay_buzzer.h"
 #include "opendisplay_led.h"
 #include "opendisplay_protocol.h"
+#include "opendisplay_sensor_npm1300.h"
 
 #include <zephyr/kernel.h>   /* CMSIS, for NVIC_SystemReset() */
 
@@ -109,6 +110,7 @@ od_cmd_result_t od_cmd_app_reboot(const od_cmd_ctx_t *ctx, od_span_t body)
   (void)body;
   od_log_info("reboot");
   (void)od_claim_mode_before_reboot();   /* OS2C, or END(CLAIMED); disarms the count */
+  opendisplay_sensor_npm1300_release();
   for (volatile uint32_t i = 0; i < 800000u; i++) {
   }
   NVIC_SystemReset();

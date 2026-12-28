@@ -14,6 +14,8 @@ bool od_tlsr_config_loaded(void);
 void od_tlsr_config_reload(void);
 void od_tlsr_cmd_reset(void);
 bool od_tlsr_ble_claim_reserved(void);
+/* The link was in use until now: a host has two minutes from here for its next command. */
+void od_tlsr_ble_stamp_activity(void);
 uint8_t *od_tlsr_config_workspace(uint32_t *cap);
 bool od_tlsr_config_assembling(void);
 
@@ -35,6 +37,7 @@ void od_tlsr_feed_watchdog(void);
 void od_tlsr_display_init(void);
 void od_tlsr_display_request_boot(void);
 void od_tlsr_display_service(void);
+bool od_tlsr_upload_stalled(void);
 /* Nothing for the display to do: no boot screen pending, no raw session, no refresh running. */
 bool od_tlsr_display_idle(void);
 /* After a deep-retention wake: put back the pin state the idle panel had. RAM survives the

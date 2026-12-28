@@ -371,6 +371,11 @@ static void test_duplicates(void)
     fx_cfg_panel(&c, &FX_PANELS[0], 1u);   /* only display 1 has drive data */
     fx_cfg_finish(&c);
     fx_cfg_store(&c);
+#if OD_CONFIG_STORE_LOCKING
+    /* A discovery probe must leave the previous action-table index untouched. */
+    CHECK(od_cfg_has_drive_data(1u, FX_PANELS[0].scheme));
+    CHECK(od_cfg_index_count() == 2 && od_cfg_find(OD_PKT_ACTION_TABLE, 1u) != NULL);
+#endif
     CHECK(od_cfg_index_build() > 0);
     CHECK(od_cfg_find(OD_PKT_DISPLAY_PANEL, 0u) != NULL);     /* instance 1's panel */
     CHECK(od_cfg_find(OD_PKT_DISPLAY_PANEL, 1u) == NULL);     /* asking for "instance 1" */

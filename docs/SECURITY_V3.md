@@ -861,7 +861,8 @@ an open compatibility question.
 | UNCLAIMED (open read) | 0 | 16 x 0x00 | 0x00 |
 
 On a claimed device the stored config always contains 0x27 (§ 10.1, § 10.3), so the read
-only substitutes values in place. No CRC is computed over the read image.
+only substitutes values in place. WiFi passwords and FindMy keys read as 0 on every device
+(§ 10.4). The config CRC is computed over what is returned; a wrong stored one stays wrong.
 
 ### 10.3 Config writes: the key field
 
@@ -924,12 +925,15 @@ secret must be added here, and to the protocol header's packet table, before it 
 
 | Packet | Field(s) | "Carries a secret" when |
 |---|---|---|
-| 0x26 WifiConfig | `password[32]` | any of the 32 bytes is non-zero |
+| 0x26 WifiConfig | `password[32]`, `password_ext[29]` | any byte of `password` is non-zero |
 | 0x27 SecurityConfig | `encryption_enabled`, `encryption_key[16]` | `encryption_enabled != 0` or any key byte is non-zero (§ 10.3) |
 | 0x2D FindMyConfig | `eik[32]`, `net_a_adv_key[28]`, `advertisement_key[20]` | any byte of any of the three is non-zero |
 
 The check covers **every** instance of the packet in the blob; singletons are not trusted to be
 single.
+
+`password_ext` holds bytes 33 to 61 of a WiFi password. It counts only behind a full `password`
+(whose last byte is not 0) and is stored as 0 otherwise, so on its own it is not a secret.
 
 Not secrets:
 - the SSID, `encryption_type`, `server_host` / `server_port` (an open network with an SSID and no
@@ -940,6 +944,34 @@ Not secrets:
 `net_a_adv_key` and `advertisement_key` are broadcast, so they are not confidential. They are
 gated anyway: an open device must not be turnable by anyone in range into a beacon registered to
 *their* tracker account.
+
+**They stay in the display.** Since READ_IDENT level 11 a CONFIG_READ returns no WiFi password and
+no FindMy key: not to an owner, not on the LAN, not before a claim. They read as 0, and
+`password_ext[0]` of 0x26 and `keys_set` of 0x2D say which are stored. What the TLV walk cannot
+reach reads as 0 too. The 0x27 key is still returned to its owner (§ 10.2).
+
+**An empty secret keeps the stored one**, so a client can write back what it read:
+
+| Written | Result |
+|---|---|
+| a WiFi password | replaces the stored one |
+| an empty one, `ssid` and `encryption_type` as stored | the stored password stays |
+| an empty one, another `ssid` or `encryption_type` | the network has no password |
+| `eik` or `advertisement_key` | both are replaced; they are one pair |
+| `eik` and `advertisement_key` empty | the stored pair stays, also when the tracker is switched off |
+| `net_a_adv_key` empty | the stored one stays |
+| no 0x26 / 0x2D packet | its secrets are deleted |
+
+A name of 32 bytes and the same name cut to 31 are one network, because clients have cut it. The
+display stores the whole name again when it keeps the password. A `password_ext` that starts with
+the sign of a read (1) is no part of a new password. If a config has several 0x26 or 0x2D packets,
+the last stored one that fits counts. A kept secret is not a new one: it needs no claim. If the
+stored record cannot be read, the write is refused with 0x00. A backup made from a CONFIG_READ
+holds no secrets, so a client that restores one onto an empty display has to ask for the WiFi
+password.
+
+What to tell users: *"Claim a display in a place you trust. If somebody may have recorded the
+claim, change the WiFi password."*
 
 **One walk (A13).** The scan is a callback inside the **same TLV walk the loader uses to store
 and apply the config**, over the same assembled blob. It is not a second parser. If the walk does
@@ -963,14 +995,14 @@ telling the user why.
 **Exception for flagged 2.x devices.** On an unclaimed device with LEGACY_SECRETS (§ 10.5), a write
 whose secret fields are **byte-identical** to the stored ones is accepted, because it adds no
 secret. Per packet instance: every 0x26 / 0x2D instance in the write that carries a secret must
-equal (in its secret fields) one stored instance; a write with fewer of them is accepted. This is what lets a client read the config, add drive packets and write it back before claiming. Different or additional secret bytes still get 0x10. A write without the secrets
+equal (in its secret fields) one stored instance; a write with fewer of them is accepted. This is what lets a client read the config, add drive packets and write it back before claiming. Different or additional secret bytes still get 0x10. A write without the packets
 removes them, and the LEGACY_SECRETS flag is cleared at the next boot (§ 10.1).
 
 **On a claimed device** secrets are stored normally (the write is sealed).
 
 **Scrub procedure** (used by SEC_KEY UNCLAIM and factory-reset step R1b):
 1. One **atomic** config rewrite that:
-   - zeroes every 0x26 `password`;
+   - zeroes every 0x26 `password` and `password_ext`;
    - zeroes every 0x2D `eik`, `net_a_adv_key` and `advertisement_key`;
    - sets 0x27 to the UNCLAIMED form (`encryption_enabled` 0, key 0, `reserved[0]` 0, `flags`
      bit 1 SHOW_KEY_ON_SCREEN 0), keeping `session_timeout_seconds`, the other `flags` and
@@ -993,10 +1025,16 @@ copies and the last K_dev; before the R5 fix, a factory reset left 3 password co
 The scrub (§ 10.4) and the key erase are logical only. So they are followed by a **purge**:
 
 1. SEC_KEY UNCLAIM and factory-reset step R6 set OS2S flag bit 3 **PURGE** in the same write that
-   ends them.
+   ends them. On ESP32, UNCLAIM also writes and verifies PURGE before the scrub and key
+   erase. It keeps the current generation until erase, except at wrap, which prepares zero.
+   A failed preparation returns STORAGE_ERROR and leaves the owner in place.
 2. The next boot, in `od_security_boot()` before the radio starts, sees PURGE and calls
    `od_claim_app_storage_purge()`. Only when that succeeds does it clear PURGE. A purge that fails
-   or is cut by a power loss is retried at the following boot.
+   or is cut by a power loss is retried at the following boot if PURGE survives.
+3. **ESP32 restarts itself after UNCLAIM**, as soon as the link has ended. Claiming returns BUSY
+   with zero wait while PURGE is pending. If selection still ends with BUSY after the restart,
+   reboot again to retry a failed purge. If an upgrade or interrupted release leaves PURGE alongside
+   an owner, ESP32 defers the partition rewrite until the device is unclaimed.
 
 | Target | Purge | Power cut in between |
 |---|---|---|
@@ -1011,7 +1049,7 @@ is not an option on BG22 and Nordic. Residuals:
 - On Nordic, a store whose live entries nearly fill a sector cannot complete the purge. It then
   retries at every boot, costing a few writes and a GC each time, until the config shrinks.
 - Between UNCLAIM and the next boot, the old secrets are still in the raw medium.
-- A new claim before reboot keeps the completed release's purge pending. One overlap is
+- Where supported, a claim before reboot keeps the purge pending. One overlap is
   unhandled. If the new owner reaches generation 65535 and an authenticated rotation or
   release wraps to zero but stops before replacing or removing the key, the records look
   like an interrupted release with the old owner still present. Recovery protects that
@@ -1029,7 +1067,8 @@ secrets keep working: WiFi joins, FindMy advertises.
 - SEC_STATUS flags bit 3, READ_IDENT bit 6 and the legacy state flag mark the device.
   claimed. Anyone nearby can read them. Select this display and claim it now."*
 - After a successful claim, the client adds: *"Change your WiFi password: it was readable while
-  the display was unclaimed."* (residual R8)
+  the display was unclaimed."* (residual R8) Since READ_IDENT level 11 they are no longer readable
+  (§ 10.4), but they were before.
 - A new write that carries *new* secret bytes gets 0x10. An identical write is accepted (§ 10.4).
   So drive packets can be added before claiming.
 
@@ -1132,7 +1171,8 @@ Enrollment derives the owner key independently at both ends.
   warn *"Anyone who can see the display, or a photo of it, has the key: they can change the
   display, update its firmware, and read your WiFi password and FindMy keys."* and require an
   explicit confirmation; show the option as off by default; offer "rotate the key" after turning it
-  off (a photo taken meanwhile stays valid until a rotation). Threat model: § 1.4.
+  off (a photo taken meanwhile stays valid until a rotation). Threat model: § 1.4. Since READ_IDENT
+  level 11 the key no longer reads the WiFi password and the FindMy keys (§ 10.4).
 - Clients MAY show a key to their own user so it can be moved to a second client (HA options flow
   "Show key", `opendisplay key export`). That is client UX and the user's responsibility.
 
@@ -1166,11 +1206,15 @@ the work and persists first, and only then replies** (review A10).
 | Sub | Request body | Device, in this order | Sealed response |
 |---|---|---|---|
 | 0x01 ROTATE | empty | K_new = RAND(16), held pending in RAM (it replaces any earlier pending K_new) | `[K_new:16]` |
-| 0x02 ROTATE_CONFIRM | `[tag:16]`, tag = KDF(K_conf_new, "OD2/rotate-c", uid \|\| sid), with K_conf_new = KDF(K_new, "OD2/k-conf", uid) | (1) verify the tag, else AUTH_FAILED (the pending key is dropped); (2) persist OS2K `{origin CLAIMED, gen + 1, K_new}` atomically, else STORAGE_ERROR (old key in force); (3) `OS2S.key_gen = gen + 1`; (4) rewrite 0x27 at rest with the new K_v1. Failures of (3) and (4) are repaired at boot (§ 10.1); the new key is in force once (2) succeeded | empty success, sealed under the **current** session; then teardown |
-| 0x03 UNCLAIM | `[0xA5][0x5A]` (a guard against a stray frame) | (1) scrub (§ 10.4), one atomic config rewrite, else STORAGE_ERROR (still claimed); (2) erase OS2K, else STORAGE_ERROR (still claimed, no secrets; § 10.1 repairs the marker at boot); (3) `OS2S.key_gen = gen + 1`, a tombstone, so that an erased OS2K which a backend brings back is caught by § 10.1 (a failure here is harmless), with OS2S PURGE set, so the next boot purges the raw medium (§ 10.4a) | empty success; then teardown. The device is UNCLAIMED in **normal mode**, open. A new claim needs explicit selection |
+| 0x02 ROTATE_CONFIRM | `[tag:16]`, tag = KDF(K_conf_new, "OD2/rotate-c", uid \|\| sid), with K_conf_new = KDF(K_new, "OD2/k-conf", uid) | (1) verify the tag, else AUTH_FAILED (the pending key is dropped); (2) persist OS2K `{origin CLAIMED, gen + 1, K_new}` atomically, else see readback below; (3) `OS2S.key_gen = gen + 1`; (4) rewrite 0x27 at rest with the new K_v1. Failures of (3) and (4) are repaired at boot (§ 10.1); the new key is in force once (2) succeeded | empty success, sealed under the **current** session; then teardown |
+| 0x03 UNCLAIM | `[0xA5][0x5A]` (a guard against a stray frame) | (1) scrub (§ 10.4), one atomic config rewrite, else STORAGE_ERROR (still claimed); (2) erase OS2K, else see readback below; (3) `OS2S.key_gen = gen + 1`, a tombstone, so that an erased OS2K which a backend brings back is caught by § 10.1 (a failure here is harmless), with OS2S PURGE set, so the next boot purges the raw medium (§ 10.4a) | empty success; then teardown. The device is UNCLAIMED in **normal mode**, open. A new claim needs explicit selection |
 
 Rules:
 
+- If an OS2K write or erase reports failure, read it back. A confirmed replacement or erase
+  completes normally. A confirmed retained owner gets STORAGE_ERROR (after scrub, § 10.1 repairs
+  the marker at boot). If storage is inconclusive, close the session without replying and block
+  access until recovery. The client follows the lost-reply rules below.
 - Rotation uses its own pending key:
   - a lost ROTATE reply, or an abandoned rotation, leaves the old key in force;
   - a new ROTATE replaces the pending K_new;
@@ -1183,7 +1227,9 @@ Rules:
   useless in another.
 - After rotation, a client that held the old key (M) can no longer authenticate.
 - **Re-claim by a new owner:**
-  - with the current owner's cooperation: UNCLAIM, then a new explicit claim;
+  - with the current owner's cooperation, send UNCLAIM, then make a new explicit claim.
+    On ESP32, UNCLAIM verifies PURGE before step (1). Disconnect and let the restart complete
+    the purge before selecting the new claim (§ 10.4a).
   - without it: factory reset, provisioning and explicit claim.
 
   There is no remote re-claim of a claimed device.

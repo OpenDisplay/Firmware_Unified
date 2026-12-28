@@ -122,6 +122,11 @@ int main(void)
     held_back = false;
     od_om66_display_service();
     CHECK(boot_screens == 0u && slept == 2u && !panel_up);
+
+    CASE("but a changed key is shown");
+    od_sec2_app_key_screen_changed();
+    od_om66_display_service();
+    CHECK(boot_screens == 1u);
     cfg.displays[0].transmission_modes = 0u;
 
     CASE("an upload and a stored picture clear the restart count before the panel has power and "

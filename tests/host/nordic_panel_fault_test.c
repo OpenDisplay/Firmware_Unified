@@ -524,6 +524,20 @@ static void picture_replaces_boot_screen(void)
     opendisplay_display_service();
     s_panel_busy = false;
     CHECK(od_epd_cfg_last_rc() == OD_EPD_RC_BUSY);
+
+    CASE("a boot screen that is switched off is drawn for a changed key only");
+    s_config.displays[0].transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
+    od_test_nrfx_reset();
+    od_sec2_app_key_screen_changed();
+    s_panel_busy = true;
+    opendisplay_display_service();
+    s_panel_busy = false;
+    CHECK(od_test_nrfx.init_calls != 0u);
+    od_test_nrfx_reset();
+    opendisplay_display_request_boot();
+    opendisplay_display_service();
+    CHECK(od_test_nrfx.init_calls == 0u);
+    s_config.displays[0].transmission_modes = 0u;
 }
 
 static void picture_clears_restart_count(void)
