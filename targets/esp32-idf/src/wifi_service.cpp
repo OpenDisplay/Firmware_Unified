@@ -22,6 +22,7 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_event.h>       // raw handler for WIFI_EVENT_STA_BSS_RSSI_LOW (no Arduino event id)
+#include <esp_rtc_time.h>
 #include <esp_heap_caps.h>
 #include <string.h>
 
@@ -85,7 +86,7 @@ static void lanSockClose(int* fd) {
 }
 
 // Is the PEER still there? Deliberately not `s_lanClientFd >= 0`: on the plain-TCP
-// path lanClientAvailable() also returns 0 for a socket the peer has closed, so
+// path lanClientRead() also returns 0 for a socket the peer has closed, so
 // holding an fd is not evidence of a live session and wifiServerConnected would stay
 // true until reboot. (The TLS path is unaffected -- it maps recv == 0 to
 // OD_LAN_READ_CLOSED itself.) MSG_PEEK|MSG_DONTWAIT answers the question without
@@ -121,15 +122,13 @@ static bool lanClientConnected(void) {
              errno == EPIPE      || errno == EBADF);
 }
 
-static int lanClientAvailable(void) {
-    if (s_lanClientFd < 0) return 0;
-    int n = 0;
-    return (lwip_ioctl(s_lanClientFd, FIONREAD, &n) == 0) ? n : 0;
-}
-
+// Takes what has arrived, up to n bytes, and never waits. 0 when there is nothing.
+// Asking for the number of bytes first (FIONREAD) does not work here: lwIP only answers that
+// when it is built with LWIP_SO_RCVBUF.
 static int lanClientRead(uint8_t* buf, size_t n) {
-    if (s_lanClientFd < 0) return -1;
-    return (int)lwip_recv(s_lanClientFd, buf, n, 0);
+    if (s_lanClientFd < 0) return 0;
+    const int r = (int)lwip_recv(s_lanClientFd, buf, n, MSG_DONTWAIT);
+    return (r > 0) ? r : 0;
 }
 
 // Returns bytes accepted by the stack; 0 on failure. Callers compare against the
@@ -237,6 +236,7 @@ void getChipIdHex(char* out, size_t out_size);
 #define OD_CHIP_ID_HEX_LEN 6
 #endif
 static void lanBeginConnect(void);   // defined with the roaming / RTC AP-cache block below
+static void admitOrRefuseLanClient(int incomingFd);
 uint8_t getFirmwareMajor();
 uint8_t getFirmwareMinor();
 
@@ -317,10 +317,8 @@ static int tls_bio_send(void* ctx, const unsigned char* buf, size_t len) {
 static int tls_bio_recv(void* ctx, unsigned char* buf, size_t len) {
     (void)ctx;
     if (!lanClientConnected()) return MBEDTLS_ERR_NET_CONN_RESET;
-    if (lanClientAvailable() <= 0) return MBEDTLS_ERR_SSL_WANT_READ;
-    int r = lanClientRead(buf, len);
-    if (r <= 0) return MBEDTLS_ERR_SSL_WANT_READ;
-    return r;
+    const int r = lanClientRead(buf, len);
+    return (r > 0) ? r : MBEDTLS_ERR_SSL_WANT_READ;
 }
 
 // mbedTLS on this SDK is built with CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y, so every TLS
@@ -346,22 +344,19 @@ static const char* tlsFailNote(int ret, char* buf, size_t n) {
 }
 
 // -------------------------------------------- TLS record pre-reservation ---
-// mbedtls_ssl_setup() allocates TWO record buffers of CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN
-// (16384) + record overhead, i.e. ~16.7 KB EACH, and CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
-// forces both into internal DRAM. Both values are baked into the prebuilt SDK libs, so
-// neither the size nor the region can be changed from here.
+// mbedtls_ssl_setup() allocates two record buffers, one for what comes in (16384 bytes of
+// content) and one for what goes out (4096), each plus 333 bytes of record overhead, and
+// CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y forces both into internal DRAM.
 //
-// That fails in the field even with plenty of free RAM, because what matters is the
-// LARGEST CONTIGUOUS block, not the total. Observed on hardware:
-//   ssl_setup failed (ret=-0x7f00, internal free=51144, largest block=31732)
-// 51 KB free, yet the first 16.7 KB allocation leaves only ~15 KB in that block and the
-// second has nowhere to go -- short by under 2 KB.
+// What matters for the larger one is the LARGEST CONTIGUOUS block, not the total. Measured on
+// an E1003 with WiFi and BLE up, before the first client:
+//   internal free=60815, largest block=28672
 //
-// Worse, ssl_setup runs on EVERY LAN client connect and ssl_free releases on every
-// disconnect, so TLS cycles 33 KB through the heap per connection while String logging
+// And ssl_setup runs on EVERY LAN client connect and ssl_free releases on every
+// disconnect, so TLS cycles 21 KB through the heap per connection while String logging
 // churns small blocks in between: the odds degrade the longer the device stays up.
 //
-// Fix: reserve the two slots ONCE at boot -- from setup(), right after full_config_init()
+// Fix: reserve the two slots ONCE at boot -- from setup(), right after securityBoot()
 // and BEFORE BleTransport::begin()/initWiFi() take their ~100 KB -- when the heap is still
 // contiguous, then serve mbedTLS from them via its allocator hook. This does not raise
 // peak usage (the buffers are needed whenever TLS runs); it moves the allocation to the
@@ -374,10 +369,13 @@ static const char* tlsFailNote(int ret, char* buf, size_t n) {
 //
 // Single-task by design: every mbedTLS call here runs on the loop task (handleWiFiServer
 // drives handshake + reads), so the busy flags need no locking.
-#define OD_TLS_RECORD_SLOT_SIZE  17408u   /* 17 KB: 16384 content + record overhead margin */
 #define OD_TLS_RECORD_SLOTS      2        /* ssl_setup takes exactly one in + one out */
-#define OD_TLS_POOL_MIN_ALLOC    8192u    /* only record-sized requests use the pool */
+#define OD_TLS_POOL_MIN_ALLOC    MBEDTLS_SSL_OUT_CONTENT_LEN   /* only record-sized requests use the pool */
 
+/* Content plus room for the record overhead. The smaller one comes first: a request takes the
+ * first slot it fits, and the outgoing buffer must leave the large one to the incoming. */
+static const size_t kTlsSlotSize[OD_TLS_RECORD_SLOTS] = { MBEDTLS_SSL_OUT_CONTENT_LEN + 1024u,
+                                                          MBEDTLS_SSL_IN_CONTENT_LEN + 1024u };
 static uint8_t* s_tlsSlot[OD_TLS_RECORD_SLOTS];
 static bool     s_tlsSlotBusy[OD_TLS_RECORD_SLOTS];
 static bool     s_tlsAllocHooked = false;
@@ -386,7 +384,7 @@ static void* od_tls_calloc(size_t n, size_t size) {
     const size_t total = n * size;
     if (total >= OD_TLS_POOL_MIN_ALLOC) {
         for (int i = 0; i < OD_TLS_RECORD_SLOTS; i++) {
-            if (s_tlsSlot[i] != nullptr && !s_tlsSlotBusy[i] && total <= OD_TLS_RECORD_SLOT_SIZE) {
+            if (s_tlsSlot[i] != nullptr && !s_tlsSlotBusy[i] && total <= kTlsSlotSize[i]) {
                 s_tlsSlotBusy[i] = true;
                 memset(s_tlsSlot[i], 0, total);   /* calloc semantics */
                 return s_tlsSlot[i];
@@ -398,9 +396,8 @@ static void* od_tls_calloc(size_t n, size_t size) {
         static bool warned = false;
         if (!warned) {
             warned = true;
-            od_log_warn("TLS alloc %u B not served from the reserved pool (slot %u B) "
-                   "-- falling back to heap",
-                   (unsigned)total, (unsigned)OD_TLS_RECORD_SLOT_SIZE);
+            od_log_warn("TLS alloc %u B not served from the reserved pool -- falling back to heap",
+                   (unsigned)total);
         }
     }
     return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -419,14 +416,15 @@ static void od_tls_free(void* p) {
 
 void od_tls_reserve_records(void) {
     if (s_tlsAllocHooked) return;
-    // Gate on config: a device without encryption must not hold 34 KB it never uses.
-    if (!(od_sec2_state() == OD_SEC2_CLAIMED)) {
-        od_log_info("TLS: encryption disabled, no record buffers reserved");
+    // Gate on config: a device without encryption or Wi-Fi must not hold 22 KB it never uses.
+    if (od_sec2_state() != OD_SEC2_CLAIMED || !wifiConfigured ||
+        !(globalConfig.system_config.communication_modes & COMM_MODE_WIFI)) {
+        od_log_info("TLS: encryption or WiFi is off, no record buffers reserved");
         return;
     }
     int got = 0;
     for (int i = 0; i < OD_TLS_RECORD_SLOTS; i++) {
-        s_tlsSlot[i] = (uint8_t*)heap_caps_malloc(OD_TLS_RECORD_SLOT_SIZE,
+        s_tlsSlot[i] = (uint8_t*)heap_caps_malloc(kTlsSlotSize[i],
                                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         s_tlsSlotBusy[i] = false;
         if (s_tlsSlot[i] != nullptr) got++;
@@ -435,8 +433,8 @@ void od_tls_reserve_records(void) {
     // and od_tls_calloc falls back to the heap for the rest.
     mbedtls_platform_set_calloc_free(od_tls_calloc, od_tls_free);
     s_tlsAllocHooked = true;
-    od_log_info("TLS: reserved %d/%d record slots of %u B, internal free=%u, largest block=%u",
-           (int)got, (int)OD_TLS_RECORD_SLOTS, (unsigned)OD_TLS_RECORD_SLOT_SIZE,
+    od_log_info("TLS: reserved %d/%d record slots, internal free=%u, largest block=%u",
+           (int)got, (int)OD_TLS_RECORD_SLOTS,
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (got < OD_TLS_RECORD_SLOTS) {
@@ -448,7 +446,7 @@ void odLanReserveRxBuffer(void) {
     if (tcpReceiveBuffer != nullptr) return;   // idempotent, per od_tls_reserve_records
     // calloc, not malloc: this was a .bss array and callers may read ahead of the write
     // cursor on a partial frame. PSRAM first -- it is 16 KB of internal DRAM otherwise,
-    // on a part where mbedTLS alone needs 34 KB contiguous internal.
+    // on a part where mbedTLS alone needs 17 KB contiguous internal.
     tcpReceiveBuffer = (uint8_t*)heap_caps_calloc(1, OD_LAN_RX_BUFFER_SIZE,
                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const bool inPsram = (tcpReceiveBuffer != nullptr);
@@ -880,7 +878,7 @@ static void startLanServer(void) {
 static bool wifiDiagEventsRegistered = false;
 
 // ------------------------------------------------------------------ roaming ---
-// Move to a stronger AP on the same SSID when the current link degrades. Two halves
+// Move to a stronger AP on the same SSID when the current link degrades. Three parts
 // that only work together:
 //
 //  (a) BEST-AP SELECTION. Arduino's default is scan_method = WIFI_FAST_SCAN, which
@@ -895,22 +893,34 @@ static bool wifiDiagEventsRegistered = false;
 //
 //  (b) THE TRIGGER. esp_wifi_set_rssi_threshold() posts WIFI_EVENT_STA_BSS_RSSI_LOW
 //      once the averaged RSSI drops below the threshold. It is ONE-SHOT (see the API
-//      note in esp_wifi.h) so it must be re-armed after every event and after every
+//      note in esp_wifi.h) so it must be re-armed after every look and after every
 //      re-association. Arduino does not surface this event in arduino_event_id_t, so
 //      it needs a raw esp_event handler on WIFI_EVENT.
+//
+//  (c) THE LOOK. A weak link works too, and often there is nothing better in reach. So
+//      the device scans while it stays connected and leaves only for an AP that is
+//      ROAM_GAIN_DB stronger. While the signal stays weak it looks every ROAM_LOOK_S,
+//      and before that only if the signal has dropped by another ROAM_GAIN_DB.
 //
 // Without (a), (b) is a footgun: a reconnect under FAST_SCAN can land on the SAME
 // weak AP, giving a pointless disconnect/reconnect loop. Do not enable one alone.
 //
-// The roam itself is DEFERRED to an idle moment (serviceLanRoam) because
+// Look and roam are DEFERRED to an idle moment (serviceLanRoam) because
 // re-association drops the TCP session and a full-channel scan steals the shared
 // radio from BLE under coex -- doing that mid-transfer would abort it.
 #ifndef OD_LAN_ROAM_RSSI_THRESHOLD
 #define OD_LAN_ROAM_RSSI_THRESHOLD (-75)   /* dBm; valid range -100..10 */
 #endif
 
-static bool roamPending = false;            // set by the RSSI-low event, cleared on roam
+static constexpr int      ROAM_GAIN_DB = 8;
+static constexpr uint32_t ROAM_LOOK_S  = 3600u;
+
+static bool roamPending = false;            // set by the RSSI-low event, cleared by the look
+static int  roamLimitDbm = 0;               // the threshold; none is armed below -100
 static bool roamEventRegistered = false;
+// The last look: when, on the clock that runs on in deep sleep (0 = none), and the signal then.
+RTC_DATA_ATTR static uint32_t s_roamLookS;
+RTC_DATA_ATTR static int8_t   s_roamLookDbm;
 
 // Event handlers run on tiny stacks (see EVENT-CONTEXT RULE below), so they only set
 // these and stash plain scalars; serviceWifiEventFollowUp() does the logging and the
@@ -919,6 +929,7 @@ static volatile bool assocNoticePending = false;
 static volatile bool disconnectNoticePending = false;
 static volatile bool gotIpPending = false;
 static volatile bool rssiLowNoticePending = false;
+static volatile bool roamScanDone = false;
 static volatile bool cacheFailPending = false;
 static volatile int  s_lastAssocChannel = 0;
 static volatile int  s_lastDisconnectReason = 0;
@@ -938,7 +949,7 @@ static volatile uint32_t s_lastGotIp = 0;
 //
 // Self-healing: any failure or degradation invalidates the cache and falls back to a
 // full scan -- see lanCacheInvalidate() callers. In particular a cached connect that
-// lands on a now-weak AP trips the RSSI threshold, which invalidates and rescans, so a
+// lands on a now-weak AP trips the RSSI threshold, which looks for a stronger one, so a
 // stale "best" choice cannot persist across days.
 RTC_DATA_ATTR static uint8_t s_cachedBssid[6];
 RTC_DATA_ATTR static uint8_t s_cachedChannel;   // 1..14; 0 = unset
@@ -1162,13 +1173,64 @@ static void ensureRoamEventRegistered(void) {
            esp_err_to_name(rc));
 }
 
-// One-shot: re-arm after every event and after every association.
+static uint32_t rtcSeconds(void) {
+    return (uint32_t)(esp_rtc_get_time_us() / 1000000u);
+}
+
+static bool lanRoamLookDue(void) {
+    return s_roamLookS == 0u || rtcSeconds() - s_roamLookS >= ROAM_LOOK_S;
+}
+
+// One-shot: re-arm after every look and after every association. The driver reports a signal
+// that is below the threshold already, so between two looks the threshold is a lower one.
 static void lanArmRssiThreshold(void) {
     ensureRoamEventRegistered();   // no point arming a threshold nothing listens for
-    esp_err_t rc = esp_wifi_set_rssi_threshold(OD_LAN_ROAM_RSSI_THRESHOLD);
+    roamLimitDbm = OD_LAN_ROAM_RSSI_THRESHOLD;
+    const int weaker = s_roamLookDbm - ROAM_GAIN_DB + 1;   // only what is below it is reported
+    if (!lanRoamLookDue() && weaker < roamLimitDbm) {
+        roamLimitDbm = weaker;
+        if (weaker < -100) return;   // the driver takes no lower one: the next look is the hourly one
+    }
+    esp_err_t rc = esp_wifi_set_rssi_threshold(roamLimitDbm);
     if (rc != ESP_OK) {
         od_log_info("WiFi: RSSI threshold arm failed (%d)", (int)rc);
     }
+}
+
+// The scan returns to the channel of the link between two others, so the link stays up.
+static void lanLookForStrongerAp(void) {
+    s_roamLookS = rtcSeconds();
+    // The driver reports an average, but it can be old, if a client was connected since.
+    const int now = (int)odWifiRssi();
+    s_roamLookDbm = (int8_t)(now > s_lastRssiLowDbm ? now : s_lastRssiLowDbm);
+    wifi_scan_config_t scan = {};
+    scan.ssid = (uint8_t*)wifiSsid;
+    scan.show_hidden = true;
+    scan.home_chan_dwell_time = 30;
+    scan.coex_background_scan = true;
+    esp_err_t rc = esp_wifi_scan_start(&scan, false);
+    od_log_info("WiFi: RSSI %d dBm -- looking for a stronger AP (%s)", (int)s_roamLookDbm,
+                esp_err_to_name(rc));
+    if (rc != ESP_OK) lanArmRssiThreshold();
+}
+
+// Fetches all records, which also frees them.
+static bool lanStrongerApFound(void) {
+    wifi_ap_record_t own = {}, ap;
+    const bool linked = esp_wifi_sta_get_ap_info(&own) == ESP_OK;
+    int best = -128;
+    while (esp_wifi_scan_get_ap_record(&ap) == ESP_OK) {
+        if (strcmp((const char*)ap.ssid, wifiSsid) == 0 && memcmp(ap.bssid, own.bssid, 6) != 0 &&
+            ap.rssi > best) {
+            best = ap.rssi;
+        }
+    }
+    // A single reading can be low by chance.
+    const int mine = own.rssi > s_roamLookDbm ? own.rssi : s_roamLookDbm;
+    const bool found = linked && best >= mine + ROAM_GAIN_DB;
+    od_log_info("WiFi: this AP %d dBm, best other %d dBm (-128 = none)%s", mine, best,
+                found ? "" : " -- staying");
+    return found;
 }
 
 // EVENT-CONTEXT RULE (learned the hard way -- this handler previously panicked the
@@ -1202,6 +1264,10 @@ static void odWifiEventHandler(void* arg, esp_event_base_t base, int32_t id, voi
         const wifi_event_sta_connected_t* e = (const wifi_event_sta_connected_t*)data;
         s_lastAssocChannel = e ? (int)e->channel : 0;
         assocNoticePending = true;
+        return;
+    }
+    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        roamScanDone = true;   // only lanLookForStrongerAp() scans; a join posts no such event
         return;
     }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -1267,9 +1333,8 @@ static void serviceWifiEventFollowUp(void) {
     }
     if (rssiLowNoticePending) {
         rssiLowNoticePending = false;
-        od_log_info("WiFi: RSSI %d dBm below %d dBm -- roam queued (deferred to idle)",
-               (int)s_lastRssiLowDbm, (int)OD_LAN_ROAM_RSSI_THRESHOLD);
-        lanArmRssiThreshold();   // one-shot: re-arm so a deferred roam still re-triggers
+        od_log_info("WiFi: RSSI %d dBm below %d dBm -- will look for a stronger AP when idle",
+               (int)s_lastRssiLowDbm, roamLimitDbm);
     }
     if (gotIpPending) {
         gotIpPending = false;
@@ -1283,6 +1348,7 @@ static void serviceWifiEventFollowUp(void) {
                    (int)odWifiRssi(), (int)odWifiChannel(), bssidStr);
         }
         lanCacheStoreCurrentAp();   // remember this AP for the next deep-sleep wake
+        roamPending = false;        // meant for the last link
         lanArmRssiThreshold();      // also (re)registers the RSSI-low handler
     }
 }
@@ -1299,16 +1365,31 @@ void serviceLanRoam(void) {
         lanBeginConnect();   // cache was invalidated on the disconnect -> scan path
         return;
     }
-    if (!roamPending || !wifiConnected) return;
+    bool found = false;
+    if (roamScanDone) {
+        roamScanDone = false;
+        found = lanStrongerApFound();
+        if (!found) lanArmRssiThreshold();
+    }
+    if (roamLimitDbm < OD_LAN_ROAM_RSSI_THRESHOLD && lanRoamLookDue()) lanArmRssiThreshold();
+    if (!(roamPending || found) || !wifiConnected) return;
     // A LAN client implies a possible in-flight transfer; BLE transfers would also be
     // disrupted by a full-channel scan under coex. Wait for genuine idle. transferActive()
     // covers DIRECT/PIPE/PARTIAL -- the previous direct+pipe test let a BLE-origin partial
     // write (no LAN client attached, so the check above does not fire either) be
-    // interrupted by the scan.
-    if (lanClientConnected() || wifiServerConnected) return;
-    if (transferActive()) return;
+    // interrupted by the scan. A client that is still waiting is let in first.
+    const int waitingFd = lanAcceptOne();
+    if (waitingFd >= 0) admitOrRefuseLanClient(waitingFd);
+    if (lanClientConnected() || wifiServerConnected || transferActive()) {
+        roamPending = true;   // what a look found is old by then: look again
+        return;
+    }
 
     roamPending = false;
+    if (!found) {
+        lanLookForStrongerAp();
+        return;
+    }
     od_log_info("WiFi: roaming -- re-associating to the strongest AP for this SSID");
     // MUST drop the cache first: the whole point of a roam is to leave this AP, and
     // lanBeginConnect() would otherwise pin us straight back to the one we are escaping.
@@ -1328,6 +1409,7 @@ static void stopWiFi(void) {
     wifiInitialized = false;
     wifiConnected = false;
     roamPending = false;
+    s_roamLookS = 0u;
     usingCachedAp = false;
     rescanReconnectPending = false;
     lanCacheInvalidate("network left");
@@ -1535,12 +1617,9 @@ static int lanReadIntoBuffer(void) {
         tcpReceiveBufferPos += (uint32_t)r;
         return r;
     }
-    int available = lanClientAvailable();
-    if (available <= 0) return 0;
-    int bytesToRead = (available > space) ? space : available;
-    int bytesRead = lanClientRead(&tcpReceiveBuffer[tcpReceiveBufferPos], bytesToRead);
-    if (bytesRead > 0) tcpReceiveBufferPos += (uint32_t)bytesRead;
-    return (bytesRead > 0) ? bytesRead : 0;
+    const int bytesRead = lanClientRead(&tcpReceiveBuffer[tcpReceiveBufferPos], (size_t)space);
+    tcpReceiveBufferPos += (uint32_t)bytesRead;
+    return bytesRead;
 }
 
 void wifiLanReapClosedSession(void) {
@@ -1658,8 +1737,8 @@ static bool lanFrameBuffered(void) {
 
 void handleWiFiServer() {
     if (s_revoked) return;
-    // Execute a queued roam (RSSI dropped below OD_LAN_ROAM_RSSI_THRESHOLD) before any
-    // other work; it self-gates on idle, so this is a no-op mid-transfer.
+    // Look for a stronger AP, or move to it, before any other work; it self-gates on idle,
+    // so this is a no-op mid-transfer.
     serviceLanRoam();
 
     if (wifiInitialized && odWifiStatus() == OD_WIFI_CONNECTED && !wifiConnected) {

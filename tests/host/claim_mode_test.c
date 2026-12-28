@@ -82,18 +82,22 @@ static void require_stores_erased(void);
 static int g_mut;
 static int g_cut_at = -1;
 static bool g_dead;
+static unsigned g_refused;         /* writes the dead store was asked for */
 static struct storage g_cut_snap;
+static bool g_erase_fail_marker;
 static int g_erase_fail_key;       /* OS2K erases that fail */
 static unsigned g_erase_fail_buttons;
 static unsigned g_image_failures, g_config_failures, g_config_write_failures;
 static unsigned g_image_calls, g_config_erase_calls, g_warning_draws;
 static int g_marker_writes_before_fail = -1;
+static bool g_fail_state_read;
 static unsigned g_os2s_writes;
 static unsigned g_os2b_writes;     /* OS2B writes and erases */
 
 static bool mutate(void)
 {
     if (g_dead) {
+        ++g_refused;
         return false;
     }
     if (g_mut++ == g_cut_at) {
@@ -156,6 +160,10 @@ void od_slideshow_sources_app_changed(const od_slideshow_preference_t *previous,
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
+    if (id == OD_HAL_SECRET_STATE && g_fail_state_read) {
+        g_fail_state_read = false;
+        return false;
+    }
     if (!g_st.sec[id].present || g_st.sec[id].len != len) { return false; }
     memcpy(buf, g_st.sec[id].data, len);
     return true;
@@ -174,6 +182,7 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 }
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
+    if (id == OD_HAL_SECRET_MARKER && g_erase_fail_marker) return false;
     if (id == OD_HAL_SECRET_KEY && g_erase_fail_key > 0) {
         --g_erase_fail_key;
         return false;
@@ -641,6 +650,85 @@ static void test_history_edges(void)
     run_until(3000u);
     CHECK(od_claim_mode_before_reboot());
     CHECK(short_boots() == 0u);
+
+    for (uint32_t at = 1000u; at <= 5000u; at += 4000u) {
+        CASE("a picture while restarts are counted clears the count, before T_ARM and after it");
+        wipe_device();
+        provision(false, false, 0u, 0xFFu);
+        cycle(5000u);
+        boot(OD_HAL_RESET_POWER_ON);
+        run_until(at);
+        CHECK(short_boots() != 0u && od_claim_mode_defer_boot_screen());
+        CHECK(od_claim_mode_before_picture());
+        CHECK(short_boots() == 0u && !od_claim_mode_defer_boot_screen());
+        run_until(9000u);
+        CHECK(short_boots() == 0u);
+    }
+
+    CASE("a count that the store does not clear keeps the panel off, until T_CLEAR writes again");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    cycle(5000u);
+    boot(OD_HAL_RESET_POWER_ON);
+    run_until(3000u);
+    g_dead = true;
+    CHECK(!od_claim_mode_before_picture());
+    CHECK(!od_claim_mode_before_picture());
+    g_dead = false;
+    run_until(9000u);
+    CHECK(short_boots() == 2u && od_claim_mode_defer_boot_screen());
+    run_until(10000u);
+    CHECK(short_boots() == 0u && od_claim_mode_before_picture());
+
+    for (unsigned loop = 0; loop < 2u; ++loop) {
+        CASE("a clear that the store refuses at T_CLEAR too: the next picture or the loop writes it");
+        wipe_device();
+        provision(false, false, 0u, 0xFFu);
+        cycle(5000u);
+        boot(OD_HAL_RESET_POWER_ON);
+        run_until(3000u);
+        g_dead = true;
+        run_until(60000u);
+        CHECK(!od_claim_mode_before_picture());
+        g_dead = false;
+        CHECK(short_boots() == 2u && od_claim_mode_defer_boot_screen());
+        if (loop != 0u) {
+            run_until(64000u);
+        } else {
+            CHECK(od_claim_mode_before_picture());
+        }
+        CHECK(short_boots() == 0u && !od_claim_mode_defer_boot_screen());
+    }
+
+    CASE("a store that breaks for good holds the panel back for an hour, after the next start for 10 s");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    cycle(5000u);
+    boot(OD_HAL_RESET_POWER_ON);
+    run_until(3000u);
+    g_dead = true;
+    g_refused = 0u;
+    run_until(OD_CM_T_GIVE_UP_MS - 50u);
+    CHECK(!od_claim_mode_before_picture());
+    CHECK(g_refused < 120u);                     /* the tries do not wear the flash */
+    run_until(OD_CM_T_GIVE_UP_MS);
+    CHECK(od_claim_mode_before_picture());
+    boot(OD_HAL_RESET_POWER_ON);
+    run_until(9950u);
+    CHECK(!od_claim_mode_before_picture());
+    run_until(10000u);
+    CHECK(od_claim_mode_before_picture());
+
+    CASE("an uncounted boot whose clear the store refuses writes it at T_CLEAR");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    cycle(5000u);
+    g_dead = true;
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(!od_claim_mode_before_picture());
+    g_dead = false;
+    run_until(10000u);
+    CHECK(short_boots() == 0u && od_claim_mode_before_picture());
 }
 
 static void test_gesture_claimed(void)
@@ -721,6 +809,51 @@ static void test_five_cycles(void)
     boot(OD_HAL_RESET_POWER_ON);
     CHECK(g_rep.pattern == OD_PATTERN_COUNTING && g_st.sec[OD_HAL_SECRET_KEY].present);
 
+    CASE("a late first tick clears inherited history even after a refused write");
+    for (unsigned late = 0; late < 3u; ++late) {
+        wipe_device();
+        provision(true, true, 0u, 0xFFu);
+        for (i = 0; i < 3u; ++i) { cycle(3000u); }
+        g_fail_state_read = late == 2u;
+        boot(OD_HAL_RESET_POWER_ON);
+        CHECK(g_rep.short_boots == (late == 2u ? 0u : 3u));
+        CHECK(od_claim_mode_next_delay_ms() == OD_CM_T_ARM_MS - g_now);
+        if (!late) {
+            run_until(3000u);
+            CHECK(od_claim_mode_next_delay_ms() == OD_CM_T_CLEAR_MS - g_now);
+        }
+        g_now = late ? 30000u : OD_CM_T_CLEAR_MS;
+        CHECK(od_claim_mode_next_delay_ms() == 0u);
+        g_dead = true;
+        od_claim_mode_tick();
+        CHECK(short_boots() == (late ? 3u : 4u));
+        CHECK(od_claim_mode_defer_boot_screen() == (late != 2u));
+        g_dead = false;
+        uint32_t retry = od_claim_mode_next_delay_ms();
+        CHECK(retry > 0u && retry < OD_CM_T_CLEAR_MS);
+        g_now += retry;
+        od_claim_mode_tick();
+        CHECK(short_boots() == 0u && od_claim_mode_next_delay_ms() == UINT32_MAX);
+        CHECK(!od_claim_mode_defer_boot_screen());
+        cycle(3000u);
+        boot(OD_HAL_RESET_POWER_ON);
+        CHECK(g_rep.pattern == OD_PATTERN_COUNTING && g_rep.state == OD_SEC2_CLAIMED);
+        CHECK(g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present);
+    }
+
+    CASE("a refused clear wakes the screen at the give-up deadline and keeps retrying");
+    g_now = OD_CM_T_GIVE_UP_MS - 1u;
+    g_dead = true;
+    od_claim_mode_tick();
+    CHECK(od_claim_mode_defer_boot_screen() && od_claim_mode_next_delay_ms() == 1u);
+    ++g_now;
+    od_claim_mode_tick();
+    CHECK(!od_claim_mode_defer_boot_screen());
+    g_dead = false;
+    g_now += od_claim_mode_next_delay_ms();
+    od_claim_mode_tick();
+    CHECK(short_boots() == 0u && od_claim_mode_next_delay_ms() == UINT32_MAX);
+
     CASE("a brown-out or watchdog in the middle restarts the pattern");
     wipe_device();
     provision(true, true, 0u, 0xFFu);
@@ -741,6 +874,65 @@ static void test_five_cycles(void)
     cycle(3000u);
     CHECK(g_draws[OD_SETUP_SCREEN_SETUP] == 0u);
     boot(OD_HAL_RESET_POWER_ON);                  /* k=4 */
+    CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
+
+    CASE("five quick power-cycles reset a device that draws a picture of its own at every start");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 4u; ++i) {
+        boot(OD_HAL_RESET_POWER_ON);
+        run_until(3000u);
+        if (!od_claim_mode_defer_boot_screen()) { CHECK(od_claim_mode_before_picture()); }
+        run_until(5000u);
+    }
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
+
+    CASE("a supply that gives way in every picture somebody asks for never completes the pattern");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 9u; ++i) {
+        boot(OD_HAL_RESET_POWER_ON_OR_BROWNOUT);
+        CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
+        run_until(5000u);
+        CHECK(od_claim_mode_before_picture());
+        run_until(8000u);
+    }
+    CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("nor does one that is too low to store the clear when the picture is asked for");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 9u; ++i) {
+        bool powered;
+
+        boot(OD_HAL_RESET_POWER_ON_OR_BROWNOUT);
+        CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
+        run_until(5000u);
+        g_dead = true;
+        powered = od_claim_mode_before_picture();
+        g_dead = false;
+        run_until(powered ? 8000u : 12000u);
+    }
+    CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("nor does one that is too low to store the clear for the next half hour");
+    wipe_device();
+    provision(true, true, 0u, 0xFFu);
+    for (i = 0; i < 9u; ++i) {
+        boot(OD_HAL_RESET_POWER_ON_OR_BROWNOUT);
+        CHECK(g_rep.pattern != OD_PATTERN_FACTORY_RESET);
+        run_until(5000u);
+        g_dead = true;
+        run_until(1800000u);
+        g_dead = false;
+        /* It gives way under the first picture: now, or when the clear is stored. */
+        run_until(od_claim_mode_defer_boot_screen() ? 2000000u : g_now);
+    }
+    CHECK(g_st.sec[OD_HAL_SECRET_KEY].present);
+
+    CASE("five quick power-cycles on purpose reset that device");
+    for (i = 0; i < 5u && g_reboots == 0u; ++i) { cycle(3000u); }
     CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
 
     CASE("k=2: the count clears without drawing a setup screen");
@@ -830,6 +1022,39 @@ static void test_pin(void)
     CHECK(g_reboots == 1u && g_draws[OD_SETUP_SCREEN_RESET] == 1u);
     CHECK(g_signals[OD_CLAIM_SIG_FR_HOLDING] == 1u && g_signals[OD_CLAIM_SIG_FR_RELEASE_NOW] == 1u);
     CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
+
+    CASE("a committed pin can replace a corrupt reset marker");
+    wipe_device();
+    provision(true, true, OD_SECURITY_FLAG_RESET_PIN_ENABLED, 3u);
+    const uint8_t corrupt[OD_FR_OS2R_LEN] = {0};
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, corrupt, sizeof corrupt));
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.reset_locked && !g_reboots && g_st.sec[OD_HAL_SECRET_KEY].present);
+    memset(g_trace, 0, 600u);
+    memset(g_trace + 600u, 1, 100u);
+    g_pin_trace = g_trace; g_pin_n = 700u; g_pin_i = 0u;
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_reboots == 1u && !g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
+    CHECK(!g_st.sec[OD_HAL_SECRET_MARKER].present);
+
+    CASE("a buttonless locked device can replace a corrupt marker by power cycling");
+    wipe_device();
+    provision(true, true, OD_SECURITY_FLAG_NO_RESET_PATTERN, 0xFFu);
+    CHECK(od_hal_secret_write(OD_HAL_SECRET_MARKER, corrupt, sizeof corrupt));
+    cycle(3000u);
+    cycle(30000u);
+    CHECK(!short_boots() && g_rep.reset_locked);
+    for (unsigned i = 1; i <= 4; ++i) {
+        cycle(3000u);
+        CHECK(g_rep.reset_locked && od_sec2_state() == OD_SEC2_LOCKED && !g_reboots);
+        CHECK(short_boots() == i && os2s_flags() == OD_SEC2_OS2S_MIGRATED);
+        CHECK(g_st.sec[OD_HAL_SECRET_KEY].present && g_st.rec_present);
+    }
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.pattern == OD_PATTERN_FACTORY_RESET && g_reboots == 1u);
+    CHECK(!g_st.sec[OD_HAL_SECRET_KEY].present && !g_st.rec_present);
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && !g_rep.reset_locked);
 
     CASE("pin disabled in 0x27: never sampled");
     wipe_device();
@@ -1009,6 +1234,19 @@ static void test_power_cut_everywhere(void)
         }
     }
 
+    CASE("R1: an unconfirmed marker write blocks admission until reboot");
+    wipe_device();
+    provision(false, false, 0u, 0xFFu);
+    for (int i = 0; i < 4; ++i) { cycle(3000u); }
+    g_marker_writes_before_fail = 0;
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(g_rep.reset_locked && g_rep.state == OD_SEC2_LOCKED && !g_reboots);
+    CHECK(!od_fr_pending(NULL) && g_st.rec_present);
+    run_until(30000u);
+    CHECK(short_boots() == 0u);
+    boot(OD_HAL_RESET_POWER_ON);
+    CHECK(!g_reboots && g_rep.state == OD_SEC2_UNCLAIMED && g_st.rec_present);
+
     CASE("R2: the key erase fails twice, then succeeds: two reboots, then done");
     wipe_device();
     provision(true, true, 0u, 0xFFu);
@@ -1030,6 +1268,21 @@ static void test_power_cut_everywhere(void)
     boot(OD_HAL_RESET_SOFTWARE);
     CHECK(g_rep.reset_locked && g_reboots == 0u);
     g_erase_fail_key = 0;
+
+    CASE("R7: a persistent marker erase failure locks without a reboot loop");
+    wipe_device();
+    g_erase_fail_marker = true;
+    CHECK(od_fr_start() == OD_FR_LOCKED);
+    for (int i = 0; i < 2; ++i) {
+        boot(OD_HAL_RESET_SOFTWARE);
+        CHECK(g_rep.reset_locked && g_rep.state == OD_SEC2_LOCKED && !g_reboots);
+        CHECK(od_fr_pending(NULL) && !g_signals[OD_CLAIM_SIG_FR_DONE]);
+    }
+    g_erase_fail_marker = false;
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_reboots == 1u && !od_fr_pending(NULL) && g_signals[OD_CLAIM_SIG_FR_DONE]);
+    boot(OD_HAL_RESET_SOFTWARE);
+    CHECK(g_rep.state == OD_SEC2_UNCLAIMED && !g_reboots);
 
     CASE("R3: the draw counts its attempt first; after two the RESET screen is skipped");
     wipe_device();
@@ -1415,7 +1668,7 @@ static void test_reset_button_record(void)
         const enum od_fr_result result = od_fr_start();
         CHECK(g_dead);
 #if !OD_STORE_FACTORY_RESET
-        CHECK(result == OD_FR_REBOOT);
+        CHECK(result == (cut == total - 1 ? OD_FR_LOCKED : OD_FR_REBOOT));
 #else
         (void)result;
 #endif

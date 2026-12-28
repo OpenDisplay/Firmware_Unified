@@ -1,4 +1,5 @@
 /* See od_epd_esp.h. */
+#include "buzzer_control.h"
 #include "od_claim_mode.h"
 #include "od_epd.h"
 #include "od_epd_esp.h"
@@ -153,6 +154,7 @@ void od_epd_esp_delay_ms(uint32_t ms)
         od_hal_delay_ms(step);
         ms -= step;
         od_claim_mode_tick_wait();
+        buzzerService();
     } while (ms != 0u);
 }
 

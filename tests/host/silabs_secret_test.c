@@ -241,6 +241,8 @@ int main(void)
     nvm3_fake_msc = MSC_STATUS_PENDING;
     CHECK(!od_fr_pending(NULL));
     nvm3_fake_msc = 0;
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_STATE, records.state, sizeof records.state) == OD_SECRET_IO);
+    CHECK(!reboots);
     CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_IO);
     CHECK(reboots == 1 && records.state_status == OD_SECRET_IO);
     CHECK(!od_sec2_evaluate(&records, NULL, false, &owner).known);
@@ -264,6 +266,7 @@ int main(void)
     nvm3_fake_msc = MSC_STATUS_PENDING;
     CHECK(!od_fr_pending(NULL));
     nvm3_fake_msc = 0;
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_STATE, records.state, sizeof records.state) == OD_SECRET_OK);
     CHECK(od_sec2_owner_read(&records) && records.key_status == OD_SECRET_OK);
     CHECK(od_sec2_evaluate(&records, NULL, false, &owner).durable && reboots == 2);
 #else

@@ -37,7 +37,7 @@ void od_bc_status(const od_reply_t *rp, uint8_t f[19])
 
 bool od_bc_restoring(void)
 {
-    return service.controller.active && service.controller.challenge.handed;
+    return service.controller.active && service.controller.challenge.phase == OD_BC_CLEANUP;
 }
 
 const uint8_t *od_bc_candidate(void)
@@ -114,7 +114,8 @@ bool od_bc_runtime_route(const od_reply_t *rp, od_span_t frame, od_frame_outcome
         recovery.recheck = true;
         checked_instance = instance;
     }
-    if (cmd == CMD_SEC_STATUS || cmd == CMD_BLE_CLAIM_V2) return false;
+    if (cmd == CMD_SEC_STATUS || cmd == CMD_BLE_CLAIM_V2 || cmd == CMD_FIRMWARE_VERSION ||
+        cmd == CMD_READ_IDENT || cmd == CMD_READ_MSD) return false;
     *outcome = OD_FRAME_REJECTED_FRAME;
     return true;
 }
