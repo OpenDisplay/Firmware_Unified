@@ -242,8 +242,8 @@ static void draw_text_row(uint8_t *row, int y, int x0, int y0, const char *s, in
 {
   int cursor = x0;
   const char *p;
-  if (s == nullptr || scale <= 0) {
-    return;
+  if (s == nullptr || scale <= 0 || (rotation == 0 && (y < y0 || y >= y0 + 7 * scale))) {
+    return;   /* most rows do not touch this line at all */
   }
   for (p = s; *p != '\0'; p++) {
     const uint8_t *g = glyph5x7(*p);
