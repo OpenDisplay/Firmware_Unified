@@ -357,6 +357,15 @@ static void unknown_chip(void)
         CHECK(!od_tlsr_flash_unlock() && writes == tries);
         protect_bits = silent = no_program = stuck = timeout = 0;
     }
+    /* Each block-protect bit, BP0 to BP3, refuses on its own. */
+    for (protect_bits = 0x04; protect_bits <= 0x20; protect_bits <<= 1) {
+        reset();
+        s_unlocked = false;
+        s_proof = PROVEN;
+        CHECK(!od_tlsr_flash_unlock() && !writes);
+    }
+    protect_bits = 0;
+
     /* A record header cut in its last program is finished before the config is loaded, when the
      * supply is not measured yet: that must not run the write test. */
     reset();
