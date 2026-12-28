@@ -26,7 +26,7 @@
 
 static struct GlobalConfig config;
 static unsigned setups, rail_ups;
-static bool rail;
+static bool rail, rail_active_low;
 static uint8_t reply[5];
 static uint16_t reply_len;
 static unsigned reply_count;
@@ -60,8 +60,9 @@ void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x11, 8u); }
 void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out)
 {
     (void)port;
-    if (pin == POWER_PIN && mode == gpioModePushPull && rail != (out != 0u)) {
-        rail = out != 0u;
+    const bool on = (out != 0u) != rail_active_low;
+    if (pin == POWER_PIN && mode == gpioModePushPull && rail != on) {
+        rail = on;
         if (rail) {
             ++rail_ups;
         }
@@ -828,8 +829,9 @@ static void test_claim_rows(void)
     CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
     fx_cfg_t c;
     od_epd_shim_mode_t hdr;
     const uint8_t panel[] = {
@@ -839,6 +841,8 @@ int main(void)
 
     config.display_count = 1u;
     config.system_config.pwr_pin = POWER_PIN;
+    rail_active_low = argc > 1;
+    config.system_config.device_flags = rail_active_low ? OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW : 0u;
     CASE("claim on the config link replaces the queued boot screen only after NAME succeeds");
     claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
     opendisplay_display_boot_request();

@@ -132,6 +132,10 @@ these differences accepted:
 - **D10 first line.** 2.x started a full picture of EP397 (0x0045) with the row counter on the
   window's last line: every line was drawn one too high and the first one at the bottom edge.
   The data starts on the first line.
+- **D11 temperature sensor.** 2.x did not write register 0x18 for `full` and `partial` of EP42B
+  (0x0002), `partial` of EP213B, EP293 and EP154_200x200 (0x0004, 0x0005, 0x001A) and `full` of
+  EP579 (0x0033). Its reset value picks the waveform with an outside temperature sensor, which
+  these displays do not have. The data select the built-in one (`18 80`).
 - **D7 Spectra nibbles.** 2.x `split_panel.cpp` clamped pixel nibbles 4 and 7-15 to 0 before
   writing; od_epd streams host bytes untouched, so the host must send only valid Spectra codes.
 - **D12 booster.** 2.x switched EP75 GEN2 (0x003B) on for `full` without a booster setting. The

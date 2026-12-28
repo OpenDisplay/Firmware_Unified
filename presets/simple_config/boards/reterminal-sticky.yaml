@@ -52,6 +52,7 @@ power_defaults:
   charge_enable_pin: 39
   charge_state_pin: 40
   charger_flags: 0x03
+  usb_power_pin: 9
 binary_inputs:
   - instance_number: 0x00
     input_type: 1
