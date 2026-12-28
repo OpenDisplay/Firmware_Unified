@@ -28,9 +28,27 @@ bool od_tlsr_flash_idle(void)
     return true;
 }
 
-bool od_tlsr_flash_write_ready(void)
+/* Not declared in flash_prot.h. */
+extern flash_get_lock_status_t flash_get_lock_status_mid;
+extern u16 flash_unlock_status;
+
+/* flash_unlock() returns at once on a chip that flash_protection_init() has no handler for
+ * (init_err), although the SDK ships a driver for four of them. Those whose status has the same
+ * layout as MID136085 share its driver. */
+static bool chip_unlock(void)
 {
-    return !blc_flashProt.init_err && od_tlsr_flash_idle();
+    if (!blc_flashProt.init_err) {
+        flash_unlock();
+        return flash_get_lock_status_mid() == flash_unlock_status;
+    }
+    switch (blc_flash_mid) {
+    case MID134051:
+        return flash_unlock_mid134051();
+    case MID136085: case MID1360EB: case MID011460C8:
+        return flash_unlock_mid136085();
+    default:
+        return false;
+    }
 }
 
 bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len)
@@ -68,16 +86,17 @@ bool od_tlsr_flash_writable(uint32_t addr, uint32_t len)
 }
 
 /* The tag's previous firmware, or a factory image, may leave status-register block protection
- * set; an erase under it fails silently. Clear it once, on the first write this boot. */
-static bool unlock_once(void)
+ * set; an erase under it fails silently. Clear it once, on the first write or claim this boot. */
+bool od_tlsr_flash_unlock(void)
 {
 #if OD_CAP_BLE_CLAIM
-    if (!od_tlsr_flash_write_ready()) return false;
+    if (!od_tlsr_flash_idle()) return false;
 #endif
     if (!s_unlocked) {
-        flash_unlock();
 #if OD_CAP_BLE_CLAIM
-        if (!od_tlsr_flash_idle()) return false;
+        if (!chip_unlock() || !od_tlsr_flash_idle()) return false;
+#else
+        flash_unlock();
 #endif
         s_unlocked = true;
     }
@@ -89,7 +108,7 @@ bool od_tlsr_flash_erase(uint32_t addr)
     if ((addr & (OD_TLSR_SECTOR - 1u)) != 0u || !od_tlsr_flash_writable(addr, OD_TLSR_SECTOR)) {
         return false;
     }
-    if (!unlock_once()) return false;
+    if (!od_tlsr_flash_unlock()) return false;
     flash_erase_sector(addr);
 #if OD_CAP_BLE_CLAIM
     return od_tlsr_flash_idle();
@@ -103,7 +122,7 @@ bool od_tlsr_flash_program(uint32_t addr, const uint8_t *data, uint32_t len)
     if (data == NULL || !od_tlsr_flash_writable(addr, len)) {
         return false;
     }
-    if (!unlock_once()) return false;
+    if (!od_tlsr_flash_unlock()) return false;
 #if OD_CAP_BLE_CLAIM
     while (len) {
         uint32_t n = OD_TLSR_PAGE - (addr % OD_TLSR_PAGE);

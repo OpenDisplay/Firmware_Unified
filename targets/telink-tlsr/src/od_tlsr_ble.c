@@ -3,6 +3,7 @@
 
 #include "od_tlsr_ble.h"
 
+#include "od_tlsr_flash.h"
 #include "od_tlsr_ota.h"
 #include "od_tlsr_target.h"
 
@@ -28,6 +29,7 @@
 #define OD_EVENT_HOLD_MAX_MS  2000u
 #define OD_CONFIG_READ_MAX_MS 1500u
 #define OD_MSD_REFRESH_MS     10000u
+#define OD_BLE_IDLE_TIMEOUT_MS 120000u /* docs/CONNECTION_POLICY.md R4 */
 
 /* ---- GATT table ---- */
 
@@ -128,19 +130,19 @@ static struct {
     bool     connected;
     bool     closed_pending;  /* a link ended; the loop owes it a teardown */
     uint32_t epoch;           /* od_reply_t tag of the current link; 0 = none */
+    uint32_t active_at;       /* when the link was last in use (watch_idle) */
     uint16_t mtu;
     uint8_t  abuse;
     uint8_t  rx_head, rx_count;
+    uint8_t  ota_reply_len;
+    bool     hold_active, read_active;
     uint32_t rx_epoch;  /* teardown empties the whole ring before another link can enqueue */
-    uint16_t rx_len[RXQ_SLOTS];
-    uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
     uint32_t rx_dropped;
     uint8_t  ota_reply[OD_TLSR_OTA_REPLY_MAX];
-    uint8_t  ota_reply_len;
-    bool     hold_active;
-    uint32_t hold_started;
-    bool     read_active;
-    uint32_t read_started;
+    uint32_t hold_started, read_started;
+    /* Last: short instructions reach every field before them (image size). */
+    uint16_t rx_len[RXQ_SLOTS];
+    uint8_t  rx[RXQ_SLOTS][OD_BLE_MTU];
 } s;
 
 static u8 s_adv[OD_ADVERT_LEGACY_PDU_MAX];
@@ -228,13 +230,21 @@ static int ota_write_cb(void *p)
     uint16_t len = (uint16_t)(req->l2capLen - 3u);
     uint8_t n;
 
+    if (len == 0u) return 0;
     /* The updater programs flash synchronously, here, so its writes are acknowledged at the ATT
      * layer only once they are in flash. */
     n = od_tlsr_ota_write(&req->value, len, s.ota_reply);
     if (n != 0u) {
         s.ota_reply_len = n;
         pm_set(false);
+        /* As od_frame_policy() has it for commands: a poll, an unknown op and a write that the
+         * lock refuses do not count as use of the link. Any other refusal does. */
+        if (s.ota_reply[0] == 0x85u /* STATUS */ || s.ota_reply[1] == OD_TLSR_OTA_E_OPCODE ||
+            s.ota_reply[1] == OD_TLSR_OTA_E_LOCKED) {
+            return 0;
+        }
     }
+    od_tlsr_ble_stamp_activity();
     return 0;
 }
 
@@ -286,6 +296,7 @@ static void on_connect(u8 e, u8 *p, int n)
         s.closed_pending = false;
         teardown(true);
     }
+    od_tlsr_ble_stamp_activity();
     s.connected = true;
     s.mtu = 23u;
     if (++s.epoch == 0u) {
@@ -388,6 +399,9 @@ void od_core_frame_done(const od_reply_t *rp, od_frame_outcome_t outcome)
 
     if (rp == NULL || !od_hal_radio_tag_is_live(rp->origin, rp->tag)) {
         return;
+    }
+    if (policy.stamp_activity) {
+        od_tlsr_ble_stamp_activity();
     }
     if (policy.reset_abuse) {
         s.abuse = 0u;
@@ -588,6 +602,24 @@ static void watch_holds(uint32_t now)
     }
 }
 
+void od_tlsr_ble_stamp_activity(void)
+{
+    s.active_at = od_hal_uptime_ms();
+}
+
+/* A central that stays connected and silent keeps every other host out. A claim has a deadline of
+ * its own, and so has a reply that has to wait (watch_holds()): the frames behind it come first.
+ * active_at may be later than `now`, which is from before drain_rx(): a frame can hold that for a
+ * whole redraw. The SDK refuses while its send queue is full, so every pass asks. */
+static void watch_idle(uint32_t now)
+{
+    if (s_claim_reservation) {
+        s.active_at = now;
+    } else if (!s.hold_active && (int32_t)(now - s.active_at) >= (int32_t)OD_BLE_IDLE_TIMEOUT_MS) {
+        bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
+    }
+}
+
 void od_tlsr_ota_app_notify(const uint8_t *reply, uint8_t len)
 {
     if (len <= sizeof s.ota_reply) {
@@ -628,6 +660,7 @@ void od_tlsr_ble_loop(uint32_t now)
     drain_rx();
     if (s.connected) {
         watch_holds(now);
+        watch_idle(now);
     }
 
     if (!s.connected && (uint32_t)(now - s_msd_at) >= OD_MSD_REFRESH_MS) {
@@ -658,11 +691,13 @@ static bool update_running(void)
     return ota != OD_TLSR_OTA_IDLE && ota != OD_TLSR_OTA_VERIFIED && ota != OD_TLSR_OTA_FAILED;
 }
 
+/* Only a START that was otherwise admitted acquires, so a status request never touches the flash
+ * protection. A chip that stays protected could not keep the key once the code is on the glass. */
 bool od_claim_app_update_hold(bool acquire)
 {
     /* ATT callbacks and admission run serially on the same superloop. */
     if (acquire) {
-        if (update_running()) return false;
+        if (update_running() || !od_tlsr_flash_unlock()) return false;
         od_tlsr_ota_reset();   /* a staged image is not the new owner's */
     }
     return true;
@@ -685,7 +720,7 @@ bool od_claim_app_reserved(const struct od_bc_controller *controller)
 
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
-    /* No local connection timeout. */
+    /* watch_idle() starts the link's time again until the claim is released. */
     (void)instance;
     (void)released;
 }

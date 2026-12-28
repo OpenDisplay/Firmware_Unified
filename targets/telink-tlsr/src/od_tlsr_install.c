@@ -10,6 +10,8 @@
  *   3. sector 0 is copied with its flag byte left erased, and read back;
  *   4. the flag byte at 0 is written and read back;
  *   5. only then is the staged copy's flag cleared.
+ * The flag byte at 0 is cleared before step 1, because a cut erase could leave it on a damaged
+ * sector.
  * If a sector will not read back, the install stops before step 4: sector 0 stays without a
  * flag and the staged copy keeps its own -- the state a power cut in steps 1-3 also leaves.
  * Whether the ROM then boots the staged copy (B85 multi-boot at 0x40000) is unverified on this
@@ -104,10 +106,11 @@ INSTALL_RAM void od_tlsr_install(uint32_t len)
 {
     unsigned long sectors = ((unsigned long)len + OD_TLSR_SECTOR - 1u) >> 12;
     unsigned long sec;
-    unsigned char b;
+    unsigned char b = 0u;
 
     INSTALL_IRQ_OFF();
     INSTALL_WD();
+    flash_mspi_write_ram(FLASH_WRITE_CMD, OD_TLSR_HDR_FLAG_OFF, 1, &b, 1);
     flash_mspi_write_ram(FLASH_SECT_ERASE_CMD, OD_TLSR_IMAGE_BASE, 1, 0, 0);
     for (sec = 1u; sec < sectors; ++sec) {
         if (!install_sector(sec << 12, len, 0)) {

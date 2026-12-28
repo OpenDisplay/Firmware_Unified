@@ -195,6 +195,8 @@ if(OD_CAP_BLE_CLAIM_V2)
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 endif()
 
+# Built for size, as the shared files above.
+set_source_files_properties(src/od_tlsr_ota.c PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 add_library(od_tlsr OBJECT ${OD_TLSR_TARGET_SOURCES})
 od_ble_claim_profile(od_tlsr)
 target_compile_definitions(od_tlsr PRIVATE ${OD_DEFS} ${SDK_DEFS})
