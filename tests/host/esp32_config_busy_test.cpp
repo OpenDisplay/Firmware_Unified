@@ -19,6 +19,7 @@
 #include "od_display_esp.h"
 #include "od_epd_esp.h"
 #include "od_flash_app.h"
+#include "od_imgstore.h"
 #include "od_hal_gpio.h"
 #include "od_hal_adc.h"
 #include "od_hal_i2c_esp.h"
@@ -48,6 +49,7 @@ od_cmd_result_t handleClearConfig(const od_cmd_ctx_t *ctx);
 
 struct od_config globalConfig;
 uint32_t displayed_etag;
+uint8_t decompressionChunk[OPENDISPLAY_DECOMPRESSION_CHUNK_SIZE];
 volatile uint8_t pwrmgmState;
 static bool transfer;
 static bool storing;
@@ -127,6 +129,9 @@ bool od_store_storing(void) { return storing; }
 bool od_cardstore_before_unmount() { std::abort(); }
 void od_cardstore_discard_unmount() { std::abort(); }
 bool od_store_esp_frame_fits(uint32_t) { return true; }
+bool od_store_esp_card_selected() { return true; }
+bool od_imgstore_read(uint8_t, uint32_t, uint8_t *, uint32_t) { std::abort(); }
+uint32_t od_imgstore_crc32(uint32_t, const uint8_t *, uint32_t) { std::abort(); }
 void od_hal_delay_us(uint32_t) { std::abort(); }
 int od_hal_gpio_read(uint8_t) { std::abort(); }
 esp_err_t sdmmc_read_sectors(sdmmc_card_t *, void *, size_t, size_t) { std::abort(); }
