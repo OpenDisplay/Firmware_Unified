@@ -4,6 +4,7 @@
 #include "em_system.h"
 #include "drive_fixture.h"
 #include "od_check.h"
+#include "od_action_app.h"
 #include "od_ble_claim_epd.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
@@ -838,6 +839,30 @@ int main(void)
 
     config.display_count = 1u;
     config.system_config.pwr_pin = POWER_PIN;
+    CASE("claim on the config link replaces the queued boot screen only after NAME succeeds");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    opendisplay_display_boot_request();
+    struct od_bc_snapshot snapshot = {0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(!snapshot.busy && snapshot.drawable && od_action_app_display_busy());
+    claim_draw(13, OD_BC_CLEAR, false);
+    claim_draw(14, OD_BC_RESTORE, true);
+    CHECK(od_action_app_display_busy());
+    claim_draw(15, OD_BC_RESTORE, false);
+    opendisplay_display_boot_request();
+    CHECK(!od_action_app_display_busy());
+
+    CASE("the boot screen takes the code off the panel when NAME fails");
+    config.displays[0].pixel_width = config.displays[0].pixel_height = 200;
+    claim_draw(16, OD_BC_CODE, false);
+    claim_draw(17, OD_BC_RESTORE, true);
+    CHECK(od_action_app_display_busy());
+    clear_faults();
+    opendisplay_display_boot_apply();
+    CHECK(fx_data_bytes == 200 / 8 * 200 && strstr(fx_trace, "C 20\n"));
+    CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
+    setups = rail_ups = 0;
+
     config.displays[0] = fx_display(0, 8, 4, OD_COLOR_SCHEME_MONO);
     clear_faults();
     fx_cfg_begin(&c, OD_CONFIG_VERSION);
@@ -912,5 +937,10 @@ int main(void)
     test_claim_rows();
     test_wide_screen();
     test_claim_admission();
+    CASE("claim cannot displace a required key redraw");
+    od_sec2_app_key_screen_changed();
+    snapshot = (struct od_bc_snapshot){0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(snapshot.busy && !snapshot.drawable && od_action_app_display_busy());
     return OD_CHECK_REPORT("silabs_drive_mode");
 }

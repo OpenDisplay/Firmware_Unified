@@ -46,7 +46,8 @@
   "SSD1619_022_LITE_BWR": "0xE01F",
   "SSD1619_420_BWY": "0xE020",
   "M3_2.2in_BWR_160x296": "0xE101",
-  "M3_2.6in_BWR_184x360_UC8151": "0xE111"
+  "M3_2.6in_BWR_184x360_UC8151": "0xE111",
+  "SOLUM_EL116H3BRA_BWR_960x640": "0xE180"
  },
  "panels": {
   "0xE002": {
@@ -1296,6 +1297,77 @@
    ],
    "framed_hex": "00b11e00000101ffff0000000102030111010200010207a50005c8000005c800000000ae5c00000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000",
    "drive_bytes": 130,
+   "equivalence": {
+    "0": {
+     "rc": 0,
+     "equal": true
+    },
+    "sleep": {
+     "rc": 0,
+     "equal": true
+    },
+    "all_equal": true
+   },
+   "fits_target": {
+    "nrf52811": true
+   }
+  },
+  "0xE180": {
+   "panel_ic_type": 57728,
+   "name": "SOLUM_EL116H3BRA_BWR_960x640",
+   "aliases": [],
+   "notes": [
+    "HE116A15 panel marking; SSD1677-compatible behaviour, exact controller identity unconfirmed.",
+    "Native B/W and accent planes; no software inversion, voltage, VCOM or LUT writes.",
+    "Full refresh verified at stock 4 MHz SPI; no partial or fast mode.",
+    "Standard target-wide 65535 ms BUSY guard; this does not extend the controller waveform."
+   ],
+   "source": "Preserved legacy SSD1677_1160.c and SSD16xx.c, command-captured on host",
+   "width": 960,
+   "height": 640,
+   "legacy": {
+    "panel_ic_type": 1031,
+    "color_scheme": 1,
+    "pixel_width": 960,
+    "pixel_height": 640,
+    "model_id": 32
+   },
+   "color_scheme": 1,
+   "status": "glass",
+   "verified": "glass: SOLUM EL116H3BRA / HE116A15, nRF52811-QFAA A1, stock Firmware_NRF 3.0.2 (b3a4871), 2026-12-27; owner confirmed full 960x640 B/W/R geometry and colours after a 153600-byte raw upload",
+   "blocked_on": [],
+   "modes": [
+    {
+     "index": 0,
+     "name": "full",
+     "refresh": "full",
+     "passes": 1,
+     "color_scheme": 1,
+     "planes": 2,
+     "window": false,
+     "seq_bytes": 97,
+     "steps": 27,
+     "fits": {
+      "nrf52811": true
+     }
+    }
+   ],
+   "modes_blocked": [],
+   "requires_escapes": [],
+   "packets": [
+    {
+     "id": 177,
+     "number": 0,
+     "body_hex": "000100ffff000000010203010902101100050a000000"
+    },
+    {
+     "id": 174,
+     "number": 0,
+     "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff0000000000000000610001120001023c0102110305440000bf03034e0000054500007f02034f000002110305440000bf03034e0000054500007f02034f00000124000302110305440000bf03034e0000054500007f02034f0000012600030222f701200005050000010000"
+    }
+   ],
+   "framed_hex": "00b11600000100ffff000000010203010902101100050a00000000ae8600000066756c6c00000000000000000101000000ffffffffffffffff0000000000000000610001120001023c0102110305440000bf03034e0000054500007f02034f000002110305440000bf03034e0000054500007f02034f00000124000302110305440000bf03034e0000054500007f02034f0000012600030222f701200005050000010000",
+   "drive_bytes": 164,
    "equivalence": {
     "0": {
      "rc": 0,

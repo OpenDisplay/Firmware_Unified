@@ -93,6 +93,9 @@ unsigned sessionAborts;
 bool bootScreenSkipped;
 bool claimDecided;
 unsigned tlsReservations;
+bool restartDue, uploadHeld;
+bool bootCountDisarmed;
+unsigned restarts;
 
 struct DeepSleep {};
 
@@ -209,7 +212,7 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
-unsigned sdPolls, inventoryPolls, claimFrames;
+unsigned sdPolls, inventoryPolls, claimFrames, historyTicks;
 
 void testAdvertiseBeforeDraw()
 {
@@ -234,7 +237,9 @@ void testClaimDeadline()
     sdPolls = inventoryPolls = 0;
     od_claim_app_reserve(&claim);
 
+    historyTicks = 0;
     loop();
+    CHECK(historyTicks == 1);
     CHECK(!sdPolls && !inventoryPolls);
     od_claim_app_reserve(nullptr);
     loop();
@@ -304,6 +309,29 @@ void testClaimIdle()
     CHECK(linkIsOwner(client) && !connectEvent);
 }
 
+void testReleaseRestart()
+{
+    startTimerWake();
+    admitClient();
+    loop();
+    restartDue = true;
+    loop();
+    CHECK(!restarts);   // the reply to UNCLAIM may still be on its way
+    linkRelease(client);
+    client = {};
+    epdRefreshInProgress = true;
+    loop();
+    CHECK(!restarts);
+    epdRefreshInProgress = false;
+    uploadHeld = true;
+    loop();
+    CHECK(!restarts);
+    uploadHeld = false;
+    loop();
+    CHECK(restarts == 1u);
+    CHECK(!linkClaim({OWNER_BLE, 7u, linkNextEpoch()}));   // a host that connects just now would be cut off
+}
+
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
 {
     startTimerWake();
@@ -329,6 +357,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
     else if (std::strcmp(argv[1], "advertise_before_draw") == 0) testAdvertiseBeforeDraw();
     else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
+    else if (std::strcmp(argv[1], "release_restart") == 0) testReleaseRestart();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
@@ -494,8 +523,15 @@ void od_watchdog_app_boot() {}
 void od_watchdog_app_arm() {}
 void od_watchdog_app_service() {}
 bool od_claim_mode_active() { return false; }
-void od_claim_mode_tick() {}
+void od_claim_mode_tick() { ++historyTicks; }
 bool od_claim_mode_before_sleep() { return true; }
+bool od_claim_mode_before_reboot() { return bootCountDisarmed = true; }
+bool od_sec2_restart_due() { return restartDue; }
+void reboot()
+{
+    CHECK(bootCountDisarmed);
+    ++restarts;
+}
 bool od_claim_mode_defer_boot_screen() { std::abort(); }
 void od_health_app_boot() {}
 bool od_health_app_before_sleep() { return true; }
@@ -570,10 +606,10 @@ void processLedFlash() {}
 void ledActionStop() {}
 void buzzerService() {}
 void buzzerStopPlayback() {}
-bool od_smp_upload_held() { return false; }
+bool od_smp_upload_held() { return uploadHeld; }
 bool od_ble_service_advertising(bool allowed)
 {
-    CHECK(allowed);
+    CHECK(allowed == !epdRefreshInProgress);
     if (advertisingSteps == 0u) return false;
     --advertisingSteps;
     return true;

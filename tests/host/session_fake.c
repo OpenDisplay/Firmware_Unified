@@ -215,6 +215,9 @@ struct fake_secret g_secret[3];
 unsigned g_secret_writes;
 int32_t  g_secret_fail_after = -1;
 bool g_secret_key_uncertain;
+bool g_secret_key_read_failed;
+bool g_secret_key_erase_attempted;
+bool g_secret_key_erase_failed;
 
 bool g_force_once;
 
@@ -255,6 +258,9 @@ void fake_reset(void)
     g_secret_writes = 0;
     g_secret_fail_after = -1;
     g_secret_key_uncertain = false;
+    g_secret_key_read_failed = false;
+    g_secret_key_erase_attempted = false;
+    g_secret_key_erase_failed = false;
 }
 
 enum od_hal_crypto_status od_hal_crypto_key_set(od_hal_crypto_slot_t slot, const uint8_t key[16])
@@ -404,6 +410,7 @@ enum od_hal_crypto_status od_hal_crypto_ecdh_agree(const uint8_t peer[64], uint8
 
 bool od_hal_secret_read(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
+    if (id == OD_HAL_SECRET_KEY && g_secret_key_read_failed) return false;
     if ((unsigned)id > 2u || !g_secret[id].present || g_secret[id].len != len) { return false; }
     memcpy(buf, g_secret[id].data, len);
     return true;
@@ -424,6 +431,10 @@ bool od_hal_secret_write(enum od_hal_secret_id id, const uint8_t *buf, uint16_t 
 bool od_hal_secret_erase(enum od_hal_secret_id id)
 {
     if ((unsigned)id > 2u) { return false; }
+    if (id == OD_HAL_SECRET_KEY) {
+        g_secret_key_erase_attempted = true;
+        if (g_secret_key_erase_failed) return false;
+    }
     memset(&g_secret[id], 0, sizeof g_secret[id]);
     return id != OD_HAL_SECRET_KEY || !g_secret_key_uncertain;
 }
