@@ -123,8 +123,21 @@ bool od_ble_service_advertising(bool start_allowed);
 
 /* Is the radio advertising, as far as the controller that owns it knows? Distinct from "was it
  * requested": od_ble_restart_advertising() records intent and makes no stack call, so ask this
- * only after driving the pump. */
+ * only after driving the pump. False after an error too, until the pump has started over. */
 bool od_ble_advertising_active(void);
+
+/* How often to advertise while nobody is connected; the loop's policy (main.cpp, advPace()). A
+ * change takes effect in the next od_ble_service_advertising(). Loop task only. */
+typedef enum {
+    OD_BLE_ADV_NORMAL = 0,   /* 160-1000 ms */
+    OD_BLE_ADV_USB,          /* 100-150 ms, as with power_mode USB */
+    OD_BLE_ADV_SLOW          /* 2 s */
+} od_ble_adv_pace_t;
+
+void od_ble_set_adv_pace(od_ble_adv_pace_t pace);
+
+/* True while the fast adverts after a button event are on air. Loop task only. */
+bool od_ble_advertising_fast(void);
 
 /* ------------------------------------------------------------------ connections */
 

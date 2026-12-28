@@ -1151,7 +1151,8 @@ static void test_config_commit_busy(void)
           "arm a shared frame transfer");
     check_config_write(OD_CMD_NACK, "an active frame transfer blocks a config commit");
     od_xfer_pipe_enter_fatal();
-    check(od_xfer_active() && !od_xfer_owns_hardware(), "fatal transfer has released the hardware");
+    check(od_xfer_frames_may_arrive() && !od_xfer_active() && !od_xfer_owns_hardware(),
+          "fatal transfer has released the hardware");
     check_config_write(OD_CMD_OK, "a fatal transfer allows a config commit");
     od_xfer_reset();
 

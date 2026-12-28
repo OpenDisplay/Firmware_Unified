@@ -70,14 +70,26 @@ bool od_cfg_policy_read_only(void);
 enum od_config_store_result od_cfg_policy_save(void *workspace, uint32_t workspace_cap,
                                                const uint8_t *payload, uint32_t len);
 
+/* Check the stored record in the workspace before claiming. Its repaired form must
+ * fit both the target and the CONFIG_WRITE chunk limit. */
+bool od_cfg_policy_claim_fits(void);
+
 /* CONFIG_CLEAR (10.6). Unclaimed: erase the record. Claimed: replace it with a config holding only
  * the stored 0x27 at rest. LOCKED: refused (IO), never erasing the claim evidence. */
 enum od_config_store_result od_cfg_policy_clear_store(void);
 
-/* Return whether the scan completed, including an empty store. Only boot
- * and an interrupted boot's recheck may replace the legacy digest set.
+/* OK includes an empty store. Only framing or record CRC failures prove
+ * corruption. An unsupported packet can interrupt an otherwise valid scan.
+ * Only boot and an interrupted boot's recheck may replace the legacy digest set.
  * A stored 0x27 overrides *security until the next workspace use. */
-bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct SecurityConfig **security);
+enum od_cfg_scan_status { OD_CFG_SCAN_OK, OD_CFG_SCAN_CORRUPT, OD_CFG_SCAN_INCOMPLETE };
+enum od_cfg_scan_status od_cfg_policy_scan_status(bool record, bool *secrets,
+                                                  const struct SecurityConfig **security);
+static inline bool od_cfg_policy_scan_secrets(bool record, bool *secrets,
+                                              const struct SecurityConfig **security)
+{
+    return od_cfg_policy_scan_status(record, secrets, security) == OD_CFG_SCAN_OK;
+}
 
 /* The stored blob carries a WiFi password or FindMy key material (rows 5-7 of 10.1). Loads the
  * record into the workspace. false also when there is no record or it does not walk. */

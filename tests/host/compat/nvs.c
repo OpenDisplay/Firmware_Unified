@@ -9,7 +9,8 @@ static uint8_t blob[8192];
 static size_t size;
 extern void check_partition(const char *label);
 
-esp_err_t nvs_flash_init(void) { check_partition("nvs"); return ESP_OK; }
+bool nvs_init_fails;
+esp_err_t nvs_flash_init(void) { check_partition("nvs"); return nvs_init_fails ? ESP_FAIL : ESP_OK; }
 esp_err_t nvs_flash_init_partition(const char *label) { check_partition(label); return ESP_OK; }
 
 esp_err_t nvs_open_from_partition(const char *part, const char *name, nvs_open_mode_t mode,

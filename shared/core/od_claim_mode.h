@@ -119,7 +119,7 @@ struct od_security_boot_report {
     enum od_sec2_state    state;
     enum od_claim_kind    kind;           /* always NONE */
     bool                  continued;      /* always false */
-    bool                  reset_locked;   /* factory reset stage 4: LOCKED */
+    bool                  reset_locked;   /* factory reset unresolved: LOCKED */
     bool                  purged;         /* the storage purge ran this boot (SECURITY_V2 10.4a) */
 };
 
@@ -138,6 +138,9 @@ bool od_claim_mode_active(void);
  * the target defers its normal boot-screen refresh until this turns false, so the pattern costs no
  * e-paper refresh per quick boot. */
 bool od_claim_mode_defer_boot_screen(void);
+
+/* Time to the next boot-history write, retry or screen deadline, UINT32_MAX if none is due. */
+uint32_t od_claim_mode_next_delay_ms(void);
 
 /* Advance the boot count once per loop pass. */
 void od_claim_mode_tick(void);

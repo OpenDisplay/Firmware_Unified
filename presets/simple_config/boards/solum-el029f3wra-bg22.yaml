@@ -1,0 +1,95 @@
+index: 47
+name: SOLUM EL029F3WRA 2.9" (EFR32BG22)
+target: bg22
+connector_pins:
+  - 2302
+defaults:
+  display: solum-el029f3wra-bwr-168x384
+  power: solum-el029f3wra-default
+install:
+  firmwareLetter: S
+  githubRepo: https://github.com/OpenDisplay/Firmware_Unified
+  board: bg22
+  type: silabs_bg22
+system_config:
+  ic_type: 6
+  communication_modes: 1
+  device_flags: 0
+  pwr_pin: 0x00
+  sleep_hold_pins: 0x00
+  sleep_hold_high: 0
+  pwr_pin_2: 0xff
+  pwr_pin_3: 0xff
+manufacturer_data:
+  manufacturer_id: 3
+  board_type: 2
+  board_revision: 255
+  simple_config_driver_index: 0
+  simple_config_display_index: 0
+  simple_config_power_index: 0
+  simple_config_configured_at: 0
+  firmware_flags: 0
+display:
+  reset_pin: 0x07
+  busy_pin: 0x08
+  dc_pin: 0x06
+  cs_pin: 0x10
+  data_pin: 0x03
+  clk_pin: 0x04
+  transmission_modes: 8
+led:
+  - instance_number: 0
+    led_type: 0
+    led_1_r: 0x25
+    led_2_g: 0x26
+    led_3_b: 0x27
+    led_4: 0xff
+    led_flags: 0x07
+data_bus:
+  - instance_number: 0
+    bus_type: 1
+    pin_1: 0x31
+    pin_2: 0x33
+    pin_3: 0xff
+    pin_4: 0xff
+    pin_5: 0xff
+    pin_6: 0xff
+    pin_7: 0xff
+    bus_speed_hz: 100000
+    bus_flags: 0
+    pullups: 0
+    pulldowns: 0
+binary_inputs:
+  - instance_number: 0
+    input_type: 1
+    display_as: 1
+    input_pin_1: 0x11
+    input_pin_2: 0x05
+    input_pin_3: 0xff
+    input_pin_4: 0xff
+    input_pin_5: 0xff
+    input_pin_6: 0xff
+    input_pin_7: 0xff
+    input_pin_8: 0xff
+    pins_used: 0x03
+    invert: 3
+    pullups: 3
+    pulldowns: 0
+    button_data_byte_index: 0
+    power_off_flags: 0
+    power_off_hold_sec: 0
+nfc_config:
+  - instance_number: 0
+    nfc_ic_type: 1
+    bus_instance: 0
+    flags: 1
+    field_detect_pin: 0x32
+    field_detect_mode: 1
+    field_detect_active: 1
+    field_detect_debounce_ms: 20
+    power_pin: 0x30
+    power_active: 1
+    power_on_delay_ms: 40
+    power_off_delay_ms: 0
+    adv_button_byte_index: 1
+    adv_button_button_id: 7

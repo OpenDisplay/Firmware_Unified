@@ -1136,7 +1136,7 @@ that. This is the **non-authority** side of a disagreement, taken deliberately: 
 records the reasoning, and the short form is that ESP32 advertises at 30-60 ms permanently and so
 has no slow state a boost would rescue, while Nordic idles at 1000 ms and does.
 
-**Superseded on `esp32-idf`:** it has an advertising-interval policy of its own now, 160-1000 ms
+**Superseded on `esp32-idf`:** it has an advertising-interval policy of its own now, 100-2000 ms
 idle and 20-30 ms for 3 s after a boost, so a touch is advertised fast there too.
 
 **The order is boost-then-publish; the Nordic donor was publish-then-boost.** No target in this
