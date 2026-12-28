@@ -510,6 +510,7 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
     for other in (hold, panel, leds):
         check(other, power_pins)
 
+    peripherals = {}
     for packet in ("data_bus", "touch_controller", "buzzer"):
         pid = odcfg.PACKET_ID[packet]
         for i, item in enumerate(board.get(packet, [])):
@@ -528,6 +529,7 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
             if packet == "buzzer" and fields["drive_pin"] != 0xFF:
                 add(pins, f"{packet}[{i}]", fields, ("drive_pin", "enable_pin"))
             check(hold, pins)
+            peripherals.update(pins)
 
     storage = {}
     sd_cs, nor_cs = {}, {}
@@ -585,6 +587,11 @@ def _check_board_pins(where: str, board: dict, powers: dict, flash_records: list
         add(pins, f"power_option[{power_id}]", fields, names, zero_unused=charger, sources=sources)
         for other in (hold, panel, leds, storage):
             check(other, pins)
+        # ESP32 makes this pin a plain input, which would stop a button or a bus on it.
+        usb = {}
+        add(usb, f"power_option[{power_id}]", fields, ("usb_power_pin",), zero_unused=charger, sources=sources)
+        for other in (inputs, power_pins, peripherals):
+            check(other, usb)
 
 
 def load_sources() -> dict:
