@@ -104,7 +104,7 @@ bool session_protected;
 bool no_partition, fail_partition_erase;
 bool fail_partition_payload_read, fail_partition_header_read;
 bool raw_spi_open, upload_touch_suspended;
-unsigned frame_releases, panel_aborts, refresh_attempts;
+unsigned panel_aborts, refresh_attempts;
 enum class SlotPanelFault { None, Stage, Refresh };
 SlotPanelFault slot_panel_fault;
 unsigned boot_draws;
@@ -114,6 +114,7 @@ bool wake_request, wake_slot;
 od_action_stats_t action_stats;
 void (*on_panel_write)();
 struct od_controller_desc controller;
+Bytes panel_frame;  // what the panel is to receive
 std::array<uint8_t, sizeof frame> parallel_frame;
 unsigned watchdog_feeds;
 uint32_t random_seed;
@@ -177,12 +178,13 @@ void setup()
     no_partition = fail_partition_erase = false;
     fail_partition_header_read = false;
     raw_spi_open = upload_touch_suspended = false;
-    frame_releases = panel_aborts = refresh_attempts = 0u;
+    panel_aborts = refresh_attempts = 0u;
     slot_panel_fault = SlotPanelFault::None;
     card = {};
     inserted = &card;
     on_panel_write = nullptr;
     controller = {};
+    panel_frame.assign(std::begin(frame), std::end(frame));
     parallel_frame.fill(0u);
     now_ms = 0;
     linkRelease(linkOwnerId());
@@ -1244,12 +1246,6 @@ void nor_read_failure()
     assert(od_slideshow_panel_slot() == 0u);
 
     assert(od_display_from_slot_arm(0u));
-    no_memory = true;
-    displayServicePendingSlot();
-    no_memory = false;
-    assert(draws == 1u && od_slideshow_panel_slot() == 0u);
-
-    assert(od_display_from_slot_arm(0u));
     displayServicePendingSlot();
     assert(draws == 1u && !display_active && !displaySlotPending());
     assert(state(0u) == OD_SLOT_VALID && od_slideshow_cursor() == 0u);
@@ -1257,6 +1253,39 @@ void nor_read_failure()
     fail_partition_payload_read = false;
     assert(od_store_read(0u, 0u, pixels, sizeof pixels));
     assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+
+    // A payload that no longer matches its digest reaches the panel, but not the glass.
+    const auto payload = std::search(flash.begin(), flash.end(), std::begin(frame), std::end(frame));
+    *payload ^= 1u;
+    panel_frame[0] ^= 1u;
+    draw_starts = 0u;
+    assert(state(0u) == OD_SLOT_VALID && od_display_from_slot_arm(0u));
+    displayServicePendingSlot();
+    assert(draw_starts == 1u && draws == 1u && !display_active && !displaySlotPending());
+    assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE);
+}
+
+// A picture in the partition is drawn in pieces, without memory for the whole of it.
+void nor_slot_pieces()
+{
+    setup();
+    globalConfig.flash_config_count = 0u;
+    globalConfig.displays[0].pixel_width = 400u;
+    globalConfig.displays[0].pixel_height = 300u;
+    panel_frame.resize(15000u);
+    for (size_t i = 0u; i < panel_frame.size(); ++i) panel_frame[i] = static_cast<uint8_t>(i ^ (i >> 8));
+    displayReloadStore();
+    internal_available = psram_available = 0u;
+    assert(od_store_begin(3u, 400u, 300u, OD_COLOR_SCHEME_MONO, 1u, panel_frame.size()));
+    assert(od_store_write(panel_frame.data(), panel_frame.size()) && od_store_finish(nullptr));
+
+    static unsigned pieces;
+    pieces = 0u;
+    on_panel_write = [] { ++pieces; };
+    expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
+    displayServicePendingSlot();
+    assert(pieces == 8u && draws == 1u && od_slideshow_panel_slot() == 3u && frame_allocations == 0u);
+    idle();
 }
 
 void nor_slot_revalidate()
@@ -1297,7 +1326,7 @@ void nor_slot_revalidate()
         displayServicePendingSlot();
 
         assert(!displaySlotPending() && !display_active && !epdRefreshInProgress);
-        assert(slot_completions == 2u && frame_allocations == 1u && draw_starts == 1u && draws == 1u);
+        assert(slot_completions == 2u && frame_allocations == 0u && draw_starts == 1u && draws == 1u);
         assert(od_slideshow_panel_slot() == OD_SLIDESHOW_NONE && od_slideshow_cursor() == 3u);
         assert(displayed_etag == base_etag && pwrmgmState == PWR_WARM && pwrmgmOffDeadlineMs == 100u);
         assert(replies == last_reply && od_txq_depth() == 0u && flash == stored && mounts == 0u);
@@ -1344,7 +1373,7 @@ void nor_slot_panel_failure(bool native)
         displayServicePendingSlot();
         displayServicePendingSlot();
 
-        assert(slot_completions == 2u && frame_allocations == 2u && frame_releases == 2u);
+        assert(slot_completions == 2u && frame_allocations == 0u);
         assert(draw_starts == 2u && draws == 1u);
         assert(refresh_attempts == (fault == SlotPanelFault::Stage ? 1u : 2u));
         assert(panel_aborts == (!native && fault == SlotPanelFault::Stage ? 1u : 0u));
@@ -1359,7 +1388,7 @@ void nor_slot_panel_failure(bool native)
         expect(od_cmd_app_flash_display, {3}, {RESP_ACK, CMD_FLASH_DISPLAY, 3});
         displayServicePendingSlot();
         assert(draws == 2u && od_slideshow_panel_slot() == 3u && slot_completions == 3u);
-        assert(frame_releases == 3u && !upload_touch_suspended);
+        assert(!upload_touch_suspended);
         idle();
     }
 }
@@ -2099,6 +2128,12 @@ void slideshow_heap()
         const unsigned allocated = frame_allocations;
 
         internal_available = psram_available = 0;
+        if (!sd) {
+            assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+            displayServicePendingSlot();
+            assert(draws == 2 && od_slideshow_panel_slot() == 4 && frame_allocations == 0u);
+            continue;
+        }
         assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
         assert(!displaySlotPending() && draws == 1 && slot_completions == 1);
         assert(od_slideshow_cursor() == 3 && od_slideshow_panel_slot() == 3);
@@ -2123,8 +2158,7 @@ void slideshow_heap()
             assert(od_slideshow_panel_slot() == slot);
         }
         assert(draws == 3 && slot_completions == 4);
-        assert(flash == nor_before &&
-               (!sd || (card.files.at(slot3).data == file && card.files.at(slot4).data == file)));
+        assert(flash == nor_before && card.files.at(slot3).data == file && card.files.at(slot4).data == file);
         idle();
     }
 }
@@ -2157,6 +2191,17 @@ void display_heap()
         expect(od_cmd_app_flash_info, {}, info);
         expect(od_cmd_app_flash_list, {3}, listing);
 
+        if (!sd) {
+            const Transfer transfer{false};
+            preload();
+            assert(transfer.start() == OD_CMD_OK && transfer.data() == OD_CMD_OK);
+            transfer.end(0x73);
+            expect(od_cmd_app_flash_display, {3}, {0, 0x4b, 3});
+            displayServicePendingSlot();
+            assert(draws == 1 && od_slideshow_panel_slot() == 3 && frame_allocations == 0u);
+            continue;
+        }
+
         for (const auto transfer : {Transfer{false}, Transfer{true}}) {
             preload();
             assert(transfer.start() == OD_CMD_NACK);
@@ -2177,7 +2222,7 @@ void display_heap()
         displayServicePendingSlot();
         assert(!displaySlotPending() && slot_completions == 1 && frame_allocations == 0);
         assert(draws == 0 && draw_starts == 0 && displayed_etag == before_etag && !display_active);
-        assert(flash == nor_before && (!sd || card.files.at(slot3).data == file));
+        assert(flash == nor_before && card.files.at(slot3).data == file);
         expect(od_cmd_app_flash_info, {}, info);
         expect(od_cmd_app_flash_list, {3}, listing);
         idle();
@@ -2790,6 +2835,28 @@ void ordered_card_error()
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
 }
 
+// A quick swap that no poll of the detect pin saw: the step that reaches the socket finds another
+// card and goes past it, and the next poll asks that one.
+void ordered_swap()
+{
+    ordered_setup();
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+
+    Volume other = card;
+    other.cid = 0xb;
+    inserted = &other;
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    assert(cached(socket_binding()).proof == 0u);
+    now_ms += 1000u;
+    od_store_qualified_esp_poll(now_ms);
+    assert(cached(socket_binding()).proof != 0u);
+    inserted = &card;
+    idle();
+}
+
 // A connection admitted before a WAKE refresh reads its image, while it does, or after the panel
 // was written cancels the refresh. The step is done and the cursor stays where the queue put it.
 void ordered_wake_cancel()
@@ -2836,6 +2903,20 @@ void ordered_wake_cancel()
             step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 5u);
         }
     }
+}
+
+// Without memory for a whole frame the card's pictures are passed over; the partition's need none.
+void ordered_low_memory()
+{
+    ordered_setup();
+    internal_available = psram_available = 0u;
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+    assert(frame_allocations == 0u);
+    internal_available = sizeof frame;
+    step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 3u);
+    step(OD_ACTION_EFF_DISPLAY_NEXT, socket_id, 3u);
 }
 
 // A refresh that fails, staging or on the panel, still completes the step; the cursor moved on.
@@ -3262,6 +3343,7 @@ int main(int argc, char **argv)
     else if (test == "wake_admission") wake_admission();
     else if (test == "nor_read_failure") nor_read_failure();
     else if (test == "nor_slot_revalidate") nor_slot_revalidate();
+    else if (test == "nor_slot_pieces") nor_slot_pieces();
     else if (test == "nor_slot_panel_failure") nor_slot_panel_failure(false);
     else if (test == "nor_slot_native_panel_failure") nor_slot_panel_failure(true);
     else if (test == "nor_upload_warm") nor_upload_warm();
@@ -3301,7 +3383,9 @@ int main(int argc, char **argv)
     else if (test == "ordered_shuffle") ordered_shuffle();
     else if (test == "ordered_removal") ordered_removal();
     else if (test == "ordered_card_error") ordered_card_error();
+    else if (test == "ordered_swap") ordered_swap();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
+    else if (test == "ordered_low_memory") ordered_low_memory();
     else if (test == "ordered_redraw_failure") ordered_redraw_failure();
     else if (test == "ordered_sleep") ordered_sleep();
     else if (test == "ordered_persist") ordered_persist();
@@ -3341,15 +3425,15 @@ bool od_epd_esp_faulted() { return fault_after_panel_draw && draws != 0u; }
 od_display_rc_t od_display_begin_full(const od_color_geometry_t *geometry)
 {
     idle();
-    assert(!display_active && geometry->total_bytes == sizeof frame);
+    assert(!display_active && geometry->total_bytes == panel_frame.size());
     ++draw_starts;
     display_active = true;
     return OD_DISPLAY_OK;
 }
 bool od_display_write(uint32_t offset, const uint8_t *data, size_t len)
 {
-    assert(display_active && offset == 0 && len == sizeof frame);
-    assert(std::memcmp(data, frame, len) == 0);
+    assert(display_active && offset + len <= panel_frame.size());
+    assert(std::memcmp(data, panel_frame.data() + offset, len) == 0);
     if (on_panel_write != nullptr) on_panel_write();
     return slot_panel_fault != SlotPanelFault::Stage;
 }
@@ -3587,7 +3671,6 @@ void *heap_caps_malloc(size_t size, uint32_t caps)
 }
 void heap_caps_free(void *ptr)
 {
-    if (ptr != nullptr) ++frame_releases;
     std::free(ptr);
 }
 

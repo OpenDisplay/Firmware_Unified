@@ -17,8 +17,7 @@
 #include <zephyr/kernel.h>
 
 /* One ISR per controller: od_gpio_config_irq() takes a bare handler with no context pointer, so
- * the controller index has to come from somewhere, and a distinct function per slot is where.
- * This is the GPIO IRQ seam's only caller. */
+ * the controller index has to come from somewhere, and a distinct function per slot is where. */
 static volatile uint8_t s_irq_mask;
 
 static void touch_isr_0(void) { s_irq_mask |= 1u << 0; }

@@ -404,6 +404,54 @@ static uint32_t pkt27(uint8_t *p, uint8_t enabled, const uint8_t *key, uint8_t f
     return 66u;
 }
 
+static void test_claim_capacity(void)
+{
+    const uint32_t limit = OD_CONFIG_MAX_SIZE == 3120u ? 3120u : 4000u;
+    const uint32_t base = limit - 66u;
+    uint8_t packets[OD_CONFIG_MAX_SIZE] = {0, 0xf0};
+    uint8_t blob[OD_CONFIG_MAX_SIZE], view[OD_CONFIG_MAX_SIZE];
+    struct od_config_asm a = {0};
+
+    CASE("claim needs room for a missing security packet and its write-back");
+    reset_all();
+    boot();
+    const uint32_t sizes[] = {limit, base + 1u, base};
+    for (unsigned i = 0; i < N(sizes); ++i) {
+        const uint32_t n = sizes[i];
+        packets[2] = (uint8_t)(n - 9u);
+        packets[3] = (uint8_t)((n - 9u) >> 8);
+        CHECK(frame_blob(packets, n - 5u, blob) == n);
+        CHECK(save(blob, n) == OD_CFG_POLICY_OK);
+        CHECK(od_cfg_policy_claim_fits() == (n == base));
+    }
+
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1, K1);
+    boot();
+    od_cfg_policy_rest_sync();
+    CHECK(stored(blob) == limit && blob[4] == 0x27 && blob[26] == OD_SEC27_AT_REST_SEC2);
+    CHECK(od_cfg_policy_claim_fits());
+    read_view(view, blob, limit);
+    CHECK(!memcmp(view + 6, K1, sizeof K1) && view[26] == 0);
+
+    uint8_t first[CONFIG_CHUNK_SIZE_WITH_PREFIX] = {(uint8_t)limit, (uint8_t)(limit >> 8)};
+    memcpy(first + 2, view, CONFIG_CHUNK_SIZE);
+    CHECK(od_config_asm_start(&a, od_span_make(first, sizeof first)) == OD_CONFIG_ASM_ACCEPTED);
+    for (uint32_t off = CONFIG_CHUNK_SIZE; off < limit; off += CONFIG_CHUNK_SIZE) {
+        uint32_t n = limit - off < CONFIG_CHUNK_SIZE ? limit - off : CONFIG_CHUNK_SIZE;
+        CHECK(od_config_asm_chunk(&a, od_span_make(view + off, n)) ==
+              (off + n == limit ? OD_CONFIG_ASM_COMPLETE : OD_CONFIG_ASM_ACCEPTED));
+    }
+    CHECK(save(a.buffer, a.total_size) == OD_CFG_POLICY_OK);
+    CHECK(stored(view) == limit && !memcmp(blob, view, limit));
+
+    const uint32_t over = base + 1u;
+    packets[2] = (uint8_t)(over - 9u);
+    packets[3] = (uint8_t)((over - 9u) >> 8);
+    CHECK(frame_blob(packets, over - 5u, view) == over);
+    CHECK(save(view, over) == OD_ERR_CONFIG_WRITE_FAILED);
+    CHECK(stored(view) == limit && !memcmp(blob, view, limit));
+}
+
 static void test_branches(void)
 {
     uint8_t pk[600], b[700], got[OD_CONFIG_MAX_SIZE];
@@ -551,6 +599,14 @@ static void test_branches(void)
         uint8_t zero[16] = {0};
         CHECK(s27[0] == 0u && memcmp(s27 + 1u, zero, 16u) == 0 && s27[21] == 0u);
         CHECK(s27[19] == OD_SECURITY_FLAG_RESET_PIN_ENABLED && s27[20] == 3u);
+    }
+
+    CASE("scrub: a valid storage record too short for the inner CRC is dropped whole");
+    for (n = 0u; n < OD_CFG_TLV_CRC_LEN; ++n) {
+        reset_all();
+        store_blob(b, n);
+        CHECK(od_cfg_policy_scrub());
+        CHECK(!g_rec_present);
     }
 
     CASE("scrub: an unwalkable record is dropped whole");
@@ -1274,6 +1330,7 @@ int main(void)
     test_v10_secrets();
     test_v11_at_rest();
     test_v13_url();
+    test_claim_capacity();
     test_branches();
     test_long_password();
     test_secrets_never_read();

@@ -587,6 +587,7 @@ static void test_transport_pressure_policy(void)
 
     CASE("a 2048-byte read emits exactly 22 ordered chunks through the two-slot arena");
     setup();
+    exchange_mtu(7u, 247u);
     memset(blob, 0x6du, sizeof blob);
     rp.origin = OD_ORIGIN_BLE;
     rp.tag = opendisplay_pipe_connection_tag();

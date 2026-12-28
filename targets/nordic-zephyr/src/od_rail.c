@@ -46,18 +46,27 @@ void od_rail_park_carrier_pins(void)
 	unlock();
 }
 
+static void switch_rail(uint8_t pin, bool on)
+{
+	const struct od_config *cfg = opendisplay_get_global_config();
+	const bool active_low = cfg != NULL &&
+		(cfg->system_config.device_flags & OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW) != 0u;
+
+	od_gpio_configure_output(pin, on != active_low);
+}
+
 static void power_up(uint8_t pin)
 {
 	park_carrier_pins();
-	od_gpio_configure_output(pin, true);
+	switch_rail(pin, true);
 	/* The deployed nRF52840 board needs the donor firmware's one-time cold rail conditioning:
 	 * BS low, on 50 ms, off 50 ms, BS low, on. nRF54 boards return false. */
 	if (!s_conditioned && od_board_epd_requires_cold_cycle()) {
 		od_epd_nordic_delay_ms(OD_RAIL_COLD_CYCLE_MS);
-		od_gpio_configure_output(pin, false);
+		switch_rail(pin, false);
 		od_epd_nordic_delay_ms(OD_RAIL_COLD_CYCLE_MS);
 		od_board_prepare_epd_rail();
-		od_gpio_configure_output(pin, true);
+		switch_rail(pin, true);
 	}
 	s_conditioned = true;
 	s_on = true;
@@ -101,7 +110,7 @@ void od_rail_release(od_rail_user_t user, uint8_t pin)
 		opendisplay_display_park_pins();
 		park_carrier_pins();
 		if (pin != PIN_NONE) {
-			od_gpio_configure_output(pin, false);
+			switch_rail(pin, false);
 		}
 		s_on = false;
 		s_pin = PIN_NONE;

@@ -563,6 +563,10 @@ static void drain_rx(void)
 
 static void watch_holds(uint32_t now)
 {
+    if (od_tlsr_upload_stalled()) {
+        teardown(false);
+        return;
+    }
     if (od_config_read_active()) {
         if (!s.read_active) {
             s.read_active = true;

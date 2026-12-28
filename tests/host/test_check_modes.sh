@@ -69,6 +69,7 @@ for suite in static gcc clang sanitizers; do
 done
 cat "$tmp/static" "$tmp/gcc" "$tmp/clang" "$tmp/sanitizers" | sort | diff <(sort "$tmp/default") -
 grep -q 'wire corpus' "$tmp/static"
+grep -q 'presets: SOLUM EL029F3WRA hardware profile' "$tmp/static"
 grep -q 'capability-off link proof' "$tmp/gcc"
 grep -q 'fuzz: pre-auth surface (120s' "$tmp/clang"
 grep -q 'ASan + UBSan' "$tmp/sanitizers"
@@ -106,7 +107,7 @@ grep -q 'The following tests FAILED:' "$tmp/failure"
 # Missing PyYAML must still count as a host skip.
 ln -sf /bin/false "$tmp/tools/python3"
 expect 2 --host-only
-grep -q '1 skipped' "$tmp/log"
+grep -q '2 skipped' "$tmp/log"
 expect 2 --host-suite static
 expect 0 --host-suite gcc
 

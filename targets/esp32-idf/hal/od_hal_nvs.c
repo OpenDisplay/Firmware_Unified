@@ -254,3 +254,9 @@ void od_hal_nvs_esp_cache_drop(void)
     s_cache_len = 0;
     s_cache_valid = false;
 }
+
+void od_hal_nvs_esp_invalidate(void)
+{
+    s_ready = false;
+    od_hal_nvs_esp_cache_drop();
+}

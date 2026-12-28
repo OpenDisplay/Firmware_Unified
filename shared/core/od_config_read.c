@@ -4,6 +4,8 @@
 
 #include "od_cfg_policy.h"
 #include "od_reply.h"
+#include "od_sec2.h"
+#include "od_sec2_app.h"
 
 #include <string.h>
 
@@ -43,6 +45,23 @@ static od_txq_status_t emit_chunk(od_tx_reservation_t *r)
     }
 
     room = (uint16_t)(MAX_RESPONSE_DATA_SIZE - n);
+    if (s.rp.origin == OD_ORIGIN_BLE) {
+        const struct od_sec2_link link = od_sec2_app_link(s.rp.tag);
+        /* The characteristic limit can be independent of the negotiated ATT MTU. */
+        int limit = (int)link.mtu - 3;
+        if (link.notify < limit) {
+            limit = link.notify;
+        }
+        if (od_sec2_state() != OD_SEC2_UNCLAIMED) {
+            limit -= (int)OD_SEC2_D2H_OVERHEAD;
+        }
+        if (limit <= n) {
+            return OD_TXQ_TOO_LARGE;
+        }
+        if (limit < (int)MAX_RESPONSE_DATA_SIZE) {
+            room = (uint16_t)(limit - n);
+        }
+    }
     take = (remaining < (uint32_t)room) ? (uint16_t)remaining : room;
     if (take > 0u) {
         memcpy(frame + n, s.blob + s.offset, take);

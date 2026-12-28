@@ -23,6 +23,7 @@
 #include "od_data_bus_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
+#include "light_sleep.h"
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
@@ -328,6 +329,9 @@ bool present_before_init()
 {
     if (!wired(s_socket->card_detect_pin) || detect_present()) return true;
     s_spi_ready = false;
+    // The next card counts as a new one, also when no poll falls into the time between the two.
+    if (s_stable == Detect::Present) ++s_card_changes;
+    s_sample = s_stable = Detect::Absent;
     return false;
 }
 
@@ -618,6 +622,7 @@ bool open_bus(CardBus &bus, bool panel_probe = false)
 {
     bus.claimed = true;
     const auto &sd = *s_socket;
+    lightSleepEnd();
     park_panel_cs();
     if (panel_probe) od_hal_gpio_config_output(sd.cs_pin, true);
     if (switched()) {
@@ -1269,6 +1274,20 @@ bool od_sd_esp_transaction_active()
            (s_mount->transaction || od_sd_esp_guarded());
 }
 
+bool od_sd_esp_detects()
+{
+    return s_socket != nullptr && wired(s_socket->card_detect_pin);
+}
+
+bool od_sd_esp_idle()
+{
+    bool held = s_mount != nullptr || s_panel_bus.claimed;
+#if OD_SD_TRANSACTION_GUARD
+    held = held || s_guard_latch_held || s_lease_open;
+#endif
+    return !held;
+}
+
 void od_sd_esp_finish_panel()
 {
     if (!s_panel_card_powered) return;
@@ -1298,13 +1317,15 @@ bool od_sd_esp_prepare_panel()
         const bool ready = opened && enter_spi(s_panel_bus.device, silent);
         if (ready) note_spi_ready();
         if (!ready) od_log_warn("SD: could not enter SPI mode before panel session");
-        if (!close_bus(s_panel_bus, switched() && ready)) {
+        // A card that does not answer must not keep the panel from drawing. It stays powered as well:
+        // without supply it loads the panel's clock and data. No answer and no detect pin: no card.
+        const bool keep_power = switched() && opened && (!silent || wired(s_socket->card_detect_pin));
+        if (!close_bus(s_panel_bus, keep_power)) {
             s_release_retry_ms = od_hal_uptime_ms();
             return false;
         }
-        s_panel_card_powered = switched() && ready;
-        // An undetectable empty socket yields no response to CMD0.
-        if (!opened || (!ready && !(silent && !wired(s_socket->card_detect_pin)))) return false;
+        s_panel_card_powered = keep_power;
+        if (!opened) return false;
     }
     // The panel can drive MISO as soon as its CS is asserted.
     od_hal_gpio_config_input(s_socket->miso_pin, false, false);

@@ -4,7 +4,9 @@
 #include "app.h"
 #include "od_action.h"
 #include "od_action_app.h"
+#include "od_ble_claim_runtime.h"
 #include "od_cfg_index.h"
+#include "od_claim_mode.h"
 #include "od_hal_time.h"
 #include "od_slideshow.h"
 #include "opendisplay_ble.h"
@@ -24,6 +26,7 @@
 #define MAX_TIMER_MS 131071999u
 #define MINUTE_MS 60000u
 
+static uint32_t history_delay = UINT32_MAX;
 static uint32_t now_ms;
 static bool raw_open;
 static bool slot_pending;
@@ -81,6 +84,16 @@ static void expire_timer(void)
     CHECK(app_sleep_on_isr_exit() == SL_POWER_MANAGER_WAKEUP);
 }
 
+void od_claim_mode_tick(void)
+{
+    if (history_delay == 0u) history_delay = UINT32_MAX;
+}
+uint32_t od_claim_mode_next_delay_ms(void) { return history_delay; }
+#if OD_CAP_BLE_CLAIM
+static bool reserved;
+bool opendisplay_ble_claim_reserved(void) { return reserved; }
+uint32_t od_bc_runtime_wait_ms(void) { return OD_BLE_CLAIM_DEADLINE_MS; }
+#endif
 void opendisplay_ble_process(void) {}
 void opendisplay_ble_on_boot(uint8_t handle) { (void)handle; }
 void opendisplay_ble_on_event(sl_bt_msg_t *evt) { (void)evt; }
@@ -195,6 +208,34 @@ static void test_action_and_slot(void)
     CHECK(app_is_ok_to_sleep());
     CHECK(app_sleep_on_isr_exit() == SL_POWER_MANAGER_IGNORE);
     CHECK(timer.handle == NULL && timer.starts == 2u);
+
+    CASE("boot history wakes an otherwise idle loop");
+    history_delay = OD_CM_T_ARM_MS;
+    app_process_action();
+    CHECK(app_is_ok_to_sleep());
+    CHECK(timer.handle && timer.delay_ms == history_delay);
+    expire_timer();
+
+    CASE("an idle BLE pass cannot leave an overdue history timer spinning");
+    history_delay = 0u;
+    app_process_action();
+    CHECK(app_is_ok_to_sleep() && timer.handle == NULL && history_delay == UINT32_MAX);
+
+#if OD_CAP_BLE_CLAIM
+    CASE("waiting for SUBMIT wakes for the boot count clear and then the claim deadline");
+    reserved = true;
+    history_delay = OD_CM_T_CLEAR_MS - OD_CM_T_ARM_MS;
+    app_process_action();
+    CHECK(app_is_ok_to_sleep());
+    CHECK(timer.handle && timer.delay_ms == history_delay);
+    expire_timer();
+
+    history_delay = 0u;
+    app_process_action();
+    CHECK(app_is_ok_to_sleep());
+    CHECK(timer.handle && timer.delay_ms == OD_BLE_CLAIM_DEADLINE_MS);
+    reserved = false;
+#endif
 }
 
 static void test_shallow_sleep_timer(void)

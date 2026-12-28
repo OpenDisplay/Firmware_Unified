@@ -244,12 +244,11 @@ static enum od_secret_status lookup(enum od_hal_secret_id id, uint8_t *buf, uint
 enum od_secret_status od_hal_secret_lookup(enum od_hal_secret_id id, uint8_t *buf, uint16_t len)
 {
 #if OD_CAP_BLE_CLAIM
-  /* A failed boot or resume probe is not absence. Retry before the
-   * first ownership record, and let normal boot resume a durable reset
-   * before any owner access. Mutations stay fenced throughout. */
-  if (id == OD_HAL_SECRET_KEY && marker_io && od_fr_pending(NULL)) {
+  /* A failed probe is not absence. Recheck before clearing boot history
+   * or reading a key. Only owner access demands an immediate reboot. */
+  if ((id == OD_HAL_SECRET_KEY || id == OD_HAL_SECRET_STATE) && marker_io && od_fr_pending(NULL)) {
     marker_io = true;
-    od_hal_reset_reboot();
+    if (id == OD_HAL_SECRET_KEY) od_hal_reset_reboot();
     return OD_SECRET_IO;
   }
 #endif

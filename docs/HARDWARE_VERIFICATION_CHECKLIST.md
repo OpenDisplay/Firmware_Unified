@@ -1416,8 +1416,8 @@ Every ESP32 row above applies here too and is untested. These are Nordic's alone
       five consecutive failures disable touch. Log: the disable line.
 - [ ] **Interrupt latency while disconnected**, timed from the host's arrivals. The driver's
       returned delay is a floor here: an ISR sets a bit and cannot shorten a `k_msleep` already
-      running (FOLLOWUPS § 16). GPIOTE idle current is the other half of that question
-      (FOLLOWUPS § 22) and needs a meter, so it is not a row.
+      running (FOLLOWUPS § 16). Idle current with the interrupt attached is the other half of that
+      question (FOLLOWUPS § 22) and needs a meter, so it is not a row.
 
 ### EFR32BG22 — nothing to run
 
@@ -1528,9 +1528,9 @@ config-driven drive path.
 
 Open:
 
-- [ ] `replace_without_overlap()` restoring the old record when the new one still does not fit.
-      Not exercised; a record that passes NVS's size check yet fails after the delete was not
-      constructed.
+- [ ] With a Bluetooth bond stored and a config above 2 kB, claim the display and then replace
+      the config. Verify that a power cut during either leaves the old or the new config and the
+      owner in place.
 - [ ] The original failure itself (1978 B over 1980 B NACKing on `9.9.10`) did not recur in four
       later attempts on `9.9.11`, and its errno was never captured.
 - [ ] Boot refresh takes ~34 s on this panel, past the 30 s limit, so each boot logs

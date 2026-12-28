@@ -10,7 +10,8 @@ init_sequences:
     - "30 08"
     - "50 77"
     - "62 76 76 76 5A 9D 8A 76 62"
-    - "61 03 20 01 E0"  # TRES: 800 x 480, no hidden rows in the image
+    - "61 03 20 02 A8"  # TRES: all 680 gates, or the controller skips gates that are on the glass
+    - "83 00 00 03 1F 00 C8 02 A7 01"  # PTLW: the glass shows lines 200..679
     - "E0 10"
     - "65 00 00 00 00"
     - "E9 01"

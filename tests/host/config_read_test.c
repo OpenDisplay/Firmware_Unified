@@ -76,6 +76,14 @@ bool sec2c_radio_pop(uint8_t *buf, uint16_t *len)
 
 /* ------------------------------------------------------------------------- od_sec2_app hooks --- */
 
+static struct od_sec2_link link_limits;
+
+struct od_sec2_link od_sec2_app_link(uint32_t tag)
+{
+    (void)tag;
+    return link_limits;
+}
+
 static uint32_t g_now_ms = 1000u;
 
 uint32_t od_sec2_app_now_ms(void) { return g_now_ms; }
@@ -127,6 +135,7 @@ static void clear_sent(void)
 /* `claimed` boots from a 2.x key (row 4), so od_reply seals over BLE once a session is live. */
 static void setup(bool claimed)
 {
+    link_limits = (struct od_sec2_link){247u, 244u, 244u};
     fake_reset();
     sec_init(0);
     od_config_read_cancel();
@@ -400,6 +409,64 @@ static void test_chunks_are_sealed_when_a_session_is_live(void)
     CHECK(plain[2] == 0x00u && plain[3] == 0x00u);
 }
 
+static void test_sealed_chunk_limits(void)
+{
+    static const struct { uint16_t mtu, notify, expected; } cases[] = {
+        {89u, 244u, 86u}, {104u, 244u, 101u}, {119u, 244u, 116u},
+        {120u, 244u, 117u}, {104u, 97u, 97u}, {247u, 85u, 85u}
+    };
+
+    CASE("each sealed chunk fits both the ATT MTU and the notification limit");
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        od_tx_reservation_t r;
+        setup(true);
+        link_limits.mtu = cases[i].mtu;
+        link_limits.notify = cases[i].notify;
+        open_session();
+        CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+        CHECK(od_config_read_start(&BLE, &r, a_blob(300u), 300u) == OD_TXQ_OK);
+        for (unsigned pass = 0; od_config_read_active() && pass < SENT_MAX; ++pass) {
+            (void)od_txq_process();
+            CHECK(od_config_read_pump() == OD_TXQ_OK);
+        }
+        (void)od_txq_process();
+        CHECK(!od_config_read_active());
+        CHECK(g_sent[0].len == cases[i].expected);
+        for (unsigned j = 0; j < g_sent_n; ++j) {
+            uint8_t plain[OD_TX_FRAME_MAX];
+            uint16_t len = 0u;
+            CHECK(g_sent[j].len <= cases[i].expected);
+            CHECK(sec2c_open(&C, g_sent[j].data, g_sent[j].len, plain, &len));
+            memcpy(g_sent[j].data, plain, len);
+            g_sent[j].len = len;
+        }
+        check_reassembly(300u);
+    }
+}
+
+static void test_small_notification_limit(void)
+{
+    od_tx_reservation_t r;
+
+    CASE("an unclaimed device uses all 20 notification bytes at the default MTU");
+    setup(false);
+    link_limits.mtu = 23u;
+    CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(14u), 14u) == OD_TXQ_OK);
+    (void)od_txq_process();
+    CHECK(g_sent_n == 1u && g_sent[0].len == 20u);
+    check_reassembly(14u);
+
+    CASE("no room for sealed data ends the read and releases the reservation");
+    setup(true);
+    open_session();
+    link_limits.notify = OD_SEC2_D2H_OVERHEAD + 6u;
+    CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, a_blob(14u), 14u) == OD_TXQ_TOO_LARGE);
+    CHECK(!od_config_read_active());
+    CHECK(od_txq_depth() == 0u && od_txq_reserved() == 0u);
+}
+
 static void test_a_seal_failure_ends_the_read(void)
 {
     od_tx_reservation_t r;
@@ -501,6 +568,8 @@ int main(void)
     test_second_read_is_refused();
     test_cancel_releases_capacity();
     test_chunks_are_sealed_when_a_session_is_live();
+    test_sealed_chunk_limits();
+    test_small_notification_limit();
 
     printf("config_read: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

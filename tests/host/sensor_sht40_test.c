@@ -142,8 +142,8 @@ static void test_conversion_and_msd(void)
     CHECK(g_msd[7] == (uint8_t)((565u | (650u << 10)) & 0xFFu));
     CHECK(g_msd[8] == (uint8_t)(((565u | (650u << 10)) >> 8) & 0xFFu));
     CHECK(g_msd[9] == (uint8_t)(((565u | (650u << 10)) >> 16) & 0xFFu));
-    CHECK(g_msd[10] == 0u);          /* start+3 cleared -- the sentinel proves it was written */
-    CHECK(g_msd[6] == 0xA5u);        /* and nothing below the window was touched */
+    CHECK(g_msd[6] == 0xA5u);        /* the bytes next to the block belong to somebody else */
+    CHECK(g_msd[10] == 0xA5u);
 
     CASE("humidity is clamped to 0..100 %");
     setup(0x44u, 7u);
@@ -162,6 +162,7 @@ static void test_both_crc_words(void)
     script_sample(0x44u, 0x6666u, 0x8000u, true, false);
     od_sensor_sht40_poll(&g_cfg, g_now_ms);
     CHECK(g_msd[7] == 0xFFu && g_msd[8] == 0xFFu && g_msd[9] == 0xFFu);
+    CHECK(g_msd[6] == 0xA5u && g_msd[10] == 0xA5u);
 
     CASE("and so does a bad humidity CRC -- the second word is checked independently");
     setup(0x44u, 7u);

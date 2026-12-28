@@ -452,18 +452,11 @@ void buttonPressFeedback(uint8_t button_id) {
     passiveBuzzerButtonPressAlert();
 }
 
-/* od_action's LED effect: one flash on the first RGB instance, as a LED_ACTIVATE run so it is
+/* od_action's LED effect: one flash on LED instance 0, as a LED_ACTIVATE run so it is
  * non-blocking and LED_STOP / a later LED_ACTIVATE displace it the usual way. The pattern is
  * the 12-byte LedFlashPattern: mode 1 | (brightness-1) << 4, colour, one loop, one repeat. */
 void ledActionFlash(uint8_t colour, uint8_t brightness) {
-    uint8_t instance = 0xFF;
-    for (uint8_t i = 0; i < globalConfig.led_count; i++) {
-        if (globalConfig.leds[i].led_type == 1) {
-            instance = i;
-            break;
-        }
-    }
-    struct LedConfig* led = led_instance(instance);
+    struct LedConfig* led = led_instance(0);
     if (led == nullptr) {
         return;
     }
@@ -481,9 +474,9 @@ void ledActionFlash(uint8_t colour, uint8_t brightness) {
     pins.g = led->led_2_g;
     pins.b = led->led_3_b;
     pins.flags = led->led_flags;
-    if (od_led_activate(instance, &pins, led->reserved, od_hal_uptime_ms()) == 0) {
+    if (od_led_activate(0, &pins, led->reserved, od_hal_uptime_ms()) == 0) {
         s_led_running = true;
-        activeLedInstance = instance;
+        activeLedInstance = 0;
         led_pump();
     }
 }
@@ -622,10 +615,62 @@ void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
     }
 }
 
+#if OD_LIGHT_SLEEP
+static volatile bool s_buttonsWake;
+#endif
+
 void IRAM_ATTR buttonISR(void* arg) {
     uint8_t buttonIndex = (uint8_t)(uintptr_t)arg;
+#if OD_LIGHT_SLEEP
+    if (s_buttonsWake) gpio_intr_disable((gpio_num_t)buttonStates[buttonIndex].pin);   // a level: it would fire again at once
+#endif
     handleButtonISR(buttonIndex);
+#if OD_LIGHT_SLEEP
+    lightSleepWakeFromIsr();   // also when not armed: the loop may be just about to wait
+#endif
 }
+
+#if OD_LIGHT_SLEEP
+bool buttonsNeedPolling(void) {
+    return adcLadderCount > 0u;
+}
+
+bool powerOffButtonDown(void) {
+    if (!powerLatchDffConfigured() && !powerLatchMosfetConfigured()) return false;
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        const ButtonState &btn = buttonStates[i];
+        if (btn.initialized && btn.power_off && (od_hal_gpio_read(btn.pin) != 0) != btn.inverted) return true;
+    }
+    return false;
+}
+
+// A pin ends light sleep by its level, not by an edge. While armed, every button wakes the chip with
+// the level it does not have now.
+void buttonsArmWake(bool arm) {
+    if (arm) s_buttonsWake = true;
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        if (!buttonStates[i].initialized) continue;
+        const gpio_num_t pin = (gpio_num_t)buttonStates[i].pin;
+        if (arm) {
+            gpio_wakeup_enable(pin, gpio_get_level(pin) != 0 ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
+            continue;
+        }
+        gpio_intr_disable(pin);
+        gpio_wakeup_disable(pin);
+        gpio_sleep_sel_dis(pin);   // gpio_wakeup_disable() hands the pin back to be cut off in light sleep
+        gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE);
+    }
+    if (arm) return;
+    s_buttonsWake = false;   // before the first edge comes in: buttonISR() would switch its pin off
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        if (buttonStates[i].initialized) gpio_intr_enable((gpio_num_t)buttonStates[i].pin);
+    }
+    // An edge while the interrupts were being switched over.
+    od_hal_gpio_irq_lock();
+    for (uint8_t i = 0; i < buttonStateCount; i++) handleButtonISR(i);
+    od_hal_gpio_irq_unlock();
+}
+#endif
 
 void initButtons() {
     od_log_info("=== Initializing Buttons ===");

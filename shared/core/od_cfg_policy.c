@@ -398,6 +398,13 @@ static bool keep_cb(void *ctx, uint8_t id, od_span_t body)
     return rc != OD_HAL_NVS_EIO;
 }
 
+/* A claimed record must fit both the store and a CONFIG_WRITE of its read view. */
+static bool claim_fits(uint32_t len, const struct scan *sc)
+{
+    const uint32_t n = len + (sc->n27 ? 0u : INSERT_LEN);
+    return n <= OD_CONFIG_MAX_SIZE && n <= OD_CONFIG_ASM_MAX_TRANSFERABLE;
+}
+
 /* ------------------------------------------------------------------------- admit --- */
 
 uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
@@ -430,6 +437,9 @@ uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
         const struct SecurityConfig *cur = od_sec2_app_security();
         const uint8_t was = cur != NULL ? (uint8_t)(cur->flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) : 0u;
 
+        if (!claim_fits(*len, &sc)) {
+            return OD_ERR_CONFIG_WRITE_FAILED;
+        }
         for (i = 0u; i < sc.n27; ++i) {
             if ((uint8_t)(sc.p27[i][S27_FLAGS] & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != was) {
                 s_admit_show_key_changed = true;
@@ -569,6 +579,17 @@ static enum od_config_store_result read_ws(uint8_t **ws_out, uint32_t *cap_out, 
     return od_config_store_load(*blob, len);
 }
 
+bool od_cfg_policy_claim_fits(void)
+{
+    uint8_t *ws, *blob;
+    uint32_t cap, len;
+    struct scan sc;
+    const enum od_config_store_result r = read_ws(&ws, &cap, &blob, &len);
+
+    return r == OD_CONFIG_STORE_EMPTY ||
+           (r == OD_CONFIG_STORE_OK && scan_blob(blob, len, &sc, SCAN_STORED) && claim_fits(len, &sc));
+}
+
 static bool load_ws(uint8_t **ws, uint32_t *cap, uint8_t **blob, uint32_t *len)
 {
     return read_ws(ws, cap, blob, len) == OD_CONFIG_STORE_OK;
@@ -615,7 +636,8 @@ enum od_config_store_result od_cfg_policy_clear_store(void)
     return od_config_store_clear();
 }
 
-bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct SecurityConfig **security)
+enum od_cfg_scan_status od_cfg_policy_scan_status(bool record, bool *secrets,
+                                                  const struct SecurityConfig **security)
 {
     uint8_t *ws;
     uint8_t *blob;
@@ -626,7 +648,9 @@ bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct Securit
     enum od_config_store_result status = read_ws(&ws, &cap, &blob, &len);
     *secrets = false;
     if (record) memset(&g, 0, sizeof g);
-    if (status != OD_CONFIG_STORE_OK) return status == OD_CONFIG_STORE_EMPTY;
+    if (status == OD_CONFIG_STORE_EMPTY) return OD_CFG_SCAN_OK;
+    if (status == OD_CONFIG_STORE_CORRUPT) return OD_CFG_SCAN_CORRUPT;
+    if (status != OD_CONFIG_STORE_OK) return OD_CFG_SCAN_INCOMPLETE;
     if (record) g.valid = od_hal_crypto_random(g.key, sizeof g.key) == OD_HAL_CRYPTO_OK;
     bool complete = scan_blob(blob, len, &sc, record ? SCAN_RECORD : SCAN_STORED);
     if (security && sc.effective27) {
@@ -634,7 +658,7 @@ bool od_cfg_policy_scan_secrets(bool record, bool *secrets, const struct Securit
         *security = (const struct SecurityConfig *)sc.effective27;
     }
     *secrets = sc.secret;
-    return complete;
+    return complete ? OD_CFG_SCAN_OK : OD_CFG_SCAN_INCOMPLETE;
 }
 
 bool od_cfg_policy_stored_has_secrets(void)

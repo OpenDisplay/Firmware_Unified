@@ -22,6 +22,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_sd_esp.h"
+#include "od_sec2.h"
 #include "od_sleep_hold.h"
 #include "od_spi_raw_app.h"
 #include "od_store.h"
@@ -65,6 +66,7 @@ bool xfer_active, display_active, glass_known;
 unsigned rail_offs, panel_sessions, native_sleeps;
 uint8_t rail_off_pin;
 bool config_clear_fails;
+enum od_sec2_state claim_state = OD_SEC2_UNCLAIMED;
 unsigned config_clear_calls;
 unsigned config_save_calls;
 uint8_t saved_config[OD_CONFIG_MAX_SIZE];
@@ -996,14 +998,16 @@ void guard_lease()
 {
     setup();
     od_sd_esp_reload();
+    CHECK(od_sd_esp_idle());
     CHECK(od_sd_esp_lease_latch_arm() && latch_armed && latch_arms == 1u);
+    CHECK(!od_sd_esp_idle());
     CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) == nullptr && latch_arms == 1u && latch_armed);
     CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
     od_sd_esp_yield();
     CHECK(latch_armed && od_sd_esp_lease_latch_current() && od_sd_esp_card_present_now());
     ++latch_generation;
     CHECK(!od_sd_esp_lease_latch_current() && !od_sd_esp_card_present_now());
-    CHECK(od_sd_esp_lease_latch_release() && !latch_armed && latch_disarms == 1u);
+    CHECK(od_sd_esp_lease_latch_release() && !latch_armed && latch_disarms == 1u && od_sd_esp_idle());
 
     setup();
     guard_pin_available = false;
@@ -1182,9 +1186,14 @@ void config_clear()
     setup(sticky_sd);
     const auto old_pin = globalConfig.system_config.pwr_pin;
     pwrmgmState = kWarm;
+    globalConfig.security_loaded = true;
+    globalConfig.security.flags = OD_SECURITY_FLAG_RESET_PIN_ENABLED | OD_SECURITY_FLAG_RESET_PIN_PULLUP;
+    globalConfig.security.reset_pin = 14;
+    const auto security = globalConfig.security;
     config_clear_fails = true;
     CHECK(!clearStoredConfig());
     CHECK(config_clear_calls == 1u && rail_offs == 0u && pwrmgmState == kWarm);
+    CHECK(globalConfig.security_loaded && globalConfig.security.flags == security.flags);
     CHECK(globalConfig.loaded && globalConfig.display_count == 1u);
     CHECK(globalConfig.system_config.pwr_pin == old_pin);
 
@@ -1193,6 +1202,20 @@ void config_clear()
     CHECK(config_clear_calls == 2u && rail_offs == 1u && pwrmgmState == kOff);
     CHECK(rail_off_pin == old_pin);
     CHECK(!globalConfig.loaded && globalConfig.display_count == 0u);
+    CHECK(!globalConfig.security_loaded && !globalConfig.security.flags);
+
+    // A claimed owner can send two clears in one RX drain, before the policy reload.
+    setup(sticky_sd);
+    claim_state = OD_SEC2_CLAIMED;
+    globalConfig.security = security;
+    globalConfig.security_loaded = true;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(clearStoredConfig());
+        CHECK(!globalConfig.loaded && globalConfig.display_count == 0u);
+        CHECK(globalConfig.security_loaded && globalConfig.security.flags == security.flags);
+        CHECK(globalConfig.security.reset_pin == security.reset_pin);
+    }
+    CHECK(config_reads == 0u);
 }
 
 void wifi_password()
@@ -1282,6 +1305,17 @@ void detect()
 #if OD_ESP32_STORE_COEXISTENCE
     CHECK(od_sd_esp_card_insertions() == insertions + 2u);
 #endif
+    // The slot is empty only between two polls, but an access finds it so.
+    fake_esp32_input_level = 1;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    CHECK(od_sd_esp_card_changes() == changes + 2);
+    fake_esp32_input_level = 0;
+    od_sd_esp_poll(10000);
+    od_sd_esp_poll(11000);
+    CHECK(od_sd_esp_card_changes() == changes + 2);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 3u);
+#endif
 }
 
 void panel()
@@ -1303,8 +1337,9 @@ void panel()
         CHECK(fake_esp32_pin_level(socket.power_pin) == 0 && fake_esp32_pin_level(socket.cs_pin) == 0);
     }
     silent_socket = true;
-    CHECK(!displayRailAcquire());
-    CHECK(fake_esp32_pin_level(socket.power_pin) == 0 && fake_esp32_pin_level(socket.cs_pin) == 0);
+    CHECK(displayRailAcquire());
+    CHECK(fake_esp32_pin_level(socket.power_pin) == 1 && fake_esp32_pin_level(socket.cs_pin) == 1);
+    displayRailRelease(true);
     fake_esp32_input_level = 1;
     CHECK(displayRailAcquire());
     CHECK(cmd0s == 6 && fake_esp32_pin_level(socket.power_pin) == 0);
@@ -1391,13 +1426,14 @@ void panel()
     fake_esp32_input_level = 0;
     od_sd_esp_poll(3000);
     od_sd_esp_poll(4000);
+    // A card that answers wrongly is asked again before every picture.
     expected_idle_r1 = 0;
-    CHECK(!od_drive_app_panel_up(&globalConfig.displays[0]));
-    CHECK(cmd0s == 4 && panel_sessions == 2);
+    CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(cmd0s == 4 && panel_sessions == 3);
     CHECK(fake_esp32_pin_level(sd.cs_pin) == 1);
     expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
     CHECK(od_drive_app_panel_up(&globalConfig.displays[0]));
-    CHECK(cmd0s == 6 && panel_sessions == 3);
+    CHECK(cmd0s == 6 && panel_sessions == 4);
 
     setup(unswitched_sd);
     silent_socket = true;
@@ -1502,6 +1538,19 @@ void panel_with_card()
         now_ms = pwrmgmOffDeadlineMs;
         epdSessionTick();
         CHECK(pwrmgmState == kOff && socket_is(false));
+
+        // A card that does not answer keeps its supply as well and does not stop the picture. It is
+        // asked again before the next one.
+        silent_socket = true;
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 10 && socket_is(true));
+        displayRailRelease(true);
+        silent_socket = false;
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 12 && socket_is(true));
+        displayRailRelease(true);
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 12 && socket_is(true));
     }
 
     // Without a detect pin, a socket that stays silent is an empty one.
@@ -1600,11 +1649,13 @@ void shutdown_retry(bool &fault, std::initializer_list<ShutdownStep> attempted,
     od_sd_esp_reload();
     CHECK(od_sd_esp_mount(true) != nullptr);
     const auto &sd = globalConfig.flash_configs[0];
+    CHECK(!od_sd_esp_idle());
     dirty_file = true;
     fault = true;
     start_shutdown_trace();
     CHECK(!od_sd_esp_finish());
     expect_shutdown(attempted);
+    CHECK(!od_sd_esp_idle());
     CHECK(fake_esp32_pin_level(sd.power_pin) == sd.power_active);
     CHECK(!od_sd_esp_prepare_panel());
     CHECK(od_sd_esp_mount(false) == nullptr && card_inits == 1u);
@@ -1616,7 +1667,7 @@ void shutdown_retry(bool &fault, std::initializer_list<ShutdownStep> attempted,
     start_shutdown_trace();
     CHECK(od_sd_esp_quiesce());
     expect_shutdown(resumed);
-    CHECK(before_unmounts == 1u && !od_sd_esp_transaction_active());
+    CHECK(before_unmounts == 1u && !od_sd_esp_transaction_active() && od_sd_esp_idle());
     check_parked(sd);
 }
 
@@ -2220,10 +2271,13 @@ void od_config_store_set_save_error(uint8_t error)
     config_save_error = error;
 }
 
+enum od_sec2_state od_sec2_state(void) { return claim_state; }
+
 enum od_config_store_result od_cfg_policy_clear_store(void)
 {
     ++config_clear_calls;
-    CHECK(pwrmgmState == kWarm && rail_offs == 0u);
+    if (claim_state == OD_SEC2_CLAIMED) configChangedBySecurityPolicy();
+    else CHECK(pwrmgmState == kWarm && rail_offs == 0u);
     return config_clear_fails ? OD_CONFIG_STORE_IO : OD_CONFIG_STORE_OK;
 }
 int od_cfg_index_build(void) { return 0; }

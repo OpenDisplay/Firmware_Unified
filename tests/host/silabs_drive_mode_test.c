@@ -4,6 +4,7 @@
 #include "em_system.h"
 #include "drive_fixture.h"
 #include "od_check.h"
+#include "od_action_app.h"
 #include "od_ble_claim_epd.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
@@ -25,7 +26,7 @@
 
 static struct GlobalConfig config;
 static unsigned setups, rail_ups;
-static bool rail;
+static bool rail, rail_active_low;
 static uint8_t reply[5];
 static uint16_t reply_len;
 static unsigned reply_count;
@@ -59,8 +60,9 @@ void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x11, 8u); }
 void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out)
 {
     (void)port;
-    if (pin == POWER_PIN && mode == gpioModePushPull && rail != (out != 0u)) {
-        rail = out != 0u;
+    const bool on = (out != 0u) != rail_active_low;
+    if (pin == POWER_PIN && mode == gpioModePushPull && rail != on) {
+        rail = on;
         if (rail) {
             ++rail_ups;
         }
@@ -827,8 +829,9 @@ static void test_claim_rows(void)
     CHECK(!od_claim_app_row(&d, OD_BC_CLEAR, 0, 0, 0, NULL));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
     fx_cfg_t c;
     od_epd_shim_mode_t hdr;
     const uint8_t panel[] = {
@@ -838,6 +841,32 @@ int main(void)
 
     config.display_count = 1u;
     config.system_config.pwr_pin = POWER_PIN;
+    rail_active_low = argc > 1;
+    config.system_config.device_flags = rail_active_low ? OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW : 0u;
+    CASE("claim on the config link replaces the queued boot screen only after NAME succeeds");
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    opendisplay_display_boot_request();
+    struct od_bc_snapshot snapshot = {0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(!snapshot.busy && snapshot.drawable && od_action_app_display_busy());
+    claim_draw(13, OD_BC_CLEAR, false);
+    claim_draw(14, OD_BC_RESTORE, true);
+    CHECK(od_action_app_display_busy());
+    claim_draw(15, OD_BC_RESTORE, false);
+    opendisplay_display_boot_request();
+    CHECK(!od_action_app_display_busy());
+
+    CASE("the boot screen takes the code off the panel when NAME fails");
+    config.displays[0].pixel_width = config.displays[0].pixel_height = 200;
+    claim_draw(16, OD_BC_CODE, false);
+    claim_draw(17, OD_BC_RESTORE, true);
+    CHECK(od_action_app_display_busy());
+    clear_faults();
+    opendisplay_display_boot_apply();
+    CHECK(fx_data_bytes == 200 / 8 * 200 && strstr(fx_trace, "C 20\n"));
+    CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
+    setups = rail_ups = 0;
+
     config.displays[0] = fx_display(0, 8, 4, OD_COLOR_SCHEME_MONO);
     clear_faults();
     fx_cfg_begin(&c, OD_CONFIG_VERSION);
@@ -912,5 +941,10 @@ int main(void)
     test_claim_rows();
     test_wide_screen();
     test_claim_admission();
+    CASE("claim cannot displace a required key redraw");
+    od_sec2_app_key_screen_changed();
+    snapshot = (struct od_bc_snapshot){0};
+    od_claim_app_panel_snapshot(&snapshot);
+    CHECK(snapshot.busy && !snapshot.drawable && od_action_app_display_busy());
     return OD_CHECK_REPORT("silabs_drive_mode");
 }

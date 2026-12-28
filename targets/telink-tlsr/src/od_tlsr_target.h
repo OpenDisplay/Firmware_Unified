@@ -35,6 +35,7 @@ void od_tlsr_feed_watchdog(void);
 void od_tlsr_display_init(void);
 void od_tlsr_display_request_boot(void);
 void od_tlsr_display_service(void);
+bool od_tlsr_upload_stalled(void);
 /* Nothing for the display to do: no boot screen pending, no raw session, no refresh running. */
 bool od_tlsr_display_idle(void);
 /* After a deep-retention wake: put back the pin state the idle panel had. RAM survives the
