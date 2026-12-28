@@ -427,6 +427,18 @@ class Equivalence(unittest.TestCase):
         rc, _ = P.replay(bytes.fromhex(t["framed_hex"]), str(m["index"]), "bg22", [e["width"], e["height"]])
         self.assertEqual(rc, 0)
 
+    def test_partial_of_0x003b_drives_only_changed_pixels(self):
+        """Pixels that keep their colour, the border and VCOM rest; a change is one 30-frame push; VCOM is set."""
+        rest, white, black = (bytes([level, 30, 1, 0, 0, 1]).ljust(42, b"\0") for level in (0x00, 0x80, 0x40))
+        for cls, v in PRESETS["panels"]["0x003B"]["targets"].items():
+            with self.subTest(cls=cls):
+                steps = next(P.walk_seq(P.mode_seq(b)[0]) for _, i, b in packets(v)
+                             if i == P.PKT_MODE and b[2:14].rstrip(b"\0") == b"partial")
+                self.assertNotIn("pin", [s[0] for s in steps])   # a reset would clear the registers
+                sent = dict(s[1:] for s in steps if s[0] == "cmd")
+                self.assertEqual([sent.get(r) for r in (0x00, 0x82, *range(0x20, 0x26))],
+                                 [b"\x3f", b"\x26", rest, rest, white, black, rest, rest])
+
     def test_long_double_init_runs_on_bg22(self):
         """Full flows longer than the old 128 B BG22 cap (the doubled bb_epaper init) now run there
         unchanged: same full-mode packet as the default class, replayed by the BG22 build."""
