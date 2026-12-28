@@ -212,6 +212,7 @@ bool od_epd_shim_raw_begin(uint8_t display_instance, uint8_t rotation_quarters,
             od_log_warn("spi_raw: beginPass failed rc=%d", s_epd.lastRc());
             return false;
         }
+        s_epd.selected()->busy_wait = OD_EPD_WAIT_FULL;   /* the host can start a refresh itself */
     }
     return true;
 }

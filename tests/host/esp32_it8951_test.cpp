@@ -14,6 +14,7 @@
  *   that draws against it does not ghost after a power cut, that the driver reports the record
  *   lost whenever the controller loses its supply, and that no register answer is clocked so
  *   fast that a frame writes a wrong value back to UP1SR. */
+#include "buzzer_control.h"
 #include "display_it8951.h"
 #include "display_native.h"
 #include "native_setup.h"
@@ -22,12 +23,20 @@
 #include "od_cfg_index.h"
 #include "od_config.h"
 #include "od_controller_esp.h"
+#include "od_hal_gpio.h"
 
 #include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 
 bool native_setup_stopped() { return false; }
+static unsigned g_buzzer_served;
+void buzzerService(void) { ++g_buzzer_served; }
+
+void od_hal_gpio_config_output(uint8_t pin, bool high)
+{
+    if (pin < GPIO_NUM_MAX) gpio_set_level((gpio_num_t)pin, high);
+}
 
 static unsigned g_checks;
 static unsigned g_failures;
@@ -94,6 +103,48 @@ static void test_configured_pin_range()
         }
         *field = original;
     }
+}
+
+/* 0xB3 is the same on every board that can carry the panel. A board that names its own supply pins in
+ * 0x01 keeps them on, because they supply more than the panel, and the pins of 0xB3 are left alone.
+ * With a power latch the two fields are something else. */
+static void test_board_supply_pins(void)
+{
+    auto &sys = globalConfig.system_config;
+    constexpr uint8_t INPUT_ONLY = 4;
+    const struct {
+        uint8_t flags, pwr_pin_2, pwr_pin_3;
+        bool own;
+    } boards[] = {
+        {0, 43, 0xFE, true},                             /* Seeed EE03 */
+        {0, 0, 0, false},                                /* reTerminal E1003 */
+        {0, 0xFF, 0xFF, false},
+        {0, 0, 0xFE, false},                             /* no usable pin */
+        {0, 22, INPUT_ONLY, false},                      /* the ESP32-S3 has no GPIO22 */
+        {OD_DEVICE_FLAG_PWR_LATCH, 2, 0xFF, false},      /* M5Paper */
+        {OD_DEVICE_FLAG_PWR_LATCH_DFF, 2, 3, false},
+    };
+    for (const auto &board : boards) {
+        sys.device_flags = board.flags;
+        sys.pwr_pin_2 = board.pwr_pin_2;
+        sys.pwr_pin_3 = board.pwr_pin_3;
+        fake_esp32_reset();
+        fake_esp32_input_only_pin = INPUT_ONLY;
+        const int untouched = fake_esp32_pin_level(EN);
+        fake_esp32_rx_word = 0x0400u;
+        od_controller_esp_reload();
+        for (int on : {1, 0}) {
+            on ? native_epaper_begin() : od_it8951_sleep();
+            CHECK(!native_init_failed());
+            for (int pin : {2, 3, static_cast<int>(EN), static_cast<int>(ITE_EN), 43}) {
+                const bool switched = !board.own && (pin == EN || pin == ITE_EN);
+                const bool kept = board.own && pin == board.pwr_pin_2;
+                CHECK(fake_esp32_pin_level(pin) == (switched ? on : kept ? 1 : untouched));
+            }
+        }
+        od_it8951_release_bus();
+    }
+    sys.device_flags = sys.pwr_pin_2 = sys.pwr_pin_3 = 0u;
 }
 
 static void panel(uint16_t w, uint16_t h, bool gray16, bool mirrored = true)
@@ -775,9 +826,30 @@ static void test_up1sr_kept(void)
     power_cycle();
 }
 
+/* A melody goes on through a refresh and a wait for the controller. The setup worker is a second
+ * task: the main loop serves the buzzer while it draws. */
+static void test_buzzer_served(void)
+{
+    for (bool worker : {false, true}) {
+        model(true, 8u);
+        pic_random(false);
+        od_it8951_setup_worker(worker);
+        g_buzzer_served = 0u;
+        CHECK(draw(true, OD_IT8951_WAVE_GC16));
+        CHECK((g_buzzer_served > 0u) == !worker);
+        g_buzzer_served = 0u;
+        fake_esp32_input_level = 0;                 /* HRDY stays low */
+        od_it8951_sleep();
+        CHECK((g_buzzer_served > 0u) == !worker);
+        fake_esp32_input_level = 1;
+        od_it8951_setup_worker(false);
+    }
+}
+
 int main(void)
 {
     test_configured_pin_range();
+    test_board_supply_pins();
     test_depth_per_stream();
     test_short_and_overrun();
     test_mono_row_order();
@@ -795,6 +867,7 @@ int main(void)
     test_whole_after_rect_cold();
     test_state_validity();
     test_up1sr_kept();
+    test_buzzer_served();
     printf("esp32_it8951: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
 }

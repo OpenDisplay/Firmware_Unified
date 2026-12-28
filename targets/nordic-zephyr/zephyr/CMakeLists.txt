@@ -105,6 +105,11 @@ list(APPEND BOARD_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(opendisplay_nordic)
 
+# Compile Zephyr's NVS implementation once, with access to its private GC helpers.
+set_source_files_properties(${ZEPHYR_BASE}/subsys/fs/nvs/nvs.c TARGET_DIRECTORY zephyr
+  PROPERTIES HEADER_FILE_ONLY TRUE)
+target_include_directories(app PRIVATE ${ZEPHYR_BASE}/subsys/fs/nvs)
+
 # This is a project build option, not Kconfig. Pull it through the sysbuild cache so the
 # qualification image can prove that no fallback code was linked.
 zephyr_get(OD_EPD_SPI_REQUIRE_SPIM)
@@ -197,6 +202,9 @@ if(NOT OD_IDENT_BOARD MATCHES "^[a-z0-9_-]+$")
   message(FATAL_ERROR "od: board name '${OD_IDENT_BOARD}' is not [a-z0-9_-]+ (READ_IDENT)")
 endif()
 target_compile_definitions(app PRIVATE OD_IDENT_BOARD="${OD_IDENT_BOARD}")
+
+# The stack reads the advertised name from opendisplay_ble.c, not CONFIG_BT_DEVICE_NAME.
+zephyr_ld_options(-Wl,--wrap=bt_get_name)
 
 zephyr_get(OD_CAP_BLE_CLAIM_V2)
 od_ble_claim_profile(app)
@@ -311,6 +319,8 @@ target_sources(app PRIVATE
   ${SRC_DIR}/od_zephyr_time.c
   ${SRC_DIR}/od_hal_log.c
   ${SRC_DIR}/od_hal_nvs.c
+  ${SRC_DIR}/od_settings.c
+  ${SRC_DIR}/od_nvs_gc.c
   ${SRC_DIR}/od_hal_i2c.c
   ${SRC_DIR}/od_sensor_app.c
   ${SRC_DIR}/od_hal_wdt.c

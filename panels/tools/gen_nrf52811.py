@@ -127,6 +127,10 @@ def check(framed: bytes, w: int, h: int, seq: bytes, sleep: bytes) -> dict:
             got = got[1:]                       # od_epd_begin_pass resets and waits itself
             if got and got[0] == ("BUSY",):
                 got = got[1:]
+        if ("IMAGE",) in got:                   # it looks at BUSY itself after the last picture byte
+            i = len(got) - got[::-1].index(("IMAGE",))
+            if got[i:i + 1] == [("BUSY",)]:
+                del got[i]
         want = steps_tokens(s)
         res[key] = {"rc": rc, "equal": rc == 0 and got == want}
         if not res[key]["equal"]:

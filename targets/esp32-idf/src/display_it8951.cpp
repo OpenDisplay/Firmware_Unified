@@ -16,6 +16,7 @@
  * the frame just drawn; until then, or if no single offset matches, nothing writes it and the
  * waveforms that need it are replaced with GC16.
  */
+#include "buzzer_control.h"
 #include "display_it8951.h"
 #include "native_setup.h"
 
@@ -100,7 +101,8 @@ static bool s_running;
 /* A wait ran out during the current frame: the refresh is reported failed and the controller
  * re-initialised before the next one. */
 static bool s_timed_out;
-/* The setup worker cannot tick main-loop claim state or retire on a failed idle read. */
+/* The setup worker cannot tick main-loop claim state, serve the buzzer or retire on a failed idle
+ * read. */
 static bool s_setup_worker;
 static bool s_setup_fault;
 static bool s_draining;
@@ -172,7 +174,10 @@ static void panel_delay_ms(uint32_t ms)
         const uint32_t step = ms > 10u ? 10u : ms;
         vTaskDelay(pdMS_TO_TICKS(step));
         ms -= step;
-        if (!s_setup_worker) od_claim_mode_tick_wait();
+        if (!s_setup_worker) {
+            od_claim_mode_tick_wait();
+            buzzerService();
+        }
     }
 }
 
@@ -191,7 +196,10 @@ static void wait_hrdy(void)
             return;
         }
         vTaskDelay(1);
-        if (!s_setup_worker) od_claim_mode_tick_wait();
+        if (!s_setup_worker) {
+            od_claim_mode_tick_wait();
+            buzzerService();
+        }
     }
 }
 

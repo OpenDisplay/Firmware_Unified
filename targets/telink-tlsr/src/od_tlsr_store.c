@@ -35,11 +35,12 @@ static void wr32(uint8_t *p, uint32_t v)
  * with a destructive update. A volatile fallback MAC is also unsafe for
  * ownership. Keep the store unavailable until reboot in either case. */
 static bool s_blocked;
-static bool s_reset_blocked;
+static bool s_reset_blocked, s_config_corrupt;
 
-void od_tlsr_store_block_reset(void)
+void od_tlsr_store_block_reset(bool corrupt)
 {
     s_reset_blocked = true;
+    s_config_corrupt = corrupt;
 }
 
 void od_tlsr_store_block(void)
@@ -65,24 +66,37 @@ static int payload_valid(uint32_t base, const uint8_t *hdr, uint32_t len)
     return crc == rd32(hdr + 12);
 }
 
+/* Another firmware's bytes, not a damaged record of ours: neither what a cut program of the magic
+ * leaves nor within four wrong bits of it. */
+static bool foreign(uint32_t magic)
+{
+    uint32_t wrong = magic ^ STORE_MAGIC;
+
+    for (unsigned i = 0; i < 4u; ++i) wrong &= wrong - 1u;
+    return wrong != 0u && (magic & STORE_MAGIC) != STORE_MAGIC;
+}
+
 /* Only erased magic proves nonpublication; any other bank that is not a valid record is
  * what a cut erase or a cut magic program left. An erase only ever runs on the bank that is
  * not newest, so its leftovers are ignored and the next write reuses that bank. A magic
  * program starts only once the rest of the record verified, so a partial magic over an
  * intact record of the next seq is finished, and reads the same on every later boot. A full
  * magic whose seq could still read as the next one (historic writers programmed the whole
- * header together, or the newest record is damaged) blocks the store. */
+ * header together, or the newest record is damaged) blocks the store. So do two banks that hold
+ * no valid record, unless none of them is ours: then the store is empty. */
 static bool scan(struct od_tlsr_store *s)
 {
     uint8_t hdr[OD_TLSR_STORE_HDR];
     uint32_t tmagic = 0, tseq = 0;
     int torn, tok = 0;
+    unsigned bad, ours;
     bool finished = false;
 
 again:
     s->valid = false;
     s->cur = -1;
     torn = -1;
+    bad = ours = 0;
     if (s_blocked) return false;
     for (int i = 0; i < 2; ++i) {
         uint32_t base = s->bank[i];
@@ -92,7 +106,12 @@ again:
         int ok = len > s->bank_size - sizeof hdr ? 0 : payload_valid(base, hdr, len);
         if (ok < 0) return false;
         if (magic != STORE_MAGIC || !seq || seq == UINT32_MAX || !ok) {
-            if (torn >= 0) return false;
+            ++bad;
+            if (ok || !foreign(magic)) {
+                if (ours++) return false;
+            } else if (torn >= 0) {
+                continue;
+            }
             torn = i;
             tmagic = magic;
             tseq = seq;
@@ -116,7 +135,7 @@ again:
             finished = true;
             goto again;
         }
-        if (tmagic == STORE_MAGIC && (tseq & next) == next) {
+        if (bad == 2u ? ours != 0u : tmagic == STORE_MAGIC && (tseq & next) == next) {
             return false;
         }
     }
@@ -569,11 +588,13 @@ enum od_secret_status od_hal_secret_put(enum od_hal_secret_id id, const uint8_t 
     if (buf == NULL || (unsigned)id >= SECRET_IDS || !len || len > SECRET_CAP) {
         return OD_SECRET_IO;
     }
-#if OD_CAP_BLE_CLAIM
-    /* A previously authorized reset may still advance its durable marker. */
-    if (id == OD_HAL_SECRET_MARKER && s_reset_blocked && !od_fr_pending(NULL)) return OD_SECRET_IO;
-#endif
     status = secret_snapshot(rec);
+#if OD_CAP_BLE_CLAIM
+    /* A damaged config cannot supply NO_RESET_PATTERN. Require an absent
+     * owner key for a new reset, and never start one on a failed read. */
+    if (status == OD_SECRET_OK && id == OD_HAL_SECRET_MARKER && s_reset_blocked &&
+        (!s_config_corrupt || rec[0]) && !od_fr_pending(NULL)) status = OD_SECRET_IO;
+#endif
     if (status == OD_SECRET_OK) {
         uint8_t *slot = &rec[(unsigned)id * (1u + SECRET_CAP)];
         slot[0] = (uint8_t)len;

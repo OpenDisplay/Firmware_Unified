@@ -39,10 +39,8 @@ uint32_t od_store_esp_frame_size();
 bool od_store_esp_panel(uint16_t &width, uint16_t &height, uint8_t &scheme);
 #endif
 
-#if OD_ESP32_STORE_COEXISTENCE || OD_STORE_LEGACY_OWNER
 /* True when the config selects an SD record, which makes the card the legacy store. */
 bool od_store_esp_card_selected();
-#endif
 
 #if OD_STORE_LEGACY_OWNER
 bool od_store_esp_begin_legacy(uint8_t slot, uint16_t width, uint16_t height, uint8_t scheme,

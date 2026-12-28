@@ -19,6 +19,7 @@
 #include "display_native.h"
 #include "display_service.h"
 #include "od_boot_screen.h"
+#include "od_controller_esp.h"
 #include "od_display.h"
 #include "od_display_app.h"
 #include "od_drive_app.h"
@@ -53,6 +54,7 @@ static const uint32_t kBootProbeTimeoutMs = 2000u;
 static bool s_spi_raw_open;
 static bool s_boot_applied;
 static bool s_boot_pending;
+static bool s_key_redraw;   /* the pending boot screen is the SECURITY_V2 10.7 redraw */
 
 static const struct DisplayConfig *display_cfg(void)
 {
@@ -118,17 +120,13 @@ static void rail_off(void)
  * now. Never calls back into od_display, which is mid end_session when it gets here. */
 static void rail_release(uint32_t min_ms)
 {
-    od_sd_esp_finish_panel();
     uint32_t window = keep_alive_window_ms();
 
     if (window < min_ms) {
         window = min_ms;
     }
 
-    if (pwrmgmState == PWR_OFF) {
-        return;
-    }
-    if (window == 0u) {
+    if (pwrmgmState == PWR_OFF || window == 0u) {
         rail_off();
         return;
     }
@@ -140,6 +138,12 @@ static void rail_release(uint32_t min_ms)
 
 bool displayRailAcquire(void)
 {
+    /* Never bring the rail up in watchdog safe mode: the one refusal point for the boot screen
+     * and every pushed image alike. */
+    if (od_watchdog_app_safe_mode()) {
+        od_log_warn("panel: power-up refused - watchdog safe mode");
+        return false;
+    }
     if (!od_sd_esp_prepare_panel()) {
         od_log_warn("panel: SD bus handoff failed");
         return false;
@@ -243,12 +247,6 @@ extern "C" bool od_drive_app_panel_up(const struct DisplayConfig *d)
         return false;
     }
 #endif
-    /* Never bring the rail up in watchdog safe mode: the one refusal point for the boot screen
-     * and every pushed image alike. */
-    if (od_watchdog_app_safe_mode()) {
-        od_log_warn("panel: power-up refused - watchdog safe mode");
-        return false;
-    }
     if (!displayRailAcquire()) {
         return false;
     }
@@ -370,7 +368,7 @@ bool displayBootConfigDriven(void)
         od_log_warn("No display found");
         return false;
     }
-    if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
+    if (!s_key_redraw && (d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
         od_log_info("boot display intentionally skipped by CLEAR_ON_BOOT");
         s_boot_applied = true;
         return true;
@@ -388,6 +386,7 @@ bool displayBootConfigDriven(void)
     touchSuspendForEpdRefresh();
     od_xfer_app_set_displayed_etag(0u);   /* the boot screen is no host frame */
     rc = od_display_boot(&globalConfig, bootScreenBufs());
+    s_key_redraw = false;
     epdSessionForceOff();   /* boot ends with the rail off, never warm */
     touchResumeAfterEpdRefresh();
     if (rc == OD_DISPLAY_OK) {
@@ -407,6 +406,10 @@ void displaySkipBootOnWake(void)
 {
     /* A config that cannot draw yet still gets its first boot screen. */
     s_boot_applied = display_cfg() != nullptr && !od_display_needs_migration();
+    /* A parallel panel has no memory: the picture a partial update starts from was in RAM. */
+    if (od_controller_esp()->cls == OD_CTRL_CLASS_PARALLEL) {
+        od_xfer_app_set_displayed_etag(0u);
+    }
 }
 
 void displayRequestBootAfterConfigWrite(void)
@@ -424,6 +427,7 @@ extern "C" void od_sec2_app_key_screen_changed(void)
     if (!displayUsesNativeDriver() && !od_claim_mode_active()) {
         s_boot_applied = false;
         s_boot_pending = true;
+        s_key_redraw = true;
     }
 }
 

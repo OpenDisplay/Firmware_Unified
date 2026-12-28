@@ -225,6 +225,100 @@ static void torn_superseded(void)
 #endif
 }
 
+#if OD_CAP_BLE_CLAIM
+/* What another firmware left in the banks is not a record: the store is empty and usable. A damaged
+ * record of ours does not pass for that while its magic has at most four wrong bits, is what a cut
+ * write leaves, or the rest of the record checks out. */
+static void foreign_banks(void)
+{
+    static uint8_t junk[2][OD_TLSR_SEC_BANK_SIZE], full[OD_TLSR_SEC_BANK_SIZE];
+    uint8_t *bank[2] = { &fake_flash[OD_TLSR_SEC_BANK_A], &fake_flash[OD_TLSR_SEC_BANK_B] };
+    const uint8_t mac[6] = { 1, 2, 3, 4, 5, 6 };
+    uint8_t got[6];
+
+    for (unsigned seed = 20u; seed < 60u; seed += 2u) {
+        fill(junk[0], sizeof junk[0], seed);
+        fill(junk[1], sizeof junk[1], seed + 1u);
+        for (long n = 0;; ++n) {
+            volatile bool completed = false;
+
+            fake_flash_reset();
+            memcpy(bank[0], junk[0], sizeof junk[0]);
+            memcpy(bank[1], junk[1], sizeof junk[1]);
+            reboot();
+            CHECK(!od_tlsr_store_mac_read(got) && scan(&s_sec) && s_sec.cur < 0);
+            if (setjmp(g_cut) == 0) {
+                fake_flash_cut_after(n, &g_cut);
+                CHECK(od_tlsr_store_mac_write(mac));
+                completed = true;
+            }
+            fake_flash_no_cut();
+            reboot();
+            if (completed) CHECK(od_tlsr_store_mac_read(got) && memcmp(got, mac, 6) == 0);
+            if (!od_tlsr_store_mac_read(got)) CHECK(od_tlsr_store_mac_write(mac));
+            reboot();
+            CHECK(od_tlsr_store_mac_read(got) && memcmp(got, mac, 6) == 0);
+            if (completed) break;
+        }
+        memcpy(full, bank[0], sizeof full);
+
+        /* Two of ours, both damaged: refused and left alone, also where one of them alone would be
+         * finished (only its magic is cut). */
+        for (unsigned own = 0; own < 2u; ++own) {
+            memcpy(bank[own], full, sizeof full);
+            memcpy(bank[!own], full, sizeof full);
+            bank[own][OD_TLSR_STORE_HDR] ^= 1u;
+            bank[!own][3] = 0xFFu;
+            reboot();
+            CHECK(!scan(&s_sec) && bank[!own][3] == 0xFFu);
+        }
+
+        /* Our record beside a foreign bank, damaged: up to four wrong bits in the magic, any magic
+         * while the rest checks out, or a cut program of the magic over a damaged rest. */
+        for (unsigned bit = 0; bit < 32u; ++bit) {
+            for (unsigned kind = 0; kind < 3u; ++kind) {
+                uint8_t *own = bank[bit & 1u];
+
+                memcpy(bank[0], junk[0], sizeof junk[0]);
+                memcpy(bank[1], junk[1], sizeof junk[1]);
+                memcpy(own, full, sizeof full);
+                if (kind == 0u) {
+                    for (unsigned k = 0; k < 4u; ++k) {
+                        own[(bit + k * 7u) % 32u / 8u] ^= (uint8_t)(1u << (bit + k * 7u) % 32u % 8u);
+                    }
+                    own[OD_TLSR_STORE_HDR] ^= 1u;
+                } else if (kind == 1u) {
+                    if (!(own[bit / 8u] & (1u << bit % 8u))) continue;
+                    own[bit / 8u] ^= (uint8_t)(1u << bit % 8u);
+                    own[0] ^= 0x90u;
+                    own[1] ^= 0x24u;
+                    own[2] ^= 0x11u;
+                } else {
+                    own[2] = own[3] = 0xFFu;
+                    own[bit / 8u] |= (uint8_t)(1u << bit % 8u);
+                    own[OD_TLSR_STORE_HDR] ^= 1u;
+                }
+                reboot();
+                CHECK(!scan(&s_sec) || s_sec.cur >= 0);
+            }
+        }
+    }
+}
+#endif
+
+#if OD_CAP_BLE_CLAIM
+/* Four wrong bits in the magic are damage, five are another firmware's. */
+static void foreign_limit(void)
+{
+    for (unsigned a = 0; a < 28u; ++a) {
+        uint32_t four = 0xFu << a, five = four | (a ? 1u << (a - 1u) : 1u << 31);
+
+        CHECK(!foreign(STORE_MAGIC) && !foreign(STORE_MAGIC ^ four));
+        CHECK(foreign(STORE_MAGIC ^ five) == ((five & STORE_MAGIC) != 0u)); /* else a cut write's */
+    }
+}
+#endif
+
 /* After a purge no superseded bytes survive anywhere in the store's banks. */
 static void purge_removes_superseded(void)
 {
@@ -437,6 +531,10 @@ int main(void)
     (void)sweep(OP_ERASE, 0xA5u);
     (void)sweep(OP_PURGE, 0xA5u);
     torn_superseded();
+#if OD_CAP_BLE_CLAIM
+    foreign_banks();
+    foreign_limit();
+#endif
     purge_removes_superseded();
     secrets();
     low_supply();

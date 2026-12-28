@@ -21,4 +21,7 @@
  * holds. */
 void od_hal_nvs_esp_cache_drop(void);
 
+/* Invalidate both the handle state and cached bytes before partition erase. */
+void od_hal_nvs_esp_invalidate(void);
+
 #endif /* OD_HAL_NVS_ESP_H */

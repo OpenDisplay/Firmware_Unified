@@ -23,6 +23,7 @@
 #include "od_data_bus_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
+#include "light_sleep.h"
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
@@ -328,6 +329,9 @@ bool present_before_init()
 {
     if (!wired(s_socket->card_detect_pin) || detect_present()) return true;
     s_spi_ready = false;
+    // The next card counts as a new one, also when no poll falls into the time between the two.
+    if (s_stable == Detect::Present) ++s_card_changes;
+    s_sample = s_stable = Detect::Absent;
     return false;
 }
 
@@ -591,21 +595,18 @@ void native_supplies_off()
     if (gpio_usable(ctrl.ite_en_pin, true)) od_hal_gpio_config_output(ctrl.ite_en_pin, false);
 }
 
-void park_panel_cs()
+bool panel_switched()
 {
-    const auto &sys = globalConfig.system_config;
-    bool power_switch = gpio_usable(sys.pwr_pin, true);
+    const uint8_t pin = globalConfig.system_config.pwr_pin;
+    bool power_switch = gpio_usable(pin, true);
     for (uint8_t i = 0; i < globalConfig.display_count; ++i) {
-        power_switch = power_switch && !panel_pin(globalConfig.displays[i], sys.pwr_pin);
+        power_switch = power_switch && !panel_pin(globalConfig.displays[i], pin);
     }
-    if (power_switch) {
-        od_hal_gpio_config_output(sys.pwr_pin, (sys.device_flags & OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW) != 0);
-    }
-    const auto &ctrl = *od_controller_esp();
-    const bool native_switched = native_panel() &&
-        (gpio_usable(ctrl.en_pin, true) || gpio_usable(ctrl.ite_en_pin, true));
-    if (native_switched) native_supplies_off();
-    const bool high = !power_switch && !native_switched;
+    return power_switch;
+}
+
+void set_panel_cs(bool high)
+{
     for (uint8_t i = 0; i < globalConfig.display_count; ++i) {
         const auto &d = globalConfig.displays[i];
         if (!shares_panel(*s_socket, d)) continue;
@@ -614,10 +615,26 @@ void park_panel_cs()
     }
 }
 
+void park_panel_cs()
+{
+    const auto &sys = globalConfig.system_config;
+    if (panel_switched()) {
+        od_hal_gpio_config_output(sys.pwr_pin, (sys.device_flags & OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW) != 0);
+    }
+    const auto &ctrl = *od_controller_esp();
+    const bool native_switched = native_panel() &&
+        (gpio_usable(ctrl.en_pin, true) || gpio_usable(ctrl.ite_en_pin, true));
+    if (native_switched) native_supplies_off();
+    // With all its lines low, a panel without supply loads the clock and data after a few
+    // milliseconds without traffic, and the card misreads the next command. A high CS prevents that.
+    set_panel_cs(!native_switched);
+}
+
 bool open_bus(CardBus &bus, bool panel_probe = false)
 {
     bus.claimed = true;
     const auto &sd = *s_socket;
+    lightSleepEnd();
     park_panel_cs();
     if (panel_probe) od_hal_gpio_config_output(sd.cs_pin, true);
     if (switched()) {
@@ -658,6 +675,8 @@ bool close_bus(CardBus &bus, bool keep_power = false)
         od_hal_gpio_config_output(s_socket->mosi_pin, false);
         od_hal_gpio_config_input(s_socket->miso_pin, false, false);
     }
+    // A panel without supply is only fed through its CS while the card needs the bus.
+    if (panel_switched()) set_panel_cs(false);
     if (keep_power) {
         od_hal_gpio_config_output(s_socket->cs_pin, true);
         bus = {};
@@ -857,6 +876,8 @@ void od_sd_esp_poll(uint32_t now_ms)
     if (s_socket == nullptr || !wired(s_socket->card_detect_pin) || now_ms - s_last_poll < kPollMs) return;
     s_last_poll = now_ms;
     const Detect reading = sample_present() ? Detect::Present : Detect::Absent;
+    // At the first look already: another card may be in before the second.
+    if (reading == Detect::Absent) s_spi_ready = false;
     if (reading == s_sample && reading != s_stable) {
         if (s_stable != Detect::Unknown) {
             if (reading == Detect::Absent) {
@@ -866,7 +887,6 @@ void od_sd_esp_poll(uint32_t now_ms)
                     poison(*s_mount);
                 }
             }
-            s_spi_ready = false;
         }
 #if OD_ESP32_STORE_COEXISTENCE
         if (reading == Detect::Present) ++s_card_insertions;
@@ -1268,10 +1288,25 @@ bool od_sd_esp_transaction_active()
            (s_mount->transaction || od_sd_esp_guarded());
 }
 
+bool od_sd_esp_detects()
+{
+    return s_socket != nullptr && wired(s_socket->card_detect_pin);
+}
+
+bool od_sd_esp_idle()
+{
+    bool held = s_mount != nullptr || s_panel_bus.claimed;
+#if OD_SD_TRANSACTION_GUARD
+    held = held || s_guard_latch_held || s_lease_open;
+#endif
+    return !held;
+}
+
 void od_sd_esp_finish_panel()
 {
     if (!s_panel_card_powered) return;
     s_panel_card_powered = false;
+    s_spi_ready = false;
     od_hal_gpio_config_output(s_socket->sck_pin, false);
     od_hal_gpio_config_output(s_socket->mosi_pin, false);
     idle_pins();
@@ -1281,31 +1316,30 @@ bool od_sd_esp_prepare_panel()
 {
     if (!od_sd_esp_quiesce()) return false;
     if (s_socket == nullptr) return true;
-    od_sd_esp_finish_panel();
-    idle_pins();
-    const auto &sd = *s_socket;
-    // The reTerminal socket shares the panel clock and data. Keep an inserted
-    // card powered in SPI idle with CS high while the panel drives those lines.
-    const bool reterminal = sd.power_pin == 16 && sd.power_active != 0 && sd.cs_pin == 14 &&
-        sd.card_detect_pin == 15 && sd.sck_pin == 7 && sd.mosi_pin == 9 &&
-        sd.miso_pin == 8 && globalConfig.displays[0].cs_pin == 10;
-    const bool prime = reterminal || (!switched() && !(wired(sd.card_detect_pin) && s_spi_ready));
-    if (prime && present_before_init()) {
+    const bool present = present_before_init();
+    // With the card gone, only its supply and CS change: a warm panel still uses the other lines.
+    if (!present) s_panel_card_powered = false;
+    if (!s_panel_card_powered) idle_pins();
+    // The socket shares the panel clock and data. Keep an inserted card powered in SPI idle
+    // with CS high while the panel drives those lines, and until the panel rail goes off.
+    if (present && !(wired(s_socket->card_detect_pin) && s_spi_ready)) {
         s_spi_ready = false;
         epdSessionForceOff();
         od_watchdog_app_service();
         bool silent = false;
-        const bool opened = open_bus(s_panel_bus, reterminal);
+        const bool opened = open_bus(s_panel_bus, switched());
         const bool ready = opened && enter_spi(s_panel_bus.device, silent);
-        if (ready && !reterminal) note_spi_ready();
+        if (ready) note_spi_ready();
         if (!ready) od_log_warn("SD: could not enter SPI mode before panel session");
-        if (!close_bus(s_panel_bus, reterminal && ready)) {
+        // A card that does not answer must not keep the panel from drawing. It stays powered as well:
+        // without supply it loads the panel's clock and data. No answer and no detect pin: no card.
+        const bool keep_power = switched() && opened && (!silent || wired(s_socket->card_detect_pin));
+        if (!close_bus(s_panel_bus, keep_power)) {
             s_release_retry_ms = od_hal_uptime_ms();
             return false;
         }
-        s_panel_card_powered = reterminal && ready;
-        // An undetectable empty socket yields no response to CMD0.
-        if (!opened || (!ready && !(silent && !wired(s_socket->card_detect_pin)))) return false;
+        s_panel_card_powered = keep_power;
+        if (!opened) return false;
     }
     // The panel can drive MISO as soon as its CS is asserted.
     od_hal_gpio_config_input(s_socket->miso_pin, false, false);

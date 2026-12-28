@@ -527,11 +527,23 @@ bool od_cfg_has_drive_data(uint8_t instance, uint8_t color_scheme)
     const od_cfg_entry_t *mode0 = NULL;
     uint8_t h[2];
 
+#if OD_CONFIG_STORE_LOCKING
+    /* Discovery can run while a panel worker is using s_index. */
+    struct cfg_source source;
+    od_cfg_index_snapshot_t snapshot = {0};
+    const od_cfg_index_snapshot_t *index = &snapshot;
+    if (open_committed(&source) != OD_CFG_WALK_COMPLETE) {
+        return false;
+    }
+    (void)walk_index(&source, &snapshot, instance, NULL, OD_CFG_LUT_MATCH_SLOT_ID, NULL, NULL);
+#else
+    const od_cfg_index_snapshot_t *index = &s_index;
     if (od_cfg_index_build() < 0) {
         return false;
     }
-    for (int i = 0; i < (int)s_index.count; i++) {
-        const od_cfg_entry_t *e = &s_index.entries[i];
+#endif
+    for (int i = 0; i < (int)index->count; i++) {
+        const od_cfg_entry_t *e = &index->entries[i];
 
         if (e->instance != instance) {
             continue;

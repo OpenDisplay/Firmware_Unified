@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import hashlib
 import struct
@@ -51,7 +52,7 @@ KNOWN_BLOCKERS = {"SEQ_MAX", "MAX_STEPS", "LUT_MAX", "LUT_AFTER_IMAGE", "LUT_SLO
                   "REPLAY_REFUSED"}
 CLASSES = PRESETS["target_classes"]
 KNOWN_ESCAPES = {"SET_PIN", "CS_SELECT"}
-DIFFS = {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9"}
+DIFFS = set(re.findall(r"^- \*\*(D\d+) ", (P.PANELS / "README.md").read_text(), re.M))
 
 
 class TestCandidateEscapes(unittest.TestCase):
@@ -142,7 +143,7 @@ class Schema(unittest.TestCase):
             with self.subTest(key=key):
                 modes = {m["name"] for m in PRESETS["panels"][r["use"]]["modes"]}
                 self.assertTrue(set(r["modes"]) <= modes | {"gray4"}, (r, modes))
-        self.assertEqual(len(IDS), 78)
+        self.assertEqual(len(IDS), 79)
         self.assertNotIn("0x0041", IDS)
 
     def test_panel_ids_omit_obsolete_nordic_map(self):
@@ -239,6 +240,45 @@ class Layout(unittest.TestCase):
                         if merged(v):
                             # an experimental set never reaches a class that cannot inflate it
                             self.assertTrue(CLASSES[cls]["inflate"] or not G.compressed_packets(packets(v)))
+
+    def test_ssd16xx_uses_its_own_temperature_sensor(self):
+        """After a reset register 0x18 names an outside sensor, which no display has: a refresh that
+        loads the temperature (0x22 bit 5) needs 18 80 first."""
+        for key, e in PRESETS["panels"].items():
+            for cls, v in views(e) if e.get("controller") == "SSD16xx" else ():
+                for _, i, b in packets(v):
+                    if i != P.PKT_MODE:
+                        continue
+                    reg = {}
+                    for s in P.walk_seq(P.mode_seq(b)[0]):
+                        if s[:2] in (("cmd", 0x12), ("pin", P.PINREF_RESET)):
+                            reg = {}
+                        elif s[0] == "cmd":
+                            reg[s[1]] = s[2]
+                            if s[1] == 0x20 and reg[0x22][0] & 0x20:
+                                with self.subTest(key=key, cls=cls, mode=b[2:14].rstrip(b"\0")):
+                                    self.assertEqual(reg.get(0x18), b"\x80")
+
+    def test_first_row_and_gray_planes_of_0x0045(self):
+        """A picture starts on the first row of the window, and the gray planes go out as 0x26, 0x24."""
+        for cls, v in PRESETS["panels"]["0x0045"]["targets"].items():
+            modes = {b[2:14].rstrip(b"\0"): P.walk_seq(P.mode_seq(b)[0])
+                     for _, i, b in packets(v) if i == P.PKT_MODE}
+            for name, planes in ((b"full", [0x24]), (b"gray4", [0x26, 0x24])):
+                with self.subTest(cls=cls, mode=name):
+                    steps = modes[name]
+                    images = [n for n, s in enumerate(steps) if s[0] == "image"]
+                    self.assertEqual([steps[n - 1][1] for n in images], planes)
+                    row = {s[1]: s[2][:2] for s in steps[:images[0]] if s[0] == "cmd"}
+                    self.assertEqual(row[0x4F], row[0x45])
+
+    def test_full_of_0x003b_sets_the_booster_before_power_on(self):
+        """The maker's 0x06 setting, which the controller keeps for the whole picture."""
+        for cls, v in PRESETS["panels"]["0x003B"]["targets"].items():
+            with self.subTest(cls=cls):
+                full = next(P.walk_seq(P.mode_seq(b)[0]) for _, i, b in packets(v)
+                            if i == P.PKT_MODE and b[2:14].rstrip(b"\0") == b"full")
+                self.assertIn(("cmd", 0x06, bytes.fromhex("17172817")), full[:full.index(("cmd", 0x04, b""))])
 
     def check_view(self, e: dict, caps: dict):
         if True:
@@ -387,6 +427,18 @@ class Equivalence(unittest.TestCase):
         rc, _ = P.replay(bytes.fromhex(t["framed_hex"]), str(m["index"]), "bg22", [e["width"], e["height"]])
         self.assertEqual(rc, 0)
 
+    def test_partial_of_0x003b_drives_only_changed_pixels(self):
+        """Pixels that keep their colour, the border and VCOM rest; a change is one 30-frame push; VCOM is set."""
+        rest, white, black = (bytes([level, 30, 1, 0, 0, 1]).ljust(42, b"\0") for level in (0x00, 0x80, 0x40))
+        for cls, v in PRESETS["panels"]["0x003B"]["targets"].items():
+            with self.subTest(cls=cls):
+                steps = next(P.walk_seq(P.mode_seq(b)[0]) for _, i, b in packets(v)
+                             if i == P.PKT_MODE and b[2:14].rstrip(b"\0") == b"partial")
+                self.assertNotIn("pin", [s[0] for s in steps])   # a reset would clear the registers
+                sent = dict(s[1:] for s in steps if s[0] == "cmd")
+                self.assertEqual([sent.get(r) for r in (0x00, 0x82, *range(0x20, 0x26))],
+                                 [b"\x3f", b"\x26", rest, rest, white, black, rest, rest])
+
     def test_long_double_init_runs_on_bg22(self):
         """Full flows longer than the old 128 B BG22 cap (the doubled bb_epaper init) now run there
         unchanged: same full-mode packet as the default class, replayed by the BG22 build."""
@@ -496,7 +548,7 @@ class Untested(unittest.TestCase):
 
     def test_untested_entries(self):
         ents = {k: e for k, e in yaml_entries().items() if e.get("status") == "untested"}
-        self.assertEqual(set(ents), {"0x0033"})
+        self.assertEqual(set(ents), {"0x0033", "0x0050"})
         for key in ents:
             e = PRESETS["panels"][key]
             with self.subTest(key=key):
@@ -527,6 +579,20 @@ class SplitFrame(unittest.TestCase):
                         # one IMAGE_SLICE per half, in order, and no whole-frame IMAGE
                         self.assertEqual([ln.split()[1:3] for ln in out if ln.startswith("I")],
                                          [["0", "2"], ["1", "2"]], out)
+
+    def test_crowpanel_fast_footer(self):
+        """0x0033 `fast` after its second half: the second memory taken as 0, then the waveform
+        loaded in the same step as the refresh. A plain 22 C7 changed nothing on the glass."""
+        e = PRESETS["panels"]["0x0033"]
+        for cls in CLASSES:
+            with self.subTest(cls=cls):
+                fast = next(m for m in e["targets"][cls]["modes"] if m["name"] == "fast")
+                rc, out = P.replay(bytes.fromhex(e["targets"][cls]["framed_hex"]), str(fast["index"]),
+                                   cls, [e["width"], e["height"]])
+                self.assertEqual(rc, 0, out[-3:])
+                last = max(i for i, ln in enumerate(out) if ln.startswith("I"))
+                self.assertEqual([ln.split()[:2] for ln in out[last + 1:]],
+                                 [["B"], ["C", "21"], ["D", "4010"], ["C", "22"], ["D", "d7"], ["C", "20"], ["B"]])
 
 
 class Glass(unittest.TestCase):

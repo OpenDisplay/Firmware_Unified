@@ -140,7 +140,7 @@ od_xfer_state_t *od_xfer_state(void)
 
 bool od_xfer_active(void)
 {
-    return s_xfer.mode != OD_XFER_IDLE;
+    return od_xfer_owns_hardware();
 }
 
 
@@ -636,7 +636,8 @@ void od_xfer_fail_active(od_xfer_terminal_cause_t cause, const char *phase, int 
 
 void od_xfer_replace_active(void)
 {
-    if (od_xfer_active()) {
+    /* A new START also retires the latch that suppresses late PIPE DATA. */
+    if (od_xfer_frames_may_arrive()) {
 #if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
         terminal_ended("replaced", NULL);
 #endif
@@ -967,17 +968,6 @@ bool od_xfer_pipe_activate(void)
     case OD_XFER_DIRECT_PARTIAL:
     case OD_XFER_FATAL:
         break;
-    }
-    if (!ok) {
-#if OD_LOG_EFFECTIVE_LEVEL >= OD_LOG_ERROR
-        {
-            od_xfer_terminal_snapshot_t snapshot;
-            od_xfer_terminal_capture(&snapshot);
-            od_xfer_terminal_failure(&snapshot, OD_XFER_TERM_PANEL_PREPARATION,
-                                     "START", -1, 0u, 0u);
-        }
-#endif
-        od_xfer_pipe_enter_fatal();
     }
     return ok;
 }

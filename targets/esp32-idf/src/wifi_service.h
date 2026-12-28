@@ -15,7 +15,7 @@
 // SET THAT FLAG ONLY ON ENVS THAT ALSO SET -DBOARD_HAS_PSRAM. It is the single
 // control point for two DRAM-expensive subsystems, because it is also what gates
 // OPENDISPLAY_USE_TINFL (src/od_inflate_tinfl.h) -- together they cost roughly
-// 50 KB of internal DRAM: 34,816 B of mbedTLS record slots (od_tls_reserve_records
+// 38 KB of internal DRAM: 22,528 B of mbedTLS record slots (od_tls_reserve_records
 // below), tinfl's 15,120 B of tables, and a 16 KB RX buffer that PSRAM builds
 // relocate off the internal heap (odLanReserveRxBuffer below). A part without
 // PSRAM has nowhere to put any of it -- see the DRAM-exhaustion panics that
@@ -37,10 +37,10 @@
 
 #ifdef OPENDISPLAY_HAS_WIFI
 
-// Reserve mbedTLS's two ~16.7 KB record buffers while the heap is still contiguous, and
+// Reserve mbedTLS's two record buffers while the heap is still contiguous, and
 // route mbedTLS allocations through them. MUST be called early in setup() -- after
-// full_config_init() (it needs securityConfig to know whether TLS is used) and before
-// BleTransport::begin()/initWiFi() take their ~100 KB. No-op when encryption is disabled, and
+// securityBoot() (which decides whether the display is claimed, so whether TLS is used) and before
+// BleTransport::begin()/initWiFi() take their ~100 KB. No-op when encryption or Wi-Fi is off, and
 // idempotent. Without it, ssl_setup() intermittently fails with -0x7f00 even with ~50 KB
 // free, because the two buffers need contiguous internal DRAM.
 void od_tls_reserve_records(void);

@@ -22,18 +22,15 @@
 
 /* ---- time: the 16 MHz system timer, extended past its 268 s wrap ---- */
 
-static uint32_t s_last_tick, s_rem_ticks;
+static uint32_t s_last_tick; /* the timer when the millisecond s_ms began */
 static uint64_t s_ms;
 
 uint64_t od_claim_app_now_ms(void)
 {
-    uint32_t now = clock_time();
-    uint64_t d = (uint32_t)(now - s_last_tick);
+    const uint32_t ms = (clock_time() - s_last_tick) / (1000u * sys_tick_per_us);
 
-    s_last_tick = now;
-    d += s_rem_ticks;
-    s_ms += d / (1000u * sys_tick_per_us);
-    s_rem_ticks = d % (1000u * sys_tick_per_us);
+    s_last_tick += ms * (1000u * sys_tick_per_us);
+    s_ms += ms;
     return s_ms;
 }
 

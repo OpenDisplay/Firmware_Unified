@@ -6,6 +6,8 @@
 
 #include <stdint.h>   // was <Arduino.h>, which this header used for uint8_t alone
 
+#include "light_sleep.h"
+
 // ESP32's BinaryInputs.input_type for resistor-ladder buttons.
 #define BINARY_INPUT_TYPE_ADC_LADDER 3
 
@@ -16,7 +18,7 @@ void processButtonEvents();
  *  OD_LED_FLAG_BUTTON_PRESS and OD_BUZZER_FLAG_BUTTON_PRESS, blocking (~60 ms each). Call after
  *  publishing the press. */
 void buttonPressFeedback(uint8_t button_id);
-/** od_action's LED effect: a single non-blocking flash on the first RGB LED instance. */
+/** od_action's LED effect: a single non-blocking flash on LED instance 0. */
 void ledActionFlash(uint8_t colour, uint8_t brightness);
 /** od_action's LED_STOP effect. */
 void ledActionStop(void);
@@ -37,6 +39,11 @@ static inline bool deepSleepPowerMode(uint8_t power_mode) {
     return power_mode == OD_POWER_MODE_BATTERY || power_mode == OD_POWER_MODE_SOLAR;
 }
 void initButtons();
+#if OD_LIGHT_SLEEP
+bool buttonsNeedPolling(void);     // ADC buttons
+bool powerOffButtonDown(void);     // its hold is timed by polling
+void buttonsArmWake(bool arm);     // let every button end light sleep, then back to edges
+#endif
 od_cmd_result_t handleLedActivate(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len);
 od_cmd_result_t handleLedStop(const od_cmd_ctx_t *ctx, uint8_t* data, uint16_t len);
 void enterDFUMode();

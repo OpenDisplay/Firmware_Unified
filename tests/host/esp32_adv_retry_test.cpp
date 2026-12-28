@@ -134,10 +134,11 @@ int main()
     stops = 0u;
     run(10000u);
     CHECK(reachable() && stops >= 10u && stops <= 12u);
+    CHECK(!od_ble_advertising_active());   // or the loop sleeps past the next try
     refuse_stops = 0u;
     fake_nimble_fields_set = false;
     run(1000u);
-    CHECK(reachable() && fake_nimble_fields_set);
+    CHECK(reachable() && fake_nimble_fields_set && od_ble_advertising_active());
 
     CASE("a refused stop");
     refuse_stops = 1u;

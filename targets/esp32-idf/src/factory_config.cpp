@@ -3,6 +3,7 @@
 #include "od_log.h"
 #include "esp_partition.h"
 #include <string.h>
+#include <new>
 
 static uint16_t toolboxOuterCrc(const uint8_t* data, uint32_t bodyLen) {
     uint16_t crc = 0xFFFF;
@@ -71,21 +72,19 @@ bool tryProvisionFactoryPartition(void) {
     }
 
     bool saved = false;
-    const void* map = nullptr;
-    esp_partition_mmap_handle_t handle = 0;
-    if (esp_partition_mmap(part, 0, sizeof(factory_flash_cfg_t), ESP_PARTITION_MMAP_DATA,
-                           &map, &handle) == ESP_OK) {
-        const factory_flash_cfg_t* fc = static_cast<const factory_flash_cfg_t*>(map);
-        if (!factoryEmbedPresent(fc)) {
-            od_log_error("Factory partition record is not a valid config packet");
-        } else if (saveConfig(const_cast<uint8_t*>(fc->data), fc->len)) {
-            od_log_info("Config imported from the factory partition");
-            saved = true;
-        } else {
-            od_log_error("Factory partition record present but saveConfig failed");
-        }
-        esp_partition_munmap(handle);
+    // Read, not mapped: the cache cannot map flash above 16 MB on the 32 MB boards.
+    factory_flash_cfg_t* fc = new (std::nothrow) factory_flash_cfg_t;
+    if (fc == nullptr || esp_partition_read(part, 0, fc, sizeof(*fc)) != ESP_OK) {
+        od_log_error("Factory partition record could not be read");
+    } else if (!factoryEmbedPresent(fc)) {
+        od_log_error("Factory partition record is not a valid config packet");
+    } else if (saveConfig(fc->data, fc->len)) {
+        od_log_info("Config imported from the factory partition");
+        saved = true;
+    } else {
+        od_log_error("Factory partition record present but saveConfig failed");
     }
+    delete fc;
 
     if (esp_partition_erase_range(part, 0, part->size) != ESP_OK) {
         /* Clearing the magic's bits needs no erase and is enough to retire the record. */

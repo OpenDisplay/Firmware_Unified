@@ -33,6 +33,7 @@
 BleTransport ble;
 struct od_config globalConfig;
 ButtonState buttonStates[MAX_BUTTONS];
+uint8_t buttonPressCounts[MAX_BUTTONS];
 uint8_t dynamicreturndata[11];
 uint8_t activeLedInstance;
 static WakeActions wake;
@@ -317,6 +318,7 @@ static void testStartup()
     boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
     assert(!wake.pending());
     assert(wake.windowPollDelay(975u, 1000u) == 50u);
+    WakeActions::noteInput();
     assert(wake.notePolledActivity(false, true, false));
     assert(!wake.windowReadyForSleep(999u, 1000u, false));
     assert(wake.windowReadyForSleep(1000u, 1000u, false));
@@ -448,7 +450,8 @@ static void testWakeInput()
             break;
         }
         const bool dynamicChanged = std::memcmp(previous, dynamicreturndata, sizeof previous) != 0;
-        assert(dynamicChanged && wake.notePolledActivity(false, dynamicChanged, false));
+        assert(dynamicChanged &&
+               wake.notePolledActivity(false, dynamicChanged, false) == (source != Source::Sensor));
         (void)od_action_service(now);
         assert(wake.windowReadyForSleep(0u, 1000u, false) == (source == Source::Sensor));
         assert(wake.windowReadyForSleep(999u, 1000u, false) == (source == Source::Sensor));
@@ -463,7 +466,7 @@ static void testWakeInput()
     WakeActions::noteInput();
     assert(!wake.notePolledActivity(false, false, false));
     assert(wake.windowReadyForSleep(0u, 1000u, false));
-    assert(wake.notePolledActivity(false, true, false));
+    assert(!wake.notePolledActivity(false, true, false));
     assert(wake.windowReadyForSleep(0u, 1000u, false));
 
     finishWakeDraw();
