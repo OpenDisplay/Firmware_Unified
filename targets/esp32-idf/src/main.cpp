@@ -1003,11 +1003,16 @@ static od_ble_adv_pace_t advPace() {
 static void idleWait(uint32_t ms, uint32_t awakeMs) {
     const uint32_t now = od_hal_uptime_ms();
     // The loop's periodic work: watchdog, battery, MSD. More often right after boot, for the window of
-    // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat.
-    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active() ? 1000u : 20000u;
+    // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat. With
+    // touch too: it is off until a pass finds USB power. And with a card slot: a card counts as out
+    // after two passes.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active()     ? 1000u
+                          : globalConfig.touch_controller_count != 0u || od_sd_esp_detects() ? 5000u
+                                                                                             : 20000u;
     const uint32_t action = od_action_next_delay(now);
     if (ms > pass) ms = pass;
     if (ms > action) ms = action;
+    processTouchInput();   // off before the first sleep: after a deep sleep loop() ends right here
     if (buttonEventPending || !lightSleepWait(ms)) {
         lightSleepEnd();   // for a press right after a wait that ran out
         idleDelay(awakeMs);
@@ -1144,7 +1149,7 @@ void loop() {
     // A new payload takes three steps (stop, program, start), and two more if the radio refuses one.
     // All of them run here: a draw below blocks this task, and the press that asked for it has to be
     // on the air by then.
-    usbPowerPoll();
+    if (!s_claim_reservation) usbPowerPoll();   // the claim's own task may be on the charger's I2C bus
     od_ble_set_adv_pace(advPace());
     for (unsigned step = 0; step < 5u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
     // Claim mode runs none of the device's own content sources (SECURITY_V2 7.4).

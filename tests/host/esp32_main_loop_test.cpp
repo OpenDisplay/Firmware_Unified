@@ -89,6 +89,7 @@ unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
 bool sdTransactionActive;
 bool sdReleaseFailed;
+bool touchServed;
 bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
@@ -219,6 +220,7 @@ void testLowBatterySdFault()
 }
 
 unsigned sdPolls, inventoryPolls, claimFrames, historyTicks;
+bool cardSlot;
 
 void testAdvertiseBeforeDraw()
 {
@@ -364,7 +366,17 @@ void testSleepSwitchedOff()
 #if OD_LIGHT_SLEEP
 bool usbPower, bluetoothHung;
 uint32_t waited;
-unsigned sleepEnds;
+unsigned sleepEnds, usbPolls;
+
+// Touch is switched off by its own service, so that comes before the first light sleep.
+void testTouchAfterDeepSleep()
+{
+    startTimerWake();
+    touchServed = false;
+    waited = 0u;
+    loop();
+    CHECK(advertising_timeout_active && touchServed && waited != 0u);
+}
 
 // On battery, no deep sleep in the config, nobody connected.
 void testLightSleep()
@@ -378,6 +390,23 @@ void testLightSleep()
     loop();
     CHECK(waited == 1000u);
     advertising = true;
+    globalConfig.touch_controller_count = 1u;
+    loop();
+    CHECK(waited == 5000u);
+    globalConfig.touch_controller_count = 0u;
+    cardSlot = true;
+    loop();
+    CHECK(waited == 5000u);
+    cardSlot = false;
+
+    const od_bc_controller claim = {};
+    usbPolls = 0u;
+    od_claim_app_reserve(&claim);
+    loop();
+    CHECK(usbPolls == 0u);
+    od_claim_app_reserve(nullptr);
+    loop();
+    CHECK(usbPolls == 1u);
 
     now += wakeWindowMs;
     loop();
@@ -440,6 +469,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "sleep_switched_off") == 0) testSleepSwitchedOff();
 #if OD_LIGHT_SLEEP
     else if (std::strcmp(argv[1], "light_sleep") == 0) testLightSleep();
+    else if (std::strcmp(argv[1], "touch_after_deep_sleep") == 0) testTouchAfterDeepSleep();
 #endif
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
@@ -597,13 +627,14 @@ bool lightSleepPossible() { return true; }
 bool lightSleepWait(uint32_t maxMs)
 {
     if (usbPower) return false;
+    CHECK(touchServed);
     waited = maxMs;
     now += maxMs;
     return true;
 }
 void lightSleepEnd() { ++sleepEnds; }
 bool lightSleepBluetoothHung() { return bluetoothHung; }
-void usbPowerPoll() {}
+void usbPowerPoll() { ++usbPolls; }
 bool usbPowerPresent() { return usbPower; }
 esp_err_t gpio_hold_dis(gpio_num_t) { std::abort(); }
 esp_err_t gpio_hold_en(gpio_num_t) { std::abort(); }
@@ -681,6 +712,7 @@ extern "C" bool od_slideshow_step(uint8_t) { std::abort(); }
 extern "C" void od_store_display_drop() {}
 void od_store_qualified_esp_wake(bool, bool, uint32_t) {}
 void od_sd_esp_poll(uint32_t) { ++sdPolls; }
+bool od_sd_esp_detects() { return cardSlot; }
 void od_store_qualified_esp_poll(uint32_t) { ++inventoryPolls; }
 bool od_store_qualified_esp_sleep(bool) { return true; }
 bool od_sd_esp_transaction_active() { return sdTransactionActive; }
@@ -698,7 +730,7 @@ void processButtonEvents()
     buttonEventPending = false;
 }
 void initTouchInput() {}
-void processTouchInput() {}
+void processTouchInput() { touchServed = true; }
 void touchPrepareForDeepSleep() {}
 void processLedFlash() {}
 void ledActionStop() {}
