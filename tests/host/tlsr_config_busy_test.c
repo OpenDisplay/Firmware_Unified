@@ -123,8 +123,10 @@ int main(void)
 
     CASE("ENTER_DFU unlocks the updater only where it is locked: the unlock would outlast a claim");
     CHECK(od_cmd_app_enter_dfu(&ctx, empty) == OD_CMD_OK && unlocks == 0u);
+    CHECK(!od_tlsr_ota_app_needs_unlock());
     needs_unlock = true;
     CHECK(od_cmd_app_enter_dfu(&ctx, empty) == OD_CMD_OK && unlocks == 1u);
+    CHECK(od_tlsr_ota_app_needs_unlock());
 
     upload_active = true;
     CASE("active upload refuses single write and clear");

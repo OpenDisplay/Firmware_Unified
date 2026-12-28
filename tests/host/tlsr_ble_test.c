@@ -98,6 +98,7 @@ static void exchange(u16 mtu)
 }
 
 static enum od_tlsr_ota_state ota;
+static unsigned updater_writes;
 
 static od_reply_t connect_peer(void)
 {
@@ -222,7 +223,11 @@ int main(void)
     CHECK(sec2c_auth(&client, &next) == 0 && od_sec2_session_live(&next));
     static struct od_bc_controller claim;
     const unsigned before = resets;
+    rf_packet_att_write_t begin = {.l2capLen = 3 + 5, .opcode = 0x12};
+    att[18].write(&begin);
     od_claim_app_reserve(&claim);
+    att[18].write(&begin);
+    CHECK(updater_writes == 1); /* the updater takes nothing during a claim */
     status = LL_ERR_TX_FIFO_NOT_ENOUGH;
     write_value(query, sizeof query);
     write_value(query, sizeof query);
@@ -278,6 +283,7 @@ void od_tlsr_ota_reset(void) { ota = OD_TLSR_OTA_IDLE; }
 uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_REPLY_MAX])
 {
     (void)p; (void)n; (void)out;
+    ++updater_writes;
     return 0;
 }
 void od_nfc_reset(void) {}

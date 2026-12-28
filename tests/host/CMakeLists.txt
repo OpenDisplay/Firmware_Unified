@@ -2578,11 +2578,14 @@ target_compile_definitions(od_om66_ble_test PRIVATE OD_RXQ_SLOTS=8u)
 target_link_libraries(od_om66_ble_test od_shared)
 add_test(NAME om66_ble COMMAND od_om66_ble_test)
 
-add_executable(od_om66_ota_access_test om66_ota_access_test.c)
+add_executable(od_om66_ota_access_test om66_ota_access_test.c ${OD_OM66_SRC}/od_om66_cmd.c)
 target_include_directories(od_om66_ota_access_test PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_OM66_SRC}/ota ${OD_SHARED_INCLUDE_DIRS})
-target_compile_options(od_om66_ota_access_test PRIVATE
+target_compile_definitions(od_om66_ota_access_test PRIVATE OD_OM66_OTA=1 OD_IDENT_TARGET=0x07u
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+target_compile_options(od_om66_ota_access_test PRIVATE -ffunction-sections -fdata-sections
     -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/omble.h)
+target_link_options(od_om66_ota_access_test PRIVATE -Wl,--gc-sections)
 add_test(NAME om66_ota_access COMMAND od_om66_ota_access_test)
 
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)

@@ -2,7 +2,9 @@
 
 #include "esp_mac.h"
 #include "esp_ota_ops.h"
+#include "od_sec2.h"
 #include "od_smp.h"
+#include "esp_system.h"
 #include "od_health_app.h"
 #include "od_health.h"
 #include "esp_timer.h"
@@ -223,16 +225,25 @@ int esp_ota_set_boot_partition(const esp_partition_t *part)
 {
     if (select_result != ESP_OK) return select_result;
     boot_partition = part;
+    if (part == &entries[0]) run_state = ESP_OTA_IMG_NEW;
     ++selections;
     return ESP_OK;
 }
-int esp_ota_mark_app_valid_cancel_rollback() { ++confirmations; return ESP_OK; }
+static int confirm_result = ESP_OK;
+int esp_ota_mark_app_valid_cancel_rollback()
+{
+    if (confirm_result != ESP_OK) return confirm_result;
+    ++confirmations;
+    run_state = ESP_OTA_IMG_VALID;
+    return ESP_OK;
+}
 static unsigned rollbacks, reboots;
 int esp_ota_mark_app_invalid_rollback() { ++rollbacks; return ESP_OK; }
 void reboot() { ++reboots; }
 extern "C" bool od_claim_mode_before_reboot() { return true; }
-static bool locked;
-bool od_smp_encryption_on() { return locked; }
+static enum od_sec2_state sec_state = OD_SEC2_UNCLAIMED;
+enum od_sec2_state od_sec2_state() { return sec_state; }
+bool od_smp_encryption_on() { return sec_state != OD_SEC2_UNCLAIMED; }
 void od_smp_note_activity() {}
 void od_ble_smp_fast_link(uint16_t) {}
 int od_ble_smp_notify(uint16_t, const uint8_t *data, size_t len)
@@ -243,6 +254,16 @@ int od_ble_smp_notify(uint16_t, const uint8_t *data, size_t len)
 
 extern "C" bool od_claim_app_update_hold(bool acquire);
 
+// The peer left and nobody came back for two minutes.
+static void drop_upload()
+{
+    od_smp_link_lost();
+    now_us += 60000000;
+    od_smp_link_lost(); // a link without an SMP frame
+    now_us += 60000000;
+    timer_callback(nullptr);
+}
+
 /* An image that a peer selected before the claim: the claim keeps the running one, and the peer is
  * refused during the claim and after it. */
 static void test_claim_ends_an_update()
@@ -251,35 +272,85 @@ static void test_claim_ends_an_update()
     const uint8_t begin[] = {2,0,0,18,0,1,0,1, 0xa3,0x63,'o','f','f',0,0x63,'l','e','n',2,
                              0x64,'d','a','t','a',0x41,0xe9};
 
+    const uint32_t otadata = entries[2].address;
+
     for (auto state : {ESP_OTA_IMG_VALID, ESP_OTA_IMG_PENDING_VERIFY}) {
+        sec_state = OD_SEC2_UNCLAIMED;
         run_state = state;
+        boot_partition = &entries[0];
+        selections = 0;
         od_smp_rx(1, select, sizeof select);
-        assert(reply == 0 && boot_partition == &entries[1]);
+        od_smp_rx(1, select, sizeof select);
+        assert(reply == 0 && boot_partition == &entries[1] && selections == 1);
         select_result = ESP_FAIL;
         assert(!od_claim_app_update_hold(true));
         select_result = ESP_OK;
-        confirmations = 0;
-        assert(od_claim_app_update_hold(true) && boot_partition == &entries[0]);
-        assert(confirmations == (state == ESP_OTA_IMG_VALID)); // a trial stays a trial
+        entries[2].address = partition.address; // the store would overwrite the boot selection
+        assert(!od_claim_app_update_hold(true) && boot_partition == &entries[1]);
+        entries[2].address = otadata;
+        begins = 0;
+        od_smp_rx(1, begin, sizeof begin);
+        assert(begins == 1); // the refused claim let go of the updater
+        drop_upload();
+        confirm_result = ESP_FAIL;
+        assert(!od_claim_app_update_hold(true) && boot_partition == &entries[0]);
+        assert(!od_claim_app_update_hold(true)); // still on trial
+        confirm_result = ESP_OK;
+        assert(od_claim_app_update_hold(true) && run_state == ESP_OTA_IMG_VALID);
+        confirmations = selections = 0;
+        assert(od_claim_app_update_hold(true) && !confirmations && !selections);
         od_smp_rx(1, select, sizeof select);
         assert(boot_partition == &entries[0]);
-        locked = true;
+        od_smp_unlock(); // not the owner's
+        sec_state = OD_SEC2_CLAIMED;
         assert(od_claim_app_update_hold(false));
         reply = 0;
         od_smp_rx(1, select, sizeof select);
         assert(reply == 11 && boot_partition == &entries[0]);
-        locked = false;
     }
+
+    // The owner's unlock ends with the ownership.
+    const uint8_t params[] = {0,0,0,1,0,0,0,6, 0xa0};
+    od_smp_unlock();
+    reply = 0;
+    od_smp_rx(1, params, sizeof params);
+    assert(reply != 11);
+    sec_state = OD_SEC2_LOCKED;
+    od_smp_rx(1, params, sizeof params);
+    assert(reply == 11);
+    sec_state = OD_SEC2_UNCLAIMED;
     assert(od_claim_app_update_hold(true) && od_claim_app_update_hold(false));
+    sec_state = OD_SEC2_CLAIMED;
+    reply = 0;
+    od_smp_rx(1, params, sizeof params);
+    assert(reply == 11);
+    sec_state = OD_SEC2_UNCLAIMED;
+
     begins = 0;
     od_smp_rx(1, begin, sizeof begin);
     assert(begins == 1 && !od_claim_app_update_hold(true)); // an upload runs
-    run_state = ESP_OTA_IMG_PENDING_VERIFY;
+
+    drop_upload();
+    assert(od_claim_app_update_hold(true) && od_claim_app_update_hold(false));
+}
+
+// Without a timer the restart comes at once, and a claim waits for it.
+static void test_restart()
+{
+    const uint8_t restart[] = {2,0,0,1,0,0,0,5, 0xa0};
+
+    boot_partition = &entries[0];
+    run_state = ESP_OTA_IMG_VALID;
+    assert(od_claim_app_update_hold(true) && od_claim_app_update_hold(false));
+    timer_result = ESP_FAIL;
+    od_smp_rx(1, restart, sizeof restart);
+    assert(restarts == 1 && !od_claim_app_update_hold(true));
 }
 
 static void check_smp(bool upload, bool confirm)
 {
     boot_partition = &entries[0];
+    run_state = ESP_OTA_IMG_PENDING_VERIFY;
     const uint8_t image[] = {2,0,0,18,0,1,0,1, 0xa3,0x63,'o','f','f',0,0x63,'l','e','n',1,
                              0x64,'d','a','t','a',0x41,0xe9};
     const uint8_t select[48] = {2,0,0,40,0,1,0,0, 0xa1,0x64,'h','a','s','h',0x58,32};
@@ -295,11 +366,13 @@ static void check_smp(bool upload, bool confirm)
 
     od_health_app_boot();
     od_health_app_tick(); // Consume any SMP confirmation.
+    run_state = ESP_OTA_IMG_PENDING_VERIFY;
     od_health_app_boot();
     confirmations = rollbacks = reboots = 0;
     od_health_app_served();
     od_health_app_tick();
     assert(confirmations == confirm);
+    run_state = ESP_OTA_IMG_PENDING_VERIFY;
     od_health_app_boot();
     for (unsigned i = 0; i < OD_HEALTH_DEAD_LINKS; ++i) {
         od_health_app_link_opened();
@@ -533,4 +606,5 @@ int main()
     memset(factory_mac, 0, sizeof factory_mac);
     assert(od_flash_nor_esp_probe(&out) && out.board_mac_len == 0u);
     assert(!iterator.live);
+    test_restart();
 }

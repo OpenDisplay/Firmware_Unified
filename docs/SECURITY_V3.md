@@ -375,16 +375,17 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
     answers `[FF][51][FC]` (CLAIM_FIRST).
   - ENTER_DFU unlocks nothing on an unclaimed device, so nothing outlasts a claim. Only BG22
     needs it there: it starts the AppLoader. The other targets take the upload directly.
-  - Over the LAN ENTER_DFU stays FC. No target takes an update over the network.
+  - Over the LAN ENTER_DFU stays FC. A claimed ESP32 takes it from its owner over TLS, which
+    unlocks SMP on BLE. No target takes the image itself over the network.
   - nRF52840 without MCUboot: FC as well. There ENTER_DFU starts the USB serial bootloader,
     which takes nothing over BLE and, with a USB host attached, waits until a reset.
   - An update and a claim exclude each other. A claim START is refused while an update runs. It
-    drops an image that is uploaded but not installed: ESP32 selects the running image again,
-    MCUboot loses the mark in the second slot, Telink loses the staged image. nordic-zephyr also
-    takes the SMP service out of the GATT table, and refuses a peer that still has its handle.
+    drops an image that is uploaded but not installed: ESP32 selects the running image again
+    and ends its trial, MCUboot loses the mark in the second slot, Telink loses the staged
+    image. nordic-zephyr also takes the SMP service out of the GATT table, and refuses a peer that still has its handle.
   - BG22: the AppLoader has no time limit while nobody connects. A device that was sent there
-    and is left alone advertises as `OTA` until somebody connects and disconnects, or until its
-    battery is pulled.
+    and is left alone advertises as `OTA`, without sleeping, until somebody connects and
+    disconnects, or until its battery is pulled or empty.
 
   A LOCKED device answers FE and is updated after a factory reset, or by wire.
 - **BG22, the health-forced AppLoader entry** (revision 6). The firmware enters the AppLoader
@@ -1029,7 +1030,7 @@ copies and the last K_dev; before the R5 fix, a factory reset left 3 password co
 The scrub (§ 10.4) and the key erase are logical only. So they are followed by a **purge**:
 
 1. SEC_KEY UNCLAIM and factory-reset step R6 set OS2S flag bit 3 **PURGE** in the same write that
-   ends them. On ESP32, UNCLAIM also writes and verifies PURGE before the scrub and key
+   ends them. UNCLAIM also writes and verifies PURGE before the scrub and key
    erase. It keeps the current generation until erase, except at wrap, which prepares zero.
    A failed preparation returns STORAGE_ERROR and leaves the owner in place.
 2. The next boot, in `od_security_boot()` before the radio starts, sees PURGE and calls
@@ -1232,7 +1233,7 @@ Rules:
 - After rotation, a client that held the old key (M) can no longer authenticate.
 - **Re-claim by a new owner:**
   - with the current owner's cooperation, send UNCLAIM, then make a new explicit claim.
-    On ESP32, UNCLAIM verifies PURGE before step (1). Disconnect and let the restart complete
+    UNCLAIM verifies PURGE before step (1). On ESP32, disconnect and let the restart complete
     the purge before selecting the new claim (§ 10.4a).
   - without it: factory reset, provisioning and explicit claim.
 

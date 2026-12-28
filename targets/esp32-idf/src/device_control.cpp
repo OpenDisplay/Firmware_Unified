@@ -820,8 +820,6 @@ void enterDFUMode() {
     // Banner logged by the dispatcher (commandName() in communication.cpp).
 
 
-    // An unclaimed display has SMP open. An unlock would outlast its claim.
-    if (!od_smp_encryption_on()) return;
     od_log_info("ENTER_DFU: unlocking SMP OTA");
     od_smp_unlock();
 }

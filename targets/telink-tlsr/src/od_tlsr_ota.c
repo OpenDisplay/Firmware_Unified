@@ -312,9 +312,10 @@ void od_tlsr_ota_service(uint32_t now_ms)
                 return;
             }
             /* Only now: a staged image that is never installed cannot boot. */
-            (void)od_tlsr_flash_program(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
+            const bool ok = od_tlsr_flash_program(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
+
             od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, out, 1u);
-            if (out[0] != s.flag) {
+            if (!ok || out[0] != s.flag) {
                 fail(OD_TLSR_OTA_E_FLASH);
                 od_tlsr_ota_app_notify(out, reply(out, 0x04u, OD_TLSR_OTA_E_FLASH, 0u));
                 return;

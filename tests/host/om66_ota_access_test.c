@@ -2,6 +2,7 @@
 #include "../../targets/onmicro-om6626/src/ota/service.c"
 
 #include "od_check.h"
+#include "od_cmd_app.h"
 
 #include <string.h>
 
@@ -19,13 +20,23 @@ uint32_t ob_gatts_send_hvx(uint8_t conn, const ob_gatts_hvx_t *hvx)
 }
 enum od_sec2_state od_sec2_state(void) { return state; }
 bool od_sec2_dfu_needs_unlock(void) { return state != OD_SEC2_UNCLAIMED || shut; }
+static bool reply_fails;
+od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *frame, uint16_t len)
+{
+    (void)r; (void)rp; (void)frame; (void)len;
+    return reply_fails ? OD_TXQ_FULL : OD_TXQ_OK;
+}
+od_txq_status_t od_reply_refusal(od_tx_reservation_t *r, const od_reply_t *rp, const uint8_t *frame,
+                                 uint16_t len)
+{
+    return od_reply(r, rp, frame, len);
+}
 bool od_sec2_session_live(const od_reply_t *rp) { (void)rp; return session; }
 void od_sec2_app_claim_mode(struct od_sec2_claim_mode *cm) { memset(cm, 0, sizeof *cm); }
 bool od_claim_mode_before_reboot(void) { return true; }
 void od_hal_reset_reboot(void) { }
 uint32_t od_hal_uptime_ms(void) { return 0; }
 bool od_xfer_active(void) { return false; }
-bool od_om66_config_assembling(void) { return false; }
 bool od_om66_display_idle(void) { return true; }
 bool od_om66_ble_idle(void) { return true; }
 void dfu_expire(void) { }
@@ -69,6 +80,12 @@ int main(void)
     shut = false;
     CHECK(request() == 1 && requests == 1 && om_ota_active());
 
+    CASE("an ENTER_DFU whose answer is lost leaves the running update alone");
+    const od_cmd_ctx_t ctx = {0};
+    reply_fails = true;
+    CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_NACK && om_ota_active());
+    reply_fails = false;
+
     CASE("the tag becomes claimed: the update that runs ends at once");
     state = OD_SEC2_CLAIMED;
     om_ota_loop(0, 1, 0);
@@ -80,5 +97,7 @@ int main(void)
     session = false;
     om_ota_loop(0, 1, 0);
     CHECK(!om_ota_active() && request() == 8);
+    session = reply_fails = true;
+    CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_NACK && request() == 8);
     return OD_CHECK_REPORT("om66_ota_access");
 }

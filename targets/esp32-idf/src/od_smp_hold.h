@@ -20,11 +20,14 @@ typedef struct {
     uint64_t lost_us;   /* when it dropped */
 } od_smp_hold_t;
 
-/* NimBLE host task, at a disconnect. Restarts the hold on every drop. */
-static inline void od_smp_hold_lost(od_smp_hold_t *h, uint64_t now_us)
+/* NimBLE host task, at a disconnect. True when the hold starts. A link that sent no SMP frame leaves
+ * it running, or anyone could keep an upload held for ever. */
+static inline bool od_smp_hold_lost(od_smp_hold_t *h, uint64_t now_us)
 {
+    if (h->detached) return false;
     h->detached = true;
     h->lost_us = now_us;
+    return true;
 }
 
 /* NimBLE host task, at every SMP fragment: some link is sending again. */

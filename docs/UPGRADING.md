@@ -213,8 +213,8 @@ UNTESTED:
 
 - **BLE:** SMP upload of `opendisplay-xiao_nrf52840-ota.bin` (mcumgr / nRF Connect Device
   Manager, or `-dfu.zip`). VERIFIED 2026-11-06 on OD114608, both the update and the rollback
-  of a bad image. If the device runs 3.5.0 or later, claim it first, then update it with Home
-  Assistant or `py-opendisplay`.
+  of a bad image. On 3.5.0 or later, Home Assistant and `py-opendisplay` 8.16.0 only update a
+  claimed device. mcumgr and nRF Connect Device Manager update an unclaimed one as it is.
 - **USB:** step 3 alone (`usb-2-install.zip`). UNTESTED. Whether the config survives is
   **unknown**: the bootloader preserves 40 kB below itself (0xEA000-0xF4000), but settings
   start at 0xE9000. Plan for it to be lost.
@@ -239,8 +239,9 @@ says `project-key`), a 1.1.x unit will refuse the image. It then needs an SWD fl
 
 ### From 3.x
 
-SMP, as above. UNTESTED on this branch. If the device runs 3.5.0 or later, claim it first, then
-update it with Home Assistant or `py-opendisplay`.
+SMP, as above. UNTESTED on this branch. On 3.5.0 or later, Home Assistant and
+`py-opendisplay` 8.16.0 only update a claimed device. mcumgr and nRF Connect Device Manager
+update an unclaimed one as it is.
 
 ## EFR32BG22
 
@@ -263,8 +264,9 @@ UNTESTED end to end from a real 2.3.0 image. What is VERIFIED is narrower:
 
 ### From 3.x
 
-`.gbl` OTA. VERIFIED twice on ODBEEBA6, with the config kept. If the device runs 3.5.0 or later,
-claim it first, then update it with Home Assistant or `py-opendisplay`.
+`.gbl` OTA. VERIFIED twice on ODBEEBA6, with the config kept. On 3.5.0 or
+later, Home Assistant and `py-opendisplay` 8.16.0 only update a claimed device. An unclaimed one
+takes ENTER_DFU and then the `.gbl` from any tool.
 
 ### Virgin part
 

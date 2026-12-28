@@ -224,18 +224,26 @@ static void happy_path(void)
     CHECK(g_installs == 1u && g_install_len == len && g_feeds >= 1u);
     CHECK(memcmp(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len) == 0);
 
-    /* a boot flag that does not take: the running image stays */
-    reset_all();
-    CHECK(begin(len));
-    send_all(len, 240u);
-    CHECK(finish() == OD_TLSR_OTA_OK);
-    fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF] = 0u;
-    op = 0x04u;
-    CHECK(cmd(&op, 1u, out) == 6u && out[1] == 0u);
-    od_tlsr_ota_service(1000u);
-    od_tlsr_ota_service(2500u);
-    CHECK(g_installs == 0u && od_tlsr_ota_state() == OD_TLSR_OTA_FAILED);
-    CHECK(g_note[0] == 0x84u && g_note[1] == OD_TLSR_OTA_E_FLASH);
+    /* the peer leaves before the install: a good boot flag installs all the same. One that does not
+     * take, or that the chip reports as failed, leaves the running image alone. */
+    for (i = 0; i < 3u; ++i) {
+        reset_all();
+        CHECK(begin(len));
+        send_all(len, 240u);
+        CHECK(finish() == OD_TLSR_OTA_OK);
+        if (i == 1u) fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF] = 0u;
+        fake_flash_program_fails = i == 2u;
+        op = 0x04u;
+        CHECK(cmd(&op, 1u, out) == 6u && out[1] == 0u);
+        od_tlsr_ota_service(1000u);
+        od_tlsr_ota_link_closed();
+        CHECK(od_tlsr_ota_state() == OD_TLSR_OTA_INSTALLING);
+        od_tlsr_ota_service(2500u);
+        CHECK(g_installs == (i == 0u));
+        if (i == 0u) continue;
+        CHECK(od_tlsr_ota_state() == OD_TLSR_OTA_FAILED);
+        CHECK(g_note[0] == 0x84u && g_note[1] == OD_TLSR_OTA_E_FLASH);
+    }
 }
 
 static void failures(void)

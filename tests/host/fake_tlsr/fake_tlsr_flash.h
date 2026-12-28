@@ -16,6 +16,8 @@ void fake_flash_cut_after(long n, jmp_buf *where);
 void fake_flash_no_cut(void);
 /* od_tlsr_flash_supply_ok() answers !fake_flash_supply_low; fake_flash_reset() clears it. */
 extern bool fake_flash_supply_low;
+/* A program lands and reports failure, as when the chip stays busy. fake_flash_reset() clears it. */
+extern bool fake_flash_program_fails;
 /* Nonzero: a cut erase ORs this into the sector instead of erasing half; reset clears it. */
 extern uint8_t fake_flash_erase_cut_fill;
 

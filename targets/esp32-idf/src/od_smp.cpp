@@ -7,6 +7,7 @@
 #include "od_claim_mode.h"
 #include "od_claim_app.h"
 #include "od_smp.h"
+#include "od_sec2.h"
 #include "od_smp_hold.h"
 #include "od_health_app.h"
 
@@ -339,13 +340,14 @@ static void restart_cb(void *arg)
 
 static void schedule_restart(void)
 {
+    if (s_restarting) return;
     s_restarting = true;
     (void)od_claim_mode_before_reboot();   /* on the caller's task, not the timer's */
-    static esp_timer_handle_t timer;
+    esp_timer_handle_t timer;
     const esp_timer_create_args_t args = { .callback = restart_cb, .name = "od_smp_rst" };
 
-    if (timer != NULL || esp_timer_create(&args, &timer) == ESP_OK) {
-        (void)esp_timer_start_once(timer, 300000u);
+    if (esp_timer_create(&args, &timer) != ESP_OK || esp_timer_start_once(timer, 300000u) != ESP_OK) {
+        esp_restart();
     }
 }
 
@@ -435,7 +437,8 @@ static void handle_state_write(const uint8_t *hdr, const req_t *r)
 
     if (r->has_hash && r->hash_n == 32u && slot_hash(other, hash) &&
         memcmp(hash, r->hash, 32u) == 0) {
-        if (esp_ota_set_boot_partition(other) != ESP_OK) {
+        /* Selecting it twice would overwrite the entry of the running image, the way back. */
+        if (esp_ota_get_boot_partition() != other && esp_ota_set_boot_partition(other) != ESP_OK) {
             reply_rc(hdr, SMP_OP_WRITE, RC_CORRUPT);
             return;
         }
@@ -466,7 +469,7 @@ static void handle_frame(void)
         return;
     }
     od_smp_note_activity();
-    if (od_smp_encryption_on() && !s_unlocked) {
+    if (od_smp_encryption_on() && !(s_unlocked && od_sec2_state() == OD_SEC2_CLAIMED)) {
         reply_rc(hdr, op, RC_DENIED);
         return;
     }
@@ -544,18 +547,21 @@ static void smp_task(void *arg)
     }
 }
 
-/* The image selected for the next boot is not the new owner's: the running one stays. */
+/* The image selected for the next boot is not the new owner's: the running one stays, for good. While
+ * it is on trial, a restart would go back to the other one. */
 static bool deselect_update(void)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t st = ESP_OTA_IMG_VALID;
 
-    if (esp_ota_get_boot_partition() == run) return true;
-    (void)esp_ota_get_state_partition(run, &st);
-    if (!od_partition_esp_otadata_writable() || esp_ota_set_boot_partition(run) != ESP_OK) return false;
-    /* Selecting it made it an image on trial again. */
-    return st == ESP_OTA_IMG_NEW || st == ESP_OTA_IMG_PENDING_VERIFY ||
-           esp_ota_mark_app_valid_cancel_rollback() == ESP_OK;
+    if (esp_ota_get_boot_partition() != run) {
+        /* This puts it on trial. If the confirmation fails, the next claim tries it again below. */
+        if (!od_partition_esp_otadata_writable() || esp_ota_set_boot_partition(run) != ESP_OK) return false;
+    } else if (esp_ota_get_state_partition(run, &st) != ESP_OK ||
+               (st != ESP_OTA_IMG_NEW && st != ESP_OTA_IMG_PENDING_VERIFY)) {
+        return true;
+    }
+    return od_smp_confirm_running();
 }
 
 extern "C" bool od_claim_app_update_hold(bool acquire)
@@ -564,9 +570,12 @@ extern "C" bool od_claim_app_update_hold(bool acquire)
     const bool available = !acquire || (!s_receiving && !s_busy && !s_rx_len && !s_ota_active && !s_restarting);
     if (available) s_claim_hold = acquire;
     portEXIT_CRITICAL(&s_hold_mux);
-    if (acquire && available && !deselect_update()) {
-        s_claim_hold = false;
-        return false;
+    if (acquire && available) {
+        s_unlocked = false;   /* a former owner's */
+        if (!deselect_update()) {
+            s_claim_hold = false;
+            return false;
+        }
     }
     return available;
 }
@@ -642,8 +651,9 @@ void od_smp_link_lost(void)
         s_rx_len = 0u;
     }
     portENTER_CRITICAL(&s_hold_mux);
-    od_smp_hold_lost(&s_hold, (uint64_t)esp_timer_get_time());
+    const bool starts = od_smp_hold_lost(&s_hold, (uint64_t)esp_timer_get_time());
     portEXIT_CRITICAL(&s_hold_mux);
+    if (!starts) return;
     if (s_hold_timer != NULL || esp_timer_create(&args, &s_hold_timer) == ESP_OK) {
         (void)esp_timer_stop(s_hold_timer);
         (void)esp_timer_start_once(s_hold_timer, OD_SMP_HOLD_US);
@@ -662,7 +672,8 @@ bool od_smp_upload_held(void)
 
 void od_smp_unlock(void)
 {
-    s_unlocked = true;
+    /* An unclaimed display has SMP open. An unlock would outlast its claim. */
+    s_unlocked = od_sec2_state() == OD_SEC2_CLAIMED;
 }
 
 bool od_smp_confirm_running(void)

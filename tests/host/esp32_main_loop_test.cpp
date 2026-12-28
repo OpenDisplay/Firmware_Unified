@@ -331,7 +331,9 @@ void testReleaseRestart()
     loop();
     CHECK(!restarts);
     epdRefreshInProgress = false;
+    CHECK(!od_claim_app_teardown_pending());
     uploadHeld = true;
+    CHECK(od_claim_app_teardown_pending());   // SEC_STATUS says busy, as a claim would
     loop();
     CHECK(!restarts);
     uploadHeld = false;
