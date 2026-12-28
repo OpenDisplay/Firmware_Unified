@@ -2399,7 +2399,7 @@ add_executable(od_update_window_bg22_test update_window_test.c od_log_test_stub.
 target_link_libraries(od_update_window_bg22_test od_session_fake_silabs)
 add_test(NAME update_window_bg22 COMMAND od_update_window_bg22_test)
 add_executable(od_update_window_tlsr_test update_window_test.c od_log_test_stub.c
-    nvs_empty_test_stub.c fake_tlsr/fake_tlsr_flash.c
+    nvs_empty_test_stub.c od_xfer_app_test_stub.c fake_tlsr/fake_tlsr_flash.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c ${OD_TLSR_SRC}/od_tlsr_ota.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_gate.c ../../shared/core/od_sec2.c
     ../../shared/core/od_sec2_hooks.c)

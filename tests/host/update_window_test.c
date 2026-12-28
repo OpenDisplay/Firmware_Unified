@@ -56,10 +56,11 @@ const struct SecurityConfig *od_sec2_app_security(void) { return NULL; }
 
 #if OD_TEST_TLSR
 #include "od_cmd_app.h"
+#include "od_cmd_test_ctx.h"
 #include "od_tlsr_ota.h"
 static void enter_dfu(od_tx_reservation_t *r)
 {
-    const od_cmd_ctx_t ctx = { .rp = BLE, .r = r };
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(BLE, r, 0u, false);
     CHECK(od_cmd_app_enter_dfu(&ctx, od_span_none()) == OD_CMD_OK);
 }
 #endif
