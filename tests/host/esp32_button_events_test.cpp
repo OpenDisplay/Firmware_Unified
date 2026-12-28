@@ -39,7 +39,7 @@ static void *isrArg[8];
 static bool irqOn[8];
 static uint8_t pressedAtEnable;   // the pin that goes down as soon as its interrupt is on again
 static void (*afterRead)(), (*everyMs)();   // what happens right after the next read of a pin, and in a wait
-static bool claimReserved;
+static bool claimReserved, latch, switchedOff;
 static std::vector<uint16_t> actions;
 
 uint32_t od_hal_uptime_ms() { return now; }
@@ -79,10 +79,10 @@ int od_hal_adc_read(uint8_t) { return 0; }
 
 bool touch_input_gpio_is_touch_int(uint8_t) { return false; }
 void powerButtonPoll() {}
-bool powerLatchDffConfigured() { return false; }
+bool powerLatchDffConfigured() { return latch; }
 bool powerLatchMosfetConfigured() { return false; }
 bool powerLatchClaimReserved() { return claimReserved; }
-void powerLatchTriggerOff() {}
+void powerLatchTriggerOff() { switchedOff = true; }
 bool od_sd_esp_quiesce() { return true; }
 void passiveBuzzerPowerOffAlert() {}
 void passiveBuzzerButtonPressAlert() {}
@@ -370,8 +370,37 @@ static void test_buttons_after_light_sleep()
     }
 }
 
+// The loop times the hold, so it may not sleep before the button is up again.
+static void test_a_held_power_button_keeps_the_loop_awake()
+{
+    boot();
+    ButtonState &button = buttonStates[0];
+    button.power_off = true;
+    button.power_off_hold_ms = 3000u;
+    assert(!powerOffButtonDown());
+    press(A);
+    assert(!powerOffButtonDown());    // without a latch it switches nothing off
+    latch = true;
+    assert(powerOffButtonDown());
+    release(A);
+    assert(!powerOffButtonDown());
+    press(B);
+    assert(!powerOffButtonDown());
+    release(B);
+
+    processButtonEvents();
+    press(A);
+    for (const uint32_t start = now; powerOffButtonDown() && now - start < 2900u; now += 5u) processButtonEvents();
+    assert(!switchedOff);
+    for (unsigned i = 0; i < 40u; ++i, now += 5u) processButtonEvents();
+    assert(switchedOff);
+    release(A);
+    latch = false;
+}
+
 int main()
 {
+    test_a_held_power_button_keeps_the_loop_awake();
     test_buttons_after_light_sleep();
     test_one_press_acts_once();
     test_a_bouncing_contact_acts_once();

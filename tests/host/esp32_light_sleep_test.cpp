@@ -18,7 +18,7 @@
 struct od_config globalConfig;
 bool wifiInitialized;
 
-static bool cardInUse, usbPower, adcButtons, mosfetLatch, dffLatch, panelPowered, claimScreen, fastAdverts;
+static bool cardInUse, usbPower, adcButtons, mosfetLatch, powerOffButton, panelPowered, claimScreen, fastAdverts;
 
 bool od_sd_esp_idle() { return !cardInUse; }
 #if !CONFIG_ESP_CONSOLE_USB_CDC
@@ -29,8 +29,8 @@ bool usbPowerPresent(void) { return usbPower; }
 void usbPowerArmWake(bool) {}
 bool buttonsNeedPolling(void) { return adcButtons; }
 void buttonsArmWake(bool) {}
+bool powerOffButtonDown(void) { return powerOffButton; }
 bool powerLatchMosfetConfigured(void) { return mosfetLatch; }
-bool powerLatchDffConfigured(void) { return dffLatch; }
 bool epdSessionIsWarm(void) { return panelPowered; }
 bool od_claim_app_hold_blank(void) { return claimScreen; }
 bool od_ble_advertising_fast(void) { return fastAdverts; }
@@ -63,8 +63,8 @@ int main()
     lightSleepBtResets(false);
     assert(sleeps());
 
-    for (bool *awake : {&cardInUse, &usbPower, &wifiInitialized, &adcButtons, &mosfetLatch, &dffLatch, &panelPowered,
-                        &claimScreen, &fastAdverts}) {
+    for (bool *awake : {&cardInUse, &usbPower, &wifiInitialized, &adcButtons, &mosfetLatch, &powerOffButton,
+                        &panelPowered, &claimScreen, &fastAdverts}) {
         *awake = true;
         assert(!sleeps());
         *awake = false;
