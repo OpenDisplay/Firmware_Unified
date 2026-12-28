@@ -104,6 +104,10 @@ int main()
     usbPowerPoll();
     assert(!usbPowerKnown() && !usbPowerPresent());
 
+    globalConfig.power_option.power_mode = OD_POWER_MODE_SOLAR;
+    poll(1);
+    assert(usbPowerKnown() && usbPowerPresent());
+
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.sensors[1].i2c_addr_7bit = 0x6A;
     poll(3);

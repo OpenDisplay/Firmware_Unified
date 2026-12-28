@@ -33,6 +33,11 @@ static inline uint8_t fourthLedPin(const struct LedConfig *led) {
     return led->led_4 == 0 && led->led_type != OD_LED_TYPE_FOUR_SEPARATE ? 0xFF : led->led_4;
 }
 void processLedFlash();
+/** Deep sleep is for a display that lives on its own charge: a battery, or one that a solar cell
+ *  fills. */
+static inline bool deepSleepPowerMode(uint8_t power_mode) {
+    return power_mode == OD_POWER_MODE_BATTERY || power_mode == OD_POWER_MODE_SOLAR;
+}
 void initButtons();
 #if OD_LIGHT_SLEEP
 bool buttonsNeedPolling(void);     // ADC buttons
