@@ -56,6 +56,7 @@ _attribute_ram_code_ int main(void)
     int retention_wake;
 
     blc_pm_select_internal_32k_crystal();
+    od_tlsr_boot_slot();
     cpu_wakeup_init();
     retention_wake = pm_is_MCU_deepRetentionWakeup();
     rf_drv_ble_init();

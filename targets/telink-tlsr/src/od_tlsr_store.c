@@ -66,24 +66,37 @@ static int payload_valid(uint32_t base, const uint8_t *hdr, uint32_t len)
     return crc == rd32(hdr + 12);
 }
 
+/* Another firmware's bytes, not a damaged record of ours: neither what a cut program of the magic
+ * leaves nor within four wrong bits of it. */
+static bool foreign(uint32_t magic)
+{
+    uint32_t wrong = magic ^ STORE_MAGIC;
+
+    for (unsigned i = 0; i < 4u; ++i) wrong &= wrong - 1u;
+    return wrong != 0u && (magic & STORE_MAGIC) != STORE_MAGIC;
+}
+
 /* Only erased magic proves nonpublication; any other bank that is not a valid record is
  * what a cut erase or a cut magic program left. An erase only ever runs on the bank that is
  * not newest, so its leftovers are ignored and the next write reuses that bank. A magic
  * program starts only once the rest of the record verified, so a partial magic over an
  * intact record of the next seq is finished, and reads the same on every later boot. A full
  * magic whose seq could still read as the next one (historic writers programmed the whole
- * header together, or the newest record is damaged) blocks the store. */
+ * header together, or the newest record is damaged) blocks the store. So do two banks that hold
+ * no valid record, unless none of them is ours: then the store is empty. */
 static bool scan(struct od_tlsr_store *s)
 {
     uint8_t hdr[OD_TLSR_STORE_HDR];
     uint32_t tmagic = 0, tseq = 0;
     int torn, tok = 0;
+    unsigned bad, ours;
     bool finished = false;
 
 again:
     s->valid = false;
     s->cur = -1;
     torn = -1;
+    bad = ours = 0;
     if (s_blocked) return false;
     for (int i = 0; i < 2; ++i) {
         uint32_t base = s->bank[i];
@@ -93,7 +106,12 @@ again:
         int ok = len > s->bank_size - sizeof hdr ? 0 : payload_valid(base, hdr, len);
         if (ok < 0) return false;
         if (magic != STORE_MAGIC || !seq || seq == UINT32_MAX || !ok) {
-            if (torn >= 0) return false;
+            ++bad;
+            if (ok || !foreign(magic)) {
+                if (ours++) return false;
+            } else if (torn >= 0) {
+                continue;
+            }
             torn = i;
             tmagic = magic;
             tseq = seq;
@@ -117,7 +135,7 @@ again:
             finished = true;
             goto again;
         }
-        if (tmagic == STORE_MAGIC && (tseq & next) == next) {
+        if (bad == 2u ? ours != 0u : tmagic == STORE_MAGIC && (tseq & next) == next) {
             return false;
         }
     }
