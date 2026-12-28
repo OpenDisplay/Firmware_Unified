@@ -587,6 +587,7 @@ static void test_transport_pressure_policy(void)
 
     CASE("a 2048-byte read emits exactly 22 ordered chunks through the two-slot arena");
     setup();
+    exchange_mtu(7u, 247u);
     memset(blob, 0x6du, sizeof blob);
     rp.origin = OD_ORIGIN_BLE;
     rp.tag = opendisplay_pipe_connection_tag();
@@ -752,7 +753,7 @@ static void test_read_ident(void)
     f = fake_silabs_sent[0].data;
     CHECK(fake_silabs_sent[0].len == 16u);
     CHECK(f[0] == RESP_ACK && f[1] == RESP_READ_IDENT);
-    CHECK(f[2] == 10u && f[3] == OD_IDENT_TARGET_SILABS);
+    CHECK(f[2] == 11u && f[3] == OD_IDENT_TARGET_SILABS);
     CHECK(f[4] == 0u);
     /* config-driven firmware; no display, so nothing to migrate; SEC_V2 (unclaimed, normal mode) */
     CHECK(f[5] == (0x01u | OD_IDENT_FLAG_SEC_V2));

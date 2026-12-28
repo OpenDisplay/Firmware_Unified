@@ -117,6 +117,19 @@ reports:
       fast: inverted frame clean, 3.7 s. partial (host PartialState): counter 01-05, 2.5 s per
       update. gray4 with the planes swapped against bb_epaper's lookup: four monotonic levels,
       i1Pro L* 19.9 / 33.0 / 62.9 / 70.4 (tile drift 5.9 % Y).
+  - panel: "0x0002"
+    target_class: default
+    framed_sha256: bbd0713670d4db640a7852af6114a53a6e46f65582ade809f19be368a2bbe0c4
+    modes: [full, partial]
+    board: Seeed EE05 (ESP32-S3)
+    firmware: 7c81c659
+    date: 2026-12-28
+    reporter: jonasniesner
+    source: https://github.com/OpenDisplay/Firmware_Unified/pull/553
+    note: >-
+      Bare 4.2in 400x300 panel, room temperature (not measured). full: 1.87 s, deep black, clean
+      white, 8 pixel text legible. partial: ten counter updates, 0.79 to 0.81 s each, no traces
+      afterwards. No visible difference to the data without 18 80. fast and gray4 not tried.
   - panel: "0x0017"
     target_class: default
     framed_sha256: ec72d3a74aca5235bb39bc6c6d5abcf92331d59e97a3691a0ea286c6035dc829
@@ -248,3 +261,44 @@ reports:
       HALVES with these drive packets. Boot screen on both halves; full: six K/W/Y/R/B/G bands
       across the seam drawn by upload_image, the host packing the layout; colours and halves
       right. 29.3 s.
+  - panel: "0x0050"
+    target_class: bg22
+    framed_sha256: 767eecec062a81035383f4ed6e8dd8ad6f27c6a6b72413af7b9972c92752e773
+    modes: [full]
+    board: SOLUM EL029F6B4A (EFR32BG22C222F352) on m3-core-silabs, ODDB6638
+    firmware: 3.4.0 (72568c5)
+    date: 2026-12-20
+    reporter: techniker
+    source: SOLUM EL029F5C4C PR (this entry)
+    note: >-
+      User data ctrltype 0x20, colortype 3, 384x168. Config m3-core-silabs +
+      solum-el029f5c4c-bwry-168x384 + battery-prim-2p written over BLE; its 0xB1/0xAE equal these
+      bytes. full: TOP bar, L/R markers, K/R/Y/W bands, text and a red triangle drawn by
+      upload_image (no dither); upright, not mirrored, colours right, no ghosting, BUSY released.
+  - panel: "0x0045"
+    target_class: default
+    framed_sha256: 60403865c8f263c074ab833d1a8cfbd8cea6cc371de5b3d97de4e74af5be008d
+    modes: [full, partial, gray4]
+    board: Seeed reTerminal Sticky (ESP32-S3), SSD1677 panel, OD6C79FC
+    firmware: 3.0.0 (3ad84cc3)
+    date: 2026-12-27
+    reporter: jonasniesner
+    source: 3.97in mono first line and greys PR (this entry)
+    note: >-
+      Settings of the reterminal-sticky preset. full: one-pixel frame on all four edges, text
+      right. partial: a block removed without a trace. gray4: four bars black, dark grey, light
+      grey, white in this order.
+  - panel: "0x003B"
+    target_class: default
+    framed_sha256: 91cfc5de37e3242c1caff3c895108ebe4b15d7b58f8440af11df92b07a1cb238
+    modes: [full, partial]
+    board: Seeed EE05 (ESP32-S3)
+    firmware: 3.0.0 (7c81c659)
+    date: 2026-12-28
+    reporter: jonasniesner
+    source: https://github.com/OpenDisplay/Firmware_Unified/pull/555
+    note: >-
+      Bare 7.5in BW 800x480, ribbon FPC-8612, settings of ee05 + ep75-800x480, room temperature.
+      full: test picture clean on the photo; 4.8 to 6.7 s, differs from picture to
+      picture. partial: a counter, eleven updates in a row, 0.85 to 0.87 s each; white stays
+      clean, no traces, black deep. fast and gray4 not tried, nor newer lots, cold or heat.

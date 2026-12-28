@@ -9,6 +9,7 @@
 #include "esp_heap_caps.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "light_sleep.h"
 #include "link_owner.h"
 #include "od_action.h"
 #include "od_action_app.h"
@@ -37,7 +38,10 @@
 #include "rtc_pcf8563.h"
 #include "session_guard.h"
 #include "touch_input.h"
+#include "usb_power.h"
+#include "wake_action.h"
 #include "wake_button.h"
+#include "wifi_service.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +53,7 @@ extern bool woke_from_deep_sleep;
 extern bool advertising_timeout_active;
 extern volatile bool buttonEventPending;
 extern struct od_config globalConfig;
+extern uint8_t dynamicreturndata[11];
 
 namespace {
 
@@ -84,12 +89,20 @@ unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
 bool sdTransactionActive;
 bool sdReleaseFailed;
+bool touchServed;
 bool failSdAfterLowBatteryDraw;
 unsigned sdQuiesceAttempts;
 unsigned advertisingStops;
 unsigned advertisingSteps;  // stack calls a new payload still needs
+bool advertising = true;
 unsigned sessionAborts;
 bool bootScreenSkipped;
+bool claimDecided;
+unsigned tlsReservations;
+od_ble_adv_pace_t pace;
+bool restartDue, uploadHeld;
+bool bootCountDisarmed;
+unsigned restarts;
 
 struct DeepSleep {};
 
@@ -206,7 +219,8 @@ void testLowBatterySdFault()
     CHECK(lowBatteryScreens == 1u && sdQuiesceAttempts == 4u);
 }
 
-unsigned sdPolls, inventoryPolls, claimFrames;
+unsigned sdPolls, inventoryPolls, claimFrames, historyTicks;
+bool cardSlot;
 
 void testAdvertiseBeforeDraw()
 {
@@ -231,7 +245,9 @@ void testClaimDeadline()
     sdPolls = inventoryPolls = 0;
     od_claim_app_reserve(&claim);
 
+    historyTicks = 0;
     loop();
+    CHECK(historyTicks == 1);
     CHECK(!sdPolls && !inventoryPolls);
     od_claim_app_reserve(nullptr);
     loop();
@@ -301,6 +317,29 @@ void testClaimIdle()
     CHECK(linkIsOwner(client) && !connectEvent);
 }
 
+void testReleaseRestart()
+{
+    startTimerWake();
+    admitClient();
+    loop();
+    restartDue = true;
+    loop();
+    CHECK(!restarts);   // the reply to UNCLAIM may still be on its way
+    linkRelease(client);
+    client = {};
+    epdRefreshInProgress = true;
+    loop();
+    CHECK(!restarts);
+    epdRefreshInProgress = false;
+    uploadHeld = true;
+    loop();
+    CHECK(!restarts);
+    uploadHeld = false;
+    loop();
+    CHECK(restarts == 1u);
+    CHECK(!linkClaim({OWNER_BLE, 7u, linkNextEpoch()}));   // a host that connects just now would be cut off
+}
+
 void testHostAdmission(Admission timing, unsigned expectedRefreshes)
 {
     startTimerWake();
@@ -314,6 +353,102 @@ void testHostAdmission(Admission timing, unsigned expectedRefreshes)
     CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
 }
 
+// Deep sleep switched off in the config: no request brings it, not even one with a length of its own.
+void testSleepSwitchedOff()
+{
+    setup();
+    globalConfig.power_option.deep_sleep_time_seconds = 0u;
+    enterDeepSleep(true, 0u);
+    enterDeepSleep(true, 90u);
+    CHECK(wakeTimerUs == 0u);
+}
+
+#if OD_LIGHT_SLEEP
+bool usbPower, bluetoothHung;
+uint32_t waited;
+unsigned sleepEnds, usbPolls;
+
+// Touch is switched off by its own service, so that comes before the first light sleep.
+void testTouchAfterDeepSleep()
+{
+    startTimerWake();
+    touchServed = false;
+    waited = 0u;
+    loop();
+    CHECK(advertising_timeout_active && touchServed && waited != 0u);
+}
+
+// On battery, no deep sleep in the config, nobody connected.
+void testLightSleep()
+{
+    setup();
+    globalConfig.power_option.deep_sleep_time_seconds = 0u;
+    woke_from_deep_sleep = advertising_timeout_active = false;
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL && waited == 20000u);
+    advertising = false;      // the radio refused the start
+    loop();
+    CHECK(waited == 1000u);
+    advertising = true;
+    globalConfig.touch_controller_count = 1u;
+    loop();
+    CHECK(waited == 5000u);
+    globalConfig.touch_controller_count = 0u;
+    cardSlot = true;
+    loop();
+    CHECK(waited == 5000u);
+    cardSlot = false;
+
+    const od_bc_controller claim = {};
+    usbPolls = 0u;
+    od_claim_app_reserve(&claim);
+    loop();
+    CHECK(usbPolls == 0u);
+    od_claim_app_reserve(nullptr);
+    loop();
+    CHECK(usbPolls == 1u);
+
+    now += wakeWindowMs;
+    loop();
+    CHECK(pace == OD_BLE_ADV_SLOW);
+
+    loop();                   // the WAKE refresh of that pass counts as activity
+    now += wakeWindowMs;
+    ++dynamicreturndata[7];   // a sensor
+    loop();
+    loop();
+    CHECK(pace == OD_BLE_ADV_SLOW);
+    ++dynamicreturndata[0];   // a button
+    WakeActions::noteInput();
+    loop();
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL);
+
+    waited = sleepEnds = pressesServed = 0u;
+    buttonEventPending = true;   // right after a wait that ran out
+    loop();
+    CHECK(sleepEnds != 0u && waited == 0u && pressesServed == 1u);
+
+    usbPower = true;
+    waited = 0u;
+    loop();
+    CHECK(pace == OD_BLE_ADV_USB && waited == 0u);
+    usbPower = false;
+
+    sleepEnds = 0u;
+    admitClient();
+    loop();
+    CHECK(linkIsOwner(client) && sleepEnds != 0u && waited == 0u);
+    loop();
+    CHECK(pace == OD_BLE_ADV_NORMAL);
+    linkRelease(client);
+    client = {};
+
+    bluetoothHung = true;
+    expectSleep(1u);
+}
+#endif
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -326,17 +461,27 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "claim_deadline") == 0) testClaimDeadline();
     else if (std::strcmp(argv[1], "advertise_before_draw") == 0) testAdvertiseBeforeDraw();
     else if (std::strcmp(argv[1], "claim_idle") == 0) testClaimIdle();
+    else if (std::strcmp(argv[1], "release_restart") == 0) testReleaseRestart();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
+    else if (std::strcmp(argv[1], "sleep_switched_off") == 0) testSleepSwitchedOff();
+#if OD_LIGHT_SLEEP
+    else if (std::strcmp(argv[1], "light_sleep") == 0) testLightSleep();
+    else if (std::strcmp(argv[1], "touch_after_deep_sleep") == 0) testTouchAfterDeepSleep();
+#endif
     else return 1;
     return OD_CHECK_REPORT("esp32_main_loop");
 }
 
 // BLE callbacks publish the owner and link event at the selected point in the pass.
 BleTransport ble;
-bool BleTransport::begin(const char *) { return true; }
+bool BleTransport::begin(const char *)
+{
+    CHECK(tlsReservations == 1u);
+    return true;
+}
 bool BleTransport::isReady() const { return true; }
 bool BleTransport::restartsAdvertisingOnDisconnect() const { return false; }
 uint8_t BleTransport::connectedCount() const { return client.who == OWNER_BLE; }
@@ -477,6 +622,26 @@ void abortToKnownState(const char *, bool dropLink, LinkId owner)
     ++sessionAborts;
 }
 
+#if OD_LIGHT_SLEEP
+bool lightSleepPossible() { return true; }
+bool lightSleepWait(uint32_t maxMs)
+{
+    if (usbPower) return false;
+    CHECK(touchServed);
+    waited = maxMs;
+    now += maxMs;
+    return true;
+}
+void lightSleepEnd() { ++sleepEnds; }
+bool lightSleepBluetoothHung() { return bluetoothHung; }
+void usbPowerPoll() { ++usbPolls; }
+bool usbPowerPresent() { return usbPower; }
+esp_err_t gpio_hold_dis(gpio_num_t) { std::abort(); }
+esp_err_t gpio_hold_en(gpio_num_t) { std::abort(); }
+void gpio_deep_sleep_hold_en() { std::abort(); }
+void od_hal_gpio_config_output(uint8_t, bool) { std::abort(); }
+#endif
+
 // Services outside the wake path are inert for this fixture.
 void od_log_flush() {}
 uint8_t getFirmwareMajor() { return 0u; }
@@ -487,8 +652,15 @@ void od_watchdog_app_boot() {}
 void od_watchdog_app_arm() {}
 void od_watchdog_app_service() {}
 bool od_claim_mode_active() { return false; }
-void od_claim_mode_tick() {}
+void od_claim_mode_tick() { ++historyTicks; }
 bool od_claim_mode_before_sleep() { return true; }
+bool od_claim_mode_before_reboot() { return bootCountDisarmed = true; }
+bool od_sec2_restart_due() { return restartDue; }
+void reboot()
+{
+    CHECK(bootCountDisarmed);
+    ++restarts;
+}
 bool od_claim_mode_defer_boot_screen() { std::abort(); }
 void od_health_app_boot() {}
 bool od_health_app_before_sleep() { return true; }
@@ -504,7 +676,22 @@ void powerLatchReleaseForRtcSleep() { std::abort(); }
 void sleepHoldForSleep() {}
 void od_hal_gpio_write(uint8_t, bool) { std::abort(); }
 void initio() {}
-void securityBoot() {}
+void securityBoot() { claimDecided = true; }
+// Only a claimed display needs the TLS buffers, and only before the radio starts is there room for them.
+void od_tls_reserve_records()
+{
+    CHECK(claimDecided);
+    ++tlsReservations;
+}
+void odLanReserveRxBuffer() { CHECK(tlsReservations == 1u); }
+void initWiFi(bool) { CHECK(tlsReservations == 1u); }
+void handleWiFiServer() {}
+void disconnectWiFiServer() { std::abort(); }
+void restartWiFiLanAfterReconnect() { std::abort(); }
+void wifiLanReapClosedSession() {}
+bool wifiLanClientConnected() { return false; }
+bool wifiLinkIsUp() { return false; }
+void wifiLocalIpStr(char *, size_t) { std::abort(); }
 void serviceSecurityPolicyReload() {}
 void initDisplay() { std::abort(); }
 void displaySkipBootOnWake() { bootScreenSkipped = true; }
@@ -525,6 +712,7 @@ extern "C" bool od_slideshow_step(uint8_t) { std::abort(); }
 extern "C" void od_store_display_drop() {}
 void od_store_qualified_esp_wake(bool, bool, uint32_t) {}
 void od_sd_esp_poll(uint32_t) { ++sdPolls; }
+bool od_sd_esp_detects() { return cardSlot; }
 void od_store_qualified_esp_poll(uint32_t) { ++inventoryPolls; }
 bool od_store_qualified_esp_sleep(bool) { return true; }
 bool od_sd_esp_transaction_active() { return sdTransactionActive; }
@@ -542,20 +730,22 @@ void processButtonEvents()
     buttonEventPending = false;
 }
 void initTouchInput() {}
-void processTouchInput() {}
+void processTouchInput() { touchServed = true; }
 void touchPrepareForDeepSleep() {}
 void processLedFlash() {}
 void ledActionStop() {}
 void buzzerService() {}
 void buzzerStopPlayback() {}
-bool od_smp_upload_held() { return false; }
+bool od_smp_upload_held() { return uploadHeld; }
 bool od_ble_service_advertising(bool allowed)
 {
-    CHECK(allowed);
+    CHECK(allowed == !epdRefreshInProgress);
     if (advertisingSteps == 0u) return false;
     --advertisingSteps;
     return true;
 }
+bool od_ble_advertising_active() { return advertising; }
+void od_ble_set_adv_pace(od_ble_adv_pace_t value) { pace = value; }
 void serviceBleAuthAbuseDisconnect() {}
 bool od_config_read_active() { return false; }
 od_txq_status_t od_config_read_pump() { return OD_TXQ_OK; }

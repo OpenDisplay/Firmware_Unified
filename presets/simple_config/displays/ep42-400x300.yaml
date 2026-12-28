@@ -6,8 +6,8 @@ drive: "0x0002"
 display:
   pixel_width: 400
   pixel_height: 300
-  active_width_mm: 84
-  active_height_mm: 63
+  active_width_mm: 85
+  active_height_mm: 64
   partial_update_support: 1
   color_scheme: 0
   full_update_mC: 0

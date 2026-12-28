@@ -317,7 +317,7 @@ pipe_dispatch_ownership() {
     local rows=shared/core/od_dispatch_ops.h
 
     for row in \
-        'X(CMD_PIPE_WRITE_START,    od_pipe_start,              1u)' \
+        'X(CMD_PIPE_WRITE_START,    od_pipe_start,              (OD_CAP_PIPE ? 2u : 1u))' \
         'X(CMD_PIPE_WRITE_DATA,     od_pipe_data,               (OD_CAP_PIPE ? 3u : 1u))' \
         'X(CMD_PIPE_WRITE_END,      od_pipe_end,                (OD_CAP_PIPE ? 3u : 1u))'; do
         if ! grep -Fq "$row" "$rows"; then
@@ -1594,8 +1594,12 @@ fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
     check "presets: simple-config presets vs od_config" \
         env OD_PRESETS_BUILD="$BUILD_ROOT/presets" python3 tests/presets/test_simple_config.py
+    check "presets: SOLUM EL029F3WRA hardware profile" \
+        env OD_PRESETS_BUILD="$BUILD_ROOT/presets" OD_PANELS_BUILD="$BUILD_ROOT/panels" \
+            python3 tests/presets/test_solum_el029f3wra.py
 else
     skip "presets: simple-config presets vs od_config" "python3 with PyYAML not installed"
+    skip "presets: SOLUM EL029F3WRA hardware profile" "python3 with PyYAML not installed"
 fi
 
 # ======================================================================================= esp32 ==

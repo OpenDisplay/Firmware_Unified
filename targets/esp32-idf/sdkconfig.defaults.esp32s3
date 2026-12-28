@@ -69,3 +69,8 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 # as configured; the cache-TX buffers only exist for dynamic TX from PSRAM.
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
+
+# TCP TX: ESP-IDF builds lwIP so that every write takes a whole packet (1532 bytes of internal DRAM)
+# until the client has confirmed it. An answer is one small frame per write, and the stored config
+# goes out as up to 43 of them in a row. The number that may wait follows this size: 8, not 16.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880

@@ -429,6 +429,14 @@ static void test_bounds_and_fatal_reset(void)
     uint8_t sb[22];
     uint8_t data[] = { 0u, 0xAAu };
 
+    CASE("reset after START with no DATA releases the panel and ignores late DATA");
+    setup();
+    CHECK(od_pipe_start(&start, start_body(sb, 0u, 1u, 1u, 244u, 32u)) == OD_CMD_OK);
+    CHECK(od_xfer_active() && g_begin_full == 1u);
+    od_xfer_reset();
+    CHECK(send_data(&owner, 0u, data, sizeof data) == OD_CMD_NACK);
+    CHECK(!od_xfer_frames_may_arrive() && g_abort == 1u && !g_write && g_reply_n == 1u);
+
     CASE("negotiated bounds fail fatal and fatal reset does not abort twice");
     setup();
     CHECK(od_pipe_start(&start, start_body(sb, 0u, 4u, 4u, 4u, 32u)) == OD_CMD_OK);
@@ -741,12 +749,20 @@ static void test_start_failures_and_partial(void)
     CHECK(od_pipe_start(&start, start_body(sb, 0u, 1u, 1u, 244u, 32u)) == OD_CMD_NACK);
     CHECK(g_begin_full == 0u && g_abort == 1u && !od_xfer_frames_may_arrive());
 
-    CASE("post-ACK activation failure enters fatal without contradictory NACK");
+    CASE("post-ACK activation failure enters fatal and refuses the DATA, not the START");
     setup();
     g_begin_ok = false;
     CHECK(od_pipe_start(&start, start_body(sb, 0u, 1u, 1u, 244u, 32u)) == OD_CMD_OK);
-    CHECK(g_reply_n == 1u && g_abort == 1u && !od_xfer_owns_hardware()
+    CHECK(g_reply_n == 2u && g_abort == 1u && !od_xfer_active() && !od_xfer_owns_hardware()
           && od_xfer_frames_may_arrive());
+    CHECK(g_replies[0].bytes[0] == RESP_ACK && g_replies[0].bytes[1] == 0x80u);
+    CHECK(g_replies[1].len == 8u && g_replies[1].bytes[0] == RESP_NACK
+          && g_replies[1].bytes[1] == 0x81u && g_replies[1].bytes[2] == 0x03u);
+    sb[0] = 0u;
+    CHECK(od_pipe_data(&start, od_span_make(sb, 2u)) == OD_CMD_NACK && g_reply_n == 2u);
+    g_begin_ok = true;
+    CHECK(od_pipe_start(&start, start_body(sb, 0u, 1u, 1u, 244u, 32u)) == OD_CMD_OK);
+    CHECK(g_abort == 1u && od_xfer_active() && od_xfer_owns_hardware());
 
     CASE("partial etag is little-endian on START and big-endian on END");
     setup();

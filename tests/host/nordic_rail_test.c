@@ -75,6 +75,7 @@ const struct od_config *opendisplay_get_global_config(void) { return &cfg; }
 static uint8_t mode[256];
 static bool level[256];
 
+static bool rail_active_low;    /* DeviceFlags bit 6 */
 static bool rail_on;
 static uint64_t rail_on_us;
 static unsigned rail_rises;
@@ -250,7 +251,7 @@ static void pin_write(uint8_t p, bool high)
 
     level[p] = high;
     if (p == RAIL) {
-        set_rail(high);
+        set_rail(high != rail_active_low);
         return;
     }
     if (p == CS && rail_on) {
@@ -324,6 +325,9 @@ static void reset_bench(void)
     memset(&cfg, 0, sizeof cfg);
     cfg.loaded = true;
     cfg.system_config.pwr_pin = RAIL;
+    if (rail_active_low) {
+        cfg.system_config.device_flags = OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW;
+    }
     cfg.manufacturer_data.manufacturer_id = 1u;
     cfg.manufacturer_data.board_type = 1u;
     rail_rises = rail_falls = edges = 0u;
@@ -400,8 +404,8 @@ static void display_only_wake(void)
     CHECK(!rail_on && display_parks == 1u);
     CHECK(cmd_count == 0u && clean());
 
-    CASE("display release with nothing held still forces the rail low");
-    level[RAIL] = true;
+    CASE("display release with nothing held still forces the rail off");
+    level[RAIL] = !rail_active_low;
     rail_on = true;
     od_rail_release(OD_RAIL_DISPLAY, RAIL);
     CHECK(!rail_on && mode[RAIL] == MODE_OUT);
@@ -775,8 +779,10 @@ static void declared_board(void)
     CHECK(!carrier_parked());
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
+    rail_active_low = argc > 1;
     /* First power-up of the boot: the conditioning latch is per boot, so this runs first. */
     storage_first_wake();
     display_only_wake();

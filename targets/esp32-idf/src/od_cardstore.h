@@ -69,8 +69,9 @@ bool od_cardstore_medium_continuous();
 /* Slot metadata of the held card. After a handoff the card is mounted again, proven to be the
  * held one, read and handed back to the panel. */
 bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out);
-/* False when continuity was lost or cleanup failed. */
-bool od_cardstore_medium_close(bool mark_read_failed = false);
+/* False when continuity was lost or cleanup failed. After only_read, a failed read is no lost
+ * continuity while the same card still answers. */
+bool od_cardstore_medium_close(bool only_read = false);
 /* Drop the mount and any open upload without a further write to the card. */
 void od_cardstore_medium_discard();
 /* Under a guarded open: zero for a regular file or an empty path, 1 for a managed path holding

@@ -40,11 +40,13 @@ void updatemsdata();
 #include "od_cmd_reply.h"
 #include "od_deep_sleep.h"
 #include "config_parser.h"
+#include "od_config_store.h"
 #include "od_claim_app.h"
 #include "od_claim_mode.h"
 #include "od_sec2_app.h"
 
 extern ButtonState buttonStates[MAX_BUTTONS];
+extern uint8_t buttonPressCounts[MAX_BUTTONS];
 
 // The two powerLatch*Configured() predicates return false unless the board actually
 // declares a latch (DEVICE_FLAG_BATTERY_LATCH / DEVICE_FLAG_PWR_LATCH_DFF plus the
@@ -450,18 +452,11 @@ void buttonPressFeedback(uint8_t button_id) {
     passiveBuzzerButtonPressAlert();
 }
 
-/* od_action's LED effect: one flash on the first RGB instance, as a LED_ACTIVATE run so it is
+/* od_action's LED effect: one flash on LED instance 0, as a LED_ACTIVATE run so it is
  * non-blocking and LED_STOP / a later LED_ACTIVATE displace it the usual way. The pattern is
  * the 12-byte LedFlashPattern: mode 1 | (brightness-1) << 4, colour, one loop, one repeat. */
 void ledActionFlash(uint8_t colour, uint8_t brightness) {
-    uint8_t instance = 0xFF;
-    for (uint8_t i = 0; i < globalConfig.led_count; i++) {
-        if (globalConfig.leds[i].led_type == 1) {
-            instance = i;
-            break;
-        }
-    }
-    struct LedConfig* led = led_instance(instance);
+    struct LedConfig* led = led_instance(0);
     if (led == nullptr) {
         return;
     }
@@ -479,9 +474,9 @@ void ledActionFlash(uint8_t colour, uint8_t brightness) {
     pins.g = led->led_2_g;
     pins.b = led->led_3_b;
     pins.flags = led->led_flags;
-    if (od_led_activate(instance, &pins, led->reserved, od_hal_uptime_ms()) == 0) {
+    if (od_led_activate(0, &pins, led->reserved, od_hal_uptime_ms()) == 0) {
         s_led_running = true;
-        activeLedInstance = instance;
+        activeLedInstance = 0;
         led_pump();
     }
 }
@@ -498,23 +493,28 @@ static void publishButtonMsd(ButtonState* btn, uint8_t pressed) {
     if (btn == nullptr || btn->byte_index >= 11) {
         return;
     }
-    btn->current_state = pressed ? 1u : 0u;
+    buttonPressCounts[btn - buttonStates] = btn->press_count;
     dynamicreturndata[btn->byte_index] = (uint8_t)((btn->button_id & 0x07u) |
                                                    ((btn->press_count & 0x0Fu) << 3) |
-                                                   ((btn->current_state & 0x01u) << 7));
+                                                   (pressed ? 0x80u : 0u));
     WakeActions::noteInput();
     od_adv_app_boost();
     updatemsdata();
 }
 
+// From 15 to 1: released with count 0 is what every boot advertises before the first press.
+static inline uint8_t nextPressCount(uint8_t count) {
+    return (uint8_t)(count % 15u + 1u);
+}
+
 void buttonWakeDeliverSyntheticClick(int idx) {
     ButtonState* btn = &buttonStates[idx];
-    btn->press_count = (uint8_t)((btn->press_count + 1u) & 0x0Fu);
+    btn->press_count = nextPressCount(btn->press_count);
     od_log_info("Button wake: synthetic click id=%u pin=%u", btn->button_id, btn->pin);
     publishButtonMsd(btn, 1u);   // before the blocking feedback, so scanners see it first
     buttonPressFeedback(btn->button_id);
-    // Still held: leave current_state=1 so the real release edge fires the ISR. Released during
-    // boot: publish the release, or a host never sees the lift.
+    // Still held: the real release edge fires the ISR. Released during boot: publish the release,
+    // or a host never sees the lift.
     const bool pinState = (od_hal_gpio_read(btn->pin) != 0);
     const bool stillHeld = btn->inverted ? !pinState : pinState;
     if (!stillHeld) {
@@ -549,8 +549,7 @@ void processButtonEvents() {
             bool logicalPressed = btn->inverted ? !pinState : pinState;
             od_log_debug("Pin state: %d, Logical pressed: %d, inverted: %d", pinState, logicalPressed, btn->inverted);
             uint8_t logicalState = logicalPressed ? 1 : 0;
-            btn->current_state = logicalState;
-            od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, btn->current_state);
+            od_log_debug("Button: %u, Press count: %u, Current state: %u", btn->button_id, btn->press_count, logicalState);
             // Publish before feedback: the LED/buzzer delays would postpone the advertisement.
             publishButtonMsd(btn, logicalState);
             if (newPress) {
@@ -585,6 +584,8 @@ void flashLed(uint8_t color, uint8_t brightness) {
 
 // A press that is over sooner, before the loop has seen it, is contact bounce or a glitch.
 #define BUTTON_MIN_PRESS_MS 20u
+// A press that begins sooner after the last one is that press again: its contact bounces.
+#define BUTTON_MIN_GAP_MS 20u
 
 void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
     if (buttonIndex >= MAX_BUTTONS || !buttonStates[buttonIndex].initialized) return;
@@ -597,24 +598,79 @@ void IRAM_ATTR handleButtonISR(uint8_t buttonIndex) {
         btn->changed = true;
         lastChangedButtonIndex = buttonIndex;
         if (pressed) {
-            btn->press_count = (btn->press_count + 1) & 0x0F;
+            btn->press_count = nextPressCount(btn->press_count);
             // A waiting press keeps its start time, or bounce at its release would take it back.
             // A press made during a claim belongs to the claim.
-            if (!btn->press_waiting && !powerLatchClaimReserved()) {
+            if (!btn->press_waiting && !powerLatchClaimReserved() &&
+                od_hal_uptime_ms() - btn->released_ms >= BUTTON_MIN_GAP_MS) {
                 btn->press_waiting = true;
                 btn->pressed_ms = od_hal_uptime_ms();
             }
-        } else if (od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
+        } else if (btn->press_waiting && od_hal_uptime_ms() - btn->pressed_ms < BUTTON_MIN_PRESS_MS) {
             btn->press_waiting = false;
+        } else {
+            btn->released_ms = od_hal_uptime_ms();
         }
         buttonEventPending = true;
     }
 }
 
+#if OD_LIGHT_SLEEP
+static volatile bool s_buttonsWake;
+#endif
+
 void IRAM_ATTR buttonISR(void* arg) {
     uint8_t buttonIndex = (uint8_t)(uintptr_t)arg;
+#if OD_LIGHT_SLEEP
+    if (s_buttonsWake) gpio_intr_disable((gpio_num_t)buttonStates[buttonIndex].pin);   // a level: it would fire again at once
+#endif
     handleButtonISR(buttonIndex);
+#if OD_LIGHT_SLEEP
+    lightSleepWakeFromIsr();   // also when not armed: the loop may be just about to wait
+#endif
 }
+
+#if OD_LIGHT_SLEEP
+bool buttonsNeedPolling(void) {
+    return adcLadderCount > 0u;
+}
+
+bool powerOffButtonDown(void) {
+    if (!powerLatchDffConfigured() && !powerLatchMosfetConfigured()) return false;
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        const ButtonState &btn = buttonStates[i];
+        if (btn.initialized && btn.power_off && (od_hal_gpio_read(btn.pin) != 0) != btn.inverted) return true;
+    }
+    return false;
+}
+
+// A pin ends light sleep by its level, not by an edge. While armed, every button wakes the chip with
+// the level it does not have now.
+void buttonsArmWake(bool arm) {
+    if (arm) s_buttonsWake = true;
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        if (!buttonStates[i].initialized) continue;
+        const gpio_num_t pin = (gpio_num_t)buttonStates[i].pin;
+        if (arm) {
+            gpio_wakeup_enable(pin, gpio_get_level(pin) != 0 ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
+            continue;
+        }
+        gpio_intr_disable(pin);
+        gpio_wakeup_disable(pin);
+        gpio_sleep_sel_dis(pin);   // gpio_wakeup_disable() hands the pin back to be cut off in light sleep
+        gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE);
+    }
+    if (arm) return;
+    s_buttonsWake = false;   // before the first edge comes in: buttonISR() would switch its pin off
+    for (uint8_t i = 0; i < buttonStateCount; i++) {
+        if (buttonStates[i].initialized) gpio_intr_enable((gpio_num_t)buttonStates[i].pin);
+    }
+    // An edge while the interrupts were being switched over.
+    od_hal_gpio_irq_lock();
+    for (uint8_t i = 0; i < buttonStateCount; i++) handleButtonISR(i);
+    od_hal_gpio_irq_unlock();
+}
+#endif
 
 void initButtons() {
     od_log_info("=== Initializing Buttons ===");
@@ -702,8 +758,9 @@ void initButtons() {
             ButtonState* btn = &buttonStates[i];
             bool pinState = (od_hal_gpio_read(btn->pin) != 0);
             bool initialPressed = btn->inverted ? !pinState : pinState;
+            if (btn->current_state && !initialPressed) btn->released_ms = od_hal_uptime_ms();
             btn->current_state = initialPressed ? 1 : 0;
-            btn->press_count = 0;
+            btn->press_count = buttonPressCounts[i];
             btn->changed = false;
             btn->press_waiting = false;
         }
@@ -774,10 +831,12 @@ static od_cmd_result_t deepSleepNack(const od_cmd_ctx_t *ctx, uint8_t err) {
 }
 
 // PERSIST: rewrite deep_sleep_time_seconds in the stored record, then in RAM. No config reload:
-// nothing else changed, and a reload would clear the session the ACK is sealed under.
+// nothing else changed, and a reload would clear the session the ACK is sealed under. Not in the
+// scratch: a CONFIG_READ that has not sent everything yet still reads from there.
 static bool persistDeepSleepCycle(uint16_t seconds) {
-    uint8_t *blob = getConfigScratch();
-    uint32_t len = OD_CONFIG_MAX_SIZE;
+    uint32_t len;
+    uint8_t *blob = od_config_store_payload(getConfigWorkspace(&len));
+    len = OD_CONFIG_MAX_SIZE;
     if (!loadConfig(blob, &len)) {
         od_log_warn("Deep sleep cycle: stored config unreadable");
         return false;

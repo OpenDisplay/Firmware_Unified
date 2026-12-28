@@ -6,7 +6,9 @@
 #include "od_action_app.h"
 #include "od_boot_screen.h"
 #include "od_cfg_index.h"
+#include "od_claim_mode.h"
 #include "od_config.h"
+#include "od_controller_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
 #include "od_drive_app.h"
@@ -17,6 +19,7 @@
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
 #include "od_sd_esp.h"
+#include "od_sec2_app.h"
 #include "od_sensor_sht40.h"
 #include "od_slideshow.h"
 #include "od_spi_raw_app.h"
@@ -75,6 +78,7 @@ void od_epd_esp_raw_request(bool) {}
 
 const od_epd_cfg_bus_t *od_epd_esp_bus() { return &bus; }
 #else
+void buzzerService() {}
 esp_err_t gpio_config(const gpio_config_t *cfg)
 {
     for (int pin = 0; pin < GPIO_NUM_MAX; ++pin) {
@@ -106,12 +110,16 @@ void native_mark_hw_deinitialized() {}
 bool native_drive_supported() { return false; }
 bool native_drive_temp_c(int *) { return false; }
 bool od_sensor_sht40_read_temp_c(const struct od_config *, int *) { return false; }
-bool od_watchdog_app_safe_mode() { return false; }
+static bool safe_mode;
+bool od_watchdog_app_safe_mode() { return safe_mode; }
 void od_watchdog_app_phase(uint8_t) {}
 void od_watchdog_app_service() {}
 uint32_t od_hal_uptime_ms() { return fx_bus_now(); }
 void od_hal_delay_ms(uint32_t ms) { fx_bus_delay(ms); }
-void od_xfer_app_set_displayed_etag(uint32_t) {}
+static uint32_t panel_etag;
+void od_xfer_app_set_displayed_etag(uint32_t etag) { panel_etag = etag; }
+static od_controller_desc controller;
+const od_controller_desc *od_controller_esp() { return &controller; }
 void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
 const struct od_boot_bufs *bootScreenBufs() { return nullptr; }
@@ -280,6 +288,17 @@ static void check_sd_handoff()
     CHECK(pwrmgmState == PWR_OFF);
 }
 
+/* The built-in drivers take the rail themselves, without od_drive_app_panel_up(). */
+static void check_safe_mode()
+{
+    fx_bus_clear();
+    safe_mode = true;
+    CHECK(!displayRailAcquire());
+    CHECK(!od_drive_app_panel_up(&globalConfig.displays[0]));
+    CHECK(pwrmgmState == PWR_OFF && fx_trace[0] == '\0');
+    safe_mode = false;
+}
+
 #if OD_TEST_REAL_PANEL
 static void check_raw_fault()
 {
@@ -430,6 +449,7 @@ enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 
 static bool picture_shown;
 bool displayPictureShown() { return picture_shown; }
+bool od_claim_mode_active() { return false; }
 
 static void check_boot_after_config_write()
 {
@@ -439,6 +459,19 @@ static void check_boot_after_config_write()
     picture_shown = false;
     displayRequestBootAfterConfigWrite();
     CHECK(od_action_app_display_busy());
+
+    // A boot screen that is switched off is drawn for a changed key only.
+    store_config(false);
+    CHECK(od_cfg_index_build() >= 0);
+    globalConfig.displays[0].transmission_modes = OD_TRANSMISSION_MODE_CLEAR_ON_BOOT;
+    fx_busy_level = 0;
+    fx_bus_clear();
+    od_sec2_app_key_screen_changed();
+    displayBootConfigDriven();
+    CHECK(strstr(fx_trace, "C 24\n") != nullptr);
+    fx_bus_clear();
+    displayBootConfigDriven();
+    CHECK(fx_trace[0] == '\0');
 }
 
 static void check_raw_slideshow(bool expect_busy)
@@ -511,8 +544,21 @@ static void check_raw_action_timer()
     CHECK(queued_slot == 1u && od_slideshow_cursor() == 1u);
 }
 
+// After deep sleep a partial update may only follow on a picture that the panel still holds itself.
+static void check_picture_after_wake()
+{
+    for (uint8_t cls = OD_CTRL_CLASS_COMMAND; cls <= OD_CTRL_CLASS_PARALLEL; ++cls) {
+        controller.cls = cls;
+        panel_etag = 0x1234u;
+        displaySkipBootOnWake();
+        CHECK(panel_etag == (cls == OD_CTRL_CLASS_PARALLEL ? 0u : 0x1234u));
+    }
+    controller = {};
+}
+
 static void check_config_write_after_wake()
 {
+    check_picture_after_wake();
     store_config(false);
     CHECK(od_cfg_index_build() >= 0);
     displaySkipBootOnWake();
@@ -585,6 +631,7 @@ int main(int argc, char **argv)
     }
 #endif
     check_sd_handoff();
+    check_safe_mode();
     check_raw(false, "RAIL UP\nBUS OPEN\nC 10\nBUS CLOSE\nRAIL DOWN\n");
 #if OD_CAP_PANEL_CANDIDATES
     check_raw(true, "RAIL UP\nBUS OPEN\nC 70\nPROBE READ\nBUS CLOSE\nRAIL DOWN\n"

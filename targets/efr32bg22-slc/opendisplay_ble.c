@@ -1634,6 +1634,10 @@ static bool od_nfc_write_record_raw(uint8_t rec_type, const uint8_t *data, uint1
   } else {
     return false;
   }
+  /* The chip takes the offset of a block as one byte, and the record starts at 0x10. */
+  if (record_len > 15u * 16u) {
+    return false;
+  }
 
   CORE_ENTER_CRITICAL();
 
@@ -2361,9 +2365,6 @@ void opendisplay_ble_process(void)
   if (s_config_changed) {
     s_config_changed = false;
     opendisplay_ble_reload_config_from_nvm();
-  }
-  if (!s_claim_reservation && !s_pending_dfu && !s_pending_deep_sleep) {
-    od_claim_mode_tick();
   }
   if (!s_claim_reservation && s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = false;

@@ -34,7 +34,7 @@ void nvs_close(nvs_handle_t h)
 
 esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
 {
-    CHECK(h == opens && access_mode == NVS_READONLY && strcmp(key, "os2k") == 0);
+    CHECK(h == opens && access_mode == NVS_READONLY && strcmp(key, *len == 12 ? "os2r" : "os2k") == 0);
     if (read_rc == ESP_OK) {
         CHECK(*len >= stored);
         memcpy(out, blob, stored);
@@ -82,12 +82,14 @@ int main(void)
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_IO);
     open_rc = ESP_OK;
     read_rc = ESP_ERR_NVS_NOT_FOUND;
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_MARKER, out, 12) == OD_SECRET_MISSING);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_MISSING);
     read_rc = ESP_ERR_NVS_INVALID_LENGTH;
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_MALFORMED);
     read_rc = ESP_ERR_NVS_TYPE_MISMATCH;
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_MALFORMED);
     read_rc = ESP_FAIL;
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_MARKER, out, 12) == OD_SECRET_IO);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
     read_rc = ESP_OK;
     stored = 27;

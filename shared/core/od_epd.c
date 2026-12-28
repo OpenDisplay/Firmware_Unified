@@ -38,6 +38,11 @@ OD_STATIC_ASSERT(5u + 2u * OD_SEQ_TEMP_PATCH_MAX <= OD_EPD_SEQ_WINDOW,
 
 /* Post-reset settle for a panel whose BUSY line is unusable (begin_pass). */
 #define OD_EPD_RESET_SETTLE_MS 200u
+/* Longest wait for BUSY while no refresh can be running and the panel only gets ready: the
+ * descriptor's limit is sized for a refresh. */
+#define OD_EPD_READY_BUSY_MS 10000u
+/* A panel that has only taken picture data is at rest after this time. */
+#define OD_EPD_PICTURE_SETTLE_MS 200u
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -83,6 +88,18 @@ bool od_epd_is_busy(od_epd_t *e)
     return e->io->busy_level() != (e->desc->busy_idle_level != 0u);
 }
 
+/* Is BUSY at rest? Seen at rest after the last image marker, the line gets the time of a refresh. */
+static bool at_rest(od_epd_t *e)
+{
+    if (od_epd_is_busy(e)) {
+        return false;
+    }
+    if (e->seq_pos == e->seq_tail) {
+        e->busy_wait = OD_EPD_WAIT_FULL;
+    }
+    return true;
+}
+
 static int wait_idle(od_epd_t *e, uint32_t timeout_ms)
 {
     /* A panel whose BUSY line lies gets a fixed delay instead of a poll.
@@ -97,13 +114,16 @@ static int wait_idle(od_epd_t *e, uint32_t timeout_ms)
         e->io->delay_ms(d ? d : timeout_ms);
         return panel_faulted(e) ? OD_ERR_IO : OD_OK;
     }
+    if (e->busy_wait == OD_EPD_WAIT_READY && timeout_ms > OD_EPD_READY_BUSY_MS) {
+        timeout_ms = OD_EPD_READY_BUSY_MS;
+    }
     uint32_t waited = 0;
     for (;;) {
-        const bool busy = od_epd_is_busy(e);
+        const bool rest = at_rest(e);
         if (panel_faulted(e)) {
             return OD_ERR_IO;
         }
-        if (!busy) {
+        if (rest) {
             return OD_OK;
         }
         if (waited >= timeout_ms) {
@@ -930,7 +950,8 @@ static int run_sequence(od_epd_t *e)
                 e->seq_pos = (uint16_t)(i + st.size);
                 return 1;        /* caller streams frame_bytes / img_of bytes, then resumes */
             case OD_EPD_ESC_BUSY:
-                if ((rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
+                if (e->busy_wait != OD_EPD_WAIT_NONE &&
+                    (rc = wait_idle(e, e->desc->busy_timeout_ms)) != OD_OK) {
                     return rc;
                 }
                 break;
@@ -1234,7 +1255,11 @@ static int pass_failed(od_epd_t *e, int rc)
     }
 #endif
     if (e->io_started && !panel_faulted(e)) {
+        if (rc == OD_ERR_BUSY && e->busy_wait == OD_EPD_WAIT_READY) {
+            e->busy_wait = OD_EPD_WAIT_NONE;   /* a line that never came to rest does not do so now */
+        }
         (void)od_epd_sleep(e);
+        e->busy_wait = OD_EPD_WAIT_FULL;
         e->slept_on_fail = true;
     }
     return rc;
@@ -1314,6 +1339,7 @@ static int prepare_pass(od_epd_t *e, uint8_t pass, int tail_mode)
     e->pass = pass;
     e->paused = false;
     e->slept_on_fail = false;
+    e->busy_wait = OD_EPD_WAIT_READY;
 #if OD_EPD_WITH_CANDIDATE_ESC
     e->pass_temp_c = OD_EPD_TEMP_UNKNOWN;
 #endif
@@ -1449,12 +1475,23 @@ int od_epd_write_image_chunk(od_epd_t *e, const uint8_t *buf, size_t n)
     return OD_OK;
 }
 
+/* Goes on after picture data. After the last of it nothing is running, so BUSY is at rest, if need
+ * be after a moment. A line that stays busy belongs to another panel type or is stuck: the next
+ * wait keeps the short limit. */
+static int walk_on(od_epd_t *e)
+{
+    if (e->seq_pos == e->seq_tail && !at_rest(e)) {
+        e->io->delay_ms(OD_EPD_PICTURE_SETTLE_MS);
+        (void)at_rest(e);
+    }
+    const int rc = run_sequence(e);
+    return rc < 0 ? pass_failed(e, rc) : rc;
+}
+
 /* Resume a paused walk. The bytes ahead are read from storage again, so the config must still be
  * the one the pass began on. */
 static int resume(od_epd_t *e)
 {
-    int rc;
-
     e->paused = false;
     if (panel_faulted(e)) {
         return pass_failed(e, OD_ERR_IO);
@@ -1462,8 +1499,7 @@ static int resume(od_epd_t *e)
     if (config_moved(e)) {
         return pass_failed(e, OD_ERR_STALE);
     }
-    rc = run_sequence(e);
-    return rc < 0 ? pass_failed(e, rc) : rc;
+    return walk_on(e);
 }
 
 int od_epd_next_plane(od_epd_t *e)
@@ -1547,11 +1583,8 @@ int od_epd_finish_with_tail(od_epd_t *e, uint8_t mode)
         return pass_failed(e, rc);
     }
     e->seq_pos = e->seq_tail;
-    rc = run_sequence(e);
-    if (rc == 1) {
-        return pass_failed(e, OD_ERR_SEQ);   /* only the last marker's tail may run here */
-    }
-    return (rc < 0) ? pass_failed(e, rc) : OD_OK;
+    rc = walk_on(e);
+    return rc == 1 ? pass_failed(e, OD_ERR_SEQ) : rc;   /* only the last marker's tail may run here */
 }
 
 static int prepare_sleep(od_epd_t *e)

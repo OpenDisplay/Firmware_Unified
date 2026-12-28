@@ -34,6 +34,7 @@
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 #include "od_action.h"
 #include "od_action_app.h"
+#include "od_action_nordic.h"
 #include "od_slideshow.h"
 #include "od_store_nordic.h"
 #endif
@@ -321,7 +322,7 @@ void od_drive_app_abort(void)
 
 bool od_drive_app_panel_up(const struct DisplayConfig *d)
 {
-  if (!display_power_set(true)) {
+  if (!od_claim_mode_before_picture() || !display_power_set(true)) {
     return false;
   }
   if (!display_bus_acquire(d)) {
@@ -347,6 +348,8 @@ void od_drive_app_panel_down(void)
   }
   display_power_set(false);
   od_epd_spi_deinit();
+  /* The host could not be served meanwhile: a redraw is not idleness. */
+  opendisplay_ble_stamp_activity();
 }
 
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,
@@ -411,7 +414,6 @@ bool opendisplay_display_boot_apply(void)
                                      s_boot_qr, sizeof(s_boot_qr) };
 
   s_boot_pending = false;
-  s_key_redraw = false;
   if (s_boot_applied) {
     return true;
   }
@@ -426,7 +428,7 @@ bool opendisplay_display_boot_apply(void)
     od_log_error("boot display: no display config");
     return false;
   }
-  if ((d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
+  if (!s_key_redraw && (d->transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT) != 0u) {
     od_log_info("boot display intentionally skipped by CLEAR_ON_BOOT");
     s_boot_applied = true;
     return true;
@@ -437,6 +439,7 @@ bool opendisplay_display_boot_apply(void)
     return true;
   }
 
+  s_key_redraw = false;
   displayed_etag_forget();
   for (unsigned attempt = 1; attempt <= 2; attempt++) {
     OD_SEC2_TRACE("draw NORMAL boot screen (attempt %u) at %u ms", attempt,
@@ -851,6 +854,11 @@ bool od_xfer_app_refresh(uint8_t mode, bool *completed)
   if (ok && !s_key_redraw) {
     s_boot_applied = true;
   }
+#ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
+  if (ok) {
+    od_action_nordic_picture_drawn();
+  }
+#endif
   return true;
 }
 
@@ -1060,6 +1068,7 @@ void opendisplay_display_service(void)
 
 #if OD_EPD_WITH_ASYNC
 #include "od_ble_claim_epd.h"
+#include "od_settings.h"
 #include "od_cmd_config.h"
 
 const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *busy, bool *native)
@@ -1074,6 +1083,9 @@ const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *bus
 #if OD_CAP_STORE_DISPLAY
     *busy |= od_store_display_pending();
 #endif
+    if (!*busy && !opendisplay_ble_claim_reserved() && opendisplay_get_global_config()->display_count) {
+        *busy = !od_settings_claim_fits();
+    }
     *native = false;
     bufs->row = s_boot_row;
     bufs->row_len = sizeof s_boot_row;

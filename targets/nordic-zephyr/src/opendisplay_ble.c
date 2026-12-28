@@ -11,6 +11,7 @@
 #endif
 #include "opendisplay_config_parser.h"
 #include "opendisplay_config_storage.h"
+#include "od_settings.h"
 #include "opendisplay_cs.h"
 #include "opendisplay_constants.h"
 #include "opendisplay_display.h"
@@ -67,6 +68,9 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>   /* also CMSIS, for NVIC_SystemReset() */
 #include <zephyr/settings/settings.h>
+#ifdef CONFIG_MCUBOOT_IMG_MANAGER
+#include <zephyr/dfu/mcuboot.h>
+#endif
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
 #include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
@@ -216,11 +220,14 @@ static uint8_t fw_patch_from_build_version(void)
 #define OD_ADV_BOOST_INTERVAL_MAX 48u   /* 30 ms */
 #define OD_ADV_BOOST_MS           3000u
 
+#define OD_BLE_IDLE_TIMEOUT_MS    120000u /* docs/CONNECTION_POLICY.md R4 */
+
 static struct od_config s_od_global_config;
 static uint8_t msd_payload[MSD_PAYLOAD_LEN];
 static uint8_t dynamic_return[OD_ADVERT_DYNAMIC_LEN];
 static char s_dev_name[16];
 static struct bt_conn *s_conn;
+static uint32_t s_active_at;         /* the link's last accepted command, or the end of a redraw */
 static uint32_t s_adv_boost_start_ms;
 static bool s_adv_boost_on;
 static uint8_t s_msd_loop_counter;
@@ -337,6 +344,8 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 				    int32_t *rc, uint16_t *group, bool *abort_more,
 				    void *data, size_t size)
 {
+	/* An update sends no OpenDisplay command, however long it takes. */
+	opendisplay_ble_stamp_activity();
 	if (event == MGMT_EVT_OP_CMD_DONE) {
 		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
 	} else if (prev == MGMT_CB_OK) {
@@ -347,6 +356,7 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 			*rc = MGMT_ERR_EBUSY;
 			return MGMT_CB_ERROR_RC;
 		}
+		od_smp_command_seen(k_uptime_get_32());
 	}
 	return MGMT_CB_OK;
 }
@@ -563,10 +573,10 @@ static void update_msd_payload(void)
 
 	/* Mirror the reference updatemsdata() ordering: refresh the sensor
 	 * dynamic slots, then the battery source (BQ27220-preferred, else SAADC),
-	 * before packing the frame. All three are TTL-cached (30 s). */
+	 * before packing the frame. All three are TTL-cached (30 s). The nPM1300 is read in
+	 * opendisplay_ble_process(): this function also runs in the NFC interrupt. */
 	od_sensor_sht40_poll(opendisplay_get_global_config(), k_uptime_get_32());
 	od_sensor_bq27220_poll(opendisplay_get_global_config(), k_uptime_get_32());
-	opendisplay_sensor_npm1300_poll();
 	battery_voltage_10mv = opendisplay_battery_get_10mv();
 	/* Reference updatemsdata() reads the die temperature per publish; every caller
 	 * of this function runs after bt_enable(). */
@@ -719,6 +729,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		opendisplay_idle_wake();
 		return;
 	}
+	opendisplay_ble_stamp_activity();
 	s_conn = bt_conn_ref(conn);
 	__atomic_fetch_add(&s_link_opens, 1u, __ATOMIC_RELEASE);
 	s_reboot_flag = 0;
@@ -921,6 +932,13 @@ static void compute_device_name(void)
 	snprintf(s_dev_name, sizeof(s_dev_name), "%s%s", OD_NAME_PREFIX, hex);
 }
 
+/* The name a host reads over the connection (--wrap in zephyr/CMakeLists.txt). bt_set_name() would
+ * store it in the settings flash, which a large config nearly fills. */
+__used const char *__wrap_bt_get_name(void)
+{
+	return s_dev_name;
+}
+
 /* Thread-safe LEVEL read of connections, per od_adv_control.h's contract ("from the transport
  * instance table, not counted callback edges") -- NOT s_conn != NULL, which is written by
  * connected()/disconnected() on the BT RX thread with no synchronization against the loop
@@ -1059,6 +1077,7 @@ static void request_adv_restart(void)
 
 void opendisplay_ble_reload_config_from_nvm(void)
 {
+	opendisplay_sensor_npm1300_release();
 	od_flash_reload_config(&s_od_global_config);
 #ifdef CONFIG_OD_NORDIC_STORE_QUALIFIED
 	od_action_nordic_reload(false);
@@ -1124,7 +1143,15 @@ void opendisplay_ble_init(void)
 {
 	int err;
 
-	(void)initConfigStorage();
+	enum od_settings_status settings = od_settings_init();
+	if (settings == OD_SETTINGS_UNAVAILABLE
+#ifdef CONFIG_MCUBOOT_IMG_MANAGER
+	    || (settings == OD_SETTINGS_LOCKED && !boot_is_img_confirmed())
+#endif
+	) {
+		bt_enable_failed_reset();
+		return;
+	}
 #ifdef FACTORY_CLEAR_CONFIG_ON_BOOT
 	/* One-shot clear build (scripts/factory_config_gen.py). */
 	od_log_info("factory clear build: erasing stored config");
@@ -1137,7 +1164,7 @@ void opendisplay_ble_init(void)
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 		factory_provisioned = config_loaded;
 	}
-	if (tryProvisionFactorySlot()) {
+	if (settings == OD_SETTINGS_READY && tryProvisionFactorySlot()) {
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 #if OD_CAP_IMGSTORE
@@ -1158,11 +1185,17 @@ void opendisplay_ble_init(void)
 
 		od_security_boot(config_loaded ? od_get_parsed_security() : NULL, config_loaded,
 				 factory_provisioned, &rep);
+		if (settings == OD_SETTINGS_LOCKED) {
+			od_sec2_force_locked();
+			rep.state = OD_SEC2_LOCKED;
+			od_log_error("settings counter unreadable, recovery only");
+		}
 		od_log_info("sec2: cause=0x%03x k=%u state=%u claim=%u", (unsigned)rep.cause,
 			    (unsigned)rep.short_boots, (unsigned)rep.state, (unsigned)rep.kind);
 	}
 	if (s_config_changed) {
 		s_config_changed = false;
+		opendisplay_sensor_npm1300_release();
 		config_loaded = loadGlobalConfig(&s_od_global_config);
 	}
 	od_flash_powerdown_from_config(&s_od_global_config);
@@ -1275,12 +1308,12 @@ void opendisplay_ble_request_unpair_all(void)
  * every main-loop pass, connected or not. */
 void opendisplay_ble_security_tick(void)
 {
+	od_claim_mode_tick();
 	if (opendisplay_ble_claim_reserved()) return;
 	if (s_config_changed) {
 		s_config_changed = false;
 		opendisplay_ble_reload_config_from_nvm();
 	}
-	od_claim_mode_tick();
 	if (s_boot_screen_deferred && !od_claim_mode_defer_boot_screen()) {
 		s_boot_screen_deferred = false;
 		opendisplay_display_request_boot();
@@ -1309,16 +1342,44 @@ static void smp_lock_service(void)
 	}
 }
 
+void opendisplay_ble_stamp_activity(void)
+{
+	__atomic_store_n(&s_active_at, k_uptime_get_32(), __ATOMIC_RELAXED);
+}
+
+/* A central that stays connected and silent keeps every other host out. */
+static void idle_link_service(void)
+{
+	/* The callbacks that open a link and count its use run in other threads. */
+	k_sched_lock();
+	const uint32_t tag = od_pipe_conn_gen();
+	const bool idle = s_conn != NULL && !od_boot_render_gate_busy() &&
+			  k_uptime_get_32() - s_active_at >= OD_BLE_IDLE_TIMEOUT_MS;
+	if (idle) {
+		opendisplay_ble_stamp_activity();   /* ask once, not on every pass until the link is down */
+	}
+	k_sched_unlock();
+	if (idle) {
+		od_log_info("no command for %u s: disconnecting", OD_BLE_IDLE_TIMEOUT_MS / 1000u);
+		od_sec2_app_close(tag);
+	}
+}
+
 void opendisplay_ble_process(void)
 {
 #ifdef CONFIG_OD_CARRIER_NOR
 	od_carrier_nor_service();
 #endif
 	opendisplay_pipe_process();
+	od_settings_reconcile();
+	/* Before the return: a charger is watched in every state of the display. */
+	opendisplay_sensor_npm1300_poll();
 	if (opendisplay_ble_claim_reserved()) {
 		od_health_app_tick();
 		return;
 	}
+	/* Right behind the pipe, which has served every command that waited. */
+	idle_link_service();
 	opendisplay_led_process();
 	opendisplay_buzzer_process();
 	opendisplay_button_process();
@@ -1397,9 +1458,9 @@ bool od_claim_app_update_hold(bool acquire)
 
 void od_claim_app_rebase(uint32_t instance, uint64_t released)
 {
-	/* No local connection timeout. */
-	(void)instance;
-	(void)released;
+	if (od_claim_app_link_id(true) == instance) {
+		__atomic_store_n(&s_active_at, (uint32_t)released, __ATOMIC_RELAXED);
+	}
 }
 
 void opendisplay_ble_schedule_deep_sleep(void)

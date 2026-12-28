@@ -81,6 +81,9 @@ uint8_t dynamicreturndata[11] = {0};  // Dynamic return data blocks (bytes 2-12 
 uint8_t msd_payload[16] = {0};  // Manufacturer Specific Data payload (public, updated by updatemsdata())
 
 ButtonState buttonStates[MAX_BUTTONS] = {0};  // Button state tracking
+// The press count that each button last advertised. A host tells a new press by its count, so
+// the counts go on across deep sleep.
+RTC_DATA_ATTR uint8_t buttonPressCounts[MAX_BUTTONS] = {0};
 uint8_t buttonStateCount = 0;  // Number of initialized buttons
 volatile bool buttonEventPending = false;  // Flag set by ISR to indicate button event
 volatile uint8_t lastChangedButtonIndex = 0xFF;  // Index of button that last changed (set by ISR)
@@ -89,7 +92,7 @@ uint8_t activeLedInstance = 0xFF;  // LED instance index for flashing (0xFF = no
 uint8_t staticRowBuffer[BOOT_ROW_BUFFER_SIZE];
 
 char wifiSsid[33] = {0};  // 32 bytes + null terminator
-char wifiPassword[33] = {0};  // 32 bytes + null terminator
+char wifiPassword[62] = {0};  // 61 bytes + null terminator
 uint8_t wifiEncryptionType = 0;  // 0x00=none, 0x01=WEP, 0x02=WPA, 0x03=WPA2, 0x04=WPA3
 bool wifiConfigured = false;  // True if WiFi config packet (0x26) was received and parsed
 // Small config-storage / status globals: kept on all ESP32 targets (config_parser

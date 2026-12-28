@@ -1,6 +1,7 @@
 #include "od_partition_esp.h"
 /* The odstore partition beside the store evidence: the slideshow preference and the persisted
- * ordered cursor, each under its own key, with the results od_hal_nvs.h asks for. */
+ * ordered cursor, each under its own key, with the results od_hal_nvs.h asks for. Of the config
+ * record only its size. */
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "od_hal_nvs.h"
@@ -13,7 +14,7 @@ int od_hal_nvs_store_cursor_read(void *record, uint32_t len);
 int od_hal_nvs_store_cursor_write(const void *record, uint32_t len);
 int od_hal_nvs_store_cursor_erase(void);
 
-enum { KEYS = 4, BLOB_MAX = 64 };
+enum { KEYS = 4, BLOB_MAX = 64, CONFIG_LEN = 5000 };
 
 static od_esp_settings_state_t partition_state = OD_ESP_SETTINGS_READY;
 
@@ -37,11 +38,9 @@ esp_err_t nvs_flash_erase(void) { ++default_erases; return ESP_OK; }
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "NVS"; }
 esp_err_t nvs_open(const char *name, enum nvs_open_mode_t mode, nvs_handle_t *handle)
 {
-    (void)name;
-    (void)mode;
-    (void)handle;
-    assert(false);
-    return ESP_FAIL;
+    assert(strcmp(name, "opendisplay") == 0 && mode == NVS_READONLY);
+    *handle = mode;
+    return ESP_OK;
 }
 
 static struct {
@@ -85,6 +84,11 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *
 {
     (void)handle;
     if (s_read_fails) return ESP_FAIL;
+    if (strcmp(key, "config") == 0) {
+        assert(out == NULL);
+        *length = CONFIG_LEN;
+        return ESP_OK;
+    }
     const int i = find(key);
     if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
     if (out != NULL) {
@@ -146,6 +150,11 @@ int main(void)
     uint8_t preference[43], cursor[21], got[44];
     memset(preference, 0xa5, sizeof preference);
     memset(cursor, 0x3c, sizeof cursor);
+
+    /* A config record larger than the cache: its size is known, and no read works. */
+    uint32_t size;
+    assert(od_hal_nvs_size(&size) == OD_HAL_NVS_OK && size == CONFIG_LEN);
+    assert(od_hal_nvs_read(0u, got, 4u) == OD_HAL_NVS_E2BIG);
 
     /* An unreadable partition proves nothing about absence. */
     s_init_fails = true;

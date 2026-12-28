@@ -30,9 +30,7 @@
 #include "od_log.h"
 #include "structs.h"
 #include "touch_input.h"
-#ifdef OPENDISPLAY_HAS_WIFI
-#include "wifi_service.h"
-#endif
+#include "wifi_service.h"   // OPENDISPLAY_HAS_WIFI
 
 
 // How long to wait for a requested drop to actually take the link down.

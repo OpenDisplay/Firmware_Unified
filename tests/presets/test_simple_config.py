@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -140,6 +141,13 @@ class TestGenerated(unittest.TestCase):
                 for m in v["modes"]:
                     self.assertIn(m["verified"], ("glass", "equivalent", "untested"), d["id"])
                 self.assertEqual(v["drive_bytes"] * 2, len(v["framed_hex"]))
+
+    def test_ep42yr_polls_busy(self):
+        """Fixed 35 s waits would take longer than a BLE claim may."""
+        display = next(d for d in Fixture.load().out["displays"] if d["id"] == "ep42yr-400x300")
+        for cls, drive in display["drive"].items():
+            panel = next(p for p in drive["packets"] if p["id"] == 0xB1)
+            self.assertTrue(bytes.fromhex(panel["body_hex"])[1] & 0x01, cls)
 
     def test_bg22_display_offers(self):
         offers = {b["id"]: b["displays_3x"] for b in Fixture.load().out["boards"]}
@@ -315,6 +323,12 @@ class TestBoardPins(unittest.TestCase):
             self.build_with_board(battery_option={"charge_enable_pin": 11})
         self.assertIn("power_option[battery-2000].charge_enable_pin (from power.yaml)", str(error.exception))
 
+    def test_usb_power_pin_conflicts(self):
+        for pin, path in ((3, "binary_inputs[0].input_pin_1"), (20, "data_bus[0].pin_1"),
+                          (45, "buzzer[0].drive_pin")):
+            with self.subTest(pin=pin):
+                self.assert_conflict(pin, path, "usb_power_pin", power_defaults={"usb_power_pin": pin})
+
     def test_led_conflicts(self):
         for pin, path in ((11, "display.dc_pin"), (3, "binary_inputs[0].input_pin_1"),
                           (1, "power_option[battery-2000].battery_sense_pin (from board power_defaults override)")):
@@ -333,7 +347,7 @@ class TestBoardPins(unittest.TestCase):
 
     def test_zero_is_unused_for_charger_pins(self):
         self.build_with_board(display={"data_pin": 0},
-                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0})
+                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0, "usb_power_pin": 0})
 
     def test_zero_button_mask_uses_configured_slots_on_esp32_and_zephyr(self):
         for board_id, pin in (("reterminal-e1001", 6), ("nrf52840-xiao", 0x1e), ("nrf54l15-xiao", 0x20)):
@@ -582,6 +596,29 @@ class TestIds(unittest.TestCase):
                 self.assertTrue(G.compatible(b, f.src["displays"][ref]), f"{bid} -> {ref}")
 
 
+class TestDisplaySize(unittest.TestCase):
+    # Displays whose name does not give the inches of the active area. SoluM sells a tag as 1.6"
+    # whose area is 27.0 x 27.0 mm.
+    INCHES = {"ssd1619-016-bwr": 1.5, "inkplate-10-1200x825": 9.7, "inkplate-5v2-1280x720": 5.2}
+    # Has to equal the profile that was tested on glass, which has no size.
+    NO_SIZE = {"solum-r23-01-bwy-168x384", "solum-el029f3wra-bwr-168x384", "solum-el116h3bra-bwr-960x640"}
+
+    def test_active_area_matches_the_name(self):
+        """Hosts show the diagonal of the active area in inches, with one decimal."""
+        for did, d in Fixture.load().src["displays"].items():
+            if did in self.NO_SIZE:
+                continue
+            with self.subTest(display=did):
+                size = d["display"].get("active_width_mm", 0), d["display"].get("active_height_mm", 0)
+                self.assertGreater(min(size), 0, f"{d['name']}: {size} mm")
+                want = self.INCHES.get(did)
+                if want is None:
+                    named = re.search(r'([\d.]+)[^"\d]*"', d["name"])
+                    self.assertIsNotNone(named, d["name"])
+                    want = float(named.group(1))
+                self.assertEqual(f"{math.hypot(*size) / 25.4:.1f}", f"{want:.1f}", f"{d['name']}: {size} mm")
+
+
 class TestInstall(unittest.TestCase):
     """Boards that run Firmware_Unified point the setup tool at its releases, not at 2.x files."""
 
@@ -599,6 +636,18 @@ class TestInstall(unittest.TestCase):
                 self.assertEqual(inst.get("githubRepo"),
                                  "https://github.com/OpenDisplay/Firmware_Unified")
                 self.assertFalse({"manifest", "downloadFile"} & set(inst))
+
+    def test_usb_console_leaves_the_i2c_pins_alone(self):
+        """GPIO19 and GPIO20 are the USB port of the ESP32-S3: an image that logs there cannot use
+        them for a sensor bus."""
+        baselines = REPO / "targets" / "esp32-idf" / "sdkconfig.baselines"
+        for bid, b in Fixture.load().src["boards"].items():
+            image = b["install"].get("board", "")
+            i2c = {bus[pin] for bus in b.get("data_bus", []) if bus["bus_type"] == 1 for pin in ("pin_1", "pin_2")}
+            if image.startswith("s3-") and i2c & {19, 20}:
+                with self.subTest(board=bid):
+                    config = (baselines / f"{image}.sdkconfig").read_text().splitlines()
+                    self.assertFalse("CONFIG_ESP_CONSOLE_USB_CDC=y" in config, f"{image} logs on the USB port")
 
 
 class TestGlassCoverage(unittest.TestCase):
@@ -961,6 +1010,74 @@ class TestFirmwareParse(unittest.TestCase):
                     failures.append(f"[{cls}] {name}: " + "; ".join(why))
         self.assertGreater(total, 0)
         self.assertEqual(failures, [], f"{len(failures)} of {total} configs fail:\n" + "\n".join(failures[:40]))
+
+
+class TestSolumEL116H3BRA(unittest.TestCase):
+    def test_native_full_refresh_and_sleep(self):
+        import gen_nrf52811 as N
+
+        entry = json.loads((P.GENERATED / "drive_presets_nrf52811.json").read_text())["panels"]["0xE180"]
+        framed = bytes.fromhex(entry["framed_hex"])
+        self.assertEqual(hashlib.sha256(framed).hexdigest(),
+                         "5714a544db42d6d439935fff67ff359f45aa961eed9c2e8bb60163159f2fb872")
+        self.assertEqual((entry["width"], entry["height"], entry["color_scheme"]), (960, 640, 1))
+        self.assertEqual(entry["modes"][0]["planes"], 2)
+        self.assertEqual((960 // 8) * 640 * 2, 153600)
+        N.build_replay()
+        rc, trace = N.replay(framed, "0", 960, 640)
+        self.assertEqual(rc, 0, trace)
+        tokens = N.tokens(trace)
+        self.assertEqual(tokens.count(("IMAGE",)), 2)
+        self.assertEqual(tokens.count(("CMD", 0x44, bytes.fromhex("00 00 BF 03"))), 3)
+        self.assertEqual(tokens.count(("CMD", 0x45, bytes.fromhex("00 00 7F 02"))), 3)
+        self.assertEqual(tokens.count(("CMD", 0x22, b"\xf7")), 1)
+        self.assertEqual(tokens.count(("CMD", 0x20, b"")), 1)
+        self.assertFalse({0x03, 0x04, 0x2C, 0x32} & {t[1] for t in tokens if t[0] == "CMD"})
+        rc, trace = N.replay(framed, "sleep", 960, 640)
+        self.assertEqual((rc, N.tokens(trace)), (0, [("CMD", 0x10, b"\x11"), ("DELAY", 10)]))
+
+    def test_composed_settings_match_the_hardware_capture(self):
+        blob = bytes.fromhex((REPO / "tests/presets/fixtures/solum-el116h3bra-config.hex").read_text())
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),
+                         "b38a29ce57cd2ec9002dd2f335d26ac4fc0bfcbcc46fd94953e4df622f7a68dd")
+        captured = {}
+        offset, end = 3, len(blob) - 2
+        while offset < end:
+            pid = blob[offset + 1]
+            size = int.from_bytes(blob[offset + 2:offset + 4], "little") if pid >= 0x80 else odcfg.layout(pid).size
+            header = 4 if pid >= 0x80 else 2
+            body = blob[offset + header:offset + header + size]
+            self.assertEqual(len(body), size)
+            if pid == 0x2A:
+                # The capture names the untested IRQ pin, but field detection is off.
+                # The shipped preset leaves that inactive pin explicitly unassigned.
+                fields = odcfg.decode(pid, body)
+                self.assertEqual(fields["field_detect_mode"], 0)
+                fields["field_detect_pin"] = 0xFF
+                body = odcfg.encode(pid, fields)
+            captured.setdefault(pid, []).append(body)
+            offset += header + size
+        self.assertEqual(offset, end)
+        f = Fixture.load()
+        board = f.src["boards"]["solum-el116h3bra-nrf52811"]
+        display = f.src["displays"]["solum-el116h3bra-bwr-960x640"]
+        power = f.src["power"]["solum-el116h3bra-default"]
+        drive = G.drive_for(board, f.views["solum-el116h3bra-bwr-960x640"])
+        packets = G.compose(board, display, power, drive)
+        composed = {}
+        for pid, body in packets:
+            if pid != 0x2C:  # the builder adds an empty DataExtended packet
+                composed.setdefault(pid, []).append(body)
+        self.assertEqual(composed, captured)
+        self.assertLessEqual(len(odcfg.blob(packets)), 2000)
+        self.assertEqual([b["button_data_byte_index"] for b in board["binary_inputs"]], [0, 2])
+        self.assertEqual(board["nfc_config"][0]["adv_button_byte_index"], 1)
+        self.assertEqual(board["nfc_config"][0]["field_detect_mode"], 0)
+        self.assertEqual(board["nfc_config"][0]["field_detect_pin"], 0xFF)
+        self.assertEqual(board["connector_pins"], display["connector_pins"])
+        self.assertEqual(set(f.views["solum-el116h3bra-bwr-960x640"]), {"nrf52811"})
+        self.assertFalse(board["supports_encryption"])
+        self.assertEqual(drive["verified"], "glass")
 
 
 if __name__ == "__main__":
