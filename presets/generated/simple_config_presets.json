@@ -5,7 +5,7 @@
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
   "drive_presets_json_sha256": "5c0d91fca52537d2cef6df216d56d6e0fe72a703b4afb9f53a43000952d1b9c9",
-  "drive_presets_nrf52811_json_sha256": "c29702e85fa2cfbd9eb439e742fb0c8bcbd652586ca930c47c8c3c44d68d86d1",
+  "drive_presets_nrf52811_json_sha256": "bfef9b8fd9ef6531feaadaba0b830e8c4716c65bd600ee6a061936edda227c64",
   "panels_yaml_sha256": "43f4b663754824b5ede4391abb7e2650b337cf625c9aa46b4932e518e9e93a8f",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
@@ -1927,6 +1927,7 @@
     "ssd1619-420-bwr",
     "ssd1619-420-bwy",
     "uc43-430-bwr",
+    "uc8151-026-bwr",
     "uc8151-027-bwr",
     "uc8151-029-bwr",
     "uc8179-750-bwr"
@@ -2016,6 +2017,7 @@
     "ssd1619-420-bwr",
     "ssd1619-420-bwy",
     "uc43-430-bwr",
+    "uc8151-026-bwr",
     "uc8151-027-bwr",
     "uc8151-029-bwr",
     "uc8179-750-bwr"
@@ -11765,6 +11767,65 @@
    "no_drive": {}
   },
   {
+   "id": "uc8151-026-bwr",
+   "index": 59,
+   "name": "UC8151 2.66\" 184×360 B/W/R (EL026H3BRA)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xE111",
+   "fields": {
+    "display": {
+     "pixel_width": 184,
+     "pixel_height": 360,
+     "active_width_mm": 31,
+     "active_height_mm": 60,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0
+    }
+   },
+   "drive": {
+    "nrf52811": {
+     "source": "panels/generated/drive_presets_nrf52811.json",
+     "key": "0xE111",
+     "panel_ic_type": 57617,
+     "name": "M3_2.6in_BWR_184x360_UC8151",
+     "status": "glass",
+     "verified": "untested",
+     "verified_note": "one 2.6in EL026H3BRA tag, 2026-12-04: full screen, black and white right; red not checked",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101ffff0000000102030111010200010207a50005c8000005c8000000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000"
+      }
+     ],
+     "framed_hex": "00b11e00000101ffff0000000102030111010200010207a50005c8000005c800000000ae5c00000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003700024d5502f30a0231000406e5353c025057030003090461b801680204000001011000030113000301040001011200056400000100010000",
+     "drive_bytes": 130
+    }
+   },
+   "no_drive": {}
+  },
+  {
    "id": "solum-el029f5c4c-bwry-168x384",
    "index": 60,
    "name": "SOLUM EL029F5C4C / EL029F6B4A 2.9\" BWRY (168x384)",
@@ -12247,5 +12308,5 @@
    "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1113
+ "combinations": 1144
 }
