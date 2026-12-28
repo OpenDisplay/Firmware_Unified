@@ -532,6 +532,7 @@ bool od_drive_app_panel_up(const struct DisplayConfig *d)
 void od_drive_app_panel_down(void)
 {
     panel_power_down();
+    od_tlsr_ble_stamp_activity();
 }
 
 bool od_drive_app_adopt(const od_color_geometry_t *frame, uint8_t passes, bool compressed,

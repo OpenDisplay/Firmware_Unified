@@ -2310,6 +2310,13 @@ target_link_options(od_tlsr_ble_test PRIVATE -Wl,--wrap=od_dispatch_frame)
 target_link_libraries(od_tlsr_ble_test od_session_fake_dispatch)
 add_test(NAME tlsr_ble COMMAND od_tlsr_ble_test)
 
+# tlsr_clock: the millisecond clock over the turns of the 32-bit timer.
+add_executable(od_tlsr_clock_test tlsr_clock_test.c)
+target_include_directories(od_tlsr_clock_test PRIVATE ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_tlsr_clock_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_tlsr_clock_test PRIVATE -Wl,--gc-sections)
+add_test(NAME tlsr_clock COMMAND od_tlsr_clock_test)
+
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
     ${OD_TLSR_SRC}/od_tlsr_seams.c

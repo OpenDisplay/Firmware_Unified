@@ -1,5 +1,6 @@
 #include "od_advert.h"
 #include "od_ble_claim.h"
+#include "od_check.h"
 #include "od_claim_app.h"
 #include "od_cmd_app.h"
 #include "od_dispatch.h"
@@ -11,11 +12,8 @@
 #include "sec2_client.h"
 #include "session_fake.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "failed %s\n", #x); exit(1); } } while (0)
 
 static attribute_t *att;
 static void (*events[8])(u8, u8 *, int);
@@ -24,8 +22,14 @@ static u8 state, opcode, reply[244], status;
 static u16 reply_len, power;
 static unsigned closes, dispatched, notifications, resets, cancels, ota_resets;
 static bool revoke, keep_pumping, stalled;
+static bool closing, close_refused; /* the SDK ends a link once, and not while its queue is full */
+static bool scripted;               /* a command has this outcome, after a redraw that long */
+static od_frame_outcome_t outcome;
+static uint32_t redraw_ms;
+static uint8_t update_answer[2];    /* how the updater's reply starts; nothing at once if 0 */
 static uint32_t now = 1000;
-enum { VALUE = 14, CCC = 15 };
+enum { VALUE = 14, CCC = 15, UPDATE = 18 };
+enum { LIMIT_MS = 120000 };         /* docs/CONNECTION_POLICY.md R4 */
 
 void bls_att_setAttributeTable(u8 *table) { att = (attribute_t *)table; }
 void bls_app_registerEventCallback(int event, void (*cb)(u8, u8 *, int)) { events[event] = cb; }
@@ -34,7 +38,13 @@ void blc_gap_setEventMask(u32 mask) { CHECK(mask & GAP_EVT_MASK_ATT_EXCHANGE_MTU
 void blc_att_setRxMtuSize(u16 mtu) { CHECK(mtu == 247); }
 u8 blc_ll_getCurrentState(void) { return state; }
 void bls_pm_setSuspendMask(u16 mask) { power = mask; }
-void bls_ll_terminateConnection(u8 reason) { CHECK(reason == HCI_ERR_REMOTE_USER_TERM_CONN); ++closes; }
+void bls_ll_terminateConnection(u8 reason)
+{
+    CHECK(reason == HCI_ERR_REMOTE_USER_TERM_CONN);
+    if (closing || close_refused) return;
+    closing = true;
+    ++closes;
+}
 
 ble_sts_t blc_gatt_pushHandleValueNotify(u16 conn, u16 handle, u8 *data, u16 len)
 {
@@ -99,6 +109,10 @@ od_frame_outcome_t __real_od_dispatch_frame(const od_reply_t *, od_span_t);
 od_frame_outcome_t __wrap_od_dispatch_frame(const od_reply_t *rp, od_span_t frame)
 {
     ++dispatched;
+    if (scripted) {
+        now += redraw_ms;
+        return outcome;
+    }
     if (!revoke) return __real_od_dispatch_frame(rp, frame);
     CHECK(frame.n == 101 && frame.p[100] == 42);
     od_claim_app_revoke();
@@ -114,12 +128,223 @@ static void exchange(u16 mtu)
 static od_reply_t connect_peer(void)
 {
     state = BLS_LINK_STATE_CONN;
+    closing = false;
     events[BLT_EV_FLAG_CONNECT](0, NULL, 0);
     od_reply_t rp = {OD_ORIGIN_BLE, od_claim_app_link_id(true)};
     CHECK(rp.tag && !od_sec2_app_link(rp.tag).notify);
     att[CCC].value[0] = 1;
     CHECK(od_sec2_app_link(rp.tag).mtu == 23);
     return rp;
+}
+
+/* ---- a host that stays connected and silent ---- */
+
+static void host_leaves(void)
+{
+    state = 0;
+    events[BLT_EV_FLAG_TERMINATE](0, NULL, 0);
+}
+
+/* The last link ends and the next one starts in the same pass of the SDK's loop. */
+static void next_host(void)
+{
+    host_leaves();
+    (void)connect_peer();
+    closes = 0;
+}
+
+static void pass_after(uint32_t ms)
+{
+    now += ms;
+    od_tlsr_ble_loop(now);
+}
+
+static void command_after(uint32_t ms, od_frame_outcome_t result)
+{
+    const u8 frame[] = {0, CMD_SEC_STATUS};
+
+    outcome = result;
+    now += ms;
+    write_value(frame, sizeof frame);
+    od_tlsr_ble_loop(now);
+}
+
+/* What a poll leaves when the SDK's queue is full. */
+static void reply_that_waits(void)
+{
+    const od_reply_t rp = {OD_ORIGIN_BLE, od_claim_app_link_id(true)};
+    const u8 frame[] = {0, CMD_SEC_STATUS};
+    od_tx_reservation_t r;
+
+    status = LL_ERR_TX_FIFO_NOT_ENOUGH;
+    CHECK(od_txq_reserve(1, &r) == OD_TXQ_OK);
+    CHECK(od_txq_commit(&r, &rp, frame, sizeof frame) == OD_TXQ_OK);
+    od_txq_release(&r);
+}
+
+static void update_write_after(uint32_t ms, u16 len, uint8_t reply_op, uint8_t result)
+{
+    rf_packet_att_write_t packet = {.l2capLen = 3 + len, .opcode = 0x12};
+
+    update_answer[0] = reply_op;
+    update_answer[1] = result;
+    now += ms;
+    att[UPDATE].write(&packet);
+    od_tlsr_ble_loop(now);
+}
+
+static void check_closes_in(uint32_t ms)
+{
+    pass_after(ms - 1);
+    CHECK(!closes);
+    pass_after(1);
+    CHECK(closes == 1);
+}
+
+static void silent_hosts(void)
+{
+    static const od_frame_outcome_t uses[] = {OD_FRAME_ACCEPTED, OD_FRAME_HANDLER_NACK};
+    static const od_frame_outcome_t others[] = {
+        OD_FRAME_DISCOVERY, OD_FRAME_UNKNOWN_OPCODE, OD_FRAME_REJECTED_FRAME, OD_FRAME_AUTH_CONTROL,
+        OD_FRAME_AUTH_ESTABLISHED, OD_FRAME_AUTH_REQUIRED, OD_FRAME_DEFERRED,
+    };
+    static const uint8_t steps[][2] = {
+        {0x84, OD_TLSR_OTA_OK}, {0x86, OD_TLSR_OTA_OK}, {0x81, OD_TLSR_OTA_E_SUPPLY},
+        {0x83, OD_TLSR_OTA_E_OFFSET}, {0x84, OD_TLSR_OTA_E_STATE},
+    };
+    static const uint8_t no_steps[][2] = {
+        {0x85, OD_TLSR_OTA_IDLE}, {0x85, OD_TLSR_OTA_VERIFIED}, {0x81, OD_TLSR_OTA_E_LOCKED},
+        {0xFE, OD_TLSR_OTA_E_OPCODE},
+    };
+    static struct od_bc_controller claim;
+
+    scripted = true;
+
+    CASE("a host that sends nothing has two minutes from connecting, however long the tag is on");
+    now = 86400000;
+    next_host();
+    check_closes_in(LIMIT_MS);
+    next_host();
+    check_closes_in(LIMIT_MS);
+
+    CASE("nobody connected: nothing to close");
+    host_leaves();
+    closing = false;
+    closes = 0;
+    pass_after(LIMIT_MS);
+    pass_after(LIMIT_MS);
+    CHECK(!closes);
+
+    CASE("a command starts the two minutes again, also one that is answered with an error");
+    for (unsigned i = 0; i < sizeof uses / sizeof *uses; ++i) {
+        next_host();
+        for (unsigned n = 0; n < 5; ++n) command_after(LIMIT_MS - 1, uses[i]);
+        CHECK(!closes);
+        check_closes_in(LIMIT_MS);
+    }
+
+    CASE("a poll, a sign-in, and a command that is refused or has to wait do not");
+    for (unsigned i = 0; i < sizeof others / sizeof *others; ++i) {
+        next_host();
+        command_after(LIMIT_MS / 2, others[i]);
+        check_closes_in(LIMIT_MS / 2);
+    }
+
+    CASE("a command that arrives in the last moment is served first");
+    next_host();
+    command_after(LIMIT_MS, OD_FRAME_ACCEPTED);
+    CHECK(!closes);
+    check_closes_in(LIMIT_MS);
+    next_host();
+    command_after(LIMIT_MS, OD_FRAME_DISCOVERY);
+    CHECK(closes == 1);
+
+    CASE("the same when a reply has to go out before it");
+    next_host();
+    pass_after(LIMIT_MS - 1);
+    reply_that_waits();
+    command_after(1, OD_FRAME_ACCEPTED);
+    CHECK(!closes);
+    status = BLE_SUCCESS;
+    pass_after(1000);
+    check_closes_in(LIMIT_MS);
+
+    CASE("a reply that never goes out keeps the link for two seconds, with or without a command");
+    for (unsigned i = 0; i < 2; ++i) {
+        next_host();
+        pass_after(LIMIT_MS - 1);
+        reply_that_waits();
+        if (i) command_after(1, OD_FRAME_ACCEPTED);
+        else pass_after(1);
+        check_closes_in(2000);
+        status = BLE_SUCCESS;
+    }
+
+    CASE("the time of a redraw does not count, however long it takes");
+    next_host();
+    redraw_ms = 2 * LIMIT_MS;
+    command_after(LIMIT_MS - 1, OD_FRAME_ACCEPTED);
+    redraw_ms = 0;
+    CHECK(!closes);
+    check_closes_in(LIMIT_MS);
+
+    CASE("the same for a redraw that no command asked for");
+    next_host();
+    now += 2 * LIMIT_MS;
+    od_tlsr_ble_stamp_activity(); /* tlsr_claim_panel_test.c: when the panel is off */
+    pass_after(0);
+    CHECK(!closes);
+    check_closes_in(LIMIT_MS);
+
+    CASE("an update keeps the link, one that stalls does not");
+    next_host();
+    update_write_after(1000, 5, 0x81, OD_TLSR_OTA_E_LOCKED); /* the blocks after it still count */
+    for (unsigned n = 0; n < 600; ++n) update_write_after(1000, 244, 0, 0);
+    CHECK(!closes);
+    check_closes_in(LIMIT_MS);
+
+    CASE("an install, an abort and a step that is refused with its reason count too");
+    for (unsigned i = 0; i < sizeof steps / sizeof *steps; ++i) {
+        next_host();
+        update_write_after(LIMIT_MS - 1, 1, steps[i][0], steps[i][1]);
+        check_closes_in(LIMIT_MS);
+    }
+
+    CASE("a status query, an unknown write, one that the lock refuses and an empty one do not");
+    for (unsigned i = 0; i < sizeof no_steps / sizeof *no_steps; ++i) {
+        next_host();
+        update_write_after(LIMIT_MS / 2, 1, no_steps[i][0], no_steps[i][1]);
+        check_closes_in(LIMIT_MS / 2);
+    }
+    next_host();
+    update_write_after(LIMIT_MS / 2, 0, 0, 0);
+    check_closes_in(LIMIT_MS / 2);
+
+    CASE("a claim keeps the link while it waits for its code, and two minutes after it");
+    next_host();
+    od_claim_app_reserve(&claim);
+    pass_after(LIMIT_MS);
+    pass_after(LIMIT_MS);
+    od_claim_app_reserve(NULL);
+    CHECK(!closes);
+    check_closes_in(LIMIT_MS);
+
+    CASE("the millisecond clock starts again at 0 after 49.7 days");
+    now = UINT32_MAX - LIMIT_MS / 2;
+    next_host();
+    check_closes_in(LIMIT_MS);
+    now = UINT32_MAX - LIMIT_MS / 2;
+    next_host();
+    command_after(LIMIT_MS - 1, OD_FRAME_ACCEPTED);
+    check_closes_in(LIMIT_MS);
+
+    CASE("the SDK refuses to end the link while its queue is full: the loop asks again");
+    next_host();
+    close_refused = true;
+    pass_after(LIMIT_MS);
+    close_refused = false;
+    pass_after(1);
+    CHECK(closes == 1);
 }
 
 int main(void)
@@ -255,7 +480,8 @@ int main(void)
     write_value(hello, sizeof hello);
     od_tlsr_ble_loop(now);
     CHECK(closes == 1);
-    return 0;
+    silent_hosts();
+    return OD_CHECK_REPORT("tlsr_ble");
 }
 
 uint32_t od_hal_uptime_ms(void) { return now; }
@@ -278,8 +504,10 @@ void od_tlsr_ota_link_closed(void) { ++ota_resets; }
 enum od_tlsr_ota_state od_tlsr_ota_state(void) { return OD_TLSR_OTA_IDLE; }
 uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_REPLY_MAX])
 {
-    (void)p; (void)n; (void)out;
-    return 0;
+    (void)p; (void)n;
+    if (!update_answer[0]) return 0;
+    memcpy(out, update_answer, sizeof update_answer);
+    return out[0] == 0x85 ? OD_TLSR_OTA_REPLY_MAX : 6;
 }
 void od_nfc_reset(void) {}
 bool od_tlsr_upload_stalled(void) { return stalled; }
