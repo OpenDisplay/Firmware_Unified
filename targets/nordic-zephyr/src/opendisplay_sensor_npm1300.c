@@ -61,6 +61,8 @@
 #define NPM1300_CHG_STAT_FULL     0x02u
 #define NPM1300_CHG_STAT_CHARGING 0x1Cu /* trickle, constant current or constant voltage */
 #define NPM1300_ERR_CHARGE_TIMEOUT 0x20u
+#define NPM1300_ERR_TRICKLE_TIMEOUT 0x40u
+#define NPM1300_NOT_EMPTY_V       3.1f  /* clearly above the 2.9 V that end the trickle charge */
 #define NPM1300_NTC_10K           1u
 #define NPM1300_RECHARGE_AND_NTC  3u
 #define NPM1300_ILIM_500MA        5u    /* 100 mA per step */
@@ -75,6 +77,13 @@
 #define NPM1300_STAY_MAX_DC       450
 #define NPM1300_START_MIN_DC      120
 #define NPM1300_START_MAX_DC      380
+
+/* The rules below are made for the wiring of this board, see npm1300_may_charge(). */
+#ifdef CONFIG_BOARD_XIAO_NRF54LM20A
+#define NPM1300_CHARGES_HERE true
+#elif !defined(NPM1300_CHARGES_HERE)   /* the host test sets it */
+#define NPM1300_CHARGES_HERE false
+#endif
 
 /* Main loop only, except for the battery values, which the advertisement also reads. */
 static float s_batt_v = -1.0f;
@@ -280,14 +289,16 @@ static uint32_t npm1300_cell_mah(void)
 }
 
 /* Only a cell the settings call a LiPo, of a known size. The chip's input for the temperature of the
- * cell is a fixed resistor on the XIAO and always reads 25 degC. The chip's own temperature, a few
- * degrees above the air, keeps a cell from being charged in frost or heat. */
+ * cell is a fixed resistor on the XIAO nRF54LM20A and always reads 25 degC. The chip's own temperature, a
+ * few degrees above the air, keeps a cell from being charged in frost or heat. A board that is wired in
+ * another way does not charge. */
 static bool npm1300_may_charge(void)
 {
 	const struct PowerOption *p = &opendisplay_get_global_config()->power_option;
 	const bool charging = s_charger_on && s_charging;
 
-	return (p->power_mode == OD_POWER_MODE_BATTERY || p->power_mode == OD_POWER_MODE_SOLAR) &&
+	return NPM1300_CHARGES_HERE &&
+	       (p->power_mode == OD_POWER_MODE_BATTERY || p->power_mode == OD_POWER_MODE_SOLAR) &&
 	       (p->capacity_estimator == OD_CAPACITY_EST_LI_ION ||
 		p->capacity_estimator == OD_CAPACITY_EST_SEEED_LI_ION) &&
 	       npm1300_cell_mah() >= NPM1300_CHARGE_MIN_MAH &&
@@ -296,9 +307,11 @@ static bool npm1300_may_charge(void)
 }
 
 /* A fault stops the charger until USB is plugged in again, which clears it in the chip, or until the
- * device restarts. The one exception is the chip's charge timer of seven hours, too short for a large
- * cell at 100 mA: that is cleared here after an hour, but in a row only as often as a cell of this size
- * can need it. A full battery, or a fault that USB has cleared, ends the row. */
+ * device restarts. Two exceptions are cleared here after an hour, but in a row only as often as a cell of
+ * this size can need it: the chip's charge timer of seven hours, too short for a large cell at 100 mA, and
+ * its trickle timer of ten minutes when the cell is not empty. Then the source was too weak for 100 mA,
+ * for example a solar panel at dawn, and the chip fell back to 10 mA. A full battery, or a fault that USB
+ * has cleared, ends the row. */
 static bool npm1300_fault_holds(uint32_t now)
 {
 	if (s_error == 0u) {
@@ -311,8 +324,11 @@ static bool npm1300_fault_holds(uint32_t now)
 		s_fault_ms = now;
 		od_log_info("nPM1300: charger fault 0x%02X", (unsigned)s_error);
 	}
+	const bool passes = s_error == NPM1300_ERR_CHARGE_TIMEOUT ||
+			    (s_error == NPM1300_ERR_TRICKLE_TIMEOUT && s_batt_v >= NPM1300_NOT_EMPTY_V);
+
 	return s_fault && s_started &&
-	       (s_error != NPM1300_ERR_CHARGE_TIMEOUT || s_timeouts >= NPM1300_TIMEOUTS_MAX ||
+	       (!passes || s_timeouts >= NPM1300_TIMEOUTS_MAX ||
 		s_timeouts >= npm1300_cell_mah() / NPM1300_TIMEOUT_MAH ||
 		(now - s_fault_ms) < NPM1300_TIMEOUT_PAUSE_MS);
 }

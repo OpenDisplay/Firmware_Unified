@@ -5,8 +5,11 @@
  * latched fault, and transfers that can fail. */
 #include "od_check.h"
 
+#include <stdbool.h>
 #include <string.h>
 
+static bool this_board = true;               /* the XIAO nRF54LM20A */
+#define NPM1300_CHARGES_HERE this_board
 #include "../../targets/nordic-zephyr/src/opendisplay_sensor_npm1300.c"
 
 #define BUS 2u
@@ -349,6 +352,16 @@ static void test_cells(void)
         boot();
         CHECK(cells[i].charge ? charger_is_careful() : charger_is_off());
     }
+}
+
+static void test_other_board(void)
+{
+    CASE("another board does not charge: its battery sensor may be wired in another way");
+    this_board = false;
+    setup();
+    run(3600u);
+    CHECK(charger_is_off() && msd == 44u);
+    this_board = true;
 }
 
 static void test_firmware_on_trial(void)
@@ -873,7 +886,7 @@ static void test_new_settings(void)
 
 static void test_faults(void)
 {
-    static const uint8_t lasting[] = { 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x40u, 0x21u, 0x60u };
+    static const uint8_t lasting[] = { 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x80u, 0x21u, 0x60u };
 
     static const struct { uint32_t mah; unsigned times; } cells[] = {
         { 100u, 0u }, { 499u, 0u }, { 500u, 1u }, { 2000u, 4u }, { 2500u, 5u }, { 65600u, 5u },
@@ -942,6 +955,28 @@ static void test_faults(void)
     run(3700u);
     CHECK(charger_is_off() && starts == 5u);
     fail_base = fail_offset = 0u;
+
+    CASE("a weak source ends in the trickle timeout, which passes like the charge timer");
+    setup();
+    for (unsigned i = 0u; i < 7u; ++i) {
+        chip_fault(0x40u);
+        run(3500u);
+        CHECK(halted);
+        run(200u);
+        CHECK(starts == (i < 4u ? i + 1u : 4u) && halted == (i >= 4u));
+    }
+    usb_replugged();
+    next_check();
+    CHECK(charger_is_careful());
+
+    CASE("but it stays when the cell is empty");
+    for (unsigned mv = 2500u; mv <= 3200u; mv += 700u) {
+        setup();
+        vbat_mv = mv;
+        chip_fault(0x40u);
+        run(24u * 3600u);
+        CHECK(halted == (mv < 3100u));
+    }
 
     CASE("a full battery ends the row");
     setup();
@@ -1014,6 +1049,7 @@ static void test_faults(void)
     CASE("a restart of the device clears a fault once");
     for (unsigned i = 0u; i < 2u; ++i) {
         setup();
+        vbat_mv = 2500u;
         chip_fault(i == 0u ? 0x20u : 0x40u);
         boot();
         CHECK(charger_is_careful() && starts == 1u);
@@ -1141,6 +1177,7 @@ static void test_callers(void)
 int main(void)
 {
     test_cells();
+    test_other_board();
     test_firmware_on_trial();
     test_update();
     test_temperature();
