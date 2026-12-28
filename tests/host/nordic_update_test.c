@@ -28,6 +28,7 @@ struct flash_area { size_t fa_size; };
 
 static enum od_sec2_state state;
 enum od_sec2_state od_sec2_state(void) { return state; }
+static bool erasure_owed;
 static bool claim_comes, claim_got_in;   /* the loop thread runs in the middle of the permission check */
 bool od_sec2_dfu_needs_unlock(void)
 {
@@ -35,7 +36,7 @@ bool od_sec2_dfu_needs_unlock(void)
         claim_comes = false;
         claim_got_in = od_claim_app_update_hold(true);
     }
-    return state != OD_SEC2_UNCLAIMED;
+    return state != OD_SEC2_UNCLAIMED || erasure_owed;
 }
 
 static bool registered = true;
@@ -91,7 +92,8 @@ static int flash_area_flatten(const struct flash_area *area, size_t off, size_t 
 static unsigned drops;
 static int bt_conn_disconnect(struct bt_conn *conn, int reason) { (void)conn; (void)reason; ++drops; return 0; }
 static uint32_t k_uptime_get_32(void) { return 1000; }
-static void opendisplay_ble_stamp_activity(void) { }
+static unsigned stamps;
+static void opendisplay_ble_stamp_activity(void) { ++stamps; }
 
 static struct bt_conn link, *s_conn = &link;
 static bool s_ota_unlocked, s_smp_visible = true;
@@ -183,7 +185,8 @@ int main(void)
     state = OD_SEC2_CLAIMED;
     CHECK(od_claim_app_update_hold(false));
     smp_lock_service();
-    CHECK(registered && command() == MGMT_ERR_EACCESSDENIED);
+    stamps = 0;
+    CHECK(registered && command() == MGMT_ERR_EACCESSDENIED && stamps == 0);   /* no activity */
 
     CASE("the service goes when that link does, and is tried again if that fails");
     s_conn = NULL;
@@ -197,7 +200,19 @@ int main(void)
 
     CASE("claimed: ENTER_DFU opens it for the next connection only");
     dfu_work_handler(NULL);
-    CHECK(registered && command() == 0);
+    CHECK(registered && command() == 0 && stamps == 2);
+
+    CASE("the unlock ends with a release or a lock on the same link");
+    state = OD_SEC2_LOCKED;
+    CHECK(command() == MGMT_ERR_EACCESSDENIED);
+    state = OD_SEC2_UNCLAIMED;
+    erasure_owed = true;
+    CHECK(command() == MGMT_ERR_EACCESSDENIED);
+    erasure_owed = false;
+    state = OD_SEC2_CLAIMED;
+    CHECK(command() == 0);
+
+    CASE("it lasts for one connection");
     ++s_link_closes;
     ++s_link_opens;
     smp_lock_service();

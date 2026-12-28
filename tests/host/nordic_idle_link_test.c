@@ -47,6 +47,7 @@ enum { MGMT_EVT_OP_CMD_RECV = 1, MGMT_EVT_OP_CMD_DONE = 2, MGMT_EVT_OP_OS_MGMT_R
 enum { MGMT_ERR_EBUSY = 10, MGMT_ERR_EACCESSDENIED };
 static bool s_ota_unlocked;
 bool od_sec2_dfu_needs_unlock(void) { return false; }
+enum od_sec2_state od_sec2_state(void) { return OD_SEC2_UNCLAIMED; }
 
 /* ---- the Bluetooth threads: they can run at every one of these points, unless locked out ---- */
 

@@ -340,16 +340,24 @@ static bool s_smp_visible = true;
 BUILD_ASSERT(IS_ENABLED(CONFIG_MCUMGR_SMP_COMMAND_STATUS_HOOKS) &&
 	     IS_ENABLED(CONFIG_MCUMGR_GRP_OS_RESET_HOOK));
 
+/* The unlock is the owner's: it ends with a release, also on the same link. */
+static bool od_smp_allowed(void)
+{
+	return !od_sec2_dfu_needs_unlock() ||
+	       (s_ota_unlocked && od_sec2_state() == OD_SEC2_CLAIMED);
+}
+
 /* Unregistering GATT does not cancel packets queued on the SMP worker.
  * Arbitrate immediately before the handler, including for queued OS resets. */
 static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 				    int32_t *rc, uint16_t *group, bool *abort_more,
 				    void *data, size_t size)
 {
-	/* An update sends no OpenDisplay command, however long it takes. */
-	opendisplay_ble_stamp_activity();
+	/* An update sends no OpenDisplay command, however long it takes. A refused one is no activity. */
 	if (event == MGMT_EVT_OP_CMD_DONE) {
-		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
+		if (od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE)) {
+			opendisplay_ble_stamp_activity();
+		}
 	} else if (prev == MGMT_CB_OK) {
 		const bool reset = event == MGMT_EVT_OP_OS_MGMT_RESET;
 		const enum od_smp_owner from = reset ? OD_SMP_COMMAND : OD_SMP_IDLE;
@@ -361,11 +369,12 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 		}
 		/* Only with the slot in hand: no claim can begin after this check. The link that claimed
 		 * the display still has the service (od_smp_sync). */
-		if (!s_ota_unlocked && od_sec2_dfu_needs_unlock()) {
+		if (!od_smp_allowed()) {
 			(void)od_smp_transition(to, from);
 			*rc = MGMT_ERR_EACCESSDENIED;
 			return MGMT_CB_ERROR_RC;
 		}
+		opendisplay_ble_stamp_activity();
 		od_smp_command_seen(k_uptime_get_32());
 	}
 	return MGMT_CB_OK;
@@ -406,7 +415,7 @@ static void od_smp_sync(void)
 	/* SECURITY_V3 6.1: in the table of an unclaimed device, hidden on a claimed one until a sealed
 	 * ENTER_DFU. From the security state, never from the 0x27 bytes at rest (10.2); the same
 	 * predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
-	const bool want = s_ota_unlocked || !od_sec2_dfu_needs_unlock();
+	const bool want = od_smp_allowed();
 	int err;
 
 	/* Never taken away under a link: a client with robust caching would lose what it writes next,
