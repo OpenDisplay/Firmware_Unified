@@ -205,6 +205,9 @@ target_include_directories(od_tlsr PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/src" "${CMAKE_CURRENT_LIST_DIR}/libc/include"
     ${OD_SHARED_INCLUDE_DIRS} ${SDK_INCLUDES})
 target_compile_options(od_tlsr PRIVATE ${TC32_CFLAGS} ${OD_FORCE_INCLUDE} -Wall)
+# Small rather than fast, as for the shared files above.
+set_source_files_properties(src/od_tlsr_flash.c src/od_tlsr_store.c
+    PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
 # The boot screen's build ID, refreshed every build (od_boot_app_build_id()).
 include("${OD_SHARED_DIR}/git_sha.cmake")
 od_build_id_source(od_tlsr)
