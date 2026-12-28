@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 
+unsigned int ota_program_offset; /* the SDK's */
+
 static unsigned g_checks, g_failures;
 #define CHECK(c)                                                                \
     do {                                                                        \
@@ -113,7 +115,7 @@ static uint32_t make_image(uint32_t raw)
 static void reset_all(void)
 {
     fake_flash_reset();
-    fake_flash[OD_TLSR_HDR_FLAG_OFF] = OD_TLSR_HDR_FLAG; /* the running image */
+    ota_program_offset = OD_TLSR_STAGE_BASE; /* the image at 0 runs */
     od_tlsr_ota_reset();
     g_notes = g_feeds = g_installs = 0u;
     g_note_len = 0u;
@@ -200,8 +202,7 @@ static void happy_path(void)
     CHECK(memcmp(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len) == 0);
     /* nothing outside staging was touched */
     for (i = 0; i < FAKE_FLASH_SIZE; ++i) {
-        if ((i < OD_TLSR_STAGE_BASE || i >= OD_TLSR_STAGE_BASE + len) &&
-            i != OD_TLSR_HDR_FLAG_OFF && fake_flash[i] != 0xFFu) {
+        if ((i < OD_TLSR_STAGE_BASE || i >= OD_TLSR_STAGE_BASE + len) && fake_flash[i] != 0xFFu) {
             CHECK(!"stray write");
             break;
         }
@@ -301,7 +302,6 @@ static void failures(void)
     /* the largest image fits staging exactly; BEGIN erases only staging */
     reset_all();
     memset(fake_flash, 0x00, FAKE_FLASH_SIZE);
-    fake_flash[OD_TLSR_HDR_FLAG_OFF] = OD_TLSR_HDR_FLAG;
     wr32(&d[1], OD_TLSR_IMAGE_MAX);
     CHECK(cmd(d, 5u, out) == 0u);
     pump(OD_TLSR_IMAGE_MAX / OD_TLSR_SECTOR + 2u);
@@ -471,8 +471,8 @@ static void supply(void)
     reset_all();
 }
 
-/* A power cut during an install leaves no flag at 0, and the staged copy is what runs. BEGIN must
- * not erase it; it finishes the install. */
+/* A power cut during an install: the staged copy is what runs. BEGIN must not erase it; it
+ * finishes the install, whatever the flag at 0 reads. */
 static void cut_install(void)
 {
     static uint8_t before[FAKE_FLASH_SIZE];
@@ -480,9 +480,11 @@ static void cut_install(void)
     uint32_t len = make_image(9000u);
 
     wr32(&b[1], 5012u); /* the next update, of another length */
-    for (int flag = 0; flag < 2; ++flag) {
+    for (int flag = 0; flag < 3; ++flag) {
         reset_all();
-        fake_flash[OD_TLSR_HDR_FLAG_OFF] = flag ? 0x4Fu : 0xFFu; /* erased, or cut while written */
+        ota_program_offset = 0u;
+        /* cleared, erased, or cut while written */
+        fake_flash[OD_TLSR_HDR_FLAG_OFF] = flag == 0 ? 0x00u : flag == 1 ? 0xFFu : 0x4Fu;
         memcpy(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len);
         memcpy(before, fake_flash, sizeof before);
         fake_flash_supply_low = true;
@@ -509,7 +511,7 @@ static void cut_install(void)
     /* No image to finish with: refused, nothing erased, nothing installed. */
     for (int bad = 0; bad < 3; ++bad) {
         reset_all();
-        fake_flash[OD_TLSR_HDR_FLAG_OFF] = 0xFFu;
+        ota_program_offset = 0u;
         memcpy(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len);
         if (bad == 0) fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF] = 0xFFu;
         if (bad == 1) wr32(&fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_SIZE_OFF], OD_TLSR_IMAGE_MAX + 1u);

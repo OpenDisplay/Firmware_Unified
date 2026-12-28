@@ -16,6 +16,9 @@
 #define INSTALL_DELAY_MS 1500u
 #define VERIFY_STEP      0x1000u
 
+/* The SDK's, set at boot from the slot the ROM started: 0 while the staged copy is what runs. */
+extern unsigned int ota_program_offset;
+
 static struct {
     enum od_tlsr_ota_state state;
     enum od_tlsr_ota_err   err;
@@ -118,8 +121,7 @@ static uint8_t on_begin(const uint8_t *d, uint16_t n, uint8_t *out)
     if (!od_tlsr_flash_supply_ok()) {
         return reply(out, 0x01u, OD_TLSR_OTA_E_SUPPLY, len);
     }
-    od_tlsr_flash_read(OD_TLSR_IMAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
-    if (s.flag != OD_TLSR_HDR_FLAG) {
+    if (ota_program_offset == 0u) {
         /* An install was cut, so what runs is the staged copy: erasing it would leave nothing that
          * boots. Finish that install instead. The next BEGIN, after its reboot, is a normal one. */
         od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
