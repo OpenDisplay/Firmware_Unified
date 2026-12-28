@@ -65,12 +65,12 @@ Factory/probe flash uses `merged.hex` (MCUboot + app). Over-the-air updates use 
 
 Images are signed with the NCS default **ED25519** development key (`bootloader/mcuboot/root-ed25519.pem`). Replace that key for production.
 
-| Encryption in config | SMP GATT at boot | How to open OTA |
+| Display | SMP GATT at boot | How to open OTA |
 |----------------------|------------------|-----------------|
-| Off | Registered | Upload with nRF Connect Device Manager / `mcumgr` / `nrfutil` |
-| On | Hidden | Authenticate over the OpenDisplay pipe, send `CMD_ENTER_DFU` (`0x0051`), reconnect, then upload |
+| Unclaimed | Registered; a claim removes it without a restart | Upload with nRF Connect Device Manager / `mcumgr` / `nrfutil` |
+| Claimed | Hidden | Authenticate over the OpenDisplay pipe, send `CMD_ENTER_DFU` (`0x0051`), reconnect, then upload |
 
-After `0x0051` the device registers the SMP service, disconnects, and re-advertises so the client rediscovers GATT. On the next reboot with encryption on, SMP is hidden again.
+After `0x0051` a claimed device registers the SMP service, disconnects, and re-advertises so the client rediscovers GATT. SMP is hidden again when that connection closes.
 
 ## Channel Sounding
 

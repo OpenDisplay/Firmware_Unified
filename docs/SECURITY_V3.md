@@ -292,7 +292,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
 | 0x0046 | READ_IDENT | open | open | **plaintext** | open | SEC bits (§ 5.2) |
 | 0x0047..0x004D | FLASH_* / ACTION_* | open | FE | sealed | FE | image store and actions can put pixels on the panel |
 | 0x0050 | AUTHENTICATE (v1) | `[00][50][03]` NOT_CONFIG | `[00][50][05]` V2_REQUIRED | `[00][50][05]` (plaintext; no teardown) | `[00][50][05]` | the v1 machine is deleted |
-| 0x0051 | ENTER_DFU | **FC** CLAIM_FIRST, and every DFU transport is refused (§ 6.1) | FE | sealed | FE | |
+| 0x0051 | ENTER_DFU | open on BLE; FC on the LAN and in the cases of § 6.1 | FE | sealed | FE | |
 | 0x0052 | POWER_OFF | open | FE | sealed | FE | |
 | 0x0053 | DEEP_SLEEP | open | FE | sealed | FE | ESP32 returns BUSY (`FF 53 0C`) for both short and extended requests while claim history or unresolved storage requires the clock. The device stays awake and leaves the sleep cycle unchanged. |
 | 0x0054 | SEC_STATUS | open | open | **plaintext** | open | |
@@ -353,7 +353,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
    What this costs: a claimed device's sensor values and battery are public, which they already
    were over the air (§ 1.4).
 
-### 6.1 DFU (claimed devices only since revision 6)
+### 6.1 DFU
 
 - **Claimed device**: DFU is reachable only after a **sealed** ENTER_DFU, as before.
   - esp32-idf SMP then stays unlocked for **any peer until reboot**
@@ -366,23 +366,27 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
   - telink-tlsr opens its updater for the link and the session that sent ENTER_DFU.
   - No connection binding (maintainer Q6 = (a)), and no time limit on ESP32 and BG22.
     Residual: § 1.4.
-- **Unclaimed device, including during enrollment** (revision 6, maintainer decision): **no
-  update over the air.** One predicate, `od_sec2_dfu_needs_unlock()`, is now true in every
-  security state, and only a sealed ENTER_DFU unlocks. An unclaimed device cannot be sent one:
-  - ENTER_DFU in normal mode answers `[FF][51][FC]` CLAIM_FIRST (§ 3.4) and the handler does
-    not run. During enrollment enforce the reservation first.
-  - esp32-idf refuses every SMP request (`RC_DENIED`);
-  - nordic-zephyr MCUboot builds unregister the SMP service before advertising starts, so it
-    is never in the GATT table of an unclaimed device;
-  - the nRF52840 composition without MCUboot (Adafruit bootloader) does not reboot into the
-    serial bootloader on ENTER_DFU. The bootloader stays reachable by double-tapping reset,
-    which is physical access (§ 1.4);
-  - efr32bg22-slc does not enter the AppLoader on ENTER_DFU;
-  - telink-tlsr refuses every updater operation except STATUS.
+- **Unclaimed device**: every update transport on BLE is open to anyone in range, at any time.
+  ESP32, BG22, Telink and OM6626 take unsigned images, and the key of the Nordic images is
+  public. So anyone in range can install any firmware on a display that nobody has claimed.
+  - One predicate for all targets, `od_sec2_dfu_needs_unlock()`: shut unless the state is
+    UNCLAIMED, and shut while the key storage is uncertain, while the erasure after a release or
+    factory reset is still owed (until the next boot), and in quarantine. ENTER_DFU then
+    answers `[FF][51][FC]` (CLAIM_FIRST).
+  - ENTER_DFU unlocks nothing on an unclaimed device, so nothing outlasts a claim. Only BG22
+    needs it there: it starts the AppLoader. The other targets take the upload directly.
+  - Over the LAN ENTER_DFU stays FC. No target takes an update over the network.
+  - nRF52840 without MCUboot: FC as well. There ENTER_DFU starts the USB serial bootloader,
+    which takes nothing over BLE and, with a USB host attached, waits until a reset.
+  - An update and a claim exclude each other. A claim START is refused while an update runs. It
+    drops an image that is uploaded but not installed: ESP32 selects the running image again,
+    MCUboot loses the mark in the second slot, Telink loses the staged image. nordic-zephyr also
+    takes the SMP service out of the GATT table, and refuses a peer that still has its handle.
+  - BG22: the AppLoader has no time limit while nobody connects. A device that was sent there
+    and is left alone advertises as `OTA` until somebody connects and disconnects, or until its
+    battery is pulled.
 
-  A client that gets CLAIM_FIRST tells the user that the display must be claimed before it can
-  be updated, and offers the claim (§ 13). A LOCKED device answers FE and is updated after a
-  factory reset and a claim, or by wire.
+  A LOCKED device answers FE and is updated after a factory reset, or by wire.
 - **BG22, the health-forced AppLoader entry** (revision 6). The firmware enters the AppLoader
   by itself when it judges that the running image cannot serve GATT (`shared/core/od_health.h`:
   a stack heap failure on a link without ATT, or three consecutive links of at least 8 s without
