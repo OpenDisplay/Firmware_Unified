@@ -241,6 +241,24 @@ class Layout(unittest.TestCase):
                             # an experimental set never reaches a class that cannot inflate it
                             self.assertTrue(CLASSES[cls]["inflate"] or not G.compressed_packets(packets(v)))
 
+    def test_ssd16xx_uses_its_own_temperature_sensor(self):
+        """After a reset register 0x18 names an outside sensor, which no display has: a refresh that
+        loads the temperature (0x22 bit 5) needs 18 80 first."""
+        for key, e in PRESETS["panels"].items():
+            for cls, v in views(e) if e.get("controller") == "SSD16xx" else ():
+                for _, i, b in packets(v):
+                    if i != P.PKT_MODE:
+                        continue
+                    reg = {}
+                    for s in P.walk_seq(P.mode_seq(b)[0]):
+                        if s[:2] in (("cmd", 0x12), ("pin", P.PINREF_RESET)):
+                            reg = {}
+                        elif s[0] == "cmd":
+                            reg[s[1]] = s[2]
+                            if s[1] == 0x20 and reg[0x22][0] & 0x20:
+                                with self.subTest(key=key, cls=cls, mode=b[2:14].rstrip(b"\0")):
+                                    self.assertEqual(reg.get(0x18), b"\x80")
+
     def test_first_row_and_gray_planes_of_0x0045(self):
         """A picture starts on the first row of the window, and the gray planes go out as 0x26, 0x24."""
         for cls, v in PRESETS["panels"]["0x0045"]["targets"].items():
@@ -253,6 +271,14 @@ class Layout(unittest.TestCase):
                     self.assertEqual([steps[n - 1][1] for n in images], planes)
                     row = {s[1]: s[2][:2] for s in steps[:images[0]] if s[0] == "cmd"}
                     self.assertEqual(row[0x4F], row[0x45])
+
+    def test_full_of_0x003b_sets_the_booster_before_power_on(self):
+        """The maker's 0x06 setting, which the controller keeps for the whole picture."""
+        for cls, v in PRESETS["panels"]["0x003B"]["targets"].items():
+            with self.subTest(cls=cls):
+                full = next(P.walk_seq(P.mode_seq(b)[0]) for _, i, b in packets(v)
+                            if i == P.PKT_MODE and b[2:14].rstrip(b"\0") == b"full")
+                self.assertIn(("cmd", 0x06, bytes.fromhex("17172817")), full[:full.index(("cmd", 0x04, b""))])
 
     def check_view(self, e: dict, caps: dict):
         if True:

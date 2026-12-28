@@ -91,6 +91,8 @@ UNUSED_REMOVED = ("0x000C", "0x000F", "0x0010", "0x0019", "0x0021", "0x0024", "0
                   "0x0012", "0x0013", "0x0014", "0x001B", "0x0020", "0x002A", "0x002C", "0x002E",
                   "0x0030", "0x0032", "0x003E", "0x003F", "0x0047", "0x0049", "0x004B")
 REPLACED = {"0x0003": "0x0004"}
+# 2.x refreshed these with register 0x18 at its reset value, an outside temperature sensor (D11).
+OWN_SENSOR = {"EP42B_400x300", "EP213B_122x250", "EP293_128x296", "EP154_200x200", "EP579_792x272"}
 # 4-gray enums whose plane order on glass is the opposite of what their bb_epaper lookup implies
 # (the mid-grays come out swapped), with the checklist section or glass report that shows it.
 GRAY_SWAP_ON_GLASS = {"EP42B_400x300_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 4.2" BW (0x0002)',
@@ -101,6 +103,8 @@ GRAY_SWAP_ON_GLASS = {"EP42B_400x300_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md
 BUILT_IN_PARTIAL = {"EP75_800x480_GEN2"}
 # 2.x started a full picture on the last line of the window here (D10).
 FIRST_LINE = {"EP397_800x480"}
+# 2.x drew a full picture with the booster at its default setting here (D12).
+BOOSTER = {"EP75_800x480_GEN2"}
 
 
 def frame_all(pk: list[tuple[int, int, bytes]]) -> bytes:
@@ -661,12 +665,16 @@ def build(prev: dict | None) -> tuple[dict, str, str, str]:
         diffs = list(DIFFS_BASE)
         if p["flags"] & 0x0400:
             diffs += ["D6", "D7", "D9"]
+        if enum in BOOSTER:
+            diffs.append("D12")
         if any(m.get("window") for m in top["modes"]):
             diffs.append("D8")
         if enum in BUILT_IN_PARTIAL:
             diffs.append("D13")
         if enum in FIRST_LINE:
             diffs.append("D10")
+        if enum in OWN_SENSOR:
+            diffs.append("D11")
         e["differences"] = sorted(set(diffs))
         out[key] = e
 

@@ -644,6 +644,7 @@ target_compile_options(od_silabs_drive_mode_test PRIVATE -ffunction-sections -fd
 target_link_options(od_silabs_drive_mode_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(od_silabs_drive_mode_test od_shared_silabs OpenSSL::Crypto)
 add_test(NAME silabs_drive_mode COMMAND od_silabs_drive_mode_test)
+add_test(NAME silabs_drive_mode_active_low COMMAND od_silabs_drive_mode_test active_low)
 
 # Exercise the grouped START branch alongside the shipped BG22 handler.
 add_library(od_silabs_grouped_start OBJECT ../../targets/efr32bg22-slc/od_cmd_drive.c)
@@ -792,6 +793,15 @@ target_include_directories(od_nordic_rail_test PRIVATE fake_zephyr
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_nordic_rail_test PRIVATE OD_CARRIER_PINS=1)
 add_test(NAME nordic_rail COMMAND od_nordic_rail_test)
+add_test(NAME nordic_rail_active_low COMMAND od_nordic_rail_test active_low)
+
+# nordic_battery: the battery divider's enable pin around a measurement.
+add_executable(od_nordic_battery_test nordic_battery_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/od_pin_codec.c
+    ../../targets/nordic-zephyr/src/opendisplay_battery.c)
+target_include_directories(od_nordic_battery_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+add_test(NAME nordic_battery COMMAND od_nordic_battery_test)
 
 # nordic_ab_record: the store evidence and slideshow preference objects on the nRF52840 od_records
 # partition, over a NOR fake of the partition that cuts power inside any program or erase.
@@ -2887,7 +2897,7 @@ target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
 target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
-foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error ordered_swap
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
                            ordered_legacy ordered_unreadable_picture
                            qualified_display qualified_display_swap qualified_draw_removal
@@ -3013,13 +3023,38 @@ add_executable(od_esp32_touch_power_test esp32_touch_power_test.cpp fake_esp32/f
     od_log_test_stub.c)
 target_include_directories(od_esp32_touch_power_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_touch_power_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
 target_link_libraries(od_esp32_touch_power_test od_shared)
 add_test(NAME esp32_touch_power COMMAND od_esp32_touch_power_test)
+
+add_executable(od_esp32_usb_power_test esp32_usb_power_test.cpp
+    ../../targets/esp32-idf/src/usb_power.cpp
+    od_log_test_stub.c)
+target_include_directories(od_esp32_usb_power_test PRIVATE
+    fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_usb_power_test PRIVATE
+    CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
+add_test(NAME esp32_usb_power COMMAND od_esp32_usb_power_test)
+
+# Behind a USB-UART chip, and with the console on the chip's own USB port.
+foreach(port IN ITEMS uart usb_console)
+    add_executable(od_esp32_light_sleep_${port}_test esp32_light_sleep_test.cpp
+        ../../targets/esp32-idf/src/light_sleep.cpp)
+    target_include_directories(od_esp32_light_sleep_${port}_test PRIVATE fake_esp fake_esp32
+        ../../targets/esp32-idf/ble ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(od_esp32_light_sleep_${port}_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+        CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240)
+    add_test(NAME esp32_light_sleep_${port} COMMAND od_esp32_light_sleep_${port}_test)
+endforeach()
+target_compile_definitions(od_esp32_light_sleep_usb_console_test PRIVATE CONFIG_ESP_CONSOLE_USB_CDC=1)
 
 add_executable(od_esp32_button_events_test esp32_button_events_test.cpp
     ../../targets/esp32-idf/src/device_control.cpp od_log_test_stub.c)
 target_include_directories(od_esp32_button_events_test PRIVATE
     fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_esp32_button_events_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+    CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
 target_compile_options(od_esp32_button_events_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_button_events_test PRIVATE -Wl,--gc-sections)
 add_test(NAME esp32_button_events COMMAND od_esp32_button_events_test)
@@ -3075,10 +3110,22 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle release_restart host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault)
+foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle release_restart host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault sleep_switched_off)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 add_test(NAME esp32_main_loop_advertise_before_draw COMMAND od_esp32_main_loop_test advertise_before_draw)
+# The same loop on a board that sleeps between its adverts.
+get_target_property(main_loop_sources od_esp32_main_loop_test SOURCES)
+add_executable(od_esp32_light_sleep_loop_test ${main_loop_sources})
+foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_OPTIONS)
+    get_target_property(value od_esp32_main_loop_test ${property})
+    set_property(TARGET od_esp32_light_sleep_loop_test PROPERTY ${property} ${value})
+endforeach()
+target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
+    CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
+foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry)
+    add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
+endforeach()
 
 # esp32_it8951: targets/esp32-idf/src/display_it8951.cpp on host fakes of the ESP-IDF calls it
 # makes (fake_esp32/). Panel geometry changes between transfers must never write past an
@@ -3215,6 +3262,18 @@ add_executable(od_nordic_smp_lock_test nordic_smp_lock_test.c
     ../../targets/nordic-zephyr/src/od_smp_lock.c)
 target_include_directories(od_nordic_smp_lock_test PRIVATE ../../targets/nordic-zephyr/src)
 add_test(NAME nordic_smp_lock COMMAND od_nordic_smp_lock_test)
+
+# nordic_button: presses that begin and end while the Nordic main loop sleeps or is busy, a
+# bouncing contact, a claim, and a pin without an interrupt.
+add_executable(od_nordic_button_test nordic_button_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/opendisplay_button.c)
+target_include_directories(od_nordic_button_test PRIVATE fake_zephyr
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_nordic_button_test PRIVATE
+    OD_EPD_WITH_ASYNC=1 CONFIG_OD_NORDIC_STORE_QUALIFIED=1)
+target_compile_options(od_nordic_button_test PRIVATE
+    $<IF:$<C_COMPILER_ID:GNU>,-Wno-discarded-qualifiers,-Wno-incompatible-pointer-types-discards-qualifiers>)
+add_test(NAME nordic_button COMMAND od_nordic_button_test)
 
 add_executable(od_esp32_sd_latch_test
     esp32_sd_latch_test.cpp od_log_test_stub.c

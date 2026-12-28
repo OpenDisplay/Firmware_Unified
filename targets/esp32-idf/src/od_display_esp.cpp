@@ -19,6 +19,7 @@
 #include "display_native.h"
 #include "display_service.h"
 #include "od_boot_screen.h"
+#include "od_controller_esp.h"
 #include "od_display.h"
 #include "od_display_app.h"
 #include "od_drive_app.h"
@@ -405,6 +406,10 @@ void displaySkipBootOnWake(void)
 {
     /* A config that cannot draw yet still gets its first boot screen. */
     s_boot_applied = display_cfg() != nullptr && !od_display_needs_migration();
+    /* A parallel panel has no memory: the picture a partial update starts from was in RAM. */
+    if (od_controller_esp()->cls == OD_CTRL_CLASS_PARALLEL) {
+        od_xfer_app_set_displayed_etag(0u);
+    }
 }
 
 void displayRequestBootAfterConfigWrite(void)
