@@ -117,6 +117,19 @@ reports:
       fast: inverted frame clean, 3.7 s. partial (host PartialState): counter 01-05, 2.5 s per
       update. gray4 with the planes swapped against bb_epaper's lookup: four monotonic levels,
       i1Pro L* 19.9 / 33.0 / 62.9 / 70.4 (tile drift 5.9 % Y).
+  - panel: "0x0002"
+    target_class: default
+    framed_sha256: bbd0713670d4db640a7852af6114a53a6e46f65582ade809f19be368a2bbe0c4
+    modes: [full, partial]
+    board: Seeed EE05 (ESP32-S3)
+    firmware: 7c81c659
+    date: 2026-12-28
+    reporter: jonasniesner
+    source: https://github.com/OpenDisplay/Firmware_Unified/pull/553
+    note: >-
+      Bare 4.2in 400x300 panel, room temperature (not measured). full: 1.87 s, deep black, clean
+      white, 8 pixel text legible. partial: ten counter updates, 0.79 to 0.81 s each, no traces
+      afterwards. No visible difference to the data without 18 80. fast and gray4 not tried.
   - panel: "0x0017"
     target_class: default
     framed_sha256: ec72d3a74aca5235bb39bc6c6d5abcf92331d59e97a3691a0ea286c6035dc829

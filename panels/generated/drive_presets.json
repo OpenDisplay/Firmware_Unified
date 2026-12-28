@@ -112,7 +112,7 @@
    },
    "color_scheme": 0,
    "status": "equivalent",
-   "verified": "equivalent",
+   "verified": "glass",
    "blocked_on": [],
    "blocked_detail": {},
    "modes": [
@@ -130,7 +130,7 @@
       "default": true,
       "bg22": true
      },
-     "verified": "equivalent"
+     "verified": "glass"
     },
     {
      "index": 1,
@@ -162,7 +162,7 @@
       "default": true,
       "bg22": true
      },
-     "verified": "equivalent"
+     "verified": "glass"
     },
     {
      "index": 3,
@@ -291,7 +291,21 @@
     },
     "all_equal": true
    },
-   "glass_reports": [],
+   "glass_reports": [
+    {
+     "framed_sha256": "bbd0713670d4db640a7852af6114a53a6e46f65582ade809f19be368a2bbe0c4",
+     "modes": [
+      "full",
+      "partial"
+     ],
+     "board": "Seeed EE05 (ESP32-S3)",
+     "firmware": "7c81c659",
+     "date": "2026-12-28",
+     "reporter": "jonasniesner",
+     "source": "https://github.com/OpenDisplay/Firmware_Unified/pull/553",
+     "note": "Bare 4.2in 400x300 panel, room temperature (not measured). full: 1.87 s, deep black, clean white, 8 pixel text legible. partial: ten counter updates, 0.79 to 0.81 s each, no traces afterwards. No visible difference to the data without 18 80. fast and gray4 not tried."
+    }
+   ],
    "targets": {
     "default": {
      "limits": {
@@ -300,7 +314,7 @@
       "window": true
      },
      "status": "equivalent",
-     "verified": "equivalent",
+     "verified": "glass",
      "blocked_on": [],
      "blocked_detail": {},
      "modes_blocked": [],
@@ -321,7 +335,7 @@
         "default": true,
         "bg22": true
        },
-       "verified": "equivalent"
+       "verified": "glass"
       },
       {
        "index": 1,
@@ -353,7 +367,7 @@
         "default": true,
         "bg22": true
        },
-       "verified": "equivalent"
+       "verified": "glass"
       },
       {
        "index": 3,
@@ -418,7 +432,21 @@
       "esp32": true,
       "nordic": true
      },
-     "glass_reports": []
+     "glass_reports": [
+      {
+       "framed_sha256": "bbd0713670d4db640a7852af6114a53a6e46f65582ade809f19be368a2bbe0c4",
+       "modes": [
+        "full",
+        "partial"
+       ],
+       "board": "Seeed EE05 (ESP32-S3)",
+       "firmware": "7c81c659",
+       "date": "2026-12-28",
+       "reporter": "jonasniesner",
+       "source": "https://github.com/OpenDisplay/Firmware_Unified/pull/553",
+       "note": "Bare 4.2in 400x300 panel, room temperature (not measured). full: 1.87 s, deep black, clean white, 8 pixel text legible. partial: ten counter updates, 0.79 to 0.81 s each, no traces afterwards. No visible difference to the data without 18 80. fast and gray4 not tried."
+      }
+     ]
     },
     "bg22": {
      "limits": {

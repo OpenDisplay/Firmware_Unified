@@ -4,7 +4,7 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "04cd01aba10b78b3503b9af3fb931aadaf3f7c0bd4967a22f28c2a0871984be1",
+  "drive_presets_json_sha256": "cd1c0342a36765ca6c966f79af84e46767c40814faa51073c59c99b21f890cd1",
   "drive_presets_nrf52811_json_sha256": "c29702e85fa2cfbd9eb439e742fb0c8bcbd652586ca930c47c8c3c44d68d86d1",
   "panels_yaml_sha256": "50dd8ef98f4984237faf4db4f2497b9e4035ed03b03eaf80ff8688a39738e572",
   "structs_h_sha256": "2c09d6328214d53449a2035f6dc291b41beb2e9a13383183931b63778685f36f"
@@ -7570,7 +7570,7 @@
      "panel_ic_type": 2,
      "name": "EP42B_400x300",
      "status": "equivalent",
-     "verified": "equivalent",
+     "verified": "glass",
      "modes": [
       {
        "index": 0,
@@ -7578,7 +7578,7 @@
        "refresh": "full",
        "passes": 1,
        "color_scheme": 0,
-       "verified": "equivalent"
+       "verified": "glass"
       },
       {
        "index": 1,
@@ -7594,7 +7594,7 @@
        "refresh": "partial",
        "passes": 1,
        "color_scheme": 0,
-       "verified": "equivalent"
+       "verified": "glass"
       },
       {
        "index": 3,
