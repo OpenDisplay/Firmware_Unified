@@ -101,6 +101,8 @@ GRAY_SWAP_ON_GLASS = {"EP42B_400x300_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md
                       "EP397_800x480_4GRAY": "glass_reports.yaml, 0x0045"}
 # 2.x started a full picture on the last line of the window here (D10).
 FIRST_LINE = {"EP397_800x480"}
+# 2.x drew a full picture with the booster at its default setting here (D12).
+BOOSTER = {"EP75_800x480_GEN2"}
 
 
 def frame_all(pk: list[tuple[int, int, bytes]]) -> bytes:
@@ -661,6 +663,8 @@ def build(prev: dict | None) -> tuple[dict, str, str, str]:
         diffs = list(DIFFS_BASE)
         if p["flags"] & 0x0400:
             diffs += ["D6", "D7", "D9"]
+        if enum in BOOSTER:
+            diffs.append("D12")
         if any(m.get("window") for m in top["modes"]):
             diffs.append("D8")
         if enum in FIRST_LINE:

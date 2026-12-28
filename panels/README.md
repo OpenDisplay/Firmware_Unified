@@ -138,6 +138,9 @@ these differences accepted:
   these displays do not have. The data select the built-in one (`18 80`).
 - **D7 Spectra nibbles.** 2.x `split_panel.cpp` clamped pixel nibbles 4 and 7-15 to 0 before
   writing; od_epd streams host bytes untouched, so the host must send only valid Spectra codes.
+- **D12 booster.** 2.x switched EP75 GEN2 (0x003B) on for `full` without a booster setting. The
+  data send Waveshare's (`06 17 17 28 17`) before the first power-on; the controller keeps it
+  until the next reset.
 
 Panels in `pdlib.POST_SLEEP_BLEED` (EP42B) end the sleep sequence with the DELAY 2.x ran after
 sleep before it cut the rail.
