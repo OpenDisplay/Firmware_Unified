@@ -96,7 +96,16 @@ void od_hal_gpio_write(uint8_t pin, bool high)
 {
     if (pin < GPIO_NUM_MAX && GPIO_IS_VALID_GPIO(pin)) gpio_set_level(pin, high);
 }
-int od_hal_adc_read_mv(uint8_t pin) { assert(pin < GPIO_NUM_MAX); ++adc_reads; return 1200; }
+static bool sense_enable_high = true;
+int od_hal_adc_read_mv(uint8_t pin)
+{
+    assert(pin < GPIO_NUM_MAX);
+    ++adc_reads;
+    if (fake_esp32_gpio_write_count != 0u) {
+        assert(fake_esp32_gpio_writes[fake_esp32_gpio_write_count - 1u].high == sense_enable_high);
+    }
+    return 1200;
+}
 int od_hal_adc_read(uint8_t pin) { return od_hal_adc_read_mv(pin); }
 
 void od_action_slot_done(uint32_t)
@@ -462,6 +471,13 @@ static void test_bus_and_battery_pins()
             if (!usable) assert(fake_esp32_gpio_calls == 0u);
         }
     }
+    // The enable that switches the divider on by LOW is high again after the measurement.
+    power.battery_sense_enable_pin = 5;
+    power.battery_sense_flags = OD_BATTERY_SENSE_FLAG_ENABLE_INVERTED;
+    sense_enable_high = false;
+    fake_esp32_reset();
+    assert(readBatteryVoltageNow() > 0.0f);
+    assert(fake_esp32_gpio_write_count == 2u && fake_esp32_gpio_writes[1].high);
 }
 
 uint8_t activeLedInstance;
