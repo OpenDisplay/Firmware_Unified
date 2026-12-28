@@ -973,7 +973,7 @@ const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *bus
     /* Admission requires a writable store. Cleanup must still restore the glass. */
     *busy = s_spi_raw_open || s_claim_screen || od_display_active() ||
             (!od_tlsr_ble_claim_reserved() &&
-             (s_boot_pending || !od_tlsr_flash_write_ready() || !od_tlsr_flash_supply_ok()));
+             (s_boot_pending || !od_tlsr_flash_idle() || !od_tlsr_flash_supply_ok()));
     *native = false;
     bufs->row = NULL;
     if (!c || !c->display_count) return c;

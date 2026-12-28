@@ -47,6 +47,20 @@ ble_sts_t blc_gatt_pushHandleValueNotify(u16 conn, u16 handle, u8 *data, u16 len
     return status;
 }
 
+static bool protected;
+static unsigned unlocks;
+bool od_tlsr_flash_unlock(void) { ++unlocks; return !protected; }
+
+/* Only acquiring the hold touches the flash protection. */
+static void hold(void)
+{
+    CHECK(!od_claim_app_teardown_pending() && od_claim_app_update_hold(false) && !unlocks);
+    protected = true;
+    CHECK(!od_claim_app_update_hold(true) && unlocks == 1);
+    protected = false;
+    CHECK(od_claim_app_update_hold(true) && unlocks == 2);
+}
+
 bool sec2c_radio_pop(uint8_t *out, uint16_t *len)
 {
     if (!reply_len) return false;
@@ -115,6 +129,7 @@ int main(void)
     CHECK(od_sec2_boot(&g_sec) == OD_SEC2_CLAIMED);
     CHECK(od_sec2_boot(NULL) == OD_SEC2_CLAIMED);
     od_tlsr_ble_init(UID);
+    hold();
     od_reply_t rp = connect_peer();
     const u16 sizes[] = {88, 89, 103, 104, 247};
     for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; ++i) {

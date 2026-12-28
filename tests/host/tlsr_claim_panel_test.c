@@ -23,7 +23,7 @@ static uint32_t size;
 
 uint64_t od_claim_app_now_ms(void) { return now; }
 uint32_t od_hal_uptime_ms(void) { return (uint32_t)now; }
-bool od_tlsr_flash_write_ready(void) { return writable; }
+bool od_tlsr_flash_idle(void) { return writable; }
 bool od_tlsr_flash_supply_ok(void) { return supply_ok; }
 bool od_tlsr_ble_claim_reserved(void) { return reserved; }
 bool od_tlsr_config_loaded(void) { return true; }

@@ -3,6 +3,7 @@
 
 #include "od_tlsr_ble.h"
 
+#include "od_tlsr_flash.h"
 #include "od_tlsr_ota.h"
 #include "od_tlsr_target.h"
 
@@ -651,16 +652,22 @@ bool od_tlsr_ble_claim_reserved(void)
     return s_claim_reservation != NULL;
 }
 
-bool od_claim_app_update_hold(bool acquire)
+static bool updater_free(void)
 {
     /* ATT callbacks and admission run serially on the same superloop. */
-    return !acquire || od_tlsr_ota_state() == OD_TLSR_OTA_IDLE ||
-           od_tlsr_ota_state() == OD_TLSR_OTA_FAILED;
+    return od_tlsr_ota_state() == OD_TLSR_OTA_IDLE || od_tlsr_ota_state() == OD_TLSR_OTA_FAILED;
+}
+
+/* Only a START that was otherwise admitted acquires, so a status request never touches the flash
+ * protection. A chip that stays protected could not keep the key once the code is on the glass. */
+bool od_claim_app_update_hold(bool acquire)
+{
+    return !acquire || (updater_free() && od_tlsr_flash_unlock());
 }
 
 bool od_claim_app_teardown_pending(void)
 {
-    return s.closed_pending || s.ota_reply_len != 0u || !od_claim_app_update_hold(true);
+    return s.closed_pending || s.ota_reply_len != 0u || !updater_free();
 }
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)
