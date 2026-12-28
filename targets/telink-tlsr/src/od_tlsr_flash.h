@@ -14,6 +14,10 @@
 /* true when [addr, addr+len) lies inside one writable range. */
 bool od_tlsr_flash_writable(uint32_t addr, uint32_t len);
 
+/* Clear block protection, once per boot. Every write starts with it, and a claim; false when
+ * the chip cannot be written. */
+bool od_tlsr_flash_unlock(void);
+
 /* Erase the 4 KB sector at addr (sector-aligned). false when refused. */
 bool od_tlsr_flash_erase(uint32_t addr);
 

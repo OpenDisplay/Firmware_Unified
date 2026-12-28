@@ -41,6 +41,11 @@ static void flash_read_data(unsigned addr, unsigned n, uint8_t *buf)
 
 static unsigned other_unlocks[2];
 static int locked;
+typedef uint16_t u16;
+typedef u16 (*flash_get_lock_status_t)(void);
+static u16 lock_status(void) { return locked ? 0x1c : 0; }
+flash_get_lock_status_t flash_get_lock_status_mid = lock_status;
+u16 flash_unlock_status;
 static void flash_unlock(void) { if (!blc_flashProt.init_err) ++unlocks; }
 static int flash_unlock_mid134051(void) { ++other_unlocks[0]; return !locked; }
 static int flash_unlock_mid136085(void) { ++other_unlocks[1]; return !locked; }
@@ -200,6 +205,14 @@ static void evidence(void)
     CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
     mid = MID0113325E;
     CHECK(od_hal_secret_idle());
+    locked = 1;
+    CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && unlocks == 1 && !writes);
+    locked = 0;
+    unlocks = 0;
+    blc_flashProt.init_err = 1;
+    CHECK(!od_tlsr_flash_unlock() && !od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !writes);
+    CHECK(!unlocks && !other_unlocks[0] && !other_unlocks[1]);
+    blc_flashProt.init_err = 0;
     blc_flash_mid = mid = MID13325E;
     CHECK(od_hal_secret_idle());
     busy = 1;
