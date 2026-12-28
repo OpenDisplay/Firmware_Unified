@@ -51,7 +51,7 @@ volatile uint8_t pwrmgmState;
 uint32_t pwrmgmOffDeadlineMs;
 uint32_t displayed_etag;
 uint8_t activeLedInstance;
-char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
+char wifiSsid[33], wifiPassword[62], wifiServerUrl[65];
 uint8_t wifiEncryptionType;
 uint16_t wifiServerPort;
 bool wifiConfigured;
@@ -80,6 +80,7 @@ const ff_diskio_impl_t *disk_ops;
 uint32_t volume_start, volume_sectors;
 bool probe_outside_card, status_failed;
 unsigned status_checks, csd_reads, before_unmounts, config_reads;
+bool config_read_active;
 unsigned discarded_mounts;
 unsigned sector_reads, sector_faults;
 size_t last_read_lba, last_read_count;
@@ -1163,8 +1164,14 @@ void policy_reload()
     CHECK(config_save_error == OD_ERR_CONFIG_WRITE_FAILED);
     CHECK(globalConfig.loaded && wifiConfigured && !od_sd_esp_transaction_active());
 
-    // The settings can be gone: a warm panel goes off while its pins are known.
+    // A config read sends from the buffer that the reload fills.
     fail_bus_release = false;
+    config_read_active = true;
+    serviceSecurityPolicyReload();
+    CHECK(config_reads == 0u && globalConfig.loaded);
+    config_read_active = false;
+
+    // The settings can be gone: a warm panel goes off while its pins are known.
     const auto old_pin = globalConfig.system_config.pwr_pin;
     pwrmgmState = kWarm;
     serviceSecurityPolicyReload();
@@ -1209,6 +1216,32 @@ void config_clear()
         CHECK(globalConfig.security.reset_pin == security.reset_pin);
     }
     CHECK(config_reads == 0u);
+}
+
+void wifi_password()
+{
+    setup();
+    WifiConfig wifi = {};
+    const auto loaded = [&wifi]() -> const char * {
+        saved_config[0] = saved_config[1] = saved_config[3] = 0u;
+        saved_config[2] = 1u;
+        saved_config[4] = 0x26u;
+        std::memcpy(saved_config + 5, &wifi, sizeof wifi);
+        saved_len = 5u + sizeof wifi + OD_CFG_TLV_CRC_LEN;
+        CHECK(loadGlobalConfig());
+        return wifiPassword;
+    };
+    wifi.ssid[0] = 'N';
+    std::memset(wifi.password, 'p', 31u);
+    CHECK(std::strlen(loaded()) == 31u);
+    wifi.password_ext[0] = 'q';                       // no part of a password with an end before it
+    CHECK(std::strlen(loaded()) == 31u);
+    wifi.password[31] = 'p';
+    CHECK(std::strlen(loaded()) == 33u && wifiPassword[32] == 'q');
+    std::memset(wifi.password_ext, 'q', sizeof wifi.password_ext);
+    CHECK(std::strlen(loaded()) == 61u && wifiPassword[31] == 'p' && wifiPassword[60] == 'q');
+    std::memset(wifi.password_ext, 0, sizeof wifi.password_ext);
+    CHECK(std::strlen(loaded()) == 32u);
 }
 
 void detect()
@@ -1347,12 +1380,16 @@ void panel()
         unsigned delay = power_on + 1;
         while (delay < cs_high && fake_esp32_gpio_writes[delay].delay_ms < 10) ++delay;
         CHECK(delay < cs_high);
-        CHECK(panel_cs_level == (i >= 1 && i <= 3 ? 1 : 0));
+        // Only the native panel keeps CS low. A panel without supply must not load the card's lines.
+        CHECK(panel_cs_level == (i != 4));
+        CHECK(fake_esp32_pin_level(d.cs_pin) == (i != 4));
         if (i == 4) {
             CHECK(fake_esp32_pin_level(11) == 0 && fake_esp32_pin_level(21) == 0);
         }
-        if (i == 5) CHECK(panel_cs2_level == 0);
+        if (i == 5) CHECK(panel_cs2_level == 1);
         od_sd_esp_yield();
+        CHECK(fake_esp32_pin_level(d.cs_pin) == (i >= 1 && i <= 3));
+        if (i == 5) CHECK(fake_esp32_pin_level(d.cs_pin_2) == 0);
         check_parked(sd);
         displayRailAcquire();
         CHECK(fake_esp32_pin_mode(sd.miso_pin) == GPIO_MODE_INPUT);
@@ -2211,6 +2248,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "read_retry") == 0) read_retry();
     else if (std::strcmp(argv[1], "policy_reload") == 0) policy_reload();
     else if (std::strcmp(argv[1], "config_clear") == 0) config_clear();
+    else if (std::strcmp(argv[1], "wifi_password") == 0) wifi_password();
 #if OD_SD_TRANSACTION_GUARD
     else if (std::strcmp(argv[1], "guard_replacement") == 0) guard_replacement();
     else if (std::strcmp(argv[1], "guard_edge") == 0) guard_edge();
@@ -2247,6 +2285,7 @@ enum od_config_store_result od_cfg_policy_clear_store(void)
     return config_clear_fails ? OD_CONFIG_STORE_IO : OD_CONFIG_STORE_OK;
 }
 int od_cfg_index_build(void) { return 0; }
+extern "C" bool od_config_read_active(void) { return config_read_active; }
 enum od_config_store_result od_config_store_load(uint8_t *data, uint32_t *len)
 {
     ++config_reads;

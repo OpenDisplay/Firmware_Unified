@@ -53,7 +53,8 @@ int od_hal_nvs_size(uint32_t *len_out);
  * zero-length read is still a question about the record and answers ENOENT and E2BIG the same
  * way; it is not a no-op that always succeeds.
  *
- * An implementation may serve this from a cache. The core must not assume one exists. */
+ * An implementation may serve this from a cache. The core must not assume one exists. For a
+ * record larger than its cache it answers E2BIG to every read, also of the first bytes. */
 int od_hal_nvs_read(uint32_t offset, void *buf, uint32_t len);
 
 /* Replace the stored record with the len bytes at `record`, one contiguous span.

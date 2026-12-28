@@ -53,6 +53,7 @@ static void request_adv_restart(void) { assert(false); }
 static void od_smp_sync(void) {}
 void opendisplay_nfc_apply_config(const struct od_config *config) { assert(config == &cfg); }
 void opendisplay_ble_update_msd(bool refresh) { assert(refresh); }
+void opendisplay_sensor_npm1300_release(void) {}
 bool od_claim_mode_active(void) { return false; }
 void opendisplay_display_request_boot(void) {}
 #include "reload.inc"

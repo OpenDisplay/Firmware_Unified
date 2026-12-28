@@ -99,6 +99,8 @@ GRAY_SWAP_ON_GLASS = {"EP42B_400x300_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md
                       "EP29_128x296_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 2.9" flex BW (0x0017)',
                       "EP154_200x200_4GRAY": 'HARDWARE_VERIFICATION_CHECKLIST.md § 1.54" BW (0x001A)',
                       "EP397_800x480_4GRAY": "glass_reports.yaml, 0x0045"}
+# 2.x drew a partial with a table of its own here, which drives every pixel (D13).
+REST_PARTIAL = {"EP75_800x480_GEN2"}
 # 2.x started a full picture on the last line of the window here (D10).
 FIRST_LINE = {"EP397_800x480"}
 # 2.x drew a full picture with the booster at its default setting here (D12).
@@ -667,6 +669,8 @@ def build(prev: dict | None) -> tuple[dict, str, str, str]:
             diffs.append("D12")
         if any(m.get("window") for m in top["modes"]):
             diffs.append("D8")
+        if enum in REST_PARTIAL:
+            diffs.append("D13")
         if enum in FIRST_LINE:
             diffs.append("D10")
         if enum in OWN_SENSOR:

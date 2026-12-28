@@ -28,6 +28,14 @@ enum od_smp_owner { OD_SMP_IDLE, OD_SMP_COMMAND, OD_SMP_CLAIM, OD_SMP_RESET };
 bool od_smp_transition(enum od_smp_owner from, enum od_smp_owner to);
 bool od_smp_pending(void);
 
+/* An update can end in a restart into an older firmware, which knows nothing of the charger that this
+ * one has switched on. So nothing is charged from the first SMP command until this long after the last. */
+#ifndef OD_SMP_QUIET_MS
+#define OD_SMP_QUIET_MS 600000u
+#endif
+void od_smp_command_seen(uint32_t now_ms);     /* the SMP worker */
+bool od_smp_update_running(uint32_t now_ms);   /* any thread, and the main loop on every pass */
+
 struct od_smp_lock {
     bool     unlocked;
     uint32_t opens_at_unlock;  /* `opens` when the unlock was granted */
