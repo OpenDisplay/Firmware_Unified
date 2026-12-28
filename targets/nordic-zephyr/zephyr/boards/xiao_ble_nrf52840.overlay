@@ -211,3 +211,15 @@
 &nfct {
 	status = "okay";
 };
+
+/*
+ * Pin interrupts (buttons, touch INT) use the pins' SENSE mechanism instead of a GPIOTE channel:
+ * a channel costs idle current, and there are few of them.
+ */
+&gpio0 {
+	sense-edge-mask = <0xffffffff>;
+};
+
+&gpio1 {
+	sense-edge-mask = <0xffffffff>;
+};

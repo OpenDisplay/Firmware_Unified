@@ -67,94 +67,92 @@ static const uint8_t* bootGlyph(char c) {
     return BOOT_FONT5X7[0].col;
 }
 
-static inline void setBootPixelBlack(uint8_t* row, uint16_t x, int pitch, int bitsPerPixel, uint8_t colorScheme) {
-    if (bitsPerPixel == 1) {
-        int bytePos = x / 8;
-        int bitPos = 7 - (x % 8);
-        if (bytePos < pitch) row[bytePos] &= ~(1 << bitPos);
-    } else if (bitsPerPixel == 2) {
-        int bytePos = x / 4;
-        int shift = 6 - ((x % 4) * 2);
-        if (bytePos < pitch) row[bytePos] &= ~(0x03 << shift);
-    } else {
-        int bytePos = x / 2;
-        if (bytePos < pitch) {
-            if ((x % 2) == 0) row[bytePos] = (row[bytePos] & 0x0F);
-            else row[bytePos] = (row[bytePos] & 0xF0);
+static void setBootPixelCode(uint8_t* row, int x, int bitsPerPixel, uint8_t code) {
+    const int bit = x * bitsPerPixel;
+    const int shift = 8 - bitsPerPixel - (bit & 7);
+    const uint8_t mask = (uint8_t)(((1 << bitsPerPixel) - 1) << shift);
+    row[bit >> 3] = (uint8_t)((row[bit >> 3] & ~mask) | ((code << shift) & mask));
+}
+
+/* One native row while it is drawn. It runs along logical x at rotation 0 and 2 and along logical
+ * y (`down`) at 1 and 3; `at` is its place on the other axis. Every shape draws only its strokes
+ * in this row: asking for each pixel whether a shape covers it takes seconds at 64 MHz. */
+typedef struct {
+    uint8_t* row;
+    int bitsPerPixel;
+    int w;          // native width
+    int x0, x1;     // native columns to draw
+    int at;
+    bool down;
+    bool reversed;  // native columns run against the logical axis
+} BootRow;
+
+static BootRow bootRow(uint8_t* row, int bitsPerPixel, uint8_t rotation, uint16_t w, uint16_t h,
+                       uint16_t y, uint16_t x0, uint16_t x1) {
+    const BootRow r = {row, bitsPerPixel, w, x0, x1, rotation == 2 || rotation == 3 ? h - 1 - y : y,
+                       rotation == 1 || rotation == 3, rotation == 1 || rotation == 2};
+    return r;
+}
+
+// Pixels [from, to) along the row.
+static void bootRun(const BootRow* r, int from, int to, uint8_t code) {
+    int x = r->reversed ? r->w - to : from;
+    int end = r->reversed ? r->w - from : to;
+    if (x < r->x0) x = r->x0;
+    if (end > r->x1) end = r->x1;
+    for (; x < end; x++) setBootPixelCode(r->row, x, r->bitsPerPixel, code);
+}
+
+static void bootRect(const BootRow* r, int x0, int y0, int x1, int y1, uint8_t code) {
+    if (r->at < (r->down ? x0 : y0) || r->at >= (r->down ? x1 : y1)) return;
+    bootRun(r, r->down ? y0 : x0, r->down ? y1 : x1, code);
+}
+
+// One line in the 5x7 font, cut off at logical column `right`.
+static void bootText(const BootRow* r, int x0, int y0, const char* s, int scale, int right) {
+    int at = r->at - (r->down ? x0 : y0);
+    if (scale <= 0 || at < 0) return;
+    at /= scale;
+    if (r->down) {
+        if (r->at >= right || at >= 6 * (int)strlen(s) || at % 6 == 5) return;
+        const uint8_t col = bootGlyph(s[at / 6])[at % 6];
+        for (int gy = 0; gy < 7; gy++, y0 += scale) {
+            if ((col >> gy) & 1) bootRun(r, y0, y0 + scale, 0);
+        }
+        return;
+    }
+    if (at >= 7) return;
+    for (; *s; s++, x0 += scale) {
+        const uint8_t* glyph = bootGlyph(*s);
+        for (int i = 0; i < 5; i++, x0 += scale) {
+            if ((glyph[i] >> at) & 1) bootRun(r, x0, x0 + scale < right ? x0 + scale : right, 0);
         }
     }
-    (void)colorScheme;
 }
 
-static inline void setBootPixelCode(uint8_t* row, uint16_t x, int pitch, int bitsPerPixel, uint8_t code) {
-    if (bitsPerPixel == 1) {
-        int bytePos = x / 8;
-        int bitPos = 7 - (x % 8);
-        if (bytePos < pitch) {
-            if (code & 1) row[bytePos] |= (uint8_t)(1 << bitPos);
-            else row[bytePos] &= (uint8_t)~(1 << bitPos);
-        }
-    } else if (bitsPerPixel == 2) {
-        int bytePos = x / 4;
-        int shift = 6 - ((x % 4) * 2);
-        if (bytePos < pitch) {
-            row[bytePos] &= (uint8_t)~(0x03 << shift);
-            row[bytePos] |= (uint8_t)((code & 0x03) << shift);
-        }
-    } else {
-        int bytePos = x / 2;
-        if (bytePos < pitch) {
-            if ((x % 2) == 0) row[bytePos] = (uint8_t)((row[bytePos] & 0x0F) | ((code & 0x0F) << 4));
-            else row[bytePos] = (uint8_t)((row[bytePos] & 0xF0) | (code & 0x0F));
+static void bootQr(const BootRow* r, int qrX, int qrY, int modulePx, int quiet, QRCode* qr) {
+    int at = r->at - (r->down ? qrX : qrY) - quiet * modulePx;
+    int from = (r->down ? qrY : qrX) + quiet * modulePx;
+    if (qrX < 0 || qrY < 0 || at < 0 || at >= qr->size * modulePx) return;
+    at /= modulePx;
+    for (int i = 0; i < qr->size; i++, from += modulePx) {
+        if (qrcode_getModule(qr, (uint8_t)(r->down ? at : i), (uint8_t)(r->down ? i : at))) {
+            bootRun(r, from, from + modulePx, 0);
         }
     }
 }
 
-static bool bootTextPixelBlack(uint16_t lx, uint16_t ly,
-                               uint16_t x0, uint16_t y0,
-                               const char* s, uint8_t scale,
-                               uint16_t w_log, int maxX) {
-    if (!s || scale == 0) return false;
-    uint16_t clipRight = w_log;
-    if (maxX >= 0 && (uint16_t)maxX < clipRight) clipRight = (uint16_t)maxX;
-    if (lx >= clipRight || lx < x0) return false;
-    if (ly < y0 || ly >= (uint16_t)(y0 + 7u * scale)) return false;
-    uint8_t gy = (uint8_t)((ly - y0) / scale);
-    uint16_t cursor = x0;
-    for (const char* p = s; *p; p++) {
-        uint16_t charEnd  = (uint16_t)(cursor + 5u * scale);
-        uint16_t nextCursor = (uint16_t)(cursor + 6u * scale);
-        if (lx < nextCursor) {
-            if (lx >= charEnd) return false;  // inter-character gap
-            uint8_t col = (uint8_t)((lx - cursor) / scale);
-            return ((bootGlyph(*p)[col] >> gy) & 1) != 0;
-        }
-        cursor = nextCursor;
+static void bootLogo(const BootRow* r, int logoX, int logoY,
+                     const uint8_t* bmp, int bmpW, int bmpH, int stride) {
+    const int at = r->at - (r->down ? logoX : logoY);
+    const int from = r->down ? logoY : logoX;
+    const int n = r->down ? bmpH : bmpW;
+    if (at < 0 || at >= (r->down ? bmpW : bmpH)) return;
+    for (int i = 0; i < n; i++) {
+        const int bx = r->down ? at : i;
+        const int by = r->down ? i : at;
+        if ((bmp[by * stride + bx / 8] >> (7 - (bx & 7))) & 1) bootRun(r, from + i, from + i + 1, 0);
     }
-    return false;
-}
-
-static bool bootQrPixelBlack(uint16_t lx, uint16_t ly,
-                              int qrX, int qrY, int qrPx, int modulePx,
-                              uint8_t quiet, uint8_t qrSize, QRCode* qr) {
-    if (qrX < 0 || lx < (uint16_t)qrX || lx >= (uint16_t)(qrX + qrPx)) return false;
-    if (qrY < 0 || ly < (uint16_t)qrY || ly >= (uint16_t)(qrY + qrPx)) return false;
-    int16_t mx = (int16_t)((lx - (uint16_t)qrX) / (uint16_t)modulePx) - (int16_t)quiet;
-    int16_t my = (int16_t)((ly - (uint16_t)qrY) / (uint16_t)modulePx) - (int16_t)quiet;
-    if (mx < 0 || my < 0 || mx >= (int16_t)qrSize || my >= (int16_t)qrSize) return false;
-    return qrcode_getModule(qr, (uint8_t)mx, (uint8_t)my);
-}
-
-static bool bootLogoPixelBlack(uint16_t lx, uint16_t ly,
-                               int logoX, int logoY,
-                               const uint8_t* bmp, int bmpW, int bmpH, int stride,
-                               int maxX) {
-    if ((int)lx < logoX || (int)lx >= logoX + bmpW) return false;
-    if ((int)lx >= maxX) return false;
-    if ((int)ly < logoY || (int)ly >= logoY + bmpH) return false;
-    int bx = (int)lx - logoX;
-    int by = (int)ly - logoY;
-    return (bmp[by * stride + bx / 8] >> (7 - (bx & 7))) & 1;
 }
 
 static uint16_t bootTextWidth(const char* s, uint8_t scale) {
@@ -203,44 +201,14 @@ unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job
     if (scale > 32) scale = 32;
     const uint16_t left = (width - bootTextWidth(text, scale)) / 2;
     const uint16_t top = (height - 7 * scale) / 2;
-    for (uint16_t x = 0; x < w; ++x) {
-        uint16_t lx = rot & 1 ? y : x, ly = rot & 1 ? x : y;
-        if (rot >= 2) lx = width - 1 - lx;
-        if (rot == 1 || rot == 2) ly = height - 1 - ly;
-        if (bootTextPixelBlack(lx, ly, left, top, text, scale, width, -1))
-            setBootPixelBlack(bufs->row, x, pitch, bits, scheme);
-    }
+    const BootRow r = bootRow(bufs->row, (int)bits, rot, w, h, y, 0, w);
+    bootText(&r, left, top, text, (int)scale, width);
     return pitch;
 }
 
 static int bootLineStep(int scale) {
     return scale * 10;
 }
-
-// Returns the swatch index [0, numSwatches) containing logical pixel (lx, ly), or -1 if none.
-static inline int bootSwatchIndex(uint16_t lx, uint16_t ly,
-                                   int swatchY0, int swatchY1,
-                                   int swatchW, int numSwatches, uint16_t w_log) {
-    if (numSwatches <= 0 || swatchW <= 0) return -1;
-    if ((int)ly < swatchY0 || (int)ly >= swatchY1) return -1;
-    if (lx >= w_log) return -1;
-    int idx = (int)lx / swatchW;
-    if (idx >= numSwatches) idx = numSwatches - 1;  // rightmost swatch absorbs remainder
-    return idx;
-}
-
-// Returns true if (lx, ly) lies on the 1-pixel border of its swatch box.
-static inline bool bootSwatchIsBorder(uint16_t lx, uint16_t ly,
-                                       int swatchY0, int swatchY1,
-                                       int swatchW, int numSwatches, uint16_t w_log) {
-    int idx = bootSwatchIndex(lx, ly, swatchY0, swatchY1, swatchW, numSwatches, w_log);
-    if (idx < 0) return false;
-    int boxX0 = idx * swatchW;
-    int boxX1 = (idx == numSwatches - 1) ? (int)w_log : (idx + 1) * swatchW;
-    return ((int)lx == boxX0 || (int)lx == boxX1 - 1 ||
-            (int)ly == swatchY0 || (int)ly == swatchY1 - 1);
-}
-
 
 static uint16_t bootMaxTextWidth(const char* const* lines, unsigned n, int scale) {
     uint16_t maxW = 0;
@@ -309,17 +277,6 @@ static int bootFooterLayoutSegs(const char* const* segs, int numSegs, int scale,
         x += (int)bootTextWidth(segs[i], (uint8_t)scale);
     }
     return scale;
-}
-
-static bool bootFooterTextPixelBlack(uint16_t lx, uint16_t ly, uint16_t footerInfoY,
-                                     const char* const* segs, const int* segX, int numSegs,
-                                     uint8_t scale, uint16_t w_log, int bandRight) {
-    for (int i = 0; i < numSegs; i++) {
-        if (bootTextPixelBlack(lx, ly, (uint16_t)segX[i], footerInfoY, segs[i], scale, w_log, bandRight)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static int bootHeaderLineGap(int manufScale) {
@@ -929,50 +886,33 @@ bool od_boot_screen_render(const struct od_config *cfg,
         }
         while (outputOk && od_frame_walk_next(&walk, &y_native, &xFrom, &xTo)) {
             memset(row, colorPlanePass ? 0x00 : whiteValue, pitch);
-            for (uint16_t x_native = xFrom; x_native < xTo; x_native++) {
-                // Map native pixel to logical (user-visible) coordinates
-                uint16_t lx, ly;
-                switch (rotation) {
-                    case 1:  lx = y_native; ly = (uint16_t)(h_log - 1u - x_native); break; // 90° CW
-                    case 2:  lx = (uint16_t)(w_log - 1u - x_native); ly = (uint16_t)(h_log - 1u - y_native); break; // 180°
-                    case 3:  lx = (uint16_t)(w_log - 1u - y_native); ly = x_native; break; // 270° CW
-                    default: lx = x_native; ly = y_native; break;
+            const BootRow r = bootRow(row, bitsPerPixel, rotation, w, h, y_native, xFrom, xTo);
+            for (int i = 0; i < numSwatches && swatchW > 0; i++) {
+                const int x0 = i * swatchW;
+                const int x1 = i == numSwatches - 1 ? (int)w_log : x0 + swatchW;  // the last takes the remainder
+                if (!colorPlanePass) bootRect(&r, x0, swatchY0, x1, swatchY1, 0);
+                // BWR/BWY color plane: only colored swatch interiors get bit=1.
+                if (!colorPlanePass || swatchIsColor[i]) {
+                    bootRect(&r, x0 + 1, swatchY0 + 1, x1 - 1, swatchY1 - 1, swatchCode[i]);
                 }
-
-                if (colorPlanePass) {
-                    // BWR/BWY color plane: only colored swatch interiors get bit=1.
-                    int si = bootSwatchIndex(lx, ly, swatchY0, swatchY1, swatchW, numSwatches, w_log);
-                    bool isBorder = bootSwatchIsBorder(lx, ly, swatchY0, swatchY1, swatchW, numSwatches, w_log);
-                    if (si >= 0 && !isBorder && swatchIsColor[si]) {
-                        setBootPixelCode(row, x_native, pitch, 1, 1);
-                    }
-                    continue;
+            }
+            if (!colorPlanePass) {
+                if (useZoneLayout) {
+                    bootRect(&r, 0, headerH, w_log, headerH + 2, 0);
+                    bootRect(&r, 0, footerY0, w_log, footerY0 + 2, 0);
+                    bootText(&r, manufX, manufY, manufLine, headerManufScale, headerManufMaxX);
+                    bootText(&r, modelX, modelY, modelLine, headerModelScale, headerModelMaxX);
+                    bootLogo(&r, logoX, logoY, logoBmp, logoW, logoH, logoStride);
                 }
-
-                bool isSwatchBorder = bootSwatchIsBorder(lx, ly, swatchY0, swatchY1, swatchW, numSwatches, w_log);
-                bool black =
-                    isSwatchBorder ||
-                    (useZoneLayout && (
-                        ly == (uint16_t)headerH || ly == (uint16_t)(headerH + 1) ||
-                        ly == (uint16_t)footerY0 || ly == (uint16_t)(footerY0 + 1))) ||
-                    (useZoneLayout && manufLine[0] && bootTextPixelBlack(lx, ly, (uint16_t)manufX, manufY, manufLine, (uint8_t)headerManufScale, w_log, headerManufMaxX)) ||
-                    (useZoneLayout && modelLine[0] && bootTextPixelBlack(lx, ly, (uint16_t)modelX, modelY, modelLine, (uint8_t)headerModelScale, w_log, headerModelMaxX)) ||
-                    bootTextPixelBlack(lx, ly, (uint16_t)domX,   domY,   domainLine, (uint8_t)middleScaleText, w_log, textMaxX) ||
-                    bootTextPixelBlack(lx, ly, (uint16_t)nameX,  nameY,  nameLine,   (uint8_t)middleScaleText, w_log, textMaxX) ||
-                    bootTextPixelBlack(lx, ly, (uint16_t)fwX,    fwY,    fwLine,     (uint8_t)middleScaleText, w_log, textMaxX) ||
-                    (numFooterSegs > 0 && bootFooterTextPixelBlack(lx, ly, footerInfoY, footerSegs, footerSegX,
-                        numFooterSegs, (uint8_t)footerInfoScale, w_log, footerBandRight)) ||
-                    bootTextPixelBlack(lx, ly, (uint16_t)k1X,    k1Y,    k1,         (uint8_t)middleScaleText, w_log, textMaxX) ||
-                    bootTextPixelBlack(lx, ly, (uint16_t)k2X,    k2Y,    k2,         (uint8_t)middleScaleText, w_log, textMaxX) ||
-                    bootQrPixelBlack(lx, ly, qrX, qrY, qrPx, modulePx, quiet, qrSize, &qr)
-                    || (useZoneLayout && logoW > 0 && bootLogoPixelBlack(lx, ly, logoX, logoY, logoBmp, logoW, logoH, logoStride, (int)w_log))
-                    ;
-                if (black) {
-                    setBootPixelBlack(row, x_native, pitch, bitsPerPixel, colorScheme);
-                } else {
-                    int si = bootSwatchIndex(lx, ly, swatchY0, swatchY1, swatchW, numSwatches, w_log);
-                    if (si >= 0) setBootPixelCode(row, x_native, pitch, bitsPerPixel, swatchCode[si]);
+                bootText(&r, domX, domY, domainLine, middleScaleText, textMaxX);
+                bootText(&r, nameX, nameY, nameLine, middleScaleText, textMaxX);
+                bootText(&r, fwX, fwY, fwLine, middleScaleText, textMaxX);
+                bootText(&r, k1X, k1Y, k1, middleScaleText, textMaxX);
+                bootText(&r, k2X, k2Y, k2, middleScaleText, textMaxX);
+                for (int i = 0; i < numFooterSegs; i++) {
+                    bootText(&r, footerSegX[i], footerInfoY, footerSegs[i], footerInfoScale, footerBandRight);
                 }
+                bootQr(&r, qrX, qrY, modulePx, quiet, &qr);
             }
             const uint8_t *out = row;
             if (gray4Split) {
@@ -1273,24 +1213,10 @@ bool od_boot_screen_render_setup(const struct od_config *cfg, enum od_setup_scre
             }
             while (outputOk && od_frame_walk_next(&walk, &y_native, &xFrom, &xTo)) {
                 memset(row, whiteValue, pitch);
-                for (uint16_t x_native = xFrom; x_native < xTo; x_native++) {
-                    uint16_t lx, ly;
-                    switch (rotation) {
-                        case 1:  lx = y_native; ly = (uint16_t)(h_log - 1u - x_native); break;
-                        case 2:  lx = (uint16_t)(w_log - 1u - x_native); ly = (uint16_t)(h_log - 1u - y_native); break;
-                        case 3:  lx = (uint16_t)(w_log - 1u - y_native); ly = x_native; break;
-                        default: lx = x_native; ly = y_native; break;
-                    }
-                    bool black = L.qr && bootQrPixelBlack(lx, ly, L.qrX, L.qrY, L.qrPx, L.modulePx,
-                                                          quiet, qrSize, &qr);
-                    for (unsigned i = 0; i < content.n && !black; i++) {
-                        black = L.show[i] &&
-                                bootTextPixelBlack(lx, ly, (uint16_t)L.x[i], (uint16_t)L.y[i],
-                                                   content.line[i], (uint8_t)L.scale[i], w_log, -1);
-                    }
-                    if (black) {
-                        setBootPixelBlack(row, x_native, pitch, bitsPerPixel, colorScheme);
-                    }
+                const BootRow r = bootRow(row, bitsPerPixel, rotation, w, h, y_native, xFrom, xTo);
+                if (L.qr) bootQr(&r, L.qrX, L.qrY, L.modulePx, quiet, &qr);
+                for (unsigned i = 0; i < content.n; i++) {
+                    if (L.show[i]) bootText(&r, L.x[i], L.y[i], content.line[i], L.scale[i], w_log);
                 }
                 const uint8_t *out = row;
                 if (gray4Split) {

@@ -118,15 +118,17 @@ int od_om66_buzzer_activate(const uint8_t *payload, uint16_t payload_len)
     const struct od_config *c = od_om66_config_loaded() ? od_om66_config() : NULL;
     const struct BuzzerConfig *b;
     struct od_buzzer_config config;
+    uint8_t instance;
     int rc;
 
     if (payload == NULL || payload_len < 3u) {
         return 1;
     }
-    if (c == NULL || payload[0] >= c->passive_buzzer_count) {
+    instance = payload[0] & (uint8_t)~OD_BUZZER_APPEND;
+    if (c == NULL || instance >= c->passive_buzzer_count) {
         return 2;
     }
-    b = &c->passive_buzzers[payload[0]];
+    b = &c->passive_buzzers[instance];
     if (!od_om66_pin_usable(b->drive_pin)) {
         return 3;
     }

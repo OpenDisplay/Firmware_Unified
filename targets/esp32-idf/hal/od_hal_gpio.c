@@ -57,6 +57,17 @@ static inline bool legacy_pin_valid(uint8_t cfg)
     return od_pin_valid(cfg);
 }
 
+/* Light sleep cuts every pin off. One that is set up here keeps its state instead: outputs hold
+ * panel power and LEDs, inputs their pull. An input without a pull may float, which costs current. */
+static inline void keep_in_light_sleep(uint8_t cfg)
+{
+#if CONFIG_PM_SLP_DISABLE_GPIO
+    gpio_sleep_sel_dis((gpio_num_t)cfg);
+#else
+    (void)cfg;
+#endif
+}
+
 void od_hal_gpio_config_output(uint8_t cfg, bool initial_high)
 {
     if (!legacy_pin_valid(cfg)) {
@@ -70,6 +81,7 @@ void od_hal_gpio_config_output(uint8_t cfg, bool initial_high)
         .intr_type    = GPIO_INTR_DISABLE,
     };
     gpio_config(&io);
+    keep_in_light_sleep(cfg);
     gpio_set_level((gpio_num_t)cfg, initial_high ? 1 : 0);
 }
 
@@ -87,6 +99,9 @@ void od_hal_gpio_config_input(uint8_t cfg, bool pull_up, bool pull_down)
         .intr_type    = GPIO_INTR_DISABLE,
     };
     gpio_config(&io);
+    if (pull_up || pull_down) {
+        keep_in_light_sleep(cfg);
+    }
 }
 
 void od_hal_gpio_set_mode_output(uint8_t cfg)
@@ -104,6 +119,7 @@ void od_hal_gpio_set_mode_output(uint8_t cfg)
     /* No gpio_set_level(): gpio_config() does not touch the output latch, so the pad keeps
      * whatever it last held -- which is exactly what Arduino's pinMode(OUTPUT) did. */
     gpio_config(&io);
+    keep_in_light_sleep(cfg);
 }
 
 void od_hal_gpio_write(uint8_t cfg, bool level_high)

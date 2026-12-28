@@ -535,6 +535,9 @@ uint8_t hold(const od_store_binding_t *binding, uint64_t proof, Hold kind, od_sd
             (void)od_cardstore_medium_close();
             release_lease();
             retire(location);
+#if OD_STORE_ORDERED_NAV
+            s_refresh_pending = true;   // the detect pin is sampled too rarely to see a quick swap
+#endif
             return OD_ERR_STORE_STALE;
         }
         s_card_open = true;
@@ -883,21 +886,22 @@ extern "C" uint8_t od_store_inventory_app_close(void)
 }
 
 #if OD_CAP_STORE_DISPLAY
-bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *dst, uint32_t len, uint32_t digest)
+bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uint32_t digest)
 {
-    if (s_hold != Hold::Read || dst == nullptr || !held_current()) return false;
+    od_store_slot_t meta;
+    if (s_hold != Hold::Read || buf == nullptr || size == 0u || !held_current()) return false;
     if (s_held == kCard) {
         // The card reader checks the payload against its own header digest.
-        od_store_slot_t meta;
         return s_card_lease && od_sd_esp_lease_latch_current() && od_cardstore_slot(slot, &meta) &&
-               meta.state == OD_SLOT_VALID && meta.digest == digest && od_cardstore_read(slot, 0u, dst, len) &&
+               meta.state == OD_SLOT_VALID && meta.digest == digest && od_cardstore_read(slot, 0u, buf, size) &&
                od_cardstore_medium_handoff();
     }
-    if (!od_imgstore_read(slot, 0u, dst, len)) return false;
+    if (!od_imgstore_slot(slot, &meta)) return false;
     uint32_t crc = 0u;
-    for (uint32_t off = 0u; off < len; off += kSector) {
-        const uint32_t step = len - off < kSector ? len - off : kSector;
-        crc = od_imgstore_crc32(crc, dst + off, step);
+    for (uint32_t off = 0u; off < meta.payload_len; off += size) {
+        const uint32_t step = meta.payload_len - off < size ? meta.payload_len - off : size;
+        if (!od_imgstore_read(slot, off, buf, step)) return false;
+        crc = od_imgstore_crc32(crc, buf, step);
         od_watchdog_app_service();
     }
     return crc == digest && held_current();

@@ -9,8 +9,8 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 4.1  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-19
+ *   OD_PROTOCOL_VERSION 4.2  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-12-27
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. SECTION 12 defines multi-pass
@@ -58,7 +58,18 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 4.1)
+ *   Unreleased (since 4.2)
+ *     - Clarify DEEP_SLEEP 0x0053: a display on solar power sleeps like one
+ *       on battery from firmware 3.6 on, and NOT_BATTERY then means neither
+ *       of the two. No wire change.
+ *
+ *   4.2 (2026-12-23)  -- Melodies that follow each other
+ *     - ADDITIVE: OD_BUZZER_APPEND in the buzzer_instance byte of
+ *       CMD_BUZZER (0x0077) starts a melody when the one that plays ends.
+ *       A display without it refuses the frame with 0x02 and plays on.
+ *       New error 0x07 OD_ERR_BUZZER_QUEUE_FULL. No READ_IDENT level
+ *       changes.
+ *     - Document the 0x0077 error bytes that displays already send.
  *     - Clarify SECTION 15: the display enforces the claim and SEC_AUTH link
  *       minimums. A host that cannot read its limits sends the request and
  *       handles the refusal. No wire change.
@@ -707,8 +718,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      4u
-#define OD_PROTOCOL_VERSION_MINOR      1u
-#define OD_PROTOCOL_VERSION_STR        "4.1"
+#define OD_PROTOCOL_VERSION_MINOR      2u
+#define OD_PROTOCOL_VERSION_STR        "4.2"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -1556,7 +1567,8 @@
  *            silence, means the target did not understand the tail (Silabs;
  *            firmware before 2.7) and treated the request as a short form.
  *              [0xFF][0x53][0x01][0x00]  deep sleep disabled in config.
- *              [0xFF][0x53][0x02][0x00]  mains-powered; refuses to sleep.
+ *              [0xFF][0x53][0x02][0x00]  neither battery nor solar; refuses
+ *                                        to sleep.
  *              [0xFF][0x53][0x03][0x00]  extended form: bad arguments.
  *              [0xFF][0x53][0x04][0x00]  extended form: PERSIST write failed.
  *              [0xFF][0x53][0x00][0x00]  unsupported target (nRF; may instead
@@ -1565,7 +1577,8 @@
  * @errors:   NACK data[0] scoped to opcode 0x53 (OD_ERR_DEEP_SLEEP_*, see
  *            SECTION 4c): 0x00 UNSUPPORTED, 0x01 DISABLED
  *            (deep_sleep_time_seconds == 0), 0x02 NOT_BATTERY (power_mode
- *            != 1), 0x03 BAD_ARGS, 0x04 PERSIST_FAILED. CRITICAL client rule:
+ *            is neither battery nor solar; firmware before 3.6 also refuses
+ *            solar), 0x03 BAD_ARGS, 0x04 PERSIST_FAILED. CRITICAL client rule:
  *            0x01-0x04 mean "rejected -- device still AWAKE and reachable,
  *            nothing changed"; ONLY 0x00 means the target lacks deep sleep.
  *            Never conflate them. The extended form cannot turn deep sleep on
@@ -1881,13 +1894,28 @@
 /* --------------------------------------------------------------------------
  * @opcode: 0x0077   @name: CMD_BUZZER   @dir: host->device
  * @request:  [0x00][0x77][buzzer_instance:1][outer_repeats:1][n_patterns:1][patterns...]
+ *            buzzer_instance: bits 0-6 the buzzer, bit 7 OD_BUZZER_APPEND.
+ *              Bit clear: the melody starts at once. It replaces the melody
+ *              that plays and the one that waits.
+ *              Bit set (@since 4.2): the melody starts when the one that
+ *              plays ends, without a gap, or at once when none plays. One
+ *              melody can wait.
  * @response: [0x00][0x77] (RESP_BUZZER_ACK).
- * @errors:   [0xFF][0x77] on bad instance / config.
+ * @errors:   [0xFF][0x77][err:1][0x00]. What plays and what waits stays:
+ *              0x01 body too short, 0x02 no such buzzer,
+ *              0x03 buzzer without a drive pin, 0x04 no patterns,
+ *              0x05 truncated or too long, 0x06 trailing bytes,
+ *              0x07 OD_ERR_BUZZER_QUEUE_FULL: a melody waits already. Send
+ *                   the frame again when the melody that plays has ended.
+ *            A display without OD_BUZZER_APPEND answers 0x02 to a frame that
+ *            has the bit set (see 11.8).
  * @state:    session required when security enabled.
  * @limits:   -
  * @targets:  Firmware | NRF54      (NOT Silabs, NOT NRF52811)
  * -------------------------------------------------------------------------- */
 #define CMD_BUZZER                     0x0077u
+#define OD_BUZZER_APPEND               0x80u   /* bit 7 of buzzer_instance (@since 4.2) */
+#define OD_ERR_BUZZER_QUEUE_FULL       0x07u   /* scoped to 0x0077 (@since 4.2) */
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0080   @name: CMD_PIPE_WRITE_START   @dir: host->device
@@ -2495,7 +2523,7 @@
  * -------------------------------------------------------------------------- */
 #define OD_ERR_DEEP_SLEEP_UNSUPPORTED  0x00u   /* target has no deep sleep (nRF) */
 #define OD_ERR_DEEP_SLEEP_DISABLED     0x01u   /* deep_sleep_time_seconds == 0 in config */
-#define OD_ERR_DEEP_SLEEP_NOT_BATTERY  0x02u   /* power_mode != 1 (mains-powered) */
+#define OD_ERR_DEEP_SLEEP_NOT_BATTERY  0x02u   /* power_mode is neither battery nor solar (before 3.6: not battery) */
 #define OD_ERR_DEEP_SLEEP_BAD_ARGS     0x03u   /* extended form: range, reserved flag, PERSIST > 65535 */
 #define OD_ERR_DEEP_SLEEP_PERSIST_FAILED 0x04u /* extended form: stored-config write failed */
 
@@ -3225,6 +3253,8 @@
  *   Qualified actions    explicit store slot (14.3)           IDENT >= 10, STORE LIST cap ACTION
  *   Firmware update      0x0051 ENTER_DFU, SMP, AppLoader      IDENT fw_target 0x01-0x06
  *   More colour schemes  SEVEN_COLOR (7), RGB (100-102)        color_scheme itself
+ *   Joined melodies      0x0077 OD_BUZZER_APPEND               0x29 packet; error 0x02 to an
+ *                                                              append for a configured buzzer = absent
  *   Device extras        buttons, sensors, LEDs, buzzer, deep  their config packets /
  *                        sleep, image store, NFC               opcodes
  *   There is no common capability field: each extension is detected from its
