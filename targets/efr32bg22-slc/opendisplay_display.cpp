@@ -152,7 +152,8 @@ static bool display_power_switch(bool on)
   if (!decode_pin(cfg->system_config.pwr_pin, &port, &pin)) {
     return false;
   }
-  GPIO_PinModeSet(port, pin, gpioModePushPull, on ? 1u : 0u);
+  const bool active_low = (cfg->system_config.device_flags & OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW) != 0u;
+  GPIO_PinModeSet(port, pin, gpioModePushPull, on != active_low ? 1u : 0u);
   const bool rising = on && !s_rail_on;
   s_rail_on = on;
   return rising;
