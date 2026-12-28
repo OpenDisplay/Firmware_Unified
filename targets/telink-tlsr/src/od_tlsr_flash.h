@@ -26,7 +26,6 @@ void od_tlsr_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
 
 #if OD_CAP_BLE_CLAIM
 bool od_tlsr_flash_idle(void);
-bool od_tlsr_flash_write_ready(void);
 bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len);
 #endif
 

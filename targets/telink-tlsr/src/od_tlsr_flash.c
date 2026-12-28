@@ -28,9 +28,16 @@ bool od_tlsr_flash_idle(void)
     return true;
 }
 
-bool od_tlsr_flash_write_ready(void)
+/* flash_unlock() returns at once on a chip that flash_protection_init() has no handler for
+ * (init_err), although the SDK ships the chip's driver. The ones od_tlsr_flash_idle() accepts are
+ * MID134051 and three with the same status layout as MID136085. */
+static bool chip_unlock(void)
 {
-    return !blc_flashProt.init_err && od_tlsr_flash_idle();
+    if (!blc_flashProt.init_err) {
+        flash_unlock();
+        return true;
+    }
+    return blc_flash_mid == MID134051 ? flash_unlock_mid134051() : flash_unlock_mid136085();
 }
 
 bool od_tlsr_flash_checked(uint32_t addr, uint8_t *buf, uint32_t len)
@@ -72,12 +79,13 @@ bool od_tlsr_flash_writable(uint32_t addr, uint32_t len)
 static bool unlock_once(void)
 {
 #if OD_CAP_BLE_CLAIM
-    if (!od_tlsr_flash_write_ready()) return false;
+    if (!od_tlsr_flash_idle()) return false;
 #endif
     if (!s_unlocked) {
-        flash_unlock();
 #if OD_CAP_BLE_CLAIM
-        if (!od_tlsr_flash_idle()) return false;
+        if (!chip_unlock() || !od_tlsr_flash_idle()) return false;
+#else
+        flash_unlock();
 #endif
         s_unlocked = true;
     }

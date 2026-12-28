@@ -39,7 +39,11 @@ static void flash_read_data(unsigned addr, unsigned n, uint8_t *buf)
     if (++reads == mismatch) buf[0] ^= 1;
 }
 
-static void flash_unlock(void) { ++unlocks; }
+static unsigned other_unlocks[2];
+static int locked;
+static void flash_unlock(void) { if (!blc_flashProt.init_err) ++unlocks; }
+static int flash_unlock_mid134051(void) { ++other_unlocks[0]; return !locked; }
+static int flash_unlock_mid136085(void) { ++other_unlocks[1]; return !locked; }
 
 static void flash_erase_sector(unsigned addr)
 {
@@ -196,15 +200,10 @@ static void evidence(void)
     CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
     mid = MID0113325E;
     CHECK(od_hal_secret_idle());
-    CHECK(od_tlsr_flash_write_ready());
-    blc_flashProt.init_err = 1;
-    CHECK(!od_tlsr_flash_write_ready() && od_hal_secret_idle() && !unlocks);
-    CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !unlocks);
-    blc_flashProt.init_err = 0;
     blc_flash_mid = mid = MID13325E;
     CHECK(od_hal_secret_idle());
     busy = 1;
-    CHECK(!od_tlsr_flash_write_ready());
+    CHECK(!od_tlsr_flash_idle());
     CHECK(put(key) == OD_SECRET_IO && !writes);
     busy = 0;
     no_data = 1;
@@ -261,6 +260,28 @@ static void historic(void)
     memset(flash + OD_TLSR_SEC_BANK_B, 0xff, 4);
     CHECK(lookup() == OD_SECRET_OK && got[0] == 1);
     CHECK(put(newer) == OD_SECRET_OK && s_sec.seq == 42);
+}
+
+/* Chips that flash_protection_init() does not know, though the SDK drives them. */
+static void other_chips(void)
+{
+    const unsigned mids[] = { MID136085, MID1360EB, MID011460C8, MID134051 };
+
+    blc_flashProt.init_err = 1;
+    for (unsigned i = 0; i < 4; ++i) {
+        reset();
+        blc_flash_mid = mid = mids[i];
+        memset(other_unlocks, 0, sizeof other_unlocks);
+        unlocks = 0;
+        s_unlocked = false;
+        locked = 1;
+        CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !writes);
+        locked = 0;
+        CHECK(put(key) == OD_SECRET_OK && lookup() == OD_SECRET_OK);
+        CHECK(!unlocks && other_unlocks[mids[i] != MID134051] == 2 &&
+              !other_unlocks[mids[i] == MID134051]);
+    }
+    blc_flashProt.init_err = 0;
 }
 
 static void publication(void)
@@ -338,6 +359,7 @@ int main(void)
     boot_identity();
     boot_config();
     historic();
+    other_chips();
     publication();
     siblings();
     return failures != 0;
