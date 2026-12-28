@@ -331,6 +331,7 @@ const struct SecurityConfig *od_get_parsed_security(void) { return NULL; }
 
 void k_msleep(int32_t ms)      { fake_k_slept_ms += (uint32_t)((ms > 0) ? ms : 0); }
 uint32_t k_uptime_get_32(void) { return fake_k_uptime_ms; }
+void opendisplay_sensor_npm1300_release(void) { }
 void NVIC_SystemReset(void)    { ++fake_nvic_resets; }
 
 /* od_log.h is the target's; od_log.c is Zephyr-bound. Bodies are discarded, but the arguments are
