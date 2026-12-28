@@ -8,6 +8,7 @@
 #include "od_cfg_index.h"
 #include "od_claim_mode.h"
 #include "od_config.h"
+#include "od_controller_esp.h"
 #include "od_display.h"
 #include "od_display_esp.h"
 #include "od_drive_app.h"
@@ -115,7 +116,10 @@ void od_watchdog_app_phase(uint8_t) {}
 void od_watchdog_app_service() {}
 uint32_t od_hal_uptime_ms() { return fx_bus_now(); }
 void od_hal_delay_ms(uint32_t ms) { fx_bus_delay(ms); }
-void od_xfer_app_set_displayed_etag(uint32_t) {}
+static uint32_t panel_etag;
+void od_xfer_app_set_displayed_etag(uint32_t etag) { panel_etag = etag; }
+static od_controller_desc controller;
+const od_controller_desc *od_controller_esp() { return &controller; }
 void touchSuspendForEpdRefresh() {}
 void touchResumeAfterEpdRefresh() {}
 const struct od_boot_bufs *bootScreenBufs() { return nullptr; }
@@ -540,8 +544,21 @@ static void check_raw_action_timer()
     CHECK(queued_slot == 1u && od_slideshow_cursor() == 1u);
 }
 
+// After deep sleep a partial update may only follow on a picture that the panel still holds itself.
+static void check_picture_after_wake()
+{
+    for (uint8_t cls = OD_CTRL_CLASS_COMMAND; cls <= OD_CTRL_CLASS_PARALLEL; ++cls) {
+        controller.cls = cls;
+        panel_etag = 0x1234u;
+        displaySkipBootOnWake();
+        CHECK(panel_etag == (cls == OD_CTRL_CLASS_PARALLEL ? 0u : 0x1234u));
+    }
+    controller = {};
+}
+
 static void check_config_write_after_wake()
 {
+    check_picture_after_wake();
     store_config(false);
     CHECK(od_cfg_index_build() >= 0);
     displaySkipBootOnWake();

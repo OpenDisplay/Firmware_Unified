@@ -997,14 +997,16 @@ void guard_lease()
 {
     setup();
     od_sd_esp_reload();
+    CHECK(od_sd_esp_idle());
     CHECK(od_sd_esp_lease_latch_arm() && latch_armed && latch_arms == 1u);
+    CHECK(!od_sd_esp_idle());
     CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) == nullptr && latch_arms == 1u && latch_armed);
     CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
     od_sd_esp_yield();
     CHECK(latch_armed && od_sd_esp_lease_latch_current() && od_sd_esp_card_present_now());
     ++latch_generation;
     CHECK(!od_sd_esp_lease_latch_current() && !od_sd_esp_card_present_now());
-    CHECK(od_sd_esp_lease_latch_release() && !latch_armed && latch_disarms == 1u);
+    CHECK(od_sd_esp_lease_latch_release() && !latch_armed && latch_disarms == 1u && od_sd_esp_idle());
 
     setup();
     guard_pin_available = false;
@@ -1269,6 +1271,17 @@ void detect()
     CHECK(od_sd_esp_card_changes() == changes + 1);
 #if OD_ESP32_STORE_COEXISTENCE
     CHECK(od_sd_esp_card_insertions() == insertions + 2u);
+#endif
+    // The slot is empty only between two polls, but an access finds it so.
+    fake_esp32_input_level = 1;
+    CHECK(od_sd_esp_mount(false) == nullptr);
+    CHECK(od_sd_esp_card_changes() == changes + 2);
+    fake_esp32_input_level = 0;
+    od_sd_esp_poll(10000);
+    od_sd_esp_poll(11000);
+    CHECK(od_sd_esp_card_changes() == changes + 2);
+#if OD_ESP32_STORE_COEXISTENCE
+    CHECK(od_sd_esp_card_insertions() == insertions + 3u);
 #endif
 }
 
@@ -1603,11 +1616,13 @@ void shutdown_retry(bool &fault, std::initializer_list<ShutdownStep> attempted,
     od_sd_esp_reload();
     CHECK(od_sd_esp_mount(true) != nullptr);
     const auto &sd = globalConfig.flash_configs[0];
+    CHECK(!od_sd_esp_idle());
     dirty_file = true;
     fault = true;
     start_shutdown_trace();
     CHECK(!od_sd_esp_finish());
     expect_shutdown(attempted);
+    CHECK(!od_sd_esp_idle());
     CHECK(fake_esp32_pin_level(sd.power_pin) == sd.power_active);
     CHECK(!od_sd_esp_prepare_panel());
     CHECK(od_sd_esp_mount(false) == nullptr && card_inits == 1u);
@@ -1619,7 +1634,7 @@ void shutdown_retry(bool &fault, std::initializer_list<ShutdownStep> attempted,
     start_shutdown_trace();
     CHECK(od_sd_esp_quiesce());
     expect_shutdown(resumed);
-    CHECK(before_unmounts == 1u && !od_sd_esp_transaction_active());
+    CHECK(before_unmounts == 1u && !od_sd_esp_transaction_active() && od_sd_esp_idle());
     check_parked(sd);
 }
 

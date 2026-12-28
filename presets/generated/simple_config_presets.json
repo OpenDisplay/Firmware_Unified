@@ -7,7 +7,7 @@
   "drive_presets_json_sha256": "04cd01aba10b78b3503b9af3fb931aadaf3f7c0bd4967a22f28c2a0871984be1",
   "drive_presets_nrf52811_json_sha256": "c29702e85fa2cfbd9eb439e742fb0c8bcbd652586ca930c47c8c3c44d68d86d1",
   "panels_yaml_sha256": "50dd8ef98f4984237faf4db4f2497b9e4035ed03b03eaf80ff8688a39738e572",
-  "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
+  "structs_h_sha256": "2c09d6328214d53449a2035f6dc291b41beb2e9a13383183931b63778685f36f"
  },
  "targets": {
   "esp32": {
@@ -58,6 +58,7 @@
    "charge_enable_pin",
    "charge_state_pin",
    "charger_flags",
+   "usb_power_pin",
    "sleep_timeout_ms",
    "tx_power"
   ],
@@ -668,6 +669,13 @@
       "bus_id": 0,
       "i2c_addr_7bit": 68,
       "msd_data_start_byte": 1
+     },
+     {
+      "sensor_type": 9,
+      "instance_number": 1,
+      "bus_id": 0,
+      "i2c_addr_7bit": 107,
+      "msd_data_start_byte": 255
      }
     ],
     "data_bus": [
@@ -741,6 +749,10 @@
      "body_hex": "000400004401000000000000000000000000000000000000000000000000"
     },
     {
+     "id": 35,
+     "body_hex": "010900006bff000000000000000000000000000000000000000000000000"
+    },
+    {
      "id": 36,
      "body_hex": "000114130000000000000000000000000000000000000000000000000000"
     },
@@ -785,8 +797,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2976,
-    "with_options": 3334
+    "bytes": 3008,
+    "with_options": 3366
    }
   },
   {
@@ -862,6 +874,13 @@
       "bus_id": 0,
       "i2c_addr_7bit": 68,
       "msd_data_start_byte": 1
+     },
+     {
+      "sensor_type": 9,
+      "instance_number": 1,
+      "bus_id": 0,
+      "i2c_addr_7bit": 107,
+      "msd_data_start_byte": 255
      }
     ],
     "data_bus": [
@@ -935,6 +954,10 @@
      "body_hex": "000400004401000000000000000000000000000000000000000000000000"
     },
     {
+     "id": 35,
+     "body_hex": "010900006bff000000000000000000000000000000000000000000000000"
+    },
+    {
      "id": 36,
      "body_hex": "000114130000000000000000000000000000000000000000000000000000"
     },
@@ -980,8 +1003,8 @@
    ],
    "largest_config": {
     "display": "ep29yr-168x384",
-    "bytes": 2976,
-    "with_options": 3334
+    "bytes": 3008,
+    "with_options": 3366
    }
   },
   {
@@ -1060,6 +1083,13 @@
       "bus_id": 0,
       "i2c_addr_7bit": 68,
       "msd_data_start_byte": 7
+     },
+     {
+      "sensor_type": 9,
+      "instance_number": 1,
+      "bus_id": 0,
+      "i2c_addr_7bit": 107,
+      "msd_data_start_byte": 255
      }
     ],
     "data_bus": [
@@ -1156,6 +1186,10 @@
      "body_hex": "000400004407000000000000000000000000000000000000000000000000"
     },
     {
+     "id": 35,
+     "body_hex": "010900006bff000000000000000000000000000000000000000000000000"
+    },
+    {
      "id": 36,
      "body_hex": "000114130000000000801a06000003000000000000000000000000000000"
     },
@@ -1182,8 +1216,8 @@
    ],
    "largest_config": {
     "display": "seeed-ed103-1872x1404-4gray",
-    "bytes": 1959,
-    "with_options": 2317
+    "bytes": 1991,
+    "with_options": 2349
    }
   },
   {
@@ -2667,7 +2701,8 @@
      "deep_sleep_current_ua": 0,
      "charge_enable_pin": 39,
      "charge_state_pin": 40,
-     "charger_flags": 3
+     "charger_flags": 3,
+     "usb_power_pin": 9
     },
     "sensor_data": [
      {
@@ -3403,6 +3438,13 @@
       "bus_id": 0,
       "i2c_addr_7bit": 68,
       "msd_data_start_byte": 1
+     },
+     {
+      "sensor_type": 9,
+      "instance_number": 1,
+      "bus_id": 0,
+      "i2c_addr_7bit": 107,
+      "msd_data_start_byte": 255
      }
     ],
     "data_bus": [
@@ -3483,6 +3525,10 @@
      "body_hex": "000400004401000000000000000000000000000000000000000000000000"
     },
     {
+     "id": 35,
+     "body_hex": "010900006bff000000000000000000000000000000000000000000000000"
+    },
+    {
      "id": 36,
      "body_hex": "000114130000000000000000000000000000000000000000000000000000"
     },
@@ -3505,8 +3551,8 @@
    ],
    "largest_config": {
     "display": "ep133a-spectra-1200x1600",
-    "bytes": 933,
-    "with_options": 1291
+    "bytes": 965,
+    "with_options": 1323
    }
   },
   {

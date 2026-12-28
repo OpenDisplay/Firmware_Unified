@@ -96,7 +96,16 @@ void od_hal_gpio_write(uint8_t pin, bool high)
 {
     if (pin < GPIO_NUM_MAX && GPIO_IS_VALID_GPIO(pin)) gpio_set_level(pin, high);
 }
-int od_hal_adc_read_mv(uint8_t pin) { assert(pin < GPIO_NUM_MAX); ++adc_reads; return 1200; }
+static bool sense_enable_high = true;
+int od_hal_adc_read_mv(uint8_t pin)
+{
+    assert(pin < GPIO_NUM_MAX);
+    ++adc_reads;
+    if (fake_esp32_gpio_write_count != 0u) {
+        assert(fake_esp32_gpio_writes[fake_esp32_gpio_write_count - 1u].high == sense_enable_high);
+    }
+    return 1200;
+}
 int od_hal_adc_read(uint8_t pin) { return od_hal_adc_read_mv(pin); }
 
 void od_action_slot_done(uint32_t)
@@ -462,6 +471,13 @@ static void test_bus_and_battery_pins()
             if (!usable) assert(fake_esp32_gpio_calls == 0u);
         }
     }
+    // The enable that switches the divider on by LOW is high again after the measurement.
+    power.battery_sense_enable_pin = 5;
+    power.battery_sense_flags = OD_BATTERY_SENSE_FLAG_ENABLE_INVERTED;
+    sense_enable_high = false;
+    fake_esp32_reset();
+    assert(readBatteryVoltageNow() > 0.0f);
+    assert(fake_esp32_gpio_write_count == 2u && fake_esp32_gpio_writes[1].high);
 }
 
 uint8_t activeLedInstance;
@@ -474,6 +490,15 @@ const od_action_stats_t *od_action_stats()
 }
 void od_action_trigger(uint8_t, uint16_t) { std::abort(); }
 extern "C" void od_led_flash_once(const struct od_led_pins *, uint8_t, uint8_t) {}
+static int flashed_led;
+static uint8_t flashed_pin;
+extern "C" int od_led_activate(uint8_t instance, const struct od_led_pins *pins, const uint8_t *, uint32_t)
+{
+    flashed_led = instance;
+    flashed_pin = pins->r;
+    return 0;
+}
+extern "C" uint32_t od_led_service(uint32_t) { return OD_LED_IDLE; }
 extern "C" void od_log_flush(void) {}
 extern "C" void od_sensor_bq27220_init(const struct od_config *) {}
 extern "C" void od_sensor_sht40_init(const struct od_config *) {}
@@ -519,6 +544,25 @@ static void test_led_4_on_gpio0()
     }
 }
 
+// An action's flash is on LED instance 0, whatever type it and the next one have.
+static void test_action_led()
+{
+    globalConfig = {};
+    flashed_led = -1;
+    ledActionFlash(0xE0, 1);
+    assert(flashed_led == -1);
+    globalConfig.led_count = 2;
+    globalConfig.leds[0].led_1_r = 4;
+    globalConfig.leds[1].led_1_r = 5;
+    for (uint8_t type : {OD_LED_TYPE_RGB, OD_LED_TYPE_SINGLE, OD_LED_TYPE_RY, OD_LED_TYPE_FOUR_SEPARATE}) {
+        globalConfig.leds[0].led_type = type;
+        globalConfig.leds[1].led_type = type == OD_LED_TYPE_SINGLE ? OD_LED_TYPE_RGB : OD_LED_TYPE_SINGLE;
+        flashed_led = -1;
+        ledActionFlash(0xE0, 1);
+        assert(flashed_led == 0 && flashed_pin == 4);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const auto run = [](auto handler, auto... args) {
@@ -533,6 +577,7 @@ int main(int argc, char **argv)
     if (argc > 1 && std::strcmp(argv[1], "pins") == 0) {
         test_bus_and_battery_pins();
         test_led_4_on_gpio0();
+        test_action_led();
         return 0;
     }
     if (argc > 1) {

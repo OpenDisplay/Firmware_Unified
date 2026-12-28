@@ -323,6 +323,12 @@ class TestBoardPins(unittest.TestCase):
             self.build_with_board(battery_option={"charge_enable_pin": 11})
         self.assertIn("power_option[battery-2000].charge_enable_pin (from power.yaml)", str(error.exception))
 
+    def test_usb_power_pin_conflicts(self):
+        for pin, path in ((3, "binary_inputs[0].input_pin_1"), (20, "data_bus[0].pin_1"),
+                          (45, "buzzer[0].drive_pin")):
+            with self.subTest(pin=pin):
+                self.assert_conflict(pin, path, "usb_power_pin", power_defaults={"usb_power_pin": pin})
+
     def test_led_conflicts(self):
         for pin, path in ((11, "display.dc_pin"), (3, "binary_inputs[0].input_pin_1"),
                           (1, "power_option[battery-2000].battery_sense_pin (from board power_defaults override)")):
@@ -341,7 +347,7 @@ class TestBoardPins(unittest.TestCase):
 
     def test_zero_is_unused_for_charger_pins(self):
         self.build_with_board(display={"data_pin": 0},
-                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0})
+                              power_defaults={"charge_enable_pin": 0, "charge_state_pin": 0, "usb_power_pin": 0})
 
     def test_zero_button_mask_uses_configured_slots_on_esp32_and_zephyr(self):
         for board_id, pin in (("reterminal-e1001", 6), ("nrf52840-xiao", 0x1e), ("nrf54l15-xiao", 0x20)):
