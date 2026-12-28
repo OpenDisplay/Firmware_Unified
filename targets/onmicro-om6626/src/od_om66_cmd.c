@@ -199,7 +199,9 @@ od_cmd_result_t od_cmd_app_enter_dfu(const od_cmd_ctx_t *ctx, od_span_t body)
 {
 #ifdef OD_OM66_OTA
     const uint8_t ok[] = { RESP_ACK, RESP_ENTER_DFU };
-    if (!body.n && od_sec2_session_live(&ctx->rp) && om_ota_arm()) {
+    /* An unclaimed tag has the update service open: nothing to arm. */
+    if (!body.n && (od_sec2_state() == OD_SEC2_UNCLAIMED ||
+                    (od_sec2_session_live(&ctx->rp) && om_ota_arm()))) {
         if (reply(ctx, ok, sizeof ok) == OD_TXQ_OK) return OD_CMD_OK;
         om_ota_reset();
         return OD_CMD_NACK;

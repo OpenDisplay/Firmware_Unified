@@ -1436,10 +1436,6 @@ add_executable(od_gate_test gate_test.c sec2_client_direct.c nvs_empty_test_stub
     od_log_test_stub.c)
 target_link_libraries(od_gate_test od_session_fake)
 add_test(NAME gate COMMAND od_gate_test)
-add_executable(od_gate_silabs_test gate_test.c sec2_client_direct.c nvs_empty_test_stub.c
-    od_log_test_stub.c)
-target_link_libraries(od_gate_silabs_test od_session_fake_silabs)
-add_test(NAME gate_silabs COMMAND od_gate_silabs_test)
 
 # config_read: CONFIG_READ as a resumable producer, driven against a queue that keeps filling.
 #
@@ -1574,9 +1570,7 @@ add_executable(od_sec2_test sec2_test.c session_fake.c od_log_test_stub.c
     ../../shared/core/od_claim_mode.c ../../shared/core/od_sec2.c ../../shared/core/od_dispatch.c ${OD_BLE_CLAIM_RUNTIME_SOURCES})
 target_include_directories(od_sec2_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_BEARSSL_DIR}/src)
 od_ble_claim_profile(od_sec2_test)
-target_sources(od_sec2_test PRIVATE ../../shared/core/od_gate.c)
-target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1
-    OD_CAP_UPDATE_WINDOW=1)
+target_compile_definitions(od_sec2_test PRIVATE OD_TEST_EXPECT_CLAIM=1 OD_CAP_READ_IDENT=1 OD_CAP_DRIVE_WRITE=1)
 target_link_options(od_sec2_test PRIVATE ${spake2_wrap})
 target_link_libraries(od_sec2_test od_session_fake_dispatch)
 add_test(NAME sec2 COMMAND od_sec2_test)
@@ -1885,6 +1879,25 @@ target_include_directories(od_nordic_idle_link_test PRIVATE fake_zephyr ${CMAKE_
 target_compile_options(od_nordic_idle_link_test PRIVATE -Wno-unused-parameter)
 add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
 
+# nordic_update: who may use the SMP service of opendisplay_ble.c, and what a claim leaves of an update.
+set(nordic_update "")
+foreach(function IN ITEMS smp_guard od_smp_sync dfu_work_handler smp_lock_service unmark_update
+                          od_claim_app_update_hold)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^;\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        nordic_body "${nordic_ble_source}")
+    if(NOT nordic_body)
+        message(FATAL_ERROR "nordic_update could not extract ${function}() from ${nordic_ble}")
+    endif()
+    string(APPEND nordic_update "${nordic_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_update.inc CONTENT "${nordic_update}")
+add_executable(od_nordic_update_test nordic_update_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c)
+target_include_directories(od_nordic_update_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_nordic_update_test PRIVATE -Wno-unused-parameter)
+add_test(NAME nordic_update COMMAND od_nordic_update_test)
+
 # nordic_config_parser: the loop thread publishes one derived security byte only after a config
 # load completes; the BT RX thread's debug predicate reads that byte instead of the mutable
 # aggregate. Production parser and predicate are both compiled here.
@@ -1918,7 +1931,8 @@ add_executable(od_nordic_cmd_device_carrier_test
 target_include_directories(od_nordic_cmd_device_carrier_test PRIVATE
     ../../targets/nordic-zephyr/src
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
-target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1)
+target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1
+    CONFIG_BOOTLOADER_MCUBOOT=1)
 target_link_libraries(od_nordic_cmd_device_carrier_test od_shared)
 add_test(NAME nordic_cmd_device_carrier COMMAND od_nordic_cmd_device_carrier_test)
 
@@ -2324,7 +2338,7 @@ add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub
     ../../shared/core/od_config_tlv.c
     ../../shared/core/od_config_log.c)
 target_include_directories(od_tlsr_config_busy_test PRIVATE ${OD_BEARSSL_DIR}/inc ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_tlsr_config_busy_test PRIVATE OD_CAP_UPDATE_WINDOW=1
+target_compile_definitions(od_tlsr_config_busy_test PRIVATE
     OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
     OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
 target_compile_options(od_tlsr_config_busy_test PRIVATE -ffunction-sections -fdata-sections)
@@ -2382,7 +2396,6 @@ foreach(suite tlsr_store_claim tlsr_store_recovery)
     target_link_options(od_${suite}_test PRIVATE -Wl,--gc-sections)
     target_include_directories(od_${suite}_test PRIVATE ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
     target_compile_definitions(od_${suite}_test PRIVATE OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=$<STREQUAL:${suite},tlsr_store_claim>
-        OD_CAP_UPDATE_WINDOW=1
         OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
         OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
     add_test(NAME ${suite} COMMAND od_${suite}_test)
@@ -2392,25 +2405,6 @@ endforeach()
 add_executable(od_tlsr_ota_test tlsr_ota_test.c od_log_test_stub.c nvs_empty_test_stub.c ${OD_TLSR_SRC}/od_tlsr_ota.c)
 target_link_libraries(od_tlsr_ota_test od_fake_tlsr_flash)
 add_test(NAME tlsr_ota COMMAND od_tlsr_ota_test)
-
-# update_window: an unclaimed tag takes an update for 10 minutes after power-on, on BG22's profile
-# and through the Telink updater.
-add_executable(od_update_window_bg22_test update_window_test.c od_log_test_stub.c nvs_empty_test_stub.c)
-target_link_libraries(od_update_window_bg22_test od_session_fake_silabs)
-add_test(NAME update_window_bg22 COMMAND od_update_window_bg22_test)
-add_executable(od_update_window_tlsr_test update_window_test.c od_log_test_stub.c
-    nvs_empty_test_stub.c od_xfer_app_test_stub.c fake_tlsr/fake_tlsr_flash.c
-    ${OD_TLSR_SRC}/od_tlsr_cmd.c ${OD_TLSR_SRC}/od_tlsr_ota.c
-    ../../shared/core/od_claim_mode.c ../../shared/core/od_gate.c ../../shared/core/od_sec2.c
-    ../../shared/core/od_sec2_hooks.c)
-target_include_directories(od_update_window_tlsr_test PRIVATE fake_tlsr ${OD_TLSR_SRC})
-target_compile_definitions(od_update_window_tlsr_test PRIVATE OD_TEST_TLSR=1 OD_CAP_UPDATE_WINDOW=1
-    OD_IDENT_TARGET=OD_IDENT_TARGET_TELINK
-    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
-target_compile_options(od_update_window_tlsr_test PRIVATE -ffunction-sections -fdata-sections)
-target_link_options(od_update_window_tlsr_test PRIVATE -Wl,--gc-sections)
-target_link_libraries(od_update_window_tlsr_test od_session_fake)
-add_test(NAME update_window_tlsr COMMAND od_update_window_tlsr_test)
 
 # tlsr_install: the RAM install routine, built for the host; a power cut at every operation and
 # page programs that do not take leave a boot flag only on a complete image.
@@ -2583,6 +2577,13 @@ target_compile_options(od_om66_ble_test PRIVATE
 target_compile_definitions(od_om66_ble_test PRIVATE OD_RXQ_SLOTS=8u)
 target_link_libraries(od_om66_ble_test od_shared)
 add_test(NAME om66_ble COMMAND od_om66_ble_test)
+
+add_executable(od_om66_ota_access_test om66_ota_access_test.c)
+target_include_directories(od_om66_ota_access_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_OM66_SRC}/ota ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_om66_ota_access_test PRIVATE
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/omble.h)
+add_test(NAME om66_ota_access COMMAND od_om66_ota_access_test)
 
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 

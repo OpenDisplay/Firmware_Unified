@@ -210,9 +210,19 @@ int esp_ota_begin(const esp_partition_t *part, int, esp_ota_handle_t *handle)
     return ESP_OK;
 }
 int esp_ota_write(esp_ota_handle_t, const void *, size_t) { ++writes; return ESP_OK; }
+static const esp_partition_t *boot_partition = &entries[0];
+static esp_ota_img_states_t run_state = ESP_OTA_IMG_PENDING_VERIFY;
+static int select_result = ESP_OK;
+const esp_partition_t *esp_ota_get_boot_partition() { return boot_partition; }
+int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *state)
+{
+    *state = run_state;
+    return ESP_OK;
+}
 int esp_ota_set_boot_partition(const esp_partition_t *part)
 {
-    assert(part == &entries[1]);
+    if (select_result != ESP_OK) return select_result;
+    boot_partition = part;
     ++selections;
     return ESP_OK;
 }
@@ -221,7 +231,8 @@ static unsigned rollbacks, reboots;
 int esp_ota_mark_app_invalid_rollback() { ++rollbacks; return ESP_OK; }
 void reboot() { ++reboots; }
 extern "C" bool od_claim_mode_before_reboot() { return true; }
-bool od_smp_encryption_on() { return false; }
+static bool locked;
+bool od_smp_encryption_on() { return locked; }
 void od_smp_note_activity() {}
 void od_ble_smp_fast_link(uint16_t) {}
 int od_ble_smp_notify(uint16_t, const uint8_t *data, size_t len)
@@ -230,8 +241,45 @@ int od_ble_smp_notify(uint16_t, const uint8_t *data, size_t len)
     return (int)len;
 }
 
+extern "C" bool od_claim_app_update_hold(bool acquire);
+
+/* An image that a peer selected before the claim: the claim keeps the running one, and the peer is
+ * refused during the claim and after it. */
+static void test_claim_ends_an_update()
+{
+    const uint8_t select[48] = {2,0,0,40,0,1,0,0, 0xa1,0x64,'h','a','s','h',0x58,32};
+    const uint8_t begin[] = {2,0,0,18,0,1,0,1, 0xa3,0x63,'o','f','f',0,0x63,'l','e','n',2,
+                             0x64,'d','a','t','a',0x41,0xe9};
+
+    for (auto state : {ESP_OTA_IMG_VALID, ESP_OTA_IMG_PENDING_VERIFY}) {
+        run_state = state;
+        od_smp_rx(1, select, sizeof select);
+        assert(reply == 0 && boot_partition == &entries[1]);
+        select_result = ESP_FAIL;
+        assert(!od_claim_app_update_hold(true));
+        select_result = ESP_OK;
+        confirmations = 0;
+        assert(od_claim_app_update_hold(true) && boot_partition == &entries[0]);
+        assert(confirmations == (state == ESP_OTA_IMG_VALID)); // a trial stays a trial
+        od_smp_rx(1, select, sizeof select);
+        assert(boot_partition == &entries[0]);
+        locked = true;
+        assert(od_claim_app_update_hold(false));
+        reply = 0;
+        od_smp_rx(1, select, sizeof select);
+        assert(reply == 11 && boot_partition == &entries[0]);
+        locked = false;
+    }
+    assert(od_claim_app_update_hold(true) && od_claim_app_update_hold(false));
+    begins = 0;
+    od_smp_rx(1, begin, sizeof begin);
+    assert(begins == 1 && !od_claim_app_update_hold(true)); // an upload runs
+    run_state = ESP_OTA_IMG_PENDING_VERIFY;
+}
+
 static void check_smp(bool upload, bool confirm)
 {
+    boot_partition = &entries[0];
     const uint8_t image[] = {2,0,0,18,0,1,0,1, 0xa3,0x63,'o','f','f',0,0x63,'l','e','n',1,
                              0x64,'d','a','t','a',0x41,0xe9};
     const uint8_t select[48] = {2,0,0,40,0,1,0,0, 0xa1,0x64,'h','a','s','h',0x58,32};
@@ -302,6 +350,7 @@ static void test_installed_layouts()
             entries[3].size = 0x5000u;
             assert(od_partition_esp_nvs_writable());
             check_smp(true, true);
+            test_claim_ends_an_update();
             raw_claim = 0x1000u + 71u * 49152u;
             check_smp(true, true);
             // Move RAW between the apps. The table is disjoint, but the retained tail

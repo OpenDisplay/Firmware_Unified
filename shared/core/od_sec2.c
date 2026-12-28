@@ -819,7 +819,11 @@ bool od_sec2_needs_session(void)
 
 bool od_sec2_dfu_needs_unlock(void)
 {
-    return true;
+    struct od_sec2_claim_mode cm;
+
+    od_sec2_app_claim_mode(&cm);
+    return s.state != OD_SEC2_UNCLAIMED || s.boot_uncertain ||
+           (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u || cm.active || cm.quarantined;
 }
 
 static bool legacy_secrets_open(void)

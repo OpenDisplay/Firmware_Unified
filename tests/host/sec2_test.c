@@ -413,9 +413,9 @@ static void test_boot(void)
     fake_reset();
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
     CHECK(!od_sec2_needs_session());
-    CHECK(od_sec2_dfu_needs_unlock());             /* unclaimed: no update over the air (6.1) */
+    CHECK(!od_sec2_dfu_needs_unlock());            /* unclaimed: open to anyone (6.1) */
     g_cm.active = true;
-    CHECK(od_sec2_dfu_needs_unlock());             /* claim mode: likewise */
+    CHECK(od_sec2_dfu_needs_unlock());             /* claim mode: shut */
     g_cm.active = false;
 
     CASE("boot row 4: a 2.x key migrates, OS2S first");
@@ -2295,8 +2295,8 @@ static void test_plaintext_set(void)
 
 #include "od_sec2_wire.h"
 
-/* SECURITY_V2 6.1 through the dispatcher: ENTER_DFU reaches its hook only sealed, so only on a
- * claimed device. */
+/* SECURITY_V3 6.1 through the dispatcher: ENTER_DFU reaches its hook in plaintext over BLE on an
+ * unclaimed device, and only sealed on a claimed one. */
 static void test_enter_dfu(void)
 {
     const uint8_t d[2] = { 0x00u, (uint8_t)CMD_ENTER_DFU };
@@ -2304,13 +2304,14 @@ static void test_enter_dfu(void)
     const uint8_t fe[3] = { 0x00u, (uint8_t)CMD_ENTER_DFU, 0xFEu };
     const uint8_t ok[3] = { 0x00u, (uint8_t)CMD_ENTER_DFU, 0x00u };
 
-    CASE("ENTER_DFU, unclaimed: [FF][51][FC], the hook does not run");
+    CASE("ENTER_DFU, unclaimed: [FF][51][FC] over the LAN, the hook over BLE");
     setup(false);
-    CHECK(send(&BLE, d, 2u) == 1u && plain_is(fc, 3u) && g_hook_calls == 0u);
     CHECK(send(&LAN, d, 2u) == 1u && plain_is(fc, 3u) && g_hook_calls == 0u);
+    CHECK(send(&BLE, d, 2u) == 1u && plain_is(ok, 3u) && g_hook_calls == 1u && !g_hook_sealed);
 
     CASE("ENTER_DFU, claimed: FE without a session, the hook with one");
     setup(true);
+    CHECK(od_sec2_dfu_needs_unlock());
     CHECK(send(&BLE, d, 2u) == 1u && plain_is(fe, 3u) && g_hook_calls == 0u);
     CHECK(sec2c_auth(&C, &BLE) == 0);
     CHECK(send_sealed(CMD_ENTER_DFU, NULL, 0u) == 1u && reply_is(ok, 3u));

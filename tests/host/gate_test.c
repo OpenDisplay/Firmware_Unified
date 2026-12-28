@@ -84,14 +84,12 @@ void od_txq_app_dropped(const od_reply_t *rp, uint16_t len, od_radio_result_t wh
 /* Claim mode is set per case; the other three claim-mode hooks are here only because defining
  * one of them means od_sec2_hooks.c's forwarders must not be linked. */
 static struct od_sec2_claim_mode g_cm;
-static bool g_update_window;
 
 uint32_t od_sec2_app_now_ms(void) { return 1000u; }
 void od_sec2_app_uid(uint8_t uid[8]) { memcpy(uid, UID, 8u); }
 uint8_t od_sec2_app_dflags(void) { return OD_SEC2_DFLAG_HAS_PANEL; }
 const struct SecurityConfig *od_sec2_app_security(void) { return &g_sec; }
 void od_sec2_app_claim_mode(struct od_sec2_claim_mode *out) { *out = g_cm; }
-bool od_claim_mode_update_open(uint32_t minutes) { (void)minutes; return g_update_window; }
 void od_sec2_app_claim_event(enum od_sec2_claim_event ev, uint32_t arg) { (void)ev; (void)arg; }
 bool od_sec2_app_scrub(void) { return false; }
 void od_sec2_app_rest_sync(void) { }
@@ -122,7 +120,6 @@ static void setup(enum dev d)
     sec_init(0);
     od_txq_reset();
     memset(&g_cm, 0, sizeof g_cm);
-    g_update_window = false;
     clear_sent();
     (void)od_sec2_boot(d == UNCLAIMED ? NULL : &g_sec);
     sec2c_init(&C, MASTER, UID);
@@ -236,22 +233,27 @@ static void test_unclaimed(void)
     CHECK(g.outcome == OD_FRAME_ACCEPTED && g_sent_n == 0u);
 }
 
-/* SECURITY_V2 6.1: an update needs a claim. Every target's ENTER_DFU handler sits behind this
- * gate, and od_sec2_dfu_needs_unlock() keeps the transports shut without it. */
-static void test_enter_dfu_needs_a_claim(void)
+/* SECURITY_V3 6.1: an unclaimed device takes an update from anyone, a claimed one from its owner. */
+static void test_enter_dfu(void)
 {
     od_gate_result_t g;
 
-    CASE("UNCLAIMED, normal mode: ENTER_DFU is [FF][51][FC] plaintext, on BLE and LAN");
+    CASE("UNCLAIMED, normal mode: ENTER_DFU runs in plaintext on BLE, the LAN gets [FF][51][FC]");
     setup(UNCLAIMED);
-    CHECK(od_sec2_dfu_needs_unlock());
+    CHECK(!od_sec2_dfu_needs_unlock());
     g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
-    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
-    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
-    clear_sent();
+    CHECK(g.outcome == OD_FRAME_ACCEPTED && !g.sealed && g_sent_n == 0u);
     g = admit(&LAN, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
     CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
     CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+
+    CASE("UNCLAIMED, a former owner's data not erased yet: ENTER_DFU is [FF][51][FC]");
+    clear_sent();
+    CHECK(od_sec2_os2s_put(OD_SEC2_OS2S_PURGE, 0u) && od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+    CHECK(od_sec2_os2s_put(0u, 0u) && !od_sec2_dfu_needs_unlock());
 
     CASE("UNCLAIMED, claim mode: ENTER_DFU keeps the claim-mode refusal");
     clear_sent();
@@ -261,27 +263,8 @@ static void test_enter_dfu_needs_a_claim(void)
     CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
     CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_MODE));
 
-#if OD_CAP_UPDATE_WINDOW
-    CASE("UNCLAIMED, update window: ENTER_DFU runs, but not in claim mode or quarantine");
-    setup(UNCLAIMED);
-    g_update_window = true;
-    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
-    CHECK(g.outcome == OD_FRAME_ACCEPTED && !g.sealed && g_sent_n == 0u);
-    g_cm.quarantined = true;
-    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
-    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
-    clear_sent();
-    g_cm.quarantined = false;
-    g_cm.active = true;
-    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
-    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_MODE));
-#endif
-
     CASE("CLAIMED, no session: FE, and the transports stay shut");
     setup(CLAIMED);
-#if OD_CAP_UPDATE_WINDOW
-    g_update_window = true;
-#endif
     CHECK(od_sec2_dfu_needs_unlock());
     g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
     CHECK(g.outcome == OD_FRAME_AUTH_REQUIRED);
@@ -350,6 +333,7 @@ static void test_quarantine(void)
 
     CASE("quarantined: ENTER_DFU keeps its own refusal");
     clear_sent();
+    CHECK(od_sec2_dfu_needs_unlock());
     g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
     CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
 
@@ -619,7 +603,7 @@ int main(void)
 {
     test_locked();
     test_unclaimed();
-    test_enter_dfu_needs_a_claim();
+    test_enter_dfu();
     test_quarantine();
     test_claimed_without_a_session();
     test_open_ok();

@@ -50,7 +50,7 @@ static uint8_t *s_rx;
 static uint8_t s_tx[512];
 static size_t s_rx_len;
 static volatile bool s_busy;
-static bool s_claim_hold, s_receiving;
+static bool s_claim_hold, s_receiving, s_restarting;
 static bool s_unlocked;
 static uint16_t s_conn;
 static TaskHandle_t s_task;
@@ -339,6 +339,7 @@ static void restart_cb(void *arg)
 
 static void schedule_restart(void)
 {
+    s_restarting = true;
     (void)od_claim_mode_before_reboot();   /* on the caller's task, not the timer's */
     static esp_timer_handle_t timer;
     const esp_timer_create_args_t args = { .callback = restart_cb, .name = "od_smp_rst" };
@@ -543,12 +544,30 @@ static void smp_task(void *arg)
     }
 }
 
+/* The image selected for the next boot is not the new owner's: the running one stays. */
+static bool deselect_update(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    esp_ota_img_states_t st = ESP_OTA_IMG_VALID;
+
+    if (esp_ota_get_boot_partition() == run) return true;
+    (void)esp_ota_get_state_partition(run, &st);
+    if (!od_partition_esp_otadata_writable() || esp_ota_set_boot_partition(run) != ESP_OK) return false;
+    /* Selecting it made it an image on trial again. */
+    return st == ESP_OTA_IMG_NEW || st == ESP_OTA_IMG_PENDING_VERIFY ||
+           esp_ota_mark_app_valid_cancel_rollback() == ESP_OK;
+}
+
 extern "C" bool od_claim_app_update_hold(bool acquire)
 {
     portENTER_CRITICAL(&s_hold_mux);
-    const bool available = !acquire || (!s_receiving && !s_busy && !s_rx_len && !s_ota_active);
+    const bool available = !acquire || (!s_receiving && !s_busy && !s_rx_len && !s_ota_active && !s_restarting);
     if (available) s_claim_hold = acquire;
     portEXIT_CRITICAL(&s_hold_mux);
+    if (acquire && available && !deselect_update()) {
+        s_claim_hold = false;
+        return false;
+    }
     return available;
 }
 

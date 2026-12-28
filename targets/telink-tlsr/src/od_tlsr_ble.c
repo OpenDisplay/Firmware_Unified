@@ -258,10 +258,6 @@ static void teardown(bool link_closed)
     od_tlsr_cmd_reset();
     if (link_closed) {
         od_tlsr_ota_link_closed();
-        /* A staged image refuses every claim, and an unclaimed tag has no owner to install it. */
-        if (od_sec2_state() == OD_SEC2_UNCLAIMED && od_tlsr_ota_state() == OD_TLSR_OTA_VERIFIED) {
-            od_tlsr_ota_reset();
-        }
         s.ota_reply_len = 0u;
     }
     s.abuse = 0u;
@@ -655,16 +651,26 @@ bool od_tlsr_ble_claim_reserved(void)
     return s_claim_reservation != NULL;
 }
 
+static bool update_running(void)
+{
+    const enum od_tlsr_ota_state ota = od_tlsr_ota_state();
+
+    return ota != OD_TLSR_OTA_IDLE && ota != OD_TLSR_OTA_VERIFIED && ota != OD_TLSR_OTA_FAILED;
+}
+
 bool od_claim_app_update_hold(bool acquire)
 {
     /* ATT callbacks and admission run serially on the same superloop. */
-    return !acquire || od_tlsr_ota_state() == OD_TLSR_OTA_IDLE ||
-           od_tlsr_ota_state() == OD_TLSR_OTA_FAILED;
+    if (acquire) {
+        if (update_running()) return false;
+        od_tlsr_ota_reset();   /* a staged image is not the new owner's */
+    }
+    return true;
 }
 
 bool od_claim_app_teardown_pending(void)
 {
-    return s.closed_pending || s.ota_reply_len != 0u || !od_claim_app_update_hold(true);
+    return s.closed_pending || s.ota_reply_len != 0u || update_running();
 }
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)

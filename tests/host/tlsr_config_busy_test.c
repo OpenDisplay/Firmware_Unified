@@ -9,7 +9,9 @@
 #include "od_cmd_test_ctx.h"
 #include "od_display.h"
 #include "od_reply.h"
+#include "od_sec2.h"
 #include "od_tlsr_ble.h"
+#include "od_tlsr_ota.h"
 #include "od_tlsr_target.h"
 #include "od_xfer.h"
 #include "opendisplay_protocol.h"
@@ -17,7 +19,11 @@
 #include <stddef.h>
 #include <string.h>
 
-static bool reading;
+static bool reading, needs_unlock;
+static unsigned unlocks;
+bool od_sec2_dfu_needs_unlock(void) { return needs_unlock; }
+void od_tlsr_ota_unlock(void) { ++unlocks; }
+
 bool od_config_read_active(void) { return reading; }
 
 static bool upload_active, display_active, boot_pending;
@@ -63,7 +69,7 @@ od_txq_status_t od_reply(od_tx_reservation_t *r, const od_reply_t *rp,
 {
     (void)r;
     (void)rp;
-    CHECK(len == sizeof response);
+    CHECK(len == sizeof response || frame[1] == RESP_ENTER_DFU);
     if (len == sizeof response) {
         memcpy(response, frame, len);
     }
@@ -114,6 +120,11 @@ int main(void)
     CHECK(od_claim_app_workspace_busy());
     reading = false;
     CHECK(!od_claim_app_workspace_busy());
+
+    CASE("ENTER_DFU unlocks the updater only where it is locked: the unlock would outlast a claim");
+    CHECK(od_cmd_app_enter_dfu(&ctx, empty) == OD_CMD_OK && unlocks == 0u);
+    needs_unlock = true;
+    CHECK(od_cmd_app_enter_dfu(&ctx, empty) == OD_CMD_OK && unlocks == 1u);
 
     upload_active = true;
     CASE("active upload refuses single write and clear");

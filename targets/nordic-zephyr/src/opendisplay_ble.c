@@ -69,7 +69,9 @@
 #include <zephyr/kernel.h>   /* also CMSIS, for NVIC_SystemReset() */
 #include <zephyr/settings/settings.h>
 #ifdef CONFIG_MCUBOOT_IMG_MANAGER
+#include <zephyr/dfu/flash_img.h>
 #include <zephyr/dfu/mcuboot.h>
+#include <zephyr/storage/flash_map.h>
 #endif
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
@@ -253,7 +255,7 @@ static bool s_display_wq_started;
 /* Gives once the boot-display work item returns, success or failure. opendisplay_ble_init()
  * blocks on this before od_adv_request_start() -- see its call site for why. */
 static struct k_sem s_boot_display_done;
-/* When encryption is on, SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
+/* On a claimed display SMP stays hidden until CMD_ENTER_DFU unlocks it for one session
  * (od_smp_lock.h). Set by dfu_work, cleared only by the loop thread. */
 static bool s_ota_unlocked;
 static bool s_update_hold;
@@ -349,6 +351,11 @@ static enum mgmt_cb_return smp_guard(uint32_t event, enum mgmt_cb_return prev,
 	if (event == MGMT_EVT_OP_CMD_DONE) {
 		(void)od_smp_transition(OD_SMP_COMMAND, OD_SMP_IDLE);
 	} else if (prev == MGMT_CB_OK) {
+		/* A peer that was let in before the claim may still have the handle. */
+		if (!s_ota_unlocked && od_sec2_dfu_needs_unlock()) {
+			*rc = MGMT_ERR_EACCESSDENIED;
+			return MGMT_CB_ERROR_RC;
+		}
 		bool acquired = event == MGMT_EVT_OP_OS_MGMT_RESET
 			? od_smp_transition(OD_SMP_COMMAND, OD_SMP_RESET)
 			: od_smp_transition(OD_SMP_IDLE, OD_SMP_COMMAND);
@@ -375,9 +382,9 @@ static void od_smp_sync(void)
 {
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
 	/* smp_bt_setup() already registers the SVC at boot when dynamic reg is on. */
-	/* SECURITY_V2 6.1 / 7.4: hidden until a sealed ENTER_DFU, so always on an unclaimed or
-	 * LOCKED device. From the security state, never from the 0x27 bytes at rest (10.2); the
-	 * same predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
+	/* SECURITY_V3 6.1: in the table of an unclaimed device, hidden on a claimed one until a sealed
+	 * ENTER_DFU. From the security state, never from the 0x27 bytes at rest (10.2); the same
+	 * predicate as the ESP32 SMP lock (od_sec2_dfu_needs_unlock). */
 	const bool want = !s_update_hold && (s_ota_unlocked || !od_sec2_dfu_needs_unlock());
 	int err;
 
@@ -392,7 +399,7 @@ static void od_smp_sync(void)
 		}
 		s_smp_visible = true;
 		od_log_info("SMP DFU service %s",
-		       s_ota_unlocked ? "unlocked" : "available (encryption off)");
+		       s_ota_unlocked ? "unlocked" : "available (unclaimed)");
 	} else {
 		err = smp_bt_unregister();
 		if (err != 0 && err != -ENOENT) {
@@ -453,11 +460,14 @@ static void enter_adafruit_dfu(void)
 static void dfu_work_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
-	s_ota_unlocked = true;
-	__atomic_store_n(&s_unlock_opens, __atomic_load_n(&s_link_opens, __ATOMIC_ACQUIRE),
-			 __ATOMIC_RELAXED);
-	__atomic_store_n(&s_unlock_pending, (uint8_t)1, __ATOMIC_RELEASE);
-	od_smp_sync();
+	/* An unclaimed display has SMP open. An unlock would outlast its claim. */
+	if (od_sec2_state() == OD_SEC2_CLAIMED) {
+		s_ota_unlocked = true;
+		__atomic_store_n(&s_unlock_opens, __atomic_load_n(&s_link_opens, __ATOMIC_ACQUIRE),
+				 __ATOMIC_RELAXED);
+		__atomic_store_n(&s_unlock_pending, (uint8_t)1, __ATOMIC_RELEASE);
+		od_smp_sync();
+	}
 	if (s_conn != NULL) {
 		(void)bt_conn_disconnect(s_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
@@ -1246,7 +1256,7 @@ void opendisplay_ble_init(void)
 	opendisplay_touch_init();
 	/* After SoftDevice + advertising controller init (NFC field MSD uses the pending flag). */
 	opendisplay_nfc_apply_config(&s_od_global_config);
-	/* Match Adafruit: hide SMP when encryption is on until CMD_ENTER_DFU. */
+	/* A claimed display starts with SMP hidden. */
 	od_smp_sync();
 	update_msd_payload();
 
@@ -1338,8 +1348,8 @@ static void smp_lock_service(void)
 		s_ota_unlocked = false;
 		od_log_info("SMP unlock ended (session closed or no reconnect in %u s)",
 			    (unsigned)(OD_SMP_UNLOCK_CONNECT_MS / 1000u));
-		od_smp_sync();
 	}
+	od_smp_sync();   /* the security state can change outside a claim as well */
 }
 
 void opendisplay_ble_stamp_activity(void)
@@ -1438,6 +1448,27 @@ bool od_claim_app_teardown_pending(void)
 	       __atomic_load_n(&s_unlock_pending, __ATOMIC_ACQUIRE) != 0u;
 }
 
+#if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
+/* The image marked for the next boot is not the new owner's. MCUboot reads the mark from the end of
+ * the second slot. An image on trial keeps its way back (BOOT_SWAP_TYPE_REVERT). */
+static bool unmark_update(void)
+{
+	const int type = mcuboot_swap_type();
+	const struct flash_area *slot;
+	int err;
+
+	if (type != BOOT_SWAP_TYPE_TEST && type != BOOT_SWAP_TYPE_PERM) {
+		return true;
+	}
+	if (flash_area_open(flash_img_get_upload_slot(), &slot) != 0) {
+		return false;
+	}
+	err = flash_area_flatten(slot, slot->fa_size - 4096, 4096);
+	flash_area_close(slot);
+	return err == 0;
+}
+#endif
+
 bool od_claim_app_update_hold(bool acquire)
 {
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
@@ -1447,7 +1478,7 @@ bool od_claim_app_update_hold(bool acquire)
 	s_update_hold = acquire;
 	od_smp_sync();
 #if defined(CONFIG_MCUMGR_TRANSPORT_BT_DYNAMIC_SVC_REGISTRATION)
-	if (acquire && s_smp_visible) {
+	if (acquire && (s_smp_visible || !unmark_update())) {
 		s_update_hold = false;
 		(void)od_smp_transition(OD_SMP_CLAIM, OD_SMP_IDLE);
 		return false;

@@ -29,12 +29,6 @@
 #define OD_CAP_NFC 1
 #endif
 
-/* An unclaimed display takes an update over the air for a while after power-on
- * (od_claim_mode.h). For targets that usually have no other way in. */
-#ifndef OD_CAP_UPDATE_WINDOW
-#define OD_CAP_UPDATE_WINDOW 0
-#endif
-
 /* External SPI NOR image store (od_imgstore + od_flash_nor over od_hal_spi).
  *
  * DEFAULT OFF, unlike the capabilities above. Those gate behaviour every target can perform;

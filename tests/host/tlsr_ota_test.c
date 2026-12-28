@@ -3,7 +3,7 @@
  * of getting it wrong leaves the staged boot flag unset.
  *
  * The flag byte at staging + 8 is what the ROM looks for. The property is that it reads 0x4B
- * only after the whole image has been received and its CRC checked, and never otherwise. */
+ * only once the install of a checked image starts, and never otherwise. */
 #include "od_config_store.h"
 #include "od_tlsr_layout.h"
 #include "od_tlsr_ota.h"
@@ -196,7 +196,9 @@ static void happy_path(void)
     CHECK(finish() == OD_TLSR_OTA_OK);
     CHECK(rd32(&g_note[2]) == len);
     CHECK(od_tlsr_ota_state() == OD_TLSR_OTA_VERIFIED);
-    CHECK(memcmp(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len) == 0);
+    CHECK(staged_flag() == 0xFFu); /* not bootable while nobody installs it */
+    CHECK(memcmp(&fake_flash[OD_TLSR_STAGE_BASE], IMG, 8u) == 0 &&
+          memcmp(&fake_flash[OD_TLSR_STAGE_BASE + 9u], &IMG[9], len - 9u) == 0);
     /* nothing outside staging was touched */
     for (i = 0; i < FAKE_FLASH_SIZE; ++i) {
         if ((i < OD_TLSR_STAGE_BASE || i >= OD_TLSR_STAGE_BASE + len) && fake_flash[i] != 0xFFu) {
@@ -217,9 +219,23 @@ static void happy_path(void)
     CHECK(cmd(&op, 1u, out) == 6u && out[1] == OD_TLSR_OTA_E_STATE); /* no abort once installing */
     od_tlsr_ota_service(1000u); /* arms the delay */
     od_tlsr_ota_service(2000u);
-    CHECK(g_installs == 0u);
+    CHECK(g_installs == 0u && staged_flag() == 0xFFu);
     od_tlsr_ota_service(2500u);
     CHECK(g_installs == 1u && g_install_len == len && g_feeds >= 1u);
+    CHECK(memcmp(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len) == 0);
+
+    /* a boot flag that does not take: the running image stays */
+    reset_all();
+    CHECK(begin(len));
+    send_all(len, 240u);
+    CHECK(finish() == OD_TLSR_OTA_OK);
+    fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF] = 0u;
+    op = 0x04u;
+    CHECK(cmd(&op, 1u, out) == 6u && out[1] == 0u);
+    od_tlsr_ota_service(1000u);
+    od_tlsr_ota_service(2500u);
+    CHECK(g_installs == 0u && od_tlsr_ota_state() == OD_TLSR_OTA_FAILED);
+    CHECK(g_note[0] == 0x84u && g_note[1] == OD_TLSR_OTA_E_FLASH);
 }
 
 static void failures(void)
@@ -459,7 +475,7 @@ static void supply(void)
     od_tlsr_ota_service(5000u);
     CHECK(g_installs == 0u && od_tlsr_ota_state() == OD_TLSR_OTA_VERIFIED);
     CHECK(g_note[0] == 0x84u && g_note[1] == OD_TLSR_OTA_E_SUPPLY);
-    CHECK(staged_flag() == 0x4Bu);
+    CHECK(staged_flag() == 0xFFu);
     fake_flash_supply_low = false;
     CHECK(cmd(&op, 1u, out) == 6u && out[1] == OD_TLSR_OTA_OK);
     od_tlsr_ota_service(0u);

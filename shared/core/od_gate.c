@@ -2,7 +2,6 @@
 
 #include "od_gate.h"
 
-#include "od_claim_mode.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -85,8 +84,8 @@ bool od_gate_no_ack(uint16_t cmd)
     return cmd == CMD_PIPE_WRITE_DATA || cmd == CMD_DEEP_SLEEP;
 }
 
-/* Claim-mode refusal (FD), ENTER_DFU on an unclaimed device (FC), the quarantine refusal (FB),
- * or admission of an already opened / plaintext body. */
+/* Claim-mode refusal (FD), ENTER_DFU on an unclaimed device that takes no update now (FC), the
+ * quarantine refusal (FB), or admission of an already opened / plaintext body. */
 static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint16_t cmd,
                               od_span_t body, bool sealed)
 {
@@ -99,11 +98,8 @@ static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint
         return refuse(r, rp, cmd, OD_GATE_CLAIM_MODE, OD_FRAME_HANDLER_NACK);
     }
     if (od_sec2_state() == OD_SEC2_UNCLAIMED) {
-        if (cmd == CMD_ENTER_DFU
-#if OD_CAP_UPDATE_WINDOW
-            && (cm.quarantined || !od_claim_mode_update_open(OD_UPDATE_WINDOW_MIN))
-#endif
-        ) {
+        /* No update path runs over the LAN, so there is nothing to open for it. */
+        if (cmd == CMD_ENTER_DFU && (rp->origin != OD_ORIGIN_BLE || od_sec2_dfu_needs_unlock())) {
             return refuse(r, rp, cmd, OD_GATE_CLAIM_FIRST, OD_FRAME_HANDLER_NACK);
         }
         if (cm.quarantined && !od_gate_quarantine_allows(cmd)) {

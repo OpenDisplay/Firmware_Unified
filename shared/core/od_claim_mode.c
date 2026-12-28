@@ -24,9 +24,6 @@ static struct {
     bool     reset_locked;   /* no SEC2 state cache while reset is unresolved */
     bool     history;        /* this boot maintains the count at all */
     uint32_t clear_at;       /* the next try to write that 0 */
-#if OD_CAP_UPDATE_WINDOW
-    enum { WINDOW_SHUT = 0, WINDOW_WAIT, WINDOW_OPEN } window;
-#endif
 } c;
 
 static uint32_t now_ms(void)
@@ -86,18 +83,8 @@ static bool count_put(uint8_t v)
 #endif
     od_sec2_os2s_get(&st, &valid);
     if (!valid || st.short_boots != v) {
-#if OD_CAP_UPDATE_WINDOW
-        /* The write that ends the boot count also counts the update window, before it opens. */
-        const uint8_t next = (uint8_t)(st.flags + OD_SEC2_OS2S_WINDOW_ONE);
-        const bool open = v == 0u && c.window == WINDOW_WAIT &&
-                          (next & (OD_SEC2_OS2S_WINDOW_FULL | OD_SEC2_OS2S_PURGE)) == 0u;
-        if (open) st.flags = next;
-#endif
         const bool ok = od_sec2_os2s_put(st.flags, v);
 
-#if OD_CAP_UPDATE_WINDOW
-        if (open && ok) c.window = WINDOW_OPEN;
-#endif
         OD_SEC2_TRACE("boot history: short_boots %u -> %u at %u ms (%s)", (unsigned)st.short_boots,
                       (unsigned)v, (unsigned)now_ms(), ok ? "ok" : "WRITE FAILED");
         return ok;
@@ -114,16 +101,6 @@ static void count_disarm(void)
     }
     c.arm_due = false;
 }
-
-#if OD_CAP_UPDATE_WINDOW
-bool od_claim_mode_update_open(uint32_t minutes)
-{
-    return c.window == WINDOW_OPEN && od_sec2_state() == OD_SEC2_UNCLAIMED &&
-           now_ms() < minutes * 60000u;
-}
-
-void od_claim_mode_update_close(void) { c.window = WINDOW_SHUT; }
-#endif
 
 void od_claim_mode_status(struct od_sec2_claim_mode *out) { memset(out, 0, sizeof *out); }
 void od_claim_mode_event(enum od_sec2_claim_event ev, uint32_t arg) { (void)ev; (void)arg; }
@@ -285,11 +262,6 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         }
     } else {
         c.arm_due = true;
-#if OD_CAP_UPDATE_WINDOW
-        if (rep.cause == OD_HAL_RESET_POWER_ON && rep.state == OD_SEC2_UNCLAIMED) {
-            c.window = WINDOW_WAIT;
-        }
-#endif
     }
 
     (void)factory_provisioned;
@@ -346,9 +318,6 @@ void od_claim_mode_tick_count(void)
     /* When the store refuses even the arm write, defer only until T_CLEAR. */
     if (!before(t, c.stored ? OD_CM_T_GIVE_UP_MS : OD_CM_T_CLEAR_MS)) {
         c.k = 0u;
-#if OD_CAP_UPDATE_WINDOW
-        c.window = WINDOW_SHUT;     /* also: not open again when the uptime wraps */
-#endif
     }
 }
 

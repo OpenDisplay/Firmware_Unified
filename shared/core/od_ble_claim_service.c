@@ -1,7 +1,6 @@
 #include "od_ble_claim_service.h"
 #include "od_ble_claim_storage.h"
 #include "od_claim_app.h"
-#include "od_claim_mode.h"
 #include "od_ble_claim_epd.h"
 #include "od_cfg_policy.h"
 #include "od_config_store.h"
@@ -338,9 +337,6 @@ static bool start(struct od_bc_service *s, struct od_bc_snapshot snapshot,
             s->body = body.p;
             od_config_store_claim_hold(true);
             od_claim_app_reserve(c);
-#if OD_CAP_UPDATE_WINDOW
-            od_claim_mode_update_close();
-#endif
             uint8_t uid[8];
             od_sec2_app_uid(uid);
             if (!od_claim_crypto_start(&s->crypto, uid, h))

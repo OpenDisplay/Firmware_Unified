@@ -75,7 +75,6 @@ set(OD_PROFILE_TELINK
     OD_CAP_NFC=0
     OD_STORE_SD_EXCLUDED=1
     OD_CAP_IMGSTORE=0
-    OD_CAP_UPDATE_WINDOW=1
     OD_CAP_ACTION=0
     OD_CAP_DRIVE_WRITE=0
     OD_CAP_SPI_RAW=${OD_TLSR_SPI_RAW}
@@ -185,8 +184,7 @@ if(OD_CAP_BLE_CLAIM_V2)
   set_source_files_properties("${OD_SHARED_DIR}/core/od_cfg_index.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   target_compile_options(od_shared PRIVATE -fno-inline-small-functions)
-  set_source_files_properties("${OD_SHARED_DIR}/core/od_config.c"
-      "${OD_SHARED_DIR}/core/od_config_read.c"
+  set_source_files_properties("${OD_SHARED_DIR}/core/od_config_read.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   set_source_files_properties(${OD_SHARED_SOURCES_APP_BOOT}
       "${OD_SHARED_DIR}/core/od_cfg_policy.c"

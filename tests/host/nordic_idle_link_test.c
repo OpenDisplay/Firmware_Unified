@@ -44,7 +44,9 @@ static int bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
 
 enum mgmt_cb_return { MGMT_CB_OK, MGMT_CB_ERROR_RC };
 enum { MGMT_EVT_OP_CMD_RECV = 1, MGMT_EVT_OP_CMD_DONE = 2, MGMT_EVT_OP_OS_MGMT_RESET = 4 };
-enum { MGMT_ERR_EBUSY = 10 };
+enum { MGMT_ERR_EBUSY = 10, MGMT_ERR_EACCESSDENIED };
+static const bool s_ota_unlocked;
+bool od_sec2_dfu_needs_unlock(void) { return false; }
 
 /* ---- the Bluetooth threads: they can run at every one of these points, unless locked out ---- */
 
