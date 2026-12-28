@@ -125,6 +125,9 @@ static void exchange(u16 mtu)
     host(0x100 | GAP_EVT_ATT_EXCHANGE_MTU, (u8 *)&evt, sizeof evt);
 }
 
+static enum od_tlsr_ota_state ota;
+static unsigned updater_writes;
+
 static od_reply_t connect_peer(void)
 {
     state = BLS_LINK_STATE_CONN;
@@ -363,6 +366,17 @@ int main(void)
         CHECK(link.mtu == sizes[i]);
         CHECK(link.write == sizes[i] - 3 && link.notify == sizes[i] - 3);
     }
+    /* A claim waits for a running update, and drops an image that is staged only. */
+    for (ota = OD_TLSR_OTA_IDLE; ota <= OD_TLSR_OTA_FAILED; ++ota) {
+        const enum od_tlsr_ota_state was = ota;
+        const bool runs = was != OD_TLSR_OTA_IDLE && was != OD_TLSR_OTA_VERIFIED && was != OD_TLSR_OTA_FAILED;
+
+        CHECK(od_claim_app_teardown_pending() == runs && ota == was);
+        CHECK(od_claim_app_update_hold(true) == !runs && ota == (runs ? was : OD_TLSR_OTA_IDLE));
+        ota = was;
+        CHECK(od_claim_app_update_hold(false) && ota == was);
+    }
+    ota = OD_TLSR_OTA_IDLE;
     gap_gatt_mtuSizeExchangeEvt_t other = {1, 89, 89};
     host(GAP_EVT_ATT_EXCHANGE_MTU, (u8 *)&other, sizeof other);
     CHECK(od_sec2_app_link(rp.tag).mtu == 247);
@@ -449,7 +463,11 @@ int main(void)
     CHECK(sec2c_auth(&client, &next) == 0 && od_sec2_session_live(&next));
     static struct od_bc_controller claim;
     const unsigned before = resets;
+    rf_packet_att_write_t begin = {.l2capLen = 3 + 5, .opcode = 0x12};
+    att[18].write(&begin);
     od_claim_app_reserve(&claim);
+    att[18].write(&begin);
+    CHECK(updater_writes == 1); /* the updater takes nothing during a claim */
     status = LL_ERR_TX_FIFO_NOT_ENOUGH;
     write_value(query, sizeof query);
     write_value(query, sizeof query);
@@ -501,10 +519,12 @@ bool od_tlsr_reboot_flag(void) { return false; }
 void od_tlsr_cmd_reset(void) { ++resets; }
 void od_tlsr_ota_service(uint32_t ms) { (void)ms; }
 void od_tlsr_ota_link_closed(void) { ++ota_resets; }
-enum od_tlsr_ota_state od_tlsr_ota_state(void) { return OD_TLSR_OTA_IDLE; }
+enum od_tlsr_ota_state od_tlsr_ota_state(void) { return ota; }
+void od_tlsr_ota_reset(void) { ota = OD_TLSR_OTA_IDLE; }
 uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_REPLY_MAX])
 {
     (void)p; (void)n;
+    ++updater_writes;
     if (!update_answer[0]) return 0;
     memcpy(out, update_answer, sizeof update_answer);
     return out[0] == 0x85 ? OD_TLSR_OTA_REPLY_MAX : 6;

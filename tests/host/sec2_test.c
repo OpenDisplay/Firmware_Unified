@@ -413,9 +413,9 @@ static void test_boot(void)
     fake_reset();
     CHECK(od_sec2_boot(NULL) == OD_SEC2_UNCLAIMED);
     CHECK(!od_sec2_needs_session());
-    CHECK(od_sec2_dfu_needs_unlock());             /* unclaimed: no update over the air (6.1) */
+    CHECK(!od_sec2_dfu_needs_unlock());            /* unclaimed: open to anyone (6.1) */
     g_cm.active = true;
-    CHECK(od_sec2_dfu_needs_unlock());             /* claim mode: likewise */
+    CHECK(od_sec2_dfu_needs_unlock());             /* claim mode: shut */
     g_cm.active = false;
 
     CASE("boot row 4: a 2.x key migrates, OS2S first");
@@ -892,6 +892,28 @@ static void release_owner(uint16_t generation)
     CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED);
 }
 
+/* Power is lost right after the key is erased: the next boot must still know what is owed. */
+static void test_release_cut(void)
+{
+    const uint8_t release[] = {OD_SEC2_KEY_UNCLAIM, 0xa5, 0x5a};
+    struct od_security_boot_report report;
+    CASE("a release cut short after the key keeps the erasure owed");
+    prepare_owner_release(41);
+    purge_calls = 0;
+    g_secret_fail_after = 1; /* the note lands, the tombstone does not */
+    CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+    g_secret_fail_after = -1;
+    CHECK(!g_secret[0].present);
+    od_security_boot(NULL, true, false, &report);
+    CHECK(report.state == OD_SEC2_UNCLAIMED && report.purged && purge_calls == 1);
+
+    prepare_owner_release(41);
+    g_secret_fail_after = 0; /* no note, no release */
+    CHECK(send_sealed(CMD_SEC_KEY, release, sizeof release) == 1);
+    g_secret_fail_after = -1;
+    CHECK(g_secret[0].present && od_sec2_state() == OD_SEC2_CLAIMED);
+}
+
 static void test_reclaim_purge(void)
 {
     const uint16_t generations[] = {41, UINT16_MAX - 2, UINT16_MAX};
@@ -1128,17 +1150,19 @@ static void test_key_readback(void)
             CHECK(od_sec2_os2s_decode(g_secret[1].data, &state));
             CHECK(g_key_screen == (applied && !unclaim));
             CHECK(state.key_gen == (applied ? 42 : 41));
-#if OD_PURGE_REWRITES_STORAGE
             CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == unclaim);
+#if OD_PURGE_REWRITES_STORAGE
             CHECK(od_sec2_restart_due() == (applied && unclaim));
-#else
-            CHECK(!!(state.flags & OD_SEC2_OS2S_PURGE) == (applied && unclaim));
 #endif
             CHECK(od_sec2_state() == (applied && unclaim ? OD_SEC2_UNCLAIMED : OD_SEC2_CLAIMED));
         }
         struct od_security_boot_report report;
         od_security_boot(NULL, false, false, &report);
+#if OD_PURGE_REWRITES_STORAGE
         if (!cold_boot) CHECK(report.purged == (applied && unclaim));
+#else
+        if (!cold_boot) CHECK(report.purged == unclaim); /* it can purge around an owner */
+#endif
         if (applied && unclaim) {
             CHECK(report.state == OD_SEC2_UNCLAIMED && !g_secret[0].present);
         } else {
@@ -1718,6 +1742,7 @@ static void test_publication(void)
     test_legacy_storage();
     test_legacy_duplicates();
     test_key_readback();
+    test_release_cut();
     test_reclaim_purge();
     test_recovery_rows();
     test_history_retry();
@@ -2295,8 +2320,8 @@ static void test_plaintext_set(void)
 
 #include "od_sec2_wire.h"
 
-/* SECURITY_V2 6.1 through the dispatcher: ENTER_DFU reaches its hook only sealed, so only on a
- * claimed device. */
+/* SECURITY_V3 6.1 through the dispatcher: ENTER_DFU reaches its hook in plaintext over BLE on an
+ * unclaimed device, and only sealed on a claimed one. */
 static void test_enter_dfu(void)
 {
     const uint8_t d[2] = { 0x00u, (uint8_t)CMD_ENTER_DFU };
@@ -2304,13 +2329,14 @@ static void test_enter_dfu(void)
     const uint8_t fe[3] = { 0x00u, (uint8_t)CMD_ENTER_DFU, 0xFEu };
     const uint8_t ok[3] = { 0x00u, (uint8_t)CMD_ENTER_DFU, 0x00u };
 
-    CASE("ENTER_DFU, unclaimed: [FF][51][FC], the hook does not run");
+    CASE("ENTER_DFU, unclaimed: [FF][51][FC] over the LAN, the hook over BLE");
     setup(false);
-    CHECK(send(&BLE, d, 2u) == 1u && plain_is(fc, 3u) && g_hook_calls == 0u);
     CHECK(send(&LAN, d, 2u) == 1u && plain_is(fc, 3u) && g_hook_calls == 0u);
+    CHECK(send(&BLE, d, 2u) == 1u && plain_is(ok, 3u) && g_hook_calls == 1u && !g_hook_sealed);
 
     CASE("ENTER_DFU, claimed: FE without a session, the hook with one");
     setup(true);
+    CHECK(od_sec2_dfu_needs_unlock());
     CHECK(send(&BLE, d, 2u) == 1u && plain_is(fe, 3u) && g_hook_calls == 0u);
     CHECK(sec2c_auth(&C, &BLE) == 0);
     CHECK(send_sealed(CMD_ENTER_DFU, NULL, 0u) == 1u && reply_is(ok, 3u));

@@ -1862,9 +1862,9 @@ add_test(NAME nordic_sec2_app COMMAND od_nordic_sec2_app_test)
 # nordic_idle_link: a silent host loses the link after two minutes. Compile what opendisplay_ble.c
 # does with the link without pulling the Bluetooth stack into the host build.
 string(REGEX MATCH "#define OD_BLE_IDLE_TIMEOUT_MS[^\n]*\n" nordic_idle_link "${nordic_ble_source}")
-foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close smp_guard
+foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close od_smp_allowed smp_guard
                           connected disconnected idle_link_service opendisplay_ble_process
-                          od_claim_app_rebase)
+                          od_claim_app_rebase od_claim_app_teardown_pending)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         nordic_body "${nordic_ble_source}")
     if(NOT nordic_body)
@@ -1882,6 +1882,25 @@ target_include_directories(od_nordic_idle_link_test PRIVATE fake_zephyr ${CMAKE_
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_nordic_idle_link_test PRIVATE -Wno-unused-parameter)
 add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
+
+# nordic_update: who may use the SMP service of opendisplay_ble.c, and what a claim leaves of an update.
+set(nordic_update "")
+foreach(function IN ITEMS od_smp_allowed smp_guard smp_drop_partial od_smp_sync dfu_work_handler smp_lock_service
+                          unmark_update od_claim_app_update_hold)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^;\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        nordic_body "${nordic_ble_source}")
+    if(NOT nordic_body)
+        message(FATAL_ERROR "nordic_update could not extract ${function}() from ${nordic_ble}")
+    endif()
+    string(APPEND nordic_update "${nordic_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_update.inc CONTENT "${nordic_update}")
+add_executable(od_nordic_update_test nordic_update_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c)
+target_include_directories(od_nordic_update_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_nordic_update_test PRIVATE -Wno-unused-parameter)
+add_test(NAME nordic_update COMMAND od_nordic_update_test)
 
 # nordic_config_parser: the loop thread publishes one derived security byte only after a config
 # load completes; the BT RX thread's debug predicate reads that byte instead of the mutable
@@ -1916,7 +1935,8 @@ add_executable(od_nordic_cmd_device_carrier_test
 target_include_directories(od_nordic_cmd_device_carrier_test PRIVATE
     ../../targets/nordic-zephyr/src
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
-target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1)
+target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1
+    CONFIG_BOOTLOADER_MCUBOOT=1)
 target_link_libraries(od_nordic_cmd_device_carrier_test od_shared)
 add_test(NAME nordic_cmd_device_carrier COMMAND od_nordic_cmd_device_carrier_test)
 
@@ -2568,6 +2588,16 @@ target_compile_options(od_om66_ble_test PRIVATE
 target_compile_definitions(od_om66_ble_test PRIVATE OD_RXQ_SLOTS=8u)
 target_link_libraries(od_om66_ble_test od_shared)
 add_test(NAME om66_ble COMMAND od_om66_ble_test)
+
+add_executable(od_om66_ota_access_test om66_ota_access_test.c ${OD_OM66_SRC}/od_om66_cmd.c)
+target_include_directories(od_om66_ota_access_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_OM66_SRC}/ota ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_om66_ota_access_test PRIVATE OD_OM66_OTA=1 OD_IDENT_TARGET=0x07u
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+target_compile_options(od_om66_ota_access_test PRIVATE -ffunction-sections -fdata-sections
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/omble.h)
+target_link_options(od_om66_ota_access_test PRIVATE -Wl,--gc-sections)
+add_test(NAME om66_ota_access COMMAND od_om66_ota_access_test)
 
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 

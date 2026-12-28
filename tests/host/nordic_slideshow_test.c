@@ -38,6 +38,7 @@ static volatile uint8_t s_adv_txp_pending;
 static void bt_conn_unref(struct bt_conn *conn) { (void)conn; }
 static void od_health_app_link_closed(void) {}
 static void opendisplay_cs_on_disconnected(struct bt_conn *conn) { (void)conn; }
+static void smp_drop_partial(void) {}
 static unsigned pipe_closes;
 static void opendisplay_pipe_on_connection_closed(void) { ++pipe_closes; }
 static void od_adv_app_boost(void) {}

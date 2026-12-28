@@ -51,6 +51,10 @@ int main(void)
     CHECK(od_smp_hold_waiting(&h, true, S(30) + OD_SMP_HOLD_US));
     CHECK(od_smp_hold_expired(&h, true, S(100) + OD_SMP_HOLD_US));
 
+    /* A link that sends no SMP frame does not restart it. */
+    CHECK(!od_smp_hold_lost(&h, S(200)));
+    CHECK(od_smp_hold_expired(&h, true, S(100) + OD_SMP_HOLD_US));
+
     /* The hold is the issue's 120 s unless a build overrides it. */
     _Static_assert(OD_SMP_HOLD_US == 120ull * 1000000ull, "hold is 120 s");
 

@@ -13,6 +13,8 @@
 
 #include "od_cmd_reply.h"
 #include "od_log.h"
+#include "od_sec2.h"
+#include "od_sec2_wire.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_buzzer.h"
 #include "opendisplay_led.h"
@@ -122,6 +124,16 @@ od_cmd_result_t od_cmd_app_enter_dfu(const od_cmd_ctx_t *ctx, od_span_t body)
   uint8_t ok[] = { 0x00u, RESP_ENTER_DFU };
 
   (void)body;
+#if !defined(CONFIG_BOOTLOADER_MCUBOOT)
+  /* Here the command starts the USB bootloader. With a USB host attached that one waits for ever,
+   * and nobody can update over the air there: not for anyone in range. */
+  if (od_sec2_state() == OD_SEC2_UNCLAIMED) {
+    const uint8_t refused[] = { RESP_NACK, RESP_ENTER_DFU, OD_GATE_CLAIM_FIRST };
+
+    (void)od_cmd_reply_refusal(ctx, refused, sizeof(refused));
+    return OD_CMD_NACK;
+  }
+#endif
   (void)od_cmd_reply(ctx, ok, sizeof(ok));
   opendisplay_ble_schedule_dfu();
   return OD_CMD_OK;

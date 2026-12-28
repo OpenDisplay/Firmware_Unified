@@ -898,7 +898,7 @@ bool claimBlocksDeepSleep()
 
 extern "C" bool od_claim_app_teardown_pending(void)
 {
-    return s_disconnectCleanupPending || linkOwnerId().who == OWNER_TERMINAL;
+    return s_disconnectCleanupPending || od_smp_upload_held() || linkOwnerId().who == OWNER_TERMINAL;
 }
 
 extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)

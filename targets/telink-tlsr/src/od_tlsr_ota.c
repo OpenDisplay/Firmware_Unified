@@ -280,22 +280,6 @@ static void verify_step(void)
         od_tlsr_ota_app_notify(out, reply(out, 0x03u, OD_TLSR_OTA_E_CRC, 0u));
         return;
     }
-    if (!od_tlsr_flash_supply_ok()) {
-        fail(OD_TLSR_OTA_E_SUPPLY);
-        od_tlsr_ota_app_notify(out, reply(out, 0x03u, OD_TLSR_OTA_E_SUPPLY, 0u));
-        return;
-    }
-    if (!od_tlsr_flash_program(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u)) {
-        fail(OD_TLSR_OTA_E_FLASH);
-        od_tlsr_ota_app_notify(out, reply(out, 0x03u, OD_TLSR_OTA_E_FLASH, 0u));
-        return;
-    }
-    od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, buf, 1u);
-    if (buf[0] != s.flag) {
-        fail(OD_TLSR_OTA_E_FLASH);
-        od_tlsr_ota_app_notify(out, reply(out, 0x03u, OD_TLSR_OTA_E_FLASH, 0u));
-        return;
-    }
     s.state = OD_TLSR_OTA_VERIFIED;
     s.next = s.len;
     od_tlsr_ota_app_notify(out, reply(out, 0x03u, OD_TLSR_OTA_OK, s.len));
@@ -340,6 +324,15 @@ void od_tlsr_ota_service(uint32_t now_ms)
                 s.state = OD_TLSR_OTA_VERIFIED;
                 s.install_due = false;
                 od_tlsr_ota_app_notify(out, reply(out, 0x04u, OD_TLSR_OTA_E_SUPPLY, 0u));
+                return;
+            }
+            /* Only now: a staged image that is never installed cannot boot. */
+            const bool ok = od_tlsr_flash_program(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
+
+            od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, out, 1u);
+            if (!ok || out[0] != s.flag) {
+                fail(OD_TLSR_OTA_E_FLASH);
+                od_tlsr_ota_app_notify(out, reply(out, 0x04u, OD_TLSR_OTA_E_FLASH, 0u));
                 return;
             }
             od_tlsr_ota_app_before_install();

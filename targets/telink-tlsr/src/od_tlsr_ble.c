@@ -684,22 +684,28 @@ bool od_tlsr_ble_claim_reserved(void)
     return s_claim_reservation != NULL;
 }
 
-static bool updater_free(void)
+static bool update_running(void)
 {
-    /* ATT callbacks and admission run serially on the same superloop. */
-    return od_tlsr_ota_state() == OD_TLSR_OTA_IDLE || od_tlsr_ota_state() == OD_TLSR_OTA_FAILED;
+    const enum od_tlsr_ota_state ota = od_tlsr_ota_state();
+
+    return ota != OD_TLSR_OTA_IDLE && ota != OD_TLSR_OTA_VERIFIED && ota != OD_TLSR_OTA_FAILED;
 }
 
 /* Only a START that was otherwise admitted acquires, so a status request never touches the flash
  * protection. A chip that stays protected could not keep the key once the code is on the glass. */
 bool od_claim_app_update_hold(bool acquire)
 {
-    return !acquire || (updater_free() && od_tlsr_flash_unlock());
+    /* ATT callbacks and admission run serially on the same superloop. */
+    if (acquire) {
+        if (update_running() || !od_tlsr_flash_unlock()) return false;
+        od_tlsr_ota_reset();   /* a staged image is not the new owner's */
+    }
+    return true;
 }
 
 bool od_claim_app_teardown_pending(void)
 {
-    return s.closed_pending || s.ota_reply_len != 0u || !updater_free();
+    return s.closed_pending || s.ota_reply_len != 0u || update_running();
 }
 
 void od_claim_app_reserve(const struct od_bc_controller *controller)

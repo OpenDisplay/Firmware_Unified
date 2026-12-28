@@ -69,7 +69,7 @@ static bool permitted(uint32_t epoch) {
     od_reply_t rp = {.origin = OD_ORIGIN_BLE, .tag = epoch};
     switch (od_sec2_state()) {
     case OD_SEC2_UNCLAIMED:
-        return !link.armed;
+        return !link.armed && !od_sec2_dfu_needs_unlock();
     case OD_SEC2_CLAIMED:
         return link.armed && od_sec2_session_live(&rp);
     default:

@@ -132,8 +132,9 @@ write leaves, or the rest of the record checks out.
 ## Updater (`src/od_tlsr_ota.h`)
 
 It is the bring-up way back to the previous firmware; images are not signed. **SEC2-gated**
-like the ESP32 and Nordic DFU transports: on a claimed tag, in claim mode or LOCKED, every op
-but STATUS answers `locked` until an authenticated `CMD_ENTER_DFU` (0x0051) on the same link,
+like the ESP32 and Nordic DFU transports: an unclaimed tag takes BEGIN from anyone in range,
+without ENTER_DFU, and a claim drops an image that is staged but not installed. On a claimed or LOCKED
+tag every op but STATUS answers `locked` until an authenticated `CMD_ENTER_DFU` (0x0051) on the same link,
 and the unlock ends with the link. BEGIN and INSTALL also need the session that sent it to be
 live; an upload may outlast the session, but its INSTALL then needs a new session and ENTER_DFU. `tools/tlsr_ota.py --sec2` does that through py-opendisplay.
 A claimed tag whose key is lost is opened again by the factory-reset pattern (five quick
@@ -159,10 +160,10 @@ In STATUS, `boot` says why the tag last booted: 0 power applied (a brownout look
 1 planned reboot or install, 2 unplanned (watchdog, reset pin). `resets` counts unplanned
 resets since power was applied, saturating at 7. The probe reports `FF FF`.
 
-The staged image's boot-flag byte, at offset 8, is held back until the image verifies. So the
-ROM never sees a partly staged image as bootable.
+The staged image's boot-flag byte, at offset 8, is held back until the install starts. So the
+ROM never sees an image as bootable that nobody installed.
 
-Install runs from RAM with interrupts off:
+The updater then writes that flag byte and reads it back. Install runs from RAM with interrupts off:
 
 1. Clear the boot-flag byte at 0, then erase sector 0.
 2. Erase, copy and read back sectors 1..n, each tried up to three times.

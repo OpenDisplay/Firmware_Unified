@@ -5,7 +5,7 @@
  * Order, so that at every instant at most one complete image carries a boot flag and the one
  * that does is intact:
  *   1. sector 0 is erased, so the image at 0 is no longer bootable; the staged copy at
- *      OD_TLSR_STAGE_BASE is (od_tlsr_ota.c sets its flag only after the CRC pass);
+ *      OD_TLSR_STAGE_BASE is (od_tlsr_ota.c sets its flag just before the call);
  *   2. sectors 1..n are erased, copied and read back, each tried up to COPY_TRIES times;
  *   3. sector 0 is copied with its flag byte left erased, and read back;
  *   4. the flag byte at 0 is written and read back;
