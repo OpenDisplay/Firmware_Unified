@@ -16,7 +16,8 @@ static int failures;
 #define CHECK(x) do { if (!(x)) { ++failures; printf("FAIL %d %s\n", __LINE__, #x); } } while (0)
 static uint8_t flash[OD_TLSR_MAC_ADDR + 6];
 static unsigned mid = MID136085, busy, reads, mismatch, writes, timeout, drop, torn;
-static int no_data, alternate;
+static int no_data, alternate, silent, stuck, low_supply;
+static unsigned protect_bits;
 static unsigned blc_flash_mid, unlocks;
 static struct { unsigned init_err; } blc_flashProt;
 
@@ -29,7 +30,7 @@ static unsigned flash_read_mid(void)
 static unsigned flash_read_status(unsigned cmd)
 {
     CHECK(cmd == 5);
-    return busy;
+    return busy | protect_bits;
 }
 
 static void flash_read_data(unsigned addr, unsigned n, uint8_t *buf)
@@ -37,6 +38,7 @@ static void flash_read_data(unsigned addr, unsigned n, uint8_t *buf)
     if (no_data) return;
     memcpy(buf, flash + addr, n);
     if (++reads == mismatch) buf[0] ^= 1;
+    if (stuck) buf[n - 1] |= 1;
 }
 
 static unsigned other_unlocks[2];
@@ -53,14 +55,14 @@ static int flash_unlock_mid136085(void) { ++other_unlocks[1]; return !locked; }
 static void flash_erase_sector(unsigned addr)
 {
     CHECK(!busy);
-    if (++writes != drop) memset(flash + addr, 0xff, writes == torn ? 4 : OD_TLSR_SECTOR);
+    if (++writes != drop && !silent) memset(flash + addr, 0xff, writes == torn ? 4 : OD_TLSR_SECTOR);
     if (writes == timeout || writes == torn) busy = 1;
 }
 
 static void flash_page_program(unsigned addr, unsigned n, uint8_t *data)
 {
     CHECK(!busy && addr % OD_TLSR_PAGE + n <= OD_TLSR_PAGE);
-    if (++writes == drop) return;
+    if (++writes == drop || silent) return;
     if (writes == torn) n /= 2;
     for (unsigned i = 0; i < n; ++i) flash[addr + i] &= data[i];
     if (writes == timeout || writes == torn) busy = 1;
@@ -72,7 +74,7 @@ static void flash_page_program(unsigned addr, unsigned n, uint8_t *data)
 #pragma GCC diagnostic pop
 #include "od_tlsr_store.c"
 
-bool od_tlsr_flash_supply_ok(void) { return true; }
+bool od_tlsr_flash_supply_ok(void) { return !low_supply; }
 
 static void reset(void)
 {
@@ -209,10 +211,6 @@ static void evidence(void)
     CHECK(!od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && unlocks == 1 && !writes);
     locked = 0;
     unlocks = 0;
-    blc_flashProt.init_err = 1;
-    CHECK(!od_tlsr_flash_unlock() && !od_tlsr_flash_erase(OD_TLSR_SEC_BANK_A) && !writes);
-    CHECK(!unlocks && !other_unlocks[0] && !other_unlocks[1]);
-    blc_flashProt.init_err = 0;
     blc_flash_mid = mid = MID13325E;
     CHECK(od_hal_secret_idle());
     busy = 1;
@@ -297,6 +295,57 @@ static void other_chips(void)
     blc_flashProt.init_err = 0;
 }
 
+/* A chip the SDK has no driver for has to prove that it can be written. */
+static void unknown_chip(void)
+{
+    uint8_t seen[6];
+
+    blc_flashProt.init_err = 1;
+    memset(uid, 0xff, sizeof uid);
+    unstable = false;
+    memset(other_unlocks, 0, sizeof other_unlocks);
+    unlocks = 0;
+    for (int fault = 0; fault < 5; ++fault) {
+        reset();
+        blc_flash_mid = mid = 0x146085;
+        s_unlocked = s_probed = false;
+        CHECK(od_tlsr_flash_idle());
+        CHECK(lookup() == OD_SECRET_MISSING && !writes);
+        if (fault == 0) {
+            /* Leftovers of another image, and what lies around the test sector. */
+            memset(flash + OD_TLSR_PROBE_SECTOR - 1, 0x5a, OD_TLSR_SECTOR + 2);
+            low_supply = 1;
+            CHECK(!od_tlsr_flash_unlock() && !writes);
+            low_supply = 0;
+            CHECK(od_tlsr_flash_unlock() && writes == 2);
+            CHECK(flash[OD_TLSR_PROBE_SECTOR - 1] == 0x5a &&
+                  flash[OD_TLSR_PROBE_SECTOR + OD_TLSR_SECTOR] == 0x5a);
+            CHECK(od_tlsr_flash_unlock() && writes == 2);
+            CHECK(put(key) == OD_SECRET_OK && lookup() == OD_SECRET_OK && got[0] == 1);
+            CHECK(od_tlsr_flash_erase(OD_TLSR_STAGE_BASE));
+            /* No unique ID: the random address is kept, so the next boot has it too. */
+            CHECK(od_tlsr_mac_read(got));
+            memcpy(seen, got, 6);
+            CHECK(od_tlsr_store_mac_read(got) && !memcmp(got, seen, 6));
+            continue;
+        }
+        protect_bits = fault == 1 ? 0x04 : 0;
+        silent = fault == 2;
+        stuck = fault == 3;
+        timeout = fault == 4;
+        CHECK(!od_tlsr_flash_unlock());
+        unsigned tries = writes;
+        CHECK(tries <= 2 && (fault != 1 || !tries));
+        CHECK(!od_tlsr_flash_erase(OD_TLSR_STAGE_BASE) && put(key) != OD_SECRET_OK);
+        busy = 0;
+        CHECK(!od_tlsr_flash_unlock() && writes == tries);
+        protect_bits = silent = stuck = timeout = 0;
+    }
+    CHECK(!unlocks && !other_unlocks[0] && !other_unlocks[1]);
+    blc_flashProt.init_err = 0;
+    blc_flash_mid = mid = MID13325E;
+}
+
 static void publication(void)
 {
     /* Erase, two payload chunks, metadata, magic. */
@@ -373,6 +422,7 @@ int main(void)
     boot_config();
     historic();
     other_chips();
+    unknown_chip();
     publication();
     siblings();
     return failures != 0;
