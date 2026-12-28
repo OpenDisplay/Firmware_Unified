@@ -112,8 +112,8 @@ These are inside the ranges the legacy updater writes, so going from the legacy 
 leaves the legacy firmware's other data alone. That includes the MAC record at `0x76000`, which is only read.
 
 A flash chip the SDK has no driver for is written only if none of its block-protect bits is set and
-the sector at `0x2D000`, which no OpenDisplay image reaches, takes zeros and an erase. That test runs
-before the first write of a boot, at most once. The status register of such a chip is never written.
+the sector at `0x2D000`, which no OpenDisplay image reaches, takes zeros and an erase and shows
+both. That test runs before the first erase or claim of a boot, at most once. A chip under 512 KB is refused. The status register of such a chip is never written.
 
 The BLE address is the legacy firmware's own (`src/od_tlsr_mac.h`): derived from the flash chip's unique ID,
 so a tag keeps the address and the three name bytes it had under the legacy firmware (`OD05B911` becomes

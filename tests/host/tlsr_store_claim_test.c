@@ -16,7 +16,7 @@ static int failures;
 #define CHECK(x) do { if (!(x)) { ++failures; printf("FAIL %d %s\n", __LINE__, #x); } } while (0)
 static uint8_t flash[OD_TLSR_MAC_ADDR + 6];
 static unsigned mid = MID136085, busy, reads, mismatch, writes, timeout, drop, torn;
-static int no_data, alternate, silent, stuck, low_supply;
+static int no_data, alternate, silent, no_program, stuck, low_supply;
 static unsigned protect_bits;
 static unsigned blc_flash_mid, unlocks;
 static struct { unsigned init_err; } blc_flashProt;
@@ -62,7 +62,7 @@ static void flash_erase_sector(unsigned addr)
 static void flash_page_program(unsigned addr, unsigned n, uint8_t *data)
 {
     CHECK(!busy && addr % OD_TLSR_PAGE + n <= OD_TLSR_PAGE);
-    if (++writes == drop || silent) return;
+    if (++writes == drop || silent || no_program) return;
     if (writes == torn) n /= 2;
     for (unsigned i = 0; i < n; ++i) flash[addr + i] &= data[i];
     if (writes == timeout || writes == torn) busy = 1;
@@ -305,10 +305,19 @@ static void unknown_chip(void)
     unstable = false;
     memset(other_unlocks, 0, sizeof other_unlocks);
     unlocks = 0;
-    for (int fault = 0; fault < 5; ++fault) {
+    /* 256 KB wraps addresses: the test sector would be a settings bank. */
+    reset();
+    s_unlocked = false;
+    s_proof = PROVEN;
+    blc_flash_mid = mid = 0x126085;
+    CHECK(!od_tlsr_flash_idle() && !od_tlsr_flash_unlock());
+    CHECK(!od_tlsr_flash_erase(OD_TLSR_STAGE_BASE) && put(key) != OD_SECRET_OK && !writes);
+
+    for (int fault = 0; fault < 7; ++fault) {
         reset();
         blc_flash_mid = mid = 0x146085;
-        s_unlocked = s_probed = false;
+        s_unlocked = false;
+        s_proof = PROVEN;
         CHECK(od_tlsr_flash_idle());
         CHECK(lookup() == OD_SECRET_MISSING && !writes);
         if (fault == 0) {
@@ -329,6 +338,13 @@ static void unknown_chip(void)
             CHECK(od_tlsr_store_mac_read(got) && !memcmp(got, seen, 6));
             continue;
         }
+        /* Zeros an interrupted boot left must not pass for programmed ones. */
+        if (fault >= 5) memset(flash + OD_TLSR_PROBE_SECTOR, 0, OD_TLSR_SECTOR);
+        if (fault == 6) {
+            CHECK(od_tlsr_flash_unlock() && writes == 2 && put(key) == OD_SECRET_OK);
+            continue;
+        }
+        no_program = fault == 5;
         protect_bits = fault == 1 ? 0x04 : 0;
         silent = fault == 2;
         stuck = fault == 3;
@@ -339,8 +355,21 @@ static void unknown_chip(void)
         CHECK(!od_tlsr_flash_erase(OD_TLSR_STAGE_BASE) && put(key) != OD_SECRET_OK);
         busy = 0;
         CHECK(!od_tlsr_flash_unlock() && writes == tries);
-        protect_bits = silent = stuck = timeout = 0;
+        protect_bits = silent = no_program = stuck = timeout = 0;
     }
+    /* A record header cut in its last program is finished before the config is loaded, when the
+     * supply is not measured yet: that must not run the write test. */
+    reset();
+    CHECK(put(key) == OD_SECRET_OK);
+    flash[OD_TLSR_SEC_BANK_A] |= 0x80;
+    s_unlocked = false;
+    s_proof = PROVEN;
+    memset(flash + OD_TLSR_PROBE_SECTOR, 0x5a, 4);
+    writes = 0;
+    CHECK(lookup() == OD_SECRET_OK && got[0] == 1 && writes == 1);
+    CHECK(flash[OD_TLSR_PROBE_SECTOR] == 0x5a && s_proof == UNKNOWN);
+    CHECK(od_tlsr_flash_unlock() && writes == 3);
+
     CHECK(!unlocks && !other_unlocks[0] && !other_unlocks[1]);
     blc_flashProt.init_err = 0;
     blc_flash_mid = mid = MID13325E;
