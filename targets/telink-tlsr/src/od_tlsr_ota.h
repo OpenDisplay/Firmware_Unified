@@ -15,6 +15,8 @@
  *
  * Wire (one GATT characteristic, write with response; replies are notifications):
  *   0x01 BEGIN  u32 len           erase staging; notify 81 00 <len> when ready
+ *                                 81 01 when a power cut stopped the last install: the tag runs
+ *                                 the staged copy, finishes that install and reboots; try again
  *   0x02 DATA   u32 off, bytes    sequential; an error latches and is reported by STATUS/FINISH
  *   0x03 FINISH                   verify; notify 83 00 <len> when the image checks out
  *   0x04 INSTALL                  notify 84 00, then copy staging over the running image and reboot

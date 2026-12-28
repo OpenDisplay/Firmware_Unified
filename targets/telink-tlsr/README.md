@@ -121,6 +121,8 @@ the keys. The probe does not keep it.
 Each store (`src/od_tlsr_store.c`) keeps two banks. A write goes to the bank that does not
 hold the newest record, payload first and header last, so a power cut leaves either the old
 record or the new one. Erasing is done by writing a zero-length record (a tombstone).
+Two banks that hold only another firmware's bytes count as empty. If one of them can be a damaged
+OpenDisplay record, the store refuses instead.
 
 ## Updater (`src/od_tlsr_ota.h`)
 
@@ -169,6 +171,9 @@ flag. `tests/host/tlsr_install_test.c` cuts power at every operation of an insta
 A power cut during install therefore leaves sector 0 without a boot flag. The ROM's fallback
 to the image at `0x40000` then decides what boots. **That fallback has not been verified on
 this part.**
+
+If the staged copy does boot, it runs normally, and the next BEGIN would erase it. BEGIN then answers
+`state` (1) instead, finishes the interrupted install and reboots. Start the update once more after that.
 
 ## Tests
 

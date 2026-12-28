@@ -113,6 +113,7 @@ static uint32_t make_image(uint32_t raw)
 static void reset_all(void)
 {
     fake_flash_reset();
+    fake_flash[OD_TLSR_HDR_FLAG_OFF] = OD_TLSR_HDR_FLAG; /* the running image */
     od_tlsr_ota_reset();
     g_notes = g_feeds = g_installs = 0u;
     g_note_len = 0u;
@@ -199,7 +200,8 @@ static void happy_path(void)
     CHECK(memcmp(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len) == 0);
     /* nothing outside staging was touched */
     for (i = 0; i < FAKE_FLASH_SIZE; ++i) {
-        if ((i < OD_TLSR_STAGE_BASE || i >= OD_TLSR_STAGE_BASE + len) && fake_flash[i] != 0xFFu) {
+        if ((i < OD_TLSR_STAGE_BASE || i >= OD_TLSR_STAGE_BASE + len) &&
+            i != OD_TLSR_HDR_FLAG_OFF && fake_flash[i] != 0xFFu) {
             CHECK(!"stray write");
             break;
         }
@@ -299,6 +301,7 @@ static void failures(void)
     /* the largest image fits staging exactly; BEGIN erases only staging */
     reset_all();
     memset(fake_flash, 0x00, FAKE_FLASH_SIZE);
+    fake_flash[OD_TLSR_HDR_FLAG_OFF] = OD_TLSR_HDR_FLAG;
     wr32(&d[1], OD_TLSR_IMAGE_MAX);
     CHECK(cmd(d, 5u, out) == 0u);
     pump(OD_TLSR_IMAGE_MAX / OD_TLSR_SECTOR + 2u);
@@ -468,11 +471,65 @@ static void supply(void)
     reset_all();
 }
 
+/* A power cut during an install leaves no flag at 0, and the staged copy is what runs. BEGIN must
+ * not erase it; it finishes the install. */
+static void cut_install(void)
+{
+    static uint8_t before[FAKE_FLASH_SIZE];
+    uint8_t out[OD_TLSR_OTA_REPLY_MAX], b[5] = { 0x01u }, op = 0x06u;
+    uint32_t len = make_image(9000u);
+
+    wr32(&b[1], 5012u); /* the next update, of another length */
+    for (int flag = 0; flag < 2; ++flag) {
+        reset_all();
+        fake_flash[OD_TLSR_HDR_FLAG_OFF] = flag ? 0x4Fu : 0xFFu; /* erased, or cut while written */
+        memcpy(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len);
+        memcpy(before, fake_flash, sizeof before);
+        fake_flash_supply_low = true;
+        CHECK(cmd(b, sizeof b, out) == 6u && out[1] == OD_TLSR_OTA_E_SUPPLY);
+        CHECK(od_tlsr_ota_state() == OD_TLSR_OTA_IDLE);
+        fake_flash_supply_low = false;
+        CHECK(cmd(b, sizeof b, out) == 6u && out[0] == 0x81u && out[1] == OD_TLSR_OTA_E_STATE);
+        CHECK(cmd(&op, 1u, out) == 6u && out[1] == OD_TLSR_OTA_E_STATE); /* no ABORT */
+        od_tlsr_ota_link_closed();
+        od_tlsr_ota_service(1000u);
+        CHECK(g_installs == 0u);
+        /* the supply drops before it starts: the next BEGIN tries again */
+        fake_flash_supply_low = true;
+        od_tlsr_ota_service(2500u);
+        CHECK(g_installs == 0u);
+        fake_flash_supply_low = false;
+        CHECK(cmd(b, sizeof b, out) == 6u && out[1] == OD_TLSR_OTA_E_STATE);
+        od_tlsr_ota_service(3000u);
+        od_tlsr_ota_service(4500u);
+        CHECK(g_installs == 1u && g_install_len == len && g_feeds == 1u);
+        CHECK(memcmp(before, fake_flash, sizeof before) == 0);
+    }
+
+    /* No image to finish with: refused, nothing erased, nothing installed. */
+    for (int bad = 0; bad < 3; ++bad) {
+        reset_all();
+        fake_flash[OD_TLSR_HDR_FLAG_OFF] = 0xFFu;
+        memcpy(&fake_flash[OD_TLSR_STAGE_BASE], IMG, len);
+        if (bad == 0) fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF] = 0xFFu;
+        if (bad == 1) wr32(&fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_SIZE_OFF], OD_TLSR_IMAGE_MAX + 1u);
+        if (bad == 2) wr32(&fake_flash[OD_TLSR_STAGE_BASE + OD_TLSR_HDR_SIZE_OFF], OD_TLSR_IMAGE_MIN - 1u);
+        memcpy(before, fake_flash, sizeof before);
+        CHECK(cmd(b, sizeof b, out) == 6u && out[1] == OD_TLSR_OTA_E_STATE);
+        CHECK(od_tlsr_ota_state() == OD_TLSR_OTA_IDLE);
+        od_tlsr_ota_service(1000u);
+        od_tlsr_ota_service(5000u);
+        CHECK(g_installs == 0u && memcmp(before, fake_flash, sizeof before) == 0);
+    }
+    reset_all();
+}
+
 int main(void)
 {
     happy_path();
     failures();
     gate();
+    cut_install();
     supply();
     multiboot_slot();
     printf("tlsr_ota: %u checks, %u failures\n", g_checks, g_failures);

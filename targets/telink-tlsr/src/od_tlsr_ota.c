@@ -79,8 +79,28 @@ void od_tlsr_ota_link_closed(void)
     }
 }
 
+/* Header checks that need no full pass: boot flag, "NLT", the length field, and no boot flag
+ * at a multi-boot slot inside the image (od_tlsr_layout.h). */
+static bool header_ok(void)
+{
+    uint8_t h[0x1Cu];
+    uint8_t slot;
+
+    od_tlsr_flash_read(OD_TLSR_STAGE_BASE, h, sizeof h);
+    h[OD_TLSR_HDR_FLAG_OFF] = s.flag;
+    if (s.len > OD_TLSR_MULTI_BOOT_A + OD_TLSR_HDR_FLAG_OFF) {
+        od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_MULTI_BOOT_A + OD_TLSR_HDR_FLAG_OFF, &slot, 1u);
+        if (slot == OD_TLSR_HDR_FLAG) {
+            return false;
+        }
+    }
+    return h[8] == OD_TLSR_HDR_FLAG && h[9] == 'N' && h[10] == 'L' && h[11] == 'T' &&
+           rd32(&h[OD_TLSR_HDR_SIZE_OFF]) == s.len;
+}
+
 static uint8_t on_begin(const uint8_t *d, uint16_t n, uint8_t *out)
 {
+    uint8_t size[4];
     uint32_t len;
 
     if (n != 5u) {
@@ -97,6 +117,18 @@ static uint8_t on_begin(const uint8_t *d, uint16_t n, uint8_t *out)
     od_tlsr_ota_reset();
     if (!od_tlsr_flash_supply_ok()) {
         return reply(out, 0x01u, OD_TLSR_OTA_E_SUPPLY, len);
+    }
+    od_tlsr_flash_read(OD_TLSR_IMAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
+    if (s.flag != OD_TLSR_HDR_FLAG) {
+        /* An install was cut, so what runs is the staged copy: erasing it would leave nothing that
+         * boots. Finish that install instead. The next BEGIN, after its reboot, is a normal one. */
+        od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_FLAG_OFF, &s.flag, 1u);
+        od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_HDR_SIZE_OFF, size, sizeof size);
+        s.len = rd32(size);
+        if (s.len >= OD_TLSR_IMAGE_MIN && s.len <= OD_TLSR_IMAGE_MAX && header_ok()) {
+            s.state = OD_TLSR_OTA_INSTALLING;
+        }
+        return reply(out, 0x01u, OD_TLSR_OTA_E_STATE, 0u);
     }
     s.state = OD_TLSR_OTA_ERASING;
     s.len = len;
@@ -141,25 +173,6 @@ static uint8_t on_data(const uint8_t *d, uint16_t n, uint8_t *out)
     }
     s.next += cnt;
     return 0u;
-}
-
-/* Header checks that need no full pass: boot flag, "NLT", the length field, and no boot flag
- * at a multi-boot slot inside the image (od_tlsr_layout.h). */
-static bool header_ok(void)
-{
-    uint8_t h[0x1Cu];
-    uint8_t slot;
-
-    od_tlsr_flash_read(OD_TLSR_STAGE_BASE, h, sizeof h);
-    h[OD_TLSR_HDR_FLAG_OFF] = s.flag;
-    if (s.len > OD_TLSR_MULTI_BOOT_A + OD_TLSR_HDR_FLAG_OFF) {
-        od_tlsr_flash_read(OD_TLSR_STAGE_BASE + OD_TLSR_MULTI_BOOT_A + OD_TLSR_HDR_FLAG_OFF, &slot, 1u);
-        if (slot == OD_TLSR_HDR_FLAG) {
-            return false;
-        }
-    }
-    return h[8] == OD_TLSR_HDR_FLAG && h[9] == 'N' && h[10] == 'L' && h[11] == 'T' &&
-           rd32(&h[OD_TLSR_HDR_SIZE_OFF]) == s.len;
 }
 
 static uint8_t on_finish(uint16_t n, uint8_t *out)

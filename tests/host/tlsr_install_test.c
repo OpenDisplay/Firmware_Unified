@@ -191,6 +191,34 @@ static void cut_everywhere(void)
            total, new_ok, staged);
 }
 
+/* The finished install (od_tlsr_ota.c, BEGIN) starts from what a cut one left, and may be cut
+ * again anywhere. */
+static void cut_twice(void)
+{
+    static uint8_t left[FAKE_FLASH_SIZE];
+    unsigned long total, k, j;
+    unsigned bad = 0u;
+
+    setup();
+    (void)run();
+    total = g_writes;
+    for (k = 0u; k < total; ++k) {
+        setup();
+        g_budget = (long)k;
+        CHECK(run() == 1);
+        if (what_boots() != BOOTS_STAGED) {
+            continue;
+        }
+        memcpy(left, fake_flash, sizeof left);
+        for (j = 0u; j <= total; ++j) {
+            memcpy(fake_flash, left, sizeof left);
+            g_budget = (long)j;
+            bad += run() == 2 ? what_boots() != BOOTS_NEW : what_boots() == BOOTS_NOTHING_SAFE;
+        }
+    }
+    CHECK(bad == 0u);
+}
+
 static void bad_programs(void)
 {
     /* a page that takes on the second try: the install completes */
@@ -231,6 +259,7 @@ int main(void)
     make(NEW, LEN, 2);
     clean_install();
     cut_everywhere();
+    cut_twice();
     bad_programs();
     printf("tlsr_install: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;
