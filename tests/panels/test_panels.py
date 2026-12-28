@@ -548,12 +548,13 @@ class Untested(unittest.TestCase):
 
     def test_untested_entries(self):
         ents = {k: e for k, e in yaml_entries().items() if e.get("status") == "untested"}
-        self.assertEqual(set(ents), {"0x0033", "0x0050"})
+        self.assertEqual(set(ents), {"0x0026", "0x0033", "0x0050"})
         for key in ents:
             e = PRESETS["panels"][key]
             with self.subTest(key=key):
                 self.assertEqual(e["status"], "untested")
-                self.assertEqual(e["verified"], "untested")
+                seen = e["modes"][0].get("verified") == "glass"     # glass_reports.yaml
+                self.assertEqual(e["verified"], "glass" if seen else "untested")
                 self.assertNotIn(key, GLASS)
                 for cls in CLASSES:
                     self.assertEqual(e["targets"][cls]["status"], "untested", cls)
