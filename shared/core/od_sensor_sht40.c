@@ -195,9 +195,6 @@ static void sht40_write_msd(uint8_t start, int16_t temp_centi, uint16_t rh_centi
     od_sensor_app_msd_write(start, (uint8_t)(v & 0xFFu));
     od_sensor_app_msd_write((uint8_t)(start + 1u), (uint8_t)((v >> 8) & 0xFFu));
     od_sensor_app_msd_write((uint8_t)(start + 2u), (uint8_t)((v >> 16) & 0xFFu));
-    if ((uint16_t)start + 3u < OD_MSD_DYNAMIC_LEN) {
-        od_sensor_app_msd_write((uint8_t)(start + 3u), 0u);
-    }
 }
 
 static void sht40_write_msd_invalid(uint8_t start)
@@ -205,9 +202,6 @@ static void sht40_write_msd_invalid(uint8_t start)
     od_sensor_app_msd_write(start, 0xFFu);
     od_sensor_app_msd_write((uint8_t)(start + 1u), 0xFFu);
     od_sensor_app_msd_write((uint8_t)(start + 2u), 0xFFu);
-    if ((uint16_t)start + 3u < OD_MSD_DYNAMIC_LEN) {
-        od_sensor_app_msd_write((uint8_t)(start + 3u), 0u);
-    }
 }
 
 /* Address-only probes of the addresses an SHT40-class part might answer on, logged. Diagnostic:

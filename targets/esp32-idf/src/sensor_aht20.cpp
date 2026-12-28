@@ -65,7 +65,6 @@ uint32_t aht20PackTempHumidity(int16_t temp_centi, uint16_t rh_centi) {
 
 static void writeMsd(uint8_t start, const uint8_t b[3]) {
     for (uint8_t i = 0; i < 3; i++) dynamicreturndata[start + i] = b[i];
-    if (start + 3u < sizeof(dynamicreturndata)) dynamicreturndata[start + 3] = 0;
 }
 
 void pollAht20SensorsForMsd(void) {

@@ -29,7 +29,7 @@ extern const factory_flash_cfg_t g_factory_embed;
 #endif
 
 /*
- * If a valid factory embed is present and no valid config is stored yet, persist
+ * If a valid factory embed is present and storage confirms no config exists, persist
  * the embedded packet to settings/NVS. Returns true only if a config was written.
  */
 bool tryProvisionFactoryEmbed(void);
@@ -40,14 +40,14 @@ bool tryProvisionFactoryEmbed(void);
  * a USB install. The installer puts it there with the firmware; MCUboot sees no
  * image in it. Layouts without a secondary slot have no record.
  *
- * Consumes the record on the first boot that finds one: saved as the stored config,
- * replacing one already there, and its flash is erased whether or not the save
- * worked, so a factory reset does not bring the config back and no copy of it stays
- * outside settings. Returns true only if a config was written. Unlike the embed, it
- * does not start claim mode.
+ * Retire a valid record only after saving it or starting factory reset.
+ * A storage failure leaves the installer copy available for a retry.
+ * Returns true only if a config was written. Unlike the embed, it does
+ * not start claim mode.
  */
 #define FACTORY_SLOT_BYTES 0x2000u    /* whole 4 KiB pages covering the largest record */
 #define FACTORY_SLOT_PAYLOAD_AT 16u   /* OD_CONFIG_STORE_HEADER_SIZE */
 bool tryProvisionFactorySlot(void);
+bool retireFactorySlot(void);
 
 #endif

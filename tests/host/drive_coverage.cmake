@@ -23,6 +23,7 @@ foreach(variant IN ITEMS default silabs)
     target_link_libraries(od_cfg_index${sfx}_test ${lib})
     add_test(NAME cfg_index${sfx} COMMAND od_cfg_index${sfx}_test)
 endforeach()
+target_compile_definitions(od_cfg_index_test PRIVATE OD_CONFIG_STORE_LOCKING=1)
 
 # od_epd_cfg + od_epd over the representative real panels (golden traces) and synthetic edges.
 # Default profile only: tests/panels replays every panel through the OD_EPD_WITH_WINDOW=0 build

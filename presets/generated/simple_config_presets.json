@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "a46485770e292228887134d56c218090c9d3d2d9af16d3097a236cd9f9f73206",
-  "drive_presets_nrf52811_json_sha256": "747d78ba7cf46bde69e95ea883b06a20c958dac6e804dcd7c36223a42765aead",
-  "panels_yaml_sha256": "ac73c8a7fadcdea66df55edcdd778f81d8af165889b73c80c269bec6cdad4c84",
+  "drive_presets_json_sha256": "5c0d91fca52537d2cef6df216d56d6e0fe72a703b4afb9f53a43000952d1b9c9",
+  "drive_presets_nrf52811_json_sha256": "c29702e85fa2cfbd9eb439e742fb0c8bcbd652586ca930c47c8c3c44d68d86d1",
+  "panels_yaml_sha256": "43f4b663754824b5ede4391abb7e2650b337cf625c9aa46b4932e518e9e93a8f",
   "structs_h_sha256": "c9ee51e75196ef2c48bb63df331d3dd81766fef891f2acc71665a39828c70bd4"
  },
  "targets": {
@@ -2862,7 +2862,7 @@
      {
       "id": 181,
       "number": 0,
-      "body_hex": "00ae000066756c6c00000000000000000001000000ffffffffffffffff000000000000000075000300270e000105060f8b93c102e7c102300802507709627676765a9d8a76620561032001e002e01005650000000002e901000102e012000fe6040ae814eb1eee7ff1ee01a500051400000100050a00000e000300000110000301040005140000010212000005140000010202000005140000010000"
+      "body_hex": "00ae000066756c6c00000000000000000001000000ffffffffffffffff000000000000000080000300270e000105060f8b93c102e7c102300802507709627676765a9d8a76620561032002a80a830000031f00c802a70102e01005650000000002e901000102e012000fe6040ae814eb1eee7ff1ee01a500051400000100050a00000e000300000110000301040005140000010212000005140000010202000005140000010000"
      }
     ]
    },
@@ -5654,6 +5654,339 @@
     "display": "slidetag-ep154-spectra-240x240",
     "bytes": 655,
     "with_options": 851
+   }
+  },
+  {
+   "id": "solum-el029f3wra-bg22",
+   "index": 47,
+   "name": "SOLUM EL029F3WRA 2.9\" (EFR32BG22)",
+   "target": "bg22",
+   "drive_class": "bg22",
+   "config_cap": 3120,
+   "connector_pins": [
+    2302
+   ],
+   "supports_encryption": true,
+   "defaults": {
+    "display": "solum-el029f3wra-bwr-168x384",
+    "power": "solum-el029f3wra-default"
+   },
+   "install": {
+    "firmwareLetter": "S",
+    "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified",
+    "board": "bg22",
+    "type": "silabs_bg22"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 6,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 0,
+     "sleep_hold_pins": 0,
+     "sleep_hold_high": 0,
+     "pwr_pin_2": 255,
+     "pwr_pin_3": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 3,
+     "board_type": 2,
+     "board_revision": 255,
+     "simple_config_driver_index": 0,
+     "simple_config_display_index": 0,
+     "simple_config_power_index": 0,
+     "simple_config_configured_at": 0,
+     "firmware_flags": 0
+    },
+    "display": {
+     "reset_pin": 7,
+     "busy_pin": 8,
+     "dc_pin": 6,
+     "cs_pin": 16,
+     "data_pin": 3,
+     "clk_pin": 4,
+     "transmission_modes": 8
+    },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 0,
+      "led_1_r": 37,
+      "led_2_g": 38,
+      "led_3_b": 39,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ],
+    "data_bus": [
+     {
+      "instance_number": 0,
+      "bus_type": 1,
+      "pin_1": 49,
+      "pin_2": 51,
+      "pin_3": 255,
+      "pin_4": 255,
+      "pin_5": 255,
+      "pin_6": 255,
+      "pin_7": 255,
+      "bus_speed_hz": 100000,
+      "bus_flags": 0,
+      "pullups": 0,
+      "pulldowns": 0
+     }
+    ],
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 17,
+      "input_pin_2": 5,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 3,
+      "invert": 3,
+      "pullups": 3,
+      "pulldowns": 0,
+      "button_data_byte_index": 0,
+      "power_off_flags": 0,
+      "power_off_hold_sec": 0
+     }
+    ],
+    "nfc_config": [
+     {
+      "instance_number": 0,
+      "nfc_ic_type": 1,
+      "bus_instance": 0,
+      "flags": 1,
+      "field_detect_pin": 50,
+      "field_detect_mode": 1,
+      "field_detect_active": 1,
+      "field_detect_debounce_ms": 20,
+      "power_pin": 48,
+      "power_active": 1,
+      "power_on_delay_ms": 40,
+      "power_off_delay_ms": 0,
+      "adv_button_byte_index": 1,
+      "adv_button_button_id": 7
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "0600010000000000000000000000000000000000ffff"
+    },
+    {
+     "id": 2,
+     "body_hex": "030002ff000000000000000000000000000000000000"
+    },
+    {
+     "id": 33,
+     "body_hex": "0000252627ff07000000000000000000000000000000"
+    },
+    {
+     "id": 36,
+     "body_hex": "00013133ffffffffffa08601000000000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001011105ffffffffffff03030300000000000000000000000000000000"
+    },
+    {
+     "id": 42,
+     "body_hex": "0001000132010114300128000107000000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "solum-el029f3wra-bwr-168x384"
+   ],
+   "largest_config": {
+    "display": "solum-el029f3wra-bwr-168x384",
+    "bytes": 671,
+    "with_options": 867
+   }
+  },
+  {
+   "id": "solum-el116h3bra-nrf52811",
+   "index": 48,
+   "name": "SOLUM EL116H3BRA 11.6-inch (nRF52811)",
+   "target": "nrf52811",
+   "drive_class": "nrf52811",
+   "config_cap": 2000,
+   "connector_pins": [
+    1160
+   ],
+   "supports_encryption": false,
+   "defaults": {
+    "display": "solum-el116h3bra-bwr-960x640",
+    "power": "solum-el116h3bra-default"
+   },
+   "install": {
+    "firmwareLetter": "N",
+    "githubRepo": "https://github.com/OpenDisplay/Firmware_NRF",
+    "type": "nrf52811"
+   },
+   "fields": {
+    "system_config": {
+     "ic_type": 5,
+     "communication_modes": 1,
+     "device_flags": 0,
+     "pwr_pin": 255,
+     "sleep_hold_pins": 0,
+     "sleep_hold_high": 0,
+     "pwr_pin_2": 255,
+     "pwr_pin_3": 255
+    },
+    "manufacturer_data": {
+     "manufacturer_id": 3,
+     "board_type": 255,
+     "board_revision": 255,
+     "simple_config_driver_index": 0,
+     "simple_config_display_index": 0,
+     "simple_config_power_index": 0,
+     "simple_config_configured_at": 0,
+     "firmware_flags": 0
+    },
+    "display": {
+     "reset_pin": 4,
+     "busy_pin": 3,
+     "dc_pin": 5,
+     "cs_pin": 6,
+     "data_pin": 20,
+     "clk_pin": 19,
+     "transmission_modes": 136
+    },
+    "led": [
+     {
+      "instance_number": 0,
+      "led_type": 1,
+      "led_1_r": 16,
+      "led_2_g": 17,
+      "led_3_b": 18,
+      "led_4": 255,
+      "led_flags": 7
+     }
+    ],
+    "data_bus": [
+     {
+      "instance_number": 0,
+      "bus_type": 1,
+      "pin_1": 9,
+      "pin_2": 8,
+      "pin_3": 255,
+      "pin_4": 255,
+      "pin_5": 255,
+      "pin_6": 255,
+      "pin_7": 255,
+      "bus_speed_hz": 100000,
+      "bus_flags": 0,
+      "pullups": 0,
+      "pulldowns": 0
+     }
+    ],
+    "binary_inputs": [
+     {
+      "instance_number": 0,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 28,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 0,
+      "power_off_flags": 0,
+      "power_off_hold_sec": 0
+     },
+     {
+      "instance_number": 1,
+      "input_type": 1,
+      "display_as": 1,
+      "input_pin_1": 29,
+      "input_pin_2": 255,
+      "input_pin_3": 255,
+      "input_pin_4": 255,
+      "input_pin_5": 255,
+      "input_pin_6": 255,
+      "input_pin_7": 255,
+      "input_pin_8": 255,
+      "pins_used": 1,
+      "invert": 1,
+      "pullups": 1,
+      "pulldowns": 0,
+      "button_data_byte_index": 2,
+      "power_off_flags": 0,
+      "power_off_hold_sec": 0
+     }
+    ],
+    "nfc_config": [
+     {
+      "instance_number": 0,
+      "nfc_ic_type": 1,
+      "bus_instance": 0,
+      "flags": 1,
+      "field_detect_pin": 255,
+      "field_detect_mode": 0,
+      "field_detect_active": 1,
+      "field_detect_debounce_ms": 20,
+      "power_pin": 10,
+      "power_active": 1,
+      "power_on_delay_ms": 40,
+      "power_off_delay_ms": 0,
+      "adv_button_byte_index": 1,
+      "adv_button_button_id": 7
+     }
+    ]
+   },
+   "packets": [
+    {
+     "id": 1,
+     "body_hex": "05000100ff000000000000000000000000000000ffff"
+    },
+    {
+     "id": 2,
+     "body_hex": "0300ffff000000000000000000000000000000000000"
+    },
+    {
+     "id": 33,
+     "body_hex": "0001101112ff07000000000000000000000000000000"
+    },
+    {
+     "id": 36,
+     "body_hex": "00010908ffffffffffa08601000000000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0001011cffffffffffffff01010100000000000000000000000000000000"
+    },
+    {
+     "id": 37,
+     "body_hex": "0101011dffffffffffffff01010100020000000000000000000000000000"
+    },
+    {
+     "id": 42,
+     "body_hex": "00010001ff0001140a0128000107000000000000000000000000000000000000"
+    }
+   ],
+   "displays_3x": [
+    "solum-el116h3bra-bwr-960x640"
+   ],
+   "largest_config": {
+    "display": "solum-el116h3bra-bwr-960x640",
+    "bytes": 741,
+    "with_options": 741
    }
   }
  ],
@@ -9537,7 +9870,7 @@
       {
        "id": 174,
        "number": 4,
-       "body_hex": "000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023007010400010110000302120000010000010100ff"
+       "body_hex": "000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023005010400010110000302120000010000010100ff"
       },
       {
        "id": 174,
@@ -9570,7 +9903,7 @@
        "body_hex": "0001081005002708890288fe1500072702001c001600fd23ee08ca2317002c111117950e2100c8236802370025002022e9ff98ff2200d81e76039c082600d41bec02c0101900221b4eff87fc3e00fb190601dd013800d918b803450414009318d7109b123600da172e01bd063400b1167e0456071f006211ca0a48041e00420f7c010300a1166bff7701"
       }
      ],
-     "framed_hex": "01b11e00000301307500000001020304080202000207a50000011e0001000014027802ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e90102300801040001011000030212000001000003ae8c000001636f6c6f75723136000000000a03121e01000101ffffffffff00144100000000006300024d7803000fa900020700010007ff00ff01ff02ff03ff040403105444080605003f0a25121a0002020030ff0602503703600202056100a8018002e71c02e32202b4d002b50302e9010002020082ffff01200004011000030104000102120000010000010101ff04ae7000000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023007010400010110000302120000010000010100ff05ae8a0000037061727469616c5f62770000ff010f1e0102ffffffffffffff00000000000000006000024d7803000fa907010700222d2d220403105444080605003f0a25121a02300202503703600202056100a8018002e71c02e32202b4d002b50302e9010282a0012000040a83000000a70000017f01011000030250970104000102120000010000010101ff0c06af1b020000af770022782d222008ef7fffffff657fffffffff7f7fff7fafef3faf7feffdef7fff7f7fff3c3ce6f5efef7fff00877defbebe3fefef7fffafefffefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffefdddf696dffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6fed6fafefffb17f6faf7e7ffd7e6f6fb5ffefef2def7f3fffef6fd6ffefbe6fef2dffffefefd3d67fefbcef6fbff7efefffffffffffefffffffffefbbfbb47cffefffffffef7fdede7fafef3faf7feffdefdeff7f7fff3cff6cefefefdede6fefefbefdef3fbfefdfdf7dafffbfef7fbdefeffff7d9ef73efac7dffefffffffffffffffffffffffffffffffffffffffffffffefdddf36f7ffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6d6c6eefeff29def6f2f7e7f7f7e6fef9ddfefe77fbf7fef6fafefd9f77fedafef7afdffefffffffffffffffffffffffffffffffffffffffffffffefdddfaaefffefffffffef7fdede7fafef3faf7feffdefdeb77f7fff3caf7d7fafeff2b5ef6faf7eafbf6e6fefd6ffefbeed6fbd3fffef6f94ffef6d2fef6fadffefefbdf6ef7dbeeffd7effefffffffffffffffffffffffefffffffff657fffffffff7fffff7fafef3faf7feffdefffba7f7fff3c3c87beefeffbffe700ffefffffffffefffffffafffefedffffefefffbfbebeffeffdec6defffffffffffffffffffffffffffffffffffffffffffff07af1b02000124d000147814142408ef7fff3dedfeefee6fafefef7fffedadedefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffeff7deeeedafefbdef7f6fefbbdbed3f6fefefffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff3dedfeefee6fafefefffffedadedefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeff5ff7cedbfefee6fafefeff9ff3fbeafefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffdbf3f2f37efefef2fefeff3ff2faf2eefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefbebabd6dfeefee6fafefefbaffedadedefffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff08af1b020002b78500222d2d222002efffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffbff3dffffefffffffefeffffff6ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefb7dc2d7d7fef7d7f7defeff3ff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffebb2d7d7fef7d7f7defeffeff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff09b02a00000008040000c208b4025bff010010270000000002008b24a70a332703004411da16b50fca1579ff2c000ab08a000001081005002708890288fe1500072702001c001600fd23ee08ca2317002c111117950e2100c8236802370025002022e9ff98ff2200d81e76039c082600d41bec02c0101900221b4eff87fc3e00fb190601dd013800d918b803450414009318d7109b123600da172e01bd063400b1167e0456071f006211ca0a48041e00420f7c010300a1166bff7701",
+     "framed_hex": "01b11e00000301307500000001020304080202000207a50000011e0001000014027802ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e90102300801040001011000030212000001000003ae8c000001636f6c6f75723136000000000a03121e01000101ffffffffff00144100000000006300024d7803000fa900020700010007ff00ff01ff02ff03ff040403105444080605003f0a25121a0002020030ff0602503703600202056100a8018002e71c02e32202b4d002b50302e9010002020082ffff01200004011000030104000102120000010000010101ff04ae7000000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023005010400010110000302120000010000010100ff05ae8a0000037061727469616c5f62770000ff010f1e0102ffffffffffffff00000000000000006000024d7803000fa907010700222d2d220403105444080605003f0a25121a02300202503703600202056100a8018002e71c02e32202b4d002b50302e9010282a0012000040a83000000a70000017f01011000030250970104000102120000010000010101ff0c06af1b020000af770022782d222008ef7fffffff657fffffffff7f7fff7fafef3faf7feffdef7fff7f7fff3c3ce6f5efef7fff00877defbebe3fefef7fffafefffefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffefdddf696dffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6fed6fafefffb17f6faf7e7ffd7e6f6fb5ffefef2def7f3fffef6fd6ffefbe6fef2dffffefefd3d67fefbcef6fbff7efefffffffffffefffffffffefbbfbb47cffefffffffef7fdede7fafef3faf7feffdefdeff7f7fff3cff6cefefefdede6fefefbefdef3fbfefdfdf7dafffbfef7fbdefeffff7d9ef73efac7dffefffffffffffffffffffffffffffffffffffffffffffffefdddf36f7ffefffffffef7fdede7fafef3faf7feffdefdefe7f7fff3c6d6c6eefeff29def6f2f7e7f7f7e6fef9ddfefe77fbf7fef6fafefd9f77fedafef7afdffefffffffffffffffffffffffffffffffffffffffffffffefdddfaaefffefffffffef7fdede7fafef3faf7feffdefdeb77f7fff3caf7d7fafeff2b5ef6faf7eafbf6e6fefd6ffefbeed6fbd3fffef6f94ffef6d2fef6fadffefefbdf6ef7dbeeffd7effefffffffffffffffffffffffefffffffff657fffffffff7fffff7fafef3faf7feffdefffba7f7fff3c3c87beefeffbffe700ffefffffffffefffffffafffefedffffefefffbfbebeffeffdec6defffffffffffffffffffffffffffffffffffffffffffff07af1b02000124d000147814142408ef7fff3dedfeefee6fafefef7fffedadedefffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffff7fffffffffffffffffffeff7deeeedafefbdef7f6fefbbdbed3f6fefefffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff3dedfeefee6fafefefffffedadedefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeff5ff7cedbfefee6fafefeff9ff3fbeafefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffdbf3f2f37efefef2fefeff3ff2faf2eefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefbebabd6dfeefee6fafefefbaffedadedefffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff08af1b020002b78500222d2d222002efffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffbff3dffffefffffffefeffffff6ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefb7dc2d7d7fef7d7f7defeff3ff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefffff34ffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffebb2d7d7fef7d7f7defeffeff7f7dffefffffffefefffffefffffefffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff09b02a00000008040000c208b4025bff010010270000000002008b24a70a332703004411da16b50fca1579ff2c000ab08a000001081005002708890288fe1500072702001c001600fd23ee08ca2317002c111117950e2100c8236802370025002022e9ff98ff2200d81e76039c082600d41bec02c0101900221b4eff87fc3e00fb190601dd013800d918b803450414009318d7109b123600da172e01bd063400b1167e0456071f006211ca0a48041e00420f7c010300a1166bff7701",
      "drive_bytes": 2365
     }
    },
@@ -9966,7 +10299,7 @@
       {
        "id": 174,
        "number": 0,
-       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f0000012400030222f7012000010000"
+       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034fdf01012400030222f7012000010000"
       },
       {
        "id": 174,
@@ -9976,10 +10309,10 @@
       {
        "id": 174,
        "number": 2,
-       "body_hex": "000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034f0000012601240003012600030222d7012000010000010100ff"
+       "body_hex": "000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034fdf01012601260003012400030222d7012000010000010100ff"
       }
      ],
-     "framed_hex": "00b125000001003075000000010203030f023f2202228301200001021003000001450001000032000000ae7c00000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f0000012400030222f701200001000001ae380100017061727469616c00000000000001000000ffffffffffffffff00000000000000000f0101120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f000001120001021880060caec7c3c0800401df0102023c8002110205441f030000034e1f0305450000df01034f0000032100000001021101054400001f030545df010000034e0000034f0000000d26ff00000d24ff00000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f011201320001012600070002000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f0112013200010124000701020222ff012000010000010001ff02aee300000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034f0000012601240003012600030222d7012000010000010100ff",
+     "framed_hex": "00b125000001003075000000010203030f023f2202228301200001021003000001450001000032000000ae7c00000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034fdf01012400030222f701200001000001ae380100017061727469616c00000000000001000000ffffffffffffffff00000000000000000f0101120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f000001120001021880060caec7c3c0800401df0102023c8002110205441f030000034e1f0305450000df01034f0000032100000001021101054400001f030545df010000034e0000034f0000000d26ff00000d24ff00000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f011201320001012600070002000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f0112013200010124000701020222ff012000010000010001ff02aee300000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034fdf01012601260003012400030222d7012000010000010100ff",
      "drive_bytes": 716
     },
     "default": {
@@ -9988,7 +10321,7 @@
      "panel_ic_type": 69,
      "name": "EP397_800x480",
      "status": "equivalent",
-     "verified": "equivalent",
+     "verified": "glass",
      "modes": [
       {
        "index": 0,
@@ -9996,7 +10329,7 @@
        "refresh": "full",
        "passes": 1,
        "color_scheme": 0,
-       "verified": "equivalent"
+       "verified": "glass"
       },
       {
        "index": 1,
@@ -10004,7 +10337,7 @@
        "refresh": "partial",
        "passes": 1,
        "color_scheme": 0,
-       "verified": "equivalent"
+       "verified": "glass"
       },
       {
        "index": 2,
@@ -10012,7 +10345,7 @@
        "refresh": "gray4",
        "passes": 1,
        "color_scheme": 5,
-       "verified": "equivalent"
+       "verified": "glass"
       }
      ],
      "frame_layout": {},
@@ -10026,7 +10359,7 @@
       {
        "id": 174,
        "number": 0,
-       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f0000012400030222f7012000010000"
+       "body_hex": "000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034fdf01012400030222f7012000010000"
       },
       {
        "id": 174,
@@ -10036,10 +10369,10 @@
       {
        "id": 174,
        "number": 2,
-       "body_hex": "000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034f0000012601240003012600030222d7012000010000010100ff"
+       "body_hex": "000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034fdf01012601260003012400030222d7012000010000010100ff"
       }
      ],
-     "framed_hex": "00b125000001003075000000010203030f023f2202228301200001021003000001450001000032000000ae7c00000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f0000012400030222f701200001000001ae380100017061727469616c00000000000001000000ffffffffffffffff00000000000000000f0101120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f000001120001021880060caec7c3c0800401df0102023c8002110205441f030000034e1f0305450000df01034f0000032100000001021101054400001f030545df010000034e0000034f0000000d26ff00000d24ff00000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f011201320001012600070002000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f0112013200010124000701020222ff012000010000010001ff02aee300000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034f0000012601240003012600030222d7012000010000010100ff",
+     "framed_hex": "00b125000001003075000000010203030f023f2202228301200001021003000001450001000032000000ae7c00000066756c6c00000000000000000001000000ffffffffffffffff0000000000000000570001120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034fdf01012400030222f701200001000001ae380100017061727469616c00000000000001000000ffffffffffffffff00000000000000000f0101120001021880060caec7c3c0800401df0102023c0102110205441f030000034e1f0305450000df01034f0000032140000001021101054400001f030545df010000034e0000034f000001120001021880060caec7c3c0800401df0102023c8002110205441f030000034e1f0305450000df01034f0000032100000001021101054400001f030545df010000034e0000034f0000000d26ff00000d24ff00000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f011201320001012600070002000c0500440100012001010121000c03004e01000120000c0500450112013201130133000c03004f0112013200010124000701020222ff012000010000010001ff02aee300000267726179340000000000000005010f1e01ffffffffffffffff0000000000000000ba0001120001021880060caec7c3c0800401df0102023c0002110205441f030000034e1f0305450000df01034f000000015b329a000000000000000000999000000000000000009660000000000000000094000000000000000000000000000000000000000a0a0702000601040000000000000000000000000000000000000000000000000000000000000000023f070001021101054400001f030545df010000034e0000034fdf01012601260003012400030222d7012000010000010100ff",
      "drive_bytes": 716
     }
    },
@@ -11365,6 +11698,73 @@
    "no_drive": {}
   },
   {
+   "id": "solum-el029f3wra-bwr-168x384",
+   "index": 58,
+   "name": "SOLUM EL029F3WRA 2.9\" FPC-5704 Rev.B B/W/R (168×384)",
+   "connector_pins": [
+    2302
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": {
+    "profile": "solum-el029f3wra-bwr.json"
+   },
+   "fields": {
+    "display": {
+     "pixel_width": 168,
+     "pixel_height": 384,
+     "active_width_mm": 0,
+     "active_height_mm": 0,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/profiles/solum-el029f3wra-bwr.json",
+     "key": "0x7001",
+     "panel_ic_type": 28673,
+     "name": "solum-el029f3wra-bwr",
+     "status": "profile",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000100409c00000001020301050210030000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003f000112000104017f010002110303440115054500007f01023c0502188003210000024e01034f000001240003024e01034f0000012600030222f7012000010000"
+      }
+     ],
+     "glass_reports": [
+      {
+       "board": "SOLUM EL029F3WRA 2.9in BWR, FPC-5704 Rev.B, EFR32BG22",
+       "firmware": "3.4.0 (72568c570813e67022e0bcc7d2791eac149cd5a4)",
+       "date": "2026-12-23",
+       "reporter": "device owner",
+       "source": "hardware verification in the EL029F3WRA preset PR"
+      }
+     ],
+     "framed_hex": "00b11200000100409c0000000102030105021003000000ae6400000066756c6c00000000000000000101000000ffffffffffffffff00000000000000003f000112000104017f010002110303440115054500007f01023c0502188003210000024e01034f000001240003024e01034f0000012600030222f7012000010000",
+     "drive_bytes": 126
+    }
+   },
+   "no_drive": {}
+  },
+  {
    "id": "solum-el029f5c4c-bwry-168x384",
    "index": 60,
    "name": "SOLUM EL029F5C4C / EL029F6B4A 2.9\" BWRY (168x384)",
@@ -11453,6 +11853,66 @@
      ],
      "framed_hex": "00b11500000101307500000001020301080202000207a5000000ae6c00000066756c6c0000000000000000ff01000000ffffffffffffffff00000000000000004700024d7803000f2903010700040310544408060f0a2f25222e2102503703600202056100a8018002e71c02e32202b4d002b50302e901023008010400010110000302120000010000",
      "drive_bytes": 137
+    }
+   },
+   "no_drive": {}
+  },
+  {
+   "id": "solum-el116h3bra-bwr-960x640",
+   "index": 61,
+   "name": "SOLUM EL116H3BRA 11.6-inch B/W/R (960x640)",
+   "connector_pins": [
+    1160
+   ],
+   "panel_ic_type_2x": null,
+   "drive_ref": "0xE180",
+   "fields": {
+    "display": {
+     "pixel_width": 960,
+     "pixel_height": 640,
+     "active_width_mm": 0,
+     "active_height_mm": 0,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0,
+     "rotation": 0
+    }
+   },
+   "drive": {
+    "nrf52811": {
+     "source": "panels/generated/drive_presets_nrf52811.json",
+     "key": "0xE180",
+     "panel_ic_type": 57728,
+     "name": "SOLUM_EL116H3BRA_BWR_960x640",
+     "status": "glass",
+     "verified": "glass",
+     "verified_note": "glass: SOLUM EL116H3BRA / HE116A15, nRF52811-QFAA A1, stock Firmware_NRF 3.0.2 (b3a4871), 2026-12-27; owner confirmed full 960x640 B/W/R geometry and colours after a 153600-byte raw upload",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 1,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000100ffff000000010203010902101100050a000000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff0000000000000000610001120001023c0102110305440000bf03034e0000054500007f02034f000002110305440000bf03034e0000054500007f02034f00000124000302110305440000bf03034e0000054500007f02034f0000012600030222f701200005050000010000"
+      }
+     ],
+     "framed_hex": "00b11600000100ffff000000010203010902101100050a00000000ae8600000066756c6c00000000000000000101000000ffffffffffffffff0000000000000000610001120001023c0102110305440000bf03034e0000054500007f02034f000002110305440000bf03034e0000054500007f02034f00000124000302110305440000bf03034e0000054500007f02034f0000012600030222f701200005050000010000",
+     "drive_bytes": 164
     }
    },
    "no_drive": {}
@@ -11731,7 +12191,61 @@
     }
    },
    "body_hex": "01080700409c0800ffff00040000000000000000ffff0000000000000000"
+  },
+  {
+   "id": "solum-el029f3wra-default",
+   "index": 15,
+   "name": "SOLUM EL029F3WRA (capacity unspecified)",
+   "fields": {
+    "power_option": {
+     "power_mode": 1,
+     "battery_capacity_mah": 0,
+     "sleep_timeout_ms": 0,
+     "tx_power": 0,
+     "sleep_flags": 0,
+     "battery_sense_pin": 255,
+     "battery_sense_enable_pin": 255,
+     "battery_sense_flags": 0,
+     "capacity_estimator": 0,
+     "voltage_scaling_factor": 0,
+     "deep_sleep_current_ua": 0,
+     "deep_sleep_time_seconds": 0,
+     "charge_enable_pin": 255,
+     "charge_state_pin": 255,
+     "charger_flags": 0,
+     "min_wake_time_seconds": 0,
+     "screen_timeout_seconds": 0
+    }
+   },
+   "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
+  },
+  {
+   "id": "solum-el116h3bra-default",
+   "index": 16,
+   "name": "SOLUM EL116H3BRA (capacity unspecified)",
+   "fields": {
+    "power_option": {
+     "power_mode": 1,
+     "battery_capacity_mah": 0,
+     "sleep_timeout_ms": 0,
+     "tx_power": 0,
+     "sleep_flags": 0,
+     "battery_sense_pin": 255,
+     "battery_sense_enable_pin": 255,
+     "battery_sense_flags": 0,
+     "capacity_estimator": 0,
+     "voltage_scaling_factor": 0,
+     "deep_sleep_current_ua": 0,
+     "deep_sleep_time_seconds": 0,
+     "charge_enable_pin": 255,
+     "charge_state_pin": 255,
+     "charger_flags": 0,
+     "min_wake_time_seconds": 0,
+     "screen_timeout_seconds": 0
+    }
+   },
+   "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1111
+ "combinations": 1113
 }

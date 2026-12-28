@@ -390,7 +390,7 @@
           "mode_index": 2,
           "name": "full_quick",
           "experimental": true,
-          "experimental_note": "stock waveform at fixed PLL 07: 9.2 s, ~8 % chroma loss (R-0046)",
+          "experimental_note": "stock waveform at fixed PLL 05: 11.8 s vs 19.8 s at 25 C, 20.2 s vs 34.2 s at 19 C; red darker (dE00 7 to 9), black, white and yellow within about 3 [1 ex]",
           "budget_cost": 0,
           "lut_slot": null,
           "passes": 1,
@@ -464,7 +464,7 @@
         },
         {
           "id": 174,
-          "body_hex": "000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023007010400010110000302120000010000010100ff"
+          "body_hex": "000266756c6c5f717569636b0000ff010f1e01ffffffffffffffff00000000000000004700024d7803000f29030107000403105444080605003f0a25121a02503703600202056100a8018002e71c02e32202b4d002b50302e901023005010400010110000302120000010000010100ff"
         },
         {
           "id": 174,

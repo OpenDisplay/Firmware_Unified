@@ -16,12 +16,14 @@
 
 static struct {
     /* boot history */
-    uint8_t  k;              /* short_boots as read at boot */
+    uint8_t  k;              /* short_boots as read at boot, 0 once no picture waits for it */
     bool     counted;
     bool     arm_due;        /* write k+1 at T_ARM */
-    bool     armed;          /* k+1 written, the T_CLEAR write still owed */
+    bool     armed;          /* the write of 0 is still owed */
+    bool     stored;         /* the store holds this boot's k+1 */
+    bool     reset_locked;   /* no SEC2 state cache while reset is unresolved */
     bool     history;        /* this boot maintains the count at all */
-
+    uint32_t clear_at;       /* the next try to write that 0 */
 } c;
 
 static uint32_t now_ms(void)
@@ -41,27 +43,61 @@ bool od_claim_cause_counted(uint32_t cause)
     return cause != 0u && (cause & ~ok) == 0u;
 }
 
-static void count_put(uint8_t v)
+/* A reset can advance the generation before it stalls. Update only the
+ * count in a freshly validated record, never the uninitialized SEC2 cache. */
+static bool reset_count_put(uint8_t v)
+{
+    uint8_t rec[OD_SEC2_OS2S_LEN];
+    struct od_sec2_state_rec st;
+
+#if OD_CAP_BLE_CLAIM
+    if (!od_hal_secret_idle()) return false;
+    enum od_secret_status status = od_hal_secret_lookup(OD_HAL_SECRET_STATE, rec, sizeof rec);
+    if (status == OD_SECRET_MISSING) {
+        memset(&st, 0, sizeof st);
+    } else if (status != OD_SECRET_OK || !od_sec2_os2s_decode(rec, &st)) {
+        return false;
+    }
+#else
+    if (!od_hal_secret_read(OD_HAL_SECRET_STATE, rec, sizeof rec) ||
+        !od_sec2_os2s_decode(rec, &st)) return false;
+#endif
+    if (st.short_boots == v) return true;
+    st.short_boots = v;
+    od_sec2_os2s_encode(&st, rec);
+    return od_hal_secret_write(OD_HAL_SECRET_STATE, rec, sizeof rec);
+}
+
+static bool count_put(uint8_t v)
 {
     struct od_sec2_state_rec st;
     bool valid;
 
+    if (c.reset_locked) return reset_count_put(v);
+    /* Not valid: the last write failed, so the store may still hold an older count. */
+#if OD_CAP_BLE_CLAIM
+    if (v == 0u) {
+        enum od_secret_status status = od_sec2_history_refresh();
+        if (status != OD_SECRET_OK) return status == OD_SECRET_MISSING;
+    }
+#endif
     od_sec2_os2s_get(&st, &valid);
-    if (st.short_boots != v) {
+    if (!valid || st.short_boots != v) {
         const bool ok = od_sec2_os2s_put(st.flags, v);
 
         OD_SEC2_TRACE("boot history: short_boots %u -> %u at %u ms (%s)", (unsigned)st.short_boots,
                       (unsigned)v, (unsigned)now_ms(), ok ? "ok" : "WRITE FAILED");
-        (void)ok;
+        return ok;
     }
+    return true;
 }
 
-/* The on-period ends now (sleep, power-off, planned reboot): an armed count is not a short one. */
+/* The on-period ends now (sleep, power-off, planned reboot): an armed count is not a short one.
+ * After a failed write it stays armed, and od_claim_mode_tick_count() writes again. */
 static void count_disarm(void)
 {
     if (c.armed) {
-        count_put(0u);
-        c.armed = false;
+        c.armed = !count_put(0u);
     }
     c.arm_due = false;
 }
@@ -117,6 +153,7 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
 
     memset(&rep, 0, sizeof rep);
     memset(&c, 0, sizeof c);
+    c.clear_at = OD_CM_T_CLEAR_MS;
 
     /* 1. the reset pin (FACTORY_RESET.md 3.1 step 3) */
     pin = od_fr_pin_check(sec);
@@ -133,9 +170,12 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
                   (unsigned)pin);
 
     /* 3. a factory reset: pending, or triggered by the pin or the pattern */
-    if (od_fr_pending(NULL)) {
-        fr = od_fr_resume();
-    } else if (pin == OD_FR_PIN_COMMIT || rep.pattern == OD_PATTERN_FACTORY_RESET) {
+    fr = od_fr_resume();
+    if (fr == OD_FR_MALFORMED) {
+        rep.pattern = pattern_of(c.k, c.counted, true);   /* LOCKED overrides NO_RESET_PATTERN */
+    }
+    if ((fr == OD_FR_NONE || fr == OD_FR_MALFORMED) &&
+        (pin == OD_FR_PIN_COMMIT || rep.pattern == OD_PATTERN_FACTORY_RESET)) {
         od_log_warn("factory reset: %s", pin == OD_FR_PIN_COMMIT ? "reset pin" : "power-cycle pattern");
         fr = od_fr_start();
     }
@@ -148,13 +188,8 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
     }
 
     /* 4. the boot decision */
-    if (fr == OD_FR_LOCKED) {
-#if OD_STORE_FACTORY_RESET
-        (void)od_sec2_boot_ex(NULL, false);
-#else
-        (void)od_sec2_boot_ex(sec, false);
-#endif
-        od_sec2_force_locked();
+    if (fr == OD_FR_LOCKED || fr == OD_FR_MALFORMED) {
+        od_sec2_boot_locked();
         rep.reset_locked = true;
     } else {
         (void)od_cfg_policy_zero_stale_key();
@@ -185,16 +220,19 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
                 return;   /* host tests only */
             }
             if (fr == OD_FR_LOCKED) {
-                od_sec2_force_locked();
+                od_sec2_boot_locked();
                 rep.reset_locked = true;
             }
         }
     }
 
-    /* 4a. A completed release still needs purge if a new owner claimed
-     * before reboot. Recovery excludes an interrupted wrap before repair. */
+    /* 4a. An upgrade can inherit a pending purge alongside a new owner.
+     * Only in-place compaction is safe while that owner is present. */
     od_sec2_os2s_get(&st, &st_valid);
     if (rep.state != OD_SEC2_LOCKED && st_valid && (st.flags & OD_SEC2_OS2S_PURGE) != 0u
+#if OD_PURGE_REWRITES_STORAGE
+        && rep.state == OD_SEC2_UNCLAIMED
+#endif
 #if OD_STORE_FACTORY_RESET
         && !rep.reset_locked
 #endif
@@ -207,10 +245,20 @@ void od_security_boot(const struct SecurityConfig *sec, bool config_present,
         }
     }
 
+    /* A corrupt marker needs a fresh physical reset. Other reset failures
+     * interrupt the pattern until the stored marker can be resolved. */
+    if (rep.reset_locked) {
+        c.reset_locked = true;
+        c.arm_due = fr == OD_FR_MALFORMED && c.counted && OD_FR_PATTERN_SHORT_BOOTS != 0u;
+        c.armed = c.arm_due || !count_put(0u);
+        if (out != NULL) *out = rep;
+        return;
+    }
+
     c.history = OD_FR_PATTERN_SHORT_BOOTS != 0u && (!pattern_off || rep.state == OD_SEC2_LOCKED);
     if (!c.counted || !c.history) {
         if (c.k != 0u) {
-            count_put(0u);
+            c.armed = !count_put(0u);
         }
     } else {
         c.arm_due = true;
@@ -235,8 +283,17 @@ bool od_claim_mode_active(void)
 bool od_claim_mode_defer_boot_screen(void)
 {
     /* A counted boot with a count running may be one step of a pattern: its refresh waits until
-     * the on-period is no longer short. */
-    return c.counted && c.history && c.k != 0u && (c.arm_due || c.armed);
+     * the on-period is no longer short and the store took the 0. */
+    return c.k != 0u && (c.arm_due || c.armed);
+}
+
+uint32_t od_claim_mode_next_delay_ms(void)
+{
+    if (!c.arm_due && !c.armed) return UINT32_MAX;
+    uint32_t due = c.arm_due ? OD_CM_T_ARM_MS : c.clear_at;
+    if (c.k && before(OD_CM_T_GIVE_UP_MS, due)) due = OD_CM_T_GIVE_UP_MS;
+    const uint32_t t = now_ms();
+    return before(t, due) ? due - t : 0u;
 }
 
 void od_claim_mode_tick_count(void)
@@ -245,16 +302,32 @@ void od_claim_mode_tick_count(void)
 
     if (c.arm_due && !before(t, OD_CM_T_ARM_MS)) {
         c.arm_due = false;
+        c.armed = true;   /* Even a late first tick owes a clear of any inherited history. */
         if (before(t, OD_CM_T_CLEAR_MS)) {
-            count_put((uint8_t)(c.k < 0xFEu ? c.k + 1u : 0xFFu));
-            c.armed = true;
+            c.stored = count_put((uint8_t)(c.k < 0xFEu ? c.k + 1u : 0xFFu));
             od_claim_app_signal(OD_CLAIM_SIG_PATTERN_COUNT, (uint8_t)(c.k + 1u));
+        } else {
+            c.stored = true;   /* The inherited count still needs the same protection. */
         }
     }
-    if (c.armed && !before(t, OD_CM_T_CLEAR_MS)) {
-        c.armed = false;
-        count_put(0u);
+    if (c.armed && !before(t, c.clear_at)) {
+        /* A refused 0 is tried again, each time a little later. */
+        count_disarm();
+        c.clear_at = t + t / 16u;
     }
+    /* When the store refuses even the arm write, defer only until T_CLEAR. */
+    if (!before(t, c.stored ? OD_CM_T_GIVE_UP_MS : OD_CM_T_CLEAR_MS)) {
+        c.k = 0u;
+    }
+}
+
+bool od_claim_mode_before_picture(void)
+{
+    if (od_claim_mode_defer_boot_screen()) {
+        c.armed = true;   /* before T_ARM the older count goes too */
+        count_disarm();
+    }
+    return !od_claim_mode_defer_boot_screen();
 }
 
 void od_claim_mode_tick(void) { od_claim_mode_tick_count(); }

@@ -16,9 +16,7 @@
 
 #include "ble_transport.h"
 #include "link_owner.h"
-#ifdef OPENDISPLAY_HAS_WIFI
-#include "wifi_service.h"
-#endif
+#include "wifi_service.h"   // OPENDISPLAY_HAS_WIFI
 
 /* THE SINGLE TX LOG LINE, and this is the only place it can honestly live now: every response
  * leaves through this function, so a frame cannot reach the wire without having been logged.
