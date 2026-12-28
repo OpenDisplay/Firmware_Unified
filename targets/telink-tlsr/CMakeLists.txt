@@ -184,7 +184,8 @@ if(OD_CAP_BLE_CLAIM_V2)
   set_source_files_properties("${OD_SHARED_DIR}/core/od_cfg_index.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   target_compile_options(od_shared PRIVATE -fno-inline-small-functions)
-  set_source_files_properties("${OD_SHARED_DIR}/core/od_config_read.c"
+  set_source_files_properties("${OD_SHARED_DIR}/core/od_config.c"
+      "${OD_SHARED_DIR}/core/od_config_read.c"
       PROPERTIES COMPILE_OPTIONS "-Os;-fno-jump-tables")
   set_source_files_properties(${OD_SHARED_SOURCES_APP_BOOT}
       "${OD_SHARED_DIR}/core/od_cfg_policy.c"
