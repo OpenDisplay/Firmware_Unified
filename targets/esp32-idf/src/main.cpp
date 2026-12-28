@@ -1059,7 +1059,7 @@ static bool idleSleepWait(uint32_t idleMs, uint32_t quietMs, uint32_t* leftMs) {
 static bool wakeInfoSleepIn(uint32_t* ms) {
     if (!s_wakeInfoTimed) return false;
     const PowerOption& po = globalConfig.power_option;
-    if (po.power_mode != 1) return false;
+    if (!deepSleepPowerMode(po.power_mode)) return false;
     if (po.deep_sleep_time_seconds == 0 && !lowBatterySleepPending()) return false;
     if (ble.isConnected() || od_claim_mode_active()) return false;
 #ifdef OPENDISPLAY_HAS_WIFI
@@ -1097,7 +1097,7 @@ static void wakeInfoTick(bool force) {
     if (!force && in.sleep_scheduled == s_wakeInfoCounting && now - lastTickMs < 1000u) return;
     lastTickMs = now;
     s_wakeInfoCounting = in.sleep_scheduled;
-    if (po.power_mode == 1 && !lowBatterySleepPending() && po.deep_sleep_time_seconds != 0) {
+    if (deepSleepPowerMode(po.power_mode) && !lowBatterySleepPending() && po.deep_sleep_time_seconds != 0) {
         // The cycle enterDeepSleep() will use. A low-battery sleep has its own length and a
         // short-form 0x0053 override sleeps at once, so neither is published.
         in.next_sleep_known = true;
@@ -1210,7 +1210,8 @@ static bool platformLoopPrologue(bool activityPolled) {
 // Platform policy hook 2: what this target does when nothing is in flight.
 // ESP32 owns the deep-sleep decision; nRF just idles at its configured cadence.
 static void platformIdle() {
-    if (globalConfig.power_option.deep_sleep_time_seconds > 0 && globalConfig.power_option.power_mode == 1) {
+    if (globalConfig.power_option.deep_sleep_time_seconds > 0 &&
+        deepSleepPowerMode(globalConfig.power_option.power_mode)) {
         uint32_t idleHoldMs = globalConfig.power_option.sleep_timeout_ms;
         if (idleHoldMs == 0) {
             idleHoldMs = DEFAULT_IDLE_HOLD_MS;
@@ -1511,7 +1512,7 @@ void enterDeepSleep(bool force, uint32_t overrideSleepSeconds) {
 }
 
 static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
-    if (globalConfig.power_option.power_mode != 1) {
+    if (!deepSleepPowerMode(globalConfig.power_option.power_mode)) {
         od_log_debug("Skipping deep sleep - not battery powered (power_mode: %u)", globalConfig.power_option.power_mode);
         return SleepRefusal::Policy;
     }
@@ -1574,7 +1575,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     advertising_timeout_active = false;
     abortToKnownState("deep sleep", false, displaced);
     // Panel power-down MUST sit below every early-return above (including the
-    // min-wake hold): on mains (power_mode != 1) enterDeepSleep bails before here,
+    // min-wake hold): on mains enterDeepSleep bails before here,
     // so a WARM panel stays warm and the keep-alive tick in idleDelay(2000) expires
     // it after the configured window. On battery this is the routine
     // WARM-at-idle-hold-expiry path (idle-hold default 10 s often < the keep-alive

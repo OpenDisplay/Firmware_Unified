@@ -161,6 +161,7 @@ void usbPowerArmWake(bool arm)
 
 #elif OD_LIGHT_SLEEP
 
+#include "device_control.h"
 #include "od_config.h"
 #include "od_hal_gpio.h"
 #include "od_hal_i2c.h"
@@ -220,7 +221,7 @@ void usbPowerPoll(void)
 {
     const uint32_t now = od_hal_uptime_ms();
     bool present;
-    if (globalConfig.power_option.power_mode != OD_POWER_MODE_BATTERY) {
+    if (!deepSleepPowerMode(globalConfig.power_option.power_mode)) {
         s_known = s_present = false;
         return;
     }
