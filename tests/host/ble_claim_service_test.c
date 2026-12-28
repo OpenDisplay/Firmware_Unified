@@ -49,10 +49,15 @@ static void test_claim_service(void)
     CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
     (void)od_txq_process();
     CHECK(g_sent_n == 2 && g_sent[1].data[18] == OD_BLE_CLAIM_REASON_ELIGIBLE);
-    CHECK(od_dispatch_frame(&LAN, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
-    request(v->start);
-    CHECK(!reservation && g_sent_n == 1 && g_sent[0].data[4] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(od_dispatch_frame(&BLE, od_span_make(status, sizeof status)) == OD_FRAME_DISCOVERY);
+    g_radio_budget = 0;
     (void)od_txq_process();
+    g_radio_budget = 1000;
+    request(v->start);
+    CHECK(!reservation && !g_sent_n);
+    (void)od_txq_process();
+    CHECK(g_sent_n == 2 && g_sent[0].data[1] == CMD_SEC_STATUS &&
+          g_sent[1].data[4] == OD_BLE_CLAIM_REASON_BUSY);
     begin_claim(0);
     storage_time += v->remaining_ms;
     pump_claim(3);
@@ -182,6 +187,10 @@ static void test_claim_service(void)
     state_io = true;
     pump_claim(5);
     CHECK(!reservation && !g_sent_n && od_sec2_owner_pending());
+    discover();
+    const uint8_t reboot[] = {0, CMD_REBOOT};
+    CHECK(send(&BLE, reboot, sizeof reboot) == 0 && !g_hook_calls);
+    pump_claim(1);
     state_io = false;
     pump_claim(5);
     CHECK(od_sec2_owner_pending());
@@ -209,4 +218,30 @@ static void test_claim_service(void)
     CHECK(!reservation && !update_held && !code_count && !puts_count && g_sent_n == 1);
     CHECK(budget->count == 1 && budget->history[0].outcome == OD_BC_FAILED);
     CHECK(od_config_store_save(scratch, sizeof scratch, UID, sizeof UID) == OD_CONFIG_STORE_OK);
+
+    CASE("power loss while waiting for SUBMIT after ten seconds breaks the reset pattern");
+    select_device(0);
+    config_length = 0;
+    struct od_security_boot_report report;
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    for (unsigned i = 0; i < 4; ++i) {
+        g_now_ms = 0;
+        od_security_boot(NULL, false, false, &report);
+        CHECK(report.short_boots == i);
+        g_now_ms = OD_CM_T_ARM_MS;
+        od_claim_mode_tick();
+    }
+    request(v->start);
+    storage_time += 180000 - v->remaining_ms;
+    pump_claim(4);
+    expect_value(v->ready);
+    uint32_t wait = od_claim_mode_next_delay_ms();
+    CHECK(wait == OD_CM_T_CLEAR_MS - OD_CM_T_ARM_MS && wait < od_bc_runtime_wait_ms());
+    g_now_ms += wait;
+    storage_time += wait;
+    od_claim_mode_tick();
+    CHECK(reservation && od_bc_runtime_wait_ms() > 0u);
+    g_now_ms = 0;
+    od_security_boot(NULL, false, false, &report);
+    CHECK(report.pattern == OD_PATTERN_NONE && !report.short_boots);
 }

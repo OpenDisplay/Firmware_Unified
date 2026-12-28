@@ -258,10 +258,8 @@ panels:
       plane_format: 2bpp_packed
       code_map: [0, 1, 2, 3]   # glass, full mode: raw 2 -> yellow, 3 -> red (see 0x001E)
     busy:
-      # MEASURED UNUSABLE: reads busy immediately after power-up with nothing
-      # sent, and never releases after DRF. bb_epaper flags this
-      # BBEP_SKIP_BUSY_WAIT; that flag was an undocumented local patch to the
-      # vendored tree. Sequence on fixed delays instead.
+      # Only the record gen_all.py starts from: gen_refresh_modes.py (build_bwry42) makes every
+      # published one poll BUSY, which was measured on glass.
       usable: false
       idle_level: 1            # moot while usable=false, but this is the sense
       fixed_delay_ms: 35000

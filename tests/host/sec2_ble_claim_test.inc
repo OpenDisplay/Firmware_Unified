@@ -88,6 +88,23 @@ static void pump_claim(unsigned n)
     while (n--) od_sec2_pump();
 }
 
+#if OD_CAP_DRIVE_WRITE
+HOOK(od_cmd_app_drive_write_start, CMD_DRIVE_WRITE_START)
+#endif
+#if OD_CAP_READ_IDENT
+HOOK(od_cmd_app_read_ident, CMD_READ_IDENT)
+#endif
+
+static void discover(void)
+{
+    const uint8_t version[] = {0, CMD_FIRMWARE_VERSION};
+    CHECK(send(&BLE, version, sizeof version) == 1 && n0 == 3 && !f0[0] && f0[1] == version[1]);
+#if OD_CAP_READ_IDENT
+    const uint8_t ident[] = {0, CMD_READ_IDENT};
+    CHECK(send(&BLE, ident, sizeof ident) == 1 && n0 == 3 && !f0[0] && f0[1] == ident[1]);
+#endif
+}
+
 static void test_ble_claim(void)
 {
     CASE("every legacy fragment is refused, including missing and unknown subcommands");
@@ -112,7 +129,23 @@ static void test_ble_claim(void)
     }
     CHECK(!reservation && !code_count);
     limits = (struct od_sec2_link){247, 244, 244};
-#if !OD_CAP_BLE_CLAIM_V2
+#if OD_CAP_BLE_CLAIM_V2
+    CASE("a config too large for claim repair is unusable before drawing");
+    const uint8_t status[] = {0, CMD_SEC_STATUS};
+    const uint32_t n = OD_CONFIG_ASM_MAX_TRANSFERABLE;
+    uint8_t blob[OD_CONFIG_ASM_MAX_TRANSFERABLE] = {0, 0, 1, 0, 0xf0, (uint8_t)(n - 9), (n - 9) >> 8};
+    CHECK(od_config_store_save(scratch, sizeof scratch, blob, n) == OD_CONFIG_STORE_OK);
+    scan_failure = true;
+    od_config_store_payload(scratch)[0] = 0xaa;
+    CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[18] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(send(&BLE, start, sizeof start) == 1 && n0 == 7 && f0[4] == OD_BLE_CLAIM_REASON_BUSY);
+    CHECK(od_config_store_payload(scratch)[0] == 0xaa);
+    scan_failure = false;
+    CHECK(send(&BLE, status, sizeof status) == 1 && n0 == 19 && f0[18] == OD_BLE_CLAIM_REASON_UNUSABLE);
+    CHECK(send(&BLE, start, sizeof start) == 1 && n0 == 7 && f0[4] == OD_BLE_CLAIM_REASON_UNUSABLE);
+    CHECK(!reservation && !code_count && !update_held);
+    CHECK(od_config_store_clear() == OD_CONFIG_STORE_OK);
+#else
     _Static_assert(OD_SEC2_BODY_MAX == 82, "ordinary SEC2 body");
     CASE("storage recovery profile refuses START without disrupting saved owners");
     const uint8_t refused[] = {0, CMD_BLE_CLAIM_V2, OD_BLE_CLAIM_KIND_REFUSED, 0x80,
@@ -128,6 +161,7 @@ static void test_ble_claim(void)
     CASE("uncertain storage drops ordinary authentication until explicit recheck");
     io_failure = true;
     CHECK(od_sec2_boot(NULL) == OD_SEC2_LOCKED && od_sec2_boot_uncertain());
+    discover();
     uint8_t hello[86];
     decode(hello, sizeof hello, vectors[0].hello);
     CHECK(send(&BLE, hello, sizeof hello) == 0);

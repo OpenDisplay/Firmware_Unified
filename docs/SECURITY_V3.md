@@ -993,10 +993,16 @@ copies and the last K_dev; before the R5 fix, a factory reset left 3 password co
 The scrub (§ 10.4) and the key erase are logical only. So they are followed by a **purge**:
 
 1. SEC_KEY UNCLAIM and factory-reset step R6 set OS2S flag bit 3 **PURGE** in the same write that
-   ends them.
+   ends them. On ESP32, UNCLAIM also writes and verifies PURGE before the scrub and key
+   erase. It keeps the current generation until erase, except at wrap, which prepares zero.
+   A failed preparation returns STORAGE_ERROR and leaves the owner in place.
 2. The next boot, in `od_security_boot()` before the radio starts, sees PURGE and calls
    `od_claim_app_storage_purge()`. Only when that succeeds does it clear PURGE. A purge that fails
-   or is cut by a power loss is retried at the following boot.
+   or is cut by a power loss is retried at the following boot if PURGE survives.
+3. **ESP32 restarts itself after UNCLAIM**, as soon as the link has ended. Claiming returns BUSY
+   with zero wait while PURGE is pending. If selection still ends with BUSY after the restart,
+   reboot again to retry a failed purge. If an upgrade or interrupted release leaves PURGE alongside
+   an owner, ESP32 defers the partition rewrite until the device is unclaimed.
 
 | Target | Purge | Power cut in between |
 |---|---|---|
@@ -1011,7 +1017,7 @@ is not an option on BG22 and Nordic. Residuals:
 - On Nordic, a store whose live entries nearly fill a sector cannot complete the purge. It then
   retries at every boot, costing a few writes and a GC each time, until the config shrinks.
 - Between UNCLAIM and the next boot, the old secrets are still in the raw medium.
-- A new claim before reboot keeps the completed release's purge pending. One overlap is
+- Where supported, a claim before reboot keeps the purge pending. One overlap is
   unhandled. If the new owner reaches generation 65535 and an authenticated rotation or
   release wraps to zero but stops before replacing or removing the key, the records look
   like an interrupted release with the old owner still present. Recovery protects that
@@ -1166,11 +1172,15 @@ the work and persists first, and only then replies** (review A10).
 | Sub | Request body | Device, in this order | Sealed response |
 |---|---|---|---|
 | 0x01 ROTATE | empty | K_new = RAND(16), held pending in RAM (it replaces any earlier pending K_new) | `[K_new:16]` |
-| 0x02 ROTATE_CONFIRM | `[tag:16]`, tag = KDF(K_conf_new, "OD2/rotate-c", uid \|\| sid), with K_conf_new = KDF(K_new, "OD2/k-conf", uid) | (1) verify the tag, else AUTH_FAILED (the pending key is dropped); (2) persist OS2K `{origin CLAIMED, gen + 1, K_new}` atomically, else STORAGE_ERROR (old key in force); (3) `OS2S.key_gen = gen + 1`; (4) rewrite 0x27 at rest with the new K_v1. Failures of (3) and (4) are repaired at boot (§ 10.1); the new key is in force once (2) succeeded | empty success, sealed under the **current** session; then teardown |
-| 0x03 UNCLAIM | `[0xA5][0x5A]` (a guard against a stray frame) | (1) scrub (§ 10.4), one atomic config rewrite, else STORAGE_ERROR (still claimed); (2) erase OS2K, else STORAGE_ERROR (still claimed, no secrets; § 10.1 repairs the marker at boot); (3) `OS2S.key_gen = gen + 1`, a tombstone, so that an erased OS2K which a backend brings back is caught by § 10.1 (a failure here is harmless), with OS2S PURGE set, so the next boot purges the raw medium (§ 10.4a) | empty success; then teardown. The device is UNCLAIMED in **normal mode**, open. A new claim needs explicit selection |
+| 0x02 ROTATE_CONFIRM | `[tag:16]`, tag = KDF(K_conf_new, "OD2/rotate-c", uid \|\| sid), with K_conf_new = KDF(K_new, "OD2/k-conf", uid) | (1) verify the tag, else AUTH_FAILED (the pending key is dropped); (2) persist OS2K `{origin CLAIMED, gen + 1, K_new}` atomically, else see readback below; (3) `OS2S.key_gen = gen + 1`; (4) rewrite 0x27 at rest with the new K_v1. Failures of (3) and (4) are repaired at boot (§ 10.1); the new key is in force once (2) succeeded | empty success, sealed under the **current** session; then teardown |
+| 0x03 UNCLAIM | `[0xA5][0x5A]` (a guard against a stray frame) | (1) scrub (§ 10.4), one atomic config rewrite, else STORAGE_ERROR (still claimed); (2) erase OS2K, else see readback below; (3) `OS2S.key_gen = gen + 1`, a tombstone, so that an erased OS2K which a backend brings back is caught by § 10.1 (a failure here is harmless), with OS2S PURGE set, so the next boot purges the raw medium (§ 10.4a) | empty success; then teardown. The device is UNCLAIMED in **normal mode**, open. A new claim needs explicit selection |
 
 Rules:
 
+- If an OS2K write or erase reports failure, read it back. A confirmed replacement or erase
+  completes normally. A confirmed retained owner gets STORAGE_ERROR (after scrub, § 10.1 repairs
+  the marker at boot). If storage is inconclusive, close the session without replying and block
+  access until recovery. The client follows the lost-reply rules below.
 - Rotation uses its own pending key:
   - a lost ROTATE reply, or an abandoned rotation, leaves the old key in force;
   - a new ROTATE replaces the pending K_new;
@@ -1183,7 +1193,9 @@ Rules:
   useless in another.
 - After rotation, a client that held the old key (M) can no longer authenticate.
 - **Re-claim by a new owner:**
-  - with the current owner's cooperation: UNCLAIM, then a new explicit claim;
+  - with the current owner's cooperation, send UNCLAIM, then make a new explicit claim.
+    On ESP32, UNCLAIM verifies PURGE before step (1). Disconnect and let the restart complete
+    the purge before selecting the new claim (§ 10.4a).
   - without it: factory reset, provisioning and explicit claim.
 
   There is no remote re-claim of a claimed device.

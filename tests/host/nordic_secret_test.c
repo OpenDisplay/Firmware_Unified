@@ -97,7 +97,9 @@ int main(void)
     CHECK(od_hal_secret_put(id, data, sizeof(data)) == OD_SECRET_UNCERTAIN);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_OK);
     CHECK(memcmp(data, out, sizeof(data)) == 0);
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_MARKER, out, 12) == OD_SECRET_MISSING);
     fail_id = NVS_NAMECNT_ID;
+    CHECK(od_hal_secret_lookup(OD_HAL_SECRET_MARKER, out, 12) == OD_SECRET_IO);
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
     fail_id++;
     CHECK(od_hal_secret_lookup(id, out, sizeof(out)) == OD_SECRET_IO);
