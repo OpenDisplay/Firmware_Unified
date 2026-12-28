@@ -3,6 +3,7 @@
 
 #include "od_check.h"
 #include "od_cmd_app.h"
+#include "od_cmd_test_ctx.h"
 
 #include <string.h>
 
@@ -81,7 +82,7 @@ int main(void)
     CHECK(request() == 1 && requests == 1 && om_ota_active());
 
     CASE("unclaimed: ENTER_DFU is answered and arms nothing, and leaves the running update alone");
-    const od_cmd_ctx_t ctx = {0};
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx((od_reply_t){0}, NULL, 0u, false);
     CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){0}) == OD_CMD_OK && !om_ota_armed() && om_ota_active());
     CHECK(od_cmd_app_enter_dfu(&ctx, (od_span_t){(const uint8_t[]){1}, 1}) == OD_CMD_NACK);
     reply_fails = true;   /* also when the answer is lost */
