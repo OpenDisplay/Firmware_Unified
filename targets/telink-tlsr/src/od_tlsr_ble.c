@@ -258,6 +258,10 @@ static void teardown(bool link_closed)
     od_tlsr_cmd_reset();
     if (link_closed) {
         od_tlsr_ota_link_closed();
+        /* A staged image refuses every claim, and an unclaimed tag has no owner to install it. */
+        if (od_sec2_state() == OD_SEC2_UNCLAIMED && od_tlsr_ota_state() == OD_TLSR_OTA_VERIFIED) {
+            od_tlsr_ota_reset();
+        }
         s.ota_reply_len = 0u;
     }
     s.abuse = 0u;

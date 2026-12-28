@@ -2,6 +2,7 @@
 
 #include "od_gate.h"
 
+#include "od_claim_mode.h"
 #include "od_reply.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
@@ -98,7 +99,11 @@ static od_gate_result_t admit(od_tx_reservation_t *r, const od_reply_t *rp, uint
         return refuse(r, rp, cmd, OD_GATE_CLAIM_MODE, OD_FRAME_HANDLER_NACK);
     }
     if (od_sec2_state() == OD_SEC2_UNCLAIMED) {
-        if (cmd == CMD_ENTER_DFU) {
+        if (cmd == CMD_ENTER_DFU
+#if OD_CAP_UPDATE_WINDOW
+            && (cm.quarantined || !od_claim_mode_update_open(OD_UPDATE_WINDOW_MIN))
+#endif
+        ) {
             return refuse(r, rp, cmd, OD_GATE_CLAIM_FIRST, OD_FRAME_HANDLER_NACK);
         }
         if (cm.quarantined && !od_gate_quarantine_allows(cmd)) {

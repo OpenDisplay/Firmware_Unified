@@ -177,6 +177,26 @@ bool od_claim_mode_before_sleep(void);
 void od_claim_mode_status(struct od_sec2_claim_mode *out);
 void od_claim_mode_event(enum od_sec2_claim_event ev, uint32_t arg);
 
+#if OD_CAP_UPDATE_WINDOW
+/* The update window (SECURITY_V3 6.1): an unclaimed display takes ENTER_DFU until this many minutes
+ * after a power-on, and after no other start. It opens with the write that ends the boot count, at
+ * T_CLEAR as a rule, so quick power-cycles use none up. A supply that dips far enough looks like a
+ * new battery, so OS2S counts the windows: seven, then none until a factory reset. */
+#ifndef OD_UPDATE_WINDOW_MIN
+#define OD_UPDATE_WINDOW_MIN       10u
+#endif
+/* An update that was let in may still be installed until this uptime. */
+#ifndef OD_UPDATE_WINDOW_END_MIN
+#define OD_UPDATE_WINDOW_END_MIN   15u
+#endif
+
+/* The window is open, and this uptime (one of the two above) has not come. */
+bool od_claim_mode_update_open(uint32_t minutes);
+
+/* A claim started: no window for the rest of this boot. */
+void od_claim_mode_update_close(void);
+#endif
+
 /* Inspection, for the boot log and tests. */
 enum od_claim_kind od_claim_mode_kind(void);
 enum od_claim_end od_claim_mode_end_reason(void);

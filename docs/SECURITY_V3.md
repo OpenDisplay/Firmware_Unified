@@ -153,7 +153,7 @@ Retain the existing secret-record layouts outside the configuration.
 | Record | Layout | Written |
 |---|---|---|
 | **OS2K** key | `"OS2K"(4) \| ver 0x02 \| origin (1: 0x01 CLAIMED, 0x02 LEGACY) \| gen (2 LE) \| K_dev (16) \| crc32 (4)` = 28 B | claim, migration, rotation; erased by UNCLAIM and factory reset |
-| **OS2S** state | `"OS2S"(4) \| ver 0x01 \| flags (1) \| short_boots (1) \| reserved (1) \| key_gen (2 LE) \| reserved (2) \| crc32 (4)` = 16 B. flags: bit0 FRESH, bit1 LEGACY_SECRETS (accepted at the first 3.0 boot), bit2 MIGRATED (first 3.0 boot done), bit3 PURGE (superseded secrets still in the raw medium, § 10.4a; revision 4, internal), others 0 | first 3.0 boot; reset boot counter (§ 7.2); key_gen on claim/rotation; set FRESH by factory reset |
+| **OS2S** state | `"OS2S"(4) \| ver 0x01 \| flags (1) \| short_boots (1) \| reserved (1) \| key_gen (2 LE) \| reserved (2) \| crc32 (4)` = 16 B. flags: bit0 FRESH, bit1 LEGACY_SECRETS (accepted at the first 3.0 boot), bit2 MIGRATED (first 3.0 boot done), bit3 PURGE (superseded secrets still in the raw medium, § 10.4a; revision 4, internal), bits 4-6 update windows used, 0-7 (§ 6.1, BG22 and Telink), others 0 | first 3.0 boot; reset boot counter (§ 7.2); key_gen on claim/rotation; set FRESH by factory reset |
 | **OS2R** reset marker | FACTORY_RESET.md § 5.2 | factory reset only |
 | **OS2B** button snapshot (revision 6) | `"OS2B"(4) \| ver 0x01 \| n (1, 0..8) \| 8 x { pin (1), flags (1: bit0 pressed-is-low, bit1 pull-up, bit2 pull-down) } \| crc32 (4)` = 26 B | legacy only, erase on factory reset if present |
 
@@ -292,7 +292,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
 | 0x0046 | READ_IDENT | open | open | **plaintext** | open | SEC bits (§ 5.2) |
 | 0x0047..0x004D | FLASH_* / ACTION_* | open | FE | sealed | FE | image store and actions can put pixels on the panel |
 | 0x0050 | AUTHENTICATE (v1) | `[00][50][03]` NOT_CONFIG | `[00][50][05]` V2_REQUIRED | `[00][50][05]` (plaintext; no teardown) | `[00][50][05]` | the v1 machine is deleted |
-| 0x0051 | ENTER_DFU | **FC** CLAIM_FIRST, and every DFU transport is refused (§ 6.1) | FE | sealed | FE | |
+| 0x0051 | ENTER_DFU | **FC** CLAIM_FIRST, and every DFU transport is refused, except in the update window of BG22 and Telink (§ 6.1) | FE | sealed | FE | |
 | 0x0052 | POWER_OFF | open | FE | sealed | FE | |
 | 0x0053 | DEEP_SLEEP | open | FE | sealed | FE | ESP32 returns BUSY (`FF 53 0C`) for both short and extended requests while claim history or unresolved storage requires the clock. The device stays awake and leaves the sleep cycle unchanged. |
 | 0x0054 | SEC_STATUS | open | open | **plaintext** | open | |
@@ -353,7 +353,7 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
    What this costs: a claimed device's sensor values and battery are public, which they already
    were over the air (§ 1.4).
 
-### 6.1 DFU (claimed devices only since revision 6)
+### 6.1 DFU (claimed devices, and BG22 and Telink just after power-on)
 
 - **Claimed device**: DFU is reachable only after a **sealed** ENTER_DFU, as before.
   - esp32-idf SMP then stays unlocked for **any peer until reboot**
@@ -367,8 +367,9 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
   - No connection binding (maintainer Q6 = (a)), and no time limit on ESP32 and BG22.
     Residual: § 1.4.
 - **Unclaimed device, including during enrollment** (revision 6, maintainer decision): **no
-  update over the air.** One predicate, `od_sec2_dfu_needs_unlock()`, is now true in every
-  security state, and only a sealed ENTER_DFU unlocks. An unclaimed device cannot be sent one:
+  update over the air**, except in the update window below. One predicate,
+  `od_sec2_dfu_needs_unlock()`, is true in every security state, and only ENTER_DFU unlocks.
+  An unclaimed device refuses it:
   - ENTER_DFU in normal mode answers `[FF][51][FC]` CLAIM_FIRST (§ 3.4) and the handler does
     not run. During enrollment enforce the reservation first.
   - esp32-idf refuses every SMP request (`RC_DENIED`);
@@ -381,8 +382,25 @@ U is unclaimed, C/no is claimed without a live session, C/s is claimed with a li
   - telink-tlsr refuses every updater operation except STATUS.
 
   A client that gets CLAIM_FIRST tells the user that the display must be claimed before it can
-  be updated, and offers the claim (§ 13). A LOCKED device answers FE and is updated after a
+  be updated, and offers the claim (§ 13). On BG22 and Telink, taking the battery out and
+  updating within 10 minutes works too. A LOCKED device answers FE and is updated after a
   factory reset and a claim, or by wire.
+- **Update window, BG22 and Telink only.** An unclaimed device takes a plaintext ENTER_DFU until
+  10 min after power-on. During that time anyone in range can install firmware on it.
+  - Only a reset cause of power-on alone opens it. A software, watchdog, lockup or pin reset and
+    a wake from sleep do not, nor does a reconnect. BG22 reports a brown-out separately, and it
+    does not open the window. Telink cannot tell one from a power-on. On both, a supply that
+    drops far enough looks like a new battery, so OS2S counts the windows: after seven there is
+    none until a factory reset.
+  - It opens with the write that ends the boot count (§ 7.2), normally at T_CLEAR (10 s), and
+    that write counts it. If it fails, the window stays shut, as it does with the power-cycle
+    pattern turned off in the config.
+  - An accepted claim START shuts it for the rest of the boot. LOCKED, undecided ownership and
+    pending erasure (PURGE) keep it shut.
+  - efr32bg22-slc enters the AppLoader, which has no time limit of its own.
+  - telink-tlsr opens its updater for that link. BEGIN and INSTALL are refused from 15 min after
+    power-on, so an update that started in time can finish. A verified image that was not
+    installed is dropped when the link closes.
 - **BG22, the health-forced AppLoader entry** (revision 6). The firmware enters the AppLoader
   by itself when it judges that the running image cannot serve GATT (`shared/core/od_health.h`:
   a stack heap failure on a link without ATT, or three consecutive links of at least 8 s without

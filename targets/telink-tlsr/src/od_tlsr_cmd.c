@@ -224,7 +224,7 @@ bool od_tlsr_ota_app_needs_unlock(void)
 
 bool od_tlsr_ota_app_unlock_live(void)
 {
-    return od_sec2_session_live(&s_dfu_rp);
+    return od_sec2_session_live(&s_dfu_rp) || od_claim_mode_update_open(OD_UPDATE_WINDOW_END_MIN);
 }
 
 od_cmd_result_t od_cmd_app_power_off(const od_cmd_ctx_t *ctx, od_span_t body)

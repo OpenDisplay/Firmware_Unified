@@ -6,12 +6,12 @@
  * SEC2 gate (SECURITY_V2 6.1, the predicate the ESP32 and Nordic DFU transports use): while
  * od_sec2_dfu_needs_unlock() -- every security state -- every op except STATUS is refused with
  * E_LOCKED until od_tlsr_ota_unlock(), which an authenticated CMD_ENTER_DFU calls. An unclaimed
- * tag cannot send one, so it takes no update over the air.
+ * tag takes one only in its update window after power-on (od_claim_mode.h).
  * The unlock lasts until the link closes, and BEGIN and INSTALL also need the session that sent
- * ENTER_DFU to be live; once it is not, the gate is shut until the next ENTER_DFU. DATA and
- * FINISH do not ask, so an upload may outlast the session. LOCKED never opens a session, so it
- * stays shut; a claimed tag whose key is lost is opened by the factory-reset power-cycle
- * pattern.
+ * ENTER_DFU to be live, or on an unclaimed tag OD_UPDATE_WINDOW_END_MIN not to have come; else the
+ * gate is shut until the next ENTER_DFU. DATA and FINISH do not ask, so an upload may outlast the
+ * session. LOCKED never opens a session, so it stays shut; a claimed tag whose key is lost is
+ * opened by the factory-reset power-cycle pattern.
  *
  * Wire (one GATT characteristic, write with response; replies are notifications):
  *   0x01 BEGIN  u32 len           erase staging; notify 81 00 <len> when ready
@@ -79,9 +79,9 @@ enum od_tlsr_ota_state od_tlsr_ota_state(void);
 /* Target hooks. */
 /* od_sec2_dfu_needs_unlock(). */
 bool od_tlsr_ota_app_needs_unlock(void);
-/* The session that sent the unlocking ENTER_DFU is still live. Asked at BEGIN and INSTALL while
- * the gate is needed and open; false shuts it, so a later session on the same link has to send
- * ENTER_DFU again. */
+/* The session that sent the unlocking ENTER_DFU is still live, or the update window has not
+ * ended. Asked at BEGIN and INSTALL while the gate is needed and open; false shuts it, so a later
+ * session on the same link has to send ENTER_DFU again. */
 bool od_tlsr_ota_app_unlock_live(void);
 void od_tlsr_ota_app_notify(const uint8_t *reply, uint8_t len);
 /* Called once, just before od_tlsr_install(): feed the watchdog, mark the reboot as planned. */

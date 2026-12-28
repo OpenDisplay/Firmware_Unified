@@ -13,6 +13,33 @@ static void check_curve_error(uint8_t request_kind)
     fail_share = fail_secret = false;
 }
 
+#if OD_CAP_UPDATE_WINDOW
+static void test_claim_ends_update_window(void)
+{
+    CASE("a refused START leaves the update window open, an accepted one shuts it");
+    select_device(0);
+    pump_claim(4);
+    CHECK(!reservation);
+    reset_cause = OD_HAL_RESET_POWER_ON;
+    g_now_ms = 0;
+    od_security_boot(NULL, true, false, NULL);
+    g_now_ms = OD_CM_T_CLEAR_MS;
+    od_claim_mode_tick();
+    od_claim_mode_tick();
+    borrowed = true;
+    limits.mtu = 23;
+    request(v->start);
+    (void)od_txq_process();
+    CHECK(!reservation && od_claim_mode_update_open(OD_UPDATE_WINDOW_MIN));
+    borrowed = false;
+    limits.mtu = 104;
+    request(v->start);
+    CHECK(reservation && !od_claim_mode_update_open(OD_UPDATE_WINDOW_MIN));
+    pump_claim(4);
+    reset_cause = OD_HAL_RESET_OTHER;
+}
+#endif
+
 static void test_claim_service(void)
 {
     CASE("initial share failure reports START");
@@ -244,4 +271,7 @@ static void test_claim_service(void)
     g_now_ms = 0;
     od_security_boot(NULL, false, false, &report);
     CHECK(report.pattern == OD_PATTERN_NONE && !report.short_boots);
+#if OD_CAP_UPDATE_WINDOW
+    test_claim_ends_update_window();
+#endif
 }

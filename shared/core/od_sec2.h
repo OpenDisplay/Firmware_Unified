@@ -95,6 +95,10 @@ OD_STATIC_ASSERT(OD_SEC2_STATUS_LEN == 2u + 1u + 1u + 1u + 2u + 8u + 2u + 1u + 1
  * od_claim_app_storage_purge() at the next boot, then clear. Set by UNCLAIM and factory-reset R6.
  * Firmware that predates the bit ignores it. */
 #define OD_SEC2_OS2S_PURGE          0x08u
+/* Bits 4-6 count the update windows since the last factory reset (od_claim_mode.h). Bit 7 is never
+ * stored: an eighth window would carry into it. */
+#define OD_SEC2_OS2S_WINDOW_ONE     0x10u
+#define OD_SEC2_OS2S_WINDOW_FULL    0x80u
 
 struct od_sec2_key_rec {
     uint8_t  origin;
@@ -219,8 +223,8 @@ bool od_sec2_needs_session(void);
 
 /* Section 6.1: DFU transports (ESP32 / Nordic SMP, the Telink updater) refuse requests until a
  * sealed ENTER_DFU unlocks them. True in every state: only a claimed device can open the session
- * that seals one, so an unclaimed or LOCKED device has no update path over the air. Never from
- * the 0x27 bytes at rest. */
+ * that seals one, so an unclaimed or LOCKED device has no update path over the air, except in the
+ * update window of a target that has one (od_claim_mode.h). Never from the 0x27 bytes at rest. */
 bool od_sec2_dfu_needs_unlock(void);
 
 /* A session exists, is within its lifetime (an expired one is torn down here) and belongs to

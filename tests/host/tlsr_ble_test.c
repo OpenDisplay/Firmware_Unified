@@ -22,7 +22,8 @@ static void (*events[8])(u8, u8 *, int);
 static int (*host)(u32, u8 *, int);
 static u8 state, opcode, reply[244], status;
 static u16 reply_len, power;
-static unsigned closes, dispatched, notifications, resets, cancels, ota_resets;
+static unsigned closes, dispatched, notifications, resets, cancels, ota_resets, ota_dropped;
+static enum od_tlsr_ota_state ota_state = OD_TLSR_OTA_IDLE;
 static bool revoke, keep_pumping, stalled;
 static uint32_t now = 1000;
 enum { VALUE = 14, CCC = 15 };
@@ -110,6 +111,23 @@ static od_reply_t connect_peer(void)
 
 int main(void)
 {
+    /* A staged image outlives the link of a claimed tag only: on an unclaimed one it would refuse
+     * every claim until the next restart. */
+    od_tlsr_ble_init(UID);
+    ota_state = OD_TLSR_OTA_VERIFIED;
+    for (unsigned unclaimed = 0; unclaimed < 2; ++unclaimed) {
+        fake_reset();
+        sec_init(0);
+        CHECK(od_sec2_boot(unclaimed ? NULL : &g_sec) ==
+              (unclaimed ? OD_SEC2_UNCLAIMED : OD_SEC2_CLAIMED));
+        (void)connect_peer();
+        events[BLT_EV_FLAG_TERMINATE](0, NULL, 0);
+        od_tlsr_ble_loop(now);
+        CHECK(ota_dropped == unclaimed);
+    }
+    ota_state = OD_TLSR_OTA_IDLE;
+    resets = cancels = ota_resets = 0;
+
     fake_reset();
     sec_init(0);
     CHECK(od_sec2_boot(&g_sec) == OD_SEC2_CLAIMED);
@@ -260,7 +278,8 @@ bool od_tlsr_reboot_flag(void) { return false; }
 void od_tlsr_cmd_reset(void) { ++resets; }
 void od_tlsr_ota_service(uint32_t ms) { (void)ms; }
 void od_tlsr_ota_link_closed(void) { ++ota_resets; }
-enum od_tlsr_ota_state od_tlsr_ota_state(void) { return OD_TLSR_OTA_IDLE; }
+enum od_tlsr_ota_state od_tlsr_ota_state(void) { return ota_state; }
+void od_tlsr_ota_reset(void) { ++ota_dropped; }
 uint8_t od_tlsr_ota_write(const uint8_t *p, uint16_t n, uint8_t out[OD_TLSR_OTA_REPLY_MAX])
 {
     (void)p; (void)n; (void)out;
