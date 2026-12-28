@@ -51,7 +51,7 @@ volatile uint8_t pwrmgmState;
 uint32_t pwrmgmOffDeadlineMs;
 uint32_t displayed_etag;
 uint8_t activeLedInstance;
-char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
+char wifiSsid[33], wifiPassword[62], wifiServerUrl[65];
 uint8_t wifiEncryptionType;
 uint16_t wifiServerPort;
 bool wifiConfigured;
@@ -1211,6 +1211,32 @@ void config_clear()
     CHECK(config_reads == 0u);
 }
 
+void wifi_password()
+{
+    setup();
+    WifiConfig wifi = {};
+    const auto loaded = [&wifi]() -> const char * {
+        saved_config[0] = saved_config[1] = saved_config[3] = 0u;
+        saved_config[2] = 1u;
+        saved_config[4] = 0x26u;
+        std::memcpy(saved_config + 5, &wifi, sizeof wifi);
+        saved_len = 5u + sizeof wifi + OD_CFG_TLV_CRC_LEN;
+        CHECK(loadGlobalConfig());
+        return wifiPassword;
+    };
+    wifi.ssid[0] = 'N';
+    std::memset(wifi.password, 'p', 31u);
+    CHECK(std::strlen(loaded()) == 31u);
+    wifi.password_ext[0] = 'q';                       // no part of a password with an end before it
+    CHECK(std::strlen(loaded()) == 31u);
+    wifi.password[31] = 'p';
+    CHECK(std::strlen(loaded()) == 33u && wifiPassword[32] == 'q');
+    std::memset(wifi.password_ext, 'q', sizeof wifi.password_ext);
+    CHECK(std::strlen(loaded()) == 61u && wifiPassword[31] == 'p' && wifiPassword[60] == 'q');
+    std::memset(wifi.password_ext, 0, sizeof wifi.password_ext);
+    CHECK(std::strlen(loaded()) == 32u);
+}
+
 void detect()
 {
     // Test either asserted level with either pull source.
@@ -2215,6 +2241,7 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "read_retry") == 0) read_retry();
     else if (std::strcmp(argv[1], "policy_reload") == 0) policy_reload();
     else if (std::strcmp(argv[1], "config_clear") == 0) config_clear();
+    else if (std::strcmp(argv[1], "wifi_password") == 0) wifi_password();
 #if OD_SD_TRANSACTION_GUARD
     else if (std::strcmp(argv[1], "guard_replacement") == 0) guard_replacement();
     else if (std::strcmp(argv[1], "guard_edge") == 0) guard_edge();

@@ -23,7 +23,7 @@ extern bool nvs_init_fails;
 }
 #endif
 
-char wifiSsid[33], wifiPassword[33], wifiServerUrl[65];
+char wifiSsid[33], wifiPassword[62], wifiServerUrl[65];
 bool wifiConfigured;
 uint8_t wifiEncryptionType, activeLedInstance;
 uint16_t wifiServerPort;

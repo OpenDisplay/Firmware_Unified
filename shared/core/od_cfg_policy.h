@@ -13,8 +13,9 @@
  * truncated packet, an unknown legacy id that abandons the rest) refuses the write with
  * OD_ERR_CONFIG_WRITE_FAILED on every device.
  *
- * THE CLOSED SECRET LIST (section 10.4): 0x26 password[32]; 0x27 encryption_enabled /
- * encryption_key[16]; 0x2D eik[32], net_a_adv_key[28], advertisement_key[20]. Every instance.
+ * THE CLOSED SECRET LIST (section 10.4): 0x26 password[32] and password_ext[29]; 0x27
+ * encryption_enabled / encryption_key[16]; 0x2D eik[32], net_a_adv_key[28],
+ * advertisement_key[20]. Every instance.
  *
  * OD_SEC2=0 (a "Core" build without the module, Q14): every blob carrying a secret is refused
  * with 0x10, whatever the device state. There is no flag that allows storing one.
