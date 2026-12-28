@@ -137,7 +137,8 @@ static bool display_power_switch(bool on)
   const struct GlobalConfig *cfg = opendisplay_get_global_config();
   GPIO_Port_TypeDef port;
   uint8_t pin;
-  if (cfg == nullptr) {
+  /* Without settings pwr_pin is 0, which would be PA00. */
+  if (display_cfg() == nullptr) {
     return false;
   }
   CMU_ClockEnable(cmuClock_GPIO, true);
@@ -1045,6 +1046,12 @@ extern "C" void opendisplay_display_boot_apply(void)
   if (boot_pass(d, OD_SETUP_SCREEN_NORMAL, 0u)) {
     s_boot_applied = true;
   }
+}
+
+extern "C" void opendisplay_display_boot_skip(void)
+{
+  s_boot_applied = display_cfg() != nullptr;
+  display_power_set(false);
 }
 
 /* A config write is ACKed before its redraw: the ACK is only QUEUED when the handler returns,

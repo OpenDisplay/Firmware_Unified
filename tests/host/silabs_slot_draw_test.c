@@ -502,6 +502,26 @@ static void test_picture_replaces_boot_screen(void)
     }
 }
 
+/* A start after a brown-out leaves the boot screen out. A config write later must not draw it over
+ * the picture. A tag that had no settings at that start shows it with its first ones. */
+static void test_skipped_boot_screen(void)
+{
+    set_panel(OD_COLOR_SCHEME_MONO, 200u, 40u);
+    for (unsigned settings = 2u; settings-- > 0u;) {
+        const unsigned begins = s_begin_calls;
+
+        s_cfg.display_count = (uint8_t)settings;
+        opendisplay_display_boot_skip();
+        s_cfg.display_count = 1u;
+        opendisplay_display_boot_request();
+        opendisplay_display_service();
+        opendisplay_display_service();
+        check(s_begin_calls == begins + (settings ? 0u : 1u),
+              settings ? "a skipped boot screen does not cover the picture later"
+                       : "the first settings bring the boot screen");
+    }
+}
+
 static void test_two_plane_slot_draw(uint8_t scheme, const char *name)
 {
     /* 200 x 40 at 1 bpp: 1000 B per plane, so plane 1 starts inside a 256-byte read. */
@@ -1167,6 +1187,7 @@ static void test_config_commit_busy(void)
 int main(void)
 {
     test_picture_replaces_boot_screen();
+    test_skipped_boot_screen();
     test_two_plane_slot_draw(OD_COLOR_SCHEME_BWR, "BWR is two 1000-byte planes");
     test_two_plane_slot_draw(OD_COLOR_SCHEME_BWY, "BWY is two 1000-byte planes");
     test_two_plane_slot_draw(OD_COLOR_SCHEME_GRAY4, "GRAY4 is two 1000-byte planes");

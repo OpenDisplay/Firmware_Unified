@@ -23,7 +23,7 @@ static bool s_boot_screen_deferred;
 uint32_t od_hal_reset_cause(void) { return cause; }
 bool od_claim_mode_active(void) { return claim_mode; }
 bool od_claim_mode_defer_boot_screen(void) { return deferred; }
-void opendisplay_display_power_off(void) { rail_off = true; }
+void opendisplay_display_boot_skip(void) { rail_off = true; }
 
 void od_action_trigger(uint8_t trigger, uint16_t arg)
 {

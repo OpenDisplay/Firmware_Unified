@@ -26,6 +26,7 @@
 static struct GlobalConfig config;
 static unsigned setups, rail_ups;
 static bool rail;
+static unsigned pins_set;
 static uint8_t reply[5];
 static uint16_t reply_len;
 static unsigned reply_count;
@@ -59,6 +60,7 @@ void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x11, 8u); }
 void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out)
 {
     (void)port;
+    ++pins_set;
     if (pin == POWER_PIN && mode == gpioModePushPull && rail != (out != 0u)) {
         rail = out != 0u;
         if (rail) {
@@ -835,6 +837,11 @@ int main(void)
         0, OD_PANEL_FLAG_BUSY_USABLE, 1, 10, 0, 0, 0, 0, 1, 2, 3, 4, 4,
         1, 0x10, 0, OD_EPD_SEQ_END,
     };
+
+    CASE("a tag without settings leaves every pin alone: pwr_pin 0 is not PA00");
+    opendisplay_display_boot_skip();
+    opendisplay_display_power_off();
+    CHECK(pins_set == 0u);
 
     config.display_count = 1u;
     config.system_config.pwr_pin = POWER_PIN;
