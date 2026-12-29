@@ -461,9 +461,11 @@ od_cmd_result_t od_cmd_app_flash_preload(const od_cmd_ctx_t *ctx, od_span_t body
 
 od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body)
 {
+    OD_SLIDE(host());
 #if OD_IMGSTORE_GROUPS
     od_named_store_snapshot_t snapshot;
     if (!od_named_app_store_snapshot(&snapshot)) {
+        OD_SLIDE(queue(false));
         return nack(ctx, CMD_FLASH_DISPLAY);
     }
     const od_store_info_t *st = &snapshot.info;
@@ -476,12 +478,14 @@ od_cmd_result_t od_cmd_app_flash_display(const od_cmd_ctx_t *ctx, od_span_t body
     if (!od_span_valid(body) || body.n < 1u || !st->mounted || body.p[0] >= st->slot_count ||
         !od_display_from_slot_arm(body.p[0])) {
         status_sleep();
+        OD_SLIDE(queue(false));
         return nack(ctx, CMD_FLASH_DISPLAY);
     }
     status_sleep();
 #if OD_CAP_SLIDESHOW
     od_slideshow_note_slot(body.p[0]);
 #endif
+    OD_SLIDE(queue(true));
     /* Acknowledged before the refresh, which outlasts the host's command timeout. */
     return ack_slot(ctx, CMD_FLASH_DISPLAY, body.p[0]);
 }

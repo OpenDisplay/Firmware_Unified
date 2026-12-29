@@ -775,6 +775,7 @@ static probe_outcome_t probe_candidate(const struct DisplayConfig *d, const od_c
         goto cleanup;
     }
     s_probing = true;
+    OD_SLIDE(probe(true));
     panel_up = od_drive_app_panel_up(d);
     if (!panel_up) {
         goto cleanup;
@@ -796,6 +797,7 @@ cleanup:
     if (panel_up) {
         od_drive_app_panel_down();
     }
+    OD_SLIDE_IF(s_probing, probe(false));
     s_probing = false;
     od_config_store_hold_writes(false);
     return od_cfg_index_current() ? outcome : PROBE_NONE;

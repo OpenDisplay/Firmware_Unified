@@ -10,6 +10,11 @@
 #include "od_hal_time.h"
 #endif
 
+#if OD_SLIDE_DEBUG
+/* One complete timeline, including the timestamp and ten-digit counters. */
+#define OD_LOG_RECORD_MAX 576u
+#define OD_LOG_TEXT_MAX 573u
+#endif
 #ifndef OD_LOG_RECORD_MAX
 #define OD_LOG_RECORD_MAX 256u
 #endif

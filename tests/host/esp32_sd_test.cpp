@@ -21,6 +21,7 @@
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
+#include "od_log.h"
 #include "od_sd_esp.h"
 #include "od_sec2.h"
 #include "od_sleep_hold.h"
@@ -36,6 +37,7 @@
 #include "od_sd_removal_latch.h"
 #endif
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +47,18 @@
 #define CHECK(expr) do { if (!(expr)) { \
     std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); std::abort(); \
 } } while (0)
+
+#if OD_SLIDE_DEBUG
+static char timing[576];
+extern "C" void __wrap__od_log(int, const char *fmt, ...)
+{
+    if (std::strncmp(fmt, "slide:", 6)) return;
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(timing, sizeof timing, fmt, args);
+    va_end(args);
+}
+#endif
 
 struct od_config globalConfig;
 volatile uint8_t pwrmgmState;
@@ -575,10 +589,16 @@ void reset_mount()
     setup();
     fake_esp32_input_level = 1;
     od_sd_esp_reload();
+    OD_SLIDE(host());
     CHECK(od_sd_esp_mount(false, &no_store) == nullptr && no_store && card_inits == 0);
     fake_esp32_input_level = 0;
     silent_socket = true;
     CHECK(od_sd_esp_mount(false, &no_store) == nullptr && !no_store && card_inits == 1);
+#if OD_SLIDE_DEBUG
+    od_slide_queue(false);
+    od_slide_flush();
+    CHECK(std::strstr(timing, "mounts=1 ") && std::strstr(timing, "inserted=yes "));
+#endif
     check_parked(globalConfig.flash_configs[0]);
 
     setup(unswitched_sd);

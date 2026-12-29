@@ -148,6 +148,8 @@ void dffLatchEngage() {
 }
 
 void dffLatchRelease() {
+    // A rail cut can lose records before the loop drains them.
+    OD_SLIDE(drop());
 #if OD_SD_TRANSACTION_GUARD
     od_sd_esp_discard_for_power_cut();
 #endif
@@ -173,6 +175,7 @@ void dffLatchRelease() {
 // --- MOSFET latch -------------------------------------------------------------
 
 [[noreturn]] void powerOff() {
+    OD_SLIDE(drop());
 #if OD_SD_TRANSACTION_GUARD
     od_sd_esp_discard_for_power_cut();
 #endif

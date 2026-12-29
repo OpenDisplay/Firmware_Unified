@@ -1,4 +1,5 @@
 #include "od_store_display.h"
+#include "od_log.h"
 #include "od_txq.h"
 
 #if OD_CAP_STORE_DISPLAY
@@ -567,6 +568,7 @@ void od_store_display_queue(const od_store_display_request_t *request)
         complete();
     }
     s_pending = *request;
+    OD_SLIDE(source(request->image.ref.store_id));
 #if OD_STORE_ORDERED_NAV
     od_slideshow_note_qualified(&request->image);
 #elif OD_CAP_SLIDESHOW
@@ -585,6 +587,7 @@ bool od_store_display_pending(void)
 void od_store_display_drop(void)
 {
     if (od_store_display_pending()) {
+        OD_SLIDE(drop());
         s_pending.image.proof = 0u;
         complete();
     }
@@ -746,7 +749,9 @@ bool od_store_display_service(void)
     s_pending.image.proof = 0u;
     s_active = &request.image;
     s_active_invalidated = false;
+    OD_SLIDE(service());
     draw(&request);
+    OD_SLIDE(finish());
     s_active = NULL;
     complete();
     return true;

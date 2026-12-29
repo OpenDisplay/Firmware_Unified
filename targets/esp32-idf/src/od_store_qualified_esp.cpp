@@ -1,3 +1,4 @@
+#include "od_log.h"
 #include "od_store_qualified_esp.h"
 
 #if OD_STORE_LEGACY_OWNER
@@ -861,6 +862,7 @@ extern "C" uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *bin
 
 extern "C" uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
+    OD_SLIDE(stage(SLIDE_OPEN));
     return hold(binding, proof, Hold::Read, od_sd_mount_intent::ReadOnly);
 }
 

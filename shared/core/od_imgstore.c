@@ -1843,6 +1843,7 @@ static bool read_slot(od_imgstore_ctx_t *ctx, uint8_t index, od_imgstore_slot_t 
     if (!ctx->info.mounted || index >= ctx->info.slot_count || out == NULL) {
         return false;
     }
+    OD_SLIDE(header());
     if (!store_read(ctx, slot_addr(ctx, index), h, header_size(ctx))) {
         return false;
     }

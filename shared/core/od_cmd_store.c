@@ -1,4 +1,5 @@
 #include "od_cmd.h"
+#include "od_log.h"
 #include "od_slideshow_sources.h"
 #include "od_store_inventory_app.h"
 
@@ -555,6 +556,8 @@ static od_cmd_result_t store_display(const od_cmd_ctx_t *ctx, od_span_t fields)
     }
 #endif
 
+    OD_SLIDE(host());
+    OD_SLIDE(source(current->id));
     const od_store_binding_t *binding =
         od_store_registry_find(od_store_inventory_app_registry(), current->id);
     od_store_inventory_snapshot_t snapshot = { 0 };
@@ -572,6 +575,7 @@ static od_cmd_result_t store_display(const od_cmd_ctx_t *ctx, od_span_t fields)
         expire_binding(current);
     }
     if (error != 0u) {
+        OD_SLIDE(queue(false));
         return nack(ctx, OD_STORE_DISPLAY, error);
     }
 
@@ -581,6 +585,7 @@ static od_cmd_result_t store_display(const od_cmd_ctx_t *ctx, od_span_t fields)
     if (result == OD_CMD_OK) {
         od_store_display_queue(&request);
     }
+    OD_SLIDE(queue(result == OD_CMD_OK));
     return result;
 }
 #endif

@@ -265,6 +265,7 @@ bool open_slot(uint8_t index, od_store_slot_t &slot)
     if (!alloc_file() || f_open(s_file, path.name, FA_READ) != FR_OK) return false;
 
     uint8_t header[OD_ODF_HEADER_SIZE];
+    OD_SLIDE(header());
     const bool read = read_bytes(header, sizeof header);
     if (read && od_odf_fits(od_span_make(header, sizeof header), f_size(s_file),
                            od_span_make(s_expected, sizeof s_expected), s_size, &slot.digest)) {

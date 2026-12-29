@@ -375,6 +375,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_ACTION=1
     OD_CAP_WAKE_ACTION=1
     OD_CAP_SLIDESHOW=1
+    OD_SLIDE_TIMING=1
     # Match the IDF linker input section for RTC_DATA_ATTR.
     "OD_SLIDESHOW_STORAGE=__attribute__((section(\".rtc.data.od_slideshow\")))"
     OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32
