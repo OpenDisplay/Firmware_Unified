@@ -270,7 +270,7 @@ targets/esp32-idf/
     s3-n16r8.conf   s3-n32r8-extuart.conf   s3-e1004.conf
     c3-n4.conf      c3-n16.conf   c6-n4.conf   esp32-n4.conf   ...
   partitions/
-    default_8MB.csv  default_16MB.csv  default_32MB.csv  huge_app.csv
+    default_8MB.csv  default_16MB.csv  default_32MB_stores.csv  huge_app.csv
   build.sh                        # build.sh <board>  — mirrors the Zephyr target's build.sh
 ```
 

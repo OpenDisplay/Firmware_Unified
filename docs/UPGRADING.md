@@ -76,6 +76,10 @@ already runs 3.x and keep its config, write the four update parts at their offse
   another one. The partition layout of the two builds is the same.
 - **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-reterminal` too, with
   the same partition layout and the same update rules as the E1001.
+- **Other displays that run `s3-n32r8` or `s3-n32r8-extuart`:** the builds keep their names, but
+  a USB update or a fresh install now writes the layout with `odstore` too. The images in
+  internal flash are lost in a USB update; the settings, the key and the images on an SD card
+  stay. BLE updates keep the old layout and all images.
 - **EE03:** the preset now reports Seeed `board_type` 18, because 8 is the reTerminal E1003.
   An EE03 configured earlier keeps reporting 8 until its config is written again. The
   firmware does not act on the value.

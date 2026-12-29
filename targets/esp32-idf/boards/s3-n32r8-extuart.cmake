@@ -7,7 +7,7 @@
 #     packets -- env:esp32-s3-N32R8-extuart does not list the FastEPD lib_dep either.
 #   * Console on the onboard CH343P USB-UART (GPIO43/44), not native USB-CDC.
 set(OD_IDF_TARGET esp32s3)
-set(OD_PARTITION_CSV partitions/default_32MB.csv)
+set(OD_PARTITION_CSV partitions/default_32MB_stores.csv)
 set(OD_SDKCONFIG_FRAGMENTS
     sdkconfig.defaults.esp32s3
     boards/s3-n32r8.sdkconfig

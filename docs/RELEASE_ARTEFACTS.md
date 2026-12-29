@@ -98,8 +98,9 @@ addresses (`.hex`, `.s37`) or is not written raw (zip, gbl).
 | `opendisplay-B-manifest.json` | `web-manifest-update` | — | esp-web-tools manifest over the four parts, `new_install_prompt_erase: false`. It keeps NVS. Use it only when the device already runs 3.x. |
 | `opendisplay-B-install-manifest.json` | `web-manifest-install` | — | esp-web-tools manifest over `merged.bin` at 0. It erases the config (fresh install, and every 2.x → 3.x move). |
 
-The update writes the build's partition table. When `s3-n32r8-reterminal` replaces another build, the
-config and the key stay, but the images in internal flash are lost, because their partition moves.
+The update writes the build's partition table. The `s3-n32r8*` builds changed theirs after 3.4.0.
+On a display that has another layout the config and the key stay, but the images in internal
+flash are lost, because their partition moves.
 A host MUST say so before the update. Images on an SD card stay, and so do internal images when the
 layout was already installed. BLE OTA never changes the partition table.
 [`check_usb_layout.py`](../targets/esp32-idf/tools/check_usb_layout.py) reads a device and tells
