@@ -68,6 +68,20 @@ extern "C" {
 #define OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW (1u << 6)
 #endif
 
+/* The wait after pwr_pin switches the panel rail on (SystemConfig.pwr_settle_10ms). Too short a
+ * wait clocks the frame into an unpowered controller, which reports no error. */
+#define OD_CONFIG_RAIL_SETTLE_DEFAULT_MS 800u
+#define OD_CONFIG_RAIL_SETTLE_MAX_MS     2000u
+
+/* 0 without a pwr_pin: there is no rail to wait for. */
+static inline uint32_t od_config_rail_settle_ms(const struct SystemConfig *sc)
+{
+    if (sc->pwr_pin == 0xFFu) return 0u;
+    if (sc->pwr_settle_10ms == 0u) return OD_CONFIG_RAIL_SETTLE_DEFAULT_MS;
+    const uint32_t ms = sc->pwr_settle_10ms * 10u;
+    return ms > OD_CONFIG_RAIL_SETTLE_MAX_MS ? OD_CONFIG_RAIL_SETTLE_MAX_MS : ms;
+}
+
 /* ------------------------------------------------------------------------ instance caps --- */
 /* Not target-tunable. All three repos independently chose these numbers and a host that writes
  * a fifth display must get the same answer from every chip; a per-target cap would be a wire

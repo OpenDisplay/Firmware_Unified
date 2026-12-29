@@ -38,9 +38,8 @@
 
 /* The rail needs time before the controller will talk; run the init against a controller that
  * is still coming up and BUSY reads idle, every wait returns at once, and the frame is clocked
- * into nothing. Same two settles as the other targets' rail bring-up: the rail, then the signal
- * lines at their idle levels before RST is toggled. */
-#define RAIL_SETTLE_MS 800u
+ * into nothing. Same two settles as the other targets' rail bring-up: the rail
+ * (od_config_rail_settle_ms()), then the signal lines at their idle levels before RST is toggled. */
 #define PIN_SETTLE_MS  100u
 
 #define INFLATE_CHUNK 256u
@@ -440,11 +439,12 @@ static void panel_pins_enable(const struct DisplayConfig *d, bool idle_high)
     pin_in(s_busy, idle_high ? PM_PIN_PULLUP_1M : PM_PIN_PULLDOWN_100K);
 }
 
-/* Budget the switched rail and all three 10 ms edges of the executor reset. */
-OD_STATIC_ASSERT(OD_CLAIM_SETTLE_MS == RAIL_SETTLE_MS + PIN_SETTLE_MS + 30u,
+/* Budget the longest rail wait a config can set and all three 10 ms edges of the executor reset. */
+OD_STATIC_ASSERT(OD_CLAIM_SETTLE_MS == OD_CONFIG_RAIL_SETTLE_MAX_MS + PIN_SETTLE_MS + 30u,
                  "claim settle budget");
 static bool s_rail_settling;
 static uint32_t s_settle_at;
+static uint32_t s_rail_settle_ms;
 
 /* No controller traffic until the pins settle. Cancellation during rail
  * startup must not touch pins left over from a previous configuration. */
@@ -453,7 +453,7 @@ int od_claim_app_power_poll(void)
     uint32_t elapsed = od_hal_uptime_ms() - s_settle_at;
     if (!s_claim_screen) return OD_EPD_RC_STATE;
     if (s_rail_settling) {
-        if (elapsed < RAIL_SETTLE_MS) return OD_EPD_RC_WAIT;
+        if (elapsed < s_rail_settle_ms) return OD_EPD_RC_WAIT;
         panel_pins_enable(display_cfg(), od_epd_cfg_busy_idle_level() != 0u);
         s_rail_settling = false;
         s_settle_at = od_hal_uptime_ms();
@@ -474,6 +474,7 @@ static bool panel_power_up(const struct DisplayConfig *d)
         s_rail_settling = pin_valid(c->system_config.pwr_pin);
         if (s_rail_settling) {
             s_cs = s_rst = s_busy = PIN_UNUSED;
+            s_rail_settle_ms = od_config_rail_settle_ms(&c->system_config);
             rail_set(c, true);
         } else {
             panel_pins_enable(d, idle_high);
@@ -483,7 +484,7 @@ static bool panel_power_up(const struct DisplayConfig *d)
     }
     if (pin_valid(c->system_config.pwr_pin)) {
         rail_set(c, true);
-        bus_delay_ms(RAIL_SETTLE_MS);
+        bus_delay_ms(od_config_rail_settle_ms(&c->system_config));
     }
     panel_pins_enable(d, idle_high);
     bus_delay_ms(PIN_SETTLE_MS);

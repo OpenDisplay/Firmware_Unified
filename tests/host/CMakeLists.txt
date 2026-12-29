@@ -2410,7 +2410,7 @@ target_include_directories(od_tlsr_claim_panel_test PRIVATE ${OD_SHARED_INCLUDE_
 target_compile_definitions(od_tlsr_claim_panel_test PRIVATE OD_EPD_WITH_ASYNC=1
     OD_CAP_BLE_CLAIM=1 OD_CAP_BLE_CLAIM_V2=1 OD_EPD_WITH_WINDOW=0 OD_EPD_LUT_CACHE=0
     OD_EPD_WITH_PIN_CHECK=OD_CAP_BLE_CLAIM_V2
-    OD_CLAIM_TARGET_PANEL=1 OD_CLAIM_SETTLE_MS=930u OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
+    OD_CLAIM_TARGET_PANEL=1 OD_CLAIM_SETTLE_MS=2130u OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0)
 target_compile_options(od_tlsr_claim_panel_test PRIVATE -ffunction-sections -fdata-sections
     -include ${CMAKE_CURRENT_LIST_DIR}/fake_tlsr/panel_sdk.h)
 target_link_options(od_tlsr_claim_panel_test PRIVATE -Wl,--gc-sections)

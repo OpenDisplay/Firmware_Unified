@@ -44,9 +44,9 @@
 
 #define PIN_UNUSED 0xFFu
 
-/* The rail needs time before the controller will talk; the signal lines then settle at their
- * idle levels before RST is toggled. Same two settles as the other targets' rail bring-up. */
-#define RAIL_SETTLE_MS 800u
+/* The rail needs time before the controller will talk (od_config_rail_settle_ms()); the signal
+ * lines then settle at their idle levels before RST is toggled. Same two settles as the other
+ * targets' rail bring-up. */
 #define PIN_SETTLE_MS  100u
 
 /* Half the host's 500 ms tail-flush read, as on ESP32 and Nordic. */
@@ -371,7 +371,7 @@ static bool panel_power_up(const struct DisplayConfig *d)
     }
     if (pin_valid(c->system_config.pwr_pin)) {
         rail_set(c, true);
-        bus_delay_ms(RAIL_SETTLE_MS);
+        bus_delay_ms(od_config_rail_settle_ms(&c->system_config));
     }
     od_epd_busy_timeout_clear();
     s_dc = d->dc_pin;
