@@ -186,7 +186,7 @@ for b in "${BOARDS[@]}"; do
     cfg="build/$b/sdkconfig"
     if [ -f "$cfg" ]; then
         for src in sdkconfig.defaults sdkconfig.defaults.* "boards/$b.sdkconfig" boards/_*.sdkconfig \
-                   store_profile.cmake sdkconfig.store_coexistence*; do
+                   store_profile.cmake; do
             if [ -f "$src" ] && [ "$src" -nt "$cfg" ]; then
                 echo "note: $src is newer than $cfg -- regenerating config" >&2
                 rm -f "$cfg"

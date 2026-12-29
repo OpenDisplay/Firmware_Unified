@@ -12,11 +12,3 @@ if(OD_STORE_COEXISTENCE_DEFINES)
          OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
          OD_STORE_JOIN_DRAW=1 OD_STORE_SHUFFLE_LIST=1 OD_STORE_RUNTIME_SETTINGS=1)
 endif()
-
-if(OD_ESP32_STORE_LAYOUT)
-    if(NOT OD_PARTITION_CSV STREQUAL "partitions/default_16MB.csv")
-        message(FATAL_ERROR "od: the optional odstore layout needs a 16 MB default layout")
-    endif()
-    set(OD_PARTITION_CSV "partitions/default_16MB_stores.csv")
-    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence")
-endif()

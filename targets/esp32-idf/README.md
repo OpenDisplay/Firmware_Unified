@@ -447,25 +447,24 @@ keeps the configuration and loses the images in RAW; an application-only update 
 All ESP32 builds expose internal RAW storage alongside a configured SD card by default.
 Legacy commands still select the configured card even when it is absent. Combined playback
 requires a separate `odstore` partition. Without one, navigation stays on the legacy store.
-Use `-DOD_ESP32_STORE_COEXISTENCE=OFF` for a legacy-only build. The optional
-`-DOD_ESP32_STORE_LAYOUT=ON` selects a smaller RAW region with `odstore` for a fresh
-16 MiB installation. Use separate build directories for different layouts.
+The 16 and 32 MiB layouts have one; the 4 and 8 MiB layouts do not.
+Use `-DOD_ESP32_STORE_COEXISTENCE=OFF` for a legacy-only build.
 
 There are fifteen board fragments under ESP-IDF. The former `s3-e1004` variant is retired
 (2026-08-05); current fragments include the two `s3-n32r8-extuart` release/debug profiles.
 
 | Board | Chip | Flash / PSRAM | FastEPD | Image | Slot free | Notes |
 |---|---|---|---|---|---|---|
-| `s3-n16r8` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,260,992 | 81% | reference board |
+| `s3-n16r8` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,444,448 | 45% | reference board |
 | `s3-n8r8` | ESP32-S3 | 8 MB + 8 MB OPI | yes | 1,260,992 | 62% | |
-| `s3-n32r8` | ESP32-S3 | 32 MB + 8 MB OPI | yes | 1,260,992 | 81% | |
+| `s3-n32r8` | ESP32-S3 | 32 MB + 8 MB OPI | yes | 1,429,648 | 45% | |
 | `s3-n4r2` | ESP32-S3 | 4 MB + 2 MB quad | no | 1,246,576 | 37% | Waveshare ESP32-S3-Zero class |
 | `s3-n8` | ESP32-S3 | 8 MB, no PSRAM | no | 746,368 | 78% | Heltec Wireless Paper class; no WiFi |
-| `s3-n16r8-extuart` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,284,256 | 80% | console on CH343P UART (GPIO43/44) |
-| `s3-n16r8-extuart-debug` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,296,224 | 80% | `OD_LOG_LEVEL=DEBUG`; +12 KB. Debug build, not a shipping one |
+| `s3-n16r8-extuart` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,464,640 | 44% | console on CH343P UART (GPIO43/44) |
+| `s3-n16r8-extuart-debug` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,462,672 | 44% | `OD_LOG_LEVEL=DEBUG`; +12 KB. Debug build, not a shipping one |
 | `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,426,400 | 45% | reTerminal E1001, E1003, E1004 and Sticky; console on UART (GPIO43/44) |
 | `c3-n4` | ESP32-C3 | 4 MB, no PSRAM | no | 1,327,536 | 32% | |
-| `c3-n16` | ESP32-C3 | 16 MB, no PSRAM | no | 1,327,536 | 80% | DIO flash to free GPIO12/13 |
+| `c3-n16` | ESP32-C3 | 16 MB, no PSRAM | no | 954,368 | 64% | DIO flash to free GPIO12/13 |
 | `c6-n4` | ESP32-C6 | 4 MB, no PSRAM | no | 1,518,032 | 23% | IDF ≥ 5.1. **Shipped.** `min_spiffs_4MB.csv` — see below |
 | `esp32-n4` | classic ESP32 | 4 MB, no PSRAM | no | **695,104** | 65% | no WiFi; reduced PIPE reorder window |
 | `esp32-wrover-e-n4r8` | classic ESP32 | 4 MB + 8 MB | yes | 826,272 | 58% | Inkplate 5 V2 / 10, M5Paper; no WiFi; reduced PIPE reorder window |
@@ -477,7 +476,7 @@ Two things the table makes obvious that were not obvious before:
   It is the one board that does not compile the WiFi/LAN transport. NEXT_STEPS.md item 3
   expected this board to be the troublesome one; the reduced PIPE window
   (`PIPE_SMALL_DRAM_WINDOW`) was already in `structs.h` from the import and it built first try.
-* **The C6 is the tightest fit by a wide margin** — 23% slot headroom against 62-81% for
+* **The C6 is the tightest fit by a wide margin** — 23% slot headroom against 32-78% for
   everything else, and it is a *shipped* board. It is the one to watch as `shared/core` lands.
 
 ### ~~`s3-e1004` is blocked, not forgotten~~ — RETIRED 2026-08-05

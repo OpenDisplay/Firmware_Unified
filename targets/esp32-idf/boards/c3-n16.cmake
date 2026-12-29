@@ -8,7 +8,7 @@
 # for general GPIO use (e.g. a battery-latch MOSFET). That is carried into the sdkconfig
 # fragment, where flash mode lives under IDF.
 set(OD_IDF_TARGET esp32c3)
-set(OD_PARTITION_CSV partitions/default_16MB.csv)
+set(OD_PARTITION_CSV partitions/default_16MB_stores.csv)
 set(OD_SDKCONFIG_FRAGMENTS sdkconfig.defaults.esp32c3 boards/c3-n16.sdkconfig)
 
 set(OD_BOARD_DEFINES

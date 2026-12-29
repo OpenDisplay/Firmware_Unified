@@ -73,7 +73,7 @@ if(DEFINED OD_PARTITION_CSV)
     endif()
 endif()
 
-# The application discovers the installed layout. Never shrink RAW to enable SD.
+# The application discovers the installed layout, which can be older than the one built here.
 include(${CMAKE_CURRENT_LIST_DIR}/store_profile.cmake)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

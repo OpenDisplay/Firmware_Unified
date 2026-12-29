@@ -6,7 +6,7 @@
 # ABSENT from a normal build. This turns them on. It costs flash and real serial time, so it
 # is a debug build, not a shipping one.
 set(OD_IDF_TARGET esp32s3)
-set(OD_PARTITION_CSV partitions/default_16MB.csv)
+set(OD_PARTITION_CSV partitions/default_16MB_stores.csv)
 set(OD_SDKCONFIG_FRAGMENTS
     sdkconfig.defaults.esp32s3
     boards/s3-n16r8.sdkconfig

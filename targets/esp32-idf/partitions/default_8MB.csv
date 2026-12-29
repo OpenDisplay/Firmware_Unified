@@ -1,6 +1,6 @@
 # ESP32-S3 8 MB, dual app slots. Equivalent to the Arduino core's default_8MB.csv, which the
 # PlatformIO build pulled from the platform package rather than the source repo -- so it is
-# authored here, same as default_16MB.csv.
+# authored here.
 #
 # 3.2 MB per slot. The S3 image measures ~1.26 MB (2026-07-26, board s3-n16r8), so this has
 # roughly 2.5x headroom and is not a gate the way the 4 MB parts are.

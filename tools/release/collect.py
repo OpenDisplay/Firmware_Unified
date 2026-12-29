@@ -176,8 +176,7 @@ def fragment_esp32(d: Path) -> dict:
         if not (d / merged).is_file():
             _fail(f"{board}: update manifest without {merged}")
 
-        # Only the 32 MiB layout ships odstore. The optional 16 MiB layout would shrink RAW
-        # under an existing release board name.
+        # The 16 and 32 MiB layouts have odstore, the smaller ones have no room for it.
         table_name = f"opendisplay-{board}-partition-table.bin"
         if not (d / table_name).is_file():
             _fail(f"{board}: missing partition table")
@@ -186,7 +185,7 @@ def fragment_esp32(d: Path) -> dict:
             image.seek(0x8000)
             if not table or image.read(len(table)) != table:
                 _fail(f"{board}: merged image and partition table disagree")
-        if (find_partition(table, "odstore") is not None) != board.startswith("s3-n32r8"):
+        if (find_partition(table, "odstore") is not None) != ("-n16" in board or "-n32" in board):
             _fail(f"{board}: unexpected odstore layout")
 
         install = {

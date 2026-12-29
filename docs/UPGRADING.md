@@ -73,13 +73,14 @@ already runs 3.x and keep its config, write the four update parts at their offse
 - **reTerminal E1002:** the preset now installs `s3-n16r8-extuart`. `s3-n16r8` has its USB
   console on GPIO19 and GPIO20, the pins of the temperature sensor, so an E1002 that runs it
   reports no temperature. It keeps getting that build in BLE updates until you choose
-  another one. The partition layout of the two builds is the same.
+  another one.
 - **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-extuart` too, with
   the same partition layout and the same update rules as the E1001.
-- **Other displays that run `s3-n32r8` or `s3-n32r8-extuart`:** the builds keep their names, but
-  a USB update or a fresh install now writes the layout with `odstore` too. The images in
-  internal flash are lost in a USB update; the settings, the key and the images on an SD card
-  stay. BLE updates keep the old layout and all images.
+- **All other displays with 16 or 32 MiB of flash** (`s3-n16r8`, `s3-n16r8-extuart`, `c3-n16`,
+  `s3-n32r8`, `s3-n32r8-extuart`): the builds keep their names, but a USB update or a fresh install
+  now writes a new layout. It has an `odstore` partition and more room for images. A USB update
+  loses the images in internal flash; the settings, the key and the images on an SD card stay.
+  BLE updates keep the old layout and all images.
 - **EE03:** the preset now reports Seeed `board_type` 18, because 8 is the reTerminal E1003.
   An EE03 configured earlier keeps reporting 8 until its config is written again. The
   firmware does not act on the value.

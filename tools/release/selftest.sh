@@ -139,11 +139,15 @@ cmp -s "${OUT}/simple_config_presets.json" "${HERE}/../../presets/generated/simp
   || fail "simple_config_presets.json in the release is not the committed one"
 
 # --- refusals ------------------------------------------------------------------------------
-mkdir "${WORK}/opt-in"
-mk_esp32 "${WORK}/opt-in" s3-n16r8 ESP32-S3 $((0xfee000))
-if "$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/opt-in" >/dev/null 2>&1; then
-  fail "optional 16 MiB odstore layout shipped under a standard board name"
-fi
+# odstore in a 4 MiB build, and a 16 MiB build without it.
+for bad in "c3-n4 $((0xfee000))" "s3-n16r8 $((0x3ee000))"; do
+  read -r board factory <<<"$bad"
+  mkdir "${WORK}/odstore-$board"
+  mk_esp32 "${WORK}/odstore-$board" "$board" ESP32-S3 "$factory"
+  if "$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/odstore-$board" >/dev/null 2>&1; then
+    fail "$board shipped with the wrong odstore layout"
+  fi
+done
 
 # A BG22 dev build: RTT linked (symbol in the ELF), or the "bg22-dev" build id in the image.
 for bad in elf-rtt gbl-devid; do

@@ -23,7 +23,7 @@ STUB
 # Force build.sh to use the fixture root for release output.
 printf '#!/bin/sh\nexit 1\n' > git
 chmod +x idf.py git
-for input in store_profile.cmake sdkconfig.store_coexistence; do
+for input in store_profile.cmake "boards/$board.sdkconfig"; do
     echo 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/default_32MB.csv"' > "build/$board/sdkconfig"
     touch -t 200001010000 "build/$board/sdkconfig"
     touch "$input"
