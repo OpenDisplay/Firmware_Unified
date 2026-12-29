@@ -317,7 +317,7 @@ bool od_sd_esp_card_present_now() { return latch_armed ? od_sd_esp_lease_latch_c
 bool od_sd_esp_lease_latch_arm()
 {
     if (lease_open) return od_sd_esp_lease_latch_current();
-    if (!guard_enabled || mounted != nullptr) return false;
+    if (!guard_enabled || mounted != nullptr || (!latch_unavailable && !inserted)) return false;
     lease_open = true;
     latch_edge = false;
     if (latch_unavailable) return true;

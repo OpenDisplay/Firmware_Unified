@@ -2995,6 +2995,57 @@ void ordered_card_error()
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
 }
 
+void ordered_draw_open()
+{
+    enum class Fault { Absent, Failed, Busy, Swap, Layout, Missing, Replaced, Unreadable, Edge };
+    for (auto fault : {Fault::Absent, Fault::Failed, Fault::Busy, Fault::Swap, Fault::Layout,
+                       Fault::Missing, Fault::Replaced, Fault::Unreadable, Fault::Edge}) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        const auto before = cached(socket_binding());
+        const auto proof = before.proof;
+        const unsigned arms = latch_arms;
+        switch (fault) {
+        case Fault::Absent: inserted = nullptr; break;
+        case Fault::Failed: card.usable = false; break;
+        case Fault::Busy: {
+            panel_warm = true;
+            od_store_inventory_snapshot_t snapshot = {};
+            assert(od_store_display_app_open(socket_binding(), proof, &snapshot) == OD_ERR_STORE_BUSY);
+            break;
+        }
+        case Fault::Swap: ++card.cid; break;
+        case Fault::Layout: ++card.serial; break;
+        case Fault::Missing: card.files.erase(OD_STORE_MARK_FILE); break;
+        case Fault::Replaced: {
+            auto &bytes = card.files.at(OD_STORE_MARK_FILE).data;
+            od_store_mark_t mark;
+            assert(od_store_mark_file(bytes.data(), bytes.size(), &mark));
+            ++mark.nonce;
+            od_store_mark_encode(&mark, bytes.data());
+            break;
+        }
+        case Fault::Unreadable: card.files.at(OD_STORE_MARK_FILE).fail_disk_read = true; break;
+        case Fault::Edge: on_mount = [] { assert(latch_armed); latch_edge = true; }; break;
+        }
+        displayServicePendingSlot();
+        on_mount = nullptr;
+        panel_warm = false;
+        assert(!draws && !displaySlotPending() && !owns_bus() && !lease_open);
+        const auto now = cached(socket_binding());
+        if (fault == Fault::Busy) {
+            assert(now.proof == proof && now.state == before.state && now.flags == before.flags);
+            assert(latch_arms == arms);
+        } else if (fault == Fault::Absent) assert(!now.proof && now.state == OD_STORE_STATE_ABSENT);
+        else if (fault == Fault::Failed) assert(!now.proof && now.state == OD_STORE_STATE_UNKNOWN);
+        else if (fault == Fault::Replaced) assert(now.proof != proof && now.state == OD_STORE_STATE_AVAILABLE);
+        else if (fault == Fault::Edge) assert(!now.proof);
+        else assert(now.proof && now.proof != proof && now.state == OD_STORE_STATE_READ_ONLY);
+        idle();
+    }
+}
+
 // A quick swap that no poll of the detect pin saw: the step that reaches the socket finds another
 // card and goes past it, and the next poll asks that one.
 void ordered_swap()
@@ -3548,6 +3599,7 @@ int main(int argc, char **argv)
     else if (test == "ordered_removal") ordered_removal();
     else if (test == "ordered_card_error") ordered_card_error();
     else if (test == "ordered_swap") ordered_swap();
+    else if (test == "ordered_draw_open") ordered_draw_open();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
     else if (test == "ordered_low_memory") ordered_low_memory();
     else if (test == "ordered_redraw_failure") ordered_redraw_failure();

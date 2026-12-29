@@ -704,13 +704,20 @@ static void draw(const od_store_display_request_t *request)
     od_store_inventory_snapshot_t snapshot = { 0 };
     bool prepared = false;
     bool drawn = false;
-    uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
-                    od_store_inventory_app_snapshot(binding, &snapshot);
-    if (error == 0u) {
-        error = check_store(&snapshot, image->proof);
-    }
-    if (error == 0u) {
-        error = od_store_inventory_app_open(binding, image->proof);
+    uint8_t error = OD_ERR_STORE_STALE;
+#if OD_STORE_JOIN_DRAW
+    if (binding != NULL && binding->kind == OD_STORE_KIND_SD) {
+        error = od_store_display_app_open(binding, image->proof, &snapshot);
+        if (error == 0u) {
+            error = check_store(&snapshot, image->proof);
+            if (error != 0u) error = close_store(error, image);
+        }
+    } else
+#endif
+    if (binding != NULL) {
+        error = od_store_inventory_app_snapshot(binding, &snapshot);
+        if (error == 0u) error = check_store(&snapshot, image->proof);
+        if (error == 0u) error = od_store_inventory_app_open(binding, image->proof);
     }
     if (error != 0u) {
         if (error == OD_ERR_STORE_STALE) {

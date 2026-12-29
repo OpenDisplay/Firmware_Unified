@@ -112,6 +112,12 @@ bool od_store_display_app_legacy_pending(void);
  * item awaiting service. Check applies replay policy and conflicts outside SLOT_DETAIL under
  * inventory read ownership, without touching the panel. Return zero or a wire error. */
 bool od_store_display_app_busy(void);
+#if OD_STORE_JOIN_DRAW
+/* A fresh snapshot and a read hold on the very same removable medium.
+ * Success transfers the hold to the caller. Failure leaves nothing open. */
+uint8_t od_store_display_app_open(const od_store_binding_t *binding, uint64_t proof,
+                                  od_store_inventory_snapshot_t *out);
+#endif
 uint8_t od_store_display_app_check(const od_store_display_identity_t *image);
 
 /* With ownership held, prepare verifies the complete payload against its stored checksums and
