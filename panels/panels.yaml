@@ -899,6 +899,63 @@ panels:
         - "@busy"
 
   # ---------------------------------------------------------------------------
+  # 7.5in 800x480 black/white/red on a UC8179 (HINK-E075A41). The steps of the nRF52811 preset
+  # 0xE007 (nrf52811/presets.yaml). CDI 31 sets DDX[0]: a 1 in the first plane is white. full is
+  # on glass (glass_reports.yaml).
+  - id: 0x0026
+    status: untested
+    name: EP75R_800x480
+    controller: UC8179
+    geometry: { width: 800, height: 480 }
+    colour:
+      scheme: BWR             # OD_COLOR_SCHEME_BWR = 1
+      plane_format: 1bpp_2_planes
+      code_map: [0, 1, 2, 3]  # plane 0 = bit 0, plane 1 = bit 1: black 0, white 1, red 3
+    busy:
+      usable: true
+      idle_level: 1
+      timeout_ms: 65535
+    lut:
+      supported: false
+    sleep_sequence:
+      - "02"                  # POF
+      - "@busy"
+      - "@delay 100"
+      - "07 A5"               # deep sleep
+      - "@delay 200"
+    modes:
+      - name: full
+        init: full
+        passes: 1
+        color_scheme: 1
+        # Stock colours, i1Pro type default (see 0x001E).
+        palette: { fleet: i1pro_fleet_20261117.json, unit: OD5BCEB3 }
+    init_sequences:
+      full:
+        - "00 0F"               # PSR: K/W/R, waveform from OTP
+        - "50 31 07"            # CDI
+        - "61 03 20 01 E0"      # TRES 800x480
+        - "04"                  # PON
+        - "@busy"
+        - "90 00 00 03 1F 00 00 01 DF 00"   # window: the whole panel
+        - "91"                  # partial in
+        - "90 00 00 03 1F 00 00 01 DF 00"
+        - "10"                  # black/white plane
+        - "@image"
+        - "90 00 00 03 1F 00 00 01 DF 00"
+        - "90 00 00 03 1F 00 00 01 DF 00"
+        - "91"
+        - "90 00 00 03 1F 00 00 01 DF 00"
+        - "13"                  # red plane
+        - "@image"
+        - "92"                  # partial out
+        - "90 00 00 03 1F 00 00 01 DF 00"
+        - "12"                  # DRF
+        - "@delay 100"
+        - "@busy"
+        - "@busy"
+
+  # ---------------------------------------------------------------------------
   # PROVISIONAL -- not glass-verified, not on the website, id not assigned by
   # ../opendisplay-protocol. The 2.0" 200x152 BWRY glass of the legacy firmware
   # Telink tags (legacy screen type 38, hw 0x6C), on a JD79661 like 0x001E.

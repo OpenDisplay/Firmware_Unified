@@ -302,3 +302,16 @@ reports:
       full: test picture clean on the photo; 4.8 to 6.7 s, differs from picture to
       picture. partial: a counter, eleven updates in a row, 0.85 to 0.87 s each; white stays
       clean, no traces, black deep. fast and gray4 not tried, nor newer lots, cold or heat.
+  - panel: "0x0026"
+    target_class: default
+    framed_sha256: c845086f548acb750a6c213a3394ebd6385360865b372a50ef10d30193fd861c
+    modes: [full]
+    board: Seeed EE04 (ESP32-S3)
+    firmware: 3.4.0 (72568c57)
+    date: 2026-12-28
+    reporter: bladyle
+    source: 7.5in black/white/red on more boards PR (this entry)
+    note: >-
+      HINK-E075A41 800x480 BWR on the 24-pin connector, USB power. ee04 + usb config with these
+      drive bytes (panel_ic_type 0xE007 in its 0x20), written from a Toolbox link; reported
+      working on Discord.

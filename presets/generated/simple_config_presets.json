@@ -4,9 +4,9 @@
  "schema_minor": 1,
  "generator": "presets/tools/gen_simple_config.py",
  "sources": {
-  "drive_presets_json_sha256": "a45eec4b00077e035cd92739329b0ccca11206113f307a22d25e80e7e2041d88",
+  "drive_presets_json_sha256": "45cd04bf7a2375d6881fda03ae3c3eddaa08ce598cd594d994228a9de91ce2df",
   "drive_presets_nrf52811_json_sha256": "c29702e85fa2cfbd9eb439e742fb0c8bcbd652586ca930c47c8c3c44d68d86d1",
-  "panels_yaml_sha256": "e53646b43f9aff744f9c19fb130406c31cb3f6e17a573ab767081e9a2138c9a3",
+  "panels_yaml_sha256": "26bf36207db3f2271eddbb23d4459224362bfb8b110f2e40a92a108585d0cfec",
   "structs_h_sha256": "2c09d6328214d53449a2035f6dc291b41beb2e9a13383183931b63778685f36f"
  },
  "targets": {
@@ -206,6 +206,7 @@
     "ep73-spectra-800x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -335,6 +336,7 @@
     "ep73-spectra-800x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -462,6 +464,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -589,6 +592,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -793,6 +797,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -999,6 +1004,7 @@
     "ep73-spectra-800x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -1419,6 +1425,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -1521,6 +1528,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -1608,6 +1616,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -1695,6 +1704,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -1782,6 +1792,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -2246,6 +2257,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -2416,6 +2428,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -2542,6 +2555,7 @@
     "ep73-spectra-800x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -2635,6 +2649,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -2880,6 +2895,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "panel_candidates": {
@@ -3029,6 +3045,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -3181,6 +3198,7 @@
     "ep73-spectra-800x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -3366,6 +3384,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -3637,6 +3656,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -3881,6 +3901,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -4361,6 +4382,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -4801,6 +4823,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -4903,6 +4926,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -4990,6 +5014,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -5077,6 +5102,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -5179,6 +5205,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -5476,6 +5503,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -5566,6 +5594,7 @@
     "ep583-648x480",
     "ep75-800x480",
     "ep75-bwry-800x480",
+    "ep75r-800x480",
     "solum-el029f5c4c-bwry-168x384"
    ],
    "largest_config": {
@@ -11948,6 +11977,108 @@
     }
    },
    "no_drive": {}
+  },
+  {
+   "id": "ep75r-800x480",
+   "index": 62,
+   "name": "7.5\" BWR UC8179 (800×480)",
+   "connector_pins": [
+    24
+   ],
+   "panel_ic_type_2x": 38,
+   "drive_ref": "0x0026",
+   "fields": {
+    "display": {
+     "pixel_width": 800,
+     "pixel_height": 480,
+     "active_width_mm": 163,
+     "active_height_mm": 98,
+     "partial_update_support": 0,
+     "color_scheme": 1,
+     "full_update_mC": 0
+    }
+   },
+   "drive": {
+    "bg22": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0026",
+     "panel_ic_type": 38,
+     "name": "EP75R_800x480",
+     "status": "untested",
+     "verified": "untested",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 1,
+       "verified": "untested"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101ffff000000010203011101020001000564000207a50005c8000000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000006d0002000f035031070561032001e0010400010a900000031f000001df0001910a900000031f000001df00011000030a900000031f000001df000a900000031f000001df0001910a900000031f000001df000113000301920a900000031f000001df00011200056400000100010000"
+      },
+      {
+       "id": 176,
+       "number": 176,
+       "body_hex": "0000080300001d09f20281ff01001027000000000300de1244178c0dca15ebffe4ff"
+      }
+     ],
+     "framed_hex": "00b11e00000101ffff000000010203011101020001000564000207a50005c800000000ae9200000066756c6c00000000000000000101000000ffffffffffffffff00000000000000006d0002000f035031070561032001e0010400010a900000031f000001df0001910a900000031f000001df00011000030a900000031f000001df000a900000031f000001df0001910a900000031f000001df000113000301920a900000031f000001df00011200056400000100010000b0b022000000080300001d09f20281ff01001027000000000300de1244178c0dca15ebffe4ff",
+     "drive_bytes": 222
+    },
+    "default": {
+     "source": "panels/generated/drive_presets.json",
+     "key": "0x0026",
+     "panel_ic_type": 38,
+     "name": "EP75R_800x480",
+     "status": "untested",
+     "verified": "glass",
+     "modes": [
+      {
+       "index": 0,
+       "name": "full",
+       "refresh": "full",
+       "passes": 1,
+       "color_scheme": 1,
+       "verified": "glass"
+      }
+     ],
+     "frame_layout": {},
+     "requires_escapes": [],
+     "packets": [
+      {
+       "id": 177,
+       "number": 0,
+       "body_hex": "000101ffff000000010203011101020001000564000207a50005c8000000"
+      },
+      {
+       "id": 174,
+       "number": 0,
+       "body_hex": "000066756c6c00000000000000000101000000ffffffffffffffff00000000000000006d0002000f035031070561032001e0010400010a900000031f000001df0001910a900000031f000001df00011000030a900000031f000001df000a900000031f000001df0001910a900000031f000001df000113000301920a900000031f000001df00011200056400000100010000"
+      },
+      {
+       "id": 176,
+       "number": 176,
+       "body_hex": "0000080300001d09f20281ff01001027000000000300de1244178c0dca15ebffe4ff"
+      }
+     ],
+     "framed_hex": "00b11e00000101ffff000000010203011101020001000564000207a50005c800000000ae9200000066756c6c00000000000000000101000000ffffffffffffffff00000000000000006d0002000f035031070561032001e0010400010a900000031f000001df0001910a900000031f000001df00011000030a900000031f000001df000a900000031f000001df0001910a900000031f000001df000113000301920a900000031f000001df00011200056400000100010000b0b022000000080300001d09f20281ff01001027000000000300de1244178c0dca15ebffe4ff",
+     "drive_bytes": 222
+    }
+   },
+   "no_drive": {}
   }
  ],
  "power": [
@@ -12279,5 +12410,5 @@
    "body_hex": "0100000000000000ffff00000000000000000000ffff0000000000000000"
   }
  ],
- "combinations": 1113
+ "combinations": 1144
 }
