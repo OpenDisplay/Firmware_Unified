@@ -104,6 +104,10 @@ unsigned card_inits, cmd0s, root_reads, clocks, detect_reads_before_clock, cmd0s
 int card_cs, panel_cs_level, panel_cs2_level, power_at_clock;
 int observed_power_pin;
 int expected_idle_r1;
+enum class PanelProbe { Off, Immediate, LateIdle, NonIdleThenSilent, Silent };
+PanelProbe panel_probe;
+constexpr uint32_t probe_start_ms = UINT32_MAX - 15u;
+unsigned first_attempt_end;
 bool fail_attach, fail_init, fail_sector_read, fail_mount, gpt, write_protected;
 bool silent_socket, timeout_after_answer, fail_init_probe, fail_mount_io;
 bool fail_sector_write;
@@ -226,6 +230,7 @@ void setup(const uint8_t (&wire)[32] = reterminal_sd)
     partition_probe_failure = FR_NO_FILESYSTEM;
     fat_type = FS_FAT32;
     sector_size = 512;
+    panel_probe = PanelProbe::Off;
     expected_idle_r1 = SD_SPI_R1_IDLE_STATE;
     fake_esp32_input_level = 0;
     config_save_calls = 0u;
@@ -1341,16 +1346,19 @@ void detect()
 void panel()
 {
     setup();
+    panel_probe = PanelProbe::Immediate;
     od_sd_esp_reload();
     const auto &socket = globalConfig.flash_configs[0];
     observed_power_pin = socket.power_pin;
     for (unsigned session = 1; session <= 2; ++session) {
         const unsigned start = fake_esp32_gpio_write_count;
+        const auto before = now_ms;
         CHECK(displayRailAcquire());
+        CHECK(now_ms - before == 30u);
         CHECK(cmd0s == 2 * session && card_inits == 0 && power_at_clock == 1);
         const unsigned power = first_gpio_write(start, socket.power_pin, true);
         CHECK(first_gpio_write(start, socket.cs_pin, true) < power);
-        CHECK(power + 1 < fake_esp32_gpio_write_count && fake_esp32_gpio_writes[power + 1].delay_ms == 300);
+        CHECK(power + 1 < fake_esp32_gpio_write_count && fake_esp32_gpio_writes[power + 1].delay_ms == 10);
         CHECK(fake_esp32_pin_level(socket.power_pin) == 1 && fake_esp32_pin_level(socket.cs_pin) == 1);
         if (session == 1) displayRailRelease(true);
         else epdSessionForceOff();
@@ -1362,7 +1370,7 @@ void panel()
     displayRailRelease(true);
     fake_esp32_input_level = 1;
     CHECK(displayRailAcquire());
-    CHECK(cmd0s == 6 && fake_esp32_pin_level(socket.power_pin) == 0);
+    CHECK(cmd0s == 8 && fake_esp32_pin_level(socket.power_pin) == 0);
     epdSessionForceOff();
 
     for (unsigned i = 0; i < 6; ++i) {
@@ -1567,24 +1575,41 @@ void panel_with_card()
         // asked again before the next one.
         silent_socket = true;
         CHECK(displayRailAcquire());
-        CHECK(cmd0s == 10 && socket_is(true));
+        CHECK(cmd0s == 12 && socket_is(true));
         displayRailRelease(true);
         silent_socket = false;
         CHECK(displayRailAcquire());
-        CHECK(cmd0s == 12 && socket_is(true));
+        CHECK(cmd0s == 14 && socket_is(true));
         displayRailRelease(true);
         CHECK(displayRailAcquire());
-        CHECK(cmd0s == 12 && socket_is(true));
+        CHECK(cmd0s == 14 && socket_is(true));
     }
 
-    // Without a detect pin, a socket that stays silent is an empty one.
-    setup();
-    auto &sd = globalConfig.flash_configs[0];
-    sd.card_detect_pin = OD_PIN_UNUSED;
-    silent_socket = true;
-    od_sd_esp_reload();
-    CHECK(displayRailAcquire());
-    CHECK(cmd0s == 2 && fake_esp32_pin_level(sd.power_pin) == 0);
+    const struct { PanelProbe probe; bool detect; } cases[] = {
+        {PanelProbe::LateIdle, true}, {PanelProbe::LateIdle, false},
+        {PanelProbe::NonIdleThenSilent, false}, {PanelProbe::Silent, false},
+    };
+    for (auto [probe, detect] : cases) {
+        setup();
+        auto &sd = globalConfig.flash_configs[0];
+        if (!detect) sd.card_detect_pin = OD_PIN_UNUSED;
+        globalConfig.power_option.screen_timeout_seconds = 30;
+        now_ms = probe_start_ms;
+        panel_probe = probe;
+        silent_socket = probe != PanelProbe::LateIdle;
+        od_sd_esp_reload();
+        CHECK(displayRailAcquire());
+        CHECK(cmd0s == 4 && now_ms - probe_start_ms == 320u);
+        const bool answered = probe != PanelProbe::Silent;
+        CHECK(fake_esp32_pin_level(sd.power_pin) == answered);
+        CHECK(fake_esp32_pin_level(sd.cs_pin) == answered);
+        if (detect) {
+            displayRailRelease(true);
+            CHECK(pwrmgmState == kWarm);
+            CHECK(displayRailAcquire());
+            CHECK(cmd0s == 4);
+        }
+    }
 }
 
 // The controller of an E1003 draws a fast picture over the one it remembers. A new card restarts
@@ -1933,6 +1958,11 @@ uint32_t od_hal_uptime_ms() { return now_ms; }
 void od_hal_delay_us(uint32_t) {}
 void od_hal_delay_ms(uint32_t ms)
 {
+    if (panel_probe != PanelProbe::Off) now_ms += ms;
+    if (panel_probe != PanelProbe::Off && ms > 20u) {
+        const auto &sd = globalConfig.flash_configs[0];
+        CHECK(fake_esp32_pin_level(sd.power_pin) == 1 && fake_esp32_pin_level(sd.cs_pin) == 1);
+    }
     if (fake_esp32_gpio_write_count < FAKE_ESP32_GPIO_WRITES_MAX) {
         fake_esp32_gpio_writes[fake_esp32_gpio_write_count++] = {-1, false, ms};
     }
@@ -2076,12 +2106,26 @@ esp_err_t sdspi_host_do_transaction(int handle, sdmmc_command_t *cmd)
         return ESP_OK;
     }
     CHECK(cmd->opcode == MMC_GO_IDLE_STATE);
+    if (cmd0s == 2 && panel_probe == PanelProbe::LateIdle) {
+        const auto &sd = globalConfig.flash_configs[0];
+        CHECK(now_ms - probe_start_ms == 300u);
+        CHECK(first_gpio_write(first_attempt_end, sd.power_pin, false) == fake_esp32_gpio_write_count);
+        CHECK(first_gpio_write(first_attempt_end, sd.cs_pin, false) == fake_esp32_gpio_write_count);
+    }
     ++cmd0s;
     clock_card(80, false);
     clock_card(48, true);
     clock_card(8, false);
     cmd->response[0] = expected_idle_r1;
     if ((cmd->flags & SCF_RSP_PRESENT) == 0u) return fail_init_probe ? ESP_FAIL : ESP_OK;
+    if (cmd0s == 2 && panel_probe == PanelProbe::LateIdle) {
+        first_attempt_end = fake_esp32_gpio_write_count;
+        return ESP_ERR_TIMEOUT;
+    }
+    if (cmd0s == 2 && panel_probe == PanelProbe::NonIdleThenSilent) {
+        cmd->response[0] = 0;
+        return ESP_OK;
+    }
     return silent_socket ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 esp_err_t sdmmc_card_init(const sdmmc_host_t *host, sdmmc_card_t *card)

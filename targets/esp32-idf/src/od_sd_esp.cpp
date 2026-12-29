@@ -636,16 +636,17 @@ void park_panel_cs()
     set_panel_cs(!native_switched);
 }
 
-bool open_bus(CardBus &bus, bool panel_probe = false)
+bool open_bus(CardBus &bus, uint32_t *panel_power_ms = nullptr)
 {
     bus.claimed = true;
     const auto &sd = *s_socket;
     lightSleepEnd();
     park_panel_cs();
-    if (panel_probe) od_hal_gpio_config_output(sd.cs_pin, true);
+    if (panel_power_ms) od_hal_gpio_config_output(sd.cs_pin, true);
     if (switched()) {
         od_hal_gpio_config_output(sd.power_pin, sd.power_active != 0u);
-        od_hal_delay_ms(panel_probe ? 300u : 10u);
+        if (panel_power_ms) *panel_power_ms = od_hal_uptime_ms();
+        od_hal_delay_ms(10u);
     }
     od_hal_gpio_config_output(sd.cs_pin, true);
 
@@ -1342,8 +1343,19 @@ bool od_sd_esp_prepare_panel()
         epdSessionForceOff();
         od_watchdog_app_service();
         bool silent = false;
-        const bool opened = open_bus(s_panel_bus, switched());
-        const bool ready = opened && enter_spi(s_panel_bus.device, silent);
+        uint32_t power_ms = 0;
+        const bool opened = open_bus(s_panel_bus, switched() ? &power_ms : nullptr);
+        bool ready = opened && enter_spi(s_panel_bus.device, silent);
+        // Most cards need only the mount delay. Give slow cards 300 ms from power-on.
+        if (opened && switched() && !ready) {
+            od_watchdog_app_service();
+            const uint32_t elapsed = od_hal_uptime_ms() - power_ms;
+            if (elapsed < 300u) od_hal_delay_ms(300u - elapsed);
+            od_watchdog_app_service();
+            bool retry_silent;
+            ready = enter_spi(s_panel_bus.device, retry_silent);
+            silent = silent && retry_silent;
+        }
         OD_SLIDE_IF(opened && silent && !wired(s_socket->card_detect_pin), inserted(false));
         if (ready) note_spi_ready();
         if (!ready) od_log_warn("SD: could not enter SPI mode before panel session");
