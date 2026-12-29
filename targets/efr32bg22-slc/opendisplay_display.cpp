@@ -496,6 +496,7 @@ static struct {
     uint16_t y;
     uint8_t plane, codes[4];
     bool initialized;
+    QRCode qr;
 } claim;
 #endif
 
@@ -589,11 +590,18 @@ static bool screen_write(const DisplayConfig *d, unsigned plane, uint8_t *row, u
   return od_epd_shim_write(row, pitch);
 }
 
+static bool screen_qr(QRCode *qr, const char *url)
+{
+  static uint8_t qr_buf[256];
+  const uint16_t size = qrcode_getBufferSize(6u);
+
+  return size != 0u && size <= sizeof(qr_buf) &&
+         qrcode_initText(qr, qr_buf, 6u, ECC_MEDIUM, url) == 0;
+}
+
 static bool render_screen(const struct DisplayConfig *dc, const char *const *lines, unsigned n,
                           unsigned big, const char *url, bool qr_first, bool warning = false)
 {
-  static uint8_t qr_buf[256];
-
   struct boot_layout L;
   QRCode qr;
   int qr_modules = 0;
@@ -601,9 +609,7 @@ static bool render_screen(const struct DisplayConfig *dc, const char *const *lin
   const uint16_t h = dc->pixel_height;
 
   if (url != nullptr) {
-    uint16_t qr_buf_size = qrcode_getBufferSize(6u);
-    if (qr_buf_size == 0u || qr_buf_size > sizeof(qr_buf) ||
-        qrcode_initText(&qr, qr_buf, 6u, ECC_MEDIUM, url) != 0) {
+    if (!screen_qr(&qr, url)) {
       return false;
     }
     qr_modules = (int)qr.size + 8;
@@ -634,14 +640,18 @@ static void fw_version(uint8_t *major, uint8_t *minor, uint8_t *patch)
   *patch = (uint8_t)opendisplay_ble_get_app_version_patch();
 }
 
-static bool render_boot_screen(const struct GlobalConfig *cfg)
-{
-  const struct DisplayConfig *dc;
-  uint32_t last3;
+/* What the boot screen says. Carries the key when it is shown: wipe it after use. */
+struct boot_text {
+  const char *lines[5];
   char url[OD_BOOT_URL_SIZE];
   char name_line[16];
   char fw_line[20];
   char k1[17], k2[17];
+};
+
+static bool boot_text_build(const struct GlobalConfig *cfg, struct boot_text *t)
+{
+  uint32_t last3;
   char key_hex[OD_BOOT_KEY_HEX_SIZE];
   uint8_t key[OD_BOOT_KEY_SIZE];
   enum od_boot_key_state key_state;
@@ -651,40 +661,48 @@ static bool render_boot_screen(const struct GlobalConfig *cfg)
   if (cfg == nullptr || cfg->display_count == 0u) {
     return false;
   }
-  dc = &cfg->displays[0];
   last3 = (uint32_t)(SYSTEM_GetUnique() & 0xFFFFFFu);
   /* SECURITY_V2 10.7: the same policy the other targets get through od_boot_screen_render();
-   * key[] is K_dev only when SHOWN (claimed + SHOW_KEY_ON_SCREEN) and zeros otherwise, so the
-   * two hex lines and the QR payload always agree. Wiped before anything can return. */
+   * key[] is K_dev only when SHOWN and zeros otherwise, so the two hex lines and the QR payload
+   * always agree. Wiped before anything can return. */
   key_state = od_boot_screen_key(key);
-  url_ok = od_boot_url_build(dc->legacy_tag_type, last3, key_state == OD_BOOT_KEY_SHOWN ? key : nullptr,
-                             cfg->manufacturer_data.manufacturer_id, url, sizeof(url));
+  url_ok = od_boot_url_build(cfg->displays[0].legacy_tag_type, last3,
+                             key_state == OD_BOOT_KEY_SHOWN ? key : nullptr,
+                             cfg->manufacturer_data.manufacturer_id, t->url, sizeof(t->url));
   od_boot_format_key_display(key_state, key, key_hex);
   memset(key, 0, sizeof key);
-  memcpy(k1, key_hex, 16u);
-  k1[16] = '\0';
-  memcpy(k2, key_hex + 16, 16u);
-  k2[16] = '\0';
+  memcpy(t->k1, key_hex, 16u);
+  t->k1[16] = '\0';
+  memcpy(t->k2, key_hex + 16, 16u);
+  t->k2[16] = '\0';
   memset(key_hex, 0, sizeof key_hex);
   if (!url_ok) {
     return false;
   }
-  name_line[0] = 'O';
-  name_line[1] = 'D';
-  *od_fmt_hex(&name_line[2], last3, 6u) = '\0';
+  t->name_line[0] = 'O';
+  t->name_line[1] = 'D';
+  *od_fmt_hex(&t->name_line[2], last3, 6u) = '\0';
   /* "FW:S M.m.p" plus the short build ID: at most OD_BOOT_FW_LINE_REDUCED_MAX characters. The
    * font draws the ID's a-f as A-F. */
   fw_version(&major, &minor, &patch);
-  od_boot_format_fw_line(false, 'S', major, minor, patch, od_boot_app_build_id(), fw_line,
-                         sizeof fw_line);
-  {
-    const char *lines[5] = { "OPENDISPLAY.ORG", name_line, fw_line, k1, k2 };
-    const bool ok = render_screen(dc, lines, 5u, BOOT_NO_BIG, url, false);
-    memset(k1, 0, sizeof k1);
-    memset(k2, 0, sizeof k2);
-    memset(url, 0, sizeof url);
-    return ok;
-  }
+  od_boot_format_fw_line(false, 'S', major, minor, patch, od_boot_app_build_id(), t->fw_line,
+                         sizeof t->fw_line);
+  t->lines[0] = "OPENDISPLAY.ORG";
+  t->lines[1] = t->name_line;
+  t->lines[2] = t->fw_line;
+  t->lines[3] = t->k1;
+  t->lines[4] = t->k2;
+  return true;
+}
+
+static bool render_boot_screen(const struct GlobalConfig *cfg)
+{
+  struct boot_text t;
+  const bool ok = boot_text_build(cfg, &t) &&
+                  render_screen(&cfg->displays[0], t.lines, 5u, BOOT_NO_BIG, t.url, false);
+
+  memset(&t, 0, sizeof t);
+  return ok;
 }
 
 /* --- CMD_SPI_RAW session ---------------------------------------------------------------------
@@ -1503,24 +1521,46 @@ unsigned od_claim_app_row(const DisplayConfig *d, enum od_bc_panel_job job,
     const uint16_t h = rot & 1 ? d->pixel_width : d->pixel_height;
     screen_rows rows;
     if (rot > 3 || w < 66 || h < 9 || y >= d->pixel_height ||
-        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999 ||
+        job < OD_BC_CLEAR || job > OD_BC_CODE || code > 999999 ||
         !screen_prepare(d, true, &rows)) return 0;
 
     char digits[] = "000 000";
-    const char *text = "OpenDisplay";
-    if (job == OD_BC_CODE) {
-        for (int i = 6; i >= 0; --i) {
-            if (i == 3) continue;
-            digits[i] = (char)('0' + code % 10);
-            code /= 10;
-        }
-        text = digits;
+    const char *text = digits;
+    for (int i = 6; i >= 0; --i) {
+        if (i == 3) continue;
+        digits[i] = (char)('0' + code % 10);
+        code /= 10;
     }
     struct boot_layout layout = {};
     const unsigned n = job == OD_BC_CLEAR ? 0 : 1;
     if (n && !boot_layout(w, h, &text, n, 0, 0, false, false, &layout, true)) return 0;
     screen_row(d, rows, y, plane, codes, layout, &text, n, nullptr, rot);
     return rows.pitch;
+}
+
+/* The claim ends with the boot screen. Its texts are built again for every row: RAM is short. */
+static unsigned claim_boot_row(const DisplayConfig *d, uint16_t y, uint8_t plane,
+                               const uint8_t codes[4])
+{
+    screen_rows rows;
+    struct boot_layout layout;
+    struct boot_text t;
+    const bool ok = screen_prepare(d, true, &rows) &&
+                    boot_text_build(opendisplay_get_global_config(), &t) &&
+                    boot_layout(d->pixel_width, d->pixel_height, t.lines, 5u, BOOT_NO_BIG,
+                                claim.qr.size + 8, false, false, &layout);
+    if (ok) screen_row(d, rows, y, plane, codes, layout, t.lines, 5u, &claim.qr, 0);
+    memset(&t, 0, sizeof t);
+    return ok ? rows.pitch : 0;
+}
+
+static bool claim_boot_qr(void)
+{
+    struct boot_text t;
+    const bool ok = boot_text_build(opendisplay_get_global_config(), &t) &&
+                    screen_qr(&claim.qr, t.url);
+    memset(&t, 0, sizeof t);
+    return ok;
 }
 
 static od_epd_t *claim_inspect(struct od_bc_snapshot *s, uint32_t *drain_ms)
@@ -1550,6 +1590,7 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
 {
     struct od_bc_snapshot s = {};
     if (claim.epd || job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return nullptr;
+    if (job >= OD_BC_RESTORE && !claim_boot_qr()) return nullptr;
     claim.epd = claim_inspect(&s, &claim.guard.drain_ms);
     if (!claim.epd) return nullptr;
     claim.display = display_cfg();
@@ -1582,7 +1623,9 @@ enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
 {
     if (pass || !epd || epd != claim.epd) return OD_CLAIM_IO_ERROR;
     const DisplayConfig *d = claim.display;
-    unsigned pitch = od_claim_app_row(d, claim.job, claim.code, claim.y, claim.plane, claim.codes);
+    unsigned pitch = claim.job >= OD_BC_RESTORE
+        ? claim_boot_row(d, claim.y, claim.plane, claim.codes)
+        : od_claim_app_row(d, claim.job, claim.code, claim.y, claim.plane, claim.codes);
     if (!pitch) return OD_CLAIM_IO_ERROR;
     uint8_t *row = s_boot_row;
     if (d->color_scheme == OD_COLOR_SCHEME_GRAY4) {

@@ -270,6 +270,10 @@ static bool at_rest(uint8_t body[S27_LEN], const struct SecurityConfig *prev)
     if (!od_sec2_k_v1(kv1)) {
         return false;
     }
+    /* Made for an unclaimed display, or stored by one: no owner cleared the bit (10.3). */
+    if (body[S27_ENABLED] == 0u && !any_nonzero(body + S27_KEY, 16u) && od_cfg_policy_shows_key(prev)) {
+        body[S27_FLAGS] |= OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
+    }
     if (prev != NULL && (prev->flags & OD_SECURITY_FLAG_RESET_PIN_ENABLED) != 0u &&
         (body[S27_FLAGS] & OD_SECURITY_FLAG_RESET_PIN_ENABLED) == 0u) {
         body[S27_FLAGS] = (uint8_t)((body[S27_FLAGS] & ~S27_PIN_BITS) | (prev->flags & S27_PIN_BITS));
@@ -348,15 +352,10 @@ uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
     s_admit_show_key_changed = false;
     if (st == OD_SEC2_CLAIMED) {
         const struct SecurityConfig *cur = od_sec2_app_security();
-        const uint8_t was = cur != NULL ? (uint8_t)(cur->flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) : 0u;
+        const uint8_t was = od_cfg_policy_shows_key(cur) ? OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN : 0u;
 
         if (!claim_fits(*len, &sc)) {
             return OD_ERR_CONFIG_WRITE_FAILED;
-        }
-        for (i = 0u; i < sc.n27; ++i) {
-            if ((uint8_t)(sc.p27[i][S27_FLAGS] & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != was) {
-                s_admit_show_key_changed = true;
-            }
         }
         for (i = 0u; i < sc.n27; ++i) {
             if (any_nonzero(sc.p27[i] + S27_KEY, 16u) && !od_sec2_key_is(sc.p27[i] + S27_KEY)) {
@@ -364,8 +363,11 @@ uint8_t od_cfg_policy_admit(uint8_t *blob, uint32_t *len, uint32_t cap)
             }
         }
         for (i = 0u; i < sc.n27; ++i) {
-            if (!at_rest(sc.p27[i], od_sec2_app_security())) {
+            if (!at_rest(sc.p27[i], cur)) {
                 return OD_ERR_CONFIG_WRITE_FAILED;
+            }
+            if ((uint8_t)(sc.p27[i][S27_FLAGS] & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != was) {
+                s_admit_show_key_changed = true;
             }
         }
         if (sc.n27 == 0u) {

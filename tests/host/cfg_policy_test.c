@@ -858,6 +858,35 @@ static void test_show_key(void)
     CHECK((got[3u + 2u + 19u] & SK) == 0u);
     CHECK(g_key_screen == 0u);
 
+    CASE("SHOW_KEY: a claim stores bit 1 as 1 and asks for no redraw");
+    for (unsigned i = 0u; i < 3u; ++i) {
+        reset_all();
+        if (i != 0u) {
+            n = frame_blob(pk, i == 1u ? pkt27(pk, 0u, NULL, 0u, 0xFFu, 0u) : pkt26(pk, 0u), b);
+            store_blob(b, n);
+        }
+        put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+        boot();
+        CHECK(od_sec2_state() == OD_SEC2_CLAIMED);
+        CHECK(od_cfg_policy_shows_key(g_parsed_present ? &g_parsed : NULL));
+        g_key_screen = 0u;
+        od_cfg_policy_rest_sync();
+        od_claim_app_config_changed();
+        CHECK(g_parsed_present && g_parsed.encryption_enabled == 1u && (g_parsed.flags & SK) != 0u);
+        CHECK(g_key_screen == 0u);
+    }
+
+    CASE("SHOW_KEY: a display claimed before keeps its key hidden");
+    reset_all();
+    n = frame_blob(pk, pkt27(pk, 1u, K1, 0u, 0xFFu, OD_SEC27_AT_REST_SEC2), b);
+    store_blob(b, n);
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+    boot();
+    CHECK(!od_cfg_policy_shows_key(&g_parsed));
+    od_cfg_policy_rest_sync();
+    od_claim_app_config_changed();
+    CHECK(g_parsed_present && (g_parsed.flags & SK) == 0u);
+
     CASE("SHOW_KEY: claimed, set -> stored as sent and one redraw; same again -> none; clear -> one");
     reset_all();
     n = frame_blob(pk, pkt27(pk, 1u, K1, 0u, 0xFFu, OD_SEC27_AT_REST_SEC2), b);
@@ -881,6 +910,17 @@ static void test_show_key(void)
     od_claim_app_config_changed();
     CHECK(g_key_screen == 1u);
     CHECK(g_parsed_present && (g_parsed.flags & SK) != 0u);
+    /* a 0x27 for an unclaimed display hides nothing; the owner's own does */
+    n = frame_blob(pk, pkt27(pk, 0u, NULL, 0u, 0xFFu, 0u), b);
+    CHECK(save(b, n) == OD_CFG_POLICY_OK);
+    od_claim_app_config_changed();
+    CHECK(g_key_screen == 1u);
+    CHECK(g_parsed_present && (g_parsed.flags & SK) != 0u);
+    n = frame_blob(pk, pkt27(pk, 1u, K1, 0u, 0xFFu, 0u), b);
+    CHECK(save(b, n) == OD_CFG_POLICY_OK);
+    od_claim_app_config_changed();
+    CHECK(g_key_screen == 2u);
+    CHECK(g_parsed_present && (g_parsed.flags & SK) == 0u);
     n = frame_blob(pk, pkt27(pk, 0u, NULL, 0u, 0xFFu, 0u), b);
     CHECK(save(b, n) == OD_CFG_POLICY_OK);
     od_claim_app_config_changed();

@@ -85,7 +85,7 @@ static void reset_fake(void)
   g_last_plane = -1;
   g_hash = 2166136261u;
   g_data_hash = 2166136261u;
-  g_key_state = OD_BOOT_KEY_HIDDEN;   /* claimed, SHOW_KEY_ON_SCREEN clear: the default */
+  g_key_state = OD_BOOT_KEY_HIDDEN;   /* claimed, SHOW_KEY_ON_SCREEN clear */
   g_key_calls = 0;
   g_current_plane = -1;
   g_bwr_primary_black = 1u;
@@ -330,15 +330,13 @@ int main(void)
   uint8_t row[600];
   const struct od_boot_bufs bufs = {row, sizeof row, NULL, 0};
   make_case(&cfg, 132, 90, OD_COLOR_SCHEME_MONO);
-  uint8_t white[17], digits[17];
+  uint8_t white[17];
   memset(white, 0xff, sizeof white);
   assert(od_boot_claim_row(&cfg, OD_BC_CLEAR, 0, 45, &bufs) == 17);
   assert(!memcmp(row, white, sizeof white));
   assert(od_boot_claim_row(&cfg, OD_BC_CODE, 123, 45, &bufs) == 17);
-  memcpy(digits, row, sizeof digits);
   assert(memcmp(row, white, sizeof white));
-  assert(od_boot_claim_row(&cfg, OD_BC_RESTORE, 123, 45, &bufs) == 17);
-  assert(memcmp(row, digits, sizeof digits) && memcmp(row, white, sizeof white));
+  assert(!od_boot_claim_row(&cfg, OD_BC_RESTORE, 0, 45, &bufs));   /* the boot screen instead */
   cfg.displays[0].color_scheme = OD_COLOR_SCHEME_GRAY16;
   cfg.displays[0].rotation = 1;
   assert(od_boot_claim_row(&cfg, OD_BC_CODE, 0, 45, &bufs) == 66);

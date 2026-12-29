@@ -882,7 +882,7 @@ written config must **match**:
 | Device | 0x27 in the written config | Result |
 |---|---|---|
 | CLAIMED | absent | accepted; the stored 0x27 at rest is inserted **immediately before the first packet whose type byte is greater than 0x27, or at the end if there is none** (A18.8) |
-| CLAIMED | key all-zero, or key == K_dev | accepted. The key is unchanged. `encryption_enabled` and `reserved[0]` in the blob are **ignored**. Stored at rest per § 10.2; reset pin per § 10.6 |
+| CLAIMED | key all-zero, or key == K_dev | accepted. The key is unchanged. `encryption_enabled` and `reserved[0]` in the blob are **ignored** (one exception: `flags` bit 1 below). Stored at rest per § 10.2; reset pin per § 10.6 |
 | CLAIMED | any other non-zero key | **NACK `[FF][41\|42][0x11]` `OD_ERR_CONFIG_KEY_MISMATCH`**, nothing stored |
 | UNCLAIMED | `encryption_enabled == 0` and key all-zero | accepted |
 | UNCLAIMED | `encryption_enabled != 0` or a non-zero key | **NACK `[FF][41\|42][0x10]` `OD_ERR_CONFIG_SECRET_NEEDS_CLAIM`**, nothing stored (§ 10.4) |
@@ -906,14 +906,19 @@ and gives it no effect. Clients write 0.
 
 | Device | A written bit 1 | Stored | Effect |
 |---|---|---|---|
-| CLAIMED (the write is sealed, so it comes from a session) | 0 or 1 | as sent | 1: the normal boot screen shows K_dev (§ 10.7) |
-| UNCLAIMED (open write before claim) | 1 | **0** | none: there is no key to show, and an open writer must not pre-arm a key display for the device's future owner |
-| a 0x27 that a claimed write omits (inserted at rest, above) | — | the stored value | unchanged |
+| CLAIMED (the write is sealed, so it comes from a session) | 0 or 1 | as sent | 1: the normal boot screen shows K_dev, 0: it does not (§ 10.7) |
+| CLAIMED, a 0x27 made for an unclaimed device (`encryption_enabled` 0 and key all-zero) | 0 | the value in force | unchanged: settings from before the claim must not hide a key that is shown |
+| UNCLAIMED (open write before claim) | 1 | **0** | none: there is no key to show |
+| a 0x27 that a claimed write omits (inserted at rest, above) | — | the value in force | unchanged |
 
 - The bit is part of 0x27 and is changed only by a config write. It is **not** sticky like the
   reset pin (§ 10.6): CONFIG_CLEAR on a claimed device keeps the stored 0x27, and with it the bit.
-- The default is 0. Factory-embedded configs must not set it (a set bit is stored as 0 on the
+- **A claim sets it.** The value in force on a claimed device is 1 until an owner has stored a 0x27
+  (none, or `encryption_enabled` 0, as the claim finds it), and the at-rest repair after the claim
+  stores that 1. Factory-embedded configs must not set the bit (a set bit is stored as 0 on the
   unclaimed device they configure).
+- A device that was claimed with the bit stored as 0 keeps it: its key stays hidden until the owner
+  sets the bit.
 - A 2.x device migrated with its v1 key (§ 10.5 b) keeps a stored bit 1 = 1 and goes on showing
   its key, now as K_dev (which equals the v1 key until the first rotation) — as on 2.x.
 - The read view returns the stored bit. The Nordic
@@ -1114,9 +1119,9 @@ The device can return key material through these authenticated operations.
 
 Enrollment derives the owner key independently at both ends.
 
-- **The panel shows the key only when the owner asked for it** (revision 5, decision E,
-  reversing revisions 3-4): 0x27 `flags` bit 1 SHOW_KEY_ON_SCREEN set **and** the security state
-  CLAIMED. Then, and only on the NORMAL boot screen, permanently while the bit is set:
+- **The panel of a claimed device shows the key until the owner switches that off**: 0x27 `flags`
+  bit 1 SHOW_KEY_ON_SCREEN set (a claim sets it, § 10.3) **and** the security state CLAIMED. Then,
+  and only on the NORMAL boot screen, permanently while the bit is set:
   - the key lines show K_dev exactly as 2.x did: on the zone layout `KEY1: <hex of bytes 0-7>`
     and `KEY2: <hex of bytes 8-15>` (upper-case hex); on the small layout two lines of 16 hex
     digits;
@@ -1129,14 +1134,17 @@ Enrollment derives the owner key independently at both ends.
   | State | bit 1 | Key lines (zone / small) | QR key bytes |
   |---|---|---|---|
   | UNCLAIMED (incl. LEGACY_SECRETS) | any (stored 0) | `KEY1: not set` `KEY2: not set` / two lines of 16 `-` | zero |
-  | CLAIMED | 0 (default) | `KEY1: hidden` `KEY2: hidden` / two lines of 16 `X` | zero |
-  | CLAIMED | 1 | `KEY1: <16 hex>` `KEY2: <16 hex>` / two lines of 16 hex digits | K_dev |
+  | CLAIMED | 1 (default) | `KEY1: <16 hex>` `KEY2: <16 hex>` / two lines of 16 hex digits | K_dev |
+  | CLAIMED | 0 | `KEY1: hidden` `KEY2: hidden` / two lines of 16 `X` | zero |
   | LOCKED | any | as CLAIMED with bit 1 = 0 (the key is unreadable) | zero |
 
   Every target renders the same lines: ESP32 and Nordic through `od_boot_screen_render()`, BG22
   (small layout only) through its own renderer; both ask `od_boot_screen_key()` for the decision.
   K_dev that cannot be read is rendered as `hidden`.
 
+- **A claim ends with the NORMAL boot screen**, in the refresh that takes the code off the panel, so
+  the QR carries the new key right after the claim. This refresh is drawn with CLEAR_ON_BOOT set as
+  well: the code must go. After a claim that failed, the same screen says `not set`.
 - **Never on the setup screen family.** SETUP, CODE and RESET never show a key (§ 7.8): they
   belong to unclaimed or resetting devices, and their "no attacker-writable text next to the
   code" property is unchanged.
@@ -1151,11 +1159,12 @@ Enrollment derives the owner key independently at both ends.
   beyond what the target already does after a config write.
 - **Cleared** by a factory reset (the config is erased) and by UNCLAIM's scrub (the device is
   unclaimed, so a later read shows the bit cleared, § 10.4 scrub step 1).
-- **Client follow-up (normative for every client that offers the option):** before enabling it,
-  warn *"Anyone who can see the display, or a photo of it, has the key: they can change the
-  display, update its firmware, and read your WiFi password and FindMy keys."* and require an
-  explicit confirmation; show the option as off by default; offer "rotate the key" after turning it
-  off (a photo taken meanwhile stays valid until a rotation). Threat model: § 1.4.
+- **Client follow-up (normative for every client that offers the option):** after a claim, say that
+  the display shows its key and how to switch that off. Before enabling it again, warn *"Anyone who
+  can see the display, or a photo of it, has the key: they can change the display, update its
+  firmware, and read your WiFi password and FindMy keys."* and require an explicit confirmation;
+  offer "rotate the key" after turning it off (a photo taken meanwhile stays valid until a
+  rotation). Threat model: § 1.4.
 - Clients MAY show a key to their own user so it can be moved to a second client (HA options flow
   "Show key", `opendisplay key export`). That is client UX and the user's responsibility.
 

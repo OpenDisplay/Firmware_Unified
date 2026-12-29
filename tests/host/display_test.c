@@ -141,11 +141,18 @@ struct op {
 static struct op g_ops[MAX_OPS];
 static unsigned g_nops;
 static bool g_ops_overflow;
+static uint32_t g_hash;    /* FNV-1a over every command and data byte */
 static uint32_t g_now;
 static uint8_t g_cs;
 
 static void rec(int kind, uint8_t a, const uint8_t *d, size_t n)
 {
+    if (kind == OP_CMD) {
+        g_hash = (g_hash ^ a) * 16777619u;
+    }
+    for (size_t i = 0u; kind == OP_DATA && i < n; ++i) {
+        g_hash = (g_hash ^ d[i]) * 16777619u;
+    }
     /* Consecutive data writes under one command are one op: the stream chunks however it likes. */
     if (kind == OP_DATA && g_nops > 0u && g_ops[g_nops - 1u].kind == OP_DATA) {
         g_ops[g_nops - 1u].n += (uint32_t)n;
@@ -207,6 +214,7 @@ static void ops_reset(void)
 {
     g_nops = 0u;
     g_ops_overflow = false;
+    g_hash = 2166136261u;
     g_cs = 0u;
     g_temp_reads = 0u;
 }
@@ -826,6 +834,19 @@ static void boot_case(uint16_t w, uint16_t h, uint8_t scheme, const uint8_t *seq
         CHECK(data_after(cmd1, 0, NULL) == (long)g.part_bytes[1]);
     }
     CHECK(!g_ops_overflow);
+
+    /* A claim ends with the same picture. */
+    const uint32_t boot = g_hash;
+    bool ok = false, done = false;
+    uint64_t at = 0u;
+    ops_reset();
+    CHECK(od_claim_app_panel_start(1u, OD_BC_RESTORE, 0u, g_now + 60000u));
+    for (unsigned i = 0u; i < 1000u && !done; ++i) {
+        ++g_now;
+        done = od_claim_app_panel_poll(1u, OD_BC_RESTORE, &ok, &at);
+    }
+    CHECK(done && ok && g_hash == boot);
+    CHECK(od_claim_app_panel_drain(1u, OD_BC_RESTORE, false));
 }
 
 static void test_fast_tail_temperature(void)
@@ -946,7 +967,7 @@ static void test_boot_screens(void)
 
 bool od_epd_async_release_cs(void) { return true; }
 static bool locked;
-static uint8_t claim_row[128];
+static uint8_t claim_row[680], claim_qr[256];
 
 uint64_t od_claim_app_now_ms(void) { return g_now; }
 void od_claim_app_screen_lock(bool on) { CHECK(locked != on); locked = on; }
@@ -955,8 +976,7 @@ const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *bus
 {
     *busy = locked;
     *native = false;
-    bufs->row = claim_row;
-    bufs->row_len = sizeof claim_row;
+    *bufs = (struct od_boot_bufs){ claim_row, sizeof claim_row, claim_qr, sizeof claim_qr };
     return &g_cfg;
 }
 

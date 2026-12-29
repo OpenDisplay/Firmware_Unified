@@ -58,6 +58,10 @@ already runs 3.x and keep its config, write the four update parts at their offse
   a link with an MTU of at least 89. The display refuses a host that splits them. Update
   that host, or use a link with a larger MTU. Do not reset or reclaim the display to get
   around this. Check that you can log in with the saved key before you update a display.
+- **A display shows its key once you have claimed it.** The start screen has the key as text and
+  in its QR code, so anyone who can see the display, or a photo of it, has it. To hide it,
+  switch `show_key_on_screen` off in the display's settings. A display that is already claimed
+  stays as it is.
 - **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range
   of an unclaimed display, or on its network, can replace or erase its stored images.
   Claim the display to stop that.

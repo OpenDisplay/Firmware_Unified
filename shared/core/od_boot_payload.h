@@ -21,8 +21,8 @@ bool od_boot_key_is_zero(const uint8_t key[OD_BOOT_KEY_SIZE]);
 /* What the NORMAL boot screen says about the key, as one decision (SECURITY_V2 10.7). Every
  * renderer asks this rather than re-deriving it: the panel layouts differ, the policy does not.
  *   unclaimed                                  -> NOT_SET   ("not set", "----", QR key zero)
- *   claimed, SHOW_KEY_ON_SCREEN clear (default) -> HIDDEN    ("hidden", "XXXX", QR key zero)
- *   claimed, SHOW_KEY_ON_SCREEN set            -> SHOWN     (K_dev as hex, and in the QR)
+ *   claimed (default)                          -> SHOWN     (K_dev as hex, and in the QR)
+ *   claimed, hidden by its owner               -> HIDDEN    ("hidden", "XXXX", QR key zero)
  *   LOCKED                                     -> HIDDEN    (the key is unreadable)
  * The setup screen family never asks: it shows no key at all. */
 enum od_boot_key_state {
@@ -31,8 +31,8 @@ enum od_boot_key_state {
     OD_BOOT_KEY_SHOWN
 };
 
-/* The pure policy above; `sec_flags` is 0x27 SecurityConfig.flags. */
-enum od_boot_key_state od_boot_key_policy(bool claimed, bool locked, uint8_t sec_flags);
+/* The pure policy above; `shows_key` is od_cfg_policy_shows_key(). */
+enum od_boot_key_state od_boot_key_policy(bool claimed, bool locked, bool shows_key);
 
 /* The live answer for the renderers (od_boot_key.c, APP_SESSION tier): the policy over the
  * security state and the parsed 0x27, and K_dev into key[] when SHOWN (zeros otherwise). A

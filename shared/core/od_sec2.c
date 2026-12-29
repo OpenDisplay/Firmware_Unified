@@ -10,13 +10,13 @@
 #include "od_sec2.h"
 #if OD_CAP_BLE_CLAIM
 #include "od_ble_claim_runtime.h"
-#include "od_cfg_policy.h"
 #endif
 #if !OD_CAP_BLE_CLAIM_V2
 #define od_bc_candidate() NULL
 #endif
 #include "od_slideshow_sources.h"
 
+#include "od_cfg_policy.h"
 #include "od_hal_secret.h"
 #include "od_nonce_window.h"
 #include "od_reply.h"
@@ -536,9 +536,7 @@ void od_sec2_owner_repair(void)
 /* 10.7: a panel showing the key must not go on showing the dead one. */
 static void redraw_rotated_key(void)
 {
-    const struct SecurityConfig *sc = od_sec2_app_security();
-    if (sc != NULL && (sc->flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != 0u)
-        od_sec2_app_key_screen_changed();
+    if (od_cfg_policy_shows_key(od_sec2_app_security())) od_sec2_app_key_screen_changed();
 }
 
 #if OD_STORE_SLIDESHOW

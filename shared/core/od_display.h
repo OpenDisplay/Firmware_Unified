@@ -93,10 +93,15 @@ od_display_rc_t od_display_boot(const struct od_config *cfg,
                                 const struct od_boot_bufs *bufs);
 
 /* A setup-family screen (SECURITY_V2 7.8; kind SETUP / CODE / RESET) through the same mode-0 pass,
- * rendered by od_boot_screen_render_setup(). Same return codes as od_display_boot(). Blocks for
- * the refresh. */
+ * rendered by od_boot_screen_render_setup(). NORMAL is od_display_boot(). Same return codes as
+ * od_display_boot(). Blocks for the refresh. */
 od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_setup_screen kind,
                                         uint32_t code, const struct od_boot_bufs *bufs);
+
+/* The boot screen's rows, all planes in order, for a pass the caller runs itself; nonzero from
+ * `write` ends it. No panel, power or refresh is touched. false while a session is open. */
+bool od_display_boot_rows(const struct od_config *cfg, const struct od_boot_bufs *bufs,
+                          int (*write)(const uint8_t *row, uint16_t len));
 
 /* 1 (default): od_display.c implements the panel half of od_boot_app.h itself. 0: it is exported
  * under the names below instead, for a target whose od_boot_app_* also feeds a panel od_display

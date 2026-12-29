@@ -57,7 +57,7 @@ bool od_claim_app_panel_poll(uint64_t generation, enum od_bc_panel_job job,
 {
     if (!matches(generation, job) || panel.retired) return false;
     const enum od_setup_screen kind = job == OD_BC_CODE ? OD_SETUP_SCREEN_CODE :
-                                                          OD_SETUP_SCREEN_NAME;
+                                                          OD_SETUP_SCREEN_NORMAL;
     *ok = od_claim_app_now_ms() < panel.deadline && od_claim_app_draw(kind, panel.code);
     *completed = od_claim_app_now_ms();
     *ok = *ok && *completed < panel.deadline;

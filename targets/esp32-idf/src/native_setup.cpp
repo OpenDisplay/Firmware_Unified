@@ -33,6 +33,7 @@ static bool retired;
 static bool render()
 {
     if (!job) return od_boot_screen_render_setup(&globalConfig, screen, screen_code, bootScreenBufs());
+    if (job >= OD_BC_RESTORE) return writeBootScreenWithQr();
     const auto *bufs = bootScreenBufs();
     for (uint16_t y = 0; y < globalConfig.displays[0].pixel_height; ++y) {
         if (native_setup_stopped()) return false;
@@ -140,7 +141,9 @@ bool od_claim_app_panel_start(uint64_t gen, od_bc_panel_job next, uint32_t code,
     job = next;
     generation = gen;
     retired = false;
+    bootScreenHoldReadings(job >= OD_BC_RESTORE);
     if (launch(OD_SETUP_SCREEN_CODE, code, (int64_t)until * 1000)) return true;
+    bootScreenHoldReadings(false);
     job = OD_BC_IDLE;
     epdSessionForceOff();
     touchResumeAfterEpdRefresh();
@@ -176,6 +179,7 @@ bool od_claim_app_panel_drain(uint64_t gen, od_bc_panel_job current, bool cancel
     }
     epdSessionForceOff();
     touchResumeAfterEpdRefresh();
+    bootScreenHoldReadings(false);
     job = OD_BC_IDLE;
     return true;
 }

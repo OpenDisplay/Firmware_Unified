@@ -311,6 +311,18 @@ unsigned od_boot_claim_row(const od_config *, od_bc_panel_job job, uint32_t code
     return 120;
 }
 
+static bool readings_held;
+static unsigned boot_screens;
+void bootScreenHoldReadings(bool hold) { readings_held = hold; }
+bool writeBootScreenWithQr()
+{
+    CHECK(readings_held);
+    ++boot_screens;
+    for (unsigned y = 0; y < globalConfig.displays[0].pixel_height; ++y)
+        native_boot_write_row(y, g_data, globalConfig.displays[0].pixel_width / 8);
+    return true;
+}
+
 static void test_claim_jobs()
 {
     config(OD_CTRL_PARALLEL_M5PAPERS3, 960, 540, false);
@@ -343,7 +355,18 @@ static void test_claim_jobs()
     CHECK(!od_claim_app_panel_start(10, OD_BC_RESTORE, 0, until));
     CHECK(rail && suspended && !g_data[0]);
     CHECK(od_claim_app_panel_drain(10, OD_BC_CODE, false));
-    CHECK(!rail && !suspended);
+    CHECK(!rail && !suspended && !readings_held && !boot_screens);
+
+    /* The claim ends with the boot screen. The loop reads the sensors for the task. */
+    fail_create = true;
+    CHECK(!od_claim_app_panel_start(11, OD_BC_RESTORE, 0, until));
+    CHECK(!rail && !readings_held);
+    fail_create = false;
+    CHECK(od_claim_app_panel_start(11, OD_BC_RESTORE, 0, until) && readings_held);
+    worker(nullptr);
+    CHECK(od_claim_app_panel_poll(11, OD_BC_RESTORE, &ok, &at) && ok && boot_screens == 1);
+    CHECK(od_claim_app_panel_drain(11, OD_BC_RESTORE, false));
+    CHECK(!rail && !readings_held);
     sleep_panel();
 }
 
