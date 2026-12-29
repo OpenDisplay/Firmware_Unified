@@ -29,6 +29,10 @@ bool opendisplay_ble_claim_reserved(void);
 /* Stop or resume connectable OpenDisplay advertising (the finding-network sets are untouched).
  * Used around work that blocks the superloop, so no peer can open a link the host cannot serve. */
 void opendisplay_ble_set_connectable(bool connectable);
+/* Whether the boot screen has yet to be drawn, for a start after a brown-out. */
+void opendisplay_ble_boot_screen_due(bool due);
+/* A drawing begins. While the boot screen is due, a start after a brown-out has only a few tries. */
+void opendisplay_ble_boot_screen_try(void);
 void opendisplay_ble_schedule_dfu(void);
 /* A write to the OpenDisplay characteristic was dispatched: the running image serves GATT. */
 void opendisplay_ble_health_served(void);

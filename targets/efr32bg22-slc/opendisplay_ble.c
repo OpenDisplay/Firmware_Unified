@@ -168,6 +168,10 @@ static uint8_t fw_patch_from_build_version(void)
 #define OD_ADV_INTERVAL_BOOST_MIN    32u
 #define OD_ADV_INTERVAL_BOOST_MAX    48u
 #define OD_ADV_BROWNOUT_WAIT_MS       100u
+#define OD_BOOT_DRAWS_MAX             3u
+/* BURAM keeps a register over a brown-out. 28-31 belong to od_claim_app_silabs.c. */
+#define OD_BOOT_DRAWS_REG             (BURAM->RET[27].REG)
+#define OD_BOOT_DRAWS_MAGIC           0x0D5B0000u
 #define OD_ADV_BOOST_MS              3000u
 #define OD_MSD_UPDATE_INTERVAL_MS  30000u
 #define BUTTON_ID_MASK             0x07u
@@ -2070,6 +2074,30 @@ static sl_status_t build_and_apply_adv(uint8_t adv_set, const char *name, bool q
   return sc;
 }
 
+void opendisplay_ble_boot_screen_due(bool due)
+{
+  CMU_ClockEnable(cmuClock_BURAM, true);
+  OD_BOOT_DRAWS_REG = OD_BOOT_DRAWS_MAGIC | (due ? 0u : OD_BOOT_DRAWS_MAX);
+}
+
+/* Whether this start may draw: the boot screen and the picture of a BOOT action. A start after a
+ * brown-out may only while the boot screen is still due, because the contact of a new battery
+ * bounces. A weak battery cannot carry the refresh and restarts the tag in the middle of it, before
+ * it advertises: after OD_BOOT_DRAWS_MAX drawings, or if the register is lost, the panel keeps what
+ * it shows. */
+static bool od_boot_may_draw(void)
+{
+  CMU_ClockEnable(cmuClock_BURAM, true);
+  return (OD_BOOT_DRAWS_REG ^ OD_BOOT_DRAWS_MAGIC) < OD_BOOT_DRAWS_MAX;
+}
+
+void opendisplay_ble_boot_screen_try(void)
+{
+  if (od_boot_may_draw()) {
+    ++OD_BOOT_DRAWS_REG;
+  }
+}
+
 static void adv_wait_timer_expired(sl_sleeptimer_timer_handle_t *handle, void *data)
 {
   (void)handle;
@@ -2155,6 +2183,10 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   opendisplay_pipe_set_tx_report_available(true);
 
   bool config_loaded = loadGlobalConfig(&s_od_global_config);
+  /* Set where the reset cause is read first: the contact can break again at any time after that. */
+  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) == 0u) {
+    opendisplay_ble_boot_screen_due(true);
+  }
   /* SECURITY_V2 7.1 / 10.1, FACTORY_RESET.md 3.1: reset pin, boot history, a pending or
    * triggered factory reset, the boot decision and claim-mode entry, before advertising. */
   {
@@ -2208,9 +2240,9 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   od_flash_store_mount(&s_od_global_config);
 
   od_action_reload(od_hal_uptime_ms());
-  /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). A BOOT action can
-   * draw, so a brown-out leaves it out like the boot screen below. */
-  if (!od_claim_mode_active() && (od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) == 0u) {
+  const bool may_draw = od_boot_may_draw();
+  /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */
+  if (!od_claim_mode_active() && may_draw) {
     od_action_trigger(OD_TRIG_BOOT, 0u);
   }
 
@@ -2243,10 +2275,8 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   opendisplay_display_park_pins();
   opendisplay_led_init();
   /* Claim mode draws its own screen; a boot that may be one step of a power-cycle pattern
-   * waits until the pattern can no longer continue, so the pattern costs no refresh. After a
-   * brown-out the panel keeps what it shows: a refresh that the battery cannot carry would
-   * restart the tag before it advertises, again and again. */
-  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) != 0u) {
+   * waits until the pattern can no longer continue, so the pattern costs no refresh. */
+  if (!may_draw) {
     opendisplay_display_boot_skip();
   } else if (od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = !od_claim_mode_active();

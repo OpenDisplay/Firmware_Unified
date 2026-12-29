@@ -161,6 +161,7 @@ static bool display_power_switch(bool on)
 
 static void display_power_set(bool on)
 {
+  if (on) opendisplay_ble_boot_screen_try();
   if (display_power_switch(on)) od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
 }
 
@@ -1034,6 +1035,12 @@ static bool boot_pass(const struct DisplayConfig *d, enum od_setup_screen kind, 
   return ok;
 }
 
+static void boot_screen_set(bool applied)
+{
+  s_boot_applied = applied;
+  opendisplay_ble_boot_screen_due(!applied);
+}
+
 extern "C" void opendisplay_display_boot_apply(void)
 {
   const struct DisplayConfig *d = display_cfg();
@@ -1044,7 +1051,7 @@ extern "C" void opendisplay_display_boot_apply(void)
   /* Latch only once the panel has really been driven, so a later config write cannot redraw
    * the boot screen over a user's image. */
   if (boot_pass(d, OD_SETUP_SCREEN_NORMAL, 0u)) {
-    s_boot_applied = true;
+    boot_screen_set(true);
   }
 }
 
@@ -1087,7 +1094,7 @@ extern "C" bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
   if (!ok) {
     return false;
   }
-  s_boot_applied = true;
+  boot_screen_set(true);
   return true;
 }
 
@@ -1106,7 +1113,7 @@ extern "C" void od_sec2_app_key_screen_changed(void)
   if (od_claim_mode_active()) {
     return;
   }
-  s_boot_applied = false;
+  boot_screen_set(false);
   s_key_redraw = true;
   od_panel_defer_request(&s_boot_defer);
 }
@@ -1115,7 +1122,7 @@ extern "C" void od_sec2_app_key_screen_changed(void)
 static void boot_screen_replaced(void)
 {
   if (!s_key_redraw) {
-    s_boot_applied = true;
+    boot_screen_set(true);
   }
 }
 
@@ -1552,7 +1559,7 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
     claim.code = code;
     if (job == OD_BC_CODE) {
         // The code must leave the panel: the boot screen is due until OD_BC_RESTORE is drawn.
-        s_boot_applied = false;
+        boot_screen_set(false);
         od_panel_defer_request(&s_boot_defer);
     }
     displayed_etag_forget();
@@ -1601,7 +1608,7 @@ bool od_claim_epd_retired(bool aborting, uint64_t deadline, bool *ok, uint64_t *
     memset(s_boot_row, 0, sizeof s_boot_row);
     if (*ok && s_boot_defer.pending && !s_key_redraw &&
         (claim.job == OD_BC_RESTORE || claim.job == OD_BC_RESTORE_RETRY)) {
-        s_boot_applied = true;
+        boot_screen_set(true);
         s_boot_defer.pending = false;
         if (od_panel_defer_done(&s_boot_defer)) opendisplay_ble_set_connectable(true);
     }

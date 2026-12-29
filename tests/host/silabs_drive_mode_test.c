@@ -51,6 +51,9 @@ uint16_t opendisplay_ble_get_app_version(void) { return 0x0300u; }
 uint8_t opendisplay_ble_get_app_version_patch(void) { return 0u; }
 const char *od_boot_app_build_id(void) { return ""; }
 void opendisplay_ble_set_connectable(bool connectable) { (void)connectable; }
+static bool screen_due;     /* what a start after a brown-out goes by */
+void opendisplay_ble_boot_screen_due(bool due) { screen_due = due; }
+void opendisplay_ble_boot_screen_try(void) {}
 uint8_t opendisplay_pipe_connection(void) { return 0u; }
 uint32_t od_sec2_app_now_ms(void) { return fx_bus_now(); }
 uint8_t od_sec2_app_dflags(void) { return 0u; }
@@ -601,8 +604,10 @@ static void test_claim_screen(void)
     claim_draw(1, OD_BC_CLEAR, false);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x9be58bd8);
     claim_draw(2, OD_BC_CODE, true);
+    CHECK(screen_due);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x268a619a);
     claim_draw(3, OD_BC_RESTORE, false);
+    CHECK(!screen_due);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0xc836f2e1);
 
     CASE("Gray4 maps black to 10 and white to 01, low plane first");
