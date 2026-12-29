@@ -339,7 +339,7 @@ bool remove_file(uint8_t index, RemoveMode mode = RemoveMode::Explicit)
     return !automatic || !od_sd_esp_io_failed();
 }
 
-bool scan_slots(bool erase)
+bool scan_slots(bool erase, uint8_t *names = s_candidates)
 {
     if (!current_card()) return false;
     const Path root;
@@ -355,7 +355,7 @@ bool scan_slots(bool erase)
         if (index < 0) continue;
         if (!erase) {
             // Names give the candidates. A pick still checks the file header.
-            if (index < s_info.slot_count) candidate(static_cast<uint8_t>(index), true);
+            if (index < s_info.slot_count) names[index >> 3] |= 1u << (index & 7);
             continue;
         }
         const Path path(static_cast<uint8_t>(index));
@@ -821,6 +821,15 @@ bool od_cardstore_medium_current()
     if (s_drive == nullptr || s_file_close_failed) return false;
     return guarded() ? current_card() : od_sd_esp_mounted_present();
 }
+
+#if OD_STORE_SHUFFLE_LIST
+bool od_cardstore_medium_list(od_mut_span_t mask)
+{
+    if (mask.n == 0u) return !od_sd_esp_io_failed() || od_sd_esp_recheck_mark_read();
+    return mask.n >= OD_SHUFFLE_BYTES(s_info.slot_count) && scan_slots(false, mask.p) &&
+           !od_sd_esp_io_failed();
+}
+#endif
 
 bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out)
 {

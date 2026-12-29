@@ -3028,7 +3028,7 @@ add_test(NAME esp32_nvs_store COMMAND od_esp32_nvs_store_test)
 # Ordered navigation across the partition and the card, as the coexistence build plays it.
 add_library(od_shared_esp_ordered STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
 target_include_directories(od_shared_esp_ordered PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_shared_esp_ordered PUBLIC
+target_compile_definitions(od_shared_esp_ordered PUBLIC OD_STORE_SHUFFLE_LIST=1
     OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
@@ -3041,7 +3041,8 @@ target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
 target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
-foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error ordered_swap
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_pick ordered_glass ordered_bad_run ordered_list_failure
+                           ordered_removal ordered_card_error ordered_swap
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
                            ordered_legacy ordered_unreadable_picture ordered_low_memory
                            qualified_display qualified_display_swap qualified_draw_removal

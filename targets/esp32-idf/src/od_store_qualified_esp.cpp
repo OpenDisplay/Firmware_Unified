@@ -656,6 +656,14 @@ extern "C" uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding
 #endif
 
 #if OD_STORE_ORDERED_NAV
+#if OD_STORE_SHUFFLE_LIST
+extern "C" bool od_slideshow_app_list(od_mut_span_t mask)
+{
+    return s_hold == Hold::Read && s_held == kCard && held_current() &&
+           od_cardstore_medium_list(mask) && held_current();
+}
+#endif
+
 extern "C" uint64_t od_slideshow_app_incarnation(const od_store_binding_t *binding, uint64_t proof)
 {
     const size_t location = location_of(binding);

@@ -102,6 +102,11 @@ bool od_slideshow_restore_qualified(const od_slideshow_retained_t *record);
 /* Called under read ownership of a freshly proven medium and layout. Return the
  * durable nonce from the matching adoption record, or zero for unproven evidence. */
 uint64_t od_slideshow_app_incarnation(const od_store_binding_t *binding, uint64_t proof);
+#if OD_STORE_SHUFFLE_LIST
+/* Under a read hold, set bits for named slots in a zeroed mask. An empty span
+ * only rechecks the hold after a failed read. */
+bool od_slideshow_app_list(od_mut_span_t mask);
+#endif
 #endif
 /* Call with false at the start of any refresh. Call with true only after all
  * passes of a stored frame have succeeded, with the digest of that frame. */

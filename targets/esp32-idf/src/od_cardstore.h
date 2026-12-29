@@ -66,6 +66,9 @@ bool od_cardstore_medium_current();
 bool od_cardstore_medium_handoff();
 /* Current, and after a handoff the socket still reports a card now. Touches no bus. */
 bool od_cardstore_medium_continuous();
+#if OD_STORE_SHUFFLE_LIST
+bool od_cardstore_medium_list(od_mut_span_t mask);
+#endif
 /* Slot metadata of the held card. After a handoff the card is mounted again, proven to be the
  * held one, read and handed back to the panel. */
 bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out);
