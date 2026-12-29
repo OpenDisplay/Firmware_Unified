@@ -2083,17 +2083,19 @@ void opendisplay_ble_boot_screen_due(bool due)
 /* Whether this start may draw: the boot screen and the picture of a BOOT action. A start after a
  * brown-out may only while the boot screen is still due, because the contact of a new battery
  * bounces. A weak battery cannot carry the refresh and restarts the tag in the middle of it, before
- * it advertises: after OD_BOOT_DRAWS_MAX starts, or if the register is lost, the panel keeps what it
- * shows. */
+ * it advertises: after OD_BOOT_DRAWS_MAX drawings, or if the register is lost, the panel keeps what
+ * it shows. */
 static bool od_boot_may_draw(void)
 {
   CMU_ClockEnable(cmuClock_BURAM, true);
-  const uint32_t draws = OD_BOOT_DRAWS_REG ^ OD_BOOT_DRAWS_MAGIC;
-  if (draws >= OD_BOOT_DRAWS_MAX) {
-    return false;
+  return (OD_BOOT_DRAWS_REG ^ OD_BOOT_DRAWS_MAGIC) < OD_BOOT_DRAWS_MAX;
+}
+
+void opendisplay_ble_boot_screen_try(void)
+{
+  if (od_boot_may_draw()) {
+    ++OD_BOOT_DRAWS_REG;
   }
-  OD_BOOT_DRAWS_REG = OD_BOOT_DRAWS_MAGIC | (draws + 1u);
-  return true;
 }
 
 static void adv_wait_timer_expired(sl_sleeptimer_timer_handle_t *handle, void *data)

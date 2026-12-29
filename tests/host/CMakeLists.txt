@@ -1069,7 +1069,8 @@ string(REGEX MATCH "\n  if [(][^\n]*[)] [{]\n    opendisplay_ble_boot_screen_due
 string(REGEX MATCH "\n  const bool may_draw = [^\n]*\n" silabs_boot_may_draw "${silabs_ble_source}")
 string(REGEX MATCH "#define OD_BOOT_DRAWS_MAX.*#define OD_BOOT_DRAWS_MAGIC[^\n]*\n"
     silabs_boot_draws "${silabs_ble_source}")
-foreach(function IN ITEMS opendisplay_ble_boot_screen_due od_boot_may_draw)
+foreach(function IN ITEMS opendisplay_ble_boot_screen_due od_boot_may_draw
+        opendisplay_ble_boot_screen_try)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         silabs_body "${silabs_ble_source}")
     if(NOT silabs_body)

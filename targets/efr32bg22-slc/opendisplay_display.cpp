@@ -161,6 +161,7 @@ static bool display_power_switch(bool on)
 
 static void display_power_set(bool on)
 {
+  if (on) opendisplay_ble_boot_screen_try();
   if (display_power_switch(on)) od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
 }
 

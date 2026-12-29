@@ -41,6 +41,7 @@
 static unsigned s_checks, s_failures, s_slot_done;
 static unsigned s_adv_pauses, s_adv_resumes;
 static bool s_screen_due = true;    /* what a start after a brown-out goes by */
+static bool s_tried;                /* the next drawing has been counted */
 extern bool fake_silabs_slot_arm_on_action;
 extern unsigned fake_silabs_slot_timer_starts;
 
@@ -54,6 +55,7 @@ void opendisplay_ble_set_connectable(bool connectable)
 }
 
 void opendisplay_ble_boot_screen_due(bool due) { s_screen_due = due; }
+void opendisplay_ble_boot_screen_try(void) { s_tried = true; }
 
 void od_action_slot_done(uint32_t now_ms)
 {
@@ -110,6 +112,8 @@ bool od_epd_shim_begin(uint8_t display_instance, uint8_t mode_index, uint8_t rot
     (void)display_instance; (void)mode_index; (void)rotation_quarters; (void)dc; (void)reset;
     (void)busy; (void)cs; (void)data; (void)clk;
     ++s_begin_calls;
+    check(s_tried, "a drawing is counted before it begins");
+    s_tried = false;
     s_plane = 0u;
     s_in_pass = true;
     s_bus_faulted = false;

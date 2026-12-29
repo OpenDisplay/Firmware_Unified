@@ -53,6 +53,7 @@ const char *od_boot_app_build_id(void) { return ""; }
 void opendisplay_ble_set_connectable(bool connectable) { (void)connectable; }
 static bool screen_due;     /* what a start after a brown-out goes by */
 void opendisplay_ble_boot_screen_due(bool due) { screen_due = due; }
+void opendisplay_ble_boot_screen_try(void) {}
 uint8_t opendisplay_pipe_connection(void) { return 0u; }
 uint32_t od_sec2_app_now_ms(void) { return fx_bus_now(); }
 uint8_t od_sec2_app_dflags(void) { return 0u; }

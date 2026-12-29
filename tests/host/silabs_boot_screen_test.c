@@ -17,7 +17,8 @@
 static uint32_t cause;
 static bool claim_mode, deferred, weak_battery;
 static unsigned breaks;     /* how often the contact breaks during a refresh */
-static unsigned early;      /* how often it breaks before the start draws */
+static unsigned early;      /* how often it breaks before the start decides whether to draw */
+static unsigned late;       /* how often it breaks between that and the refresh */
 static bool forgets;        /* the register does not survive a brown-out */
 static bool no_screen;      /* no start picture for this panel */
 static bool boot_action;    /* the settings show a stored picture at every start */
@@ -57,13 +58,17 @@ static void brown_out(unsigned *count)
 
 static void refresh(void)
 {
+    if (late != 0u) {
+        brown_out(&late);
+    }
+    opendisplay_ble_boot_screen_try();
     ++pictures;
     if (weak_battery || breaks != 0u) {
         brown_out(&breaks);
     }
 }
 
-/* The start reads the settings and the stored pictures before it draws. */
+/* The start reads the settings and the stored pictures before it decides. */
 static void settings_read(void)
 {
     if (early != 0u) {
@@ -135,8 +140,8 @@ int main(void)
     CHECK(start(OD_HAL_RESET_BROWNOUT) == 0u && pictures == 0u && skipped);
 
     CASE("the contact breaks while the battery is put in: the start picture comes all the same");
-    early = 5u;                 /* only a start that gets as far as a refresh counts */
-    CHECK(start(OD_HAL_RESET_POWER_ON) == 5u && pictures == 2u && !skipped);
+    early = late = 4u;          /* only a start that gets as far as a refresh counts */
+    CHECK(start(OD_HAL_RESET_POWER_ON) == 8u && pictures == 2u && !skipped);
     for (unsigned n = 1u; n <= 2u; ++n) {
         breaks = n;
         CHECK(start(OD_HAL_RESET_POWER_ON) == n && pictures == n + 2u && !skipped);
