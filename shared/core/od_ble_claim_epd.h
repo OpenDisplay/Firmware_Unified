@@ -46,7 +46,9 @@ unsigned od_claim_app_row(const struct DisplayConfig *d, enum od_bc_panel_job jo
 
 /* The target binds the reserved descriptor, bus and renderer, with mode
  * selected. NULL means nothing started. Emit one bounded chunk per call,
- * ending on a bus-safe boundary. The renderer owns the plane layout. */
+ * ending on a bus-safe boundary: a row, or from OD_BC_RESTORE on a plane, since
+ * the boot renderer draws a frame in one go (Telink, 3.5 inch: 0.6 s). The
+ * renderer owns the plane layout. */
 od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code);
 enum od_claim_chunk { OD_CLAIM_MORE, OD_CLAIM_NEXT_PLANE, OD_CLAIM_END_PASS, OD_CLAIM_IO_ERROR };
 enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass);

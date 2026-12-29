@@ -897,7 +897,9 @@ clients that blank the field write without knowing the key. Accepting an equal k
 read → edit → write round-trip exactly.
 
 To restore a backup onto a *different* (or re-claimed) device, the client must zero the 0x27 key
-and `encryption_enabled` before writing; otherwise it gets 0x10 or 0x11.
+before writing; otherwise it gets 0x10 or 0x11. For an UNCLAIMED device it must zero
+`encryption_enabled` as well. On a CLAIMED device it sends `encryption_enabled` 1, so that `flags`
+bit 1 of the backup counts: with 0, a bit 1 of 0 does not hide a key that is shown (below).
 
 `flags` bit 0 (REWRITE_ALLOWED) is **reserved**: the device stores it as sent, returns it as sent,
 and gives it no effect. Clients write 0.
@@ -1156,7 +1158,8 @@ Enrollment derives the owner key independently at both ends.
 - **Changing bit 1 by a config write** on a claimed device redraws the boot screen the same way,
   once the write is stored: setting it shows the key, clearing it removes the key from the panel
   at once (not only at the next boot). A write that leaves the bit as it was redraws nothing
-  beyond what the target already does after a config write.
+  beyond what the target already does after a config write. On BG22 both redraws wait until the
+  link is closed, because a refresh blocks its Bluetooth host.
 - **Cleared** by a factory reset (the config is erased) and by UNCLAIM's scrub (the device is
   unclaimed, so a later read shows the bit cleared, § 10.4 scrub step 1).
 - **Client follow-up (normative for every client that offers the option):** after a claim, say that

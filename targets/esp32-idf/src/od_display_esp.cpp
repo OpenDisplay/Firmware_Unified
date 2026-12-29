@@ -421,11 +421,10 @@ void displayRequestBootAfterConfigWrite(void)
 }
 
 /* SECURITY_V2 10.7 (od_sec2_app.h): the key lines went stale, so the NORMAL boot screen is drawn
- * again over whatever the panel shows, from displayServiceDeferredBoot() once the link is idle.
- * Config-driven panels only: a native-driver panel shows the new state at its next boot. */
+ * again over whatever the panel shows, from displayServiceDeferredBoot() once the link is idle. */
 extern "C" void od_sec2_app_key_screen_changed(void)
 {
-    if (!displayUsesNativeDriver() && !od_claim_mode_active()) {
+    if (!od_claim_mode_active()) {
         s_boot_applied = false;
         s_boot_pending = true;
         s_key_redraw = true;
@@ -441,6 +440,16 @@ void displayServiceDeferredBoot(void)
 {
     if (!s_boot_pending || od_txq_depth() != 0u || od_xfer_active() || od_display_active() ||
         s_spi_raw_open || epdRefreshInProgress) {
+        return;
+    }
+    if (displayUsesNativeDriver()) {
+        if (displayConfigBusy()) {
+            return;
+        }
+        s_boot_pending = false;
+        s_key_redraw = false;
+        od_xfer_app_set_displayed_etag(0u);   /* the boot screen is no host frame */
+        initDisplay(true);
         return;
     }
     if (!displayBootConfigDriven()) {

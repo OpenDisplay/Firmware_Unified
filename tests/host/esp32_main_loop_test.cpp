@@ -873,7 +873,7 @@ bool wifiLanClientConnected() { return false; }
 bool wifiLinkIsUp() { return false; }
 void wifiLocalIpStr(char *, size_t) { std::abort(); }
 void serviceSecurityPolicyReload() {}
-void initDisplay() { std::abort(); }
+void initDisplay(bool) { std::abort(); }
 void displaySkipBootOnWake() { bootScreenSkipped = true; }
 void displayReloadStore(bool) {}
 void displayServiceDeferredStartup(bool &) {}

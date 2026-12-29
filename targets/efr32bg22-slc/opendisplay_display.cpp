@@ -1538,7 +1538,8 @@ unsigned od_claim_app_row(const DisplayConfig *d, enum od_bc_panel_job job,
     return rows.pitch;
 }
 
-/* The claim ends with the boot screen. Its texts are built again for every row: RAM is short. */
+/* The claim ends with the boot screen, or with white on a panel too small for its QR: the code must
+ * go. The texts are built again for every row: RAM is short. */
 static unsigned claim_boot_row(const DisplayConfig *d, uint16_t y, uint8_t plane,
                                const uint8_t codes[4])
 {
@@ -1551,7 +1552,7 @@ static unsigned claim_boot_row(const DisplayConfig *d, uint16_t y, uint8_t plane
                                 claim.qr.size + 8, false, false, &layout);
     if (ok) screen_row(d, rows, y, plane, codes, layout, t.lines, 5u, &claim.qr, 0);
     memset(&t, 0, sizeof t);
-    return ok ? rows.pitch : 0;
+    return ok ? rows.pitch : od_claim_app_row(d, OD_BC_CLEAR, 0, y, plane, codes);
 }
 
 static bool claim_boot_qr(void)

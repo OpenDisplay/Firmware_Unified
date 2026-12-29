@@ -52,7 +52,7 @@ constexpr uint8_t kAxp2101SclPin = 48;
 void initAXP2101(uint8_t busId);
 void readAXP2101Data();
 void powerDownAXP2101();
-void initDisplay();
+void initDisplay(bool keyRedraw = false);
 void displayServiceDeferredStartup(bool &pending);
 // True once a picture other than the boot screen has been refreshed since boot.
 bool displayPictureShown(void);

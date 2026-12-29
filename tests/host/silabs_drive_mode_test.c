@@ -672,6 +672,16 @@ static void test_claim_restore(void)
         if (i & 1) CHECK(memcmp(boot[0], boot[1], bytes));
     }
     boot_key = OD_BOOT_KEY_NOT_SET;
+
+    CASE("or white where the QR does not fit");
+    uint8_t white[CLAIM_PLANE_BYTES];
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    claim_draw(40, OD_BC_CLEAR, false);
+    memcpy(white, claim_image, sizeof white);
+    claim_draw(41, OD_BC_CODE, false);
+    CHECK(memcmp(white, claim_image, sizeof white));
+    claim_draw(42, OD_BC_RESTORE, false);
+    CHECK(!screen_due && !memcmp(white, claim_image, sizeof white));
 }
 
 static void test_wide_screen(void)
