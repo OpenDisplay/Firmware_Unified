@@ -75,9 +75,9 @@ already runs 3.x and keep its config, write the four update parts at their offse
   console on GPIO19 and GPIO20, the pins of the temperature sensor, so an E1002 that runs it
   reports no temperature. It keeps getting that build in BLE updates until you choose
   another one. The partition layout of the two builds is the same.
-- **reTerminal Sticky:** the preset now installs `s3-n32r8-extuart`, with the console on
-  the USB UART bridge. A Sticky that runs `s3-n32r8` keeps getting that build in BLE updates
-  until you choose another one.
+- **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-e1001` too, with
+  the same partition layout and the same update rules as the E1001. A display that runs
+  another build keeps it. Update it with the app only.
 - **EE03:** the preset now reports Seeed `board_type` 18, because 8 is the reTerminal E1003.
   An EE03 configured earlier keeps reporting 8 until its config is written again. The
   firmware does not act on the value.

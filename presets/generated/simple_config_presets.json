@@ -1030,7 +1030,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n16r8-extuart",
+    "board": "s3-n32r8-e1001",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -2675,7 +2675,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n32r8-extuart",
+    "board": "s3-n32r8-e1001",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
@@ -3411,7 +3411,7 @@
    },
    "install": {
     "type": "esp32",
-    "board": "s3-n32r8-extuart",
+    "board": "s3-n32r8-e1001",
     "firmwareLetter": "O",
     "githubRepo": "https://github.com/OpenDisplay/Firmware_Unified"
    },
