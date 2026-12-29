@@ -443,6 +443,34 @@ static void test_a_seal_failure_ends_the_read(void)
     CHECK(od_txq_reserved() == 0u);
 }
 
+/* UNCLAIM does not write the config, so the dispatcher lets it in during a read. */
+static void test_a_release_ends_the_read(void)
+{
+    static const uint8_t release[] = { OD_SEC2_KEY_UNCLAIM, 0xa5u, 0x5au };
+    od_tx_reservation_t r;
+    od_cmd_ctx_t ctx = { .rp = BLE, .r = &r };
+    unsigned i;
+
+    CASE("a display that is released during a read sends nothing more of it");
+    setup(true);
+    open_session();
+    CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+    CHECK(od_config_read_start(&BLE, &r, g_blob, 900u) == OD_TXQ_OK);
+    CHECK(od_txq_reserve(1u, &r) == OD_TXQ_OK);
+    CHECK(od_sec2_key_cmd(&ctx, od_span_make(release, sizeof release)) == OD_CMD_OK);
+    od_txq_release(&r);
+    CHECK(od_sec2_state() == OD_SEC2_UNCLAIMED && od_config_read_active());
+    for (i = 0u; i < 20u; ++i) {
+        (void)od_txq_process();
+        (void)od_config_read_pump();
+    }
+    CHECK(!od_config_read_active() && od_txq_reserved() == 0u);
+    CHECK(g_sent_n == 2u);                       /* chunk 0 and the answer to the release */
+    for (i = 0u; i < g_sent_n; ++i) {
+        CHECK(g_sent[i].data[0] == OD_SEC2_SEALED_STATUS);
+    }
+}
+
 /* A chunk that could not be QUEUED must not advance the read. Reserve-then-emit means the usual
  * failure is FULL, which returns before the frame is built -- so the only way to exercise
  * emit_chunk's own failure path is to make the reply itself fail, which a dead link does. Without
@@ -498,6 +526,7 @@ int main(void)
     test_second_read_is_refused();
     test_cancel_releases_capacity();
     test_chunks_are_sealed_when_a_session_is_live();
+    test_a_release_ends_the_read();
     test_sealed_chunk_limits();
     test_small_notification_limit();
 

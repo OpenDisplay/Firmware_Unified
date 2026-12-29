@@ -18,6 +18,7 @@
 
 static struct {
     bool                active;
+    bool                claimed;     /* the display had an owner when the read began */
     od_reply_t          rp;
     od_tx_reservation_t res;         /* transferred in by start(); pays for chunk 0 */
     const uint8_t      *blob;
@@ -115,6 +116,7 @@ od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *
     s.blob = blob;
     s.blob_len = blob_len;
     s.active = true;
+    s.claimed = od_sec2_state() != OD_SEC2_UNCLAIMED;
     s.res = *r;
     r->remaining = 0u;               /* the token is TRANSFERRED; the caller must not reuse it */
 
@@ -137,6 +139,10 @@ od_txq_status_t od_config_read_pump(void)
 
     if (!s.active) {
         return OD_TXQ_OK;
+    }
+    if (s.claimed && od_sec2_state() == OD_SEC2_UNCLAIMED) {
+        od_config_read_cancel();     /* released meanwhile: od_reply() would send the rest unsealed */
+        return OD_TXQ_SEAL_FAILED;
     }
     /* One slot per pass. FULL is the normal backpressure answer and leaves the producer pending --
      * it is not an error and must not produce a frame, because a frame would need a slot too. */

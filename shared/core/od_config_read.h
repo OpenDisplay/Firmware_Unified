@@ -16,7 +16,8 @@
  * replay window for a frame that is then re-dispatched.
  *
  * Cancelling a partly-sent read is also not free: the host was told a chunk count in chunk 0 and
- * would wait forever for the rest. Only od_core_reset() or the death of the tag cancels one.
+ * would wait forever for the rest. Only od_core_reset(), the death of the tag or a release of the
+ * display (UNCLAIM) cancels one.
  *
  * CONTEXT: single loop/main task. No locks.
  */
