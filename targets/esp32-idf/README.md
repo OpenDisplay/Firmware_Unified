@@ -318,8 +318,8 @@ rather than building:
 
 ### E1001 storage qualification and USB updates
 
-The E1001 H3 bench build uses the N32R8 external-UART profile, 8 MiB PSRAM,
-FastEPD and internal RAW / SD coexistence. It requires at least 32 MiB of
+The E1001 H3 bench build uses the N32R8 external-UART profile, 8 MiB PSRAM
+and internal RAW / SD coexistence. It requires at least 32 MiB of
 measured physical flash. Run `python -m esptool --port PORT flash_id` before a
 first install and check the detected capacity.
 
@@ -327,7 +327,7 @@ first install and check the detected capacity.
 ./build.sh s3-n32r8-extuart-debug
 ```
 
-This bench build reports `s3-n32r8-reterminal` via `READ_IDENT`.
+This bench build reports `s3-n32r8-extuart` via `READ_IDENT`.
 
 The table of all 32 MiB builds has 2.5 MiB OTA slots at `0x10000`
 and `0x290000`, RAW at `0x510000` and a separate 64 KiB `odstore` partition.
@@ -440,7 +440,7 @@ targets — see the ESP32 section of ../../docs/MIGRATION.md.
 ## Boards
 
 For a **new reTerminal E1001, E1003, E1004 or Sticky** installation, verify 32 MiB of physical flash before
-using `./build.sh s3-n32r8-reterminal`. Its two 2.5 MiB OTA slots leave room for RAW images
+using `./build.sh s3-n32r8-extuart`. Its two 2.5 MiB OTA slots leave room for RAW images
 and a separate 64 KiB `odstore` partition. Flashing this partition table over another layout
 keeps the configuration and loses the images in RAW; an application-only update keeps both.
 
@@ -463,8 +463,7 @@ There are fifteen board fragments under ESP-IDF. The former `s3-e1004` variant i
 | `s3-n8` | ESP32-S3 | 8 MB, no PSRAM | no | 746,368 | 78% | Heltec Wireless Paper class; no WiFi |
 | `s3-n16r8-extuart` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,284,256 | 80% | console on CH343P UART (GPIO43/44) |
 | `s3-n16r8-extuart-debug` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,296,224 | 80% | `OD_LOG_LEVEL=DEBUG`; +12 KB. Debug build, not a shipping one |
-| `s3-n32r8-reterminal` | ESP32-S3 | 32 MB + 8 MB OPI | yes | — | — | reTerminal E1001, E1003, E1004 and Sticky, external UART |
-| `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,269,248 | 81% | older reTerminal Sticky and E1004 installs; panel via bb_epaper |
+| `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,426,400 | 45% | reTerminal E1001, E1003, E1004 and Sticky; console on UART (GPIO43/44) |
 | `c3-n4` | ESP32-C3 | 4 MB, no PSRAM | no | 1,327,536 | 32% | |
 | `c3-n16` | ESP32-C3 | 16 MB, no PSRAM | no | 1,327,536 | 80% | DIO flash to free GPIO12/13 |
 | `c6-n4` | ESP32-C6 | 4 MB, no PSRAM | no | 1,518,032 | 23% | IDF ≥ 5.1. **Shipped.** `min_spiffs_4MB.csv` — see below |

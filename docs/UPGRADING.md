@@ -65,7 +65,7 @@ already runs 3.x and keep its config, write the four update parts at their offse
 - **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range
   of an unclaimed display, or on its network, can replace or erase its stored images.
   Claim the display to stop that.
-- **reTerminal E1001:** the preset now installs `s3-n32r8-reterminal`. It needs 32 MiB of flash,
+- **reTerminal E1001:** the preset now installs `s3-n32r8-extuart`. It needs 32 MiB of flash,
   and its partition layout adds an `odstore` partition. An E1001 that already runs
   `s3-n16r8` keeps that build and its layout in BLE updates. A USB update installs the new
   build and layout: the settings and the key stay, the images in internal flash are lost.
@@ -74,7 +74,7 @@ already runs 3.x and keep its config, write the four update parts at their offse
   console on GPIO19 and GPIO20, the pins of the temperature sensor, so an E1002 that runs it
   reports no temperature. It keeps getting that build in BLE updates until you choose
   another one. The partition layout of the two builds is the same.
-- **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-reterminal` too, with
+- **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-extuart` too, with
   the same partition layout and the same update rules as the E1001.
 - **Other displays that run `s3-n32r8` or `s3-n32r8-extuart`:** the builds keep their names, but
   a USB update or a fresh install now writes the layout with `odstore` too. The images in

@@ -103,8 +103,6 @@ set(OD_FASTEPD_BOARDS
     s3-n16r8
     s3-n8r8
     s3-n32r8
-    s3-n32r8-reterminal
-    s3-n32r8-extuart-debug
     s3-n16r8-extuart
     s3-n16r8-extuart-debug
     esp32-wrover-e-n4r8)
