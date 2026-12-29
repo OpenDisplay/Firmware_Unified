@@ -1055,7 +1055,7 @@ add_test(NAME silabs_adv_restart COMMAND od_silabs_adv_restart_test)
 # that a refresh pulls down. The decisions are part of the boot function, which needs the vendor
 # stack. Take them alone.
 string(REGEX MATCH
-    "\n  if [(]od_claim_mode_defer_boot_screen[(][)][)] [{]\n(    [^\n]*\n|  [}] else[^\n]*\n)*  [}]\n"
+    "\n  if [(][^\n]*[)] [{]\n(    [^\n]*\n|  [}] else[^\n]*\n)*    opendisplay_display_boot_apply[(][)];\n  [}]\n"
     silabs_boot_screen "${silabs_ble_source}")
 string(REGEX MATCH
     "\n  if [(][^\n]*[)] [{]\n    od_action_trigger[(]OD_TRIG_BOOT[^\n]*\n  [}]\n"

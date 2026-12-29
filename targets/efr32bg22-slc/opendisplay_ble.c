@@ -2203,10 +2203,10 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
    * waits until the pattern can no longer continue, so the pattern costs no refresh. After a
    * brown-out the panel keeps what it shows: a refresh that the battery cannot carry would
    * restart the tag before it advertises, again and again. */
-  if (od_claim_mode_defer_boot_screen()) {
-    s_boot_screen_deferred = !od_claim_mode_active();
-  } else if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) != 0u) {
+  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) != 0u) {
     opendisplay_display_boot_skip();
+  } else if (od_claim_mode_defer_boot_screen()) {
+    s_boot_screen_deferred = !od_claim_mode_active();
   } else if (!od_claim_mode_active()) {
     opendisplay_display_boot_apply();
   }

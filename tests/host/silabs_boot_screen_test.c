@@ -100,5 +100,9 @@ int main(void)
     deferred = true;
     CHECK(start(OD_HAL_RESET_POWER_ON) == 0u && pictures == 0u && s_boot_screen_deferred);
 
+    CASE("a brown-out draws nothing later either, also when the count of starts cannot be cleared");
+    CHECK(start(OD_HAL_RESET_BROWNOUT) == 0u && pictures == 0u);
+    CHECK(skipped && !s_boot_screen_deferred);
+
     return OD_CHECK_REPORT("silabs_boot_screen");
 }
