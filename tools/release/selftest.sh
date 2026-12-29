@@ -74,32 +74,7 @@ mk_bg22() {
 # --- happy path: three jobs, then one merge ---------------------------------------------
 for t in esp32 nordic bg22; do mkdir -p "${WORK}/$t"; "mk_$t" "${WORK}/$t"; done
 mk_esp32 "${WORK}/esp32" s3-n32r8-e1001 ESP32-S3 $((0x1fee000))
-# Retry both a completed collection and one interrupted before the fragment was saved.
-mkdir "${WORK}/single"
-cp "${WORK}"/esp32/{MANIFEST-esp32-idf.txt,opendisplay-s3-n32r8-e1001-*} "${WORK}/single/"
-update=opendisplay-s3-n32r8-e1001-manifest.json
-cp "${WORK}/esp32/$update" "${WORK}/"
-for d in "${WORK}/single" "${WORK}/esp32"; do
-  fragment="$d/fragment-esp32-idf.json"
-  "$PY" "$COLLECT" fragment --target esp32-idf "$d" >/dev/null
-  cp "$fragment" "${WORK}/expected"
-  for state in complete interrupted; do
-    if "$PY" "$COLLECT" fragment --target esp32-idf "$d" >"${WORK}/retry.log" 2>&1; then
-      fail "accepted $state retry without E1001 input"
-    fi
-    grep -Fq "restore $update" "${WORK}/retry.log" || fail "missing retry instructions"
-    if [[ $state == complete ]]; then
-      cmp "$fragment" "${WORK}/expected" || fail "replaced valid fragment"
-      rm "$fragment"
-    else
-      [[ ! -e "$fragment" ]] || fail "wrote incomplete fragment"
-    fi
-  done
-  cp "${WORK}/$update" "$d/"
-  "$PY" "$COLLECT" fragment --target esp32-idf "$d" >/dev/null
-  cmp "$fragment" "${WORK}/expected" || fail "retry changed fragment"
-  [[ ! -e "$d/$update" ]] || fail "E1001 update shipped"
-done
+"$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/esp32" >/dev/null
 "$PY" "$COLLECT" fragment --target nordic-zephyr "${WORK}/nordic" >/dev/null
 "$PY" "$COLLECT" fragment --target efr32bg22-slc "${WORK}/bg22" >/dev/null
 OUT="${WORK}/out"; mkdir -p "${OUT}"
@@ -127,8 +102,12 @@ presets = json.loads((out / "simple_config_presets.json").read_text())
 board = next(x for x in presets["boards"] if x["id"] == "reterminal-e1001")["install"]["board"]
 assert board == "s3-n32r8-e1001"
 flows = b[board]["flows"]
-assert set(flows) == {"usb-install", "ble-ota"}
-assert not (out / f"opendisplay-{board}-manifest.json").exists()
+assert set(flows) == {"usb-install", "usb-update", "ble-ota"}
+update = flows["usb-update"]
+assert update["erases_config"] is False
+assert f"opendisplay-{board}-partition-table.bin" in update["files"], update["files"]
+assert f"opendisplay-{board}-merged.bin" not in update["files"]
+assert (out / update["web_manifest"]).is_file()
 assert flows["ble-ota"]["files"] == [f"opendisplay-{board}-app.bin"]
 install = flows["usb-install"]
 assert install["factory_config"] == {"offset": 0x1fee000, "size": 8192}

@@ -336,8 +336,8 @@ capacity. Existing devices without `odstore` can still use RAW and
 application OTA. They cannot save an ordered slideshow preference or cursor.
 
 Use BLE SMP OTA to update the application on the current partition table.
-The generic browser USB update manifest assumes an unchanged layout. For a
-USB update that would replace the layout, run the read-only preflight after
+A USB update writes the build's partition table. When that moves RAW, the
+images in it are lost; the configuration stays. To keep them, run the read-only preflight after
 activating the pinned ESP-IDF environment. Pass the target build's table and
 application from that same build.
 
@@ -441,8 +441,8 @@ targets — see the ESP32 section of ../../docs/MIGRATION.md.
 
 For a **new reTerminal E1001, E1003, E1004 or Sticky** installation, verify 32 MiB of physical flash before
 using `./build.sh s3-n32r8-e1001`. Its two 2.5 MiB OTA slots leave room for RAW images
-and a separate 64 KiB `odstore` partition. Upgrade existing devices with the application
-only. Flashing the new partition table over an existing store can destroy images.
+and a separate 64 KiB `odstore` partition. Flashing this partition table over another layout
+keeps the configuration and loses the images in RAW; an application-only update keeps both.
 
 All ESP32 builds expose internal RAW storage alongside a configured SD card by default.
 Legacy commands still select the configured card even when it is absent. Combined playback
