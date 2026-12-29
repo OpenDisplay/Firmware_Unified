@@ -27,7 +27,6 @@
 static struct GlobalConfig config;
 static unsigned setups, rail_ups;
 static bool rail, rail_active_low;
-static unsigned pins_set;
 static uint8_t reply[5];
 static uint16_t reply_len;
 static unsigned reply_count;
@@ -62,7 +61,6 @@ void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode
 {
     (void)port;
     const bool on = (out != 0u) != rail_active_low;
-    ++pins_set;
     if (pin == POWER_PIN && mode == gpioModePushPull && rail != on) {
         rail = on;
         if (rail) {
@@ -841,11 +839,6 @@ int main(int argc, char **argv)
         1, 0x10, 0, OD_EPD_SEQ_END,
     };
 
-    CASE("a tag without settings leaves every pin alone: pwr_pin 0 is not PA00");
-    opendisplay_display_boot_skip();
-    opendisplay_display_power_off();
-    CHECK(pins_set == 0u);
-
     config.display_count = 1u;
     config.system_config.pwr_pin = POWER_PIN;
     rail_active_low = argc > 1;
@@ -940,6 +933,14 @@ int main(int argc, char **argv)
     CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
     check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
     CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nC 24\nD a5 33 22 11\nFLUSH\nC 20\nC 10\nDOWN\n") == 0);
+
+    CASE("the settings are cleared during a raw session: its end still switches the panel off");
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && rail);
+    /* A cleared pwr_pin is 0, PA00: the supply pin of the BG22 boards. Here it stays POWER_PIN. */
+    config.display_count = 0u;
+    opendisplay_display_spi_raw_close();
+    CHECK(!rail);
+    config.display_count = 1u;
     test_start_failures();
     test_end_failures();
     test_lut_preflight();
