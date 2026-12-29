@@ -1034,7 +1034,8 @@ string(REGEX MATCH "#define OD_ADV_INTERVAL_IDLE_SLOTS.*#define OD_ADV_BOOST_MS[
 foreach(function IN ITEMS od_advertising_api_ok od_advertising_restart_ok od_publish_button_msd
                           od_apply_advertising_timing od_adv_app_boost od_advertising_interval_tick
                           opendisplay_ble_restart_advertising opendisplay_ble_on_event
-                          opendisplay_ble_set_connectable)
+                          opendisplay_ble_set_connectable adv_wait_timer_expired
+                          od_advertising_first_start od_advertising_wait_tick)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         silabs_body "${silabs_ble_source}")
     if(NOT silabs_body)
