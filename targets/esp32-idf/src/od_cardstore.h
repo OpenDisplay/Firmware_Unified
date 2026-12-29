@@ -13,7 +13,7 @@ void od_cardstore_discard_unmount();
 void od_cardstore_wake();
 void od_cardstore_sleep();
 const od_store_info_t *od_cardstore_status();
-bool od_cardstore_slot(uint8_t index, od_store_slot_t *out);
+bool od_cardstore_slot(uint8_t index, od_store_slot_t *out, bool direct = false);
 uint8_t od_cardstore_playable(od_mut_span_t mask);
 bool od_cardstore_erase(uint8_t index);
 bool od_cardstore_erase_all();
@@ -24,7 +24,8 @@ bool od_cardstore_write(const uint8_t *data, uint32_t len);
 bool od_cardstore_finish(uint32_t *digest_out);
 void od_cardstore_abort();
 bool od_cardstore_upload_lost(uint32_t now);
-bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len);
+bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len,
+                       od_store_slot_t *loaded = nullptr);
 
 #ifndef OD_ESP32_STORE_COEXISTENCE
 #define OD_ESP32_STORE_COEXISTENCE 0
@@ -71,7 +72,7 @@ bool od_cardstore_medium_list(od_mut_span_t mask);
 #endif
 /* Slot metadata of the held card. After a handoff the card is mounted again, proven to be the
  * held one, read and handed back to the panel. */
-bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out);
+bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out, bool direct = false);
 /* False when continuity was lost or cleanup failed. After only_read, a failed read is no lost
  * continuity while the same card still answers. */
 bool od_cardstore_medium_close(bool only_read = false);

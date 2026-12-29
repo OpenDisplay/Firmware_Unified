@@ -3042,7 +3042,7 @@ target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
 target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
 foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_pick ordered_glass ordered_bad_run ordered_list_failure
-                           ordered_removal ordered_card_error ordered_swap ordered_draw_open ordered_mounts ordered_recheck
+                           ordered_removal ordered_card_error ordered_swap ordered_draw_open ordered_mounts ordered_recheck ordered_files
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
                            ordered_legacy ordered_unreadable_picture ordered_low_memory
                            qualified_display qualified_display_swap qualified_draw_removal

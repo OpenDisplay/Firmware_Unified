@@ -1674,11 +1674,18 @@ static uint8_t checkStored(const od_store_display_identity_t *image, const od_st
         ? 0u : OD_ERR_STORE_UNAVAILABLE;
 }
 
+#if OD_STORE_JOIN_DRAW
+extern "C" uint8_t od_store_display_app_check_slot(const od_store_display_identity_t *image,
+                                                   const od_store_slot_t *slot) {
+    return checkStored(image, *slot);
+}
+#else
 extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
     od_store_slot_t slot;
     if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
     return checkStored(image, slot);
 }
+#endif
 
 // Verify the picture. A card shares the panel's bus, so its whole frame waits in RAM.
 extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *image) {

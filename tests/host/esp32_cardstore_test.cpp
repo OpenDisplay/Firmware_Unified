@@ -2374,7 +2374,12 @@ uint8_t queue_display(uint8_t slot)
 void qualified_display()
 {
     qualified_setup();
+    static unsigned headers;
+    headers = 0;
+    on_header_read = [] { ++headers; };
     assert(queue_display(3u) == 0u && displaySlotPending());
+    on_header_read = nullptr;
+    assert(headers == 2u); // fixture lookup and admission
     displayServicePendingSlot();
     od_store_display_identity_t glass = {};
     assert(draws == 1u && !displaySlotPending());
@@ -2756,8 +2761,8 @@ void ordered_pick()
             assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
             assert(mounts == before + 1u && !owns_bus());
             assert(std::count(calls.begin(), calls.end(), "opendir") == 1);
-            // Only the winner's metadata and geometry checks, plus any rejected header.
-            assert(std::count(calls.begin(), calls.end(), "open") == (rank == 0x80000000u ? 3 : 2));
+            // One header per pick, including any rejected header.
+            assert(std::count(calls.begin(), calls.end(), "open") == (rank == 0x80000000u ? 2 : 1));
             assert(shuffle_words.size() == (rank == 0x80000000u ? 0u : 1u));
             shuffle_words.clear();
             displayServicePendingSlot();
@@ -2827,7 +2832,7 @@ void ordered_bad_run()
         }
         const auto second = std::find(calls.rbegin(), calls.rend(), "opendir");
         relist = calls.size() - (second - calls.rbegin());
-        assert(std::count(calls.begin(), calls.end(), "open") == (bad == 10u ? 10 : (bad == 4u ? 6 : 8)));
+        assert(std::count(calls.begin(), calls.end(), "open") == (bad == 10u ? 10 : (bad == 4u ? 5 : 8)));
         assert(accepted == (bad == 4u) && od_store_display_pending() == accepted);
         shuffle_words.clear();
         if (accepted) {
@@ -2996,6 +3001,22 @@ void ordered_card_error()
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
 }
 
+void ordered_files()
+{
+    ordered_setup();
+    const auto proof = cached(socket_binding()).proof;
+    assert(od_store_inventory_app_open(socket_binding(), proof) == 0u);
+    calls.clear();
+    od_store_slot_t slot;
+    card.files.at(slot3).directory = true;
+    assert(od_store_display_app_slot(3u, &slot) && slot.state == OD_SLOT_FREE);
+    put(slot3, {1u});
+    assert(od_store_display_app_slot(3u, &slot) && slot.state == OD_SLOT_BAD);
+    assert((calls == std::vector<std::string>{"open", "open", "close"}));
+    assert(od_store_inventory_app_close() == 0u);
+    idle();
+}
+
 void ordered_mounts()
 {
     for (bool no_pin : {false, true}) {
@@ -3006,10 +3027,18 @@ void ordered_mounts()
                             OD_ACTION_EFF_DISPLAY_PREV, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
             const unsigned before = mounts;
             const unsigned shown = draws;
+            static unsigned headers;
+            headers = 0;
+            on_header_read = [] { ++headers; };
+            calls.clear();
             assert(od_slideshow_step(effect));
             displayServicePendingSlot();
             assert(draws == shown + 1u && !owns_bus() && !lease_open);
             assert(mounts == before + (no_pin ? 3u : 2u));
+            on_header_read = nullptr;
+            // Search, admission to the draw, staging and an optional late read.
+            assert(headers == (no_pin ? 4u : 3u) + (effect == OD_ACTION_EFF_DISPLAY_SHUFFLE));
+            assert(std::count(calls.begin(), calls.end(), "stat") == 1); // ownership mark
             idle();
         }
     }
@@ -3017,7 +3046,7 @@ void ordered_mounts()
 
 void ordered_recheck()
 {
-    for (unsigned fault = 0; fault < 5u; ++fault) {
+    for (unsigned fault = 0; fault < 7u; ++fault) {
         ordered_setup();
         set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
         assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
@@ -3030,6 +3059,8 @@ void ordered_recheck()
         case 2: on_panel_write = [] { latch_edge = true; }; break;
         case 3: on_panel_write = [] { inserted = swap_to; latch_edge = true; }; break;
         case 4: on_payload_read = [] { globalConfig.displays[0].pixel_width = 7u; }; break;
+        case 5: on_payload_read = [] { internal_available = psram_available = 0u; }; break;
+        case 6: card.files.at(slot3).data.back() ^= 1u; break;
         }
         displayServicePendingSlot();
         assert(!draws && !owns_bus() && !lease_open && !displaySlotPending());
@@ -3655,6 +3686,7 @@ int main(int argc, char **argv)
     else if (test == "ordered_removal") ordered_removal();
     else if (test == "ordered_card_error") ordered_card_error();
     else if (test == "ordered_swap") ordered_swap();
+    else if (test == "ordered_files") ordered_files();
     else if (test == "ordered_mounts") ordered_mounts();
     else if (test == "ordered_recheck") ordered_recheck();
     else if (test == "ordered_draw_open") ordered_draw_open();

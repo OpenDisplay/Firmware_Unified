@@ -913,15 +913,27 @@ extern "C" uint8_t od_store_inventory_app_open(const od_store_binding_t *binding
     return hold(binding, proof, Hold::Read, od_sd_mount_intent::ReadOnly);
 }
 
-extern "C" bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
+static bool held_slot(uint8_t index, od_store_slot_t *out, bool direct)
 {
     if (s_hold == Hold::None) return false;
     if (s_held == kCard) {
         return s_card_open && (!s_card_lease || od_sd_esp_lease_latch_current()) &&
-               od_cardstore_medium_slot(index, out);
+               od_cardstore_medium_slot(index, out, direct);
     }
     return held_current() && od_imgstore_slot(index, out);
 }
+
+extern "C" bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
+{
+    return held_slot(index, out, false);
+}
+
+#if OD_STORE_JOIN_DRAW
+extern "C" bool od_store_display_app_slot(uint8_t index, od_store_slot_t *out)
+{
+    return held_slot(index, out, true);
+}
+#endif
 
 extern "C" bool od_store_inventory_app_detail(uint8_t, uint8_t[OD_STORE_INDEX_DETAIL_SIZE])
 {
@@ -938,7 +950,7 @@ extern "C" uint8_t od_store_inventory_app_close(void)
 bool od_store_qualified_esp_recheck(uint8_t slot, od_store_slot_t &loaded)
 {
     return s_hold == Hold::Read && s_held == kCard && s_card_lease && held_current() &&
-           (od_sd_esp_lease_latched() || od_store_inventory_app_slot(slot, &loaded));
+           (od_sd_esp_lease_latched() || held_slot(slot, &loaded, true));
 }
 
 bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uint32_t digest,
@@ -948,8 +960,8 @@ bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uin
     if (s_hold != Hold::Read || buf == nullptr || size == 0u || !held_current()) return false;
     if (s_held == kCard) {
         // The card reader checks the payload against its own header digest.
-        if (!s_card_lease || !od_sd_esp_lease_latch_current() || !od_cardstore_slot(slot, &meta) ||
-            meta.state != OD_SLOT_VALID || meta.digest != digest || !od_cardstore_read(slot, 0u, buf, size) ||
+        if (!s_card_lease || !od_sd_esp_lease_latch_current() ||
+            !od_cardstore_read(slot, 0u, buf, size, &meta) || meta.digest != digest ||
             !held_current() || od_sd_esp_card_changes() != s_locations[kCard].changes ||
             !od_cardstore_medium_handoff()) return false;
         if (loaded != nullptr) *loaded = meta;

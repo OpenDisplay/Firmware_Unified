@@ -118,7 +118,13 @@ bool od_store_display_app_busy(void);
 uint8_t od_store_display_app_open(const od_store_binding_t *binding, uint64_t proof,
                                   od_store_inventory_snapshot_t *out);
 #endif
+#if OD_STORE_JOIN_DRAW
+bool od_store_display_app_slot(uint8_t index, od_store_slot_t *out);
+uint8_t od_store_display_app_check_slot(const od_store_display_identity_t *image,
+                                        const od_store_slot_t *slot);
+#else
 uint8_t od_store_display_app_check(const od_store_display_identity_t *image);
+#endif
 
 /* With ownership held, prepare verifies the complete payload against its stored checksums and
  * stages or pins the image for replay. Draw uses only that image and blocks for actual completion
