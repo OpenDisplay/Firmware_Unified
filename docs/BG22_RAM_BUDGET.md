@@ -179,7 +179,8 @@ honoured after a soft reset).
   itself: on 2026-11-13 an aborted host connect sent it straight back (REPORT D9), so an
   unbounded cycle needs no reset. Settle it on hardware: force one entry, return without an
   update, and read `s_health_ret` over SWD (`tools/bg22_ram_dump.py`). If it is zero, move
-  `forced` into a BURAM retention register (registers 28-31 are taken by the claim code).
+  `forced` into a BURAM retention register (registers 28-31 are taken by the claim code, 27 by the
+  boot screen).
 
 ### 4.3 Options considered and not built
 

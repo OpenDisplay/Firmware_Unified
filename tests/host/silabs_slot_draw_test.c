@@ -40,6 +40,7 @@
 
 static unsigned s_checks, s_failures, s_slot_done;
 static unsigned s_adv_pauses, s_adv_resumes;
+static bool s_screen_due = true;    /* what a start after a brown-out goes by */
 extern bool fake_silabs_slot_arm_on_action;
 extern unsigned fake_silabs_slot_timer_starts;
 
@@ -51,6 +52,8 @@ void opendisplay_ble_set_connectable(bool connectable)
         ++s_adv_pauses;
     }
 }
+
+void opendisplay_ble_boot_screen_due(bool due) { s_screen_due = due; }
 
 void od_action_slot_done(uint32_t now_ms)
 {
@@ -490,6 +493,7 @@ static void test_picture_replaces_boot_screen(void)
             draw_slot0();
         }
         opendisplay_pipe_on_connection_closed();
+        check(s_screen_due == cases[i].key, "a brown-out brings the boot screen only for a key");
 
         const unsigned begins = s_begin_calls;
         s_fault_on_finish = true;       /* the boot screen stays due for the next case */

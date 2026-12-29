@@ -1064,16 +1064,31 @@ string(REGEX MATCH
 string(REGEX MATCH
     "\n  if [(][^\n]*[)] [{]\n    od_net_a_sync[(][^\n]*\n    od_net_g_sync[(][^\n]*\n  [}]\n"
     silabs_boot_trackers "${silabs_ble_source}")
-if(NOT silabs_boot_screen OR NOT silabs_boot_action OR NOT silabs_boot_trackers)
+string(REGEX MATCH "\n  if [(][^\n]*[)] [{]\n    opendisplay_ble_boot_screen_due[(]true[)];\n  [}]\n"
+    silabs_boot_due "${silabs_ble_source}")
+string(REGEX MATCH "\n  const bool may_draw = [^\n]*\n" silabs_boot_may_draw "${silabs_ble_source}")
+string(REGEX MATCH "#define OD_BOOT_DRAWS_MAX.*#define OD_BOOT_DRAWS_MAGIC[^\n]*\n"
+    silabs_boot_draws "${silabs_ble_source}")
+foreach(function IN ITEMS opendisplay_ble_boot_screen_due od_boot_may_draw)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        silabs_body "${silabs_ble_source}")
+    if(NOT silabs_body)
+        message(FATAL_ERROR "silabs_boot_screen could not extract ${function}() from ${silabs_ble}")
+    endif()
+    string(APPEND silabs_boot_draws "${silabs_body}\n")
+endforeach()
+if(NOT silabs_boot_screen OR NOT silabs_boot_action OR NOT silabs_boot_trackers OR
+   NOT silabs_boot_due OR NOT silabs_boot_may_draw)
     message(FATAL_ERROR "silabs_boot_screen could not extract the decisions from ${silabs_ble}")
 endif()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_boot_screen.inc CONTENT
-"static void boot(void)
-{${silabs_boot_trackers}${silabs_boot_action}${silabs_boot_screen}}
+"${silabs_boot_draws}
+static void boot(void)
+{${silabs_boot_due}  settings_read();${silabs_boot_trackers}${silabs_boot_may_draw}${silabs_boot_action}${silabs_boot_screen}}
 ")
 add_executable(od_silabs_boot_screen_test silabs_boot_screen_test.c)
 target_include_directories(od_silabs_boot_screen_test PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR} ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
+    ${CMAKE_CURRENT_BINARY_DIR} fake_silabs ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_silabs_boot_screen_test PRIVATE ${OD_PROFILE_SILABS})
 add_test(NAME silabs_boot_screen COMMAND od_silabs_boot_screen_test)
 
