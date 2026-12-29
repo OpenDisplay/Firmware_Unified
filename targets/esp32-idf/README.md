@@ -334,7 +334,8 @@ The default table for this bench build has 2.5 MiB OTA slots at `0x10000`
 and `0x290000`, RAW at `0x510000` and a separate 64 KiB `odstore` partition.
 The firmware uses the installed table and the actual inactive OTA slot
 capacity. Existing devices without `odstore` can still use RAW and
-application OTA. They cannot save an ordered slideshow preference or cursor.
+application OTA. They keep the ordered slideshow preference and cursor in the
+default `nvs` partition.
 
 Use BLE SMP OTA to update the application on the current partition table.
 The generic browser USB update manifest assumes an unchanged layout. For a
@@ -446,8 +447,9 @@ and a separate 64 KiB `odstore` partition. Upgrade existing devices with the app
 only. Flashing the new partition table over an existing store can destroy images.
 
 All ESP32 builds expose internal RAW storage alongside a configured SD card by default.
-Legacy commands still select the configured card even when it is absent. Combined playback
-requires a separate `odstore` partition. Without one, navigation stays on the legacy store.
+Legacy commands still select the configured card even when it is absent, and playback follows
+them until the owner chooses slideshow sources. That choice and the cursor are kept in the
+`odstore` partition, or in the default `nvs` partition when the installed table has no `odstore`.
 Use `-DOD_ESP32_STORE_COEXISTENCE=OFF` for a legacy-only build. The optional
 `-DOD_ESP32_STORE_LAYOUT=ON` selects a smaller RAW region with `odstore` for a fresh
 16 MiB installation. Use separate build directories for different layouts.

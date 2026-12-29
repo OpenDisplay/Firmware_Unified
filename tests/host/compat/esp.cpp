@@ -83,7 +83,8 @@ static void selected(bool socket)
 static esp_flash_t chip = {0x204018};
 esp_flash_t *esp_flash_default_chip = &chip;
 static uint8_t flash[0x35e000];
-// default_16MB_stores.csv at #317. The negative fixtures start on default_16MB.csv.
+// default_16MB_stores.csv at #317. The negative fixtures start on default_16MB.csv, and
+// "sd-no-odstore" stays on it.
 static esp_partition_t table[] = {
     {&chip, 1, 2, 0x9000, 0x5000, 4096, "nvs", false, false},
     {&chip, 1, 0, 0xe000, 0x2000, 4096, "otadata", false, false},
@@ -251,7 +252,8 @@ static void reload(bool socket, bool present)
 int main(int argc, char **argv)
 {
     assert(argc == 3);
-    const bool socket = !strcmp(argv[1], "sd");
+    const bool no_odstore = !strcmp(argv[1], "sd-no-odstore");
+    const bool socket = no_odstore || !strcmp(argv[1], "sd");
     const std::string phase = argv[2];
     const bool seed = phase == "seed", changed = phase == "changed";
     fake_fatfs::reset();
@@ -262,10 +264,13 @@ int main(int argc, char **argv)
             assert(pos == 0 && len == 64);
         };
     }
-    if (seed && (!strcmp(argv[1], "empty") || !strcmp(argv[1], "occupied"))) {
+    if (no_odstore || (seed && (!strcmp(argv[1], "empty") || !strcmp(argv[1], "occupied")))) {
         raw.size = sizeof flash;
         count = 7;
     }
+#if !HISTORICAL
+    if (no_odstore) preference_path = "nvs.od_store.slideshow";
+#endif
     owner(seed || (HISTORICAL && changed), changed);
     if (seed) {
         sd.files["/KEEP.TXT"].read_only = true;
@@ -342,6 +347,12 @@ int main(int argc, char **argv)
 #if !HISTORICAL
         if (phase != "shrink") {
             assert(od_store_inventory_app_has_settings());
+            if (!no_odstore) {
+                // An unusable odstore is not a missing one.
+                table[7].readonly = true;
+                assert(!od_store_inventory_app_has_settings());
+                table[7].readonly = false;
+            }
             bool upgrade = phase == "upgrade";
             preference(false, !upgrade && !changed);
             if (!socket && !changed) {

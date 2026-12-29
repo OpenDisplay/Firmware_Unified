@@ -42,7 +42,10 @@
 #if OD_STORE_RUNTIME_SETTINGS
 bool od_store_inventory_app_has_settings()
 {
-    return od_partition_esp_settings_state() == OD_ESP_SETTINGS_READY;
+    // As od_hal_nvs_store.c places them: without an odstore partition, the default one holds them.
+    const od_esp_settings_state_t state = od_partition_esp_settings_state();
+    return state == OD_ESP_SETTINGS_READY ||
+           (state == OD_ESP_SETTINGS_ABSENT && od_partition_esp_nvs_writable());
 }
 #endif
 

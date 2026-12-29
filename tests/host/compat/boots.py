@@ -86,7 +86,8 @@ def round_trip():
         assert before_u5[:256] + before_u5[320:] == after_u5[:256] + after_u5[320:]
         assert upgraded["od_records"][:8192] == b"\xff" * 8192
     else:
-        assert len(upgraded["odstore.od_store.slideshow"]) == 24
+        partition = "nvs" if profile == "sd-no-odstore" else "odstore"
+        assert len(upgraded[f"{partition}.od_store.slideshow"]) == 24
         entries = files(upgraded["sd"])
         assert entries[b"/KEEP.TXT"] == (b"0", b"1", bytes([3, 1, 4]))
         assert len(entries.pop(b"/OD/OWNER.ODM")[2]) == 64
@@ -104,7 +105,7 @@ def round_trip():
     # Legacy erase-all can only change the header sectors of the selected RAW
     # store or the managed SD image. Neither adoption mark may be erased.
     expected = dict(downgraded)
-    if profile == "sd":
+    if profile in ("sd", "sd-no-odstore"):
         entries = files(expected.pop("sd"))
         del entries[b"/OD/000.ODF"], entries[b"/OD/001.ODF"]
         assert files(restored.pop("sd")) == entries
@@ -117,7 +118,7 @@ def round_trip():
     assert restored == expected
 
 
-for profile in (["1", "11"] if board == "nordic" else ["sd", "raw", "empty", "occupied"]):
+for profile in (["1", "11"] if board == "nordic" else ["sd", "sd-no-odstore", "raw", "empty", "occupied"]):
     for changed in (False, True):
         with tempfile.TemporaryDirectory(dir=".") as directory:
             media = Path(directory)

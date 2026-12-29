@@ -1,7 +1,9 @@
 /* Playback preference and cursor on ESP-IDF. See shared/hal/od_hal_nvs.h.
  *
- * They live in their own NVS partition: bond erase and settings purge erase the default
- * partition with nvs_flash_erase(). */
+ * They live in the NVS partition "odstore". An installed table without one keeps them in the
+ * default partition: the settings purge writes every live entry back, and the bond erase belongs
+ * to a factory reset, which clears them anyway. A present but unusable "odstore" is no reason to
+ * use the default partition: INITIALIZE can still free it. */
 
 #include "od_hal_nvs.h"
 
@@ -21,22 +23,29 @@
 #define CURSOR_KEY      "cursor"
 #endif
 
-static bool s_ready;
+/* Settled once: the installed table does not change while the firmware runs. */
+static enum { STORE_UNKNOWN, STORE_OWN, STORE_DEFAULT } s_store;
 
-/* ENOENT only when the partition is absent or readable and holds no object. */
+/* ENOENT only when the partition is readable and holds no object. */
 static int store_open(nvs_open_mode_t mode, nvs_handle_t *h)
 {
-    if (!s_ready) {
+    if (s_store == STORE_UNKNOWN) {
         const od_esp_settings_state_t state = od_partition_esp_settings_state();
-        if (state == OD_ESP_SETTINGS_ABSENT && mode == NVS_READONLY) {
-            return OD_HAL_NVS_ENOENT;
-        }
-        s_ready = state == OD_ESP_SETTINGS_READY && nvs_flash_init_partition(STORE_PARTITION) == ESP_OK;
-        if (!s_ready) {
+        if (state == OD_ESP_SETTINGS_ABSENT) {
+            s_store = STORE_DEFAULT;
+        } else if (state == OD_ESP_SETTINGS_READY && nvs_flash_init_partition(STORE_PARTITION) == ESP_OK) {
+            s_store = STORE_OWN;
+        } else {
             return OD_HAL_NVS_EIO;
         }
     }
-    const esp_err_t err = nvs_open_from_partition(STORE_PARTITION, STORE_NAMESPACE, mode, h);
+    /* Asked every time: purge and bond erase deinitialize the default partition. */
+    if (s_store == STORE_DEFAULT && od_hal_nvs_init() != OD_HAL_NVS_OK) {
+        return OD_HAL_NVS_EIO;
+    }
+    const esp_err_t err = s_store == STORE_OWN
+        ? nvs_open_from_partition(STORE_PARTITION, STORE_NAMESPACE, mode, h)
+        : nvs_open(STORE_NAMESPACE, mode, h);
     if (err == ESP_ERR_NVS_NOT_FOUND && mode == NVS_READONLY) {
         return OD_HAL_NVS_ENOENT;
     }
@@ -108,7 +117,7 @@ static int blob_erase(const char *key)
     return err == ESP_OK ? OD_HAL_NVS_OK : OD_HAL_NVS_EIO;
 }
 
-/* Config clear, settings purge and bond erase erase only the default partition. */
+/* Config clear erases only its own key. */
 int od_hal_nvs_slideshow_read(void *record, uint32_t len)
 {
     return blob_read(SLIDESHOW_KEY, record, len);

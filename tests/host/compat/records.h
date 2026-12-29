@@ -29,6 +29,7 @@ void owner(bool create, bool changed);
 void image_slot(uint8_t slot, uint8_t fill, uint32_t size, bool create);
 #if !HISTORICAL
 void erase_visible(void);
+extern const char *preference_path;
 void preference(bool set, bool ordered);
 void inspect(uint8_t id, uint8_t fill, bool adopt);
 #endif

@@ -1,10 +1,12 @@
 #include "od_partition_esp.h"
-/* The odstore partition beside the store evidence: the slideshow preference and the persisted
+/* The odstore partition beside the store evidence, or the default one ("default" argument) where
+ * the installed table has no odstore: the slideshow preference and the persisted
  * ordered cursor, each under its own key, with the results od_hal_nvs.h asks for. Of the config
  * record only its size. */
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "od_hal_nvs.h"
+#include "od_hal_nvs_esp.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -25,6 +27,7 @@ od_esp_settings_state_t od_partition_esp_settings_state(void)
 
 static bool default_writable;
 static unsigned default_inits, default_erases;
+static bool in_default, default_ready;
 
 bool od_partition_esp_nvs_writable(void) { return default_writable; }
 esp_err_t nvs_flash_init(void)
@@ -32,12 +35,16 @@ esp_err_t nvs_flash_init(void)
     ++default_inits;
     if (default_inits == 1) return ESP_ERR_NVS_NO_FREE_PAGES;
     if (default_inits == 2) return ESP_ERR_NVS_NEW_VERSION_FOUND;
+    default_ready = true;
     return ESP_OK;
 }
 esp_err_t nvs_flash_erase(void) { ++default_erases; return ESP_OK; }
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "NVS"; }
+static esp_err_t open_store(const char *name, enum nvs_open_mode_t mode, nvs_handle_t *handle);
 esp_err_t nvs_open(const char *name, enum nvs_open_mode_t mode, nvs_handle_t *handle)
 {
+    assert(default_ready);
+    if (in_default && strcmp(name, "opendisplay") != 0) return open_store(name, mode, handle);
     assert(strcmp(name, "opendisplay") == 0 && mode == NVS_READONLY);
     *handle = mode;
     return ESP_OK;
@@ -63,14 +70,20 @@ static int find(const char *key)
 
 esp_err_t nvs_flash_init_partition(const char *label)
 {
-    assert(strcmp(label, "odstore") == 0);
+    assert(!in_default && strcmp(label, "odstore") == 0);
     return s_init_fails ? ESP_FAIL : ESP_OK;
 }
 
 esp_err_t nvs_open_from_partition(const char *part, const char *name, enum nvs_open_mode_t mode,
                                   nvs_handle_t *handle)
 {
-    assert(strcmp(part, "odstore") == 0 && strcmp(name, "od_store") == 0);
+    assert(!in_default && strcmp(part, "odstore") == 0);
+    return open_store(name, mode, handle);
+}
+
+static esp_err_t open_store(const char *name, enum nvs_open_mode_t mode, nvs_handle_t *handle)
+{
+    assert(strcmp(name, "od_store") == 0);
     if (mode == NVS_READONLY && !s_namespace) return ESP_ERR_NVS_NOT_FOUND;
     if (mode == NVS_READWRITE) {
         ++s_rw_opens;
@@ -137,8 +150,17 @@ void nvs_close(nvs_handle_t handle)
     (void)handle;
 }
 
-int main(void)
+/* The settings purge and the bond erase leave the default partition deinitialized. */
+static void deinit_default(void)
 {
+    default_ready = false;
+    od_hal_nvs_esp_invalidate();
+}
+
+int main(int argc, char **argv)
+{
+    in_default = argc == 2 && strcmp(argv[1], "default") == 0;
+    assert(argc == 1 || in_default);
     assert(od_hal_nvs_init() == OD_HAL_NVS_EIO);
     assert(default_inits == 0u && default_erases == 0u);
     default_writable = true;
@@ -157,17 +179,25 @@ int main(void)
     assert(od_hal_nvs_read(0u, got, 4u) == OD_HAL_NVS_E2BIG);
 
     /* An unreadable partition proves nothing about absence. */
+    if (in_default) {
+        partition_state = OD_ESP_SETTINGS_ABSENT;
+        deinit_default();
+        default_writable = false;
+    }
     s_init_fails = true;
     assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_EIO);
     assert(od_hal_nvs_slideshow_write(preference, sizeof preference) == OD_HAL_NVS_EIO);
     assert(od_hal_nvs_slideshow_erase() == OD_HAL_NVS_EIO);
-    partition_state = OD_ESP_SETTINGS_ABSENT;
-    assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
-    assert(od_hal_nvs_store_cursor_erase() == OD_HAL_NVS_OK);
-    assert(od_hal_nvs_store_cursor_write(cursor, sizeof cursor) == OD_HAL_NVS_EIO);
-    partition_state = OD_ESP_SETTINGS_READY;
     assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_EIO);
+    if (!in_default) {
+        /* Nor does an unusable odstore move the objects to the default partition. */
+        partition_state = OD_ESP_SETTINGS_INVALID;
+        assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_EIO);
+        assert(od_hal_nvs_store_cursor_write(cursor, sizeof cursor) == OD_HAL_NVS_EIO);
+        partition_state = OD_ESP_SETTINGS_READY;
+    }
     s_init_fails = false;
+    default_writable = true;
 
     /* A readable partition without the namespace holds nothing; erasing it writes nothing. */
     assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_ENOENT);
@@ -192,6 +222,14 @@ int main(void)
     assert(od_hal_nvs_store_cursor_erase() == OD_HAL_NVS_OK);
     assert(od_hal_nvs_store_cursor_read(got, sizeof cursor) == OD_HAL_NVS_ENOENT);
     assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_OK);
+
+    if (in_default) {
+        deinit_default();
+        assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_OK);
+        assert(memcmp(got, preference, sizeof preference) == 0);
+        deinit_default();
+        assert(od_hal_nvs_slideshow_write(preference, sizeof preference) == OD_HAL_NVS_OK);
+    }
 
     s_read_fails = true;
     assert(od_hal_nvs_slideshow_read(got, sizeof preference) == OD_HAL_NVS_EIO);

@@ -171,16 +171,17 @@ enum od_hal_crypto_status od_hal_crypto_cmac(const uint8_t key[16], const uint8_
 }
 
 #if !HISTORICAL
+#if OD_COMPAT_SD
+const char *preference_path = "odstore.od_store.slideshow";
+#else
+const char *preference_path = "od_records";
+#endif
 void preference(bool set, bool ordered)
 {
     const od_slideshow_preference_t next = {.mode = OD_SLIDESHOW_MODE_ORDERED, .count = 2, .ids = {1, 2}};
     od_slideshow_preference_t actual;
     if (set) {
-#if OD_COMPAT_SD
-        expected_write = "odstore.od_store.slideshow";
-#else
-        expected_write = "od_records";
-#endif
+        expected_write = preference_path;
         assert(od_slideshow_sources_set(&next) == 0 && !expected_write);
     }
     assert(od_slideshow_sources_get(&actual) == 0);

@@ -3001,12 +3001,13 @@ endforeach()
 add_executable(od_esp32_nvs_store_test esp32_nvs_store_test.c od_log_test_stub.c
     ../../targets/esp32-idf/hal/od_hal_nvs.c
     ../../targets/esp32-idf/hal/od_hal_nvs_store.c)
-target_include_directories(od_esp32_nvs_store_test PRIVATE fake_esp32 ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
+target_include_directories(od_esp32_nvs_store_test PRIVATE fake_esp32 ../../targets/esp32-idf/src ../../targets/esp32-idf/hal ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_nvs_store_test PRIVATE
     OD_CAP_IMGSTORE=1 OD_CAP_ACTION=1 OD_CAP_SLIDESHOW=1 OD_CAP_STORE_INVENTORY=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_REGISTRY=1 OD_STORE_SLIDESHOW=1
     OD_STORE_ORDERED_NAV=1)
 add_test(NAME esp32_nvs_store COMMAND od_esp32_nvs_store_test)
+add_test(NAME esp32_nvs_store_default COMMAND od_esp32_nvs_store_test default)
 
 # Ordered navigation across the partition and the card, as the coexistence build plays it.
 add_library(od_shared_esp_ordered STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
