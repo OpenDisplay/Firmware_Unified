@@ -758,6 +758,37 @@ static struct od_config g_live;
 const struct od_config *od_ident_app_config(void) { return &g_live; }
 
 /* [00][02][ManufacturerData] with firmware_flags = flags. */
+static void test_findmy_keys(void)
+{
+    enum { BODY = 5u + 66u };   /* behind the header and the 0x27 the store puts in front of a 0x2D */
+    static const struct { uint8_t at, len; } KEYS[] = {
+        { offsetof(struct FindMyConfig, eik), 32u },
+        { offsetof(struct FindMyConfig, net_a_adv_key), 28u },
+        { offsetof(struct FindMyConfig, advertisement_key), 20u },
+    };
+    uint8_t pk[200] = {0, 0x2Du}, b[300], got[OD_CONFIG_MAX_SIZE], view[OD_CONFIG_MAX_SIZE];
+    uint32_t gn;
+    unsigned i;
+
+    CASE("a read returns the FindMy keys, and an empty one deletes only itself");
+    reset_all();
+    put_key(OD_SEC2_ORIGIN_CLAIMED, 1u, K1);
+    boot();
+    for (i = 0u; i < 3u; ++i) {
+        memset(pk + 2u + KEYS[i].at, (int)(0x40u + i), KEYS[i].len);
+    }
+    for (i = 0u; i <= 3u; ++i) {
+        CHECK(save(b, frame_blob(pk, 2u + sizeof(struct FindMyConfig), b)) == OD_CFG_POLICY_OK);
+        gn = stored(got);
+        memcpy(view, got, gn);
+        od_cfg_policy_read_view(got, gn, 0u, view, gn);
+        CHECK(memcmp(view + BODY, pk + 2u, sizeof(struct FindMyConfig)) == 0);
+        if (i < 3u) {
+            memset(pk + 2u + KEYS[i].at, 0, KEYS[i].len);
+        }
+    }
+}
+
 static uint32_t pkt02(uint8_t *p, uint8_t flags)
 {
     memset(p, 0, 2u + sizeof(struct ManufacturerData));
@@ -987,6 +1018,7 @@ int main(void)
     test_claim_capacity();
     test_branches();
     test_long_password();
+    test_findmy_keys();
     test_show_key();
     test_firmware_flags();
     test_claimed_binding_rewrites();
