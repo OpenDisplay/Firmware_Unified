@@ -18,9 +18,10 @@
 
 static struct {
     bool                active;
+    bool                claimed;     /* the display had an owner when the read began */
     od_reply_t          rp;
     od_tx_reservation_t res;         /* transferred in by start(); pays for chunk 0 */
-    uint8_t            *blob;
+    const uint8_t      *blob;
     uint32_t            blob_len;
     uint32_t            offset;
     uint16_t            chunk;
@@ -65,6 +66,7 @@ static od_txq_status_t emit_chunk(od_tx_reservation_t *r)
     take = (remaining < (uint32_t)room) ? (uint16_t)remaining : room;
     if (take > 0u) {
         memcpy(frame + n, s.blob + s.offset, take);
+        od_cfg_policy_read_view(s.blob, s.blob_len, s.offset, frame + n, take);   /* 10.2 */
         n = (uint16_t)(n + take);
     }
 
@@ -78,13 +80,13 @@ static od_txq_status_t emit_chunk(od_tx_reservation_t *r)
     s.offset += take;
     s.chunk++;
     if (s.offset >= s.blob_len) {
-        od_config_read_cancel();     /* the last chunk is queued; the read is done */
+        s.active = false;            /* the last chunk is queued; the read is done */
     }
     return OD_TXQ_OK;
 }
 
 od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *r,
-                                     uint8_t *blob, uint32_t blob_len)
+                                     const uint8_t *blob, uint32_t blob_len)
 {
     if (rp == NULL || r == NULL) {
         return OD_TXQ_INVARIANT;
@@ -111,10 +113,10 @@ od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *
         return od_reply_refusal(r, rp, err, sizeof err);
     }
 
-    od_cfg_policy_read_view(blob, blob_len);   /* 10.2 */
     s.blob = blob;
     s.blob_len = blob_len;
     s.active = true;
+    s.claimed = od_sec2_state() != OD_SEC2_UNCLAIMED;
     s.res = *r;
     r->remaining = 0u;               /* the token is TRANSFERRED; the caller must not reuse it */
 
@@ -123,7 +125,8 @@ od_txq_status_t od_config_read_start(const od_reply_t *rp, od_tx_reservation_t *
         if (rc != OD_TXQ_OK) {
             /* Chunk 0 could not be queued, so nothing was promised to the host and there is no
              * partial read to preserve. */
-            od_config_read_cancel();
+            od_txq_release(&s.res);
+            s.active = false;
         }
         return rc;
     }
@@ -136,6 +139,10 @@ od_txq_status_t od_config_read_pump(void)
 
     if (!s.active) {
         return OD_TXQ_OK;
+    }
+    if (s.claimed && od_sec2_state() == OD_SEC2_UNCLAIMED) {
+        od_config_read_cancel();     /* released meanwhile: od_reply() would send the rest unsealed */
+        return OD_TXQ_SEAL_FAILED;
     }
     /* One slot per pass. FULL is the normal backpressure answer and leaves the producer pending --
      * it is not an error and must not produce a frame, because a frame would need a slot too. */
@@ -179,6 +186,5 @@ void od_config_read_cancel(void)
      * this is already correct. */
     od_txq_release(&s.res);
     s.active = false;
-    memset(s.blob, 0, s.blob_len);
     s.blob = NULL;
 }
