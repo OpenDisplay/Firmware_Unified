@@ -37,6 +37,7 @@ static bool script, tone, updateAvailable;
 static unsigned ledWrites, tones, refused;
 
 LinkId linkOwnerId() { return {OWNER_BLE, 1, 2}; }
+extern "C" bool od_smp_upload_held() { return false; }
 bool BleTransport::instanceLive(uint16_t, uint16_t) const { return true; }
 uint32_t od_hal_uptime_ms() { return now; }
 uint64_t od_claim_app_now_ms() { return now; }

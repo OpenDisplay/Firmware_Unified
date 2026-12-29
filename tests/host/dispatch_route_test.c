@@ -270,14 +270,11 @@ static void test_every_opcode_reaches_its_own_hook(void)
     route(CMD_READ_MSD,            HOOK_READ_MSD,         OD_FRAME_DISCOVERY);
 }
 
-/* SECURITY_V2 6.1: this device is unclaimed, so the gate refuses ENTER_DFU before routing. Its
- * route to the hook is checked with a session, in sec2_test. */
-static void test_enter_dfu_needs_a_claim(void)
+/* SECURITY_V3 6.1: an unclaimed device takes an update from anyone. */
+static void test_enter_dfu(void)
 {
-    CASE("ENTER_DFU on an unclaimed device reaches no hook");
-    setup();
-    CHECK(send_cmd(CMD_ENTER_DFU, 0u) == OD_FRAME_HANDLER_NACK);
-    CHECK(g_hook_calls == 0u);
+    CASE("ENTER_DFU on an unclaimed device reaches its hook");
+    route(CMD_ENTER_DFU, HOOK_ENTER_DFU, OD_FRAME_ACCEPTED);
 }
 
 static void test_authenticate_never_reaches_a_hook(void)
@@ -472,7 +469,7 @@ int main(void)
 {
     test_every_opcode_reaches_its_own_hook();
     test_reply_context_reaches_the_hook_unchanged();
-    test_enter_dfu_needs_a_claim();
+    test_enter_dfu();
     test_authenticate_never_reaches_a_hook();
     test_unknown_opcode_reaches_nothing();
     test_store_opcode_dispatch();

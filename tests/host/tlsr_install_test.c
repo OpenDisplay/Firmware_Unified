@@ -3,7 +3,8 @@
  *
  * The property: whatever happens -- a power cut at any erase or program, or page programs that
  * do not take -- the flash is left with a boot flag only on a complete image. Either the image
- * at 0 carries the flag and is the new image byte for byte, or it does not and the staged copy
+ * at 0 carries the flag and is the new image, or before the first change the old one, byte for
+ * byte, or it does not and the staged copy
  * still carries its own flag and is intact (the ROM's multi-boot fallback, which this test
  * cannot prove the ROM takes). A clean run ends with only the new image bootable. */
 #include "od_tlsr_layout.h"
@@ -30,6 +31,7 @@ static unsigned g_checks, g_failures;
 
 static jmp_buf g_jmp;
 static long g_budget;          /* erase/program operations allowed before the cut; <0 none */
+static int g_cut_tail;         /* a cut erase reaches the end of the sector first, not its start */
 static unsigned long g_writes; /* erase + program operations so far */
 static unsigned long g_bad_page = 0xFFFFFFFFul; /* programs of this page leave a wrong byte */
 static unsigned g_bad_left;    /* ... this many times */
@@ -62,7 +64,8 @@ void flash_mspi_write_ram(unsigned char cmd, unsigned long addr, unsigned char a
     }
     if (cmd == FLASH_SECT_ERASE_CMD) {
         CHECK((addr & (OD_TLSR_SECTOR - 1u)) == 0u);
-        memset(&fake_flash[addr], 0xFF, cut ? OD_TLSR_SECTOR / 2u : OD_TLSR_SECTOR);
+        memset(&fake_flash[addr + (cut && g_cut_tail ? OD_TLSR_SECTOR / 2u : 0u)], 0xFF,
+               cut ? OD_TLSR_SECTOR / 2u : OD_TLSR_SECTOR);
     } else {
         CHECK(cmd == FLASH_WRITE_CMD && data_len <= OD_TLSR_PAGE);
         CHECK((addr & ~(OD_TLSR_PAGE - 1ul)) == ((addr + data_len - 1u) & ~(OD_TLSR_PAGE - 1ul)));
@@ -113,11 +116,14 @@ static void setup(void)
     g_bad_page = 0xFFFFFFFFul;
 }
 
-enum boots { BOOTS_NEW, BOOTS_STAGED, BOOTS_NOTHING_SAFE };
+enum boots { BOOTS_NEW, BOOTS_OLD, BOOTS_STAGED, BOOTS_NOTHING_SAFE };
 
 static enum boots what_boots(void)
 {
     if (fake_flash[OD_TLSR_HDR_FLAG_OFF] == OD_TLSR_HDR_FLAG) {
+        if (memcmp(&fake_flash[OD_TLSR_IMAGE_BASE], OLD, sizeof OLD) == 0) {
+            return BOOTS_OLD;
+        }
         return memcmp(&fake_flash[OD_TLSR_IMAGE_BASE], NEW, LEN) == 0 ? BOOTS_NEW
                                                                       : BOOTS_NOTHING_SAFE;
     }
@@ -182,6 +188,7 @@ static void cut_everywhere(void)
         switch (what_boots()) {
         case BOOTS_NEW: new_ok++; break;
         case BOOTS_STAGED: staged++; break;
+        case BOOTS_OLD: CHECK(k == 0u); break; /* cut before anything changed */
         default: bad++; printf("  cut at %lu: nothing safe boots\n", k); break;
         }
     }
@@ -189,6 +196,34 @@ static void cut_everywhere(void)
     CHECK(staged > 0u && new_ok > 0u);
     printf("tlsr_install: power cut at each of %lu operations: %u new, %u staged fallback\n",
            total, new_ok, staged);
+}
+
+/* The finished install (od_tlsr_ota.c, BEGIN) starts from what a cut one left, and may be cut
+ * again anywhere. */
+static void cut_twice(void)
+{
+    static uint8_t left[FAKE_FLASH_SIZE];
+    unsigned long total, k, j;
+    unsigned bad = 0u;
+
+    setup();
+    (void)run();
+    total = g_writes;
+    for (k = 0u; k < total; ++k) {
+        setup();
+        g_budget = (long)k;
+        CHECK(run() == 1);
+        if (what_boots() != BOOTS_STAGED) {
+            continue;
+        }
+        memcpy(left, fake_flash, sizeof left);
+        for (j = 0u; j <= total; ++j) {
+            memcpy(fake_flash, left, sizeof left);
+            g_budget = (long)j;
+            bad += run() == 2 ? what_boots() != BOOTS_NEW : what_boots() == BOOTS_NOTHING_SAFE;
+        }
+    }
+    CHECK(bad == 0u);
 }
 
 static void bad_programs(void)
@@ -230,7 +265,10 @@ int main(void)
     make(OLD, sizeof OLD, 1);
     make(NEW, LEN, 2);
     clean_install();
-    cut_everywhere();
+    for (g_cut_tail = 0; g_cut_tail < 2; ++g_cut_tail) {
+        cut_everywhere();
+        cut_twice();
+    }
     bad_programs();
     printf("tlsr_install: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

@@ -20,6 +20,8 @@
 #include "od_cmd_test_ctx.h"
 
 #include "od_cmd_reply.h"
+#include "od_sec2.h"
+#include "od_sec2_wire.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_buzzer.h"
 #include "opendisplay_led.h"
@@ -92,6 +94,7 @@ void od_cmd_flush_before_refresh(void) { }
 static uint16_t g_app_version = 0x0102u;
 static uint8_t  g_app_patch = 3u;
 static unsigned g_dfu_scheduled;
+static enum od_sec2_state g_sec2_state;
 static unsigned g_deep_sleep_scheduled;
 static int      g_led_activate_rc;
 static int      g_led_stop_rc;
@@ -102,6 +105,7 @@ static bool     g_led_stop_had_index;
 
 uint16_t opendisplay_ble_get_app_version(void)       { return g_app_version; }
 uint8_t  opendisplay_ble_get_app_version_patch(void) { return g_app_patch; }
+enum od_sec2_state od_sec2_state(void)               { return g_sec2_state; }
 void     opendisplay_ble_schedule_dfu(void)          { ++g_dfu_scheduled; }
 void     opendisplay_ble_schedule_deep_sleep(void)   { ++g_deep_sleep_scheduled; }
 
@@ -176,6 +180,7 @@ static void reset_all(void)
     memset(g_sent, 0, sizeof g_sent);
     g_sent_n = 0u;
     g_dfu_scheduled = 0u;
+    g_sec2_state = OD_SEC2_CLAIMED;
     g_deep_sleep_scheduled = 0u;
     g_led_activate_rc = 0;
     g_led_stop_rc = 0;
@@ -309,6 +314,18 @@ static void test_dfu_acks_before_scheduling(void)
     CHECK(g_sent[0].data[0] == 0x00u);
     CHECK(g_sent[0].data[1] == RESP_ENTER_DFU);
     CHECK(g_dfu_scheduled == 1u);
+
+    CASE("0x51 on an unclaimed display: FC without MCUboot, where it would start the USB bootloader");
+    reset_all();
+    g_sec2_state = OD_SEC2_UNCLAIMED;
+#ifdef CONFIG_BOOTLOADER_MCUBOOT
+    CHECK(od_cmd_app_enter_dfu(&CTX, empty()) == OD_CMD_OK && g_dfu_scheduled == 1u);
+#else
+    CHECK(od_cmd_app_enter_dfu(&CTX, empty()) == OD_CMD_NACK && g_dfu_scheduled == 0u);
+    CHECK(g_sent_n == 1u && g_sent[0].refusal && g_sent[0].len == 3u);
+    CHECK(g_sent[0].data[0] == RESP_NACK && g_sent[0].data[1] == RESP_ENTER_DFU &&
+          g_sent[0].data[2] == OD_GATE_CLAIM_FIRST);
+#endif
 }
 
 static void test_reboot_resets_and_says_nothing(void)

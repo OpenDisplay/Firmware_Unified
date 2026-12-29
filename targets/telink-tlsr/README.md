@@ -111,6 +111,10 @@ The toolchain has no libc and a defective libgcc. `libc/` supplies what `shared/
 These are inside the ranges the legacy updater writes, so going from the legacy firmware to OpenDisplay and back
 leaves the legacy firmware's other data alone. That includes the MAC record at `0x76000`, which is only read.
 
+A flash chip the SDK has no driver for is written only if none of its block-protect bits is set and
+the sector at `0x2D000`, which no OpenDisplay image reaches, takes zeros and an erase and shows
+both. That test runs before the first erase or claim of a boot, at most once. A chip under 512 KB is refused. The status register of such a chip is never written.
+
 The BLE address is the legacy firmware's own (`src/od_tlsr_mac.h`): derived from the flash chip's unique ID,
 so a tag keeps the address and the three name bytes it had under the legacy firmware (`OD05B911` becomes
 `OD05B911`). Without a usable UID it falls back to the record at `0x76000`, then to a random
@@ -121,12 +125,16 @@ the keys. The probe does not keep it.
 Each store (`src/od_tlsr_store.c`) keeps two banks. A write goes to the bank that does not
 hold the newest record, payload first and header last, so a power cut leaves either the old
 record or the new one. Erasing is done by writing a zero-length record (a tombstone).
+Two banks that hold only another firmware's bytes count as empty. The store refuses instead if one
+of them can be a damaged OpenDisplay record: the magic has at most four wrong bits or is what a cut
+write leaves, or the rest of the record checks out.
 
 ## Updater (`src/od_tlsr_ota.h`)
 
 It is the bring-up way back to the previous firmware; images are not signed. **SEC2-gated**
-like the ESP32 and Nordic DFU transports: on a claimed tag, in claim mode or LOCKED, every op
-but STATUS answers `locked` until an authenticated `CMD_ENTER_DFU` (0x0051) on the same link,
+like the ESP32 and Nordic DFU transports: an unclaimed tag takes BEGIN from anyone in range,
+without ENTER_DFU, and a claim drops an image that is staged but not installed. On a claimed or LOCKED
+tag every op but STATUS answers `locked` until an authenticated `CMD_ENTER_DFU` (0x0051) on the same link,
 and the unlock ends with the link. BEGIN and INSTALL also need the session that sent it to be
 live; an upload may outlast the session, but its INSTALL then needs a new session and ENTER_DFU. `tools/tlsr_ota.py --sec2` does that through py-opendisplay.
 A claimed tag whose key is lost is opened again by the factory-reset pattern (five quick
@@ -152,12 +160,12 @@ In STATUS, `boot` says why the tag last booted: 0 power applied (a brownout look
 1 planned reboot or install, 2 unplanned (watchdog, reset pin). `resets` counts unplanned
 resets since power was applied, saturating at 7. The probe reports `FF FF`.
 
-The staged image's boot-flag byte, at offset 8, is held back until the image verifies. So the
-ROM never sees a partly staged image as bootable.
+The staged image's boot-flag byte, at offset 8, is held back until the install starts. So the
+ROM never sees an image as bootable that nobody installed.
 
-Install runs from RAM with interrupts off:
+The updater then writes that flag byte and reads it back. Install runs from RAM with interrupts off:
 
-1. Erase sector 0 first.
+1. Clear the boot-flag byte at 0, then erase sector 0.
 2. Erase, copy and read back sectors 1..n, each tried up to three times.
 3. Copy sector 0 with its boot-flag byte left erased, and read it back.
 4. Write the flag byte at 0 and read it back.
@@ -166,9 +174,16 @@ Install runs from RAM with interrupts off:
 If a sector never reads back, install stops before step 4, so the staged copy keeps the only
 flag. `tests/host/tlsr_install_test.c` cuts power at every operation of an install.
 
-A power cut during install therefore leaves sector 0 without a boot flag. The ROM's fallback
-to the image at `0x40000` then decides what boots. **That fallback has not been verified on
-this part.**
+A power cut during install therefore leaves sector 0 without a boot flag, and the ROM should start
+the image at `0x40000`. **That fallback has not been verified on this part.**
+
+The staged copy runs from there only if it has `od_tlsr_boot_slot()` (`src/od_tlsr_sdk.h`). The SDK
+expects its default slot, `0x20000`, and restarts an image without it for ever. What counts is the
+new image, not the one being replaced.
+
+A BEGIN would erase the copy that runs. So BEGIN answers `state` (1) instead, finishes the
+interrupted install and reboots. Start the update once more after that. The image's CRC is not
+checked again then, only its header.
 
 ## Tests
 

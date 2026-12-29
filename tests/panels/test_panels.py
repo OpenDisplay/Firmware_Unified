@@ -548,12 +548,13 @@ class Untested(unittest.TestCase):
 
     def test_untested_entries(self):
         ents = {k: e for k, e in yaml_entries().items() if e.get("status") == "untested"}
-        self.assertEqual(set(ents), {"0x0033", "0x0050"})
+        self.assertEqual(set(ents), {"0x0026", "0x0033", "0x0050"})
         for key in ents:
             e = PRESETS["panels"][key]
             with self.subTest(key=key):
                 self.assertEqual(e["status"], "untested")
-                self.assertEqual(e["verified"], "untested")
+                seen = e["modes"][0].get("verified") == "glass"     # glass_reports.yaml
+                self.assertEqual(e["verified"], "glass" if seen else "untested")
                 self.assertNotIn(key, GLASS)
                 for cls in CLASSES:
                     self.assertEqual(e["targets"][cls]["status"], "untested", cls)
@@ -579,6 +580,20 @@ class SplitFrame(unittest.TestCase):
                         # one IMAGE_SLICE per half, in order, and no whole-frame IMAGE
                         self.assertEqual([ln.split()[1:3] for ln in out if ln.startswith("I")],
                                          [["0", "2"], ["1", "2"]], out)
+
+    def test_crowpanel_fast_footer(self):
+        """0x0033 `fast` after its second half: the second memory taken as 0, then the waveform
+        loaded in the same step as the refresh. A plain 22 C7 changed nothing on the glass."""
+        e = PRESETS["panels"]["0x0033"]
+        for cls in CLASSES:
+            with self.subTest(cls=cls):
+                fast = next(m for m in e["targets"][cls]["modes"] if m["name"] == "fast")
+                rc, out = P.replay(bytes.fromhex(e["targets"][cls]["framed_hex"]), str(fast["index"]),
+                                   cls, [e["width"], e["height"]])
+                self.assertEqual(rc, 0, out[-3:])
+                last = max(i for i, ln in enumerate(out) if ln.startswith("I"))
+                self.assertEqual([ln.split()[:2] for ln in out[last + 1:]],
+                                 [["B"], ["C", "21"], ["D", "4010"], ["C", "22"], ["D", "d7"], ["C", "20"], ["B"]])
 
 
 class Glass(unittest.TestCase):

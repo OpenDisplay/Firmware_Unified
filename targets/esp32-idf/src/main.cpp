@@ -53,6 +53,7 @@
 #include "od_hal_sleep.h"
 #include "low_battery.h"
 #include "light_sleep.h"
+#include "od_wake_info.h"
 #include "usb_power.h"
 
 #include "esp_heap_caps.h"
@@ -129,6 +130,45 @@ static const char* resetReasonName(esp_reset_reason_t reason) {
 // Defined with the sleep helpers below loop()'s activity poller; setup() logs
 // the window length when arming the button-wake hold.
 static uint32_t minWakeTimeMs();
+
+// Defined with the idle sleep paths; setup() publishes the first wake-info block.
+static void wakeInfoTick(bool force);
+
+// MsdWakeInfo.cause for this boot. Set once in setup(); the whole wake window reports it.
+static uint8_t s_wakeCause = OD_WAKE_CAUSE_UNKNOWN;
+// False until setup() has armed the sleep timers; until then no countdown is published.
+static bool s_wakeInfoTimed = false;
+
+static uint8_t wakeCauseFor(WakeCause cause, esp_reset_reason_t reset,
+                            esp_sleep_wakeup_cause_t wakeup) {
+    switch (cause) {
+        case WakeCause::LatchTimer:  return OD_WAKE_CAUSE_RTC_POWER_ON;
+        case WakeCause::NativeTimer: return OD_WAKE_CAUSE_TIMER;
+        case WakeCause::Button:      return OD_WAKE_CAUSE_BUTTON;
+        case WakeCause::OtherNative:
+            switch (wakeup) {
+                case ESP_SLEEP_WAKEUP_EXT0:
+                case ESP_SLEEP_WAKEUP_EXT1:
+                case ESP_SLEEP_WAKEUP_GPIO:
+                case ESP_SLEEP_WAKEUP_TOUCHPAD: return OD_WAKE_CAUSE_BUTTON;
+                default:                        return OD_WAKE_CAUSE_OTHER;
+            }
+        case WakeCause::Reset:
+            break;
+    }
+    switch (reset) {
+        case ESP_RST_POWERON:   return OD_WAKE_CAUSE_POWER_ON;
+        case ESP_RST_EXT:       return OD_WAKE_CAUSE_RESET_PIN;
+        case ESP_RST_SW:        return OD_WAKE_CAUSE_SOFTWARE;
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:       return OD_WAKE_CAUSE_WATCHDOG;
+        case ESP_RST_BROWNOUT:  return OD_WAKE_CAUSE_BROWNOUT;
+        case ESP_RST_UNKNOWN:   return OD_WAKE_CAUSE_UNKNOWN;
+        default:                return OD_WAKE_CAUSE_OTHER;
+    }
+}
 
 /* One heap report, two lines, DRAM and PSRAM measured identically.
  *
@@ -268,6 +308,7 @@ void setup() {
         rebootFlag = 0;
         od_log_info("=== WOKE FROM RTC POWER-OFF ===");
     }
+    s_wakeCause = wakeCauseFor(cause, reset_reason, wakeup_reason);
     if (is_deep_sleep_wake) { od_log_info("[wake] << full_config_init >> initio"); od_log_flush(); }
     initio();
 #if OD_CAP_SLIDESHOW
@@ -330,6 +371,7 @@ void setup() {
             // Historical order: build the manufacturer data into the advertisement
             // BEFORE the first start(), since setAdvertisementData() must be the
             // last data call before start() (see ble_transport_esp32.cpp).
+            wakeInfoTick(true);   // the first advertisement already carries the cause
             updatemsdata();
             ble.startAdvertising();
             od_log_info("Device ready: %s", bleDeviceName);
@@ -383,6 +425,8 @@ void setup() {
     s_wakeActions.start(cause);
     // Both sleep paths measure quiet time from here, not from power-on.
     lastActivityMs = od_hal_uptime_ms();
+    s_wakeInfoTimed = true;
+    wakeInfoTick(true);
     od_log_info("=== Setup completed successfully ===");
     logHeapUsage("(setup done)");
 }
@@ -485,6 +529,12 @@ static void pollActivity() {
     const bool lanSession = false;
 #endif
 
+    // The wake-info countdown changes every second by itself; it is not activity.
+    uint8_t dynamicNow[sizeof(dynamicreturndata)];
+    memcpy(dynamicNow, dynamicreturndata, sizeof(dynamicNow));
+    const uint8_t wakeSlot = od_wake_info_slot(&globalConfig.power_option);
+    if (wakeSlot != OD_WAKE_INFO_NO_SLOT) memset(dynamicNow + wakeSlot, 0, OD_WAKE_INFO_LEN);
+
     if (!activityPrimed) {
         activityPrimed = true;
         (void)s_wakeActions.notePolledActivity(false, false, false);
@@ -498,7 +548,7 @@ static void pollActivity() {
                                   connCount > 0 || lanSession ||
                                   od_rxq_pending() || od_txq_depth() > 0u;
         // Button presses and touch events land here before advertising.
-        const bool dynamicChanged = memcmp(prevDynamic, dynamicreturndata, sizeof(prevDynamic)) != 0;
+        const bool dynamicChanged = memcmp(prevDynamic, dynamicNow, sizeof(prevDynamic)) != 0;
         // A disconnect sets the restart flag, and the advertising restart handler clears it
         // later in the pass. It is the only trace here of a connect and drop between polls,
         // when connCount reads 0 both times. A WAKE draw's refresh also sets it, which
@@ -512,7 +562,7 @@ static void pollActivity() {
     prevResponseHead = responseHead;
     prevConnCount = connCount;
     prevLanSession = lanSession;
-    memcpy(prevDynamic, dynamicreturndata, sizeof(prevDynamic));
+    memcpy(prevDynamic, dynamicNow, sizeof(prevDynamic));
 }
 
 // The BLE session helpers below are portable as of Phase 3: both targets now
@@ -848,7 +898,7 @@ bool claimBlocksDeepSleep()
 
 extern "C" bool od_claim_app_teardown_pending(void)
 {
-    return s_disconnectCleanupPending || linkOwnerId().who == OWNER_TERMINAL;
+    return s_disconnectCleanupPending || od_smp_upload_held() || linkOwnerId().who == OWNER_TERMINAL;
 }
 
 extern "C" void od_claim_app_reserve(const struct od_bc_controller *controller)
@@ -986,6 +1036,81 @@ static uint32_t wakeIdleTimeout() {
     return configured ? configured : DEFAULT_IDLE_HOLD_MS;
 }
 
+// Set when a refused sleep hands the wake window to the normal loop, which then waits out the full
+// quiet window even after a posted WAKE.
+static bool sleepDeferredToNormalLoop = false;
+
+// Both idle sleep paths and the wake-info countdown wait on these holds. Untimed ones (action
+// work, which covers a WAKE refresh and a slide wait, an SMP upload, the claim budget) return
+// false. Otherwise *leftMs is how long the quiet window (quietMs, measured from the last
+// activity) and the minimum wake hold still run; 0 means sleep may start now.
+static bool idleSleepWait(uint32_t idleMs, uint32_t quietMs, uint32_t* leftMs) {
+    if (od_action_busy() || od_smp_upload_held() || claimBlocksDeepSleep()) return false;
+    uint32_t left = idleMs >= quietMs ? 0u : quietMs - idleMs;
+    if (minWakeHoldActive()) {
+        const uint32_t minLeft = minWakeTimeMs() - (od_hal_uptime_ms() - minWakeWindowStartMs);
+        if (minLeft > left) left = minLeft;
+    }
+    *leftMs = left;
+    return true;
+}
+
+// Time left before an idle path calls enterDeepSleep(), or false when no sleep is coming.
+static bool wakeInfoSleepIn(uint32_t* ms) {
+    if (!s_wakeInfoTimed) return false;
+    const PowerOption& po = globalConfig.power_option;
+    if (!deepSleepPowerMode(po.power_mode)) return false;
+    if (po.deep_sleep_time_seconds == 0 && !lowBatterySleepPending()) return false;
+    if (ble.isConnected() || od_claim_mode_active()) return false;
+#ifdef OPENDISPLAY_HAS_WIFI
+    if (wifiInitialized && wifiLanClientConnected()) return false;
+#endif
+    // The wake window sleeps as soon as a posted WAKE has finished; the normal loop waits out
+    // the quiet window.
+    const bool afterWake = woke_from_deep_sleep && advertising_timeout_active &&
+                           !sleepDeferredToNormalLoop && s_wakeActions.posted();
+    return idleSleepWait(od_hal_uptime_ms() - lastActivityMs, afterWake ? 0u : wakeIdleTimeout(), ms);
+}
+
+// Publishes MsdWakeInfo when PowerOption asks for it. Rebuilds the advertisement only when the four
+// bytes changed, and for the seconds count at most once a second; a hold that starts or ends, and
+// force, skip that limit. The rebuild reuses
+// the last sensor readings: a fresh reading could change the sensor slots, which counts as
+// activity and would hold the device awake.
+static bool s_wakeInfoCounting = false;   // the advertised seconds count down to a sleep
+
+static void wakeInfoTick(bool force) {
+    const uint8_t slot = od_wake_info_slot(&globalConfig.power_option);
+    if (slot == OD_WAKE_INFO_NO_SLOT) {
+        s_wakeInfoCounting = false;
+        return;
+    }
+    static uint32_t lastTickMs = 0;
+    const uint32_t now = od_hal_uptime_ms();
+
+    const PowerOption& po = globalConfig.power_option;
+    struct od_wake_info_inputs in;
+    memset(&in, 0, sizeof in);
+    in.cause = s_wakeCause;
+    in.external_power = (po.power_mode == 2);
+    in.sleep_scheduled = wakeInfoSleepIn(&in.sleep_in_ms);
+    if (!force && in.sleep_scheduled == s_wakeInfoCounting && now - lastTickMs < 1000u) return;
+    lastTickMs = now;
+    s_wakeInfoCounting = in.sleep_scheduled;
+    if (deepSleepPowerMode(po.power_mode) && !lowBatterySleepPending() && po.deep_sleep_time_seconds != 0) {
+        // The cycle enterDeepSleep() will use. A low-battery sleep has its own length and a
+        // short-form 0x0053 override sleeps at once, so neither is published.
+        in.next_sleep_known = true;
+        in.sleep_override = (deep_sleep_rtc_cycle_s != 0);
+        in.next_sleep_s = deep_sleep_rtc_cycle_s ? deep_sleep_rtc_cycle_s : po.deep_sleep_time_seconds;
+    }
+    uint8_t block[OD_WAKE_INFO_LEN];
+    od_wake_info_encode(&in, block);
+    if (memcmp(dynamicreturndata + slot, block, sizeof block) == 0) return;
+    memcpy(dynamicreturndata + slot, block, sizeof block);
+    updatemsdataFromCache();
+}
+
 enum class SleepRefusal { Busy, Policy };
 static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds);
 
@@ -1005,8 +1130,9 @@ static void idleWait(uint32_t ms, uint32_t awakeMs) {
     // The loop's periodic work: watchdog, battery, MSD. More often right after boot, for the window of
     // od_claim_mode_tick(), and while od_ble_service_advertising() has a failed start to repeat. With
     // touch too: it is off until a pass finds USB power. And with a card slot: a card counts as out
-    // after two passes.
-    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active()     ? 1000u
+    // after two passes. The countdown in the advert changes every second.
+    const uint32_t pass = now < OD_CM_T_CLEAR_MS + 1000u || !od_ble_advertising_active() ||
+                                  s_wakeInfoCounting                                         ? 1000u
                           : globalConfig.touch_controller_count != 0u || od_sd_esp_detects() ? 5000u
                                                                                              : 20000u;
     const uint32_t action = od_action_next_delay(now);
@@ -1029,9 +1155,9 @@ static void idleWait(uint32_t ms, uint32_t awakeMs) {
 // window is a real capability difference. Returns true when the pass is finished
 // and loop() must return.
 static bool platformLoopPrologue(bool activityPolled) {
-    static bool sleepDeferredToNormalLoop = false;
     // WAKE can post and finish its refresh after the first poll of this pass.
     if (!activityPolled || s_wakeActions.posted()) pollActivity();
+    wakeInfoTick(false);
     if (woke_from_deep_sleep && advertising_timeout_active) {
         const LinkId owner = s_wakeActions.finishOnConnection(advertising_timeout_active);
         if (owner.who == OWNER_BLE) {
@@ -1053,12 +1179,11 @@ static bool platformLoopPrologue(bool activityPolled) {
         uint32_t idle_duration = od_hal_uptime_ms() - lastActivityMs;
         // On a button wake the min-wake hold keeps this window open past the
         // quiet timeout; idleDelay(50) below services buttons/touch throughout.
-        const bool minHold = (s_wakeActions.posted() || idle_duration >= advertising_timeout_ms) &&
-                             minWakeHoldActive();
+        uint32_t sleepLeftMs = 0u;
         // A press made during this pass's refresh comes first: idleDelay() below serves it.
         if (!buttonEventPending &&
-            s_wakeActions.windowReadyForSleep(idle_duration, advertising_timeout_ms, minHold) &&
-            !od_smp_upload_held() && !claimBlocksDeepSleep()) {
+            idleSleepWait(idle_duration, s_wakeActions.posted() ? 0u : advertising_timeout_ms, &sleepLeftMs) &&
+            s_wakeActions.windowReadyForSleep(idle_duration, advertising_timeout_ms, sleepLeftMs != 0u)) {
             uint32_t advertisingElapsedMs = od_hal_uptime_ms() - advertising_start_time;
             od_log_info("BLE advertising timeout (idle %u ms of %u ms window) - requesting deep sleep",
                         (unsigned)idle_duration, (unsigned)advertisingElapsedMs);
@@ -1084,8 +1209,9 @@ static bool platformLoopPrologue(bool activityPolled) {
 
 // Platform policy hook 2: what this target does when nothing is in flight.
 // ESP32 owns the deep-sleep decision; nRF just idles at its configured cadence.
-static void platformIdle(bool waitingForSlide) {
-    if (globalConfig.power_option.deep_sleep_time_seconds > 0 && globalConfig.power_option.power_mode == 1) {
+static void platformIdle() {
+    if (globalConfig.power_option.deep_sleep_time_seconds > 0 &&
+        deepSleepPowerMode(globalConfig.power_option.power_mode)) {
         uint32_t idleHoldMs = globalConfig.power_option.sleep_timeout_ms;
         if (idleHoldMs == 0) {
             idleHoldMs = DEFAULT_IDLE_HOLD_MS;
@@ -1093,9 +1219,10 @@ static void platformIdle(bool waitingForSlide) {
         uint32_t idleMs = od_hal_uptime_ms() - lastActivityMs;
         // The min-wake hold covers first boot and connect-then-drop during a
         // button-wake window (woke_from_deep_sleep cleared on connect above).
-        if (waitingForSlide || idleMs < idleHoldMs || minWakeHoldActive() || od_smp_upload_held() ||
-            claimBlocksDeepSleep()) {
-            idleWait(idleMs < idleHoldMs ? idleHoldMs - idleMs : 1000u, 5);
+        // A slide wait reaches here as action work, which holds sleep.
+        uint32_t sleepLeftMs = idleMs < idleHoldMs ? idleHoldMs - idleMs : 1000u;
+        if (!idleSleepWait(idleMs, idleHoldMs, &sleepLeftMs) || sleepLeftMs != 0u) {
+            idleWait(sleepLeftMs, 5);
         } else {
             od_log_info("Idle %u ms (hold %u ms) - entering deep sleep", (unsigned)idleMs, (unsigned)idleHoldMs);
             enterDeepSleep();
@@ -1148,7 +1275,8 @@ void loop() {
     // advertisement is never withdrawn for one.
     // A new payload takes three steps (stop, program, start), and two more if the radio refuses one.
     // All of them run here: a draw below blocks this task, and the press that asked for it has to be
-    // on the air by then.
+    // on the air by then. So does a sleep hold that WAKE work just started: the tick runs first.
+    wakeInfoTick(false);
     if (!s_claim_reservation) usbPowerPoll();   // the claim's own task may be on the charger's I2C bus
     od_ble_set_adv_pace(advPace());
     for (unsigned step = 0; step < 5u && od_ble_service_advertising(!epdRefreshInProgress); ++step) {}
@@ -1303,7 +1431,7 @@ void loop() {
         lightSleepEnd();
         od_hal_delay_ms(1);
     } else {
-        platformIdle(waitingForSlide);
+        platformIdle();
     }
     ble.tick();          // no-op on ESP32
     if (!s_claim_reservation) {
@@ -1384,7 +1512,7 @@ void enterDeepSleep(bool force, uint32_t overrideSleepSeconds) {
 }
 
 static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
-    if (globalConfig.power_option.power_mode != 1) {
+    if (!deepSleepPowerMode(globalConfig.power_option.power_mode)) {
         od_log_debug("Skipping deep sleep - not battery powered (power_mode: %u)", globalConfig.power_option.power_mode);
         return SleepRefusal::Policy;
     }
@@ -1447,7 +1575,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
     advertising_timeout_active = false;
     abortToKnownState("deep sleep", false, displaced);
     // Panel power-down MUST sit below every early-return above (including the
-    // min-wake hold): on mains (power_mode != 1) enterDeepSleep bails before here,
+    // min-wake hold): on mains enterDeepSleep bails before here,
     // so a WARM panel stays warm and the keep-alive tick in idleDelay(2000) expires
     // it after the configured window. On battery this is the routine
     // WARM-at-idle-hold-expiry path (idle-hold default 10 s often < the keep-alive

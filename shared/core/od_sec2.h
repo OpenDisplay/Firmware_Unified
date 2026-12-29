@@ -217,10 +217,10 @@ uint8_t od_sec2_ident_flags(void);
 /* MSD status bit 3 on 3.x: CLAIMED or LOCKED. */
 bool od_sec2_needs_session(void);
 
-/* Section 6.1: DFU transports (ESP32 / Nordic SMP, the Telink updater) refuse requests until a
- * sealed ENTER_DFU unlocks them. True in every state: only a claimed device can open the session
- * that seals one, so an unclaimed or LOCKED device has no update path over the air. Never from
- * the 0x27 bytes at rest. */
+/* Section 6.1: while true, the DFU transports refuse requests until a sealed ENTER_DFU unlocks
+ * them, which only a claimed device can receive. False on an unclaimed device, unless it is in
+ * claim mode or quarantine, or a former owner's data still has to be erased. Never from the 0x27
+ * bytes at rest. */
 bool od_sec2_dfu_needs_unlock(void);
 
 /* A session exists, is within its lifetime (an expired one is torn down here) and belongs to

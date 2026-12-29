@@ -2334,6 +2334,7 @@ void opendisplay_ble_set_connectable(bool connectable)
   if (!connectable) {
     s_adv_paused = true;
     (void)sl_bt_advertiser_stop(s_adv_handle);
+    app_proceed();   /* nothing on the air wakes the loop now */
     return;
   }
   s_adv_paused = false;

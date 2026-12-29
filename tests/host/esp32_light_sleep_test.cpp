@@ -71,6 +71,11 @@ int main()
         assert(sleeps());
     }
 
+    globalConfig.power_option.power_mode = OD_POWER_MODE_USB;
+    assert(!sleeps());
+    globalConfig.power_option.power_mode = OD_POWER_MODE_SOLAR;
+    assert(sleeps());
+
     // Touch is off while it sleeps, so the board has to notice USB power.
     globalConfig.touch_controller_count = 1;
     assert(!sleeps());

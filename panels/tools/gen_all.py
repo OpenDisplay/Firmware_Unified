@@ -85,7 +85,7 @@ GRAY_LOOKUP_V2 = [3, 2, 1, 0]
 # 0x0003, which the website described wrongly (Seeed's 2.13in mono is 0x0004): no drive data is
 # shipped for them. A device configured with one is moved to `use` (or a preset) by hand. 0x0033
 # (CrowPanel 5.79in) stays: it is in use (OpenDisplay/Firmware#191).
-UNUSED_REMOVED = ("0x000C", "0x000F", "0x0010", "0x0019", "0x0021", "0x0024", "0x0025", "0x0026",
+UNUSED_REMOVED = ("0x000C", "0x000F", "0x0010", "0x0019", "0x0021", "0x0024", "0x0025",
                   "0x0029", "0x002D",
                   "0x0001", "0x0006", "0x0007", "0x0009", "0x000A", "0x000B", "0x000D", "0x0011",
                   "0x0012", "0x0013", "0x0014", "0x001B", "0x0020", "0x002A", "0x002C", "0x002E",

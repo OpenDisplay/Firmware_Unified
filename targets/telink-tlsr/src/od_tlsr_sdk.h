@@ -31,6 +31,17 @@
 #undef false
 #include <stdbool.h>
 
+#include "od_tlsr_layout.h"
+
+/* Before cpu_wakeup_init(). When the ROM started the staged copy (a power cut stopped an install),
+ * the SDK reboots unless its update slot is that copy's, and its default is 0x20000: the tag would
+ * restart for ever. The size is what the chip maps from there. */
+static inline __attribute__((always_inline)) void od_tlsr_boot_slot(void)
+{
+    ota_program_bootAddr = OD_TLSR_STAGE_BASE;
+    ota_firmware_max_size = OD_TLSR_IMAGE_MAX;
+}
+
 /* The write callbacks read the value at the wire position. */
 OD_TLSR_SDK_ASSERT(offsetof(rf_packet_att_write_t, value) == 9u, att_write_value_at_wire_offset_9);
 

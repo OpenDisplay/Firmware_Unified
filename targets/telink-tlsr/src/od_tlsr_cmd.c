@@ -203,7 +203,8 @@ od_cmd_result_t od_cmd_app_reboot(const od_cmd_ctx_t *ctx, od_span_t body)
 }
 
 /* No separate DFU mode: ENTER_DFU opens the updater's SEC2 gate (od_tlsr_ota.h) for this link
- * and this session. The dispatcher has already required a session where the device needs one. */
+ * and this session. The dispatcher has already required a session where the device needs one. An
+ * unclaimed tag has the gate open: nothing to unlock, and nothing that could outlast a claim. */
 static od_reply_t s_dfu_rp;
 
 od_cmd_result_t od_cmd_app_enter_dfu(const od_cmd_ctx_t *ctx, od_span_t body)
@@ -211,8 +212,10 @@ od_cmd_result_t od_cmd_app_enter_dfu(const od_cmd_ctx_t *ctx, od_span_t body)
     const uint8_t ok[] = { RESP_ACK, RESP_ENTER_DFU };
 
     (void)body;
-    s_dfu_rp = ctx->rp;
-    od_tlsr_ota_unlock();
+    if (od_sec2_dfu_needs_unlock()) {
+        s_dfu_rp = ctx->rp;
+        od_tlsr_ota_unlock();
+    }
     (void)od_reply(ctx->r, &ctx->rp, ok, sizeof ok);
     return OD_CMD_OK;
 }

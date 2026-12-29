@@ -1220,6 +1220,10 @@ add_executable(od_deep_sleep_test deep_sleep_test.c)
 target_link_libraries(od_deep_sleep_test od_shared)
 add_test(NAME deep_sleep COMMAND od_deep_sleep_test)
 
+add_executable(od_wake_info_test wake_info_test.c)
+target_link_libraries(od_wake_info_test od_shared)
+add_test(NAME wake_info COMMAND od_wake_info_test)
+
 add_executable(od_sleep_hold_test sleep_hold_test.c)
 target_link_libraries(od_sleep_hold_test od_shared)
 add_test(NAME sleep_hold COMMAND od_sleep_hold_test)
@@ -1880,9 +1884,9 @@ add_test(NAME nordic_sec2_app COMMAND od_nordic_sec2_app_test)
 # nordic_idle_link: a silent host loses the link after two minutes. Compile what opendisplay_ble.c
 # does with the link without pulling the Bluetooth stack into the host build.
 string(REGEX MATCH "#define OD_BLE_IDLE_TIMEOUT_MS[^\n]*\n" nordic_idle_link "${nordic_ble_source}")
-foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close smp_guard
+foreach(function IN ITEMS opendisplay_ble_stamp_activity od_claim_app_link_id od_sec2_app_close od_smp_allowed smp_guard
                           connected disconnected idle_link_service opendisplay_ble_process
-                          od_claim_app_rebase)
+                          od_claim_app_rebase od_claim_app_teardown_pending)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         nordic_body "${nordic_ble_source}")
     if(NOT nordic_body)
@@ -1900,6 +1904,25 @@ target_include_directories(od_nordic_idle_link_test PRIVATE fake_zephyr ${CMAKE_
     ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_options(od_nordic_idle_link_test PRIVATE -Wno-unused-parameter)
 add_test(NAME nordic_idle_link COMMAND od_nordic_idle_link_test)
+
+# nordic_update: who may use the SMP service of opendisplay_ble.c, and what a claim leaves of an update.
+set(nordic_update "")
+foreach(function IN ITEMS od_smp_allowed smp_guard smp_drop_partial od_smp_sync dfu_work_handler smp_lock_service
+                          unmark_update od_claim_app_update_hold)
+    string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^;\n]*(\n[ \t][^\n]*)*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
+        nordic_body "${nordic_ble_source}")
+    if(NOT nordic_body)
+        message(FATAL_ERROR "nordic_update could not extract ${function}() from ${nordic_ble}")
+    endif()
+    string(APPEND nordic_update "${nordic_body}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nordic_update.inc CONTENT "${nordic_update}")
+add_executable(od_nordic_update_test nordic_update_test.c od_log_test_stub.c
+    ../../targets/nordic-zephyr/src/od_smp_lock.c)
+target_include_directories(od_nordic_update_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ../../targets/nordic-zephyr/src ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_nordic_update_test PRIVATE -Wno-unused-parameter)
+add_test(NAME nordic_update COMMAND od_nordic_update_test)
 
 # nordic_config_parser: the loop thread publishes one derived security byte only after a config
 # load completes; the BT RX thread's debug predicate reads that byte instead of the mutable
@@ -1934,7 +1957,8 @@ add_executable(od_nordic_cmd_device_carrier_test
 target_include_directories(od_nordic_cmd_device_carrier_test PRIVATE
     ../../targets/nordic-zephyr/src
     ${CMAKE_CURRENT_LIST_DIR}/fake_zephyr)
-target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1)
+target_compile_definitions(od_nordic_cmd_device_carrier_test PRIVATE CONFIG_OD_CARRIER_NOR=1
+    CONFIG_BOOTLOADER_MCUBOOT=1)
 target_link_libraries(od_nordic_cmd_device_carrier_test od_shared)
 add_test(NAME nordic_cmd_device_carrier COMMAND od_nordic_cmd_device_carrier_test)
 
@@ -2332,6 +2356,13 @@ target_link_options(od_tlsr_ble_test PRIVATE -Wl,--wrap=od_dispatch_frame)
 target_link_libraries(od_tlsr_ble_test od_session_fake_dispatch)
 add_test(NAME tlsr_ble COMMAND od_tlsr_ble_test)
 
+# tlsr_clock: the millisecond clock over the turns of the 32-bit timer.
+add_executable(od_tlsr_clock_test tlsr_clock_test.c)
+target_include_directories(od_tlsr_clock_test PRIVATE ${OD_TLSR_SRC} ${OD_SHARED_INCLUDE_DIRS})
+target_compile_options(od_tlsr_clock_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(od_tlsr_clock_test PRIVATE -Wl,--gc-sections)
+add_test(NAME tlsr_clock COMMAND od_tlsr_clock_test)
+
 add_executable(od_tlsr_config_busy_test tlsr_config_busy_test.c od_log_test_stub.c
     ${OD_TLSR_SRC}/od_tlsr_cmd.c
     ${OD_TLSR_SRC}/od_tlsr_seams.c
@@ -2579,6 +2610,16 @@ target_compile_options(od_om66_ble_test PRIVATE
 target_compile_definitions(od_om66_ble_test PRIVATE OD_RXQ_SLOTS=8u)
 target_link_libraries(od_om66_ble_test od_shared)
 add_test(NAME om66_ble COMMAND od_om66_ble_test)
+
+add_executable(od_om66_ota_access_test om66_ota_access_test.c ${OD_OM66_SRC}/od_om66_cmd.c)
+target_include_directories(od_om66_ota_access_test PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/fake_om66 ${OD_OM66_SRC} ${OD_OM66_SRC}/ota ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_om66_ota_access_test PRIVATE OD_OM66_OTA=1 OD_IDENT_TARGET=0x07u
+    OD_FW_MAJOR=0 OD_FW_MINOR=0 OD_FW_PATCH=0 OD_BUILD_ID="host")
+target_compile_options(od_om66_ota_access_test PRIVATE -ffunction-sections -fdata-sections
+    -include ${CMAKE_CURRENT_LIST_DIR}/fake_om66/omble.h)
+target_link_options(od_om66_ota_access_test PRIVATE -Wl,--gc-sections)
+add_test(NAME om66_ota_access COMMAND od_om66_ota_access_test)
 
 include(${CMAKE_CURRENT_LIST_DIR}/drive_coverage.cmake)
 
@@ -3162,6 +3203,7 @@ add_executable(od_esp32_main_loop_test esp32_main_loop_test.cpp
     ../../shared/core/od_txq.c
     ../../targets/esp32-idf/src/link_owner.cpp
     ../../targets/esp32-idf/src/low_battery.cpp
+    ../../shared/core/od_wake_info.c
     ../../targets/esp32-idf/src/main.cpp
     ../../targets/esp32-idf/src/wake_action.cpp
     od_log_test_stub.c)
@@ -3177,7 +3219,11 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
-foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle release_restart host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault sleep_switched_off)
+foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle release_restart host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault sleep_switched_off
+        wake_info_sensor wake_info_solar wake_info_wake_action wake_info_claim wake_info_slide)
+    add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
+endforeach()
+foreach(loop_test IN ITEMS solar solar_after_client usb)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 add_test(NAME esp32_main_loop_advertise_before_draw COMMAND od_esp32_main_loop_test advertise_before_draw)
@@ -3190,7 +3236,8 @@ foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTION
 endforeach()
 target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
     CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
-foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry)
+foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry solar solar_after_client usb
+        wake_info_sensor wake_info_solar wake_info_wake_action wake_info_claim wake_info_slide)
     add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
 endforeach()
 

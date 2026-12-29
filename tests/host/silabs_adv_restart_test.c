@@ -14,10 +14,11 @@
 static uint32_t now_ms;
 static bool advertising, link_held;
 static sl_status_t radio_error;
-static unsigned bootloader_entries;
+static unsigned bootloader_entries, loop_wakes;
 
 uint32_t od_hal_uptime_ms(void) { return now_ms; }
 void opendisplay_pipe_handle_gatt_event(sl_bt_msg_t *evt) { (void)evt; }
+void app_proceed(void) { ++loop_wakes; }
 
 static sl_status_t sl_bt_advertiser_set_timing(uint8_t set, uint32_t min, uint32_t max,
                                                uint16_t duration, uint8_t events)
@@ -135,5 +136,11 @@ int main(void)
         restarts[i]();
         CHECK(!advertising && bootloader_entries == 1u);
     }
+
+    CASE("advertising paused for a draw: the loop runs again, with no radio event to wake it");
+    setup();
+    loop_wakes = 0u;
+    opendisplay_ble_set_connectable(false);
+    CHECK(!advertising && loop_wakes == 1u);
     return OD_CHECK_REPORT("silabs_adv_restart");
 }

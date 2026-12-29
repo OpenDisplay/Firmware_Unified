@@ -344,7 +344,6 @@ static bool prepare_wrap(bool release)
     return true;
 }
 
-#if OD_PURGE_REWRITES_STORAGE
 /* Keep the floor at the current generation. History writes must retain PURGE
  * even if OS2K erase lands but the driver reports failure. */
 static bool prepare_release(uint16_t floor)
@@ -354,7 +353,6 @@ static bool prepare_release(uint16_t floor)
     s.os2s.flags |= OD_SEC2_OS2S_PURGE;
     return write_os2s() && floor_confirmed(floor, OD_SEC2_OS2S_PURGE);
 }
-#endif
 
 /* A failed OS2K operation can have landed. Only a durable match permits
  * success or continued use of the old session. */
@@ -819,7 +817,11 @@ bool od_sec2_needs_session(void)
 
 bool od_sec2_dfu_needs_unlock(void)
 {
-    return true;
+    struct od_sec2_claim_mode cm;
+
+    od_sec2_app_claim_mode(&cm);
+    return s.state != OD_SEC2_UNCLAIMED || s.boot_uncertain ||
+           (s.os2s.flags & OD_SEC2_OS2S_PURGE) != 0u || cm.active || cm.quarantined;
 }
 
 static bool legacy_secrets_open(void)
@@ -1463,9 +1465,7 @@ od_cmd_result_t od_sec2_key_cmd(const od_cmd_ctx_t *ctx, od_span_t body)
     } else if (sub == OD_SEC2_KEY_UNCLAIM && body.n == 3u && body.p[1] == 0xA5u &&
                body.p[2] == 0x5Au) {
         if ((gen == 0 && !prepare_wrap(true)) ||
-#if OD_PURGE_REWRITES_STORAGE
             (gen != 0 && !prepare_release(floor)) ||
-#endif
             !od_sec2_app_scrub() || (!od_hal_secret_erase(OD_HAL_SECRET_KEY) &&
                                      !key_published(gen, NULL, &uncertain))) {
             err = OD_SEC_ERR_STORAGE_ERROR;

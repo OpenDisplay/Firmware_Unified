@@ -3,16 +3,13 @@
 #include "esp_app_desc.h"
 
 using esp_ota_handle_t = int;
-enum esp_ota_img_states_t { ESP_OTA_IMG_VALID, ESP_OTA_IMG_PENDING_VERIFY };
+enum esp_ota_img_states_t { ESP_OTA_IMG_VALID, ESP_OTA_IMG_PENDING_VERIFY, ESP_OTA_IMG_NEW,
+                           ESP_OTA_IMG_ABORTED };
 constexpr int OTA_WITH_SEQUENTIAL_WRITES = -1;
 const esp_partition_t *esp_ota_get_running_partition();
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *);
-inline const esp_partition_t *esp_ota_get_boot_partition() { return esp_ota_get_running_partition(); }
-inline int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *state)
-{
-    *state = ESP_OTA_IMG_PENDING_VERIFY;
-    return ESP_OK;
-}
+const esp_partition_t *esp_ota_get_boot_partition();
+int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *state);
 inline bool esp_ota_check_rollback_is_possible() { return true; }
 int esp_ota_mark_app_invalid_rollback();
 inline int esp_ota_get_partition_description(const esp_partition_t *, esp_app_desc_t *desc)

@@ -6,9 +6,9 @@
  *
  *   LOCKED                         FE, every origin
  *   UNCLAIMED, BLE or LAN          plaintext; in claim mode FD unless allow-listed; ENTER_DFU
- *                                  is FC outside it (an update needs a claim); for 10 minutes
- *                                  after a claim-mode session that ended unclaimed, FB unless
- *                                  allow-listed
+ *                                  is FC outside it on the LAN, and on BLE while the updates are
+ *                                  shut (od_sec2_dfu_needs_unlock); for 10 minutes after a
+ *                                  claim-mode session that ended unclaimed, FB unless allow-listed
  *   CLAIMED, LAN TLS               plaintext (TLS protects it; K_lan is the PSK)
  *   CLAIMED, LAN plain             FE
  *   CLAIMED, BLE, no live session  FE

@@ -233,22 +233,27 @@ static void test_unclaimed(void)
     CHECK(g.outcome == OD_FRAME_ACCEPTED && g_sent_n == 0u);
 }
 
-/* SECURITY_V2 6.1: an update needs a claim. Every target's ENTER_DFU handler sits behind this
- * gate, and od_sec2_dfu_needs_unlock() keeps the transports shut without it. */
-static void test_enter_dfu_needs_a_claim(void)
+/* SECURITY_V3 6.1: an unclaimed device takes an update from anyone, a claimed one from its owner. */
+static void test_enter_dfu(void)
 {
     od_gate_result_t g;
 
-    CASE("UNCLAIMED, normal mode: ENTER_DFU is [FF][51][FC] plaintext, on BLE and LAN");
+    CASE("UNCLAIMED, normal mode: ENTER_DFU runs in plaintext on BLE, the LAN gets [FF][51][FC]");
     setup(UNCLAIMED);
-    CHECK(od_sec2_dfu_needs_unlock());
+    CHECK(!od_sec2_dfu_needs_unlock());
     g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
-    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
-    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
-    clear_sent();
+    CHECK(g.outcome == OD_FRAME_ACCEPTED && !g.sealed && g_sent_n == 0u);
     g = admit(&LAN, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
     CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
     CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+
+    CASE("UNCLAIMED, a former owner's data not erased yet: ENTER_DFU is [FF][51][FC]");
+    clear_sent();
+    CHECK(od_sec2_os2s_put(OD_SEC2_OS2S_PURGE, 0u) && od_sec2_dfu_needs_unlock());
+    g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
+    CHECK(g.outcome == OD_FRAME_HANDLER_NACK);
+    CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
+    CHECK(od_sec2_os2s_put(0u, 0u) && !od_sec2_dfu_needs_unlock());
 
     CASE("UNCLAIMED, claim mode: ENTER_DFU keeps the claim-mode refusal");
     clear_sent();
@@ -328,6 +333,7 @@ static void test_quarantine(void)
 
     CASE("quarantined: ENTER_DFU keeps its own refusal");
     clear_sent();
+    CHECK(od_sec2_dfu_needs_unlock());
     g = admit(&BLE, CMD_ENTER_DFU, NULL, 0u, g_scratch, sizeof g_scratch);
     CHECK(g_sent_n == 1u && sent_plain(0u, RESP_NACK, CMD_ENTER_DFU, OD_GATE_CLAIM_FIRST));
 
@@ -597,7 +603,7 @@ int main(void)
 {
     test_locked();
     test_unclaimed();
-    test_enter_dfu_needs_a_claim();
+    test_enter_dfu();
     test_quarantine();
     test_claimed_without_a_session();
     test_open_ok();

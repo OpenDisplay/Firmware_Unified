@@ -211,7 +211,7 @@ void lightSleepLinkChanged(bool up)
 // saving of its own. Touch is off on battery then (od_touch_app.cpp), so the board has to notice USB power.
 bool lightSleepPossible(void)
 {
-    return s_btTimer != nullptr && globalConfig.power_option.power_mode == OD_POWER_MODE_BATTERY &&
+    return s_btTimer != nullptr && deepSleepPowerMode(globalConfig.power_option.power_mode) &&
            (globalConfig.touch_controller_count == 0u || usbPowerKnown()) && !buttonsNeedPolling() &&
            !powerLatchMosfetConfigured() && !wifiInitialized;
 }

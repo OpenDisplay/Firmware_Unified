@@ -15,7 +15,7 @@
  * carry yet. Guarded, so the header sync that brings them replaces these without a
  * redefinition. */
 #ifndef OD_GATE_CLAIM_FIRST
-#define OD_GATE_CLAIM_FIRST            0xFCu   /* refused: ENTER_DFU on an unclaimed device */
+#define OD_GATE_CLAIM_FIRST            0xFCu   /* refused: this unclaimed device takes no update now */
 #endif
 #ifndef OD_GATE_QUARANTINED
 #define OD_GATE_QUARANTINED            0xFBu   /* refused: a claim-mode session just ended unclaimed */

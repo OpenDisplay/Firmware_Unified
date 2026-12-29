@@ -21,6 +21,7 @@ uint8_t fake_flash_erase_cut_fill;
 static long s_budget = -1;
 static jmp_buf *s_cut;
 unsigned long fake_flash_ops;
+bool fake_flash_program_fails;
 
 void fake_flash_reset(void)
 {
@@ -29,6 +30,7 @@ void fake_flash_reset(void)
     s_cut = NULL;
     fake_flash_ops = 0u;
     fake_flash_supply_low = false;
+    fake_flash_program_fails = false;
     fake_flash_erase_cut_fill = 0u;
 }
 
@@ -108,7 +110,7 @@ bool od_tlsr_flash_program(uint32_t addr, const uint8_t *data, uint32_t len)
     if (n != len) {
         longjmp(*s_cut, 1);
     }
-    return true;
+    return !fake_flash_program_fails;
 }
 
 void od_tlsr_flash_read(uint32_t addr, uint8_t *buf, uint32_t len)

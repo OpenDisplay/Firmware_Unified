@@ -4,8 +4,9 @@
  * link that sent it, so the unlock is for the NEXT connection: the session link. SMP re-locks
  *   - when the session link closes, or
  *   - after OD_SMP_UNLOCK_CONNECT_MS with no session link opened.
- * A running upload is never cut: nothing re-locks while the session link is open. A completed
- * upload ends in an SMP reset, which clears the unlock anyway.
+ * Nothing here re-locks while the session link is open, so a running upload is not cut. Only a
+ * release or a lock ends it (od_smp_allowed in opendisplay_ble.c). A completed upload ends in an SMP
+ * reset, which clears the unlock anyway.
  *
  * Links are counted, not tracked by handle: the BT callbacks bump `opens` and `closes`, and with
  * one connection at a time (CONFIG_BT_MAX_CONN=1) the k-th close ends the k-th open. The session
