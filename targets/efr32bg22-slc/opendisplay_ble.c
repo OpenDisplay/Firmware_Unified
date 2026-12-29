@@ -2194,12 +2194,16 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
    * device that is findable until it reboots and silently is not afterwards -- and these
    * devices deep-sleep and reset far more often than they are reconfigured.
    *
-   * After the stack is up, because od_hal_adv2 creates its advertising set on demand. */
+   * After the stack is up, because od_hal_adv2 creates its advertising set on demand. After a
+   * brown-out opendisplay_ble_process() starts them with the next refresh: an advert during the
+   * start could reset the tag again, see od_advertising_first_start(). */
   (void)od_cfg_index_build();
   od_net_a_invalidate();
-  od_net_a_sync(od_config_findmy(&s_od_global_config));
   od_net_g_invalidate();
-  od_net_g_sync(od_config_findmy(&s_od_global_config));
+  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) == 0u) {
+    od_net_a_sync(od_config_findmy(&s_od_global_config));
+    od_net_g_sync(od_config_findmy(&s_od_global_config));
+  }
 
   od_flash_store_mount(&s_od_global_config);
 
