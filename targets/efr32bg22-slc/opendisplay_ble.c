@@ -7,6 +7,7 @@
 #include "od_fmt.h"
 #include "opendisplay_ble.h"
 #include "od_hal_i2c.h"
+#include "od_hal_reset.h"
 #include "od_nfc_app.h"
 #include "opendisplay_config_parser.h"
 #include "opendisplay_display.h"
@@ -166,6 +167,7 @@ static uint8_t fw_patch_from_build_version(void)
 #define OD_ADV_INTERVAL_IDLE_SLOTS 1600u
 #define OD_ADV_INTERVAL_BOOST_MIN    32u
 #define OD_ADV_INTERVAL_BOOST_MAX    48u
+#define OD_ADV_BROWNOUT_WAIT_MS       100u
 #define OD_ADV_BOOST_MS              3000u
 #define OD_MSD_UPDATE_INTERVAL_MS  30000u
 #define BUTTON_ID_MASK             0x07u
@@ -211,8 +213,11 @@ static char s_dev_name[16];
 static struct GlobalConfig s_od_global_config;
 static uint32_t s_last_msd_refresh_ms;
 static uint32_t s_adv_boost_until_ms;
-/* Connectable advertising held off by opendisplay_ble_set_connectable(false). */
+/* Connectable advertising held off by opendisplay_ble_set_connectable(false), or after a brown-out by
+ * od_advertising_first_start(). */
 static bool s_adv_paused;
+static sl_sleeptimer_timer_handle_t s_adv_wait_timer;
+static volatile bool s_adv_wait_over;
 static bool s_pending_dfu;
 
 /* GATT health gate (shared/core/od_health.h, docs/BG22_RAM_BUDGET.md section 4). The verdict
@@ -2065,6 +2070,41 @@ static sl_status_t build_and_apply_adv(uint8_t adv_set, const char *name, bool q
   return sc;
 }
 
+static void adv_wait_timer_expired(sl_sleeptimer_timer_handle_t *handle, void *data)
+{
+  (void)handle;
+  (void)data;
+  s_adv_wait_over = true;
+  app_proceed();
+}
+
+/* The first advert of a start. The start keeps the CPU busy and pulls the supply of a weak battery
+ * down, so far that the transmitter resets the tag. After a brown-out the CPU sleeps first, which
+ * lets the supply recover; od_advertising_wait_tick() then goes on the air. */
+static bool od_advertising_first_start(uint8_t adv_handle)
+{
+  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) != 0u &&
+      sl_sleeptimer_start_timer_ms(&s_adv_wait_timer, OD_ADV_BROWNOUT_WAIT_MS,
+                                   adv_wait_timer_expired, NULL, 0u, 0u) == SL_STATUS_OK) {
+    s_adv_paused = true;
+    return true;
+  }
+  return od_advertising_api_ok(
+      sl_bt_legacy_advertiser_start(adv_handle, sl_bt_legacy_advertiser_connectable),
+      "boot advertising start");
+}
+
+static void od_advertising_wait_tick(void)
+{
+  if (!s_adv_wait_over) {
+    return;
+  }
+  s_adv_wait_over = false;
+  if (s_adv_paused) {
+    opendisplay_ble_set_connectable(true);
+  }
+}
+
 void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
 {
   char hex[7];
@@ -2154,18 +2194,23 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
    * device that is findable until it reboots and silently is not afterwards -- and these
    * devices deep-sleep and reset far more often than they are reconfigured.
    *
-   * After the stack is up, because od_hal_adv2 creates its advertising set on demand. */
+   * After the stack is up, because od_hal_adv2 creates its advertising set on demand. After a
+   * brown-out opendisplay_ble_process() starts them with the next refresh: an advert during the
+   * start could reset the tag again, see od_advertising_first_start(). */
   (void)od_cfg_index_build();
   od_net_a_invalidate();
-  od_net_a_sync(od_config_findmy(&s_od_global_config));
   od_net_g_invalidate();
-  od_net_g_sync(od_config_findmy(&s_od_global_config));
+  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) == 0u) {
+    od_net_a_sync(od_config_findmy(&s_od_global_config));
+    od_net_g_sync(od_config_findmy(&s_od_global_config));
+  }
 
   od_flash_store_mount(&s_od_global_config);
 
   od_action_reload(od_hal_uptime_ms());
-  /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). */
-  if (!od_claim_mode_active()) {
+  /* Claim mode runs none of the device's own content sources (SECURITY_V2 7.4). A BOOT action can
+   * draw, so a brown-out leaves it out like the boot screen below. */
+  if (!od_claim_mode_active() && (od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) == 0u) {
     od_action_trigger(OD_TRIG_BOOT, 0u);
   }
 
@@ -2198,8 +2243,12 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
   opendisplay_display_park_pins();
   opendisplay_led_init();
   /* Claim mode draws its own screen; a boot that may be one step of a power-cycle pattern
-   * waits until the pattern can no longer continue, so the pattern costs no refresh. */
-  if (od_claim_mode_defer_boot_screen()) {
+   * waits until the pattern can no longer continue, so the pattern costs no refresh. After a
+   * brown-out the panel keeps what it shows: a refresh that the battery cannot carry would
+   * restart the tag before it advertises, again and again. */
+  if ((od_hal_reset_cause() & OD_HAL_RESET_BROWNOUT) != 0u) {
+    opendisplay_display_boot_skip();
+  } else if (od_claim_mode_defer_boot_screen()) {
     s_boot_screen_deferred = !od_claim_mode_active();
   } else if (!od_claim_mode_active()) {
     opendisplay_display_boot_apply();
@@ -2219,8 +2268,7 @@ void opendisplay_ble_on_boot(uint8_t advertising_set_handle)
     return;
   }
 
-  sc = sl_bt_legacy_advertiser_start(advertising_set_handle, sl_bt_legacy_advertiser_connectable);
-  if (!od_advertising_api_ok(sc, "boot advertising start")) {
+  if (!od_advertising_first_start(advertising_set_handle)) {
     return;
   }
   OD_DIAG("[OD] advertising started (~1 s interval while idle)\r\n");
@@ -2366,6 +2414,7 @@ void opendisplay_ble_process(void)
     opendisplay_display_boot_request();
   }
   uint32_t now_ms = od_hal_uptime_ms();
+  od_advertising_wait_tick();
   od_publish_button_msd(s_adv_handle, now_ms);
   if (s_adv_handle != 0xFFu) {
     od_advertising_interval_tick(s_adv_handle, now_ms);

@@ -933,6 +933,14 @@ int main(int argc, char **argv)
     CHECK(command(od_xfer_end, end_etag, sizeof end_etag) == OD_CMD_OK);
     check_completion(RESP_ACK, RESP_DIRECT_WRITE_REFRESH_SUCCESS);
     CHECK(strcmp(fx_trace, "UP\nSETUP\nR 10\nC 24\nD a5 33 22 11\nFLUSH\nC 20\nC 10\nDOWN\n") == 0);
+
+    CASE("the settings are cleared during a raw session: its end still switches the panel off");
+    CHECK(opendisplay_display_spi_raw_open(false) == 0 && rail);
+    /* A cleared pwr_pin is 0, PA00: the supply pin of the BG22 boards. Here it stays POWER_PIN. */
+    config.display_count = 0u;
+    opendisplay_display_spi_raw_close();
+    CHECK(!rail);
+    config.display_count = 1u;
     test_start_failures();
     test_end_failures();
     test_lut_preflight();

@@ -1048,6 +1048,11 @@ extern "C" void opendisplay_display_boot_apply(void)
   }
 }
 
+extern "C" void opendisplay_display_boot_skip(void)
+{
+  s_boot_applied = display_cfg() != nullptr;
+}
+
 /* A config write is ACKed before its redraw: the ACK is only QUEUED when the handler returns,
  * and a 20-35 s refresh run inline would hold it past the host's 5 s bound, so a successful
  * write would report as a timeout. The request is serviced from the loop, and only with no link

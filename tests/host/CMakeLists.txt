@@ -1034,7 +1034,8 @@ string(REGEX MATCH "#define OD_ADV_INTERVAL_IDLE_SLOTS.*#define OD_ADV_BOOST_MS[
 foreach(function IN ITEMS od_advertising_api_ok od_advertising_restart_ok od_publish_button_msd
                           od_apply_advertising_timing od_adv_app_boost od_advertising_interval_tick
                           opendisplay_ble_restart_advertising opendisplay_ble_on_event
-                          opendisplay_ble_set_connectable)
+                          opendisplay_ble_set_connectable adv_wait_timer_expired
+                          od_advertising_first_start od_advertising_wait_tick)
     string(REGEX MATCH "\n[a-z][a-z0-9_ ]* ${function}[(][^\n]*\n[{](\n([ \t#][^\n]*)?)*\n[}]"
         silabs_body "${silabs_ble_source}")
     if(NOT silabs_body)
@@ -1050,6 +1051,31 @@ target_include_directories(od_silabs_adv_restart_test PRIVATE
 target_compile_definitions(od_silabs_adv_restart_test PRIVATE OD_BG22_DIAG=0)
 target_link_libraries(od_silabs_adv_restart_test od_shared_silabs)
 add_test(NAME silabs_adv_restart COMMAND od_silabs_adv_restart_test)
+
+# silabs_boot_screen: whether a BG22 start draws the start picture, runs a BOOT action and starts the
+# tracker adverts, on a supply that a refresh pulls down. The decisions are part of the boot function,
+# which needs the vendor stack. Take them alone.
+string(REGEX MATCH
+    "\n  if [(][^\n]*[)] [{]\n(    [^\n]*\n|  [}] else[^\n]*\n)*    opendisplay_display_boot_apply[(][)];\n  [}]\n"
+    silabs_boot_screen "${silabs_ble_source}")
+string(REGEX MATCH
+    "\n  if [(][^\n]*[)] [{]\n    od_action_trigger[(]OD_TRIG_BOOT[^\n]*\n  [}]\n"
+    silabs_boot_action "${silabs_ble_source}")
+string(REGEX MATCH
+    "\n  if [(][^\n]*[)] [{]\n    od_net_a_sync[(][^\n]*\n    od_net_g_sync[(][^\n]*\n  [}]\n"
+    silabs_boot_trackers "${silabs_ble_source}")
+if(NOT silabs_boot_screen OR NOT silabs_boot_action OR NOT silabs_boot_trackers)
+    message(FATAL_ERROR "silabs_boot_screen could not extract the decisions from ${silabs_ble}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/silabs_boot_screen.inc CONTENT
+"static void boot(void)
+{${silabs_boot_trackers}${silabs_boot_action}${silabs_boot_screen}}
+")
+add_executable(od_silabs_boot_screen_test silabs_boot_screen_test.c)
+target_include_directories(od_silabs_boot_screen_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR} ../../targets/efr32bg22-slc ${OD_SHARED_INCLUDE_DIRS})
+target_compile_definitions(od_silabs_boot_screen_test PRIVATE ${OD_PROFILE_SILABS})
+add_test(NAME silabs_boot_screen COMMAND od_silabs_boot_screen_test)
 
 # logging: the same shared implementation under the two deployed truncation profiles, plus a
 # capability-off build that deliberately supplies no log HAL. Compile the production source

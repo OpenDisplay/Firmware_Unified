@@ -4,10 +4,12 @@
 
 #include "od_adv_app.h"
 #include "od_diag.h"
+#include "od_hal_reset.h"
 #include "od_hal_time.h"
 #include "od_health.h"
 #include "opendisplay_ble.h"
 #include "opendisplay_pipe.h"
+#include "sl_sleeptimer.h"
 
 #define SET 0u
 
@@ -15,10 +17,27 @@ static uint32_t now_ms;
 static bool advertising, link_held;
 static sl_status_t radio_error;
 static unsigned bootloader_entries, loop_wakes;
+static uint32_t cause;
+static sl_status_t timer_error;
+static sl_sleeptimer_timer_callback_t timer;
 
 uint32_t od_hal_uptime_ms(void) { return now_ms; }
+uint32_t od_hal_reset_cause(void) { return cause; }
 void opendisplay_pipe_handle_gatt_event(sl_bt_msg_t *evt) { (void)evt; }
 void app_proceed(void) { ++loop_wakes; }
+
+sl_status_t sl_sleeptimer_start_timer_ms(sl_sleeptimer_timer_handle_t *handle, uint32_t ms,
+                                         sl_sleeptimer_timer_callback_t cb, void *data,
+                                         uint8_t priority, uint16_t option_flags)
+{
+    (void)handle;
+    (void)data;
+    (void)priority;
+    (void)option_flags;
+    CHECK(ms >= 50u && ms < 1000u);
+    timer = timer_error == SL_STATUS_OK ? cb : NULL;
+    return timer_error;
+}
 
 static sl_status_t sl_bt_advertiser_set_timing(uint8_t set, uint32_t min, uint32_t max,
                                                uint16_t duration, uint8_t events)
@@ -54,6 +73,8 @@ static uint16_t g_od_pipe_char;
 static char s_dev_name[16];
 static uint32_t s_adv_boost_until_ms, s_connection_open_ms;
 static bool s_adv_paused, s_adv_timing_boosted, s_connection_timeout_close_requested;
+static sl_sleeptimer_timer_handle_t s_adv_wait_timer;
+static volatile bool s_adv_wait_over;
 static volatile bool s_button_msd_dirty;
 static struct od_health od_bg22_health;
 
@@ -108,6 +129,18 @@ static void setup(void)
     CHECK(advertising && g_connection == 0xFFu && !bootloader_entries);
 }
 
+static bool start(uint32_t reset_cause)
+{
+    advertising = link_held = s_adv_paused = false;
+    radio_error = SL_STATUS_OK;
+    bootloader_entries = loop_wakes = 0u;
+    cause = reset_cause;
+    timer = NULL;
+    const bool ok = od_advertising_first_start(SET);
+    od_advertising_wait_tick();
+    return ok;
+}
+
 int main(void)
 {
     void (*const restarts[])(void) = { press, fast_advertising_ends, claim_screen };
@@ -142,5 +175,33 @@ int main(void)
     loop_wakes = 0u;
     opendisplay_ble_set_connectable(false);
     CHECK(!advertising && loop_wakes == 1u);
+
+    CASE("a start goes on the air at once");
+    CHECK(start(OD_HAL_RESET_POWER_ON) && advertising && timer == NULL);
+
+    CASE("after a brown-out the CPU sleeps before the first advert");
+    CHECK(start(OD_HAL_RESET_BROWNOUT) && !advertising && loop_wakes == 0u);
+    press();
+    CHECK(!advertising && s_button_msd_dirty);      /* a button press does not cut it short */
+    timer(NULL, NULL);
+    CHECK(loop_wakes == 1u);
+    od_advertising_wait_tick();
+    CHECK(advertising && !s_adv_paused && !bootloader_entries);
+    advertising = false;
+    od_advertising_wait_tick();
+    CHECK(!advertising);                            /* once */
+
+    CASE("a claim screen that ended first has put the tag on the air already");
+    CHECK(start(OD_HAL_RESET_BROWNOUT));
+    claim_screen();
+    CHECK(advertising);
+    advertising = false;
+    timer(NULL, NULL);
+    od_advertising_wait_tick();
+    CHECK(!advertising);
+
+    CASE("without a timer the tag goes on the air at once");
+    timer_error = SL_STATUS_FAIL;
+    CHECK(start(OD_HAL_RESET_BROWNOUT) && advertising);
     return OD_CHECK_REPORT("silabs_adv_restart");
 }

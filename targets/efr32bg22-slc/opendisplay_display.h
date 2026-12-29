@@ -12,6 +12,9 @@ extern "C" {
 
 void opendisplay_display_abort(void);
 void opendisplay_display_boot_apply(void);
+/* Leave the boot screen out and count it as drawn, so that a later config write does not draw it
+ * over the picture. A tag without settings still gets it with its first ones. */
+void opendisplay_display_boot_skip(void);
 /* Ask for the boot screen from the superloop once the response queue has drained; used after a
  * config write so its ACK is on the wire before a 20-35 s refresh. No-op once it has been drawn. */
 void opendisplay_display_boot_request(void);
