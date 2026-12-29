@@ -67,7 +67,6 @@ void od_action_reload(uint32_t) {}
 void od_action_reload_retained(uint32_t) {}
 extern "C" bool od_xfer_owns_hardware() { return false; }
 extern "C" bool od_display_active() { return false; }
-extern "C" bool od_config_read_active() { return false; }
 extern "C" bool opendisplay_display_spi_raw_is_open() { return false; }
 uint32_t displayed_etag;
 
