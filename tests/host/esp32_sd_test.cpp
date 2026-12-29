@@ -1029,7 +1029,7 @@ void guard_lease()
     CHECK(od_sd_esp_mount(od_sd_mount_intent::Upload) == nullptr && latch_arms == 1u && latch_armed);
     CHECK(od_sd_esp_mount(od_sd_mount_intent::ReadOnly) != nullptr && !od_sd_esp_guarded());
     od_sd_esp_yield();
-    CHECK(latch_armed && od_sd_esp_lease_latch_current() && od_sd_esp_card_present_now());
+    CHECK(latch_armed && od_sd_esp_lease_latched() && od_sd_esp_card_present_now());
     ++latch_generation;
     CHECK(!od_sd_esp_lease_latch_current() && !od_sd_esp_card_present_now());
     CHECK(od_sd_esp_lease_latch_release() && !latch_armed && latch_disarms == 1u && od_sd_esp_idle());
@@ -1038,7 +1038,7 @@ void guard_lease()
     guard_pin_available = false;
     od_sd_esp_reload();
     CHECK(od_sd_esp_lease_latch_arm() && !latch_armed && latch_arms == 0u);
-    CHECK(od_sd_esp_lease_latch_current() && od_sd_esp_lease_latch_release());
+    CHECK(!od_sd_esp_lease_latched() && od_sd_esp_lease_latch_current() && od_sd_esp_lease_latch_release());
 }
 
 void guard_reload()

@@ -1655,9 +1655,8 @@ extern "C" bool od_store_display_app_busy(void) {
 }
 
 // The panel and replay policy for one qualified image, from the open store's slot metadata.
-extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
+static uint8_t checkStored(const od_store_display_identity_t *image, const od_store_slot_t &slot) {
     od_color_geometry_t geometry;
-    od_store_slot_t slot;
     if (od_watchdog_app_safe_mode() || (!displayUsesNativeDriver() && od_display_needs_migration()) ||
         !fullGeometry(&geometry)) {
         return OD_ERR_STORE_UNAVAILABLE;
@@ -1665,7 +1664,6 @@ extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t 
 #if OD_CAP_WAKE_ACTION
     if (!WakeActions::allowSlot()) return OD_ERR_STORE_UNAVAILABLE;
 #endif
-    if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
     const struct DisplayConfig &d = globalConfig.displays[0];
     if (slot.state != OD_SLOT_VALID || slot.digest != image->digest || slot.width != d.pixel_width ||
         slot.height != d.pixel_height || slot.colour_scheme != d.color_scheme ||
@@ -1674,6 +1672,12 @@ extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t 
     }
     return image->ref.store_id != OD_STORE_ESP_SOCKET_ID || od_store_esp_frame_fits(slot.payload_len)
         ? 0u : OD_ERR_STORE_UNAVAILABLE;
+}
+
+extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
+    od_store_slot_t slot;
+    if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
+    return checkStored(image, slot);
 }
 
 // Verify the picture. A card shares the panel's bus, so its whole frame waits in RAM.
@@ -1688,8 +1692,9 @@ extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *
     const bool card = image->ref.store_id == OD_STORE_ESP_SOCKET_ID;
     OD_SLIDE(payload(storeFrameSize));
     if (card) storeFrame = od_store_esp_alloc_frame(storeFrameSize);
+    od_store_slot_t loaded;
     if (!od_store_qualified_esp_stage(image->ref.slot, card ? storeFrame : decompressionChunk,
-                                      card ? storeFrameSize : sizeof decompressionChunk, image->digest)) {
+                                      card ? storeFrameSize : sizeof decompressionChunk, image->digest, &loaded)) {
         return false;
     }
     OD_SLIDE(stage(SLIDE_RECHECK));
@@ -1697,7 +1702,8 @@ extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *
     // The BLE callback can claim ownership while the store is read.
     if (WakeActions::cancelOnAdmission()) return false;
 #endif
-    return true;
+    return !card || (od_store_qualified_esp_recheck(image->ref.slot, loaded) &&
+                     checkStored(image, loaded) == 0u);
 }
 
 extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *image, uint8_t pass) {

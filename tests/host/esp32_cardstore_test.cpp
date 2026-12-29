@@ -2393,6 +2393,7 @@ void qualified_display_swap()
     other.cid = 0xb;
     swap_to = &other;
     swap_armed = false;
+    latch_unavailable = true;
     const uint64_t proof = socket_snapshot().proof;
     const unsigned changes_before = changes;
     assert(queue_display(3u) == 0u);
@@ -2993,6 +2994,61 @@ void ordered_card_error()
     poll(60000u);
     assert(mounts == before);
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+}
+
+void ordered_mounts()
+{
+    for (bool no_pin : {false, true}) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        latch_unavailable = no_pin;
+        for (auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_NEXT,
+                            OD_ACTION_EFF_DISPLAY_PREV, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
+            const unsigned before = mounts;
+            const unsigned shown = draws;
+            assert(od_slideshow_step(effect));
+            displayServicePendingSlot();
+            assert(draws == shown + 1u && !owns_bus() && !lease_open);
+            assert(mounts == before + (no_pin ? 3u : 2u));
+            idle();
+        }
+    }
+}
+
+void ordered_recheck()
+{
+    for (unsigned fault = 0; fault < 5u; ++fault) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        Volume other = card;
+        ++other.cid;
+        swap_to = &other;
+        switch (fault) {
+        case 0: on_payload_read = [] { latch_edge = true; }; break;
+        case 1: on_payload_read = [] { inserted = swap_to; latch_edge = true; }; break;
+        case 2: on_panel_write = [] { latch_edge = true; }; break;
+        case 3: on_panel_write = [] { inserted = swap_to; latch_edge = true; }; break;
+        case 4: on_payload_read = [] { globalConfig.displays[0].pixel_width = 7u; }; break;
+        }
+        displayServicePendingSlot();
+        assert(!draws && !owns_bus() && !lease_open && !displaySlotPending());
+        assert(draw_starts == (fault == 2u || fault == 3u ? 1u : 0u));
+        inserted = &card;
+        idle();
+    }
+
+    // Change replay eligibility after the payload read, without a connection
+    // admission that would independently cancel a queued WAKE action.
+    ordered_setup();
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    on_tick_wait = [] { action_stats.last_trigger = OD_ACTION_TRIG_WAKE; };
+    WakeActions::serviceActions(now_ms);
+    on_tick_wait = nullptr;
+    assert(action_stats.last_trigger == OD_ACTION_TRIG_WAKE);
+    assert(draw_starts == 0u && !draws && !displaySlotPending());
+    idle();
 }
 
 void ordered_draw_open()
@@ -3599,6 +3655,8 @@ int main(int argc, char **argv)
     else if (test == "ordered_removal") ordered_removal();
     else if (test == "ordered_card_error") ordered_card_error();
     else if (test == "ordered_swap") ordered_swap();
+    else if (test == "ordered_mounts") ordered_mounts();
+    else if (test == "ordered_recheck") ordered_recheck();
     else if (test == "ordered_draw_open") ordered_draw_open();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
     else if (test == "ordered_low_memory") ordered_low_memory();
@@ -3687,6 +3745,8 @@ uint32_t od_action_service(uint32_t)
         wake_request = false;
         action_stats.last_trigger = OD_ACTION_TRIG_WAKE;
         wake_slot = od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    } else if (displaySlotPending()) {
+        displayServicePendingSlot();
     }
     return OD_ACTION_IDLE;
 }

@@ -731,9 +731,17 @@ static void draw(const od_store_display_request_t *request)
         goto cleanup;
     }
     prepared = true;
-    if (!od_store_display_app_prepare(image) || s_active_invalidated ||
-        !unchanged(&snapshot, request) || od_store_display_app_check(image) != 0u ||
-        s_active_invalidated) {
+    if (!od_store_display_app_prepare(image) || s_active_invalidated) {
+        goto cleanup;
+    }
+#if OD_STORE_JOIN_DRAW
+    /* Prepare rechecks ordinary card metadata and replay policy under the same hold. */
+    if (binding->kind == OD_STORE_KIND_SD) {
+        if (image->role != OD_STORE_DISPLAY_ORDINARY || image->fingerprint != 0u ||
+            request->passes != 1u || (snapshot.flags & OD_STORE_FLAG_SLOT_DETAIL) != 0u) goto cleanup;
+    } else
+#endif
+    if (!unchanged(&snapshot, request) || od_store_display_app_check(image) != 0u || s_active_invalidated) {
         goto cleanup;
     }
     od_store_display_forget_glass();

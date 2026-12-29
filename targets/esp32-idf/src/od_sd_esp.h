@@ -69,6 +69,8 @@ bool od_sd_esp_card_present_now();
  * only. */
 bool od_sd_esp_lease_latch_arm();
 bool od_sd_esp_lease_latch_current();
+/* An open lease alone also covers sockets without a detect pin. */
+bool od_sd_esp_lease_latched();
 bool od_sd_esp_lease_latch_release();
 /* The mounted card's 16 raw CID bytes. False with no usable mount. */
 bool od_sd_esp_card_identity(uint8_t (&id)[16]);

@@ -307,6 +307,11 @@ uint32_t od_sd_esp_card_insertions() { return insertions; }
 #if OD_SD_TRANSACTION_GUARD
 bool od_sd_esp_panel_owns_bus() { return panel_busy; }
 bool od_sd_esp_panel_held() { return panel_busy || panel_warm; }
+bool od_sd_esp_lease_latched()
+{
+    return latch_armed && od_sd_esp_lease_latch_current();
+}
+
 bool od_sd_esp_lease_latch_current()
 {
     // A removal is seen from the pin level; a swap only through its edge, which a test sets.

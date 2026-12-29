@@ -109,7 +109,7 @@ function(storage_fixture board era root)
         target_compile_definitions(${test}_socket PRIVATE "$<TARGET_PROPERTY:${test},COMPILE_DEFINITIONS>")
         foreach(fn mount guard_available guarded remount_volume check_continuity discard finish yield
                 guard_quiesce volume io_failed mounted_present card_changes card_insertions panel_owns_bus
-                panel_held lease_latch_current card_present_now lease_latch_arm lease_latch_release
+                panel_held lease_latch_current lease_latched card_present_now lease_latch_arm lease_latch_release
                 card_identity begin_legacy_mark end_legacy_mark recheck_mark_read)
             target_compile_definitions(${test}_socket PRIVATE od_sd_esp_${fn}=socket_${fn})
         endforeach()

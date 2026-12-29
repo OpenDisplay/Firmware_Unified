@@ -1217,6 +1217,11 @@ bool od_sd_esp_lease_latch_arm()
     return true;
 }
 
+bool od_sd_esp_lease_latched()
+{
+    return s_lease_latch && od_sd_esp_lease_latch_current();
+}
+
 bool od_sd_esp_lease_latch_current()
 {
     return s_lease_open && (!s_lease_latch || od_sd_guard_latch_current(s_lease_generation));
