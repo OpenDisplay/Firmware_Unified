@@ -13,7 +13,7 @@ if(OD_STORE_COEXISTENCE_DEFINES)
          OD_STORE_JOIN_DRAW=1 OD_STORE_SHUFFLE_LIST=1 OD_STORE_RUNTIME_SETTINGS=1)
 endif()
 
-if(OD_BOARD STREQUAL "s3-n32r8-e1001" OR OD_BOARD STREQUAL "s3-n32r8-extuart-debug")
+if(OD_BOARD STREQUAL "s3-n32r8-reterminal" OR OD_BOARD STREQUAL "s3-n32r8-extuart-debug")
     set(OD_PARTITION_CSV "partitions/default_32MB_stores.csv")
     list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence_32MB")
 elseif(OD_ESP32_STORE_LAYOUT)

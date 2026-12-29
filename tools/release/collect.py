@@ -66,7 +66,7 @@ LEGACY_NAMES = {
     "s3-n16r8-extuart": ["esp32-s3-N16R8-extuart"],
     "s3-n32r8": ["esp32-s3-N32R8"],
     "s3-n32r8-extuart": ["esp32-s3-N32R8-extuart"],
-    "s3-n32r8-e1001": [],
+    "s3-n32r8-reterminal": [],
     "s3-n8r8": ["esp32-s3-N8R8"],
     "s3-n4r2": ["esp32-s3-N4R2"],
     "s3-n8": [],
@@ -177,7 +177,7 @@ def fragment_esp32(d: Path) -> dict:
         if not (d / merged).is_file():
             _fail(f"{board}: update manifest without {merged}")
 
-        # Only s3-n32r8-e1001 ships odstore. The optional 16 MiB layout would shrink RAW
+        # Only s3-n32r8-reterminal ships odstore. The optional 16 MiB layout would shrink RAW
         # under an existing release board name.
         table_name = f"opendisplay-{board}-partition-table.bin"
         if not (d / table_name).is_file():
@@ -187,7 +187,7 @@ def fragment_esp32(d: Path) -> dict:
             image.seek(0x8000)
             if not table or image.read(len(table)) != table:
                 _fail(f"{board}: merged image and partition table disagree")
-        if (find_partition(table, "odstore") is not None) != (board == "s3-n32r8-e1001"):
+        if (find_partition(table, "odstore") is not None) != (board == "s3-n32r8-reterminal"):
             _fail(f"{board}: unexpected odstore layout")
 
         install = {

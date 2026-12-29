@@ -73,7 +73,7 @@ mk_bg22() {
 
 # --- happy path: three jobs, then one merge ---------------------------------------------
 for t in esp32 nordic bg22; do mkdir -p "${WORK}/$t"; "mk_$t" "${WORK}/$t"; done
-mk_esp32 "${WORK}/esp32" s3-n32r8-e1001 ESP32-S3 $((0x1fee000))
+mk_esp32 "${WORK}/esp32" s3-n32r8-reterminal ESP32-S3 $((0x1fee000))
 "$PY" "$COLLECT" fragment --target esp32-idf "${WORK}/esp32" >/dev/null
 "$PY" "$COLLECT" fragment --target nordic-zephyr "${WORK}/nordic" >/dev/null
 "$PY" "$COLLECT" fragment --target efr32bg22-slc "${WORK}/bg22" >/dev/null
@@ -96,11 +96,11 @@ m = json.load(open(sys.argv[1]))
 assert m["version"] == "3.0.0" and m["tag"] == "v3.0.0", m["version"]
 assert m["signing"] == {"esp32": "unsigned", "mcuboot": "debug-key", "bg22": "unsigned"}, m["signing"]
 b = {x["board"]: x for x in m["boards"]}
-assert set(b) == {"c3-n4", "s3-n32r8-e1001", "xiao_nrf52840", "xiao_nrf54l15", "bg22"}, set(b)
+assert set(b) == {"c3-n4", "s3-n32r8-reterminal", "xiao_nrf52840", "xiao_nrf54l15", "bg22"}, set(b)
 out = Path(sys.argv[1]).parent
 presets = json.loads((out / "simple_config_presets.json").read_text())
 board = next(x for x in presets["boards"] if x["id"] == "reterminal-e1001")["install"]["board"]
-assert board == "s3-n32r8-e1001"
+assert board == "s3-n32r8-reterminal"
 flows = b[board]["flows"]
 assert set(flows) == {"usb-install", "usb-update", "ble-ota"}
 update = flows["usb-update"]

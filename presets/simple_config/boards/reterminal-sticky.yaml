@@ -7,7 +7,7 @@ defaults:
   power: "battery-650"
 install:
   type: "esp32"
-  board: "s3-n32r8-e1001"
+  board: "s3-n32r8-reterminal"
   firmwareLetter: "O"
   githubRepo: "https://github.com/OpenDisplay/Firmware_Unified"
 system_config:

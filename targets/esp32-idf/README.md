@@ -327,7 +327,7 @@ first install and check the detected capacity.
 ./build.sh s3-n32r8-extuart-debug
 ```
 
-This bench build reports `s3-n32r8-e1001` via `READ_IDENT`.
+This bench build reports `s3-n32r8-reterminal` via `READ_IDENT`.
 
 The default table for this bench build has 2.5 MiB OTA slots at `0x10000`
 and `0x290000`, RAW at `0x510000` and a separate 64 KiB `odstore` partition.
@@ -440,7 +440,7 @@ targets — see the ESP32 section of ../../docs/MIGRATION.md.
 ## Boards
 
 For a **new reTerminal E1001, E1003, E1004 or Sticky** installation, verify 32 MiB of physical flash before
-using `./build.sh s3-n32r8-e1001`. Its two 2.5 MiB OTA slots leave room for RAW images
+using `./build.sh s3-n32r8-reterminal`. Its two 2.5 MiB OTA slots leave room for RAW images
 and a separate 64 KiB `odstore` partition. Flashing this partition table over another layout
 keeps the configuration and loses the images in RAW; an application-only update keeps both.
 
@@ -463,7 +463,7 @@ There are fifteen board fragments under ESP-IDF. The former `s3-e1004` variant i
 | `s3-n8` | ESP32-S3 | 8 MB, no PSRAM | no | 746,368 | 78% | Heltec Wireless Paper class; no WiFi |
 | `s3-n16r8-extuart` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,284,256 | 80% | console on CH343P UART (GPIO43/44) |
 | `s3-n16r8-extuart-debug` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,296,224 | 80% | `OD_LOG_LEVEL=DEBUG`; +12 KB. Debug build, not a shipping one |
-| `s3-n32r8-e1001` | ESP32-S3 | 32 MB + 8 MB OPI | yes | — | — | reTerminal E1001, E1003, E1004 and Sticky, external UART |
+| `s3-n32r8-reterminal` | ESP32-S3 | 32 MB + 8 MB OPI | yes | — | — | reTerminal E1001, E1003, E1004 and Sticky, external UART |
 | `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,269,248 | 81% | older reTerminal Sticky and E1004 installs; panel via bb_epaper |
 | `c3-n4` | ESP32-C3 | 4 MB, no PSRAM | no | 1,327,536 | 32% | |
 | `c3-n16` | ESP32-C3 | 16 MB, no PSRAM | no | 1,327,536 | 80% | DIO flash to free GPIO12/13 |
