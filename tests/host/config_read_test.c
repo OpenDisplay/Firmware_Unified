@@ -8,6 +8,7 @@
 
 #include "od_config_read.h"
 
+#include "od_cmd_test_ctx.h"
 #include "od_sec2.h"
 #include "od_sec2_app.h"
 #include "sec2_client.h"
@@ -448,7 +449,7 @@ static void test_a_release_ends_the_read(void)
 {
     static const uint8_t release[] = { OD_SEC2_KEY_UNCLAIM, 0xa5u, 0x5au };
     od_tx_reservation_t r;
-    od_cmd_ctx_t ctx = { .rp = BLE, .r = &r };
+    const od_cmd_ctx_t ctx = od_test_cmd_ctx(BLE, &r, 2u + sizeof release, true);
     unsigned i;
 
     CASE("a display that is released during a read sends nothing more of it");
