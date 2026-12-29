@@ -66,26 +66,22 @@ int main(void)
         CHECK(strcmp(hex, "00112233445566778899AABBCCDDEEFF") == 0);
     }
 
-    /* The policy, every input combination (SECURITY_V2 10.7): only CLAIMED + bit 1 shows. */
+    /* The policy (SECURITY_V2 10.7): only a claimed display shows its key. */
     {
         static const struct {
-            bool claimed, locked;
-            uint8_t flags;
+            bool claimed, locked, shows_key;
             enum od_boot_key_state want;
         } cases[] = {
-            {false, false, 0u,                                   OD_BOOT_KEY_NOT_SET},
-            {false, false, OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN,   OD_BOOT_KEY_NOT_SET},
-            {false, false, 0xFFu,                                OD_BOOT_KEY_NOT_SET},
-            {true,  false, 0u,                                   OD_BOOT_KEY_HIDDEN},
-            {true,  false, (uint8_t)~OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN, OD_BOOT_KEY_HIDDEN},
-            {true,  false, OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN,   OD_BOOT_KEY_SHOWN},
-            {true,  false, 0xFFu,                                OD_BOOT_KEY_SHOWN},
-            {false, true,  0u,                                   OD_BOOT_KEY_HIDDEN},
-            {false, true,  OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN,   OD_BOOT_KEY_HIDDEN},
-            {true,  true,  OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN,   OD_BOOT_KEY_HIDDEN},
+            {false, false, false, OD_BOOT_KEY_NOT_SET},
+            {false, false, true,  OD_BOOT_KEY_NOT_SET},
+            {true,  false, false, OD_BOOT_KEY_HIDDEN},
+            {true,  false, true,  OD_BOOT_KEY_SHOWN},
+            {false, true,  false, OD_BOOT_KEY_HIDDEN},
+            {false, true,  true,  OD_BOOT_KEY_HIDDEN},
+            {true,  true,  true,  OD_BOOT_KEY_HIDDEN},
         };
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-            if (od_boot_key_policy(cases[i].claimed, cases[i].locked, cases[i].flags) != cases[i].want) {
+            if (od_boot_key_policy(cases[i].claimed, cases[i].locked, cases[i].shows_key) != cases[i].want) {
                 fprintf(stderr, "FAIL key_policy case %u\n", i);
                 ++failures;
             }
@@ -195,7 +191,7 @@ int main(void)
                                      0u, 0u, 0u, 0u, &c));
         CHECK(!c.qr && c.n == 2u && c.big == 0u && strcmp(c.line[0], "LOW BATT") == 0);
         CHECK(strcmp(c.line[1], "OD1A2B3C") == 0);
-        CHECK(!od_setup_content_build((enum od_setup_screen)(OD_SETUP_SCREEN_NAME + 1), true, 0u, 1u, 3u, 3u, 0u, 0u,
+        CHECK(!od_setup_content_build((enum od_setup_screen)(OD_SETUP_SCREEN_LOW_BATTERY + 1), true, 0u, 1u, 3u, 3u, 0u, 0u,
                                       0u, 0u, 0u, &c));
         CHECK(!od_setup_content_build(OD_SETUP_SCREEN_NORMAL, true, 0u, 1u, 3u, 3u, 0u, 0u,
                                       0u, 0u, 0u, &c));

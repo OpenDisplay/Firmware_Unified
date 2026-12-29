@@ -182,19 +182,15 @@ unsigned od_boot_claim_row(const struct od_config *cfg, enum od_bc_panel_job job
     const unsigned pitch = (w * bits + 7) / 8;
     const uint16_t width = rot & 1 ? h : w, height = rot & 1 ? w : h;
     if (pitch > bufs->row_len || y >= h || rot > 3 || width < 66 || height < 9 ||
-        job < OD_BC_CLEAR || job > OD_BC_RESTORE_RETRY || code > 999999) return 0;
+        job < OD_BC_CLEAR || job > OD_BC_CODE || code > 999999) return 0;
     uint8_t white = scheme == OD_COLOR_SCHEME_SEVEN_COLOR && bits == 4 ? 0x11 : kSchemeWhiteValue[scheme];
     memset(bufs->row, white, pitch);
     if (job == OD_BC_CLEAR) return pitch;
-    char digits[] = "000 000";
-    const char *text = "OpenDisplay";
-    if (job == OD_BC_CODE) {
-        for (int i = 6; i >= 0; --i) {
-            if (i == 3) continue;
-            digits[i] = (char)('0' + code % 10);
-            code /= 10;
-        }
-        text = digits;
+    char text[] = "000 000";
+    for (int i = 6; i >= 0; --i) {
+        if (i == 3) continue;
+        text[i] = (char)('0' + code % 10);
+        code /= 10;
     }
     unsigned scale = width / bootTextWidth(text, 1);
     if (scale > height / 9u) scale = height / 9u;

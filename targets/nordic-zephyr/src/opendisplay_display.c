@@ -476,7 +476,7 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t code)
 					   s_boot_qr, sizeof(s_boot_qr) };
 	od_display_rc_t rc;
 
-	if (kind == OD_SETUP_SCREEN_NORMAL || display_cfg() == NULL || od_boot_render_gate_busy() ||
+	if (display_cfg() == NULL || od_boot_render_gate_busy() ||
 	    od_watchdog_app_safe_mode() || od_display_needs_migration()) {
 		return false;
 	}

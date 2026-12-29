@@ -17,7 +17,8 @@ static uint64_t now = UINT32_MAX - 500u;
 static bool uploading;
 static bool writable = true, supply_ok = true;
 static bool reserved, marked, stuck, aux, aux_input, restarts_counted, count_stuck;
-static unsigned writes, clocks, rail, key_reads;
+static unsigned writes, clocks, rail, key_reads, data, dc;
+static uint32_t picture;   /* a hash over the data bits the panel gets */
 static struct od_config cfg;
 static uint8_t record[256];
 static uint32_t size;
@@ -74,7 +75,12 @@ void gpio_set_output_en(unsigned pin, unsigned on)
 void gpio_write(unsigned pin, unsigned high)
 {
     ++writes;
-    if (pin == od_tlsr_pin_sdk(2) && high) ++clocks;
+    if (pin == od_tlsr_pin_sdk(1)) data = high;
+    if (pin == od_tlsr_pin_sdk(4)) dc = high;
+    if (pin == od_tlsr_pin_sdk(2) && high) {
+        ++clocks;
+        if (dc) picture = (picture ^ !!data) * 16777619u;
+    }
     if (pin == od_tlsr_pin_sdk(9)) rail = high;
 }
 
@@ -128,7 +134,7 @@ static struct od_bc_snapshot inspect(void)
 /* Clocks the panel gets in one loop pass: a boot screen, or none. */
 static unsigned service(void)
 {
-    clocks = 0;
+    clocks = picture = 0;
     od_tlsr_display_service();
     return clocks;
 }
@@ -151,6 +157,7 @@ int main(int argc, char **argv)
     struct DisplayConfig *d = &cfg.displays[0];
     cfg.loaded = true;
     cfg.display_count = 1;
+    cfg.security.encryption_enabled = 1;
     cfg.system_config.pwr_pin = 9;
     d->pixel_width = 128;
     d->pixel_height = 48;
@@ -331,10 +338,26 @@ int main(int argc, char **argv)
     restarts_counted = false;
     CHECK(service() && od_tlsr_display_idle() && !service());
 
-    CASE("disabling key display and enabling CLEAR_ON_BOOT redraws once after disconnect");
+    CASE("a claim ends with the boot screen and the key");
     cfg.security.flags = OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN;
     od_sec2_app_key_screen_changed();
     CHECK(service() >= 128 * 48 && key_reads == 1);
+    const uint32_t boot = picture;
+    picture = 0;
+    reserved = true;
+    CHECK(od_claim_app_panel_start(6, OD_BC_RESTORE, 0, now + 60000));
+    done = false;
+    for (unsigned i = 0; i < 2000 && !done; ++i) {
+        ++now;
+        done = od_claim_app_panel_poll(6, OD_BC_RESTORE, &ok, &at);
+    }
+    CHECK(done && ok && picture == boot && key_reads == 2);
+    CHECK(od_claim_app_panel_drain(6, OD_BC_RESTORE, false));
+    reserved = false;
+    CHECK(od_tlsr_display_idle());
+
+    CASE("disabling key display and enabling CLEAR_ON_BOOT redraws once after disconnect");
+    key_reads = 1;
     restarts_counted = true;
     od_sec2_app_key_screen_changed();
     cfg.security.flags = 0;

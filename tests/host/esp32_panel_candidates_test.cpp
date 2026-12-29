@@ -104,7 +104,12 @@ bool od_sd_esp_prepare_panel()
 void od_sd_esp_finish_panel() {}
 bool od_sd_esp_cut_unprimed_native_panel() { return false; }
 void displayXferClear(bool) {}
-bool displayUsesNativeDriver() { return false; }
+static bool native_driver;
+bool displayUsesNativeDriver() { return native_driver; }
+static bool config_busy;
+bool displayConfigBusy() { return config_busy; }
+static unsigned native_key_redraws;
+void initDisplay(bool keyRedraw) { native_key_redraws += keyRedraw; }
 void native_direct_sleep() {}
 void native_mark_hw_deinitialized() {}
 bool native_drive_supported() { return false; }
@@ -419,6 +424,7 @@ const od_store_info_t *od_store_status()
 }
 bool od_store_storing() { return false; }
 bool od_xfer_active() { return false; }
+uint16_t od_txq_depth() { return 0u; }
 bool displaySlotPending() { return false; }
 volatile bool epdRefreshInProgress;
 void od_flash_store_wake() {}
@@ -472,6 +478,18 @@ static void check_boot_after_config_write()
     fx_bus_clear();
     displayBootConfigDriven();
     CHECK(fx_trace[0] == '\0');
+
+    // A panel with a driver of its own is drawn from the loop as well, after a running transfer.
+    native_driver = config_busy = true;
+    panel_etag = 5u;
+    od_sec2_app_key_screen_changed();
+    displayServiceDeferredBoot();
+    CHECK(native_key_redraws == 0u && od_action_app_display_busy());
+    config_busy = false;
+    displayServiceDeferredBoot();
+    displayServiceDeferredBoot();
+    CHECK(native_key_redraws == 1u && panel_etag == 0u && !od_action_app_display_busy());
+    native_driver = false;
 }
 
 static void check_raw_slideshow(bool expect_busy)

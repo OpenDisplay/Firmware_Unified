@@ -102,8 +102,20 @@ void od_boot_app_firmware_version(uint8_t *major, uint8_t *minor, uint8_t *patch
   *patch = getFirmwarePatch();
 }
 
-float od_boot_app_battery_volts(void) { return readBatteryVoltage(); }
-float od_boot_app_chip_temp_c(void) { return readChipTemperature(); }
+static bool s_readings_held;
+static float s_volts, s_chip_temp_c;
+
+void bootScreenHoldReadings(bool hold)
+{
+  if (hold) {
+    s_volts = readBatteryVoltage();
+    s_chip_temp_c = readChipTemperature();
+  }
+  s_readings_held = hold;
+}
+
+float od_boot_app_battery_volts(void) { return s_readings_held ? s_volts : readBatteryVoltage(); }
+float od_boot_app_chip_temp_c(void) { return s_readings_held ? s_chip_temp_c : readChipTemperature(); }
 
 const struct od_boot_bufs *bootScreenBufs(void)
 {
@@ -124,7 +136,6 @@ static const char *setup_kind_name(enum od_setup_screen kind)
   case OD_SETUP_SCREEN_CODE:  return "CODE";
   case OD_SETUP_SCREEN_RESET: return "RESET";
   case OD_SETUP_SCREEN_LOW_BATTERY: return "LOW_BATTERY";
-  case OD_SETUP_SCREEN_NAME:  return "NAME";
   default:                    return "NORMAL";
   }
 }
@@ -147,7 +158,7 @@ static bool claim_app_draw(enum od_setup_screen kind, uint32_t code)
 {
   bool ok = false;
 
-  if (kind == OD_SETUP_SCREEN_NORMAL || globalConfig.display_count == 0u) {
+  if (globalConfig.display_count == 0u) {
     return false;
   }
   od_watchdog_app_phase(OD_WDT_PHASE_BOOT_REFRESH);

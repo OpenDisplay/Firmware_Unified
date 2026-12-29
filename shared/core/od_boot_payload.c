@@ -19,7 +19,7 @@ bool od_boot_key_is_zero(const uint8_t key[OD_BOOT_KEY_SIZE])
     return true;
 }
 
-enum od_boot_key_state od_boot_key_policy(bool claimed, bool locked, uint8_t sec_flags)
+enum od_boot_key_state od_boot_key_policy(bool claimed, bool locked, bool shows_key)
 {
     if (locked) {
         return OD_BOOT_KEY_HIDDEN;
@@ -27,8 +27,7 @@ enum od_boot_key_state od_boot_key_policy(bool claimed, bool locked, uint8_t sec
     if (!claimed) {
         return OD_BOOT_KEY_NOT_SET;
     }
-    return (sec_flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != 0u ? OD_BOOT_KEY_SHOWN
-                                                                   : OD_BOOT_KEY_HIDDEN;
+    return shows_key ? OD_BOOT_KEY_SHOWN : OD_BOOT_KEY_HIDDEN;
 }
 
 static void bytes_to_hex(const uint8_t *in, size_t len, char *out)
@@ -358,12 +357,6 @@ bool od_setup_content_build(enum od_setup_screen kind, bool full, uint32_t code,
     }
     memset(out, 0, sizeof *out);
     out->big = OD_SETUP_NO_BIG;
-    if (kind == OD_SETUP_SCREEN_NAME) {
-        out->line[0] = "OpenDisplay";
-        out->n = 1u;
-        out->big = 0u;
-        return true;
-    }
     if (kind != OD_SETUP_SCREEN_SETUP && kind != OD_SETUP_SCREEN_CODE &&
         kind != OD_SETUP_SCREEN_RESET && kind != OD_SETUP_SCREEN_LOW_BATTERY) {
         return false;

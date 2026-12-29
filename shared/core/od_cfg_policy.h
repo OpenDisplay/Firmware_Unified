@@ -42,6 +42,14 @@ extern "C" {
 
 #define OD_CFG_POLICY_OK 0xFFu   /* admitted; anything else is the 4g NACK byte */
 
+/* Whether a claimed display shows its key (SECURITY_V3 10.7), by the 0x27 in force or NULL. A 0x27
+ * no owner has stored yet (encryption_enabled 0, as a claim finds it) counts as shown. */
+static inline bool od_cfg_policy_shows_key(const struct SecurityConfig *sec)
+{
+    return sec == NULL || sec->encryption_enabled == 0u ||
+           (sec->flags & OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN) != 0u;
+}
+
 /* Admit, and transform in place, one complete config blob about to be stored.
  * blob[0 .. *len) is the blob, `cap` the bytes available at blob (insertion grows *len by 66).
  * Returns OD_CFG_POLICY_OK, or OD_ERR_CONFIG_WRITE_FAILED (0x00: unclean walk, no room, or a
@@ -51,7 +59,8 @@ extern "C" {
  * the blob may be partly transformed and must not be stored.
  *   claimed:   0x27 key 0 or K_dev (else 0x11); stored at rest (enabled 1, K_v1, marker 0x02);
  *              0x27 absent: the stored 0x27 at rest is inserted before the first packet whose id
- *              is > 0x27; an enabled reset pin is sticky (section 10.6); secrets accepted.
+ *              is > 0x27; an enabled reset pin is sticky (section 10.6); a 0x27 without a key
+ *              cannot hide a key that is shown (section 10.3); secrets accepted.
  *   unclaimed: any 0x27 key / enabled, or any secret, gets 0x10 -- except on a LEGACY_SECRETS
  *              device a secret byte-identical to the stored one (the read-modify-write rule).
  *   LOCKED:    0x10 for anything carrying a secret (a LOCKED device is gated anyway). */

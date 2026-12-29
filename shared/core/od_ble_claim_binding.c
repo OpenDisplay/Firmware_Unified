@@ -2,6 +2,7 @@
 #include "od_config_store.h"
 #include "od_cfg_index.h"
 #include "od_color.h"
+#include "od_display.h"
 
 #include <string.h>
 
@@ -18,7 +19,7 @@ static struct {
     uint32_t code;
     od_frame_walk_t walk;
     od_color_geometry_t geometry;
-    uint32_t sent;
+    uint32_t sent, skip;
     unsigned pitch;
     uint8_t plane, codes[4];
     struct od_claim_epd_guard guard;
@@ -114,13 +115,27 @@ static int emit(void *ctx, uint16_t y, uint8_t part, const uint8_t *p, uint16_t 
     return 0;
 }
 
+/* The boot screen comes as a whole frame: of its parts only the open one goes out. */
+static int emit_boot(const uint8_t *row, uint16_t n)
+{
+    if (draw.skip) {
+        draw.skip -= n;
+        return 0;
+    }
+    return draw.sent == draw.geometry.part_bytes[draw.plane] ? 0 : emit(NULL, 0, 0, row, n);
+}
+
 enum od_claim_chunk od_claim_epd_emit(od_epd_t *epd, uint8_t pass)
 {
     uint16_t y, x0, x1;
     if (pass || epd != draw.epd) return OD_CLAIM_IO_ERROR;
     const struct DisplayConfig *d = &draw.cfg->displays[0];
     uint8_t *row = draw.bufs.row;
-    if (od_frame_walk_next(&draw.walk, &y, &x0, &x1)) {
+    if (draw.job >= OD_BC_RESTORE) {
+        draw.skip = draw.plane ? draw.geometry.part_bytes[0] : 0;
+        if (!od_display_boot_rows(draw.cfg, &draw.bufs, emit_boot) ||
+            draw.sent != draw.geometry.part_bytes[draw.plane]) return OD_CLAIM_IO_ERROR;
+    } else if (od_frame_walk_next(&draw.walk, &y, &x0, &x1)) {
         if (!od_boot_claim_row(draw.cfg, draw.job, draw.code, y, &draw.bufs))
             return OD_CLAIM_IO_ERROR;
         if (d->color_scheme == OD_COLOR_SCHEME_GRAY4) {

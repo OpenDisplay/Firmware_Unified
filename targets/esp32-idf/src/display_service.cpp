@@ -886,7 +886,8 @@ void powerDownAXP2101(){
     od_log_info("=== AXP2101 PMIC Rails Powered Down ===");
 }
 
-void initDisplay(){
+/* keyRedraw: the key lines of the boot screen changed, so CLEAR_ON_BOOT does not skip it. */
+void initDisplay(bool keyRedraw){
     /* Three consecutive watchdog resets say the panel path is what wedges, so a fourth attempt
      * is another reset. Returning before the rail is powered leaves the device up on BLE, which
      * is the only way a bad config or a bad image can be replaced. */
@@ -927,7 +928,7 @@ void initDisplay(){
             od_watchdog_app_phase(OD_WDT_PHASE_IDLE);
             return;
         }
-        if (!(d.transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT)) {
+        if (keyRedraw || !(d.transmission_modes & OD_TRANSMISSION_MODE_CLEAR_ON_BOOT)) {
             if (!writeBootScreenWithQr()) {
                 od_log_warn("FastEPD boot screen render failed");
                 epdSessionForceOff();

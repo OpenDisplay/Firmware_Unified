@@ -6,6 +6,7 @@
 #include "od_check.h"
 #include "od_action_app.h"
 #include "od_ble_claim_epd.h"
+#include "od_boot_payload.h"
 #include "od_cmd_app.h"
 #include "od_cmd_test_ctx.h"
 #include "od_epd_io_silabs.h"
@@ -59,6 +60,13 @@ uint32_t od_sec2_app_now_ms(void) { return fx_bus_now(); }
 uint8_t od_sec2_app_dflags(void) { return 0u; }
 const struct SecurityConfig *od_sec2_app_security(void) { return NULL; }
 void od_sec2_app_uid(uint8_t uid[8]) { memset(uid, 0x11, 8u); }
+
+static enum od_boot_key_state boot_key = OD_BOOT_KEY_NOT_SET;
+enum od_boot_key_state od_boot_screen_key(uint8_t key[OD_BOOT_KEY_SIZE])
+{
+    memset(key, boot_key == OD_BOOT_KEY_SHOWN ? 0xA5 : 0, OD_BOOT_KEY_SIZE);
+    return boot_key;
+}
 
 void GPIO_PinModeSet(GPIO_Port_TypeDef port, uint8_t pin, GPIO_Mode_TypeDef mode, unsigned out)
 {
@@ -161,8 +169,8 @@ static void bus_reset(uint32_t ms)
     fx_bus_fault = fx_reset_count == fault_reset;
 }
 
-enum { CLAIM_PLANE_BYTES = 9 * 9, WIDE_BYTES = 129 * 9 };
-static uint8_t claim_image[2 * WIDE_BYTES];
+enum { CLAIM_PLANE_BYTES = 9 * 9, WIDE_BYTES = 129 * 9, SCREEN_PLANE_BYTES = 25 * 200 };
+static uint8_t claim_image[2 * SCREEN_PLANE_BYTES];
 static bool recording_claim;
 
 static void bus_data(const uint8_t *data, size_t n)
@@ -599,16 +607,13 @@ static void claim_draw(uint64_t generation, enum od_bc_panel_job job, bool cance
 
 static void test_claim_screen(void)
 {
-    CASE("mirrored inverted clear, cancel during code refresh, complete neutral restoration");
+    CASE("mirrored inverted clear, cancel during code refresh");
     claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
     claim_draw(1, OD_BC_CLEAR, false);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x9be58bd8);
     claim_draw(2, OD_BC_CODE, true);
     CHECK(screen_due);
     CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0x268a619a);
-    claim_draw(3, OD_BC_RESTORE, false);
-    CHECK(!screen_due);
-    CHECK(od_config_store_crc32(claim_image, CLAIM_PLANE_BYTES) == 0xc836f2e1);
 
     CASE("Gray4 maps black to 10 and white to 01, low plane first");
     claim_panel(OD_COLOR_SCHEME_GRAY4, false, 0);
@@ -637,6 +642,46 @@ static void test_claim_screen(void)
     CHECK(od_claim_app_draw(OD_SETUP_SCREEN_CODE, 1));
     recording_claim = false;
     CHECK(fx_data_bytes == sizeof expected && !memcmp(expected, claim_image, sizeof expected));
+}
+
+static void test_claim_restore(void)
+{
+    static const uint8_t schemes[] = {
+        OD_COLOR_SCHEME_MONO, OD_COLOR_SCHEME_GRAY4, OD_COLOR_SCHEME_BWR,
+    };
+    static uint8_t boot[2][sizeof claim_image];
+
+    CASE("a claim ends with the boot screen, the key included");
+    for (unsigned i = 0; i < 2 * sizeof schemes; ++i) {
+        claim_panel(schemes[i / 2], false, 0);
+        config.displays[0].pixel_width = config.displays[0].pixel_height = 200;
+        const unsigned bytes = (i < 2 ? 1 : 2) * SCREEN_PLANE_BYTES;
+        boot_key = i & 1 ? OD_BOOT_KEY_SHOWN : OD_BOOT_KEY_NOT_SET;
+        claim_draw(20 + 2 * i, OD_BC_CODE, false);
+        CHECK(screen_due);
+        clear_faults();
+        recording_claim = true;
+        opendisplay_display_boot_apply();
+        recording_claim = false;
+        CHECK(fx_data_bytes == bytes && !screen_due);
+        memcpy(boot[i & 1], claim_image, bytes);
+        claim_draw(21 + 2 * i, OD_BC_CODE, true);
+        CHECK(screen_due && memcmp(boot[i & 1], claim_image, bytes));
+        claim_draw(22 + 2 * i, OD_BC_RESTORE, false);
+        CHECK(!screen_due && !memcmp(boot[i & 1], claim_image, bytes));
+        if (i & 1) CHECK(memcmp(boot[0], boot[1], bytes));
+    }
+    boot_key = OD_BOOT_KEY_NOT_SET;
+
+    CASE("or white where the QR does not fit");
+    uint8_t white[CLAIM_PLANE_BYTES];
+    claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    claim_draw(40, OD_BC_CLEAR, false);
+    memcpy(white, claim_image, sizeof white);
+    claim_draw(41, OD_BC_CODE, false);
+    CHECK(memcmp(white, claim_image, sizeof white));
+    claim_draw(42, OD_BC_RESTORE, false);
+    CHECK(!screen_due && !memcmp(white, claim_image, sizeof white));
 }
 
 static void test_wide_screen(void)
@@ -778,8 +823,6 @@ static void test_claim_rows(void)
         {OD_BC_CODE, 1, 66, 9, {0x25c43d3a, 0x9a85879a, 0x193a8c80, 0x546a267b}},
         {OD_BC_CODE, 123456, 152, 36, {0xbbb5a85b, 0xb09f8f1b, 0xc90c2cda, 0x0478c653}},
         {OD_BC_CODE, 999999, 66, 9, {0xe99884fc, 0xb5b9e27f, 0x93cf9d02, 0x8d386124}},
-        {OD_BC_RESTORE, 0, 66, 9, {0xefa5bc0c, 0xd572685e, 0x38c5ede3, 0x072d1001}},
-        {OD_BC_RESTORE_RETRY, 123456, 66, 9, {0xefa5bc0c, 0xd572685e, 0x38c5ede3, 0x072d1001}},
     };
     struct od_boot_bufs bufs;
     bool busy, native;
@@ -848,8 +891,9 @@ int main(int argc, char **argv)
     config.system_config.pwr_pin = POWER_PIN;
     rail_active_low = argc > 1;
     config.system_config.device_flags = rail_active_low ? OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW : 0u;
-    CASE("claim on the config link replaces the queued boot screen only after NAME succeeds");
+    CASE("claim on the config link replaces the queued boot screen only after its last picture");
     claim_panel(OD_COLOR_SCHEME_MONO, false, 0);
+    config.displays[0].pixel_width = config.displays[0].pixel_height = 200;
     opendisplay_display_boot_request();
     struct od_bc_snapshot snapshot = {0};
     od_claim_app_panel_snapshot(&snapshot);
@@ -861,8 +905,7 @@ int main(int argc, char **argv)
     opendisplay_display_boot_request();
     CHECK(!od_action_app_display_busy());
 
-    CASE("the boot screen takes the code off the panel when NAME fails");
-    config.displays[0].pixel_width = config.displays[0].pixel_height = 200;
+    CASE("the boot screen takes the code off the panel when that picture fails");
     claim_draw(16, OD_BC_CODE, false);
     claim_draw(17, OD_BC_RESTORE, true);
     CHECK(od_action_app_display_busy());
@@ -951,6 +994,7 @@ int main(int argc, char **argv)
     test_lut_preflight();
     test_lut_encoding_match();
     test_claim_screen();
+    test_claim_restore();
     test_claim_rows();
     test_wide_screen();
     test_claim_admission();

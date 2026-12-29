@@ -16,15 +16,14 @@ extern "C" {
 
 /* ------------------------------------------------------------------------- screens --- */
 
-/* The firmware-drawn setup screen family (SECURITY_V2 section 7.8). NORMAL is the ordinary
- * boot screen and is never requested through this header. */
+/* The firmware-drawn setup screen family (SECURITY_V2 section 7.8). NORMAL is the ordinary boot
+ * screen: the end of a BLE claim, on the targets built with OD_CLAIM_ONE_SHOT. */
 enum od_setup_screen {
     OD_SETUP_SCREEN_NORMAL = 0,
     OD_SETUP_SCREEN_SETUP  = 1,   /* claim mode, no claim yet: "SETUP MODE", id, QR /l/?f=1&k=1 */
     OD_SETUP_SCREEN_CODE   = 2,   /* a claim is pending: "CLAIM CODE", the 6 digits, id */
     OD_SETUP_SCREEN_RESET  = 3,   /* factory reset: "FACTORY RESET", QR /l/?f=1&k=2 */
-    OD_SETUP_SCREEN_LOW_BATTERY = 4, /* refreshes stopped: "LOW BATTERY", id; code != 0 = primary cell */
-    OD_SETUP_SCREEN_NAME   = 5    /* a BLE claim ended: "OpenDisplay" alone */
+    OD_SETUP_SCREEN_LOW_BATTERY = 4  /* refreshes stopped: "LOW BATTERY", id; code != 0 = primary cell */
 };
 
 /* Draw one screen of the family through the boot-screen path in display mode 0, from the config

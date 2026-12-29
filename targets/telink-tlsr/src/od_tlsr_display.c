@@ -992,8 +992,7 @@ const struct od_config *od_claim_app_screen(struct od_boot_bufs *bufs, bool *bus
         if (!pin_valid(p) || (used & (1u << p))) return c;
         used |= 1u << p;
     }
-    bufs->row = s_boot_row;
-    bufs->row_len = sizeof s_boot_row;
+    *bufs = (struct od_boot_bufs){ s_boot_row, sizeof s_boot_row, s_boot_qr, sizeof s_boot_qr };
     return c;
 }
 

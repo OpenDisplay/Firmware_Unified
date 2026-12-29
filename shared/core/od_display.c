@@ -29,6 +29,8 @@ static uint8_t s_mode;
 static od_epd_cfg_stream_t s_stream;
 /* Boot rows arrive without offsets; this is where the next one goes. */
 static uint32_t s_boot_offset;
+/* od_display_boot_rows(): they go here instead. */
+static int (*s_boot_write)(const uint8_t *row, uint16_t len);
 
 static void phase(od_display_phase_t p)
 {
@@ -365,10 +367,23 @@ od_display_rc_t od_display_boot(const struct od_config *cfg,
 od_display_rc_t od_display_setup_screen(const struct od_config *cfg, enum od_setup_screen kind,
                                         uint32_t code, const struct od_boot_bufs *bufs)
 {
-    if (kind == OD_SETUP_SCREEN_NORMAL) {
-        return OD_DISPLAY_BAD_MODE;
-    }
     return boot_pass(cfg, kind, code, bufs);
+}
+
+bool od_display_boot_rows(const struct od_config *cfg, const struct od_boot_bufs *bufs,
+                          int (*write)(const uint8_t *row, uint16_t len))
+{
+    bool ok;
+
+    if (s_session != SESSION_IDLE) {
+        return false;
+    }
+    s_session = SESSION_BOOT;
+    s_boot_write = write;
+    ok = od_boot_screen_render(cfg, true, bufs);
+    s_boot_write = NULL;
+    s_session = SESSION_IDLE;
+    return ok;
 }
 
 /* The renderer's panel half of od_boot_app.h. The target still supplies the identity half
@@ -403,6 +418,9 @@ int BOOT_SINK(write_row)(uint16_t y, uint8_t segment, const uint8_t *row, uint16
 {
     (void)y;
     (void)segment;
+    if (s_boot_write != NULL) {
+        return s_boot_write(row, len);
+    }
     if (s_session != SESSION_BOOT ||
         !od_epd_cfg_stream_write(&s_stream, s_boot_offset, row, len, NULL)) {
         return -1;
