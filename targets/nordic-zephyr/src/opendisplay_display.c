@@ -142,10 +142,10 @@ void opendisplay_display_park_pins(void)
  * PANEL RAIL BRING-UP, ported from the Arduino reference's pwrmgm(true)
  * (Firmware/src/main.cpp:1341-1382), the behaviour the deployed configs were validated against.
  *
- * The rail needs ~900 ms before the panel will talk. Run the init against an unpowered
+ * The rail needs time before the panel will talk. Run the init against an unpowered
  * controller and an unpowered BUSY line reads idle, every wait returns at once, the whole frame
  * is clocked into a dead controller, and nothing reports an error until the refresh times out.
- * The two delays are separate and both are needed: 800 ms for the rail itself (OD_RAIL_SETTLE_MS),
+ * The two delays are separate and both are needed: the rail itself (od_config_rail_settle_ms()),
  * then the signal lines are pre-driven to their idle levels and 100 ms lets the panel see them
  * settle before RST is toggled.
  */
@@ -210,7 +210,8 @@ static bool display_power_set(bool on)
       od_log_error("panel: rail pwr_pin=%u refused", (unsigned)p);
       return false;
     }
-    const uint32_t settle_ms = od_rail_settle_remaining_ms();
+    const uint32_t settle_ms =
+        od_rail_settle_remaining_ms(od_config_rail_settle_ms(&cfg->system_config));
 
     od_log_debug("panel: rail on (pwr_pin=%u), settling %u ms", (unsigned)p, (unsigned)settle_ms);
     od_epd_nordic_delay_ms(settle_ms);

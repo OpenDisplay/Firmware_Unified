@@ -175,9 +175,9 @@ int main(int argc, char **argv)
     }
 
     CASE("preflight before power or debit");
-    drive(29070);
+    drive(27870);
     CHECK(!inspect().drawable);
-    drive(29069);
+    drive(27869);
     writable = false;
     CHECK(inspect().busy && !writes);
     writable = true;

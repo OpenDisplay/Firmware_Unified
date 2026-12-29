@@ -24,8 +24,8 @@
 extern "C" {
 #endif
 
-/* The settle the panel path has always waited after the rail comes up. Storage waits for the
- * same figure: it is the only one this rail has been run with. */
+/* Storage's own settle, whatever wait the config sets for the panel: the only figure the carrier
+ * flash has been run with. */
 #define OD_RAIL_SETTLE_MS 800u
 /* Each half of the nRF52840 board's one-time cold on-off-on conditioning. */
 #define OD_RAIL_COLD_CYCLE_MS 50u
@@ -51,8 +51,8 @@ void od_rail_release(od_rail_user_t user, uint8_t pin);
 /* A user other than `user` holds the rail. */
 bool od_rail_held_by_other(od_rail_user_t user);
 
-/* Milliseconds until the rail has been up OD_RAIL_SETTLE_MS; 0 when off or settled. */
-uint32_t od_rail_settle_remaining_ms(void);
+/* Milliseconds until the rail has been up `settle_ms`; 0 when off or settled. */
+uint32_t od_rail_settle_remaining_ms(uint32_t settle_ms);
 
 /* Milliseconds until storage I/O is admitted (settle plus tVSL, plus one for the truncated
  * clock); 0 when admitted or off. */

@@ -1772,7 +1772,7 @@ void pwrmgm(bool onoff){
     if (onoff) {
         if (globalConfig.system_config.pwr_pin != 0xFF) {
             od_hal_gpio_write(globalConfig.system_config.pwr_pin, !pwr_active_low);
-            od_epd_esp_delay_ms(800u);
+            od_epd_esp_delay_ms(od_config_rail_settle_ms(&globalConfig.system_config));
         } else {
             od_log_warn("Power pin not set");
         }

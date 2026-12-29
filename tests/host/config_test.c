@@ -711,8 +711,25 @@ static void test_data_bus_lookup(void)
     CHECK(od_config_data_bus(&cfg, 0u) == NULL);
 }
 
+static void test_rail_settle(void)
+{
+    static const struct { uint8_t value; uint32_t ms; } cases[] = {
+        {0u, 800u}, {20u, 200u}, {200u, 2000u}, {201u, 2000u},
+    };
+    struct SystemConfig sc = {.pwr_pin = 5u};
+
+    CASE("rail settle: default, 10 ms steps, cap, and none without a pwr_pin");
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        sc.pwr_settle_10ms = cases[i].value;
+        CHECK(od_config_rail_settle_ms(&sc) == cases[i].ms);
+    }
+    sc.pwr_pin = 0xFFu;
+    CHECK(od_config_rail_settle_ms(&sc) == 0u);
+}
+
 int main(void)
 {
+    test_rail_settle();
     test_parse_logging();
     test_config_dump_logging();
     test_single_instance_packets();

@@ -410,7 +410,7 @@ this bench**, so render rows are protocol-level until someone looks at the glass
 - [ ] **D1 finite count:** raw `0x02` flashes exactly three groups, stops on its own, and a later
       `LED_STOP` reports "already idle" rather than stopping a live pattern.
 - [ ] **D8 rail with `pwr_pin` configured:** an image upload renders after a cold panel bring-up;
-      the 800 ms settle is charged once per switch-on, not per refresh.
+      the rail settle (800 ms by default) is charged once per switch-on, not per refresh.
 - [ ] **D8 rail with `pwr_pin == 0xFF`:** the device must not drive PA0. Confirm on a board whose
       config leaves the rail unset.
       **Read this before the first flash:** the removed fallback drove PA0 whenever `pwr_pin` was

@@ -139,12 +139,12 @@ static uint32_t remaining_ms(uint32_t need_ms)
 	return up >= need_ms ? 0u : need_ms - up;
 }
 
-uint32_t od_rail_settle_remaining_ms(void)
+uint32_t od_rail_settle_remaining_ms(uint32_t settle_ms)
 {
 	uint32_t ms;
 
 	lock();
-	ms = remaining_ms(OD_RAIL_SETTLE_MS);
+	ms = remaining_ms(settle_ms);
 	unlock();
 	return ms;
 }

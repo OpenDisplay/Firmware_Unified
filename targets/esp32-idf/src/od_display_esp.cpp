@@ -89,8 +89,9 @@ static uint32_t keep_alive_window_ms(void)
     return (uint32_t)s * 1000u;
 }
 
-/* Rail up, or a warm rail taken back to ACTIVE. pwrmgm(true) asserts the rail, waits 800 ms, runs
- * the AXP2101 bring-up and drives the panel lines to their idle levels. */
+/* Rail up, or a warm rail taken back to ACTIVE. pwrmgm(true) asserts the rail, waits for it to
+ * settle (od_config_rail_settle_ms()), runs the AXP2101 bring-up and drives the panel lines to
+ * their idle levels. */
 static void rail_on(void)
 {
     if (pwrmgmState == PWR_OFF) {

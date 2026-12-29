@@ -70,11 +70,6 @@ static XferAppHardwareState s_xfer_app;
 /* -1 = nothing queued. Set by a command, consumed by the loop. */
 static int16_t s_pending_slot = -1;
 
-/* The rail has to be up before the controller is addressed. Without it a full frame is clocked
- * into an unpowered part, every write reports success, and the only symptom is the busy-wait
- * timeout. Charged once per switch-on, so an always-on rail never pays it. */
-#define OD_PANEL_RAIL_SETTLE_MS 800u
-
 static void displayed_etag_forget(void);
 
 static const struct DisplayConfig *display_cfg(void)
@@ -159,10 +154,16 @@ static bool display_power_switch(bool on)
   return rising;
 }
 
+static uint32_t rail_settle_ms(void)
+{
+  return od_config_rail_settle_ms(&opendisplay_get_global_config()->system_config);
+}
+
 static void display_power_set(bool on)
 {
   if (on) opendisplay_ble_boot_screen_try();
-  if (display_power_switch(on)) od_epd_io_silabs_delay_ms(OD_PANEL_RAIL_SETTLE_MS);
+  /* Charged once per switch-on, so an always-on rail never pays it. */
+  if (display_power_switch(on)) od_epd_io_silabs_delay_ms(rail_settle_ms());
 }
 
 void opendisplay_display_power_off(void)
@@ -1533,7 +1534,7 @@ static od_epd_t *claim_inspect(struct od_bc_snapshot *s, uint32_t *drain_ms)
     const DisplayConfig *d = &cfg->displays[0];
     if (!screen_supported(d) || !od_claim_app_row(d, OD_BC_CLEAR, 0, 0, 0, nullptr)) return nullptr;
     od_epd_t *epd = od_claim_app_select(d);
-    unsigned settle = cfg->system_config.pwr_pin == GPIO_PIN_UNUSED ? 0 : OD_PANEL_RAIL_SETTLE_MS;
+    unsigned settle = cfg->system_config.pwr_pin == GPIO_PIN_UNUSED ? 0 : OD_CONFIG_RAIL_SETTLE_MAX_MS;
     if (!epd || (epd->desc->busy_usable && !od_epd_io_silabs_pin_valid(d->busy_pin)) ||
         !od_claim_epd_check(epd, d, screen_planes(d), settle, drain_ms)) return nullptr;
     return epd;
@@ -1565,7 +1566,7 @@ od_epd_t *od_claim_epd_prepare(enum od_bc_panel_job job, uint32_t code)
     displayed_etag_forget();
     od_slideshow_note_refresh(false, OD_SLIDESHOW_NONE, 0u);
     od_claim_app_screen_lock(true);
-    if (display_power_switch(true)) claim.ready_at = od_claim_app_now_ms() + OD_PANEL_RAIL_SETTLE_MS;
+    if (display_power_switch(true)) claim.ready_at = od_claim_app_now_ms() + rail_settle_ms();
     return claim.epd;
 }
 

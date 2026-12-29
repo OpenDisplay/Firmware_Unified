@@ -252,8 +252,8 @@ what licenses retiring the source repo:
    mechanism behind acks arriving 16 s late while the panel was faulty, and it survives the
    panel fix. `bbepLightSleep()` is the injection point for a pump.
 3. **Every transfer pays a full cold bring-up** (1.4 s) because this unit has
-   `Screen Timeout: 0 s`, i.e. keep-alive disabled. 800 ms of that is an unconditional
-   `delay(800)` rail settle in `pwrmgm()`.
+   `Screen Timeout: 0 s`, i.e. keep-alive disabled. 800 ms of that is the default
+   rail settle in `pwrmgm()` (`pwr_settle_10ms`).
 4. ~~**`s3-e1004` still has no board fragment**~~ — **RETIRED 2026-08-05**: the board variant is retired, so no fragment is wanted. See third_party/NOTICE.md.
 
 ### Phase C — the Arduino shim is GONE (2026-08-16)

@@ -524,7 +524,7 @@ static void boot_display_work_handler(struct k_work *work)
 }
 
 /* Deliberately shorter than opendisplay_display_boot_apply()'s worst legitimate case (two
- * attempts of ~900 ms rail settle + a 60 s wait_for_refresh() each, ~125 s): BLE reachability
+ * attempts of up to 2.1 s rail settle + a 60 s wait_for_refresh() each, ~125 s): BLE reachability
  * within 30 s wins over waiting out a slow-but-healthy render. A render still in flight past
  * this point keeps running on s_display_work_q after advertising opens -- the race the wait
  * exists to close (see the call site) is narrowed, not eliminated, for that tail case. */

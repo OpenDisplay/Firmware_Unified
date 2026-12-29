@@ -299,7 +299,7 @@ Behaviour that is target logic rather than drive data:
 
 | behaviour | where | why not data |
 |---|---|---|
-| Rail, AXP2101 bring-up, 800 ms settle; keep-alive window (`screen_timeout_seconds`, max 30 s, 0 on AXP2101) | `pwrmgm()`, `rail_on/rail_release` | board power, not panel |
+| Rail, AXP2101 bring-up, rail settle (`pwr_settle_10ms`, default 800 ms); keep-alive window (`screen_timeout_seconds`, max 30 s, 0 on AXP2101) | `pwrmgm()`, `rail_on/rail_release` | board power, not panel |
 | Boot presence probe: reset, BUSY must reach idle within 2 s, else no boot screen and a raw rail cut | `boot_panel_responds()` | skipped for split panels, no BUSY/RST, or a 0xB1 that says BUSY is not usable |
 | Shared SPI SD sockets described by `FlashConfig` are powered down or deselected before panel traffic | `od_sd_esp_prepare_panel()` | shared bus and socket power |
 | Boot screen deferred after a config write that brings drive packets | `displayServiceDeferredBoot()` from `loop()` | as Nordic |

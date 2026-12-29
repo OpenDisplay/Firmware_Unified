@@ -398,7 +398,7 @@ static void display_only_wake(void)
     reset_bench();
     CHECK(od_rail_acquire(OD_RAIL_DISPLAY, RAIL));
     CHECK(rail_rises == 1u && rail_falls == 0u);
-    CHECK(od_rail_settle_remaining_ms() == OD_RAIL_SETTLE_MS);
+    CHECK(od_rail_settle_remaining_ms(OD_RAIL_SETTLE_MS) == OD_RAIL_SETTLE_MS);
     CHECK(carrier_parked() && !od_rail_storage_io_allowed());
     od_rail_release(OD_RAIL_DISPLAY, RAIL);
     CHECK(!rail_on && display_parks == 1u);
@@ -433,6 +433,15 @@ static void admission_rounding(void)
 
 static void shared_rail(void)
 {
+    CASE("a shorter panel wait does not admit storage early");
+    reset_bench();
+    CHECK(od_rail_acquire(OD_RAIL_DISPLAY, RAIL) && od_rail_acquire(OD_RAIL_STORAGE, RAIL));
+    od_epd_nordic_delay_ms(200u);
+    CHECK(od_rail_settle_remaining_ms(200u) == 0u && !od_rail_storage_io_allowed());
+    od_rail_release(OD_RAIL_STORAGE, RAIL);
+    od_rail_release(OD_RAIL_DISPLAY, RAIL);
+    CHECK(!rail_on && clean());
+
     CASE("display holds, storage joins: no cycle, admission waits out the settle");
     reset_bench();
     CHECK(od_rail_acquire(OD_RAIL_DISPLAY, RAIL));
