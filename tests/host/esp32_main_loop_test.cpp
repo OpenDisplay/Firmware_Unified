@@ -126,6 +126,7 @@ uint8_t airedSleepInAtDraw, airedSleepInAtSleep;
 od_ble_adv_pace_t pace;
 bool restartDue, uploadHeld;
 bool bootCountDisarmed;
+uint32_t rtcArmedSeconds;
 unsigned restarts;
 
 struct DeepSleep {};
@@ -141,7 +142,9 @@ void admitClient()
 
 void startTimerWake()
 {
+    rtcArmedSeconds = 0u;
     setup();
+    CHECK(rtcArmedSeconds == RTC_AWAKE_BACKSTOP_S);
     CHECK(woke_from_deep_sleep && advertising_timeout_active);
     CHECK(bootScreenSkipped);
     CHECK(batterySamples == 1u);
@@ -855,7 +858,7 @@ void od_health_app_boot() {}
 bool od_health_app_before_sleep() { return true; }
 void od_esp_reset_note_rtc_wake() { std::abort(); }
 bool rtcConsumeWake() { return false; }
-bool rtcArmWake(uint32_t) { return false; }
+bool rtcArmWake(uint32_t seconds) { rtcArmedSeconds = seconds; return false; }
 bool detectButtonWake(int) { return false; }
 int wakeButtonFindIndex() { std::abort(); }
 void armButtonWakeSources() {}

@@ -12,6 +12,7 @@
 // an nRF board that DOES get a latch now works without reviving a deleted arm.
 
 #include "power_latch.h"
+#include "rtc_pcf8563.h"
 #include "od_action.h"
 #include "od_slideshow.h"
 #include "od_slideshow_esp.h"
@@ -193,6 +194,7 @@ void dffLatchRelease() {
     // As deep sleep: the next boot, cold or a button wake, restores this navigation.
     (void)od_store_qualified_esp_sleep(od_action_stats()->tables != 0u);
 #endif
+    (void)rtcConsumeWake();   // an armed RTC would switch the board back on
     padHoldDisable(latch);
     od_hal_gpio_config_output(latch, false);
     padIsolateAndHold(latch);

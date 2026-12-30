@@ -845,6 +845,10 @@ static void testRtc()
         assert(selectWakeCause(WakeCause::Reset, rtcConsumeWake()) == WakeCause::Reset);
         assert(rtcRegisters[1] == 0u);
     }
+    // Armed for the time awake, then cancelled without counting as a wake.
+    assert(rtcArmWake(RTC_AWAKE_BACKSTOP_S));
+    assert(rtcRegisters[1] == 0x01 && rtcRegisters[14] == 0x83 && rtcRegisters[15] == 10u);
+    assert(!rtcConsumeWake() && rtcRegisters[1] == 0u && rtcRegisters[14] == 0x03);
 }
 
 static void testCommit(bool sleepFirst)

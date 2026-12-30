@@ -20,3 +20,6 @@ bool rtcConsumeWake(void);
  * is configured, `seconds` is past 24 h, or the I2C writes fail; the caller then keeps the rail
  * held. */
 bool rtcArmWake(uint32_t seconds);
+
+/* Armed at boot for the time awake, so a rail lost before the next sleep comes back. */
+#define RTC_AWAKE_BACKSTOP_S 600u

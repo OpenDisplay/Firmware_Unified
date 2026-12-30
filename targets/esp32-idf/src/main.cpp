@@ -299,6 +299,9 @@ void setup() {
     // RTC memory died with the rail, so displayed_etag is 0 (the host sends a
     // full image) and rebootFlag stays clear -- this is not a reboot.
     const bool rtcAlarm = rtcConsumeWake();
+    // The RTC covers the wake too: a chip reset lets go of the latch, and a rail that fell that way
+    // would stay off. enterDeepSleep() arms the real interval over this one.
+    (void)rtcArmWake(RTC_AWAKE_BACKSTOP_S);
     const WakeCause cause = selectWakeCause(nativeCause, rtcAlarm);
     const bool is_deep_sleep_wake = cause != WakeCause::Reset;
     const bool woke_by_button = cause == WakeCause::Button;

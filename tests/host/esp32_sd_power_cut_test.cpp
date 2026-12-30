@@ -26,6 +26,7 @@ bool dff;
 bool guarded;
 bool data_low;
 bool rail_cut;
+bool rtc_cancelled;
 bool latch_held;
 bool drained;
 bool isolated;
@@ -51,7 +52,7 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
 {
     dff = flip_flop;
     guarded = card_mounted;
-    data_low = rail_cut = latch_held = drained = isolated = sleeping = false;
+    data_low = rail_cut = latch_held = drained = isolated = sleeping = rtc_cancelled = false;
     timing_drops = 0u;
     discards = waits = feeds = quiesce_attempts = qualified_saves = 0u;
     controlled = false;
@@ -65,6 +66,7 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
     }
     assert(rail_cut && latch_held && drained && isolated);
     assert(sleeping == !dff);
+    assert(rtc_cancelled == !dff);
     assert(timing_drops == OD_SLIDE_DEBUG);
     assert(discards == static_cast<unsigned>(card_mounted));
     assert(waits == drain_failures && feeds == waits);
@@ -200,6 +202,13 @@ void od_hal_gpio_config_output(uint8_t pin, bool high)
     } else {
         assert(dff && pin == clock_or_button_pin && !high);
     }
+}
+
+bool rtcConsumeWake()
+{
+    assert(!rail_cut);
+    rtc_cancelled = true;
+    return false;
 }
 
 void od_hal_gpio_write(uint8_t pin, bool high)
