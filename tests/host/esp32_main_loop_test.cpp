@@ -748,6 +748,8 @@ void full_config_init()
 {
     globalConfig.power_option.power_mode = powerMode;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
+    globalConfig.manufacturer_data.manufacturer_id = OD_MANUFACTURER_SEEED;
+    globalConfig.manufacturer_data.board_type = 8u;   // reTerminal E1003
     globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
     globalConfig.power_option.sleep_timeout_ms = sleepTimeoutMs;
     if (wakeInfo) {
