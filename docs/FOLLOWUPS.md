@@ -1920,9 +1920,7 @@ writes it back from host data, so the host must be able to send the frame the gl
   - `../OpenDisplay_org/opendisplay-protocol`: local branch `feat/cal-codes-4bit` (stacked on
     PR #22's `feat/drive-rect`), not pushed; open its PR, then sync the header;
   - py: the fork branch `local/presets-test` reads the flag and dithers a single-pass GRAY16/MONO
-    mode to its own `0xB0`, falling back to the panel table; upstream has neither;
-  - DU4 is not measured (see the checklist: it drew nothing after the ask), so `du4` carries no
-    palette.
+    mode to its own `0xB0`, falling back to the panel table; upstream has neither.
 - The record's offset (`img_buf - w*h - gap`) and the 1-bit memory mapping were measured on one
   E1003 only. The M5Paper (ED047TC1, unmirrored) is untested: if calibration finds no offset there,
   it degrades to GC16 everywhere, which is safe but slow.
