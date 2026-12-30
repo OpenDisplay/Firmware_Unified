@@ -15,8 +15,18 @@ bool rtcWakeConfigured(void);
  * timer or alarm had fired, i.e. this cold boot is an RTC wake. */
 bool rtcConsumeWake(void);
 
+/* Stops the timer and alarm so the RTC no longer switches the board on. Returns true when they
+ * are off, or no RTC wake is configured; false when the RTC did not take the writes. */
+bool rtcCancelWake(void);
+
 /* Arm a wake `seconds` from now: <= 255 s a 1 Hz countdown, <= 255 min a 1/60 Hz countdown
  * (rounded up), longer a minute+hour alarm within the next 24 h. Returns false when no RTC wake
  * is configured, `seconds` is past 24 h, or the I2C writes fail; the caller then keeps the rail
  * held. */
 bool rtcArmWake(uint32_t seconds);
+
+/* Armed at boot for the time awake, so a rail lost before the next sleep comes back. */
+#define RTC_AWAKE_BACKSTOP_S 600u
+
+/* Tries powerOff() gives rtcCancelWake() before it cuts the rail anyway. */
+#define RTC_CANCEL_ATTEMPTS 3u

@@ -98,6 +98,7 @@ esp_err_t gpio_intr_disable(gpio_num_t pin) { check_pin(pin); return ESP_OK; }
 uint32_t od_hal_uptime_ms() { return now; }
 
 bool powerLatchClaimReserved() { return claim_reserved; }
+bool rtcCancelWake() { return true; }
 
 bool od_sd_esp_quiesce()
 {

@@ -95,6 +95,13 @@ bool rtcConsumeWake(void) {
            (ctrl2 & (RTC_CTRL2_TF | RTC_CTRL2_TIE)) == (RTC_CTRL2_TF | RTC_CTRL2_TIE);
 }
 
+bool rtcCancelWake(void) {
+    if (!rtcWakeConfigured()) return true;
+    uint8_t bus = 0;
+    const uint8_t addr = rtcBegin(&bus);
+    return addr != 0 && rtcQuiesce(bus, addr);
+}
+
 bool rtcArmWake(uint32_t seconds) {
     if (seconds == 0 || !rtcWakeConfigured()) return false;
     // The minute+hour alarm matches within 24 h, so a longer sleep would wake early. Keep the
