@@ -1,12 +1,14 @@
 #pragma once
 
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "link_owner.h"
 
 enum class WakeCause { Reset, NativeTimer, Button, OtherNative, LatchTimer };
 
 WakeCause nativeWakeCause(esp_sleep_wakeup_cause_t cause);
-WakeCause selectWakeCause(WakeCause native, bool rtcAlarm);
+// rtcAlarm counts only after a power-on reset: the RTC flag also stays set through a restart.
+WakeCause selectWakeCause(WakeCause native, bool rtcAlarm, esp_reset_reason_t reset);
 void deliverWakeButton(WakeCause cause);
 
 class WakeActions {

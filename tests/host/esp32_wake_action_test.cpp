@@ -245,7 +245,7 @@ static WakeCause boot(esp_sleep_wakeup_cause_t cause, esp_reset_reason_t reset,
     wake = {};
     buttonIndex = mappedButton;
     queued = OD_SLIDESHOW_NONE;
-    const WakeCause startup = selectWakeCause(nativeWakeCause(cause), rtcAlarm);
+    const WakeCause startup = selectWakeCause(nativeWakeCause(cause), rtcAlarm, reset);
     const bool retained = slideshowRetainedAtBoot(reset);
     od_action_reload_retained(now);
     slideshowRestoreCursorIfLost(retained);
@@ -289,7 +289,8 @@ static void testStartup()
     expectStartup(ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON, true, -1, OD_ACTION_TRIG_WAKE);
     expectStartup(ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON, false, -1, OD_TRIG_BOOT);
     for (const auto reset : {ESP_RST_BROWNOUT, ESP_RST_WDT, ESP_RST_SW}) {
-        expectStartup(ESP_SLEEP_WAKEUP_UNDEFINED, reset, true, -1, OD_ACTION_TRIG_WAKE);
+        // The RTC flag of a timer that ran out while awake is still set after a restart.
+        expectStartup(ESP_SLEEP_WAKEUP_UNDEFINED, reset, true, -1, OD_TRIG_BOOT);
         expectStartup(ESP_SLEEP_WAKEUP_UNDEFINED, reset, false, -1, OD_TRIG_BOOT);
     }
     // A usable index must not turn a non-button native wake into a synthetic click.
@@ -311,9 +312,10 @@ static void testStartup()
     expectStartup(ESP_SLEEP_WAKEUP_EXT0, ESP_RST_DEEPSLEEP, false, 0, OD_TRIG_NONE);
     assert(buttonReports == 8u && ledWrites != 0u && chirps == 1u);
     const unsigned reads = cursorReads;
-    for (const auto reset : {ESP_RST_BROWNOUT, ESP_RST_WDT}) {
-        assert(boot(ESP_SLEEP_WAKEUP_UNDEFINED, reset, true) == WakeCause::LatchTimer);
-        assert(!wake.pending() && cursorReads == reads);
+    assert(boot(ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON, true) == WakeCause::LatchTimer);
+    assert(!wake.pending() && cursorReads == reads);
+    for (const auto reset : {ESP_RST_SW, ESP_RST_PANIC, ESP_RST_TASK_WDT, ESP_RST_WDT, ESP_RST_BROWNOUT}) {
+        assert(boot(ESP_SLEEP_WAKEUP_UNDEFINED, reset, true) == WakeCause::Reset);
     }
     boot(ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
     assert(!wake.pending());
@@ -842,13 +844,22 @@ static void testRtc()
     }
     for (uint8_t flags : {0x08, 0x04, 0x09, 0x06}) {
         rtcRegisters[1] = flags; // Neither asserted flag has its own interrupt enabled.
-        assert(selectWakeCause(WakeCause::Reset, rtcConsumeWake()) == WakeCause::Reset);
+        assert(selectWakeCause(WakeCause::Reset, rtcConsumeWake(), ESP_RST_POWERON) == WakeCause::Reset);
         assert(rtcRegisters[1] == 0u);
     }
     // Armed for the time awake, then cancelled without counting as a wake.
     assert(rtcArmWake(RTC_AWAKE_BACKSTOP_S));
     assert(rtcRegisters[1] == 0x01 && rtcRegisters[14] == 0x83 && rtcRegisters[15] == 10u);
     assert(!rtcConsumeWake() && rtcRegisters[1] == 0u && rtcRegisters[14] == 0x03);
+    // A cancel says whether the RTC took it, and one that failed leaves the timer armed.
+    assert(rtcArmWake(RTC_AWAKE_BACKSTOP_S));
+    i2cWriteFails = true;
+    assert(!rtcCancelWake() && rtcRegisters[1] == 0x01 && rtcRegisters[14] == 0x83);
+    i2cWriteFails = false;
+    assert(rtcCancelWake() && rtcRegisters[1] == 0u && rtcRegisters[14] == 0x03);
+    globalConfig.sensor_count = 0u;
+    assert(rtcCancelWake());
+    globalConfig.sensor_count = 1u;
 }
 
 static void testCommit(bool sleepFirst)

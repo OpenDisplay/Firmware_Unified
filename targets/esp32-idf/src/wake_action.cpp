@@ -21,9 +21,10 @@ WakeCause nativeWakeCause(esp_sleep_wakeup_cause_t cause)
     return cause == ESP_SLEEP_WAKEUP_TIMER ? WakeCause::NativeTimer : WakeCause::OtherNative;
 }
 
-WakeCause selectWakeCause(WakeCause native, bool rtcAlarm)
+WakeCause selectWakeCause(WakeCause native, bool rtcAlarm, esp_reset_reason_t reset)
 {
-    return native == WakeCause::Reset && rtcAlarm ? WakeCause::LatchTimer : native;
+    const bool rtcWake = rtcAlarm && reset == ESP_RST_POWERON;
+    return native == WakeCause::Reset && rtcWake ? WakeCause::LatchTimer : native;
 }
 
 void deliverWakeButton(WakeCause cause)

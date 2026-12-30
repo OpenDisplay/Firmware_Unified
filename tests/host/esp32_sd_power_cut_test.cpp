@@ -11,6 +11,7 @@
 #include "od_sd_esp.h"
 #include "od_watchdog_app.h"
 #include "power_latch.h"
+#include "rtc_pcf8563.h"
 #if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
 #include "od_action.h"
 #include "od_store_qualified_esp.h"
@@ -26,7 +27,8 @@ bool dff;
 bool guarded;
 bool data_low;
 bool rail_cut;
-bool rtc_cancelled;
+unsigned rtc_cancels;
+unsigned rtc_failures;
 bool latch_held;
 bool drained;
 bool isolated;
@@ -48,11 +50,13 @@ constexpr unsigned kQualifiedSave = 1u;
 constexpr unsigned kQualifiedSave = 0u;
 #endif
 
-void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
+void run(bool flip_flop, bool card_mounted, unsigned drain_failures, unsigned cancel_failures = 0u)
 {
     dff = flip_flop;
     guarded = card_mounted;
-    data_low = rail_cut = latch_held = drained = isolated = sleeping = rtc_cancelled = false;
+    data_low = rail_cut = latch_held = drained = isolated = sleeping = false;
+    rtc_cancels = 0u;
+    rtc_failures = cancel_failures;
     timing_drops = 0u;
     discards = waits = feeds = quiesce_attempts = qualified_saves = 0u;
     controlled = false;
@@ -66,7 +70,9 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
     }
     assert(rail_cut && latch_held && drained && isolated);
     assert(sleeping == !dff);
-    assert(rtc_cancelled == !dff);
+    // Cancelled before the rail goes, again after a failure, and the rail goes either way.
+    const unsigned cancels = cancel_failures < RTC_CANCEL_ATTEMPTS ? cancel_failures + 1u : RTC_CANCEL_ATTEMPTS;
+    assert(rtc_cancels == (dff ? 0u : cancels));
     assert(timing_drops == OD_SLIDE_DEBUG);
     assert(discards == static_cast<unsigned>(card_mounted));
     assert(waits == drain_failures && feeds == waits);
@@ -178,6 +184,10 @@ void od_watchdog_app_service()
 
 void od_hal_delay_ms(uint32_t ms)
 {
+    if (!rail_cut) {
+        assert(ms == 10u && rtc_cancels != 0u);
+        return;
+    }
     assert(ms == 50u && rail_cut && latch_held && !isolated && !sleeping);
     ++waits;
 }
@@ -204,11 +214,10 @@ void od_hal_gpio_config_output(uint8_t pin, bool high)
     }
 }
 
-bool rtcConsumeWake()
+bool rtcCancelWake()
 {
     assert(!rail_cut);
-    rtc_cancelled = true;
-    return false;
+    return ++rtc_cancels > rtc_failures;
 }
 
 void od_hal_gpio_write(uint8_t pin, bool high)
@@ -272,6 +281,8 @@ void esp_deep_sleep_start()
 int main()
 {
     run(false, false, 0u);
+    run(false, false, 0u, 1u);
+    run(false, false, 0u, RTC_CANCEL_ATTEMPTS);
     run(false, true, 2u);
     run(true, true, 2u);
     test_button_retry();
