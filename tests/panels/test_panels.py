@@ -700,7 +700,7 @@ class NativeControllers(unittest.TestCase):
             self.assertNotIn(key, PRESETS["panels"])
 
     # The E1003 carries native modes; every other native board only its 0xB3.
-    MODES = {3000: 13, 3001: 13}
+    MODES = {3000: 12, 3001: 12}
 
     def test_native_modes(self):
         for key, e in PRESETS["native_controllers"].items():
@@ -747,7 +747,7 @@ class NativeControllers(unittest.TestCase):
         for m in modes:
             b = bytes.fromhex(m["body_hex"])
             name = b[2:14].rstrip(b"\0").decode()
-            want = b[14] in (0, 6) and b[19] != 0xFE and name != "du4"
+            want = b[14] in (0, 6) and b[19] != 0xFE
             with self.subTest(key=key, palette=name):
                 self.assertEqual(b[1] in by_mode, want)
                 if not want:

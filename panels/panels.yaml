@@ -1144,7 +1144,7 @@ native_controllers:
     # clear: a waveform drawn before `waveform` (lut_slot[1]); mode 0 clears with INIT, then
     # draws GC16, and `gc16` is the same refresh without the clear.
     # palette: the i1Pro reads of OD505CD8 (GC16 levels, DU black/white), as one 0xB0 per mode
-    # with its own scheme. DU4 is not measured (it drew nothing on glass after the ask).
+    # with its own scheme.
     palette: &ed103tc2_palette gray16_3000_OD505CD8.json
     modes: &ed103tc2_modes
       - { name: full,   waveform: GC16,  clear: INIT, partial: area }
@@ -1153,7 +1153,6 @@ native_controllers:
       - { name: mono,   waveform: GC16,  scheme: MONO,   partial: area }
       - { name: du,     waveform: DU,    scheme: MONO,   partial: fast }
       - { name: a2,     waveform: A2,    scheme: MONO,   partial: fast }
-      - { name: du4,    waveform: DU4,   scheme: GRAY16, partial: fast, rect_align: 2, palette: none }
       - { name: gl16,   waveform: GL16,  scheme: GRAY16, partial: fast, rect_align: 2 }
       - { name: glr16,  waveform: GLR16, scheme: GRAY16, partial: fast, rect_align: 2 }
       - { name: gld16,  waveform: GLD16, scheme: GRAY16, partial: fast, rect_align: 2 }
