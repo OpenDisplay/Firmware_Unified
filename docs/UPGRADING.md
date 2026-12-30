@@ -65,6 +65,12 @@ already runs 3.x and keep its config, write the four update parts at their offse
 - **Anyone can change the image store of an unclaimed display.** Anyone in Bluetooth range
   of an unclaimed display, or on its network, can replace or erase its stored images.
   Claim the display to stop that.
+- **Low power mode on battery:** EE02 to EE05, the reTerminal E1001 to E1004, the Sticky and a
+  few other ESP32-S3 displays now sleep between their Bluetooth adverts when they run on
+  battery with Wi-Fi off, and can still be reached. The reTerminal E1003 and Sticky need the
+  settings of the new preset for that. With older ones they cannot tell whether there is USB
+  power, so they stay awake and drain the battery as before. Set such a display up again in
+  the toolbox after the update. That replaces all of its settings.
 - **reTerminal E1001:** the preset now installs `s3-n32r8-extuart`. It needs 32 MiB of flash,
   and its partition layout adds an `odstore` partition. An E1001 that already runs
   `s3-n16r8` keeps that build and its layout in BLE updates. A USB update installs the new
