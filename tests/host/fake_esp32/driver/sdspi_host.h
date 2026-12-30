@@ -7,6 +7,7 @@ using sdspi_dev_handle_t = int;
 struct sdspi_device_config_t {
     spi_host_device_t host_id;
     gpio_num_t gpio_cs, gpio_cd, gpio_wp;
+    int8_t wait_for_miso = 0;
 };
 #define SDSPI_DEVICE_CONFIG_DEFAULT() {SPI2_HOST, 13, -1, -1}
 #define SDSPI_HOST_DEFAULT() {SPI2_HOST, nullptr}

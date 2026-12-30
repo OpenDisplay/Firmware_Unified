@@ -1408,9 +1408,9 @@ void panel()
         unsigned delay = power_on + 1;
         while (delay < cs_high && fake_esp32_gpio_writes[delay].delay_ms < 10) ++delay;
         CHECK(delay < cs_high);
-        // Only the native panel keeps CS low. A panel without supply must not load the card's lines.
-        CHECK(panel_cs_level == (i != 4));
-        CHECK(fake_esp32_pin_level(d.cs_pin) == (i != 4));
+        // A panel without supply must not load the card's lines.
+        CHECK(panel_cs_level == 1);
+        CHECK(fake_esp32_pin_level(d.cs_pin) == 1);
         if (i == 4) {
             CHECK(fake_esp32_pin_level(11) == 0 && fake_esp32_pin_level(21) == 0);
         }

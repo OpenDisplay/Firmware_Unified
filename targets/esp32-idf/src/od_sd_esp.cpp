@@ -594,6 +594,12 @@ bool native_panel()
     return od_controller_esp()->cls == OD_CTRL_CLASS_IT8951;
 }
 
+bool native_switched()
+{
+    const auto &ctrl = *od_controller_esp();
+    return native_panel() && (gpio_usable(ctrl.en_pin, true) || gpio_usable(ctrl.ite_en_pin, true));
+}
+
 void native_supplies_off()
 {
     const auto &ctrl = *od_controller_esp();
@@ -627,13 +633,10 @@ void park_panel_cs()
     if (panel_switched()) {
         od_hal_gpio_config_output(sys.pwr_pin, (sys.device_flags & OD_DEVICE_FLAG_PWR_PIN_ACTIVE_LOW) != 0);
     }
-    const auto &ctrl = *od_controller_esp();
-    const bool native_switched = native_panel() &&
-        (gpio_usable(ctrl.en_pin, true) || gpio_usable(ctrl.ite_en_pin, true));
-    if (native_switched) native_supplies_off();
+    if (native_switched()) native_supplies_off();
     // With all its lines low, a panel without supply loads the clock and data after a few
     // milliseconds without traffic, and the card misreads the next command. A high CS prevents that.
-    set_panel_cs(!native_switched);
+    set_panel_cs(true);
 }
 
 bool open_bus(CardBus &bus, uint32_t *panel_power_ms = nullptr)
@@ -662,6 +665,8 @@ bool open_bus(CardBus &bus, uint32_t *panel_power_ms = nullptr)
     sdspi_device_config_t device = SDSPI_DEVICE_CONFIG_DEFAULT();
     device.host_id = kHost;
     device.gpio_cs = static_cast<gpio_num_t>(sd.cs_pin);
+    // With CS high, MISO can float low and cost 40 ms per command. Post-write busy polling stays enabled.
+    device.wait_for_miso = -1;
     // Card detect is sampled here, so sdspi must not configure its own pull or polarity.
     return sdspi_host_init() == ESP_OK && sdspi_host_init_device(&device, &bus.device) == ESP_OK;
 }
@@ -683,7 +688,7 @@ bool close_bus(CardBus &bus, bool keep_power = false)
         od_hal_gpio_config_input(s_socket->miso_pin, false, false);
     }
     // A panel without supply is only fed through its CS while the card needs the bus.
-    if (panel_switched()) set_panel_cs(false);
+    if (panel_switched() || native_switched()) set_panel_cs(false);
     if (keep_power) {
         od_hal_gpio_config_output(s_socket->cs_pin, true);
         bus = {};
