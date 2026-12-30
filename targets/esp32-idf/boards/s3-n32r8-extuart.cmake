@@ -1,4 +1,4 @@
-# Seeed reTerminal E1001, E1003, E1004 and Sticky -- ESP32-S3R8 (8 MB OPI PSRAM) + 32 MB QSPI flash.
+# Seeed reTerminal E1001 to E1004 and Sticky -- ESP32-S3R8 (8 MB OPI PSRAM) + 32 MB QSPI flash.
 # From platformio.ini env:esp32-s3-N32R8-extuart.
 #
 # Two differences from s3-n32r8, both deliberate and both from the source env:

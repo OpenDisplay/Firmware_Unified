@@ -439,7 +439,7 @@ targets — see the ESP32 section of ../../docs/MIGRATION.md.
 
 ## Boards
 
-For a **new reTerminal E1001, E1003, E1004 or Sticky** installation, verify 32 MiB of physical flash before
+For a **new reTerminal E1001 to E1004 or Sticky** installation, verify 32 MiB of physical flash before
 using `./build.sh s3-n32r8-extuart`. Its two 2.5 MiB OTA slots leave room for RAW images
 and a separate 64 KiB `odstore` partition. Flashing this partition table over another layout
 keeps the configuration and loses the images in RAW; an application-only update keeps both.
@@ -462,7 +462,7 @@ There are fifteen board fragments under ESP-IDF. The former `s3-e1004` variant i
 | `s3-n8` | ESP32-S3 | 8 MB, no PSRAM | no | 746,368 | 78% | Heltec Wireless Paper class; no WiFi |
 | `s3-n16r8-extuart` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,464,640 | 44% | console on CH343P UART (GPIO43/44) |
 | `s3-n16r8-extuart-debug` | ESP32-S3 | 16 MB + 8 MB OPI | yes | 1,462,672 | 44% | `OD_LOG_LEVEL=DEBUG`; +12 KB. Debug build, not a shipping one |
-| `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,426,400 | 45% | reTerminal E1001, E1003, E1004 and Sticky; console on UART (GPIO43/44) |
+| `s3-n32r8-extuart` | ESP32-S3 | 32 MB + 8 MB OPI | **no** | 1,426,400 | 45% | reTerminal E1001 to E1004 and Sticky; console on UART (GPIO43/44) |
 | `c3-n4` | ESP32-C3 | 4 MB, no PSRAM | no | 1,327,536 | 32% | |
 | `c3-n16` | ESP32-C3 | 16 MB, no PSRAM | no | 954,368 | 64% | DIO flash to free GPIO12/13 |
 | `c6-n4` | ESP32-C6 | 4 MB, no PSRAM | no | 1,518,032 | 23% | IDF ≥ 5.1. **Shipped.** `min_spiffs_4MB.csv` — see below |

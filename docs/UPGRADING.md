@@ -70,10 +70,10 @@ already runs 3.x and keep its config, write the four update parts at their offse
   `s3-n16r8` keeps that build and its layout in BLE updates. A USB update installs the new
   build and layout: the settings and the key stay, the images in internal flash are lost.
   Images on an SD card stay.
-- **reTerminal E1002:** the preset now installs `s3-n16r8-extuart`. `s3-n16r8` has its USB
-  console on GPIO19 and GPIO20, the pins of the temperature sensor, so an E1002 that runs it
-  reports no temperature. It keeps getting that build in BLE updates until you choose
-  another one.
+- **reTerminal E1002:** the preset now installs `s3-n32r8-extuart`, with the same partition layout
+  and the same update rules as the E1001. `s3-n16r8` has its USB console on GPIO19 and GPIO20,
+  the pins of the temperature sensor, so an E1002 that runs it reports no temperature. It keeps
+  getting that build in BLE updates until you install the new one over USB.
 - **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-extuart` too, with
   the same partition layout and the same update rules as the E1001.
 - **All other displays with 16 or 32 MiB of flash** (`s3-n16r8`, `s3-n16r8-extuart`, `c3-n16`,
