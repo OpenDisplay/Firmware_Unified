@@ -48,7 +48,9 @@ int od_hal_nvs_store_cursor_erase(void);
 /* Under an open inventory lease: read the whole payload of slot and check it against digest. A
  * card's payload fills buf, and the card is then handed to the panel; the lease keeps watching for
  * a card change. The partition's stays in flash: buf holds one piece of it at a time. */
-bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uint32_t digest);
+bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uint32_t digest,
+                                  od_store_slot_t *loaded = nullptr);
+bool od_store_qualified_esp_recheck(uint8_t slot, od_store_slot_t &loaded);
 /* The final draw decision: the staged image's store is still held continuously. Touches no bus. */
 bool od_store_qualified_esp_draw_current();
 #endif

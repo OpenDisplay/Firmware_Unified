@@ -1501,6 +1501,7 @@ static bool nativeRefresh(uint8_t mode) {
 #endif
     bool ok;
     epdRefreshInProgress = true;
+    OD_SLIDE(stage(SLIDE_REFRESH));
     if (nativeXfer.mode == NATIVE_XFER_PARTIAL) {
         od_log_info("EPD refresh: PARTIAL (rect %u,%u %ux%u)", nativeXfer.x, nativeXfer.y,
                     nativeXfer.width, nativeXfer.height);
@@ -1527,6 +1528,7 @@ static bool nativeRefresh(uint8_t mode) {
         native_direct_refresh(mode);
         ok = native_wait_refresh(60);
     }
+    OD_SLIDE(refreshed(ok));
     /* A loaded record is only worth anything to the next frame: keep the controller powered for
      * the host's retry even when screen_timeout_seconds is 0. */
     const bool hold = ok && nativeXfer.mode == NATIVE_XFER_DRIVE &&
@@ -1556,6 +1558,7 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
         return true;
     }
     if (!od_display_active() || od_epd_esp_faulted()) return false;
+    OD_SLIDE(stage(SLIDE_REFRESH));
     od_log_info("EPD refresh: mode=%u", (unsigned)mode);
     epdRefreshInProgress = true;
     const bool ok = od_display_refresh(mode);
@@ -1578,7 +1581,9 @@ extern "C" bool od_xfer_app_refresh(uint8_t mode, bool *completed) {
 // Sends a stored picture to the panel: from `frame`, or piece by piece from the partition. After false it must
 // not be refreshed: the panel refused it, or the partition does not hold the bytes its digest stands for.
 static bool writeStored(const od_color_geometry_t &geometry, const uint8_t *frame, uint8_t slot, uint32_t digest) {
+    OD_SLIDE(stage(SLIDE_INIT));
     if (!od_xfer_app_begin_full(&geometry)) return false;
+    OD_SLIDE(stage(SLIDE_SEND));
     uint32_t crc = 0u;
     for (uint32_t off = 0u; off < geometry.total_bytes;) {
         const uint32_t n = std::min(geometry.total_bytes - off, (uint32_t)sizeof decompressionChunk);
@@ -1593,6 +1598,7 @@ static bool writeStored(const od_color_geometry_t &geometry, const uint8_t *fram
         off += n;
         od_claim_mode_tick_wait();
     }
+    OD_SLIDE(stage(SLIDE_IDLE));
     return frame != nullptr || crc == digest;
 }
 
@@ -1608,6 +1614,7 @@ static bool compatibleSlot(uint8_t index, od_color_geometry_t *geometry, od_stor
 }
 
 extern "C" bool od_display_from_slot_arm(uint8_t index) {
+    OD_SLIDE(source(od_store_esp_card_selected() ? OD_STORE_ESP_SOCKET_ID : OD_STORE_ESP_PARTITION_ID));
     od_color_geometry_t geometry;
     od_store_slot_t slot;
     if (displayHardwareBusy() || od_watchdog_app_safe_mode() ||
@@ -1648,9 +1655,8 @@ extern "C" bool od_store_display_app_busy(void) {
 }
 
 // The panel and replay policy for one qualified image, from the open store's slot metadata.
-extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
+static uint8_t checkStored(const od_store_display_identity_t *image, const od_store_slot_t &slot) {
     od_color_geometry_t geometry;
-    od_store_slot_t slot;
     if (od_watchdog_app_safe_mode() || (!displayUsesNativeDriver() && od_display_needs_migration()) ||
         !fullGeometry(&geometry)) {
         return OD_ERR_STORE_UNAVAILABLE;
@@ -1658,7 +1664,6 @@ extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t 
 #if OD_CAP_WAKE_ACTION
     if (!WakeActions::allowSlot()) return OD_ERR_STORE_UNAVAILABLE;
 #endif
-    if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
     const struct DisplayConfig &d = globalConfig.displays[0];
     if (slot.state != OD_SLOT_VALID || slot.digest != image->digest || slot.width != d.pixel_width ||
         slot.height != d.pixel_height || slot.colour_scheme != d.color_scheme ||
@@ -1669,8 +1674,22 @@ extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t 
         ? 0u : OD_ERR_STORE_UNAVAILABLE;
 }
 
+#if OD_STORE_JOIN_DRAW
+extern "C" uint8_t od_store_display_app_check_slot(const od_store_display_identity_t *image,
+                                                   const od_store_slot_t *slot) {
+    return checkStored(image, *slot);
+}
+#else
+extern "C" uint8_t od_store_display_app_check(const od_store_display_identity_t *image) {
+    od_store_slot_t slot;
+    if (!od_store_inventory_app_slot(image->ref.slot, &slot)) return OD_ERR_STORE_IO;
+    return checkStored(image, slot);
+}
+#endif
+
 // Verify the picture. A card shares the panel's bus, so its whole frame waits in RAM.
 extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *image) {
+    OD_SLIDE(stage(SLIDE_LOAD));
     od_color_geometry_t geometry;
     if (storeFrameSize != 0u || !fullGeometry(&geometry)) return false;
 #if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
@@ -1678,16 +1697,20 @@ extern "C" bool od_store_display_app_prepare(const od_store_display_identity_t *
 #endif
     storeFrameSize = geometry.total_bytes;
     const bool card = image->ref.store_id == OD_STORE_ESP_SOCKET_ID;
+    OD_SLIDE(payload(storeFrameSize));
     if (card) storeFrame = od_store_esp_alloc_frame(storeFrameSize);
+    od_store_slot_t loaded;
     if (!od_store_qualified_esp_stage(image->ref.slot, card ? storeFrame : decompressionChunk,
-                                      card ? storeFrameSize : sizeof decompressionChunk, image->digest)) {
+                                      card ? storeFrameSize : sizeof decompressionChunk, image->digest, &loaded)) {
         return false;
     }
+    OD_SLIDE(stage(SLIDE_RECHECK));
 #if OD_CAP_WAKE_ACTION && OD_STORE_ORDERED_NAV
     // The BLE callback can claim ownership while the store is read.
     if (WakeActions::cancelOnAdmission()) return false;
 #endif
-    return true;
+    return !card || (od_store_qualified_esp_recheck(image->ref.slot, loaded) &&
+                     checkStored(image, loaded) == 0u);
 }
 
 extern "C" bool od_store_display_app_draw_pass(const od_store_display_identity_t *image, uint8_t pass) {
@@ -1735,6 +1758,7 @@ void displayDropPendingSlot(void) {
 #if OD_CAP_STORE_DISPLAY
     od_store_display_drop();
 #endif
+    OD_SLIDE_IF(pendingSlot >= 0, drop());
     pendingSlot = -1;
 }
 
@@ -1749,6 +1773,8 @@ void displayServicePendingSlot(void) {
     if (WakeActions::cancelOnAdmission()) return;
 #endif
     const uint8_t index = (uint8_t)pendingSlot;
+    OD_SLIDE(service());
+    OD_SLIDE(stage(SLIDE_OPEN));
     pendingSlot = -1;
     od_color_geometry_t geometry;
     od_store_slot_t slot;
@@ -1759,11 +1785,14 @@ void displayServicePendingSlot(void) {
     bool canceled = false;
     od_flash_store_wake();
     loaded = compatibleSlot(index, &geometry, &slot);
+    OD_SLIDE(stage(SLIDE_LOAD));
+    OD_SLIDE_IF(loaded, payload(slot.payload_len));
     if (loaded && od_store_esp_card_selected()) {
         frame = od_store_esp_alloc_frame(slot.payload_len);
         loaded = frame != nullptr && od_store_read(index, 0u, frame, slot.payload_len);
     }
     od_flash_store_sleep();
+    OD_SLIDE(stage(SLIDE_RECHECK));
     if (!loaded) goto cleanup;
 #if OD_CAP_WAKE_ACTION
     // The BLE callback can claim ownership while the image store is reading.
@@ -1801,6 +1830,7 @@ void displayServicePendingSlot(void) {
 
 cleanup:
     heap_caps_free(frame);
+    OD_SLIDE(finish());
     od_action_slot_done(od_hal_uptime_ms());
     if (!ok && !canceled) {
         od_log_error("flash: display of slot %u failed", (unsigned)index);

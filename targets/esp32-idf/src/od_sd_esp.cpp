@@ -327,7 +327,12 @@ bool detect_present()
 
 bool present_before_init()
 {
-    if (!wired(s_socket->card_detect_pin) || detect_present()) return true;
+    if (!wired(s_socket->card_detect_pin)) return true;
+    if (detect_present()) {
+        OD_SLIDE(inserted(true));
+        return true;
+    }
+    OD_SLIDE(inserted(false));
     s_spi_ready = false;
     // The next card counts as a new one, also when no poll falls into the time between the two.
     if (s_stable == Detect::Present) ++s_card_changes;
@@ -337,6 +342,7 @@ bool present_before_init()
 
 void note_spi_ready()
 {
+    OD_SLIDE(inserted(true));
     s_spi_ready = true;
     if (wired(s_socket->card_detect_pin) && s_stable == Detect::Unknown) {
         s_stable = Detect::Present;
@@ -630,16 +636,17 @@ void park_panel_cs()
     set_panel_cs(!native_switched);
 }
 
-bool open_bus(CardBus &bus, bool panel_probe = false)
+bool open_bus(CardBus &bus, uint32_t *panel_power_ms = nullptr)
 {
     bus.claimed = true;
     const auto &sd = *s_socket;
     lightSleepEnd();
     park_panel_cs();
-    if (panel_probe) od_hal_gpio_config_output(sd.cs_pin, true);
+    if (panel_power_ms) od_hal_gpio_config_output(sd.cs_pin, true);
     if (switched()) {
         od_hal_gpio_config_output(sd.power_pin, sd.power_active != 0u);
-        od_hal_delay_ms(panel_probe ? 300u : 10u);
+        if (panel_power_ms) *panel_power_ms = od_hal_uptime_ms();
+        od_hal_delay_ms(10u);
     }
     od_hal_gpio_config_output(sd.cs_pin, true);
 
@@ -1035,6 +1042,12 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
     }
 #endif
 
+#if OD_SLIDE_DEBUG
+    struct MountTimer {
+        MountTimer() { od_slide_mount(SLIDE_BUS); }
+        ~MountTimer() { od_slide_mount(SLIDE_IDLE); }
+    } timer;
+#endif
     // Without detect, a replacement card may see panel clocks during shutdown.
     if (!wired(s_socket->card_detect_pin)) s_spi_ready = false;
     epdSessionForceOff();
@@ -1050,6 +1063,7 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
     host.slot = mount->bus.device;
     s_init_silent = true;
     host.do_transaction = no_store != nullptr ? init_card_command : card_command;
+    OD_SLIDE(mount(SLIDE_CARD_INIT));
     init = sdmmc_card_init(&host, &mount->card);
     if (init != ESP_OK) {
         if (no_store != nullptr && !wired(s_socket->card_detect_pin) &&
@@ -1059,6 +1073,7 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
     note_spi_ready();
 #if OD_SD_TRANSACTION_GUARD
     if (qualified) {
+        OD_SLIDE(mount(SLIDE_IDENTITY));
         mount->identified = read_cid(*mount, mount->cid);
         if (mount->guarded && !mount->identified) {
             poison(*mount);
@@ -1067,6 +1082,7 @@ const char *od_sd_esp_mount(od_sd_mount_intent intent, bool *no_store)
     }
 #endif
 
+    OD_SLIDE(mount(SLIDE_FS));
     // Reject GPT, including a hybrid MBR exposing a FAT partition to FatFs.
     if (mount->card.csd.sector_size != 512) {
         if (no_store != nullptr) *no_store = true;
@@ -1201,6 +1217,11 @@ bool od_sd_esp_lease_latch_arm()
     return true;
 }
 
+bool od_sd_esp_lease_latched()
+{
+    return s_lease_latch && od_sd_esp_lease_latch_current();
+}
+
 bool od_sd_esp_lease_latch_current()
 {
     return s_lease_open && (!s_lease_latch || od_sd_guard_latch_current(s_lease_generation));
@@ -1327,8 +1348,20 @@ bool od_sd_esp_prepare_panel()
         epdSessionForceOff();
         od_watchdog_app_service();
         bool silent = false;
-        const bool opened = open_bus(s_panel_bus, switched());
-        const bool ready = opened && enter_spi(s_panel_bus.device, silent);
+        uint32_t power_ms = 0;
+        const bool opened = open_bus(s_panel_bus, switched() ? &power_ms : nullptr);
+        bool ready = opened && enter_spi(s_panel_bus.device, silent);
+        // Most cards need only the mount delay. Give slow cards 300 ms from power-on.
+        if (opened && switched() && !ready) {
+            od_watchdog_app_service();
+            const uint32_t elapsed = od_hal_uptime_ms() - power_ms;
+            if (elapsed < 300u) od_hal_delay_ms(300u - elapsed);
+            od_watchdog_app_service();
+            bool retry_silent;
+            ready = enter_spi(s_panel_bus.device, retry_silent);
+            silent = silent && retry_silent;
+        }
+        OD_SLIDE_IF(opened && silent && !wired(s_socket->card_detect_pin), inserted(false));
         if (ready) note_spi_ready();
         if (!ready) od_log_warn("SD: could not enter SPI mode before panel session");
         // A card that does not answer must not keep the panel from drawing. It stays powered as well:

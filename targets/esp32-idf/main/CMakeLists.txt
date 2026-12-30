@@ -103,8 +103,6 @@ set(OD_FASTEPD_BOARDS
     s3-n16r8
     s3-n8r8
     s3-n32r8
-    s3-n32r8-e1001
-    s3-n32r8-extuart-debug
     s3-n16r8-extuart
     s3-n16r8-extuart-debug
     esp32-wrover-e-n4r8)
@@ -375,6 +373,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OD_CAP_ACTION=1
     OD_CAP_WAKE_ACTION=1
     OD_CAP_SLIDESHOW=1
+    OD_SLIDE_TIMING=1
     # Match the IDF linker input section for RTC_DATA_ATTR.
     "OD_SLIDESHOW_STORAGE=__attribute__((section(\".rtc.data.od_slideshow\")))"
     OD_IDENT_TARGET=OD_IDENT_TARGET_ESP32

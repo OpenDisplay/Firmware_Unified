@@ -1,4 +1,5 @@
 #include "od_slideshow.h"
+#include "od_log.h"
 
 #if OD_CAP_SLIDESHOW
 #include <string.h>
@@ -819,9 +820,11 @@ static bool ordered_prev(od_slideshow_preference_t *preference,
         }
         const uint8_t source = source_index(preference, entry.ref.store_id);
         od_store_display_request_t request;
+        OD_SLIDE(stage(SLIDE_FIND));
         const uint8_t result = od_store_display_find(binding, &snapshot, entry.ref.slot,
                                                       entry.ref.slot + 1u, &entry, NULL,
                                                       &unreadable[source], &request);
+        OD_SLIDE(stage(SLIDE_IDLE));
         if (result == OD_ERR_STORE_CONFLICT) {
             continue;
         }
@@ -898,9 +901,11 @@ static bool ordered_next_candidate(const od_slideshow_preference_t *preference,
         const uint8_t span = source->snapshot.slot_count - first;
         const uint8_t length = remaining < span ? (uint8_t)remaining : span;
         if (length != 0u) {
+            OD_SLIDE(stage(SLIDE_FIND));
             const uint8_t result = od_store_display_find(source->binding, &source->snapshot,
                                                          first, first + length, NULL, glass,
                                                          &unreadable[i], out);
+            OD_SLIDE(stage(SLIDE_IDLE));
             if (result == 0u) {
                 return true;
             }
@@ -967,13 +972,115 @@ static bool round_matches(uint8_t position, const ordered_source_t *source)
            s_round[position].store_id == source->binding->id;
 }
 
-/* Concatenate the sources' playable slots in preference order, each store from a byte boundary,
- * and pick an exactly uniform rank among those the round has not shown, or among all of them
- * once the round is over. Each store thus weighs in with its remaining count. A mark counts
- * only while its slot still holds the marked image. The glass image is never a candidate, so a
- * lone image on glass queues nothing. A skipped pick leaves the set and the next draw starts
- * again from the committed round; only an accepted pick commits its rollover, its mark and the
- * removal of marks the step found stale. */
+#if OD_STORE_SHUFFLE_LIST
+/* The socket is listed last so the first pick can reuse its hold in either source order. */
+typedef struct {
+    const ordered_source_t *source;
+    uint8_t *mask;
+    uint8_t *shown;
+    const uint16_t *marks;
+    uint8_t tried[OD_SHUFFLE_BYTES(OD_FLASH_SLOT_COUNT_MAX)];
+    uint8_t failures;
+    bool held;
+} shuffle_card_t;
+
+static uint8_t card_open(shuffle_card_t *card)
+{
+    if (card->held) return 0u;
+    if (od_store_display_busy()) return OD_ERR_STORE_BUSY;
+    const ordered_source_t *source = card->source;
+    const uint8_t error = od_store_inventory_app_open(source->binding, source->snapshot.proof);
+    card->held = error == 0u;
+    if (error == OD_ERR_STORE_STALE) {
+        od_store_display_invalidate(source->binding->id, source->snapshot.proof);
+    }
+    return error == OD_ERR_STORE_CONFLICT ? OD_ERR_STORE_IO : error;
+}
+
+static uint8_t card_close(shuffle_card_t *card)
+{
+    if (!card->held) return 0u;
+    card->held = false;
+    const uint8_t error = od_store_inventory_app_close();
+    if (error == OD_ERR_STORE_STALE) {
+        od_store_display_invalidate(card->source->binding->id, card->source->snapshot.proof);
+    }
+    return error == OD_ERR_STORE_CONFLICT ? OD_ERR_STORE_IO : error;
+}
+
+static uint8_t card_list(shuffle_card_t *card, const od_store_display_identity_t *glass)
+{
+    const ordered_source_t *source = card->source;
+    const uint8_t slots = source->snapshot.slot_count;
+    const size_t bytes = OD_SHUFFLE_BYTES(slots);
+    OD_SLIDE(stage(SLIDE_SCAN));
+    uint8_t error = card_open(card);
+    memset(card->mask, 0, bytes);
+    if (error == 0u && !od_slideshow_app_list(od_mut_span_make(card->mask, bytes))) {
+        error = OD_ERR_STORE_IO;
+    }
+    if (error != 0u) {
+        const uint8_t closed = card_close(card);
+        memset(card->mask, 0, bytes);
+        return closed != 0u ? closed : error;
+    }
+    if (glass->proof == source->snapshot.proof && glass->ref.store_id == source->binding->id &&
+        glass->ref.slot < slots &&
+        !(card->mask[glass->ref.slot >> 3] & (1u << (glass->ref.slot & 7u)))) {
+        od_store_display_forget_glass();
+    }
+    /* Marks follow file names, including files already tried on this step. */
+    memset(card->shown, 0, bytes);
+    for (uint8_t i = 0u; card->marks != NULL && i < slots; ++i) {
+        if (card->marks[i] != 0u) {
+            card->shown[i >> 3] |= card->mask[i >> 3] & (1u << (i & 7u));
+        }
+    }
+    for (size_t i = 0u; i < bytes; ++i) {
+        card->mask[i] &= (uint8_t)~card->tried[i];
+    }
+    return 0u;
+}
+
+static uint8_t card_pick(shuffle_card_t *card, uint8_t slot,
+                         const od_store_display_identity_t *glass, od_store_display_request_t *out)
+{
+    const ordered_source_t *source = card->source;
+    uint8_t error = card_open(card);
+    if (error != 0u) return error;
+    card->tried[slot >> 3] |= 1u << (slot & 7u);
+    error = od_store_display_pick_held(source->binding, &source->snapshot, slot, glass, out);
+    enum { RECHECK_AFTER = 4u };
+    if (error != OD_ERR_STORE_IO) {
+        /* Reset the run but retain the first four once the directory was rechecked. */
+        card->failures = card->failures >= RECHECK_AFTER ? RECHECK_AFTER : 0u;
+        if (error == OD_ERR_STORE_CONFLICT || error == OD_ERR_STORE_UNAVAILABLE) {
+            return OD_ERR_STORE_CONFLICT;
+        }
+    } else {
+        /* A failed file close can leave the handle unusable. A clean hold close
+         * still proves the card and the next pick reopens under the same proof. */
+        if (!od_slideshow_app_list(od_mut_span_none())) {
+            error = card_close(card);
+            if (error != 0u) return error;
+        }
+        /* A random run of bad files cannot disqualify the card in favour of flash. */
+        if (++card->failures == RECHECK_AFTER) {
+            error = card_list(card, glass);
+            return error == 0u ? OD_ERR_STORE_CONFLICT : error;
+        }
+        if (card->failures < 2u * RECHECK_AFTER) return OD_ERR_STORE_CONFLICT;
+        (void)card_close(card);
+        return OD_ERR_STORE_BUSY;
+    }
+    const uint8_t closed = card_close(card);
+    return closed != 0u ? closed : error;
+}
+#endif
+
+/* Pick a uniform rank across sources in preference order. A skipped pick leaves the set
+ * and the next draw starts again from the committed round. Only acceptance commits a
+ * rollover, the new mark and the removal of stale marks. */
 static bool ordered_shuffle(const od_slideshow_preference_t *preference,
                             const od_store_display_identity_t *glass)
 {
@@ -985,6 +1092,9 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
     uint8_t unreadable[OD_STORE_SLIDESHOW_CAPACITY] = { 0 };
     uint8_t playable[OD_STORE_SLIDESHOW_CAPACITY * SEGMENT] = { 0 };
     uint8_t shown[sizeof playable] = { 0 };
+#if OD_STORE_SHUFFLE_LIST
+    shuffle_card_t card = { 0 };
+#endif
     if (preference->count > OD_STORE_SLIDESHOW_CAPACITY) {
         return false;
     }
@@ -995,9 +1105,21 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         source->binding = od_store_registry_find(registry, preference->ids[i]);
         uint8_t error = od_store_display_cached(source->binding, &source->snapshot);
         if (error == 0u && source->snapshot.slot_count != 0u) {
-            error = od_store_display_scan(source->binding, &source->snapshot, glass,
-                                          round_matches(i, source) ? s_round[i].shown : NULL,
-                                          playable + bytes, shown + bytes);
+            const uint16_t *marks = round_matches(i, source) ? s_round[i].shown : NULL;
+#if OD_STORE_SHUFFLE_LIST
+            if (source->binding->kind == OD_STORE_KIND_SD) {
+                card.source = source;
+                card.mask = playable + bytes;
+                card.shown = shown + bytes;
+                card.marks = marks;
+            } else
+#endif
+            {
+                OD_SLIDE(stage(SLIDE_SCAN));
+                error = od_store_display_scan(source->binding, &source->snapshot, glass, marks,
+                                              playable + bytes, shown + bytes);
+                OD_SLIDE(stage(SLIDE_IDLE));
+            }
         }
         if (store_unavailable(error) || store_failed(error)) {
             /* The next source takes over this segment. */
@@ -1013,6 +1135,18 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         bytes += OD_SHUFFLE_BYTES(source->snapshot.slot_count);
     }
 
+#if OD_STORE_SHUFFLE_LIST
+    if (card.source != NULL) {
+        const uint8_t error = card_list(&card, glass);
+        OD_SLIDE(stage(SLIDE_IDLE));
+        if (error != 0u) {
+            if (!store_unavailable(error) && !store_failed(error)) return false;
+            /* No listing means no evidence against any existing mark. */
+            memset(card.shown, 0xff, OD_SHUFFLE_BYTES(card.source->snapshot.slot_count));
+        }
+    }
+#endif
+
     /* Each draw either queues, stops or removes at least one candidate, so the loop examines at
      * most the sum of the participating slot counts (up to 1920, hence 16 bits). */
     uint16_t candidates;
@@ -1021,7 +1155,7 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         const bool rollover = remaining == 0u;
         uint16_t rank;
         if (!draw_rank(rollover ? candidates : remaining, &rank)) {
-            return false;
+            break;
         }
         const uint16_t pick = select_bit(playable, rollover ? NULL : shown, bytes, rank);
         uint8_t j = count - 1u;
@@ -1030,9 +1164,28 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         }
         const uint8_t slot = (uint8_t)(pick - offset[j] * 8u);
         od_store_display_request_t request;
-        const uint8_t result = od_store_display_find(sources[j].binding, &sources[j].snapshot,
-                                                     slot, slot + 1u, NULL, glass,
-                                                     &unreadable[j], &request);
+        OD_SLIDE(stage(SLIDE_FIND));
+        uint8_t result;
+#if OD_STORE_SHUFFLE_LIST
+        if (card.source == &sources[j]) {
+            result = card_pick(&card, slot, glass, &request);
+            if (store_unavailable(result)) result = OD_ERR_STORE_IO;
+        } else
+#endif
+        {
+#if OD_STORE_SHUFFLE_LIST
+            result = card_close(&card);
+            if (result != 0u) {
+                OD_SLIDE(stage(SLIDE_IDLE));
+                if (!store_failed(result) && !store_unavailable(result)) return false;
+                memset(card.mask, 0, OD_SHUFFLE_BYTES(card.source->snapshot.slot_count));
+                continue;
+            }
+#endif
+            result = od_store_display_find(sources[j].binding, &sources[j].snapshot,
+                                           slot, slot + 1u, NULL, glass, &unreadable[j], &request);
+        }
+        OD_SLIDE(stage(SLIDE_IDLE));
         if (result == OD_ERR_STORE_CONFLICT) {
             playable[pick >> 3] &= (uint8_t)~(1u << (pick & 7u));
             continue;
@@ -1047,7 +1200,7 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         if (rollover) {
             memset(s_round, 0, sizeof s_round);
         }
-        /* Accepted: drop the marks this step found no longer holding their image. */
+        /* Accepted: drop the marks this step found stale. */
         for (uint8_t k = 0u; k < count; ++k) {
             if (!round_matches(position[k], &sources[k])) {
                 continue;
@@ -1068,6 +1221,9 @@ static bool ordered_shuffle(const od_slideshow_preference_t *preference,
         od_store_display_queue(&request);
         return true;
     }
+#if OD_STORE_SHUFFLE_LIST
+    (void)card_close(&card);
+#endif
     return false;
 }
 #endif

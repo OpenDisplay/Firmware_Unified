@@ -2,7 +2,7 @@
 # From platformio.ini env:esp32-s3-N16R8-extuart. Keeps FastEPD -- unlike the N32R8 extuart
 # board, this env DOES list the FastEPD lib_dep and set OPENDISPLAY_FASTEPD.
 set(OD_IDF_TARGET esp32s3)
-set(OD_PARTITION_CSV partitions/default_16MB.csv)
+set(OD_PARTITION_CSV partitions/default_16MB_stores.csv)
 set(OD_SDKCONFIG_FRAGMENTS
     sdkconfig.defaults.esp32s3
     boards/s3-n16r8.sdkconfig

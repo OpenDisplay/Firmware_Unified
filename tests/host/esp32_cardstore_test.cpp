@@ -2374,7 +2374,12 @@ uint8_t queue_display(uint8_t slot)
 void qualified_display()
 {
     qualified_setup();
+    static unsigned headers;
+    headers = 0;
+    on_header_read = [] { ++headers; };
     assert(queue_display(3u) == 0u && displaySlotPending());
+    on_header_read = nullptr;
+    assert(headers == 2u); // fixture lookup and admission
     displayServicePendingSlot();
     od_store_display_identity_t glass = {};
     assert(draws == 1u && !displaySlotPending());
@@ -2393,6 +2398,7 @@ void qualified_display_swap()
     other.cid = 0xb;
     swap_to = &other;
     swap_armed = false;
+    latch_unavailable = true;
     const uint64_t proof = socket_snapshot().proof;
     const unsigned changes_before = changes;
     assert(queue_display(3u) == 0u);
@@ -2605,7 +2611,7 @@ uint64_t incarnation(const od_store_binding_t *binding)
 }
 
 // Partition slots 0 and 3, then card slots 3 and 5, both stores adopted, the partition first.
-void ordered_setup()
+void ordered_setup(bool single_flash_image = false)
 {
     qualified_setup();
     put(slot5, image());
@@ -2615,7 +2621,7 @@ void ordered_setup()
     cursor_writes = cursor_erases = 0u;
     insertions = 0u;
     raw_image(0u);
-    raw_image(3u);
+    if (!single_flash_image) raw_image(3u);
     raw_media = true;
     displayReloadStore();
     od_store_inventory_snapshot_t raw = {};
@@ -2726,6 +2732,166 @@ void ordered_shuffle()
     displayServicePendingSlot();
     assert(od_store_display_glass(&glass) && !od_store_display_identity_equal(&glass, &last));
     idle();
+    od_slideshow_retained_t saved;
+    assert(od_slideshow_save_qualified(&saved));
+    const auto &winner = saved.round[glass.ref.store_id == partition_id ? 0 : 1];
+    for (const auto &round : saved.round) {
+        for (unsigned i = 0; i < OD_FLASH_SLOT_COUNT_MAX; ++i) {
+            const bool picked = &round == &winner && i == glass.ref.slot;
+            assert((round.shown[i] != 0u) == picked);
+        }
+    }
+}
+
+std::vector<uint32_t> shuffle_words;
+
+void ordered_pick()
+{
+    // Every pair of ranks for {valid, invalid, valid}, then two survivors.
+    unsigned first = 0u;
+    for (uint32_t rank : {1u, 0x80000000u, UINT32_MAX}) {
+        for (uint32_t retry : {1u, UINT32_MAX}) {
+            ordered_setup();
+            set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+            put("/OD/004.ODF", image());
+            card.files.at("/OD/004.ODF").data[0] ^= 1u;
+            shuffle_words = {rank, retry};
+            const unsigned before = mounts;
+            calls.clear();
+            assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+            assert(mounts == before + 1u && !owns_bus());
+            assert(std::count(calls.begin(), calls.end(), "opendir") == 1);
+            // One header per pick, including any rejected header.
+            assert(std::count(calls.begin(), calls.end(), "open") == (rank == 0x80000000u ? 2 : 1));
+            assert(shuffle_words.size() == (rank == 0x80000000u ? 0u : 1u));
+            shuffle_words.clear();
+            displayServicePendingSlot();
+            assert(on_glass(socket_id, 3u) || on_glass(socket_id, 5u));
+            first += on_glass(socket_id, 3u);
+            idle();
+        }
+    }
+    assert(first == 3u);
+}
+
+void ordered_glass()
+{
+    ordered_setup();
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+    step(OD_ACTION_EFF_DISPLAY_SHUFFLE, socket_id, 3u);
+    card.files.erase(slot5);
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && on_glass(socket_id, 3u));
+    card.files.erase(slot3);
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && !glass_known());
+    od_slideshow_retained_t saved;
+    assert(od_slideshow_save_qualified(&saved) && saved.round[0].shown[3] != 0u);
+    put(slot5, image());
+    step(OD_ACTION_EFF_DISPLAY_SHUFFLE, socket_id, 5u);
+    assert(od_slideshow_save_qualified(&saved) && saved.round[0].shown[3] == 0u);
+    card.files.at(slot5).fail_read = true;
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && !glass_known());
+}
+
+void ordered_bad_run()
+{
+    unsigned relist = 0u;
+    // With ten files an invalid header breaks the run one pick after the relist.
+    for (unsigned bad : {4u, 4u, 8u, 10u}) {
+        const bool fail_relist = bad == 4u && relist != 0u;
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id, partition_id});
+        const auto proof = cached(socket_binding()).proof;
+        od_slideshow_retained_t prior;
+        if (bad >= 8u) {
+            shuffle_words = {UINT32_MAX};
+            step(OD_ACTION_EFF_DISPLAY_SHUFFLE, partition_id, 3u);
+            assert(od_slideshow_save_qualified(&prior) && prior.round[1].shown[3] != 0u);
+        }
+        for (unsigned i = 0; i < bad; ++i) {
+            char name[] = "/OD/000.ODF";
+            name[6] += i;
+            put(name, image());
+            if (bad == 10u && i == 5u) card.files.at(name).data[0] ^= 1u;
+            else card.files.at(name).fail_disk_read = true;
+        }
+        put("/OD/010.ODF", image());
+        shuffle_words.assign(11u, 1u);
+        calls.clear();
+        if (fail_relist) fail_call = call_count + relist;
+        const unsigned before = mounts;
+        const bool accepted = od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE);
+        assert(mounts == before + 1u && !owns_bus() && cached(socket_binding()).proof == proof);
+        assert(std::count(calls.begin(), calls.end(), "opendir") == 2);
+        if (fail_relist) {
+            assert(accepted && calls.back() == "opendir");
+            shuffle_words.clear();
+            displayServicePendingSlot();
+            assert(on_glass(partition_id, 0u));
+            idle();
+            continue;
+        }
+        const auto second = std::find(calls.rbegin(), calls.rend(), "opendir");
+        relist = calls.size() - (second - calls.rbegin());
+        assert(std::count(calls.begin(), calls.end(), "open") == (bad == 10u ? 10 : (bad == 4u ? 5 : 8)));
+        assert(accepted == (bad == 4u) && od_store_display_pending() == accepted);
+        shuffle_words.clear();
+        if (accepted) {
+            displayServicePendingSlot();
+            assert(on_glass(socket_id, 5u));
+        } else {
+            od_slideshow_retained_t saved;
+            assert(od_slideshow_save_qualified(&saved));
+            for (unsigned i = 0; i < OD_STORE_SLIDESHOW_CAPACITY; ++i) {
+                assert(std::memcmp(saved.round[i].shown, prior.round[i].shown, sizeof saved.round[i].shown) == 0);
+            }
+        }
+        idle();
+    }
+}
+
+void ordered_list_failure()
+{
+    ordered_setup();
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+    calls.clear();
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+    const auto closed = std::find(calls.begin(), calls.end(), "closedir");
+    assert(closed != calls.end());
+    const unsigned close_call = closed - calls.begin() + 1u;
+    const auto file_close = std::find(closed, calls.end(), "close");
+    assert(file_close != calls.end());
+    const unsigned file_close_call = file_close - calls.begin() + 1u;
+    displayServicePendingSlot();
+    idle();
+
+    ordered_setup();
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+    const auto proof = cached(socket_binding()).proof;
+    const unsigned before = mounts;
+    fail_call = call_count + file_close_call;
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE));
+    assert(mounts == before + 2u && cached(socket_binding()).proof == proof);
+    displayServicePendingSlot();
+    assert(on_glass(socket_id, 5u));
+    idle();
+
+    for (unsigned failure : {close_call - 1u, close_call}) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id, partition_id});
+        fail_call = call_count + failure;
+        step(OD_ACTION_EFF_DISPLAY_SHUFFLE, partition_id, 0u);
+    }
+    // Keep a marked flash cursor on glass without a second flash picture to fall back to.
+    ordered_setup(true);
+    shuffle_words = {1u};
+    step(OD_ACTION_EFF_DISPLAY_SHUFFLE, partition_id, 0u);
+    fail_finish = true;
+    assert(!od_slideshow_step(OD_ACTION_EFF_DISPLAY_SHUFFLE) && !od_store_display_pending());
+    od_slideshow_retained_t saved;
+    assert(od_slideshow_save_qualified(&saved));
+    assert(saved.cursor.incarnation != 0u && saved.cursor.ref.store_id == partition_id && saved.cursor.ref.slot == 0u);
+    assert(saved.depth == 0u && saved.round[0].shown[0] && saved.round[1].incarnation == 0u);
+    idle();
 }
 
 // A removal the detect pin saw skips the card from the next step; a detected insertion brings the
@@ -2833,6 +2999,138 @@ void ordered_card_error()
     poll(60000u);
     assert(mounts == before);
     step(OD_ACTION_EFF_DISPLAY_NEXT, partition_id, 0u);
+}
+
+void ordered_files()
+{
+    ordered_setup();
+    const auto proof = cached(socket_binding()).proof;
+    assert(od_store_inventory_app_open(socket_binding(), proof) == 0u);
+    calls.clear();
+    od_store_slot_t slot;
+    card.files.at(slot3).directory = true;
+    assert(od_store_display_app_slot(3u, &slot) && slot.state == OD_SLOT_FREE);
+    put(slot3, {1u});
+    assert(od_store_display_app_slot(3u, &slot) && slot.state == OD_SLOT_BAD);
+    assert((calls == std::vector<std::string>{"open", "open", "close"}));
+    assert(od_store_inventory_app_close() == 0u);
+    idle();
+}
+
+void ordered_mounts()
+{
+    for (bool no_pin : {false, true}) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        latch_unavailable = no_pin;
+        for (auto effect : {OD_ACTION_EFF_DISPLAY_NEXT, OD_ACTION_EFF_DISPLAY_NEXT,
+                            OD_ACTION_EFF_DISPLAY_PREV, OD_ACTION_EFF_DISPLAY_SHUFFLE}) {
+            const unsigned before = mounts;
+            const unsigned shown = draws;
+            static unsigned headers;
+            headers = 0;
+            on_header_read = [] { ++headers; };
+            calls.clear();
+            assert(od_slideshow_step(effect));
+            displayServicePendingSlot();
+            assert(draws == shown + 1u && !owns_bus() && !lease_open);
+            assert(mounts == before + (no_pin ? 3u : 2u));
+            on_header_read = nullptr;
+            // Search, admission to the draw, staging and an optional late read.
+            assert(headers == (no_pin ? 4u : 3u) + (effect == OD_ACTION_EFF_DISPLAY_SHUFFLE));
+            assert(std::count(calls.begin(), calls.end(), "stat") == 1); // ownership mark
+            idle();
+        }
+    }
+}
+
+void ordered_recheck()
+{
+    for (unsigned fault = 0; fault < 7u; ++fault) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        Volume other = card;
+        ++other.cid;
+        swap_to = &other;
+        switch (fault) {
+        case 0: on_payload_read = [] { latch_edge = true; }; break;
+        case 1: on_payload_read = [] { inserted = swap_to; latch_edge = true; }; break;
+        case 2: on_panel_write = [] { latch_edge = true; }; break;
+        case 3: on_panel_write = [] { inserted = swap_to; latch_edge = true; }; break;
+        case 4: on_payload_read = [] { globalConfig.displays[0].pixel_width = 7u; }; break;
+        case 5: on_payload_read = [] { internal_available = psram_available = 0u; }; break;
+        case 6: card.files.at(slot3).data.back() ^= 1u; break;
+        }
+        displayServicePendingSlot();
+        assert(!draws && !owns_bus() && !lease_open && !displaySlotPending());
+        assert(draw_starts == (fault == 2u || fault == 3u ? 1u : 0u));
+        inserted = &card;
+        idle();
+    }
+
+    // Change replay eligibility after the payload read, without a connection
+    // admission that would independently cancel a queued WAKE action.
+    ordered_setup();
+    set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+    assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+    on_tick_wait = [] { action_stats.last_trigger = OD_ACTION_TRIG_WAKE; };
+    WakeActions::serviceActions(now_ms);
+    on_tick_wait = nullptr;
+    assert(action_stats.last_trigger == OD_ACTION_TRIG_WAKE);
+    assert(draw_starts == 0u && !draws && !displaySlotPending());
+    idle();
+}
+
+void ordered_draw_open()
+{
+    enum class Fault { Absent, Failed, Busy, Swap, Layout, Missing, Replaced, Unreadable, Edge };
+    for (auto fault : {Fault::Absent, Fault::Failed, Fault::Busy, Fault::Swap, Fault::Layout,
+                       Fault::Missing, Fault::Replaced, Fault::Unreadable, Fault::Edge}) {
+        ordered_setup();
+        set_sources(OD_SLIDESHOW_MODE_ORDERED, {socket_id});
+        assert(od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT));
+        const auto before = cached(socket_binding());
+        const auto proof = before.proof;
+        const unsigned arms = latch_arms;
+        switch (fault) {
+        case Fault::Absent: inserted = nullptr; break;
+        case Fault::Failed: card.usable = false; break;
+        case Fault::Busy: {
+            panel_warm = true;
+            od_store_inventory_snapshot_t snapshot = {};
+            assert(od_store_display_app_open(socket_binding(), proof, &snapshot) == OD_ERR_STORE_BUSY);
+            break;
+        }
+        case Fault::Swap: ++card.cid; break;
+        case Fault::Layout: ++card.serial; break;
+        case Fault::Missing: card.files.erase(OD_STORE_MARK_FILE); break;
+        case Fault::Replaced: {
+            auto &bytes = card.files.at(OD_STORE_MARK_FILE).data;
+            od_store_mark_t mark;
+            assert(od_store_mark_file(bytes.data(), bytes.size(), &mark));
+            ++mark.nonce;
+            od_store_mark_encode(&mark, bytes.data());
+            break;
+        }
+        case Fault::Unreadable: card.files.at(OD_STORE_MARK_FILE).fail_disk_read = true; break;
+        case Fault::Edge: on_mount = [] { assert(latch_armed); latch_edge = true; }; break;
+        }
+        displayServicePendingSlot();
+        on_mount = nullptr;
+        panel_warm = false;
+        assert(!draws && !displaySlotPending() && !owns_bus() && !lease_open);
+        const auto now = cached(socket_binding());
+        if (fault == Fault::Busy) {
+            assert(now.proof == proof && now.state == before.state && now.flags == before.flags);
+            assert(latch_arms == arms);
+        } else if (fault == Fault::Absent) assert(!now.proof && now.state == OD_STORE_STATE_ABSENT);
+        else if (fault == Fault::Failed) assert(!now.proof && now.state == OD_STORE_STATE_UNKNOWN);
+        else if (fault == Fault::Replaced) assert(now.proof != proof && now.state == OD_STORE_STATE_AVAILABLE);
+        else if (fault == Fault::Edge) assert(!now.proof);
+        else assert(now.proof && now.proof != proof && now.state == OD_STORE_STATE_READ_ONLY);
+        idle();
+    }
 }
 
 // A quick swap that no poll of the detect pin saw: the step that reaches the socket finds another
@@ -3381,9 +3679,17 @@ int main(int argc, char **argv)
 #if OD_STORE_ORDERED_NAV
     else if (test == "ordered_mixed") ordered_mixed();
     else if (test == "ordered_shuffle") ordered_shuffle();
+    else if (test == "ordered_pick") ordered_pick();
+    else if (test == "ordered_glass") ordered_glass();
+    else if (test == "ordered_bad_run") ordered_bad_run();
+    else if (test == "ordered_list_failure") ordered_list_failure();
     else if (test == "ordered_removal") ordered_removal();
     else if (test == "ordered_card_error") ordered_card_error();
     else if (test == "ordered_swap") ordered_swap();
+    else if (test == "ordered_files") ordered_files();
+    else if (test == "ordered_mounts") ordered_mounts();
+    else if (test == "ordered_recheck") ordered_recheck();
+    else if (test == "ordered_draw_open") ordered_draw_open();
     else if (test == "ordered_wake_cancel") ordered_wake_cancel();
     else if (test == "ordered_low_memory") ordered_low_memory();
     else if (test == "ordered_redraw_failure") ordered_redraw_failure();
@@ -3471,6 +3777,8 @@ uint32_t od_action_service(uint32_t)
         wake_request = false;
         action_stats.last_trigger = OD_ACTION_TRIG_WAKE;
         wake_slot = od_slideshow_step(OD_ACTION_EFF_DISPLAY_NEXT);
+    } else if (displaySlotPending()) {
+        displayServicePendingSlot();
     }
     return OD_ACTION_IDLE;
 }
@@ -3616,6 +3924,13 @@ void od_core_reset()
 enum od_hal_crypto_status od_hal_crypto_random(uint8_t *buf, uint16_t len)
 {
     std::memset(buf, 0, len);
+#if OD_STORE_ORDERED_NAV
+    if (len == sizeof(uint32_t) && !shuffle_words.empty()) {
+        std::memcpy(buf, &shuffle_words.front(), len);
+        shuffle_words.erase(shuffle_words.begin());
+        return OD_HAL_CRYPTO_OK;
+    }
+#endif
     // An ownership mark nonce must not be zero, whatever the seed.
     static uint8_t nonce_draws;
     if (random_seed == 0u && len == 8u) buf[0] = ++nonce_draws == 0u ? ++nonce_draws : nonce_draws;

@@ -10,16 +10,5 @@ if(OD_STORE_COEXISTENCE_DEFINES)
          OD_STORE_INITIALIZE_GUARD=1
          OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1 OD_CAP_STORE_DISPLAY=1
          OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
-         OD_STORE_RUNTIME_SETTINGS=1)
-endif()
-
-if(OD_BOARD STREQUAL "s3-n32r8-e1001" OR OD_BOARD STREQUAL "s3-n32r8-extuart-debug")
-    set(OD_PARTITION_CSV "partitions/default_32MB_stores.csv")
-    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence_32MB")
-elseif(OD_ESP32_STORE_LAYOUT)
-    if(NOT OD_PARTITION_CSV STREQUAL "partitions/default_16MB.csv")
-        message(FATAL_ERROR "od: the optional odstore layout needs a 16 MB default layout")
-    endif()
-    set(OD_PARTITION_CSV "partitions/default_16MB_stores.csv")
-    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.store_coexistence")
+         OD_STORE_JOIN_DRAW=1 OD_STORE_SHUFFLE_LIST=1 OD_STORE_RUNTIME_SETTINGS=1)
 endif()

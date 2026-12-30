@@ -2769,6 +2769,17 @@ add_test(NAME esp32_config_busy COMMAND od_esp32_config_busy_test)
 add_test(NAME esp32_sleep_hold_reload COMMAND od_esp32_config_busy_test sleep_hold)
 add_test(NAME esp32_bus_battery_pin_range COMMAND od_esp32_config_busy_test pins)
 
+foreach(level DEBUG INFO)
+    set(target od_esp32_slide_timing_${level})
+    add_executable(${target} esp32_slide_timing_test.cpp ../../targets/esp32-idf/src/od_slide_timing.cpp)
+    target_include_directories(${target} PRIVATE ${OD_SHARED_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE OD_SLIDE_TIMING=1 OD_LOG_LEVEL=OD_LOG_${level})
+    if(level STREQUAL "DEBUG")
+        target_sources(${target} PRIVATE ../../shared/core/od_log.c)
+    endif()
+    add_test(NAME esp32_slide_timing_${level} COMMAND ${target})
+endforeach()
+
 add_executable(od_esp32_panel_read_test esp32_panel_read_test.cpp fake_esp32/fake_esp32.c
     ../../targets/esp32-idf/src/buzzer_control.cpp
     ../../targets/esp32-idf/src/od_epd_esp.cpp
@@ -2851,6 +2862,12 @@ foreach(sd_test_target IN ITEMS od_esp32_sd_test od_esp32_sd_octal_test od_esp32
     target_compile_options(${sd_test_target} PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(${sd_test_target} PRIVATE -Wl,--gc-sections -Wl,--wrap=spi_bus_free)
 endforeach()
+target_sources(od_esp32_sd_test PRIVATE ../../targets/esp32-idf/src/od_slide_timing.cpp)
+# Keep config_parser's debug-only network diagnostics out of the SD fixture.
+set_property(SOURCE esp32_sd_test.cpp ../../targets/esp32-idf/src/od_sd_esp.cpp
+    ../../targets/esp32-idf/src/od_slide_timing.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,od_esp32_sd_test>:OD_SLIDE_TIMING=1;OD_LOG_LEVEL=OD_LOG_DEBUG>")
+target_link_options(od_esp32_sd_test PRIVATE -Wl,--wrap=_od_log)
 target_compile_definitions(od_esp32_sd_octal_test PRIVATE CONFIG_SPIRAM_MODE_OCT=1)
 target_compile_definitions(od_esp32_sd_guard_test PRIVATE OD_SD_TRANSACTION_GUARD=1)
 target_compile_definitions(od_esp32_sd_coexistence_test PRIVATE
@@ -2981,7 +2998,7 @@ endforeach()
 # shared struct layouts, so the shared archive is compiled with them too.
 add_library(od_shared_esp_qualified STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
 target_include_directories(od_shared_esp_qualified PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_shared_esp_qualified PUBLIC
+target_compile_definitions(od_shared_esp_qualified PUBLIC OD_STORE_JOIN_DRAW=1
     OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
     OD_CAP_STORE_DISPLAY=1)
@@ -3011,7 +3028,7 @@ add_test(NAME esp32_nvs_store COMMAND od_esp32_nvs_store_test)
 # Ordered navigation across the partition and the card, as the coexistence build plays it.
 add_library(od_shared_esp_ordered STATIC ${OD_SHARED_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/claim_app_weak.c)
 target_include_directories(od_shared_esp_ordered PUBLIC ${OD_SHARED_INCLUDE_DIRS})
-target_compile_definitions(od_shared_esp_ordered PUBLIC
+target_compile_definitions(od_shared_esp_ordered PUBLIC OD_STORE_JOIN_DRAW=1 OD_STORE_SHUFFLE_LIST=1
     OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_STORE_FACTORY_RESET=1 OD_CAP_STORE_ADOPT=1 OD_CAP_STORE_WRITE=1 OD_CAP_STORE_ERASE=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_STORE_SLIDESHOW_CAPACITY=2
@@ -3024,7 +3041,8 @@ target_compile_definitions(od_esp32_cardstore_ordered_test PRIVATE
     OD_ESP32_STORE_COEXISTENCE=1 OD_SD_TRANSACTION_GUARD=1)
 target_link_options(od_esp32_cardstore_ordered_test PRIVATE -Wl,--wrap=od_store_write_active
     -Wl,--wrap=od_store_write_invalidate -Wl,--wrap=od_xfer_replace_active)
-foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_removal ordered_card_error ordered_swap
+foreach(card_test IN ITEMS ordered_mixed ordered_shuffle ordered_pick ordered_glass ordered_bad_run ordered_list_failure
+                           ordered_removal ordered_card_error ordered_swap ordered_draw_open ordered_mounts ordered_recheck ordered_files
                            ordered_wake_cancel ordered_redraw_failure ordered_sleep ordered_persist
                            ordered_legacy ordered_unreadable_picture ordered_low_memory
                            qualified_display qualified_display_swap qualified_draw_removal
@@ -3235,6 +3253,8 @@ target_compile_definitions(od_esp32_main_loop_test PRIVATE
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_CAP_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1
     DISABLE_USB_SERIAL OD_CAP_ACTION=1 OD_CAP_WAKE_ACTION=1 OD_CAP_IMGSTORE=1 OD_ESP32_LOW_BATTERY=1
     OD_PURGE_REWRITES_STORAGE=1 OPENDISPLAY_ENABLE_WIFI)
+set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "$<$<IN_LIST:$<TARGET_PROPERTY:NAME>,od_esp32_main_loop_test;od_esp32_light_sleep_loop_test>:OD_SLIDE_TIMING=1;OD_LOG_LEVEL=OD_LOG_DEBUG>")
 set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE_OPTIONS
     -Wno-missing-braces -Wno-missing-field-initializers -Wno-unused-parameter)
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
@@ -3434,6 +3454,7 @@ add_executable(od_esp32_sd_power_cut_ordered_test
 target_include_directories(od_esp32_sd_power_cut_ordered_test PRIVATE fake_esp32
     ../../targets/esp32-idf/hal ../../targets/esp32-idf/src ${OD_SHARED_INCLUDE_DIRS})
 target_compile_definitions(od_esp32_sd_power_cut_ordered_test PRIVATE OD_SD_TRANSACTION_GUARD=1
+    OD_SLIDE_TIMING=1 OD_LOG_LEVEL=OD_LOG_DEBUG
     OD_ESP32_STORE_COEXISTENCE=1 OD_STORE_REGISTRY=1 OD_STORE_REGISTRY_SD=1 OD_CAP_STORE_INVENTORY=1
     OD_CAP_STORE_DISPLAY=1 OD_STORE_SLIDESHOW=1 OD_STORE_ORDERED_NAV=1 OD_CAP_ACTION=1 OD_CAP_IMGSTORE=1
     OD_CAP_SLIDESHOW=1)

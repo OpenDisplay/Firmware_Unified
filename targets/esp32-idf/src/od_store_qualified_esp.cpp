@@ -1,3 +1,4 @@
+#include "od_log.h"
 #include "od_store_qualified_esp.h"
 
 #if OD_STORE_LEGACY_OWNER
@@ -267,13 +268,18 @@ void cache_access(Location &at, const od_store_binding_t *binding)
     at.cached.state = state;
 }
 
+bool matches(const Location &at, const Evidence &evidence, uint32_t changes, uint64_t nonce)
+{
+    return at.cached.proof != 0u && same_evidence(at.evidence, evidence) &&
+           at.changes == changes && at.nonce == nonce;
+}
+
 void publish(size_t location, const od_store_binding_t *binding, const Evidence &evidence,
              uint32_t changes, uint64_t nonce, uint32_t frame_bytes, uint8_t slot_count,
              uint32_t stride, od_store_inventory_snapshot_t &out)
 {
     Location &at = s_locations[location];
-    if (at.cached.proof == 0u || !same_evidence(at.evidence, evidence) || at.changes != changes ||
-        at.nonce != nonce) {
+    if (!matches(at, evidence, changes, nonce)) {
         at.cached.proof = next_proof();
         at.evidence = evidence;
         at.changes = changes;
@@ -443,8 +449,9 @@ uint8_t raw_snapshot(const od_store_binding_t *binding, od_store_inventory_snaps
     return 0u;
 }
 
-// Reads only: an unguarded mount neither latches nor writes.
-uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snapshot_t &out)
+// A draw can retain the mount only if publication will preserve its proof.
+uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snapshot_t &out,
+                      uint64_t draw_proof = 0u)
 {
     if (!od_store_esp_card_selected()) {
         unproven(kCard, binding, OD_STORE_STATE_ABSENT, out);
@@ -457,6 +464,7 @@ uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snap
         out = s_locations[kCard].cached;
         return 0u;
     }
+    if (draw_proof != 0u) s_card_lease = od_sd_esp_lease_latch_arm();
     od_cardstore_medium medium = {};
     switch (od_cardstore_medium_open(od_sd_mount_intent::ReadOnly, medium)) {
     case od_cardstore_open::Ok:
@@ -480,10 +488,18 @@ uint8_t card_snapshot(const od_store_binding_t *binding, od_store_inventory_snap
     const uint64_t nonce = card_nonce(evidence, found == 1 ? file : nullptr);
     s_locations[kCard].legacy_mark = found < 0 ? OD_LEGACY_MARK_UNREADABLE
                                    : nonce != 0u ? OD_LEGACY_MARK_ADOPTED : OD_LEGACY_MARK_UNADOPTED;
-    const bool closed = od_cardstore_medium_close(found < 0);
-    if (!closed || !evidence.compatible) {
+    const Location &at = s_locations[kCard];
+    const bool keep = draw_proof != 0u && draw_proof == at.cached.proof && nonce != 0u &&
+                      evidence.compatible && matches(at, evidence, medium.changes, nonce) &&
+                      od_cardstore_medium_current();
+    if ((!keep && !od_cardstore_medium_close(found < 0)) || !evidence.compatible) {
         unproven(kCard, binding, OD_STORE_STATE_UNKNOWN, out);
         return 0u;
+    }
+    if (keep) {
+        s_hold = Hold::Read;
+        s_held = kCard;
+        s_card_open = true;
     }
     publish(kCard, binding, evidence, medium.changes, nonce, medium.frame_bytes, medium.slot_count,
             0u, out);
@@ -655,6 +671,14 @@ extern "C" uint8_t od_store_inventory_app_cached_snapshot(const od_store_binding
 #endif
 
 #if OD_STORE_ORDERED_NAV
+#if OD_STORE_SHUFFLE_LIST
+extern "C" bool od_slideshow_app_list(od_mut_span_t mask)
+{
+    return s_hold == Hold::Read && s_held == kCard && held_current() &&
+           od_cardstore_medium_list(mask) && held_current();
+}
+#endif
+
 extern "C" uint64_t od_slideshow_app_incarnation(const od_store_binding_t *binding, uint64_t proof)
 {
     const size_t location = location_of(binding);
@@ -859,20 +883,57 @@ extern "C" uint8_t od_store_inventory_app_snapshot(const od_store_binding_t *bin
     return location == kRaw ? raw_snapshot(binding, *out) : card_snapshot(binding, *out);
 }
 
+#if OD_STORE_JOIN_DRAW
+extern "C" uint8_t od_store_display_app_open(const od_store_binding_t *binding, uint64_t proof,
+                                              od_store_inventory_snapshot_t *out)
+{
+    if (s_hold != Hold::None) return OD_ERR_STORE_BUSY;
+    const uint8_t error = card_snapshot(binding, *out, proof);
+    if (s_hold == Hold::None) {
+        release_lease();
+        if (error != 0u) return error;
+        return out->proof == proof ? OD_ERR_STORE_BUSY : OD_ERR_STORE_STALE;
+    }
+    OD_SLIDE(stage(SLIDE_OPEN));
+    if (!held_current() || od_sd_esp_card_changes() != s_locations[kCard].changes) {
+        release_hold();
+        retire(kCard);
+#if OD_STORE_ORDERED_NAV
+        s_refresh_pending = true;
+#endif
+        return OD_ERR_STORE_STALE;
+    }
+    return 0u;
+}
+#endif
+
 extern "C" uint8_t od_store_inventory_app_open(const od_store_binding_t *binding, uint64_t proof)
 {
+    OD_SLIDE(stage(SLIDE_OPEN));
     return hold(binding, proof, Hold::Read, od_sd_mount_intent::ReadOnly);
 }
 
-extern "C" bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
+static bool held_slot(uint8_t index, od_store_slot_t *out, bool direct)
 {
     if (s_hold == Hold::None) return false;
     if (s_held == kCard) {
         return s_card_open && (!s_card_lease || od_sd_esp_lease_latch_current()) &&
-               od_cardstore_medium_slot(index, out);
+               od_cardstore_medium_slot(index, out, direct);
     }
     return held_current() && od_imgstore_slot(index, out);
 }
+
+extern "C" bool od_store_inventory_app_slot(uint8_t index, od_store_slot_t *out)
+{
+    return held_slot(index, out, false);
+}
+
+#if OD_STORE_JOIN_DRAW
+extern "C" bool od_store_display_app_slot(uint8_t index, od_store_slot_t *out)
+{
+    return held_slot(index, out, true);
+}
+#endif
 
 extern "C" bool od_store_inventory_app_detail(uint8_t, uint8_t[OD_STORE_INDEX_DETAIL_SIZE])
 {
@@ -886,15 +947,25 @@ extern "C" uint8_t od_store_inventory_app_close(void)
 }
 
 #if OD_CAP_STORE_DISPLAY
-bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uint32_t digest)
+bool od_store_qualified_esp_recheck(uint8_t slot, od_store_slot_t &loaded)
+{
+    return s_hold == Hold::Read && s_held == kCard && s_card_lease && held_current() &&
+           (od_sd_esp_lease_latched() || held_slot(slot, &loaded, true));
+}
+
+bool od_store_qualified_esp_stage(uint8_t slot, uint8_t *buf, uint32_t size, uint32_t digest,
+                                  od_store_slot_t *loaded)
 {
     od_store_slot_t meta;
     if (s_hold != Hold::Read || buf == nullptr || size == 0u || !held_current()) return false;
     if (s_held == kCard) {
         // The card reader checks the payload against its own header digest.
-        return s_card_lease && od_sd_esp_lease_latch_current() && od_cardstore_slot(slot, &meta) &&
-               meta.state == OD_SLOT_VALID && meta.digest == digest && od_cardstore_read(slot, 0u, buf, size) &&
-               od_cardstore_medium_handoff();
+        if (!s_card_lease || !od_sd_esp_lease_latch_current() ||
+            !od_cardstore_read(slot, 0u, buf, size, &meta) || meta.digest != digest ||
+            !held_current() || od_sd_esp_card_changes() != s_locations[kCard].changes ||
+            !od_cardstore_medium_handoff()) return false;
+        if (loaded != nullptr) *loaded = meta;
+        return true;
     }
     if (!od_imgstore_slot(slot, &meta)) return false;
     uint32_t crc = 0u;

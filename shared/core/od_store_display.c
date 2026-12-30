@@ -1,4 +1,5 @@
 #include "od_store_display.h"
+#include "od_log.h"
 #include "od_txq.h"
 
 #if OD_CAP_STORE_DISPLAY
@@ -80,11 +81,13 @@ static void forget_proof(uint8_t store_id, uint64_t proof)
 }
 #endif
 
+#if !OD_STORE_JOIN_DRAW
 static uint32_t read32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
+#endif
 
 static bool busy(void)
 {
@@ -114,31 +117,56 @@ static uint8_t check_store(const od_store_inventory_snapshot_t *snapshot, uint64
     return snapshot->slot_count <= OD_FLASH_SLOT_COUNT_MAX ? 0u : OD_ERR_STORE_IO;
 }
 
+typedef struct {
+    uint8_t eligibility;
+#if OD_STORE_JOIN_DRAW
+    od_store_slot_t ordinary;
+#endif
+} slot_check_t;
+
+static uint8_t check_policy(const od_store_display_identity_t *image, const slot_check_t *check)
+{
+#if OD_STORE_JOIN_DRAW
+    return od_store_display_app_check_slot(image, &check->ordinary);
+#else
+    (void)check;
+    return od_store_display_app_check(image);
+#endif
+}
+
 /* One metadata read of a slot: its structural validity and identity (role, digest, fingerprint,
  * passes) and, from the same read, its eligibility for selection now: zero, UNAVAILABLE for a
  * temporary window, or CONFLICT. */
 static uint8_t read_slot(const od_store_inventory_snapshot_t *snapshot, uint8_t index,
-                         od_store_display_identity_t *found, uint8_t *passes, uint8_t *eligibility)
+                         od_store_display_identity_t *found, uint8_t *passes, slot_check_t *check)
 {
-    *eligibility = 0u;
+    check->eligibility = 0u;
     if (index >= snapshot->slot_count) {
         return OD_ERR_STORE_CONFLICT;
     }
     if ((snapshot->flags & OD_STORE_FLAG_SLOT_DETAIL) == 0u) {
-        od_store_slot_t slot;
-        if (!od_store_inventory_app_slot(index, &slot)) {
-            return OD_ERR_STORE_IO;
-        }
-        if (slot.state != OD_SLOT_VALID) {
+#if OD_STORE_JOIN_DRAW
+        od_store_slot_t *slot = &check->ordinary;
+        if (!od_store_display_app_slot(index, slot)) return OD_ERR_STORE_IO;
+#else
+        od_store_slot_t ordinary;
+        od_store_slot_t *slot = &ordinary;
+        if (!od_store_inventory_app_slot(index, slot)) return OD_ERR_STORE_IO;
+#endif
+        if (slot->state != OD_SLOT_VALID) {
             return OD_ERR_STORE_CONFLICT;
         }
         found->role = OD_STORE_DISPLAY_ORDINARY;
-        found->digest = slot.digest;
+        found->digest = slot->digest;
         found->fingerprint = 0u;
         *passes = 1u;
         return 0u;
     }
 
+#if OD_STORE_JOIN_DRAW
+    /* The joined adapter supports ordinary slots only. */
+    return OD_ERR_STORE_UNSUPPORTED;
+#else
     uint8_t detail[OD_STORE_INDEX_DETAIL_SIZE];
     if (!od_store_inventory_app_detail(index, detail) || detail[DETAIL_INDEX] != index) {
         return OD_ERR_STORE_IO;
@@ -153,35 +181,36 @@ static uint8_t read_slot(const od_store_inventory_snapshot_t *snapshot, uint8_t 
         return OD_ERR_STORE_CONFLICT;
     }
     if (availability >= DETAIL_OUTSIDE_WINDOW && availability <= DETAIL_STAGING_SHORT) {
-        *eligibility = OD_ERR_STORE_UNAVAILABLE;
+        check->eligibility = OD_ERR_STORE_UNAVAILABLE;
     } else if (availability != DETAIL_ELIGIBLE &&
                (availability != DETAIL_READ_ONLY || role != OD_STORE_DISPLAY_ORDINARY)) {
-        *eligibility = OD_ERR_STORE_CONFLICT;
+        check->eligibility = OD_ERR_STORE_CONFLICT;
     }
     found->role = role;
     found->digest = read32(detail + DETAIL_DIGEST);
     found->fingerprint = fingerprint;
     *passes = count;
     return 0u;
+#endif
 }
 
 static uint8_t read_image(const od_store_inventory_snapshot_t *snapshot,
                           od_store_display_request_t *request, bool match_identity,
-                          bool require_eligible)
+                          slot_check_t *check)
 {
     od_store_display_identity_t *image = &request->image;
     od_store_display_identity_t found = *image;
     uint8_t passes;
-    uint8_t eligibility;
-    const uint8_t error = read_slot(snapshot, image->ref.slot, &found, &passes, &eligibility);
+    slot_check_t ignored;
+    const uint8_t error = read_slot(snapshot, image->ref.slot, &found, &passes, check ? check : &ignored);
     if (error != 0u) {
         return error;
     }
     if (match_identity && (found.digest != image->digest || found.fingerprint != image->fingerprint)) {
         return OD_ERR_STORE_CONFLICT;
     }
-    if (require_eligible && eligibility != 0u) {
-        return eligibility;
+    if (check != NULL && check->eligibility != 0u) {
+        return check->eligibility;
     }
     image->role = found.role;
 #if OD_STORE_ORDERED_NAV
@@ -236,9 +265,10 @@ uint8_t od_store_display_admit(const od_store_binding_t *binding,
         .image = { .ref = { binding->id, slot }, .proof = snapshot->proof,
                    .digest = digest, .fingerprint = fingerprint },
     };
-    error = read_image(snapshot, &request, true, true);
+    slot_check_t check;
+    error = read_image(snapshot, &request, true, &check);
     if (error == 0u) {
-        error = od_store_display_app_check(&request.image);
+        error = check_policy(&request.image, &check);
     }
     if (error == 0u && reply_budget < DISPLAY_ACK_SIZE) {
         error = OD_ERR_STORE_MTU;
@@ -298,6 +328,54 @@ static bool passed_over(uint8_t error, uint8_t *unreadable)
     return ++*unreadable < UNREADABLE_RUN_MAX;
 }
 
+static uint8_t check_slot(const od_store_inventory_snapshot_t *snapshot,
+                          const od_store_display_identity_t *expected,
+                          const od_store_display_identity_t *excluded,
+                          od_store_display_request_t *request)
+{
+    const uint8_t slot = request->image.ref.slot;
+    slot_check_t check;
+    uint8_t error = read_slot(snapshot, slot, &request->image, &request->passes, &check);
+    /* Glass follows the observed identity even if the image is temporarily ineligible
+     * or the selected draw is canceled before refresh. */
+    if (excluded != NULL && excluded->proof == snapshot->proof &&
+        excluded->ref.store_id == request->image.ref.store_id && excluded->ref.slot == slot) {
+        if (error == 0u && od_store_display_identity_equal(&request->image, excluded)) {
+            error = OD_ERR_STORE_CONFLICT;
+        } else {
+            od_store_display_forget_glass();
+        }
+    }
+    if (error == 0u && expected != NULL &&
+        !od_store_display_identity_equal(&request->image, expected)) {
+        error = OD_ERR_STORE_CONFLICT;
+    }
+    if (error == 0u) {
+        error = check.eligibility;
+    }
+    if (error == 0u) {
+        error = check_policy(&request->image, &check);
+    }
+    return error;
+}
+
+#if OD_STORE_SHUFFLE_LIST
+uint8_t od_store_display_pick_held(const od_store_binding_t *binding,
+                                   const od_store_inventory_snapshot_t *snapshot, uint8_t slot,
+                                   const od_store_display_identity_t *excluded,
+                                   od_store_display_request_t *out)
+{
+    *out = (od_store_display_request_t){
+        .image = { .ref = { binding->id, slot }, .proof = snapshot->proof },
+    };
+    const uint8_t error = check_slot(snapshot, NULL, excluded, out);
+    if (error == 0u) {
+        out->image.incarnation = od_slideshow_app_incarnation(binding, snapshot->proof);
+    }
+    return error;
+}
+#endif
+
 uint8_t od_store_display_find(const od_store_binding_t *binding,
                               const od_store_inventory_snapshot_t *snapshot,
                               uint8_t first, uint8_t end,
@@ -322,28 +400,7 @@ uint8_t od_store_display_find(const od_store_binding_t *binding,
     error = OD_ERR_STORE_CONFLICT;
     for (uint8_t slot = first; slot < end; ++slot) {
         request.image.ref.slot = slot;
-        uint8_t eligibility;
-        error = read_slot(snapshot, slot, &request.image, &request.passes, &eligibility);
-        /* Glass follows the observed identity even if the image is temporarily ineligible
-         * or the selected draw is canceled before refresh. */
-        if (excluded != NULL && excluded->proof == snapshot->proof &&
-            excluded->ref.store_id == binding->id && excluded->ref.slot == slot) {
-            if (error == 0u && od_store_display_identity_equal(&request.image, excluded)) {
-                error = OD_ERR_STORE_CONFLICT;
-            } else {
-                od_store_display_forget_glass();
-            }
-        }
-        if (error == 0u && expected != NULL &&
-            !od_store_display_identity_equal(&request.image, expected)) {
-            error = OD_ERR_STORE_CONFLICT;
-        }
-        if (error == 0u) {
-            error = eligibility;
-        }
-        if (error == 0u) {
-            error = od_store_display_app_check(&request.image);
-        }
+        error = check_slot(snapshot, expected, excluded, &request);
         if (!passed_over(error, unreadable)) {
             break;
         }
@@ -382,7 +439,7 @@ uint16_t od_store_display_identity_tag(const od_store_display_identity_t *image)
 static uint8_t mark_holds(const od_store_inventory_snapshot_t *snapshot,
                           od_store_display_request_t *request, uint16_t mark, bool *holds)
 {
-    const uint8_t error = read_image(snapshot, request, false, false);
+    const uint8_t error = read_image(snapshot, request, false, NULL);
     *holds = error == 0u && od_store_display_identity_tag(&request->image) == mark;
     return error == OD_ERR_STORE_CONFLICT ? 0u : error;
 }
@@ -418,8 +475,8 @@ uint8_t od_store_display_scan(const od_store_binding_t *binding,
         request.image.ref.slot = slot;
         od_store_display_identity_t found = request.image;
         uint8_t passes;
-        uint8_t eligibility;
-        error = read_slot(snapshot, slot, &found, &passes, &eligibility);
+        slot_check_t check;
+        error = read_slot(snapshot, slot, &found, &passes, &check);
         const bool on_glass = error == 0u && excluded != NULL &&
                               od_store_display_identity_equal(&found, excluded);
         glass_changed = glass_changed || (glass_slot && !on_glass);
@@ -429,7 +486,7 @@ uint8_t od_store_display_scan(const od_store_binding_t *binding,
                 od_store_display_identity_tag(&found) == marks[slot]) {
                 shown[slot >> 3] |= bit;
             }
-            if (eligibility == 0u && !on_glass) {
+            if (check.eligibility == 0u && !on_glass) {
                 mask[slot >> 3] |= bit;
             }
         } else if (passed_over(error, &unreadable)) {
@@ -510,7 +567,7 @@ bool od_store_display_identify_legacy(uint8_t slot, od_store_display_identity_t 
     od_store_display_request_t request = {
         .image = { .ref = { binding->id, slot }, .proof = snapshot.proof },
     };
-    const uint8_t error = read_image(&snapshot, &request, false, false);
+    const uint8_t error = read_image(&snapshot, &request, false, NULL);
     if (error == 0u) {
         request.image.incarnation = od_slideshow_app_incarnation(binding, snapshot.proof);
     }
@@ -542,7 +599,7 @@ bool od_store_display_reprove(const od_store_binding_t *binding,
     }
     od_store_display_request_t current = { .image = *image };
     const bool matches = od_slideshow_app_incarnation(binding, image->proof) == image->incarnation &&
-                         read_image(snapshot, &current, true, false) == 0u &&
+                         read_image(snapshot, &current, true, NULL) == 0u &&
                          current.image.role == image->role;
     return close_store(0u, image) == 0u && matches;
 }
@@ -567,6 +624,7 @@ void od_store_display_queue(const od_store_display_request_t *request)
         complete();
     }
     s_pending = *request;
+    OD_SLIDE(source(request->image.ref.store_id));
 #if OD_STORE_ORDERED_NAV
     od_slideshow_note_qualified(&request->image);
 #elif OD_CAP_SLIDESHOW
@@ -585,6 +643,7 @@ bool od_store_display_pending(void)
 void od_store_display_drop(void)
 {
     if (od_store_display_pending()) {
+        OD_SLIDE(drop());
         s_pending.image.proof = 0u;
         complete();
     }
@@ -662,8 +721,9 @@ static bool unchanged(const od_store_inventory_snapshot_t *snapshot,
                       const od_store_display_request_t *request)
 {
     od_store_display_request_t current = *request;
-    return read_image(snapshot, &current, true, true) == 0u && current.image.role == request->image.role &&
-           current.passes == request->passes;
+    slot_check_t check;
+    return read_image(snapshot, &current, true, &check) == 0u && current.image.role == request->image.role &&
+           current.passes == request->passes && check_policy(&request->image, &check) == 0u;
 }
 
 static void draw(const od_store_display_request_t *request)
@@ -674,13 +734,20 @@ static void draw(const od_store_display_request_t *request)
     od_store_inventory_snapshot_t snapshot = { 0 };
     bool prepared = false;
     bool drawn = false;
-    uint8_t error = binding == NULL ? OD_ERR_STORE_STALE :
-                    od_store_inventory_app_snapshot(binding, &snapshot);
-    if (error == 0u) {
-        error = check_store(&snapshot, image->proof);
-    }
-    if (error == 0u) {
-        error = od_store_inventory_app_open(binding, image->proof);
+    uint8_t error = OD_ERR_STORE_STALE;
+#if OD_STORE_JOIN_DRAW
+    if (binding != NULL && binding->kind == OD_STORE_KIND_SD) {
+        error = od_store_display_app_open(binding, image->proof, &snapshot);
+        if (error == 0u) {
+            error = check_store(&snapshot, image->proof);
+            if (error != 0u) error = close_store(error, image);
+        }
+    } else
+#endif
+    if (binding != NULL) {
+        error = od_store_inventory_app_snapshot(binding, &snapshot);
+        if (error == 0u) error = check_store(&snapshot, image->proof);
+        if (error == 0u) error = od_store_inventory_app_open(binding, image->proof);
     }
     if (error != 0u) {
         if (error == OD_ERR_STORE_STALE) {
@@ -689,14 +756,21 @@ static void draw(const od_store_display_request_t *request)
         return;
     }
 
-    if (s_active_invalidated || !unchanged(&snapshot, request) ||
-        od_store_display_app_check(image) != 0u || s_active_invalidated) {
+    if (s_active_invalidated || !unchanged(&snapshot, request) || s_active_invalidated) {
         goto cleanup;
     }
     prepared = true;
-    if (!od_store_display_app_prepare(image) || s_active_invalidated ||
-        !unchanged(&snapshot, request) || od_store_display_app_check(image) != 0u ||
-        s_active_invalidated) {
+    if (!od_store_display_app_prepare(image) || s_active_invalidated) {
+        goto cleanup;
+    }
+#if OD_STORE_JOIN_DRAW
+    /* Prepare rechecks ordinary card metadata and replay policy under the same hold. */
+    if (binding->kind == OD_STORE_KIND_SD) {
+        if (image->role != OD_STORE_DISPLAY_ORDINARY || image->fingerprint != 0u ||
+            request->passes != 1u || (snapshot.flags & OD_STORE_FLAG_SLOT_DETAIL) != 0u) goto cleanup;
+    } else
+#endif
+    if (!unchanged(&snapshot, request) || s_active_invalidated) {
         goto cleanup;
     }
     od_store_display_forget_glass();
@@ -746,7 +820,9 @@ bool od_store_display_service(void)
     s_pending.image.proof = 0u;
     s_active = &request.image;
     s_active_invalidated = false;
+    OD_SLIDE(service());
     draw(&request);
+    OD_SLIDE(finish());
     s_active = NULL;
     complete();
     return true;

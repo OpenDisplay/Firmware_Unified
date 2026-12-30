@@ -445,6 +445,7 @@ void buttonPressFeedback(uint8_t button_id) {
     // A config carrying a 0xB2 table owns the press: the table's BUTTON_PRESS entry is the
     // feedback, and the flag bits would double it. Without a table the flag bits apply.
     if (od_action_stats()->tables != 0u) {
+        OD_SLIDE(button(od_hal_uptime_ms()));
         od_action_trigger(OD_TRIG_BUTTON_PRESS, (uint16_t)(1u << (button_id & 0x07u)));
         return;
     }
@@ -541,6 +542,9 @@ void processButtonEvents() {
             od_hal_gpio_irq_lock();
             const bool changed = btn->changed;
             const bool newPress = btn->press_waiting;
+#if OD_SLIDE_DEBUG
+            const uint32_t edge = btn->pressed_ms;
+#endif
             btn->changed = false;
             btn->press_waiting = false;
             od_hal_gpio_irq_unlock();
@@ -554,6 +558,7 @@ void processButtonEvents() {
             publishButtonMsd(btn, logicalState);
             if (newPress) {
                 buttonPressFeedback(btn->button_id);
+                OD_SLIDE(button(edge));
             }
         }
     }

@@ -96,6 +96,7 @@ unsigned pressesServed;
 unsigned lowBatteryScreens;
 unsigned fullSetupLinks;
 uint64_t wakeTimerUs;
+bool lanServiced, timingFlushed;
 bool sdTransactionActive;
 bool sdReleaseFailed;
 bool touchServed;
@@ -408,7 +409,9 @@ void testHostAdmission(Admission timing, unsigned expectedRefreshes)
     CHECK(refreshes == expectedRefreshes);
     CHECK(linkIsOwner(client) && fullSetupLinks == 1u && !advertising_timeout_active);
     CHECK(!woke_from_deep_sleep && !od_action_busy() && wakeTimerUs == 0u);
+    lanServiced = timingFlushed = false;
     loop();
+    CHECK(timingFlushed);
     CHECK(refreshes == expectedRefreshes && linkIsOwner(client));
 }
 
@@ -823,7 +826,13 @@ void od_hal_gpio_config_output(uint8_t, bool) { std::abort(); }
 #endif
 
 // Services outside the wake path are inert for this fixture.
-void od_log_flush() {}
+extern "C" void od_slide_drop() { timingFlushed = false; }
+extern "C" void od_slide_flush()
+{
+    CHECK(lanServiced || wakeTimerUs);
+    timingFlushed = true;
+}
+void od_log_flush() { CHECK(!wakeTimerUs || timingFlushed); }
 uint8_t getFirmwareMajor() { return 0u; }
 uint8_t getFirmwareMinor() { return 0u; }
 uint8_t getFirmwarePatch() { return 0u; }
@@ -865,7 +874,7 @@ void od_tls_reserve_records()
 }
 void odLanReserveRxBuffer() { CHECK(tlsReservations == 1u); }
 void initWiFi(bool) { CHECK(tlsReservations == 1u); }
-void handleWiFiServer() {}
+void handleWiFiServer() { lanServiced = true; }
 void disconnectWiFiServer() { std::abort(); }
 void restartWiFiLanAfterReconnect() { std::abort(); }
 void wifiLanReapClosedSession() {}

@@ -83,7 +83,7 @@ static void selected(bool socket)
 static esp_flash_t chip = {0x204018};
 esp_flash_t *esp_flash_default_chip = &chip;
 static uint8_t flash[0x35e000];
-// default_16MB_stores.csv at #317. The negative fixtures start on default_16MB.csv.
+// A 16 MB layout with odstore at the end. The negative fixtures start on the one without it.
 static esp_partition_t table[] = {
     {&chip, 1, 2, 0x9000, 0x5000, 4096, "nvs", false, false},
     {&chip, 1, 0, 0xe000, 0x2000, 4096, "otadata", false, false},

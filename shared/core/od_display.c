@@ -294,6 +294,7 @@ bool od_display_refresh(uint8_t refresh_mode)
         /* A partial or drive session already names its waveform; the byte selects nothing. */
         ok = od_epd_cfg_finish();
     }
+    OD_SLIDE(refreshed(ok));
     if (!ok) {
         const int rc = od_epd_cfg_last_rc();
 

@@ -7,6 +7,7 @@
 #include "od_hal_gpio.h"
 #include "od_hal_sleep.h"
 #include "od_hal_time.h"
+#include "od_log.h"
 #include "od_sd_esp.h"
 #include "od_watchdog_app.h"
 #include "power_latch.h"
@@ -39,6 +40,7 @@ uint32_t now;
 bool controlled;
 bool held;
 unsigned qualified_saves;
+unsigned timing_drops;
 #if OD_ESP32_STORE_COEXISTENCE && OD_STORE_ORDERED_NAV
 constexpr unsigned kQualifiedSave = 1u;
 #else
@@ -50,6 +52,7 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
     dff = flip_flop;
     guarded = card_mounted;
     data_low = rail_cut = latch_held = drained = isolated = sleeping = false;
+    timing_drops = 0u;
     discards = waits = feeds = quiesce_attempts = qualified_saves = 0u;
     controlled = false;
     failures = drain_failures;
@@ -62,6 +65,7 @@ void run(bool flip_flop, bool card_mounted, unsigned drain_failures)
     }
     assert(rail_cut && latch_held && drained && isolated);
     assert(sleeping == !dff);
+    assert(timing_drops == OD_SLIDE_DEBUG);
     assert(discards == static_cast<unsigned>(card_mounted));
     assert(waits == drain_failures && feeds == waits);
     assert(quiesce_attempts == 0u && qualified_saves == kQualifiedSave);
@@ -123,6 +127,14 @@ const od_action_stats_t *od_action_stats(void)
     static od_action_stats_t stats;
     stats.tables = 1u;
     return &stats;
+}
+#endif
+
+#if OD_SLIDE_DEBUG
+void od_slide_drop()
+{
+    assert(!rail_cut);
+    ++timing_drops;
 }
 #endif
 

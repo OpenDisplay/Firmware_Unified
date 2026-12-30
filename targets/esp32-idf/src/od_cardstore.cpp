@@ -49,7 +49,7 @@ uint32_t s_serial;
 uint32_t s_changes;
 bool s_cache_valid;
 
-bool read_slot(uint8_t index, od_store_slot_t &slot);
+bool read_slot(uint8_t index, od_store_slot_t &slot, bool direct = false);
 #if OD_STORE_LEGACY_OWNER
 od_legacy_mark_t open_mark();
 #endif
@@ -246,25 +246,34 @@ uint16_t le16(const uint8_t *p)
 }
 
 // A true return with a non-VALID state leaves no file open.
-bool open_slot(uint8_t index, od_store_slot_t &slot)
+bool open_slot(uint8_t index, od_store_slot_t &slot, bool direct)
 {
     const Path path(index);
-    FILINFO entry;
-    const FRESULT stat = f_stat(path.name, &entry);
     slot = {};
-    if (missing(stat)) {
+    if (!direct) {
+        FILINFO entry;
+        const FRESULT stat = f_stat(path.name, &entry);
+        if (missing(stat) || (stat == FR_OK && (entry.fattrib & AM_DIR))) {
+            slot.state = OD_SLOT_FREE;
+            return true;
+        }
+        if (stat != FR_OK) return false;
+        if (entry.fsize != static_cast<uint64_t>(s_size) + OD_ODF_HEADER_SIZE) return true;
+    }
+    if (!alloc_file()) return false;
+    const FRESULT opened = f_open(s_file, path.name, FA_READ);
+    // FatFs returns FR_NO_FILE for a directory opened as an existing file.
+    if (direct && missing(opened)) {
         slot.state = OD_SLOT_FREE;
         return true;
     }
-    if (stat != FR_OK) return false;
-    if (entry.fattrib & AM_DIR) {
-        slot.state = OD_SLOT_FREE;
-        return true;
+    if (opened != FR_OK) return false;
+    if (direct && f_size(s_file) != static_cast<uint64_t>(s_size) + OD_ODF_HEADER_SIZE) {
+        return close_file() == FR_OK;
     }
-    if (entry.fsize != static_cast<uint64_t>(s_size) + OD_ODF_HEADER_SIZE) return true;
-    if (!alloc_file() || f_open(s_file, path.name, FA_READ) != FR_OK) return false;
 
     uint8_t header[OD_ODF_HEADER_SIZE];
+    OD_SLIDE(header());
     const bool read = read_bytes(header, sizeof header);
     if (read && od_odf_fits(od_span_make(header, sizeof header), f_size(s_file),
                            od_span_make(s_expected, sizeof s_expected), s_size, &slot.digest)) {
@@ -280,9 +289,9 @@ bool open_slot(uint8_t index, od_store_slot_t &slot)
     return read && closed == FR_OK;
 }
 
-bool read_slot(uint8_t index, od_store_slot_t &slot)
+bool read_slot(uint8_t index, od_store_slot_t &slot, bool direct)
 {
-    return open_slot(index, slot) && (slot.state != OD_SLOT_VALID || close_file() == FR_OK);
+    return open_slot(index, slot, direct) && (slot.state != OD_SLOT_VALID || close_file() == FR_OK);
 }
 
 void observe(uint8_t index, const od_store_slot_t *slot)
@@ -338,7 +347,7 @@ bool remove_file(uint8_t index, RemoveMode mode = RemoveMode::Explicit)
     return !automatic || !od_sd_esp_io_failed();
 }
 
-bool scan_slots(bool erase)
+bool scan_slots(bool erase, uint8_t *names = s_candidates)
 {
     if (!current_card()) return false;
     const Path root;
@@ -354,7 +363,7 @@ bool scan_slots(bool erase)
         if (index < 0) continue;
         if (!erase) {
             // Names give the candidates. A pick still checks the file header.
-            if (index < s_info.slot_count) candidate(static_cast<uint8_t>(index), true);
+            if (index < s_info.slot_count) names[index >> 3] |= 1u << (index & 7);
             continue;
         }
         const Path path(static_cast<uint8_t>(index));
@@ -487,12 +496,12 @@ const od_store_info_t *od_cardstore_status()
     return open_card(od_sd_mount_intent::ReadOnly) ? &s_info : &kUnmounted;
 }
 
-bool od_cardstore_slot(uint8_t index, od_store_slot_t *out)
+bool od_cardstore_slot(uint8_t index, od_store_slot_t *out, bool direct)
 {
     Access access;
     if (od_cardstore_storing() || !access.mounted() || index >= s_info.slot_count) return false;
 
-    const bool ok = read_slot(index, *out);
+    const bool ok = read_slot(index, *out, direct);
     observe(index, ok ? out : nullptr);
     return ok;
 }
@@ -656,13 +665,14 @@ bool od_cardstore_upload_lost(uint32_t now)
     return true;
 }
 
-bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len)
+bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t len,
+                       od_store_slot_t *loaded)
 {
     Access access;
     if (od_cardstore_storing() || !access.mounted() || index >= s_info.slot_count ||
         dst == nullptr || offset != 0u || len != s_size) return false;
     od_store_slot_t slot;
-    if (!open_slot(index, slot) || slot.state != OD_SLOT_VALID) {
+    if (!open_slot(index, slot, loaded != nullptr) || slot.state != OD_SLOT_VALID) {
         observe(index, nullptr);
         return false;
     }
@@ -678,6 +688,7 @@ bool od_cardstore_read(uint8_t index, uint32_t offset, uint8_t *dst, uint32_t le
     }
     const FRESULT closed = close_file();
     const bool ok = len == 0u && crc == slot.digest && closed == FR_OK;
+    if (ok && loaded != nullptr) *loaded = slot;
     observe(index, ok ? &slot : nullptr);
     return ok;
 }
@@ -821,12 +832,21 @@ bool od_cardstore_medium_current()
     return guarded() ? current_card() : od_sd_esp_mounted_present();
 }
 
-bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out)
+#if OD_STORE_SHUFFLE_LIST
+bool od_cardstore_medium_list(od_mut_span_t mask)
 {
-    if (!s_handed_off) return od_cardstore_medium_current() && od_cardstore_slot(index, out);
+    if (mask.n == 0u) return !od_sd_esp_io_failed() || od_sd_esp_recheck_mark_read();
+    return mask.n >= OD_SHUFFLE_BYTES(s_info.slot_count) && scan_slots(false, mask.p) &&
+           !od_sd_esp_io_failed();
+}
+#endif
+
+bool od_cardstore_medium_slot(uint8_t index, od_store_slot_t *out, bool direct)
+{
+    if (!s_handed_off) return od_cardstore_medium_current() && od_cardstore_slot(index, out, direct);
     // Mount again only to prove the card and read; the panel gets the bus back afterwards.
     if (s_handoff_broken || (s_drive == nullptr && !open_card(od_sd_mount_intent::ReadOnly))) return false;
-    const bool read = od_cardstore_medium_current() && od_cardstore_slot(index, out) &&
+    const bool read = od_cardstore_medium_current() && od_cardstore_slot(index, out, direct) &&
                       od_cardstore_medium_current();
     return close_card() && read;
 }

@@ -71,19 +71,22 @@ already runs 3.x and keep its config, write the four update parts at their offse
   settings of the new preset for that. With older ones they cannot tell whether there is USB
   power, so they stay awake and drain the battery as before. Set such a display up again in
   the toolbox after the update. That replaces all of its settings.
-- **reTerminal E1001:** the preset now installs `s3-n32r8-e1001`. It needs 32 MiB of flash,
-  and its partition layout adds an `odstore` partition. The release has no USB update
-  manifest for this board: update it over BLE OTA, or run
-  `targets/esp32-idf/tools/check_usb_layout.py` before you write the parts by hand. An E1001
-  that already runs `s3-n16r8` keeps that build. Update it with the app only, because
-  flashing the new partition table over an existing store can destroy the stored images.
-- **reTerminal E1002:** the preset now installs `s3-n16r8-extuart`. `s3-n16r8` has its USB
-  console on GPIO19 and GPIO20, the pins of the temperature sensor, so an E1002 that runs it
-  reports no temperature. It keeps getting that build in BLE updates until you choose
-  another one. The partition layout of the two builds is the same.
-- **reTerminal Sticky:** the preset now installs `s3-n32r8-extuart`, with the console on
-  the USB UART bridge. A Sticky that runs `s3-n32r8` keeps getting that build in BLE updates
-  until you choose another one.
+- **reTerminal E1001:** the preset now installs `s3-n32r8-extuart`. It needs 32 MiB of flash,
+  and its partition layout adds an `odstore` partition. An E1001 that already runs
+  `s3-n16r8` keeps that build and its layout in BLE updates. A USB update installs the new
+  build and layout: the settings and the key stay, the images in internal flash are lost.
+  Images on an SD card stay.
+- **reTerminal E1002:** the preset now installs `s3-n32r8-extuart`, with the same partition layout
+  and the same update rules as the E1001. `s3-n16r8` has its USB console on GPIO19 and GPIO20,
+  the pins of the temperature sensor, so an E1002 that runs it reports no temperature. It keeps
+  getting that build in BLE updates until you install the new one over USB.
+- **reTerminal E1003, E1004 and Sticky:** the presets now install `s3-n32r8-extuart` too, with
+  the same partition layout and the same update rules as the E1001.
+- **All other displays with 16 or 32 MiB of flash** (`s3-n16r8`, `s3-n16r8-extuart`, `c3-n16`,
+  `s3-n32r8`, `s3-n32r8-extuart`): the builds keep their names, but a USB update or a fresh install
+  now writes a new layout. It has an `odstore` partition and more room for images. A USB update
+  loses the images in internal flash; the settings, the key and the images on an SD card stay.
+  BLE updates keep the old layout and all images.
 - **EE03:** the preset now reports Seeed `board_type` 18, because 8 is the reTerminal E1003.
   An EE03 configured earlier keeps reporting 8 until its config is written again. The
   firmware does not act on the value.

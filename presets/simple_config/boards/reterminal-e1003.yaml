@@ -7,11 +7,7 @@ defaults:
   power: "battery-3000"
 install:
   type: "esp32"
-  # The E1003 module carries 32 MB flash. s3-n16r8-extuart is kept because it is the
-  # extuart board that links FastEPD (the ED103 panel needs it); its app partitions
-  # match default_32MB.csv, only SPIFFS (unused) and coredump differ. Boot logs a
-  # flash-size mismatch warning, which is expected.
-  board: "s3-n16r8-extuart"
+  board: "s3-n32r8-extuart"
   firmwareLetter: "O"
   githubRepo: "https://github.com/OpenDisplay/Firmware_Unified"
 system_config:

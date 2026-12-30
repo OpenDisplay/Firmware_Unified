@@ -500,6 +500,7 @@ static void run_step(const od_cfg_entry_t *e, uint32_t now_ms)
     }
     const uint8_t effect = effect_known(st[0]) ? st[0] : OD_EFF_NONE;
     bool queued = false;
+    OD_SLIDE_IF(is_display_effect(effect), begin(effect));
     switch (effect) {
     case OD_EFF_LED:          od_action_app_led(st[1], st[2]); break;
     case OD_EFF_LED_STOP:     od_action_app_led_stop();        break;
@@ -521,6 +522,7 @@ static void run_step(const od_cfg_entry_t *e, uint32_t now_ms)
     case OD_EFF_BUZZER:       od_action_app_buzzer(st[1]);     break;
     default: break;           /* OD_EFF_NONE, and anything unknown: delay only */
     }
+    OD_SLIDE_IF(is_display_effect(effect), queue(queued));
 #if OD_CAP_WAKE_ACTION
     if (queued) {
         s_wake_slot = s_stats.last_trigger == OD_ACTION_TRIG_WAKE;
@@ -567,6 +569,7 @@ static uint32_t service_steps(uint32_t now_ms)
                 s_run.timer_slide_seen = false;
                 s_run.timer_slide_next = false;
                 s_stats.last_trigger = event.trigger;
+                OD_SLIDE(action(event.trigger));
                 s_stats.fire_count++;
             }
         }

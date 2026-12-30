@@ -145,13 +145,16 @@ bool displayRailAcquire(void)
         od_log_warn("panel: power-up refused - watchdog safe mode");
         return false;
     }
+    OD_SLIDE(stage(SLIDE_CARDWAIT));
     if (!od_sd_esp_prepare_panel()) {
         od_log_warn("panel: SD bus handoff failed");
         return false;
     }
     od_watchdog_app_phase(pwrmgmState == PWR_OFF ? OD_WDT_PHASE_ACQUIRE_COLD
                                                  : OD_WDT_PHASE_ACQUIRE_WARM);
+    OD_SLIDE(stage(SLIDE_POWER));
     rail_on();
+    OD_SLIDE(stage(SLIDE_INIT));
     return true;
 }
 

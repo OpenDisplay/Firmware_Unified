@@ -73,7 +73,7 @@ if(DEFINED OD_PARTITION_CSV)
     endif()
 endif()
 
-# The application discovers the installed layout. Never shrink RAW to enable SD.
+# The application discovers the installed layout, which can be older than the one built here.
 include(${CMAKE_CURRENT_LIST_DIR}/store_profile.cmake)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -85,7 +85,7 @@ project(opendisplay)
 
 if(OD_PARTITION_CSV STREQUAL "partitions/default_32MB_stores.csv" AND
    (NOT CONFIG_ESPTOOLPY_FLASHSIZE STREQUAL "32MB" OR NOT CONFIG_BOOTLOADER_FLASH_32BIT_ADDR))
-    message(FATAL_ERROR "od: E1001 needs 32 MB flash with 32-bit addressing")
+    message(FATAL_ERROR "od: ${OD_BOARD} needs 32 MB flash with 32-bit addressing")
 endif()
 
 # A saved sdkconfig outranks the defaults. Refuse stale builds across layout changes.

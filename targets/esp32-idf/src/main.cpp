@@ -1401,6 +1401,7 @@ void loop() {
     // dropping a client that just authenticated would be the worst possible
     // outcome for a mechanism whose entire value is speed.
     serviceBleAuthAbuseDisconnect();
+    OD_SLIDE_IF(!buttonEventPending && !od_rxq_pending() && od_txq_depth() == 0u, flush());
 
     // Work in flight *this iteration* only. Every term is transient and most are
     // cleared earlier in this same pass, so this must never be the sole gate on
@@ -1572,6 +1573,8 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
 #if OD_CAP_STORE_DISPLAY
     od_store_display_drop();
 #endif
+    // Forced sleep can leave a legacy slot armed. Close only its timing record.
+    OD_SLIDE(drop());
     advertising_timeout_active = false;
     abortToKnownState("deep sleep", false, displaced);
     // Panel power-down MUST sit below every early-return above (including the
@@ -1647,6 +1650,7 @@ static SleepRefusal tryDeepSleep(bool force, uint32_t overrideSleepSeconds) {
                                      : (deep_sleep_rtc_cycle_s ? " (host cycle, RTC)" : " (config)"),
                 rtcPowerOff ? ", RTC power-off" : "");
     logHeapUsage("(pre-sleep)");
+    OD_SLIDE(flush());
     od_log_flush(); // drain UART/Serial prior to deep sleep
     od_hal_delay_ms(100); // Brief delay to ensure serial output is sent
     if (rtcPowerOff) {

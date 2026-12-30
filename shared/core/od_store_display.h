@@ -57,6 +57,13 @@ bool od_store_display_identity_equal(const od_store_display_identity_t *a,
                                      const od_store_display_identity_t *b);
 uint8_t od_store_display_cached(const od_store_binding_t *binding,
                                 od_store_inventory_snapshot_t *out);
+#if OD_STORE_SHUFFLE_LIST
+/* Check one pick under the caller's read hold, reporting unreadable slots as IO. */
+uint8_t od_store_display_pick_held(const od_store_binding_t *binding,
+                                   const od_store_inventory_snapshot_t *snapshot, uint8_t slot,
+                                   const od_store_display_identity_t *excluded,
+                                   od_store_display_request_t *out);
+#endif
 /* Search an already qualified range under one read lease, passing over slots that cannot be
  * read. A conflict means there were no matching playable candidates. STALE and IO mean that the
  * store failed as a whole. All other errors stop selection. *unreadable counts the slots in a row
@@ -105,7 +112,19 @@ bool od_store_display_app_legacy_pending(void);
  * item awaiting service. Check applies replay policy and conflicts outside SLOT_DETAIL under
  * inventory read ownership, without touching the panel. Return zero or a wire error. */
 bool od_store_display_app_busy(void);
+#if OD_STORE_JOIN_DRAW
+/* A fresh snapshot and a read hold on the very same removable medium.
+ * Success transfers the hold to the caller. Failure leaves nothing open. */
+uint8_t od_store_display_app_open(const od_store_binding_t *binding, uint64_t proof,
+                                  od_store_inventory_snapshot_t *out);
+#endif
+#if OD_STORE_JOIN_DRAW
+bool od_store_display_app_slot(uint8_t index, od_store_slot_t *out);
+uint8_t od_store_display_app_check_slot(const od_store_display_identity_t *image,
+                                        const od_store_slot_t *slot);
+#else
 uint8_t od_store_display_app_check(const od_store_display_identity_t *image);
+#endif
 
 /* With ownership held, prepare verifies the complete payload against its stored checksums and
  * stages or pins the image for replay. Draw uses only that image and blocks for actual completion
