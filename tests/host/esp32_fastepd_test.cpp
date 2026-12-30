@@ -302,17 +302,8 @@ int displayBootBitsPerPixel(uint8_t) { return 1; }
 static od_boot_bufs bufs{g_data, sizeof g_data, nullptr, 0};
 const od_boot_bufs *bootScreenBufs() { return &bufs; }
 
-static od_bc_panel_job expected;
-unsigned od_boot_claim_row(const od_config *, od_bc_panel_job job, uint32_t code,
-                           uint16_t, const od_boot_bufs *)
-{
-    CHECK(job == expected && code == 123456);
-    memset(g_data, 0x55, 120);
-    return 120;
-}
-
 static bool readings_held;
-static unsigned boot_screens;
+static unsigned boot_screens, setup_screens;
 void bootScreenHoldReadings(bool hold) { readings_held = hold; }
 bool writeBootScreenWithQr()
 {
@@ -340,17 +331,17 @@ static void test_claim_jobs()
     CHECK(!od_claim_app_panel_start(9, OD_BC_RESTORE, 0, until));
     worker(nullptr);
     CHECK(od_claim_app_panel_drain(9, OD_BC_CODE, true));
-    expected = OD_BC_CODE;
     CHECK(od_claim_app_panel_start(10, OD_BC_CODE, 123456, until));
     CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
     CHECK(!od_claim_app_panel_drain(9, OD_BC_CODE, true));
     CHECK(!od_claim_app_panel_drain(10, OD_BC_CLEAR, true));
+    g_data[0] = 0x55;
     worker(nullptr);
     uint64_t after = esp_timer_get_time() / 1000;
     CHECK(native_setup_poll() == NATIVE_SETUP_PENDING);
     CHECK(!od_claim_app_panel_poll(9, OD_BC_CODE, &ok, &at));
     CHECK(od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
-    CHECK(ok && at && at < after);
+    CHECK(ok && at && at < after && setup_screens == 1);
     CHECK(!od_claim_app_panel_poll(10, OD_BC_CODE, &ok, &at));
     CHECK(!od_claim_app_panel_start(10, OD_BC_RESTORE, 0, until));
     CHECK(rail && suspended && !g_data[0]);
@@ -374,6 +365,7 @@ bool od_boot_screen_render_setup(const od_config *cfg, od_setup_screen kind, uin
                                  const od_boot_bufs *)
 {
     CHECK(kind == OD_SETUP_SCREEN_CODE && code == 123456);
+    ++setup_screens;
     if (fail_preload) fake_esp32_spi_rx_result = ESP_FAIL;
     const auto &d = cfg->displays[0];
     for (unsigned y = 0; y < d.pixel_height - (unsigned)short_frame; ++y)

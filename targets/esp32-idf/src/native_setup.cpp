@@ -32,16 +32,8 @@ static bool retired;
 
 static bool render()
 {
-    if (!job) return od_boot_screen_render_setup(&globalConfig, screen, screen_code, bootScreenBufs());
     if (job >= OD_BC_RESTORE) return writeBootScreenWithQr();
-    const auto *bufs = bootScreenBufs();
-    for (uint16_t y = 0; y < globalConfig.displays[0].pixel_height; ++y) {
-        if (native_setup_stopped()) return false;
-        unsigned pitch = od_boot_claim_row(&globalConfig, job, screen_code, y, bufs);
-        if (!pitch) return false;
-        native_boot_write_row(y, bufs->row, pitch);
-    }
-    return true;
+    return od_boot_screen_render_setup(&globalConfig, screen, screen_code, bootScreenBufs());
 }
 
 bool native_setup_stopped()
