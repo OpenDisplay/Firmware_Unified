@@ -642,6 +642,28 @@ void testLightSleep()
     bluetoothHung = true;
     expectSleep(1u);
 }
+
+// A low battery on a device plugged into USB: sampling still happens, the low state still trips,
+// but no low-battery sleep and no screen: the cable runs the display and a host must not be cut.
+void testLowBatteryUsb()
+{
+    lowVoltage = true;
+    usbPower = true;
+    startTimerWake();
+    expireWindow();
+    try {
+        loop();
+    } catch (const DeepSleep &) {
+        CHECK(false);   // USB power: no sleep
+        return;
+    }
+    CHECK(batterySamples == 3u && lowBatteryScreens == 0u && wakeTimerUs == 0u);
+    usbPower = false;
+    // Unplugged: the next minute's tick re-judges the tripped pack and takes the sleep.
+    now += batteryPollMs;
+    expectSleep(1800u);
+    CHECK(lowBatteryScreens == 1u);
+}
 #endif
 
 } // namespace
@@ -663,6 +685,9 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
     else if (std::strcmp(argv[1], "unconfirmed_image_boot") == 0) testUnconfirmedImageBoot();
+#if OD_LIGHT_SLEEP
+    else if (std::strcmp(argv[1], "low_battery_usb") == 0) testLowBatteryUsb();
+#endif
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
     else if (std::strcmp(argv[1], "wake_info_sensor") == 0) testWakeInfoSensorRefresh();

@@ -87,7 +87,11 @@ foreach(img IN ITEMS 1 0)
             ${esp32_dir}/src/low_battery.cpp)
         target_include_directories(od_action${sfx}_test PRIVATE fake_esp32
             ${esp32_dir}/src ${esp32_dir}/hal)
-        target_compile_definitions(od_action${sfx}_test PRIVATE OD_ESP32_LOW_BATTERY=1)
+        # OD_LIGHT_SLEEP makes usb_power.h declare its symbols instead of
+        # defining inline stubs, so the suite's USB stubs are the ones the code
+        # under test links against.
+        target_compile_definitions(od_action${sfx}_test PRIVATE OD_ESP32_LOW_BATTERY=1
+            CONFIG_IDF_TARGET_ESP32S3=1 CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1)
     endif()
     add_test(NAME action${sfx} COMMAND od_action${sfx}_test)
 endforeach()

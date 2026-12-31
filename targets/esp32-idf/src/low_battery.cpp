@@ -13,6 +13,7 @@
 #include "od_hal_time.h"
 #include "od_log.h"
 #include "od_sensor_bq27220.h"
+#include "usb_power.h"
 #include "opendisplay_structs.h"
 
 #include "esp_attr.h"
@@ -88,21 +89,27 @@ void lowBatteryBoot(esp_reset_reason_t reason, bool deepSleepWake)
     if (reason == ESP_RST_BROWNOUT) {
         s_screenDone = 1u;
     }
+    usbPowerPoll();
+    // USB power runs the display: never go to the low-battery sleep on it.
+    // Sampling still runs, so a pack charging on USB clears the low state and
+    // the wake below restarts into a normal boot.
+    const bool external = usbPowerPresent();
     for (unsigned i = 0; i < n; i++) {
         if (i != 0u) {
             od_hal_delay_ms(50);
         }
         low = sample();
     }
-    if (low) {
+    if (low && !external) {
         sleepLow(true);
         return;
     }
     if (reason != ESP_RST_BROWNOUT) {
         s_screenDone = 0u;
     }
-    if (wasLow && deepSleepWake) {
+    if (wasLow && deepSleepWake && !low) {
         // A normal boot redraws the boot screen over the LOW_BATTERY one and starts the radio.
+        // Skipped while on USB: this boot runs on external power, so there is nothing to recover into.
         od_log_info("Battery recovered: restarting");
         od_log_flush();
         esp_restart();
@@ -122,7 +129,13 @@ void lowBatteryTick(bool refreshInProgress)
         return;
     }
     last = now;
-    if (globalConfig.power_option.power_mode == OD_POWER_MODE_BATTERY && sample()) {
+    if (globalConfig.power_option.power_mode != OD_POWER_MODE_BATTERY) {
+        return;
+    }
+    // Sampling still runs on USB so the pack is judged and a recovering
+    // battery clears the trip; the sleep itself is deferred: the cable runs
+    // the display and a host must not be cut off.
+    if (sample() && !usbPowerPresent()) {
         // Not forced: a connected host finishes first, and the next tick tries again.
         sleepLow(false);
     }
