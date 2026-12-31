@@ -69,7 +69,6 @@ static void testHeldAction(void)
     CHECK(s_sleep_calls == 1u);
 }
 
-
 static void testUsbPower(void)
 {
     CASE("USB power defers the low-battery sleep, and charging on USB lets the battery recover");
@@ -88,9 +87,26 @@ static void testUsbPower(void)
     s_voltage = 3.2f;
 }
 
+static void testOtherBoard(void)
+{
+    CASE("a board that is not an E1003 does not sleep at a low voltage, even while tripped");
+    // Seeed reTerminal E1001: same build, same code path; only the config says which board.
+    // The tripped state from the previous case must not produce a sleep here.
+    globalConfig.manufacturer_data.board_type = 12u;
+    for (unsigned i = 0u; i <= OD_BATT_LOW_STRIKES; ++i) {
+        s_now += 60000u;
+        lowBatteryTick(false);
+    }
+    lowBatteryBoot(ESP_RST_POWERON, false);
+    lowBatteryBoot(ESP_RST_DEEPSLEEP, true);
+    CHECK(s_sleep_calls == 1u && s_restarts == 0u);
+    asE1003();
+}
+
 extern "C" int test_esp32_low_battery(void)
 {
     testHeldAction();
+    testOtherBoard();
     testUsbPower();
     return OD_CHECK_REPORT("esp32_low_battery");
 }
