@@ -330,6 +330,10 @@ void setup() {
     // deep-sleep-wake path, which share this stretch of setup().
     odLanReserveRxBuffer();
 #endif
+    // The low-battery check can send this boot to sleep.
+    // An image still PENDING_VERIFY sleeping before its health is initialized
+    // would roll back on the next boot.
+    od_health_app_boot();
     lowBatteryBoot(reset_reason, is_deep_sleep_wake);
 #if OD_SD_SELF_CHECK
     od_sd_esp_self_check();
@@ -361,9 +365,6 @@ void setup() {
     }
     // Full BLE after display: ESP32 queues commands for loop() until setup returns.
     if (is_deep_sleep_wake) { od_log_info("[wake] >> ble_begin"); od_log_flush(); }
-    /* An OTA image stays PENDING_VERIFY until it serves a GATT write (shared/core/od_health.h);
-     * one whose links carry no ATT is reverted. Before the radio, so no link predates it. */
-    od_health_app_boot();
     {
         char bleDeviceName[3 + OD_CHIP_ID_HEX_LEN + 1] = "OD";
         getChipIdHex(bleDeviceName + 2, sizeof(bleDeviceName) - 2);
