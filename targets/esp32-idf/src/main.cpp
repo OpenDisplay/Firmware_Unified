@@ -1699,16 +1699,29 @@ static void configureDisplayPinsLowPower() {
 // are masked across that edge, with this core in IRAM and its interrupts off, and restored once
 // the detector has read clear for 2 ms. A dip still present after 20 ms is left to the detector,
 // which resets as it would have.
+// The switch is first pulsed on for the length of one register write, 30 times at 0.5 ms spacing,
+// so the board's capacitance charges in steps and the final edge draws less. A single edge can
+// lock the chip up while the brownout reset is masked; the watchdog reset that follows releases
+// a battery power latch.
 static portMUX_TYPE s_railUpMux = portMUX_INITIALIZER_UNLOCKED;
 
 static void IRAM_ATTR railUpBrownoutMasked(uint8_t pin) {
     if (!od_esp_gpio_in_range(pin)) return;
     static const int64_t kClearUs = 2000;
     static const int64_t kMaxUs = 20000;
+    static const int kPrechargePulses = 30;
+    static const int64_t kPrechargeGapUs = 500;
     portENTER_CRITICAL(&s_railUpMux);
     brownout_ll_intr_enable(false);
     brownout_ll_enable_flash_suspend(false);
     brownout_ll_enable_rf_power_down(false);
+    for (int i = 0; i < kPrechargePulses; i++) {
+        gpio_ll_set_level(&GPIO, pin, 1);
+        gpio_ll_set_level(&GPIO, pin, 0);
+        const int64_t p0 = esp_timer_get_time();
+        while (esp_timer_get_time() - p0 < kPrechargeGapUs) {
+        }
+    }
     const int64_t t0 = esp_timer_get_time();
     int64_t lastLow = t0;
     gpio_ll_set_level(&GPIO, pin, 1);
