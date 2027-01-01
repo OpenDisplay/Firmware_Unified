@@ -330,7 +330,7 @@ void drive_end_runtime()
         assert(od_color_display_geometry(&globalConfig.displays[0], OD_COLOR_SCHEME_MONO,
                                          &geom) == OD_COLOR_OK);
         assert(od_drive_app_native_adopt(&geom, OD_COLOR_SCHEME_MONO, OD_DRIVE_NATIVE_NONE,
-                                         waveform, nullptr));
+                                         waveform, nullptr, nullptr));
         assert(od_xfer_adopt_full(&owner, &geom, geom.total_bytes, false, od_span_none(), nullptr));
         expect(od_xfer_data, {frame[0], frame[1]}, {0x00, 0x71});
         replies.clear();
@@ -3807,7 +3807,7 @@ bool native_direct_write_chunk(const uint8_t *data, uint32_t len)
 }
 bool native_partial_write_chunk(const uint8_t *, uint32_t) { std::abort(); }
 bool native_partial_refresh(int) { std::abort(); }
-bool native_drive_begin(uint8_t, uint8_t waveform, const od_drive_rect_t *)
+bool native_drive_begin(uint8_t, uint8_t waveform, const od_drive_rect_t *, const od_drive_rect_list_t *)
 {
     assert(drive_result != DriveResult::None);
     assert(waveform == (drive_result == DriveResult::RestoreFault ? OD_DRIVE_NATIVE_LOAD_STATE : 2u));

@@ -6,8 +6,9 @@
  * targets/efr32bg22-slc/od_cmd_drive.c, which keeps its own copy over its own panel adapter.
  * With OD_DRIVE_NATIVE, a display on a built-in controller driver takes the native branch
  * instead: its modes name a controller waveform (od_drive_app.h), not a sequence. Flag RECT
- * draws a mode on a rectangle (od_drive_rect.h). A substitution a compressed START cannot take
- * is refused TEMP_RANGE naming the substituted mode (od_drive_subst.h).
+ * draws a mode on a rectangle, RECT_LIST on several (od_drive_rect.h). A substitution a
+ * compressed START cannot take is refused TEMP_RANGE naming the substituted mode
+ * (od_drive_subst.h).
  */
 #include "od_cmd_app.h"
 #include "od_store_display.h"
@@ -59,6 +60,9 @@ static od_cmd_result_t nack(const od_cmd_ctx_t *ctx, uint8_t err, uint8_t mode)
 
 #if OD_DRIVE_NATIVE
 
+/* A RECT_LIST table, read at START; the target copies what it keeps. */
+static od_drive_rect_list_t s_rect_list;
+
 typedef struct {
     uint8_t color_scheme;
     uint8_t waveform;
@@ -107,8 +111,8 @@ static bool native_temp_ok(const native_mode_t *m, int8_t t)
 /* temp_policy as od_epd_cfg_select_policy() applies it to sequence modes. */
 static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16_t inline_len,
                             od_span_t tail, bool prior_claimed, const od_drive_rect_t *rect,
-                            uint8_t *mode, uint8_t *passes, int8_t *temp_c,
-                            od_color_geometry_t *geom)
+                            const od_drive_rect_list_t *list, uint8_t *mode, uint8_t *passes,
+                            int8_t *temp_c, od_color_geometry_t *geom)
 {
     native_mode_t m;
     uint8_t asked_scheme;
@@ -155,6 +159,9 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
     }
     if (rect != NULL) {
         rc = od_drive_rect_geometry(d, scheme, rect, &x, false, geom);
+        if (rc == 0u && list != NULL) {
+            rc = od_drive_rect_list_bytes(scheme, rect, list, &x, &geom->total_bytes);
+        }
         if (rc != 0u) {
             return rc;
         }
@@ -177,7 +184,7 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
                                    prior_claimed, rect == NULL)) {
         return OD_ERR_DRIVE_ETAG_MISMATCH;
     }
-    if (!od_drive_app_native_adopt(geom, scheme, m.clear, m.waveform, rect)) {
+    if (!od_drive_app_native_adopt(geom, scheme, m.clear, m.waveform, rect, list)) {
         od_drive_app_abort();
         return OD_ERR_DRIVE_NO_CONFIG;
     }
@@ -186,9 +193,57 @@ static uint8_t native_begin(const struct DisplayConfig *d, uint8_t flags, uint16
 }
 #endif
 
+#if OD_DRIVE_NATIVE
+/* The RECT_LIST checks that need the mode, made without touching the panel or the transfer so
+ * the caller can run them before it clears the displayed etag: a refused list leaves the claim
+ * standing for a single-RECT fallback. native_begin() repeats them on the same inputs. */
+static uint8_t native_list_check(uint8_t mode, const od_drive_rect_t *bbox,
+                                 const od_drive_rect_list_t *list)
+{
+    const struct DisplayConfig *d = od_drive_app_display();
+    native_mode_t m;
+    od_drive_mode_ext_t x;
+    od_color_geometry_t g;
+    uint32_t bytes;
+    uint8_t scheme;
+    uint8_t rc;
+
+    if (od_cfg_index_build() < 0) {
+        return OD_ERR_DRIVE_NO_CONFIG;
+    }
+    rc = native_mode(d->instance_number, mode, &m);
+    if (rc != 0u) {
+        /* A list is drawn in one pass of a mode without a sequence. */
+        return rc == OD_ERR_DRIVE_SEQ_UNSUPPORTED ? OD_ERR_DRIVE_UNSUPPORTED : rc;
+    }
+    if (m.waveform == OD_DRIVE_NATIVE_LOAD_STATE) {
+        return OD_ERR_DRIVE_UNSUPPORTED;
+    }
+    /* A rectangle is never substituted (native_begin), so the asked mode's scheme is the one
+     * drawn. */
+    x = od_drive_mode_ext(d->instance_number, mode);
+    scheme = m.color_scheme == 0xFFu ? d->color_scheme : m.color_scheme;
+    rc = od_drive_rect_geometry(d, scheme, bbox, &x, false, &g);
+    return rc != 0u ? rc : od_drive_rect_list_bytes(scheme, bbox, list, &x, &bytes);
+}
+#endif
+
+/* Only a built-in controller draws a RECT_LIST; asked before the displayed etag is cleared, so a
+ * host can fall back to one RECT claiming the same prior. */
+static bool draws_list(void)
+{
+#if OD_DRIVE_NATIVE
+    return od_drive_app_display() != NULL && od_drive_app_native();
+#else
+    return false;
+#endif
+}
+
+/* `list` is non-NULL only where draws_list(). */
 static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od_span_t tail,
-                           bool prior_claimed, const od_drive_rect_t *rect, uint8_t *passes,
-                           int8_t *temp_c, od_color_geometry_t *geom)
+                           bool prior_claimed, const od_drive_rect_t *rect,
+                           const od_drive_rect_list_t *list, uint8_t *passes, int8_t *temp_c,
+                           od_color_geometry_t *geom)
 {
     const struct DisplayConfig *d = od_drive_app_display();
     const uint8_t asked = *mode;
@@ -201,11 +256,12 @@ static uint8_t drive_begin(uint8_t *mode, uint8_t flags, uint16_t inline_len, od
         if (od_drive_app_panel_busy()) {
             return OD_ERR_DRIVE_PANEL_BUSY;
         }
-        return native_begin(d, flags, inline_len, tail, prior_claimed, rect, mode, passes, temp_c,
-                            geom);
+        return native_begin(d, flags, inline_len, tail, prior_claimed, rect, list, mode, passes,
+                            temp_c, geom);
     }
 #endif
     (void)prior_claimed;
+    (void)list;
 
     /* The windowed path is not implemented for a config-declared mode. */
     if ((flags & DRIVE_WRITE_FLAG_PIPELINED) != 0u) {
@@ -322,6 +378,7 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
     bool prior_claimed;
     bool has_rect;
     od_drive_rect_t rect;
+    const od_drive_rect_list_t *list = NULL;
     uint32_t shown;
     uint8_t r[5];
 
@@ -369,13 +426,32 @@ od_cmd_result_t od_cmd_app_drive_write_start(const od_cmd_ctx_t *ctx, od_span_t 
         (has_rect && !prior_claimed)) {
         return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
     }
+    /* RECT_LIST follows the RECT field, its bounding box. */
+    if ((body.p[2] & DRIVE_WRITE_FLAG_RECT_LIST) != 0u) {
+        if (!has_rect) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
+        }
+        if (!draws_list()) {
+            return nack(ctx, OD_ERR_DRIVE_UNSUPPORTED, body.p[0]);
+        }
+#if OD_DRIVE_NATIVE
+        if (!od_drive_rect_list_take(&tail, &s_rect_list)) {
+            return nack(ctx, OD_ERR_DRIVE_BAD_ARGS, body.p[0]);
+        }
+        list = &s_rect_list;
+        err = native_list_check(mode, &rect, list);
+        if (err != 0u) {
+            return nack(ctx, err, body.p[0]);
+        }
+#endif
+    }
 
     /* From here the glass may change (drive_begin aborts whatever was running): only END's
      * new_etag names what it shows next, accepted or refused. */
     shown = od_xfer_app_displayed_etag();
     od_xfer_app_set_displayed_etag(0u);
     err = drive_begin(&mode, body.p[2], inline_len, tail, prior_claimed,
-                      has_rect ? &rect : NULL, &passes, &temp_c, &geom);
+                      has_rect ? &rect : NULL, list, &passes, &temp_c, &geom);
     if (err != 0u) {
         /* A native controller asking for the prior it lost: the claim matched and nothing was
          * drawn, so the glass still shows it. Keeping the etag lets the host prove that by

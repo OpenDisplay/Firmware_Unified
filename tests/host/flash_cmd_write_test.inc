@@ -681,6 +681,14 @@ static void test_store_write(od_reply_t rp)
     request.bytes[13] = OD_STORE_GUARD_EMPTY;
     request.bytes[26] |= 0x80u;
     refuse_write(&rp, &request, OD_ERR_STORE_MALFORMED);
+    /* RECT_LIST is a live flag: marked storage refuses it, and without STORE_ONLY a START is not
+     * storage at all, under any guard. */
+    request.bytes[26] = 0x20u | DRIVE_WRITE_FLAG_RECT_LIST;
+    refuse_write(&rp, &request, OD_ERR_STORE_MALFORMED);
+    request.bytes[13] = OD_STORE_GUARD_EXACT;
+    request.bytes[26] = DRIVE_WRITE_FLAG_RECT_LIST;
+    refuse_write(&rp, &request, OD_ERR_STORE_UNSUPPORTED);
+    request.bytes[13] = OD_STORE_GUARD_EMPTY;
     request.bytes[26] = 0x20u;
     --request.len;
     refuse_write(&rp, &request, OD_ERR_STORE_MALFORMED);

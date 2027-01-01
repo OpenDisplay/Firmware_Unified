@@ -82,4 +82,39 @@ uint8_t od_drive_rect_geometry(const struct DisplayConfig *d, uint8_t scheme,
     return 0u;
 }
 
+#if OD_DRIVE_NATIVE
+uint8_t od_drive_rect_list_bytes(uint8_t scheme, const od_drive_rect_t *bbox,
+                                 const od_drive_rect_list_t *l, const od_drive_mode_ext_t *x,
+                                 uint32_t *bytes)
+{
+    uint32_t sum = 0u;
+
+    for (uint8_t i = 0u; i < l->count; i++) {
+        const od_drive_rect_t *r = &l->r[i];
+        od_drive_rect_t in;
+        od_color_geometry_t g;
+
+        if (r->x < bbox->x || r->y < bbox->y) {
+            return OD_ERR_DRIVE_BAD_ARGS;
+        }
+        /* Placed in the box: the box's own x is aligned, so alignment is unchanged. */
+        in.x = (uint16_t)(r->x - bbox->x);
+        in.y = (uint16_t)(r->y - bbox->y);
+        in.w = r->w;
+        in.h = r->h;
+        if (in.w == 0u || in.h == 0u ||
+            od_color_direct_geometry(scheme, in.w, in.h, &g) != OD_COLOR_OK ||
+            g.bits_per_pixel == 0u || g.bits_per_pixel > 8u) {
+            return OD_ERR_DRIVE_BAD_ARGS;
+        }
+        if (!od_drive_rect_fits(&in, x, bbox->w, bbox->h, (uint8_t)(8u / g.bits_per_pixel))) {
+            return OD_ERR_DRIVE_BAD_ARGS;
+        }
+        sum += g.total_bytes;
+    }
+    *bytes = sum;
+    return 0u;
+}
+#endif
+
 #endif
