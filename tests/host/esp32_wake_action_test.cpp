@@ -681,6 +681,8 @@ static void testLowBattery()
     lowVoltage = true;
     globalConfig.power_option.power_mode = OD_POWER_MODE_BATTERY;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
+    globalConfig.manufacturer_data.manufacturer_id = OD_MANUFACTURER_SEEED;
+    globalConfig.manufacturer_data.board_type = 8u;   // reTerminal E1003
     for (unsigned i = 0; i < 2; ++i) {
         now += 60000u;
         lowBatteryTick(false);

@@ -58,6 +58,9 @@ extern uint8_t dynamicreturndata[11];
 
 namespace {
 
+esp_reset_reason_t resetReasonOverride;
+esp_sleep_wakeup_cause_t wakeupCauseOverride;
+bool wakeupCauseSet;   // ESP_SLEEP_WAKEUP_UNDEFINED == 0, so a bare override cannot be told apart from unset
 constexpr uint32_t batteryPollMs = 60000u;
 constexpr uint16_t wakeWindowMs = batteryPollMs;
 // Let the first loop take a periodic sample after the boot sample. The next
@@ -127,6 +130,11 @@ od_ble_adv_pace_t pace;
 bool restartDue, uploadHeld;
 bool bootCountDisarmed;
 unsigned restarts;
+// false until od_health_app_boot(): mirrors the s_ready gate in od_health_app.cpp
+bool healthSleepAllowed = true;
+unsigned healthSleepAsks;
+bool healthReady;
+
 
 struct DeepSleep {};
 
@@ -232,6 +240,31 @@ void testLowBatteryAtExpiry()
     expectSleep(1800u);
     CHECK(batterySamples == 3u && lowBatteryScreens == 1u);
     CHECK(refreshes == 0u && od_action_stats()->fire_count == 0u && pendingSlot == -1);
+}
+
+// A low battery on the first boot after an OTA update must not deep-sleep an
+// image the bootloader would roll back: the hold runs before the panel and the
+// radio, and the sleep keeps the image.
+void testUnconfirmedImageBoot()
+{
+    resetReasonOverride = ESP_RST_SW;   // an OTA reboot: not a deep-sleep wake
+    wakeupCauseOverride = ESP_SLEEP_WAKEUP_UNDEFINED;
+    wakeupCauseSet = true;
+    lowVoltage = true;
+    healthSleepAllowed = false;
+    try {
+        setup();
+    } catch (const DeepSleep &) {
+        CHECK(false);   // PENDING_VERIFY and low voltage: no sleep yet
+        return;
+    }
+    CHECK(healthSleepAsks == 1u);   // the hold engaged inside enterDeepSleep, before any sleep
+    CHECK(batterySamples == 3u && lowBatteryScreens == 0u);
+    lowVoltage = false;
+    healthSleepAllowed = true;
+    resetReasonOverride = ESP_RST_DEEPSLEEP;
+    wakeupCauseOverride = ESP_SLEEP_WAKEUP_TIMER;
+    wakeupCauseSet = false;
 }
 
 void testSdSleep()
@@ -609,6 +642,28 @@ void testLightSleep()
     bluetoothHung = true;
     expectSleep(1u);
 }
+
+// A low battery on a device plugged into USB: sampling still happens, the low state still trips,
+// but no low-battery sleep and no screen: the cable runs the display and a host must not be cut.
+void testLowBatteryUsb()
+{
+    lowVoltage = true;
+    usbPower = true;
+    startTimerWake();
+    expireWindow();
+    try {
+        loop();
+    } catch (const DeepSleep &) {
+        CHECK(false);   // USB power: no sleep
+        return;
+    }
+    CHECK(batterySamples == 3u && lowBatteryScreens == 0u && wakeTimerUs == 0u);
+    usbPower = false;
+    // Unplugged: the next minute's tick re-judges the tripped pack and takes the sleep.
+    now += batteryPollMs;
+    expectSleep(1800u);
+    CHECK(lowBatteryScreens == 1u);
+}
 #endif
 
 } // namespace
@@ -629,6 +684,10 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "release_restart") == 0) testReleaseRestart();
     else if (std::strcmp(argv[1], "sd_sleep") == 0) testSdSleep();
     else if (std::strcmp(argv[1], "low_battery_sd_fault") == 0) testLowBatterySdFault();
+    else if (std::strcmp(argv[1], "unconfirmed_image_boot") == 0) testUnconfirmedImageBoot();
+#if OD_LIGHT_SLEEP
+    else if (std::strcmp(argv[1], "low_battery_usb") == 0) testLowBatteryUsb();
+#endif
     else if (std::strcmp(argv[1], "host_at_expiry") == 0) testHostAdmission(Admission::AfterWakePosted, 0u);
     else if (std::strcmp(argv[1], "host_in_refresh") == 0) testHostAdmission(Admission::DuringRefresh, 1u);
     else if (std::strcmp(argv[1], "wake_info_sensor") == 0) testWakeInfoSensorRefresh();
@@ -746,8 +805,15 @@ uint32_t od_cfg_read(const od_cfg_entry_t *entry, uint16_t offset, uint8_t *out,
 }
 void full_config_init()
 {
+    // healthReady/healthSleepAsks are reset per boot
+    // healthSleepAllowed is the fixture's knob and is left alone (the
+    // unconfirmed-image case sets it around setup()).
+    healthReady = false;
+    healthSleepAsks = 0u;
     globalConfig.power_option.power_mode = powerMode;
     globalConfig.power_option.capacity_estimator = OD_CAPACITY_EST_LI_ION;
+    globalConfig.manufacturer_data.manufacturer_id = OD_MANUFACTURER_SEEED;
+    globalConfig.manufacturer_data.board_type = 8u;   // reTerminal E1003
     globalConfig.power_option.deep_sleep_time_seconds = regularSleepSeconds;
     globalConfig.power_option.sleep_timeout_ms = sleepTimeoutMs;
     if (wakeInfo) {
@@ -774,8 +840,8 @@ bool od_claim_app_draw(enum od_setup_screen kind, uint32_t)
     return true;
 }
 
-esp_reset_reason_t esp_reset_reason() { return ESP_RST_DEEPSLEEP; }
-esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_WAKEUP_TIMER; }
+esp_reset_reason_t esp_reset_reason() { return resetReasonOverride ? resetReasonOverride : ESP_RST_DEEPSLEEP; }
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return wakeupCauseSet ? wakeupCauseOverride : ESP_SLEEP_WAKEUP_TIMER; }
 esp_err_t esp_sleep_enable_timer_wakeup(uint64_t delay)
 {
     wakeTimerUs = delay;
@@ -850,9 +916,9 @@ void reboot()
     CHECK(bootCountDisarmed);
     ++restarts;
 }
-bool od_claim_mode_defer_boot_screen() { std::abort(); }
-void od_health_app_boot() {}
-bool od_health_app_before_sleep() { return true; }
+bool od_claim_mode_defer_boot_screen() { return false; }
+void od_health_app_boot() { healthReady = true; }
+bool od_health_app_before_sleep() { ++healthSleepAsks; return !healthReady || healthSleepAllowed; }
 void od_esp_reset_note_rtc_wake() { std::abort(); }
 bool rtcConsumeWake() { return false; }
 bool rtcArmWake(uint32_t) { return false; }
@@ -882,7 +948,7 @@ bool wifiLanClientConnected() { return false; }
 bool wifiLinkIsUp() { return false; }
 void wifiLocalIpStr(char *, size_t) { std::abort(); }
 void serviceSecurityPolicyReload() {}
-void initDisplay(bool) { std::abort(); }
+void initDisplay(bool) {}
 void displaySkipBootOnWake() { bootScreenSkipped = true; }
 void displayReloadStore(bool) {}
 void displayServiceDeferredStartup(bool &) {}

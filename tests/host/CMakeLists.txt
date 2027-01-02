@@ -3260,7 +3260,7 @@ set_property(SOURCE ../../targets/esp32-idf/src/main.cpp APPEND PROPERTY COMPILE
 target_compile_options(od_esp32_main_loop_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(od_esp32_main_loop_test PRIVATE -Wl,--gc-sections)
 foreach(loop_test IN ITEMS refresh press_in_refresh low_battery claim_deadline claim_idle release_restart host_at_expiry host_in_refresh sd_sleep low_battery_sd_fault sleep_switched_off
-        wake_info_sensor wake_info_solar wake_info_wake_action wake_info_claim wake_info_slide)
+        wake_info_sensor wake_info_solar wake_info_wake_action wake_info_claim wake_info_slide unconfirmed_image_boot)
     add_test(NAME esp32_main_loop_${loop_test} COMMAND od_esp32_main_loop_test ${loop_test})
 endforeach()
 foreach(loop_test IN ITEMS solar solar_after_client usb)
@@ -3277,7 +3277,7 @@ endforeach()
 target_compile_definitions(od_esp32_light_sleep_loop_test PRIVATE CONFIG_IDF_TARGET_ESP32S3=1
     CONFIG_PM_ENABLE=1 CONFIG_FREERTOS_USE_TICKLESS_IDLE=1 CONFIG_ESP_CONSOLE_USB_CDC=1)
 foreach(loop_test IN ITEMS light_sleep touch_after_deep_sleep sleep_switched_off refresh host_at_expiry solar solar_after_client usb
-        wake_info_sensor wake_info_solar wake_info_wake_action wake_info_claim wake_info_slide)
+        wake_info_sensor wake_info_solar wake_info_wake_action wake_info_claim wake_info_slide low_battery_usb)
     add_test(NAME esp32_light_sleep_loop_${loop_test} COMMAND od_esp32_light_sleep_loop_test ${loop_test})
 endforeach()
 

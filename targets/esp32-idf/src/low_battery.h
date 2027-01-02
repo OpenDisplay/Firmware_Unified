@@ -2,7 +2,9 @@
  * the device. It draws the LOW_BATTERY screen once, keeps the radio off and wakes every
  * kLowBatteryWakeS only to sample again. A recovered battery restarts it into a normal boot.
  *
- * Compiled out unless OD_ESP32_LOW_BATTERY is 1. No board sets it yet. */
+ * Compiled out unless OD_ESP32_LOW_BATTERY is 1.
+ * Currently only enabled for Seeed reTerminal E1003 (manufacturer_id 1, board_type 8).
+ */
 #ifndef LOW_BATTERY_H
 #define LOW_BATTERY_H
 
